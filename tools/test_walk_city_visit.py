@@ -11,6 +11,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 CITY_SHOTS = ("city-opening", "city-222m", "city-40m", "city-2400m", "city-orbit")
+PREVIEW_SHOTS = ("city-preview",)
 MISSING_SHOTS = ("old-city",)
 SHOWN = "New Rock City shown: 190 parts"
 
@@ -30,8 +31,10 @@ tree = Path.cwd()
 assert args[2:6] == ["-c", str(tree), "-b", "target/playtest/aetherfall"], args
 assert args[6:14] == ["-S", "1920x1080", "-T", "600", "-F", "0", "-r", "Home shown after"], args
 assert args[14] == "-i"
-assert args[16:] == ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
-                     "--no-sky-flashes", "--no-sound", "--rock-city"], args
+is_preview = tag.startswith("city-preview")
+still = ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
+         "--no-sky-flashes", "--no-sound"]
+assert args[16:] == still + ([] if is_preview else ["--rock-city"]), args
 assert not ({"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME", "XDG_CONFIG_HOME"}
             & os.environ.keys())
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
@@ -39,7 +42,7 @@ out = tree / "target/playtest" / f"walk-{tag}"
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["FAKE_WALK_MODE"]
 steps = args[15].split()
-with_city = tag.startswith("city-visit")
+with_city = tag.startswith("city-visit") or is_preview
 receipt = {
     "tag": tag,
     "steps": steps,
@@ -72,18 +75,34 @@ def capture(name, index):
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
 
+def home_shown(milliseconds):
+    emit(f"Home shown after {milliseconds} ms")
+
+
 emit("Home ready")
-if with_city:
-    if mode != "not-shown":
+if with_city and mode == "not-shown":
+    emit("New Rock City unavailable, the old city stays: the city file x.glb has a changed checksum")
+    home_shown(3000)
+elif is_preview:
+    # Live Home's own cover lifts first. F3's cover lifts after the city is shown.
+    home_shown(900)
+    emit(SHOWN_LINE)
+    if mode != "preview-uncovered":
+        home_shown(4000)
+elif with_city:
+    if mode == "cover-lifted-early":
+        home_shown(3000)
+    emit(SHOWN_LINE)
+    if mode == "shown-twice":
         emit(SHOWN_LINE)
-        if mode == "shown-twice":
-            emit(SHOWN_LINE)
-    else:
-        emit("New Rock City unavailable, the old city stays: the city file x.glb has a changed checksum")
+    if mode != "cover-lifted-early":
+        home_shown(3000)
 else:
     if mode != "no-report":
         emit(f"New Rock City unavailable, the old city stays: the city folder {out}/data/aetherfall/city is missing")
-emit("Home shown after 3000 ms")
+    home_shown(3000)
+if mode == "cover-expired":
+    emit("Home loading cover expired after 10s: 4 frames, waiting for new city", level="WARN")
 if mode == "render-error":
     emit("failed to compile shader")
 if mode == "error-level":
@@ -182,6 +201,38 @@ class NewRockCityWalkTest(unittest.TestCase):
         )
         receipt = json.loads((missing / "fake-adapter.json").read_text())
         self.assertIsNone(receipt["city_dir"], "the second start has no variable")
+
+    def test_f3_from_live_home_shows_the_city_through_the_cover(self):
+        run = self.run_walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        preview, tag = self.outputs("city-preview")
+        self.assertEqual(
+            {path.name for path in preview.glob("*.png")},
+            {f"{tag}-{shot}.png" for shot in PREVIEW_SHOTS},
+        )
+        receipt = json.loads((preview / "fake-adapter.json").read_text())
+        self.assertEqual(receipt["city_dir"], str(self.city))
+        self.assertEqual(
+            receipt["steps"],
+            [
+                "key:F3:0.2",
+                r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
+                "sleep:2", "shot:city-preview",
+            ],
+        )
+
+    def test_fails_when_the_cover_expired_or_lifted_before_the_city_was_shown(self):
+        for mode, diagnostic in (
+            ("cover-expired", "The loading cover expired"),
+            ("cover-lifted-early", "The loading cover lifted before the new city was shown"),
+            ("preview-uncovered", "The loading cover lifted before the new city was shown"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
 
     def test_fails_when_the_log_never_says_the_new_city_is_shown(self):
         run = self.run_walk("not-shown")

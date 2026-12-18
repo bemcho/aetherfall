@@ -40,6 +40,7 @@ pub mod ground;
 pub mod layout;
 mod light;
 mod picture;
+pub(crate) use art::city::awaited as city_awaited;
 pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;

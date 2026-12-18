@@ -58,8 +58,86 @@ fn land(app: &mut App, parts: impl IntoIterator<Item = usize>) {
     }
 }
 
+/// The card holds exactly these parts, as if the others were dropped (an out-of-memory recovery
+/// drops them) or had never come.
+fn card_with(app: &mut App, parts: impl IntoIterator<Item = usize>) {
+    let paths: Vec<&'static str> = city(app).parts.iter().map(|part| part.path).collect();
+    let mut models = StreamedModels::new(PLENTY);
+    for path in &paths {
+        models.estimate(path, 1);
+        models.pin(path);
+    }
+    for index in parts {
+        models.insert_resident(paths[index], Handle::default());
+    }
+    app.insert_resource(models);
+}
+
 fn city(app: &App) -> &NewCity {
     app.world().resource::<NewCity>()
+}
+
+fn covers(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query_filtered::<(), With<HomeCover>>()
+        .iter(world)
+        .count()
+}
+
+/// What the loading cover does when the picture is prepared.
+fn lift_the_cover(app: &mut App) {
+    let world = app.world_mut();
+    let covers: Vec<Entity> = world
+        .query_filtered::<Entity, With<HomeCover>>()
+        .iter(world)
+        .collect();
+    for cover in covers {
+        world.despawn(cover);
+    }
+}
+
+fn root_visibility(app: &mut App) -> Option<Visibility> {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&Visibility, With<CityRoot>>()
+        .iter(world)
+        .next()
+        .copied()
+}
+
+/// The player's picture is never half a city: the old city is hidden only over a complete new
+/// one, and the new root is drawn beside the old city only under the loading cover.
+fn assert_no_half_city(app: &mut App, when: &str) {
+    let old_hidden = app.world_mut().run_system_cached(shows).unwrap();
+    let drawn = root_visibility(app) == Some(Visibility::Visible);
+    let complete = placed(app).len() == PARTS.len();
+    assert!(
+        !old_hidden || (drawn && complete),
+        "{when}: the old city is hidden and the new one is not complete"
+    );
+    assert!(
+        !drawn || old_hidden || covers(app) > 0,
+        "{when}: both cities are in sight"
+    );
+}
+
+/// A Rock City launch whose city stands complete and shown, its cover lifted.
+fn shown_city(scratch: &Scratch) -> App {
+    let mut app = streaming_app(scratch, HomeMode::RockCity, PLENTY);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 10);
+    assert!(matches!(city(&app).phase, Phase::Shown));
+    lift_the_cover(&mut app);
+    app
+}
+
+/// Runs frames, checking after each that the picture is not half a city.
+fn run_watched(app: &mut App, frames: usize) {
+    for frame in 0..frames {
+        app.update();
+        assert_no_half_city(app, &format!("frame {frame}"));
+    }
 }
 
 /// Each standing part: its number, its parent and its translation.
@@ -124,9 +202,11 @@ fn the_city_shows_only_when_every_part_is_there_and_the_shaders_are_quiet() {
     app.world().resource::<PipelineBacklog>().publish(2);
     run(&mut app, 10);
     assert!(
-        city(&app).shows() && !city(&app).finished(),
-        "the city is drawn behind the cover while the shaders compile"
+        matches!(city(&app).phase, Phase::Warming(_)) && !city(&app).shows(),
+        "the city warms up while the old one still stands, for the cover to hide"
     );
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Visible));
+    assert_eq!(covers(&mut app), 1, "the warm-up is under the cover");
 
     app.world().resource::<PipelineBacklog>().publish(0);
     run(&mut app, 6);
@@ -134,6 +214,8 @@ fn the_city_shows_only_when_every_part_is_there_and_the_shaders_are_quiet() {
         matches!(city(&app).phase, Phase::Shown),
         "quiet shaders end the warm-up"
     );
+    assert!(city(&app).shows());
+    assert!(!awaited(app.world()), "the cover may lift");
 }
 
 #[test]
@@ -146,7 +228,7 @@ fn a_city_that_does_not_fit_the_card_is_not_shown_at_all() {
         "settled is also true for parts that did not fit, so every part must be counted"
     );
     assert!(placed(&mut app).is_empty());
-    assert!(prepared(app.world()).1, "the cover has nothing to wait for");
+    assert!(!awaited(app.world()), "the cover has nothing to wait for");
     assert!(!city(&app).shows());
 }
 
@@ -160,12 +242,12 @@ fn a_city_that_cannot_be_checked_leaves_the_old_one_and_the_cover_free() {
         ))))
         .add_systems(Update, begin_checking);
     assert!(
-        !prepared(app.world()).1,
+        awaited(app.world()),
         "the cover waits for the check in the Rock City view"
     );
     app.update();
     assert!(matches!(city(&app).phase, Phase::Failed));
-    assert!(prepared(app.world()).1);
+    assert!(!awaited(app.world()));
     assert!(!city(&app).shows());
 }
 
@@ -179,14 +261,14 @@ fn live_home_never_asks_for_the_new_city() {
     app.update();
     assert!(matches!(city(&app).phase, Phase::Idle));
     assert!(
-        prepared(app.world()).1,
+        !awaited(app.world()),
         "live Home's cover waits for nothing of it"
     );
 }
 
 #[test]
-fn the_check_runs_off_the_main_thread_and_pins_every_part_or_fails_naming_the_problem() {
-    IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+fn the_check_pins_every_part_or_fails_naming_the_problem() {
+    AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
     for (name, spoil, streams) in [
         ("city-check-good", false, true),
         ("city-check-bad", true, false),
@@ -229,7 +311,7 @@ fn only_the_rock_city_view_shows_the_new_city_when_it_is_ready() {
     app.add_plugins(MinimalPlugins);
     let cases = [
         (HomeMode::RockCity, Phase::Shown, true),
-        (HomeMode::Preview, Phase::Warming(WarmUp::default()), true),
+        (HomeMode::Preview, Phase::Warming(WarmUp::default()), false),
         (HomeMode::Live, Phase::Shown, false),
         (HomeMode::Preview, Phase::Streaming, false),
         (HomeMode::RockCity, Phase::Failed, false),
@@ -262,4 +344,163 @@ fn a_key_on_the_town_does_nothing_in_a_rock_city_launch_while_the_new_city_shows
              (new city shown: {new_city_shown})"
         );
     }
+}
+
+#[test]
+fn f3_into_the_preview_raises_the_cover_and_a_view_that_waits_for_nothing_raises_none() {
+    let scratch = Scratch::new("city-f3-cover");
+    let mut app = streaming_app(&scratch, HomeMode::Live, PLENTY);
+    run(&mut app, 3);
+    assert_eq!(
+        covers(&mut app),
+        0,
+        "live Home waits for nothing of the city"
+    );
+
+    *app.world_mut().resource_mut::<HomeMode>() = HomeMode::Preview;
+    run(&mut app, 3);
+    assert_eq!(
+        covers(&mut app),
+        1,
+        "without it the new city would load and warm up in plain sight over live Home"
+    );
+
+    lift_the_cover(&mut app);
+    land(&mut app, 0..PARTS.len());
+    for settled in [Phase::Shown, Phase::Failed] {
+        app.world_mut().resource_mut::<NewCity>().phase = settled;
+        run(&mut app, 3);
+        assert_eq!(covers(&mut app), 0, "nothing is left to wait for");
+    }
+}
+
+#[test]
+fn the_cover_is_held_while_the_city_warms_up_and_the_city_fails_on_its_limit() {
+    let scratch = Scratch::new("city-limit");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    land(&mut app, 0..PARTS.len());
+    app.world().resource::<PipelineBacklog>().publish(2);
+    let frames_per_limit = (WAIT_LIMIT_S * 10.0) as usize;
+
+    run_watched(&mut app, frames_per_limit / 2);
+    assert!(
+        matches!(city(&app).phase, Phase::Warming(_)),
+        "the warm-up's own 12 s cap is not accepted while shaders still compile"
+    );
+    assert!(awaited(app.world()), "the cover is held while Warming");
+
+    run_watched(&mut app, frames_per_limit / 2 + 10);
+    assert!(
+        matches!(city(&app).phase, Phase::Failed),
+        "the city fails on its limit, and the cover is no longer held"
+    );
+    assert!(!awaited(app.world()));
+    assert!(placed(&mut app).is_empty(), "no part is left standing");
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+}
+
+#[test]
+fn the_failure_names_the_phase_it_stopped_at() {
+    let problem = CityProblem::TooSlow {
+        phase: Phase::Warming(WarmUp::default()).name(),
+        limit_s: WAIT_LIMIT_S as u64,
+    };
+    assert_eq!(
+        problem.to_string(),
+        "not shown after 60 s, still warming up the shaders"
+    );
+}
+
+#[test]
+fn a_failed_city_leaves_no_part_in_the_scene() {
+    let scratch = Scratch::new("city-failed");
+    let mut app = shown_city(&scratch);
+    assert_eq!(placed(&mut app).len(), PARTS.len());
+    app.world_mut()
+        .resource_mut::<NewCity>()
+        .fail(&CityProblem::NoParts);
+    run(&mut app, 2);
+    assert!(placed(&mut app).is_empty());
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+    assert!(!city(&app).shows());
+}
+
+#[test]
+fn a_part_lost_after_the_city_shows_brings_the_old_city_back_and_hides_the_root() {
+    let scratch = Scratch::new("city-lost-part");
+    let mut app = shown_city(&scratch);
+    assert!(city(&app).shows());
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Visible));
+
+    card_with(&mut app, [0, 1]);
+    run_watched(&mut app, 1);
+    assert!(
+        !city(&app).shows(),
+        "without the check every frame the old city stays hidden over a hole"
+    );
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+    assert!(matches!(city(&app).phase, Phase::Streaming));
+
+    card_with(&mut app, 0..PARTS.len());
+    run_watched(&mut app, 12);
+    assert!(
+        city(&app).shows(),
+        "the city shows again once it is complete"
+    );
+    assert_eq!(placed(&mut app).len(), PARTS.len());
+}
+
+#[test]
+fn the_warm_ups_time_cap_never_shows_a_city_with_a_part_or_a_shader_missing() {
+    let scratch = Scratch::new("city-cap");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    land(&mut app, 0..PARTS.len());
+    app.world().resource::<PipelineBacklog>().publish(1);
+    run_watched(&mut app, 5);
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+
+    card_with(&mut app, [0, 1]);
+    run_watched(&mut app, 150);
+    assert!(
+        matches!(city(&app).phase, Phase::Streaming),
+        "15 s with a part missing is past the 12 s cap, and the city is still not shown"
+    );
+
+    card_with(&mut app, 0..PARTS.len());
+    run_watched(&mut app, 150);
+    assert!(
+        matches!(city(&app).phase, Phase::Warming(_)),
+        "15 s with a shader waiting is past the cap too"
+    );
+}
+
+#[test]
+fn the_return_from_battle_is_covered_until_the_new_city_stands_again() {
+    let scratch = Scratch::new("city-return");
+    let mut app = shown_city(&scratch);
+
+    // Leaving Home despawned the root and its parts; Home is built anew on the return.
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<Entity, With<CityRoot>>()
+        .single(world)
+        .unwrap();
+    world.despawn(root);
+    app.world_mut()
+        .run_system_cached(return_to_streaming)
+        .unwrap();
+
+    for frame in 0..12 {
+        app.update();
+        assert_no_half_city(&mut app, &format!("return frame {frame}"));
+        if !city(&app).shows() {
+            assert_eq!(
+                covers(&mut app),
+                1,
+                "return frame {frame}: without the cover the old city, or nothing, is in sight"
+            );
+        }
+    }
+    assert!(city(&app).shows());
+    assert_eq!(placed(&mut app).len(), PARTS.len());
 }

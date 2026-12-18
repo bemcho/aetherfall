@@ -7,6 +7,14 @@
 //! lets the shaders compile, and only then shows the whole city and hides the old base. A city
 //! that cannot be shown whole is not shown at all: one log line names why, and the old city stays.
 //!
+//! Two rules keep a half city off the screen. The new city warms up only under the Home loading
+//! cover, which stays up while the view waits for the city (F3's preview raises it, as a return
+//! from battle does), and the old city is hidden only while the new one is complete: a part that
+//! goes missing (running out of graphics memory drops parts) brings the old city back at once.
+//!
+//! The check hashes about 250 MB, which is CPU work as much as reading: it runs on the compute pool,
+//! so the loads of the asset server on the IO pool do not wait behind it.
+//!
 //! `gt_stream` names a model by a `&'static str`, so each part's path is leaked once per run.
 //! The RAM fill of `gt_stream` is left out: it fills from the folder of Bevy's default asset
 //! source, and the city is a source of its own.
@@ -25,7 +33,7 @@ use bevy::{
     },
     prelude::*,
     render::error_handler::RenderErrorHandler,
-    tasks::{IoTaskPool, Task, block_on, poll_once},
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
@@ -42,6 +50,12 @@ use crate::{
 const SOURCE: &str = "city";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
+/// How long the view may wait for the new city, from the moment it asks for it (and again after
+/// a part went missing) until the city shows. Then the city fails, one line is logged, and the
+/// Home loading cover lifts over the old city. The cover itself holds on for the city until then.
+/// This is an estimate: nothing has measured the real city's check, load and shader warm-up on a
+/// cold start (todo B126). The Home cover's own limit is 10 s.
+const WAIT_LIMIT_S: f32 = 60.0;
 
 /// Where the game looks for the city, settled once before the plugins are built.
 #[derive(Resource, Clone)]
@@ -73,7 +87,7 @@ fn locate() -> Result<PathBuf, CityProblem> {
     }
 }
 
-/// How far the new city has come. The old city shows until `Warming`.
+/// How far the new city has come. The old city shows until `Shown`.
 enum Phase {
     /// Not asked for yet: only the Rock City view asks.
     Idle,
@@ -81,8 +95,10 @@ enum Phase {
     Checking(Task<Result<Vec<CityPart>, CityProblem>>),
     /// The parts are loading and landing on the graphics card.
     Streaming,
-    /// Every part stands under the root and shows, and the shaders compile behind the cover.
+    /// Every part stands under the root, which is drawn so that the shaders compile. The old city
+    /// is drawn too, so this phase runs only under the loading cover.
     Warming(WarmUp),
+    /// Complete: the new city is drawn and the old one is hidden.
     Shown,
     /// The city cannot be shown. It was logged, and the old city stays.
     Failed,
@@ -94,11 +110,26 @@ struct Part {
     translation: Vec3,
 }
 
+impl Phase {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Idle => "waiting to start",
+            Self::Checking(_) => "checking the files",
+            Self::Streaming => "loading the parts",
+            Self::Warming(_) => "warming up the shaders",
+            Self::Shown => "shown",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Resource)]
 pub(in crate::home) struct NewCity {
     folder: Result<PathBuf, CityProblem>,
     phase: Phase,
     parts: Vec<Part>,
+    /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
+    waited_s: f32,
 }
 
 /// What one frame learned of the streaming.
@@ -108,6 +139,8 @@ struct Progress {
     /// `StreamedModels::settled`, which is also true after a failure or a part that did not fit.
     settled: bool,
     pipelines_waiting: usize,
+    /// The view is one that shows the new city.
+    wanted: bool,
     delta_s: f32,
 }
 
@@ -117,17 +150,41 @@ impl NewCity {
             folder,
             phase: Phase::Idle,
             parts: Vec::new(),
+            waited_s: 0.0,
         }
     }
 
-    /// The new city is drawn and the old one is hidden.
+    /// The new city is complete and the old one is hidden. `Shown` is left in the very frame a
+    /// part goes missing, before anything is drawn.
     fn shows(&self) -> bool {
+        matches!(self.phase, Phase::Shown)
+    }
+
+    /// The root is drawn: the city shows, or its shaders compile under the cover.
+    fn draws(&self) -> bool {
         matches!(self.phase, Phase::Warming(_) | Phase::Shown)
+    }
+
+    /// The view wants the new city and it neither shows nor has failed. The Home loading cover
+    /// stays up meanwhile.
+    fn awaited(&self, mode: HomeMode) -> bool {
+        wanted(mode) && !self.finished()
     }
 
     /// Nothing is left to wait for: the city shows, or it never will.
     fn finished(&self) -> bool {
         matches!(self.phase, Phase::Shown | Phase::Failed)
+    }
+
+    /// Counts one frame of waiting. The city fails when the limit has run out.
+    fn wait(&mut self, delta_s: f32) {
+        self.waited_s += delta_s;
+        if self.waited_s >= WAIT_LIMIT_S {
+            self.fail(&CityProblem::TooSlow {
+                phase: self.phase.name(),
+                limit_s: WAIT_LIMIT_S as u64,
+            });
+        }
     }
 
     fn fail(&mut self, problem: &CityProblem) {
@@ -154,18 +211,36 @@ impl NewCity {
         self.phase = Phase::Streaming;
     }
 
-    /// Moves one phase on when the frame's progress says so. Streaming ends when nothing loads:
-    /// then every part must be there, or the city is not shown. Warming ends when the shaders and
-    /// the parts have been quiet for a while.
+    /// Moves one phase on when the frame's progress says so. A part that is missing sends a
+    /// drawn city back to `Streaming`, which hides the root and gives the old city back. Streaming
+    /// ends when nothing loads: then every part must be there, or the city is not shown. Warming
+    /// ends when the shaders and the parts have been quiet for a while, never earlier.
     fn advance(&mut self, progress: &Progress) {
-        if let Phase::Warming(warm_up) = &mut self.phase {
-            let busy = progress.pipelines_waiting > 0 || !progress.settled || progress.missing > 0;
-            if warm_up.step(progress.delta_s, busy, WarmUpRules::default()) {
-                info!("{SHOWN_LINE}: {} parts", self.parts.len());
-                self.phase = Phase::Shown;
+        match self.phase {
+            Phase::Warming(_) | Phase::Shown if progress.missing > 0 => {
+                self.phase = Phase::Streaming;
             }
-        } else if matches!(self.phase, Phase::Streaming) && progress.settled {
-            self.finish_streaming(progress);
+            Phase::Warming(_) if !progress.wanted => self.phase = Phase::Streaming,
+            Phase::Warming(_) => self.warm_up(progress),
+            Phase::Streaming if progress.settled && progress.wanted => {
+                self.finish_streaming(progress);
+            }
+            _ => {}
+        }
+    }
+
+    /// `WarmUp` also ends at its time cap, which is not accepted while a part or a shader is
+    /// still on its way: a city shown then would be half drawn.
+    fn warm_up(&mut self, progress: &Progress) {
+        let quiet = progress.settled && progress.pipelines_waiting == 0;
+        let Phase::Warming(warm_up) = &mut self.phase else {
+            return;
+        };
+        let over = warm_up.step(progress.delta_s, !quiet, WarmUpRules::default());
+        if over && quiet {
+            info!("{SHOWN_LINE}: {} parts", self.parts.len());
+            self.waited_s = 0.0;
+            self.phase = Phase::Shown;
         }
     }
 
@@ -190,17 +265,17 @@ pub(in crate::home) fn shows(city: Option<Res<NewCity>>, mode: Option<Res<HomeMo
     city.is_some_and(|city| city.shows()) && mode.is_some_and(|mode| wanted(*mode))
 }
 
-/// The Home loading cover waits for this as one more named entry: ready when the city shows or
-/// never will, and when the view is not one that shows it.
-pub(in crate::home) fn prepared(world: &World) -> (&'static str, bool) {
-    let ready = match (
+/// The view waits for the new city, which neither shows nor has failed: the Home loading cover
+/// holds on and its picture is not prepared. A view that does not show the new city waits for
+/// nothing.
+pub(crate) fn awaited(world: &World) -> bool {
+    match (
         world.get_resource::<NewCity>(),
         world.get_resource::<HomeMode>(),
     ) {
-        (Some(city), Some(mode)) => !wanted(*mode) || city.finished(),
-        _ => true,
-    };
-    ("new city", ready)
+        (Some(city), Some(mode)) => city.awaited(*mode),
+        _ => false,
+    }
 }
 
 /// Adds the new city to Home. Without a location (the launch did not register one) it does
@@ -227,7 +302,6 @@ fn install_streaming(app: &mut App) {
         .add_plugins((
             PipelineBacklogPlugin,
             StreamPlugin {
-                entering: true,
                 asset_path: city_asset,
                 log_noun: "city part",
                 log_nouns: "city parts",
@@ -241,11 +315,13 @@ fn add_streaming_systems<Marker>(app: &mut App, in_home: impl SystemCondition<Ma
     app.add_systems(
         Update,
         (
+            limit_the_wait,
+            cover_the_wait,
             finish_checking,
             ensure_root.run_if(streaming),
             stream_city.run_if(streaming),
+            drop_the_parts.run_if(failed),
             show_the_root,
-            lift_the_headroom,
         )
             .chain()
             .run_if(in_home),
@@ -263,11 +339,45 @@ fn streaming(city: Res<NewCity>) -> bool {
     )
 }
 
-/// Home is built anew on every return from battle: the streamed parts stay, and the cover waits
-/// until they stand under a new root again.
+fn failed(city: Res<NewCity>) -> bool {
+    matches!(city.phase, Phase::Failed)
+}
+
+/// Home is built anew on every return from battle: the streamed parts stay, and the new city
+/// goes through its warm-up again under the cover (`cover_the_wait`), which also keeps the first
+/// frames of the new instances from standing in place of the old city.
 fn return_to_streaming(mut city: ResMut<NewCity>) {
-    if matches!(city.phase, Phase::Shown) {
+    if city.draws() {
         city.phase = Phase::Streaming;
+    }
+}
+
+/// Fails the city when the view has waited for it too long.
+fn limit_the_wait(mut city: ResMut<NewCity>, mode: Res<HomeMode>, time: Res<Time<Real>>) {
+    if city.awaited(*mode) {
+        city.wait(time.delta_secs());
+    }
+}
+
+/// The new city never warms up or loads in sight of the player: while the view waits for it, the
+/// Home loading cover stands. F3's preview, a return from battle and a city that lost a part all
+/// raise it here, the frame they begin.
+fn cover_the_wait(
+    mut commands: Commands,
+    city: Res<NewCity>,
+    mode: Res<HomeMode>,
+    covers: Query<(), With<HomeCover>>,
+) {
+    if city.awaited(*mode) && covers.is_empty() {
+        commands.queue(HomeCover::raise);
+    }
+}
+
+/// A city that failed leaves nothing of itself in the scene. Its parts stay pinned in the
+/// streaming ledger, which has no way back yet (a gap in the template).
+fn drop_the_parts(mut commands: Commands, standing: Query<Entity, With<PartNumber>>) {
+    for part in &standing {
+        commands.entity(part).despawn();
     }
 }
 
@@ -277,7 +387,8 @@ fn begin_checking(mut city: ResMut<NewCity>, mode: Res<HomeMode>) {
     }
     match city.folder.clone() {
         Ok(folder) => {
-            let check = IoTaskPool::get().spawn(async move { files::check_city(&folder) });
+            let check =
+                AsyncComputeTaskPool::get().spawn(async move { files::check_city(&folder) });
             city.phase = Phase::Checking(check);
         }
         Err(problem) => city.fail(&problem),
@@ -323,6 +434,7 @@ fn stream_city(
     mut city: ResMut<NewCity>,
     models: Res<StreamedModels>,
     backlog: Res<PipelineBacklog>,
+    mode: Res<HomeMode>,
     time: Res<Time<Real>>,
     roots: Query<Entity, With<CityRoot>>,
     standing: Query<(Entity, &PartNumber)>,
@@ -361,6 +473,7 @@ fn stream_city(
         first_missing,
         settled: models.settled(),
         pipelines_waiting: backlog.pending(),
+        wanted: wanted(*mode),
         delta_s: time.delta_secs(),
     });
 }
@@ -370,20 +483,12 @@ fn show_the_root(
     mode: Res<HomeMode>,
     mut roots: Query<&mut Visibility, With<CityRoot>>,
 ) {
-    let visibility = if city.shows() && wanted(*mode) {
+    let visibility = if city.draws() && wanted(*mode) {
         Visibility::Visible
     } else {
         Visibility::Hidden
     };
     for mut root in &mut roots {
         root.set_if_neq(visibility);
-    }
-}
-
-/// Behind the loading cover every admission leaves headroom free; once it lifts the parts may
-/// fill the whole budget.
-fn lift_the_headroom(covers: Query<(), With<HomeCover>>, mut models: ResMut<StreamedModels>) {
-    if covers.is_empty() {
-        models.entered();
     }
 }

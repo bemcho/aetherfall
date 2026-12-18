@@ -66,6 +66,11 @@ pub(super) enum CityProblem {
         missing: usize,
         first: String,
     },
+    /// The city was not shown in time: it stopped at this phase when the limit ran out.
+    TooSlow {
+        phase: &'static str,
+        limit_s: u64,
+    },
 }
 
 impl fmt::Display for CityProblem {
@@ -105,6 +110,9 @@ impl fmt::Display for CityProblem {
                 formatter,
                 "{missing} parts did not fit on the graphics card, first {first}"
             ),
+            Self::TooSlow { phase, limit_s } => {
+                write!(formatter, "not shown after {limit_s} s, still {phase}")
+            }
         }
     }
 }

@@ -157,7 +157,7 @@ pub(crate) fn picture_prepared(
         ("meshes", meshes_ready),
         ("materials", materials_ready),
         ("textures", textures_ready),
-        city::prepared(world),
+        ("new city", !city::awaited(world)),
     ]
 }
 

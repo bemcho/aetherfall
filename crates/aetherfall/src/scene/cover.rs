@@ -33,6 +33,13 @@ pub(crate) struct Cover {
 }
 
 impl Cover {
+    /// Past its view's limit. The Home cover stays up while the new Rock City is waited for: the
+    /// city has a limit of its own, fails on it, and only then lets the cover go over the old city.
+    fn has_expired(&self, now: Duration, city_awaited: bool) -> bool {
+        let held_for_the_city = city_awaited && self.view == View::Home;
+        !held_for_the_city && now - self.started >= self.view.limit()
+    }
+
     fn expiry_message(&self) -> String {
         let view = self.view.name();
         let limit = self.view.limit();
@@ -54,6 +61,15 @@ impl Cover {
 #[derive(Component)]
 pub(crate) struct HomeCover;
 
+impl HomeCover {
+    /// Puts the Home loading cover up over a Home that is already running. Queue it as a command:
+    /// the caller checks that no cover stands, as two covers would never lift.
+    pub(crate) fn raise(world: &mut World) {
+        let started = world.resource::<Time<Real>>().elapsed();
+        world.spawn((cover_bundle(View::Home, started, AppState::Home), HomeCover));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Home,
@@ -65,6 +81,14 @@ impl View {
         match self {
             Self::Home => "Home",
             Self::Battle => "Battle",
+        }
+    }
+
+    /// Above everything else of its view's screen.
+    fn layer(self) -> i32 {
+        match self {
+            Self::Home => i32::MAX - 1,
+            Self::Battle => 2,
         }
     }
 
@@ -113,9 +137,9 @@ fn show(
     game: Option<Res<home::driver::HomeGame>>,
     mut ready: ResMut<PictureReady>,
 ) {
-    let (view, layer) = match state.get() {
-        AppState::Home => (View::Home, i32::MAX - 1),
-        AppState::Match => (View::Battle, 2),
+    let view = match state.get() {
+        AppState::Home => View::Home,
+        AppState::Match => View::Battle,
         _ => return,
     };
     // A new Month can start on an already warm Table after a closed Month.
@@ -126,16 +150,23 @@ fn show(
         view.shown(Duration::ZERO, *mode);
         return;
     }
-    let mut node = commands.spawn((
+    let mut node = commands.spawn(cover_bundle(view, time.elapsed(), *state.get()));
+    if view == View::Home {
+        node.insert(HomeCover);
+    }
+}
+
+fn cover_bundle(view: View, started: Duration, state: AppState) -> impl Bundle {
+    (
         Cover {
             view,
-            started: time.elapsed(),
+            started,
             assets_clear: false,
             frames: 0,
             missing: Vec::new(),
             uploaded: None,
         },
-        DespawnOnExit(*state.get()),
+        DespawnOnExit(state),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -143,13 +174,10 @@ fn show(
             ..default()
         },
         BackgroundColor(SKY),
-        GlobalZIndex(layer),
+        GlobalZIndex(view.layer()),
         Pickable::IGNORE,
         FocusPolicy::Pass,
-    ));
-    if view == View::Home {
-        node.insert(HomeCover);
-    }
+    )
 }
 
 fn expire(
@@ -157,9 +185,11 @@ fn expire(
     time: Res<Time<Real>>,
     mode: Res<HomeMode>,
     covers: Query<(Entity, &Cover)>,
+    world: &World,
 ) {
+    let city_awaited = home::city_awaited(world);
     for (entity, cover) in &covers {
-        if time.elapsed() - cover.started >= cover.view.limit() {
+        if cover.has_expired(time.elapsed(), city_awaited) {
             warn!("{}", cover.expiry_message());
             if cover.view == View::Home {
                 cover.view.shown(time.elapsed() - cover.started, *mode);
@@ -1091,5 +1121,56 @@ mod tests {
         app.update();
         textured_plates(app.world_mut(), atlas.id());
         assert!(app.world().get::<PendingAtlas>(missing).is_some());
+    }
+    #[test]
+    fn a_home_cover_is_held_past_its_limit_only_while_the_new_city_is_awaited() {
+        let started = Duration::from_secs(5);
+        let cover_of = |view| Cover {
+            view,
+            started,
+            assets_clear: false,
+            frames: 0,
+            missing: Vec::new(),
+            uploaded: None,
+        };
+        let home = cover_of(View::Home);
+        let at_limit = started + View::Home.limit();
+        assert!(
+            home.has_expired(at_limit, false),
+            "an ordinary Home cover expires at its limit"
+        );
+        assert!(
+            !home.has_expired(at_limit - Duration::from_millis(1), false),
+            "and not before it"
+        );
+        assert!(
+            !home.has_expired(at_limit + Duration::from_secs(50), true),
+            "without this the cover would lift at 10 s over a city that is still warming up"
+        );
+        assert!(
+            cover_of(View::Battle).has_expired(started + View::Battle.limit(), true),
+            "the battle cover never waits for the city"
+        );
+    }
+
+    #[test]
+    fn a_raised_cover_is_a_home_cover_that_starts_now() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )));
+        app.update();
+        app.update();
+        let now = app.world().resource::<Time<Real>>().elapsed();
+        app.world_mut().commands().queue(HomeCover::raise);
+        app.world_mut().flush();
+        let world = app.world_mut();
+        let started: Vec<Duration> = world
+            .query_filtered::<&Cover, With<HomeCover>>()
+            .iter(world)
+            .map(|cover| cover.started)
+            .collect();
+        assert_eq!(started, [now]);
     }
 }

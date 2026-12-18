@@ -1465,6 +1465,7 @@ impl PropKit<'_, '_, '_> {
     fn spawn_label(&mut self, foot: Vec3, line: &str) {
         self.commands.spawn((
             PropLabel,
+            OldCity,
             HomeScene,
             label_at(
                 foot + Vec3::Y * self.look.table.prop_label_height_m as f32,
