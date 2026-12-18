@@ -196,7 +196,7 @@ class CargoStartupTests(unittest.TestCase):
                 self.assertIn(f"PASS form={form}", result.stdout)
                 steps = (out / "steps.txt").read_text().splitlines()
                 self.assertEqual([step for step in steps if not step.startswith("sleep:")], [
-                    "shot:startup", "key:Escape:0.1", "key:Down:0.1", "key:Return:0.1",
+                    "shot:startup", "key:Escape:0.1", "key:Up:0.1", "key:Up:0.1", "key:Return:0.1",
                     "shot:settings", "key:Escape:0.1", "key:Escape:0.1", "key:F9:0.2",
                     r"waitlog:Game\sready:30",
                 ])

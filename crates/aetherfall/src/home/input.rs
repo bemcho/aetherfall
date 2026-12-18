@@ -35,8 +35,15 @@ use super::{
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
 };
 
+/// The speed Space goes back to from a pause.
 #[derive(Resource)]
-struct PreviousSpeed(HomeSpeed);
+pub(super) struct PreviousSpeed(pub(super) HomeSpeed);
+
+impl Default for PreviousSpeed {
+    fn default() -> Self {
+        Self(HomeSpeed::One)
+    }
+}
 
 /// Armed by B: the next left click on a Plot places a Garden shelf there (V2 L1340, R31 B).
 #[derive(Resource, Default)]
@@ -88,7 +95,7 @@ struct DragBox;
 /// on the world still ends when it is released over a panel, and a press on a panel (the tree
 /// wall's among them) starts no gesture and places no shelf.
 pub(crate) fn add_input(app: &mut App) {
-    app.insert_resource(PreviousSpeed(HomeSpeed::One))
+    app.init_resource::<PreviousSpeed>()
         .init_resource::<HomeSelection>()
         .init_resource::<LeftGesture>()
         .init_resource::<WindowPlaces>()

@@ -48,12 +48,17 @@ def write_preview_frames(directory):
     save("home-start-later", startup)
     paused = startup.point(lambda value: value // 2)
     draw = ImageDraw.Draw(paused)
-    draw.rounded_rectangle((380, 231, 899, 488), radius=8, fill=(30, 39, 49))
-    draw.text((405, 262), "Paused", fill="white")
+    # The real menu is 399 px high here, from y 160.5: border 1, padding 24, title 30, hint 8 + 21,
+    # gap 22, five rows of 44 with gaps of 12, padding 24 and border 1.
+    draw.rounded_rectangle((380, 160, 899, 559), radius=8, fill=(30, 39, 49))
+    draw.text((405, 191), "Paused", fill="white")
+    draw.text((405, 227), "Rock City is a preview. It has no saves.", fill="white")
     for top, label, fill in (
-        (306, "Resume", (222, 179, 78)),
-        (364, "Settings", (39, 48, 59)),
-        (420, "Quit", (39, 48, 59)),
+        (266, "Resume", (222, 179, 78)),
+        (322, "Save game", (39, 48, 59)),
+        (378, "Load game", (39, 48, 59)),
+        (434, "Settings", (39, 48, 59)),
+        (490, "Quit", (39, 48, 59)),
     ):
         draw.rounded_rectangle((405, top, 874, top + 43), radius=6, fill=fill)
         draw.text((426, top + 16), label, fill="black" if label == "Resume" else "white")

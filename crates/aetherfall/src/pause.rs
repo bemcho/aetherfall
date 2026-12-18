@@ -2,13 +2,16 @@
 
 use bevy::{picking::PickingSystems, prelude::*, state::condition::state_exists};
 use gt_settings::{
-    Actions, Binding, Bindings, Dialog, DialogPlugin, DialogSystems, PauseAction, PauseMenu,
-    PauseMenuAction, PauseMenuPlugin, PausePage, PauseSystems, PauseTexts, SettingsSystems,
-    settings_closed,
+    Actions, Binding, Bindings, Dialog, DialogPlugin, DialogRow, DialogSystems, PauseAction,
+    PauseMenu, PauseMenuAction, PauseMenuPlugin, PausePage, PauseSystems, PauseTexts,
+    SettingsSystems, settings_closed,
 };
 
 use crate::{
-    Action, AppState, home::no_news_panel, text, ui_feedback::settings_closed_at_frame_start,
+    Action, AppState,
+    home::{SaveOffer, SlotList, no_news_panel, open_slot_window, saves_on_offer},
+    text,
+    ui_feedback::settings_closed_at_frame_start,
 };
 
 #[derive(SubStates, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -18,6 +21,9 @@ pub(crate) enum MatchPhase {
     Running,
     PauseMenu,
 }
+
+/// What the menu's game rows open, in their order.
+const GAME_ROWS: [SlotList; 2] = [SlotList::Save, SlotList::Load];
 
 pub(crate) fn add_pause(app: &mut App) {
     app.add_plugins((DialogPlugin, PauseMenuPlugin))
@@ -30,7 +36,10 @@ pub(crate) fn add_pause(app: &mut App) {
                 .run_if(state_exists::<MatchPhase>)
                 .run_if(settings_closed()),
         )
-        .add_systems(OnEnter(MatchPhase::PauseMenu), spawn_menu)
+        .add_systems(
+            OnEnter(MatchPhase::PauseMenu),
+            saves_on_offer.pipe(spawn_menu),
+        )
         .configure_sets(
             Update,
             DialogSystems::Keys.run_if(settings_closed_at_frame_start),
@@ -81,12 +90,16 @@ fn open_pause(
     }
 }
 
-fn spawn_menu(mut commands: Commands) {
+fn spawn_menu(In(offer): In<SaveOffer>, mut commands: Commands) {
+    let game_rows = GAME_ROWS.map(|list| DialogRow {
+        enabled: offer.enables(list),
+        ..DialogRow::new(list.label())
+    });
     let menu = PauseMenu::spawn(
         &mut commands,
         PauseTexts {
             title: text::PAUSE_TITLE.into(),
-            hint: String::new(),
+            hint: offer.hint,
             resume: text::PAUSE_RESUME.into(),
             settings: text::PAUSE_SETTINGS.into(),
             quit: text::PAUSE_QUIT.into(),
@@ -94,7 +107,7 @@ fn spawn_menu(mut commands: Commands) {
             cancel: text::PAUSE_CANCEL.into(),
             confirm_quit: text::PAUSE_QUIT.into(),
         },
-        vec![],
+        game_rows.into(),
         None,
     );
     commands
@@ -119,6 +132,7 @@ fn act_on_pause(
     menus: Query<(), With<PauseMenu>>,
     mut next: ResMut<NextState<MatchPhase>>,
     mut exits: MessageWriter<AppExit>,
+    mut commands: Commands,
 ) {
     for action in actions.read().filter(|action| menus.contains(action.menu)) {
         match action.action {
@@ -127,7 +141,9 @@ fn act_on_pause(
             PauseAction::Quit => {
                 exits.write(AppExit::Success);
             }
-            PauseAction::GameRow(_) => {}
+            PauseAction::GameRow(row) => {
+                commands.run_system_cached_with(open_slot_window, GAME_ROWS[row]);
+            }
         }
     }
 }

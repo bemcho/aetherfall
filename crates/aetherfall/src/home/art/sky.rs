@@ -780,6 +780,7 @@ mod tests {
             layout::{Place, builtin_table, table_orbit},
         },
         tests::{FRAME, Scratch, key, launch_app_with, tap},
+        ui_theme::fixtures::light_settings,
     };
 
     fn assert_sky(app: &mut App, enabled: bool) {
@@ -1015,7 +1016,7 @@ mod tests {
         tap(&mut app, KeyCode::F6);
         assert_sky(&mut app, true);
 
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         tap(&mut app, KeyCode::Enter);
         assert!(app.world().contains_resource::<SettingsOpen>());
         tap(&mut app, KeyCode::F6);
@@ -1702,11 +1703,13 @@ mod tests {
             assert_eq!(drift_phases(app.world_mut()), held);
         };
 
-        // Settings opens on the frame after Enter selects its Pause row.
+        // Two steps up from a fresh Pause menu light Settings, as `light_settings` does. It opens
+        // on the frame after Enter selects its row.
         for code in [
             KeyCode::Escape,
             KeyCode::F6,
-            KeyCode::ArrowDown,
+            KeyCode::ArrowUp,
+            KeyCode::ArrowUp,
             KeyCode::Enter,
         ] {
             key(&mut app, code, ButtonState::Pressed);

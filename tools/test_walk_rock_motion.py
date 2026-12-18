@@ -109,7 +109,7 @@ captures = "shot:home-reduced-start sleep:2 shot:home-reduced-later" if reduced 
     key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later
 """
 quit = r"""
-    key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2
+    key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2
     sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2
     waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15
 """
@@ -263,7 +263,7 @@ for step in options["-i"].split():
         draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
     show_pause = (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause")
     if show_pause or fault == "paused-reduced":
-        draw.rectangle((405, 305, 875, 350), fill="#e5c064")
+        draw.rectangle((405, 264, 875, 309), fill="#e5c064")
     image.save(shot)
     if name == second:
         if fault == "stale":

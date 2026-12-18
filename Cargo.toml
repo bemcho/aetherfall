@@ -24,14 +24,15 @@ af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
 af_news = { path = "crates/af_news" }
-gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
-gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
+gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
 
 [profile.release]
 lto = "thin"

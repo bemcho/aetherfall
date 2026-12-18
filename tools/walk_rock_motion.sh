@@ -131,7 +131,7 @@ home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
 reduced='shot:home-reduced-start sleep:2 shot:home-reduced-later'
-quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 check_frames() {
@@ -148,7 +148,9 @@ from check_rock_preview import brass_pixels, decode_png
 # Score the left plume's core. The full projected card extends to x=644,
 # but pedestrians behind it can move from x=625 even with Reduce Motion on.
 plumes = ((597, 104, 622, 188), (861, 104, 933, 188))
-resume_fill = (530, 312, 750, 343)
+# The Pause menu's first row: y 267-311 in the middle of the window, under the hint on its two
+# rows that are off here.
+resume_fill = (530, 271, 750, 302)
 min_visible_pixels = 16
 
 
