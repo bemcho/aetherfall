@@ -51,9 +51,11 @@ use crate::{
 const SOURCE: &str = "city";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
-/// How long the view may wait for the new city, from the moment it asks for it (and again after
-/// a part went missing) until the city shows. Then the city fails, one line is logged, and the
-/// Home loading cover lifts over the old city. The cover itself holds on for the city until then.
+/// How long the view may wait for the new city before it fails, one line is logged, and the Home
+/// loading cover lifts over the old city. The cover itself holds on for the city until then. The
+/// wait clock runs while the city is awaited and starts again from zero only when the city shows:
+/// a part lost in `Streaming` or `Warming` does not reset it, and neither does a trip to battle or
+/// F3 away and back (the time away is not counted).
 /// This is an estimate: nothing has measured the real city's check, load and shader warm-up on a
 /// cold start (todo B126). The Home cover's own limit is 10 s.
 const WAIT_LIMIT_S: f32 = 60.0;
@@ -125,7 +127,7 @@ impl Phase {
 }
 
 #[derive(Resource)]
-pub(in crate::home) struct NewCity {
+pub(crate) struct NewCity {
     folder: Result<PathBuf, CityProblem>,
     phase: Phase,
     parts: Vec<Part>,
@@ -143,6 +145,22 @@ struct Progress {
     /// The view is one that shows the new city.
     wanted: bool,
     delta_s: f32,
+}
+
+#[cfg(test)]
+impl NewCity {
+    /// For the loading cover's tests in `scene`: a city the Rock City view waits for.
+    pub(crate) fn awaiting() -> Self {
+        Self::new(Err(CityProblem::NoDataFolder))
+    }
+
+    /// For the same tests: a city that shows, so that nothing is awaited.
+    pub(crate) fn showing() -> Self {
+        Self {
+            phase: Phase::Shown,
+            ..Self::awaiting()
+        }
+    }
 }
 
 impl NewCity {
@@ -270,13 +288,27 @@ pub(in crate::home) fn shows(city: Option<Res<NewCity>>, mode: Option<Res<HomeMo
 /// holds on and its picture is not prepared. A view that does not show the new city waits for
 /// nothing.
 pub(crate) fn awaited(world: &World) -> bool {
-    match (
+    awaited_by(
         world.get_resource::<NewCity>(),
         world.get_resource::<HomeMode>(),
-    ) {
-        (Some(city), Some(mode)) => city.awaited(*mode),
-        _ => false,
+    )
+}
+
+/// `awaited` for a system: the Home loading cover asks it every frame.
+#[derive(SystemParam)]
+pub(crate) struct CityWait<'w> {
+    city: Option<Res<'w, NewCity>>,
+    mode: Option<Res<'w, HomeMode>>,
+}
+
+impl CityWait<'_> {
+    pub(crate) fn awaited(&self) -> bool {
+        awaited_by(self.city.as_deref(), self.mode.as_deref())
     }
+}
+
+fn awaited_by(city: Option<&NewCity>, mode: Option<&HomeMode>) -> bool {
+    matches!((city, mode), (Some(city), Some(mode)) if city.awaited(*mode))
 }
 
 /// Adds the new city to Home. Without a location (the launch did not register one) it does

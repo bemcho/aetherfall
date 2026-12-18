@@ -490,17 +490,27 @@ fn the_return_from_battle_is_covered_until_the_new_city_stands_again() {
         .run_system_cached(return_to_streaming)
         .unwrap();
 
-    for frame in 0..12 {
+    // The first frame of the return decides it: without the reset the phase stays `Shown`, the
+    // old city is hidden over parts that were only just instanced, and no cover is raised.
+    app.update();
+    assert!(
+        !city(&app).shows(),
+        "the return sends the city back through its warm-up"
+    );
+    assert_return_frame_is_covered(&mut app, 0);
+    for frame in 1..12 {
         app.update();
-        assert_no_half_city(&mut app, &format!("return frame {frame}"));
-        if !city(&app).shows() {
-            assert_eq!(
-                covers(&mut app),
-                1,
-                "return frame {frame}: without the cover the old city, or nothing, is in sight"
-            );
-        }
+        assert_return_frame_is_covered(&mut app, frame);
     }
     assert!(city(&app).shows());
     assert_eq!(placed(&mut app).len(), PARTS.len());
+}
+
+fn assert_return_frame_is_covered(app: &mut App, frame: usize) {
+    assert_no_half_city(app, &format!("return frame {frame}"));
+    assert_eq!(
+        covers(app),
+        1,
+        "return frame {frame}: without the cover the old city, or nothing, is in sight"
+    );
 }
