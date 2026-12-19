@@ -2,15 +2,19 @@
 
 The two free courts in the north-west (56 x 40 m, east -337 to -281, south -290 to -250 and -248 to
 -208, 1.6 m over the city root) are only about 21 px apart on screen at the 970 m opening view of
-1280x720, while a name chip is 24 px high and needs 28 px between two anchors. A name that is one
-court off reads as the other court's name, so each chip must cover at least half of its own court's
-screen rows and fewer rows of the other court than of its own.
+1280x720, while a name chip is 25.6 px high and needs 29.6 px between two anchors: one column of two
+names cannot be level with both courts. So Plot 1 stands west of its court and Plot 2 east of its
+court. A name that is one court off reads as the other court's name, so each chip must cover at least
+half of its own court's screen rows and fewer rows of the other court than of its own. The game hides
+a label that comes within ANCHOR_GAP_PX (widgets.rs) of one placed before it, so the two chips must
+keep that gap and a margin.
 
 The model is the layout model of the place names (the camera of the opening: focus (0, 1600, 200),
 970 m, pitch 60 degrees, yaw 0, vertical field of view 45 degrees; a chip stands above its anchor).
 The anchors, with the default clearance applied as the game applies it, are read from
-data/home/city_names.ron, so a changed row is measured, not remembered. The model is good to about
-2 px. Nothing in pwq.json runs the tools/test_*.py files; run it by hand:
+data/home/city_names.ron, so a changed row is measured, not remembered. The model was within 1 px of
+every chip in the picture of verify 0fe93fa7. It needs Pillow (the chip widths are measured with the
+game's font). Nothing in pwq.json runs the tools/test_*.py files; run it by hand:
 python3 -B tools/test_city_plot_rows.py
 """
 
@@ -19,10 +23,17 @@ from pathlib import Path
 import re
 import unittest
 
+from PIL import ImageFont
+
 ROOT = Path(__file__).resolve().parent.parent
 CITY_ROOT_M = 1600.0
 VIEW_PX = (1280, 720)
-CHIP_HEIGHT_PX = 24
+# A chip (widgets.rs `chip_at`): a 13 px line (line height 1.2), CHIP_PADDING 10 x 4, a 1 px border.
+CHIP_TEXT_PX = 13
+CHIP_BORDER_PX = 1
+CHIP_HEIGHT_PX = CHIP_TEXT_PX * 1.2 + 2 * 4 + 2 * CHIP_BORDER_PX
+CHIP_SIDES_PX = 2 * 10 + 2 * CHIP_BORDER_PX
+GAP_MARGIN_PX = 4
 COURT_GROUND_M = 1.6
 COURTS_M = {  # east0, east1, south0, south1
     "places.plot_1": (-337.0, -281.0, -290.0, -250.0),
@@ -97,6 +108,47 @@ RON_OF_E35F9AA = """(
 """
 
 
+# The two Plot rows of 0627707: one column west of the courts. Verify 0fe93fa7 showed Plot 2 only.
+RON_OF_0627707 = """(
+    default_clearance_m: 10.0,
+    names: [
+        (text: "places.plot_1", anchor: Court(east: -366.0, south: -254.0, ground_m: 1.6), clearance_m: Some(0.0)),
+        (text: "places.plot_2", anchor: Court(east: -366.0, south: -198.0, ground_m: 1.6), clearance_m: Some(0.0)),
+    ],
+)
+"""
+
+
+def chip_width_px(text):
+    words = (ROOT / "data/home/text.ron").read_text(encoding="utf-8")
+    label = re.search(rf'"{re.escape(text)}": \(text: "([^"]*)"', words).group(1)
+    font = ImageFont.truetype(str(ROOT / "assets/fonts/Inter-Medium.ttf"), CHIP_TEXT_PX)
+    return font.getlength(label) + CHIP_SIDES_PX
+
+
+def chip_box_px(project, ron_text, text):
+    """x0, y0, x1, y1 of the chip of `text`, centred over its anchor."""
+    anchor = plot_anchors_m(ron_text)[text]
+    centre = project(*anchor)[0]
+    half = chip_width_px(text) / 2
+    top, bottom = chip_rows_px(project, anchor)
+    return centre - half, top, centre + half, bottom
+
+
+def plot_chip_gap_px(project, ron_text):
+    """The larger of the two axis gaps between the Plot chips, which is what keeps them apart."""
+    first = chip_box_px(project, ron_text, "places.plot_1")
+    second = chip_box_px(project, ron_text, "places.plot_2")
+    return max(
+        second[0] - first[2], first[0] - second[2], second[1] - first[3], first[1] - second[3]
+    )
+
+
+def game_anchor_gap_px():
+    widgets = (ROOT / "crates/aetherfall/src/widgets.rs").read_text(encoding="utf-8")
+    return float(re.search(r"const ANCHOR_GAP_PX: f32 = ([\d.]+);", widgets).group(1))
+
+
 def chip_rows_px(project, anchor):
     """The chip stands above its anchor, as `project_anchors` places it."""
     anchor_y = project(*anchor)[1]
@@ -158,17 +210,24 @@ class PlotNamesAreLevelWithTheirCourts(unittest.TestCase):
             self.assertIn("clearance_m: Some(0.0)", row)
 
     def test_the_plot_chips_stand_on_the_rows_the_header_of_the_data_file_names(self):
-        # Header of city_names.ron: chip rows 50-74 (Plot 1) and 79-103 (Plot 2), to the pixel.
+        # Header of city_names.ron: chip rows 48-74 (Plot 1) and 77-103 (Plot 2), to the pixel.
         anchors = plot_anchors_m(current_ron())
-        for text, (top, bottom) in (("places.plot_1", (50, 74)), ("places.plot_2", (79, 103))):
+        for text, (top, bottom) in (("places.plot_1", (48, 74)), ("places.plot_2", (77, 103))):
             chip = chip_rows_px(self.project, anchors[text])
             self.assertEqual((top, bottom), (round(chip[0]), round(chip[1])), text)
 
-    def test_the_two_plot_chips_do_not_touch_each_other(self):
-        anchors = plot_anchors_m(current_ron())
-        first = chip_rows_px(self.project, anchors["places.plot_1"])
-        second = chip_rows_px(self.project, anchors["places.plot_2"])
-        self.assertGreaterEqual(second[0] - first[1], 3, f"{first} {second}")
+    def test_the_model_reproduces_the_chip_measured_in_the_failed_picture(self):
+        # Verify 0fe93fa7: Plot 2's chip, border included, x 339-396, rows 77-102.
+        box = chip_box_px(self.project, RON_OF_0627707, "places.plot_2")
+        for modelled, measured in zip(box, (339, 77, 396, 102)):
+            self.assertAlmostEqual(modelled, measured, delta=1.0, msg=str(box))
+
+    def test_the_two_plot_chips_keep_the_games_gap_and_a_margin(self):
+        gap = plot_chip_gap_px(self.project, current_ron())
+        self.assertGreaterEqual(gap, game_anchor_gap_px() + GAP_MARGIN_PX)
+
+    def test_the_gap_check_fails_with_the_rows_of_0627707_that_hid_plot_1(self):
+        self.assertLess(plot_chip_gap_px(self.project, RON_OF_0627707), game_anchor_gap_px())
 
     def test_the_check_fails_with_the_rows_of_e35f9aa(self):
         problems = levelness_problems(self.project, RON_OF_E35F9AA)
@@ -180,7 +239,7 @@ class PlotNamesAreLevelWithTheirCourts(unittest.TestCase):
         anchors = plot_anchors_m(without_clearance)
         self.assertEqual(CITY_ROOT_M + COURT_GROUND_M + 10.0, anchors["places.plot_1"][1])
         chip = chip_rows_px(self.project, anchors["places.plot_2"])
-        self.assertNotEqual(79, round(chip[0]), "the default lifts Plot 2 off the rows the header names")
+        self.assertNotEqual(77, round(chip[0]), "the default lifts Plot 2 off the rows the header names")
 
 
 if __name__ == "__main__":

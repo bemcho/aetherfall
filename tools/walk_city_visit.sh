@@ -53,8 +53,8 @@
 # fill. The blobs that are no chip: the key hint (a four-line chip about 298 x 75 px, wider than a
 # chip; the batch 5 two-line one was 490x41), the news chip's lower edge (270x9) and the rim of the
 # old Library button (62x4). So a chip blob is 44 to 130 px wide and 20 to 30 px high. The model of
-# reports/city-names-2-fix-2-layout.py puts all thirteen names on screen, each of them 52 to 114 px
-# wide and 24 high, in the Rock City view and in F3 with and without a news digest.
+# reports/city-names-2-fix-5-layout.py puts all thirteen names on screen at the opening view, each of
+# them 55 to 116 px wide and 26 high with its border (the fill inside is 2 px less each way).
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
