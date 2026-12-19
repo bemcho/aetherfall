@@ -14,7 +14,7 @@ The model is the layout model of the place names (the camera of the opening: foc
 The anchors, with the default clearance applied as the game applies it, are read from
 data/home/city_names.ron, so a changed row is measured, not remembered. The model was within 1 px of
 every chip in the picture of verify 0fe93fa7. It needs Pillow (the chip widths are measured with the
-game's font). Nothing in pwq.json runs the tools/test_*.py files; run it by hand:
+game's font). The pwq gate runs it through tools/run_tool_tests.sh; by hand:
 python3 -B tools/test_city_plot_rows.py
 """
 
