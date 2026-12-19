@@ -43,7 +43,7 @@ begin() {
   mkdir -p "$bin" "$tree/tools" "$playtest" "${walk%/*}" "$derivatives" "$stock"
   : > "$tree/tools/summarize_soldier_probe.py"
   touch "$derivatives/probe-80000.glb" "$derivatives/probe-6000.glb" "$stock/soldier_rigged.glb"
-  for cmd in mkdir mktemp cp cat sleep; do ln -s "$(command -v "$cmd")" "$bin/$cmd"; done
+  for cmd in mkdir mktemp cp cat sleep dirname; do ln -s "$(command -v "$cmd")" "$bin/$cmd"; done
   envs=(PATH="$bin" HOME="$fixture" PWQ_TREE="$tree" DF_FACTORY="$df" FIXTURE="$fixture"
     ROADSIDE_WALK_OUT="$fixture/foreign-output")
 
@@ -98,11 +98,14 @@ if [[ ${REAL_SUMMARY:-} == yes ]]; then
     if [[ $option == f ]]; then frames=yes; fi
   done
   shift "$((OPTIND - 1))"
-  [[ $frames == yes && $# == 8 && $3 == --settings && $4 == "$out/settings-run.txt" &&
-    $7 == --soldier-probe ]] || exit 99
+  [[ $frames == yes && $# == 13 &&
+    $1 == --no-frame-rate && $2 == --reduce-motion && $3 == --no-edge-pan &&
+    $4 == --short-splash && $5 == --no-sky-flashes && $6 == --no-sound &&
+    $7 == --skip-menu && $8 == --settings && $9 == "$out/settings-run.txt" &&
+    ${10} == --gpu-quality && ${11} == 2 && ${12} == --soldier-probe ]] || exit 99
   IFS=' ' read -r -a variants <<< "${EVIDENCE_CASES:-complete}"
   order=${tag#*-o}
-  python3 -B - "$out" "$AETHERFALL_SOLDIER_PROBE_TRACE" "$8" "${variants[${order%%-*}]:-complete}" <<'PY' || exit 99
+  python3 -B - "$out" "$AETHERFALL_SOLDIER_PROBE_TRACE" "${13}" "${variants[${order%%-*}]:-complete}" <<'PY' || exit 99
 import os
 from pathlib import Path
 import sys
