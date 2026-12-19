@@ -11,8 +11,10 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 CITY_SHOTS = (
-    "city-opening", "city-opening-names-off", "city-222m", "city-40m", "city-2400m",
-    "city-2400m-districts-off", "city-orbit",
+    "city-opening", "city-opening-names-off", "city-opening-dawn", "city-opening-night",
+    "city-opening-original-again", "city-222m", "city-222m-dawn", "city-222m-night",
+    "city-222m-original-again", "city-40m", "city-40m-dawn", "city-2400m",
+    "city-2400m-districts-off", "city-orbit", "city-orbit-dawn",
 )
 PREVIEW_SHOTS = (
     "city-preview", "city-preview-222m", "city-preview-40m", "city-preview-2400m",
@@ -71,6 +73,28 @@ def emit(message, level="INFO"):
     newer(log, 1)
 
 
+# A city picture is one flat colour per F4 light (Original, Dawn, Night), a different one each, so
+# the pictures of two lights differ by far more than 5 on the mean. A light that did not take
+# leaves the picture of the light before it.
+LIGHT_FILL = {"original": (0, 0, 0), "dawn": (90, 40, 20), "night": (10, 20, 60)}
+LIGHT_BEFORE = {"dawn": "original", "night": "dawn"}
+STUCK_LIGHT_SHOT = {"dawn-stuck": "city-opening-dawn", "night-stuck": "city-222m-night"}
+
+
+def light_fill(name):
+    light = "dawn" if name.endswith("-dawn") else "night" if name.endswith("-night") else "original"
+    if name == STUCK_LIGHT_SHOT.get(mode):
+        light = LIGHT_BEFORE[light]
+    if mode == "dawn-stays" and name.endswith("-original-again"):
+        light = "dawn"
+    return LIGHT_FILL[light]
+
+
+# A picture of the original light taken again: a patch of this many levels over this share of the
+# picture is a mean difference of level * share / 3 for a patch on one channel.
+RESTORE_PATCH = {"restore-noise": (10, 1 / 4), "restore-drift": (20, 1 / 2)}
+
+
 # A preview picture is one flat colour per view (about 17 on the mean difference between two
 # views). A stuck wheel or drag leaves the view, and so the colour, of the picture before.
 STUCK_PREVIEW_SHOT = {"wheel-dead": "city-preview-222m", "orbit-dead": "city-preview-orbit"}
@@ -84,27 +108,53 @@ def view_colour(name):
     return (50 * view_number % 256, 60, 90)
 
 
+CHIP_FILL = (33, 42, 52)
+
+
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
-    fill = view_colour(name) if is_preview else (0, 0, 0)
+    fill = view_colour(name) if is_preview else light_fill(name)
+    if mode == "sky-moved" and name == "city-2400m-districts-off":
+        fill = (fill[0] + 60, fill[1], fill[2])
     with Image.new("RGB", size, fill) as frame:
+        if name.endswith("-original-again") and mode in RESTORE_PATCH:
+            level, share = RESTORE_PATCH[mode]
+            frame.paste((level, 0, 0), (0, 0, int(size[0] * share * 2), size[1] // 2))
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
-        # The district blocks: flat grey, 60,000 pixels. F2 takes them away.
+        # The district blocks: flat grey, 60,000 pixels, or the colour the fog gives them. F2 takes
+        # them away.
+        block = (120, 100, 90) if mode == "fogged-blocks" else (51, 51, 51)
         blocks_shown = {
             "city-2400m": mode != "no-blocks",
             "city-2400m-districts-off": mode == "districts-stay",
         }
         if blocks_shown.get(name):
-            frame.paste((51, 51, 51), (100, 100, 400, 300))
-        # The name chips: the theme's chip fill, 10,000 pixels under the key hint. L takes them away.
-        chips_shown = {
-            "city-opening": mode != "no-names",
-            "city-opening-names-off": mode == "names-stay",
-        }
-        if chips_shown.get(name):
-            frame.paste((33, 42, 52), (500, 300, 600, 400))
+            frame.paste(block, (100, 100, 400, 300))
+        # The name chips: the theme's chip fill, 76x24 px each in a grid, thirteen of them, in every
+        # picture of the opening view but the one with L pressed, which takes them away. "The
+        # Roots", a district label that L leaves, and the things that are not name chips but have
+        # the chip fill in the real pictures (the key hint, the lower edge of the news chip, the
+        # rim of the old Library button) stand in all of the opening pictures.
+        # F3's picture (city-preview) has no L-off twin: it holds the names and The Roots as well.
+        if name.startswith("city-opening") or name == "city-preview":
+            for box in ((61, 624, 143, 648), (17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
+                frame.paste(CHIP_FILL, box)
+            names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0,
+                           "fourteen-names": 14}.get(mode, 13)
+            if name == "city-preview":
+                names_shown = {"preview-no-names": 0, "preview-twelve-names": 12,
+                               "preview-fourteen-names": 14}.get(mode, 13)
+            if name == "city-opening-names-off":
+                names_shown = 13 if mode == "names-stay" else 0
+            for slot in range(names_shown):
+                left, top = 20 + slot % 7 * 170, 100 + slot // 7 * 80
+                frame.paste(CHIP_FILL, (left, top, left + 76, top + 24))
+            # One slab of the fill, 500x200 px, in place of the names: its 100,000 pixels would pass
+            # a count of pixels, and it is no chip.
+            if mode == "one-slab" and name != "city-opening-names-off":
+                frame.paste(CHIP_FILL, (500, 300, 1000, 500))
         frame.save(path)
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
@@ -223,14 +273,24 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "at:640:360", "sleep:1", "shot:city-opening",
                 "key:L:0.2", "sleep:1", "shot:city-opening-names-off",
                 "key:L:0.2", "sleep:1",
+                "key:F4:0.2", "sleep:1", "shot:city-opening-dawn",
+                "key:F4:0.2", "sleep:1", "shot:city-opening-night",
+                "key:F4:0.2", "sleep:1", "shot:city-opening-original-again",
                 "scroll:7", "sleep:1", "shot:city-222m",
+                "key:F4:0.2", "sleep:1", "shot:city-222m-dawn",
+                "key:F4:0.2", "sleep:1", "shot:city-222m-night",
+                "key:F4:0.2", "sleep:1", "shot:city-222m-original-again",
                 "at:345:220", "drag:2:295:140:0.5", "at:640:360", "sleep:1",
                 "scroll:9", "sleep:1", "shot:city-40m",
+                "key:F4:0.2", "sleep:1", "shot:city-40m-dawn",
+                "key:F4:0.2", "sleep:1",
+                "key:F4:0.2", "sleep:1",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
                 "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-off",
                 "key:F2:0.2", "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
+                "key:F4:0.2", "sleep:1", "shot:city-orbit-dawn",
             ],
         )
 
@@ -277,6 +337,37 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("The view did not change from", run.stderr)
                 self.assertRegex(run.stderr, rf" to .*-{stuck}\.png: mean difference")
+
+    def test_f4_is_pressed_three_times_between_original_lights_and_once_for_dawn_alone(self):
+        run = self.run_walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        city, _ = self.outputs("city-visit")
+        steps = json.loads((city / "fake-adapter.json").read_text())["steps"]
+        # Between two Original pictures F4 is pressed a multiple of three times (Original, Dawn,
+        # Night), so the walk's later pictures are taken under the light the first ones were.
+        presses = 0
+        for step in steps:
+            if step == "key:F4:0.2":
+                presses += 1
+            elif step.startswith("shot:") and step.endswith(("-original-again", "40m", "2400m", "orbit")):
+                self.assertEqual(presses % 3, 0, step)
+            elif step in ("shot:city-40m-dawn", "shot:city-orbit-dawn"):
+                self.assertEqual(presses % 3, 1, step)
+
+    def test_fails_unless_each_f4_light_changed_the_picture(self):
+        for mode, before, after in (
+            ("dawn-stuck", "city-opening", "city-opening-dawn"),
+            ("night-stuck", "city-222m-dawn", "city-222m-night"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("F4 did not change the light from", run.stderr)
+                self.assertRegex(
+                    run.stderr, rf"-{before}\.png to .*-{after}\.png: mean difference"
+                )
 
     def test_fails_when_the_cover_expired_or_lifted_before_the_city_was_shown(self):
         for mode, diagnostic in (
@@ -325,8 +416,9 @@ class NewRockCityWalkTest(unittest.TestCase):
 
     def test_fails_unless_f2_took_the_district_blocks_away(self):
         for mode, diagnostic in (
-            ("no-blocks", "The district blocks are not in the 2,400 m picture"),
+            ("no-blocks", "F2 did not take the district blocks away"),
             ("districts-stay", "F2 did not take the district blocks away"),
+            ("sky-moved", "F2 changed more than the district blocks"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -335,10 +427,39 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
 
-    def test_fails_unless_l_took_the_place_names_away(self):
-        for mode, diagnostic in (
-            ("no-names", "The place names are not in the opening picture"),
-            ("names-stay", "L did not take the place names away"),
+    def test_f2_check_does_not_depend_on_the_colour_of_the_blocks(self):
+        # The sunset fog turns the blocks' flat grey (51) into another colour.
+        run = self.run_walk("fogged-blocks")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_fails_unless_f4_gave_the_original_light_back(self):
+        for mode, passes in (
+            ("restore-noise", True),
+            ("restore-drift", False),
+            ("dawn-stays", False),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                if passes:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                else:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("F4 did not give the original light back from", run.stderr)
+                    self.assertRegex(run.stderr, r"-city-(opening|222m)\.png to .*-original-again\.png")
+
+    def test_fails_unless_exactly_the_thirteen_place_names_stand_and_l_took_them_away(self):
+        diagnostic = "The place names are not exactly the 13 there should be"
+        # The opening picture holds the names and the district label "The Roots" (14 chips), the
+        # one with L pressed "The Roots" alone (1): the counts are chips in each, and what is
+        # expected of each.
+        for mode, counts in (
+            ("no-names", r"1 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
+            ("twelve-names", r"13 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
+            ("fourteen-names", r"15 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
+            ("names-stay", r"14 chips in .*-city-opening\.png \(expected 14\), 14 in .*-city-opening-names-off\.png"),
+            ("one-slab", r"1 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -346,6 +467,24 @@ class NewRockCityWalkTest(unittest.TestCase):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
+                self.assertRegex(run.stderr, counts)
+
+    def test_f3_fails_unless_exactly_the_thirteen_place_names_and_the_district_label_stand(self):
+        diagnostic = "F3 does not show exactly the 13 place names and the district label"
+        for mode, count in (
+            ("preview-no-names", 1),
+            ("preview-twelve-names", 13),
+            ("preview-fourteen-names", 15),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+                self.assertRegex(
+                    run.stderr, rf"{count} chips in .*-city-preview\.png, expected 14"
+                )
 
     def test_refuses_to_run_without_the_city_or_outside_the_queue(self):
         run = self.run_walk(AETHERFALL_CITY_WALK_DIR=str(self.city / "not-there"))

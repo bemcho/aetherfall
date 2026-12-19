@@ -40,7 +40,7 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
-use self::files::{CityPart, CityProblem};
+use self::files::{Bounds, CityPart, CityProblem};
 pub(in crate::home) use self::hide::OldCity;
 use crate::{
     AppState,
@@ -110,8 +110,10 @@ enum Phase {
 
 /// One module of the city, ready to place.
 struct Part {
+    id: String,
     path: &'static str,
     translation: Vec3,
+    bounds: Bounds,
 }
 
 impl Phase {
@@ -174,6 +176,14 @@ impl NewCity {
         }
     }
 
+    /// The box of the module `id`, as the checked placement gives it.
+    fn bounds_of(&self, id: &str) -> Option<Bounds> {
+        self.parts
+            .iter()
+            .find(|part| part.id == id)
+            .map(|part| part.bounds)
+    }
+
     /// The new city is complete and the old one is hidden. `Shown` is left in the very frame a
     /// part goes missing, before anything is drawn.
     fn shows(&self) -> bool {
@@ -222,8 +232,10 @@ impl NewCity {
                 models.estimate(path, part.bytes);
                 models.pin(path);
                 Part {
+                    id: part.id,
                     path,
                     translation: part.translation,
+                    bounds: part.bounds,
                 }
             })
             .collect();

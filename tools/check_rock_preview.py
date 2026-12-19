@@ -39,6 +39,7 @@ MAX_HOME_RESTORED = 5.0
 MIN_VISTA_CHANGE = 15.0
 MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
+MIN_BRASS_GREEN_OVER_BLUE = 60  # See `brass_pixels`.
 
 
 def decode_png(path):
@@ -77,9 +78,13 @@ def table_coverage(frame, region=TABLE, minimum=55):
 
 def brass_pixels(image, region):
     # The preview uses the brass accent for the fill and slate for the track.
+    # Green over blue sets brass apart from the Table's sand under the warm Rock City sun.
+    # Measured in the closed and open Resume face of verify 0fe93fa7: sand about
+    # (186, 153, 118), green - blue 35 (99th percentile 38); brass about (213, 168, 71),
+    # green - blue 94 (at least 89). The theme's brass stops give 84 or more.
     channels = [channel.tobytes() for channel in image.crop(region).split()]
     return sum(
-        red >= 120 and red - green >= 20 and green - blue >= 25
+        red >= 120 and red - green >= 20 and green - blue >= MIN_BRASS_GREEN_OVER_BLUE
         for red, green, blue in zip(*channels, strict=True)
     )
 

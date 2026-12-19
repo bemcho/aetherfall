@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 
 use bevy::time::TimeUpdateStrategy;
 
+use super::hide::OldCity;
 use super::{
     files::fixtures::{PARTS, write_city},
     *,
 };
 use crate::{
-    home::{input::ShelfTool, layout::builtin_table, text::HomeText},
+    home::{input::ShelfTool, layout::builtin_table, tests::run, text::HomeText},
     tests::{Scratch, launch_app_with, tap},
+    widgets::WorldAnchor,
 };
 
 const ROOT_HEIGHT_M: f32 = 1_600.0;
@@ -150,12 +152,6 @@ fn placed(app: &mut App) -> Vec<(usize, Entity, Vec3)> {
         .collect();
     placed.sort_by_key(|(number, ..)| *number);
     placed
-}
-
-fn run(app: &mut App, frames: usize) {
-    for _ in 0..frames {
-        app.update();
-    }
 }
 
 #[test]
@@ -351,6 +347,56 @@ fn a_key_on_the_town_does_nothing_in_a_rock_city_launch_while_the_new_city_shows
              (new city shown: {new_city_shown})"
         );
     }
+}
+
+/// The old base's labels that `widgets::project_anchors` would place, with where each stands.
+fn old_label_anchors(app: &mut App) -> Vec<(Entity, Vec3)> {
+    let world = app.world_mut();
+    let mut anchors: Vec<_> = world
+        .query_filtered::<(Entity, &WorldAnchor), With<OldCity>>()
+        .iter(world)
+        .map(|(label, anchor)| (label, anchor.0))
+        .collect();
+    anchors.sort_by_key(|(label, _)| *label);
+    anchors
+}
+
+/// The wiring of `hide::add` in the real `city::add`, over the real F3 round trip from live Home.
+/// `hide.rs`'s own tests run `hide::add` with a made-up condition.
+#[test]
+fn the_old_labels_leave_the_label_layout_while_f3_shows_the_new_city_and_come_back_with_f3() {
+    let scratch = Scratch::new("city-old-labels");
+    let save = scratch.0.join("home-save.ron");
+    let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
+    let mut app = launch_app_with(&scratch, &flags, |app| {
+        app.insert_resource(CityLocation(Err(CityProblem::NoDataFolder)));
+    });
+    run(&mut app, 2);
+    let live_home = old_label_anchors(&mut app);
+    assert!(
+        !live_home.is_empty(),
+        "live Home has the old base's labels, each with its anchor"
+    );
+
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Preview);
+    app.world_mut().resource_mut::<NewCity>().phase = Phase::Shown;
+    run(&mut app, 3);
+    assert!(app.world_mut().run_system_cached(shows).unwrap());
+    assert!(
+        old_label_anchors(&mut app).is_empty(),
+        "without `hide::add` in `city::add` the hidden old labels keep their anchors, and \
+         `project_anchors` gives them room that a place name then cannot have"
+    );
+
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Live);
+    run(&mut app, 2);
+    assert_eq!(
+        old_label_anchors(&mut app),
+        live_home,
+        "live Home must have the same labels at the same points after the trip"
+    );
 }
 
 #[test]

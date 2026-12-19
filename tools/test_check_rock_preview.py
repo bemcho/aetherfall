@@ -7,7 +7,9 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from check_rock_preview import MIN_BRASS_GAIN, SIZE, SKY, brass_pixels, check_walk
+from check_rock_preview import (
+    MIN_BRASS_GAIN, PAUSE_RESUME_FACE, SIZE, SKY, brass_pixels, check_walk,
+)
 
 
 # Fixture geometry comes from the ordinary walk captures.
@@ -16,6 +18,8 @@ BENCH_TRACK_TOP, BENCH_TRACK_BOTTOM = 212, 220
 BENCH_CAPTION_TOP = 195
 CARD_FILL = (39, 48, 59)
 BRASS = (200, 155, 60)
+# The Table's sand under the warm Rock City sun, where the closed Resume face would be.
+SUNLIT_SAND = (185, 150, 115)
 PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
 
@@ -176,6 +180,34 @@ class RockPreviewPixelTests(unittest.TestCase):
             "home-pause -> home-pause-later", "Escape restores Home (home-start -> home-resumed)",
         ):
             self.assertIn(label, report)
+
+    def paint_resume_face(self, colour, *shots):
+        left, top, right, bottom = PAUSE_RESUME_FACE
+        for shot in shots:
+            with Image.open(shot_path(self.frames, shot)) as frame:
+                ImageDraw.Draw(frame).rectangle((left, top, right - 1, bottom - 1), fill=colour)
+                frame.save(shot_path(self.frames, shot))
+
+    def test_sand_under_the_closed_menu_is_not_an_open_pause(self):
+        closed = [
+            path.stem.removeprefix("rock-preview-") for path in self.frames.glob("*.png")
+            if not path.stem.startswith("rock-preview-home-pause")
+        ]
+        self.paint_resume_face(SUNLIT_SAND, *closed)
+        report = "\n".join(check_walk(self.frames))
+        self.assertIn("(home-start-later -> home-pause): 0 -> 7840 Resume-face brass pixels", report)
+
+    def test_rejects_a_sand_coloured_face_where_resume_should_be(self):
+        self.paint_resume_face(SUNLIT_SAND, "home-pause", "home-pause-later")
+        with self.assertRaisesRegex(ValueError, "Escape opens Pause .* 0 -> 0 Resume-face"):
+            check_walk(self.frames)
+
+    def test_counts_every_shade_of_the_brass_face_and_fill(self):
+        # The accent, the top and bottom stops of the Brass rest face, and the face's median
+        # in verify 0fe93fa7.
+        for colour in (BRASS, (230, 194, 102), (169, 127, 43), (213, 168, 71)):
+            with self.subTest(colour=colour):
+                self.assertEqual(brass_pixels(Image.new("RGB", (4, 4), colour), (0, 0, 4, 4)), 16)
 
     def test_rejects_scrim_without_pause_overlay(self):
         with Image.open(shot_path(self.frames, "home-start")) as home:
