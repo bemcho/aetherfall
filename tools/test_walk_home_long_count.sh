@@ -23,6 +23,7 @@ printf 'fixture hashes\n' > "$PWQ_TREE/$fixture.hashes"
 
 printf '%s\n' -t home-long-count -c "$PWQ_TREE" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Home ready' -f -i 'waitlog:Home\sreplay\sdone\s2400:90 sleep:1 shot:tender_open key:Escape:0.1 sleep:1 shot:day10_dusk' -s '0.5 1' -T 75 -- \
+    --no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --no-sky \
     --home-replay "$fixture.log" --speed 16 > "$scratch/expected-args"
 
 cat > "$runner" <<'SH'

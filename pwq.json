@@ -4,7 +4,7 @@
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
     "test": {"run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
-    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
+    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},
     "build": {
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless", "cargo build --profile playtest -p af_news --bin af-news"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless", "target/playtest/af-news"]

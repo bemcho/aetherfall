@@ -784,14 +784,44 @@ mod tests {
             .query::<&MeshMaterial3d<SkyMaterial>>()
             .iter(world)
             .count();
-        let prepasses = world.query::<&SkyDepthPrepass>().iter(world).count();
+        let sky_prepasses = world.query::<&SkyDepthPrepass>().iter(world).count();
         assert_eq!(roots, usize::from(enabled));
         assert_eq!(layers, if enabled { 9 } else { 0 });
         assert_eq!(world.resource::<Assets<SkyMaterial>>().len(), layers);
+        if !enabled {
+            assert_eq!(sky_prepasses, 0);
+            return;
+        }
+        let cameras: Vec<Entity> = world
+            .query_filtered::<(&Camera, &Projection, Entity), With<Camera3d>>()
+            .iter(world)
+            .filter(|(camera, projection, _)| {
+                camera.is_active && matches!(**projection, Projection::Perspective(_))
+            })
+            .map(|(_, _, entity)| entity)
+            .collect();
+        let [camera] = cameras.as_slice() else {
+            panic!(
+                "expected one active perspective camera, found {}",
+                cameras.len()
+            );
+        };
+        let camera = world.entity(*camera);
+        let has_depth = camera.contains::<DepthPrepass>();
+        let has_sky_depth = camera.contains::<SkyDepthPrepass>();
+        let has_ssao = camera.contains::<ScreenSpaceAmbientOcclusion>();
+        // The Rock City look's SSAO brings its own depth prepass; a bare camera relies on the sky.
         assert_eq!(
-            prepasses,
-            usize::from(enabled && DEPTH_PREPASS_TEXTURE_SUPPORTED)
+            has_depth,
+            has_ssao || DEPTH_PREPASS_TEXTURE_SUPPORTED,
+            "the active camera needs a depth prepass while the sky shows"
         );
+        assert_eq!(
+            has_sky_depth,
+            DEPTH_PREPASS_TEXTURE_SUPPORTED && !has_ssao,
+            "the sky owns a prepass only when the camera has none of its own"
+        );
+        assert_eq!(sky_prepasses, usize::from(has_sky_depth));
     }
 
     fn assert_sky_daylight_on_press(app: &mut App, code: KeyCode, expected: f32) {
@@ -874,7 +904,12 @@ mod tests {
             let world = app.world_mut();
             let assets = world.resource::<Assets<Mesh>>();
             assert!(meshes.into_iter().all(|id| assets.get(id).is_none()));
-            assert_eq!(world.query::<&DepthPrepass>().iter(world).count(), 0);
+            assert_eq!(world.query::<&SkyDepthPrepass>().iter(world).count(), 0);
+            assert_eq!(
+                world.query::<&DepthPrepass>().iter(world).count(),
+                1,
+                "the city look keeps its own depth prepass"
+            );
         }
     }
 
