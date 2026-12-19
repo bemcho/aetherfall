@@ -4,7 +4,7 @@
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
     "test": {"run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
-    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
+    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "ls tools/test_*.py | xargs -P 6 -n 1 sh -c 'out=$(PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools -p \"$(basename \"$1\")\" 2>&1) || { printf \"%s\\n\" \"$out\"; echo \"tool tests failed: $1\"; exit 1; }' _ && echo \"tool tests passed: $(ls tools/test_*.py | wc -l) files\""]},
     "build": {
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless", "cargo build --profile playtest -p af_news --bin af-news"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless", "target/playtest/af-news"]
