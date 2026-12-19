@@ -110,17 +110,15 @@ fn hide_district_parts(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use bevy::{
-        camera::visibility::VisibilityPlugin, mesh::skinning::SkinnedMeshInverseBindposes,
-        state::app::StatesPlugin, time::TimeUpdateStrategy,
-    };
+    use bevy::state::app::StatesPlugin;
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
     use crate::{
-        home::{LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE, live_home_app},
+        home::{
+            LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
+            tests::{add_headless_visibility, run, settled, shut_gates},
+        },
         pause::MatchPhase,
         tests::{Scratch, launch_app_with, tap},
     };
@@ -318,29 +316,6 @@ mod tests {
         );
     }
 
-    /// The headless apps carry no render plugins, so a `Mesh3d` brings no `Visibility` unless this
-    /// plugin registers it, as the game does. Without it the blocks have none for F2 to change.
-    fn with_visibility(app: &mut App) {
-        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_plugins(VisibilityPlugin);
-    }
-
-    /// Home after its first frames, with the clock stopped so that only the keys change it.
-    fn settled(mut app: App) -> App {
-        for _ in 0..10 {
-            app.update();
-        }
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        app.update();
-        app
-    }
-
-    fn run(app: &mut App, frames: usize) {
-        for _ in 0..frames {
-            app.update();
-        }
-    }
-
     fn assert_blocks(app: &mut App, shown: bool, when: &str) {
         let blocks = visibilities::<SilhouetteView>(app, false);
         assert_eq!(blocks.len(), 5, "{when}");
@@ -352,7 +327,7 @@ mod tests {
     #[test]
     fn the_choice_survives_the_f3_preview() {
         let scratch = Scratch::new("districts-f3");
-        let mut app = settled(live_home_app(&scratch, with_visibility));
+        let mut app = settled(live_home_app(&scratch, add_headless_visibility));
         assert_blocks(&mut app, true, "live Home starts with the blocks shown");
 
         tap(&mut app, KeyCode::F2);
@@ -377,7 +352,7 @@ mod tests {
     #[test]
     fn the_choice_survives_the_f9_trip_and_works_in_the_rock_city_view() {
         let scratch = Scratch::new("districts-f9");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], with_visibility);
+        let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         run(&mut app, 3);
         assert_blocks(&mut app, true, "--rock-city starts with the blocks shown");
 
@@ -387,23 +362,6 @@ mod tests {
         tap(&mut app, KeyCode::F9);
         run(&mut app, 3);
         assert_blocks(&mut app, false, "after the trip into battle and back");
-    }
-
-    /// The gates of F2 that are shut now, among a dialog, the Pause menu and Settings.
-    fn shut_gates(app: &mut App) -> Vec<&'static str> {
-        let world = app.world_mut();
-        let dialog_open = world.query::<&Dialog>().iter(world).next().is_some();
-        let paused = world
-            .get_resource::<State<MatchPhase>>()
-            .is_some_and(|phase| *phase.get() != MatchPhase::Running);
-        [
-            (dialog_open, "dialog"),
-            (paused, "pause"),
-            (world.contains_resource::<SettingsOpen>(), "settings"),
-        ]
-        .into_iter()
-        .filter_map(|(shut, gate)| shut.then_some(gate))
-        .collect()
     }
 
     /// F2 does nothing while `gates` are the shut ones: each leg names what it proves.
@@ -421,7 +379,11 @@ mod tests {
     #[test]
     fn f2_does_nothing_while_a_dialog_pause_or_settings_is_open() {
         let scratch = Scratch::new("districts-modals");
-        let mut app = settled(launch_app_with(&scratch, &["--rock-city"], with_visibility));
+        let mut app = settled(launch_app_with(
+            &scratch,
+            &["--rock-city"],
+            add_headless_visibility,
+        ));
 
         // Only the dialog gate is shut: no Pause menu, no Settings.
         let dialog = app.world_mut().spawn(Dialog::default()).id();

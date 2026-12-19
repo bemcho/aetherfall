@@ -19,6 +19,7 @@ mod art {
         )
     )]
     mod layout;
+    pub(super) mod look;
     pub(super) mod motion;
     #[cfg(test)]
     #[expect(
@@ -57,7 +58,7 @@ mod steam;
 pub mod text;
 mod views;
 
-pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
+pub(crate) use self::art::glow::TableLight;
 pub(in crate::home) use art::city::OldCity;
 
 mod browser;
@@ -117,11 +118,18 @@ use self::{
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+// Four short lines, none wider than 252 px (Inter Medium 13 px): the hint's box then ends at x 293.
+// At 1280x720 the news chip stands at the top centre from x 404 with a digest, and the Plot names
+// stand between the two, from x 340 (data/home/city_names.ron). tools/test_city_hints.py measures it.
+// `L Names` is on line 1: the F7 and F8 windows cover the lower lines of the hint when open.
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · L Names\nF7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom\nF1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
     "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+// F3's hint is four lines too, none wider than 264 px: its box then ends at x 305, 31 px short of
+// the Plot names. Two long lines of 108 characters hid them, three of 55 left 11 px. `L Names` starts
+// line 1, and F3 says "live Home" because F7 is the Home overview.
+const PREVIEW_TO_HOME: &str = "L Names · F3 Back to live Home · F6 Sky\nF2 Districts · F4 Light · F7 Home · F9 Battle\nF8 Science Bench · Right drag to orbit\nWheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
@@ -307,6 +315,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::surface::add(app);
     art::city::add(app);
     art::city::add_names(app);
+    art::look::add(app);
     steam::add(app);
 }
 

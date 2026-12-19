@@ -20,19 +20,47 @@ use sha2::{Digest, Sha256};
 pub(super) const FOLDER_VARIABLE: &str = "AETHERFALL_CITY_DIR";
 /// The city's folder in the player's data folder.
 const FOLDER_IN_DATA: &str = "city";
-/// Where each part stands, `(east, up, south)` in metres from the city root.
+/// Where each part stands and the box it fills, `(east, up, south)` in metres from the city root.
 const PLACEMENT: &str = "threshold/placement.json";
 /// The register of the frozen release: each part's file, size and SHA-256.
 const REGISTER: &str = "release-51e4bd78/parts.json";
 /// The folder the placement's file names are relative to.
 const PLACEMENT_FOLDER: &str = "threshold";
 
+/// The box of a part in the city's frame: `east, up, south` in metres, up from the city root.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(super) struct Bounds {
+    pub(super) min: [f32; 3],
+    pub(super) max: [f32; 3],
+}
+
+impl Bounds {
+    pub(super) fn middle_east(self) -> f32 {
+        (self.min[0] + self.max[0]) * 0.5
+    }
+
+    pub(super) fn middle_south(self) -> f32 {
+        (self.min[2] + self.max[2]) * 0.5
+    }
+
+    pub(super) fn top(self) -> f32 {
+        self.max[1]
+    }
+
+    pub(super) fn south_face(self) -> f32 {
+        self.max[2]
+    }
+}
+
 /// One part of the city, checked against the register.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CityPart {
+    /// The part's name in the placement (`armillary`).
+    pub(super) id: String,
     /// The full-detail file, relative to the city folder (`modules/detail/island.glb`).
     pub(super) path: String,
     pub(super) translation: Vec3,
+    pub(super) bounds: Bounds,
     pub(super) bytes: u64,
     sha256: String,
 }
@@ -172,6 +200,8 @@ fn read_parts(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
         parts.push(CityPart {
             path: path_in_folder(&entry.detail.file)?,
             translation: Vec3::from(placed.translation),
+            bounds: placed.bounds,
+            id: placed.id,
             bytes: entry.detail.bytes,
             sha256: entry.detail.sha256,
         });
@@ -268,6 +298,7 @@ struct Placement {
 struct PlacedPart {
     id: String,
     translation: [f32; 3],
+    bounds: Bounds,
     detail: FileName,
 }
 
@@ -335,9 +366,7 @@ pub(super) mod fixtures {
             let path = folder.join(super::path_in_folder(file).unwrap());
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, &glb).unwrap();
-            placed.push(format!(
-                r#"{{"id":"{id}","translation":{translation:?},"detail":{{"file":"{file}"}}}}"#
-            ));
+            placed.push(placed_entry(id, file, translation));
             let sha256: String = Sha256::digest(&glb)
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
@@ -349,6 +378,26 @@ pub(super) mod fixtures {
         }
         write_list(folder, PLACEMENT, &placed);
         write_list(folder, REGISTER, &registered);
+    }
+
+    /// The box the made-up part with this translation fills: 10 east, 20 up and 30 south of it.
+    pub(super) fn bounds_at(translation: [f32; 3]) -> Bounds {
+        Bounds {
+            min: translation,
+            max: [
+                translation[0] + 10.0,
+                translation[1] + 20.0,
+                translation[2] + 30.0,
+            ],
+        }
+    }
+
+    /// One part of the made-up placement, as the placement file writes it.
+    pub(super) fn placed_entry(id: &str, file: &str, translation: [f32; 3]) -> String {
+        let Bounds { min, max } = bounds_at(translation);
+        format!(
+            r#"{{"id":"{id}","translation":{translation:?},"bounds":{{"min":{min:?},"max":{max:?}}},"detail":{{"file":"{file}"}}}}"#
+        )
     }
 
     pub(in crate::home) fn write_list(folder: &Path, file: &str, parts: &[String]) {
@@ -398,6 +447,44 @@ mod tests {
             ],
             "without the join of the two lists no part would carry both its place and its file"
         );
+    }
+
+    #[test]
+    fn a_good_city_gives_every_part_its_name_and_its_box() {
+        let scratch = city("city-good-boxes");
+        let parts = check_city(&scratch.0).unwrap();
+        let boxes: Vec<_> = parts
+            .iter()
+            .map(|part| (part.id.as_str(), part.bounds))
+            .collect();
+        let expected: Vec<_> = PARTS
+            .iter()
+            .map(|(id, _, translation)| (*id, bounds_at(*translation)))
+            .collect();
+        assert_eq!(
+            boxes, expected,
+            "without the box in the placement's parse the place names could not stand over a roof"
+        );
+    }
+
+    #[test]
+    fn a_part_without_a_box_is_malformed() {
+        let scratch = city("city-no-box");
+        let placed: Vec<String> = PARTS
+            .iter()
+            .map(|(id, file, t)| {
+                if *id == "tower" {
+                    format!(r#"{{"id":"{id}","translation":{t:?},"detail":{{"file":"{file}"}}}}"#)
+                } else {
+                    placed_entry(id, file, *t)
+                }
+            })
+            .collect();
+        write_list(&scratch.0, placement_file(), &placed);
+        assert!(matches!(
+            problem(&scratch.0),
+            CityProblem::Malformed { file, .. } if file == placement_file()
+        ));
     }
 
     #[test]
@@ -456,14 +543,15 @@ mod tests {
     #[test]
     fn a_placement_that_does_not_match_the_register_is_refused() {
         let scratch = city("city-mismatch");
-        let extra = r#"{"id":"cabin","translation":[1,2,3],"detail":{"file":"../modules/detail/cabin.glb"}}"#;
         let mut placed: Vec<String> = PARTS
             .iter()
-            .map(|(id, file, t)| {
-                format!(r#"{{"id":"{id}","translation":{t:?},"detail":{{"file":"{file}"}}}}"#)
-            })
+            .map(|(id, file, t)| placed_entry(id, file, *t))
             .collect();
-        placed.push(extra.into());
+        placed.push(placed_entry(
+            "cabin",
+            "../modules/detail/cabin.glb",
+            [1.0, 2.0, 3.0],
+        ));
         write_list(&scratch.0, placement_file(), &placed);
         assert_eq!(
             problem(&scratch.0),
@@ -477,9 +565,7 @@ mod tests {
         let scratch = city("city-left-out");
         let placed: Vec<String> = PARTS[..2]
             .iter()
-            .map(|(id, file, t)| {
-                format!(r#"{{"id":"{id}","translation":{t:?},"detail":{{"file":"{file}"}}}}"#)
-            })
+            .map(|(id, file, t)| placed_entry(id, file, *t))
             .collect();
         write_list(&scratch.0, placement_file(), &placed);
         assert_eq!(
@@ -501,7 +587,7 @@ mod tests {
                 } else {
                     *file
                 };
-                format!(r#"{{"id":"{id}","translation":{t:?},"detail":{{"file":"{file}"}}}}"#)
+                placed_entry(id, file, *t)
             })
             .collect();
         write_list(&scratch.0, placement_file(), &placed);

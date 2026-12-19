@@ -33,6 +33,15 @@ const MODIFIERS: [KeyCode; 8] = [
 ];
 const DAWN_ELEVATION: f32 = 12.0_f32.to_radians();
 const DAWN_TINT: Color = Color::srgb(1.0, 0.78, 0.55);
+/// The Rock City view's own Original sun, for the master painting's key light (`rock-city.png`): a
+/// low, warm, gold sun, where live Home's spawned sun is high (54 degrees) and white. 30 degrees
+/// keeps the roofs lit (a horizontal roof gets sin 30 = half the sun's light, against 0.81 before)
+/// while the walls that face the sun and the long shadows carry the lit and shaded split. The tint
+/// is a little paler than the dawn's, which stands lower (12 degrees) and stronger in colour.
+/// The bearing stays the one the Home sun spawns with. Live Home's clock owns its own light, so this
+/// is for the Rock City view only (`--rock-city` and F3).
+const ROCK_CITY_SUN_ELEVATION: f32 = 30.0_f32.to_radians();
+const ROCK_CITY_SUN_TINT: Color = Color::srgb(1.0, 0.82, 0.60);
 const NIGHT_TINT: Color = Color::srgb(0.55, 0.70, 1.0);
 // Keep the shaded faces readable with a modest lift over Bevy's 80 cd/m² default.
 const DAWN_SKY_FILL: AmbientLight = AmbientLight {
@@ -45,6 +54,23 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
     brightness: 100.0,
     affects_lightmapped_meshes: true,
 };
+
+/// Which of Home's two views the sun is set for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SunView {
+    LiveHome,
+    RockCity,
+}
+
+impl SunView {
+    fn of(mode: HomeMode) -> Self {
+        if mode == HomeMode::Live {
+            Self::LiveHome
+        } else {
+            Self::RockCity
+        }
+    }
+}
 
 enum Mode {
     Original,
@@ -62,6 +88,47 @@ struct SunShadows {
     cascades: CascadeShadowConfig,
 }
 
+/// All of the sun's setting that differs between the two views.
+struct SunState {
+    look: SunLook,
+    shadows: SunShadows,
+}
+
+type SunParts<'a> = (
+    &'a mut DirectionalLight,
+    &'a mut Transform,
+    &'a mut CascadeShadowConfig,
+);
+
+impl SunState {
+    fn of(sun: &DirectionalLight, transform: &Transform, cascades: &CascadeShadowConfig) -> Self {
+        Self {
+            look: SunLook {
+                transform: *transform,
+                color: sun.color,
+            },
+            shadows: SunShadows {
+                enabled: sun.shadow_maps_enabled,
+                cascades: cascades.clone(),
+            },
+        }
+    }
+
+    fn put_on(&self, (sun, transform, cascades): SunParts<'_>) {
+        *transform = self.look.transform;
+        sun.color = self.look.color;
+        sun.shadow_maps_enabled = self.shadows.enabled;
+        *cascades = self.shadows.cascades.clone();
+    }
+}
+
+/// The sun a view starts on, and the setting live Home spawned it with (captured once, so each
+/// F3 puts it back exactly).
+struct FittedSun {
+    view: SunView,
+    live: SunState,
+}
+
 /// The Home camera owns the original look for this visit.
 #[derive(Component)]
 pub(super) struct PreviewLight {
@@ -71,6 +138,7 @@ pub(super) struct PreviewLight {
     original_sun: Option<SunLook>,
     original_shadows: Option<SunShadows>,
     original_ambient: Option<AmbientLight>,
+    fitted: Option<FittedSun>,
 }
 
 impl PreviewLight {
@@ -82,6 +150,7 @@ impl PreviewLight {
             original_sun: None,
             original_shadows: None,
             original_ambient: None,
+            fitted: None,
         }
     }
 
@@ -112,6 +181,10 @@ pub(super) fn add(app: &mut App) {
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
         commands.remove_resource::<TableLight>();
     });
+    app.add_systems(
+        Update,
+        fit_the_sun_to_the_view.run_if(in_state(AppState::Home)),
+    );
     add_samples(app);
 }
 
@@ -219,19 +292,9 @@ fn cycle_light(
     });
     let (mode, sample, message, sky_fill) = match look.mode {
         Mode::Original => {
-            // Keep the opening view in the near cascade. At full zoom and any
-            // orbit angle the far rim is at most 2,400 m plus the deck diagonal
-            // (1,443 m) and the 40 m thickness from the camera.
-            let dawn_cascades = CascadeShadowConfigBuilder {
-                num_cascades: 2,
-                first_cascade_far_bound: 1_300.0,
-                maximum_distance: 3_900.0,
-                ..default()
-            }
-            .build();
             look.original_shadows = Some(SunShadows {
                 enabled: sun.shadow_maps_enabled,
-                cascades: std::mem::replace(&mut *cascades, dawn_cascades),
+                cascades: std::mem::replace(&mut *cascades, city_cascades()),
             });
             sun.shadow_maps_enabled = true;
             look.original_ambient = ambient.cloned();
@@ -335,6 +398,67 @@ pub(super) fn show_the_original_look(
     }
 }
 
+/// Shadow cascades that keep the opening view in the near cascade. At full zoom and any orbit
+/// angle the far rim is at most 2,400 m plus the deck diagonal (1,443 m) and the 40 m thickness
+/// from the camera. They depend on the camera's distance only, so they hold for any sun angle.
+fn city_cascades() -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: 2,
+        first_cascade_far_bound: 1_300.0,
+        maximum_distance: 3_900.0,
+        ..default()
+    }
+    .build()
+}
+
+/// The Rock City sun: the live Home sun's bearing lowered to [`ROCK_CITY_SUN_ELEVATION`], in the
+/// gold tint, with shadow maps over the city.
+fn rock_city_sun(live: &SunState) -> SunState {
+    let toward_sun = -*live.look.transform.forward();
+    let heading = Vec3::new(toward_sun.x, 0.0, toward_sun.z).normalize_or(Vec3::X);
+    let (rise, run) = ROCK_CITY_SUN_ELEVATION.sin_cos();
+    SunState {
+        look: SunLook {
+            transform: live
+                .look
+                .transform
+                .looking_to(-(heading * run + Vec3::Y * rise), Vec3::Y),
+            color: ROCK_CITY_SUN_TINT,
+        },
+        shadows: SunShadows {
+            enabled: true,
+            cascades: city_cascades(),
+        },
+    }
+}
+
+/// Sets the sun for the view Home shows, at the start and on each F3. F4's samples own the sun
+/// until the cycle is back on Original, or F3 resets it.
+fn fit_the_sun_to_the_view(
+    mode: Res<HomeMode>,
+    mut cameras: Query<&mut PreviewLight>,
+    mut suns: PreviewSuns,
+) {
+    let (Ok(mut look), Ok((mut sun, mut transform, mut cascades))) =
+        (cameras.single_mut(), suns.single_mut())
+    else {
+        return;
+    };
+    let view = SunView::of(*mode);
+    let fitted = look.fitted.take();
+    if !matches!(look.mode, Mode::Original) || fitted.as_ref().is_some_and(|f| f.view == view) {
+        look.fitted = fitted;
+        return;
+    }
+    let live = fitted.map_or_else(|| SunState::of(&sun, &transform, &cascades), |f| f.live);
+    let parts = (&mut *sun, &mut *transform, &mut *cascades);
+    match view {
+        SunView::LiveHome => live.put_on(parts),
+        SunView::RockCity => rock_city_sun(&live).put_on(parts),
+    }
+    look.fitted = Some(FittedSun { view, live });
+}
+
 fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
     let right = camera.right();
     let horizontal_right = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
@@ -424,15 +548,9 @@ mod tests {
         )
     }
 
-    #[test]
-    fn dawn_shadows_reach_the_visible_deck_at_opening_and_maximum_pan_depth() {
-        let scratch = Scratch::new("preview-dawn-shadow-reach");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
-        app.update();
-        let sun = preview_sun(app.world_mut());
-        let camera = preview_camera(app.world_mut());
-        tap(&mut app, KeyCode::F4);
-
+    /// The sun casts shadows, and the deck's corners stay inside its far cascade at the opening
+    /// and at the far pan and zoom. The cascades follow the camera's distance, not the sun's angle.
+    fn assert_the_shadows_reach_the_deck(app: &mut App, sun: Entity, camera: Entity) {
         let world = app.world();
         assert!(shadow_maps_enabled(world, sun));
         let deck = &world.resource::<HomeLook>().table.deck;
@@ -487,6 +605,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dawn_shadows_reach_the_visible_deck_at_opening_and_maximum_pan_depth() {
+        let scratch = Scratch::new("preview-dawn-shadow-reach");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let camera = preview_camera(app.world_mut());
+        tap(&mut app, KeyCode::F4);
+
+        assert_the_shadows_reach_the_deck(&mut app, sun, camera);
+    }
+
+    #[test]
+    fn the_rock_city_original_sun_casts_shadows_over_the_whole_visible_deck() {
+        let scratch = Scratch::new("preview-original-shadow-reach");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let camera = preview_camera(app.world_mut());
+
+        assert_the_shadows_reach_the_deck(&mut app, sun, camera);
+    }
+
+    fn the_sun_setting(world: &World, sun: Entity) -> (Transform, Color, bool) {
+        let transform = *world.get::<Transform>(sun).unwrap();
+        let light = world.get::<DirectionalLight>(sun).unwrap();
+        (transform, light.color, light.shadow_maps_enabled)
+    }
+
+    fn elevation(sun: &Transform) -> f32 {
+        (-*sun.forward()).y.asin()
+    }
+
+    #[test]
+    fn the_rock_city_original_sun_is_low_and_gold_on_the_bearing_of_the_home_sun() {
+        let scratch = Scratch::new("preview-rock-city-sun");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let (transform, color, _) = the_sun_setting(app.world(), sun);
+
+        assert_eq!(color, ROCK_CITY_SUN_TINT);
+        let gold = color.to_linear();
+        assert!(gold.red > gold.green && gold.green > gold.blue);
+        assert!((elevation(&transform) - ROCK_CITY_SUN_ELEVATION).abs() < 1e-4);
+        // The Home sun spawns at (-3, 5, 2): its light comes from -x and +z, three to two.
+        let toward_sun = -*transform.forward();
+        assert!((toward_sun.x / toward_sun.z + 1.5).abs() < 1e-3);
+        assert!(toward_sun.z > 0.0);
+    }
+
+    #[test]
+    fn live_home_keeps_its_sun_and_f3_gives_each_view_its_own() {
+        let scratch = Scratch::new("preview-sun-per-view");
+        let mut app = crate::home::live_home_app(&scratch, |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let live = the_sun_setting(app.world(), sun);
+        let spawned = DirectionalLight::default();
+        assert_eq!(live.1, spawned.color);
+        assert_eq!(live.2, spawned.shadow_maps_enabled);
+        assert!(elevation(&live.0) > ROCK_CITY_SUN_ELEVATION);
+
+        tap(&mut app, KeyCode::F3);
+        let rock_city = the_sun_setting(app.world(), sun);
+        assert_eq!(rock_city.1, ROCK_CITY_SUN_TINT);
+        assert!(rock_city.2);
+        assert!((elevation(&rock_city.0) - ROCK_CITY_SUN_ELEVATION).abs() < 1e-4);
+
+        // F3 back from Dawn gives the live sun back whole, shadows included.
+        tap(&mut app, KeyCode::F4);
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(the_sun_setting(app.world(), sun), live);
     }
 
     #[test]
@@ -701,6 +894,13 @@ mod tests {
                 light.contact_shadows_enabled = true;
                 light.shadow_depth_bias = 0.875;
                 light.shadow_normal_bias = 2.25;
+            } else {
+                // The Rock City sun casts shadows; this case is a sun that does not.
+                app.world_mut()
+                    .entity_mut(sun)
+                    .insert(CascadeShadowConfigBuilder::default().build());
+                let mut light = app.world_mut().get_mut::<DirectionalLight>(sun).unwrap();
+                light.shadow_maps_enabled = false;
             }
             let original = cascades(app.world(), sun).clone();
             let options = shadow_options(app.world().get::<DirectionalLight>(sun).unwrap());
@@ -776,6 +976,7 @@ mod tests {
             .insert(AmbientLight::default());
         let startup = lighting(app.world(), first);
         let startup_cascades = cascades(app.world(), first).clone();
+        let startup_shadows = shadow_maps_enabled(app.world(), first);
         set_baseline(app.world_mut(), first, Transform::IDENTITY, Color::BLACK);
         app.world_mut()
             .get_mut::<DirectionalLight>(first)
@@ -824,7 +1025,7 @@ mod tests {
         let second_camera = preview_camera(app.world_mut());
         assert!(app.world().get::<AmbientLight>(second_camera).is_none());
         assert_eq!(lighting(app.world(), second), startup);
-        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_eq!(shadow_maps_enabled(app.world(), second), startup_shadows);
         assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         let transform = Transform::from_rotation(Quat::from_rotation_z(0.6));
         let color = Color::srgb(0.3, 0.6, 0.7);
@@ -834,11 +1035,11 @@ mod tests {
         assert_eq!(lighting(app.world(), second).1, DAWN_TINT);
         assert!(shadow_maps_enabled(app.world(), second));
         tap(&mut app, KeyCode::F4);
-        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_eq!(shadow_maps_enabled(app.world(), second), startup_shadows);
         assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         tap(&mut app, KeyCode::F4);
         assert_eq!(lighting(app.world(), second), original);
-        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_eq!(shadow_maps_enabled(app.world(), second), startup_shadows);
         assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         assert!(app.world().get::<AmbientLight>(second_camera).is_none());
     }
