@@ -421,13 +421,16 @@ mod tests {
     }
 
     #[test]
-    fn the_plots_stand_in_one_column_west_of_their_courts_above_the_root() {
+    fn plot_1_stands_west_and_plot_2_east_of_its_court_above_the_root() {
         let places = places_over_the_made_up_city();
         // No clearance: the default 10 m would lift each name off the court's rows it stands level with.
-        for (text, south) in [("places.plot_1", -254.0), ("places.plot_2", -198.0)] {
+        for (text, east, south) in [
+            ("places.plot_1", -366.0, -254.0),
+            ("places.plot_2", -252.0, -198.0),
+        ] {
             assert_eq!(
                 point_of(&places, text),
-                Vec3::new(-366.0, ROOT_M + 1.6, south),
+                Vec3::new(east, ROOT_M + 1.6, south),
                 "{text}"
             );
         }
@@ -828,7 +831,7 @@ mod tests {
     }
 
     /// The Rock City hint stands at the top left, the news chip at the top centre (from x 404 with a
-    /// digest) and the Plot names between them, from x 340. Inter Medium at the small text size is
+    /// digest) and the Plot names between them, from x 346. Inter Medium at the small text size is
     /// about 6.0 px a character, so lines of at most 46 characters end the hint's box before x 316.
     /// The exact width is measured by `tools/test_city_hints.py` with the font itself.
     #[test]

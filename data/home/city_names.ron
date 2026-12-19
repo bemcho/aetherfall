@@ -26,31 +26,37 @@
 // Rock City view. In F3's view it would stand at y 51-97, but `ui_toggle::hide_windows` hides it there
 // (batch 5's F3 picture shows none), so F3 has no chip: the model counts it anyway.
 // Every name shows in all of these: the Rock City view and F3, each with the switch alone and with
-// the digest (and F3 without any chip). Model and numbers: reports/city-names-2-fix-2-layout.py.
+// the digest (and F3 without any chip). Model and numbers: reports/city-names-2-fix-5-layout.py.
+// A name chip is 25.6 px high (13 px text on a 1.2 line, 4 px padding and a 1 px border each side) and
+// its text plus 22 px wide. The game hides a chip that comes within 4 px of one placed before it, so two
+// names over each other need 29.6 px between their anchors.
 // Where a name stands off its plan height:
 //   Weigh House  over the south face of `weigh-house`, not over the armillary: the armillary's top is
-//                at y 28-52, under the news chip. Here its chip stands y 128-152, below both places
+//                at y 28-52, under the news chip. Here its chip stands y 126-152, below both places
 //                of the news chip.
 //   Vault        on the south face of `rc-10-compass-vault`, 24 m under its top, as the Weigh House is on
 //                its face. A name over its roof stands at y 34-58 and x 778, 2 px from the chip's right
-//                edge (x 776) and under the wide chip. On the face its chip stands y 103-127, clear of
+//                edge (x 776) and under the wide chip. On the face its chip stands y 101-127, clear of
 //                both chips.
 //   Ember Shelf  24 m under the wall's top, on its south face: clear of the Tally Wall name above
-//                (10 px) and the Covenant lamp name below (10 px).
+//                (8.6 px) and the Covenant lamp name below (8.7 px).
 //   Plot 1, 2    the courts are 56 x 40 m at east -337 to -281 (south -290 to -250 and -248 to -208); on
 //                screen at the opening view court 1 covers rows 56-76 and court 2 rows 77-98, only 21 px
-//                apart, while a name chip is 24 px high and needs 28 px between two anchors. The corridor
-//                between the key hint (x to 305 in F3, 291 in the Rock City view) and the news chip with a digest (x from 404) is 99 px wide at the least,
-//                and two names stacked there need it, so they stand at east -366, 29 m west of the courts'
-//                west edge, beside them. Each stands level with its own court: Plot 1 at south -254, its chip
-//                rows 50-74 over court 1's 56-76, Plot 2 at south -198, rows 79-103 over court 2's 77-98
-//                (a chip stands above its anchor, so each anchor lies at the court's south edge or below it).
-//                Each chip covers 18-19 px of its own court's rows and none of the other's. Both rows say
+//                apart, so two names in one column cannot be level with both: at 29.2 px between their
+//                anchors the game hid Plot 1 (verify 0fe93fa7). Plot 1 stands at east -366, 29 m west of
+//                the courts' west edge, and Plot 2 at east -252, 29 m east of their east edge: chips at
+//                x 347-401 and 424-481, 22 px apart. Plot 1 at south -254, rows 48-74 over court 1's
+//                56-76, Plot 2 at south -198, rows 77-103 over court 2's 77-98 (a chip stands above its
+//                anchor, so each anchor lies at its court's south edge or below it). Each chip covers 18-20
+//                px of its own court's rows and none of the other's. Both are clear of the key hint (x to
+//                305 in F3, 291 in the Rock City view) and of the news chip with a digest (x from 404, rows
+//                16-61): Plot 1 ends 3 px left of it, Plot 2 stands 16 px under it. Both rows say
 //                `clearance_m: Some(0.0)`: without one the default 10 m would lift each name 4-5 px off
 //                these rows. tools/test_city_plot_rows.py reads the rows, with the default applied, from
-//                this file, projects them with the camera model and checks that; it fails with the rows
-//                of e35f9aa (Plot 1 over neither court, Plot 2 over the wrong one). Over the courts
-//                themselves the digest chip (x 404-876, y 16-61) hid Plot 1 and half of Plot 2.
+//                this file, projects them with the camera model and checks the rows and the gap; it fails
+//                with the rows of e35f9aa (Plot 1 over neither court, Plot 2 over the wrong one) and of
+//                0627707 (one column, Plot 1 hidden). Over the courts themselves the digest chip
+//                (x 404-876, y 16-61) hid Plot 1 and half of Plot 2.
 //   Library      80 m over the Tally Wall's top: a name that stands over the same building as
 //                another is lifted so that the chips do not cover each other.
 (
@@ -85,7 +91,7 @@
         // stands beside it, 29 m west of the court's west edge, level with it on screen (see the header).
         // `clearance_m: Some(0.0)`: the default would lift it 10 m.
         (text: "places.plot_1", anchor: Court(east: -366.0, south: -254.0, ground_m: 1.6), clearance_m: Some(0.0)),
-        // Plot 2: level with the court at (-309, -228), 1.6 m, in the same column.
-        (text: "places.plot_2", anchor: Court(east: -366.0, south: -198.0, ground_m: 1.6), clearance_m: Some(0.0)),
+        // Plot 2: level with the court at (-309, -228), 1.6 m, 29 m east of its east edge.
+        (text: "places.plot_2", anchor: Court(east: -252.0, south: -198.0, ground_m: 1.6), clearance_m: Some(0.0)),
     ],
 )

@@ -2,8 +2,8 @@
 
 The hint stands at the top left of the Rock City view and of F3's view (home/mod.rs), the Plot names
 beside the north-west courts (data/home/city_names.ron). At 1280x720 the Plot names' left edge is
-340 px (reports/city-names-2-fix-3-layout.py, `FINAL3`: Plot 2's chip, x 340-396); the key hint's box is its widest line plus
-12 px padding each side, from x 17. The box must end at least HINT_MARGIN_PX short of the names, past
+346 px (reports/city-names-2-fix-5-layout.py: Plot 1's chip, x 346-401; Plot 2 stands east of its
+court); the key hint's box is its widest line plus 12 px padding each side, from x 17. The box must end at least HINT_MARGIN_PX short of the names, past
 the model's 4 px gap, so a change to the words that keeps the line count but widens a line fails here.
 """
 
@@ -18,10 +18,10 @@ FONT = ROOT / "assets" / "fonts" / "Inter-Medium.ttf"
 HUD_SMALL_PX = 13
 HINT_LEFT_PX = 17
 HINT_PADDING_PX = 12
-PLOT_NAMES_LEFT_PX = 340
+PLOT_NAMES_LEFT_PX = 346
 LAYOUT_GAP_PX = 4
 HINT_MARGIN_PX = 20
-PLOT_COLUMN_EAST_M = "-366.0"
+PLOT_EAST_M = {"places.plot_1": "-366.0", "places.plot_2": "-252.0"}
 
 
 def hint_lines(constant):
@@ -71,11 +71,11 @@ class RockCityHintTests(unittest.TestCase):
             "Wheel to zoom · F1 Hide UI",
         ])
 
-    def test_the_plot_names_still_stand_in_the_column_the_hints_were_measured_against(self):
+    def test_the_plot_names_still_stand_where_the_hints_were_measured_against(self):
         rows = (ROOT / "data/home/city_names.ron").read_text(encoding="utf-8")
-        for plot in ("places.plot_1", "places.plot_2"):
+        for plot, east in PLOT_EAST_M.items():
             row = next(line for line in rows.splitlines() if f'text: "{plot}"' in line)
-            self.assertIn(f"east: {PLOT_COLUMN_EAST_M}", row, row)
+            self.assertIn(f"east: {east}", row, row)
 
     def test_the_measure_reads_the_widest_line_with_the_real_font(self):
         # 263.9 px for "F2 Districts · F4 Light · F7 Home · F9 Battle", measured on 2026-12-18.
