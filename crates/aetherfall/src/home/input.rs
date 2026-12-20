@@ -15,7 +15,7 @@ use bevy::{
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
     ui::UiScale,
-    window::PrimaryWindow,
+    window::{PrimaryWindow, WindowEvent},
 };
 use gt_hud::{WorldInput, keys_on_world};
 use gt_settings::{Actions, settings_closed};
@@ -153,6 +153,8 @@ pub(crate) fn add_input(app: &mut App) {
 /// loading, have fallen back to the old Table, or be showing its F3 preview.
 pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondition<Marker>) {
     crate::camera::add_city_arrivals(app);
+    app.init_resource::<CityWalkButton>()
+        .add_systems(PreUpdate, read_city_walk_button);
     app.add_systems(
         Update,
         walk_city
@@ -173,12 +175,67 @@ pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondit
     );
 }
 
+#[derive(Resource, Default)]
+struct CityWalkButton {
+    pressed: bool,
+    released: bool,
+    can_continue: bool,
+}
+
+// Keep reading even when a cover or preview skips walk_city. Window.focused already
+// has the final value, so start with the previous frame and follow the ordered edges.
+fn read_city_walk_button(
+    mut events: MessageReader<WindowEvent>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut previous: Local<Option<(Entity, bool)>>,
+    mut button: ResMut<CityWalkButton>,
+) {
+    *button = default();
+    let Ok((primary, window)) = windows.single() else {
+        events.clear();
+        *previous = None;
+        return;
+    };
+    let mut focused = match *previous {
+        Some((id, focused)) if id == primary => Some(focused),
+        _ => None,
+    };
+    button.can_continue = focused == Some(true);
+    for event in events.read() {
+        match event {
+            WindowEvent::WindowFocused(change) if change.window == primary => {
+                // With no prior observation, discard any press preceding the first gain.
+                if focused.is_none() || !change.focused {
+                    *button = default();
+                }
+                focused = Some(change.focused);
+            }
+            WindowEvent::MouseButtonInput(edge)
+                if edge.window == primary
+                    && edge.button == MouseButton::Left
+                    && focused != Some(false) =>
+            {
+                if edge.state.is_pressed() {
+                    button.pressed = true;
+                    button.released = false;
+                } else {
+                    button.released = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    *previous = Some((primary, window.focused));
+    if !window.focused {
+        *button = default();
+    }
+}
+
 #[derive(SystemParam)]
 struct CityClick<'w, 's> {
     frame: Res<'w, FrameCount>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
-    mouse_gestures: Res<'w, crate::input::MouseGestures>,
-    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    button: Res<'w, CityWalkButton>,
     gesture: Res<'w, LeftGesture>,
     selection: Res<'w, HomeSelection>,
     last_held: Local<'s, Option<u32>>,
@@ -186,22 +243,17 @@ struct CityClick<'w, 's> {
 
 impl CityClick<'_, '_> {
     fn picked(&mut self) -> Option<Place> {
-        // Home keeps the left button held across focus loss. PreUpdate catches even
-        // a loss and regain between frames, when the window is already focused again.
-        if self.mouse_gestures.focus_lost
-            || !self.windows.single().is_ok_and(|window| window.focused)
-        {
-            *self.last_held = None;
-            return None;
-        }
         // A cover or preview can skip input for part of a held gesture. Require an
         // uninterrupted world press, including when picking the same place again.
         let frame = self.frame.0;
         let active = self.gesture.press.is_some()
-            && (self.mouse.just_pressed(MouseButton::Left)
-                || *self.last_held == Some(frame.wrapping_sub(1)));
+            && if self.mouse.just_pressed(MouseButton::Left) {
+                self.button.pressed
+            } else {
+                self.button.can_continue && *self.last_held == Some(frame.wrapping_sub(1))
+            };
         *self.last_held = (active && !self.gesture.released).then_some(frame);
-        if !active || self.gesture.spent {
+        if !active || !self.button.released || self.gesture.spent {
             return None;
         }
         self.gesture.finished_click()?;
@@ -720,6 +772,7 @@ mod tests {
             views::{ShelfLabel, ShelfProp},
         },
         tests::{Scratch, key, launch_app_with, mouse, tap},
+        widgets::ui_fixtures::queue_button,
     };
 
     /// Home loaded from the staged save `name` at 1x, with the speed keys read.
@@ -819,7 +872,7 @@ mod tests {
 
     fn press_left_at(app: &mut App, window: Entity, at: Vec2) {
         move_cursor(app, window, at);
-        mouse(app, MouseButton::Left, ButtonState::Pressed);
+        queue_button(app, window, ButtonState::Pressed);
         app.update();
     }
 
@@ -831,7 +884,12 @@ mod tests {
     }
 
     fn release_left(app: &mut App) {
-        mouse(app, MouseButton::Left, ButtonState::Released);
+        let world = app.world_mut();
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        queue_button(app, window, ButtonState::Released);
         app.update();
     }
 
@@ -932,30 +990,29 @@ mod tests {
         );
     }
 
+    fn queue_focus(app: &mut App, window: Entity, focused: bool) {
+        let world = app.world_mut();
+        world.get_mut::<Window>(window).unwrap().focused = focused;
+        world.write_message(WindowEvent::WindowFocused(bevy::window::WindowFocused {
+            window,
+            focused,
+        }));
+    }
+
     #[test]
     fn city_walk_requires_a_fresh_press_after_focus_loss() {
-        use bevy::window::{WindowEvent, WindowFocused};
-
         let scratch = Scratch::new("city-walk-focus");
         let (mut app, window) = walk_app(&scratch);
-        let focus = |app: &mut App, focused| {
-            let world = app.world_mut();
-            world.get_mut::<Window>(window).unwrap().focused = focused;
-            world.write_message(WindowEvent::WindowFocused(WindowFocused {
-                window,
-                focused,
-            }));
-        };
         let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
         let stops = walk_log(&scratch, &mut app, |app| {
             let hall = hall_screen_point(app, 0);
             for between_frames in [false, true] {
                 press_left_at(app, window, hall);
-                focus(app, false);
+                queue_focus(app, window, false);
                 if !between_frames {
                     app.update();
                 }
-                focus(app, true);
+                queue_focus(app, window, true);
                 app.update();
                 assert!(
                     app.world()
@@ -968,10 +1025,10 @@ mod tests {
                 assert!(walk_stops(app).is_empty());
             }
 
-            focus(app, false);
+            queue_focus(app, window, false);
             app.update();
             press_left_at(app, window, hall);
-            focus(app, true);
+            queue_focus(app, window, true);
             release_left(app);
             assert!(walk_stops(app).is_empty());
 
@@ -984,6 +1041,89 @@ mod tests {
             stops,
             ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
         );
+    }
+
+    #[test]
+    fn city_walk_orders_primary_press_and_focus_regain_in_one_update() {
+        let scratch = Scratch::new("city-walk-focus-order");
+        let (mut app, window) = walk_app(&scratch);
+        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+        let stops = walk_log(&scratch, &mut app, |app| {
+            let hall = hall_screen_point(app, 0);
+            move_cursor(app, window, hall);
+            for regain_first in [false, true] {
+                queue_focus(app, window, false);
+                app.update();
+                if regain_first {
+                    queue_focus(app, window, true);
+                    queue_button(app, window, ButtonState::Pressed);
+                } else {
+                    queue_button(app, window, ButtonState::Pressed);
+                    queue_focus(app, window, true);
+                }
+                app.update();
+                assert_eq!(
+                    app.world().resource::<CityWalkButton>().pressed,
+                    regain_first
+                );
+                assert!(walk_stops(app).is_empty());
+                release_left(app);
+                assert_eq!(selection(app).place, Some(Place::BenchHall(BenchId(0))));
+                if regain_first {
+                    assert_eq!(walk_stops(app), [("bench_hall_1", [x, y, 300.0])]);
+                } else {
+                    assert!(walk_stops(app).is_empty());
+                }
+                app.update();
+                assert!(walk_stops(app).is_empty());
+            }
+        });
+        let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
+        assert_eq!(
+            stops,
+            ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
+        );
+    }
+
+    #[test]
+    fn city_walk_tracks_primary_focus_under_cover_and_ignores_other_windows() {
+        let scratch = Scratch::new("city-walk-window");
+        let (mut app, window) = walk_app(&scratch);
+        let other = app.world_mut().spawn(Window::default()).id();
+        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+        let hall = hall_screen_point(&mut app, 0);
+        move_cursor(&mut app, window, hall);
+        app.update();
+        let cover = app.world_mut().spawn(crate::scene::HomeCover).id();
+        queue_focus(&mut app, window, false);
+        app.update();
+        app.update();
+        app.world_mut().despawn(cover);
+
+        queue_focus(&mut app, other, true);
+        queue_button(&mut app, window, ButtonState::Pressed);
+        queue_focus(&mut app, window, true);
+        app.update();
+        release_left(&mut app);
+        assert!(walk_stops(&app).is_empty());
+
+        queue_button(&mut app, other, ButtonState::Pressed);
+        app.update();
+        release_left(&mut app);
+        assert!(walk_stops(&app).is_empty());
+
+        press_left_at(&mut app, window, hall);
+        queue_button(&mut app, other, ButtonState::Released);
+        app.update();
+        assert!(walk_stops(&app).is_empty());
+
+        queue_focus(&mut app, window, false);
+        queue_focus(&mut app, window, true);
+        queue_button(&mut app, window, ButtonState::Pressed);
+        queue_focus(&mut app, other, false);
+        app.update();
+        release_left(&mut app);
+        assert_eq!(walk_stops(&app), [("bench_hall_1", [x, y, 300.0])]);
     }
 
     #[test]
@@ -1071,8 +1211,7 @@ mod tests {
         use crate::widgets::{
             Draggable, WindowHeader,
             ui_fixtures::{
-                add_ui_layout, open_the_screen, point_at, press_at, queue_button, queue_motion,
-                release,
+                add_ui_layout, open_the_screen, point_at, press_at, queue_motion, release,
             },
         };
         use bevy::ui_widgets::ButtonPlugin;
