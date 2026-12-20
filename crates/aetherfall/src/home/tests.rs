@@ -48,6 +48,20 @@ use crate::{
     widgets::{CHIP_PADDING, PANEL_MARGIN_PX, WorldAnchor, WorldAnchorExclusion},
 };
 
+/// Home with Long Count proved at the dusk of day 10 and the Tender card open, nothing filed.
+pub(super) fn tender_open() -> af_home::sim::HomeSim {
+    use af_home::{
+        testkit::{home, run_to_tick, start_day1},
+        time::dusk_of,
+    };
+    let mut sim = home();
+    start_day1(&mut sim);
+    run_to_tick(&mut sim, dusk_of(10) + 1);
+    assert!(sim.ledger().prompts.contains(&Prompt::Tender));
+    assert!(sim.ledger().tenders.is_empty());
+    sim
+}
+
 fn scene(app: &App) -> AppState {
     *app.world().resource::<State<AppState>>().get()
 }
@@ -60,16 +74,57 @@ fn count<T: Component>(world: &mut World) -> usize {
     world.query::<&T>().iter(world).count()
 }
 
-fn assert_no_legacy_effects(world: &mut World) {
-    // Steam cards and cloth were independent, shadowless OldCity meshes.
-    // Include hidden entities. Walker meshes live under their crowd root.
+pub(super) fn assert_no_legacy_effects(world: &mut World) {
+    use super::{
+        OldCity,
+        scene::{SealedCase, SilhouetteView},
+        walkers::life::Walker,
+    };
+
+    // Count hidden entities too. Steam and cloth were independent shadowless meshes.
     let mut effects = world.query_filtered::<Entity, (
-        With<super::OldCity>,
         With<Mesh3d>,
         With<bevy::light::NotShadowCaster>,
         Without<ChildOf>,
     )>();
     assert_eq!(effects.iter(world).next(), None);
+    assert_eq!(count::<PointLight>(world), 0);
+    let decks = count::<TableDeck>(world);
+    assert!(decks <= 1);
+    assert_eq!(count::<OldCity>(world), decks);
+    assert_eq!(count::<PlaceView>(world), 11 * decks);
+    assert_eq!(count::<SilhouetteView>(world), 6 * decks);
+    assert_eq!(count::<GlowInsert>(world), 2 * decks);
+    assert!(count::<SealedCase>(world) <= decks);
+    for case in world
+        .query_filtered::<EntityRef, With<SealedCase>>()
+        .iter(world)
+    {
+        assert!(!case.contains::<Mesh3d>() && !case.contains::<Children>());
+    }
+
+    if decks == 0 {
+        assert_eq!(count::<Walker>(world), 0);
+        return;
+    }
+    let root = world
+        .query_filtered::<EntityRef, With<OldCity>>()
+        .single(world)
+        .unwrap();
+    assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
+    assert!(!root.contains::<Mesh3d>());
+    let root = root.id();
+    let mut ids = std::collections::BTreeSet::new();
+    for (walker, parent, visible) in world
+        .query::<(&Walker, &ChildOf, &InheritedVisibility)>()
+        .iter(world)
+    {
+        assert_eq!(parent.parent(), root);
+        assert!(!visible.get());
+        assert!(ids.insert(walker.id.0));
+    }
+    assert!(!ids.is_empty());
+    assert_eq!(ids.len(), count::<Walker>(world));
 }
 
 fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {

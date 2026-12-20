@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use bevy::time::TimeUpdateStrategy;
 
-use super::hide::OldCity;
+use super::hide::LiveLabel;
 use super::{
     files::fixtures::{PARTS, write_city},
     *,
@@ -20,7 +20,7 @@ use crate::{
         layout::builtin_table,
         pick::{TableSolids, straight_down},
         scene::{PlotOutline, SilhouetteLabel, SilhouetteView, TableDeck},
-        tests::run,
+        tests::{assert_no_legacy_effects, run},
         text::HomeText,
     },
     tests::{Scratch, launch_app_with, tap},
@@ -109,6 +109,7 @@ fn activity(app: &App) -> (u64, u64, u64) {
 }
 
 fn quit_stopped(app: &mut App) {
+    assert_no_legacy_effects(app.world_mut());
     assert!(matches!(city(app).phase, Phase::Failed));
     let before = activity(app);
     crate::tests::key(app, KeyCode::F12, bevy::input::ButtonState::Pressed);
@@ -414,11 +415,11 @@ fn every_home_view_requires_the_complete_city() {
     }
 }
 
-/// The old base's labels that `widgets::project_anchors` would place, with where each stands.
-fn old_label_anchors(app: &mut App) -> Vec<(Entity, Vec3)> {
+/// Live labels currently participating in world-anchor layout.
+fn live_label_anchors(app: &mut App) -> Vec<(Entity, Vec3)> {
     let world = app.world_mut();
     let mut anchors: Vec<_> = world
-        .query_filtered::<(Entity, &WorldAnchor), With<OldCity>>()
+        .query_filtered::<(Entity, &WorldAnchor), With<LiveLabel>>()
         .iter(world)
         .map(|(label, anchor)| (label, anchor.0))
         .collect();
@@ -485,11 +486,12 @@ fn good_boot_preserves_live_controls_and_all_six_districts() {
     tap(&mut app, KeyCode::F2);
     assert_districts(&mut app, true);
     app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
-    assert!(!old_label_anchors(&mut app).is_empty());
+    assert!(!live_label_anchors(&mut app).is_empty());
     tap(&mut app, KeyCode::KeyL);
-    assert!(old_label_anchors(&mut app).is_empty());
+    assert!(live_label_anchors(&mut app).is_empty());
+    assert_no_legacy_effects(app.world_mut());
     tap(&mut app, KeyCode::KeyL);
-    assert!(!old_label_anchors(&mut app).is_empty());
+    assert!(!live_label_anchors(&mut app).is_empty());
     tap(&mut app, KeyCode::F3);
     assert!(app.world_mut().run_system_cached(shows).unwrap());
     tap(&mut app, KeyCode::KeyB);
@@ -513,16 +515,80 @@ fn good_boot_preserves_live_controls_and_all_six_districts() {
     assert!(activity(&app).1 > writes);
 }
 
+#[test]
+fn live_clicks_on_the_case_and_vault_open_one_tender_after_preview() {
+    use crate::home::{
+        cards::TenderCard,
+        input::test_view,
+        layout::Place,
+        pick::HomeSelection,
+        scene::{CaseSpot, case_point, place_roof},
+        tests::tender_open,
+    };
+    use crate::widgets::ui_fixtures::queue_button;
+    use bevy::input::ButtonState;
+
+    for target in ["case", "vault"] {
+        let scratch = Scratch::new(&format!("city-click-{target}"));
+        let mut app = live_stream(&scratch);
+        land(&mut app, 0..PARTS.len());
+        run(&mut app, 20);
+        lift_the_cover(&mut app);
+        {
+            let mut game = app.world_mut().resource_mut::<HomeGame>();
+            game.sim = tender_open();
+            game.speed = HomeSpeed::Paused;
+            game.outbox.clear();
+        }
+        app.update();
+        tap(&mut app, KeyCode::F3);
+        tap(&mut app, KeyCode::KeyL);
+        tap(&mut app, KeyCode::F3);
+        assert!(live_label_anchors(&mut app).is_empty());
+        let window = test_view(&mut app);
+        let world = app.world_mut();
+        let mut cards = world.query_filtered::<(), With<TenderCard>>();
+        assert_eq!(cards.iter(world).count(), 0);
+        let table = &world.resource::<HomeLook>().table;
+        let point = if target == "case" {
+            case_point(table, CaseSpot::BenchHall) + Vec3::new(0., 18., 7.5)
+        } else {
+            place_roof(table, table.place_box(Place::Vault))
+        };
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let pixel = camera.world_to_viewport(eye, point).unwrap();
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_physical_cursor_position(Some(pixel.as_dvec2()));
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            queue_button(&mut app, window, state);
+            app.update();
+        }
+        app.update();
+        assert_eq!(cards.iter(app.world()).count(), 1, "{target}");
+        assert_eq!(
+            *app.world().resource::<HomeSelection>(),
+            HomeSelection::default()
+        );
+        assert_no_legacy_effects(app.world_mut());
+    }
+}
+
 fn assert_districts(app: &mut App, shown: bool) {
     let world = app.world_mut();
+    assert_no_legacy_effects(world);
     let blocks = world
-        .query_filtered::<&Visibility, (With<SilhouetteView>, Without<OldCity>)>()
+        .query_filtered::<&Visibility, (With<SilhouetteView>, Without<LiveLabel>)>()
         .iter(world)
         .filter(|visibility| **visibility != Visibility::Hidden)
         .count();
     assert_eq!(blocks, if shown { 6 } else { 0 });
     let labels = world
-        .query_filtered::<&WorldAnchor, (With<SilhouetteLabel>, Without<OldCity>)>()
+        .query_filtered::<&WorldAnchor, (With<SilhouetteLabel>, Without<LiveLabel>)>()
         .iter(world)
         .count();
     assert_eq!(labels, 6);
@@ -624,8 +690,13 @@ fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
     let hash = game.sim.state_hash();
     let job = game.save_job();
     app.world_mut().resource_mut::<SaveWriter>().submit(job);
+    let world = app.world_mut();
+    let mut roots = world.query_filtered::<&mut Visibility, With<crate::home::OldCity>>();
+    *roots.single_mut(world).unwrap() = Visibility::Visible;
     card_with(&mut app, [0, 1]);
     app.update();
+    assert_no_legacy_effects(app.world_mut());
+    assert!(live_label_anchors(&mut app).is_empty());
     card_with(&mut app, 0..PARTS.len());
     run(&mut app, 5);
     assert!(!app.world_mut().run_system_cached(can_interact).unwrap());

@@ -107,7 +107,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            LIVE_TO_BATTLE, OldCity, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
+            LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
             scene::TableDeck,
             tests::{add_headless_visibility, run, settled, shut_gates},
         },
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn rock_city_keeps_six_district_pairs_while_the_old_deck_stays_hidden() {
         // Model concealment by the scene's own tags, so a district tagged like the deck fails.
-        fn hide_legacy_scenery(mut parts: Query<&mut Visibility, With<OldCity>>) {
+        fn hide_deck(mut parts: Query<&mut Visibility, With<TableDeck>>) {
             for mut visibility in &mut parts {
                 *visibility = Visibility::Hidden;
             }
@@ -248,7 +248,7 @@ mod tests {
         // Use the real Table and F2 systems without a streaming source or a viewport.
         app.add_systems(
             PostUpdate,
-            (switch_labels_on, hide_legacy_scenery)
+            (switch_labels_on, hide_deck)
                 .chain()
                 .after(UiSystems::Layout)
                 .before(hide_district_parts)
