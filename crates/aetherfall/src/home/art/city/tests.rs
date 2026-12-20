@@ -19,7 +19,7 @@ use crate::{
         input::ShelfTool,
         layout::builtin_table,
         pick::{TableSolids, straight_down},
-        scene::{PlotOutline, TableDeck},
+        scene::{PlotOutline, SilhouetteLabel, SilhouetteView, TableDeck},
         tests::run,
         text::HomeText,
     },
@@ -30,13 +30,6 @@ use crate::{
 const ROOT_HEIGHT_M: f32 = 1_600.0;
 const PLENTY: u64 = 1 << 30;
 
-fn missing_city() -> CityLocation {
-    CityLocation {
-        art: Err(CityProblem::NoDataFolder),
-        layout: None,
-    }
-}
-
 #[test]
 #[ignore = "requires --skip city-dir=<private step 6b folder> and installed city art"]
 fn private_city_step7a() {
@@ -44,7 +37,9 @@ fn private_city_step7a() {
         .find_map(|arg| arg.strip_prefix("city-dir=").map(PathBuf::from))
         .expect("pass --skip city-dir=<private step 6b folder>");
     let art = locate().unwrap();
-    assert!(!files::check_city(&art).unwrap().is_empty());
+    let checked = files::check_city(&art).unwrap();
+    let count = checked.len();
+    assert!(count > 0);
     let scratch = Scratch::new("city-live-save");
     let copy = scratch.0.join("month.ron");
     std::fs::copy(
@@ -55,7 +50,7 @@ fn private_city_step7a() {
         &copy,
     )
     .unwrap();
-    let mut flags = vec![
+    let flags = [
         "--home",
         "--continue",
         "--home-save",
@@ -65,21 +60,31 @@ fn private_city_step7a() {
         .iter()
         .map(|flag| (*flag).to_owned())
         .collect::<Vec<_>>();
-    let legacy = build_home(&crate::args::parse(&args).unwrap()).unwrap();
-    flags.push("--new-city");
-    let app = launch_app_with(&scratch, &flags, |app| {
+    let expected = build_home(&crate::args::parse(&args).unwrap()).unwrap();
+    let mut app = launch_app_with(&scratch, &flags, |app| {
         app.insert_resource(CityLocation {
             art: Ok(art),
             layout: Some(layout),
-        });
+        })
+        .insert_resource(StreamedModels::new(PLENTY))
+        .insert_resource(PipelineBacklog::default());
     });
+    assert!(awaited(app.world()));
+    assert!(!app.world().contains_resource::<HomeGame>());
+    app.world_mut()
+        .resource_scope(|world, mut models: Mut<StreamedModels>| {
+            world
+                .resource_mut::<NewCity>()
+                .start_streaming(checked, &mut models);
+        });
+    land(&mut app, 0..count);
+    run(&mut app, 20);
     let sim = &app.world().resource::<HomeGame>().sim;
     assert!(sim.tick() > 0);
-    assert_eq!(sim.tick(), legacy.sim.tick());
-    assert_eq!(sim.state_hash(), legacy.sim.state_hash());
+    assert_eq!(sim.tick(), expected.sim.tick());
+    assert_eq!(sim.state_hash(), expected.sim.state_hash());
     let table = &app.world().resource::<HomeLook>().table;
-    assert!(city(&app).fallback.is_some());
-    assert!(awaited(app.world()));
+    assert!(city(&app).shows());
     assert_eq!(
         CameraBounds::table(table).focus_alt_m,
         FocusAlt::TableGround
@@ -99,54 +104,60 @@ fn private_city_step7a() {
     }
 }
 
+fn activity(app: &App) -> (u64, u64, u64) {
+    app.world().resource::<HomeActivity>().totals()
+}
+
+fn quit_stopped(app: &mut App) {
+    assert!(matches!(city(app).phase, Phase::Failed));
+    let before = activity(app);
+    crate::tests::key(app, KeyCode::F12, bevy::input::ButtonState::Pressed);
+    app.update();
+    assert!(matches!(app.should_exit(), Some(AppExit::Success)));
+    assert_eq!(city(app).reported_totals, Some(before));
+    assert_eq!(activity(app), before);
+}
+
 #[test]
-fn new_city_missing_or_invalid_keeps_live_and_f3_on_the_old_table() {
-    let scratch = Scratch::new("city-live-missing");
+fn missing_or_corrupt_city_refuses_before_opening_the_save() {
+    let scratch = Scratch::new("city-refusal");
     let save = scratch.0.join("month.ron");
+    std::fs::write(&save, "damaged").unwrap();
     std::fs::write(scratch.0.join("table_city.ron"), "wrong export").unwrap();
-    for location in [
-        missing_city(),
-        CityLocation {
-            art: Ok(scratch.0.clone()),
-            layout: None,
-        },
-        CityLocation {
-            art: Ok(scratch.0.clone()),
-            layout: Some(scratch.0.clone()),
-        },
+    for art in [
+        Err(CityProblem::MissingFolder(scratch.0.join("absent"))),
+        Ok(scratch.0.clone()),
     ] {
         let flags = [
             "--home",
-            "--new",
+            "--continue",
             "--home-save",
             save.to_str().unwrap(),
-            "--new-city",
         ];
         let mut app = launch_app_with(&scratch, &flags, |app| {
-            app.insert_resource(location);
+            app.insert_resource(CityLocation { art, layout: None });
         });
         run(&mut app, 2);
-        assert!(matches!(city(&app).phase, Phase::Failed));
-        assert!(
-            app.world()
-                .resource::<HomeLook>()
-                .table
-                .street_grid
-                .is_none()
-        );
-        assert!(app.world_mut().run_system_cached(can_interact).unwrap());
-        tap(&mut app, KeyCode::F3);
-        assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Preview);
-        assert!(!awaited(app.world()));
-        assert!(!app.world_mut().run_system_cached(shows).unwrap());
-        assert!(!app.world_mut().run_system_cached(can_interact).unwrap());
+        let world = app.world_mut();
+        let screen = world.query::<&Text>().iter(world).any(|text| {
+            text.0.contains(scratch.0.to_str().unwrap())
+                && text.0.contains("Restore")
+                && text.0.contains("F12")
+        });
+        assert!(screen);
+        assert!(!world.contains_resource::<HomeLook>());
+        assert!(!world.contains_resource::<HomeGame>());
+        quit_stopped(&mut app);
+        assert_eq!(activity(&app), (0, 0, 0));
+        assert_eq!(std::fs::read(&save).unwrap(), b"damaged");
+        assert!(!save.with_extension("bad.ron").exists());
     }
 }
 
 /// Home with a checked made-up city that is streaming, its parts pinned and none on the card yet.
 fn streaming_app(scratch: &Scratch, mode: HomeMode, budget: u64) -> App {
     write_city(&scratch.0);
-    let checked = files::check_city(&scratch.0).unwrap();
+    let checked = files::check_fixture(&scratch.0).unwrap();
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -348,128 +359,58 @@ fn a_city_that_does_not_fit_the_card_is_not_shown_at_all() {
         "settled is also true for parts that did not fit, so every part must be counted"
     );
     assert!(placed(&mut app).is_empty());
-    assert!(!awaited(app.world()), "the cover has nothing to wait for");
+    assert!(awaited(app.world()));
     assert!(!city(&app).shows());
 }
 
 #[test]
-fn a_city_that_cannot_be_checked_leaves_the_old_one_and_the_cover_free() {
+fn a_consistent_export_without_the_release_pin_is_refused() {
+    let scratch = Scratch::new("city-wrong-pin");
+    write_city(&scratch.0);
+    assert!(files::check_fixture(&scratch.0).is_ok());
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
-        .insert_resource(HomeMode::RockCity)
-        .insert_resource(NewCity::new(Err(CityProblem::MissingFolder(
-            "/nowhere/city".into(),
-        ))))
-        .add_systems(Update, begin_checking);
-    assert!(
-        awaited(app.world()),
-        "the cover waits for the check in the Rock City view"
-    );
-    app.update();
-    assert!(matches!(city(&app).phase, Phase::Failed));
-    assert!(!awaited(app.world()));
-    assert!(!city(&app).shows());
-}
-
-#[test]
-fn live_home_without_the_flag_never_asks_for_the_new_city() {
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins)
-        .insert_resource(HomeMode::Live)
-        .insert_resource(NewCity::new(Err(CityProblem::NoDataFolder)))
-        .add_systems(Update, begin_checking);
-    app.update();
-    assert!(matches!(city(&app).phase, Phase::Idle));
-    assert!(
-        !awaited(app.world()),
-        "live Home's cover waits for nothing of it"
-    );
-}
-
-#[test]
-fn the_check_pins_every_part_or_fails_naming_the_problem() {
-    AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-    for (name, spoil, streams) in [
-        ("city-check-good", false, true),
-        ("city-check-bad", true, false),
-    ] {
-        let scratch = Scratch::new(name);
-        write_city(&scratch.0);
-        if spoil {
-            std::fs::remove_file(scratch.0.join("modules/detail/island.glb")).unwrap();
-        }
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(HomeMode::RockCity)
-            .insert_resource(StreamedModels::new(PLENTY))
-            .insert_resource(NewCity::new(Ok(scratch.0.clone())))
-            .add_systems(Update, (begin_checking, finish_checking).chain());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
-            assert!(Instant::now() < deadline, "the check did not end");
-            app.update();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(
-            matches!(city(&app).phase, Phase::Streaming),
-            streams,
-            "{name}"
-        );
-        if streams {
-            assert_eq!(city(&app).parts.len(), PARTS.len());
-            assert!(
-                !app.world().resource::<StreamedModels>().settled(),
-                "every part is pinned, so the city is not settled before it is loaded"
-            );
-        }
+        .insert_resource(StreamedModels::new(PLENTY))
+        .insert_resource(NewCity::new(Ok(scratch.0.clone())))
+        .add_systems(Update, (begin_checking, finish_checking).chain());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+        assert!(Instant::now() < deadline, "the check did not end");
+        app.update();
+        std::thread::yield_now();
     }
+    assert!(matches!(city(&app).phase, Phase::Failed));
+    assert!(city(&app).failure.as_ref().unwrap().contains("release pin"));
+    assert!(city(&app).parts.is_empty());
 }
 
 #[test]
-fn only_the_rock_city_view_shows_the_new_city_when_it_is_ready() {
+fn every_home_view_requires_the_complete_city() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
     let cases = [
         (HomeMode::RockCity, Phase::Shown, true),
         (HomeMode::Preview, Phase::Warming(WarmUp::default()), false),
-        (HomeMode::Live, Phase::Shown, false),
+        (HomeMode::Live, Phase::Shown, true),
+        (HomeMode::Preview, Phase::Shown, true),
         (HomeMode::Preview, Phase::Streaming, false),
         (HomeMode::RockCity, Phase::Failed, false),
     ];
     for (mode, phase, shown) in cases {
-        let mut city = NewCity::new(Err(CityProblem::NoDataFolder));
+        let mut city = NewCity::awaiting();
+        city.parts.push(Part {
+            id: "island".into(),
+            path: "island.glb",
+            translation: Vec3::ZERO,
+            bounds: Bounds {
+                min: [0.; 3],
+                max: [1.; 3],
+            },
+        });
         city.phase = phase;
         app.insert_resource(mode).insert_resource(city);
         let answer = app.world_mut().run_system_cached(shows).unwrap();
         assert_eq!(answer, shown, "{mode:?}");
-    }
-}
-
-#[test]
-fn a_key_on_the_town_does_nothing_in_a_rock_city_launch_while_the_new_city_shows() {
-    for (new_city_shown, armed) in [(false, true), (true, false)] {
-        let scratch = Scratch::new("city-inert");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
-            app.insert_resource(missing_city());
-        });
-        // The first frame enters Home, and `return_to_streaming` sends a city that draws back to
-        // `Streaming` as it does on a return from battle. Show the city only after that.
-        run(&mut app, 2);
-        if new_city_shown {
-            app.world_mut().resource_mut::<NewCity>().phase = Phase::Shown;
-        }
-        tap(&mut app, KeyCode::KeyB);
-        assert_eq!(
-            city(&app).shows(),
-            new_city_shown,
-            "the city holds its phase through the frames the key runs"
-        );
-        assert_eq!(
-            app.world().resource::<ShelfTool>().0,
-            armed,
-            "B arms the shelf tool on the old city, as before, and on the new one it is ignored \
-             (new city shown: {new_city_shown})"
-        );
     }
 }
 
@@ -497,35 +438,38 @@ fn deck_visibility(app: &mut App) -> Visibility {
 fn live_stream(scratch: &Scratch) -> App {
     write_city(&scratch.0);
     let save = scratch.0.join("month.ron");
-    let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
+    let flags = [
+        "--home",
+        "--continue",
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
     let mut app = launch_app_with(scratch, &flags, |app| {
         crate::home::tests::add_headless_visibility(app);
         let mut models = StreamedModels::new(PLENTY);
-        let mut city = NewCity::awaiting();
-        city.fallback = Some(Box::new(builtin_table()));
-        city.start_streaming(files::check_city(&scratch.0).unwrap(), &mut models);
+        let mut city = NewCity::new(Ok(scratch.0.clone()));
+        city.start_streaming(files::check_fixture(&scratch.0).unwrap(), &mut models);
         app.insert_resource(city)
             .insert_resource(models)
             .insert_resource(PipelineBacklog::default());
     });
     app.world_mut().resource_mut::<HomeLook>().table.street_grid =
         Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
-    add_streaming_systems(&mut app, in_state(AppState::Home));
     app
 }
 
 #[test]
-fn new_city_allows_live_input_only_with_its_art_and_restores_the_whole_scene_on_failure() {
+fn good_boot_preserves_live_controls_and_all_six_districts() {
     let scratch = Scratch::new("city-live-stream");
     let mut app = live_stream(&scratch);
     run(&mut app, 2);
     assert!(awaited(app.world()));
     assert!(!app.world_mut().run_system_cached(can_interact).unwrap());
     land(&mut app, 0..PARTS.len());
-    app.update();
+    run(&mut app, 2);
     assert!(matches!(city(&app).phase, Phase::Warming(_)));
-    tap(&mut app, KeyCode::KeyB);
-    assert!(!app.world().resource::<ShelfTool>().0);
+    assert!(!app.world().contains_resource::<HomeGame>());
+    assert_eq!(activity(&app), (0, 0, 0));
     run(&mut app, 20);
     assert!(app.world_mut().run_system_cached(shows).unwrap());
     assert_eq!(deck_visibility(&mut app), Visibility::Hidden);
@@ -534,9 +478,13 @@ fn new_city_allows_live_input_only_with_its_art_and_restores_the_whole_scene_on_
         FocusAlt::TableGround
     );
     lift_the_cover(&mut app);
+    assert!(activity(&app).0 > 0);
+    assert_districts(&mut app, true);
+    tap(&mut app, KeyCode::F2);
+    assert_districts(&mut app, false);
+    tap(&mut app, KeyCode::F2);
+    assert_districts(&mut app, true);
     app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
-    let sim = &app.world().resource::<HomeGame>().sim;
-    let before = (sim.tick(), sim.state_hash());
     assert!(!old_label_anchors(&mut app).is_empty());
     tap(&mut app, KeyCode::KeyL);
     assert!(old_label_anchors(&mut app).is_empty());
@@ -559,103 +507,138 @@ fn new_city_allows_live_input_only_with_its_art_and_restores_the_whole_scene_on_
         2
     );
 
+    let writes = activity(&app).1;
+    app.world_mut().write_message(AppExit::Success);
+    app.update();
+    assert!(activity(&app).1 > writes);
+}
+
+fn assert_districts(app: &mut App, shown: bool) {
+    let world = app.world_mut();
+    let blocks = world
+        .query_filtered::<&Visibility, (With<SilhouetteView>, Without<OldCity>)>()
+        .iter(world)
+        .filter(|visibility| **visibility != Visibility::Hidden)
+        .count();
+    assert_eq!(blocks, if shown { 6 } else { 0 });
+    let labels = world
+        .query_filtered::<&WorldAnchor, (With<SilhouetteLabel>, Without<OldCity>)>()
+        .iter(world)
+        .count();
+    assert_eq!(labels, 6);
+}
+
+#[test]
+fn losing_a_part_during_warmup_blocks_rename_first_dawn_and_quit_save() {
+    let scratch = Scratch::new("city-warm-loss");
+    let save = scratch.0.join("month.ron");
+    std::fs::write(&save, "damaged").unwrap();
+    let mut app = live_stream(&scratch);
+    land(&mut app, 0..PARTS.len());
+    app.world().resource::<PipelineBacklog>().publish(1);
+    run(&mut app, 20);
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+    assert!(!app.world().contains_resource::<HomeGame>());
     card_with(&mut app, [0, 1]);
     app.update();
-    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
-    assert_eq!(covers(&mut app), 1);
-    assert!(!app.world_mut().run_system_cached(can_interact).unwrap());
-    app.world_mut().resource_mut::<NewCity>().waited_s = WAIT_LIMIT_S;
+    quit_stopped(&mut app);
+    assert_eq!(activity(&app), (0, 0, 0));
+    assert_eq!(std::fs::read(&save).unwrap(), b"damaged");
+    assert!(!save.with_extension("bad.ron").exists());
+}
+
+#[test]
+fn f12_reports_manual_slot_writes_and_refuses_new_requests_on_city_loss() {
+    use gt_save::{SaveTo, Slot};
+
+    let scratch = Scratch::new("city-slot-loss");
+    let mut app = live_stream(&scratch);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 20);
+    let slots = scratch.0.join("month-slots");
+    let saved = Slot::Player(1);
+    let refused = Slot::Player(2);
+    let path = slots.join(saved.file_name());
+    assert_eq!(activity(&app).1, 0);
+    for _ in 0..2 {
+        app.world_mut().write_message(SaveTo(saved));
+    }
     app.update();
-    assert!(city(&app).needs_fallback());
-    assert!(awaited(app.world()));
-    assert!(!app.world_mut().run_system_cached(can_interact).unwrap());
+    let original = std::fs::read(&path).unwrap();
+    assert!(!original.is_empty());
+    let before = activity(&app);
+    assert_eq!(before.1, 1, "gt_save writes each requested slot once");
+
+    // Lose the city and quit before the slot window gets another Update.
+    card_with(&mut app, [0, 1]);
+    app.world_mut().write_message(SaveTo(saved));
+    app.world_mut().write_message(SaveTo(refused));
+    crate::tests::key(&mut app, KeyCode::F12, bevy::input::ButtonState::Pressed);
     app.update();
-    assert!(city(&app).fallback.is_none());
+    assert!(matches!(app.should_exit(), Some(AppExit::Success)));
+    assert_eq!(city(&app).reported_totals, Some(before));
+    assert_eq!(activity(&app), before);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(!slots.join(refused.file_name()).exists());
+    assert!(!scratch.0.join("month.ron").exists());
+}
+
+#[test]
+fn city_loss_cancels_a_dispatched_write_before_f12_reports() {
+    let scratch = Scratch::new("city-dispatched-loss");
+    let mut app = live_stream(&scratch);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 20);
+    let job = app.world().resource::<HomeGame>().save_job();
+    std::fs::write(&job.path, "previous save").unwrap();
+    let before = activity(&app);
+    let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+    writer.dispatch_after(job.clone(), std::future::pending());
+    writer.submit(job.clone());
+
+    card_with(&mut app, [0, 1]);
+    app.update();
+    let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+    assert!(writer.idle());
+    writer.submit(job.clone());
+    assert!(writer.idle());
+    assert!(writer.flush(job.clone()).is_err());
+    quit_stopped(&mut app);
+    assert_eq!(activity(&app), before);
+    assert_eq!(std::fs::read(&job.path).unwrap(), b"previous save");
+}
+
+#[test]
+fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
+    let scratch = Scratch::new("city-live-loss");
+    let save = scratch.0.join("month.ron");
+    std::fs::write(&save, "damaged").unwrap();
+    let mut app = live_stream(&scratch);
+    assert_eq!(activity(&app), (0, 0, 0));
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 20);
+    let before = activity(&app);
+    assert!(before.0 > 0);
+    assert_eq!(before.2, 1);
+    let game = app.world().resource::<HomeGame>();
+    let hash = game.sim.state_hash();
+    let job = game.save_job();
+    app.world_mut().resource_mut::<SaveWriter>().submit(job);
+    card_with(&mut app, [0, 1]);
+    app.update();
+    card_with(&mut app, 0..PARTS.len());
+    run(&mut app, 5);
+    assert!(!app.world_mut().run_system_cached(can_interact).unwrap());
     assert!(
         app.world()
             .resource::<HomeLook>()
             .table
             .street_grid
-            .is_none()
+            .is_some()
     );
-    assert_eq!(
-        *app.world().resource::<CameraBounds>(),
-        CameraBounds::table(&builtin_table())
-    );
-    assert_ne!(deck_visibility(&mut app), Visibility::Hidden);
-    assert_eq!(root_visibility(&mut app), None);
-    assert!(!awaited(app.world()));
-    assert!(app.world_mut().run_system_cached(can_interact).unwrap());
-    let sim = &app.world().resource::<HomeGame>().sim;
-    assert_eq!(before, (sim.tick(), sim.state_hash()));
-}
-
-/// The wiring of `hide::add` in the real `city::add`, over the real F3 round trip from live Home.
-/// `hide.rs`'s own tests run `hide::add` with a made-up condition.
-#[test]
-fn the_old_labels_leave_the_label_layout_while_f3_shows_the_new_city_and_come_back_with_f3() {
-    let scratch = Scratch::new("city-old-labels");
-    let save = scratch.0.join("home-save.ron");
-    let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
-    let mut app = launch_app_with(&scratch, &flags, |app| {
-        app.insert_resource(missing_city());
-    });
-    run(&mut app, 2);
-    let live_home = old_label_anchors(&mut app);
-    assert!(
-        !live_home.is_empty(),
-        "live Home has the old base's labels, each with its anchor"
-    );
-
-    tap(&mut app, KeyCode::F3);
-    assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Preview);
-    app.world_mut().resource_mut::<NewCity>().phase = Phase::Shown;
-    run(&mut app, 3);
-    assert!(app.world_mut().run_system_cached(shows).unwrap());
-    assert!(
-        old_label_anchors(&mut app).is_empty(),
-        "without `hide::add` in `city::add` the hidden old labels keep their anchors, and \
-         `project_anchors` gives them room that a place name then cannot have"
-    );
-
-    tap(&mut app, KeyCode::F3);
-    assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Live);
-    run(&mut app, 2);
-    assert_eq!(
-        old_label_anchors(&mut app),
-        live_home,
-        "live Home must have the same labels at the same points after the trip"
-    );
-}
-
-#[test]
-fn f3_into_the_preview_raises_the_cover_and_a_view_that_waits_for_nothing_raises_none() {
-    let scratch = Scratch::new("city-f3-cover");
-    let mut app = streaming_app(&scratch, HomeMode::Live, PLENTY);
-    run(&mut app, 3);
-    assert_eq!(
-        covers(&mut app),
-        0,
-        "live Home waits for nothing of the city"
-    );
-
-    *app.world_mut().resource_mut::<HomeMode>() = HomeMode::Preview;
-    run(&mut app, 3);
-    assert_eq!(
-        covers(&mut app),
-        1,
-        "without it the new city would load and warm up in plain sight over live Home"
-    );
-
-    land(&mut app, 0..PARTS.len());
-    run(&mut app, 10);
-    assert!(city(&app).shows());
-    lift_the_cover(&mut app);
-    for settled in [Phase::Shown, Phase::Failed] {
-        app.world_mut().resource_mut::<NewCity>().phase = settled;
-        run(&mut app, 3);
-        assert_eq!(covers(&mut app), 0, "nothing is left to wait for");
-    }
+    assert_eq!(app.world().resource::<HomeGame>().sim.state_hash(), hash);
+    quit_stopped(&mut app);
+    assert_eq!(activity(&app), before);
 }
 
 #[test]
@@ -676,9 +659,9 @@ fn the_cover_is_held_while_the_city_warms_up_and_the_city_fails_on_its_limit() {
     run_watched(&mut app, frames_per_limit / 2 + 10);
     assert!(
         matches!(city(&app).phase, Phase::Failed),
-        "the city fails on its limit, and the cover is no longer held"
+        "the city fails on its limit, and the cover stays up"
     );
-    assert!(!awaited(app.world()));
+    assert!(awaited(app.world()));
     assert!(placed(&mut app).is_empty(), "no part is left standing");
     assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
 }
@@ -702,7 +685,7 @@ fn a_failed_city_leaves_no_part_in_the_scene() {
     assert_eq!(placed(&mut app).len(), PARTS.len());
     app.world_mut()
         .resource_mut::<NewCity>()
-        .fail(&CityProblem::NoParts);
+        .fail(&CityProblem::NoParts, None);
     run(&mut app, 2);
     assert!(placed(&mut app).is_empty());
     assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
@@ -710,52 +693,16 @@ fn a_failed_city_leaves_no_part_in_the_scene() {
 }
 
 #[test]
-fn a_part_lost_after_the_city_shows_brings_the_old_city_back_and_hides_the_root() {
+fn a_lost_part_is_terminal_even_if_it_returns() {
     let scratch = Scratch::new("city-lost-part");
     let mut app = shown_city(&scratch);
-    assert!(city(&app).shows());
-    assert_eq!(root_visibility(&mut app), Some(Visibility::Visible));
-
     card_with(&mut app, [0, 1]);
     run_watched(&mut app, 1);
-    assert!(
-        !city(&app).shows(),
-        "without the check every frame the old city stays hidden over a hole"
-    );
     assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
-    assert!(matches!(city(&app).phase, Phase::Streaming));
-
     card_with(&mut app, 0..PARTS.len());
     run_watched(&mut app, 12);
-    assert!(
-        city(&app).shows(),
-        "the city shows again once it is complete"
-    );
-    assert_eq!(placed(&mut app).len(), PARTS.len());
-}
-
-#[test]
-fn the_warm_ups_time_cap_never_shows_a_city_with_a_part_or_a_shader_missing() {
-    let scratch = Scratch::new("city-cap");
-    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
-    land(&mut app, 0..PARTS.len());
-    app.world().resource::<PipelineBacklog>().publish(1);
-    run_watched(&mut app, 5);
-    assert!(matches!(city(&app).phase, Phase::Warming(_)));
-
-    card_with(&mut app, [0, 1]);
-    run_watched(&mut app, 150);
-    assert!(
-        matches!(city(&app).phase, Phase::Streaming),
-        "15 s with a part missing is past the 12 s cap, and the city is still not shown"
-    );
-
-    card_with(&mut app, 0..PARTS.len());
-    run_watched(&mut app, 150);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "15 s with a shader waiting is past the cap too"
-    );
+    assert!(matches!(city(&app).phase, Phase::Failed));
+    assert!(placed(&mut app).is_empty());
 }
 
 #[test]
@@ -763,19 +710,11 @@ fn the_return_from_battle_is_covered_until_the_new_city_stands_again() {
     let scratch = Scratch::new("city-return");
     let mut app = shown_city(&scratch);
 
-    // Leaving Home despawned the root and its parts; Home is built anew on the return.
-    let world = app.world_mut();
-    let root = world
-        .query_filtered::<Entity, With<CityRoot>>()
-        .single(world)
-        .unwrap();
-    world.despawn(root);
-    app.world_mut()
-        .run_system_cached(return_to_streaming)
-        .unwrap();
+    app.world_mut().run_system_cached(hide_root).unwrap();
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+    assert_eq!(placed(&mut app).len(), PARTS.len());
+    app.world_mut().run_system_cached(warm_on_return).unwrap();
 
-    // The first frame of the return decides it: without the reset the phase stays `Shown`, the
-    // old city is hidden over parts that were only just instanced, and no cover is raised.
     app.update();
     assert!(
         !city(&app).shows(),

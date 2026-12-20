@@ -15,8 +15,8 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    fmt, fs, io,
-    path::{Path, PathBuf},
+    fmt, io,
+    path::PathBuf,
 };
 
 use super::{
@@ -1346,16 +1346,18 @@ pub fn parse_table(text: &str) -> Result<TableLayout, TableLayoutError> {
 }
 
 pub fn builtin_table() -> TableLayout {
-    load_table(None).unwrap_or_else(|error| panic!("{error}"))
+    parse_table(TABLE_RON).unwrap_or_else(|error| panic!("{error}"))
 }
 
-pub(super) fn load_table(dir: Option<&Path>) -> Result<TableLayout, TableLayoutError> {
+// Only isolated tests exercise the original fixture and its validation errors.
+#[cfg(test)]
+pub(super) fn load_table(dir: Option<&std::path::Path>) -> Result<TableLayout, TableLayoutError> {
     let Some(dir) = dir else {
         return parse_table(TABLE_RON);
     };
     let path = dir.join("home/table.ron");
     let text =
-        fs::read_to_string(&path).map_err(|source| TableLayoutError::Read { path, source })?;
+        std::fs::read_to_string(&path).map_err(|source| TableLayoutError::Read { path, source })?;
     parse_table(&text)
 }
 

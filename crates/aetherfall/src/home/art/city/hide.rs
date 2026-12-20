@@ -21,7 +21,10 @@ use crate::{
     home::{
         HomeSystems,
         library::LibraryMarker,
-        scene::{LampPlate, PlaceLabel, PlotOutline, TallyName, TallyWallLine, VaultCard},
+        scene::{
+            LampPlate, PlaceLabel, PlotOutline, SilhouetteLabel, SilhouetteView, TallyName,
+            TallyWallLine, VaultCard,
+        },
         views::{HallLabel, ShelfLabel, ShelfProp},
     },
     pause::pause_closed,
@@ -96,11 +99,25 @@ struct HiddenByNewCity {
 #[derive(Component)]
 struct StashedAnchor(Vec3);
 
+// The scene still marks the Stillworks pair as scenery. All six faction
+// districts belong to F2 and must retain their anchors and normal visibility.
+type MarkedDistrict = (
+    With<OldCity>,
+    Or<(With<SilhouetteView>, With<SilhouetteLabel>)>,
+);
+
+fn keep_districts(mut commands: Commands, districts: Query<Entity, MarkedDistrict>) {
+    for entity in &districts {
+        commands.entity(entity).remove::<OldCity>();
+    }
+}
+
 pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Marker> + Clone) {
     app.add_systems(PreUpdate, give_back_visibility)
         .add_systems(
             Update,
             (
+                keep_districts,
                 give_back_anchors
                     .run_if(not(new_city_shows.clone()).or_else(names_restored))
                     .run_if(any_with_component::<StashedAnchor>),
