@@ -14,42 +14,40 @@
 # default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
-# and its three lights, 40 m and its Dawn, 2,400 m, the 2,400 m view again with F2 pressed (the five
+# and its three lights, 40 m and its Dawn, 2,400 m, the 2,400 m view again with F2 pressed (the six
 # district blocks and their labels off; F2 is pressed again before the next), one orbit and its Dawn.
 # Look at them: the new city stands under the same sky, the old slab, boxes, labels and people are
 # gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
-# Run 2 starts on live Home with the city folder, without --rock-city, and presses F3: the Home
-# loading cover goes up for the preview and must stay until the new city is shown (city-preview).
+# Run 2 starts on live Home with the same city and layout, without --rock-city. F3 switches
+# to the Rock City view of the already resident city (city-preview), without a second load.
 # Then, as in run 1 (pointer at 640:360, same scroll counts from the 970 m start), the wheel goes in
 # to 222 m and on to 40 m, out to the 2,400 m stop, and a right-drag orbits (city-preview-222m,
 # -40m, -2400m, -orbit). Run 2 fails unless each of those pictures differs clearly from the one
 # before it: the wheel and the right-drag must work in the F3 view from live Home.
 # The change is the mean absolute pixel difference over the three channels (see
 # VIEW_CHANGE_MEAN_MIN below for how the threshold was measured).
-# Run 3 starts the same way as run 1 without the variable, with the walk's own empty data folder:
-# the log must say the city is missing, and the picture shows the old city.
+# Run 3 starts --rock-city with absent art and layout under its own output directory.
+# Capture the refusal and require zero Month steps, writes and renames through F12.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
 # Run 1 also fails unless F2 took the district blocks away: the camera stands still between the
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
 # district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
 # and does not depend on the colour of the blocks, which the sunset fog changes.
-# Run 1 also fails unless all thirteen place names stand in the opening picture and L took them
-# away. A name is a chip: a rectangle of the Chip surface of the game's theme (a fill from 26303b at
+# Both runs capture their own opening view with names shown and hidden, then restore them.
+# A name is a chip: a rectangle of the Chip surface of the game's theme (a fill from 26303b at
 # the top to 1d252e at the bottom, the district blocks are grey, blue = red), so the walk counts the
 # chip-sized connected blobs of that fill in the whole picture (CHIP_* below) and wants the picture
 # with the names to hold exactly thirteen more of them than the picture with L pressed, and
-# exactly fourteen in all (the names and the district label "The Roots"). Exactly, so a name that
-# stands twice or a stray chip fails it as a missing one does. Run 2 has no picture with L pressed,
-# so it counts F3's picture (city-preview) absolutely: fourteen. A pixel count passed batch 5 with
+# exactly fifteen in all. Only The Roots and The Stillworks should remain at their district
+# anchors with L pressed. A pixel count passed batch 5 with
 # six names missing (seven chips clear 8,000 pixels). The blobs count chips, so one missing name
 # fails it whatever the others cover. It does not see which building a name stands over, nor a
 # name's words: look at the picture.
 # Measured in the 1280x720 pictures of batch 5 (verify 487517b7, walk-city-visit.LFHqEW,
 # walk-city-preview.E91hAK and walk-city-missing.8KsJuv): the opening picture holds eight chip blobs
 # (seven names and the district label "The Roots"), the L picture one (The Roots), F3's picture
-# eight (seven names and The Roots), the old-city picture thirteen (the old labels; the Library there
-# is a button with another fill). A chip is 52 to 114 px wide and 24 or 25 high, 957 to 2,045 px of
+# eight (seven names and The Roots). A chip is 52 to 114 px wide and 24 or 25 high, 957 to 2,045 px of
 # fill. The blobs that are no chip: the key hint (a four-line chip about 298 x 75 px, wider than a
 # chip; the batch 5 two-line one was 490x41), the news chip's lower edge (270x9) and the rim of the
 # old Library button (62x4). So a chip blob is 44 to 130 px wide and 20 to 30 px high. The model of
@@ -81,13 +79,15 @@ binary="$base/aetherfall"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
 
-# The queue drops variables given from outside, so the walk names the folder itself.
-# AETHERFALL_CITY_WALK_DIR is test-only: tools/test_walk_city_visit.py points it at a made-up
-# folder. The queue never sets it.
+# Only the offline fake walker supplies the WALK overrides. The game checks the release pins.
 city_dir=${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}
-[ -d "$city_dir" ] || fail "The new Rock City is not at $city_dir"
+layout_dir=${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}
+[[ $city_dir = /* && -f $city_dir/threshold/placement.json && -f $city_dir/release-51e4bd78/parts.json ]] ||
+    fail "The new Rock City is not at $city_dir"
+[[ $layout_dir = /* && -f $layout_dir/table_city.ron && -f $layout_dir/heights.bin ]] ||
+    fail "Missing city layout or heights at $layout_dir"
 
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME AETHERFALL_CITY_DIR
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 umask 077
@@ -122,35 +122,36 @@ key:F2:0.2 sleep:1 shot:city-2400m-districts-off
 key:F2:0.2 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit
 key:F4:0.2 sleep:1 shot:city-orbit-dawn'
-preview_steps='key:F3:0.2 waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
+preview_steps='waitlog:(?:^|:\s)Home:\snew\scity\sready$:60
+key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
 sleep:2 shot:city-preview
+key:L:0.2 sleep:1 shot:city-preview-names-off
+key:L:0.2 sleep:1
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m
 scroll:9 sleep:1 shot:city-preview-40m
 scroll:-36 sleep:1 at:640:360 sleep:1 shot:city-preview-2400m
 drag:3:280:0:0.8 sleep:1 shot:city-preview-orbit'
-missing_steps='waitlog:(?:^|:\s)New\sRock\sCity\sunavailable,\sthe\sold\scity\sstays:\sthe\scity\sfolder\s.*\sis\smissing$:60
-at:640:360 sleep:1 shot:old-city'
+missing_steps='sleep:1 shot:city-unavailable'
 
-# Starts the game with the flags after the third argument, with the city folder $2 (empty: none),
-# and keeps the evidence in a folder of its own. The shared walker sends the advertised F12 after
-# the steps.
+# The shared walker sends the advertised F12 after the steps and waits for clean exit.
 visit() {
-    name=$1 folder=$2 steps=$3
-    shift 3
+    local name=$1 steps=$2 out tag started ready='Home shown after'
+    local art=$city_dir layout=$layout_dir
+    shift 2
     out=$(mktemp -d "$base/walk-$name.XXXXXX")
     tag=${out##*/walk-}
+    if [[ $name == city-missing ]]; then
+        art="$out/art"
+        layout="$out/layout"
+        ready='Home: city unavailable reason=missing'
+    fi
     started="$out/.capture-start"
     : > "$started"
     printf '%s\n' "Retained new Rock City evidence at $out"
-    if [ -n "$folder" ]; then
-        env AETHERFALL_CITY_DIR="$folder" "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
-            -S "$size" -T 600 -F 0 -r 'Home shown after' -i "$steps" \
-            -- "${walk_still_flags[@]}" "$@" || fail "The new Rock City walker failed in $out"
-    else
+    AETHERFALL_CITY_DIR="$art" AETHERFALL_CITY_LAYOUT_DIR="$layout" \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
-            -S "$size" -T 600 -F 0 -r 'Home shown after' -i "$steps" \
-            -- "${walk_still_flags[@]}" "$@" || fail "The old Rock City walker failed in $out"
-    fi
+        -S "$size" -T 600 -F 0 -r "$ready" -i "$steps" \
+        -- "${walk_still_flags[@]}" "$@" || fail "The new Rock City walker failed in $out"
     check_evidence "$out" "$tag" "$started" "$steps" "$name"
 }
 
@@ -188,12 +189,13 @@ CHIP_BLUE = (44, 60)
 CHIP_BLUE_OVER_RED = (14, 24)
 CHIP_WIDTH_PX = (44, 130)
 CHIP_HEIGHT_PX = (20, 30)
-# The names of the plan: the picture with them holds exactly this many chips more than the one
-# without, and a Rock City picture with the district labels shown holds exactly this many chips in
-# all: the names and "The Roots" (the one district label that stands in view; F2 hides the others).
+# At 970 m only two of the six district tops project into the 1280x720 opening.
+# Focus at (0, 200) on the 7.58 m stair, pitch 60 degrees, vertical FOV 45.
+# label_at centres each chip above its anchor. Allow for the border and rounding.
+DISTRICT_ANCHORS = {"The Roots": (105, 651), "The Stillworks": (640, 619)}
+ANCHOR_TOLERANCE_PX = 6
 PLACE_NAMES = 13
-DISTRICT_LABEL_CHIPS = 1
-RC_CHIPS_WITH_NAMES = PLACE_NAMES + DISTRICT_LABEL_CHIPS
+RC_CHIPS_WITH_NAMES = PLACE_NAMES + len(DISTRICT_ANCHORS)
 # A view that moved: the mean absolute difference of two pictures, over all pixels and the three
 # channels (0..255). Measured on run 1's pictures at 1280x720 in walk-city-visit.NEuI4s and
 # walk-city-visit.pNMEqT: opening to 222 m 53.2 and 53.1, 2,400 m to orbit 36.2 and 36.3 (222 m to
@@ -226,19 +228,72 @@ LIGHT_PICTURES = (
     ("city-40m", "city-40m-dawn"),
     ("city-orbit", "city-orbit-dawn"),
 )
-SHOWN = re.compile(r"New Rock City shown: 190 parts$")
-HOME_SHOWN = re.compile(r"Home shown after \d+ ms")
-EXPIRED = re.compile(r"loading cover expired")
-UNAVAILABLE = re.compile(
-    r"New Rock City unavailable, the old city stays: the city folder .* is missing$"
+LOADING = "New Rock City checked: 190 parts, loading"
+SHOWN = "New Rock City shown: 190 parts"
+HOME_SHOWN = r"Home shown after \d+ ms"
+LIVE_VIEW = r"Home view: live Home at tick \d+ hash [0-9a-f]{16}"
+ROCK_VIEW = r"Home view: Rock City at tick \d+ hash [0-9a-f]{16}"
+LIVE_READY = "Home: new city ready"
+REFUSED = "Home: city unavailable reason=missing"
+STOPPED = "Home: city stopped steps=0 writes=0 renames=0"
+QUIT = "Agent playtest quit shortcut: F12"
+TRACE_PREFIX = re.compile(r"^(?:\S+\s+)?(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+\S+:\s+")
+FALLBACK = re.compile(
+    r"\b(?:old|legacy)[ -](?:rock )?city\b"
+    r"|city.*\bfall(?:s|ing)?[ -]?back\b|\bfall(?:s|ing)?[ -]?back\b.*city", re.I
 )
-error_level = re.compile(r"(?:^|\s)ERROR(?:\s|:)")
+# winit can log "error setting XSETTINGS" at WARN. Keep ERROR levels distinct
+# from that message, and still catch render failures without a tracing level.
+error_level = re.compile(r"\bERROR\b")
 game_error = re.compile(
     r"panicked at|wgpu (error|validation error)|device lost|shadererror|rendererror"
     r"|(shader|render(er| pipeline)?)[^:]* (error|failed|failure)"
     r"|(error (processing|compiling|loading)|failed to (process|compile|load)) shader",
     re.IGNORECASE,
 )
+
+
+def check_boot(log, name):
+    raw = log.read_text(encoding="utf-8").splitlines()
+    errors = [line for line in raw if error_level.search(line) or game_error.search(line)]
+    if errors:
+        raise ValueError(f"New Rock City game errors in {log}:\n" + "\n".join(errors))
+    lines = [TRACE_PREFIX.sub("", line) for line in raw]
+    shortcuts = [line for line in lines if line.startswith("Agent playtest quit shortcut")]
+    if shortcuts != [QUIT]:
+        raise ValueError(f"Expected F12 quit contract in {log}, saw {shortcuts}")
+    for line in lines:
+        if FALLBACK.search(line):
+            raise ValueError(f"Unexpected city fallback in {log}: {line}")
+        if "loading cover expired" in line.lower():
+            raise ValueError(f"The loading cover expired in {log}: {line}")
+
+    if name == "city-missing":
+        # Check the final log after the walker has sent F12. The recovery screen
+        # also logs its multiline instructions, which aren't Home activity.
+        events = [line for line in lines if line.startswith(("Home ", "Home:", "New Rock City"))
+                  and not line.startswith("Home news: ")]
+        if events != [REFUSED, STOPPED] or lines.index(QUIT) > lines.index(STOPPED):
+            raise ValueError(f"Expected missing city refusal and zero activity through F12 in {log}: {events}")
+        for line in lines:
+            if re.search(r"Game ready|city ready|live Home|set[ -]aside|kept as |save failed"
+                         r"|\b(?:saved|saving|renamed|slot|stepped)\b", line, re.I):
+                raise ValueError(f"Unexpected activity during refusal in {log}: {line}")
+        return
+
+    # Both launches load the city once, before entering Home. Only live Home
+    # emits LIVE_READY, after its cover lifts. F3 then changes just the view.
+    events = [line for line in lines if line.startswith(
+        ("New Rock City checked", "New Rock City shown", "Home view", "Home shown",
+         "Home: new city", "Home: city")
+    )]
+    expected = [LOADING, SHOWN, ROCK_VIEW, HOME_SHOWN] if name == "city-visit" else [
+        LOADING, SHOWN, LIVE_VIEW, HOME_SHOWN, LIVE_READY, ROCK_VIEW,
+    ]
+    if (any("city unavailable" in line.lower() for line in lines)
+            or len(events) != len(expected)
+            or any(not re.fullmatch(pattern, line) for pattern, line in zip(expected, events))):
+        raise ValueError(f"Unexpected city boot or view sequence in {log}: {events}")
 
 
 def fresh_file(path, after):
@@ -309,11 +364,11 @@ def chip_fill(frame):
 
 
 def chip_blobs(frame):
-    """How many connected blobs of chip fill have the size of a chip."""
+    """Bottom centres of connected blobs of chip fill with the size of a chip."""
     width = SIZE[0]
     fill = chip_fill(frame).tobytes()
     unvisited = {index for index, value in enumerate(fill) if value}
-    chips = 0
+    chips = []
     while unvisited:
         stack = [unvisited.pop()]
         low_x = high_x = stack[0] % width
@@ -331,31 +386,28 @@ def chip_blobs(frame):
         columns, rows = high_x - low_x + 1, high_y - low_y + 1
         if (CHIP_WIDTH_PX[0] <= columns <= CHIP_WIDTH_PX[1]
                 and CHIP_HEIGHT_PX[0] <= rows <= CHIP_HEIGHT_PX[1]):
-            chips += 1
+            chips.append(((low_x + high_x) / 2, high_y))
     return chips
 
 
-def check_names_went(directory, tag, frames):
-    shown = chip_blobs(frames["city-opening"])
-    left = chip_blobs(frames["city-opening-names-off"])
-    if shown - left != PLACE_NAMES or shown != RC_CHIPS_WITH_NAMES:
+def check_names_went(directory, tag, frames, opening):
+    hidden = opening + "-names-off"
+    shown = chip_blobs(frames[opening])
+    left = chip_blobs(frames[hidden])
+    if len(shown) != RC_CHIPS_WITH_NAMES or len(shown) - len(left) != PLACE_NAMES:
         raise ValueError(
-            f"The place names are not exactly the {PLACE_NAMES} there should be, or L did not take "
-            f"them all away: {shown} chips in {directory / f'{tag}-city-opening.png'} (expected "
-            f"{RC_CHIPS_WITH_NAMES}), {left} in "
-            f"{directory / f'{tag}-city-opening-names-off.png'} (expected {DISTRICT_LABEL_CHIPS}), "
-            f"expected the {PLACE_NAMES} place names to be the difference"
+            f"Expected L to hide exactly {PLACE_NAMES} place names in {directory}: "
+            f"{len(shown)} chips in {opening} (expected {RC_CHIPS_WITH_NAMES}), "
+            f"{len(left)} in {hidden} (expected {len(DISTRICT_ANCHORS)})"
         )
-
-
-def check_names_in_preview(directory, tag, frames):
-    """F3 has no picture with the names off, so the count is absolute."""
-    shown = chip_blobs(frames["city-preview"])
-    if shown != RC_CHIPS_WITH_NAMES:
-        raise ValueError(
-            f"F3 does not show exactly the {PLACE_NAMES} place names and the district label: "
-            f"{shown} chips in {directory / f'{tag}-city-preview.png'}, expected {RC_CHIPS_WITH_NAMES}"
-        )
+    for shot, chips in ((opening, shown), (hidden, left)):
+        for district, (x, y) in DISTRICT_ANCHORS.items():
+            matches = sum(max(abs(cx - x), abs(cy - y)) <= ANCHOR_TOLERANCE_PX for cx, cy in chips)
+            if matches != 1:
+                raise ValueError(
+                    f"Expected one chip for {district} near {(x, y)} in "
+                    f"{directory / f'{tag}-{shot}.png'}, found {matches}"
+                )
 
 
 def mean_difference(before, after):
@@ -374,7 +426,8 @@ def check_pictures_differ(directory, tag, frames, pairs, minimum, failure):
 
 
 def check_every_view_moved(directory, tag, frames):
-    names = list(frames)
+    # Compare the first zoom with the original F3 shot, before L hid the names.
+    names = [shot for shot in frames if shot != "city-preview-names-off"]
     check_pictures_differ(
         directory, tag, frames, zip(names, names[1:]), VIEW_CHANGE_MEAN_MIN,
         "The view did not change",
@@ -406,28 +459,7 @@ try:
     last_capture = Path(started).stat().st_mtime_ns
     log = directory / "game.log"
     fresh_file(log, last_capture)
-    raw = log.read_text(encoding="utf-8", errors="replace").splitlines()
-    lines = [re.sub(r"^\S+\s+\w+\s+\S+:\s+", "", line) for line in raw]
-    errors = [line for line in raw if error_level.search(line) or game_error.search(line)]
-    if errors:
-        raise ValueError(f"New Rock City game errors in {log}:\n" + "\n".join(errors))
-    expired = [line for line in raw if EXPIRED.search(line)]
-    if expired:
-        raise ValueError(f"The loading cover expired in {log}:\n" + "\n".join(expired))
-    shown = [line for line in lines if SHOWN.search(line)]
-    unavailable = [line for line in lines if UNAVAILABLE.search(line)]
-    if name in ("city-visit", "city-preview") and (len(shown) != 1 or unavailable):
-        raise ValueError(f"New Rock City was not shown whole once in {log}: {shown!r} {unavailable!r}")
-    if name in ("city-visit", "city-preview"):
-        # The cover that waits for the city lifts after it: the first one at the start of the
-        # Rock City launch, the second one (F3's) after live Home's own.
-        shown_at = next(index for index, line in enumerate(lines) if SHOWN.search(line))
-        covers = [index for index, line in enumerate(lines) if HOME_SHOWN.search(line)]
-        lifted = covers[0 if name == "city-visit" else 1:][:1]
-        if not lifted or lifted[0] < shown_at:
-            raise ValueError(f"The loading cover lifted before the new city was shown in {log}: {covers!r} {shown_at!r}")
-    if name == "city-missing" and (shown or len(unavailable) != 1):
-        raise ValueError(f"The missing city was not reported once in {log}: {shown!r} {unavailable!r}")
+    check_boot(log, name)
 
     seen = {}
     frames = {}
@@ -446,20 +478,23 @@ try:
         frames[step[5:]] = frame
     if name == "city-visit":
         check_districts_went(directory, tag, frames)
-        check_names_went(directory, tag, frames)
+        check_names_went(directory, tag, frames, "city-opening")
         check_every_light_changed(directory, tag, frames)
         check_every_light_returned(directory, tag, frames)
     if name == "city-preview":
-        check_names_in_preview(directory, tag, frames)
+        check_names_went(directory, tag, frames, "city-preview")
         check_every_view_moved(directory, tag, frames)
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
 }
 
-visit city-visit "$city_dir" "$city_steps" --rock-city
-visit city-preview "$city_dir" "$preview_steps"
-visit city-missing '' "$missing_steps" --rock-city
+visit city-visit "$city_steps" --rock-city
+visit city-preview "$preview_steps"
+visit city-missing "$missing_steps" --rock-city
 
-printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, all thirteen place names stood and L took them away, F4 changed the light (the opening and 222 m under Original, Dawn, Night and Original again; the 40 m view and the orbit under Dawn), F3 showed it through the cover and the wheel and right-drag moved its view (222 m, 40 m, 2,400 m, orbit), and a run without it showed the old city.' \
-    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the thirteen names over their buildings and the five district blocks with their labels shown except in the L and F2 pictures, and under each of the four lights the warm gold lit side, the cool shade, the glow and the sunset haze must look like the painting.'
+printf '%s\n' 'Rock City opened with 190 parts. F2 hid the district blocks and F4 cycled the light.' \
+    'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
+    'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
+    'Missing city refused with zero steps, writes and renames through F12.' \
+    'Inspect the pictures for name placement, districts and lighting. Check that city-unavailable shows recovery instructions and no city.'

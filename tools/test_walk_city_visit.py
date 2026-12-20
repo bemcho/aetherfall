@@ -17,10 +17,9 @@ CITY_SHOTS = (
     "city-2400m-districts-off", "city-orbit", "city-orbit-dawn",
 )
 PREVIEW_SHOTS = (
-    "city-preview", "city-preview-222m", "city-preview-40m", "city-preview-2400m",
-    "city-preview-orbit",
+    "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
+    "city-preview-2400m", "city-preview-orbit",
 )
-MISSING_SHOTS = ("old-city",)
 SHOWN = "New Rock City shown: 190 parts"
 
 FAKE_WALK = r"""
@@ -37,9 +36,11 @@ assert args[0] == "-t"
 tag = args[1]
 tree = Path.cwd()
 assert args[2:6] == ["-c", str(tree), "-b", "target/playtest/aetherfall"], args
-assert args[6:14] == ["-S", "1280x720", "-T", "600", "-F", "0", "-r", "Home shown after"], args
-assert args[14] == "-i"
 is_preview = tag.startswith("city-preview")
+missing = tag.startswith("city-missing")
+refusal = "Home: city unavailable reason=missing"
+ready = refusal if missing else "Home shown after"
+assert args[6:15] == ["-S", "1280x720", "-T", "600", "-F", "0", "-r", ready, "-i"], args
 still = ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
          "--no-sky-flashes", "--no-sound"]
 assert args[16:] == still + ([] if is_preview else ["--rock-city"]), args
@@ -50,11 +51,18 @@ out = tree / "target/playtest" / f"walk-{tag}"
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["FAKE_WALK_MODE"]
 steps = args[15].split()
-with_city = tag.startswith("city-visit") or is_preview
+art = Path(os.environ["AETHERFALL_CITY_DIR"])
+layout = Path(os.environ["AETHERFALL_CITY_LAYOUT_DIR"])
+if missing:
+    assert art == out / "art" and layout == out / "layout"
+    assert not art.exists() and not layout.exists()
+else:
+    assert art == tree / "city" and layout == tree / "layout"
 receipt = {
     "tag": tag,
     "steps": steps,
-    "city_dir": os.environ.get("AETHERFALL_CITY_DIR"),
+    "city_dir": str(art),
+    "layout_dir": str(layout),
 }
 (out / "fake-adapter.json").write_text(json.dumps(receipt))
 
@@ -103,12 +111,41 @@ view_number = 0
 
 def view_colour(name):
     global view_number
-    if name != STUCK_PREVIEW_SHOT.get(mode):
+    if name != "city-preview-names-off" and name != STUCK_PREVIEW_SHOT.get(mode):
         view_number += 1
     return (50 * view_number % 256, 60, 90)
 
 
 CHIP_FILL = (33, 42, 52)
+
+
+def draw_opening(frame, name):
+    # Apply each fault to just one pair. The F3 view uses live Table labels.
+    fault = mode.removeprefix("city-preview-" if is_preview else "city-opening-")
+    hidden = name.endswith("-names-off")
+    # The hint, news edge and Library rim share the chip fill but aren't chips.
+    for box in ((17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
+        frame.paste(CHIP_FILL, box)
+    roots = (64, 626, 146, 650)
+    stillworks = (585, 594, 695, 618)
+    stray = (290, 600, 370, 624)
+    if fault != "no-roots":
+        frame.paste(CHIP_FILL, stray if fault == "replace-roots" and not hidden else roots)
+    if fault != "no-stillworks":
+        frame.paste(CHIP_FILL, stray if fault == "replace-stillworks" and hidden else stillworks)
+    if fault == "extra-district":
+        frame.paste(CHIP_FILL, stray)
+
+    names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0,
+                   "fourteen-names": 14}.get(fault, 13)
+    if hidden:
+        names_shown = {"names-stay": 13, "one-stays": 1}.get(fault, 0)
+    for slot in range(names_shown):
+        left, top = 20 + slot % 7 * 170, 100 + slot // 7 * 80
+        frame.paste(CHIP_FILL, (left, top, left + 76, top + 24))
+    # A pixel count alone would accept this 100,000-pixel slab.
+    if fault == "one-slab" and not hidden:
+        frame.paste(CHIP_FILL, (500, 300, 1000, 500))
 
 
 def capture(name, index):
@@ -132,75 +169,118 @@ def capture(name, index):
         }
         if blocks_shown.get(name):
             frame.paste(block, (100, 100, 400, 300))
-        # The name chips: the theme's chip fill, 76x24 px each in a grid, thirteen of them, in every
-        # picture of the opening view but the one with L pressed, which takes them away. "The
-        # Roots", a district label that L leaves, and the things that are not name chips but have
-        # the chip fill in the real pictures (the key hint, the lower edge of the news chip, the
-        # rim of the old Library button) stand in all of the opening pictures.
-        # F3's picture (city-preview) has no L-off twin: it holds the names and The Roots as well.
-        if name.startswith("city-opening") or name == "city-preview":
-            for box in ((61, 624, 143, 648), (17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
-                frame.paste(CHIP_FILL, box)
-            names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0,
-                           "fourteen-names": 14}.get(mode, 13)
-            if name == "city-preview":
-                names_shown = {"preview-no-names": 0, "preview-twelve-names": 12,
-                               "preview-fourteen-names": 14}.get(mode, 13)
-            if name == "city-opening-names-off":
-                names_shown = 13 if mode == "names-stay" else 0
-            for slot in range(names_shown):
-                left, top = 20 + slot % 7 * 170, 100 + slot // 7 * 80
-                frame.paste(CHIP_FILL, (left, top, left + 76, top + 24))
-            # One slab of the fill, 500x200 px, in place of the names: its 100,000 pixels would pass
-            # a count of pixels, and it is no chip.
-            if mode == "one-slab" and name != "city-opening-names-off":
-                frame.paste(CHIP_FILL, (500, 300, 1000, 500))
+        if name.startswith("city-opening") or name in ("city-preview", "city-preview-names-off"):
+            draw_opening(frame, name)
         frame.save(path)
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
 
-def home_shown(milliseconds):
-    emit(f"Home shown after {milliseconds} ms")
-
-
-emit("Home ready")
-if with_city and mode == "not-shown":
-    emit("New Rock City unavailable, the old city stays: the city file x.glb has a changed checksum")
-    home_shown(3000)
-elif is_preview:
-    # Live Home's own cover lifts first. F3's cover lifts after the city is shown.
-    home_shown(900)
-    emit(SHOWN_LINE)
-    if mode != "preview-uncovered":
-        home_shown(4000)
-elif with_city:
+lines.append("2026-12-18T08:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS")
+if mode != "no-f12-" + tag.split(".")[0]:
+    emit("Agent playtest quit shortcut: F12")
+else:
+    emit("Agent playtest quit shortcut: Q")
+rock = "Home view: Rock City at tick 0 hash 0123456789abcdef"
+live = "Home view: live Home at tick 0 hash 0123456789abcdef"
+stopped = "Home: city stopped steps=0 writes=0 renames=0"
+loading = "New Rock City checked: 190 parts, loading"
+if missing:
+    emit("Home news: no digest")
+    if mode == "reversed":
+        emit(stopped)
+    if mode != "no-report":
+        emit(refusal, level="WARN")
+    emit("Rock City unavailable\n\nAETHERFALL_CITY_DIR\n"
+         f"the city folder {art} is missing\n\nRestore the matching city files, layout and heights. "
+         "Check AETHERFALL_CITY_DIR and AETHERFALL_CITY_LAYOUT_DIR, then restart.\n\nPress F12 to quit.",
+         level="WARN")
+elif mode == "not-shown":
+    emit("Home: city unavailable reason=invalid", level="WARN")
+    emit("Home shown after 3000 ms")
+else:
+    if mode != "no-start":
+        emit(loading)
     if mode == "cover-lifted-early":
-        home_shown(3000)
+        emit("Home shown after 3000 ms")
     emit(SHOWN_LINE)
     if mode == "shown-twice":
         emit(SHOWN_LINE)
+    emit(live if is_preview and mode != "wrong-live-view" else rock)
+    emit("Home ready")
+    if is_preview and mode == "early-ready":
+        emit("Home: new city ready")
     if mode != "cover-lifted-early":
-        home_shown(3000)
-else:
-    if mode != "no-report":
-        emit(f"New Rock City unavailable, the old city stays: the city folder {out}/data/aetherfall/city is missing")
-    home_shown(3000)
+        emit("Home shown after 3000 ms")
+    if is_preview and mode not in ("no-live-ready", "early-ready"):
+        emit("Home: new city ready")
+    if mode == "fallback":
+        emit("New Rock City unavailable, the old city stays: bad layout")
+    if mode == "late-refusal":
+        emit(refusal)
+    if mode == "visit-restart":
+        emit(loading)
+if not any(ready in line for line in lines):
+    sys.exit(f"missing ready marker {ready}")
 if mode == "cover-expired":
     emit("Home loading cover expired after 10s: 4 frames, waiting for new city", level="WARN")
 if mode == "render-error":
     emit("failed to compile shader")
 if mode == "error-level":
     emit("something broke", level="ERROR")
+if mode == "xsettings-error":
+    emit("error setting XSETTINGS", level="ERROR")
 shot_count = 0
+offset = 0
 for step in steps:
-    if step.startswith("waitlog:"):
+    if step == "key:F3:0.2":
+        assert is_preview
+        if mode != "no-f3":
+            emit(rock)
+        if mode == "preview-restart":
+            emit(loading)
+        if mode == "preview-reload":
+            emit(SHOWN_LINE)
+            emit("Home shown after 4000 ms")
+    elif step.startswith("waitlog:"):
         pattern, timeout = step[len("waitlog:"):].rsplit(":", 1)
         assert float(timeout) > 0
-        if not any(re.search(pattern, line) for line in lines):
+        for index in range(offset, len(lines)):
+            if re.search(pattern, lines[index]):
+                offset = index + 1
+                break
+        else:
             sys.exit(f"waitlog timed out waiting for {pattern}")
     elif step.startswith("shot:"):
         shot_count += 1
         capture(step[5:], shot_count)
+
+# The shared walker sends the advertised quit key only after the last shot.
+if missing:
+    if mode == "failed-quit":
+        sys.exit("game did not quit after F12")
+    if mode in ("steps", "writes", "renames"):
+        stopped = stopped.replace(mode + "=0", mode + "=1")
+    if mode == "malformed":
+        stopped += " extra"
+    if mode not in ("no-counters", "reversed"):
+        emit(stopped)
+    extras = {
+        "duplicate-stop": stopped,
+        "duplicate-refusal": refusal,
+        "wrong-reason": "Home: city unavailable reason=invalid",
+        "missing-start": loading,
+        "missing-shown": SHOWN_LINE,
+        "missing-ready": "Home: new city ready",
+        "missing-view": rock,
+        "missing-cover": "Home shown after 20 ms",
+        "missing-save": "Home 0: saved save.ron hash 0123456789abcdef",
+        "missing-step": "Home 1 hash 0123456789abcdef",
+        "missing-game": "Game ready",
+        "missing-fallback": "Falling back to another city",
+        "missing-panic": "thread main panicked at shutdown",
+    }
+    if mode in extras:
+        emit(extras[mode])
 """
 
 
@@ -208,14 +288,13 @@ class NewRockCityWalkTest(unittest.TestCase):
     def setUp(self):
         area = tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
-        root = Path(area.name)
+        root = Path(area.name).resolve()
         self.tree = root / "pinned checkout"
         self.base = self.tree / "target/playtest"
         self.base.mkdir(parents=True)
         binary = self.base / "aetherfall"
         binary.write_text("#!/bin/sh\nexit 99\n")
         binary.chmod(0o700)
-        (self.tree / "tools").mkdir()
         walker = root / "factory/integrations/roadside/walk/walk.sh"
         walker.parent.mkdir(parents=True)
         walker.write_text(
@@ -224,15 +303,22 @@ class NewRockCityWalkTest(unittest.TestCase):
         walker.chmod(0o700)
         job = root / "job"
         job.mkdir()
-        self.city = root / "city"
-        self.city.mkdir()
+        self.city = self.tree / "city"
+        self.layout = self.tree / "layout"
+        for path in (self.city / "threshold/placement.json",
+                     self.city / "release-51e4bd78/parts.json",
+                     self.layout / "table_city.ron", self.layout / "heights.bin"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
         self.env = os.environ | {
             "PWQ_GPU_TARGET": "90",
             "PWQ_TREE": str(self.tree),
             "PWQ_OUT": str(job),
             "DF_FACTORY": str(root / "factory"),
             "AETHERFALL_CITY_WALK_DIR": str(self.city),
-            "AETHERFALL_CITY_DIR": "/owner/own/city",
+            "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.layout),
+            "AETHERFALL_CITY_DIR": str(root / "owner-art"),
+            "AETHERFALL_CITY_LAYOUT_DIR": str(root / "owner-layout"),
             "ROADSIDE_WALK_OUT": str(root / "other-walk"),
             "DISPLAY": ":99",
             "WAYLAND_DISPLAY": "wayland-0",
@@ -256,9 +342,11 @@ class NewRockCityWalkTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         return found[0], found[0].name.removeprefix("walk-")
 
-    def test_visits_the_city_whole_then_starts_again_without_it(self):
+    def test_visits_the_city_whole_then_refuses_missing_city_through_f12(self):
         run = self.run_walk()
         self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("zero steps, writes and renames through F12", run.stdout)
+        self.assertNotIn("old city", run.stdout)
         city, tag = self.outputs("city-visit")
         self.assertEqual(
             {path.name for path in city.glob("*.png")},
@@ -266,6 +354,7 @@ class NewRockCityWalkTest(unittest.TestCase):
         )
         receipt = json.loads((city / "fake-adapter.json").read_text())
         self.assertEqual(receipt["city_dir"], str(self.city), "the walk names the folder itself")
+        self.assertEqual(receipt["layout_dir"], str(self.layout))
         self.assertEqual(
             receipt["steps"],
             [
@@ -297,12 +386,14 @@ class NewRockCityWalkTest(unittest.TestCase):
         missing, tag = self.outputs("city-missing")
         self.assertEqual(
             {path.name for path in missing.glob("*.png")},
-            {f"{tag}-{shot}.png" for shot in MISSING_SHOTS},
+            {f"{tag}-city-unavailable.png"},
         )
         receipt = json.loads((missing / "fake-adapter.json").read_text())
-        self.assertIsNone(receipt["city_dir"], "the second start has no variable")
+        self.assertEqual(receipt["city_dir"], str(missing / "art"))
+        self.assertEqual(receipt["layout_dir"], str(missing / "layout"))
+        self.assertEqual(receipt["steps"], ["sleep:1", "shot:city-unavailable"])
 
-    def test_f3_from_live_home_shows_the_city_through_the_cover(self):
+    def test_f3_switches_ready_live_home_to_the_resident_city(self):
         run = self.run_walk()
         self.assertEqual(run.returncode, 0, run.stderr)
         preview, tag = self.outputs("city-preview")
@@ -312,12 +403,16 @@ class NewRockCityWalkTest(unittest.TestCase):
         )
         receipt = json.loads((preview / "fake-adapter.json").read_text())
         self.assertEqual(receipt["city_dir"], str(self.city))
+        self.assertEqual(receipt["layout_dir"], str(self.layout))
         self.assertEqual(
             receipt["steps"],
             [
+                r"waitlog:(?:^|:\s)Home:\snew\scity\sready$:60",
                 "key:F3:0.2",
-                r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
+                r"waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60",
                 "sleep:2", "shot:city-preview",
+                "key:L:0.2", "sleep:1", "shot:city-preview-names-off",
+                "key:L:0.2", "sleep:1",
                 "at:640:360", "scroll:7", "sleep:1", "shot:city-preview-222m",
                 "scroll:9", "sleep:1", "shot:city-preview-40m",
                 "scroll:-36", "sleep:1", "at:640:360", "sleep:1", "shot:city-preview-2400m",
@@ -326,9 +421,9 @@ class NewRockCityWalkTest(unittest.TestCase):
         )
 
     def test_f3_view_must_change_with_the_wheel_and_the_right_drag(self):
-        for mode, stuck in (
-            ("wheel-dead", "city-preview-222m"),
-            ("orbit-dead", "city-preview-orbit"),
+        for mode, before, stuck in (
+            ("wheel-dead", "city-preview", "city-preview-222m"),
+            ("orbit-dead", "city-preview-2400m", "city-preview-orbit"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -336,7 +431,7 @@ class NewRockCityWalkTest(unittest.TestCase):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("The view did not change from", run.stderr)
-                self.assertRegex(run.stderr, rf" to .*-{stuck}\.png: mean difference")
+                self.assertRegex(run.stderr, rf"-{before}\.png to .*-{stuck}\.png: mean difference")
 
     def test_f4_is_pressed_three_times_between_original_lights_and_once_for_dawn_alone(self):
         run = self.run_walk()
@@ -369,11 +464,21 @@ class NewRockCityWalkTest(unittest.TestCase):
                     run.stderr, rf"-{before}\.png to .*-{after}\.png: mean difference"
                 )
 
-    def test_fails_when_the_cover_expired_or_lifted_before_the_city_was_shown(self):
+    def test_requires_one_complete_boot_and_an_ordered_f3_switch(self):
         for mode, diagnostic in (
             ("cover-expired", "The loading cover expired"),
-            ("cover-lifted-early", "The loading cover lifted before the new city was shown"),
-            ("preview-uncovered", "The loading cover lifted before the new city was shown"),
+            ("cover-lifted-early", "Unexpected city boot"),
+            ("no-start", "Unexpected city boot"),
+            ("visit-restart", "Unexpected city boot"),
+            ("shown-twice", "Unexpected city boot"),
+            ("wrong-live-view", "Unexpected city boot"),
+            ("early-ready", "Unexpected city boot"),
+            ("no-live-ready", "waitlog timed out"),
+            ("no-f3", "waitlog timed out"),
+            ("preview-restart", "Unexpected city boot"),
+            ("preview-reload", "Unexpected city boot"),
+            ("fallback", "Unexpected city fallback"),
+            ("late-refusal", "Unexpected city boot"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -388,17 +493,43 @@ class NewRockCityWalkTest(unittest.TestCase):
         self.assertIn("waitlog timed out", run.stderr)
         self.assertIn("The new Rock City walker failed", run.stderr)
 
-    def test_fails_when_the_city_is_shown_twice_or_the_missing_city_is_not_reported(self):
+    def test_requires_f12_in_each_run(self):
+        for visit in ("city-visit", "city-preview", "city-missing"):
+            with self.subTest(visit=visit):
+                run = self.run_walk("no-f12-" + visit)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("Expected F12 quit contract", run.stderr)
+                self.assertIn(f"walk-{visit}.", run.stderr)
+
+    def test_refusal_requires_exact_zero_counters_and_no_activity_through_quit(self):
+        for mode in (
+            "no-counters", "reversed", "malformed", "steps", "writes", "renames",
+            "duplicate-stop", "duplicate-refusal", "wrong-reason", "missing-start", "missing-shown",
+            "missing-ready", "missing-view", "missing-cover", "missing-save", "missing-step",
+        ):
+            with self.subTest(mode=mode):
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("Expected missing city refusal and zero activity through F12", run.stderr)
+
+    def test_missing_city_rejects_failed_walk_fallback_and_shutdown_errors(self):
         for mode, diagnostic in (
-            ("shown-twice", "was not shown whole once"),
-            ("no-report", "waitlog timed out"),
+            ("no-report", "missing ready marker Home: city unavailable reason=missing"),
+            ("failed-quit", "game did not quit after F12"),
+            ("missing-game", "Unexpected activity during refusal"),
+            ("missing-fallback", "Unexpected city fallback"),
+            ("missing-panic", "panicked at shutdown"),
         ):
             with self.subTest(mode=mode):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
 
-    def test_rejects_bad_pictures_and_game_errors(self):
+    def test_accepts_xsettings_warning_but_rejects_errors_and_bad_pictures(self):
+        run = self.run_walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("WARN winit::x11::xdisplay: error setting XSETTINGS",
+                      (self.outputs("city-visit")[0] / "game.log").read_text())
         for mode, diagnostic in (
             ("stale", "Stale or out-of-order evidence file"),
             ("wrong-size", "expected 1280x720 PNG, got 1920x1080"),
@@ -406,6 +537,7 @@ class NewRockCityWalkTest(unittest.TestCase):
             ("duplicate", "Duplicate new Rock City screenshots"),
             ("render-error", "failed to compile shader"),
             ("error-level", "something broke"),
+            ("xsettings-error", "error setting XSETTINGS"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -449,47 +581,56 @@ class NewRockCityWalkTest(unittest.TestCase):
                     self.assertIn("F4 did not give the original light back from", run.stderr)
                     self.assertRegex(run.stderr, r"-city-(opening|222m)\.png to .*-original-again\.png")
 
-    def test_fails_unless_exactly_the_thirteen_place_names_stand_and_l_took_them_away(self):
-        diagnostic = "The place names are not exactly the 13 there should be"
-        # The opening picture holds the names and the district label "The Roots" (14 chips), the
-        # one with L pressed "The Roots" alone (1): the counts are chips in each, and what is
-        # expected of each.
-        for mode, counts in (
-            ("no-names", r"1 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
-            ("twelve-names", r"13 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
-            ("fourteen-names", r"15 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
-            ("names-stay", r"14 chips in .*-city-opening\.png \(expected 14\), 14 in .*-city-opening-names-off\.png"),
-            ("one-slab", r"1 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
-        ):
-            with self.subTest(mode=mode):
-                for old in self.base.glob("walk-city-*"):
-                    subprocess.run(["rm", "-rf", str(old)], check=True)
-                run = self.run_walk(mode)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn(diagnostic, run.stderr)
-                self.assertRegex(run.stderr, counts)
+    def test_each_view_requires_thirteen_names_to_disappear_and_two_districts_to_remain(self):
+        for view in ("city-opening", "city-preview"):
+            for fault, shown, left in (
+                ("no-names", 2, 2),
+                ("twelve-names", 14, 2),
+                ("fourteen-names", 16, 2),
+                ("names-stay", 15, 15),
+                ("one-stays", 15, 3),
+                ("one-slab", 2, 2),
+                # A delta of thirteen alone would accept all three of these.
+                ("no-roots", 14, 1),
+                ("no-stillworks", 14, 1),
+                ("extra-district", 16, 3),
+            ):
+                with self.subTest(view=view, fault=fault):
+                    run = self.run_walk(f"{view}-{fault}")
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("Expected L to hide exactly 13 place names", run.stderr)
+                    self.assertIn(
+                        f"{shown} chips in {view} (expected 15), "
+                        f"{left} in {view}-names-off (expected 2)", run.stderr,
+                    )
 
-    def test_f3_fails_unless_exactly_the_thirteen_place_names_and_the_district_label_stand(self):
-        diagnostic = "F3 does not show exactly the 13 place names and the district label"
-        for mode, count in (
-            ("preview-no-names", 1),
-            ("preview-twelve-names", 13),
-            ("preview-fourteen-names", 15),
-        ):
-            with self.subTest(mode=mode):
-                for old in self.base.glob("walk-city-*"):
-                    subprocess.run(["rm", "-rf", str(old)], check=True)
-                run = self.run_walk(mode)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn(diagnostic, run.stderr)
-                self.assertRegex(
-                    run.stderr, rf"{count} chips in .*-city-preview\.png, expected 14"
-                )
+    def test_stray_chip_cannot_replace_a_district_even_with_correct_counts(self):
+        for view in ("city-opening", "city-preview"):
+            for fault, district, shot in (
+                ("replace-roots", "The Roots", view),
+                ("replace-stillworks", "The Stillworks", view + "-names-off"),
+            ):
+                with self.subTest(view=view, fault=fault):
+                    run = self.run_walk(f"{view}-{fault}")
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn(f"Expected one chip for {district}", run.stderr)
+                    self.assertIn(f"-{shot}.png, found 0", run.stderr)
+
+    def test_art_and_layout_default_to_the_installed_city(self):
+        # Check the defaults without depending on the owner's installed files.
+        script = (TOOLS / "walk_city_visit.sh").read_text()
+        installed = "/home/bemcho/.local/share/aetherfall/city"
+        self.assertIn("city_dir=${AETHERFALL_CITY_WALK_DIR:-" + installed + "}", script)
+        self.assertIn("layout_dir=${AETHERFALL_CITY_WALK_LAYOUT_DIR:-" + installed + "}", script)
 
     def test_refuses_to_run_without_the_city_or_outside_the_queue(self):
         run = self.run_walk(AETHERFALL_CITY_WALK_DIR=str(self.city / "not-there"))
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("The new Rock City is not at", run.stderr)
+        (self.layout / "heights.bin").unlink()
+        run = self.run_walk()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Missing city layout or heights", run.stderr)
         run = self.run_walk(PWQ_GPU_TARGET="")
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("Expected grouped DF verify", run.stderr)
