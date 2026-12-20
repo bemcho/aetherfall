@@ -865,9 +865,7 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
-    fn private_city_stair_passes_but_three_spurs_and_two_hall_loops_fail() {
+    fn pinned_city() -> TableLayout {
         let dir = env::args()
             .find_map(|arg| arg.strip_prefix("city-dir=").map(PathBuf::from))
             .expect("pass --skip city-dir=<private step 6b folder>");
@@ -881,7 +879,71 @@ mod tests {
             format!("{:x}", Sha256::digest(&bytes)),
             "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc"
         );
-        let city = parse_city_table(&text, &bytes).unwrap();
+        parse_city_table(&text, &bytes).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_rejects_missing_bridge_and_both_bank_approaches() {
+        let city = pinned_city();
+        let grid = city.street_grid.as_ref().unwrap();
+        let origin = [-492, -380];
+
+        // Installed placement.json (SHA-256 51e4bd78), RC 70 at (x=179, z=199).
+        // Its x bounds 153.4927..204.6364 locate the section, not a walkable height.
+        // routes.npz (SHA-256 f0480a4d), row 579: NaN and direction 0 at every
+        // x=150..=247. The two flanking samples round to 224 and 116 cm.
+        let west = [149, 199];
+        let east = [248, 199];
+        for (bank, cm) in [(west, 224), (east, 116)] {
+            let height = grid.street_height_m(map_point(bank)).unwrap();
+            assert_eq!((height * 100.0).round() as i32, cm);
+            let x = bank[0];
+            for path in [[[x, 198], [x, 201]], [[x, 201], [x, 198]]] {
+                assert!(safe_corridor(grid, origin, &path.map(map_point), 0.0));
+            }
+        }
+
+        for (part, first, last) in [
+            ("west approach", 150, 153),
+            ("RC 70", 154, 204),
+            ("east approach", 205, 247),
+        ] {
+            for x in first..=last {
+                assert_eq!(
+                    grid.street_height_m(map_point([x, 199])),
+                    None,
+                    "{part} at x={x}"
+                );
+            }
+        }
+
+        // Check each approach without entering the section. Only the complete
+        // crossing has two supported ends, so it also exercises interior checks.
+        let half = city.stair_width_m as f32 / 2.0;
+        assert!(network(grid, origin, &city.stair_segments, half).is_some());
+        for [a, b] in [
+            [west, [153, 199]],
+            [[154, 199], [204, 199]],
+            [[205, 199], east],
+            [west, east],
+        ] {
+            for run in [[a, b], [b, a]] {
+                for width in [0.0, half] {
+                    assert!(
+                        !safe_corridor(grid, origin, &run.map(map_point), width),
+                        "{run:?} at half width {width}"
+                    );
+                }
+                assert!(network(grid, origin, &[run], half).is_none(), "{run:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_stair_passes_but_three_spurs_and_two_hall_loops_fail() {
+        let city = pinned_city();
         let grid = city.street_grid.as_ref().unwrap();
         let origin = [-492, -380]; // NORTH_WEST of the pinned step 6b export.
         let candidate = city_streets(&city).unwrap();
