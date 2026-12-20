@@ -69,23 +69,32 @@ def strip(crop, name, shot):
         center = round(18 * scale + falls[name][2] * y)
         sides = (gray.getpixel((center - 6 * scale, y)) +
                  gray.getpixel((center + 6 * scale, y))) // 2
-        rows.append([gray.getpixel((x, y)) - sides
-                     for x in range(center - 3 * scale, center + 3 * scale)])
-    if sum(max(row) >= 5 for row in rows) < 6 * scale:
+        pixels = [gray.getpixel((x, y)) for x in range(center - 3 * scale, center + 3 * scale)]
+        rows.append([(raw, raw - sides) for raw in pixels])
+    if sum(any(contrast >= 5 for _, contrast in row) for row in rows) < 6 * scale:
         raise ValueError(f"Missing or clipped {name} waterfall in {shot}")
     return rows
 
 
-def changes(a, b):
+def changes(a, b, *, frozen):
     # Shader streaks break and reform along the fall. Require both gains
     # and losses on multiple rows, excluding a uniform tint or isolated flecks.
     gains = losses = 0
     previous = 0
     coherent = set()
     for before, after in zip(a, b, strict=True):
-        deltas = [v - u for u, v in zip(before, after, strict=True) if max(u, v) >= 5]
-        brighter = any(d >= 4 for d in deltas)
-        darker = any(d <= -4 for d in deltas)
+        brighter = darker = False
+        for (raw_a, contrast_a), (raw_b, contrast_b) in zip(before, after, strict=True):
+            if max(contrast_a, contrast_b) < 5:
+                continue
+            raw = raw_b - raw_a
+            relative = contrast_b - contrast_a
+            # Contrast alone still flags a freeze violation. Active motion
+            # needs the same pixel to change in the same direction.
+            if relative >= 4 and (frozen or raw >= 4):
+                brighter = True
+            if relative <= -4 and (frozen or raw <= -4):
+                darker = True
         gains += brighter
         losses += darker
         direction = int(brighter) - int(darker)
@@ -178,11 +187,12 @@ def review():
             if any(abs(a - b) > 1 for a, b in zip(reference, position)):
                 raise ValueError(f"District edge changed in {shot}, check camera")
         still_rows = 0
+        frozen = phase in ("Pause", "paused", "Reduced Home")
         for name in falls:
             samples = [strip(crops[name], name, shot) for shot, _, crops in frames]
-            pairs = [changes(a, b) for a, b in combinations(samples, 2)]
+            pairs = [changes(a, b, frozen=frozen) for a, b in combinations(samples, 2)]
             counts = [pair for pair, _ in pairs]
-            if phase in ("Pause", "paused", "Reduced Home"):
+            if frozen:
                 peak = max(max(pair) for pair in counts)
                 still_rows += peak
                 if peak >= 2 * scale:

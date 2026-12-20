@@ -236,7 +236,7 @@ for step in options["-i"].split():
     paused = "pause" in name
     later = name.endswith("-later")
     moves = {
-        "home": fault != "frozen-home",
+        "home": fault not in ("frozen-home", "changing-flanks"),
         "home-pause": fault == "moving-pause",
         "home-resumed": fault != "frozen-resume",
     }
@@ -264,6 +264,10 @@ for step in options["-i"].split():
             if fault == "sparse-noise" and later and row % 2 == 0:
                 bright = not bright
             draw.point((column, y + row), fill="#8898a0" if bright else "#475258")
+            if fault == "changing-flanks" and phase == "home":
+                flank = 40 if (row % 8 < 4) != later else 16
+                for side in (column - 6, column + 6):
+                    draw.point((side, y + row), fill=(flank,) * 3)
     other_regions = (unrelated[fault],) if fault in unrelated else unrelated.values()
     for x, y in other_regions:
         y += 12 if later else 0
@@ -494,6 +498,11 @@ class RockMotionWalkTests(unittest.TestCase):
                     result, _ = self.walk(fault, fault_mode=mode)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
+
+    def test_rejects_changing_flanks_with_stationary_waterfalls(self):
+        result, _ = self.walk("changing-flanks")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No visible Home motion in left waterfall", result.stderr)
 
     def test_rejects_bad_pause_and_motion_with_reduce_motion_off(self):
         for fault, message in (

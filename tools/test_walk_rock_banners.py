@@ -31,6 +31,7 @@ def full_frame(directory, phase, number):
 
 def draw_frame(
     directory, phase, number, offsets, *, shift=0, hide=None, clip=False, show_pause=None, shade=0,
+    changing_flanks=False,
 ):
     paused = phase == "paused"
     if show_pause is None:
@@ -56,6 +57,10 @@ def draw_frame(
                     x = left
                 value = (155 if (row - offset * 8) % 32 < 16 else 119) - shade
                 draw.line((x - 2, top + row, x + 2, top + row), fill=(value,) * 3)
+                if changing_flanks:
+                    flank = 104 if (row // 16 + number) % 2 else 80
+                    for side in (x - 18, x + 18):
+                        draw.point((side, top + row), fill=(flank,) * 3)
         path = full_frame(directory, phase, number)
         frame.save(path, compress_level=1)
     index = next(i for i, sample in enumerate(TIMELINE, 1) if sample[:2] == (phase, number))
@@ -166,6 +171,11 @@ class BannerWalkReviewTests(unittest.TestCase):
         self.assert_rejected("No visible home motion in left waterfall")
         self.assertTrue((self.directory / "captures.csv").is_file())
         self.assertTrue((self.directory / "banner-crops" / "resumed-4-right.png").is_file())
+
+    def test_changing_flanks_with_stationary_waterfalls_do_not_qualify(self):
+        for number in range(1, 5):
+            draw_frame(self.directory, "home", number, (0, 1), changing_flanks=True)
+        self.assert_rejected("No visible home motion in left waterfall")
 
     def test_uniform_shading_does_not_qualify(self):
         for number in range(1, 5):
