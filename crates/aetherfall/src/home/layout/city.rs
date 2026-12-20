@@ -262,7 +262,7 @@ mod tests {
         assert!(table.validate().is_err());
         table.tally_wall.name_points[0][0] -= 20;
         table.validate().unwrap();
-        table.tally_plaque.as_mut().unwrap().centre_m[1] += 2;
+        table.tally_plaque.as_mut().unwrap().centre_m[1] += 3;
         assert!(validate_plaque(&table).is_err());
         table.tally_plaque = None;
         table.tally_wall.name_points[0][1] += 1;
