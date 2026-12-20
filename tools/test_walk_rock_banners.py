@@ -13,15 +13,15 @@ SCRIPT = Path(__file__).with_name("walk_rock_banners.sh").resolve()
 SIZE = (3840, 2160)
 TAG = "rock-banners.fixture"
 START_TIME = 1_700_000_000_000_000_000
-CROPS = {"left": (1884, 558, 1944, 627), "right": (2091, 558, 2151, 627)}
+CROPS = {"left": (1188, 432, 1296, 528), "right": (2559, 408, 2667, 504)}
 TIMELINE = [
-    (phase, number, hems)
+    (phase, number, offsets)
     for phase, samples in (
         ("home", ((0, 1), (2, 0), (1, 2), (0, 1))),
         ("paused", ((1, 2), (1, 2), (1, 2))),
         ("resumed", ((2, 0), (0, 2), (1, 1), (2, 0))),
     )
-    for number, hems in enumerate(samples, 1)
+    for number, offsets in enumerate(samples, 1)
 ]
 
 
@@ -30,37 +30,32 @@ def full_frame(directory, phase, number):
 
 
 def draw_frame(
-    directory, phase, number, hems, *, shift=0, hide=None, clip=False, show_pause=None, shade=0,
+    directory, phase, number, offsets, *, shift=0, hide=None, clip=False, show_pause=None, shade=0,
 ):
     paused = phase == "paused"
     if show_pause is None:
         show_pause = paused
     stone = (54, 54, 54) if paused else (92, 92, 92)
-    gold = (125, 94, 54) if paused else (198 - shade, 150 - shade, 85 - shade)
+    gold = (213, 168, 71)
     slate = (39, 45, 56) if paused else (62, 70, 86)
     with Image.new("RGB", SIZE, stone) as frame:
         draw = ImageDraw.Draw(frame)
-        draw.rectangle((1866 + shift, 538, 2180 + shift, 635), fill=slate)
+        draw.rectangle((693 + shift, 660, 1110 + shift, 1298), fill=slate)
         # Scene changes outside the evidence crops accompany every capture.
         draw.ellipse((2450, 383 + number * 4, 2550, 434 + number * 4), fill="white")
         draw.rectangle((51, 53, 162 + number * 7, 68), fill=gold)
         if show_pause:
             draw.rectangle((1800, 985, 2040, 1027), fill=gold)
-        for (name, (left, top, _, _)), hem in zip(CROPS.items(), hems, strict=True):
+        for (name, (left, top, _, _)), offset in zip(CROPS.items(), offsets, strict=True):
             if name == hide:
                 continue
-            x = left + (0 if clip and name == "left" else 9) + shift
-            y = top + 8
-            draw.polygon(
-                ((x, y), (x + 42, y), (x + 42, y + 44 + hem),
-                 (x + 21, y + 49 + hem), (x, y + 44 + hem)),
-                fill=gold,
-            )
-            draw.polygon(
-                ((x + 5, y + 5), (x + 37, y + 5), (x + 37, y + 39 + hem),
-                 (x + 21, y + 44 + hem), (x + 5, y + 39 + hem)),
-                fill=slate,
-            )
+            slope = 0.28 if name == "left" else -0.30
+            for row in range(96):
+                x = left + 54 + round(row * slope) + shift
+                if clip and name == "left":
+                    x = left
+                value = (155 if (row - offset * 8) % 32 < 16 else 119) - shade
+                draw.line((x - 2, top + row, x + 2, top + row), fill=(value,) * 3)
         path = full_frame(directory, phase, number)
         frame.save(path, compress_level=1)
     index = next(i for i, sample in enumerate(TIMELINE, 1) if sample[:2] == (phase, number))
@@ -72,6 +67,9 @@ class BannerLaunchTests(unittest.TestCase):
     def test_watch_frames_start_after_the_splash(self):
         self.assertIn("-r 'Home shown after'", SCRIPT.read_text())
         self.assertIn('tools/wait_for_rock_table.py', SCRIPT.read_text())
+        self.assertIn("scroll:-56 sleep:1", SCRIPT.read_text())
+        for key in ("Up", "Right"):
+            self.assertIn(f"key:{key}:0.2 sleep:0.5 key:Return", SCRIPT.read_text())
 
 
 class BannerWalkReviewTests(unittest.TestCase):
@@ -84,8 +82,8 @@ class BannerWalkReviewTests(unittest.TestCase):
         start = cls.fixture / "capture-start"
         start.touch()
         os.utime(start, ns=(START_TIME, START_TIME))
-        for phase, number, hems in TIMELINE:
-            draw_frame(cls.fixture, phase, number, hems)
+        for phase, number, offsets in TIMELINE:
+            draw_frame(cls.fixture, phase, number, offsets)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -132,7 +130,7 @@ class BannerWalkReviewTests(unittest.TestCase):
         previous = self.directory / "banner-evidence.txt"
         previous.write_text("Old review")
         full_frame(self.directory, "home", 2).unlink()
-        self.assert_rejected("Missing full frame")
+        self.assert_rejected("Missing, stale or out-of-order screenshot")
 
     def test_missing_capture_start(self):
         (self.directory / "capture-start").unlink()
@@ -141,51 +139,56 @@ class BannerWalkReviewTests(unittest.TestCase):
     def test_stale_or_out_of_order_frame(self):
         path = full_frame(self.directory, "home", 2)
         os.utime(path, ns=(START_TIME, START_TIME))
-        self.assert_rejected("Stale, out-of-order or too closely spaced capture")
+        self.assert_rejected("too closely spaced capture")
 
     def test_corrupt_png(self):
         path = full_frame(self.directory, "home", 1)
         path.write_bytes(b"\x89PNG\r\n\x1a\ntruncated")
-        self.assert_rejected("Cannot decode full PNG")
+        self.assert_rejected("cannot decode PNG")
 
     def test_wrong_resolution(self):
         path = full_frame(self.directory, "home", 1)
         with Image.new("RGB", (1280, 720)) as frame:
             frame.save(path)
-        self.assert_rejected("Expected 3840x2160 full frame")
+        self.assert_rejected("expected 3840x2160 PNG")
 
-    def test_missing_banner(self):
+    def test_missing_waterfall(self):
         draw_frame(self.directory, "home", 1, (0, 1), hide="right")
-        self.assert_rejected("No gold trim in home-1 right banner")
+        self.assert_rejected("Missing or clipped right waterfall in home-1")
 
-    def test_clipped_banner(self):
+    def test_clipped_waterfall(self):
         draw_frame(self.directory, "home", 1, (0, 1), clip=True)
-        self.assert_rejected("Clipped or unresolved cloth in home-1 left banner")
+        self.assert_rejected("Missing or clipped left waterfall in home-1")
 
-    def test_steam_and_ui_changes_alone_do_not_qualify(self):
+    def test_unrelated_scene_and_ui_changes_alone_do_not_qualify(self):
         for number in range(1, 5):
             draw_frame(self.directory, "home", number, (0, 1))
-        self.assert_rejected("Insufficient hem change during home in left banner")
+        self.assert_rejected("No visible home motion in left waterfall")
         self.assertTrue((self.directory / "captures.csv").is_file())
         self.assertTrue((self.directory / "banner-crops" / "resumed-4-right.png").is_file())
 
-    def test_gold_shading_without_boundary_change_does_not_qualify(self):
+    def test_uniform_shading_does_not_qualify(self):
         for number in range(1, 5):
             draw_frame(self.directory, "home", number, (0, 1), shade=number * 10)
-        self.assert_rejected("Insufficient hem change during home in left banner")
+        self.assert_rejected("No visible home motion in left waterfall")
 
-    def test_both_banners_must_move_after_resume(self):
+    def test_both_waterfalls_must_move_after_resume(self):
         for phase, number, (left, _) in TIMELINE[-4:]:
             draw_frame(self.directory, phase, number, (left, 0))
-        self.assert_rejected("Insufficient hem change during resumed in right banner")
+        self.assert_rejected("No visible resumed motion in right waterfall")
 
-    def test_camera_shift_with_visible_cloth_is_rejected(self):
+    def test_camera_shift_with_visible_waterfalls_is_rejected(self):
         draw_frame(self.directory, "home", 3, (1, 2), shift=2)
-        self.assert_rejected("Static hall edge changed during home")
+        self.assert_rejected("District edge changed in home-3")
 
-    def test_cloth_moving_during_pause_is_rejected(self):
+    def test_waterfall_moving_during_pause_is_rejected(self):
         draw_frame(self.directory, "paused", 2, (3, 2))
-        self.assert_rejected("Cloth changed during settled Pause in left banner")
+        self.assert_rejected("left waterfall changed during paused")
+
+    def test_camera_shift_across_phases_is_rejected(self):
+        for phase, number, offsets in TIMELINE[-4:]:
+            draw_frame(self.directory, phase, number, offsets, shift=3)
+        self.assert_rejected("District edge changed in resumed-1")
 
     def test_missing_pause_overlay(self):
         draw_frame(self.directory, "paused", 1, (1, 2), show_pause=False)

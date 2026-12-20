@@ -101,9 +101,21 @@ persistent failure with offline tests before running the queued walk.
 
 ## Quit can open Settings instead on slow frames
 
-Found 2026-12-18 in review 7 of task/splash-screen. In
-`tools/walk_dialog_motion.sh:150`, `tools/walk_rock_motion.sh:107` and
-`tools/walk_rock_banners.sh:319`, the two Down presses are 200 ms apart.
-A 223 ms frame can receive both together. The menu counts one press, so
-Return opens Settings and the walk times out waiting for exit. Add at least
-0.5 s between successive menu inputs, including before Return.
+Found 2026-12-18 in review 7 of task/splash-screen. During the 2026-12-20
+city-retire-legacy-effects repair, both Rock City walks now leave 0.5 s
+between menu inputs. In `tools/walk_dialog_motion.sh`, `open_quit` still
+sends Up and Return without a settling interval. A slow frame can process
+both together and activate the wrong choice. Space successive menu inputs
+by at least 0.5 s and check the confirmation sequence too.
+
+## Verify the wide waterfall samples against current Rock City renders
+
+During city-retire-legacy-effects repair on 2026-12-20, the retained
+`rock-preview-vista-wide.png` in receipt `f030ceb87dea45e68833d29ea0bd9ff5`
+showed the two waterfall strips and The Skirts at 1280×720. It provides
+no timed active comparison or 4K calibration for the new shared checks in
+`tools/walk_rock_banners.sh` and `tools/walk_rock_motion.sh`. A faint or
+partly obscured streak could fail the contrast or motion thresholds.
+Compare wide pairs at both settings and 4K active and paused crops during authorized
+integration verification. Check the district edges, Pause coverage and
+per-strip changes before adjusting thresholds or adding retained fixtures.

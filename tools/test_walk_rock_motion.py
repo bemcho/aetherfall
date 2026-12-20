@@ -101,7 +101,7 @@ assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 
 frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
-    sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1
+    at:1100:600 sleep:0.5 scroll:-56 sleep:1
 """
 # All framing is in the prelude. Each pair waits two seconds with no input.
 captures = "shot:home-reduced-start sleep:2 shot:home-reduced-later" if reduced else """
@@ -110,8 +110,8 @@ captures = "shot:home-reduced-start sleep:2 shot:home-reduced-later" if reduced 
     key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later
 """
 quit = r"""
-    key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2
-    sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2
+    key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2
+    sleep:0.5 key:Right:0.2 sleep:0.5 key:Return:0.2
     waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15
 """
 assert options["-i"].split() == (frame + captures + quit).split()
@@ -210,15 +210,16 @@ if fault == "marker-order":
 
 unrelated = {
     "walker-only": (625, 112),
-    "banner-only": (730, 132),
-    "waterfall-only": (960, 173),
+    "roof-only": (730, 132),
+    "cloud-only": (960, 173),
+    "sparse-noise": (920, 95),
     "overlay-only": (620, 38),
 }
-still_plume = {
-    "one-plume-home": ("home", 1),
-    "one-plume-resume": ("home-resumed", 0),
-    "left-plume-reduced": ("home", 1),
-    "right-plume-reduced": ("home", 0),
+still_fall = {
+    "one-fall-home": ("home", 1),
+    "one-fall-resume": ("home-resumed", 0),
+    "left-fall-reduced": ("home", 1),
+    "right-fall-reduced": ("home", 0),
 }.get(fault)
 first, second = ("home-reduced-start", "home-reduced-later") if reduced else ("home-start", "home-later")
 for step in options["-i"].split():
@@ -246,28 +247,23 @@ for step in options["-i"].split():
         continue
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
-    plume_fault = fault in ("left-plume-reduced", "right-plume-reduced")
-    moved = later and moves[phase] and (not reduced_motion or plume_fault) and fault not in unrelated
-    if fault == "clipped-plumes":
-        # Recreate the retained walk's faint rising puffs at the closer zoom.
-        for x in (604, 887):
-            if moved:
-                draw.ellipse((x + 14, 115, x + 24, 124), fill="#202630")
-                draw.ellipse((x + 6, 137, x + 13, 147), fill="#202630")
-            else:
-                draw.ellipse((x + 9, 123, x + 17, 132), fill="#202630")
-                draw.ellipse((x + 1, 142, x + 7, 150), fill="#202630")
-        if moved:
-            draw.ellipse((605, 152, 613, 155), fill="#202630")
-            # Only the tip of the resumed right plume crosses into the old crop.
-            right_tail = 870 if phase == "home" else 877
-            draw.ellipse((right_tail, 155, right_tail + 7, 159), fill="#202630")
-    else:
-        for plume, x in enumerate((614, 880)):
-            y = 145 if moved and (phase, plume) != still_plume else 169
-            draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
-            if paused and later and fault == "split-pause-motion":
-                draw.rectangle((x, 145, x + 3, 146), fill="#a0a9b0")
+    fall_fault = fault in ("left-fall-reduced", "right-fall-reduced")
+    moved = later and moves[phase] and (not reduced_motion or fall_fault) and fault not in unrelated
+    shift = 3 if fault == "camera" and later else 0
+    if fault != "no-landmark":
+        draw.rectangle((231 + shift, 220, 370 + shift, 432), fill="#735848")
+    for fall, (x, y, slope) in enumerate(((414, 144, 0.28), (871, 136, -0.30))):
+        if fault == "missing-fall" and fall == 1:
+            continue
+        flowing = moved and (phase, fall) != still_fall
+        for row in range(161 - y):
+            column = x + round(row * slope)
+            bright = (row % 8 < 4) != flowing
+            if paused and later and fault == "split-pause-motion" and row == 2:
+                bright = not bright
+            if fault == "sparse-noise" and later and row % 2 == 0:
+                bright = not bright
+            draw.point((column, y + row), fill="#8898a0" if bright else "#475258")
     other_regions = (unrelated[fault],) if fault in unrelated else unrelated.values()
     for x, y in other_regions:
         y += 12 if later else 0
@@ -313,7 +309,7 @@ class RockMotionWalkTests(unittest.TestCase):
         factory = root / "factory"
         (self.tree / "tools").mkdir(parents=True)
         shutil.copyfile(TOOLS / "walk_flags.sh", self.tree / "tools/walk_flags.sh")
-        for name in ("check_rock_preview.py", "wait_for_rock_table.py"):
+        for name in ("walk_rock_banners.sh", "wait_for_rock_table.py"):
             shutil.copyfile(TOOLS / name, self.tree / "tools" / name)
         self.write_executable(factory / "integrations/roadside/walk/walk.sh", WALKER)
         self.write_executable(self.base / "aetherfall", BINARY)
@@ -372,10 +368,9 @@ class RockMotionWalkTests(unittest.TestCase):
                            "M019 ordinary Rock City process exited cleanly")
                 self.assertEqual([line for line in log.splitlines() if line in markers], list(markers))
                 self.assertNotIn("surface ready", log)
-            self.assertIn("Home rooftop plumes: [160, 160] changed pixels", result.stdout)
-            self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
-            self.assertIn("Resumed Home rooftop plumes: [160, 160] changed pixels", result.stdout)
-            self.assertIn("Reduced Home rooftop plumes: [0, 0] changed pixels", result.stdout)
+            for phase in ("Home", "Pause", "Resumed Home", "Reduced Home"):
+                for side in ("left", "right"):
+                    self.assertIn(f"{phase} {side} waterfall rows", result.stdout)
 
     def test_ignores_a_bright_preview_published_just_after_splash_close(self):
         result, _ = self.walk("lingering-splash", fault_mode="on")
@@ -388,9 +383,7 @@ class RockMotionWalkTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
                               (outputs[mode] / "game.log").read_text())
-                for evidence in ("Home rooftop plumes: [160, 160]", "Pause rooftop plumes: [0, 0]",
-                                 "Resumed Home rooftop plumes: [160, 160]", "Reduced Home rooftop plumes: [0, 0]"):
-                    self.assertIn(f"{evidence} changed pixels per plume", result.stdout.splitlines())
+                self.assertIn("Reduced Home right waterfall rows (brighter, darker) [(0, 0)]", result.stdout)
 
     def test_persistent_black_fails_before_taking_motion_samples(self):
         for mode, fault in (("off", "persistent-black"), ("on", "persistent-black"),
@@ -417,11 +410,15 @@ class RockMotionWalkTests(unittest.TestCase):
         for out in outputs.values():
             self.assertTrue((out / "binary-ran").is_file())
 
-    def test_accepts_plumes_above_and_right_of_the_old_crops(self):
-        result, _ = self.walk("clipped-plumes")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
-        self.assertIn("Resumed Home rooftop plumes:", result.stdout)
+    def test_rejects_missing_scene_evidence_even_when_reduced(self):
+        for fault, message in (("missing-fall", "Missing or clipped right waterfall"),
+                               ("no-landmark", "Missing district edge"),
+                               ("camera", "District edge changed")):
+            for mode in ("on", "off"):
+                with self.subTest(fault=fault, mode=mode):
+                    result, _ = self.walk(fault, fault_mode=mode)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
 
     def test_rejects_nonordinary_launch_and_missing_exit(self):
         cases = (
@@ -461,14 +458,13 @@ class RockMotionWalkTests(unittest.TestCase):
                 self.assertIn(f"Expected private windowed settings with Reduce Motion {mode}", result.stderr)
                 self.assertFalse((outputs[mode] / "binary-ran").exists())
 
-    def test_rejects_steam_motion_with_reduce_motion_on(self):
-        for fault, counts in (("left-plume-reduced", "[160, 0]"),
-                              ("right-plume-reduced", "[0, 160]"),
-                              ("ignored-preference", "[160, 160]")):
+    def test_rejects_waterfall_motion_with_reduce_motion_on(self):
+        for fault, side in (("left-fall-reduced", "left"), ("right-fall-reduced", "right"),
+                            ("ignored-preference", "left")):
             with self.subTest(fault=fault):
                 result, _ = self.walk(fault, fault_mode="on")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"Rooftop region changed during Home with Reduce Motion on ({counts}", result.stderr)
+                self.assertIn(f"{side} waterfall changed during Reduced Home", result.stderr)
 
     def test_rejects_bad_reduced_walk_evidence(self):
         for fault, message in (
@@ -503,16 +499,17 @@ class RockMotionWalkTests(unittest.TestCase):
         for fault, message in (
             ("missing-pause", "Expected visible Pause"),
             ("stuck-pause", "Expected closed Pause"),
-            ("moving-pause", "Rooftop region changed during settled Pause"),
-            ("split-pause-motion", "Rooftop region changed during settled Pause ([8, 8] pixels"),
+            ("moving-pause", "waterfall changed during Pause"),
+            ("split-pause-motion", "Waterfalls changed during Pause"),
             ("frozen-home", "No visible Home motion"),
-            ("one-plume-home", "No visible Home motion in both rooftop plumes ([160, 0] pixels"),
-            ("walker-only", "No visible Home motion in both rooftop plumes ([0, 0] pixels"),
-            ("banner-only", "No visible Home motion"),
-            ("waterfall-only", "No visible Home motion"),
+            ("one-fall-home", "No visible Home motion in right waterfall"),
+            ("walker-only", "No visible Home motion in left waterfall"),
+            ("roof-only", "No visible Home motion"),
+            ("cloud-only", "No visible Home motion"),
+            ("sparse-noise", "No visible Home motion"),
             ("overlay-only", "No visible Home motion"),
             ("frozen-resume", "No visible Resumed Home motion"),
-            ("one-plume-resume", "No visible Resumed Home motion in both rooftop plumes ([0, 160] pixels"),
+            ("one-fall-resume", "No visible Resumed Home motion in left waterfall"),
         ):
             with self.subTest(fault=fault):
                 result, _ = self.walk(fault)

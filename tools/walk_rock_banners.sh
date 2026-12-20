@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# In grouped DF integration verify, add this as its own run and walk_groups
-# entry after the queued build. Use a revision carrying the verified Weigh
-# House banners (integration baseline 44de5b6a7748f51ca0d98d727d1edd5143aa5905).
-#   sh "$PWQ_TREE/tools/walk_rock_banners.sh"
-# Retain target/playtest/walk-rock-banners.*/**. The private walk opens ordinary
-# Home at the default camera pose with Reduce Motion off.
-#
-# Regenerate crops and the evidence summary offline from the retained PNGs:
+# Keep the scheduled name and retained artifact paths. Review the two distant
+# waterfalls at maximum Table zoom. Preserve PNG mtimes and capture-start.
 #   sh tools/walk_rock_banners.sh --review /absolute/walk-rock-banners.TAG
-# Preserve capture-start and the PNG modification times when copying a run.
-# Review both hems against their pinned tops and the hall edge in the full
-# frames and crops. Check for cloth deformation in Home and Resumed Home and
-# stillness in settled Pause. Pixel checks only qualify evidence for review.
+# The 720p motion walk uses the same scene checks with private settings.
 set -eu
 
 size=3840x2160
@@ -26,181 +17,187 @@ fail() {
 }
 
 review_captures() {
-    python3 -B - "$1" "$size" <<'PY'
+    python3 -B - "$@" <<'PY'
 import csv
 import sys
 from itertools import combinations
 from pathlib import Path
+from statistics import median
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 directory = Path(sys.argv[1])
-size = tuple(map(int, sys.argv[2].split("x")))
-# The opening view in the retained Rock City preview at 1280x720 places the
-# two flags above the pause dialog. Project those same bounds onto the 4K view.
-banners = {
-    "left": (1884, 558, 1944, 627),
-    "right": (2091, 558, 2151, 627),
-}
-hall_edge = (1836, 507, 1884, 636)
-# The 1x UI stays centered at logical size when the window grows.
+motion = sys.argv[2] if len(sys.argv) == 3 else None
+scale = 1 if motion else 3
+size = (1280 * scale, 720 * scale)
+# The UI stays at logical size. At 720p Pause starts at y=164.
 resume_face = (size[0] // 2 - 110, size[1] // 2 - 89,
                size[0] // 2 + 110, size[1] // 2 - 58)
-phases = {"home": 4, "paused": 3, "resumed": 4}
-manual_review = "MANUAL VISUAL REVIEW REQUIRED"
+# Projected near island strips in rock-preview-vista-wide, above the dialog.
+# The two camera-facing cards slope inward in opposite directions.
+falls = {"left": (414, 144, 0.28), "right": (871, 136, -0.30)}
+boxes = {name: tuple(v * scale for v in (x - 18, y, x + 18, 161 if motion else y + 32))
+         for name, (x, y, _) in falls.items()}
 
 
-def gold_mask(crop):
-    return {
-        (i % crop.width, i // crop.width)
-        for i, (red, green, blue) in enumerate(crop.getdata())
-        if red >= 95 and red - green >= 18 and green - blue >= 22
-    }
+def camera_position(frame):
+    # Locate two perpendicular edges of The Skirts outside the menu.
+    # Median edge positions survive cloud drift behind the district and Pause dimming.
+    gray = frame.convert("L")
+
+    def edge(x, y, dx, dy):
+        def sample(i):
+            return gray.getpixel((x * scale + dx * i, y * scale + dy * i))
+        return max((abs(sample(i) - sample(i - 1)), i)
+                   for i in range(-10 * scale, 10 * scale))
+
+    positions = []
+    for samples in ([edge(231, y, 1, 0) for y in range(354, 367)],
+                    [edge(x, 433, 0, 1) for x in range(260, 331, 5)]):
+        if median(delta for delta, _ in samples) < 5:
+            raise ValueError("Missing district edge for camera check")
+        positions.append(median(i for _, i in samples))
+    return positions
 
 
-def cloth_edges(crop, context):
-    gold = gold_mask(crop)
-    if not gold:
-        raise ValueError(f"No gold trim in {context}")
-    left = min(x for x, _ in gold)
-    right = max(x for x, _ in gold)
-    top = min(y for _, y in gold)
-    bottom = max(y for _, y in gold)
-    slate = sum(
-        blue - red >= 12 and blue - green >= 8
-        for red, green, blue in crop.crop((left, top, right + 1, bottom + 1)).getdata()
-    )
-    pin = {(x, y) for x, y in gold if y < top + 5}
-    hem = {}
-    for x, y in gold:
-        if y >= top + 27:
-            hem[x] = max(y, hem.get(x, y))
-    if (left == 0 or right == crop.width - 1 or top == 0 or bottom == crop.height - 1
-            or right - left < 24 or bottom - top < 25 or slate < 120
-            or len(pin) < 12 or len(hem) < 12):
-        raise ValueError(f"Clipped or unresolved cloth in {context}")
-    return pin, hem
+def strip(crop, name, shot):
+    # Sample the narrow bright streak against its local island flanks.
+    # Subtracting the flanks suppresses common changes in illumination.
+    gray = crop.convert("L")
+    rows = []
+    for y in range(gray.height):
+        center = round(18 * scale + falls[name][2] * y)
+        sides = (gray.getpixel((center - 6 * scale, y)) +
+                 gray.getpixel((center + 6 * scale, y))) // 2
+        rows.append([gray.getpixel((x, y)) - sides
+                     for x in range(center - 3 * scale, center + 3 * scale)])
+    if sum(max(row) >= 5 for row in rows) < 6 * scale:
+        raise ValueError(f"Missing or clipped {name} waterfall in {shot}")
+    return rows
 
 
-def changed_pixels(before, after):
-    red, green, blue = ImageChops.difference(before, after).split()
-    largest_delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    return sum(largest_delta.histogram()[8:])
-
-
-def max_change(samples, difference):
-    return max(difference(a, b) for a, b in combinations(samples, 2))
-
-
-def mask_change(before, after):
-    return len(before ^ after)
-
-
-def hem_change_columns(before, after):
-    return sum(before[x] != after[x] for x in before.keys() & after.keys())
+def changes(a, b):
+    # Shader streaks break and reform along the fall. Require both gains
+    # and losses on multiple rows, excluding a uniform tint or isolated flecks.
+    gains = losses = 0
+    previous = 0
+    coherent = set()
+    for before, after in zip(a, b, strict=True):
+        deltas = [v - u for u, v in zip(before, after, strict=True) if max(u, v) >= 5]
+        brighter = any(d >= 4 for d in deltas)
+        darker = any(d <= -4 for d in deltas)
+        gains += brighter
+        losses += darker
+        direction = int(brighter) - int(darker)
+        if direction and direction == previous:
+            coherent.add(direction)
+        previous = direction
+    return (gains, losses), len(coherent) == 2
 
 
 def read_frame(path):
     try:
         with Image.open(path, formats=("PNG",)) as image:
             if image.size != size:
-                raise ValueError(f"Expected {size[0]}x{size[1]} full frame at {path}")
+                raise ValueError(f"expected {size[0]}x{size[1]} PNG at {path}")
             image.verify()
         with Image.open(path, formats=("PNG",)) as image:
-            return image.convert("RGB")
+            frame = image.convert("RGB")
+            if all(low == high for low, high in frame.getextrema()):
+                raise ValueError(f"Blank Rock City motion screenshot at {path}")
+            return frame
     except (OSError, SyntaxError, Image.DecompressionBombError) as error:
-        raise ValueError(f"Cannot decode full PNG at {path}: {error}") from error
+        raise ValueError(f"cannot decode PNG at {path}: {error}") from error
 
 
 def review():
-    if not directory.is_absolute() or not directory.name.startswith("walk-rock-banners."):
-        raise ValueError("Expected an absolute walk-rock-banners output directory")
+    if motion == "on":
+        prefix = "walk-rock-motion-reduced."
+        phases = {"Reduced Home": ["home-reduced-start", "home-reduced-later"]}
+    elif motion == "off":
+        prefix = "walk-rock-motion."
+        phases = {"Home": ["home-start", "home-later"],
+                  "Pause": ["home-pause", "home-pause-later"],
+                  "Resumed Home": ["home-resumed", "home-resumed-later"]}
+    else:
+        prefix = "walk-rock-banners."
+        phases = {phase: [f"{phase}-{i+1}" for i in range(count)]
+                  for phase, count in (("home", 4), ("paused", 3), ("resumed", 4))}
+    if not directory.is_absolute() or not directory.name.startswith(prefix):
+        raise ValueError(f"Expected an absolute {prefix} output directory")
     tag = directory.name.removeprefix("walk-")
     summary = directory / "banner-evidence.txt"
     timeline = directory / "captures.csv"
-    summary.unlink(missing_ok=True)
-    timeline.unlink(missing_ok=True)
-    started = directory / "capture-start"
+    if not motion:
+        summary.unlink(missing_ok=True)
+        timeline.unlink(missing_ok=True)
+    started = directory / (".capture-start" if motion else "capture-start")
     if started.is_symlink() or not started.is_file():
         raise ValueError(f"Missing capture start marker at {started}")
     start_time = last_capture = started.stat().st_mtime_ns
     rows = []
-    messages = [f"Full frame {size[0]}x{size[1]}, crop boxes (left, top, right, bottom): {banners}",
-                f"Static hall edge {hall_edge}, Pause button face {resume_face}."]
+    messages = [f"Full frame {size}, waterfall crops {boxes}"]
     captures = {}
     crop_dir = directory / "banner-crops"
-    crop_dir.mkdir(exist_ok=True)
-    for phase, count in phases.items():
+    if not motion:
+        crop_dir.mkdir(exist_ok=True)
+    for phase, shots in phases.items():
         captures[phase] = []
-        for number in range(1, count + 1):
-            shot = f"{phase}-{number}"
+        for shot in shots:
             path = directory / f"{tag}-{shot}.png"
             if path.is_symlink() or not path.is_file():
-                raise ValueError(f"Missing full frame at {path}")
+                raise ValueError(f"Missing, stale or out-of-order screenshot at {path}")
             captured = path.stat().st_mtime_ns
-            if captured - last_capture < 500_000_000:
-                raise ValueError(f"Stale, out-of-order or too closely spaced capture at {path}")
+            if captured <= last_capture or (not motion and captured - last_capture < 500_000_000):
+                raise ValueError(f"Missing, stale or out-of-order screenshot or too closely spaced capture at {path}")
             last_capture = captured
             rows.append((phase, path.name, captured, captured - start_time))
             frame = read_frame(path)
             face = frame.crop(resume_face)
-            has_pause = len(gold_mask(face)) * 2 >= face.width * face.height
-            crops = {name: frame.crop(box) for name, box in banners.items()}
-            for name, crop in crops.items():
-                crop.save(crop_dir / f"{shot}-{name}.png")
-            captures[phase].append((shot, has_pause, frame.crop(hall_edge), crops))
+            gold = sum(r >= 120 and r - g >= 20 and g - b >= 60 for r, g, b in face.getdata())
+            paused = phase in ("Pause", "paused")
+            if (gold * 2 >= face.width * face.height) != paused:
+                raise ValueError(f"Expected {'visible' if paused else 'closed'} Pause in {shot}")
+            crops = {name: frame.crop(box) for name, box in boxes.items()}
+            if not motion:
+                for name, crop in crops.items():
+                    crop.save(crop_dir / f"{shot}-{name}.png")
+            captures[phase].append((shot, camera_position(frame), crops))
 
-    with timeline.open("w", newline="") as output:
-        writer = csv.writer(output)
-        writer.writerow(("phase", "full_frame", "unix_mtime_ns", "elapsed_ns"))
-        writer.writerows(rows)
+    if not motion:
+        with timeline.open("w", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("phase", "full_frame", "unix_mtime_ns", "elapsed_ns"))
+            writer.writerows(rows)
 
-    active_edges = []
-    cloth_pins = {name: [] for name in banners}
+    reference = None
     for phase, frames in captures.items():
-        edges = []
-        samples = {name: [] for name in banners}
-        for shot, has_pause, edge, crops in frames:
-            if has_pause != (phase == "paused"):
-                raise ValueError(f"Expected {'visible' if phase == 'paused' else 'closed'} Pause in {shot}")
-            edges.append(edge)
-            if phase != "paused":
-                active_edges.append(edge)
-            for name, crop in crops.items():
-                pin, hem = cloth_edges(crop, f"{shot} {name} banner")
-                samples[name].append((crop, pin, hem))
-                cloth_pins[name].append(pin)
-        if max_change(edges, changed_pixels) > 8:
-            raise ValueError(f"Static hall edge changed during {phase}; check camera or occlusion")
-        for name, banner in samples.items():
-            images, pins, hems = zip(*banner)
-            if max_change(pins, mask_change) > 8:
-                raise ValueError(f"Pinned top changed during {phase} in {name} banner")
-            hem_change = max_change(hems, hem_change_columns)
-            if phase == "paused":
-                if max_change(images, changed_pixels) > 4 or hem_change > 4:
-                    raise ValueError(f"Cloth changed during settled Pause in {name} banner")
-            elif hem_change < 8:
-                raise ValueError(f"Insufficient hem change during {phase} in {name} banner")
-            messages.append(f"{phase} {name} banner maximum gold hem boundary change: {hem_change} columns.")
-
-    if max_change(active_edges, changed_pixels) > 8:
-        raise ValueError("Static hall edge changed between Home and resumed Home")
-    for name, pins in cloth_pins.items():
-        # Pause dims the scene. The brightest parts of the trim should still
-        # intersect the same pinned top before, during and after Pause.
-        if len(set.intersection(*pins)) < 12:
-            raise ValueError(f"Pinned top lost alignment across phases in {name} banner")
-
-    messages.extend((
-        manual_review,
-        "Use captures.csv and the lossless banner-crops to compare each hem against its attachment.",
-        "Confirm visible cloth deformation in Home and resumed Home, and stillness during Pause.",
-        "Use the full frames to check the camera and Pause overlay. Discard lighting or unrelated changes.",
-    ))
-    report = "\n".join(messages) + "\n"
-    summary.write_text(report, encoding="utf-8")
-    print(report, end="")
+        for shot, position, _ in frames:
+            if reference is None:
+                reference = position
+            if any(abs(a - b) > 1 for a, b in zip(reference, position)):
+                raise ValueError(f"District edge changed in {shot}, check camera")
+        still_rows = 0
+        for name in falls:
+            samples = [strip(crops[name], name, shot) for shot, _, crops in frames]
+            pairs = [changes(a, b) for a, b in combinations(samples, 2)]
+            counts = [pair for pair, _ in pairs]
+            if phase in ("Pause", "paused", "Reduced Home"):
+                peak = max(max(pair) for pair in counts)
+                still_rows += peak
+                if peak >= 2 * scale:
+                    raise ValueError(f"{name} waterfall changed during {phase}")
+            elif not any(coherent and min(pair) >= 2 * scale for pair, coherent in pairs):
+                raise ValueError(f"No visible {phase} motion in {name} waterfall")
+            messages.append(f"{phase} {name} waterfall rows (brighter, darker) {counts}")
+        if still_rows >= 2 * scale:
+            raise ValueError(f"Waterfalls changed during {phase}")
+    if not motion:
+        messages.extend(("MANUAL VISUAL REVIEW REQUIRED",
+                         "Compare both waterfall streaks in banner-crops with captures.csv and full frames.",
+                         "Confirm movement before and after Pause, stillness during Pause and a fixed camera."))
+        summary.write_text("\n".join(messages) + "\n", encoding="utf-8")
+    print("\n".join(messages))
 
 
 try:
@@ -209,6 +206,12 @@ except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
 }
+
+if [ "${1:-}" = --review-motion ]; then
+    [ "$#" -eq 3 ] && { [ "$3" = on ] || [ "$3" = off ]; } || fail 'Expected motion directory and on/off'
+    review_captures "$2" "$3"
+    exit 0
+fi
 
 if [ "${1:-}" = --review ]; then
     [ "$#" -eq 2 ] || fail 'Usage: walk_rock_banners.sh --review /absolute/walk-rock-banners.TAG'
@@ -312,14 +315,13 @@ install -m 700 -- "$script" "$launcher"
 export AF_ROCK_BANNERS_OUT="$out" XAUTHORITY="$out/xauthority"
 printf '%s\n' "Retained Rock City banner frames at $out"
 
-# Keep the opening camera and park the pointer beyond the evidence regions.
-# Uneven shot intervals span the 0.3 Hz cloth cycle without sampling one phase.
+# Park the pointer outside both waterfall crops and zoom to the Table limit.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
-frame='at:3200:1400 sleep:1'
+frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
 pause='key:Escape:0.2 sleep:1 shot:paused-1 sleep:1 shot:paused-2 sleep:1 shot:paused-3'
 resume='key:Escape:0.2 sleep:1 shot:resumed-1 sleep:0.8 shot:resumed-2 sleep:1.1 shot:resumed-3 sleep:1.3 shot:resumed-4'
-quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.5 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
@@ -337,7 +339,7 @@ markers=$(sed -nE 's/.*(Home ready|Game ready|M019 Rock City Table visible|M019 
 [ "$markers" = "Home ready
 $visual_ready
 $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
-if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved' "$log"; then
+if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
     fail "Unexpected game or settings log in $log"
 fi
 grep -Eq 'Guessed window scale factor: 1$' "$log" || fail "Expected 1x scale in $log"
