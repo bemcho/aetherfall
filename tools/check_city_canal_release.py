@@ -9,7 +9,7 @@ Every row has file, sha256 and translation in placement coordinates. Inherited
 rows repeat the frozen placement-relative file, digest and translation, using
 the installed bytes. Replacements use distinct assembly-local GLB basenames
 at the origin. Detail bytes must match the study reviewed for this check.
-Distance bytes require their own declared digests. No replacement may reuse
+Distance GLBs require matching digests and embedded mesh data. No replacement may reuse
 any frozen or other replacement bytes. Row annotations are ignored.
 
 Exit 0 means these identities and files agree. Exit 1 blocks release. This
@@ -19,8 +19,17 @@ doesn't inspect mesh topology, validate new bounds or certify distance art.
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import re
+import struct
+from pathlib import Path
+
+from check_table_kit import (
+    INDEX_COMPONENT_FORMATS,
+    geometry_span,
+    objects,
+    reference,
+    require,
+)
 
 # home/art/city/files.rs at ca566bd6
 REGISTER = "release-51e4bd78/parts.json"
@@ -68,11 +77,88 @@ def index(document):
     return parts
 
 
-def digest(path):
+def checked_file(path):
     if path.is_symlink() or not path.is_file() or not path.stat().st_size:
         raise ValueError(f"missing, empty or unsafe file {path}")
-    with path.open("rb") as stream:
+    return path
+
+
+def digest(path):
+    with checked_file(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_primitive(primitive, accessors, views, binary):
+    attributes = primitive["attributes"]
+    require(isinstance(attributes, dict) and "POSITION" in attributes, "missing POSITION")
+    for name, index in attributes.items():
+        reference(accessors, index, name)
+    position = accessors[attributes["POSITION"]]
+    vertices, _, _ = geometry_span(position, views, "POSITION")
+    count = vertices
+    if "indices" in primitive:
+        indices = reference(accessors, primitive["indices"], "indices")
+        count, start, width = geometry_span(indices, views, "indices")
+        fmt = INDEX_COMPONENT_FORMATS[indices["componentType"]]
+        values = struct.iter_unpack(fmt, binary[start : start + count * width])
+        require(all(i < vertices for (i,) in values), "index outside POSITION range")
+    mode = primitive.get("mode", 4)
+    require(type(mode) is int and 0 <= mode <= 6, "invalid primitive mode")
+    require(count >= (1, 2, 2, 2, 3, 3, 3)[mode], "incomplete primitive")
+    if mode in (1, 4):
+        require(count % (2 if mode == 1 else 3) == 0, "incomplete primitive")
+
+
+def check_distance_glb(raw):
+    # One JSON chunk followed by one embedded BIN chunk, both four-byte aligned.
+    require(len(raw) >= 28, "truncated GLB header")
+    magic, version, length, size, kind = struct.unpack_from("<4sIII4s", raw)
+    require(magic == b"glTF" and version == 2, "expected GLB v2")
+    require(length == len(raw), "GLB length mismatch")
+    require(
+        kind == b"JSON" and 0 < size <= length - 28 and size % 4 == 0,
+        "invalid JSON chunk",
+    )
+    bin_size, kind = struct.unpack_from("<I4s", raw, 20 + size)
+    binary = memoryview(raw)[28 + size :]
+    require(
+        kind == b"BIN\x00" and bin_size == len(binary) and bin_size % 4 == 0,
+        "invalid BIN chunk",
+    )
+    doc = json.loads(
+        raw[20 : 20 + size].decode("utf-8"),
+        object_pairs_hook=unique,
+        parse_constant=invalid_number,
+    )
+    require(doc["asset"]["version"] == "2.0", "expected glTF 2.0")
+    buffers = objects(doc, "buffers")
+    require(len(buffers) == 1 and "uri" not in buffers[0], "expected one embedded buffer")
+    length = buffers[0]["byteLength"]
+    require(type(length) is int and 0 < length <= bin_size < length + 4, "bad buffer size")
+    require(not any(binary[length:]), "invalid BIN padding")
+    views = objects(doc, "bufferViews")
+    for view in views:
+        reference(buffers, view["buffer"], "buffer")
+        start, size = view.get("byteOffset", 0), view["byteLength"]
+        require(
+            type(start) is int
+            and type(size) is int
+            and start >= 0
+            and size > 0
+            and start + size <= length,
+            "bufferView outside embedded buffer",
+        )
+    accessors = objects(doc, "accessors")
+    for accessor in accessors:
+        require("sparse" not in accessor, "unsupported sparse accessor")
+        reference(views, accessor["bufferView"], "bufferView")
+    meshes = objects(doc, "meshes")
+    require(meshes, "missing mesh")
+    for mesh in meshes:
+        primitives = objects(mesh, "primitives")
+        require(primitives, "missing primitive")
+        for primitive in primitives:
+            check_primitive(primitive, accessors, views, binary)
 
 
 def frozen(city):
@@ -112,7 +198,16 @@ def replacement(folder, tier, name, row, hashes, errors):
     file = row["file"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.glb", file):
         raise ValueError(f"unsafe replacement file for {label}")
-    actual = digest(folder / file)
+    path = folder / file
+    if tier == "distance":
+        raw = checked_file(path).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        try:
+            check_distance_glb(raw)
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
+            errors.append(f"{label} invalid GLB: {exc}")
+    else:
+        actual = digest(path)
     print(f"{label} {file} actual sha256={actual}")
     if actual != row["sha256"]:
         errors.append(f"{label} declared digest mismatch")

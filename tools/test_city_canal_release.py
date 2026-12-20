@@ -3,12 +3,51 @@
 import hashlib
 import io
 import json
-from pathlib import Path
+import struct
 import tempfile
 import unittest
+from itertools import count
+from pathlib import Path
 from unittest.mock import patch
 
 import check_city_canal_release as canal
+
+
+def triangle(width):
+    binary = struct.pack("<9f3B", 0, 0, 0, width, 0, 0, 0, 1, 0, 0, 1, 2)
+    document = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 3},
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "type": "VEC3",
+                "count": 3,
+                "min": [0, 0, 0],
+                "max": [width, 1, 0],
+            },
+            {"bufferView": 1, "componentType": 5121, "type": "SCALAR", "count": 3},
+        ],
+    }
+    return document, binary
+
+
+def glb(document, binary):
+    data = document if isinstance(document, bytes) else json.dumps(document).encode()
+    data += b" " * (-len(data) % 4)
+    binary += b"\0" * (-len(binary) % 4)
+    length = 28 + len(data) + len(binary)
+    header = struct.pack("<4sIII4s", b"glTF", 2, length, len(data), b"JSON")
+    return header + data + struct.pack("<I4s", len(binary), b"BIN\0") + binary
 
 
 def write(path, data):
@@ -27,11 +66,12 @@ class CanalRelease(unittest.TestCase):
         self.data = {"detail": {}, "distance": {}, "replace": sorted(canal.OLD)}
         parts = []
         pins = {}
+        widths = count(1)
         for name in sorted(canal.OLD | {"house"}):
             part = {"id": name, "translation": [1, 2, 3]}
             for tier in ("detail", "distance"):
                 file = f"../modules/{tier}/{name}.glb"
-                raw = file.encode()
+                raw = glb(*triangle(next(widths)))
                 sha = write(self.city / "threshold" / file, raw)
                 part[tier] = {"file": file, "bytes": len(raw), "sha256": sha}
                 if name == "house":
@@ -46,7 +86,7 @@ class CanalRelease(unittest.TestCase):
         for tier in ("detail", "distance"):
             for name in ("water", "island", "rc-70-quays"):
                 file = f"{tier}-{name}.glb"
-                sha = write(self.path.parent / file, file.encode())
+                sha = write(self.path.parent / file, glb(*triangle(next(widths))))
                 row = {"file": file, "sha256": sha, "translation": [0, 0, 0]}
                 if tier == "detail":
                     pins[name] = sha
@@ -69,6 +109,87 @@ class CanalRelease(unittest.TestCase):
     def test_complete_replacement(self):
         report = self.run_check("COMPATIBLE")
         self.assertIn("actual sha256=" + canal.DETAIL["water"], report)
+
+    def reject_distance(self, raw, name="water"):
+        row = self.data["distance"][name]
+        row["sha256"] = write(self.path.parent / row["file"], raw)
+        report = self.run_check(f"distance {name} invalid GLB")
+        self.assertNotIn("declared digest mismatch", report)
+
+    def test_renamed_text_with_matching_digest(self):
+        for name in canal.DETAIL:
+            with self.subTest(name=name):
+                self.reject_distance(b"plain text disguised as a distance mesh", name)
+
+    def test_truncated_distance_glb(self):
+        raw = glb(*triangle(20))
+        for end in (4, 19, 27, -8, -1):
+            with self.subTest(end=end):
+                self.reject_distance(raw[:end])
+
+    def test_malformed_distance_chunks(self):
+        doc, binary = triangle(20)
+        raw = glb(doc, binary)
+        bin_header = 20 + struct.unpack_from("<I", raw, 12)[0]
+        for offset, value in (
+            (0, b"junk"),
+            (4, 1),
+            (8, len(raw) + 4),
+            (12, 3),
+            (12, len(raw)),
+            (16, b"BIN\0"),
+            (bin_header, 36),
+            (bin_header, 44),
+            (bin_header + 4, b"JSON"),
+        ):
+            with self.subTest(offset=offset, value=value):
+                field = value if isinstance(value, bytes) else struct.pack("<I", value)
+                self.reject_distance(raw[:offset] + field + raw[offset + 4 :])
+        self.reject_distance(glb(b"{", binary))
+        self.reject_distance(glb(doc, b""))
+        self.reject_distance(glb(doc, binary[:-1] + b"\x03"))
+
+    def test_missing_or_unbounded_distance_geometry(self):
+        for field, key, value in (
+            ("asset", "version", "1.0"),
+            ("root", "meshes", []),
+            ("mesh", "primitives", []),
+            ("primitive", "attributes", {}),
+            ("attributes", "POSITION", False),
+            ("attributes", "POSITION", -1),
+            ("attributes", "POSITION", 2),
+            ("primitive", "indices", True),
+            ("indices", "count", 4),
+            ("position", "bufferView", -1),
+            ("position", "componentType", 5123),
+            ("position", "count", 0),
+            ("position", "count", 4),
+            ("position", "byteOffset", 4),
+            ("view", "byteStride", 16),
+            ("view", "buffer", False),
+            ("view", "byteLength", 40),
+            ("view", "byteOffset", -1),
+            ("buffer", "uri", "external.bin"),
+            ("buffer", "byteLength", 38),
+            ("buffer", "byteLength", 41),
+        ):
+            with self.subTest(field=field, key=key, value=value):
+                doc, binary = triangle(20)
+                mesh = doc["meshes"][0]
+                primitive = mesh["primitives"][0]
+                fields = {
+                    "root": doc,
+                    "asset": doc["asset"],
+                    "mesh": mesh,
+                    "primitive": primitive,
+                    "attributes": primitive["attributes"],
+                    "position": doc["accessors"][0],
+                    "indices": doc["accessors"][1],
+                    "view": doc["bufferViews"][0],
+                    "buffer": doc["buffers"][0],
+                }
+                fields[field][key] = value
+                self.reject_distance(glb(doc, binary))
 
     def test_wrong_parent_and_missing_distance(self):
         self.data["parent_sha256"] = canal.RESERVOIR_SHA
