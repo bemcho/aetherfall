@@ -299,6 +299,10 @@ fn walk_city(
             ("street_ne", 120.0, -223.0)
         } else if keys.just_pressed(KeyCode::NumpadMultiply) {
             ("street_e", 138.0, -183.0)
+        } else if keys.just_pressed(KeyCode::NumpadAdd) {
+            ("north_row", 175.0, -235.0)
+        } else if keys.just_pressed(KeyCode::NumpadSubtract) {
+            ("compass_vault", 205.0, -132.0)
         } else {
             return;
         };
@@ -1319,6 +1323,8 @@ mod tests {
             (KeyCode::BracketRight, "terrace_e", [100.0, -183.0]),
             (KeyCode::NumpadDivide, "street_ne", [120.0, -223.0]),
             (KeyCode::NumpadMultiply, "street_e", [138.0, -183.0]),
+            (KeyCode::NumpadAdd, "north_row", [175.0, -235.0]),
+            (KeyCode::NumpadSubtract, "compass_vault", [205.0, -132.0]),
         ];
         for (code, name, xy) in presets {
             key(&mut app, code, ButtonState::Pressed);
