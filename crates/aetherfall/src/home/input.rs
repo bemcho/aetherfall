@@ -157,8 +157,12 @@ pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondit
         .add_systems(PreUpdate, read_city_walk_button);
     app.add_systems(
         Update,
-        walk_city
-            .after(select_on_release)
+        (
+            keep_city_walk_press
+                .after(follow_left_button)
+                .before(open_tender_card_on_click),
+            walk_city.after(select_on_release),
+        )
             .in_set(HomeSystems::Input)
             .run_if(city_shows)
             .run_if(pause_closed)
@@ -228,6 +232,18 @@ fn read_city_walk_button(
     *previous = Some((primary, window.focused));
     if !window.focused {
         *button = default();
+    }
+}
+
+// Bevy retains both edges when an interrupted hold ends and a fresh press follows.
+// Keep the new world gesture open before any click handler can spend or select it.
+fn keep_city_walk_press(
+    button: Res<CityWalkButton>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut gesture: ResMut<LeftGesture>,
+) {
+    if gesture.released && button.pressed && !button.released && mouse.pressed(MouseButton::Left) {
+        gesture.released = false;
     }
 }
 
@@ -1083,6 +1099,66 @@ mod tests {
             stops,
             ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
         );
+    }
+
+    #[test]
+    fn city_walk_keeps_a_fresh_press_after_an_interrupted_release_in_one_update() {
+        let scratch = Scratch::new("city-walk-fresh-press");
+        let (mut app, window) = walk_app(&scratch);
+        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+        let stops = walk_log(&scratch, &mut app, |app| {
+            let hall = hall_screen_point(app, 0);
+            press_left_at(app, window, hall);
+            queue_focus(app, window, false);
+            app.update();
+
+            queue_focus(app, window, true);
+            queue_button(app, window, ButtonState::Released);
+            queue_button(app, window, ButtonState::Pressed);
+            app.update();
+            let mouse = app.world().resource::<ButtonInput<MouseButton>>();
+            assert!(mouse.just_released(MouseButton::Left));
+            assert!(mouse.just_pressed(MouseButton::Left));
+            assert!(mouse.pressed(MouseButton::Left));
+            assert_eq!(selection(app).place, None);
+            assert!(walk_stops(app).is_empty());
+
+            release_left(app);
+            assert_eq!(selection(app).place, Some(Place::BenchHall(BenchId(0))));
+            assert_eq!(walk_stops(app), [("bench_hall_1", [x, y, 300.0])]);
+            app.update();
+            assert!(walk_stops(app).is_empty());
+        });
+        let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
+        assert_eq!(
+            stops,
+            ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
+        );
+    }
+
+    #[test]
+    fn city_walk_spends_a_fresh_plot_press_only_on_release_after_cover() {
+        let scratch = Scratch::new("city-walk-fresh-plot");
+        let (mut app, window) = walk_app(&scratch);
+        tap(&mut app, KeyCode::KeyB);
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        press_left_at(&mut app, window, plot);
+        let cover = app.world_mut().spawn(crate::scene::HomeCover).id();
+        app.update();
+        app.world_mut().despawn(cover);
+
+        queue_focus(&mut app, window, false);
+        queue_focus(&mut app, window, true);
+        queue_button(&mut app, window, ButtonState::Released);
+        queue_button(&mut app, window, ButtonState::Pressed);
+        app.update();
+        assert!(armed(&app));
+        assert!(walk_stops(&app).is_empty());
+
+        release_left(&mut app);
+        assert!(app.world().resource::<LeftGesture>().spent);
+        assert_eq!(outbox(&app), [HomeAction::PlaceShelf { plot: PlotId(0) }]);
+        assert!(walk_stops(&app).is_empty());
     }
 
     #[test]
