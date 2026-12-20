@@ -12,8 +12,9 @@ use crate::{
 
 const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
 /// The flags that ask for live Home, and so cannot stand beside `--rock-city`.
-const HOME_FLAGS: [&str; 8] = [
+const HOME_FLAGS: [&str; 9] = [
     "--home",
+    "--new-city",
     "--new",
     "--continue",
     "--home-save",
@@ -132,6 +133,8 @@ pub(crate) fn check_sky_flashes_env(value: Option<&std::ffi::OsStr>) -> Result<(
 }
 
 pub fn parse(args: &[String]) -> Result<Flags, String> {
+    // Older walks pass this bare spelling. It selects no alternate layout.
+    let mut city_alias = false;
     let mut flags = Flags {
         seat: Seat::West,
         seed: 1,
@@ -183,6 +186,13 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--home" => {
                 home = true;
                 continue;
+            }
+            "--new-city" => {
+                city_alias = true;
+                continue;
+            }
+            flag if flag.starts_with("--new-city=") => {
+                return Err("--new-city takes no value".into());
             }
             "--rock-city" => {
                 flags.rock_city = true;
@@ -360,6 +370,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
     flags.battle_requested &= !home;
+    if city_alias && flags.scene() != LaunchScene::LiveHome {
+        return Err("--new-city requires live Home".into());
+    }
     Ok(flags)
 }
 
@@ -387,6 +400,29 @@ mod tests {
         assert!(!flags.agent_playtest);
         assert!(!flags.fade_rock);
         assert_eq!(flags.mock_board, None);
+    }
+
+    #[test]
+    fn new_city_is_a_no_op_live_home_alias() {
+        let bare = parse(&argv(["--new-city"])).unwrap();
+        assert_eq!(bare, parse(&[]).unwrap());
+        assert_eq!(bare.scene(), LaunchScene::LiveHome);
+        let flags = parse(&argv([
+            "--home",
+            "--continue",
+            "--home-save",
+            "copy",
+            "--new-city",
+        ]))
+        .unwrap();
+        assert_eq!(
+            flags,
+            parse(&argv(["--home", "--continue", "--home-save", "copy"])).unwrap()
+        );
+        assert!(parse(&argv(["--new-city=1"])).is_err());
+        assert!(parse(&argv(["--new-city", "--rock-city"])).is_err());
+        assert!(parse(&argv(["--mock-board", "1", "--new-city"])).is_err());
+        assert!(parse(&argv(["--new-city", "--skip-menu"])).is_err());
     }
 
     #[test]

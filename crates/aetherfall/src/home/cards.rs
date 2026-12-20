@@ -77,7 +77,7 @@ use super::{
     escape::{ClosesOnEscape, despawn_on_escape},
     hud::fly_to,
     hud_alerts::HomeAlerts,
-    layout::Place,
+    layout::{Place, TableLayout},
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
@@ -1548,7 +1548,7 @@ fn hang_the_call_banner_at_the_door(
     let Ok((camera, eye)) = cameras.single() else {
         return;
     };
-    let door = map_point(look.table.cradle.door, look.table.deck.top_alt_m as f32);
+    let door = call_banner_door(&look.table);
     let (Some(viewport), Ok(point)) = (
         camera.logical_viewport_rect(),
         camera.world_to_viewport(eye, door),
@@ -1568,6 +1568,11 @@ fn hang_the_call_banner_at_the_door(
         }
         transform.set_if_neq(UiTransform::IDENTITY);
     }
+}
+
+fn call_banner_door(table: &TableLayout) -> Vec3 {
+    let door = table.cradle.door;
+    map_point(door, table.ground_height_m(door.map(|m| m as f32)))
 }
 
 /// The top left corner of a banner of `size` centred under `door`, kept inside `view`.
@@ -2712,7 +2717,9 @@ mod tests {
         Action,
         home::{
             covenant_scene::say_homes::{at_the_say, staged_save},
+            ground::StreetGrid,
             home_app_mounting, home_app_with,
+            layout::builtin_table,
             library::{
                 LibraryPanel, OpenLibrary,
                 fixtures::mount_library,
@@ -4528,6 +4535,48 @@ mod tests {
         go_to_the_weighing(&mut app.world_mut().resource_mut::<HomeGame>());
         tap(&mut app, KeyCode::Enter);
         assert_eq!(go_to_weighings(&app), 1);
+    }
+
+    #[test]
+    fn the_call_banner_uses_the_deck_at_the_door_without_streets() {
+        let table = builtin_table();
+        assert_eq!(
+            call_banner_door(&table),
+            map_point(table.cradle.door, table.deck.top_alt_m as f32)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_step6b_call_banner_at_cradle_door() {
+        use crate::home::layout;
+        use std::{env, fs, path::PathBuf};
+
+        let dir = env::args()
+            .find_map(|arg| arg.strip_prefix("city-dir=").map(PathBuf::from))
+            .expect("pass --skip city-dir=<private step 6b folder>");
+        let text = fs::read_to_string(dir.join("table_city.ron")).unwrap();
+        let bytes = fs::read(dir.join("heights.bin")).unwrap();
+        let table = layout::parse_city_table(&text, &bytes).unwrap();
+        assert_eq!(table.cradle.door, [271, 107]);
+        let streets = table.street_grid.as_ref().unwrap();
+        assert_eq!(streets.street_height_m([271.0, 107.0]), Some(6.59));
+
+        let door = call_banner_door(&table);
+        assert_eq!(door, Vec3::new(271.0, 1606.59, 107.0));
+        assert_ne!(door.y, table.deck.top_alt_m as f32);
+        assert_ne!(door.y, table.foot_alt_m(table.place_box(Place::Cradle)));
+    }
+
+    #[test]
+    fn the_call_banner_follows_the_raised_street_at_the_door() {
+        let mut table = builtin_table();
+        let door = table.cradle.door;
+        table.street_grid = Some(StreetGrid::new(door, 1, &[Some(3.5)]).unwrap());
+        assert_eq!(
+            call_banner_door(&table),
+            map_point(door, table.root_height_m() + 3.5)
+        );
     }
 
     #[test]

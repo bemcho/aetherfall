@@ -1,5 +1,9 @@
 //! App data for the Table's grey-box scene and HUD.
 
+mod city;
+pub(super) use city::load_city_table;
+pub use city::parse_city_table;
+
 use af_home::{
     ids::{BenchId, PlotId},
     time::{Day, HomeTick, dawn_of},
@@ -11,8 +15,8 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    fmt, fs, io,
-    path::{Path, PathBuf},
+    fmt, io,
+    path::PathBuf,
 };
 
 use super::{
@@ -109,6 +113,11 @@ pub struct TableLayout {
     /// The heights of the city's streets. `table.ron` has none, so its ground is flat.
     #[serde(skip)]
     pub street_grid: Option<StreetGrid>,
+    /// Only the separate city reader supplies measured building parts and a name plaque.
+    #[serde(skip)]
+    city_roofs: Vec<Roof>,
+    #[serde(skip)]
+    tally_plaque: Option<PlaceBox>,
 }
 
 /// Reads `(name, "#RRGGBB")` pairs. The refusal names the entry.
@@ -374,6 +383,8 @@ pub struct KiteLayout {
 }
 
 // Doubled metres keep half-metre edges exact for odd box sizes.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Footprint {
     min: [i64; 2],
     max: [i64; 2],
@@ -412,6 +423,8 @@ impl Footprint {
 }
 
 /// The top of a building.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Roof {
     /// The Place the building is, or `None` for an ordinary house.
     pub place: Option<Place>,
@@ -463,22 +476,29 @@ impl TableLayout {
 
     /// The roofs of the Places and the window boxes. Whatever needs the city's height reads it here.
     pub fn roofs(&self) -> impl Iterator<Item = Roof> {
-        let places = self.places.iter().map(|box_| {
-            let foot_alt_m = self.foot_alt_m(box_);
-            (Some(box_.place), box_.centre_m, box_.size_m, foot_alt_m)
-        });
+        let places = self
+            .places
+            .iter()
+            .filter(|box_| self.city_roofs.is_empty() || matches!(box_.place, Place::Plot(_)))
+            .map(|box_| {
+                let foot_alt_m = self.foot_alt_m(box_);
+                (Some(box_.place), box_.centre_m, box_.size_m, foot_alt_m)
+            });
         let windows = self.window_boxes.iter().map(|&centre_m| {
             let foot_alt_m = self.ground_height_m(centre_m.map(|metres| metres as f32));
             (None, centre_m, self.window_box_size_m, foot_alt_m)
         });
-        places.chain(windows).map(
-            |(place, centre_m, [width, depth, height], foot_alt_m)| Roof {
-                place,
-                footprint: Footprint::centred(centre_m, [width, depth]),
-                foot_alt_m,
-                alt_m: foot_alt_m + height as f32,
-            },
-        )
+        places
+            .chain(windows)
+            .map(
+                |(place, centre_m, [width, depth, height], foot_alt_m)| Roof {
+                    place,
+                    footprint: Footprint::centred(centre_m, [width, depth]),
+                    foot_alt_m,
+                    alt_m: foot_alt_m + height as f32,
+                },
+            )
+            .chain(self.city_roofs.iter().copied())
     }
 
     /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
@@ -635,8 +655,11 @@ impl TableLayout {
         self.vault.validate_cards()?;
         self.vault.validate_door()?;
         self.cradle.validate(self.place_box(Place::Cradle))?;
-        self.tally_wall
-            .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
+        self.tally_wall.validate(
+            self.place_box(Place::TallyWall),
+            self.tally_plaque.as_ref(),
+            self.deck.top_alt_m,
+        )?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
         self.validate_place_map("use_props", &self.use_props, &USE_IDS)?;
         self.validate_place_map(
@@ -991,10 +1014,16 @@ impl TableLayout {
 }
 
 impl TallyWallLayout {
-    fn validate(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), TableLayoutError> {
-        let foot_alt_cm = i64::from(deck_alt_m) * 100 + i64::from(slab.foot_cm);
-        self.validate_names(slab, foot_alt_cm)?;
-        self.validate_library_marker(slab, foot_alt_cm)
+    fn validate(
+        &self,
+        slab: &PlaceBox,
+        plaque: Option<&PlaceBox>,
+        deck_alt_m: i32,
+    ) -> Result<(), TableLayoutError> {
+        let foot = |part: &PlaceBox| i64::from(deck_alt_m) * 100 + i64::from(part.foot_cm);
+        let face = plaque.unwrap_or(slab);
+        self.validate_names(face, foot(face))?;
+        self.validate_library_marker(slab, foot(slab))
     }
 
     fn validate_library_marker(
@@ -1317,26 +1346,19 @@ pub fn parse_table(text: &str) -> Result<TableLayout, TableLayoutError> {
 }
 
 pub fn builtin_table() -> TableLayout {
-    load_table(None).unwrap_or_else(|error| panic!("{error}"))
+    parse_table(TABLE_RON).unwrap_or_else(|error| panic!("{error}"))
 }
 
-pub(super) fn load_table(dir: Option<&Path>) -> Result<TableLayout, TableLayoutError> {
+// Only isolated tests exercise the original fixture and its validation errors.
+#[cfg(test)]
+pub(super) fn load_table(dir: Option<&std::path::Path>) -> Result<TableLayout, TableLayoutError> {
     let Some(dir) = dir else {
         return parse_table(TABLE_RON);
     };
     let path = dir.join("home/table.ron");
     let text =
-        fs::read_to_string(&path).map_err(|source| TableLayoutError::Read { path, source })?;
+        std::fs::read_to_string(&path).map_err(|source| TableLayoutError::Read { path, source })?;
     parse_table(&text)
-}
-
-/// Loads the Table from `dir`, or the built-in one, and checks its Plots against `home_plots`,
-/// `home.ron`'s `shelf.plots` (M10 T12).
-pub(super) fn check_table_plots(
-    dir: Option<&Path>,
-    home_plots: u8,
-) -> Result<(), TableLayoutError> {
-    load_table(dir)?.check_plot_count(home_plots)
 }
 
 pub fn table_orbit(layout: &TableLayout) -> Orbit {
@@ -2079,7 +2101,6 @@ mod tests {
         let home_plots = af_home::data::HomeData::builtin().unwrap().shelf.plots;
         assert_eq!(home_plots, 2);
         builtin_table().check_plot_count(home_plots).unwrap();
-        check_table_plots(None, home_plots).unwrap();
     }
 
     #[test]
@@ -2094,7 +2115,7 @@ mod tests {
             "table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
         );
         assert!(matches!(
-            check_table_plots(None, 1),
+            builtin_table().check_plot_count(1),
             Err(TableLayoutError::PlotCount { table: 2, home: 1 })
         ));
     }

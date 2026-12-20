@@ -1,10 +1,5 @@
-//! F2 shows and hides the five grey district blocks around Rock City and their name labels (owner
-//! decision 2026-12-18: "they stay but toggled with f2"). They start shown, and the choice holds
-//! across F3 and the F9 trip, because it lives in a resource and not on the entities Home builds
-//! anew.
-//!
-//! The Stillworks block and its label are the old base's own: they carry [`OldCity`], belong to
-//! the new city's hiding and are none of F2's business.
+//! F2 shows and hides all six district blocks and their labels, including the Stillworks.
+//! They start shown. The choice lives in a resource so it survives F3 and the F9 trip.
 //!
 //! Like `ui_toggle`'s windows, a part hidden here has the visibility its own code gives it until
 //! the hide after layout: the Table labels' `project_anchors` sets theirs just before layout, so
@@ -13,10 +8,7 @@
 use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
 use gt_settings::{Dialog, SettingsSystems, settings_closed};
 
-use super::{
-    OldCity,
-    scene::{SilhouetteLabel, SilhouetteView},
-};
+use super::scene::{SilhouetteLabel, SilhouetteView};
 use crate::{AppState, pause::pause_closed};
 
 /// What the last F2 press asked for.
@@ -85,10 +77,9 @@ fn give_back_visibility(
     }
 }
 
-/// A block or a label of the five districts, which the new city does not hide with the old base.
+/// A district block or label that F2 has yet to hide this frame.
 type DistrictPartNotHiddenYet = (
     Or<(With<SilhouetteView>, With<SilhouetteLabel>)>,
-    Without<OldCity>,
     Without<HiddenByDistricts>,
 );
 
@@ -116,11 +107,13 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
+            LIVE_TO_BATTLE, OldCity, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
+            scene::TableDeck,
             tests::{add_headless_visibility, run, settled, shut_gates},
         },
         pause::MatchPhase,
         tests::{Scratch, launch_app_with, tap},
+        widgets::WorldAnchor,
     };
 
     /// Stands in for the Table labels' `project_anchors`, which sets each label's visibility
@@ -131,8 +124,7 @@ mod tests {
         }
     }
 
-    /// Home with the districts' registration alone: six blocks and six labels, the first pair of
-    /// them the Stillworks one that carries `OldCity`.
+    /// Home with the districts' registration alone and all six labels in view.
     fn districts_app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin))
@@ -146,19 +138,10 @@ mod tests {
             );
         add_districts(&mut app);
         for index in 0..6u8 {
-            let block = app
-                .world_mut()
-                .spawn((SilhouetteView(index), Visibility::Inherited))
-                .id();
-            let label = app
-                .world_mut()
-                .spawn((SilhouetteLabel(index), Visibility::Inherited))
-                .id();
-            if index == 0 {
-                for old in [block, label] {
-                    app.world_mut().entity_mut(old).insert(OldCity);
-                }
-            }
+            app.world_mut()
+                .spawn((SilhouetteView(index), Visibility::Inherited));
+            app.world_mut()
+                .spawn((SilhouetteLabel(index), Visibility::Inherited));
         }
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
@@ -178,40 +161,27 @@ mod tests {
         app.update();
     }
 
-    /// The visibility of every part `P` (a block or a label) that is, or is not, the old base's.
-    fn visibilities<P: Component>(app: &mut App, of_the_old_base: bool) -> Vec<Visibility> {
+    fn visibilities<P: Component>(app: &mut App) -> Vec<Visibility> {
         let world = app.world_mut();
         world
-            .query_filtered::<(&Visibility, Has<OldCity>), With<P>>()
+            .query_filtered::<&Visibility, With<P>>()
             .iter(world)
-            .filter(|(_, old)| *old == of_the_old_base)
-            .map(|(visibility, _)| *visibility)
+            .copied()
             .collect()
     }
 
     #[test]
-    fn f2_hides_all_five_blocks_and_labels_and_leaves_the_stillworks_block_alone() {
+    fn f2_hides_all_six_blocks_and_labels() {
         let mut app = districts_app();
         press_f2(&mut app);
         assert_eq!(
-            visibilities::<SilhouetteView>(&mut app, false),
-            [Visibility::Hidden; 5],
-            "without the toggle and the hide every block stays as it was"
+            visibilities::<SilhouetteView>(&mut app),
+            [Visibility::Hidden; 6]
         );
         assert_eq!(
-            visibilities::<SilhouetteLabel>(&mut app, false),
-            [Visibility::Hidden; 5]
+            visibilities::<SilhouetteLabel>(&mut app),
+            [Visibility::Hidden; 6]
         );
-        for part in [
-            visibilities::<SilhouetteView>(&mut app, true),
-            visibilities::<SilhouetteLabel>(&mut app, true),
-        ] {
-            assert_eq!(
-                part,
-                [Visibility::Inherited],
-                "without `Without<OldCity>` the old base's own block would go with the districts"
-            );
-        }
     }
 
     #[test]
@@ -220,12 +190,12 @@ mod tests {
         press_f2(&mut app);
         press_f2(&mut app);
         for shown in [
-            visibilities::<SilhouetteView>(&mut app, false),
-            visibilities::<SilhouetteLabel>(&mut app, false),
+            visibilities::<SilhouetteView>(&mut app),
+            visibilities::<SilhouetteLabel>(&mut app),
         ] {
             assert_eq!(
                 shown,
-                [Visibility::Inherited; 5],
+                [Visibility::Inherited; 6],
                 "without the give-back every part stays hidden for good"
             );
         }
@@ -242,8 +212,8 @@ mod tests {
         for frame in 0..3 {
             app.update();
             assert_eq!(
-                visibilities::<SilhouetteLabel>(&mut app, false),
-                [Visibility::Hidden; 5],
+                visibilities::<SilhouetteLabel>(&mut app),
+                [Visibility::Hidden; 6],
                 "frame {frame}: a hide before layout would leave the labels the anchors switch on \
                  drawn"
             );
@@ -264,64 +234,77 @@ mod tests {
         );
     }
 
-    /// Stands in for `art/city/hide.rs` (private to `art::city`), which hides each old-base thing
-    /// anew every frame after its own code ran, so the label that `switch_labels_on` lights is
-    /// hidden again. It runs after F2's hide, as the worst case: F2 sees the part switched on.
-    fn hide_the_old_base_like_the_new_city(mut old: Query<&mut Visibility, With<OldCity>>) {
-        for mut visibility in &mut old {
-            *visibility = Visibility::Hidden;
-        }
-    }
-
-    /// What the old base's parts show right after F2's own give-back, frame after frame.
-    #[derive(Resource, Default)]
-    struct OldBaseAfterGiveBack(Vec<Visibility>);
-
-    fn note_the_old_base_after_give_back(
-        old: Query<&Visibility, With<OldCity>>,
-        mut seen: ResMut<OldBaseAfterGiveBack>,
-    ) {
-        seen.0.extend(old.iter().copied());
-    }
-
     #[test]
-    fn f2_does_not_bring_back_what_the_new_city_hides() {
-        let mut app = districts_app();
-        app.init_resource::<OldBaseAfterGiveBack>()
-            .add_systems(
-                PreUpdate,
-                note_the_old_base_after_give_back.after(give_back_visibility),
-            )
-            .add_systems(
-                PostUpdate,
-                hide_the_old_base_like_the_new_city
-                    .after(hide_district_parts)
-                    .before(VisibilitySystems::VisibilityPropagate),
-            );
-        app.update();
-        app.world_mut()
-            .resource_mut::<OldBaseAfterGiveBack>()
-            .0
-            .clear();
+    fn rock_city_keeps_six_district_pairs_while_the_old_deck_stays_hidden() {
+        // Model concealment by the scene's own tags, so a district tagged like the deck fails.
+        fn hide_legacy_scenery(mut parts: Query<&mut Visibility, With<OldCity>>) {
+            for mut visibility in &mut parts {
+                *visibility = Visibility::Hidden;
+            }
+        }
 
-        press_f2(&mut app);
-        press_f2(&mut app);
-
-        let seen = &app.world().resource::<OldBaseAfterGiveBack>().0;
-        assert!(!seen.is_empty());
-        assert!(
-            seen.iter()
-                .all(|visibility| *visibility == Visibility::Hidden),
-            "had F2 hidden them too, its give-back would show them under the new city: {seen:?}"
+        let scratch = Scratch::new("districts-new-city");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
+        // Use the real Table and F2 systems without a streaming source or a viewport.
+        app.add_systems(
+            PostUpdate,
+            (switch_labels_on, hide_legacy_scenery)
+                .chain()
+                .after(UiSystems::Layout)
+                .before(hide_district_parts)
+                .before(VisibilitySystems::VisibilityPropagate),
         );
+        run(&mut app, 3);
+
+        let check = |app: &mut App, shown: bool, when: &str| {
+            assert_blocks(app, shown, when);
+            let expected = if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            assert_eq!(
+                visibilities::<SilhouetteLabel>(app),
+                [expected; 6],
+                "{when}"
+            );
+            assert_eq!(
+                visibilities::<TableDeck>(app),
+                [Visibility::Hidden],
+                "{when}"
+            );
+        };
+        check(&mut app, true, "legacy scenery hidden");
+        tap(&mut app, KeyCode::F2);
+        check(&mut app, false, "F2 off");
+        tap(&mut app, KeyCode::F2);
+        check(&mut app, true, "F2 on");
     }
 
     fn assert_blocks(app: &mut App, shown: bool, when: &str) {
-        let blocks = visibilities::<SilhouetteView>(app, false);
-        assert_eq!(blocks.len(), 5, "{when}");
-        for block in blocks {
-            assert_eq!(block == Visibility::Hidden, !shown, "{when}");
+        let world = app.world_mut();
+        let mut blocks = Vec::new();
+        for (block, visibility) in world.query::<(&SilhouetteView, &Visibility)>().iter(world) {
+            blocks.push(block.0);
+            assert_eq!(*visibility == Visibility::Hidden, !shown, "{when}");
         }
+        blocks.sort_unstable();
+        assert_eq!(blocks, [0, 1, 2, 3, 4, 5], "{when}");
+
+        // Projection can hide an off-screen label, but the city must leave its anchor in place.
+        let mut labels = Vec::new();
+        for (label, visibility, anchored) in world
+            .query::<(&SilhouetteLabel, &Visibility, Has<WorldAnchor>)>()
+            .iter(world)
+        {
+            labels.push(label.0);
+            assert!(anchored, "{when}");
+            if !shown {
+                assert_eq!(*visibility, Visibility::Hidden, "{when}");
+            }
+        }
+        labels.sort_unstable();
+        assert_eq!(labels, blocks, "{when}");
     }
 
     #[test]
@@ -359,9 +342,17 @@ mod tests {
         tap(&mut app, KeyCode::F2);
         assert_blocks(&mut app, false, "after F2 in the Rock City view");
         tap(&mut app, KeyCode::F9);
+        assert!(visibilities::<SilhouetteView>(&mut app).is_empty());
+        assert!(visibilities::<SilhouetteLabel>(&mut app).is_empty());
         tap(&mut app, KeyCode::F9);
         run(&mut app, 3);
         assert_blocks(&mut app, false, "after the trip into battle and back");
+        tap(&mut app, KeyCode::F2);
+        assert_blocks(
+            &mut app,
+            true,
+            "F2 restores one pair per district after reentry",
+        );
     }
 
     /// F2 does nothing while `gates` are the shut ones: each leg names what it proves.

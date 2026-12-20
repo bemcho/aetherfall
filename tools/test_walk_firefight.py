@@ -112,6 +112,8 @@ WALKER = """
             elif path.exists():
                 shutil.copyfile(path, out / f"{tag}-{shot}.png")
             if check_log and shot == "contact" and "wait-zoom-volley" in steps:
+                if expected := os.environ.get("EXPECT_CONTACT_TICK"):
+                    assert f"Sim {expected}: UnderAttack" in staged[consumed - 1].decode()
                 # Publish only the lines available when the screenshot finishes.
                 count = consumed + int(os.environ.get("DURING_CONTACT", "0"))
                 (out / "game.log").write_bytes(b"".join(staged[:count]))
@@ -190,7 +192,7 @@ WAIT_FOR_LOG = """
         elif "Sim 199:" in pattern.pattern:
             assert timeout == 20
         elif "SquadLost" in pattern.pattern:
-            assert timeout == 90
+            assert 0 < timeout <= 90
         else:
             assert "VolleyFired" in pattern.pattern
             assert 0 < timeout <= 15
@@ -320,11 +322,11 @@ class FirefightWalkTests(unittest.TestCase):
         self.write_messages((*OPENING_MESSAGES, PING_VOLLEY, incoming, PING, LOSS))
         (self.capture / "firefight-ping.png").write_bytes(b"offline ping capture\n")
 
-    def stage_zoom_capture(self, *events, move_tick=232):
+    def stage_zoom_capture(self, *events, move_tick=232, loss=LOSS):
         first, move, hold, second = COMMANDS
         self.write_commands((first, move.replace("tick:396", f"tick:{move_tick}"), hold, second))
         self.write_messages((*OPENING_MESSAGES, FIRST_INCOMING, PING,
-                             ZOOM_CONTACT.replace("334", "314"), *events, LOSS))
+                             ZOOM_CONTACT.replace("334", "314"), *events, loss))
 
     def assert_rejected_before_replay(self, diagnostic, *args):
         result = self.run_walk(*args)
@@ -411,7 +413,7 @@ class FirefightWalkTests(unittest.TestCase):
                 steps = default_args[12].split()
                 contact = steps.index("shot:contact")
                 steps[contact:contact + 1] = [
-                    r"waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15",
+                    r"waitlog:(^|\x3a\S*\s)Sim\s3[3-9][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15",
                     "shot:contact",
                     "wait-zoom-volley", "shot:tracers",
                 ]
@@ -429,16 +431,62 @@ class FirefightWalkTests(unittest.TestCase):
         for path, content in retained.items():
             self.assertEqual(content, path.read_bytes())
 
+    def test_recorded_zoom_contacts_and_first_wave_losses(self):
+        # f030ceb87dea45e68833d29ea0bd9ff5, groups 9 and 10. The 200 m
+        # run lost squad 6 before the next settled West hit at tick 388.
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
+        for zoom, move_tick, expected, sequence in (
+            ("200", 108, "388", (
+                ZOOM_CONTACT.replace("334", "321"),
+                "Sim 323: VolleyFired { squad: SquadId(3), target: Squad(SquadId(6)) }",
+                ZOOM_VOLLEY.replace("334", "326"),
+                ZOOM_CONTACT.replace("334", "326"),
+                "Sim 327: VolleyFired { squad: SquadId(1), target: Squad(SquadId(6)) }",
+                "Sim 330: VolleyFired { squad: SquadId(2), target: Squad(SquadId(6)) }",
+                "Sim 349: VolleyFired { squad: SquadId(1), target: Squad(SquadId(6)) }",
+                LOSS.replace("455", "350"),
+                ZOOM_CONTACT.replace("334", "388"),
+                "Sim 454: VolleyFired { squad: SquadId(8), target: Squad(SquadId(3)) }",
+                ZOOM_CONTACT.replace("334", "454"),
+                "Sim 455: SquadLost { squad: SquadId(3), seat: West, cause: Combat }",
+            )),
+            ("1500", 104, "333", (
+                ZOOM_CONTACT.replace("334", "316"),
+                "Sim 318: VolleyFired { squad: SquadId(3), target: Squad(SquadId(6)) }",
+                "Sim 326: VolleyFired { squad: SquadId(2), target: Squad(SquadId(6)) }",
+                "Sim 333: VolleyFired { squad: SquadId(1), target: Squad(SquadId(6)) }",
+                ZOOM_VOLLEY.replace("334", "333"),
+                ZOOM_CONTACT.replace("334", "333"),
+                "Sim 348: VolleyFired { squad: SquadId(2), target: Squad(SquadId(6)) }",
+                LOSS.replace("455", "349"),
+            )),
+        ):
+            with self.subTest(zoom=zoom):
+                *events, loss = sequence
+                self.stage_zoom_capture(*events, move_tick=move_tick, loss=loss)
+                result = self.run_walk("--contact-zoom", zoom, WALK_CHECK_LOG="1",
+                                       EXPECT_CONTACT_TICK=expected)
+                self.assertEqual(0, result.returncode, result.stderr)
+                out = self.out.parent / f"walk-firefight-{zoom}m"
+                self.assertEqual(self.expected_replays(out), self.read_replays())
+                self.replay_calls.unlink()
+
     def test_contact_zooms_require_post_look_incoming_fire_and_a_later_volley(self):
         (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
         for zoom in ("200", "1500"):
             for events, missing in (
                 ((ZOOM_CONTACT.replace("334", "320"), ZOOM_VOLLEY,
                   ZOOM_VOLLEY.replace("334", "374")), "UnderAttack"),
+                ((ZOOM_CONTACT.replace("334", "326"), ZOOM_CONTACT.replace("334", "329"),
+                  ZOOM_VOLLEY), "UnderAttack"),
+                ((ZOOM_CONTACT.replace("West", "East"), ZOOM_VOLLEY.replace("334", "374")),
+                 "UnderAttack"),
+                ((ZOOM_CONTACT.replace("334", "400"), ZOOM_VOLLEY.replace("334", "454")),
+                 "UnderAttack"),
                 ((ZOOM_VOLLEY, ZOOM_CONTACT), "VolleyFired"),
                 ((ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "333"), ZOOM_VOLLEY), "VolleyFired"),
             ):
-                with self.subTest(zoom=zoom, missing=missing):
+                with self.subTest(zoom=zoom, missing=missing, events=events):
                     self.stage_zoom_capture(*events)
                     result = self.run_walk("--contact-zoom", zoom, WALK_CHECK_LOG="1")
                     self.assertEqual(1, result.returncode, result.stderr)
@@ -446,6 +494,38 @@ class FirefightWalkTests(unittest.TestCase):
                                   else "waitlog timed out", result.stderr)
                     self.assertIn(missing, result.stderr)
                     self.assertFalse(self.replay_calls.exists())
+
+    def test_zoom_requires_contact_after_ping_and_before_the_second_wave(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
+        self.stage_zoom_capture()
+        self.write_messages((*OPENING_MESSAGES, ZOOM_CONTACT, PING,
+                             ZOOM_CONTACT.replace("334", "901"),
+                             ZOOM_VOLLEY.replace("334", "910"), LOSS.replace("455", "920")))
+        result = self.run_walk("--contact-zoom", "200", WALK_CHECK_LOG="1")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("stub waitlog could not match", result.stderr)
+        self.assertIn("UnderAttack", result.stderr)
+        self.assertFalse(self.replay_calls.exists())
+
+    def test_zoom_rejects_stale_or_second_wave_evidence(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
+        contact = ZOOM_CONTACT.replace("334", "388")
+        volley = ZOOM_VOLLEY.replace("334", "454")
+        for events, during, loss_tick, missing in (
+            ((volley,), 1, 455, "VolleyFired"),
+            ((volley, ZOOM_VOLLEY.replace("334", "900")), 1, 901, "VolleyFired"),
+            ((ZOOM_VOLLEY.replace("334", "901"),), 0, 902, "VolleyFired"),
+            ((volley,), 0, 454, "SquadLost"),
+            ((volley,), 0, 900, "SquadLost"),
+            ((volley,), 0, 901, "SquadLost"),
+        ):
+            with self.subTest(during=during, loss_tick=loss_tick, missing=missing):
+                self.stage_zoom_capture(contact, *events, loss=LOSS.replace("455", str(loss_tick)))
+                result = self.run_walk("--contact-zoom", "200", WALK_CHECK_LOG="1",
+                                       DURING_CONTACT=str(during))
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(missing, result.stderr)
+                self.assertFalse(self.replay_calls.exists())
 
     def test_zoom_volley_wait_tracks_contact_across_both_missed_windows(self):
         (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")

@@ -102,11 +102,12 @@ else
     waitlog:Ping\x3a\sunder\sattack:45
 '
     if [ -n "$contact_zoom" ]; then
-        # Leave at least ten ticks for the tick 320 look to reach the camera.
+        # Allow ten ticks for the tick 320 look to settle. West hits can
+        # skip from 326 to 388, so accept contact through tick 399.
         # Start a fresh log cursor after the contact capture. Keep the loss
         # check on that cursor so it still requires a loss after the volley.
         loss_wait=wait-zoom-loss
-        steps="$steps"'    waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15 shot:contact
+        steps="$steps"'    waitlog:(^|\x3a\S*\s)Sim\s3[3-9][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15 shot:contact
     wait-zoom-volley shot:tracers
 '
     else
@@ -213,28 +214,34 @@ if zoom_wait or "wait-ping-volley" in args:
 
 if zoom_wait:
     cursor = Path(__file__).with_name("volley-end")
+    waiting_for_volley = args.pop(0) == "wait-zoom-volley"
+    event = "VolleyFired" if waiting_for_volley else "SquadLost"
+    suffix = "" if waiting_for_volley else r".*cause: Combat \}$"
+    pattern = re.compile(r"(?:^|:\S*\s)Sim ([0-9]+): " + event + r" \{" + suffix)
+    deadline = time.monotonic() + (15 if waiting_for_volley else 90)
     try:
-        if args.pop(0) == "wait-zoom-volley":
-            # Events already written during the screenshot are stale, even
-            # if they follow the UnderAttack line that triggered it.
-            deadline = time.monotonic() + 15
-            volley = re.compile(r"(?:^|:\S*\s)Sim ([0-9]+): VolleyFired \{")
-            with path.open("rb") as log:
+        with path.open("rb") as log:
+            if waiting_for_volley:
+                # Events written during the screenshot are already stale.
                 checkpoint = log.read()
                 offset = len(checkpoint)
                 tick = max(map(int, re.findall(rb"Sim ([0-9]+):", checkpoint)))
-                while (remaining := deadline - time.monotonic()) > 0:
-                    end = wait_for_log(path, offset, volley, remaining)
-                    line = log.read(end - offset).splitlines()[-1].decode(errors="replace")
-                    offset = end
-                    if int(volley.search(line)[1]) > tick:
-                        cursor.write_text(str(end))
-                        break
-                else:
-                    sys.exit(f"firefight: timed out waiting for VolleyFired after tick {tick}")
-        else:
-            loss = re.compile(r"Sim\s[0-9]+:\sSquadLost.*cause:\sCombat")
-            wait_for_log(path, int(cursor.read_text()), loss, 90)
+            else:
+                offset, tick = map(int, cursor.read_text().split())
+                log.seek(offset)
+            while (remaining := deadline - time.monotonic()) > 0:
+                end = wait_for_log(path, offset, pattern, remaining)
+                line = log.read(end - offset).splitlines()[-1].decode(errors="replace")
+                offset = end
+                event_tick = int(pattern.search(line)[1])
+                if event_tick >= 900:
+                    sys.exit(f"firefight: expected {event} before the second wave at tick 900")
+                if event_tick > tick:
+                    if waiting_for_volley:
+                        cursor.write_text(f"{end} {event_tick}")
+                    break
+            else:
+                sys.exit(f"firefight: timed out waiting for {event} after tick {tick}")
     except (OSError, ValueError) as error:
         sys.exit(f"firefight: {error}")
     if not args:

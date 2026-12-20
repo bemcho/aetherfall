@@ -1,0 +1,419 @@
+//! The pinned Rock City layout and its matching street heights.
+
+use super::{
+    CovenantPropLayout, Footprint, Place, PlaceBox, Roof, StreetGrid, Streets, TableLayout,
+    TableLayoutError, play_spots, table_error,
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{fs, io, path::Path};
+
+/// Keep the I/O kind for the recovery screen and walker. The art check separately
+/// pins the placement and register on the exact bytes it parses.
+pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
+    if !layout.is_absolute() {
+        return Err(io::Error::other(
+            "AETHERFALL_CITY_LAYOUT_DIR must be an absolute path",
+        ));
+    }
+    let table = checked_file(
+        &layout.join("table_city.ron"),
+        "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
+    )?;
+    let heights = checked_file(
+        &layout.join("heights.bin"),
+        "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+    )?;
+    let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
+    parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+}
+
+fn checked_file(path: &Path, digest: &str) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+    if format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err(io::Error::other(format!(
+            "{}: SHA-256 mismatch",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+const NORTH_WEST: [i32; 2] = [-492, -380];
+const COLUMNS: usize = 985;
+const ROWS: usize = 761;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct City {
+    table: TableLayout,
+    plaque: PlaceBox,
+    roofs: Vec<Roof>,
+}
+
+/// Read the private layout and the matching headerless, little-endian centimetre grid.
+/// Check street coverage before StreetGrid fills every hole with a neighbour's height.
+pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, TableLayoutError> {
+    let City {
+        mut table,
+        plaque,
+        roofs,
+    } = ron::from_str(text).map_err(TableLayoutError::Parse)?;
+    table.tally_plaque = Some(plaque);
+    table.city_roofs = roofs;
+    table.validate()?;
+    validate_plaque(&table)?;
+    validate_roofs(&table)?;
+    let raw = RawStreets::decode(heights)?;
+    raw.validate(&table)?;
+    table.street_grid = Some(
+        StreetGrid::new(NORTH_WEST, COLUMNS, &raw.0)
+            .map_err(|error| table_error("heights.bin", error.to_string()))?,
+    );
+    Ok(table)
+}
+
+fn validate_plaque(table: &TableLayout) -> Result<(), TableLayoutError> {
+    let slab = table.place_box(Place::TallyWall);
+    let plaque = table.tally_plaque.as_ref().expect("required in city data");
+    let footprint = |part: &PlaceBox| {
+        let [width, depth, _] = part.size_m;
+        Footprint::centred(part.centre_m, [width, depth])
+    };
+    let wall = footprint(slab);
+    let face = footprint(plaque);
+    let top = |part: &PlaceBox| i64::from(part.foot_cm) + 100 * i64::from(part.size_m[2]);
+    if plaque.place != Place::TallyWall
+        || plaque.size_m.iter().any(|&size| size <= 0)
+        || face.min[0] < wall.min[0]
+        || face.max[0] > wall.max[0]
+        || face.min[1] > wall.max[1]
+        || face.max[1] < wall.max[1]
+        || plaque.foot_cm < slab.foot_cm
+        || top(plaque) > top(slab)
+    {
+        return Err(table_error(
+            "plaque",
+            "must fit the south face of the Tally Wall",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_roofs(table: &TableLayout) -> Result<(), TableLayoutError> {
+    let roofs = &table.city_roofs;
+    let deck = Footprint::centred([0, 0], table.deck.size_m);
+    for roof in roofs {
+        let bounds = &roof.footprint;
+        if !deck.contains(bounds)
+            || (0..2).any(|axis| bounds.min[axis] >= bounds.max[axis])
+            || !roof.foot_alt_m.is_finite()
+            || !roof.alt_m.is_finite()
+            || roof.foot_alt_m >= roof.alt_m
+            || matches!(roof.place, Some(Place::Plot(_)))
+        {
+            return Err(table_error("roofs", "invalid building bounds or owner"));
+        }
+        if let Some(place) = roof.place {
+            table.validate_known_place("roofs", place)?;
+        }
+    }
+    for part in &table.places {
+        if matches!(part.place, Place::Plot(_)) {
+            continue;
+        }
+        let count = roofs
+            .iter()
+            .filter(|roof| roof.place == Some(part.place))
+            .count();
+        if count == 0 || (part.place == Place::WeighHouse && count == 1) {
+            return Err(table_error(
+                "roofs",
+                format!("missing parts of {}", part.place.key()),
+            ));
+        }
+    }
+    if !roofs.iter().any(|roof| roof.place.is_none()) {
+        return Err(table_error("roofs", "missing ordinary buildings"));
+    }
+    Ok(())
+}
+
+struct RawStreets(Vec<Option<f32>>);
+
+impl RawStreets {
+    fn decode(bytes: &[u8]) -> Result<Self, TableLayoutError> {
+        if bytes.len() != ROWS * COLUMNS * 2 {
+            return Err(table_error(
+                "heights.bin",
+                "expected 985 × 761 signed centimetres",
+            ));
+        }
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let cells: Vec<_> = pairs
+            .iter()
+            .map(|&pair| {
+                let cm = i16::from_le_bytes(pair);
+                (cm != i16::MIN).then_some(f32::from(cm) / 100.0)
+            })
+            .collect();
+        if cells.iter().flatten().count() != 171_795 {
+            return Err(table_error("heights.bin", "expected 171795 street cells"));
+        }
+        Ok(Self(cells))
+    }
+
+    fn height(&self, [x, z]: [i32; 2]) -> Option<f32> {
+        let col = usize::try_from(x.checked_sub(NORTH_WEST[0])?).ok()?;
+        let row = usize::try_from(z.checked_sub(NORTH_WEST[1])?).ok()?;
+        if col >= COLUMNS || row >= ROWS {
+            return None;
+        }
+        self.0[row * COLUMNS + col]
+    }
+
+    fn require(
+        &self,
+        field: &str,
+        centre: [i32; 2],
+        half: [i32; 2],
+    ) -> Result<(), TableLayoutError> {
+        let [x, z] = centre;
+        let [dx, dz] = half;
+        for south in z - dz..=z + dz {
+            for east in x - dx..=x + dx {
+                if self.height([east, south]).is_none() {
+                    return Err(table_error(
+                        field,
+                        format!("no street at ({east}, {south})"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&self, table: &TableLayout) -> Result<(), TableLayoutError> {
+        if table.stair_width_m != 6 || table.stair_segments != [[[3, 146], [3, 340]]] {
+            return Err(table_error("stair_segments", "expected the 6 m main stair"));
+        }
+        for z in 146..=340 {
+            self.require("stair_segments", [3, z], [3, 0])?;
+        }
+        if self.height([3, 146]) != Some(8.94) || self.height([3, 340]) != Some(0.47) {
+            return Err(table_error("heights.bin", "wrong main stair elevations"));
+        }
+        for plot in table.plots() {
+            // Samples strictly inside the court. Its boundary can meet a neighbouring wall.
+            let [w, d, _] = plot.size_m;
+            self.require("plots", plot.centre_m, [(w - 1) / 2, (d - 1) / 2])?;
+            if self.height(plot.centre_m) != Some(plot.foot_cm as f32 / 100.0) {
+                return Err(table_error("plots", "foot must match the court"));
+            }
+        }
+        self.require("notice_board", table.notice_board.at, [6, 1])?;
+        self.require("kite", table.kite.at_m, [0, 0])?;
+        self.require("cradle.door", table.cradle.door, [0, 0])?;
+        for prop in table.covenant_props.values() {
+            if let CovenantPropLayout::SeasonBoard { at, .. } = prop {
+                self.require("SeasonBoard", *at, [13, 2])?;
+            }
+        }
+        let life = &table.walkers.life;
+        let radius = life.drawn_m(f32::from(life.child_near_m) * 100.0) * 0.5;
+        let room = radius.ceil() as i32;
+        if !play_spots(table, &Streets::of(table))
+            .into_iter()
+            .any(|[x, z]| {
+                self.require("play", [x.floor() as i32, z.floor() as i32], [room; 2])
+                    .is_ok()
+            })
+        {
+            return Err(table_error(
+                "town_anchors.plaza",
+                "no play spot on real streets",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::{
+        layout::builtin_table,
+        pick::{Solid, TableSolids, straight_down},
+        text::HomeText,
+        views::hall_lines,
+    };
+    use af_home::{
+        command::{HomeAction, HomeCommand, Prompt},
+        data::HomeData,
+        save::save_text,
+        sim::{HomeSetup, HomeSim},
+    };
+    use sha2::{Digest, Sha256};
+    use std::{env, fs, path::PathBuf};
+
+    #[test]
+    fn raw_mask_keeps_holes_and_checks_both_edges_of_the_stair() {
+        assert!(RawStreets::decode(&[0, 0]).is_err());
+        let mut bytes = vec![0; ROWS * COLUMNS * 2];
+        for pair in bytes.as_chunks_mut::<2>().0 {
+            pair.copy_from_slice(&i16::MIN.to_le_bytes());
+        }
+        assert!(RawStreets::decode(&bytes).is_err());
+        for pair in bytes.as_chunks_mut::<2>().0.iter_mut().take(171_795) {
+            pair.copy_from_slice(&(-123_i16).to_le_bytes());
+        }
+        let mut raw = RawStreets::decode(&bytes).unwrap();
+        assert_eq!(raw.height(NORTH_WEST), Some(-1.23));
+        assert_eq!(raw.height([493, -380]), None);
+        assert_eq!(raw.height([492, 380]), None);
+        raw.0.fill(Some(0.0));
+        for x in [0, 6] {
+            let index = (243 + 380) * COLUMNS + x + 492;
+            raw.0[index] = None;
+            assert!(raw.require("stair", [3, 243], [3, 97]).is_err());
+            raw.0[index] = Some(0.0);
+        }
+    }
+
+    #[test]
+    fn plaque_names_must_fit_the_plaque_and_legacy_names_the_slab() {
+        let mut table = builtin_table();
+        table.tally_wall.name_points[0][0] += 20;
+        table.validate().unwrap();
+        table.tally_plaque = Some(PlaceBox {
+            place: Place::TallyWall,
+            centre_m: [-180, 45],
+            size_m: [12, 2, 30],
+            foot_cm: 0,
+            label_cm: 0,
+        });
+        validate_plaque(&table).unwrap();
+        assert!(table.validate().is_err());
+        table.tally_wall.name_points[0][0] -= 20;
+        table.validate().unwrap();
+        table.tally_plaque.as_mut().unwrap().centre_m[1] += 3;
+        assert!(validate_plaque(&table).is_err());
+        table.tally_plaque = None;
+        table.tally_wall.name_points[0][1] += 1;
+        assert!(table.validate().is_err());
+    }
+
+    fn check_required_maps(table: &mut TableLayout) {
+        let (id, place) = table.use_props.pop_first().unwrap();
+        assert!(table.validate().unwrap_err().to_string().contains(&id));
+        table.use_props.insert(id, place);
+        let (id, place) = table.event_places.pop_first().unwrap();
+        assert!(table.validate().unwrap_err().to_string().contains(&id));
+        table.event_places.insert(id, place);
+        let (id, prop) = table.covenant_props.pop_first().unwrap();
+        assert!(table.validate().unwrap_err().to_string().contains(&id));
+        table.covenant_props.insert(id, prop);
+        table.validate().unwrap();
+    }
+
+    fn check_saves(legacy: &TableLayout, city: &TableLayout) {
+        let text = HomeText::builtin().unwrap();
+        let setup = HomeSetup {
+            age_seed: 1,
+            fast_from_start: false,
+        };
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &setup, None).unwrap();
+        sim.step(&[]);
+        sim.step(&[HomeCommand {
+            tick: 1,
+            action: HomeAction::Dismiss(Prompt::StartCard),
+        }]);
+        let mut resumed =
+            HomeSim::from_save(HomeData::builtin().unwrap(), sim.save(), None).unwrap();
+        assert_eq!(sim.state_hash(), resumed.state_hash());
+        for table in [legacy, city] {
+            table.check_plot_count(sim.data().shelf.plots).unwrap();
+        }
+        for _ in 0..20 {
+            assert_eq!(
+                hall_lines(&sim, &text, legacy.ring.segments),
+                hall_lines(&resumed, &text, city.ring.segments)
+            );
+            sim.step(&[]);
+            resumed.step(&[]);
+            assert_eq!(sim.state_hash(), resumed.state_hash());
+        }
+        assert!(sim.tick() > 2);
+        assert_eq!(save_text(&sim.save()), save_text(&resumed.save()));
+    }
+
+    fn check_roof_hits(table: &TableLayout) {
+        let solids = TableSolids {
+            layout: table,
+            case: None,
+        };
+        // Armillary, low east roof and the south steps belong to the same Place.
+        for at in [(2.0, -108.0), (100.0, -163.0), (3.0, 10.0)] {
+            assert_eq!(
+                solids.place_under(straight_down(at)),
+                Some(Place::WeighHouse)
+            );
+        }
+        let archive = straight_down((-420.0, -245.0));
+        assert_eq!(solids.first_under(archive), Some(Solid::House));
+        assert_eq!(solids.place_under(archive), None);
+        assert_eq!(
+            solids.place_under(straight_down((-71.0, 194.0))),
+            Some(Place::TallyWall)
+        );
+    }
+
+    // The queue forwards test arguments, including libtest's --skip value. No machine path
+    // or private files belong in a checkout, and this test never writes to the given folder.
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_step6b() {
+        let dir = env::args()
+            .find_map(|arg| arg.strip_prefix("city-dir=").map(PathBuf::from))
+            .expect("pass --skip city-dir=<private step 6b folder>");
+        let text = fs::read_to_string(dir.join("table_city.ron")).unwrap();
+        let bytes = fs::read(dir.join("heights.bin")).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc"
+        );
+        let mut city = parse_city_table(&text, &bytes).unwrap();
+        let mut legacy = builtin_table();
+        assert!(legacy.street_grid.is_none());
+        assert_eq!(city.places.len(), 11);
+        assert!(city.window_boxes.is_empty());
+        let visible = &city.walkers.visible;
+        assert_eq!(
+            [
+                visible.dawn_pm,
+                visible.work_pm,
+                visible.commons_pm,
+                visible.night_pm
+            ],
+            [0; 4]
+        );
+        check_required_maps(&mut legacy);
+        check_required_maps(&mut city);
+        check_saves(&legacy, &city);
+        check_roof_hits(&city);
+
+        let raw = RawStreets::decode(&bytes).unwrap();
+        for (name, at) in [
+            ("north-east terrace", [101, -210]),
+            ("east landing", [100, -183]),
+        ] {
+            let height = raw.height(at).expect("terrace focus on a real street");
+            assert_eq!(
+                city.ground_height_m(at.map(|m| m as f32)),
+                city.root_height_m() + height
+            );
+            crate::camera::assert_close_view_clear(&city, name, at);
+        }
+    }
+}

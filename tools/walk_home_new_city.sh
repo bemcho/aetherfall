@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+set -eu
+. "$(dirname "$0")/walk_flags.sh"
+# Step 7a needs the actual trips, including their end positions.
+walk_omit_flag --reduce-motion
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+[ "$#" -eq 0 ] || fail 'The live city walk takes no arguments'
+tree=${PWQ_TREE:?Run in grouped DF verify}
+[[ $tree = /* && ${PWQ_OUT:-} = /* && -d $PWQ_OUT && $(pwd -P) = "$tree" &&
+    ${PWQ_GPU_TARGET:-} = 90 ]] || fail 'Expected grouped DF verify in its pinned checkout'
+base="$tree/target/playtest"
+binary="$base/aetherfall"
+[[ ! -L $tree/target && ! -L $base && ! -L $binary && -f $binary && -x $binary ]] ||
+    fail "Expected queued binary at $binary"
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+[ -x "$walk" ] || fail "DF walker unavailable at $walk"
+# Keep both inputs independent of scratch XDG roots and each other's WALK override.
+export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}"
+export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}"
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
+export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
+export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
+umask 077
+fixture="$tree/data/home/saves/board_day8.ron"
+# Pre-cutover verify f030ceb87dea45e68833d29ea0bd9ff5 on 6e234db1,
+# group 27 lines 17, 34 and 52. Neither value comes from the game under test.
+fixture_sha=7d1a3448cc91c7b563f78a0ba809211ce2f920f737e26cc41c069a2ca0534621
+digest=43696610d6c33818
+# waitlog advances through the log. Also compare the entire event sequence below
+# so a skipped, repeated or incorrect stop cannot be hidden by a later match.
+steps=''
+expected=()
+expect_event() {
+    expected+=("$1")
+    steps+=" waitlog:(?:^|:\s)${1// /\\s}\$:60"
+}
+
+expect_event "Home view: live Home at tick 1800 hash $digest"
+expect_event 'Home: new city ready'
+steps+=' at:640:360 sleep:1 shot:opening key:F1:0.2'
+expect_event 'Home windows: Hidden'
+# Projected roof pixels at the zoom-out stop, then the step 6b centre in metres.
+# The next projection starts at the preceding arrival, with Tree Wall last.
+while read -r place px py x y; do
+    steps+=" at:640:360 sleep:0.3 scroll:-36 sleep:1 at:$px:$py sleep:0.3 drag:1:0:0:0.2"
+    expect_event "Home picked $place"
+    expect_event "Home fly to $place"
+    expect_event "Home arrived $place x=$x y=$y distance=300"
+done <<'PLACES'
+bench_hall_1 588 382 -141 279
+bench_hall_2 596 341 -263 235
+covenant_lamp 724 355 -34 244
+tally_wall 626 325 -71 172
+plot_2 561 242 -309 -228
+plot_1 640 347 -309 -270
+weigh_house 764 386 9 -108
+vault 710 332 203 -175
+watch_stair 719 333 420 -240
+cradle 581 459 271 73
+tree_wall 645 403 283 222
+PLACES
+
+# Agent playtest LookAt presets, yaw 0 and pitch 60 degrees. Keep the two
+# roof stress shots, then take the clear street views from the asset ray audit.
+steps+=' at:640:360 key:bracketleft:0.2'
+expect_event 'Home arrived terrace_ne x=101 y=-210 distance=40'
+steps+=' sleep:1 shot:terrace-ne key:bracketright:0.2'
+expect_event 'Home arrived terrace_e x=100 y=-183 distance=40'
+steps+=' sleep:1 shot:terrace-e key:KP_Divide:0.2'
+expect_event 'Home arrived street_ne x=120 y=-223 distance=40'
+steps+=' sleep:1 shot:street-ne key:KP_Multiply:0.2'
+expect_event 'Home arrived street_e x=138 y=-183 distance=40'
+steps+=' sleep:1 shot:street-e'
+
+# The walker gives each run private XDG roots, sends F12 and waits for clean
+# shutdown. Keep saves and their sibling slots separate from walker artifacts.
+visit() {
+    local kind=$1 out tag save ready inputs
+    out=$(mktemp -d "$base/walk-home-city-$kind.XXXXXX")
+    tag=${out##*/walk-}
+    mkdir "$out/scratch"
+    save="$out/scratch/board_day8.ron"
+    cp "$fixture" "$save"
+    printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||
+        fail 'Unexpected board_day8 fixture'
+    local AETHERFALL_CITY_DIR=$AETHERFALL_CITY_DIR
+    local AETHERFALL_CITY_LAYOUT_DIR=$AETHERFALL_CITY_LAYOUT_DIR
+    if [[ $kind == live ]]; then
+        ready='Home shown after'
+        inputs=$steps
+    else
+        AETHERFALL_CITY_DIR="$out/art"
+        AETHERFALL_CITY_LAYOUT_DIR="$out/layout"
+        if [[ $kind == invalid ]]; then
+            mkdir -p "$out/art/threshold" "$out/art/release-51e4bd78" "$out/layout"
+            printf 'invalid\n' > "$out/art/threshold/placement.json"
+            printf 'invalid\n' > "$out/art/release-51e4bd78/parts.json"
+            printf 'invalid\n' > "$out/layout/table_city.ron"
+            printf 'invalid\n' > "$out/layout/heights.bin"
+        fi
+        ready="Home: city unavailable reason=$kind"
+        inputs='sleep:1'
+        snapshot "$out/scratch" > "$out/before"
+    fi
+    printf 'Retained Home %s evidence at %s\n' "$kind" "$out"
+    : > "$out/.capture-start"
+    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
+        -S 1280x720 -T 600 -F 0 -r "$ready" -i "$inputs" \
+        -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" --home --continue --home-save "$save"
+    if [[ $kind != live ]]; then
+        snapshot "$out/scratch" > "$out/after"
+        cmp "$out/before" "$out/after" || fail "Changed scratch tree in $out"
+    fi
+    check_run "$out" "$kind" "$save" "$digest" "${expected[@]}"
+}
+
+snapshot() {
+    # Include the directory itself for transient creations, and ctime/inode
+    # for same-byte rewrites or replacement. Reading may change atime.
+    find "$1" -printf '%p\0%y %D %i %n %m %U %G %s %T@ %C@\0'
+    [[ -f $1/board_day8.ron && ! -L $1/board_day8.ron ]] || fail 'Lost scratch save'
+    sha256sum "$1/board_day8.ron"
+}
+
+check_run() {
+python3 -B - "$@" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+
+def fresh(path, after):
+    if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns <= after:
+        sys.exit(f"Missing, stale or out-of-order evidence at {path}")
+    return path.stat().st_mtime_ns
+
+
+new = Path(sys.argv[1])
+kind, save, digest = sys.argv[2:5]
+log = new / "game.log"
+fresh(log, (new / ".capture-start").stat().st_mtime_ns)
+text = log.read_text(errors="replace")
+bad = re.search(
+    r"(?-i:\bERROR\b)|panicked at|device lost|wgpu (?:validation )?error|loading cover expired"
+    r"|old city|legacy city|city.*fall(?:back|ing back)|fall(?:back|ing back).*city"
+    r"|set[ -]aside|kept as |save failed"
+    r"|Home speed: [13]x|\ufffd", text, re.I,
+)
+if bad:
+    sys.exit(f"{log}: unexpected {bad[0]}")
+if not re.search(r"(?:^|: )Agent playtest quit shortcut: F12$", text, re.M):
+    sys.exit(f"{log}: missing F12 quit contract")
+
+# Accept plain lines or tracing prefixes. Keep the whole event, including
+# trailing junk, so a second malformed record cannot hide beside a valid one.
+lines = re.findall(r"(?:^|: )(Home\b.*)$", text, re.M)
+load = f"Home 1800: loaded {save} hash {digest}"
+if kind == "live" and re.search("city unavailable", text, re.I):
+    sys.exit(f"{log}: city unavailable")
+if kind != "live":
+    # Runtime must count actual steps and filesystem operations through quit.
+    refusal = f"Home: city unavailable reason={kind}"
+    stopped = "Home: city stopped steps=0 writes=0 renames=0"
+    lines = [line for line in lines if not line.startswith("Home news: ")]
+    if lines not in ([refusal, stopped], [load, refusal, stopped]):
+        sys.exit(f"{log}: expected city refusal and zero activity through quit, saw {lines}")
+    if re.search(r"Game ready|city ready|live Home|\b(?:saved|saving|renamed|slot|stepped)\b",
+                 text, re.I):
+        sys.exit(f"{log}: unexpected activity during refusal")
+    sys.exit(0)
+
+from PIL import Image
+
+records = [line for line in lines if re.match(r"Home \d", line)]
+saved = f"Home 1800: saved {save} hash {digest}"
+if records not in ([load], [load, saved]):
+    sys.exit(f"{log}: expected pinned load and optional matching quit save, saw {records}")
+shown = [line for line in lines if line.startswith("Home shown")]
+if len(shown) != 1 or not re.fullmatch(r"Home shown after \d+ ms", shown[0]):
+    sys.exit(f"{log}: expected one Home opening")
+events = [line for line in lines if line.startswith(
+    ("Home view", "Home:", "Home windows", "Home picked", "Home fly", "Home arrived")
+)]
+if events != sys.argv[5:] or lines.index(load) > lines.index("Home windows: Hidden"):
+    sys.exit(f"{log}: expected ordered live view, picks, flights and arrivals, saw {events}")
+print(f"Loaded and live Home at tick 1800 hash {digest}")
+
+after = (new / ".capture-start").stat().st_mtime_ns
+pictures = set()
+for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e"):
+    path = new / f"{new.name.removeprefix('walk-')}-{shot}.png"
+    after = fresh(path, after)
+    with Image.open(path, formats=("PNG",)) as image:
+        if image.size != (1280, 720):
+            sys.exit(f"Wrong picture size at {path}")
+        image.verify()
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        pixels = rgb.tobytes()
+        if rgb.getcolors(1) or pixels in pictures:
+            sys.exit(f"Blank or repeated picture at {path}")
+        pictures.add(pixels)
+print(f"Manual review required in {new}. Check framing and missing art in all five shots, "
+      "roof clipping at both terraces and clear street sightlines at NE and E (40 m).")
+PY
+
+}
+
+visit live
+visit missing
+visit invalid

@@ -116,6 +116,55 @@ pub(crate) struct DeckRects {
 #[derive(Resource, Default)]
 struct PendingLook(Option<LookAt>);
 
+#[derive(Message)]
+pub(crate) struct CityFlight {
+    pub key: String,
+    pub target: LookAt,
+}
+
+impl CityFlight {
+    fn arrival(&self, orbit: &Orbit) -> Option<String> {
+        let [x, _, y] = orbit.focus;
+        let distance = orbit.distance;
+        // Home cuts to whole metres. Compare before formatting so even a small pan
+        // or wheel movement in the landing frame invalidates the stop.
+        ([x, y, distance] == [self.target.x_m, self.target.y_m, self.target.distance_m]).then(
+            || {
+                format!(
+                    "Home arrived {} x={x:.0} y={y:.0} distance={distance:.0}",
+                    self.key
+                )
+            },
+        )
+    }
+}
+
+pub(crate) fn add_city_arrivals(app: &mut App) {
+    app.add_message::<CityFlight>()
+        .add_systems(PostUpdate, report_city_arrival.after(OrbitCameraSystems));
+}
+
+fn report_city_arrival(
+    mut flights: MessageReader<CityFlight>,
+    cameras: Query<(&OrbitCamera, Ref<OrbitView>), With<crate::home::HomeScene>>,
+    covers: Query<(), With<crate::scene::HomeCover>>,
+) {
+    // land_looks applies the last request this frame. Always drain the requests,
+    // even if the camera was interrupted or covered: a later return is not an arrival.
+    let Some(flight) = flights.read().last() else {
+        return;
+    };
+    if covers.is_empty()
+        && let Ok((camera, view)) = cameras.single()
+        && view.is_changed()
+        && view.focus() == camera.0.focus
+        && view.eye() == camera.0.eye()
+        && let Some(line) = flight.arrival(&camera.0)
+    {
+        info!("{line}");
+    }
+}
+
 pub(crate) fn controls(no_edge_pan: bool) -> OrbitControls {
     OrbitControls {
         rotate_button: ROTATION_OFF,
@@ -614,6 +663,22 @@ fn roof_floor(table: &TableLayout, at_m: [f32; 2]) -> Option<f32> {
         .max_by(f32::total_cmp)
 }
 
+/// Exercise the same eye position, roof easing and clearance as the live Home camera.
+#[cfg(test)]
+pub(crate) fn assert_close_view_clear(table: &TableLayout, name: &str, at: [i32; 2]) {
+    let mut orbit = crate::home::layout::table_orbit(table);
+    let [x, z] = at.map(|m| m as f32);
+    orbit.focus = [x, table.ground_height_m([x, z]), z];
+    orbit.distance = orbit.min_distance;
+    assert_eq!(orbit.distance, 40.0);
+    let [x, y, z] = orbit.eye();
+    let floor = roof_floor(table, [x, z]).expect("the probe must exercise a roof");
+    assert!(
+        y >= floor + ROOF_CLEARANCE_M,
+        "{name} at {at:?}: eye {y} m over ({x}, {z}) must clear roof floor {floor} m"
+    );
+}
+
 fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) -> Option<f32> {
     surfaces
         .iter()
@@ -714,6 +779,33 @@ mod tests {
     use crate::pick::tests::DECKS;
     use crate::tests::{Scratch, base_app, key, launch_app_with, mouse, shift_right_drag, tap};
     use crate::widgets::ui_fixtures::hold_a_window;
+
+    #[test]
+    fn city_walk_arrival_requires_exact_observed_focus_and_distance() {
+        let mut orbit = table_orbit(&builtin_table());
+        let flight = CityFlight {
+            key: "terrace_ne".to_owned(),
+            target: LookAt {
+                x_m: 101.0,
+                y_m: -210.0,
+                distance_m: 40.0,
+            },
+        };
+        orbit.focus = [101.0, 7.5, -210.0];
+        orbit.distance = 40.0;
+        assert_eq!(
+            flight.arrival(&orbit).as_deref(),
+            Some("Home arrived terrace_ne x=101 y=-210 distance=40")
+        );
+        orbit.focus[0] += 0.1;
+        assert_eq!(flight.arrival(&orbit), None);
+        orbit.focus[0] = 101.0;
+        orbit.focus[2] += 0.1;
+        assert_eq!(flight.arrival(&orbit), None);
+        orbit.focus[2] = -210.0;
+        orbit.distance += 0.1;
+        assert_eq!(flight.arrival(&orbit), None);
+    }
 
     fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);

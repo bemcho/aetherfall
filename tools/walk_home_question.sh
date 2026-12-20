@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
+. "$(dirname "$0")/walk_home_news.sh"
 # M16 question walk and reload (R103c, M16 Task 13 Step 6). pwq verify supplies the playtest
 # binaries. Both runs play on af_cards' test_pack() until M15 Task 16 ships cards (M15 N6).
 # The first run continues a scratch copy of the staged save say_people_win_test_pack (day 16, the
@@ -14,6 +15,7 @@ export LC_ALL=C
 tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
 cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+check_tree_wall_shots
 headless="$tree/target/playtest/af-headless"
 out="$tree/target/playtest/walk-home-question-fund"
 reload_out="$tree/target/playtest/walk-home-question-reload"
@@ -25,17 +27,19 @@ save="$out/home-question-save.ron"
 
 # Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
 # on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
-tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
+world_tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
+world_library_marker=479:183 # World-anchored Library label over the Tally Wall.
+
+# UI controls and drag endpoints at 1280x720.
 weather_tag=898:307       # First tag below the question title at 1280x720.
 tile_x=898 tile_y=268     # Drag from the title, clear of the tag buttons.
-target_x=220 target_y=207 # Bench 1 starts the second header row below Close.
+target_x=220 target_y=207 # Bench 1 PANEL header target below Close.
 lead_2_pick=873:500       # library.rs spawn_lead: right Pick, x 667-1078, y 478-522
 leads_close=640:560       # Full-width Close, 44 px below the picked lead notice.
 proved_line=1100:222      # 44 px Board header, 12 px after the last line, then a 44 px hit
 abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 431-1229, y 522-566
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
-library_marker=479:183    # table.ron library_marker; the label in rock-preview-home-start.png
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
 pay_for_the_repair=640:360 # Proof Hall, first choice at mid-height
 send_the_courier=640:255   # Fever, first of four choices with wrapping details
@@ -130,7 +134,7 @@ fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-
 fund_steps="$fund_steps sleep:2 shot:say"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
-fund_steps="$fund_steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
+fund_steps="$fund_steps at:$world_tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
 fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
 fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:target-in-view"
 fund_steps="$fund_steps drag:1:$((target_x - tile_x)):$((target_y - tile_y)):0.8 sleep:0.5 shot:funded"
@@ -156,6 +160,7 @@ quit_hash=${quit_save#* }
 printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\n' \
     "$leads" "$quit_tick" "$quit_hash"
 
+# The wall stays open behind the leads until quit. Check it is gone on reload before Pick.
 # The save opens paused on the leads card. The Bench panel reopens and pauses Home when Bench 2's
 # nets round ends at the dusk of day 20 (tick 4740) and again at the proof, the dusk of day 25 (tick
 # 5940); Return on the untouched panel sends nothing and closes it, and Home stays paused for the
@@ -183,7 +188,7 @@ reload_steps="$reload_steps scroll:-20 sleep:0.5"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slink:\s:15 sleep:0.5 shot:link-followed"
 reload_steps="$reload_steps at:$library_close drag:1:0:0:0.1 sleep:0.5 shot:library-closed"
-reload_steps="$reload_steps at:$library_marker drag:1:0:0:0.1"
+reload_steps="$reload_steps at:$world_library_marker drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-marker"
 play home-question-reload "$reload_steps"
 

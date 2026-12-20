@@ -14,6 +14,28 @@ STILL = [
 
 
 class WalkFlagsTests(unittest.TestCase):
+    def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
+        default = "/home/bemcho/.local/share/aetherfall/city"
+        scratch = {"XDG_DATA_HOME": "/scratch/data", "XDG_CONFIG_HOME": "/scratch/config"}
+        host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
+        art = {"AETHERFALL_CITY_WALK_DIR": "/fake city/art"}
+        layout = {"AETHERFALL_CITY_WALK_LAYOUT_DIR": "/fake city/layout"}
+        for inputs, expected_art, expected_layout in [
+            ({}, default, default),
+            (host, default, default),
+            (host | art, "/fake city/art", default),
+            (host | layout, default, "/fake city/layout"),
+            (host | art | layout, "/fake city/art", "/fake city/layout"),
+            (host | dict.fromkeys(art | layout, ""), default, default),
+        ]:
+            with self.subTest(inputs=inputs):
+                output = subprocess.check_output(
+                    ["bash", "-euc", 'source "$1"; printenv AETHERFALL_CITY_DIR '
+                     'AETHERFALL_CITY_LAYOUT_DIR XDG_DATA_HOME XDG_CONFIG_HOME', "bash", FLAGS],
+                    env=scratch | inputs, text=True,
+                )
+                self.assertEqual(output.splitlines(), [expected_art, expected_layout, *scratch.values()])
+
     def test_arrays_and_python_launchers_agree(self):
         for name, expected in (("walk_still_flags", STILL), ("walk_live_home_flags", ["--no-sky"])):
             with self.subTest(name=name):

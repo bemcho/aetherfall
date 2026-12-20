@@ -61,6 +61,7 @@ impl Error for StreetGridError {}
 pub struct StreetGrid {
     north_west_m: [i32; 2],
     columns: usize,
+    is_street: Vec<bool>,
     heights_m: Vec<f32>,
 }
 
@@ -82,6 +83,7 @@ impl StreetGrid {
         {
             return Err(StreetGridError::NotFinite { cell });
         }
+        let is_street = street_heights_m.iter().map(Option::is_some).collect();
         let street_rows = nearest_street_rows(street_heights_m, columns);
         let heights_m = (0..cells)
             .map(|cell| {
@@ -94,16 +96,27 @@ impl StreetGrid {
         Ok(Self {
             north_west_m,
             columns,
+            is_street,
             heights_m,
         })
     }
 
+    /// Street height in metres above the root, or `None` off the streets or outside the grid.
+    pub fn street_height_m(&self, at_m: [f32; 2]) -> Option<f32> {
+        let cell = self.cell_index(at_m)?;
+        self.is_street[cell].then_some(self.heights_m[cell])
+    }
+
     /// The ground's height over the root at a map point (east, south), or `None` outside the grid.
     fn height_m(&self, at_m: [f32; 2]) -> Option<f32> {
+        self.cell_index(at_m).map(|cell| self.heights_m[cell])
+    }
+
+    fn cell_index(&self, at_m: [f32; 2]) -> Option<usize> {
         let [east_m, south_m] = [0, 1].map(|axis| at_m[axis] - self.north_west_m[axis] as f32);
         let column = cell_along(east_m, self.columns)?;
         let row = cell_along(south_m, self.heights_m.len() / self.columns)?;
-        Some(self.heights_m[row * self.columns + column])
+        Some(row * self.columns + column)
     }
 }
 
@@ -182,6 +195,64 @@ mod tests {
     }
 
     #[test]
+    fn a_filled_hole_has_ground_but_no_street() {
+        let city = small_city();
+        let grid = city.street_grid.as_ref().unwrap();
+        let hole = [1.5, 1.5];
+        assert_eq!(grid.street_height_m(hole), None);
+        assert_eq!(city.ground_height_m(hole), ROOT_M - 1.5);
+    }
+
+    #[test]
+    fn both_bridge_seams_keep_raw_support_separate_from_water_and_gaps() {
+        let mut table = builtin_table();
+        let west = Some(2.0);
+        let deck = Some(2.25);
+        let east = Some(2.125);
+        // A continuous crossing, a missing plank on its south edge and open water beyond.
+        // Neither the water sheet nor the hole contributes a raw street height.
+        let streets = [
+            [west, west, deck, deck, deck, east, east],
+            [west, west, deck, None, deck, east, east],
+            [west, west, None, None, None, east, east],
+        ];
+        table.street_grid = Some(StreetGrid::new([-3, 0], 7, streets.as_flattened()).unwrap());
+        let grid = table.street_grid.as_ref().unwrap();
+        let crossing = [
+            (-1.01, 2.0),
+            (-1.0, 2.25),
+            (-0.99, 2.25),
+            (0.5, 2.25),
+            (1.99, 2.25),
+            (2.0, 2.125),
+            (2.01, 2.125),
+        ];
+        for (x, rise) in crossing.into_iter().chain(crossing.into_iter().rev()) {
+            let at = [x, 0.5];
+            assert_eq!(grid.street_height_m(at), Some(rise), "at {at:?}");
+            assert_eq!(table.ground_height_m(at), ROOT_M + rise, "at {at:?}");
+        }
+        for at in [[0.5, 1.5], [-0.5, 2.5], [0.5, 2.5], [1.5, 2.5]] {
+            assert_eq!(grid.street_height_m(at), None, "at {at:?}");
+            assert_eq!(table.ground_height_m(at), ROOT_M + 2.25, "at {at:?}");
+        }
+    }
+
+    #[test]
+    fn street_cells_include_their_north_and_west_edges_only() {
+        let streets = [Some(0.0), Some(-2.5), None, Some(3.0)];
+        let grid = StreetGrid::new([-3, 5], 2, &streets).unwrap();
+        assert_eq!(grid.street_height_m([-3.0, 5.0]), Some(0.0));
+        assert_eq!(grid.street_height_m([-2.01, 5.99]), Some(0.0));
+        assert_eq!(grid.street_height_m([-2.0, 5.5]), Some(-2.5));
+        assert_eq!(grid.street_height_m([-2.0, 6.0]), Some(3.0));
+        assert_eq!(grid.street_height_m([-1.01, 6.99]), Some(3.0));
+        for outside in [[-3.01, 5.0], [-3.0, 4.99], [-1.0, 6.0], [-2.0, 7.0]] {
+            assert_eq!(grid.street_height_m(outside), None, "at {outside:?}");
+        }
+    }
+
+    #[test]
     fn the_ground_on_a_street_is_the_streets() {
         let city = small_city();
         assert_eq!(city.ground_height_m([-1.5, -0.5]), ROOT_M + 1.0);
@@ -245,6 +316,8 @@ mod tests {
         let grid = StreetGrid::new([0, 0], COLUMNS, &streets).unwrap();
         for (cell, &height_m) in grid.heights_m.iter().enumerate() {
             let (row, column) = (cell / COLUMNS, cell % COLUMNS);
+            let centre = [column as f32 + 0.5, row as f32 + 0.5];
+            assert_eq!(grid.street_height_m(centre), streets[cell], "cell {cell}");
             let nearest = (0..streets.len())
                 .filter(|&street| streets[street].is_some())
                 .min_by_key(|street| {

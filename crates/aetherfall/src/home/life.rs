@@ -1399,6 +1399,15 @@ impl StreetLife {
     /// The streets at 0 on the walk clock.
     pub fn of(table: &TableLayout) -> Self {
         let town = Town::of(table);
+        // Every party needs a plaza spot, even if its first trip ends elsewhere.
+        if town.spots.is_empty() {
+            return Self {
+                town,
+                residents: Vec::new(),
+                parties: Vec::new(),
+                seats: Vec::new(),
+            };
+        }
         let WalkerRules { count, life, .. } = &table.walkers;
         let (residents, lists) = Census::take(*count, life).into_town(life);
         let mut seats = vec![(0, 0); residents.len()];
@@ -2546,6 +2555,17 @@ mod tests {
             }
         }
         assert!(on_the_circle > 0);
+    }
+
+    #[test]
+    fn no_plaza_spots_leaves_no_street_parties_to_advance() {
+        let mut table = builtin_table();
+        table.town_anchors.plaza.radius_m = 1;
+        let mut life = StreetLife::of(&table);
+        assert!(life.town.spots.is_empty());
+        assert_eq!(life.walkers().count(), 0);
+        assert!(life.parties.is_empty());
+        life.advance(60.0);
     }
 
     #[test]

@@ -4,7 +4,10 @@ use std::{
     error::Error,
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -37,21 +40,48 @@ use crate::{
 pub(crate) use super::HomeSystems;
 use super::{
     HomeMode,
+    art::city,
     cards::{FreeUseLater, LoadedAtTheGate},
     hud::FlyQueue,
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
     input::PreviousSpeed,
     kite::KiteLifetime,
-    layout::{TableLayout, check_table_plots, load_table},
+    layout::TableLayout,
     pick::HomeSelection,
     save_slot::{NEW_AFTER_CLOSED_LINE, Opened, SaveJob, loaded_line, open_home, written_line},
     text::{HomeText, save_failed_line, set_aside_line},
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
+/// Session totals survive a Month replacement. Count actual simulation calls and
+/// save attempts, never elapsed frames, loaded ticks or queued saves.
+#[derive(Resource, Default)]
+pub(super) struct HomeActivity {
+    steps: Arc<AtomicU64>,
+    writes: Arc<AtomicU64>,
+    renames: u64,
+}
+
+impl HomeActivity {
+    pub(super) fn record_slot_writes(&self, count: usize) {
+        if count > 0 {
+            self.writes.fetch_add(count as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn totals(&self) -> (u64, u64, u64) {
+        (
+            self.steps.load(Ordering::Relaxed),
+            self.writes.load(Ordering::Relaxed),
+            self.renames,
+        )
+    }
+}
+
 #[derive(Resource)]
 pub struct HomeGame {
+    steps: Arc<AtomicU64>,
     pub(super) new_player_month: bool,
     pub sim: HomeSim,
     pub log: HomeLog,
@@ -165,10 +195,16 @@ fn save_path_in_use(flags: &Flags) -> PathBuf {
         .unwrap_or_else(|| players_save_path(flags))
 }
 
+#[cfg(test)]
 pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
-    prepare_home(flags, &HomePack::load(flags))
-        .map(|start| start.game)
-        .map_err(|error| error.to_string())
+    prepare_home(
+        flags,
+        &HomePack::load(flags),
+        home_data(flags)?,
+        &city::table_for(flags)?,
+    )
+    .map(|start| start.game)
+    .map_err(|error| error.to_string())
 }
 
 /// Why Home cannot start.
@@ -218,7 +254,16 @@ struct HomeStart {
 }
 
 impl HomeStart {
-    fn insert_into(self, world: &mut World) {
+    fn insert_into(mut self, world: &mut World) {
+        let mut activity = world.resource_mut::<HomeActivity>();
+        self.game.steps = activity.steps.clone();
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| matches!(notice.opened, Opened::SetAside { .. }))
+        {
+            activity.renames += 1;
+        }
         if let Some(replay) = self.replay {
             world.insert_resource(replay);
         }
@@ -229,14 +274,22 @@ impl HomeStart {
     }
 }
 
-fn prepare_home(flags: &Flags, pack: &HomePack) -> Result<HomeStart, HomeStartError> {
-    let data = match &flags.data {
+fn home_data(flags: &Flags) -> Result<HomeData, String> {
+    match &flags.data {
         Some(dir) => HomeData::from_dir(dir),
         None => HomeData::builtin(),
     }
-    .map_err(|error| error.to_string())?;
-    // Only here, where build_home and live startup both pass, are home.ron's rules in hand.
-    check_table_plots(flags.data.as_deref(), data.shelf.plots)
+    .map_err(|error| error.to_string())
+}
+
+fn prepare_home(
+    flags: &Flags,
+    pack: &HomePack,
+    data: HomeData,
+    table: &TableLayout,
+) -> Result<HomeStart, HomeStartError> {
+    table
+        .check_plot_count(data.shelf.plots)
         .map_err(|error| error.to_string())?;
     let save_path = save_path_in_use(flags);
     match &flags.home_replay {
@@ -267,6 +320,7 @@ fn start_replay(
     let sim = HomeSim::new(data, &log.setup, pack)
         .map_err(|error| HomeReplayError::new(path, error).to_string())?;
     let game = HomeGame {
+        steps: default(),
         new_player_month: false,
         sim,
         log,
@@ -299,6 +353,7 @@ fn open_month(
         return Ok(resume_month(flags, sim, opened, save_path));
     }
     let game = HomeGame {
+        steps: default(),
         new_player_month: flags.home_script.is_none(),
         log: new_log(&sim),
         rate: HomeRate::new(sim.data().clock.fast_multiplier),
@@ -320,10 +375,9 @@ fn open_month(
     })
 }
 
-/// A loaded Month, paused where it was saved. It is never recorded: a `HomeLog` starts from a fresh
-/// setup at tick 0, so its log could not be replayed (HA 3.26).
-fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf) -> HomeStart {
-    let game = HomeGame {
+fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
+    HomeGame {
+        steps: default(),
         new_player_month: false,
         log: new_log(&sim),
         rate: HomeRate::new(sim.data().clock.fast_multiplier),
@@ -332,7 +386,13 @@ fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf)
         speed: HomeSpeed::Paused,
         save_path,
         recording: None,
-    };
+    }
+}
+
+/// A loaded Month, paused where it was saved. It is never recorded: a `HomeLog` starts from a fresh
+/// setup at tick 0, so its log could not be replayed (HA 3.26).
+fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf) -> HomeStart {
+    let game = paused_game(sim, save_path);
     HomeStart {
         game,
         replay: None,
@@ -412,8 +472,12 @@ fn read_replay_end(text: &str) -> Result<HomeTick, String> {
     Ok(tick.parse().expect("validated hash tick"))
 }
 
+#[cfg(test)]
 pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
-    let table = load_table(flags.data.as_deref()).map_err(|error| error.to_string())?;
+    look_for(flags, city::table_for(flags)?)
+}
+
+fn look_for(flags: &Flags, table: TableLayout) -> Result<HomeLook, String> {
     let text = match &flags.data {
         Some(dir) => HomeText::from_dir(dir),
         None => HomeText::builtin(),
@@ -422,14 +486,24 @@ pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
     Ok(HomeLook { table, text })
 }
 
-pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
+pub(crate) fn add_driver(app: &mut App, flags: &Flags) -> bool {
+    app.init_resource::<HomeActivity>();
+    let Some(table) = city::prepare_table(app, flags) else {
+        return false;
+    };
     let pack = HomePack::load(flags);
     if let Some(line) = pack.refused_line() {
         warn!("{line}");
     }
-    let start = prepare_home(flags, &pack).unwrap_or_else(|error| refuse_to_start(&error));
-    let look = build_look(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    start.insert_into(app.world_mut());
+    if !app.world().contains_resource::<city::NewCity>() {
+        // Battle-only wiring and isolated headless fixtures have no streaming phase.
+        let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
+        prepare_home(flags, &pack, data, &table)
+            .unwrap_or_else(|error| refuse_to_start(&error))
+            .insert_into(app.world_mut());
+    }
+    let look =
+        look_for(flags, table).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     app.insert_resource(pack)
         .insert_resource(look)
         .add_message::<HomeEventMsg>()
@@ -442,6 +516,7 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             open_the_month_for_the_table
                 .in_set(TransitionSchedules::<AppState>::default())
                 .run_if(in_state(AppState::Home))
+                .run_if(city::ready)
                 .run_if(not(resource_exists::<HomeGame>).or_else(resource_exists::<ChosenMonth>)),
         )
         .configure_sets(Update, HomeSystems::Input.run_if(not(replaying)))
@@ -476,6 +551,26 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
                 .in_set(HomeSystems::Sync)
                 .run_if(in_state(AppState::Home)),
         );
+    true
+}
+
+/// Slot registration needs only the path, but takes it from HomeGame. Supply a
+/// disposable in-memory Month for that call alone. No file or recording is opened.
+pub(super) fn register_slots(app: &mut App, flags: &Flags) {
+    if app.world().contains_resource::<HomeGame>() {
+        super::saved_games::add_saved_games(app);
+        return;
+    }
+    let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
+    let setup = HomeSetup {
+        age_seed: 0,
+        fast_from_start: false,
+    };
+    let sim = HomeSim::new(data, &setup, None)
+        .unwrap_or_else(|error| refuse_to_start(&error.to_string().into()));
+    app.insert_resource(paused_game(sim, save_path_in_use(flags)));
+    super::saved_games::add_saved_games(app);
+    app.world_mut().remove_resource::<HomeGame>();
 }
 
 /// "Main menu" on the summary leaves the closed Month (M14 Task 10, HA 3.16): the menu holds no
@@ -511,8 +606,17 @@ fn open_the_month_for_the_table(world: &mut World) {
             let opened = Opened::Loaded { path, hash };
             resume_month(flags, sim, opened, save_path_in_use(flags))
         }
-        None => prepare_home(flags, world.resource::<HomePack>())
-            .unwrap_or_else(|error| panic!("aetherfall cannot open the Table: {error}")),
+        None => home_data(flags)
+            .map_err(HomeStartError::from)
+            .and_then(|data| {
+                prepare_home(
+                    flags,
+                    world.resource::<HomePack>(),
+                    data,
+                    &world.resource::<HomeLook>().table,
+                )
+            })
+            .unwrap_or_else(|error| refuse_to_start(&error)),
     };
     start.insert_into(world);
     forget_the_old_month(world);
@@ -770,12 +874,14 @@ impl HomeGame {
         let tick = self.sim.tick();
         let first = self.log_outbox(tick);
         // A prompt can hold the same tick across several steps. Apply each live action once.
+        self.steps.fetch_add(1, Ordering::Relaxed);
         self.sim.step(&self.log.commands[first..]);
         self.finish_step(tick, messages);
     }
 
     fn replay_step(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
         let tick = self.sim.tick();
+        self.steps.fetch_add(1, Ordering::Relaxed);
         self.sim.step(self.log.for_tick(tick));
         self.finish_step(tick, messages);
     }
@@ -967,14 +1073,18 @@ impl Drop for RecordingStage {
 /// a save that falls due meanwhile replaces `queued`, so the newest text is the last one written.
 #[derive(Resource, Default)]
 pub struct SaveWriter {
+    writes: Arc<AtomicU64>,
     in_flight: Option<(SaveJob, Task<Result<(), String>>)>,
     queued: Option<SaveJob>,
+    stopped: bool,
 }
 
 impl SaveWriter {
     /// Queues `job` in place of any queued one; never touches the disk.
     pub fn submit(&mut self, job: SaveJob) {
-        self.queued = Some(job);
+        if !self.stopped {
+            self.queued = Some(job);
+        }
     }
 
     /// Polls the write in flight; once it has ended, returns its job and result and starts the
@@ -984,7 +1094,7 @@ impl SaveWriter {
         if self.in_flight.is_none()
             && let Some(job) = self.queued.take()
         {
-            self.in_flight = Some(start_write(job));
+            self.in_flight = Some(start_write(job, self.writes.clone()));
         }
         finished
     }
@@ -992,8 +1102,11 @@ impl SaveWriter {
     /// Waits for the write in flight, drops `queued` (the job is newer) and writes `job` here and
     /// now, logging both writes' lines before it returns.
     pub fn flush(&mut self, job: SaveJob) -> Result<(), String> {
+        if self.stopped {
+            return Err("Rock City is unavailable".into());
+        }
         self.settle();
-        let result = write_save_text(&job.path, &job.text);
+        let result = write_home_save(&job.path, &job.text, &self.writes);
         log_written(&job, &result);
         result
     }
@@ -1006,6 +1119,19 @@ impl SaveWriter {
         self.queued = None;
     }
 
+    /// Terminal city loss. Unlike settling a Month change, cancel even a dispatched
+    /// task if it hasn't started. The disk operation runs in one poll, so cancellation
+    /// waits for an active write (including its counter and rename) to finish.
+    pub(super) async fn stop(&mut self) {
+        self.stopped = true;
+        self.queued = None;
+        if let Some((job, task)) = self.in_flight.take()
+            && let Some(result) = task.cancel().await
+        {
+            log_written(&job, &result);
+        }
+    }
+
     fn take_finished(&mut self) -> Option<(SaveJob, Result<(), String>)> {
         let (_, task) = self.in_flight.as_mut()?;
         let result = block_on(poll_once(task))?;
@@ -1014,10 +1140,15 @@ impl SaveWriter {
     }
 }
 
-fn start_write(job: SaveJob) -> (SaveJob, Task<Result<(), String>>) {
+fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<(), String>>) {
     let (path, text) = (job.path.clone(), job.text.clone());
-    let task = IoTaskPool::get().spawn(async move { write_save_text(&path, &text) });
+    let task = IoTaskPool::get().spawn(async move { write_home_save(&path, &text, &writes) });
     (job, task)
+}
+
+fn write_home_save(path: &Path, text: &str, writes: &AtomicU64) -> Result<(), String> {
+    writes.fetch_add(1, Ordering::Relaxed);
+    write_save_text(path, text)
 }
 
 fn log_written(job: &SaveJob, result: &Result<(), String>) {
@@ -1028,21 +1159,30 @@ fn log_written(job: &SaveJob, result: &Result<(), String>) {
     }
 }
 
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct DriveSaves;
+
 /// Registers the save points' writer, its quit save and the notice of what opening found, for
 /// live Home play (`writes_the_save`). The quit save runs in `OnAppExitSystems`, after
 /// `bevy_window` sends a closed window's `AppExit` in `Last`, so closing the window saves too.
 pub(crate) fn add_save_writer(app: &mut App) {
-    app.init_resource::<SaveWriter>()
-        .add_systems(
-            OnEnter(AppState::Home),
-            tell_what_opening_found.run_if(resource_exists::<OpenedNotice>),
-        )
-        .add_systems(
-            Last,
-            (drive_save_writer, save_on_quit.in_set(OnAppExitSystems))
-                .chain()
-                .run_if(in_state(AppState::Home)),
-        );
+    let writes = app.world().resource::<HomeActivity>().writes.clone();
+    app.insert_resource(SaveWriter {
+        writes,
+        ..default()
+    })
+    .add_systems(
+        OnEnter(AppState::Home),
+        tell_what_opening_found.run_if(resource_exists::<OpenedNotice>),
+    )
+    .add_systems(
+        Last,
+        (drive_save_writer, save_on_quit.in_set(OnAppExitSystems))
+            .chain()
+            .in_set(DriveSaves)
+            .run_if(city::ready)
+            .run_if(in_state(AppState::Home)),
+    );
 }
 
 /// Logs a finished write and starts the queued one.
@@ -1233,7 +1373,12 @@ mod tests {
     /// Home as `add_driver` prepares it from `args`.
     fn prepared(args: &[&str]) -> Result<HomeStart, HomeStartError> {
         let flags = flags(args);
-        prepare_home(&flags, &HomePack::load(&flags))
+        prepare_home(
+            &flags,
+            &HomePack::load(&flags),
+            home_data(&flags)?,
+            &city::table_for(&flags)?,
+        )
     }
 
     /// The pack the app runs on with no `--pack`.
@@ -2097,8 +2242,24 @@ mod tests {
     }
 
     impl SaveWriter {
-        fn idle(&self) -> bool {
+        pub(in crate::home) fn idle(&self) -> bool {
             self.in_flight.is_none() && self.queued.is_none()
+        }
+
+        /// Control when the worker reaches the disk without racing the pool.
+        pub(in crate::home) fn dispatch_after(
+            &mut self,
+            job: SaveJob,
+            ready: impl Future<Output = ()> + Send + 'static,
+        ) {
+            assert!(self.idle());
+            let writes = self.writes.clone();
+            let pending = job.clone();
+            let task = IoTaskPool::get().spawn(async move {
+                ready.await;
+                write_home_save(&pending.path, &pending.text, &writes)
+            });
+            self.in_flight = Some((job, task));
         }
     }
 
@@ -2196,6 +2357,37 @@ mod tests {
         }
         assert_eq!(lines, [saved_line_for(&path, 1), saved_line_for(&path, 3),]);
         assert_eq!(fs::read_to_string(&path).unwrap(), "the save at 3\n");
+    }
+
+    #[test]
+    fn city_stop_waits_for_an_active_write_and_discards_the_next() {
+        let scratch = Scratch::new("home-save-active-loss");
+        let mut app = home_app(&scratch, &[]);
+        let job = game(&app).save_job();
+        let (started, active) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+        writer.dispatch_after(job.clone(), async move {
+            // Hold the worker inside the same poll that will write and rename.
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        });
+        active.recv().unwrap();
+        writer.submit(SaveJob {
+            text: "queued".into(),
+            ..job.clone()
+        });
+        {
+            let mut stop = std::pin::pin!(writer.stop());
+            assert!(block_on(poll_once(&mut stop)).is_none());
+            assert!(!job.path.exists());
+            release.send(()).unwrap();
+            block_on(stop);
+        }
+        assert!(writer.idle());
+        assert!(writer.flush(job.clone()).is_err());
+        assert_eq!(fs::read_to_string(&job.path).unwrap(), job.text);
+        assert_eq!(app.world().resource::<HomeActivity>().totals().1, 1);
     }
 
     #[test]

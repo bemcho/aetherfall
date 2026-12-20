@@ -11,9 +11,65 @@
 //! invisible old label would be dropped. So while the new city shows, each old label's anchor is
 //! put aside in [`StashedAnchor`] and put back, with the value it had, when the city goes.
 
-use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
+use bevy::{
+    camera::visibility::VisibilitySystems, ecs::system::SystemParam, prelude::*, ui::UiSystems,
+};
 
-use crate::widgets::WorldAnchor;
+use super::names::{self, NameLabels};
+use crate::{
+    home::{
+        HomeMode, HomeSystems,
+        library::LibraryMarker,
+        scene::{
+            LampPlate, PlaceLabel, PlotOutline, SilhouetteLabel, SilhouetteView, TallyName,
+            TallyWallLine, VaultCard,
+        },
+        views::{HallLabel, ShelfLabel, ShelfProp},
+    },
+    widgets::WorldAnchor,
+};
+
+/// F3 changes the view without rebuilding the app. Register the preview names
+/// even on a live launch and share one L preference across both views.
+pub(super) fn add_live_names(app: &mut App) {
+    names::add(app);
+}
+
+type TableLabel = Or<(
+    With<PlaceLabel>,
+    With<HallLabel>,
+    With<LampPlate>,
+    With<LibraryMarker>,
+    With<TallyName>,
+    With<TallyWallLine>,
+    With<VaultCard>,
+    With<ShelfLabel>,
+)>;
+
+type PlotOrShelfProp = Or<(With<PlotOutline>, With<ShelfProp>)>;
+
+#[derive(SystemParam)]
+struct LiveOverlays<'w, 's> {
+    mode: Option<Res<'w, HomeMode>>,
+    names: Option<Res<'w, NameLabels>>,
+    labels: Query<'w, 's, (), TableLabel>,
+    plots: Query<'w, 's, (), PlotOrShelfProp>,
+}
+
+impl LiveOverlays<'_, '_> {
+    fn keeps(&self, entity: Entity) -> bool {
+        // F3 leaves the live Month's plot outlines and shelf props in place.
+        if self.plots.contains(entity) {
+            return matches!(
+                self.mode.as_deref(),
+                Some(HomeMode::Live | HomeMode::Preview)
+            );
+        }
+        self.mode.as_deref() == Some(&HomeMode::Live)
+            && self.names.as_deref() == Some(&NameLabels::Shown)
+            && self.labels.contains(entity)
+    }
+}
 
 /// Part of the old base: the slab, the places, the labels, the rings, the steam, the people.
 /// Put it where the thing is spawned.
@@ -30,17 +86,34 @@ struct HiddenByNewCity {
 #[derive(Component)]
 struct StashedAnchor(Vec3);
 
+// The scene still marks the Stillworks pair as scenery. All six faction
+// districts belong to F2 and must retain their anchors and normal visibility.
+type MarkedDistrict = (
+    With<OldCity>,
+    Or<(With<SilhouetteView>, With<SilhouetteLabel>)>,
+);
+
+fn keep_districts(mut commands: Commands, districts: Query<Entity, MarkedDistrict>) {
+    for entity in &districts {
+        commands.entity(entity).remove::<OldCity>();
+    }
+}
+
 pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Marker> + Clone) {
     app.add_systems(PreUpdate, give_back_visibility)
         .add_systems(
             Update,
             (
-                // Update ends before PostUpdate's `project_anchors`, which must not see them.
-                take_anchors_out_of_the_layout.run_if(new_city_shows.clone()),
+                keep_districts,
                 give_back_anchors
-                    .run_if(not(new_city_shows.clone()))
+                    .run_if(not(new_city_shows.clone()).or_else(names_restored))
                     .run_if(any_with_component::<StashedAnchor>),
-            ),
+                // Catch labels created this frame before PostUpdate projects them.
+                take_anchors_out_of_the_layout.run_if(new_city_shows.clone()),
+            )
+                .chain()
+                .after(super::CityUpdate)
+                .after(HomeSystems::Sync),
         )
         .add_systems(
             PostUpdate,
@@ -52,11 +125,25 @@ pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Ma
         );
 }
 
+// Returning from F3 must restore the interactive anchors even without an L press.
+fn names_restored(mode: Option<Res<HomeMode>>, names: Option<Res<NameLabels>>) -> bool {
+    let (Some(mode), Some(names)) = (mode, names) else {
+        return false;
+    };
+    *mode == HomeMode::Live
+        && *names == NameLabels::Shown
+        && (mode.is_changed() || names.is_changed())
+}
+
 fn take_anchors_out_of_the_layout(
+    overlays: LiveOverlays,
     mut commands: Commands,
     labels: Query<(Entity, &WorldAnchor), With<OldCity>>,
 ) {
     for (label, anchor) in &labels {
+        if overlays.keeps(label) {
+            continue;
+        }
         commands
             .entity(label)
             .remove::<WorldAnchor>()
@@ -87,9 +174,13 @@ fn give_back_visibility(
 type NotHiddenYet = (With<OldCity>, Without<HiddenByNewCity>);
 
 /// A thing already hidden for its own reasons is left alone, and comes back as it was.
-fn hide_old_city(mut commands: Commands, mut old: Query<(Entity, &mut Visibility), NotHiddenYet>) {
+fn hide_old_city(
+    mut commands: Commands,
+    overlays: LiveOverlays,
+    mut old: Query<(Entity, &mut Visibility), NotHiddenYet>,
+) {
     for (entity, mut visibility) in &mut old {
-        if *visibility != Visibility::Hidden {
+        if *visibility != Visibility::Hidden && !overlays.keeps(entity) {
             commands
                 .entity(entity)
                 .insert(HiddenByNewCity { had: *visibility });
