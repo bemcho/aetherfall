@@ -1521,6 +1521,7 @@ pub(in crate::home) fn check_party_schedule(
     table: &TableLayout,
     streets: Streets,
     path: &[Point],
+    required_pauses_m: [&[f32]; 2],
     supported: impl Fn(Point) -> bool,
 ) {
     let town = Town {
@@ -1567,6 +1568,11 @@ pub(in crate::home) fn check_party_schedule(
             town.streets.half_width_m,
         );
         assert!(!pauses.is_empty(), "no eligible junction from {from}");
+        assert_eq!(
+            pauses.as_slice(),
+            required_pauses_m[from],
+            "eligibility from {from}"
+        );
         let actual: Vec<_> = trip.stages.windows(2).map(|pair| pair[0].to_m).collect();
         assert_eq!(
             actual, pauses,
