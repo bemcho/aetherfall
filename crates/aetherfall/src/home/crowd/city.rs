@@ -40,15 +40,78 @@ fn supported(grid: &StreetGrid, north_west_m: Cell, boxes: &[Block]) -> bool {
     })
 }
 
-/// Enclose both outside files at each end of a leg. Every intermediate file lies
-/// inside this box, including the full square around a right-angle mitre.
-fn envelope(a: Point, b: Point, right_a: Point, right_b: Point, half_width_m: f32) -> Block {
-    let first = right_a.map(|r| r.abs() * half_width_m);
-    let last = right_b.map(|r| r.abs() * half_width_m);
+fn envelope(a: Block, b: Block) -> Block {
     Block {
-        min: [0, 1].map(|i| (a[i] - first[i]).min(b[i] - last[i])),
-        max: [0, 1].map(|i| (a[i] + first[i]).max(b[i] + last[i])),
+        min: [0, 1].map(|i| a.min[i].min(b.min[i])),
+        max: [0, 1].map(|i| a.max[i].max(b.max[i])),
     }
+}
+
+/// Route::at offsets both ends before computing from + (to - from) * t.
+/// For each file this is monotone in t, so two sections bound the whole interval.
+fn section(from: Block, to: Block, unchanged: [bool; 2], t: f32) -> Block {
+    let mut bounds = Block {
+        min: between(from.min, to.min, t),
+        max: between(from.max, to.max, t),
+    };
+    for (i, constant) in unchanged.into_iter().enumerate() {
+        // With a fixed start, interpolation is monotone in the destination too.
+        // A constant coordinate along each file needs no rounding allowance either.
+        if from.min[i] == from.max[i] || constant {
+            continue;
+        }
+        // When the start varies across files, cancellation can put an interior
+        // file beyond both outside ones. Bound the exact interpolation in f64.
+        // Subtraction and multiplication each round by at most half a spacing
+        // at the largest displacement. Multiplying by one is exact. The cast
+        // accounts for the final f32 addition's rounding.
+        let span = (to.max[i] - from.min[i]).max(from.max[i] - to.min[i]);
+        let spacing = f64::from(span.next_up() - span);
+        let error = if t == 1.0 { spacing * 0.5 } else { spacing };
+        let t = f64::from(t);
+        let lerp = |a: f32, b: f32| f64::from(a) * (1.0 - t) + f64::from(b) * t;
+        bounds.min[i] = (lerp(from.min[i], to.min[i]) - error) as f32;
+        bounds.max[i] = (lerp(from.max[i], to.max[i]) + error) as f32;
+    }
+    bounds
+}
+
+fn cover_leg(
+    boxes: &mut Vec<Block>,
+    [a, b]: [Point; 2],
+    [start, end]: [Point; 2],
+    heading: Point,
+    half_width_m: f32,
+) -> bool {
+    // Two nearby turns can fold a file back.
+    let inset = (end[0] - start[0]) * heading[0] + (end[1] - start[1]) * heading[1];
+    let length = distance(a, b);
+    if inset.abs() * half_width_m >= length {
+        return false;
+    }
+    let files =
+        |p, right: Point| Block { min: p, max: p }.grown(right.map(|r| r.abs() * half_width_m));
+    let from = files(a, start);
+    let to = files(b, end);
+    let unchanged = [0, 1].map(|i| a[i] == b[i] && start[i] == end[i]);
+    // Keep slanted spurs in short sections instead of filling the entire rectangle.
+    let count = if a[0] == b[0] || a[1] == b[1] {
+        1
+    } else {
+        length.ceil() as usize
+    };
+    let mut previous = from;
+    for step in 1..=count {
+        let mut next = section(from, to, unchanged, step as f32 / count as f32);
+        if step == count {
+            // Include both the incoming file at t = 1 and the declared join
+            // where Route::at switches to the next leg at t = 0.
+            next = envelope(next, to);
+        }
+        boxes.push(envelope(previous, next));
+        previous = next;
+    }
+    true
 }
 
 /// Check a complete path, including the closing turn of a hall loop. A width of
@@ -68,48 +131,41 @@ pub(super) fn safe_corridor(
     {
         return false;
     }
-    let mut route = Route::through(path.to_vec());
+    let route = Route::through(path.to_vec());
     let last = path.len() - 1;
-    if path[0] == path[last] {
-        let corner = mitre(route.rights[last], route.rights[0]);
-        route.rights[0] = corner;
-        route.rights[last] = corner;
-    }
+    let closing = (path[0] == path[last]).then(|| mitre(route.rights[last], route.rights[0]));
     // At a reversal the sides cancel. Depending on rounding, mitre can produce
     // either a zero vector or a non-finite one.
     if route
         .rights
         .iter()
+        .chain(closing.iter())
         .any(|&[x, z]| !x.is_finite() || !z.is_finite() || [x, z] == [0.0, 0.0])
     {
         return false;
     }
     let mut boxes = Vec::new();
     for (i, &heading) in route.headings.iter().enumerate() {
-        let (a, b) = (path[i], path[i + 1]);
-        let (start, end) = (route.rights[i], route.rights[i + 1]);
-        // Two nearby turns can fold a file back.
-        let inset = (end[0] - start[0]) * heading[0] + (end[1] - start[1]) * heading[1];
-        let length = distance(a, b);
-        if inset.abs() * half_width_m >= length {
+        // Route::at divides by the difference of the accumulated f32 distances.
+        if route.reached_m[i + 1] <= route.reached_m[i] {
             return false;
         }
-        if a[0] == b[0] || a[1] == b[1] {
-            boxes.push(envelope(a, b, start, end, half_width_m));
-        } else {
-            // Bound slanted spurs in short sections instead of filling the entire
-            // rectangle between destinations. Consecutive boxes share a cross section.
-            let count = length.ceil() as usize;
-            let (mut from, mut right) = (a, start);
-            for step in 1..=count {
-                let t = step as f32 / count as f32;
-                let (to, next) = if step == count {
-                    (b, end)
-                } else {
-                    (between(a, b, t), between(start, end, t))
-                };
-                boxes.push(envelope(from, to, right, next, half_width_m));
-                (from, right) = (to, next);
+        let leg = [path[i], path[i + 1]];
+        let mut rights = [route.rights[i], route.rights[i + 1]];
+        if !cover_leg(&mut boxes, leg, rights, heading, half_width_m) {
+            return false;
+        }
+        // Cover the closing mitre in addition to the sampler's open ends.
+        if let Some(corner) = closing
+            && (i == 0 || i + 1 == last)
+        {
+            if i == 0 {
+                rights[0] = corner;
+            } else {
+                rights[1] = corner;
+            }
+            if !cover_leg(&mut boxes, leg, rights, heading, half_width_m) {
+                return false;
             }
         }
     }
@@ -265,6 +321,68 @@ mod tests {
             assert!(safe_corridor(&streets, ORIGIN, &path(centre), 1.0));
             assert!(!safe_corridor(&streets, ORIGIN, &path(inside), 1.0));
         }
+    }
+
+    #[test]
+    fn interpolated_ends_reach_the_preceding_cell_on_both_axes() {
+        for (gap, adjacent_gap, right) in [([-5, -1], [-5, -4], 1.0), ([-1, -5], [-4, -5], -1.0)] {
+            let point = |along, across| {
+                if right > 0.0 {
+                    [along, across]
+                } else {
+                    [across, along]
+                }
+            };
+            let path = [point(4.1, 0.0), point(-4.0, 0.0)];
+            let route = Route::through(path.to_vec());
+            let streets = grid(|p| (p != gap).then_some(0.0));
+            let at = route.at(route.length_m(), right).0;
+            assert_eq!(at, point((-4.0_f32).next_down(), -1.0));
+            assert_eq!(streets.street_height_m(at), None);
+            assert!(!safe_corridor(&streets, ORIGIN, &path, 3.0));
+
+            let exact = [point(4.0, 0.0), path[1]];
+            assert!(safe_corridor(&streets, ORIGIN, &exact, 3.0));
+            let inside = [path[0], point((-4.0_f32).next_up(), 0.0)];
+            assert!(safe_corridor(&streets, ORIGIN, &inside, 3.0));
+            let adjacent = grid(|p| (p != adjacent_gap).then_some(0.0));
+            assert!(safe_corridor(&adjacent, ORIGIN, &path, 3.0));
+            for (height, safe) in [(0.36, true), (0.37, false)] {
+                let raised = grid(|p| Some(if p == gap { height } else { 0.0 }));
+                assert_eq!(safe_corridor(&raised, ORIGIN, &path, 3.0), safe);
+            }
+        }
+    }
+
+    #[test]
+    fn incoming_legs_keep_their_interpolated_bound_at_a_join() {
+        let streets = grid(|p| (p != [-5, 0]).then_some(0.0));
+        for across in [0.0, 1.0] {
+            let path = [[4.1, across], [-4.0, 0.0], [-4.0, 4.0]];
+            assert!(!safe_corridor(&streets, ORIGIN, &path[..2], 0.0));
+            // The outgoing leg starts exactly at the join. Keep the incoming
+            // bound even when the join itself selects the outgoing leg.
+            let route = Route::through(path.to_vec());
+            assert_eq!(route.at(route.reached_m[1], 0.0).0, path[1]);
+            assert!(!safe_corridor(&streets, ORIGIN, &path, 0.0));
+            assert!(safe_corridor(&grid(|_| Some(0.0)), ORIGIN, &path, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_mitred_interior_file_can_round_past_both_outer_files() {
+        let path = [[4.0, -4.0], [4.0, 0.0], [-4.0, 0.0]];
+        let route = Route::through(path.to_vec());
+        let arrival = |right| route.at(route.length_m(), right).0;
+        let streets = grid(|p| (p != [-5, 0]).then_some(0.0));
+        for right in [-1.0, 0.0, 1.0] {
+            assert_eq!(arrival(right)[0], -4.0);
+        }
+        // The turn offsets the start of the final leg to x = 4.1.
+        assert_eq!(streets.street_height_m(arrival(-0.1)), None);
+        assert!(!safe_corridor(&streets, ORIGIN, &path, 1.0));
+        assert!(safe_corridor(&streets, ORIGIN, &path, 0.0));
+        assert!(safe_corridor(&grid(|_| Some(0.0)), ORIGIN, &path, 1.0));
     }
 
     #[test]
