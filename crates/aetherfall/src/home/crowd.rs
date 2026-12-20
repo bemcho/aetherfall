@@ -6,7 +6,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "city route checks precede the switch to grid lanes"
+        reason = "the candidate city network still lacks hall and plaza access"
     )
 )]
 mod city;
