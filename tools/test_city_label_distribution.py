@@ -443,6 +443,71 @@ class InstalledCity(unittest.TestCase):
                 self.assertLessEqual(set(hits), {'rc-04-reservoir-towers', 'rc-16-northwest-courtyard'})
                 self.assertEqual(witnesses(project, [two], two), {'plot_2': total})
 
+    def hypothetical_plot_two(self, x, z, w, d, foot_cm):
+        # Match RawStreets::validate before nearest-street filling can hide holes.
+        def street_cm(east, south):
+            offset = 2 * ((south + 380) * 985 + east + 492)
+            return struct.unpack_from('<h', self.grid, offset)[0]
+
+        self.assertEqual(street_cm(x, z), foot_cm)
+        for east in range(x-w//2+1, x+w//2):
+            for south in range(z-d//2+1, z+d//2):
+                self.assertNotEqual(street_cm(east, south), -32768, (east, south))
+
+        y = plots.CITY_ROOT_M + foot_cm/100
+        court = Box('plot_2', (x-w/2, y, z-d/2), (x+w/2, y+1, z+d/2))
+        # Preserve tie order and leave the installed walk and its arrivals intact.
+        anchor = (x, y+1, z)
+        solids = [court if b.owner == 'plot_2' else b for b in self.solids]
+        for size, distance in product(SIZES, (970, 2400)):
+            project = plots.opening_camera(size, distance, self.focus)
+            centre = project(*anchor)
+            self.assertIs(first(project.ray(*centre), solids), court, (size, distance))
+        return anchor, court, solids
+
+    def test_plot_two_inside_plaza(self):
+        (x, _, z), _, _ = self.hypothetical_plot_two(-60, 110, 56, 40, 873)
+        self.assertIn('plaza: (centre_m: (-62, 96), radius_m: 36)', self.table)
+        self.assertLess(math.hypot(x+62, z-96), 36)
+
+    def test_plot_two_contains_season_board(self):
+        _, court, _ = self.hypothetical_plot_two(53, 65, 56, 40, 881)
+        self.assertIn('SeasonBoard(at: (60, 62),', self.table)
+        for axis, centre, radius in ((0, 60, 13), (2, 62, 2)):
+            self.assertLessEqual(court.low[axis], centre-radius)
+            self.assertGreaterEqual(court.high[axis], centre+radius)
+
+    def test_plot_two_south_pixel_intercepted_by_rc39(self):
+        anchor, court, solids = self.hypothetical_plot_two(-154, 243, 40, 20, 11)
+        for size, distance in product(SIZES, (970, 2400)):
+            with self.subTest(size=size, distance=distance):
+                project = plots.opening_camera(size, distance, self.focus)
+                x, y = project(*anchor)
+                ray = project.ray(x, y+1)
+                self.assertIsNotNone(court.entry(*ray))
+                hit = first(ray, solids)
+                if distance == 970:
+                    self.assertIs(hit, court)
+                else:
+                    self.assertIsNotNone(hit)
+                    self.assertEqual(hit.module, 'rc-39-southwest-house')
+                    self.assertEqual(hit.owner, 'bench_hall_1')
+                    self.assertLess(hit.entry(*ray), court.entry(*ray))
+
+    def test_plot_two_centred_chip_overlaps_modeled_news(self):
+        anchor, _, _ = self.hypothetical_plot_two(329, -281, 42, 22, 572)
+        dx = plots.chip_width_px('places.plot_2') / 2
+        dy = plots.CHIP_HEIGHT_PX / 2
+        for size, distance in product(SIZES, (970, 2400)):
+            with self.subTest(size=size, distance=distance):
+                project = plots.opening_camera(size, distance, self.focus)
+                x, y = project(*anchor)
+                # Hypothetical centred chip and modeled news bounds, not rendered UI.
+                chip = (x-dx, y-dy, x+dx, y+dy)
+                cx = size[0]/2
+                news = (cx-236, 52, cx+236, 98)
+                self.assertEqual(overlaps(chip, news), distance == 970 and size[1] in (720, 768))
+
     def test_normal_walk_from_each_previous_arrival(self):
         rows = walk_rows((ROOT / 'tools/walk_home_new_city.sh').read_text())
         focus = self.focus
