@@ -112,7 +112,7 @@ def fake_walk(args):
     save = out / FIXTURE.name
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
     flags = ["--", "--no-frame-rate", "--no-edge-pan", "--short-splash",
-             "--no-sky-flashes", "--no-sound", "--home", "--continue", "--home-save", str(save)]
+             "--no-sky-flashes", "--no-sound", "--no-sky", "--home", "--continue", "--home-save", str(save)]
     assert args[16:] == flags + (["--new-city"] if new else [])
     save.write_text("changed on exit")
     if mode == "walker":
