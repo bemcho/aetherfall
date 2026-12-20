@@ -107,7 +107,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            LIVE_TO_BATTLE, NewCity, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
+            LIVE_TO_BATTLE, OldCity, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
             scene::TableDeck,
             tests::{add_headless_visibility, run, settled, shut_gates},
         },
@@ -236,23 +236,25 @@ mod tests {
 
     #[test]
     fn rock_city_keeps_six_district_pairs_while_the_old_deck_stays_hidden() {
+        // Model concealment by the scene's own tags, so a district tagged like the deck fails.
+        fn hide_legacy_scenery(mut parts: Query<&mut Visibility, With<OldCity>>) {
+            for mut visibility in &mut parts {
+                *visibility = Visibility::Hidden;
+            }
+        }
+
         let scratch = Scratch::new("districts-new-city");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
-            add_headless_visibility(app);
-            app.insert_resource(NewCity::awaiting());
-        });
-        // Headless projection has no viewport. Give F2 the result of six on-screen labels.
+        let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
+        // Use the real Table and F2 systems without a streaming source or a viewport.
         app.add_systems(
             PostUpdate,
-            switch_labels_on
+            (switch_labels_on, hide_legacy_scenery)
+                .chain()
                 .after(UiSystems::Layout)
                 .before(hide_district_parts)
                 .before(VisibilitySystems::VisibilityPropagate),
         );
-        // Enter Home before simulating completion of streaming. Entry restarts the warm-up.
         run(&mut app, 3);
-        app.insert_resource(NewCity::showing());
-        app.update();
 
         let check = |app: &mut App, shown: bool, when: &str| {
             assert_blocks(app, shown, when);
@@ -272,7 +274,7 @@ mod tests {
                 "{when}"
             );
         };
-        check(&mut app, true, "city shown");
+        check(&mut app, true, "legacy scenery hidden");
         tap(&mut app, KeyCode::F2);
         check(&mut app, false, "F2 off");
         tap(&mut app, KeyCode::F2);
