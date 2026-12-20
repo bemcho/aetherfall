@@ -114,6 +114,7 @@ fn quit_stopped(app: &mut App) {
     crate::tests::key(app, KeyCode::F12, bevy::input::ButtonState::Pressed);
     app.update();
     assert!(matches!(app.should_exit(), Some(AppExit::Success)));
+    assert_eq!(city(app).reported_totals, Some(before));
     assert_eq!(activity(app), before);
 }
 
@@ -547,6 +548,67 @@ fn losing_a_part_during_warmup_blocks_rename_first_dawn_and_quit_save() {
 }
 
 #[test]
+fn f12_reports_manual_slot_writes_and_refuses_new_requests_on_city_loss() {
+    use gt_save::{SaveTo, Slot};
+
+    let scratch = Scratch::new("city-slot-loss");
+    let mut app = live_stream(&scratch);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 20);
+    let slots = scratch.0.join("month-slots");
+    let saved = Slot::Player(1);
+    let refused = Slot::Player(2);
+    let path = slots.join(saved.file_name());
+    assert_eq!(activity(&app).1, 0);
+    for _ in 0..2 {
+        app.world_mut().write_message(SaveTo(saved));
+    }
+    app.update();
+    let original = std::fs::read(&path).unwrap();
+    assert!(!original.is_empty());
+    let before = activity(&app);
+    assert_eq!(before.1, 1, "gt_save writes each requested slot once");
+
+    // Lose the city and quit before the slot window gets another Update.
+    card_with(&mut app, [0, 1]);
+    app.world_mut().write_message(SaveTo(saved));
+    app.world_mut().write_message(SaveTo(refused));
+    crate::tests::key(&mut app, KeyCode::F12, bevy::input::ButtonState::Pressed);
+    app.update();
+    assert!(matches!(app.should_exit(), Some(AppExit::Success)));
+    assert_eq!(city(&app).reported_totals, Some(before));
+    assert_eq!(activity(&app), before);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(!slots.join(refused.file_name()).exists());
+    assert!(!scratch.0.join("month.ron").exists());
+}
+
+#[test]
+fn city_loss_cancels_a_dispatched_write_before_f12_reports() {
+    let scratch = Scratch::new("city-dispatched-loss");
+    let mut app = live_stream(&scratch);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 20);
+    let job = app.world().resource::<HomeGame>().save_job();
+    std::fs::write(&job.path, "previous save").unwrap();
+    let before = activity(&app);
+    let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+    writer.dispatch_after(job.clone(), std::future::pending());
+    writer.submit(job.clone());
+
+    card_with(&mut app, [0, 1]);
+    app.update();
+    let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+    assert!(writer.idle());
+    writer.submit(job.clone());
+    assert!(writer.idle());
+    assert!(writer.flush(job.clone()).is_err());
+    quit_stopped(&mut app);
+    assert_eq!(activity(&app), before);
+    assert_eq!(std::fs::read(&job.path).unwrap(), b"previous save");
+}
+
+#[test]
 fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
     let scratch = Scratch::new("city-live-loss");
     let save = scratch.0.join("month.ron");
@@ -561,9 +623,7 @@ fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
     let game = app.world().resource::<HomeGame>();
     let hash = game.sim.state_hash();
     let job = game.save_job();
-    app.world_mut()
-        .resource_mut::<crate::home::driver::SaveWriter>()
-        .submit(job);
+    app.world_mut().resource_mut::<SaveWriter>().submit(job);
     card_with(&mut app, [0, 1]);
     app.update();
     card_with(&mut app, 0..PARTS.len());
@@ -625,7 +685,7 @@ fn a_failed_city_leaves_no_part_in_the_scene() {
     assert_eq!(placed(&mut app).len(), PARTS.len());
     app.world_mut()
         .resource_mut::<NewCity>()
-        .fail(&CityProblem::NoParts);
+        .fail(&CityProblem::NoParts, None);
     run(&mut app, 2);
     assert!(placed(&mut app).is_empty());
     assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));

@@ -34,7 +34,7 @@ use crate::{
     args::Flags,
     home::{
         HomeMode, HomeSystems,
-        driver::{HomeActivity, HomeLook},
+        driver::{HomeActivity, HomeLook, SaveWriter},
         layout::{self, TableLayout, load_city_table},
     },
     scene::{Cover, HomeCover},
@@ -129,7 +129,7 @@ pub(in crate::home) fn prepare_table(app: &mut App, flags: &Flags) -> Option<Tab
             Some(table)
         }
         Err(problem) => {
-            city.fail(&problem);
+            city.fail(&problem, None);
             app.insert_resource(city);
             add_recovery(app);
             None
@@ -177,6 +177,7 @@ pub(crate) struct NewCity {
     folder: Result<PathBuf, CityProblem>,
     phase: Phase,
     failure: Option<String>,
+    reported_totals: Option<(u64, u64, u64)>,
     parts: Vec<Part>,
     /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
     waited_s: f32,
@@ -214,6 +215,7 @@ impl NewCity {
             folder,
             phase: Phase::Idle,
             failure: None,
+            reported_totals: None,
             parts: Vec::new(),
             waited_s: 0.0,
         }
@@ -243,19 +245,26 @@ impl NewCity {
     }
 
     /// Counts one frame of waiting. The city fails when the limit has run out.
-    fn wait(&mut self, delta_s: f32) {
+    fn wait(&mut self, delta_s: f32, writer: Option<&mut SaveWriter>) {
         self.waited_s += delta_s;
         if self.waited_s >= WAIT_LIMIT_S {
-            self.fail(&CityProblem::TooSlow {
-                phase: self.phase.name(),
-                limit_s: WAIT_LIMIT_S as u64,
-            });
+            self.fail(
+                &CityProblem::TooSlow {
+                    phase: self.phase.name(),
+                    limit_s: WAIT_LIMIT_S as u64,
+                },
+                writer,
+            );
         }
     }
 
-    fn fail(&mut self, problem: &CityProblem) {
+    fn fail(&mut self, problem: &CityProblem, writer: Option<&mut SaveWriter>) {
         if matches!(self.phase, Phase::Failed) {
             return;
+        }
+        // Publish neither the failure nor its log until no Home write can cross it.
+        if let Some(writer) = writer {
+            block_on(writer.stop());
         }
         let reason = match problem {
             CityProblem::MissingFolder(_)
@@ -298,17 +307,20 @@ impl NewCity {
         self.phase = Phase::Streaming;
     }
 
-    fn advance(&mut self, progress: &Progress) {
+    fn advance(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
         match self.phase {
             Phase::Warming(_) | Phase::Shown if progress.missing > 0 => {
-                self.fail(&CityProblem::Incomplete {
-                    missing: progress.missing,
-                    first: progress.first_missing.unwrap_or("city root").to_owned(),
-                });
+                self.fail(
+                    &CityProblem::Incomplete {
+                        missing: progress.missing,
+                        first: progress.first_missing.unwrap_or("city root").to_owned(),
+                    },
+                    writer,
+                );
             }
             Phase::Warming(_) => self.warm_up(progress),
             Phase::Streaming if progress.settled => {
-                self.finish_streaming(progress);
+                self.finish_streaming(progress, writer);
             }
             _ => {}
         }
@@ -330,13 +342,16 @@ impl NewCity {
         }
     }
 
-    fn finish_streaming(&mut self, progress: &Progress) {
+    fn finish_streaming(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
         match progress.first_missing {
             None => self.phase = Phase::Warming(WarmUp::default()),
-            Some(first) => self.fail(&CityProblem::Incomplete {
-                missing: progress.missing,
-                first: first.to_owned(),
-            }),
+            Some(first) => self.fail(
+                &CityProblem::Incomplete {
+                    missing: progress.missing,
+                    first: first.to_owned(),
+                },
+                writer,
+            ),
         }
     }
 }
@@ -439,6 +454,7 @@ pub(in crate::home) fn add(app: &mut App) {
 /// requests and the fixed clock, and again before Last dispatches any writes.
 fn verify_residency(
     mut city: ResMut<NewCity>,
+    writer: Option<ResMut<SaveWriter>>,
     models: Res<StreamedModels>,
     roots: Query<(), With<CityRoot>>,
     instances: CityInstances,
@@ -451,20 +467,20 @@ fn verify_residency(
         .parts
         .iter()
         .find(|part| models.scene(part.path).is_none());
-    if let Some(first) = missing {
-        let path = first.path;
-        city.fail(&CityProblem::Incomplete {
-            missing: 1,
-            first: path.to_owned(),
-        });
+    let first = if let Some(part) = missing {
+        part.path
     } else if roots.single().is_err() || !instances.complete(city.parts.len()) {
-        city.fail(&CityProblem::Incomplete {
-            missing: 1,
-            first: "city instance".to_owned(),
-        });
+        "city instance"
     } else {
         return;
-    }
+    };
+    city.fail(
+        &CityProblem::Incomplete {
+            missing: 1,
+            first: first.to_owned(),
+        },
+        writer.map(ResMut::into_inner),
+    );
     commands.insert_resource(gt_save::SavesOff);
 }
 
@@ -518,6 +534,7 @@ fn add_recovery(app: &mut App) {
         Last,
         report_stopped
             .after(bevy::app::OnAppExitSystems)
+            .after(crate::home::saved_games::count_slot_writes)
             .run_if(failed),
     );
 }
@@ -567,12 +584,12 @@ fn show_failure(
 fn report_stopped(
     mut exits: MessageReader<AppExit>,
     activity: Res<HomeActivity>,
-    mut reported: Local<bool>,
+    mut city: ResMut<NewCity>,
 ) {
-    if !*reported && exits.read().next().is_some() {
+    if city.reported_totals.is_none() && exits.read().next().is_some() {
         let (steps, writes, renames) = activity.totals();
         info!("Home: city stopped steps={steps} writes={writes} renames={renames}");
-        *reported = true;
+        city.reported_totals = Some((steps, writes, renames));
     }
 }
 
@@ -668,9 +685,13 @@ fn warm_on_return(mut city: ResMut<NewCity>, roots: Query<&Visibility, With<City
 }
 
 /// Fails the city when the view has waited for it too long.
-fn limit_the_wait(mut city: ResMut<NewCity>, time: Res<Time<Real>>) {
+fn limit_the_wait(
+    mut city: ResMut<NewCity>,
+    time: Res<Time<Real>>,
+    writer: Option<ResMut<SaveWriter>>,
+) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
-        city.wait(time.delta_secs());
+        city.wait(time.delta_secs(), writer.map(ResMut::into_inner));
     }
 }
 
@@ -701,7 +722,7 @@ fn drop_the_parts(mut commands: Commands, standing: Query<Entity, With<PartNumbe
     }
 }
 
-fn begin_checking(mut city: ResMut<NewCity>) {
+fn begin_checking(mut city: ResMut<NewCity>, writer: Option<ResMut<SaveWriter>>) {
     if !matches!(city.phase, Phase::Idle) {
         return;
     }
@@ -711,18 +732,22 @@ fn begin_checking(mut city: ResMut<NewCity>) {
                 AsyncComputeTaskPool::get().spawn(async move { files::check_city(&folder) });
             city.phase = Phase::Checking(check);
         }
-        Err(problem) => city.fail(&problem),
+        Err(problem) => city.fail(&problem, writer.map(ResMut::into_inner)),
     }
 }
 
-fn finish_checking(mut city: ResMut<NewCity>, mut models: ResMut<StreamedModels>) {
+fn finish_checking(
+    mut city: ResMut<NewCity>,
+    mut models: ResMut<StreamedModels>,
+    writer: Option<ResMut<SaveWriter>>,
+) {
     let finished = match &mut city.phase {
         Phase::Checking(check) => block_on(poll_once(check)),
         _ => None,
     };
     match finished {
         Some(Ok(parts)) => city.start_streaming(parts, &mut models),
-        Some(Err(problem)) => city.fail(&problem),
+        Some(Err(problem)) => city.fail(&problem, writer.map(ResMut::into_inner)),
         None => {}
     }
 }
@@ -771,6 +796,7 @@ impl CityInstances<'_, '_> {
 fn stream_city(
     mut commands: Commands,
     mut city: ResMut<NewCity>,
+    writer: Option<ResMut<SaveWriter>>,
     frame: FrameReadings,
     instances: CityInstances,
     roots: Query<Entity, With<CityRoot>>,
@@ -815,13 +841,16 @@ fn stream_city(
         }
     }
     let settled = models.settled() && (missing > 0 || instances.complete(city.parts.len()));
-    city.advance(&Progress {
-        missing,
-        first_missing,
-        settled,
-        pipelines_waiting: backlog.pending(),
-        delta_s: time.delta_secs(),
-    });
+    city.advance(
+        &Progress {
+            missing,
+            first_missing,
+            settled,
+            pipelines_waiting: backlog.pending(),
+            delta_s: time.delta_secs(),
+        },
+        writer.map(ResMut::into_inner),
+    );
 }
 
 /// What this frame says about the parts, the shaders, the view and the clock.

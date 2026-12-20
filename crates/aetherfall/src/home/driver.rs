@@ -55,7 +55,7 @@ use super::{
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
 /// Session totals survive a Month replacement. Count actual simulation calls and
-/// disk write attempts, never elapsed frames, loaded ticks or queued saves.
+/// save attempts, never elapsed frames, loaded ticks or queued saves.
 #[derive(Resource, Default)]
 pub(super) struct HomeActivity {
     steps: Arc<AtomicU64>,
@@ -64,6 +64,12 @@ pub(super) struct HomeActivity {
 }
 
 impl HomeActivity {
+    pub(super) fn record_slot_writes(&self, count: usize) {
+        if count > 0 {
+            self.writes.fetch_add(count as u64, Ordering::Relaxed);
+        }
+    }
+
     pub(super) fn totals(&self) -> (u64, u64, u64) {
         (
             self.steps.load(Ordering::Relaxed),
@@ -1070,12 +1076,15 @@ pub struct SaveWriter {
     writes: Arc<AtomicU64>,
     in_flight: Option<(SaveJob, Task<Result<(), String>>)>,
     queued: Option<SaveJob>,
+    stopped: bool,
 }
 
 impl SaveWriter {
     /// Queues `job` in place of any queued one; never touches the disk.
     pub fn submit(&mut self, job: SaveJob) {
-        self.queued = Some(job);
+        if !self.stopped {
+            self.queued = Some(job);
+        }
     }
 
     /// Polls the write in flight; once it has ended, returns its job and result and starts the
@@ -1093,9 +1102,11 @@ impl SaveWriter {
     /// Waits for the write in flight, drops `queued` (the job is newer) and writes `job` here and
     /// now, logging both writes' lines before it returns.
     pub fn flush(&mut self, job: SaveJob) -> Result<(), String> {
+        if self.stopped {
+            return Err("Rock City is unavailable".into());
+        }
         self.settle();
-        self.writes.fetch_add(1, Ordering::Relaxed);
-        let result = write_save_text(&job.path, &job.text);
+        let result = write_home_save(&job.path, &job.text, &self.writes);
         log_written(&job, &result);
         result
     }
@@ -1108,6 +1119,19 @@ impl SaveWriter {
         self.queued = None;
     }
 
+    /// Terminal city loss. Unlike settling a Month change, cancel even a dispatched
+    /// task if it hasn't started. The disk operation runs in one poll, so cancellation
+    /// waits for an active write (including its counter and rename) to finish.
+    pub(super) async fn stop(&mut self) {
+        self.stopped = true;
+        self.queued = None;
+        if let Some((job, task)) = self.in_flight.take()
+            && let Some(result) = task.cancel().await
+        {
+            log_written(&job, &result);
+        }
+    }
+
     fn take_finished(&mut self) -> Option<(SaveJob, Result<(), String>)> {
         let (_, task) = self.in_flight.as_mut()?;
         let result = block_on(poll_once(task))?;
@@ -1118,11 +1142,13 @@ impl SaveWriter {
 
 fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<(), String>>) {
     let (path, text) = (job.path.clone(), job.text.clone());
-    let task = IoTaskPool::get().spawn(async move {
-        writes.fetch_add(1, Ordering::Relaxed);
-        write_save_text(&path, &text)
-    });
+    let task = IoTaskPool::get().spawn(async move { write_home_save(&path, &text, &writes) });
     (job, task)
+}
+
+fn write_home_save(path: &Path, text: &str, writes: &AtomicU64) -> Result<(), String> {
+    writes.fetch_add(1, Ordering::Relaxed);
+    write_save_text(path, text)
 }
 
 fn log_written(job: &SaveJob, result: &Result<(), String>) {
@@ -2216,8 +2242,24 @@ mod tests {
     }
 
     impl SaveWriter {
-        fn idle(&self) -> bool {
+        pub(in crate::home) fn idle(&self) -> bool {
             self.in_flight.is_none() && self.queued.is_none()
+        }
+
+        /// Control when the worker reaches the disk without racing the pool.
+        pub(in crate::home) fn dispatch_after(
+            &mut self,
+            job: SaveJob,
+            ready: impl Future<Output = ()> + Send + 'static,
+        ) {
+            assert!(self.idle());
+            let writes = self.writes.clone();
+            let pending = job.clone();
+            let task = IoTaskPool::get().spawn(async move {
+                ready.await;
+                write_home_save(&pending.path, &pending.text, &writes)
+            });
+            self.in_flight = Some((job, task));
         }
     }
 
@@ -2315,6 +2357,37 @@ mod tests {
         }
         assert_eq!(lines, [saved_line_for(&path, 1), saved_line_for(&path, 3),]);
         assert_eq!(fs::read_to_string(&path).unwrap(), "the save at 3\n");
+    }
+
+    #[test]
+    fn city_stop_waits_for_an_active_write_and_discards_the_next() {
+        let scratch = Scratch::new("home-save-active-loss");
+        let mut app = home_app(&scratch, &[]);
+        let job = game(&app).save_job();
+        let (started, active) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+        writer.dispatch_after(job.clone(), async move {
+            // Hold the worker inside the same poll that will write and rename.
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        });
+        active.recv().unwrap();
+        writer.submit(SaveJob {
+            text: "queued".into(),
+            ..job.clone()
+        });
+        {
+            let mut stop = std::pin::pin!(writer.stop());
+            assert!(block_on(poll_once(&mut stop)).is_none());
+            assert!(!job.path.exists());
+            release.send(()).unwrap();
+            block_on(stop);
+        }
+        assert!(writer.idle());
+        assert!(writer.flush(job.clone()).is_err());
+        assert_eq!(fs::read_to_string(&job.path).unwrap(), job.text);
+        assert_eq!(app.world().resource::<HomeActivity>().totals().1, 1);
     }
 
     #[test]

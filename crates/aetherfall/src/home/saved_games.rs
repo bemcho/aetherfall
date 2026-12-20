@@ -32,7 +32,8 @@ use gt_settings::{
 
 use super::{
     HomeMode,
-    driver::{ChosenMonth, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter},
+    art::city,
+    driver::{ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter},
     save_slot::saved_line,
     text::{HomeText, phase_name},
 };
@@ -80,11 +81,16 @@ pub(super) fn add_saved_games(app: &mut App) {
         // `SaveWriter` writes the save on quitting.
         .init_resource::<AutosaveHold>()
         .add_message::<DialogChosen>()
+        .add_systems(Last, count_slot_writes.after(bevy::app::OnAppExitSystems))
         .add_systems(
             Update,
             (
-                act_on_the_choice.run_if(any_with_component::<SlotWindow>),
-                open_the_loaded_month.run_if(on_message::<Loaded<SaveFile>>),
+                act_on_the_choice
+                    .run_if(city::ready)
+                    .run_if(any_with_component::<SlotWindow>),
+                open_the_loaded_month
+                    .run_if(city::ready)
+                    .run_if(on_message::<Loaded<SaveFile>>),
                 show_the_outcome.run_if(in_state(AppState::Home)),
             )
                 .chain()
@@ -117,7 +123,21 @@ fn slots_folder(save_path: &Path) -> PathBuf {
 }
 
 fn month_as_it_stands(world: &mut World) -> Option<SaveFile> {
+    if city::awaited(world) {
+        return None;
+    }
     Some(world.get_resource::<HomeGame>()?.sim.save())
+}
+
+/// gt_save writes synchronously in OnAppExitSystems. Count one outcome per
+/// attempted slot, excluding duplicate requests and declined snapshots. The UI
+/// reads these messages independently on the next Update, which F12 may skip.
+pub(super) fn count_slot_writes(
+    mut written: MessageReader<Saved>,
+    mut failed: MessageReader<SaveFailed>,
+    activity: Res<HomeActivity>,
+) {
+    activity.record_slot_writes(written.read().count() + failed.read().count());
 }
 
 /// What a slot window is open for.
@@ -1154,9 +1174,16 @@ mod tests {
     fn a_save_that_cannot_be_written_says_so_in_the_window() {
         let scratch = Scratch::new("slots-save-failed");
         let mut app = live_home(&scratch, &[]);
+        let job = game(&app).save_job();
+        app.world_mut()
+            .resource_mut::<SaveWriter>()
+            .flush(job)
+            .unwrap();
+        assert_eq!(app.world().resource::<HomeActivity>().totals().1, 1);
         open(&mut app, SlotList::Save);
         fs::write(scratch.0.join("save-slots"), "a file, not a folder").unwrap();
         tap(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<HomeActivity>().totals().1, 2);
         assert_eq!(
             window(&mut app).1.hint,
             "The game was not saved. The file could not be written."
