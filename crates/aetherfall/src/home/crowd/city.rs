@@ -1129,7 +1129,11 @@ mod tests {
         let city = pinned_city();
         let streets = city_streets(&city).unwrap();
         let grid = city.street_grid.as_ref().unwrap();
-        check_party_schedule(&city, streets, &STAIR, |at| supported_sample(grid, at));
+        // The first southbound junction is only 10 m from the start.
+        let pauses: [&[f32]; 2] = [&[61.0, 126.0], &[62.0, 127.0, 181.0]];
+        check_party_schedule(&city, streets, &STAIR, pauses, |at| {
+            supported_sample(grid, at)
+        });
     }
 
     #[test]
@@ -1140,9 +1144,39 @@ mod tests {
         let runs = [[[-60, 0], [20, 0]], [[0, 0], [0, 60]]];
         let streets = network(&grid, [-65; 2], &runs, 3.0, 2.0).unwrap();
         let elbow = [[-60.0, 0.0], [0.0, 0.0], [0.0, 60.0]];
-        check_party_schedule(&builtin_table(), streets, &elbow, |at| {
+        let pauses: [&[f32]; 2] = [&[57.0], &[57.0]];
+        check_party_schedule(&builtin_table(), streets, &elbow, pauses, |at| {
             supported_sample(&grid, at)
         });
+    }
+
+    fn check_two_junction_elbow(with_spur: bool) {
+        // Keep both expected junctions fixed even when the planner loses
+        // the first spur. The elbow still requires a pause in either case.
+        let grid = square_grid(105, |p| (![[22, 0], [-30, 22]].contains(&p)).then_some(0.0));
+        let mut runs = vec![[[-100, 0], [20, 0]], [[0, 0], [0, 60]]];
+        if with_spur {
+            runs.push([[-30, 0], [-30, 20]]);
+        }
+        let streets = network(&grid, [-105; 2], &runs, 3.0, 2.0).unwrap();
+        let path = [[-100.0, 0.0], [-30.0, 0.0], [0.0, 0.0], [0.0, 60.0]];
+        // Crossings are 70 and 100 m out, 60 and 90 m back. Stopping 3 m
+        // short still leaves the whole file 10 m to walk after departure.
+        let pauses: [&[f32]; 2] = [&[67.0, 97.0], &[57.0, 87.0]];
+        check_party_schedule(&builtin_table(), streets, &path, pauses, |at| {
+            supported_sample(&grid, at)
+        });
+    }
+
+    #[test]
+    fn synthetic_planner_pauses_at_the_spur_and_elbow_both_ways() {
+        check_two_junction_elbow(true);
+    }
+
+    #[test]
+    #[should_panic(expected = "junction pauses from 0: expected [67.0, 97.0], got [97.0]")]
+    fn missing_spur_pause_is_detected_even_when_the_elbow_pause_remains() {
+        check_two_junction_elbow(false);
     }
 
     #[test]
