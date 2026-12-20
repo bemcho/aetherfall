@@ -31,6 +31,19 @@ const SAME_POINT_M: f32 = 1e-3;
 /// A place on the map: metres east and south.
 pub type Point = [f32; 2];
 
+/// Sample the walker's feet after all offsets. Only the old Table has a continuous deck.
+pub(super) fn walker_altitude_m(
+    table: &TableLayout,
+    at: Point,
+    deck_rise_m: impl FnOnce() -> f32,
+) -> Option<f32> {
+    let rise_m = match &table.street_grid {
+        Some(grid) => grid.street_height_m(at)?,
+        None => deck_rise_m(),
+    };
+    Some(table.root_height_m() + rise_m)
+}
+
 /// The thousandths of the street walkers that show in each phase.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -940,6 +953,19 @@ mod tests {
         }
         let step = distance(crew_point(0, 0.0, true), crew_point(0, 1.0, true));
         assert_near(step, SPEED_M_S);
+    }
+
+    #[test]
+    fn only_the_idle_crew_slot_inside_the_street_grid_has_support() {
+        use crate::home::ground::StreetGrid;
+
+        let mut table = builtin_table();
+        let first = crew_point(0, 0.0, false);
+        let cell = first.map(|metres| metres.floor() as i32);
+        table.street_grid = Some(StreetGrid::new(cell, 1, &[Some(0.0)]).unwrap());
+        let at_slot = |slot| walker_altitude_m(&table, crew_point(slot, 0.0, false), || 0.0);
+        assert_eq!(at_slot(0), Some(table.root_height_m()));
+        assert_eq!(at_slot(1), None);
     }
 
     #[test]
