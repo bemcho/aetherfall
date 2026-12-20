@@ -28,6 +28,13 @@ PLACES = [
     ("tree_wall", "645:403", 283, 222),
 ]
 
+PRESETS = [
+    ("bracketleft", "terrace_ne", 101, -210),
+    ("bracketright", "terrace_e", 100, -183),
+    ("KP_Divide", "street_ne", 120, -223),
+    ("KP_Multiply", "street_e", 138, -183),
+]
+
 
 def city_inputs(steps, out, tag, mode, lines):
     from PIL import Image
@@ -47,12 +54,13 @@ def city_inputs(steps, out, tag, mode, lines):
     def shot(name, index):
         inputs(f"sleep:1 shot:{name}")
         path = out / f"{tag}-{name}.png"
-        if index == 2 and mode == "missing":
+        if (index == 2 and mode == "missing") or mode == f"missing-{name}":
             return
         size = (640, 360) if mode == "size" else (1280, 720)
         picture = Image.new("RGB", size, "grey")
         if mode != "blank":
-            picture.putpixel((0, 0), (0 if mode == "repeat" else index, 10, 20))
+            repeat = mode in ("repeat", f"repeat-{name}")
+            picture.putpixel((0, 0), (0 if repeat else index, 10, 20))
         picture.save(path)
         if index == 2 and mode == "stale":
             os.utime(path, (1, 1))
@@ -70,12 +78,17 @@ def city_inputs(steps, out, tag, mode, lines):
                      f"Home arrived {key} x={x} y={y} distance=300"):
             wait(line)
             events.append(line)
-    for index, (button, name, x, y) in enumerate(
-            [("left", "ne", 101, -210), ("right", "e", 100, -183)], 1):
-        inputs(("at:640:360 " if index == 1 else "") + f"key:bracket{button}:0.2")
-        events.append(f"Home arrived terrace_{name} x={x} y={y} distance=40")
+    inputs("at:640:360")
+    for index, (button, name, x, y) in enumerate(PRESETS, 1):
+        inputs(f"key:{button}:0.2")
+        events.append(f"Home arrived {name} x={x} y={y} distance=40")
         wait(events[-1])
-        shot(f"terrace-{name}", index)
+        shot_name = name.replace("_", "-")
+        if mode == f"wrong-{shot_name}":
+            events[-1] = events[-1].replace(f"x={x}", f"x={x + 1}")
+        elif mode == "terrace" and name == "terrace_e":
+            events[-1] = events[-1].replace("distance=40", "distance=41")
+        shot(shot_name, index)
     assert not list(steps)
     if mode == "request-only":
         events.pop(2)
@@ -89,8 +102,6 @@ def city_inputs(steps, out, tag, mode, lines):
         events[0], events[1] = events[1], events[0]
     elif mode == "focus":
         events[2] = events[2].replace("-141", "-140")
-    elif mode == "terrace":
-        events[-1] = events[-1].replace("distance=40", "distance=41")
     lines.extend(events)
 
 
@@ -305,6 +316,17 @@ class LiveCityWalk(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"Home {kind} evidence", result.stdout)
                 self.assertNotIn("Traceback", result.stderr)
+
+    def test_each_street_requires_exact_arrival_and_distinct_picture(self):
+        for shot in ("street-ne", "street-e"):
+            for case, reason in (
+                    (f"wrong-{shot}", "expected ordered live view"),
+                    (f"missing-{shot}", "Missing, stale or out-of-order evidence"),
+                    (f"repeat-{shot}", "Blank or repeated picture")):
+                with self.subTest(case=case):
+                    result = self.walk("live:" + case)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr)
 
     def test_bad_evidence(self):
         for case in ("walker", "parity", "wrong-path", "tick", "preview", "live", "missing-ready",

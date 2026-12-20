@@ -66,12 +66,17 @@ cradle 581 459 271 73
 tree_wall 645 403 283 222
 PLACES
 
-# Agent playtest LookAt presets, yaw 0 and pitch 60 degrees.
+# Agent playtest LookAt presets, yaw 0 and pitch 60 degrees. Keep the two
+# roof stress shots, then take the clear street views from the asset ray audit.
 steps+=' at:640:360 key:bracketleft:0.2'
 expect_event 'Home arrived terrace_ne x=101 y=-210 distance=40'
 steps+=' sleep:1 shot:terrace-ne key:bracketright:0.2'
 expect_event 'Home arrived terrace_e x=100 y=-183 distance=40'
-steps+=' sleep:1 shot:terrace-e'
+steps+=' sleep:1 shot:terrace-e key:KP_Divide:0.2'
+expect_event 'Home arrived street_ne x=120 y=-223 distance=40'
+steps+=' sleep:1 shot:street-ne key:KP_Multiply:0.2'
+expect_event 'Home arrived street_e x=138 y=-183 distance=40'
+steps+=' sleep:1 shot:street-e'
 
 # The walker gives each run private XDG roots, sends F12 and waits for clean
 # shutdown. Keep saves and their sibling slots separate from walker artifacts.
@@ -188,7 +193,7 @@ print(f"Loaded and live Home at tick 1800 hash {digest}")
 
 after = (new / ".capture-start").stat().st_mtime_ns
 pictures = set()
-for shot in ("opening", "terrace-ne", "terrace-e"):
+for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e"):
     path = new / f"{new.name.removeprefix('walk-')}-{shot}.png"
     after = fresh(path, after)
     with Image.open(path, formats=("PNG",)) as image:
@@ -201,8 +206,8 @@ for shot in ("opening", "terrace-ne", "terrace-e"):
         if rgb.getcolors(1) or pixels in pictures:
             sys.exit(f"Blank or repeated picture at {path}")
         pictures.add(pixels)
-print(f"Manual review required in {new}: check the live opening and both 40 m views "
-      "for correct framing, missing art, roof clipping and obstructions.")
+print(f"Manual review required in {new}. Check framing and missing art in all five shots, "
+      "roof clipping at both terraces and clear street sightlines at NE and E (40 m).")
 PY
 
 }

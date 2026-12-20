@@ -149,8 +149,8 @@ pub(crate) fn add_input(app: &mut App) {
         );
 }
 
-/// Only mounted for a live --agent-playtest --new-city launch. The city may still be
-/// loading, have fallen back to the old Table, or be showing its F3 preview.
+/// Only mounted for a live city launch with --agent-playtest. The city may
+/// still be loading or showing its F3 preview.
 pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondition<Marker>) {
     crate::camera::add_city_arrivals(app);
     app.init_resource::<CityWalkButton>()
@@ -295,6 +295,10 @@ fn walk_city(
             ("terrace_ne", 101.0, -210.0)
         } else if keys.just_pressed(KeyCode::BracketRight) {
             ("terrace_e", 100.0, -183.0)
+        } else if keys.just_pressed(KeyCode::NumpadDivide) {
+            ("street_ne", 120.0, -223.0)
+        } else if keys.just_pressed(KeyCode::NumpadMultiply) {
+            ("street_e", 138.0, -183.0)
         } else {
             return;
         };
@@ -1242,13 +1246,16 @@ mod tests {
     }
 
     #[test]
-    fn city_walk_terraces_send_one_look_without_picking_and_require_layout() {
-        let scratch = Scratch::new("city-walk-terraces");
+    fn city_walk_presets_send_one_look_without_picking_and_require_layout() {
+        let scratch = Scratch::new("city-walk-presets");
         let (mut app, _) = walk_app(&scratch);
-        for (code, name, xy) in [
+        let presets = [
             (KeyCode::BracketLeft, "terrace_ne", [101.0, -210.0]),
             (KeyCode::BracketRight, "terrace_e", [100.0, -183.0]),
-        ] {
+            (KeyCode::NumpadDivide, "street_ne", [120.0, -223.0]),
+            (KeyCode::NumpadMultiply, "street_e", [138.0, -183.0]),
+        ];
+        for (code, name, xy) in presets {
             key(&mut app, code, ButtonState::Pressed);
             app.update();
             assert_eq!(walk_stops(&app), [(name, [xy[0], xy[1], 40.0])]);
@@ -1259,9 +1266,13 @@ mod tests {
             app.update();
         }
         app.world_mut().resource_mut::<HomeLook>().table.street_grid = None;
-        key(&mut app, KeyCode::BracketLeft, ButtonState::Pressed);
-        app.update();
-        assert!(walk_stops(&app).is_empty());
+        for (code, _, _) in presets {
+            key(&mut app, code, ButtonState::Pressed);
+            app.update();
+            assert!(walk_stops(&app).is_empty());
+            key(&mut app, code, ButtonState::Released);
+            app.update();
+        }
     }
 
     fn drag_box_display(app: &mut App) -> Display {
