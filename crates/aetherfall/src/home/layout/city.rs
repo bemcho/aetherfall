@@ -11,21 +11,28 @@ use std::{fs, io, path::Path};
 /// Keep the I/O kind for the recovery screen and walker. The art check separately
 /// pins the placement and register on the exact bytes it parses.
 pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
+    let (table, heights) = read_city_pair(
+        layout,
+        "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
+        "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+    )?;
+    let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
+    parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+}
+
+fn read_city_pair(
+    layout: &Path,
+    table_digest: &str,
+    heights_digest: &str,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
     if !layout.is_absolute() {
         return Err(io::Error::other(
             "AETHERFALL_CITY_LAYOUT_DIR must be an absolute path",
         ));
     }
-    let table = checked_file(
-        &layout.join("table_city.ron"),
-        "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
-    )?;
-    let heights = checked_file(
-        &layout.join("heights.bin"),
-        "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
-    )?;
-    let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
-    parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+    let table = checked_file(&layout.join("table_city.ron"), table_digest)?;
+    let heights = checked_file(&layout.join("heights.bin"), heights_digest)?;
+    Ok((table, heights))
 }
 
 fn checked_file(path: &Path, digest: &str) -> io::Result<Vec<u8>> {
@@ -256,6 +263,108 @@ mod tests {
     };
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
+
+    const TABLE: &[u8] = b"(revision: 1)";
+    const HEIGHTS: &[u8] = &[0, 0xff, 2, 0];
+
+    struct PairDir(PathBuf);
+
+    impl PairDir {
+        fn new() -> Self {
+            let dir = env::temp_dir().join(format!(
+                "aetherfall-city-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let dir = std::path::absolute(dir).unwrap();
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn read(&self) -> io::Result<(Vec<u8>, Vec<u8>)> {
+            read_city_pair(
+                &self.0,
+                &format!("{:x}", Sha256::digest(TABLE)),
+                &format!("{:x}", Sha256::digest(HEIGHTS)),
+            )
+        }
+
+        fn write(&self, table: &[u8], heights: &[u8]) {
+            fs::write(self.0.join("table_city.ron"), table).unwrap();
+            fs::write(self.0.join("heights.bin"), heights).unwrap();
+        }
+
+        fn assert_mismatch(&self, file: &str) {
+            let error = self.read().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Other);
+            assert_eq!(
+                error.to_string(),
+                format!("{}: SHA-256 mismatch", self.0.join(file).display())
+            );
+        }
+    }
+
+    impl Drop for PairDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn city_pair_returns_matching_bytes_in_order() {
+        let dir = PairDir::new();
+        dir.write(TABLE, HEIGHTS);
+        assert_eq!(dir.read().unwrap(), (TABLE.to_vec(), HEIGHTS.to_vec()));
+    }
+
+    #[test]
+    fn city_pair_rejects_swapped_files() {
+        let dir = PairDir::new();
+        dir.write(HEIGHTS, TABLE);
+        dir.assert_mismatch("table_city.ron");
+        dir.write(TABLE, TABLE);
+        dir.assert_mismatch("heights.bin");
+    }
+
+    #[test]
+    fn city_pair_rejects_mixed_revisions() {
+        let dir = PairDir::new();
+        dir.write(b"(revision: 2)", HEIGHTS);
+        dir.assert_mismatch("table_city.ron");
+        dir.write(TABLE, &[4, 0, 5, 0]);
+        dir.assert_mismatch("heights.bin");
+    }
+
+    #[test]
+    fn city_pair_rejects_truncation_on_either_side() {
+        let dir = PairDir::new();
+        dir.write(&TABLE[..3], HEIGHTS);
+        dir.assert_mismatch("table_city.ron");
+        dir.write(TABLE, &HEIGHTS[..1]);
+        dir.assert_mismatch("heights.bin");
+    }
+
+    #[test]
+    fn city_pair_preserves_not_found_for_either_file() {
+        let dir = PairDir::new();
+        for file in ["table_city.ron", "heights.bin"] {
+            dir.write(TABLE, HEIGHTS);
+            let path = dir.0.join(file);
+            fs::remove_file(&path).unwrap();
+            let error = dir.read().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(error.to_string().starts_with(&path.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn city_pair_rejects_relative_paths_before_reading() {
+        let Err(error) = load_city_table(Path::new("synthetic-city")) else {
+            panic!("accepted a relative city directory");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("must be an absolute path"));
+    }
 
     #[test]
     fn raw_mask_keeps_holes_and_checks_both_edges_of_the_stair() {
