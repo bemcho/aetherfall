@@ -204,6 +204,41 @@ mod tests {
     }
 
     #[test]
+    fn both_bridge_seams_keep_raw_support_separate_from_water_and_gaps() {
+        let mut table = builtin_table();
+        let west = Some(2.0);
+        let deck = Some(2.25);
+        let east = Some(2.125);
+        // A continuous crossing, a missing plank on its south edge and open water beyond.
+        // Neither the water sheet nor the hole contributes a raw street height.
+        let streets = [
+            [west, west, deck, deck, deck, east, east],
+            [west, west, deck, None, deck, east, east],
+            [west, west, None, None, None, east, east],
+        ];
+        table.street_grid = Some(StreetGrid::new([-3, 0], 7, streets.as_flattened()).unwrap());
+        let grid = table.street_grid.as_ref().unwrap();
+        let crossing = [
+            (-1.01, 2.0),
+            (-1.0, 2.25),
+            (-0.99, 2.25),
+            (0.5, 2.25),
+            (1.99, 2.25),
+            (2.0, 2.125),
+            (2.01, 2.125),
+        ];
+        for (x, rise) in crossing.into_iter().chain(crossing.into_iter().rev()) {
+            let at = [x, 0.5];
+            assert_eq!(grid.street_height_m(at), Some(rise), "at {at:?}");
+            assert_eq!(table.ground_height_m(at), ROOT_M + rise, "at {at:?}");
+        }
+        for at in [[0.5, 1.5], [-0.5, 2.5], [0.5, 2.5], [1.5, 2.5]] {
+            assert_eq!(grid.street_height_m(at), None, "at {at:?}");
+            assert_eq!(table.ground_height_m(at), ROOT_M + 2.25, "at {at:?}");
+        }
+    }
+
+    #[test]
     fn street_cells_include_their_north_and_west_edges_only() {
         let streets = [Some(0.0), Some(-2.5), None, Some(3.0)];
         let grid = StreetGrid::new([-3, 5], 2, &streets).unwrap();
