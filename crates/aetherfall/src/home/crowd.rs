@@ -2,6 +2,15 @@
 //! stair-streets, the routes over them and the loops round the Bench halls. Points are map metres,
 //! east and south.
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "city route checks precede the switch to grid lanes"
+    )
+)]
+mod city;
+
 use af_home::{
     ledger::Bench,
     time::{DayPhase, HomeTick, TICKS_PER_DAY},
