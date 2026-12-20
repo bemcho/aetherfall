@@ -499,6 +499,7 @@ fn live_stream(scratch: &Scratch) -> App {
     let save = scratch.0.join("month.ron");
     let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
     let mut app = launch_app_with(scratch, &flags, |app| {
+        crate::home::tests::add_headless_visibility(app);
         let mut models = StreamedModels::new(PLENTY);
         let mut city = NewCity::awaiting();
         city.fallback = Some(Box::new(builtin_table()));
