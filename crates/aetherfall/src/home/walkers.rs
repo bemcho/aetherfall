@@ -955,7 +955,10 @@ mod tests {
     #[test]
     fn a_working_crew_crosses_a_gap_on_the_offset_loop() {
         let mut app = day_one_app();
+        // Home runs one frame before the fixture pauses. Match the crossing's time origin.
+        app.world_mut().resource_mut::<WalkClock>().0 = 0.0;
         app.update();
+        assert_eq!(walked_s(&app), 0.0);
         let world = app.world_mut();
         let (entity, _, transform) = world
             .query::<(Entity, &HallWalker, &Transform)>()
