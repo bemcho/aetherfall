@@ -75,9 +75,11 @@ fn load_art(data_dir: Option<&Path>, table: &TableLayout) -> Result<Option<Table
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+type TableRootFilter = (With<TableGeometry>, With<HomeScene>, Without<ChildOf>);
+
 fn preload_kit(
     mut registration: ResMut<TableArtRegistration>,
-    roots: Query<Entity, (With<TableGeometry>, With<HomeScene>, Without<ChildOf>)>,
+    roots: Query<Entity, TableRootFilter>,
     server: Option<Res<AssetServer>>,
     scenes: Option<Res<Assets<WorldAsset>>>,
     images: Option<Res<Assets<Image>>>,
