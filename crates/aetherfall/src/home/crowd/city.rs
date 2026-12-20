@@ -383,7 +383,7 @@ fn network(
 mod tests {
     use super::*;
     use crate::home::layout::{Place, builtin_table, parse_city_table};
-    use crate::home::walkers::life::{Activity, Moment, Role, StreetLife};
+    use crate::home::walkers::life::{Activity, Moment, Role, StreetLife, check_party_schedule};
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
@@ -1121,6 +1121,28 @@ mod tests {
             path
         });
         check_parties(&city, grid, paths);
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_planner_pauses_on_the_straight_stair_both_ways() {
+        let city = pinned_city();
+        let streets = city_streets(&city).unwrap();
+        let grid = city.street_grid.as_ref().unwrap();
+        check_party_schedule(&city, streets, &STAIR, |at| supported_sample(grid, at));
+    }
+
+    #[test]
+    fn synthetic_planner_pauses_and_turns_at_the_elbow_both_ways() {
+        // The third arm makes the bend a junction. Its lane is supported,
+        // but the missing cell beyond its tip rules out a third seat ring.
+        let grid = square_grid(65, |p| (p != [22, 0]).then_some(0.0));
+        let runs = [[[-60, 0], [20, 0]], [[0, 0], [0, 60]]];
+        let streets = network(&grid, [-65; 2], &runs, 3.0, 2.0).unwrap();
+        let elbow = [[-60.0, 0.0], [0.0, 0.0], [0.0, 60.0]];
+        check_party_schedule(&builtin_table(), streets, &elbow, |at| {
+            supported_sample(&grid, at)
+        });
     }
 
     #[test]
