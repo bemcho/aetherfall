@@ -195,8 +195,8 @@ def fake_walk(args):
         (out / "game.log").write_text(shortcut +
                                       "".join(f"INFO aetherfall: {line}\n" for line in lines))
         return
-    assert os.environ["AETHERFALL_CITY_DIR"] == str(tree / "art")
-    assert os.environ["AETHERFALL_CITY_LAYOUT_DIR"] == str(tree / "layout")
+    assert os.environ["AETHERFALL_CITY_DIR"] == os.environ["EXPECTED_CITY_ART"]
+    assert os.environ["AETHERFALL_CITY_LAYOUT_DIR"] == os.environ["EXPECTED_CITY_LAYOUT"]
     save.write_text("changed on exit")
     if mode == "walker":
         sys.exit(7)
@@ -268,6 +268,7 @@ class LiveCityWalk(unittest.TestCase):
         self.env = dict(os.environ, DF_FACTORY=str(tree), PWQ_TREE=str(tree), PWQ_OUT=str(tree),
                         PWQ_GPU_TARGET="90", AETHERFALL_CITY_WALK_DIR=str(tree / "art"),
                         AETHERFALL_CITY_WALK_LAYOUT_DIR=str(tree / "layout"),
+                        EXPECTED_CITY_ART=str(tree / "art"), EXPECTED_CITY_LAYOUT=str(tree / "layout"),
                         DISPLAY="host", WAYLAND_DISPLAY="host", WAYLAND_SOCKET="host",
                         XDG_DATA_HOME="host", XDG_CONFIG_HOME="host", ROADSIDE_WALK_OUT="host",
                         AETHERFALL_CITY_DIR="host", AETHERFALL_CITY_LAYOUT_DIR="host")
@@ -283,6 +284,25 @@ class LiveCityWalk(unittest.TestCase):
         self.assertIn(f"tick 1800 hash {HASH}", result.stdout)
         self.assertIn("Manual review", result.stdout)
         self.assertEqual((self.tree / FIXTURE).read_bytes(), (TOOLS.parent / FIXTURE).read_bytes())
+
+    def test_installed_defaults_and_independent_overrides(self):
+        # The fake walker compares path strings without opening installed city files.
+        default = "/home/bemcho/.local/share/aetherfall/city"
+        art = "AETHERFALL_CITY_WALK_DIR"
+        layout = "AETHERFALL_CITY_WALK_LAYOUT_DIR"
+        for overrides, expected_art, expected_layout in [
+            ({}, default, default),
+            ({art: "", layout: ""}, default, default),
+            ({art: "/fake city/art"}, "/fake city/art", default),
+            ({layout: "/fake city/layout"}, default, "/fake city/layout"),
+        ]:
+            with self.subTest(overrides=overrides):
+                self.env.pop(art, None)
+                self.env.pop(layout, None)
+                self.env.update(overrides, EXPECTED_CITY_ART=expected_art,
+                                EXPECTED_CITY_LAYOUT=expected_layout)
+                result = self.walk("ok")
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_load_first(self):
         result = self.walk("live:load-first")

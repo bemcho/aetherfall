@@ -20,9 +20,9 @@ binary="$base/aetherfall"
     fail "Expected queued binary at $binary"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
-# Only the offline fake walker supplies the WALK overrides.
-export AETHERFALL_CITY_DIR=${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}
-export AETHERFALL_CITY_LAYOUT_DIR=${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-step6b-layout-07f1325}
+# Keep both inputs independent of scratch XDG roots and each other's WALK override.
+export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}"
+export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
