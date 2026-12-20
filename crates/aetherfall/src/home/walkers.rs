@@ -236,14 +236,17 @@ fn place_street_walkers(
         game.sim.phase(),
         tick_of_day(game.sim.tick()),
     );
-    let deck_top_m = table.deck.top_alt_m as f32;
     streets.advance(clock.0);
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let moment = streets.moment(walker.id, clock.0);
         let is_out = moment.state.activity != Activity::Inside;
         visibility.set_if_neq(shown_if(is_out && streets.is_among(walker.id, shown)));
         state.set_if_neq(moment.state);
-        let altitude = deck_top_m + STREET_TOP_M * streets.strip_rise(moment.at);
+        let altitude = if table.street_grid.is_some() {
+            table.ground_height_m(moment.at)
+        } else {
+            table.root_height_m() + STREET_TOP_M * streets.strip_rise(moment.at)
+        };
         let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
         transform.set_if_neq(stood);
     }
@@ -257,7 +260,6 @@ fn place_hall_walkers(
 ) {
     let table = &look.table;
     let rules = &table.walkers;
-    let altitude = table.deck.top_alt_m as f32;
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let crew = hall_crew(&game.sim.ledger().benches[usize::from(walker.bench.0)]);
         let is_working = crew == HallCrew::Working;
@@ -275,7 +277,7 @@ fn place_hall_walkers(
             rules.speed_m_s(),
             is_working,
         );
-        let stood = stood_at(*transform, at, altitude);
+        let stood = stood_at(*transform, at, table.ground_height_m(at));
         transform.set_if_neq(stood);
     }
 }
@@ -838,6 +840,75 @@ mod tests {
         {
             assert_eq!(foot.translation.y, deck_top);
         }
+    }
+
+    // Raise only the cell under the paused walker's feet. Clear the previous position
+    // so sampling it instead of the newly computed point would miss the cell.
+    fn check_raised_cell(app: &mut App, entity: Entity) {
+        use crate::home::ground::StreetGrid;
+
+        let world = app.world_mut();
+        let feet = world.get::<Transform>(entity).unwrap().translation;
+        let cell = [feet.x.floor() as i32, feet.z.floor() as i32];
+        let root = world.resource::<HomeLook>().table.root_height_m();
+        world.resource_mut::<HomeLook>().table.street_grid =
+            Some(StreetGrid::new(cell, 1, &[Some(7.5)]).unwrap());
+        world.get_mut::<Transform>(entity).unwrap().translation = Vec3::ZERO;
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation,
+            Vec3::new(feet.x, root + 7.5, feet.z)
+        );
+
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid = None;
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation,
+            feet
+        );
+    }
+
+    #[test]
+    fn street_grid_replaces_the_strip_rise_at_the_walkers_feet() {
+        let mut app = day_one_app();
+        app.update();
+        let world = app.world_mut();
+        let mut walkers = world.query_filtered::<(Entity, &Transform), With<StreetWalker>>();
+        let table = &world.resource::<HomeLook>().table;
+        let (entity, _) = walkers
+            .iter(world)
+            .find(|(_, transform)| {
+                let feet = transform.translation;
+                let cell = [feet.x.floor() as i32, feet.z.floor() as i32];
+                feet.y == table.root_height_m() + STREET_TOP_M
+                    && table.stair_segments.iter().all(|[a, b]| {
+                        let centre = [a[0].midpoint(b[0]), a[1].midpoint(b[1])];
+                        cell != centre
+                    })
+            })
+            .unwrap();
+        check_raised_cell(&mut app, entity);
+    }
+
+    #[test]
+    fn hall_crew_samples_the_loop_point_instead_of_the_hall_centre() {
+        let mut app = day_one_app();
+        app.update();
+        let world = app.world_mut();
+        let (entity, walker, transform) = world
+            .query::<(Entity, &HallWalker, &Transform)>()
+            .iter(world)
+            .next()
+            .unwrap();
+        let table = &world.resource::<HomeLook>().table;
+        let hall = table.place_box(Place::BenchHall(walker.bench));
+        let feet = transform.translation;
+        assert_eq!(feet.y, table.root_height_m());
+        assert_ne!(
+            [feet.x.floor() as i32, feet.z.floor() as i32],
+            hall.centre_m
+        );
+        check_raised_cell(&mut app, entity);
     }
 
     #[test]

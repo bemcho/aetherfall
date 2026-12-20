@@ -1,9 +1,9 @@
-//! The new Rock City, visited (step 2a of the Rock City plan).
+//! The streamed Rock City for preview and opt-in live Home.
 //!
 //! The city's files stand in a folder of the player's data folder (or where `AETHERFALL_CITY_DIR`
-//! says), outside the repository. The game reads that folder only in the Rock City view: the
-//! `--rock-city` launch, and F3's preview over live Home. It checks every file against the
-//! register off the main thread, streams the full-detail part of each module through `gt_stream`,
+//! says), outside the repository. The game reads it for `--new-city`, `--rock-city` and F3.
+//! It checks every part against the register off the main thread, streams the full-detail part
+//! of each module through `gt_stream`,
 //! lets the shaders compile, and only then shows the whole city and hides the old base. A city
 //! that cannot be shown whole is not shown at all: one log line names why, and the old city stays.
 //!
@@ -44,7 +44,12 @@ use self::files::{Bounds, CityPart, CityProblem};
 pub(in crate::home) use self::hide::OldCity;
 use crate::{
     AppState,
-    home::{HomeMode, HomeScene, driver::HomeLook},
+    args::Flags,
+    home::{
+        HomeMode, HomeScene, HomeSystems,
+        driver::HomeLook,
+        layout::{TableLayout, load_city_table, load_table},
+    },
     scene::{Cover, HomeCover},
 };
 
@@ -63,20 +68,32 @@ const WAIT_LIMIT_S: f32 = 60.0;
 
 /// Where the game looks for the city, settled once before the plugins are built.
 #[derive(Resource, Clone)]
-pub(in crate::home) struct CityLocation(Result<PathBuf, CityProblem>);
+pub(in crate::home) struct CityLocation {
+    art: Result<PathBuf, CityProblem>,
+    layout: Option<PathBuf>,
+}
+
+impl CityLocation {
+    fn discover() -> Self {
+        Self {
+            art: locate(),
+            layout: std::env::var_os("AETHERFALL_CITY_LAYOUT_DIR").map(PathBuf::from),
+        }
+    }
+}
 
 /// Registers the city's folder as an asset source. It must run before `DefaultPlugins`, which
 /// build the sources once. Without the folder there is no source and no new city.
 pub(in crate::home) fn register_source(app: &mut App) {
-    let location = locate();
-    if let Ok(folder) = &location {
+    let location = CityLocation::discover();
+    if let Ok(folder) = &location.art {
         let root = folder.clone();
         app.register_asset_source(
             SOURCE,
             AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&root))),
         );
     }
-    app.insert_resource(CityLocation(location));
+    app.insert_resource(location);
 }
 
 fn locate() -> Result<PathBuf, CityProblem> {
@@ -91,9 +108,47 @@ fn locate() -> Result<PathBuf, CityProblem> {
     }
 }
 
+/// Standalone save and look validation use the same choice as a registered launch.
+pub(in crate::home) fn table_for(flags: &Flags) -> Result<TableLayout, String> {
+    let location = flags.new_city.then(CityLocation::discover);
+    select_table(flags, location.as_ref()).map(|(table, _)| table)
+}
+
+/// Settle the layout once, before the scene, camera and the Month's plot check read it.
+pub(in crate::home) fn prepare_table(app: &mut App, flags: &Flags) -> Result<TableLayout, String> {
+    let (table, city) = select_table(flags, app.world().get_resource::<CityLocation>())?;
+    // A battle-only launch never mounts add_preview or the city's streaming systems.
+    if crate::first_state(flags) == AppState::Home
+        && let Some(city) = city
+    {
+        app.insert_resource(city);
+    }
+    Ok(table)
+}
+
+fn select_table(
+    flags: &Flags,
+    location: Option<&CityLocation>,
+) -> Result<(TableLayout, Option<NewCity>), String> {
+    let legacy = load_table(flags.data.as_deref()).map_err(|error| error.to_string())?;
+    let Some(location) = location else {
+        if flags.new_city {
+            warn!("Home: --new-city unavailable, using old city: no registered city source");
+        }
+        return Ok((legacy, None));
+    };
+    let mut city = NewCity::new(location.art.clone());
+    let table = if flags.new_city {
+        city.choose_table(legacy, location.layout.as_deref())
+    } else {
+        legacy
+    };
+    Ok((table, Some(city)))
+}
+
 /// How far the new city has come. The old city shows until `Shown`.
 enum Phase {
-    /// Not asked for yet: only the Rock City view asks.
+    /// Not asked for yet.
     Idle,
     /// Every file is being checked against the register, off the main thread.
     Checking(Task<Result<Vec<CityPart>, CityProblem>>),
@@ -133,6 +188,8 @@ impl Phase {
 pub(crate) struct NewCity {
     folder: Result<PathBuf, CityProblem>,
     phase: Phase,
+    /// Present exactly while HomeLook holds the opt-in table, including under the cover.
+    fallback: Option<Box<TableLayout>>,
     parts: Vec<Part>,
     /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
     waited_s: f32,
@@ -171,9 +228,41 @@ impl NewCity {
         Self {
             folder,
             phase: Phase::Idle,
+            fallback: None,
             parts: Vec::new(),
             waited_s: 0.0,
         }
+    }
+
+    fn choose_table(
+        &mut self,
+        legacy: TableLayout,
+        layout: Option<&std::path::Path>,
+    ) -> TableLayout {
+        let table = self
+            .folder
+            .as_ref()
+            .map_err(ToString::to_string)
+            .and_then(|art| {
+                let layout = layout.ok_or("AETHERFALL_CITY_LAYOUT_DIR is not set")?;
+                load_city_table(layout, art)
+            });
+        match table {
+            Ok(table) => {
+                self.fallback = Some(Box::new(legacy));
+                table
+            }
+            Err(error) => {
+                warn!("Home: --new-city unavailable, using old city: {error}");
+                // F3 must stay on the same legacy layout after a refused opt-in.
+                self.phase = Phase::Failed;
+                legacy
+            }
+        }
+    }
+
+    fn wanted(&self, mode: HomeMode) -> bool {
+        mode != HomeMode::Live || self.fallback.is_some()
     }
 
     /// The box of the module `id`, as the checked placement gives it.
@@ -198,12 +287,16 @@ impl NewCity {
     /// The view wants the new city and it neither shows nor has failed. The Home loading cover
     /// stays up meanwhile.
     fn awaited(&self, mode: HomeMode) -> bool {
-        wanted(mode) && !self.finished()
+        self.wanted(mode) && (!self.finished() || self.needs_fallback())
     }
 
     /// Nothing is left to wait for: the city shows, or it never will.
     fn finished(&self) -> bool {
         matches!(self.phase, Phase::Shown | Phase::Failed)
+    }
+
+    fn needs_fallback(&self) -> bool {
+        matches!(self.phase, Phase::Failed) && self.fallback.is_some()
     }
 
     /// Counts one frame of waiting. The city fails when the limit has run out.
@@ -287,14 +380,19 @@ impl NewCity {
     }
 }
 
-/// Only the Rock City view shows the new city. Live Home stays on the old base.
-fn wanted(mode: HomeMode) -> bool {
-    mode != HomeMode::Live
-}
-
 /// Whether the new city is on screen in place of the old one.
 pub(in crate::home) fn shows(city: Option<Res<NewCity>>, mode: Option<Res<HomeMode>>) -> bool {
-    city.is_some_and(|city| city.shows()) && mode.is_some_and(|mode| wanted(*mode))
+    matches!((city, mode), (Some(city), Some(mode)) if city.shows() && city.wanted(*mode))
+}
+
+/// With the opt-in table, no pick may reach Home until the matching art is complete.
+/// A standalone preview keeps its old input behaviour when its art is unavailable.
+pub(in crate::home) fn can_interact(city: Option<Res<NewCity>>, mode: Res<HomeMode>) -> bool {
+    match *mode {
+        HomeMode::Preview => false,
+        HomeMode::RockCity => !city.is_some_and(|city| city.shows()),
+        HomeMode::Live => city.is_none_or(|city| city.fallback.is_none() || city.shows()),
+    }
 }
 
 /// The view waits for the new city, which neither shows nor has failed: the Home loading cover
@@ -327,24 +425,89 @@ fn awaited_by(city: Option<&NewCity>, mode: Option<&HomeMode>) -> bool {
 /// Adds the place names over the new city. They need no city location of their own: they stand
 /// only while the city shows.
 pub(in crate::home) fn add_names(app: &mut App) {
-    names::add(app);
+    if app
+        .world()
+        .get_resource::<NewCity>()
+        .is_some_and(|city| city.fallback.is_some())
+    {
+        hide::add_live_names(app);
+    } else {
+        names::add(app);
+    }
 }
 
-/// Adds the new city to Home. Without a location (the launch did not register one) it does
-/// nothing at all.
+/// Mount the streaming and visibility systems for the choice made by `prepare_table`.
 pub(in crate::home) fn add(app: &mut App) {
-    let Some(location) = app.world().get_resource::<CityLocation>().cloned() else {
+    let Some(city) = app.world().get_resource::<NewCity>() else {
         return;
     };
-    let can_stream = location.0.is_ok();
-    app.insert_resource(NewCity::new(location.0))
-        .add_systems(OnEnter(AppState::Home), return_to_streaming)
-        .add_systems(Update, begin_checking.run_if(in_state(AppState::Home)));
+    let can_stream = city.folder.is_ok() && !city.finished();
+    if city.fallback.is_some() {
+        add_fallback(app);
+    }
+    app.add_systems(OnEnter(AppState::Home), return_to_streaming)
+        .add_systems(
+            Update,
+            begin_checking
+                .before(CityUpdate)
+                .run_if(in_state(AppState::Home)),
+        );
     hide::add(app, shows);
     if can_stream {
         install_streaming(app);
     }
 }
+
+/// On failure keep the cover and input lock through the end of the frame. Re-entering
+/// Home rebuilds all the layout-dependent entities and camera bounds together, without
+/// reopening the save. An already requested departure also runs the same cleanup.
+fn add_fallback(app: &mut App) {
+    app.add_systems(
+        Update,
+        request_rebuild
+            .after(CityUpdate)
+            .run_if(in_state(AppState::Home)),
+    )
+    .add_systems(OnExit(AppState::Home), restore_table)
+    .add_systems(Last, report_ready.run_if(in_state(AppState::Home)));
+}
+
+fn request_rebuild(city: Res<NewCity>, mut next: ResMut<NextState<AppState>>) {
+    if city.needs_fallback() && matches!(*next, NextState::Unchanged) {
+        next.set(AppState::Home);
+    }
+}
+
+fn restore_table(mut city: ResMut<NewCity>, mut look: ResMut<HomeLook>) {
+    if matches!(city.phase, Phase::Failed)
+        && let Some(table) = city.fallback.take()
+    {
+        look.table = *table;
+    }
+}
+
+fn report_ready(
+    city: Res<NewCity>,
+    mode: Res<HomeMode>,
+    look: Res<HomeLook>,
+    roots: Query<&Visibility, With<CityRoot>>,
+    covers: Query<(), With<HomeCover>>,
+    mut reported: Local<bool>,
+) {
+    let ready = *mode == HomeMode::Live
+        && city.fallback.is_some()
+        && city.shows()
+        && look.table.street_grid.is_some()
+        && matches!(roots.single(), Ok(Visibility::Visible))
+        && covers.is_empty();
+    if ready && !*reported {
+        info!("Home: new city ready");
+    }
+    *reported = ready;
+}
+
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CityUpdate;
 
 /// `gt_stream`, the shaders' backlog and the render error handler that drops streamed parts when
 /// the graphics card runs out of memory and goes on: the smallest card is 4 GB, and a load must
@@ -368,14 +531,17 @@ fn add_streaming_systems<Marker>(app: &mut App, in_home: impl SystemCondition<Ma
         Update,
         (
             limit_the_wait,
-            cover_the_wait,
             finish_checking,
             ensure_root.run_if(streaming),
             stream_city.run_if(streaming),
+            cover_the_wait,
             drop_the_parts.run_if(failed),
             show_the_root,
         )
             .chain()
+            .in_set(CityUpdate)
+            .after(gt_stream::StreamSystems)
+            .before(HomeSystems::Input)
             .run_if(in_home),
     );
 }
@@ -406,7 +572,7 @@ fn return_to_streaming(mut city: ResMut<NewCity>) {
 
 /// Fails the city when the view has waited for it too long.
 fn limit_the_wait(mut city: ResMut<NewCity>, mode: Res<HomeMode>, time: Res<Time<Real>>) {
-    if city.awaited(*mode) {
+    if city.awaited(*mode) && !city.finished() {
         city.wait(time.delta_secs());
     }
 }
@@ -438,7 +604,7 @@ fn drop_the_parts(mut commands: Commands, standing: Query<Entity, With<PartNumbe
 }
 
 fn begin_checking(mut city: ResMut<NewCity>, mode: Res<HomeMode>) {
-    if !matches!(city.phase, Phase::Idle) || !wanted(*mode) {
+    if !matches!(city.phase, Phase::Idle) || !city.wanted(*mode) {
         return;
     }
     match city.folder.clone() {
@@ -507,9 +673,11 @@ fn stream_city(
     }
     let mut missing = 0;
     let mut first_missing = None;
+    let mut spawned = false;
     for (index, part) in city.parts.iter().enumerate() {
         match (models.scene(part.path), standing_at[index]) {
             (Some(scene), None) => {
+                spawned = true;
                 commands.spawn((
                     ChildOf(root),
                     PartNumber(index),
@@ -527,12 +695,17 @@ fn stream_city(
             }
         }
     }
+    // Recreated instances need the same covered warm-up as a return to Home.
+    if spawned && city.draws() {
+        city.phase = Phase::Streaming;
+    }
+    let wanted = city.wanted(*mode);
     city.advance(&Progress {
         missing,
         first_missing,
         settled: models.settled(),
         pipelines_waiting: backlog.pending(),
-        wanted: wanted(*mode),
+        wanted,
         delta_s: time.delta_secs(),
     });
 }
@@ -551,7 +724,7 @@ fn show_the_root(
     mode: Res<HomeMode>,
     mut roots: Query<&mut Visibility, With<CityRoot>>,
 ) {
-    let visibility = if city.draws() && wanted(*mode) {
+    let visibility = if city.draws() && city.wanted(*mode) {
         Visibility::Visible
     } else {
         Visibility::Hidden

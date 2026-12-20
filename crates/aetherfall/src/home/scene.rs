@@ -25,8 +25,12 @@ use bevy::{
 };
 
 use super::{
-    HomeScene, HomeSystems, OldCity,
-    art::{glow::GlowInsert, surface::Surface},
+    HomeMode, HomeScene, HomeSystems, OldCity,
+    art::{
+        city::{self, NewCity},
+        glow::GlowInsert,
+        surface::Surface,
+    },
     covenant_scene::{PropKind, PropView, TallyText, notice_board, props, tally_text},
     driver::{HomeEventMsg, HomeGame, HomeLook},
     hud::{HudState, area_ink, update_hud_state},
@@ -688,14 +692,32 @@ pub(super) fn case_bounds(foot: Vec3) -> Aabb3d {
 /// The sealed case as it is drawn, for the clicks it stops.
 #[derive(SystemParam)]
 pub(super) struct DrawnCase<'w, 's> {
-    cases: Query<'w, 's, &'static Transform, With<SealedCase>>,
+    cases: Query<'w, 's, (Entity, &'static Transform), With<SealedCase>>,
+    visibility: Query<'w, 's, (&'static Visibility, Option<&'static ChildOf>)>,
+    city: Option<Res<'w, NewCity>>,
+    mode: Option<Res<'w, HomeMode>>,
 }
 
 impl DrawnCase<'_, '_> {
     /// The drawn case's box, where it stands or moves; `None` while no case is drawn.
     pub(super) fn bounds(&self) -> Option<Aabb3d> {
-        let foot = self.cases.single().ok()?.translation;
-        Some(case_bounds(foot))
+        let (mut entity, transform) = self.cases.single().ok()?;
+        // PreUpdate restores the old city even while the new one still covers it.
+        // On F3 return, InheritedVisibility still describes the previous frame until PostUpdate.
+        if city::shows(
+            self.city.as_ref().map(Res::clone),
+            self.mode.as_ref().map(Res::clone),
+        ) {
+            return None;
+        }
+        while let Ok((visibility, parent)) = self.visibility.get(entity) {
+            match (visibility, parent) {
+                (Visibility::Hidden, _) => return None,
+                (Visibility::Inherited, Some(parent)) => entity = parent.parent(),
+                _ => break,
+            }
+        }
+        Some(case_bounds(transform.translation))
     }
 }
 
@@ -2802,6 +2824,125 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn drawn_case_leaves_the_ray_to_the_hall_when_hidden_directly_or_by_a_parent() {
+        use crate::home::pick::{Solid, TableSolids, ray_toward};
+
+        let mut app = props_app(tender_open());
+        let world = app.world_mut();
+        let case = world
+            .query_filtered::<Entity, With<SealedCase>>()
+            .single(world)
+            .unwrap();
+        let parent = world
+            .spawn((Transform::default(), Visibility::Inherited))
+            .id();
+        world.entity_mut(case).insert(ChildOf(parent));
+        let table = builtin_table();
+        let target = case_point(&table, CaseSpot::BenchHall) + Vec3::Y * 5.0;
+        let ray = ray_toward(target + Vec3::Z * 20.0, target);
+        let mut drawn = SystemState::<DrawnCase>::new(world);
+        let mut first = |world: &World| {
+            TableSolids {
+                layout: &table,
+                case: drawn.get(world).unwrap().bounds(),
+            }
+            .first_under(ray)
+        };
+        let hall = Some(Solid::Place(Place::BenchHall(BenchId(0))));
+        assert_eq!(first(world), Some(Solid::SealedCase));
+        world.entity_mut(case).insert(Visibility::Hidden);
+        assert_eq!(first(world), hall);
+        world.entity_mut(case).insert(Visibility::Inherited);
+        world.entity_mut(parent).insert(Visibility::Hidden);
+        assert_eq!(first(world), hall);
+        world.entity_mut(parent).insert(Visibility::Visible);
+        assert_eq!(first(world), Some(Solid::SealedCase));
+    }
+
+    #[test]
+    fn drawn_case_follows_the_moving_chest() {
+        let mut app = props_app(tender_open());
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::FileTender { area: Area::Planet });
+        crate::home::tests::run(&mut app, 10);
+        let world = app.world_mut();
+        let (transform, step) = world
+            .query::<(&Transform, &CaseMove)>()
+            .single(world)
+            .unwrap();
+        let foot = transform.translation;
+        assert!(foot != step.from && foot != step.to);
+        let mut drawn = SystemState::<DrawnCase>::new(world);
+        assert_eq!(drawn.get(world).unwrap().bounds(), Some(case_bounds(foot)));
+    }
+
+    #[test]
+    fn drawn_case_returns_in_the_first_input_on_f3() {
+        use crate::home::{live_home_app, tests::add_headless_visibility};
+        use crate::tests::{key, tap};
+        use bevy::input::ButtonState;
+
+        #[derive(Resource, Default)]
+        struct Samples(Vec<(HomeMode, bool, bool)>);
+
+        let scratch = Scratch::new("case-f3");
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        app.world_mut().resource_mut::<HomeGame>().sim = tender_open();
+        app.update();
+        app.insert_resource(NewCity::showing())
+            .init_resource::<Samples>();
+        // The headless launch has no city asset source. Reproduce hide.rs's writes around
+        // real F3, Home input and visibility propagation for the inherited case root.
+        app.add_systems(
+            PreUpdate,
+            |mut case: Single<&mut Visibility, With<SealedCase>>| {
+                **case = Visibility::Inherited;
+            },
+        );
+        app.add_systems(
+            PostUpdate,
+            (|mut case: Single<&mut Visibility, With<SealedCase>>| {
+                **case = Visibility::Hidden;
+            })
+            .run_if(city::shows)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        );
+        fn sample(
+            drawn: DrawnCase,
+            mode: Res<HomeMode>,
+            inherited: Single<&InheritedVisibility, With<SealedCase>>,
+            mut samples: ResMut<Samples>,
+        ) {
+            samples
+                .0
+                .push((*mode, inherited.get(), drawn.bounds().is_some()));
+        }
+        // Preview suppresses Input. Only the real input set may record the return frame.
+        app.add_systems(
+            Update,
+            (
+                sample
+                    .before(HomeSystems::Input)
+                    .run_if(crate::home::previewing),
+                sample.in_set(HomeSystems::Input),
+            ),
+        );
+        tap(&mut app, KeyCode::F3);
+        key(&mut app, KeyCode::F3, ButtonState::Pressed);
+        app.update();
+        assert_eq!(
+            app.world().resource::<Samples>().0,
+            [
+                (HomeMode::Preview, true, false),
+                (HomeMode::Preview, false, false),
+                (HomeMode::Live, false, true),
+            ]
+        );
     }
 
     fn ring_visibility(app: &mut App) -> Visibility {

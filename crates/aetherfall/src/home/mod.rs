@@ -192,11 +192,12 @@ pub(crate) fn first_dawn_pending(mode: HomeMode, game: Option<&HomeGame>) -> boo
 }
 
 fn can_step(
+    city: CityWait,
     covers: Query<(), With<crate::scene::HomeCover>>,
     mode: Res<HomeMode>,
     game: Option<Res<HomeGame>>,
 ) -> bool {
-    covers.is_empty() || first_dawn_pending(*mode, game.as_deref())
+    (covers.is_empty() && !city.awaited()) || first_dawn_pending(*mode, game.as_deref())
 }
 
 /// Whether F3 shows Rock City over the live Month.
@@ -262,13 +263,13 @@ pub fn add_home(app: &mut App, flags: &Flags) {
         .configure_sets(
             Update,
             HomeSystems::Input
-                .run_if(not(previewing))
-                // A click on the town does nothing while the new city shows (F3's preview already
-                // behaves so).
-                .run_if(not(art::city::shows))
+                .run_if(art::city::can_interact)
                 .run_if(not(any_with_component::<crate::scene::HomeCover>)),
         );
     if flags.agent_playtest {
+        if flags.new_city && mode == HomeMode::Live {
+            input::add_city_walk(app, art::city::shows);
+        }
         app.add_systems(
             Update,
             agent_quit_outside_match.run_if(

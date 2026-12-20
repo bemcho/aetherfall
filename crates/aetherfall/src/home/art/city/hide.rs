@@ -11,9 +11,75 @@
 //! invisible old label would be dropped. So while the new city shows, each old label's anchor is
 //! put aside in [`StashedAnchor`] and put back, with the value it had, when the city goes.
 
-use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
+use bevy::{
+    camera::visibility::VisibilitySystems, ecs::system::SystemParam, prelude::*, ui::UiSystems,
+};
+use gt_settings::{Dialog, SettingsSystems, settings_closed};
 
-use crate::widgets::WorldAnchor;
+use crate::{
+    AppState,
+    home::{
+        HomeSystems,
+        library::LibraryMarker,
+        scene::{LampPlate, PlaceLabel, PlotOutline, TallyName, TallyWallLine, VaultCard},
+        views::{HallLabel, ShelfLabel, ShelfProp},
+    },
+    pause::pause_closed,
+    widgets::WorldAnchor,
+};
+
+/// Live Home and its F3 view use the actual Table labels, including changing hall and
+/// lamp text. Keep the preview's L shortcut without spawning a second set of names.
+#[derive(Resource)]
+struct LiveNames(bool);
+
+pub(super) fn add_live_names(app: &mut App) {
+    app.insert_resource(LiveNames(true)).add_systems(
+        PreUpdate,
+        toggle_names
+            .run_if(super::shows)
+            .run_if(pause_closed)
+            .run_if(settings_closed())
+            .run_if(not(any_with_component::<Dialog>))
+            .after(SettingsSystems::Actions)
+            .run_if(in_state(AppState::Home)),
+    );
+}
+
+fn toggle_names(keys: Res<ButtonInput<KeyCode>>, mut names: ResMut<LiveNames>) {
+    if keys.just_pressed(KeyCode::KeyL) {
+        names.0 = !names.0;
+        info!("City names: {}", if names.0 { "Shown" } else { "Hidden" });
+    }
+}
+
+type TableLabel = Or<(
+    With<PlaceLabel>,
+    With<HallLabel>,
+    With<LampPlate>,
+    With<LibraryMarker>,
+    With<TallyName>,
+    With<TallyWallLine>,
+    With<VaultCard>,
+    With<ShelfLabel>,
+)>;
+
+type PlotOrShelfProp = Or<(With<PlotOutline>, With<ShelfProp>)>;
+
+#[derive(SystemParam)]
+struct LiveOverlays<'w, 's> {
+    names: Option<Res<'w, LiveNames>>,
+    labels: Query<'w, 's, (), TableLabel>,
+    plots: Query<'w, 's, (), PlotOrShelfProp>,
+}
+
+impl LiveOverlays<'_, '_> {
+    fn keeps(&self, entity: Entity) -> bool {
+        self.names.as_ref().is_some_and(|names| {
+            self.plots.contains(entity) || (names.0 && self.labels.contains(entity))
+        })
+    }
+}
 
 /// Part of the old base: the slab, the places, the labels, the rings, the steam, the people.
 /// Put it where the thing is spawned.
@@ -35,12 +101,15 @@ pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Ma
         .add_systems(
             Update,
             (
-                // Update ends before PostUpdate's `project_anchors`, which must not see them.
-                take_anchors_out_of_the_layout.run_if(new_city_shows.clone()),
                 give_back_anchors
-                    .run_if(not(new_city_shows.clone()))
+                    .run_if(not(new_city_shows.clone()).or_else(names_restored))
                     .run_if(any_with_component::<StashedAnchor>),
-            ),
+                // Catch labels created this frame before PostUpdate projects them.
+                take_anchors_out_of_the_layout.run_if(new_city_shows.clone()),
+            )
+                .chain()
+                .after(super::CityUpdate)
+                .after(HomeSystems::Sync),
         )
         .add_systems(
             PostUpdate,
@@ -52,11 +121,19 @@ pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Ma
         );
 }
 
+fn names_restored(names: Option<Res<LiveNames>>) -> bool {
+    names.is_some_and(|names| names.is_changed() && names.0)
+}
+
 fn take_anchors_out_of_the_layout(
+    overlays: LiveOverlays,
     mut commands: Commands,
     labels: Query<(Entity, &WorldAnchor), With<OldCity>>,
 ) {
     for (label, anchor) in &labels {
+        if overlays.keeps(label) {
+            continue;
+        }
         commands
             .entity(label)
             .remove::<WorldAnchor>()
@@ -87,9 +164,13 @@ fn give_back_visibility(
 type NotHiddenYet = (With<OldCity>, Without<HiddenByNewCity>);
 
 /// A thing already hidden for its own reasons is left alone, and comes back as it was.
-fn hide_old_city(mut commands: Commands, mut old: Query<(Entity, &mut Visibility), NotHiddenYet>) {
+fn hide_old_city(
+    mut commands: Commands,
+    overlays: LiveOverlays,
+    mut old: Query<(Entity, &mut Visibility), NotHiddenYet>,
+) {
     for (entity, mut visibility) in &mut old {
-        if *visibility != Visibility::Hidden {
+        if *visibility != Visibility::Hidden && !overlays.keeps(entity) {
             commands
                 .entity(entity)
                 .insert(HiddenByNewCity { had: *visibility });
