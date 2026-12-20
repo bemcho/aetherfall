@@ -46,7 +46,7 @@ visit() {
     : > "$out/.capture-start"
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
         -S 1280x720 -T 600 -F 0 -r 'Home shown after' -i "$steps" \
-        -- "${walk_still_flags[@]}" --home --continue --home-save "$save" "$@"
+        -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" --home --continue --home-save "$save" "$@"
 }
 
 live='waitlog:Home\sview:\slive\sHome\sat\stick\s1800\shash\s[0-9a-f]{16}$:60'
