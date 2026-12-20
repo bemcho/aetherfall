@@ -18,7 +18,6 @@ use super::{
     HomeMode,
     art::glow::{GlowInsert, TableLight, UpdateGlow},
     light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
-    scene::WindowBox,
 };
 
 const MODIFIERS: [KeyCode; 8] = [
@@ -266,7 +265,7 @@ fn cycle_light(
     mut cameras: PreviewCameras,
     mut suns: PreviewSuns,
     mut table_light: ResMut<TableLight>,
-    mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
+    mut inserts: Query<&mut Visibility, With<GlowInsert>>,
 ) {
     // A modifier released this frame may have been held when F4 was pressed.
     // F9 can enter Home before PostUpdate, so it takes precedence over F4.
@@ -367,7 +366,7 @@ pub(super) fn show_the_original_look(
     mut cameras: PreviewCameras,
     mut suns: PreviewSuns,
     mut table_light: ResMut<TableLight>,
-    mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
+    mut inserts: Query<&mut Visibility, With<GlowInsert>>,
 ) {
     let (
         Ok((camera_entity, mut camera, _, mut look, _)),

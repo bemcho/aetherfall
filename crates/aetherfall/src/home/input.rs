@@ -784,9 +784,7 @@ mod tests {
             live_home_app,
             pick::{ray_toward, straight_down},
             reach_tick,
-            scene::{
-                CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_bounds, case_point,
-            },
+            scene::{CaseSpot, HallView, PlotOutline, SELECTED_HALL, case_bounds, case_point},
             tree_wall::TreeCard,
             ui_toggle::fixtures::{Showing, put_away, showing},
             views::{ShelfLabel, ShelfProp},
@@ -1281,16 +1279,24 @@ mod tests {
         boxes.single(world).expect("one drag box").display
     }
 
-    fn hall_colours(app: &mut App) -> Vec<(BenchId, Color)> {
+    fn visible_hall_outlines(app: &mut App) -> Vec<BenchId> {
         let world = app.world_mut();
-        let mut halls = world.query::<(&HallView, &MeshMaterial3d<StandardMaterial>)>();
+        let mut halls = world.query::<(&HallView, &Children)>();
         let materials = world.resource::<Assets<StandardMaterial>>();
-        let mut colours: Vec<_> = halls
-            .iter(world)
-            .map(|(hall, material)| (hall.0, materials.get(&material.0).unwrap().base_color))
-            .collect();
-        colours.sort_by_key(|(bench, _)| *bench);
-        colours
+        let mut visible = Vec::new();
+        for (hall, children) in halls.iter(world) {
+            assert_eq!(children.len(), 4);
+            for &child in children {
+                let bar = world.entity(child);
+                assert!(bar.contains::<Mesh3d>());
+                let handle = bar.get::<MeshMaterial3d<StandardMaterial>>().unwrap();
+                assert_eq!(materials.get(&handle.0).unwrap().base_color, SELECTED_HALL);
+                if bar.get::<InheritedVisibility>().unwrap().get() {
+                    visible.push(hall.0);
+                }
+            }
+        }
+        visible
     }
 
     #[test]
@@ -1447,15 +1453,28 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_hall_wears_the_squads_selection_colour() {
-        let scratch = Scratch::new("home-hall-colour");
-        let (mut app, window) = viewed_live_home(&scratch);
-        let hall = hall_screen_point(&mut app, 1);
-        left_drag(&mut app, window, hall, hall);
+    fn real_hall_clicks_move_the_visible_outline_without_place_meshes() {
+        let scratch = Scratch::new("home-hall-outline");
+        let (mut app, window) =
+            begun_live_home(&scratch, crate::home::tests::add_headless_visibility);
+        let world = app.world_mut();
         assert_eq!(
-            hall_colours(&mut app),
-            [(BenchId(0), PLACE_GREY), (BenchId(1), SELECTED_HALL)]
+            world
+                .query_filtered::<&Mesh3d, With<crate::home::scene::PlaceView>>()
+                .iter(world)
+                .count(),
+            0
         );
+        assert!(visible_hall_outlines(&mut app).is_empty());
+        for bench in [1, 0] {
+            let hall = hall_screen_point(&mut app, bench);
+            left_drag(&mut app, window, hall, hall);
+            assert_eq!(selection(&app).benches, [BenchId(bench)]);
+            assert_eq!(visible_hall_outlines(&mut app), [BenchId(bench); 4]);
+        }
+        let gap = screen_point(&mut app, [45, 270]);
+        left_drag(&mut app, window, gap, gap);
+        assert!(visible_hall_outlines(&mut app).is_empty());
     }
 
     #[test]

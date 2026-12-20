@@ -210,7 +210,7 @@ fn previewing(mode: Option<Res<HomeMode>>) -> bool {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
+/// Registers the Table scene, the sealed case, the hall labels, the Trial kite, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
 /// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
 /// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,

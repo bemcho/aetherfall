@@ -123,7 +123,7 @@ enum KitRequest {
 }
 
 impl KitLifecycle {
-    /// Begin a fresh request while keeping the grey fallback active.
+    /// Begin a fresh request while keeping the place anchor intact.
     pub fn enter(&mut self) -> KitLoadToken {
         self.generation = self
             .generation
@@ -279,7 +279,7 @@ mod tests {
             pilot::PilotKit,
         },
         layout::{Place, builtin_table},
-        scene::{PLACE_GREY, PlaceView},
+        scene::PlaceView,
     };
 
     const LFS_POINTER: &str = concat!(
@@ -534,19 +534,17 @@ mod tests {
             );
         }
 
-        assert_hydrated_pilot_reentry(&pilot, &kit, app.world_mut(), &mut materials);
+        assert_hydrated_pilot_reentry(&pilot, &kit, app.world(), &materials);
     }
 
     fn assert_hydrated_pilot_reentry(
         pilot: &PilotKit,
         kit: &TableKit,
-        assets: &mut World,
-        materials: &mut Assets<StandardMaterial>,
+        assets: &World,
+        materials: &Assets<StandardMaterial>,
     ) {
         let table = builtin_table();
         let art = parse_table_art(TABLE_ART_RON, &table).unwrap();
-        let cube = assets.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
-        let grey = materials.add(PLACE_GREY);
         let scenes = assets.resource::<Assets<WorldAsset>>();
         let mut world = World::new();
         let mut visit = || {
@@ -554,8 +552,7 @@ mod tests {
             let place = world
                 .spawn((
                     PlaceView(Place::WeighHouse),
-                    Mesh3d(cube.clone()),
-                    MeshMaterial3d(grey.clone()),
+                    Transform::IDENTITY,
                     ChildOf(root),
                 ))
                 .id();

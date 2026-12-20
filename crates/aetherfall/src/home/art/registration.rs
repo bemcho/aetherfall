@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     AppState,
-    home::{HomeScene, driver::HomeLook, layout::TableLayout, scene::TableDeck},
+    home::{HomeScene, driver::HomeLook, layout::TableLayout, scene::TableGeometry},
 };
 
 const ART_PATH: &str = "home/table_art.ron";
@@ -65,7 +65,7 @@ fn load_art(data_dir: Option<&Path>, table: &TableLayout) -> Result<Option<Table
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            warn!("{} is missing; keeping grey Table geometry", path.display());
+            warn!("{} is missing; keeping Table anchors", path.display());
             return Ok(None);
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -75,20 +75,17 @@ fn load_art(data_dir: Option<&Path>, table: &TableLayout) -> Result<Option<Table
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+type TableRootFilter = (With<TableGeometry>, With<HomeScene>, Without<ChildOf>);
+
 fn preload_kit(
     mut registration: ResMut<TableArtRegistration>,
-    decks: Query<&ChildOf, With<TableDeck>>,
-    roots: Query<(), (With<HomeScene>, Without<ChildOf>)>,
+    roots: Query<Entity, TableRootFilter>,
     server: Option<Res<AssetServer>>,
     scenes: Option<Res<Assets<WorldAsset>>>,
     images: Option<Res<Assets<Image>>>,
     support: Option<Res<CompressedImageFormatSupport>>,
 ) {
-    let root = decks
-        .single()
-        .ok()
-        .map(ChildOf::parent)
-        .filter(|&root| roots.contains(root));
+    let root = roots.single().ok();
     if registration.live.map(|(root, _)| root) != root {
         registration.leave();
     }
@@ -115,7 +112,7 @@ fn preload_kit(
         // Consume readiness once per root. The visible pilot is wired after baseline capture.
         if let KitLifecycleAction::Diagnose(paths) = registration.lifecycle.observe(token, status) {
             warn!(
-                "Table kit failed to load; keeping grey Table geometry: {}",
+                "Table kit failed to load; keeping Table anchors: {}",
                 paths.join(", ")
             );
         }
@@ -160,8 +157,7 @@ mod tests {
         app.insert_resource(build_look(&args::parse(&[]).unwrap()).unwrap());
         add(&mut app, None);
 
-        let root = app.world_mut().spawn(HomeScene).id();
-        app.world_mut().spawn((ChildOf(root), TableDeck));
+        app.world_mut().spawn((HomeScene, TableGeometry));
         app.update();
 
         let registration = registration(&app);
@@ -224,7 +220,7 @@ mod tests {
 
         enter(&mut app, AppState::Home);
         let (first_root, first_token) = registration(&app).live.unwrap();
-        let (geometry, _, first_pose) = grey_weigh_house(&mut app);
+        let (geometry, _, first_pose) = weigh_house_anchor(&mut app);
         assert_eq!(geometry, first_root);
         let scene_id = registration(&app).kit.as_ref().unwrap().models["hall_bay"]
             .medium
@@ -258,13 +254,13 @@ mod tests {
             loading.lifecycle.observe(first_token, KitStatus::Ready),
             KitLifecycleAction::IgnoreStale,
         );
-        let (geometry, _, second_pose) = grey_weigh_house(&mut app);
+        let (geometry, _, second_pose) = weigh_house_anchor(&mut app);
         assert_eq!(geometry, second_root);
         assert_eq!(second_pose, first_pose);
     }
 
     #[test]
-    fn home_without_bc_keeps_the_grey_weigh_house_without_starting_the_kit() {
+    fn home_without_bc_keeps_the_weigh_house_anchor_without_starting_the_kit() {
         let scratch = Scratch::new("table-kit-no-bc");
         copy_home_override(&scratch);
         fs::write(scratch.0.join(ART_PATH), TABLE_ART_RON).unwrap();
@@ -420,28 +416,23 @@ mod tests {
 
     fn assert_non_bc_fallback(app: &mut App) -> (Entity, Entity) {
         assert_no_kit_request(app);
-        let (root, house, pose) = grey_weigh_house(app);
+        let (root, house, pose) = weigh_house_anchor(app);
         assert_eq!(
             pose,
             Transform::from_xyz(40.0, 1_620.0, -60.0).with_scale(Vec3::new(120.0, 40.0, 80.0)),
         );
 
         let world = app.world();
-        let mesh = world.get::<Mesh3d>(house).unwrap();
-        assert!(world.resource::<Assets<Mesh>>().get(&mesh.0).is_some());
-        let material = world
-            .get::<MeshMaterial3d<StandardMaterial>>(house)
-            .unwrap();
-        let material = world
-            .resource::<Assets<StandardMaterial>>()
-            .get(&material.0)
-            .unwrap();
-        assert_eq!(material.base_color, Color::srgb(0.54, 0.54, 0.54));
-        assert!(material.base_color_texture.is_none());
+        assert!(world.get::<Mesh3d>(house).is_none());
+        assert!(
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(house)
+                .is_none()
+        );
         (root, house)
     }
 
-    fn grey_weigh_house(app: &mut App) -> (Entity, Entity, Transform) {
+    fn weigh_house_anchor(app: &mut App) -> (Entity, Entity, Transform) {
         let world = app.world_mut();
         assert!(
             world
@@ -450,8 +441,10 @@ mod tests {
                 .count()
                 > 1
         );
-        let mut deck = world.query_filtered::<&ChildOf, With<TableDeck>>();
-        let root = deck.single(world).unwrap().parent();
+        let root = world
+            .query_filtered::<Entity, With<TableGeometry>>()
+            .single(world)
+            .unwrap();
         assert!(world.get::<HomeScene>(root).is_some());
         assert!(world.get::<ChildOf>(root).is_none());
         let mut places = world.query::<(Entity, &PlaceView)>();
