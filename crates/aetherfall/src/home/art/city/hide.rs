@@ -14,12 +14,11 @@
 use bevy::{
     camera::visibility::VisibilitySystems, ecs::system::SystemParam, prelude::*, ui::UiSystems,
 };
-use gt_settings::{Dialog, SettingsSystems, settings_closed};
 
+use super::names::{self, NameLabels};
 use crate::{
-    AppState,
     home::{
-        HomeSystems,
+        HomeMode, HomeSystems,
         library::LibraryMarker,
         scene::{
             LampPlate, PlaceLabel, PlotOutline, SilhouetteLabel, SilhouetteView, TallyName,
@@ -27,33 +26,13 @@ use crate::{
         },
         views::{HallLabel, ShelfLabel, ShelfProp},
     },
-    pause::pause_closed,
     widgets::WorldAnchor,
 };
 
-/// Live Home and its F3 view use the actual Table labels, including changing hall and
-/// lamp text. Keep the preview's L shortcut without spawning a second set of names.
-#[derive(Resource)]
-struct LiveNames(bool);
-
+/// F3 changes the view without rebuilding the app. Register the preview names
+/// even on a live launch and share one L preference across both views.
 pub(super) fn add_live_names(app: &mut App) {
-    app.insert_resource(LiveNames(true)).add_systems(
-        PreUpdate,
-        toggle_names
-            .run_if(super::shows)
-            .run_if(pause_closed)
-            .run_if(settings_closed())
-            .run_if(not(any_with_component::<Dialog>))
-            .after(SettingsSystems::Actions)
-            .run_if(in_state(AppState::Home)),
-    );
-}
-
-fn toggle_names(keys: Res<ButtonInput<KeyCode>>, mut names: ResMut<LiveNames>) {
-    if keys.just_pressed(KeyCode::KeyL) {
-        names.0 = !names.0;
-        info!("City names: {}", if names.0 { "Shown" } else { "Hidden" });
-    }
+    names::add(app);
 }
 
 type TableLabel = Or<(
@@ -71,16 +50,24 @@ type PlotOrShelfProp = Or<(With<PlotOutline>, With<ShelfProp>)>;
 
 #[derive(SystemParam)]
 struct LiveOverlays<'w, 's> {
-    names: Option<Res<'w, LiveNames>>,
+    mode: Option<Res<'w, HomeMode>>,
+    names: Option<Res<'w, NameLabels>>,
     labels: Query<'w, 's, (), TableLabel>,
     plots: Query<'w, 's, (), PlotOrShelfProp>,
 }
 
 impl LiveOverlays<'_, '_> {
     fn keeps(&self, entity: Entity) -> bool {
-        self.names.as_ref().is_some_and(|names| {
-            self.plots.contains(entity) || (names.0 && self.labels.contains(entity))
-        })
+        // F3 leaves the live Month's plot outlines and shelf props in place.
+        if self.plots.contains(entity) {
+            return matches!(
+                self.mode.as_deref(),
+                Some(HomeMode::Live | HomeMode::Preview)
+            );
+        }
+        self.mode.as_deref() == Some(&HomeMode::Live)
+            && self.names.as_deref() == Some(&NameLabels::Shown)
+            && self.labels.contains(entity)
     }
 }
 
@@ -138,8 +125,14 @@ pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Ma
         );
 }
 
-fn names_restored(names: Option<Res<LiveNames>>) -> bool {
-    names.is_some_and(|names| names.is_changed() && names.0)
+// Returning from F3 must restore the interactive anchors even without an L press.
+fn names_restored(mode: Option<Res<HomeMode>>, names: Option<Res<NameLabels>>) -> bool {
+    let (Some(mode), Some(names)) = (mode, names) else {
+        return false;
+    };
+    *mode == HomeMode::Live
+        && *names == NameLabels::Shown
+        && (mode.is_changed() || names.is_changed())
 }
 
 fn take_anchors_out_of_the_layout(

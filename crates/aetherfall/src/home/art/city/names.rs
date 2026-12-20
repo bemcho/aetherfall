@@ -13,11 +13,11 @@
 //! base's labels take no label space meanwhile (`hide.rs` takes their anchors away). The clearances
 //! in the data file were worked out against that frame, see its header.
 //!
-//! The names exist only while they show: the new city shows and the choice is `Shown`. Hiding them
+//! The names exist only in a visible preview with the choice `Shown`. Hiding them
 //! takes their entities away and showing them spawns the labels anew, so there is nothing to hide
 //! after the Table labels' `project_anchors` set their visibility, no flash, and a hidden name
 //! takes no label space from the others. A new label stays hidden until its first layout. The choice
-//! lives in a resource, so it holds across F3 and the F9 trip, which despawn the labels with Home.
+//! lives in a resource shared with the interactive Live labels across F3 and the F9 trip.
 
 use std::fmt;
 
@@ -38,7 +38,7 @@ const NAMES_RON: &str = include_str!("../../../../../../data/home/city_names.ron
 
 /// What the last L press asked for.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum NameLabels {
+pub(super) enum NameLabels {
     #[default]
     Shown,
     Hidden,
@@ -194,10 +194,9 @@ pub(super) fn add(app: &mut App) {
         .insert_resource(NameRows::builtin())
         .add_systems(
             PreUpdate,
-            // Like F2: ignored while a dialog, the Pause menu or Settings is open. And, since the
-            // old labels stay as they are, ignored while the new city does not show.
+            // L controls whichever set of labels is currently in use.
             toggle_on_l
-                .run_if(preview_shows)
+                .run_if(shows)
                 .run_if(pause_closed)
                 .run_if(settings_closed())
                 .run_if(not(any_with_component::<Dialog>))
@@ -214,22 +213,18 @@ pub(super) fn add(app: &mut App) {
                     .run_if(not(names_wanted))
                     .run_if(any_with_component::<CityName>),
             )
+                .after(super::CityUpdate)
                 .run_if(in_state(AppState::Home)),
         );
 }
 
-// Live Home keeps the interactive labels managed by hide::add_live_names.
-fn preview_shows(city: Option<Res<NewCity>>, mode: Option<Res<HomeMode>>) -> bool {
-    mode.as_deref() != Some(&HomeMode::Live) && shows(city, mode)
-}
-
-/// The new city shows and the player has not hidden the names.
+/// Live Home keeps its interactive labels. Both previews use the authored clearances.
 fn names_wanted(
     choice: Res<NameLabels>,
     city: Option<Res<NewCity>>,
     mode: Option<Res<HomeMode>>,
 ) -> bool {
-    *choice == NameLabels::Shown && preview_shows(city, mode)
+    *choice == NameLabels::Shown && mode.as_deref() != Some(&HomeMode::Live) && shows(city, mode)
 }
 
 fn toggle_on_l(keys: Res<ButtonInput<KeyCode>>, mut choice: ResMut<NameLabels>) {
@@ -278,23 +273,27 @@ mod tests {
     use std::collections::BTreeSet;
 
     use bevy::{ecs::change_detection::Tick, ui_widgets::Button};
+    use gt_gpu::PipelineBacklog;
     use gt_settings::OpenSettings;
+    use gt_stream::StreamedModels;
 
     use super::*;
     use crate::{
         home::{
-            LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
-            art::city::{Part, Phase, files::Bounds},
+            HomeHint, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
+            art::city::{Part, Phase, files::Bounds, hide::OldCity},
             layout::builtin_table,
+            library::LibraryMarker,
             live_home_app,
-            scene::PlaceLabel,
-            tests::{add_headless_visibility, run, settled, shut_gates},
+            scene::{PlaceLabel, SilhouetteLabel, SilhouetteView},
+            tests::{add_headless_visibility, run, set_camera_viewport, settled, shut_gates},
             text::HomeText,
         },
         pause::MatchPhase,
+        scene::HomeCover,
         tests::{Scratch, launch_app_with, tap},
         ui_feedback::Interactive,
-        widgets::WorldAnchor,
+        widgets::{WorldAnchor, WorldAnchorExclusion},
     };
 
     const ROOT_M: f32 = 1_600.0;
@@ -330,12 +329,12 @@ mod tests {
     /// The made-up city, without the module `leaving_out`, with the phase `Shown`.
     fn shown_city(leaving_out: &str) -> NewCity {
         let parts = MODULES
-            .iter()
+            .into_iter()
             .enumerate()
-            .filter(|(_, id)| **id != leaving_out)
+            .filter(|(_, id)| *id != leaving_out)
             .map(|(index, id)| Part {
-                id: (*id).to_owned(),
-                path: "",
+                id: id.to_owned(),
+                path: id,
                 translation: Vec3::ZERO,
                 bounds: made_up(index),
             })
@@ -565,6 +564,194 @@ mod tests {
 
     fn choice(app: &App) -> NameLabels {
         *app.world().resource::<NameLabels>()
+    }
+
+    // Install the city before add_game chooses which label systems to register.
+    // Use simple boxes at opening-view scale, in MODULES order. In particular
+    // the wall carries three stacked chips, with the lamp immediately below.
+    fn opening_app(scratch: &Scratch, mode: HomeMode) -> App {
+        let save = scratch.0.join("month.ron");
+        let flags: &[&str] = match mode {
+            HomeMode::Live => &[
+                "--home",
+                "--continue",
+                "--home-save",
+                save.to_str().unwrap(),
+            ],
+            HomeMode::RockCity => &["--rock-city"],
+            HomeMode::Preview => unreachable!("F3 starts in live Home"),
+        };
+        let mut app = launch_app_with(scratch, flags, |app| {
+            add_headless_visibility(app);
+            let mut city = shown_city("");
+            city.phase = Phase::Streaming;
+            let mut models = StreamedModels::new(1 << 30);
+            // East, top, south and half-depth, in metres.
+            let boxes = [
+                (10., 115., -110., 115.),
+                (270., 45., 75., 35.),
+                (-70., 65., 170., 22.),
+                (205., 45., -175., 40.),
+                (-140., 25., 280., 20.),
+                (-265., 30., 235., 20.),
+                (285., 35., 220., 20.),
+                (-35., 45., 245., 20.),
+                (420., 45., -240., 15.),
+            ];
+            for (part, (x, top, z, depth)) in city.parts.iter_mut().zip(boxes) {
+                part.bounds = Bounds {
+                    min: [x - 10., 0., z - depth],
+                    max: [x + 10., top, z + depth],
+                };
+                models.estimate(part.path, 1);
+                models.pin(part.path);
+                models.insert_resident(part.path, Handle::default());
+            }
+            app.insert_resource(city)
+                .insert_resource(models)
+                .insert_resource(PipelineBacklog::default());
+        });
+        run(&mut app, 20);
+        assert!(app.world_mut().run_system_cached(shows).unwrap());
+        let world = app.world_mut();
+        let covers: Vec<_> = world
+            .query_filtered::<Entity, With<HomeCover>>()
+            .iter(world)
+            .collect();
+        for cover in covers {
+            world.despawn(cover);
+        }
+        app
+    }
+
+    type PreviewChip = Or<(With<CityName>, With<SilhouetteLabel>)>;
+
+    // Supply the measurements missing without UI layout. Use the wider plot
+    // and widest building chip for their groups, then let project_anchors
+    // apply the real viewport, exclusion and overlap rules.
+    fn measure_chips(
+        mut chips: Query<(&Children, &mut ComputedNode), PreviewChip>,
+        words: Query<&Text>,
+    ) {
+        for (children, mut node) in &mut chips {
+            let text = &words.get(children[0]).unwrap().0;
+            let width = if text.starts_with("Plot ") {
+                58.0
+            } else {
+                116.0
+            };
+            node.unrounded_size = Vec2::new(width, 25.6);
+            node.inverse_scale_factor = 1.0;
+        }
+    }
+
+    #[test]
+    fn f3_and_dedicated_preview_project_all_thirteen_names_at_1280_by_720() {
+        for mode in [HomeMode::Live, HomeMode::RockCity] {
+            let scratch = Scratch::new("city-names-opening");
+            let mut app = opening_app(&scratch, mode);
+            if mode == HomeMode::Live {
+                tap(&mut app, KeyCode::F3);
+                assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Preview);
+            }
+            let world = app.world_mut();
+            set_camera_viewport(world, UVec2::new(1280, 720));
+            world.run_system_cached(measure_chips).unwrap();
+            let hint = world
+                .query_filtered::<Entity, (With<HomeHint>, With<WorldAnchorExclusion>)>()
+                .single(world)
+                .unwrap();
+            world.entity_mut(hint).insert((
+                ComputedNode {
+                    size: Vec2::new(290., 90.),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+                UiGlobalTransform::from_xy(160., 60.),
+            ));
+            app.update();
+            assert!(live_anchors(&mut app).is_empty());
+            assert_eq!(standing(&mut app), THIRTEEN);
+            assert_eq!(points_standing(&mut app).len(), THIRTEEN);
+            let world = app.world_mut();
+            let visible = world
+                .query_filtered::<&Visibility, With<CityName>>()
+                .iter(world)
+                .filter(|v| **v == Visibility::Inherited)
+                .count();
+            assert_eq!(visible, THIRTEEN, "launch mode {mode:?}");
+        }
+    }
+
+    fn live_anchors(app: &mut App) -> Vec<(Entity, Vec3)> {
+        let world = app.world_mut();
+        let mut anchors: Vec<_> = world
+            .query_filtered::<(Entity, &WorldAnchor), With<OldCity>>()
+            .iter(world)
+            .map(|(id, anchor)| (id, anchor.0))
+            .collect();
+        anchors.sort_by_key(|(id, _)| *id);
+        anchors
+    }
+
+    #[test]
+    fn mandatory_home_swaps_labels_on_f3_and_restores_live_interaction() {
+        let scratch = Scratch::new("city-names-swap");
+        let mut app = opening_app(&scratch, HomeMode::Live);
+        let world = app.world_mut();
+        let library = world
+            .query_filtered::<Entity, With<LibraryMarker>>()
+            .single(world)
+            .unwrap();
+        let original = live_anchors(&mut app);
+        assert!(original.iter().any(|(id, _)| *id == library));
+        assert_eq!(standing(&mut app), 0);
+
+        tap(&mut app, KeyCode::F3);
+        assert!(live_anchors(&mut app).is_empty());
+        assert_eq!(standing(&mut app), THIRTEEN);
+        assert_eq!(
+            app.world().get::<Pickable>(library),
+            Some(&Pickable::IGNORE)
+        );
+        for expected in [0, 6] {
+            tap(&mut app, KeyCode::F2);
+            let world = app.world_mut();
+            let blocks = world
+                .query_filtered::<&Visibility, With<SilhouetteView>>()
+                .iter(world)
+                .filter(|v| **v != Visibility::Hidden)
+                .count();
+            assert_eq!(blocks, expected);
+            assert_eq!(
+                world
+                    .query_filtered::<&WorldAnchor, With<SilhouetteLabel>>()
+                    .iter(world)
+                    .count(),
+                6
+            );
+            assert_eq!(standing(&mut app), THIRTEEN);
+        }
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(standing(&mut app), 0);
+        assert_eq!(live_anchors(&mut app), original);
+        assert_eq!(
+            app.world().get::<Pickable>(library),
+            Some(&Pickable::default())
+        );
+
+        tap(&mut app, KeyCode::KeyL);
+        tap(&mut app, KeyCode::F3);
+        assert!(live_anchors(&mut app).is_empty());
+        assert_eq!(standing(&mut app), 0);
+        tap(&mut app, KeyCode::KeyL);
+        assert_eq!(standing(&mut app), THIRTEEN);
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(standing(&mut app), 0);
+        tap(&mut app, KeyCode::F9);
+        run(&mut app, 20);
+        assert_eq!(standing(&mut app), THIRTEEN);
+        assert!(live_anchors(&mut app).is_empty());
     }
 
     #[test]
