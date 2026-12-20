@@ -408,7 +408,7 @@ mod tests {
         let east = [[3, -4], [3, 4]];
         let bridge = [[-3, 0], [3, 0]];
         let runs = [west, bridge, east];
-        let banks = grid(|[x, z]| Some(if x.abs() < 2 { 0.25 } else { 0.0 }));
+        let banks = grid(|[x, _]| Some(if x.abs() < 2 { 0.25 } else { 0.0 }));
         let streets = network(&banks, ORIGIN, &runs, 1.0).unwrap();
         assert_eq!(streets.lanes.len(), 5);
         let destinations = |s: &Streets| {
