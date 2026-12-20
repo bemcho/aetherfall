@@ -921,9 +921,22 @@ mod tests {
         app.world().resource::<HomeSelection>()
     }
 
+    fn prepare_walk(app: &mut App) {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        // A parallel query can run another app's shared pool work under this thread's
+        // subscriber. Keep every walk's emitters local, even when it captures no log.
+        app.edit_schedule(Update, |s| {
+            s.set_executor(SingleThreadedExecutor::new());
+        });
+        app.edit_schedule(PostUpdate, |s| {
+            s.set_executor(SingleThreadedExecutor::new());
+        });
+    }
+
     // Stand in for streamed art only. Use the real click, selection, HUD and camera systems.
     fn walk_app(scratch: &Scratch) -> (App, Entity) {
-        let (mut app, window) = begun_live_home(scratch, |_| {});
+        let (mut app, window) = begun_live_home(scratch, prepare_walk);
         assert!(!app.world().contains_resource::<Messages<CityFlight>>());
         add_city_walk(&mut app, || true);
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
@@ -953,19 +966,9 @@ mod tests {
     }
 
     fn walk_log(scratch: &Scratch, app: &mut App, run: impl FnOnce(&mut App)) -> Vec<String> {
-        use bevy::{
-            ecs::schedule::SingleThreadedExecutor,
-            log::tracing_subscriber::{self, util::SubscriberInitExt},
-        };
+        use bevy::log::tracing_subscriber::{self, util::SubscriberInitExt};
         use std::fs;
 
-        // Keep both logs on the thread with the test subscriber.
-        app.edit_schedule(Update, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
-        app.edit_schedule(PostUpdate, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
         let log = scratch.0.join("walk.log");
         let _subscriber = tracing_subscriber::registry().set_default();
         let _capture = tracing_subscriber::fmt()
@@ -1104,6 +1107,48 @@ mod tests {
     }
 
     #[test]
+    fn city_walk_preset_and_focus_regain_keep_separate_logs() {
+        // Rendezvous inside both captures before and after the inputs. Each thread
+        // owns one endpoint so a panic disconnects its peer instead of stranding it.
+        let (preset, focus) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let scratch = Scratch::new("city-walk-concurrent-preset");
+                let (mut app, _) = walk_app(&scratch);
+                let stops = walk_log(&scratch, &mut app, |app| {
+                    preset.send(()).unwrap();
+                    tap(app, KeyCode::BracketLeft);
+                    preset.send(()).unwrap();
+                });
+                assert_eq!(stops, ["arrived terrace_ne x=101 y=-210 distance=40"]);
+            });
+            scope.spawn(move || {
+                let scratch = Scratch::new("city-walk-concurrent-focus");
+                let (mut app, window) = walk_app(&scratch);
+                let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+                let stops = walk_log(&scratch, &mut app, |app| {
+                    let hall = hall_screen_point(app, 0);
+                    move_cursor(app, window, hall);
+                    queue_focus(app, window, false);
+                    app.update();
+                    focus.recv().unwrap();
+                    queue_focus(app, window, true);
+                    queue_button(app, window, ButtonState::Pressed);
+                    app.update();
+                    release_left(app);
+                    app.update();
+                    focus.recv().unwrap();
+                });
+                let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
+                assert_eq!(
+                    stops,
+                    ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
+                );
+            });
+        });
+    }
+
+    #[test]
     fn city_walk_keeps_a_fresh_press_after_an_interrupted_release_in_one_update() {
         let scratch = Scratch::new("city-walk-fresh-press");
         let (mut app, window) = walk_app(&scratch);
@@ -1207,7 +1252,7 @@ mod tests {
     #[test]
     fn city_walk_rejects_preview_art_on_the_fallback_table() {
         let scratch = Scratch::new("city-walk-fallback");
-        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        let (mut app, window) = begun_live_home(&scratch, prepare_walk);
         app.insert_resource(crate::home::NewCity::showing());
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
