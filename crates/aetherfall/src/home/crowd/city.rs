@@ -715,6 +715,59 @@ mod tests {
     }
 
     #[test]
+    fn bridge_bank_turns_reject_folded_files_even_on_flat_ground() {
+        // RC-13 eastbound points 4..8. Centre the grid on point 6 and
+        // double both short legs for the wider landing, preserving the turns.
+        let bank = [
+            [238.75, 190.875],
+            [238.75, 178.375],
+            [239.0, 176.0],
+            [242.0, 176.0],
+            [245.0, 178.0],
+        ];
+        let streets = square_grid(32, |_| Some(0.0));
+        let cases: &[(f32, f32, &[usize])] = &[
+            (1.0, 2.0, &[]),
+            (1.0, 2.5, &[6]),
+            (1.0, 3.0, &[5, 6]),
+            (2.0, 3.0, &[]),
+        ];
+        for &(scale, half, folded_legs) in cases {
+            let mut path = bank.map(|[x, z]| [(x - 239.0) * scale, (z - 176.0) * scale]);
+            for eastbound in [true, false] {
+                if !eastbound {
+                    path.reverse();
+                }
+                let route = Route::through(path.to_vec());
+                for right in [half, -half] {
+                    // The same physical file is on the left going west.
+                    let inside = (right > 0.0) == eastbound;
+                    for (i, leg) in route.reached_m.windows(2).enumerate() {
+                        let audit_leg = if eastbound { 4 + i } else { 7 - i };
+                        let (a, heading) = route.at(leg[0], right);
+                        let (b, _) = route.at(leg[1], right);
+                        let progress = (b[0] - a[0]) * heading[0] + (b[1] - a[1]) * heading[1];
+                        let folds = inside && folded_legs.contains(&audit_leg);
+                        assert!(
+                            if folds {
+                                progress < 0.0
+                            } else {
+                                progress > 0.0
+                            },
+                            "scale {scale}, eastbound {eastbound}, right {right}, leg {audit_leg}, progress {progress}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    safe_corridor(&streets, [-32; 2], &path, half),
+                    folded_legs.is_empty(),
+                    "scale {scale}, eastbound {eastbound}, half width {half}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_closed_loop_checks_the_mitre_at_its_first_point() {
         let path = [
             [-2.0, -2.0],
