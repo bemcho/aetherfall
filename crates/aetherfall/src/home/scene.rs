@@ -1487,13 +1487,6 @@ pub(super) fn outline_bars(foot: Vec3, [width, depth]: [f32; 2]) -> [Transform; 
     ]
 }
 
-pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
-    let hall = table.place_box(Place::BenchHall(bench));
-    let size = box_size(hall.size_m);
-    // Keep the steam source inside the roof and away from the centred label.
-    place_roof(table, hall) + Vec3::new(size.x * 0.35, 0.0, -size.z * 0.35)
-}
-
 /// The middle of the foot of `place`.
 fn place_foot(table: &TableLayout, place: &PlaceBox) -> Vec3 {
     map_point(place.centre_m, table.foot_alt_m(place))
@@ -1815,8 +1808,11 @@ mod tests {
             assert_eq!(plot_top(&raised, plot), plot_top(&flat, plot) + rise);
         }
         for bench in [BenchId(0), BenchId(1)] {
-            let steam = bench_roof_anchor(&flat, bench);
-            assert_eq!(bench_roof_anchor(&raised, bench), steam + rise);
+            let hall = Place::BenchHall(bench);
+            assert_eq!(
+                place_roof(&raised, raised.place_box(hall)),
+                place_roof(&flat, flat.place_box(hall)) + rise
+            );
         }
     }
 

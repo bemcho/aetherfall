@@ -60,10 +60,25 @@ fn count<T: Component>(world: &mut World) -> usize {
     world.query::<&T>().iter(world).count()
 }
 
+fn assert_no_legacy_effects(world: &mut World) {
+    // Steam cards and cloth were independent, shadowless OldCity meshes.
+    // Include hidden entities. Walker meshes live under their crowd root.
+    let mut effects = world.query_filtered::<Entity, (
+        With<super::OldCity>,
+        With<Mesh3d>,
+        With<bevy::light::NotShadowCaster>,
+        Without<ChildOf>,
+    )>();
+    assert_eq!(effects.iter(world).next(), None);
+}
+
 fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(scene(app), state);
     let world = app.world_mut();
     let home = state == AppState::Home;
+    if home {
+        assert_no_legacy_effects(world);
+    }
     assert_eq!(count::<Camera>(world), 1);
     assert_eq!(count::<Camera3d>(world), 1);
     assert_eq!(count::<DirectionalLight>(world), 1);
@@ -927,21 +942,26 @@ fn f3_shows_rock_city_over_a_month_that_stands_still_and_returns_to_it() {
 fn f3_then_battle_and_back_ends_on_live_home_with_the_same_month() {
     let scratch = Scratch::new("f3-battle");
     let mut app = live_home_app(&scratch, |_| {});
+    assert_no_legacy_effects(app.world_mut());
     set_home_tick(&mut app, 100);
     let before = month(&app);
 
     tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Preview);
+    assert_no_legacy_effects(app.world_mut());
     tap(&mut app, KeyCode::F9);
     assert_eq!(scene(&app), AppState::Match);
     tap(&mut app, KeyCode::F3);
     tap(&mut app, KeyCode::F9);
     assert_home_hint(&mut app, PREVIEW_TO_HOME);
     assert_eq!(lighting(&mut app), original_lighting());
+    assert_no_legacy_effects(app.world_mut());
     assert_eq!(month(&app), before);
 
     tap(&mut app, KeyCode::F3);
     assert_home_hint(&mut app, LIVE_TO_BATTLE);
     assert_eq!(mode(&app), HomeMode::Live);
+    assert_no_legacy_effects(app.world_mut());
     assert_eq!(month(&app), before);
 }
 

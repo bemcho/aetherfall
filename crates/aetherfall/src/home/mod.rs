@@ -54,7 +54,6 @@ pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_off
 mod scene;
 pub(crate) mod script;
 mod sounds;
-mod steam;
 pub mod text;
 mod views;
 
@@ -210,7 +209,7 @@ fn previewing(mode: Option<Res<HomeMode>>) -> bool {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Registers the Table scene, the sealed case, the hall labels, the Trial kite, the
+/// Registers the Table scene, the sealed case, the hall labels, Trial kite state, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
 /// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
 /// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
@@ -324,7 +323,6 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add(app);
     art::city::add_names(app);
     art::look::add(app);
-    steam::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
