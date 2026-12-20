@@ -9,15 +9,19 @@ type Run = [Cell; 2];
 const MAX_STEP_CM: u32 = 36;
 
 /// Check the union, including steps across box seams and diagonal neighbours at corners.
-/// The grid owns the north and west edges of each cell, so both floored limits count.
-fn supported(grid: &StreetGrid, boxes: &[Block]) -> bool {
+/// Use the same north-west corner as StreetGrid::new. Subtract it in f32 before
+/// flooring either limit, since the subtraction can round onto the next cell.
+fn supported(grid: &StreetGrid, north_west_m: Cell, boxes: &[Block]) -> bool {
+    let origin = map_point(north_west_m);
+    let cell = |p: Point| [0, 1].map(|i| (p[i] - origin[i]).floor() as i32);
     let mut heights = BTreeMap::new();
     for block in boxes {
-        let [west, north] = block.min.map(|m| m.floor() as i32);
-        let [east, south] = block.max.map(|m| m.floor() as i32);
+        let [west, north] = cell(block.min);
+        let [east, south] = cell(block.max);
         for z in north..=south {
             for x in west..=east {
-                let Some(m) = grid.street_height_m(map_point([x, z])) else {
+                let at = [origin[0] + x as f32, origin[1] + z as f32];
+                let Some(m) = grid.street_height_m(at) else {
                     return false;
                 };
                 // The export is signed centimetres. Recover them before subtracting.
@@ -49,7 +53,13 @@ fn envelope(a: Point, b: Point, right_a: Point, right_b: Point, half_width_m: f3
 
 /// Check a complete path, including the closing turn of a hall loop. A width of
 /// zero checks the track of a single walker. Straight ends have no extra cap.
-pub(super) fn safe_corridor(grid: &StreetGrid, path: &[Point], half_width_m: f32) -> bool {
+/// Pass the north-west corner used to construct the grid.
+pub(super) fn safe_corridor(
+    grid: &StreetGrid,
+    north_west_m: Cell,
+    path: &[Point],
+    half_width_m: f32,
+) -> bool {
     if path.len() < 2
         || !half_width_m.is_finite()
         || half_width_m < 0.0
@@ -103,14 +113,16 @@ pub(super) fn safe_corridor(grid: &StreetGrid, path: &[Point], half_width_m: f32
             }
         }
     }
-    supported(grid, &boxes)
+    supported(grid, north_west_m, &boxes)
 }
 
 /// Return canonical east/south edges with common endpoints at crosses and tees.
 /// Reject the whole candidate on an unsafe join, so equal endpoints can never
 /// silently connect two streets whose turn is unsupported.
+/// Pass the north-west corner used to construct the grid.
 pub(super) fn split_crossings(
     grid: &StreetGrid,
+    north_west_m: Cell,
     runs: &[Run],
     half_width_m: f32,
 ) -> Option<Vec<Run>> {
@@ -153,7 +165,7 @@ pub(super) fn split_crossings(
     for &corner in &turns {
         boxes.push(Block::strip(&[map_point(corner); 2], half_width_m));
     }
-    if !supported(grid, &boxes) {
+    if !supported(grid, north_west_m, &boxes) {
         return None;
     }
     let mut edges = Vec::new();
@@ -179,14 +191,16 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
+    const ORIGIN: Cell = [-5, -5];
+
     fn grid(mut height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
         let mut cells = Vec::new();
-        for z in -5..=5 {
-            for x in -5..=5 {
+        for z in ORIGIN[1]..=5 {
+            for x in ORIGIN[0]..=5 {
                 cells.push(height([x, z]));
             }
         }
-        StreetGrid::new([-5, -5], 11, &cells).unwrap()
+        StreetGrid::new(ORIGIN, 11, &cells).unwrap()
     }
 
     const EAST: Run = [[-4, 0], [4, 0]];
@@ -197,13 +211,60 @@ mod tests {
         let path = EAST.map(map_point);
         for gap in [[-4, -2], [-2, 1], [1, 0], [3, -1], [4, 2]] {
             let streets = grid(|p| (p != gap).then_some(0.0));
-            assert!(!safe_corridor(&streets, &path, 2.0), "{gap:?}");
-            assert_eq!(split_crossings(&streets, &[EAST], 2.0), None);
+            assert!(!safe_corridor(&streets, ORIGIN, &path, 2.0), "{gap:?}");
+            assert_eq!(split_crossings(&streets, ORIGIN, &[EAST], 2.0), None);
         }
         let streets = grid(|p| (p != [-1, -2]).then_some(0.0));
-        assert!(safe_corridor(&streets, &path, 1.0));
-        assert!(!safe_corridor(&streets, &path, 1.1));
-        assert!(!safe_corridor(&streets, &[[0.0, 0.0], [6.0, 0.0]], 1.0));
+        assert!(safe_corridor(&streets, ORIGIN, &path, 1.0));
+        assert!(!safe_corridor(&streets, ORIGIN, &path, 1.1));
+        assert!(!safe_corridor(
+            &streets,
+            ORIGIN,
+            &[[0.0, 0.0], [6.0, 0.0]],
+            1.0
+        ));
+    }
+
+    #[test]
+    fn fractional_edges_follow_street_grid_rounding_on_both_axes() {
+        let centre = 0.999_999_76_f32;
+        let half = 3.0;
+        for (run, gap, before) in [(EAST, [0, 4], [0, -1]), (SOUTH, [4, 0], [-1, 0])] {
+            let point = |along, across| {
+                if run == EAST {
+                    [along, across]
+                } else {
+                    [across, along]
+                }
+            };
+            let path = |at| [point(-4.0, at), point(4.0, at)];
+            let streets = grid(|p| (p != gap).then_some(0.0));
+            // The outer file is just short of 4 m, but 9 m from the grid origin in f32.
+            let edge = centre + half;
+            assert!(edge < 4.0);
+            assert_eq!(streets.street_height_m(point(0.0, edge)), None);
+            assert!(!safe_corridor(&streets, ORIGIN, &path(centre), half));
+            assert_eq!(split_crossings(&streets, ORIGIN, &[run], edge), None);
+
+            // Moving inwards keeps the outer file in the preceding cell.
+            let inside = 0.999_999;
+            assert_eq!(
+                streets.street_height_m(point(0.0, inside + half)),
+                Some(0.0)
+            );
+            assert!(safe_corridor(&streets, ORIGIN, &path(inside), half));
+            assert!(split_crossings(&streets, ORIGIN, &[run], inside + half).is_some());
+            for (height, safe) in [(0.36, true), (0.37, false)] {
+                let raised = grid(|p| Some(if p == gap { height } else { 0.0 }));
+                assert_eq!(safe_corridor(&raised, ORIGIN, &path(centre), half), safe);
+            }
+
+            // The lower limit can also round up, leaving the preceding cell untouched.
+            let streets = grid(|p| (p != before).then_some(0.0));
+            assert_eq!(streets.street_height_m(point(0.0, centre - 1.0)), Some(0.0));
+            assert!(safe_corridor(&streets, ORIGIN, &path(centre), 1.0));
+            assert!(!safe_corridor(&streets, ORIGIN, &path(inside), 1.0));
+        }
     }
 
     #[test]
@@ -212,9 +273,15 @@ mod tests {
             for (height, safe) in [(8.36, true), (8.37, false)] {
                 let streets = grid(|p| Some(if p[axis] < 1 { 8.0 } else { height }));
                 for run in [EAST, [EAST[1], EAST[0]]] {
-                    assert_eq!(safe_corridor(&streets, &run.map(map_point), 1.0), safe);
+                    assert_eq!(
+                        safe_corridor(&streets, ORIGIN, &run.map(map_point), 1.0),
+                        safe
+                    );
                 }
-                assert_eq!(split_crossings(&streets, &[EAST], 1.0).is_some(), safe);
+                assert_eq!(
+                    split_crossings(&streets, ORIGIN, &[EAST], 1.0).is_some(),
+                    safe
+                );
             }
         }
     }
@@ -223,13 +290,13 @@ mod tests {
     fn a_spur_must_clear_the_wall_between_street_and_hall() {
         let streets = grid(|[x, z]| (x != 0 || z.abs() > 1).then_some(0.0));
         let [street, hall] = EAST.map(map_point);
-        assert!(!safe_corridor(&streets, &[street, hall], 1.0));
+        assert!(!safe_corridor(&streets, ORIGIN, &[street, hall], 1.0));
         let around = [[-3.0, 0.0], [-3.0, 3.0], [3.0, 3.0], [3.0, 0.0]];
-        assert!(safe_corridor(&streets, &around, 1.0));
-        assert!(!safe_corridor(&streets, &around, 2.0));
+        assert!(safe_corridor(&streets, ORIGIN, &around, 1.0));
+        assert!(!safe_corridor(&streets, ORIGIN, &around, 2.0));
         let diagonal = [[-4.0, -4.0], [4.0, 4.0]];
-        assert!(!safe_corridor(&streets, &diagonal, 1.0));
-        assert!(safe_corridor(&grid(|_| Some(0.0)), &diagonal, 1.0));
+        assert!(!safe_corridor(&streets, ORIGIN, &diagonal, 1.0));
+        assert!(safe_corridor(&grid(|_| Some(0.0)), ORIGIN, &diagonal, 1.0));
     }
 
     #[test]
@@ -240,18 +307,26 @@ mod tests {
         for corner in [None, Some(0.37)] {
             let streets = grid(|p| if p == [1, -1] { corner } else { Some(0.0) });
             for run in [west, south] {
-                assert!(safe_corridor(&streets, &run.map(map_point), 1.0));
+                assert!(safe_corridor(&streets, ORIGIN, &run.map(map_point), 1.0));
             }
-            assert!(!safe_corridor(&streets, &turn, 1.0));
-            assert_eq!(split_crossings(&streets, &[west, south], 1.0), None);
+            assert!(!safe_corridor(&streets, ORIGIN, &turn, 1.0));
+            assert_eq!(split_crossings(&streets, ORIGIN, &[west, south], 1.0), None);
         }
         let streets = grid(|_| Some(0.0));
-        assert!(safe_corridor(&streets, &turn, 1.0));
-        assert!(!safe_corridor(&streets, &[turn[0], turn[1], turn[0]], 1.0));
+        assert!(safe_corridor(&streets, ORIGIN, &turn, 1.0));
+        assert!(!safe_corridor(
+            &streets,
+            ORIGIN,
+            &[turn[0], turn[1], turn[0]],
+            1.0
+        ));
         let backtrack = [[0.0, 0.0], [3.0, 3.0], [0.0, 0.0]];
-        assert!(!safe_corridor(&streets, &backtrack, 1.0));
+        assert!(!safe_corridor(&streets, ORIGIN, &backtrack, 1.0));
         let short = [[-1, 0], [0, 0]];
-        assert_eq!(split_crossings(&streets, &[short, south], 1.0), None);
+        assert_eq!(
+            split_crossings(&streets, ORIGIN, &[short, south], 1.0),
+            None
+        );
     }
 
     #[test]
@@ -264,9 +339,9 @@ mod tests {
             [-2.0, -2.0],
         ];
         let streets = grid(|p| (p != [-3, -3]).then_some(0.0));
-        assert!(safe_corridor(&streets, &path, 0.0));
-        assert!(!safe_corridor(&streets, &path, 1.0));
-        assert!(safe_corridor(&grid(|_| Some(0.0)), &path, 1.0));
+        assert!(safe_corridor(&streets, ORIGIN, &path, 0.0));
+        assert!(!safe_corridor(&streets, ORIGIN, &path, 1.0));
+        assert!(safe_corridor(&grid(|_| Some(0.0)), ORIGIN, &path, 1.0));
     }
 
     #[test]
@@ -284,10 +359,13 @@ mod tests {
         ];
         let reversed = [main[1], main[0]];
         for runs in [[main, tee, SOUTH], [SOUTH, reversed, tee]] {
-            assert_eq!(split_crossings(&streets, &runs, 1.0).unwrap(), expected);
+            assert_eq!(
+                split_crossings(&streets, ORIGIN, &runs, 1.0).unwrap(),
+                expected
+            );
         }
         let cliff = grid(|[x, z]| Some(if x == 0 && z == 0 { 0.37 } else { 0.0 }));
-        assert_eq!(split_crossings(&cliff, &[EAST, SOUTH], 1.0), None);
+        assert_eq!(split_crossings(&cliff, ORIGIN, &[EAST, SOUTH], 1.0), None);
     }
 
     #[test]
@@ -361,13 +439,17 @@ mod tests {
         );
         let city = parse_city_table(&text, &bytes).unwrap();
         let grid = city.street_grid.as_ref().unwrap();
+        let origin = [-492, -380]; // NORTH_WEST of the pinned step 6b export.
         let streets = Streets::of(&city);
         let half = streets.half_width_m;
         let stair = [[3, 146], [3, 340]];
         assert_eq!(city.stair_segments, [stair]);
         assert_eq!(half, 3.0);
-        assert!(safe_corridor(grid, &stair.map(map_point), half));
-        assert_eq!(split_crossings(grid, &[stair], half), Some(vec![stair]));
+        assert!(safe_corridor(grid, origin, &stair.map(map_point), half));
+        assert_eq!(
+            split_crossings(grid, origin, &[stair], half),
+            Some(vec![stair])
+        );
 
         let mut spurs = Vec::new();
         for stop in &streets.stops {
@@ -379,7 +461,7 @@ mod tests {
                 .iter()
                 .find(|lane| lane.ends[1] == stop.node)
                 .unwrap();
-            assert!(!safe_corridor(grid, &lane.path, half), "{lane:?}");
+            assert!(!safe_corridor(grid, origin, &lane.path, half), "{lane:?}");
             spurs.push(stop.kind);
         }
         assert_eq!(spurs, [StopKind::Hall, StopKind::Hall, StopKind::Plaza]);
@@ -391,7 +473,7 @@ mod tests {
                 let [w, n] = bounds.min;
                 let [e, s] = bounds.max;
                 let path = [[w, n], [e, n], [e, s], [w, s], [w, n]];
-                assert!(!safe_corridor(grid, &path, 0.0), "{path:?}");
+                assert!(!safe_corridor(grid, origin, &path, 0.0), "{path:?}");
                 loops += 1;
             }
         }
