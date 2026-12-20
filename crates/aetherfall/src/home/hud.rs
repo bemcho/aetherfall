@@ -2495,6 +2495,7 @@ mod tests {
     /// The HUD alone, with no driver: the stack row reads the model the test hands `HudState`.
     fn stack_app(scratch: &Scratch, rings_left: u16) -> App {
         let mut app = base_app(scratch, &[]);
+        crate::home::input::isolate_walk_events(&mut app);
         add_ui_theme(&mut app);
         let layout = builtin_table();
         let text = HomeText::builtin().unwrap();

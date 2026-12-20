@@ -758,6 +758,27 @@ pub(crate) fn test_view(app: &mut App) -> Entity {
 }
 
 #[cfg(test)]
+pub(super) fn isolate_walk_events(app: &mut App) {
+    use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
+
+    // A thread-local subscriber could see another app's work on the shared pool.
+    // Check before set_executor, which itself resets the initialization flag.
+    fn isolate(schedule: &mut Schedule) {
+        assert!(schedule.systems().is_err());
+        schedule.set_executor(SingleThreadedExecutor::new());
+    }
+
+    assert!(app.world().resource::<Time<Real>>().last_update().is_none());
+    app.edit_schedule(Update, isolate);
+    app.edit_schedule(PostUpdate, isolate);
+    app.insert_resource(WalkExecutorsInstalled);
+}
+
+#[cfg(test)]
+#[derive(Resource)]
+struct WalkExecutorsInstalled;
+
+#[cfg(test)]
 mod tests {
     use af_home::{
         command::{HomeEvent, HomeRefusal},
@@ -921,22 +942,9 @@ mod tests {
         app.world().resource::<HomeSelection>()
     }
 
-    fn prepare_walk(app: &mut App) {
-        use bevy::ecs::schedule::SingleThreadedExecutor;
-
-        // A parallel query can run another app's shared pool work under this thread's
-        // subscriber. Keep every walk's emitters local, even when it captures no log.
-        app.edit_schedule(Update, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
-        app.edit_schedule(PostUpdate, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
-    }
-
     // Stand in for streamed art only. Use the real click, selection, HUD and camera systems.
     fn walk_app(scratch: &Scratch) -> (App, Entity) {
-        let (mut app, window) = begun_live_home(scratch, prepare_walk);
+        let (mut app, window) = begun_live_home(scratch, isolate_walk_events);
         assert!(!app.world().contains_resource::<Messages<CityFlight>>());
         add_city_walk(&mut app, || true);
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
@@ -1108,10 +1116,22 @@ mod tests {
 
     #[test]
     fn city_walk_preset_and_focus_regain_keep_separate_logs() {
-        // Rendezvous inside both captures before and after the inputs. Each thread
-        // owns one endpoint so a panic disconnects its peer instead of stranding it.
+        // Keep the focus capture open across both producers. Each endpoint has
+        // one owner so a panic disconnects its peer instead of stranding it.
         let (preset, focus) = std::sync::mpsc::sync_channel(0);
+        let (uncaptured, producer) = std::sync::mpsc::sync_channel(0);
         std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let scratch = Scratch::new("city-walk-concurrent-uncaptured");
+                let (mut app, _) = walk_app(&scratch);
+                // Installing executors only in walk_log would leave this app unprepared.
+                assert!(app.world().contains_resource::<WalkExecutorsInstalled>());
+                uncaptured.send(()).unwrap();
+                key(&mut app, KeyCode::BracketLeft, ButtonState::Pressed);
+                app.update();
+                assert_eq!(walk_stops(&app), [("terrace_ne", [101.0, -210.0, 40.0])]);
+                uncaptured.send(()).unwrap();
+            });
             scope.spawn(move || {
                 let scratch = Scratch::new("city-walk-concurrent-preset");
                 let (mut app, _) = walk_app(&scratch);
@@ -1132,12 +1152,14 @@ mod tests {
                     queue_focus(app, window, false);
                     app.update();
                     focus.recv().unwrap();
+                    producer.recv().unwrap();
                     queue_focus(app, window, true);
                     queue_button(app, window, ButtonState::Pressed);
                     app.update();
                     release_left(app);
                     app.update();
                     focus.recv().unwrap();
+                    producer.recv().unwrap();
                 });
                 let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
                 assert_eq!(
@@ -1252,7 +1274,7 @@ mod tests {
     #[test]
     fn city_walk_rejects_preview_art_on_the_fallback_table() {
         let scratch = Scratch::new("city-walk-fallback");
-        let (mut app, window) = begun_live_home(&scratch, prepare_walk);
+        let (mut app, window) = begun_live_home(&scratch, isolate_walk_events);
         app.insert_resource(crate::home::NewCity::showing());
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
