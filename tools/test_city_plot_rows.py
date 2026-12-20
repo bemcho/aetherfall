@@ -9,7 +9,8 @@ half of its own court's screen rows and fewer rows of the other court than of it
 a label that comes within ANCHOR_GAP_PX (widgets.rs) of one placed before it, so the two chips must
 keep that gap and a margin.
 
-The model is the layout model of the place names (the camera of the opening: focus (0, 1600, 200),
+This historical preview fixture uses a nominal opening focus (0, 1600, 200) rather than the
+installed street height used in test_city_label_distribution.py (otherwise the same camera,
 970 m, pitch 60 degrees, yaw 0, vertical field of view 45 degrees; a chip stands above its anchor).
 The anchors, with the default clearance applied as the game applies it, are read from
 data/home/city_names.ron, so a changed row is measured, not remembered. The model was within 1 px of
@@ -58,16 +59,15 @@ def unit(a):
     return tuple(x / length for x in a)
 
 
-def opening_camera():
-    """`project(east, up, south)` -> (x px, y px) for the 970 m opening view."""
+def opening_camera(size=VIEW_PX, distance=970, focus=(0, CITY_ROOT_M, 200)):
+    """`project(east, up, south)` -> (x px, y px) with the opening orbit angles."""
     pitch = math.radians(60)
-    focus = (0.0, CITY_ROOT_M, 200.0)
-    eye = (focus[0], focus[1] + 970 * math.sin(pitch), focus[2] + 970 * math.cos(pitch))
+    eye = (focus[0], focus[1] + distance * math.sin(pitch), focus[2] + distance * math.cos(pitch))
     forward = unit(subtract(focus, eye))
     right = unit(cross(forward, (0, 1, 0)))
     up = cross(right, forward)
     focal = 1 / math.tan(math.radians(45) / 2)
-    width, height = VIEW_PX
+    width, height = size
 
     def project(east, height_m, south):
         d = subtract((east, height_m, south), eye)
@@ -75,6 +75,12 @@ def opening_camera():
         scale = focal * height / 2 / depth
         return (width / 2 + dot(d, right) * scale, height / 2 - dot(d, up) * scale)
 
+    def ray(x, y):
+        dx = (x - width / 2) * 2 / (height * focal)
+        dy = (height / 2 - y) * 2 / (height * focal)
+        return eye, tuple(f + dx * r + dy * u for f, r, u in zip(forward, right, up))
+
+    project.ray = ray
     return project
 
 
