@@ -417,9 +417,8 @@ pub(crate) fn spawn_table(
         let [bottom, top] = silhouette.alt_m.map(|metres| metres as f32);
         let [width, depth] = silhouette.size_m.map(|metres| metres as f32);
         let foot = map_point(silhouette.centre_m, bottom);
-        // The Stillworks block is the old base's own; the other five districts stay.
-        let stillworks = silhouette.district == "stillworks";
-        let mut block = commands.spawn((
+        // All six districts belong to both cities. F2 controls each block and its label together.
+        commands.spawn((
             ChildOf(geometry),
             SilhouetteView(index),
             mesh_box(
@@ -428,8 +427,7 @@ pub(crate) fn spawn_table(
                 grounded_box(foot, Vec3::new(width, top - bottom, depth)),
             ),
         ));
-        block.insert_if(OldCity, || stillworks);
-        let mut name = commands.spawn((
+        commands.spawn((
             ChildOf(labels),
             SilhouetteLabel(index),
             label_at(
@@ -441,7 +439,6 @@ pub(crate) fn spawn_table(
                     .map_or(UiTheme::NEUTRAL, |faction| marks.colour(faction)),
             ),
         ));
-        name.insert_if(OldCity, || stillworks);
     }
 
     spawn_tally_names(commands, labels, table, text, theme);
@@ -2073,6 +2070,47 @@ mod tests {
                 .map(|label| label.0),
             6,
         );
+    }
+
+    #[test]
+    fn all_six_districts_spawn_at_their_authored_positions_outside_the_old_base() {
+        let scratch = Scratch::new("table-districts");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        let mut districts: Vec<_> = table
+            .silhouettes
+            .iter()
+            .map(|row| row.district.as_str())
+            .collect();
+        districts.sort_unstable();
+        assert_eq!(
+            districts,
+            ["bower", "ledges", "masts", "roots", "skirts", "stillworks"]
+        );
+        let mut blocks = world.query::<(Entity, &SilhouetteView)>();
+        for (entity, block) in blocks.iter(world) {
+            let row = &table.silhouettes[usize::from(block.0)];
+            assert!(
+                world.get::<OldCity>(entity).is_none(),
+                "{} block",
+                row.district
+            );
+            let transform = world.get::<Transform>(entity).unwrap();
+            let [x, z] = row.centre_m.map(|m| m as f32);
+            let [bottom, top] = row.alt_m.map(|m| m as f32);
+            let [width, depth] = row.size_m.map(|m| m as f32);
+            assert_eq!(transform.translation, Vec3::new(x, (bottom + top) * 0.5, z));
+            assert_eq!(transform.scale, Vec3::new(width, top - bottom, depth));
+        }
+        let mut labels = world.query::<(&SilhouetteLabel, Has<OldCity>)>();
+        for (label, old) in labels.iter(world) {
+            assert!(
+                !old,
+                "{} label",
+                table.silhouettes[usize::from(label.0)].district
+            );
+        }
     }
 
     #[test]
