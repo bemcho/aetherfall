@@ -65,9 +65,13 @@ pub(super) struct CityPart {
     sha256: String,
 }
 
-/// Why the new city cannot be shown. The old city stays.
+/// Why Rock City cannot be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CityProblem {
+    Layout {
+        missing: bool,
+        detail: String,
+    },
     RelativeFolder(PathBuf),
     NoDataFolder,
     MissingFolder(PathBuf),
@@ -104,6 +108,7 @@ pub(super) enum CityProblem {
 impl fmt::Display for CityProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Layout { detail, .. } => formatter.write_str(detail),
             Self::RelativeFolder(path) => write!(
                 formatter,
                 "{FOLDER_VARIABLE} must be an absolute path, not {}",
@@ -136,7 +141,7 @@ impl fmt::Display for CityProblem {
             }
             Self::Incomplete { missing, first } => write!(
                 formatter,
-                "{missing} parts did not fit on the graphics card, first {first}"
+                "{missing} city parts unavailable, first {first}. Check graphics memory and the installation."
             ),
             Self::TooSlow { phase, limit_s } => {
                 write!(formatter, "not shown after {limit_s} s, still {phase}")
@@ -169,17 +174,32 @@ pub(super) fn city_folder(
 /// Reads the placement and the register, joins them, and checks every file's size and SHA-256.
 /// It reads about 300 MB, so it runs off the main thread.
 pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
+    check_parts(
+        folder,
+        Some((
+            "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
+            "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
+        )),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn check_fixture(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
+    check_parts(folder, None)
+}
+
+fn check_parts(folder: &Path, pins: Option<(&str, &str)>) -> Result<Vec<CityPart>, CityProblem> {
     if !folder.is_dir() {
         return Err(CityProblem::MissingFolder(folder.to_owned()));
     }
-    let parts = read_parts(folder)?;
+    let parts = read_parts(folder, pins)?;
     parts.iter().try_for_each(|part| check_file(folder, part))?;
     Ok(parts)
 }
 
-fn read_parts(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
-    let placement: Placement = read_json(folder, PLACEMENT)?;
-    let register: Register = read_json(folder, REGISTER)?;
+fn read_parts(folder: &Path, pins: Option<(&str, &str)>) -> Result<Vec<CityPart>, CityProblem> {
+    let placement: Placement = read_json(folder, PLACEMENT, pins.map(|pair| pair.0))?;
+    let register: Register = read_json(folder, REGISTER, pins.map(|pair| pair.1))?;
     if placement.parts.is_empty() {
         return Err(CityProblem::NoParts);
     }
@@ -212,8 +232,18 @@ fn read_parts(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
     }
 }
 
-fn read_json<T: DeserializeOwned>(folder: &Path, file: &'static str) -> Result<T, CityProblem> {
+fn read_json<T: DeserializeOwned>(
+    folder: &Path,
+    file: &'static str,
+    pin: Option<&str>,
+) -> Result<T, CityProblem> {
     let bytes = fs::read(folder.join(file)).map_err(|error| unreadable(file, &error))?;
+    if pin.is_some_and(|pin| format!("{:x}", Sha256::digest(&bytes)) != pin) {
+        return Err(CityProblem::ChangedFile {
+            path: file.to_owned(),
+            what: "release pin",
+        });
+    }
     serde_json::from_slice(&bytes).map_err(|error| CityProblem::Malformed {
         file,
         reason: error.to_string(),
@@ -427,13 +457,13 @@ mod tests {
     }
 
     fn problem(folder: &Path) -> CityProblem {
-        check_city(folder).expect_err("the city should be refused")
+        check_fixture(folder).expect_err("the city should be refused")
     }
 
     #[test]
     fn a_good_city_gives_every_part_at_its_translation_with_its_file_under_the_folder() {
         let scratch = city("city-good");
-        let parts = check_city(&scratch.0).unwrap();
+        let parts = check_fixture(&scratch.0).unwrap();
         let places: Vec<_> = parts
             .iter()
             .map(|part| (part.path.as_str(), part.translation.to_array()))
@@ -452,7 +482,7 @@ mod tests {
     #[test]
     fn a_good_city_gives_every_part_its_name_and_its_box() {
         let scratch = city("city-good-boxes");
-        let parts = check_city(&scratch.0).unwrap();
+        let parts = check_fixture(&scratch.0).unwrap();
         let boxes: Vec<_> = parts
             .iter()
             .map(|part| (part.id.as_str(), part.bounds))

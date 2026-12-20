@@ -252,7 +252,10 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         home,
     };
     let no_edge_pan = flags.no_edge_pan;
-    home::add_home(app, &flags);
+    if !home::add_home(app, &flags) {
+        // A refused installation has only the recovery screen and quit shortcut.
+        return;
+    }
     let first_state = first_state(&flags);
     if first_state == AppState::Home {
         splash::add_splash(app, &flags);
@@ -277,7 +280,8 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     app.add_systems(
         PreUpdate,
         (move |mut next: ResMut<NextState<AppState>>| next.set(first_state))
-            .run_if(in_state(AppState::Loading)),
+            .run_if(in_state(AppState::Loading))
+            .run_if(home::city_ready),
     );
 }
 

@@ -78,6 +78,7 @@ pub(super) fn add(app: &mut App) {
     .add_systems(
         Update,
         handle_keys
+            .run_if(super::city_ready)
             .after(DialogSystems::Draw)
             .after(WidgetSystems::Moved)
             .after(HomeSystems::Input)

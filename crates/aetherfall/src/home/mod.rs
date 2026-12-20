@@ -42,9 +42,9 @@ pub mod ground;
 pub mod layout;
 mod light;
 mod picture;
-pub(crate) use art::city::CityWait;
 #[cfg(test)]
 pub(crate) use art::city::NewCity;
+pub(crate) use art::city::{CityWait, ready as city_ready};
 pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
@@ -197,7 +197,7 @@ fn can_step(
     mode: Res<HomeMode>,
     game: Option<Res<HomeGame>>,
 ) -> bool {
-    (covers.is_empty() && !city.awaited()) || first_dawn_pending(*mode, game.as_deref())
+    !city.awaited() && (covers.is_empty() || first_dawn_pending(*mode, game.as_deref()))
 }
 
 /// Whether F3 shows Rock City over the live Month.
@@ -215,9 +215,11 @@ pub struct HomeScene;
 /// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
 /// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
 /// the start card's Enter key and, where it writes its save, the player's save slots.
-pub fn add_home(app: &mut App, flags: &Flags) {
+pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     let mode = HomeMode::of(flags);
-    driver::add_driver(app, flags);
+    if !driver::add_driver(app, flags) {
+        return false;
+    }
     escape::add_escape(app);
     ui_toggle::add_ui_toggle(app);
     districts::add_districts(app);
@@ -241,7 +243,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
             driver::add_save_writer(app);
-            saved_games::add_saved_games(app);
+            driver::register_slots(app, flags);
         }
     }
     picture::add(app, flags);
@@ -267,7 +269,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
                 .run_if(not(any_with_component::<crate::scene::HomeCover>)),
         );
     if flags.agent_playtest {
-        if flags.new_city && mode == HomeMode::Live {
+        if mode == HomeMode::Live {
             input::add_city_walk(app, art::city::shows);
         }
         app.add_systems(
@@ -279,6 +281,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             ),
         );
     }
+    true
 }
 
 /// Registers the folder of the new Rock City as an asset source. It runs before `DefaultPlugins`,
@@ -296,6 +299,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
         .add_systems(
             PreUpdate,
             toggle_preview
+                .run_if(not(art::city::stopped))
                 .after(SettingsSystems::Actions)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
@@ -308,7 +312,10 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     preview_light::add(app);
     match HomeMode::of(flags) {
         HomeMode::RockCity => {
-            app.add_systems(OnEnter(AppState::Home), preview::seed_rock_city);
+            app.add_systems(
+                OnEnter(AppState::Home),
+                preview::seed_rock_city.run_if(city_ready),
+            );
         }
         HomeMode::Live | HomeMode::Preview => add_rock_city_key(app),
     }
@@ -327,6 +334,7 @@ fn add_rock_city_key(app: &mut App) {
         PreUpdate,
         (
             show_the_other_view_on_f3
+                .run_if(city_ready)
                 .run_if(pause_closed)
                 .run_if(settings_closed())
                 .run_if(not(any_with_component::<Dialog>)),

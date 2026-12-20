@@ -1,4 +1,4 @@
-//! Separate Rock City data reader. The normal Table loader still reads only the legacy layout.
+//! The pinned Rock City layout and its matching street heights.
 
 use super::{
     CovenantPropLayout, Footprint, Place, PlaceBox, Roof, StreetGrid, Streets, TableLayout,
@@ -6,13 +6,15 @@ use super::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{fs, io, path::Path};
 
-/// The layout comes from the step 6b export, separately from the installed art. The
-/// register pins every streamed part; placement pins the transforms used with these roofs.
-pub(in crate::home) fn load_city_table(layout: &Path, art: &Path) -> Result<TableLayout, String> {
+/// Keep the I/O kind for the recovery screen and walker. The art check separately
+/// pins the placement and register on the exact bytes it parses.
+pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
     if !layout.is_absolute() {
-        return Err("AETHERFALL_CITY_LAYOUT_DIR must be an absolute path".into());
+        return Err(io::Error::other(
+            "AETHERFALL_CITY_LAYOUT_DIR must be an absolute path",
+        ));
     }
     let table = checked_file(
         &layout.join("table_city.ron"),
@@ -22,22 +24,18 @@ pub(in crate::home) fn load_city_table(layout: &Path, art: &Path) -> Result<Tabl
         &layout.join("heights.bin"),
         "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
     )?;
-    checked_file(
-        &art.join("threshold/placement.json"),
-        "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
-    )?;
-    checked_file(
-        &art.join("release-51e4bd78/parts.json"),
-        "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
-    )?;
-    let text = std::str::from_utf8(&table).map_err(|error| error.to_string())?;
-    parse_city_table(text, &heights).map_err(|error| error.to_string())
+    let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
+    parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
 }
 
-fn checked_file(path: &Path, digest: &str) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+fn checked_file(path: &Path, digest: &str) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     if format!("{:x}", Sha256::digest(&bytes)) != digest {
-        return Err(format!("{}: SHA-256 mismatch", path.display()));
+        return Err(io::Error::other(format!(
+            "{}: SHA-256 mismatch",
+            path.display()
+        )));
     }
     Ok(bytes)
 }

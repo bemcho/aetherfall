@@ -48,8 +48,6 @@ pub struct Flags {
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
     /// 2026-12-17. The owner's playtests and the walks and tests about the preview still need it.
     pub rock_city: bool,
-    /// Opt in to the playable Rock City layout for the player’s own Month.
-    pub new_city: bool,
     pub home_new: bool,
     pub home_save: Option<PathBuf>,
     pub home_debug: bool,
@@ -135,6 +133,8 @@ pub(crate) fn check_sky_flashes_env(value: Option<&std::ffi::OsStr>) -> Result<(
 }
 
 pub fn parse(args: &[String]) -> Result<Flags, String> {
+    // Older walks pass this bare spelling. It selects no alternate layout.
+    let mut city_alias = false;
     let mut flags = Flags {
         seat: Seat::West,
         seed: 1,
@@ -156,7 +156,6 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         fade_rock: false,
         mock_board: None,
         rock_city: false,
-        new_city: false,
         home_new: false,
         home_save: None,
         home_debug: false,
@@ -189,7 +188,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                 continue;
             }
             "--new-city" => {
-                flags.new_city = true;
+                city_alias = true;
                 continue;
             }
             flag if flag.starts_with("--new-city=") => {
@@ -371,7 +370,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
     flags.battle_requested &= !home;
-    if flags.new_city && flags.scene() != LaunchScene::LiveHome {
+    if city_alias && flags.scene() != LaunchScene::LiveHome {
         return Err("--new-city requires live Home".into());
     }
     Ok(flags)
@@ -404,12 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn new_city_is_a_bare_live_home_opt_in() {
-        assert!(!parse(&[]).unwrap().new_city);
+    fn new_city_is_a_no_op_live_home_alias() {
         let bare = parse(&argv(["--new-city"])).unwrap();
-        assert!(bare.new_city);
+        assert_eq!(bare, parse(&[]).unwrap());
         assert_eq!(bare.scene(), LaunchScene::LiveHome);
-        let mut flags = parse(&argv([
+        let flags = parse(&argv([
             "--home",
             "--continue",
             "--home-save",
@@ -417,8 +415,6 @@ mod tests {
             "--new-city",
         ]))
         .unwrap();
-        assert!(flags.new_city);
-        flags.new_city = false;
         assert_eq!(
             flags,
             parse(&argv(["--home", "--continue", "--home-save", "copy"])).unwrap()

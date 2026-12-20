@@ -4,7 +4,10 @@ use std::{
     error::Error,
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -51,8 +54,28 @@ use super::{
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
+/// Session totals survive a Month replacement. Count actual simulation calls and
+/// disk write attempts, never elapsed frames, loaded ticks or queued saves.
+#[derive(Resource, Default)]
+pub(super) struct HomeActivity {
+    steps: Arc<AtomicU64>,
+    writes: Arc<AtomicU64>,
+    renames: u64,
+}
+
+impl HomeActivity {
+    pub(super) fn totals(&self) -> (u64, u64, u64) {
+        (
+            self.steps.load(Ordering::Relaxed),
+            self.writes.load(Ordering::Relaxed),
+            self.renames,
+        )
+    }
+}
+
 #[derive(Resource)]
 pub struct HomeGame {
+    steps: Arc<AtomicU64>,
     pub(super) new_player_month: bool,
     pub sim: HomeSim,
     pub log: HomeLog,
@@ -166,6 +189,7 @@ fn save_path_in_use(flags: &Flags) -> PathBuf {
         .unwrap_or_else(|| players_save_path(flags))
 }
 
+#[cfg(test)]
 pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
     prepare_home(
         flags,
@@ -224,7 +248,16 @@ struct HomeStart {
 }
 
 impl HomeStart {
-    fn insert_into(self, world: &mut World) {
+    fn insert_into(mut self, world: &mut World) {
+        let mut activity = world.resource_mut::<HomeActivity>();
+        self.game.steps = activity.steps.clone();
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| matches!(notice.opened, Opened::SetAside { .. }))
+        {
+            activity.renames += 1;
+        }
         if let Some(replay) = self.replay {
             world.insert_resource(replay);
         }
@@ -281,6 +314,7 @@ fn start_replay(
     let sim = HomeSim::new(data, &log.setup, pack)
         .map_err(|error| HomeReplayError::new(path, error).to_string())?;
     let game = HomeGame {
+        steps: default(),
         new_player_month: false,
         sim,
         log,
@@ -313,6 +347,7 @@ fn open_month(
         return Ok(resume_month(flags, sim, opened, save_path));
     }
     let game = HomeGame {
+        steps: default(),
         new_player_month: flags.home_script.is_none(),
         log: new_log(&sim),
         rate: HomeRate::new(sim.data().clock.fast_multiplier),
@@ -334,10 +369,9 @@ fn open_month(
     })
 }
 
-/// A loaded Month, paused where it was saved. It is never recorded: a `HomeLog` starts from a fresh
-/// setup at tick 0, so its log could not be replayed (HA 3.26).
-fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf) -> HomeStart {
-    let game = HomeGame {
+fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
+    HomeGame {
+        steps: default(),
         new_player_month: false,
         log: new_log(&sim),
         rate: HomeRate::new(sim.data().clock.fast_multiplier),
@@ -346,7 +380,13 @@ fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf)
         speed: HomeSpeed::Paused,
         save_path,
         recording: None,
-    };
+    }
+}
+
+/// A loaded Month, paused where it was saved. It is never recorded: a `HomeLog` starts from a fresh
+/// setup at tick 0, so its log could not be replayed (HA 3.26).
+fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf) -> HomeStart {
+    let game = paused_game(sim, save_path);
     HomeStart {
         game,
         replay: None,
@@ -426,6 +466,7 @@ fn read_replay_end(text: &str) -> Result<HomeTick, String> {
     Ok(tick.parse().expect("validated hash tick"))
 }
 
+#[cfg(test)]
 pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
     look_for(flags, city::table_for(flags)?)
 }
@@ -439,19 +480,24 @@ fn look_for(flags: &Flags, table: TableLayout) -> Result<HomeLook, String> {
     Ok(HomeLook { table, text })
 }
 
-pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
+pub(crate) fn add_driver(app: &mut App, flags: &Flags) -> bool {
+    app.init_resource::<HomeActivity>();
+    let Some(table) = city::prepare_table(app, flags) else {
+        return false;
+    };
     let pack = HomePack::load(flags);
     if let Some(line) = pack.refused_line() {
         warn!("{line}");
     }
-    let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
-    let table =
-        city::prepare_table(app, flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
-    let start =
-        prepare_home(flags, &pack, data, &table).unwrap_or_else(|error| refuse_to_start(&error));
+    if !app.world().contains_resource::<city::NewCity>() {
+        // Battle-only wiring and isolated headless fixtures have no streaming phase.
+        let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
+        prepare_home(flags, &pack, data, &table)
+            .unwrap_or_else(|error| refuse_to_start(&error))
+            .insert_into(app.world_mut());
+    }
     let look =
         look_for(flags, table).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    start.insert_into(app.world_mut());
     app.insert_resource(pack)
         .insert_resource(look)
         .add_message::<HomeEventMsg>()
@@ -464,6 +510,7 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             open_the_month_for_the_table
                 .in_set(TransitionSchedules::<AppState>::default())
                 .run_if(in_state(AppState::Home))
+                .run_if(city::ready)
                 .run_if(not(resource_exists::<HomeGame>).or_else(resource_exists::<ChosenMonth>)),
         )
         .configure_sets(Update, HomeSystems::Input.run_if(not(replaying)))
@@ -498,6 +545,26 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
                 .in_set(HomeSystems::Sync)
                 .run_if(in_state(AppState::Home)),
         );
+    true
+}
+
+/// Slot registration needs only the path, but takes it from HomeGame. Supply a
+/// disposable in-memory Month for that call alone. No file or recording is opened.
+pub(super) fn register_slots(app: &mut App, flags: &Flags) {
+    if app.world().contains_resource::<HomeGame>() {
+        super::saved_games::add_saved_games(app);
+        return;
+    }
+    let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
+    let setup = HomeSetup {
+        age_seed: 0,
+        fast_from_start: false,
+    };
+    let sim = HomeSim::new(data, &setup, None)
+        .unwrap_or_else(|error| refuse_to_start(&error.to_string().into()));
+    app.insert_resource(paused_game(sim, save_path_in_use(flags)));
+    super::saved_games::add_saved_games(app);
+    app.world_mut().remove_resource::<HomeGame>();
 }
 
 /// "Main menu" on the summary leaves the closed Month (M14 Task 10, HA 3.16): the menu holds no
@@ -543,7 +610,7 @@ fn open_the_month_for_the_table(world: &mut World) {
                     &world.resource::<HomeLook>().table,
                 )
             })
-            .unwrap_or_else(|error| panic!("aetherfall cannot open the Table: {error}")),
+            .unwrap_or_else(|error| refuse_to_start(&error)),
     };
     start.insert_into(world);
     forget_the_old_month(world);
@@ -801,12 +868,14 @@ impl HomeGame {
         let tick = self.sim.tick();
         let first = self.log_outbox(tick);
         // A prompt can hold the same tick across several steps. Apply each live action once.
+        self.steps.fetch_add(1, Ordering::Relaxed);
         self.sim.step(&self.log.commands[first..]);
         self.finish_step(tick, messages);
     }
 
     fn replay_step(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
         let tick = self.sim.tick();
+        self.steps.fetch_add(1, Ordering::Relaxed);
         self.sim.step(self.log.for_tick(tick));
         self.finish_step(tick, messages);
     }
@@ -998,6 +1067,7 @@ impl Drop for RecordingStage {
 /// a save that falls due meanwhile replaces `queued`, so the newest text is the last one written.
 #[derive(Resource, Default)]
 pub struct SaveWriter {
+    writes: Arc<AtomicU64>,
     in_flight: Option<(SaveJob, Task<Result<(), String>>)>,
     queued: Option<SaveJob>,
 }
@@ -1015,7 +1085,7 @@ impl SaveWriter {
         if self.in_flight.is_none()
             && let Some(job) = self.queued.take()
         {
-            self.in_flight = Some(start_write(job));
+            self.in_flight = Some(start_write(job, self.writes.clone()));
         }
         finished
     }
@@ -1024,6 +1094,7 @@ impl SaveWriter {
     /// now, logging both writes' lines before it returns.
     pub fn flush(&mut self, job: SaveJob) -> Result<(), String> {
         self.settle();
+        self.writes.fetch_add(1, Ordering::Relaxed);
         let result = write_save_text(&job.path, &job.text);
         log_written(&job, &result);
         result
@@ -1045,9 +1116,12 @@ impl SaveWriter {
     }
 }
 
-fn start_write(job: SaveJob) -> (SaveJob, Task<Result<(), String>>) {
+fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<(), String>>) {
     let (path, text) = (job.path.clone(), job.text.clone());
-    let task = IoTaskPool::get().spawn(async move { write_save_text(&path, &text) });
+    let task = IoTaskPool::get().spawn(async move {
+        writes.fetch_add(1, Ordering::Relaxed);
+        write_save_text(&path, &text)
+    });
     (job, task)
 }
 
@@ -1059,21 +1133,30 @@ fn log_written(job: &SaveJob, result: &Result<(), String>) {
     }
 }
 
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct DriveSaves;
+
 /// Registers the save points' writer, its quit save and the notice of what opening found, for
 /// live Home play (`writes_the_save`). The quit save runs in `OnAppExitSystems`, after
 /// `bevy_window` sends a closed window's `AppExit` in `Last`, so closing the window saves too.
 pub(crate) fn add_save_writer(app: &mut App) {
-    app.init_resource::<SaveWriter>()
-        .add_systems(
-            OnEnter(AppState::Home),
-            tell_what_opening_found.run_if(resource_exists::<OpenedNotice>),
-        )
-        .add_systems(
-            Last,
-            (drive_save_writer, save_on_quit.in_set(OnAppExitSystems))
-                .chain()
-                .run_if(in_state(AppState::Home)),
-        );
+    let writes = app.world().resource::<HomeActivity>().writes.clone();
+    app.insert_resource(SaveWriter {
+        writes,
+        ..default()
+    })
+    .add_systems(
+        OnEnter(AppState::Home),
+        tell_what_opening_found.run_if(resource_exists::<OpenedNotice>),
+    )
+    .add_systems(
+        Last,
+        (drive_save_writer, save_on_quit.in_set(OnAppExitSystems))
+            .chain()
+            .in_set(DriveSaves)
+            .run_if(city::ready)
+            .run_if(in_state(AppState::Home)),
+    );
 }
 
 /// Logs a finished write and starts the queued one.

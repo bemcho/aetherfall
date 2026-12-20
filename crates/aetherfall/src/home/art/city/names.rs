@@ -197,7 +197,7 @@ pub(super) fn add(app: &mut App) {
             // Like F2: ignored while a dialog, the Pause menu or Settings is open. And, since the
             // old labels stay as they are, ignored while the new city does not show.
             toggle_on_l
-                .run_if(shows)
+                .run_if(preview_shows)
                 .run_if(pause_closed)
                 .run_if(settings_closed())
                 .run_if(not(any_with_component::<Dialog>))
@@ -218,13 +218,18 @@ pub(super) fn add(app: &mut App) {
         );
 }
 
+// Live Home keeps the interactive labels managed by hide::add_live_names.
+fn preview_shows(city: Option<Res<NewCity>>, mode: Option<Res<HomeMode>>) -> bool {
+    mode.as_deref() != Some(&HomeMode::Live) && shows(city, mode)
+}
+
 /// The new city shows and the player has not hidden the names.
 fn names_wanted(
     choice: Res<NameLabels>,
     city: Option<Res<NewCity>>,
     mode: Option<Res<HomeMode>>,
 ) -> bool {
-    *choice == NameLabels::Shown && shows(city, mode)
+    *choice == NameLabels::Shown && preview_shows(city, mode)
 }
 
 fn toggle_on_l(keys: Res<ButtonInput<KeyCode>>, mut choice: ResMut<NameLabels>) {
@@ -595,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn no_name_stands_in_live_home_over_the_old_base() {
+    fn preview_names_do_not_duplicate_live_labels() {
         let scratch = Scratch::new("city-names-live");
         let mut app = settled(live_home_app(&scratch, add_headless_visibility));
         app.insert_resource(shown_city(""));
@@ -603,7 +608,7 @@ mod tests {
         assert_eq!(
             standing(&mut app),
             0,
-            "live Home shows the old base, whatever the city says"
+            "live labels belong to the interactive scene"
         );
     }
 
@@ -715,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn l_does_nothing_in_live_home_on_the_old_base() {
+    fn live_home_does_not_change_the_preview_label_preference() {
         let scratch = Scratch::new("city-names-old-base");
         let mut app = settled(live_home_app(&scratch, add_headless_visibility));
         let old_labels = |app: &mut App| {
