@@ -177,6 +177,8 @@ pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondit
 struct CityClick<'w, 's> {
     frame: Res<'w, FrameCount>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
+    mouse_gestures: Res<'w, crate::input::MouseGestures>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     gesture: Res<'w, LeftGesture>,
     selection: Res<'w, HomeSelection>,
     last_held: Local<'s, Option<u32>>,
@@ -184,6 +186,14 @@ struct CityClick<'w, 's> {
 
 impl CityClick<'_, '_> {
     fn picked(&mut self) -> Option<Place> {
+        // Home keeps the left button held across focus loss. PreUpdate catches even
+        // a loss and regain between frames, when the window is already focused again.
+        if self.mouse_gestures.focus_lost
+            || !self.windows.single().is_ok_and(|window| window.focused)
+        {
+            *self.last_held = None;
+            return None;
+        }
         // A cover or preview can skip input for part of a held gesture. Require an
         // uninterrupted world press, including when picking the same place again.
         let frame = self.frame.0;
@@ -866,16 +876,13 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn city_walk_each_real_click_flies_even_on_the_same_hall() {
+    fn walk_log(scratch: &Scratch, app: &mut App, run: impl FnOnce(&mut App)) -> Vec<String> {
         use bevy::{
             ecs::schedule::SingleThreadedExecutor,
             log::tracing_subscriber::{self, util::SubscriberInitExt},
         };
         use std::fs;
 
-        let scratch = Scratch::new("city-walk-pick");
-        let (mut app, window) = walk_app(&scratch);
         // Keep both logs on the thread with the test subscriber.
         app.edit_schedule(Update, |s| {
             s.set_executor(SingleThreadedExecutor::new());
@@ -889,30 +896,93 @@ mod tests {
             .with_ansi(false)
             .with_writer(fs::File::create(&log).unwrap())
             .set_default();
-        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
-        for _ in 0..2 {
-            let hall = hall_screen_point(&mut app, 0);
-            left_drag(&mut app, window, hall, hall);
-            assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(0))));
-            assert_eq!(walk_stops(&app), [("bench_hall_1", [x, y, 300.0])]);
-            app.update();
-            assert!(walk_stops(&app).is_empty());
-        }
-        let log = fs::read_to_string(log).unwrap();
-        let stops: Vec<_> = log
+        run(app);
+        fs::read_to_string(log)
+            .unwrap()
             .lines()
-            .filter_map(|line| {
-                let (_, stop) = line.split_once("Home ")?;
-                (stop.starts_with("picked ")
+            .filter_map(|line| line.split_once("Home ").map(|(_, stop)| stop))
+            .filter(|stop| {
+                stop.starts_with("picked ")
                     || stop.starts_with("fly to ")
-                    || stop.starts_with("arrived "))
-                .then_some(stop)
+                    || stop.starts_with("arrived ")
             })
-            .collect();
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn city_walk_each_real_click_flies_even_on_the_same_hall() {
+        let scratch = Scratch::new("city-walk-pick");
+        let (mut app, window) = walk_app(&scratch);
+        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+        let stops = walk_log(&scratch, &mut app, |app| {
+            for _ in 0..2 {
+                let hall = hall_screen_point(app, 0);
+                left_drag(app, window, hall, hall);
+                assert_eq!(selection(app).place, Some(Place::BenchHall(BenchId(0))));
+                assert_eq!(walk_stops(app), [("bench_hall_1", [x, y, 300.0])]);
+                app.update();
+                assert!(walk_stops(app).is_empty());
+            }
+        });
         let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
         assert_eq!(
             stops,
             ["picked bench_hall_1", "fly to bench_hall_1", &arrived].repeat(2)
+        );
+    }
+
+    #[test]
+    fn city_walk_requires_a_fresh_press_after_focus_loss() {
+        use bevy::window::{WindowEvent, WindowFocused};
+
+        let scratch = Scratch::new("city-walk-focus");
+        let (mut app, window) = walk_app(&scratch);
+        let focus = |app: &mut App, focused| {
+            let world = app.world_mut();
+            world.get_mut::<Window>(window).unwrap().focused = focused;
+            world.write_message(WindowEvent::WindowFocused(WindowFocused {
+                window,
+                focused,
+            }));
+        };
+        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+        let stops = walk_log(&scratch, &mut app, |app| {
+            let hall = hall_screen_point(app, 0);
+            for between_frames in [false, true] {
+                press_left_at(app, window, hall);
+                focus(app, false);
+                if !between_frames {
+                    app.update();
+                }
+                focus(app, true);
+                app.update();
+                assert!(
+                    app.world()
+                        .resource::<ButtonInput<MouseButton>>()
+                        .pressed(MouseButton::Left)
+                );
+                release_left(app);
+                // Ordinary Home selection still runs. Only the walkthrough lost its press.
+                assert_eq!(selection(app).place, Some(Place::BenchHall(BenchId(0))));
+                assert!(walk_stops(app).is_empty());
+            }
+
+            focus(app, false);
+            app.update();
+            press_left_at(app, window, hall);
+            focus(app, true);
+            release_left(app);
+            assert!(walk_stops(app).is_empty());
+
+            left_drag(app, window, hall, hall);
+            assert_eq!(walk_stops(app), [("bench_hall_1", [x, y, 300.0])]);
+            app.update();
+        });
+        let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
+        assert_eq!(
+            stops,
+            ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
         );
     }
 
