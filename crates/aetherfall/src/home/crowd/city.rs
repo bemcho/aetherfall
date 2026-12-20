@@ -308,10 +308,19 @@ pub(super) fn city_streets(table: &TableLayout) -> Option<Streets> {
         [[-15, 210], [20, 210]],
         [[-31, 275], [45, 275]],
     ];
-    network(grid, [-492, -380], &runs, 3.0)
+    // Mirror LifeRules::ring_room_m (private): half the true-size play
+    // diameter times RING_ROOM_SHARE. Drawn people_scale does not apply.
+    let ring_m = f32::from(table.walkers.life.child_near_m) * 0.5 * 0.8;
+    network(grid, [-492, -380], &runs, 3.0, ring_m)
 }
 
-fn network(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Option<Streets> {
+fn network(
+    grid: &StreetGrid,
+    origin: Cell,
+    runs: &[Run],
+    half_width_m: f32,
+    ring_m: f32,
+) -> Option<Streets> {
     // Canonical edge order also fixes node, stop and detour-draw indices.
     let edges = split_crossings(grid, origin, runs, half_width_m)?;
     let mut corners = Corners::default();
@@ -326,19 +335,31 @@ fn network(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> 
 
     // Only genuine dead ends are destinations. Never treat a cut, bend or
     // isolated component as a substitute for an unreachable place.
-    let mut degree = vec![0; corners.0.len()];
+    let mut neighbours = vec![Vec::new(); corners.0.len()];
     for lane in &lanes {
-        for node in lane.ends {
-            degree[node] += 1;
-        }
+        let [a, b] = lane.ends;
+        neighbours[a].push(b);
+        neighbours[b].push(a);
     }
-    let stops: Vec<_> = degree
-        .into_iter()
+    let stops: Vec<_> = neighbours
+        .iter()
         .enumerate()
-        .filter(|&(_, count)| count == 1)
-        .map(|(node, _)| Stop {
-            node,
-            kind: StopKind::StreetEnd,
+        .filter_map(|(node, adjacent)| {
+            let &[other] = adjacent.as_slice() else {
+                return None;
+            };
+            // Life's Way joins each seat to the offset file by a straight
+            // segment, in either direction. Bound both by one rectangle:
+            // full file width across the lane, ring reach even past its end.
+            let at = corners.0[node];
+            let across = usize::from(at[0] != corners.0[other][0]);
+            let mut reach = [ring_m; 2];
+            reach[across] = ring_m.max(half_width_m);
+            let area = Block { min: at, max: at }.grown(reach);
+            supported(grid, origin, &[area]).then_some(Stop {
+                node,
+                kind: StopKind::StreetEnd,
+            })
         })
         .collect();
     if stops.len() < 2 {
@@ -367,14 +388,18 @@ mod tests {
 
     const ORIGIN: Cell = [-5, -5];
 
-    fn grid(mut height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
+    fn grid(height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
+        square_grid(5, height)
+    }
+
+    fn square_grid(radius: i32, mut height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
         let mut cells = Vec::new();
-        for z in ORIGIN[1]..=5 {
-            for x in ORIGIN[0]..=5 {
+        for z in -radius..=radius {
+            for x in -radius..=radius {
                 cells.push(height([x, z]));
             }
         }
-        StreetGrid::new(ORIGIN, 11, &cells).unwrap()
+        StreetGrid::new([-radius; 2], (2 * radius + 1) as usize, &cells).unwrap()
     }
 
     const EAST: Run = [[-4, 0], [4, 0]];
@@ -408,8 +433,10 @@ mod tests {
         let east = [[3, -4], [3, 4]];
         let bridge = [[-3, 0], [3, 0]];
         let runs = [west, bridge, east];
-        let banks = grid(|[x, _]| Some(if x.abs() < 2 { 0.25 } else { 0.0 }));
-        let streets = network(&banks, ORIGIN, &runs, 1.0).unwrap();
+        // Include two metres beyond each bank end for the waiting parties.
+        let origin = [-6, -6];
+        let banks = square_grid(6, |[x, _]| Some(if x.abs() < 2 { 0.25 } else { 0.0 }));
+        let streets = network(&banks, origin, &runs, 1.0, 2.0).unwrap();
         assert_eq!(streets.lanes.len(), 5);
         let destinations = |s: &Streets| {
             s.stops
@@ -424,10 +451,10 @@ mod tests {
             destinations(&streets),
             [west[0], west[1], east[0], east[1]].map(map_point)
         );
-        check_trips(&streets, &banks, ORIGIN);
+        check_trips(&streets, &banks, origin);
 
         let shuffled = [east, [bridge[1], bridge[0]], west, bridge];
-        let again = network(&banks, ORIGIN, &shuffled, 1.0).unwrap();
+        let again = network(&banks, origin, &shuffled, 1.0, 2.0).unwrap();
         assert_eq!(streets.nodes, again.nodes);
         assert_eq!(destinations(&streets), destinations(&again));
         assert!(
@@ -439,10 +466,45 @@ mod tests {
         );
 
         // Even a completely supported space between runs is not a declared lane.
-        assert!(network(&banks, ORIGIN, &[east, west], 1.0).is_none());
+        assert!(network(&banks, origin, &[east, west], 1.0, 2.0).is_none());
         for gap in [[0, 0], [1, 1], [-4, 1]] {
-            let broken = grid(|p| (p != gap).then_some(0.0));
-            assert!(network(&broken, ORIGIN, &runs, 1.0).is_none());
+            let broken = square_grid(6, |p| (p != gap).then_some(0.0));
+            assert!(network(&broken, origin, &runs, 1.0, 2.0).is_none());
+        }
+    }
+
+    #[test]
+    fn only_supported_waits_survive_and_two_are_required() {
+        let runs = [[[-3, 0], [3, 0]], [[0, -3], [0, 3]]];
+        // Missing seats beyond both horizontal ends leave the vertical pair.
+        // The narrow lane itself would never check these cells.
+        let banks = grid(|[x, z]| (x.abs() != 5 || z != 0).then_some(0.0));
+        let streets = network(&banks, ORIGIN, &runs, 1.0, 2.0).unwrap();
+        assert_eq!(streets.lanes.len(), 4);
+        let stops: Vec<_> = streets
+            .stops
+            .iter()
+            .map(|s| streets.nodes[s.node])
+            .collect();
+        assert_eq!(stops, runs[1].map(map_point));
+        check_trips(&streets, &banks, ORIGIN);
+
+        let one = grid(|p| (!matches!(p, [-5, 0] | [5, 0] | [0, -5])).then_some(0.0));
+        assert!(split_crossings(&one, ORIGIN, &runs, 1.0).is_some());
+        assert!(network(&one, ORIGIN, &runs, 1.0, 2.0).is_none());
+    }
+
+    #[test]
+    fn seat_to_file_approaches_need_support_outside_the_ring_and_lane() {
+        for (run, gap) in [([[-3, 0], [3, 0]], [-4, 2]), ([[0, -3], [0, 3]], [2, -4])] {
+            // The cell just beyond the negative end, 2..3 m across,
+            // misses the ring. A seat 2 m past the end moving to the
+            // opposite corner of the file (3 m across) passes through it.
+            for (height, safe) in [(Some(0.36), true), (Some(0.37), false), (None, false)] {
+                let ground = grid(|p| if p == gap { height } else { Some(0.0) });
+                assert!(split_crossings(&ground, ORIGIN, &[run], 3.0).is_some());
+                assert_eq!(network(&ground, ORIGIN, &[run], 3.0, 2.0).is_some(), safe);
+            }
         }
     }
 
@@ -451,9 +513,9 @@ mod tests {
         let bend = [[[-4, 0], [0, 0]], [[0, 0], [0, 4]]];
         let gap = grid(|p| (p != [1, -1]).then_some(0.0));
         for leg in bend {
-            assert!(network(&gap, ORIGIN, &[leg], 1.0).is_some());
+            assert!(split_crossings(&gap, ORIGIN, &[leg], 1.0).is_some());
         }
-        assert!(network(&gap, ORIGIN, &bend, 1.0).is_none());
+        assert!(split_crossings(&gap, ORIGIN, &bend, 1.0).is_none());
     }
 
     #[test]
@@ -462,8 +524,8 @@ mod tests {
         let flat = grid(|_| Some(0.0));
         let ring = [[-3, -3], [3, -3], [3, 3], [-3, 3]];
         let runs = [0, 1, 2, 3].map(|i| [ring[i], ring[(i + 1) % 4]]);
-        assert!(network(&flat, ORIGIN, &runs, 1.0).is_none());
-        assert!(network(&flat, ORIGIN, &[], 1.0).is_none());
+        assert!(network(&flat, ORIGIN, &runs, 1.0, 2.0).is_none());
+        assert!(network(&flat, ORIGIN, &[], 1.0, 2.0).is_none());
     }
 
     #[test]
@@ -921,7 +983,7 @@ mod tests {
         // Check each approach without entering the section. Only the complete
         // crossing has two supported ends, so it also exercises interior checks.
         let half = city.stair_width_m as f32 / 2.0;
-        assert!(network(grid, origin, &city.stair_segments, half).is_some());
+        assert!(network(grid, origin, &city.stair_segments, half, 2.0).is_some());
         for [a, b] in [
             [west, [153, 199]],
             [[154, 199], [204, 199]],
@@ -935,7 +997,14 @@ mod tests {
                         "{run:?} at half width {width}"
                     );
                 }
-                assert!(network(grid, origin, &[run], half).is_none(), "{run:?}");
+                assert!(
+                    split_crossings(grid, origin, &[run], half).is_none(),
+                    "{run:?}"
+                );
+                assert!(
+                    network(grid, origin, &[run], half, 2.0).is_none(),
+                    "{run:?}"
+                );
             }
         }
     }
@@ -953,7 +1022,23 @@ mod tests {
             candidate.lanes.iter().map(Lane::length_m).sum::<f32>(),
             339.0
         );
-        assert_eq!(candidate.stops.len(), 8);
+        // All six transverse ends lack cells in the seat/file envelope.
+        for gap in [
+            [-16, 157],
+            [22, 156],
+            [-17, 211],
+            [22, 210],
+            [-33, 272],
+            [47, 272],
+        ] {
+            assert_eq!(grid.street_height_m(map_point(gap)), None, "{gap:?}");
+        }
+        let destinations: Vec<_> = candidate
+            .stops
+            .iter()
+            .map(|s| candidate.nodes[s.node])
+            .collect();
+        assert_eq!(destinations, city.stair_segments[0].map(map_point));
         assert!(
             candidate
                 .stops
