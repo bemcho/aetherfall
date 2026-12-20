@@ -267,6 +267,9 @@ pub fn add_home(app: &mut App, flags: &Flags) {
                 .run_if(not(any_with_component::<crate::scene::HomeCover>)),
         );
     if flags.agent_playtest {
+        if flags.new_city && mode == HomeMode::Live {
+            input::add_city_walk(app, art::city::shows);
+        }
         app.add_systems(
             Update,
             agent_quit_outside_match.run_if(

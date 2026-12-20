@@ -10,6 +10,7 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
+    diagnostic::FrameCount,
     ecs::system::SystemParam,
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
@@ -19,20 +20,23 @@ use bevy::{
 use gt_hud::{WorldInput, keys_on_world};
 use gt_settings::{Actions, settings_closed};
 
-use crate::widgets::{Dragged, WindowPlaces};
+use crate::camera::CityFlight;
+use crate::driver::LookAt;
+use crate::widgets::{Dragged, WindowPlaces, no_window_is_dragged};
 use crate::{Action, AppState, pause::pause_closed, ui_theme::UiTheme};
 
 use super::{
-    HomeScene,
+    HomeMode, HomeScene,
     cards::{CallBanner, OpenTenderCard, go_to_the_weighing},
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
-    hud::enter_begins,
+    hud::{self, enter_begins},
     hud_alerts::SELECTION_WINDOW,
     layout::Place,
     pick::{HomeSelection, Solid, TableSolids, is_click},
     scene::{DrawnCase, show_armed_plots, show_selected_halls},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
+    watch::WatchView,
 };
 
 /// The speed Space goes back to from a pause.
@@ -143,6 +147,90 @@ pub(crate) fn add_input(app: &mut App) {
                 .before(bevy::ui::UiSystems::Layout)
                 .run_if(in_state(AppState::Home)),
         );
+}
+
+/// Only mounted for a live --agent-playtest --new-city launch. The city may still be
+/// loading, have fallen back to the old Table, or be showing its F3 preview.
+pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondition<Marker>) {
+    crate::camera::add_city_arrivals(app);
+    app.add_systems(
+        Update,
+        walk_city
+            .after(select_on_release)
+            .in_set(HomeSystems::Input)
+            .run_if(city_shows)
+            .run_if(pause_closed)
+            .run_if(settings_closed())
+            .run_if(not(any_with_component::<gt_settings::Dialog>))
+            .run_if(no_window_is_dragged)
+            .run_if(
+                |mode: Res<HomeMode>, look: Res<HomeLook>, watch: Res<WatchView>| {
+                    *mode == HomeMode::Live
+                        && look.table.street_grid.is_some()
+                        && watch.saved.is_none()
+                },
+            ),
+    );
+}
+
+#[derive(SystemParam)]
+struct CityClick<'w, 's> {
+    frame: Res<'w, FrameCount>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    gesture: Res<'w, LeftGesture>,
+    selection: Res<'w, HomeSelection>,
+    last_held: Local<'s, Option<u32>>,
+}
+
+impl CityClick<'_, '_> {
+    fn picked(&mut self) -> Option<Place> {
+        // A cover or preview can skip input for part of a held gesture. Require an
+        // uninterrupted world press, including when picking the same place again.
+        let frame = self.frame.0;
+        let active = self.gesture.press.is_some()
+            && (self.mouse.just_pressed(MouseButton::Left)
+                || *self.last_held == Some(frame.wrapping_sub(1)));
+        *self.last_held = (active && !self.gesture.released).then_some(frame);
+        if !active || self.gesture.spent {
+            return None;
+        }
+        self.gesture.finished_click()?;
+        self.selection.place
+    }
+}
+
+fn walk_city(
+    mut click: CityClick,
+    keys: Res<ButtonInput<KeyCode>>,
+    world: Res<WorldInput>,
+    look: Res<HomeLook>,
+    mut looks: MessageWriter<LookAt>,
+    mut flights: MessageWriter<CityFlight>,
+) {
+    let (key, target) = if let Some(place) = click.picked() {
+        let key = place.key();
+        info!("Home picked {key}");
+        hud::fly(&look.table, place, &mut looks);
+        (key, hud::fly_to(&look.table, place))
+    } else if world.keys {
+        let (key, x_m, y_m) = if keys.just_pressed(KeyCode::BracketLeft) {
+            ("terrace_ne", 101.0, -210.0)
+        } else if keys.just_pressed(KeyCode::BracketRight) {
+            ("terrace_e", 100.0, -183.0)
+        } else {
+            return;
+        };
+        let target = LookAt {
+            x_m,
+            y_m,
+            distance_m: 40.0,
+        };
+        looks.write(target);
+        (key.to_owned(), target)
+    } else {
+        return;
+    };
+    flights.write(CityFlight { key, target });
 }
 
 /// Enter presses the start card's Begin, the default button of the topmost card (HA 3.26 Keys).
@@ -745,6 +833,149 @@ mod tests {
 
     fn selection(app: &App) -> &HomeSelection {
         app.world().resource::<HomeSelection>()
+    }
+
+    // Stand in for streamed art only. Use the real click, selection, HUD and camera systems.
+    fn walk_app(scratch: &Scratch) -> (App, Entity) {
+        let (mut app, window) = begun_live_home(scratch, |_| {});
+        assert!(!app.world().contains_resource::<Messages<CityFlight>>());
+        add_city_walk(&mut app, || true);
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid =
+            Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
+        (app, window)
+    }
+
+    fn walk_stops(app: &App) -> Vec<(&str, [f32; 3])> {
+        let flights = app
+            .world()
+            .resource::<Messages<CityFlight>>()
+            .iter_current_update_messages();
+        let looks = app
+            .world()
+            .resource::<Messages<LookAt>>()
+            .iter_current_update_messages();
+        assert_eq!(flights.len(), looks.len());
+        flights
+            .zip(looks)
+            .map(|(flight, look)| {
+                let actual = [look.x_m, look.y_m, look.distance_m];
+                let target = flight.target;
+                assert_eq!(actual, [target.x_m, target.y_m, target.distance_m]);
+                (flight.key.as_str(), actual)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn city_walk_each_real_click_flies_even_on_the_same_hall() {
+        use bevy::{
+            ecs::schedule::SingleThreadedExecutor,
+            log::tracing_subscriber::{self, util::SubscriberInitExt},
+        };
+        use std::fs;
+
+        let scratch = Scratch::new("city-walk-pick");
+        let (mut app, window) = walk_app(&scratch);
+        // Keep both logs on the thread with the test subscriber.
+        app.edit_schedule(Update, |s| {
+            s.set_executor(SingleThreadedExecutor::new());
+        });
+        app.edit_schedule(PostUpdate, |s| {
+            s.set_executor(SingleThreadedExecutor::new());
+        });
+        let log = scratch.0.join("walk.log");
+        let _subscriber = tracing_subscriber::registry().set_default();
+        let _capture = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(fs::File::create(&log).unwrap())
+            .set_default();
+        let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+        for _ in 0..2 {
+            let hall = hall_screen_point(&mut app, 0);
+            left_drag(&mut app, window, hall, hall);
+            assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(0))));
+            assert_eq!(walk_stops(&app), [("bench_hall_1", [x, y, 300.0])]);
+            app.update();
+            assert!(walk_stops(&app).is_empty());
+        }
+        let log = fs::read_to_string(log).unwrap();
+        let stops: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let (_, stop) = line.split_once("Home ")?;
+                (stop.starts_with("picked ")
+                    || stop.starts_with("fly to ")
+                    || stop.starts_with("arrived "))
+                .then_some(stop)
+            })
+            .collect();
+        let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
+        assert_eq!(
+            stops,
+            ["picked bench_hall_1", "fly to bench_hall_1", &arrived].repeat(2)
+        );
+    }
+
+    #[test]
+    fn city_walk_rejects_preview_art_on_the_fallback_table() {
+        let scratch = Scratch::new("city-walk-fallback");
+        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        app.insert_resource(crate::home::NewCity::showing());
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid =
+            Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
+        add_city_walk(&mut app, crate::home::art::city::shows);
+        let hall = hall_screen_point(&mut app, 0);
+        left_drag(&mut app, window, hall, hall);
+        assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(0))));
+        assert!(walk_stops(&app).is_empty());
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::Preview);
+        key(&mut app, KeyCode::BracketLeft, ButtonState::Pressed);
+        app.update();
+        assert!(walk_stops(&app).is_empty());
+    }
+
+    #[test]
+    fn city_walk_ignores_spent_clicks_and_presses_interrupted_by_cover() {
+        let scratch = Scratch::new("city-walk-spent");
+        let (mut app, window) = walk_app(&scratch);
+        let hall = hall_screen_point(&mut app, 0);
+        press_left_at(&mut app, window, hall);
+        let cover = app.world_mut().spawn(crate::scene::HomeCover).id();
+        tap(&mut app, KeyCode::BracketLeft);
+        assert!(app.world().resource::<Messages<CityFlight>>().is_empty());
+        app.world_mut().despawn(cover);
+        release_left(&mut app);
+        assert!(walk_stops(&app).is_empty());
+
+        tap(&mut app, KeyCode::KeyB);
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        left_drag(&mut app, window, plot, plot);
+        assert!(app.world().resource::<LeftGesture>().spent);
+        assert!(walk_stops(&app).is_empty());
+    }
+
+    #[test]
+    fn city_walk_terraces_send_one_look_without_picking_and_require_layout() {
+        let scratch = Scratch::new("city-walk-terraces");
+        let (mut app, _) = walk_app(&scratch);
+        for (code, name, xy) in [
+            (KeyCode::BracketLeft, "terrace_ne", [101.0, -210.0]),
+            (KeyCode::BracketRight, "terrace_e", [100.0, -183.0]),
+        ] {
+            key(&mut app, code, ButtonState::Pressed);
+            app.update();
+            assert_eq!(walk_stops(&app), [(name, [xy[0], xy[1], 40.0])]);
+            assert_eq!(*selection(&app), HomeSelection::default());
+            app.update();
+            assert!(walk_stops(&app).is_empty());
+            key(&mut app, code, ButtonState::Released);
+            app.update();
+        }
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid = None;
+        key(&mut app, KeyCode::BracketLeft, ButtonState::Pressed);
+        app.update();
+        assert!(walk_stops(&app).is_empty());
     }
 
     fn drag_box_display(app: &mut App) -> Display {
