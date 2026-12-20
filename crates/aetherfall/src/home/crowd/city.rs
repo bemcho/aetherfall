@@ -47,6 +47,23 @@ fn envelope(a: Block, b: Block) -> Block {
     }
 }
 
+/// Largest spacing up to the exact distance between two f32 coordinates.
+fn displacement_spacing(a: f32, b: f32) -> f32 {
+    // Put the larger magnitude first so FastTwoSum recovers the rounding
+    // residual exactly, even if the smaller coordinate is tiny.
+    let (a, b) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+    let delta = a - b;
+    let residual = (a - delta) - b;
+    let span = delta.abs();
+    // At a power of two the lower spacing suffices unless the exact
+    // magnitude was larger and rounded down onto the boundary.
+    if residual != 0.0 && residual.is_sign_positive() == delta.is_sign_positive() {
+        span.next_up() - span
+    } else {
+        span - span.next_down()
+    }
+}
+
 /// Route::at offsets both ends before computing from + (to - from) * t.
 /// For each file this is monotone in t, so two sections bound the whole interval.
 fn section(from: Block, to: Block, unchanged: [bool; 2], t: f32) -> Block {
@@ -65,8 +82,9 @@ fn section(from: Block, to: Block, unchanged: [bool; 2], t: f32) -> Block {
         // Subtraction and multiplication each round by at most half a spacing
         // at the largest displacement. Multiplying by one is exact. The cast
         // accounts for the final f32 addition's rounding.
-        let span = (to.max[i] - from.min[i]).max(from.max[i] - to.min[i]);
-        let spacing = f64::from(span.next_up() - span);
+        let spacing = displacement_spacing(to.max[i], from.min[i])
+            .max(displacement_spacing(from.max[i], to.min[i]));
+        let spacing = f64::from(spacing);
         let error = if t == 1.0 { spacing * 0.5 } else { spacing };
         let t = f64::from(t);
         let lerp = |a: f32, b: f32| f64::from(a) * (1.0 - t) + f64::from(b) * t;
@@ -514,6 +532,51 @@ mod tests {
         }
         let cliff = grid(|[x, z]| Some(if x == 0 && z == 0 { 0.37 } else { 0.0 }));
         assert_eq!(split_crossings(&cliff, ORIGIN, &[EAST, SOUTH], 1.0), None);
+    }
+
+    #[test]
+    fn boundary_tee_distinguishes_exact_and_rounded_spans_on_both_axes() {
+        let step = 3.0_f32.next_up() - 3.0;
+        for transpose in [false, true] {
+            let point = |x, z| if transpose { [z, x] } else { [x, z] };
+            let end = point(-5, 0);
+            let join = point(2, 0);
+            let cross = [point(2, -4), point(2, 4)];
+            let runs = [cross, [end, join]];
+            let full = grid(|_| Some(0.0));
+            let gap = grid(|p| (p != point(-5, -1)).then_some(0.0));
+            let adjacent = grid(|p| (p != point(-5, -2)).then_some(0.0));
+            for start in cross {
+                let path = [start, join, end].map(map_point);
+                let route = Route::through(path.to_vec());
+                let arrival = |offset: f32| {
+                    let right = if transpose { -offset } else { offset };
+                    route.at(route.length_m(), right).0
+                };
+                for offset in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    assert_eq!(full.street_height_m(arrival(offset)), Some(0.0));
+                }
+                assert_eq!(gap.street_height_m(arrival(1.0)), None);
+                for (streets, safe) in [(&full, true), (&gap, false), (&adjacent, true)] {
+                    assert_eq!(safe_corridor(streets, ORIGIN, &path, 1.0), safe);
+                    assert_eq!(split_crossings(streets, ORIGIN, &runs, 1.0).is_some(), safe);
+                }
+
+                // All three subtractions round to eight. Only the last needs
+                // the conservative upper spacing, even on a complete grid.
+                for (half, safe) in [(1.0 - step, true), (1.0, true), (1.0 + step, false)] {
+                    assert_eq!((2.0 + half) - (-5.0), 8.0);
+                    assert_eq!(safe_corridor(&full, ORIGIN, &path, half), safe);
+                    assert_eq!(split_crossings(&full, ORIGIN, &runs, half).is_some(), safe);
+                }
+                // A slightly wider turn really does overshoot the grid.
+                let half = 1.0 + 6.0 * step;
+                let outside = if start == cross[1] { half } else { -half };
+                assert_eq!(full.street_height_m(arrival(outside)), None);
+                assert!(!safe_corridor(&full, ORIGIN, &path, half));
+                assert_eq!(split_crossings(&full, ORIGIN, &runs, half), None);
+            }
+        }
     }
 
     #[test]
