@@ -28,7 +28,7 @@ use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
 use self::files::{Bounds, CityPart, CityProblem};
-pub(in crate::home) use self::hide::OldCity;
+pub(in crate::home) use self::hide::LiveLabel;
 use crate::{
     AppState,
     args::Flags,
@@ -398,13 +398,8 @@ impl CityWait<'_> {
 }
 
 pub(in crate::home) fn add_names(app: &mut App) {
-    if app.world().contains_resource::<NewCity>()
-        && *app.world().resource::<HomeMode>() == HomeMode::Live
-    {
-        hide::add_live_names(app);
-    } else {
-        names::add(app);
-    }
+    names::add(app);
+    hide::add(app);
 }
 
 pub(in crate::home) fn add(app: &mut App) {
@@ -440,7 +435,6 @@ pub(in crate::home) fn add(app: &mut App) {
             .run_if(in_state(AppState::Loading)),
     )
     .add_systems(Last, report_ready.run_if(in_state(AppState::Home)));
-    hide::add(app, shows);
     if !app.world().contains_resource::<StreamedModels>() {
         install_streaming(app);
     }

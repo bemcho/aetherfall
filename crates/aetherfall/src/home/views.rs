@@ -2,7 +2,7 @@
 //! that show them live.
 
 use super::{
-    HomeScene, HomeSystems, OldCity,
+    HomeScene, HomeSystems, LiveLabel,
     driver::{HomeGame, HomeLook},
     layout::{Place, TableLayout},
     scene::{
@@ -121,7 +121,7 @@ fn spawn_hall_views(
         commands.spawn((
             HallLabel(hall.bench),
             HomeScene,
-            OldCity,
+            LiveLabel,
             label_at(centre, &theme, &hall.line, UiTheme::PRIMARY_TEXT),
         ));
     }
@@ -309,7 +309,6 @@ impl ShelfPainter<'_, '_> {
                         built: view.built,
                     },
                     HomeScene,
-                    OldCity,
                     Transform::IDENTITY,
                     Visibility::Inherited,
                 ))
@@ -322,7 +321,7 @@ impl ShelfPainter<'_, '_> {
             self.commands.spawn((
                 ShelfLabel,
                 HomeScene,
-                OldCity,
+                LiveLabel,
                 label_at(over, &self.theme, &view.line, UiTheme::PRIMARY_TEXT),
             ));
         }
