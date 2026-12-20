@@ -21,7 +21,10 @@ WATER = "water/water.json"
 MAPS = "modules/maps.json"
 REVIEW = "review.json"
 CHECKPOINTS = "water/checkpoints.json"
+SUMS = "SHA256SUMS"
+CITY_FILES = 430
 PINS = {
+    SUMS: "f9f831b96b8e67751fcbfc5fc63aee22dc8d3f830240ce0ff86dfa05103699a2",
     ASSEMBLY: "1b05610f88fbc52319e8859285e0a76e501820568c31c86caff56a27652e6d3f",
     REGISTER: "dcb9bb06a82ab240cae10ed1aa7daea8bb9ce94d85a38eb9d17d5610f748cac8",
     PLACEMENT: "f09a4544c9f9e7b0d8193279c0cc744f891e90764c3e396df628b12306490161",
@@ -83,8 +86,9 @@ def inventory(city):
             name = item.relative_to(city).as_posix()
             require(not item.is_symlink(), f"symlink {name}")
             if name not in dirs:
-                require(item.is_file() and len(files) < 429, f"unexpected entry {name}")
+                require(item.is_file() and len(files) < CITY_FILES, f"unexpected entry {name}")
                 files.add(name)
+    require(len(files) == CITY_FILES and SUMS in files, "city inventory mismatch")
     return files
 
 
@@ -222,7 +226,7 @@ def check(city):
         require(register[field + "_sha256"] == digests[name], f"register link {name}")
     navigation(data)
     separate_water(assembly, data)
-    render_files(city, files, names, assembly, data)
+    render_files(city, files, digests, assembly, data)
 
 
 def navigation(data):
@@ -246,23 +250,36 @@ def separate_water(assembly, data):
     glb(data[FLOW], flow, set())
 
 
-def render_files(city, files, names, assembly, data):
+def check_manifest(city, payloads):
+    raw = read(city / SUMS, PINS[SUMS])
+    # Reconstruct canonical lines from independently verified payload hashes.
+    # Never open a path from the manifest. Equal counts also rule out duplicates.
+    expected = {f"{digest}  {name}\n".encode("ascii") for name, digest in payloads.items()}
+    require(raw.count(b"\n") == len(expected) == CITY_FILES - 1
+            and set(raw.splitlines(keepends=True)) == expected,
+            "SHA256SUMS payload mismatch")
+
+
+def render_files(city, files, digests, assembly, data):
     maps = data[MAPS]
     rows = data[REGISTER]["parts"]
     require(rows == data[PLACEMENT]["parts"], "placement rows")
     require(len(maps) == 37, "map count")
-    expected = {REVIEW, *names}
+    payloads = {REVIEW: PINS[REVIEW], **digests}
     for key, entry in maps.items():
         require(re.fullmatch(r"[a-z0-9_-]+\.png", key)
                 and entry["file"] == "maps/" + key, "unsafe map")
         path = "modules/maps/" + key
-        expected.add(path)
         read(city / path, entry["sha256"], entry["bytes"])
-    expected.update(f"modules/{tier}/{row['id']}.glb" for row in rows for tier in TIERS)
-    require(files == expected, "city inventory mismatch")
+        payloads[path] = entry["sha256"]
+    for row in rows:
+        for tier in TIERS:
+            payloads[f"modules/{tier}/{row['id']}.glb"] = row[tier]["sha256"]
+    require(files == {*payloads, SUMS}, "city inventory mismatch")
     used = set()
     parts(city, assembly, rows, used)
     require(used == set(maps), "map URI closure")
+    check_manifest(city, payloads)
 
 
 def main():
@@ -276,7 +293,8 @@ def main():
         print(f"Offline integrity failed: {error}", file=sys.stderr)
         return 1
     print("Offline integrity OK: f09a4544, 191 paired rows, 37 maps, separate water, "
-          "429 city files. Layout unresolved. Navigation overlay only, retained tree "
+          "430 city files, pinned SHA256SUMS covers 429 payloads. "
+          "Layout unresolved. Navigation overlay only, retained tree "
           "references older placement. Collision and runtime activation unverified. "
           "No gameplay approval.")
     return 0

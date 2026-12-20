@@ -128,6 +128,12 @@ class FullRelease(unittest.TestCase):
         self.review["navigation"] = [tree, grid, crossing]
         self.pin(release.ASSEMBLY, self.assembly)
         self.pin(release.REVIEW, self.review)
+        self.lines = [
+            f"{digest(path.read_bytes())}  {path.relative_to(self.city).as_posix()}\n".encode()
+            for path in sorted(self.city.rglob("*"), reverse=True)
+            if not path.is_symlink() and path.is_file() and path != self.city / release.SUMS
+        ]
+        self.pin(release.SUMS, b"".join(self.lines))
 
     def reject(self, reason):
         self.seal()
@@ -136,7 +142,39 @@ class FullRelease(unittest.TestCase):
 
     def test_complete_distinct_tier_bounds(self):
         self.seal()
+        self.assertEqual(len(self.lines), 429)
         release.check(self.city)
+
+    def test_missing_manifest(self):
+        self.seal()
+        (self.city / release.SUMS).unlink()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            release.check(self.city)
+
+    def test_manifest_membership_and_hashes(self):
+        self.seal()
+        first, *rest = self.lines
+        prefix = first[:66]
+        cases = {
+            "duplicate": [*self.lines, first],
+            "duplicate replacing omitted entry": [rest[0], *rest],
+            "omission": rest,
+            "extra": [*self.lines, prefix + b"extra.png\n"],
+            "self": [prefix + b"SHA256SUMS\n", *rest],
+            "unknown replacement": [prefix + b"extra.png\n", *rest],
+            "wrong digest": [b"0" * 64 + first[64:], *rest],
+            "parent": [prefix + b"../assembly.json\n", *rest],
+            "alias": [prefix + b"./" + first[66:], *rest],
+            "separator": [first[:64] + first[65:], *rest],
+            "uppercase": [first[:64].upper() + first[64:], *rest],
+            "CRLF": [first[:-1] + b"\r\n", *rest],
+            "missing newline": [*self.lines[:-1], self.lines[-1][:-1]],
+        }
+        for case, lines in cases.items():
+            with self.subTest(case=case):
+                self.pin(release.SUMS, b"".join(lines))
+                with self.assertRaisesRegex(ValueError, "SHA256SUMS payload mismatch"):
+                    release.check(self.city)
 
     def test_independent_pins(self):
         self.seal()
