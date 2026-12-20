@@ -1,6 +1,9 @@
-//! Candidate Rock City routes. Neither lane construction nor spawning uses these yet.
+//! Candidate Rock City routes. Kept separate from Streets::of until destination and party routing are proven.
 
-use super::{Block, Point, Route, SAME_POINT_M, between, distance, map_point, mitre};
+use super::{
+    Block, Corners, Lane, Point, Route, SAME_POINT_M, Stop, StopKind, Streets, TableLayout,
+    between, distance, map_point, mitre,
+};
 use crate::home::ground::StreetGrid;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -285,13 +288,80 @@ pub(super) fn split_crossings(
     supported(grid, north_west_m, &boxes).then_some(edges)
 }
 
+/// Step 6b supplies the main stair. These measured transverse runs cross it
+/// at the upper, middle and lower landings. Keep them as candidates only:
+/// a changed mask or an unsafe join must never produce a partial route.
+/// Neither hall nor the plaza has a verified approach from this spine.
+pub(super) fn city_streets(table: &TableLayout) -> Option<Streets> {
+    let grid = table.street_grid.as_ref()?;
+    let [stair] = table.stair_segments.as_slice() else {
+        return None;
+    };
+    let mut spine = *stair;
+    spine.sort();
+    if spine != [[3, 146], [3, 340]] || table.stair_width_m != 6 {
+        return None;
+    }
+    let runs = [
+        spine,
+        [[-14, 156], [20, 156]],
+        [[-15, 210], [20, 210]],
+        [[-31, 275], [45, 275]],
+    ];
+    network(grid, [-492, -380], &runs, 3.0)
+}
+
+fn network(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Option<Streets> {
+    // Canonical edge order also fixes node, stop and detour-draw indices.
+    let edges = split_crossings(grid, origin, runs, half_width_m)?;
+    let mut corners = Corners::default();
+    let mut lanes = Vec::new();
+    for edge in edges {
+        let path = edge.map(map_point);
+        lanes.push(Lane {
+            ends: path.map(|p| corners.node(p)),
+            path: path.to_vec(),
+        });
+    }
+
+    // Only genuine dead ends are destinations. Never treat a cut, bend or
+    // isolated component as a substitute for an unreachable place.
+    let mut degree = vec![0; corners.0.len()];
+    for lane in &lanes {
+        for node in lane.ends {
+            degree[node] += 1;
+        }
+    }
+    let stops: Vec<_> = degree
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, count)| count == 1)
+        .map(|(node, _)| Stop {
+            node,
+            kind: StopKind::StreetEnd,
+        })
+        .collect();
+    if stops.len() < 2 {
+        return None;
+    }
+    let streets = Streets {
+        half_width_m,
+        nodes: corners.0,
+        lanes,
+        stops,
+        strips: Vec::new(), // Grid heights replace the old raised strips.
+    };
+    let ways = streets.ways_from(streets.stops[0].node, |_| 1.0);
+    ways.cost
+        .iter()
+        .all(|cost| cost.is_finite())
+        .then_some(streets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::{
-        crowd::{StopKind, Streets},
-        layout::{Place, builtin_table, parse_city_table},
-    };
+    use crate::home::layout::{Place, builtin_table, parse_city_table};
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
@@ -309,6 +379,92 @@ mod tests {
 
     const EAST: Run = [[-4, 0], [4, 0]];
     const SOUTH: Run = [[0, -4], [0, 4]];
+
+    fn check_trips(streets: &Streets, grid: &StreetGrid, origin: Cell) {
+        for from in &streets.stops {
+            let ways = streets.ways_from(from.node, |i| streets.lanes[i].length_m());
+            for to in &streets.stops {
+                if from.node == to.node {
+                    continue;
+                }
+                let mut points = vec![streets.nodes[from.node]];
+                for (path, node) in streets.paths_to(&ways, to.node) {
+                    assert_eq!(path.first(), points.last());
+                    assert_eq!(path.last(), Some(&streets.nodes[node]));
+                    points.extend(path.into_iter().skip(1));
+                }
+                assert_eq!(points.last(), Some(&streets.nodes[to.node]));
+                assert!(
+                    safe_corridor(grid, origin, &points, streets.half_width_m),
+                    "{points:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bridge_joins_both_banks_in_both_directions_with_stable_stops() {
+        let west = [[-3, -4], [-3, 4]];
+        let east = [[3, -4], [3, 4]];
+        let bridge = [[-3, 0], [3, 0]];
+        let runs = [west, bridge, east];
+        let banks = grid(|[x, z]| Some(if x.abs() < 2 { 0.25 } else { 0.0 }));
+        let streets = network(&banks, ORIGIN, &runs, 1.0).unwrap();
+        assert_eq!(streets.lanes.len(), 5);
+        let destinations = |s: &Streets| {
+            s.stops
+                .iter()
+                .map(|stop| {
+                    assert_eq!(stop.kind, StopKind::StreetEnd);
+                    s.nodes[stop.node]
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            destinations(&streets),
+            [west[0], west[1], east[0], east[1]].map(map_point)
+        );
+        check_trips(&streets, &banks, ORIGIN);
+
+        let shuffled = [east, [bridge[1], bridge[0]], west, bridge];
+        let again = network(&banks, ORIGIN, &shuffled, 1.0).unwrap();
+        assert_eq!(streets.nodes, again.nodes);
+        assert_eq!(destinations(&streets), destinations(&again));
+        assert!(
+            streets
+                .lanes
+                .iter()
+                .map(|l| l.ends)
+                .eq(again.lanes.iter().map(|l| l.ends))
+        );
+
+        // Even a completely supported space between runs is not a declared lane.
+        assert!(network(&banks, ORIGIN, &[east, west], 1.0).is_none());
+        for gap in [[0, 0], [1, 1], [-4, 1]] {
+            let broken = grid(|p| (p != gap).then_some(0.0));
+            assert!(network(&broken, ORIGIN, &runs, 1.0).is_none());
+        }
+    }
+
+    #[test]
+    fn supported_legs_cannot_turn_across_a_missing_outer_corner() {
+        let bend = [[[-4, 0], [0, 0]], [[0, 0], [0, 4]]];
+        let gap = grid(|p| (p != [1, -1]).then_some(0.0));
+        for leg in bend {
+            assert!(network(&gap, ORIGIN, &[leg], 1.0).is_some());
+        }
+        assert!(network(&gap, ORIGIN, &bend, 1.0).is_none());
+    }
+
+    #[test]
+    fn no_city_network_without_grid_or_two_distinct_destinations() {
+        assert!(city_streets(&builtin_table()).is_none());
+        let flat = grid(|_| Some(0.0));
+        let ring = [[-3, -3], [3, -3], [3, 3], [-3, 3]];
+        let runs = [0, 1, 2, 3].map(|i| [ring[i], ring[(i + 1) % 4]]);
+        assert!(network(&flat, ORIGIN, &runs, 1.0).is_none());
+        assert!(network(&flat, ORIGIN, &[], 1.0).is_none());
+    }
 
     #[test]
     fn gaps_anywhere_in_the_swept_width_reject_the_run() {
@@ -728,6 +884,23 @@ mod tests {
         let city = parse_city_table(&text, &bytes).unwrap();
         let grid = city.street_grid.as_ref().unwrap();
         let origin = [-492, -380]; // NORTH_WEST of the pinned step 6b export.
+        let candidate = city_streets(&city).unwrap();
+        assert_eq!(candidate.nodes.len(), 11);
+        assert_eq!(candidate.lanes.len(), 10);
+        assert_eq!(
+            candidate.lanes.iter().map(Lane::length_m).sum::<f32>(),
+            339.0
+        );
+        assert_eq!(candidate.stops.len(), 8);
+        assert!(
+            candidate
+                .stops
+                .iter()
+                .all(|s| s.kind == StopKind::StreetEnd)
+        );
+        check_trips(&candidate, grid, origin);
+
+        // Compare with the legacy geometry only to document why it cannot be activated.
         let streets = Streets::of(&city);
         let half = streets.half_width_m;
         let stair = [[3, 146], [3, 340]];
