@@ -383,6 +383,7 @@ fn network(
 mod tests {
     use super::*;
     use crate::home::layout::{Place, builtin_table, parse_city_table};
+    use crate::home::walkers::life::{Activity, Moment, Role, StreetLife};
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
@@ -924,6 +925,237 @@ mod tests {
                 lane.ends.map(|n| streets.nodes[n]),
                 [path[0], path[path.len() - 1]]
             );
+        }
+    }
+
+    const STAIR: [Point; 5] = [
+        [3.0, 146.0],
+        [3.0, 156.0],
+        [3.0, 210.0],
+        [3.0, 275.0],
+        [3.0, 340.0],
+    ];
+
+    // StreetLife builds Streets::of internally. Reproduce the three junctions
+    // with unreachable-by-draw spurs in memory. Keep the census, formations,
+    // pace, pauses and dwell rules intact. The census still needs plaza spots.
+    fn stage_stair(table: &mut TableLayout, turn: bool) {
+        table.walkers.life.trips.hall_pm = 0;
+        table.walkers.life.trips.plaza_pm = 0;
+        table.town_anchors.plaza.centre_m = [100, 275];
+        table.places.retain(|p| {
+            matches!(p.place, Place::BenchHall(_)) || (turn && p.place == Place::WeighHouse)
+        });
+        for place in &mut table.places {
+            match place.place {
+                Place::BenchHall(i) => {
+                    place.centre_m = [-50, if i.0 == 0 { 156 } else { 210 }];
+                    place.size_m = [10; 3];
+                }
+                // A synthetic obstacle forces four bends between junctions.
+                Place::WeighHouse => {
+                    place.centre_m = [5, 242];
+                    place.size_m = [33, 17, 10];
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn stair_path(streets: &Streets, reverse: bool) -> Vec<Point> {
+        let mut ends = streets
+            .stops
+            .iter()
+            .filter(|s| s.kind == StopKind::StreetEnd);
+        let mut from = ends.next().unwrap().node;
+        let mut to = ends.next().unwrap().node;
+        assert!(ends.next().is_none());
+        let mut expected = STAIR;
+        if reverse {
+            std::mem::swap(&mut from, &mut to);
+            expected.reverse();
+        }
+        let ways = streets.ways_from(from, |i| streets.lanes[i].length_m());
+        let mut path = vec![streets.nodes[from]];
+        let mut nodes = path.clone();
+        for (leg, node) in streets.paths_to(&ways, to) {
+            assert_eq!(leg.first(), path.last());
+            assert!(node == to || streets.is_junction(node));
+            nodes.push(streets.nodes[node]);
+            path.extend(leg.into_iter().skip(1));
+        }
+        assert_eq!(nodes, expected);
+        path
+    }
+
+    fn supported_sample(grid: &StreetGrid, at: Point) -> bool {
+        at.into_iter().all(f32::is_finite) && grid.street_height_m(at).is_some()
+    }
+
+    fn check_traversal(route: &Route, samples: &[Moment], companions: bool) {
+        use super::super::off_path_m;
+
+        let start = samples[0].at;
+        let end = samples.last().unwrap().at;
+        assert!(distance(start, route.points[0]) <= 2.001);
+        assert!(distance(end, *route.points.last().unwrap()) <= 2.001);
+
+        // Recover this seat's actual lateral offset on an unobstructed leg.
+        // Follow that same file through each mitre and both seat approaches.
+        let crossing = samples
+            .iter()
+            .find(|m| (m.at[1] - 180.0).abs() < 0.5)
+            .unwrap();
+        let right = (3.0 - crossing.at[0]) * route.headings[0][1];
+        assert!(right > 0.0 && right <= 3.0);
+        let mut track = vec![start];
+        for &along in &route.reached_m {
+            let at = route.at(along, right).0;
+            assert!(
+                samples.iter().any(|m| distance(m.at, at) < 0.5),
+                "missed {at:?}"
+            );
+            track.push(at);
+        }
+        track.push(end);
+        let mut paused = false;
+        for pair in samples.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            assert!(
+                off_path_m(&track, a.at) < SAME_POINT_M,
+                "{a:?} off {track:?}"
+            );
+            assert!(distance(a.at, b.at) < 0.5);
+            if a.state.activity == Activity::Wait
+                && b.state.activity == Activity::Wait
+                && a.state.started_s == b.state.started_s
+            {
+                assert!(distance(a.at, b.at) < SAME_POINT_M);
+                assert_eq!(a.state.speed_mps, 0.0);
+                if (165.0..320.0).contains(&a.at[1]) {
+                    paused = true;
+                }
+            }
+        }
+        if companions {
+            assert!(paused, "no junction pause on {track:?}");
+        }
+    }
+
+    fn check_parties(table: &TableLayout, grid: &StreetGrid, paths: [Vec<Point>; 2]) {
+        let routes = paths.map(Route::through);
+        let mut life = StreetLife::of(table);
+        let walkers: Vec<_> = life.walkers().cloned().collect();
+        assert_eq!(
+            walkers.iter().filter(|w| w.role != Role::Dog).count(),
+            usize::from(table.walkers.count)
+        );
+        assert!(walkers.iter().any(|w| w.role == Role::Dog));
+        let mut traces = vec![Vec::<Moment>::new(); walkers.len()];
+        let mut done = vec![[false; 2]; walkers.len()];
+        // Each party starts partway through a trip. Trace from the first
+        // observed dwell to the next two arrivals at 20 samples per second.
+        for tick in 0..10_000 {
+            let clock = tick as f32 / 20.0;
+            life.advance(clock);
+            for (i, walker) in walkers.iter().enumerate() {
+                if done[i] == [true; 2] {
+                    continue;
+                }
+                let m = life.moment(walker.id, clock);
+                assert!(supported_sample(grid, m.at), "{walker:?} at {clock}: {m:?}");
+                let trace = &mut traces[i];
+                match m.state.activity {
+                    Activity::Stand | Activity::Greet => {
+                        if trace.len() == 1 {
+                            assert_eq!(trace[0].at, m.at);
+                        } else if trace.len() > 1 {
+                            let direction = usize::from(trace[0].at[1] > 240.0);
+                            assert!(!done[i][direction]);
+                            trace.push(m);
+                            check_traversal(
+                                &routes[direction],
+                                trace,
+                                walker.group.is_some() || walker.role == Role::Dog,
+                            );
+                            done[i][direction] = true;
+                        }
+                        trace.clear();
+                        trace.push(m);
+                    }
+                    Activity::Walk | Activity::Wait => {
+                        if !trace.is_empty() {
+                            trace.push(m);
+                        }
+                    }
+                    other => panic!("unexpected stair activity {other:?}"),
+                }
+            }
+            if done.iter().all(|both| *both == [true; 2]) {
+                return;
+            }
+        }
+        panic!("incomplete stair round trips: {done:?}");
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_parties_cross_the_straight_stair_both_ways() {
+        let mut city = pinned_city();
+        let candidate = city_streets(&city).unwrap();
+        assert_eq!(candidate.stops.len(), 2);
+        stage_stair(&mut city, false);
+        let staged = Streets::of(&city);
+        assert_eq!(staged.half_width_m, candidate.half_width_m);
+        let grid = city.street_grid.as_ref().unwrap();
+        let paths = [false, true].map(|reverse| {
+            let path = stair_path(&candidate, reverse);
+            assert_eq!(path.len(), STAIR.len());
+            assert_eq!(stair_path(&staged, reverse), path);
+            assert!(safe_corridor(
+                grid,
+                [-492, -380],
+                &path,
+                candidate.half_width_m
+            ));
+            path
+        });
+        check_parties(&city, grid, paths);
+    }
+
+    #[test]
+    fn synthetic_parties_keep_their_files_around_turns_both_ways() {
+        let mut table = builtin_table();
+        table.stair_segments = vec![[[3, 146], [3, 340]]];
+        table.stair_width_m = 6;
+        stage_stair(&mut table, true);
+        let streets = Streets::of(&table);
+        let grid = square_grid(350, |_| Some(0.0));
+        let paths = [false, true].map(|reverse| {
+            let path = stair_path(&streets, reverse);
+            assert_eq!(path.len(), STAIR.len() + 4);
+            assert!(safe_corridor(&grid, [-350; 2], &path, streets.half_width_m));
+            path
+        });
+        check_parties(&table, &grid, paths);
+    }
+
+    #[test]
+    fn reject_unsupported_files_and_invalid_party_routes_before_sampling() {
+        let grid = grid(|p| (p != [-2, 0]).then_some(0.0));
+        let straight = SOUTH.map(map_point);
+        assert!(safe_corridor(&grid, ORIGIN, &straight, 0.0));
+        let route = Route::through(straight.to_vec());
+        let off_middle = route.at(4.0, 1.5).0;
+        assert!(!supported_sample(&grid, off_middle));
+        assert!(!safe_corridor(&grid, ORIGIN, &straight, 1.5));
+        for bad in [[f32::NAN, 0.0], [0.0, f32::INFINITY], [6.0, 0.0]] {
+            assert!(!supported_sample(&grid, bad));
+            assert!(!safe_corridor(&grid, ORIGIN, &[straight[0], bad], 0.0));
+        }
+        let [a, b] = straight;
+        for path in [vec![], vec![a], vec![a, a], vec![a, b, a]] {
+            assert!(!safe_corridor(&grid, ORIGIN, &path, 0.0));
         }
     }
 
