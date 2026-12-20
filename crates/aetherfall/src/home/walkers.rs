@@ -15,7 +15,7 @@ use gt_settings::settings_closed;
 
 use super::{
     HomeScene, HomeSystems, OldCity,
-    crowd::{HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers},
+    crowd::{HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m},
     driver::{HomeGame, HomeLook, HomeSpeed},
     layout::{Place, TableLayout},
 };
@@ -239,14 +239,15 @@ fn place_street_walkers(
     streets.advance(clock.0);
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let moment = streets.moment(walker.id, clock.0);
+        state.set_if_neq(moment.state);
+        let Some(altitude) = walker_altitude_m(table, moment.at, || {
+            STREET_TOP_M * streets.strip_rise(moment.at)
+        }) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
         let is_out = moment.state.activity != Activity::Inside;
         visibility.set_if_neq(shown_if(is_out && streets.is_among(walker.id, shown)));
-        state.set_if_neq(moment.state);
-        let altitude = if table.street_grid.is_some() {
-            table.ground_height_m(moment.at)
-        } else {
-            table.root_height_m() + STREET_TOP_M * streets.strip_rise(moment.at)
-        };
         let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
         transform.set_if_neq(stood);
     }
@@ -263,7 +264,6 @@ fn place_hall_walkers(
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let crew = hall_crew(&game.sim.ledger().benches[usize::from(walker.bench.0)]);
         let is_working = crew == HallCrew::Working;
-        visibility.set_if_neq(shown_if(crew != HallCrew::Away));
         state.set_if_neq(hall_state(table, walker.bench, is_working, clock.0));
         let hall = table.place_box(Place::BenchHall(walker.bench));
         let [width, depth, _] = hall.size_m;
@@ -277,7 +277,12 @@ fn place_hall_walkers(
             rules.speed_m_s(),
             is_working,
         );
-        let stood = stood_at(*transform, at, table.ground_height_m(at));
+        let Some(altitude) = walker_altitude_m(table, at, || 0.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visibility.set_if_neq(shown_if(crew != HallCrew::Away));
+        let stood = stood_at(*transform, at, altitude);
         transform.set_if_neq(stood);
     }
 }
@@ -909,6 +914,90 @@ mod tests {
             hall.centre_m
         );
         check_raised_cell(&mut app, entity);
+    }
+
+    #[test]
+    fn a_group_member_crosses_a_gap_beside_a_supported_lane_centre() {
+        use crate::home::crowd::{Streets, distance};
+        use std::f32::consts::SQRT_2;
+
+        let mut app = day_one_app();
+        app.update();
+        let world = app.world_mut();
+        let mut walkers =
+            world.query_filtered::<(Entity, &Walker, &Visibility), With<StreetWalker>>();
+        let life = world.resource::<StreetLife>();
+        let lanes = Streets::of(&world.resource::<HomeLook>().table);
+        let (entity, gap) = walkers
+            .iter(world)
+            .find_map(|(entity, walker, visibility)| {
+                let start = life.moment(walker.id, 0.0);
+                if *visibility == Visibility::Hidden
+                    || walker.group.is_none()
+                    || start.state.side != life::Side::Behind
+                    || start.state.activity != Activity::Walk
+                    || start.state.ends_s <= 1.0
+                {
+                    return None;
+                }
+                let gap = life.moment(walker.id, 0.5).at;
+                // More than a cell diagonal from the centre line and both valid samples.
+                let end = life.moment(walker.id, 1.0).at;
+                (lanes.off_lane_m(gap) > SQRT_2
+                    && distance(start.at, gap) > SQRT_2
+                    && distance(end, gap) > SQRT_2)
+                    .then_some((entity, gap))
+            })
+            .expect("a companion walking behind the front row, off the lane centre");
+        check_crossing_gap(&mut app, entity, gap);
+    }
+
+    #[test]
+    fn a_working_crew_crosses_a_gap_on_the_offset_loop() {
+        let mut app = day_one_app();
+        app.update();
+        let world = app.world_mut();
+        let (entity, _, transform) = world
+            .query::<(Entity, &HallWalker, &Transform)>()
+            .iter(world)
+            .find(|(_, hall, _)| hall.bench == BenchId(0) && hall.slot == 0)
+            .unwrap();
+        // Slot zero starts at the north-west corner and heads east.
+        let start = transform.translation;
+        let speed = world.resource::<HomeLook>().table.walkers.speed_m_s();
+        check_crossing_gap(&mut app, entity, [start.x + speed * 0.5, start.z]);
+    }
+
+    // Cover the lane, hall and surrounding ground except for the actual half-second footfall.
+    fn check_crossing_gap(app: &mut App, entity: Entity, gap: [f32; 2]) {
+        use crate::home::ground::StreetGrid;
+
+        const SIDE: usize = 129;
+        let mut cells = vec![Some(-2.5); SIDE * SIDE];
+        cells[SIDE * SIDE / 2] = None;
+        let origin = gap.map(|metres| metres.floor() as i32 - (SIDE / 2) as i32);
+        let grid = StreetGrid::new(origin, SIDE, &cells).unwrap();
+        assert_eq!(grid.street_height_m(gap), None);
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid = Some(grid);
+        let table = &app.world().resource::<HomeLook>().table;
+        let height = table.root_height_m() - 2.5;
+        assert_eq!(table.ground_height_m(gap), height);
+
+        let mut previous_phase = None;
+        for (clock, shown) in [(0.0, true), (0.5, false), (1.0, true)] {
+            app.world_mut().resource_mut::<WalkClock>().0 = clock;
+            app.update();
+            let world = app.world();
+            let state = world.get::<LifeState>(entity).unwrap();
+            assert_eq!(state.activity, Activity::Walk);
+            assert!(previous_phase.is_none_or(|phase| state.phase > phase));
+            previous_phase = Some(state.phase);
+            assert_eq!(*world.get::<Visibility>(entity).unwrap(), shown_if(shown));
+            if shown {
+                let feet = world.get::<Transform>(entity).unwrap().translation;
+                assert_eq!(feet.y, height);
+            }
+        }
     }
 
     #[test]
