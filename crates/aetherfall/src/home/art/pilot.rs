@@ -50,7 +50,7 @@ pub(in crate::home) struct PilotKit {
 }
 
 impl PilotKit {
-    /// Prepare once after the shared loader reports Ready. Errors leave the grey scene intact.
+    /// Prepare once after the shared loader reports Ready. Errors leave the anchors intact.
     pub(in crate::home) fn prepare(
         kit: &TableKit,
         scenes: &Assets<WorldAsset>,
@@ -71,7 +71,7 @@ impl PilotKit {
     }
 
     /// Mount once for a live root on SwapToKit. The WeighHouse entity is the
-    /// existing grey PlaceView and a direct child of the identity geometry root.
+    /// existing PlaceView and a direct child of the identity geometry root.
     pub(in crate::home) fn mount(
         &self,
         commands: &mut Commands,
@@ -114,7 +114,7 @@ impl PilotKit {
                 && matches!(&instance.anchor, Anchor::Place(Place::WeighHouse))
                 && let Some(place) = weigh_house.take()
             {
-                // Replace the opaque grey box on the same semantic place entity.
+                // Mount on the semantic place anchor.
                 commands.entity(place).insert(bundle);
             } else {
                 let part = commands
@@ -316,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn pilot_replaces_the_existing_place_and_tears_down_with_its_root() {
+    fn pilot_mounts_on_the_place_anchor_and_tears_down_with_its_root() {
         let table = builtin_table();
         let art = parse_table_art(TABLE_ART_RON, &table).unwrap();
         let mut world = World::new();
@@ -328,7 +328,7 @@ mod tests {
         let kit = PilotKit {
             hall_bay: PilotMeshes {
                 medium: meshes.add(Cuboid::new(36.0, 33.0, 30.0)),
-                low: cube.clone(),
+                low: cube,
             },
             tank: PilotMeshes {
                 medium: meshes.add(tank_mesh.clone()),
@@ -345,8 +345,6 @@ mod tests {
         let place = world
             .spawn((
                 PlaceView(Place::WeighHouse),
-                Mesh3d(cube),
-                MeshMaterial3d(materials.add(Color::WHITE)),
                 Transform::from_scale(Vec3::new(120.0, 40.0, 80.0)),
                 ChildOf(root),
             ))

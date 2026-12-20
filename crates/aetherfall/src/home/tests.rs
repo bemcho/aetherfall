@@ -27,17 +27,14 @@ use gt_settings::{Dialog, OpenSettings, PauseMenu, PausePage, SettingsOpen};
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
     TO_ROCK_CITY,
-    art::{
-        glow::{GlowInsert, TableLight},
-        surface::Surface,
-    },
+    art::glow::{GlowInsert, TableLight},
     driver::{HomeGame, HomeSpeed, build_home},
     layout::Place,
     light::daylight_look,
     live_home_app,
     preview_light::{PreviewLight, PreviewSun},
     reach_tick,
-    scene::{PlaceLabel, PlaceView, TableDeck, WindowBox},
+    scene::{AmberWindowAnchor, PlaceLabel, PlaceView, TableDeck},
 };
 use crate::{
     AppState, args, camera,
@@ -72,6 +69,13 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<DirectionalLight>(world), 1);
     assert_eq!(count::<HomeScene>(world) > 0, home);
     assert_eq!(count::<TableDeck>(world), usize::from(home));
+    let visits = usize::from(home);
+    assert_eq!(count::<super::scene::TableGeometry>(world), visits);
+    assert_eq!(count::<PlaceView>(world), 11 * visits);
+    assert_eq!(count::<AmberWindowAnchor>(world), visits);
+    assert_eq!(count::<super::scene::HallView>(world), 2 * visits);
+    assert_eq!(count::<super::scene::SilhouetteView>(world), 6 * visits);
+    assert_eq!(count::<GlowInsert>(world), 2 * visits);
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
     // The Table has eleven place labels, including both Garden shelf plots, six district labels,
     // a live label over each of the two Bench halls, the nine Tally Wall names and the Library
@@ -519,40 +523,27 @@ fn assert_glow(app: &mut App, visible: bool, strength: f32) -> [AssetId<Standard
     let materials = world.resource::<Assets<StandardMaterial>>();
     for (insert, parent, mesh, transform, material, visibility, pickable) in inserts.iter(world) {
         let parent = world.entity(parent.parent());
-        let parent_mesh = parent.get::<Mesh3d>().unwrap();
+        assert!(!parent.contains::<Mesh3d>());
+        assert!(!parent.contains::<MeshMaterial3d<StandardMaterial>>());
+        let bounds = world
+            .resource::<Assets<Mesh>>()
+            .get(&mesh.0)
+            .unwrap()
+            .get_aabb()
+            .unwrap();
+        assert_eq!(Vec3::from(bounds.center), Vec3::ZERO);
+        assert_eq!(Vec3::from(bounds.half_extents), Vec3::splat(0.5));
         let (index, colour) = match insert {
             GlowInsert::Amber => {
-                assert_eq!(parent.get::<WindowBox>().unwrap().0, 25);
-                assert_eq!(mesh.0, parent_mesh.0);
+                assert_eq!(parent.get::<AmberWindowAnchor>().unwrap().0, 25);
+                assert_eq!(
+                    *transform,
+                    Transform::from_xyz(0.0, 0.0, 0.51).with_scale(Vec3::new(0.8, 0.60, 0.04))
+                );
                 (0, Vec3::new(1.0, 0.52, 0.16))
             }
             GlowInsert::Teal => {
                 assert_eq!(parent.get::<PlaceView>().unwrap().0, Place::CovenantLamp);
-                assert!(matches!(parent.get::<Surface>(), Some(Surface::Ashlar)));
-                let meshes = world.resource::<Assets<Mesh>>();
-                let lamp_scale = parent.get::<Transform>().unwrap().scale;
-                for (name, handle, expected) in [
-                    (
-                        "teal insert",
-                        &mesh.0,
-                        Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
-                    ),
-                    (
-                        "lamp housing",
-                        &parent_mesh.0,
-                        Surface::Ashlar.mesh(Vec3::ONE, lamp_scale),
-                    ),
-                ] {
-                    let mesh = meshes.get(handle).expect(name);
-                    let bounds = mesh.get_aabb().expect(name);
-                    assert_eq!(Vec3::from(bounds.center), Vec3::ZERO, "{name}");
-                    assert_eq!(Vec3::from(bounds.half_extents), Vec3::splat(0.5), "{name}");
-                    assert_eq!(
-                        mesh.attribute(Mesh::ATTRIBUTE_UV_0),
-                        expected.attribute(Mesh::ATTRIBUTE_UV_0),
-                        "{name}"
-                    );
-                }
                 // In parent space the insert straddles the south face below the label.
                 assert_eq!(
                     *transform,
@@ -561,10 +552,6 @@ fn assert_glow(app: &mut App, visible: bool, strength: f32) -> [AssetId<Standard
                 (1, Vec3::new(0.10, 0.65, 0.60))
             }
         };
-        assert_ne!(
-            material.0,
-            parent.get::<MeshMaterial3d<StandardMaterial>>().unwrap().0
-        );
         assert_eq!(visibility.get(), visible);
         assert_eq!(*pickable, Pickable::IGNORE);
         let emissive = materials.get(&material.0).unwrap().emissive;
@@ -575,24 +562,6 @@ fn assert_glow(app: &mut App, visible: bool, strength: f32) -> [AssetId<Standard
     let [amber, teal] = ids.map(Option::unwrap);
     assert_ne!(amber, teal);
     [amber, teal]
-}
-
-fn window_materials(app: &mut App) -> Vec<(u8, AssetId<StandardMaterial>, LinearRgba)> {
-    let world = app.world_mut();
-    let mut windows = world.query::<(&WindowBox, &MeshMaterial3d<StandardMaterial>)>();
-    let materials = world.resource::<Assets<StandardMaterial>>();
-    let mut snapshot: Vec<_> = windows
-        .iter(world)
-        .map(|(window, material)| {
-            (
-                window.0,
-                material.0.id(),
-                materials.get(&material.0).unwrap().emissive,
-            )
-        })
-        .collect();
-    snapshot.sort_unstable_by_key(|window| window.0);
-    snapshot
 }
 
 fn chord(app: &mut App, keys: &[KeyCode]) {
@@ -620,8 +589,7 @@ fn f4_cycles_fixed_light_samples_from_the_original_look() {
     let original = original_lighting();
     assert_eq!(lighting(&mut app), original);
     let glow_ids = assert_glow(&mut app, false, 0.35);
-    let windows = window_materials(&mut app);
-    assert_eq!(windows.len(), 40);
+    assert_eq!(count::<AmberWindowAnchor>(app.world_mut()), 1);
     let material_count = app.world().resource::<Assets<StandardMaterial>>().len();
     let mesh_count = app.world().resource::<Assets<Mesh>>().len();
     let initial_tick = tick(&app);
@@ -645,7 +613,7 @@ fn f4_cycles_fixed_light_samples_from_the_original_look() {
             app.update();
             assert_eq!(lighting(&mut app), expected);
             assert_eq!(assert_glow(&mut app, visible, strength), glow_ids);
-            assert_eq!(window_materials(&mut app), windows);
+            assert_eq!(count::<AmberWindowAnchor>(app.world_mut()), 1);
             assert_eq!(
                 app.world().resource::<Assets<StandardMaterial>>().len(),
                 material_count
@@ -820,7 +788,7 @@ fn leaving_home_despawns_the_table() {
     assert_eq!(count::<HomeScene>(world), 0);
     assert_eq!(count::<TableDeck>(world), 0);
     assert_eq!(count::<PlaceView>(world), 0);
-    assert_eq!(count::<WindowBox>(world), 0);
+    assert_eq!(count::<AmberWindowAnchor>(world), 0);
     assert_eq!(count::<PlaceLabel>(world), 0);
 }
 

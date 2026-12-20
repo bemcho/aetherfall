@@ -2,7 +2,7 @@
 
 use bevy::{asset::AssetEventSystems, prelude::*};
 
-use crate::home::{light::daylight_fraction, scene::WindowBox};
+use crate::home::light::daylight_fraction;
 
 const DAY_GLOW: f32 = 0.35;
 const AMBER: [f32; 3] = [1.0, 0.52, 0.16];
@@ -49,7 +49,7 @@ fn update_glow(
     light: Option<Res<TableLight>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut shared: Local<Option<GlowMaterials>>,
-    mut inserts: Query<(&GlowInsert, &mut MeshMaterial3d<StandardMaterial>), Without<WindowBox>>,
+    mut inserts: Query<(&GlowInsert, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let Some(light) = light else {
         return;
@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn table_art_glow_leaves_all_indexed_window_materials_alone() {
+    fn table_art_glow_leaves_unrelated_materials_alone() {
         let mut app = App::new();
         let mut materials = Assets::<StandardMaterial>::default();
         let unlit_emission = LinearRgba::BLACK;
@@ -170,20 +170,10 @@ mod tests {
             light.daylight_pm = daylight_pm(ticks.next().unwrap());
         });
 
-        let windows: Vec<_> = (0..40)
-            .map(|index| {
-                let handle = if index < 17 { &lit } else { &unlit };
-                let entity = app
-                    .world_mut()
-                    .spawn((
-                        WindowBox(index),
-                        GlowInsert::Amber,
-                        MeshMaterial3d(handle.clone()),
-                    ))
-                    .id();
-                (entity, handle.id())
-            })
-            .collect();
+        let others = [&lit, &unlit].map(|handle| {
+            let entity = app.world_mut().spawn(MeshMaterial3d(handle.clone())).id();
+            (entity, handle.id())
+        });
         let amber = app
             .world_mut()
             .spawn((GlowInsert::Amber, MeshMaterial3d(lit.clone())))
@@ -211,7 +201,7 @@ mod tests {
                 assert_ne!(id, unlit.id());
                 assert_ne!(id, lit.id());
             }
-            for &(entity, expected) in &windows {
+            for &(entity, expected) in &others {
                 assert_eq!(material_id(entity), expected);
             }
 
@@ -257,23 +247,6 @@ mod tests {
             .init_asset::<StandardMaterial>();
         add_glow(&mut app);
 
-        let windows = [(0, LinearRgba::rgb(4.0, 2.6, 1.2)), (39, LinearRgba::BLACK)].map(
-            |(index, emissive)| {
-                let world = app.world_mut();
-                let handle =
-                    world
-                        .resource_mut::<Assets<StandardMaterial>>()
-                        .add(StandardMaterial {
-                            emissive,
-                            ..default()
-                        });
-                let id = handle.id();
-                let entity = world
-                    .spawn((WindowBox(index), GlowInsert::Amber, MeshMaterial3d(handle)))
-                    .id();
-                (entity, id, emissive)
-            },
-        );
         app.update();
         let mut events = app
             .world()
@@ -305,18 +278,13 @@ mod tests {
             assert_ne!(ids[0], ids[1]);
 
             let materials = world.resource::<Assets<StandardMaterial>>();
-            assert_eq!(materials.len(), windows.len() + 2);
+            assert_eq!(materials.len(), 2);
             for (id, tint) in ids.into_iter().zip([AMBER, TEAL]) {
                 assert_eq!(
                     materials.get(id).unwrap().emissive,
                     emission(tint, strength)
                 );
             }
-            for (entity, id, emissive) in windows {
-                assert_eq!(material_binding(world, entity).0, id);
-                assert_eq!(materials.get(id).unwrap().emissive, emissive);
-            }
-
             // Publish both material changes in the first frame of the visit.
             let changes: Vec<_> = events.read(world.resource()).collect();
             assert_eq!(changes.len(), ids.len(), "tick {tick}: {changes:?}");
@@ -345,10 +313,7 @@ mod tests {
             assert!(world.remove_resource::<TableLight>().is_some());
             app.update();
             let world = app.world();
-            assert_eq!(
-                world.resource::<Assets<StandardMaterial>>().len(),
-                windows.len() + 2
-            );
+            assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 2);
             assert_eq!(events.read(world.resource()).count(), 0);
         }
     }
