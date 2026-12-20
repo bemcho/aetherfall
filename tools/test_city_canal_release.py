@@ -41,6 +41,22 @@ def triangle(width):
     return document, binary
 
 
+def strided_triangle():
+    doc, packed = triangle(20)
+    padding = struct.pack("<f", float("nan"))
+    binary = bytearray(padding * 2)
+    for offset in range(0, 36, 12):
+        binary.extend(packed[offset : offset + 12])
+        binary.extend(padding)
+    positions, indices = doc["bufferViews"]
+    positions.update(byteOffset=4, byteLength=len(binary) - 4, byteStride=16)
+    doc["accessors"][0]["byteOffset"] = 4
+    indices["byteOffset"] = len(binary)
+    binary.extend(packed[36:])
+    doc["buffers"][0]["byteLength"] = len(binary)
+    return doc, binary
+
+
 def glb(document, binary):
     data = document if isinstance(document, bytes) else json.dumps(document).encode()
     data += b" " * (-len(data) % 4)
@@ -115,6 +131,21 @@ class CanalRelease(unittest.TestCase):
         row["sha256"] = write(self.path.parent / row["file"], raw)
         report = self.run_check(f"distance {name} invalid GLB")
         self.assertNotIn("declared digest mismatch", report)
+        return report
+
+    def test_nonfinite_positions_with_matching_digest(self):
+        for axis, value in enumerate((float("nan"), float("inf"), float("-inf"))):
+            with self.subTest(axis=axis, value=value):
+                doc, binary = strided_triangle()
+                # Last vertex, after both offsets and two strides.
+                struct.pack_into("<f", binary, 4 + 4 + 2 * 16 + axis * 4, value)
+                report = self.reject_distance(glb(doc, binary))
+                self.assertIn("nonfinite POSITION vertex 2", report)
+
+    def test_strided_positions_ignore_nonfinite_padding(self):
+        row = self.data["distance"]["water"]
+        row["sha256"] = write(self.path.parent / row["file"], glb(*strided_triangle()))
+        self.run_check("COMPATIBLE")
 
     def test_renamed_text_with_matching_digest(self):
         for name in canal.DETAIL:

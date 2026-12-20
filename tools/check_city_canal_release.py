@@ -19,12 +19,14 @@ doesn't inspect mesh topology, validate new bounds or certify distance art.
 import argparse
 import hashlib
 import json
+import math
 import re
 import struct
 from pathlib import Path
 
 from check_table_kit import (
     INDEX_COMPONENT_FORMATS,
+    POSITION,
     geometry_span,
     objects,
     reference,
@@ -94,7 +96,10 @@ def check_primitive(primitive, accessors, views, binary):
     for name, index in attributes.items():
         reference(accessors, index, name)
     position = accessors[attributes["POSITION"]]
-    vertices, _, _ = geometry_span(position, views, "POSITION")
+    vertices, start, stride = geometry_span(position, views, "POSITION")
+    for vertex in range(vertices):
+        xyz = POSITION.unpack_from(binary, start + vertex * stride)
+        require(all(map(math.isfinite, xyz)), f"nonfinite POSITION vertex {vertex}")
     count = vertices
     if "indices" in primitive:
         indices = reference(accessors, primitive["indices"], "indices")
