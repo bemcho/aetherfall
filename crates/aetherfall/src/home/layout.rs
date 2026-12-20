@@ -1,6 +1,7 @@
 //! App data for the Table's grey-box scene and HUD.
 
 mod city;
+pub(super) use city::load_city_table;
 pub use city::parse_city_table;
 
 use af_home::{
@@ -1358,15 +1359,6 @@ pub(super) fn load_table(dir: Option<&Path>) -> Result<TableLayout, TableLayoutE
     parse_table(&text)
 }
 
-/// Loads the Table from `dir`, or the built-in one, and checks its Plots against `home_plots`,
-/// `home.ron`'s `shelf.plots` (M10 T12).
-pub(super) fn check_table_plots(
-    dir: Option<&Path>,
-    home_plots: u8,
-) -> Result<(), TableLayoutError> {
-    load_table(dir)?.check_plot_count(home_plots)
-}
-
 pub fn table_orbit(layout: &TableLayout) -> Orbit {
     let deck = &layout.deck;
     let camera_layout = &layout.camera;
@@ -2107,7 +2099,6 @@ mod tests {
         let home_plots = af_home::data::HomeData::builtin().unwrap().shelf.plots;
         assert_eq!(home_plots, 2);
         builtin_table().check_plot_count(home_plots).unwrap();
-        check_table_plots(None, home_plots).unwrap();
     }
 
     #[test]
@@ -2122,7 +2113,7 @@ mod tests {
             "table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
         );
         assert!(matches!(
-            check_table_plots(None, 1),
+            builtin_table().check_plot_count(1),
             Err(TableLayoutError::PlotCount { table: 2, home: 1 })
         ));
     }

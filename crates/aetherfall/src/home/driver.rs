@@ -37,13 +37,14 @@ use crate::{
 pub(crate) use super::HomeSystems;
 use super::{
     HomeMode,
+    art::city,
     cards::{FreeUseLater, LoadedAtTheGate},
     hud::FlyQueue,
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
     input::PreviousSpeed,
     kite::KiteLifetime,
-    layout::{TableLayout, check_table_plots, load_table},
+    layout::TableLayout,
     pick::HomeSelection,
     save_slot::{NEW_AFTER_CLOSED_LINE, Opened, SaveJob, loaded_line, open_home, written_line},
     text::{HomeText, save_failed_line, set_aside_line},
@@ -166,9 +167,14 @@ fn save_path_in_use(flags: &Flags) -> PathBuf {
 }
 
 pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
-    prepare_home(flags, &HomePack::load(flags))
-        .map(|start| start.game)
-        .map_err(|error| error.to_string())
+    prepare_home(
+        flags,
+        &HomePack::load(flags),
+        home_data(flags)?,
+        &city::table_for(flags)?,
+    )
+    .map(|start| start.game)
+    .map_err(|error| error.to_string())
 }
 
 /// Why Home cannot start.
@@ -229,14 +235,22 @@ impl HomeStart {
     }
 }
 
-fn prepare_home(flags: &Flags, pack: &HomePack) -> Result<HomeStart, HomeStartError> {
-    let data = match &flags.data {
+fn home_data(flags: &Flags) -> Result<HomeData, String> {
+    match &flags.data {
         Some(dir) => HomeData::from_dir(dir),
         None => HomeData::builtin(),
     }
-    .map_err(|error| error.to_string())?;
-    // Only here, where build_home and live startup both pass, are home.ron's rules in hand.
-    check_table_plots(flags.data.as_deref(), data.shelf.plots)
+    .map_err(|error| error.to_string())
+}
+
+fn prepare_home(
+    flags: &Flags,
+    pack: &HomePack,
+    data: HomeData,
+    table: &TableLayout,
+) -> Result<HomeStart, HomeStartError> {
+    table
+        .check_plot_count(data.shelf.plots)
         .map_err(|error| error.to_string())?;
     let save_path = save_path_in_use(flags);
     match &flags.home_replay {
@@ -413,7 +427,10 @@ fn read_replay_end(text: &str) -> Result<HomeTick, String> {
 }
 
 pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
-    let table = load_table(flags.data.as_deref()).map_err(|error| error.to_string())?;
+    look_for(flags, city::table_for(flags)?)
+}
+
+fn look_for(flags: &Flags, table: TableLayout) -> Result<HomeLook, String> {
     let text = match &flags.data {
         Some(dir) => HomeText::from_dir(dir),
         None => HomeText::builtin(),
@@ -427,8 +444,13 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
     if let Some(line) = pack.refused_line() {
         warn!("{line}");
     }
-    let start = prepare_home(flags, &pack).unwrap_or_else(|error| refuse_to_start(&error));
-    let look = build_look(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
+    let table =
+        city::prepare_table(app, flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
+    let start =
+        prepare_home(flags, &pack, data, &table).unwrap_or_else(|error| refuse_to_start(&error));
+    let look =
+        look_for(flags, table).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     start.insert_into(app.world_mut());
     app.insert_resource(pack)
         .insert_resource(look)
@@ -511,7 +533,16 @@ fn open_the_month_for_the_table(world: &mut World) {
             let opened = Opened::Loaded { path, hash };
             resume_month(flags, sim, opened, save_path_in_use(flags))
         }
-        None => prepare_home(flags, world.resource::<HomePack>())
+        None => home_data(flags)
+            .map_err(HomeStartError::from)
+            .and_then(|data| {
+                prepare_home(
+                    flags,
+                    world.resource::<HomePack>(),
+                    data,
+                    &world.resource::<HomeLook>().table,
+                )
+            })
             .unwrap_or_else(|error| panic!("aetherfall cannot open the Table: {error}")),
     };
     start.insert_into(world);
@@ -1233,7 +1264,12 @@ mod tests {
     /// Home as `add_driver` prepares it from `args`.
     fn prepared(args: &[&str]) -> Result<HomeStart, HomeStartError> {
         let flags = flags(args);
-        prepare_home(&flags, &HomePack::load(&flags))
+        prepare_home(
+            &flags,
+            &HomePack::load(&flags),
+            home_data(&flags)?,
+            &city::table_for(&flags)?,
+        )
     }
 
     /// The pack the app runs on with no `--pack`.

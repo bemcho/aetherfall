@@ -12,8 +12,9 @@ use crate::{
 
 const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
 /// The flags that ask for live Home, and so cannot stand beside `--rock-city`.
-const HOME_FLAGS: [&str; 8] = [
+const HOME_FLAGS: [&str; 9] = [
     "--home",
+    "--new-city",
     "--new",
     "--continue",
     "--home-save",
@@ -47,6 +48,8 @@ pub struct Flags {
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
     /// 2026-12-17. The owner's playtests and the walks and tests about the preview still need it.
     pub rock_city: bool,
+    /// Opt in to the playable Rock City layout for the player’s own Month.
+    pub new_city: bool,
     pub home_new: bool,
     pub home_save: Option<PathBuf>,
     pub home_debug: bool,
@@ -153,6 +156,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         fade_rock: false,
         mock_board: None,
         rock_city: false,
+        new_city: false,
         home_new: false,
         home_save: None,
         home_debug: false,
@@ -183,6 +187,13 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--home" => {
                 home = true;
                 continue;
+            }
+            "--new-city" => {
+                flags.new_city = true;
+                continue;
+            }
+            flag if flag.starts_with("--new-city=") => {
+                return Err("--new-city takes no value".into());
             }
             "--rock-city" => {
                 flags.rock_city = true;
@@ -360,6 +371,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
     flags.battle_requested &= !home;
+    if flags.new_city && flags.scene() != LaunchScene::LiveHome {
+        return Err("--new-city requires live Home".into());
+    }
     Ok(flags)
 }
 
@@ -387,6 +401,32 @@ mod tests {
         assert!(!flags.agent_playtest);
         assert!(!flags.fade_rock);
         assert_eq!(flags.mock_board, None);
+    }
+
+    #[test]
+    fn new_city_is_a_bare_live_home_opt_in() {
+        assert!(!parse(&[]).unwrap().new_city);
+        let bare = parse(&argv(["--new-city"])).unwrap();
+        assert!(bare.new_city);
+        assert_eq!(bare.scene(), LaunchScene::LiveHome);
+        let mut flags = parse(&argv([
+            "--home",
+            "--continue",
+            "--home-save",
+            "copy",
+            "--new-city",
+        ]))
+        .unwrap();
+        assert!(flags.new_city);
+        flags.new_city = false;
+        assert_eq!(
+            flags,
+            parse(&argv(["--home", "--continue", "--home-save", "copy"])).unwrap()
+        );
+        assert!(parse(&argv(["--new-city=1"])).is_err());
+        assert!(parse(&argv(["--new-city", "--rock-city"])).is_err());
+        assert!(parse(&argv(["--mock-board", "1", "--new-city"])).is_err());
+        assert!(parse(&argv(["--new-city", "--skip-menu"])).is_err());
     }
 
     #[test]
