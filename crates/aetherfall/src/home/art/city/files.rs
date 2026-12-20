@@ -4,7 +4,7 @@
 //! A check names the first problem it finds and stops: a city is complete or it is not shown.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     ffi::OsString,
     fmt,
     fs::{self, File},
@@ -22,10 +22,21 @@ pub(super) const FOLDER_VARIABLE: &str = "AETHERFALL_CITY_DIR";
 const FOLDER_IN_DATA: &str = "city";
 /// Where each part stands and the box it fills, `(east, up, south)` in metres from the city root.
 const PLACEMENT: &str = "threshold/placement.json";
-/// The register of the frozen release: each part's file, size and SHA-256.
-const REGISTER: &str = "release-51e4bd78/parts.json";
 /// The folder the placement's file names are relative to.
 const PLACEMENT_FOLDER: &str = "threshold";
+
+/// Both manifests belong to one frozen release.
+struct Release<'a> {
+    register: &'static str,
+    placement_pin: &'a str,
+    register_pin: &'a str,
+}
+
+const INSTALLED: Release<'static> = Release {
+    register: "release-51e4bd78/parts.json",
+    placement_pin: "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
+    register_pin: "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
+};
 
 /// The box of a part in the city's frame: `east, up, south` in metres, up from the city root.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -134,7 +145,8 @@ impl fmt::Display for CityProblem {
             Self::NoParts => write!(formatter, "the city has no parts"),
             Self::PartsDiffer { id } => write!(
                 formatter,
-                "part {id} is not the same in {PLACEMENT} and {REGISTER}"
+                "part {id} is not the same in {PLACEMENT} and {}",
+                INSTALLED.register
             ),
             Self::ChangedFile { path, what } => {
                 write!(formatter, "the city file {path} has a changed {what}")
@@ -174,62 +186,75 @@ pub(super) fn city_folder(
 /// Reads the placement and the register, joins them, and checks every file's size and SHA-256.
 /// It reads about 300 MB, so it runs off the main thread.
 pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
-    check_parts(
-        folder,
-        Some((
-            "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
-            "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
-        )),
-    )
+    check_release(folder, &INSTALLED)
+}
+
+fn check_release(folder: &Path, release: &Release<'_>) -> Result<Vec<CityPart>, CityProblem> {
+    check_folder(folder)?;
+    let placement = read_json(folder, PLACEMENT, Some(release.placement_pin))?;
+    let register = read_json(folder, release.register, Some(release.register_pin))?;
+    check_parts(folder, placement, register)
 }
 
 #[cfg(test)]
 pub(super) fn check_fixture(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
-    check_parts(folder, None)
+    check_folder(folder)?;
+    let placement = read_json(folder, PLACEMENT, None)?;
+    let register = read_json(folder, INSTALLED.register, None)?;
+    check_parts(folder, placement, register)
 }
 
-fn check_parts(folder: &Path, pins: Option<(&str, &str)>) -> Result<Vec<CityPart>, CityProblem> {
+fn check_folder(folder: &Path) -> Result<(), CityProblem> {
     if !folder.is_dir() {
         return Err(CityProblem::MissingFolder(folder.to_owned()));
     }
-    let parts = read_parts(folder, pins)?;
-    parts.iter().try_for_each(|part| check_file(folder, part))?;
-    Ok(parts)
+    Ok(())
 }
 
-fn read_parts(folder: &Path, pins: Option<(&str, &str)>) -> Result<Vec<CityPart>, CityProblem> {
-    let placement: Placement = read_json(folder, PLACEMENT, pins.map(|pair| pair.0))?;
-    let register: Register = read_json(folder, REGISTER, pins.map(|pair| pair.1))?;
+fn check_parts(
+    folder: &Path,
+    placement: Placement,
+    register: Register,
+) -> Result<Vec<CityPart>, CityProblem> {
     if placement.parts.is_empty() {
         return Err(CityProblem::NoParts);
     }
-    let mut registered: BTreeMap<String, RegisteredPart> = register
-        .parts
-        .into_iter()
-        .map(|part| (part.id.clone(), part))
-        .collect();
+    let mut registered = BTreeMap::new();
+    for part in register.parts {
+        match registered.entry(part.id) {
+            Entry::Vacant(slot) => {
+                slot.insert(part.detail);
+            }
+            Entry::Occupied(slot) => {
+                return Err(CityProblem::PartsDiffer {
+                    id: slot.key().clone(),
+                });
+            }
+        }
+    }
     let mut parts = Vec::with_capacity(placement.parts.len());
     for placed in placement.parts {
         let differ = || CityProblem::PartsDiffer {
             id: placed.id.clone(),
         };
         let entry = registered.remove(&placed.id).ok_or_else(differ)?;
-        if placed.detail.file != entry.detail.file {
+        if placed.detail.file != entry.file {
             return Err(differ());
         }
         parts.push(CityPart {
-            path: path_in_folder(&entry.detail.file)?,
+            path: path_in_folder(&entry.file)?,
             translation: Vec3::from(placed.translation),
             bounds: placed.bounds,
             id: placed.id,
-            bytes: entry.detail.bytes,
-            sha256: entry.detail.sha256,
+            bytes: entry.bytes,
+            sha256: entry.sha256,
         });
     }
-    match registered.into_keys().next() {
-        Some(id) => Err(CityProblem::PartsDiffer { id }),
-        None => Ok(parts),
+    if let Some(id) = registered.into_keys().next() {
+        return Err(CityProblem::PartsDiffer { id });
     }
+    parts.iter().try_for_each(|part| check_file(folder, part))?;
+    Ok(parts)
 }
 
 fn read_json<T: DeserializeOwned>(
@@ -407,7 +432,7 @@ pub(super) mod fixtures {
             ));
         }
         write_list(folder, PLACEMENT, &placed);
-        write_list(folder, REGISTER, &registered);
+        write_list(folder, INSTALLED.register, &registered);
     }
 
     /// The box the made-up part with this translation fills: 10 east, 20 up and 30 south of it.
@@ -441,7 +466,7 @@ pub(super) mod fixtures {
     }
 
     pub(in crate::home) fn register_file() -> &'static str {
-        REGISTER
+        INSTALLED.register
     }
 }
 
@@ -449,6 +474,201 @@ pub(super) mod fixtures {
 mod tests {
     use super::{fixtures::*, *};
     use crate::tests::Scratch;
+    use serde_json::{Value, json};
+
+    // Frozen values from tools/check_city_full_release.py. Synthetic data has its own pins.
+    const CANDIDATE: Release<'static> = Release {
+        register: "release-f09a4544/parts.json",
+        placement_pin: "f09a4544c9f9e7b0d8193279c0cc744f891e90764c3e396df628b12306490161",
+        register_pin: "dcb9bb06a82ab240cae10ed1aa7daea8bb9ce94d85a38eb9d17d5610f748cac8",
+    };
+
+    const PAYLOAD: &[u8] = b"synthetic tower";
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn rows(id: &str) -> (Value, Value) {
+        let placed = json!({
+            "id": id, "detail": {"file": "tower.glb"},
+            "translation": [-2.5, 3.0, 7.0],
+            "bounds": {"min": [-4, 1, 5], "max": [0, 12, 9]}
+        });
+        let registered = json!({"id": id, "detail": {
+            "file": "tower.glb", "bytes": PAYLOAD.len(), "sha256": digest(PAYLOAD)
+        }});
+        (placed, registered)
+    }
+
+    fn manifests(placed: &[Value], registered: &[Value]) -> (String, String) {
+        (
+            json!({"parts": placed}).to_string(),
+            json!({"parts": registered}).to_string(),
+        )
+    }
+
+    fn write_manifest(folder: &Path, file: &str, contents: &str) {
+        let path = folder.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn check_rows(
+        folder: &Path,
+        placed: &[Value],
+        registered: &[Value],
+    ) -> Result<Vec<CityPart>, CityProblem> {
+        let (placement, register) = manifests(placed, registered);
+        write_manifest(folder, PLACEMENT, &placement);
+        write_manifest(folder, CANDIDATE.register, &register);
+        fs::write(folder.join("threshold/tower.glb"), PAYLOAD).unwrap();
+        check_release(
+            folder,
+            &Release {
+                register: CANDIDATE.register,
+                placement_pin: &digest(placement.as_bytes()),
+                register_pin: &digest(register.as_bytes()),
+            },
+        )
+    }
+
+    #[test]
+    fn matching_pins_preserve_the_part_and_its_geometry() {
+        let scratch = Scratch::new("city-pinned-part");
+        let (placed, registered) = rows("tower");
+        let parts = check_rows(&scratch.0, &[placed], &[registered]).unwrap();
+        assert_eq!(
+            parts,
+            [CityPart {
+                id: "tower".into(),
+                path: "threshold/tower.glb".into(),
+                translation: Vec3::new(-2.5, 3.0, 7.0),
+                bounds: Bounds {
+                    min: [-4.0, 1.0, 5.0],
+                    max: [0.0, 12.0, 9.0]
+                },
+                bytes: PAYLOAD.len() as u64,
+                sha256: digest(PAYLOAD),
+            }]
+        );
+    }
+
+    #[test]
+    fn mixed_pins_fail_on_the_changed_manifest() {
+        let scratch = Scratch::new("city-mixed-pins");
+        let (placed, registered) = rows("tower");
+        let (placement, register) = manifests(&[placed], &[registered]);
+        let (other, other_register) = rows("island");
+        let (other, other_register) = manifests(&[other], &[other_register]);
+        for release in [&INSTALLED, &CANDIDATE] {
+            let pins = Release {
+                register: release.register,
+                placement_pin: &digest(placement.as_bytes()),
+                register_pin: &digest(register.as_bytes()),
+            };
+            for (p, r, path) in [
+                (&other, &register, PLACEMENT),
+                (&placement, &other_register, release.register),
+            ] {
+                write_manifest(&scratch.0, PLACEMENT, p);
+                write_manifest(&scratch.0, release.register, r);
+                assert_eq!(
+                    check_release(&scratch.0, &pins),
+                    Err(CityProblem::ChangedFile {
+                        path: path.into(),
+                        what: "release pin",
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_register_is_never_a_fallback() {
+        let scratch = city("city-wrong-register");
+        let folder = &scratch.0;
+        let mut release = Release {
+            register: CANDIDATE.register,
+            placement_pin: &digest(&fs::read(folder.join(PLACEMENT)).unwrap()),
+            register_pin: &digest(&fs::read(folder.join(INSTALLED.register)).unwrap()),
+        };
+        assert_eq!(
+            check_release(folder, &release),
+            Err(CityProblem::MissingFile(CANDIDATE.register.into()))
+        );
+        let expected = check_fixture(folder).unwrap();
+        let candidate = folder.join(CANDIDATE.register);
+        fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+        fs::rename(folder.join(INSTALLED.register), candidate).unwrap();
+        assert_eq!(check_release(folder, &release), Ok(expected));
+        release.register = INSTALLED.register;
+        assert_eq!(
+            check_release(folder, &release),
+            Err(CityProblem::MissingFile(INSTALLED.register.into()))
+        );
+        for pinned in [&INSTALLED, &CANDIDATE] {
+            assert_eq!(
+                check_release(folder, pinned),
+                Err(CityProblem::ChangedFile {
+                    path: PLACEMENT.into(),
+                    what: "release pin",
+                })
+            );
+        }
+        assert_eq!(check_city(folder), check_release(folder, &INSTALLED));
+    }
+
+    #[test]
+    fn pinned_lists_reject_duplicate_missing_and_extra_ids() {
+        let scratch = Scratch::new("city-pinned-ids");
+        let (p, r) = rows("tower");
+        let (_, extra) = rows("extra");
+        for (placed, registered, id) in [
+            (vec![p.clone()], vec![r.clone(), r.clone()], "tower"),
+            (vec![p.clone(), p.clone()], vec![r.clone()], "tower"),
+            (vec![p.clone()], vec![], "tower"),
+            (vec![p], vec![r, extra], "extra"),
+        ] {
+            assert_eq!(
+                check_rows(&scratch.0, &placed, &registered),
+                Err(CityProblem::PartsDiffer { id: id.into() })
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_lists_cannot_authorize_unsafe_paths() {
+        let scratch = Scratch::new("city-pinned-path");
+        for path in ["../../outside.glb", "/tower.glb", r"..\tower.glb"] {
+            let (mut placed, mut registered) = rows("tower");
+            placed["detail"]["file"] = json!(path);
+            registered["detail"]["file"] = json!(path);
+            assert_eq!(
+                check_rows(&scratch.0, &[placed], &[registered]),
+                Err(CityProblem::UnsafePath(path.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_register_still_requires_matching_size_and_digest() {
+        let scratch = Scratch::new("city-pinned-detail");
+        for (field, value, what) in [
+            ("bytes", json!(PAYLOAD.len() + 1), "size"),
+            ("sha256", json!(digest(b"other")), "checksum"),
+        ] {
+            let (placed, mut registered) = rows("tower");
+            registered["detail"][field] = value;
+            assert_eq!(
+                check_rows(&scratch.0, &[placed], &[registered]),
+                Err(CityProblem::ChangedFile {
+                    path: "threshold/tower.glb".into(),
+                    what
+                })
+            );
+        }
+    }
 
     fn city(test: &str) -> Scratch {
         let scratch = Scratch::new(test);
