@@ -64,11 +64,13 @@ type TableLabel = Or<(
     With<ShelfLabel>,
 )>;
 
+type PlotOrShelfProp = Or<(With<PlotOutline>, With<ShelfProp>)>;
+
 #[derive(SystemParam)]
 struct LiveOverlays<'w, 's> {
     names: Option<Res<'w, LiveNames>>,
     labels: Query<'w, 's, (), TableLabel>,
-    plots: Query<'w, 's, (), Or<(With<PlotOutline>, With<ShelfProp>)>>,
+    plots: Query<'w, 's, (), PlotOrShelfProp>,
 }
 
 impl LiveOverlays<'_, '_> {

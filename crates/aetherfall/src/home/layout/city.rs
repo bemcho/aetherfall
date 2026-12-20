@@ -152,10 +152,11 @@ impl RawStreets {
                 "expected 985 × 761 signed centimetres",
             ));
         }
-        let cells: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|pair| {
-                let cm = i16::from_le_bytes([pair[0], pair[1]]);
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let cells: Vec<_> = pairs
+            .iter()
+            .map(|&pair| {
+                let cm = i16::from_le_bytes(pair);
                 (cm != i16::MIN).then_some(f32::from(cm) / 100.0)
             })
             .collect();
@@ -262,11 +263,11 @@ mod tests {
     fn raw_mask_keeps_holes_and_checks_both_edges_of_the_stair() {
         assert!(RawStreets::decode(&[0, 0]).is_err());
         let mut bytes = vec![0; ROWS * COLUMNS * 2];
-        for pair in bytes.chunks_exact_mut(2) {
+        for pair in bytes.as_chunks_mut::<2>().0 {
             pair.copy_from_slice(&i16::MIN.to_le_bytes());
         }
         assert!(RawStreets::decode(&bytes).is_err());
-        for pair in bytes.chunks_exact_mut(2).take(171_795) {
+        for pair in bytes.as_chunks_mut::<2>().0.iter_mut().take(171_795) {
             pair.copy_from_slice(&(-123_i16).to_le_bytes());
         }
         let mut raw = RawStreets::decode(&bytes).unwrap();
