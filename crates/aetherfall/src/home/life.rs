@@ -1478,6 +1478,43 @@ impl StreetLife {
     }
 }
 
+/// Every interior fixture point is a required junction candidate. Measure the
+/// front row's limits from the fixture and seat geometry, before looking at stages.
+#[cfg(test)]
+fn expected_pauses_m(
+    points: &[Point],
+    route: &Route,
+    ring: &Ring,
+    slots: &[Slot],
+    half_width_m: f32,
+) -> Vec<f32> {
+    assert!(slots.len() > 1);
+    let mut all_left = f32::NEG_INFINITY;
+    let mut gathered = f32::NEG_INFINITY;
+    for (seat, slot) in slots.iter().enumerate() {
+        let start = ring.seat_at(points[0], seat);
+        let end = ring.seat_at(*points.last().unwrap(), seat);
+        let join = route.at(0.0, slot.right_m).0;
+        let exit = route.at(route.length_m(), slot.right_m).0;
+        all_left = all_left.max(slot.back_m - distance(start, join));
+        gathered = gathered.max(route.length_m() + distance(exit, end) + slot.back_m);
+    }
+
+    // Leave a full walk after the last departure or accepted pause, and
+    // another before the last companion reaches the destination ring.
+    let mut earliest = all_left + MIN_STAGE_M;
+    let latest = gathered - MIN_STAGE_M;
+    let mut pauses = Vec::new();
+    for i in 1..points.len() - 1 {
+        let stop = path_length_m(&points[..=i]) - half_width_m;
+        if (earliest..=latest).contains(&stop) {
+            pauses.push(stop);
+            earliest = stop + MIN_STAGE_M;
+        }
+    }
+    pauses
+}
+
 /// Exercise an owned candidate without using the live street or plaza selection.
 #[cfg(test)]
 pub(in crate::home) fn check_party_schedule(
@@ -1521,15 +1558,22 @@ pub(in crate::home) fn check_party_schedule(
         .plan(0, from, 0.0);
         assert_eq!(trip.destination, 1 - from);
         assert_eq!(trip.centre, *points.last().unwrap());
-        assert!(trip.stages.len() > 1, "no junction pause from {from}");
-        for stage in &trip.stages[..trip.stages.len() - 1] {
-            assert!((1..points.len() - 1).any(|i| {
-                stage.to_m == path_length_m(&points[..=i]) - town.streets.half_width_m
-            }));
-        }
+        let expected = Route::through(points.clone());
+        let pauses = expected_pauses_m(
+            &points,
+            &expected,
+            &band.ring,
+            &trip.slots,
+            town.streets.half_width_m,
+        );
+        assert!(!pauses.is_empty(), "no eligible junction from {from}");
+        let actual: Vec<_> = trip.stages.windows(2).map(|pair| pair[0].to_m).collect();
+        assert_eq!(
+            actual, pauses,
+            "junction pauses from {from}: expected {pauses:?}, got {actual:?}"
+        );
         assert!(matches!(trip.activity, Activity::Stand | Activity::Greet));
         let party = Party { band, trip };
-        let expected = Route::through(points.clone());
         for seat in 0..walkers.len() {
             party.check_schedule(&town, seat, &points, &expected, &supported);
         }

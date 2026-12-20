@@ -1145,6 +1145,32 @@ mod tests {
         });
     }
 
+    fn check_two_junction_elbow(with_spur: bool) {
+        // Keep both expected junctions fixed even when the planner loses
+        // the first spur. The elbow still requires a pause in either case.
+        let grid = square_grid(65, |p| (![[22, 0], [-30, 22]].contains(&p)).then_some(0.0));
+        let mut runs = vec![[[-60, 0], [20, 0]], [[0, 0], [0, 60]]];
+        if with_spur {
+            runs.push([[-30, 0], [-30, 20]]);
+        }
+        let streets = network(&grid, [-65; 2], &runs, 3.0, 2.0).unwrap();
+        let path = [[-60.0, 0.0], [-30.0, 0.0], [0.0, 0.0], [0.0, 60.0]];
+        check_party_schedule(&builtin_table(), streets, &path, |at| {
+            supported_sample(&grid, at)
+        });
+    }
+
+    #[test]
+    fn synthetic_planner_pauses_at_the_spur_and_elbow_both_ways() {
+        check_two_junction_elbow(true);
+    }
+
+    #[test]
+    #[should_panic(expected = "junction pauses from 0: expected [27.0, 57.0], got [57.0]")]
+    fn missing_spur_pause_is_detected_even_when_the_elbow_pause_remains() {
+        check_two_junction_elbow(false);
+    }
+
     #[test]
     fn synthetic_parties_keep_their_files_around_turns_both_ways() {
         let mut table = builtin_table();
