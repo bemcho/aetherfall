@@ -78,11 +78,17 @@ fn section(from: Block, to: Block, unchanged: [bool; 2], t: f32) -> Block {
 
 fn cover_leg(
     boxes: &mut Vec<Block>,
-    [a, b]: [Point; 2],
+    route: &Route,
+    i: usize,
     [start, end]: [Point; 2],
-    heading: Point,
     half_width_m: f32,
 ) -> bool {
+    // Route::at divides by the difference of the accumulated f32 distances.
+    if route.reached_m[i + 1] <= route.reached_m[i] {
+        return false;
+    }
+    let [a, b] = [route.points[i], route.points[i + 1]];
+    let heading = route.headings[i];
     // Two nearby turns can fold a file back.
     let inset = (end[0] - start[0]) * heading[0] + (end[1] - start[1]) * heading[1];
     let length = distance(a, b);
@@ -145,14 +151,9 @@ pub(super) fn safe_corridor(
         return false;
     }
     let mut boxes = Vec::new();
-    for (i, &heading) in route.headings.iter().enumerate() {
-        // Route::at divides by the difference of the accumulated f32 distances.
-        if route.reached_m[i + 1] <= route.reached_m[i] {
-            return false;
-        }
-        let leg = [path[i], path[i + 1]];
+    for i in 0..last {
         let mut rights = [route.rights[i], route.rights[i + 1]];
-        if !cover_leg(&mut boxes, leg, rights, heading, half_width_m) {
+        if !cover_leg(&mut boxes, &route, i, rights, half_width_m) {
             return false;
         }
         // Cover the closing mitre in addition to the sampler's open ends.
@@ -164,12 +165,44 @@ pub(super) fn safe_corridor(
             } else {
                 rights[1] = corner;
             }
-            if !cover_leg(&mut boxes, leg, rights, heading, half_width_m) {
+            if !cover_leg(&mut boxes, &route, i, rights, half_width_m) {
                 return false;
             }
         }
     }
     supported(grid, north_west_m, &boxes)
+}
+
+/// A route can end here or continue along any other edge, including straight on.
+fn continuations(neighbours: &[Cell], back: Cell) -> impl Iterator<Item = Option<Cell>> + '_ {
+    let onward = neighbours.iter().copied().filter(move |&p| p != back);
+    std::iter::once(None).chain(onward.map(Some))
+}
+
+/// Only the immediately preceding and following legs affect the two mitres.
+/// Include open ends as well, since interpolation can overshoot an unoffset end.
+fn edge_bounds(
+    [a, b]: Run,
+    neighbours: &BTreeMap<Cell, Vec<Cell>>,
+    half_width_m: f32,
+) -> Option<Block> {
+    let mut boxes = Vec::new();
+    for [from, to] in [[a, b], [b, a]] {
+        for before in continuations(&neighbours[&from], to) {
+            for after in continuations(&neighbours[&to], from) {
+                let points = before.into_iter().chain([from, to]).chain(after);
+                let route = Route::through(points.map(map_point).collect());
+                let i = usize::from(before.is_some());
+                let rights = [route.rights[i], route.rights[i + 1]];
+                if !cover_leg(&mut boxes, &route, i, rights, half_width_m) {
+                    return None;
+                }
+            }
+        }
+    }
+    // All traversals sweep the same transverse width. Combine their longitudinal
+    // bounds (including the corner squares) before checking the grid once.
+    boxes.into_iter().reduce(envelope)
 }
 
 /// Return canonical east/south edges with common endpoints at crosses and tees.
@@ -214,17 +247,8 @@ pub(super) fn split_crossings(
             }
         }
     }
-    let mut boxes: Vec<_> = runs
-        .iter()
-        .map(|run| Block::strip(&run.map(map_point), half_width_m))
-        .collect();
-    for &corner in &turns {
-        boxes.push(Block::strip(&[map_point(corner); 2], half_width_m));
-    }
-    if !supported(grid, north_west_m, &boxes) {
-        return None;
-    }
     let mut edges = Vec::new();
+    let mut neighbours: BTreeMap<Cell, Vec<Cell>> = BTreeMap::new();
     for points in cuts {
         for (&a, &b) in points.iter().zip(points.iter().skip(1)) {
             let corners = [a, b].into_iter().filter(|p| turns.contains(p)).count();
@@ -232,9 +256,15 @@ pub(super) fn split_crossings(
                 return None;
             }
             edges.push([a, b]);
+            neighbours.entry(a).or_default().push(b);
+            neighbours.entry(b).or_default().push(a);
         }
     }
-    Some(edges)
+    let mut boxes = Vec::with_capacity(edges.len());
+    for &edge in &edges {
+        boxes.push(edge_bounds(edge, &neighbours, half_width_m)?);
+    }
+    supported(grid, north_west_m, &boxes).then_some(edges)
 }
 
 #[cfg(test)]
@@ -484,6 +514,83 @@ mod tests {
         }
         let cliff = grid(|[x, z]| Some(if x == 0 && z == 0 { 0.37 } else { 0.0 }));
         assert_eq!(split_crossings(&cliff, ORIGIN, &[EAST, SOUTH], 1.0), None);
+    }
+
+    #[test]
+    fn tee_turns_check_interpolated_files_in_both_directions_and_axes() {
+        for transpose in [false, true] {
+            let point = |x, z| if transpose { [z, x] } else { [x, z] };
+            let end = point(-4, 0);
+            let join = point(2, 0);
+            let cross = [point(2, -4), point(2, 4)];
+            let runs = [cross, [end, join]];
+            let reversed = [[join, end], [cross[1], cross[0]]];
+            for (start, offset, row) in [(cross[1], 2.1, -3), (cross[0], -2.1, 2)] {
+                let gap = point(-5, row);
+                let streets = grid(|p| (p != gap).then_some(0.0));
+                let path = [start, join, end].map(map_point);
+                let route = Route::through(path.to_vec());
+                let right = if transpose { -offset } else { offset };
+                let at = route.at(route.length_m(), right).0;
+                assert_eq!(streets.street_height_m(at), None);
+                assert!(!safe_corridor(&streets, ORIGIN, &path, 3.0));
+
+                // Starting at the branch end is safe. The graph also permits
+                // arriving there, with the last leg starting at 4.1 m.
+                let back = [end, join, start].map(map_point);
+                assert!(safe_corridor(&streets, ORIGIN, &back, 3.0));
+                for input in [runs, reversed] {
+                    assert_eq!(split_crossings(&streets, ORIGIN, &input, 3.0), None);
+                    assert!(split_crossings(&streets, ORIGIN, &input, 1.5).is_some());
+                }
+                for (height, safe) in [(0.36, true), (0.37, false)] {
+                    let raised = grid(|p| Some(if p == gap { height } else { 0.0 }));
+                    assert_eq!(split_crossings(&raised, ORIGIN, &runs, 3.0).is_some(), safe);
+                }
+            }
+            let adjacent = grid(|p| (p != point(-5, -4)).then_some(0.0));
+            let edges = split_crossings(&adjacent, ORIGIN, &runs, 3.0).unwrap();
+            assert_eq!(edges.len(), 3);
+            assert_eq!(
+                split_crossings(&adjacent, ORIGIN, &reversed, 3.0),
+                Some(edges)
+            );
+        }
+    }
+
+    #[test]
+    fn consecutive_turns_bound_both_mitres_on_the_shared_leg() {
+        let path = [[4, 4], [4, 0], [-3, 0], [-3, 4]];
+        let runs = [[path[0], path[1]], [path[1], path[2]], [path[2], path[3]]];
+        let points = path.map(map_point);
+        let streets = grid(|p| (p != [-5, 0]).then_some(0.0));
+        // Only the two mitres together bound a 9 m displacement ending at -4 m.
+        for i in 0..2 {
+            assert!(safe_corridor(&streets, ORIGIN, &points[i..i + 3], 1.0));
+            assert!(split_crossings(&streets, ORIGIN, &runs[i..i + 2], 1.0).is_some());
+        }
+        assert!(!safe_corridor(&streets, ORIGIN, &points, 1.0));
+        assert_eq!(split_crossings(&streets, ORIGIN, &runs, 1.0), None);
+        let adjacent = grid(|p| (p != [-5, -2]).then_some(0.0));
+        assert!(safe_corridor(&adjacent, ORIGIN, &points, 1.0));
+        assert!(split_crossings(&adjacent, ORIGIN, &runs, 1.0).is_some());
+    }
+
+    #[test]
+    fn straight_joins_keep_their_open_ends_on_both_axes() {
+        for (run, gap) in [(EAST, [-5, -3]), (SOUTH, [-3, -5])] {
+            let streets = grid(|p| (p != gap).then_some(0.0));
+            let edges = [[run[0], [0, 0]], [[0, 0], run[1]]];
+            for [start, end] in [run, [run[1], run[0]]] {
+                let path = [start, [0, 0], end].map(map_point);
+                assert!(safe_corridor(&streets, ORIGIN, &path, 3.0));
+                let runs = [[[0, 0], end], [start, [0, 0]]];
+                assert_eq!(
+                    split_crossings(&streets, ORIGIN, &runs, 3.0),
+                    Some(edges.to_vec())
+                );
+            }
+        }
     }
 
     #[test]
