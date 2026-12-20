@@ -1004,6 +1004,146 @@ mod tests {
     }
 
     #[test]
+    fn street_companions_cross_both_bridge_seams_in_each_direction() {
+        use crate::home::crowd::Streets;
+        use std::f32::consts::SQRT_2;
+
+        for direction in [1.0, -1.0] {
+            for broken in [false, true] {
+                // Finish the Dawn ramp so the whole street population is available.
+                let mut sim = day_one();
+                for _ in sim.tick()..20 {
+                    sim.step(&[]);
+                }
+                let mut app = home_app_mounting(sim, add_walkers);
+                app.world_mut().resource_mut::<WalkClock>().0 = 1.0;
+                app.update();
+                let world = app.world_mut();
+                let mut people = world.query_filtered::<(Entity, &Walker), With<StreetWalker>>();
+                let life = world.resource::<StreetLife>();
+                let lanes = Streets::of(&world.resource::<HomeLook>().table);
+                // Choose by id on a straight leg. The offset file can cover a different
+                // distance from the middle line when the route turns at either end.
+                let (_, entity, start, velocity) = people
+                    .iter(world)
+                    .filter(|(_, walker)| is_person(walker) && walker.group.is_some())
+                    .filter_map(|(entity, walker)| {
+                        let start = life.moment(walker.id, 1.0);
+                        if start.state.activity != Activity::Walk
+                            || start.state.ends_s <= 4.0
+                            || start.facing != [direction, 0.0]
+                        {
+                            return None;
+                        }
+                        let end = life.moment(walker.id, 4.0);
+                        let velocity = (end.at[0] - start.at[0]) / 3.0;
+                        (end.facing == start.facing
+                            && end.at[1] == start.at[1]
+                            && velocity * direction > 4.0
+                            && lanes.off_lane_m(start.at) > SQRT_2
+                            && lanes.off_lane_m(end.at) > SQRT_2)
+                            .then_some((walker.id, entity, start.at, velocity))
+                    })
+                    .min_by_key(|(id, ..)| *id)
+                    .expect("an offset companion walking straight for three seconds");
+                check_bridge_crossing(&mut app, entity, start, velocity, broken);
+            }
+        }
+    }
+
+    #[test]
+    fn working_hall_crew_crosses_both_bridge_seams_in_each_direction() {
+        for direction in [1.0, -1.0] {
+            for broken in [false, true] {
+                let mut app = day_one_app();
+                let world = app.world_mut();
+                let mut crews = world.query::<(Entity, &HallWalker)>();
+                let table = &world.resource::<HomeLook>().table;
+                let rules = &table.walkers;
+                let hall = table.place_box(Place::BenchHall(BenchId(0)));
+                // Opposite slots start at the north-west and south-east loop corners.
+                let opposite = rules.per_hall / 2;
+                let slot = if direction > 0.0 { 0 } else { opposite };
+                let (entity, _) = crews
+                    .iter(world)
+                    .find(|(_, crew)| crew.bench == BenchId(0) && crew.slot == slot)
+                    .unwrap();
+                let [x, z] = hall.centre_m.map(|m| m as f32);
+                let [width, depth, _] = hall.size_m;
+                let offset = rules.hall_loop_offset_m as f32;
+                let velocity = direction * rules.speed_m_s();
+                let start = [
+                    x - direction * (width as f32 * 0.5 + offset) + velocity,
+                    z - direction * (depth as f32 * 0.5 + offset),
+                ];
+                check_bridge_crossing(&mut app, entity, start, velocity, broken);
+            }
+        }
+    }
+
+    // At one second the walker is one cell short of the crossing. Sample the centre
+    // of every column in travel order, keeping the same grid and walker throughout.
+    fn check_bridge_crossing(
+        app: &mut App,
+        entity: Entity,
+        [x, z]: [f32; 2],
+        velocity: f32,
+        broken: bool,
+    ) {
+        use crate::home::ground::StreetGrid;
+
+        const WIDTH: usize = 11;
+        let eastbound = velocity > 0.0;
+        let west = x.floor() as i32 + if eastbound { 1 } else { -(WIDTH as i32) };
+        // The neighbouring rows stand higher, so even a supported centre-line
+        // sample cannot substitute for the walker's actual offset.
+        let mut rows = [[Some(2.375); WIDTH]; 3];
+        rows[1][..2].fill(Some(2.0));
+        rows[1][2..9].fill(Some(2.25));
+        rows[1][9..].fill(Some(2.125));
+        if broken {
+            rows[1][3] = None; // A single gap with supported neighbours on every side.
+            for row in &mut rows {
+                row[6..8].fill(None); // Exposed water across the full width of the deck.
+            }
+        }
+        let grid = StreetGrid::new([west, z.floor() as i32 - 1], WIDTH, rows.as_flattened());
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid = Some(grid.unwrap());
+        let mut previous_phase = None;
+        for step in 0..WIDTH {
+            let column = if eastbound { step } else { WIDTH - 1 - step };
+            let east = west as f32 + column as f32 + 0.5;
+            let clock = 1.0 + (east - x) / velocity;
+            app.world_mut().resource_mut::<WalkClock>().0 = clock;
+            app.update();
+
+            let world = app.world();
+            let table = &world.resource::<HomeLook>().table;
+            let state = world.get::<LifeState>(entity).unwrap();
+            assert_eq!(state.activity, Activity::Walk);
+            assert!(previous_phase.is_none_or(|phase| state.phase > phase));
+            previous_phase = Some(state.phase);
+            let at = [east, z];
+            let support = rows[1][column];
+            let grid = table.street_grid.as_ref().unwrap();
+            assert_eq!(grid.street_height_m(at), support, "at {at:?}");
+            let visibility = *world.get::<Visibility>(entity).unwrap();
+            let root = table.root_height_m();
+            if let Some(rise) = support {
+                assert_eq!(visibility, Visibility::Inherited, "at {at:?}, time {clock}");
+                let feet = world.get::<Transform>(entity).unwrap().translation;
+                let expected = Vec3::new(east, root + rise, z);
+                assert!(feet.distance(expected) < 0.001, "{feet:?} vs {expected:?}");
+                assert_eq!(grid.street_height_m([feet.x, feet.z]), Some(rise));
+            } else {
+                assert_eq!(visibility, Visibility::Hidden, "at {at:?}, time {clock}");
+                let filled = if column == 3 { 2.375 } else { 2.25 };
+                assert_eq!(table.ground_height_m(at), root + filled, "at {at:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_walkers_leave_with_the_home_scene() {
         let mut app = day_one_app();
         app.world_mut()
