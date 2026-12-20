@@ -1,5 +1,67 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+# Shared with the Europe and question walks. TreeWallOpen has no log event.
+# steps.py waits for capture.sh to succeed before sending the next input.
+# Keep the selected X11 helpers and check the fresh PNG inside that boundary.
+check_tree_wall_shots() {
+    local helpers
+    helpers=$(python3 "$(dirname "$walk")/x11_tools.py")
+    wall_helpers=$(mktemp -d)
+    trap 'rm -rf -- "$wall_helpers"' EXIT
+    ln -s "$helpers/xinput.py" "$wall_helpers/xinput.py"
+    export HOME_WALK_CAPTURE="$helpers/capture.sh"
+    cat > "$wall_helpers/capture.sh" <<'CAPTURE'
+#!/usr/bin/env bash
+set -eu
+"$HOME_WALK_CAPTURE" "$@"
+shot=${!#}
+case ${shot##*/} in
+    *-tree-wall.png|home-question-fund-funded.png) expected=open ;;
+    home-question-fund-leads.png) expected=behind-trial ;;
+    *-wall-closed.png|home-news-closed.png|home-question-fund-day16.png|home-question-reload-trial.png) expected=closed ;;
+    *) exit 0 ;;
+esac
+python3 - "$shot" "$expected" <<'PY'
+import sys
+from pathlib import Path
+from PIL import Image
+
+path, expected = sys.argv[1:]
+image = Image.open(path).convert("L")
+if image.size != (1280, 720):
+    sys.exit(f"tree wall: expected 1280x720, got {image.size} in {path}")
+
+# At 1280x720 the open title has about 267/168/333 bright pixels and Close 168.
+# The Trial covers the title from x=160 onward. The first letters of
+# "The tree wall" remain visible over the otherwise empty Docket margin.
+def ink(left, right):
+    histogram = image.crop((left, 134, right, 161)).histogram()
+    return sum(histogram[155:])
+
+title = ink(78, 121), ink(127, 155), ink(170, 226)
+close = ink(254, 306)
+# hide_news_controls restores the slate switch when the wall goes away.
+# Expect about 4800 dark background and 800 bright text pixels.
+# With no digest (question), the switch is centred without the News button.
+x = 530 if Path(path).name.startswith("home-question-") else 629
+switch = image.crop((x, 62, x + 220, 89)).histogram()
+slate, label = sum(switch[:90]), sum(switch[155:])
+if expected == "closed":
+    ok = max(title[:2]) < 30 and slate > 4000 and 450 < label < 1300
+else:
+    ok = 160 < title[0] < 380 and 80 < title[1] < 250
+    if expected == "open":
+        ok = ok and 220 < title[2] < 470 and 90 < close < 260
+if not ok:
+    sys.exit(f"tree wall: expected {expected} in {path}, check pick 930:400, Close 280:147 or reload "
+             f"(title ink {title}, Close {close}, News switch slate/ink {slate}/{label})")
+PY
+CAPTURE
+    chmod +x "$wall_helpers/capture.sh"
+    export X11_APP_SCREENSHOT="$wall_helpers"
+}
+
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 . "$(dirname "$0")/walk_flags.sh"
 # M22 news digest walk (R113, M22 Task 9 Step 1). pwq verify supplies the playtest binaries.
 # A new Month opens on a staged World digest: the panel opens by itself on the first Home visit,
@@ -11,6 +73,7 @@ export LC_ALL=C
 tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
 cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+check_tree_wall_shots
 af_news="$tree/target/playtest/af-news"
 out="$tree/target/playtest/walk-home-news"
 # The walker sets XDG_DATA_HOME to $out/data, and the cache lies beside the default Home save
@@ -29,9 +92,10 @@ digest='8 rows (6 fields), age 0 days'
 # newest day in Field order (select.rs row_key).
 physorg_link=https://phys.org/news/2026-12-fixture-18.html
 
-# At 1280x720 the 720x288 panel spans x 280-1000, y 378-666 above the live hint.
-# Dismiss the digest before picking the wall behind it.
-tree_wall=930:400       # TreeWall behind the digest
+# World footprint at the opening camera. Dismiss the digest before picking it.
+world_tree_wall=930:400       # TreeWall behind the digest
+
+# UI controls at 1280x720. The digest spans x 280-1000, y 378-666.
 wall_close=280:147      # Restore the News controls after dismissing the digest.
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 news_switch=739:75      # news_panel.rs spawn_slot: the title row's right button, x 605-874, y 53-97
@@ -72,13 +136,13 @@ rm -f -- "$log" "$out/frames.csv" "$out"/home-news-*.png
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the panel as it is entered, behind the start card, and logs it before the card. The
-# click on the tree wall opens the wall's own panel, so the shots show both.
+# wall must open and close after Escape before the News button can be used.
 steps='waitlog:Home\snews:\sshown\s:60 waitlog:Home\s0:\sPromptOpened\(StartCard\):15'
 steps="$steps sleep:2 shot:start key:Return:0.1 sleep:1"
 steps="$steps shot:panel"
 steps="$steps key:Escape:0.1 sleep:0.5 shot:closed"
-steps="$steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5"
-steps="$steps at:$wall_close drag:1:0:0:0.1 sleep:0.5"
+steps="$steps at:$world_tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
+steps="$steps at:$wall_close drag:1:0:0:0.1 sleep:0.5 shot:after-wall-closed"
 steps="$steps at:$news_button drag:1:0:0:0.1 waitlog:Home\snews:\sshown\s:15 sleep:0.5 shot:reopened"
 steps="$steps at:$panel_column scroll:$scroll_to_physorg sleep:0.5 shot:physorg-row"
 steps="$steps at:$physorg_open drag:1:0:0:0.1 waitlog:Home\slink:\s:15"
