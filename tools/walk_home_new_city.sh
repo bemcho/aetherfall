@@ -76,7 +76,11 @@ steps+=' sleep:1 shot:terrace-e key:KP_Divide:0.2'
 expect_event 'Home arrived street_ne x=120 y=-223 distance=40'
 steps+=' sleep:1 shot:street-ne key:KP_Multiply:0.2'
 expect_event 'Home arrived street_e x=138 y=-183 distance=40'
-steps+=' sleep:1 shot:street-e'
+steps+=' sleep:1 shot:street-e key:KP_Add:0.2'
+expect_event 'Home arrived north_row x=175 y=-235 distance=40'
+steps+=' sleep:1 shot:north-row key:KP_Subtract:0.2'
+expect_event 'Home arrived compass_vault x=205 y=-132 distance=40'
+steps+=' sleep:1 shot:compass-vault'
 
 # The walker gives each run private XDG roots, sends F12 and waits for clean
 # shutdown. Keep saves and their sibling slots separate from walker artifacts.
@@ -193,7 +197,8 @@ print(f"Loaded and live Home at tick 1800 hash {digest}")
 
 after = (new / ".capture-start").stat().st_mtime_ns
 pictures = set()
-for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e"):
+for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e",
+             "north-row", "compass-vault"):
     path = new / f"{new.name.removeprefix('walk-')}-{shot}.png"
     after = fresh(path, after)
     with Image.open(path, formats=("PNG",)) as image:
@@ -206,8 +211,9 @@ for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e"):
         if rgb.getcolors(1) or pixels in pictures:
             sys.exit(f"Blank or repeated picture at {path}")
         pictures.add(pixels)
-print(f"Manual review required in {new}. Check framing and missing art in all five shots, "
-      "roof clipping at both terraces and clear street sightlines at NE and E (40 m).")
+print(f"Manual review required in {new}. Check framing and missing art in all seven shots, "
+      "roof clipping at both terraces, clear street sightlines at NE and E, "
+      "and building visibility at North Row and Compass Vault (40 m).")
 PY
 
 }
