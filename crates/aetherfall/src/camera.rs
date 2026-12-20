@@ -614,6 +614,22 @@ fn roof_floor(table: &TableLayout, at_m: [f32; 2]) -> Option<f32> {
         .max_by(f32::total_cmp)
 }
 
+/// Exercise the same eye position, roof easing and clearance as the live Home camera.
+#[cfg(test)]
+pub(crate) fn assert_close_view_clear(table: &TableLayout, name: &str, at: [i32; 2]) {
+    let mut orbit = crate::home::layout::table_orbit(table);
+    let [x, z] = at.map(|m| m as f32);
+    orbit.focus = [x, table.ground_height_m([x, z]), z];
+    orbit.distance = orbit.min_distance;
+    assert_eq!(orbit.distance, 40.0);
+    let [x, y, z] = orbit.eye();
+    let floor = roof_floor(table, [x, z]).expect("the probe must exercise a roof");
+    assert!(
+        y >= floor + ROOF_CLEARANCE_M,
+        "{name} at {at:?}: eye {y} m over ({x}, {z}) must clear roof floor {floor} m"
+    );
+}
+
 fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) -> Option<f32> {
     surfaces
         .iter()
