@@ -277,10 +277,14 @@ fn battle_snapshot(app: &App) -> (af_sim::Tick, u64) {
 }
 
 fn set_headless_viewport(world: &mut World, window: Entity) {
-    // The headless harness has no render plugin to populate the camera's viewport.
     let size = UVec2::new(1_280, 720);
     world.get_mut::<Window>(window).unwrap().resolution =
         WindowResolution::new(size.x, size.y).with_scale_factor_override(1.0);
+    set_camera_viewport(world, size);
+}
+
+// The headless harness has no render plugin to populate the camera's viewport.
+pub(super) fn set_camera_viewport(world: &mut World, size: UVec2) {
     let (mut camera, projection) = world
         .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
         .single_mut(world)
