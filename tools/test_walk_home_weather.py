@@ -11,19 +11,23 @@ import textwrap
 import unittest
 
 TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parent
 WALK = TOOLS / "walk_home_weather.sh"
-RUNS = [
-    "tour", "rock", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off",
-]
+LOOK_RUNS = ["tour", "rock", "stills", "stills-low", "look-off", "baseline", "day-off", "day-high"]
+GPU_RUNS = ["gpu-high", "gpu-low", "gpu-off"]
+RUNS = LOOK_RUNS + GPU_RUNS
+DAY_RUNS = ("day-off", "day-high")
+DAY_SHOTS = ["day-opening", "day-low"]
+OPENING_POSE = (970.0, 0.0, 60.0)
 TOUR_SHOTS = [
     "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "orbit-back",
     "weather-off", "weather-on", "low", "home-again",
 ]
 ROCK_SHOTS = ["original", "dawn", "night", "original-again", "low"]
-# The runs that picture the low view.
-LOW_VIEW_RUNS = ("tour", "rock")
+# The runs that picture the low view, and the picture's name.
+LOW_VIEWS = (("tour", "low"), ("rock", "low"), ("day-off", "day-low"), ("day-high", "day-low"))
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
-PICTURE_RUNS = ("tour", "stills", "stills-low")
+PICTURE_RUNS = ("tour", "stills", "stills-low", "day-high")
 VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"
 CARD = "INFO aetherfall::home::driver: Home 0: PromptOpened(StartCard)"
 DRAWN = "INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s"
@@ -34,7 +38,8 @@ LIGHTS = [
 ]
 CLOUDS = {
     "tour": "high", "rock": "high", "stills": "high", "stills-low": "low", "gpu-high": "high",
-    "gpu-low": "low", "look-off": "off", "gpu-off": "off", "baseline": None,
+    "gpu-low": "low", "look-off": "off", "gpu-off": "off", "baseline": None, "day-off": "off",
+    "day-high": "high",
 }
 
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
@@ -42,7 +47,7 @@ CLOUDS = {
 # Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per
 # shot name, except that F4 back to Original gives Original's colour again, and the still pictures
 # take one colour per Clouds value, so Off and no line look alike, High and Low differ and the
-# clock holds) and a frame trace when asked. FAKE_* variables break one part.
+# clock holds; the day pictures take one per shot and Clouds value) and a frame trace when asked. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -97,10 +102,14 @@ FAKE_WALKER = textwrap.dedent(
                               "game.clouds = high\n" if low_as_high else clouds)
             if shot == "still-b" and os.environ.get("FAKE_STILLS_MOVE"):
                 key += ":moved"
+        if shot.startswith("day-"):
+            unchanged = os.environ.get("FAKE_DAY_UNCHANGED") == shot
+            key = shot + (":game.clouds = off\n" if unchanged else f":{clouds}")
         colour = tuple(hashlib.sha256(key.encode()).digest()[:3])
         Image.new("RGB", (1280, 720), colour).save(out / f"{tag}-{shot}.png")
     if "-f" in options:
-        gpu = {"game.clouds = high\n": 3.1, "game.clouds = low\n": 2.4}.get(clouds, 2.0)
+        high = float(os.environ.get("FAKE_HIGH_GPU_MS", "3.1"))
+        gpu = {"game.clouds = high\n": high, "game.clouds = low\n": 2.4}.get(clouds, 2.0)
         rows = ["frame_index,elapsed_s,tick,gpu_ms"]
         rows += [f"{i},{i * 0.05:.4f},{2 + i},{gpu:.2f}" for i in range(120)]
         (out / "frames.csv").write_text("\n".join(rows) + "\n")
@@ -174,8 +183,41 @@ class Plan(unittest.TestCase):
     def test_the_script_parses(self):
         self.assertEqual(bash('bash -n "$1"', "bash", str(WALK)).returncode, 0)
 
-    def test_the_runs_are_the_tour_the_rock_the_stills_the_look_pair_and_the_gpu_window(self):
+    def test_the_runs_are_the_tour_the_rock_the_stills_the_two_pairs_and_the_gpu_window(self):
         self.assertEqual(sourced('printf "%s\\n" "${WEATHER_RUNS[@]}"').split(), RUNS)
+
+    def test_the_day_runs_picture_the_opening_and_round_2s_low_pose(self):
+        for run in DAY_RUNS:
+            with self.subTest(run=run):
+                self.assertEqual(sourced("weather_shots", run).split(), DAY_SHOTS)
+                poses = camera_at_each_shot(run)
+                self.assertEqual(poses["day-opening"], OPENING_POSE)
+                self.assertEqual(poses["day-low"], camera_at_each_shot("rock")["low"])
+
+    def test_the_day_runs_give_the_game_the_same_input(self):
+        """Only Clouds High has a first drawn frame to wait for; a wait moves nothing."""
+        inputs = [
+            [step for step in sourced("weather_steps", run).split() if not step.startswith("waitlog:")]
+            for run in DAY_RUNS
+        ]
+        self.assertEqual(*inputs)
+
+    def test_the_day_runs_picture_nothing_before_full_daylight(self):
+        time = (REPO / "crates/af_home/src/time.rs").read_text()
+        light = (REPO / "crates/aetherfall/src/home/light.rs").read_text()
+        self.assertIn("DAWN_TICKS: HomeTick = TICKS_PER_DAY / 4;", light)
+        dawn = int(re.search(r"TICKS_PER_DAY: HomeTick = (\d+);", time)[1]) // 4
+        for run in DAY_RUNS:
+            with self.subTest(run=run):
+                steps = before_first_shot(run)
+                self.assertIn("key:Return:0.1", steps)
+                after_begin = steps[steps.index("key:Return:0.1") + 1:]
+                self.assertTrue(waits_pass(after_begin, [f"Home {dawn} hash 00000000000000aa"]))
+
+    def test_the_budget_note_names_this_walks_run_index(self):
+        commands = json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]["run"]
+        index = int(sourced('printf "%s" "$WEATHER_RUN_INDEX"'))
+        self.assertIn(WALK.name, commands[index])
 
     def test_the_tour_takes_every_picture_the_brief_asks_for_in_order(self):
         self.assertEqual(sourced("weather_shots", "tour").split(), TOUR_SHOTS)
@@ -234,9 +276,9 @@ class Plan(unittest.TestCase):
         self.assertAlmostEqual(camera_at_each_shot("tour")["orbit"][0], 1164.9, places=1)
 
     def test_the_low_view_is_at_the_tilt_limit_outside_the_city_and_inside_the_rim_ring(self):
-        for run in LOW_VIEW_RUNS:
+        for run, shot in LOW_VIEWS:
             with self.subTest(run=run):
-                distance, yaw, pitch = camera_at_each_shot(run)["low"]
+                distance, yaw, pitch = camera_at_each_shot(run)[shot]
                 east, south = eye_from_the_city_root(distance, yaw, pitch)
                 self.assertEqual(pitch, 12.0)
                 self.assertTrue(600.0 < distance < 640.0, distance)
@@ -256,6 +298,8 @@ class Plan(unittest.TestCase):
     def test_each_run_picturing_the_clouds_waits_for_their_first_frame_before_its_first_picture(self):
         for run in PICTURE_RUNS:
             steps = before_first_shot(run)
+            if "key:Return:0.1" in steps:
+                steps = steps[:steps.index("key:Return:0.1")]
             # The drawn line and the card's prompt both come as the cover lifts, in either order.
             for lines in ([VIEW, DRAWN, CARD], [VIEW, CARD, DRAWN]):
                 with self.subTest(run=run, lines=lines):
@@ -272,7 +316,7 @@ class Plan(unittest.TestCase):
         self.assertFalse(waits_pass(return_steps, [again]))
 
     def test_the_runs_without_cloud_pictures_never_wait_for_a_drawn_frame(self):
-        for run in ("look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"):
+        for run in ("look-off", "baseline", "day-off", "gpu-high", "gpu-low", "gpu-off"):
             with self.subTest(run=run):
                 steps = sourced("weather_steps", run).split()
                 self.assertFalse(any(pattern.search(DRAWN) for pattern in waits(steps)))
@@ -285,7 +329,7 @@ class Plan(unittest.TestCase):
 
 
 class Launches(unittest.TestCase):
-    """One full run of the walk against the fake walker."""
+    """The walk against the fake walker; the shared run has the GPU to itself."""
 
     @classmethod
     def setUpClass(cls):
@@ -308,14 +352,17 @@ class Launches(unittest.TestCase):
         cls.directory.cleanup()
 
     @classmethod
-    def walk(cls, **fake):
-        record = cls.root / f"record-{len(fake)}-{'-'.join(fake)}.jsonl"
+    def walk(cls, slots="1", **fake):
+        record = cls.root / f"record-{slots}-{'-'.join(fake)}.jsonl"
         record.unlink(missing_ok=True)
         env = dict(os.environ)
         env.update(
             PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
             DF_FACTORY=str(cls.root / "factory"), FAKE_RECORD=str(record), **fake,
         )
+        env.pop("PWQ_WALK_SLOTS", None)
+        if slots is not None:
+            env["PWQ_WALK_SLOTS"] = slots
         result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
         records = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
         return result, {entry["tag"].removeprefix("home-weather-"): entry for entry in records}
@@ -361,7 +408,7 @@ class Launches(unittest.TestCase):
     def test_only_the_held_runs_reduce_motion(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
-                held = run in ("rock", "stills", "stills-low", "look-off", "baseline")
+                held = run in ("rock", "stills", "stills-low", "look-off", "baseline", *DAY_RUNS)
                 self.assertEqual("--reduce-motion" in entry["game"], held)
 
     def test_only_the_gpu_runs_trace_frames(self):
@@ -374,6 +421,43 @@ class Launches(unittest.TestCase):
                       self.result.stdout)
         self.assertIn("gpu-low: median gpu 2.40 ms, Off 2.00 ms, weather 0.40 ms, within the 0.8 ms budget",
                       self.result.stdout)
+
+    def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
+        result, _ = self.walk(FAKE_HIGH_GPU_MS="4.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gpu-high: median gpu 4.00 ms, Off 2.00 ms, weather 2.00 ms, OVER the 1.5 ms budget",
+                      result.stdout)
+        self.assertIn("gpu-high: the weather costs 2.00 ms, over the 1.5 ms budget", result.stderr)
+
+    def test_a_walk_that_shares_the_gpu_skips_the_budget_and_never_reports_it_passed(self):
+        """The full walk in setUpClass left frame traces behind: none may be judged here."""
+        for slots in ("8", "2", None):
+            with self.subTest(slots=slots):
+                result, records = self.walk(slots=slots, FAKE_HIGH_GPU_MS="4.0")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(records), LOOK_RUNS)
+                for verdict in ("within the", "OVER the", "median gpu"):
+                    self.assertNotIn(verdict, result.stdout)
+                notes = [line for line in result.stdout.splitlines() if "budget" in line]
+                self.assertEqual(len(notes), 1, notes)
+                self.assertIn("GPU budget NOT MEASURED", notes[0])
+                self.assertIn("pwq focused-verify --run-indices 60", notes[0])
+
+    def test_a_walk_alone_on_the_gpu_prints_no_skip_note(self):
+        self.assertNotIn("NOT MEASURED", self.result.stdout)
+
+    def test_a_walk_that_shares_the_gpu_still_judges_the_pictures_and_logs(self):
+        result, _ = self.walk(slots="8", FAKE_STILLS_MOVE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Reduce Motion did not hold the clouds", result.stderr)
+
+    def test_a_day_picture_that_high_did_not_change_fails_the_walk(self):
+        for slots in ("1", "8"):
+            for shot in DAY_SHOTS:
+                with self.subTest(slots=slots, shot=shot):
+                    result, _ = self.walk(slots=slots, FAKE_DAY_UNCHANGED=shot)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"day-high: Clouds High drew nothing visible in {shot}", result.stderr)
 
     def test_clouds_that_move_under_reduce_motion_fail_the_walk(self):
         result, _ = self.walk(FAKE_STILLS_MOVE="1")

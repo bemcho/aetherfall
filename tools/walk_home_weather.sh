@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
-# Nine launches at 1280x720, each with its own settings file under its own walk directory (the
-# walker gives each its own XDG data): eight of live Home with its own save, and one of the Rock
-# City preview. The sky stays on: no --no-sky.
+# Launches at 1280x720, each with its own settings file under its own walk directory (the walker
+# gives each its own XDG data): live Home with its own save, and one of the Rock City preview.
+# The sky stays on: no --no-sky. Eleven launches when the walk has the GPU to itself
+# (PWQ_WALK_SLOTS=1, a focused run), else eight: the three gpu-* runs and the budget are skipped.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -27,11 +28,16 @@
 #            nothing), and the stills run's still-a must differ from look-off's (High changes
 #            the picture; with Off the frame is not HDR either, so this alone does not prove the
 #            march drew).
+#  day-off, day-high
+#            Clouds Off and High under Reduce Motion, identical otherwise: Begin, wait for the
+#            hash line of tick 60 (light.rs DAWN_TICKS: full daylight), then the opening view
+#            (day-opening) and rock's low view (day-low). Each High picture must differ from
+#            Off's. These are the pairs to compare the clouds' look on.
 #  gpu-high, gpu-low, gpu-off
 #            the same camera path after Begin with --trace-frames (-f): the median gpu_ms of each
-#            and the weather's share against Off, printed against the budget (High 1.5 ms, Low
-#            0.8 ms at 1280x720). Over budget is reported, not failed: the default stays Off until
-#            the owner reads these numbers (todo-issues.md).
+#            and the weather's share against Off, held to the budget (High 1.5 ms, Low 0.8 ms at
+#            1280x720). Only when the walk has the GPU to itself: beside other walks the times
+#            mean nothing.
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
@@ -56,7 +62,10 @@ set -eu
 export LC_ALL=C
 
 WEATHER_SIZE=1280x720
-WEATHER_RUNS=(tour rock stills stills-low look-off baseline gpu-high gpu-low gpu-off)
+WEATHER_LOOK_RUNS=(tour rock stills stills-low look-off baseline day-off day-high)
+WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-high gpu-low gpu-off)
+# This walk's command in pwq.json's verify phase, counted from zero.
+WEATHER_RUN_INDEX=60
 WEATHER_LOW_DRAG='drag:3:-330:-280:0.8'
 
 fail() {
@@ -64,12 +73,26 @@ fail() {
     exit 1
 }
 
+# The queue gives a focused run one walk slot. With more, other walks share the GPU.
+weather_has_the_gpu_alone() {
+    [[ ${PWQ_WALK_SLOTS:-} == 1 ]]
+}
+
+# The runs this walk launches, one per line.
+weather_selected_runs() {
+    if weather_has_the_gpu_alone; then
+        printf '%s\n' "${WEATHER_RUNS[@]}"
+    else
+        printf '%s\n' "${WEATHER_LOOK_RUNS[@]}"
+    fi
+}
+
 # The Clouds line of a run's settings file; the baseline has none.
 weather_clouds() {
     case $1 in
-        tour | rock | stills | gpu-high) printf 'high\n' ;;
+        tour | rock | stills | day-high | gpu-high) printf 'high\n' ;;
         stills-low | gpu-low) printf 'low\n' ;;
-        look-off | gpu-off) printf 'off\n' ;;
+        look-off | day-off | gpu-off) printf 'off\n' ;;
         baseline) ;;
         *) fail "no run named $1" ;;
     esac
@@ -78,7 +101,7 @@ weather_clouds() {
 # The runs that hold the clouds still use the walk's still flags; the others let them drift.
 weather_flags() {
     case $1 in
-        rock | stills | stills-low | look-off | baseline) printf '%s\n' "${walk_still_flags[@]}" ;;
+        rock | stills | stills-low | look-off | baseline | day-*) printf '%s\n' "${walk_still_flags[@]}" ;;
         *)
             local flag
             for flag in "${walk_still_flags[@]}"; do
@@ -105,12 +128,12 @@ weather_traces_frames() {
 # The render world's line for a visit's first drawn frame, as a walker regex.
 WEATHER_FIRST_DRAWN='Home\sweather:\sfirst\sframe\sdrawn'
 
-# The runs whose start-card pictures show Clouds Low or High. rock pictures the clouds too, but
-# has no start card and waits for their first frame in its own steps; the GPU runs take no
-# pictures and keep one camera path with Off.
+# The runs that wait on the start card for Clouds Low or High to draw before their pictures. rock
+# pictures the clouds too, but has no start card and waits for their first frame in its own steps;
+# the GPU runs take no pictures and keep one camera path with Off.
 weather_pictures_clouds() {
     case $1 in
-        tour | stills | stills-low) return 0 ;;
+        tour | stills | stills-low | day-high) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -158,6 +181,10 @@ weather_steps() {
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
         stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
+        day-off | day-high)
+            printf '%s' "$start_card $begin sleep:1 shot:day-opening" \
+                " at:640:360 scroll:2 $WEATHER_LOW_DRAG sleep:1 shot:day-low"
+            ;;
         gpu-*)
             printf '%s' "$start_card sleep:1 $begin sleep:3 at:640:360 scroll:7 sleep:3 scroll:9 sleep:3" \
                 ' scroll:-16 sleep:3 drag:3:280:0:2.0 sleep:3 drag:3:-280:0:2.0 sleep:3'
@@ -203,10 +230,11 @@ weather_launch() {
         fail "the walker failed for $run in $out"
 }
 
-# The pictures and logs of every run, judged together; prints the GPU window.
+# The pictures and logs of the launched runs, judged together; with the gpu-* runs, the budget too.
 weather_judge() {
     local tree=$1 run shots=()
-    for run in "${WEATHER_RUNS[@]}"; do
+    shift
+    for run in "$@"; do
         shots+=("$run=$(weather_shots "$run" | paste -sd, -)")
     done
     python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
@@ -245,8 +273,10 @@ HIGH_LOW_MEAN_MIN = 0.2
 FIRST_DRAWN = re.compile(r"Home weather: first frame drawn quality=(\w+) clock=([0-9.]+)s")
 EXPECTED_DRAWN = {
     "tour": ("High", 2), "rock": ("High", 1), "stills": ("High", 1), "stills-low": ("Low", 1),
-    "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
+    "day-high": ("High", 1), "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
 }
+# The pictures day-off and day-high both take, in full daylight.
+DAY_SHOTS = ("day-opening", "day-low")
 BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
@@ -365,6 +395,19 @@ def median_gpu_ms(run):
         return median(float(row["gpu_ms"]) for row in csv.DictReader(trace) if row["gpu_ms"])
 
 
+def check_gpu_budget():
+    medians = {run: median_gpu_ms(run) for run in ("gpu-high", "gpu-low", "gpu-off")}
+    if any(value is None for value in medians.values()):
+        return
+    for run, budget in BUDGET_MS.items():
+        share = medians[run] - medians["gpu-off"]
+        verdict = "within" if share <= budget else "OVER"
+        print(f"home-weather: {run}: median gpu {medians[run]:.2f} ms, Off {medians['gpu-off']:.2f} ms,"
+              f" weather {share:.2f} ms, {verdict} the {budget} ms budget")
+        if share > budget:
+            failures.append(f"{run}: the weather costs {share:.2f} ms, over the {budget} ms budget")
+
+
 try:
     shots = dict(entry.split("=", 1) for entry in run_shots)
     pictures = {run: {shot: picture(run, shot) for shot in names.split(",") if shot} for run, names in shots.items()}
@@ -406,13 +449,15 @@ try:
         failures.append(f"stills-low: High and Low look alike (a march that draws nothing is one possible cause):"
                         f" {march:.2f} < {HIGH_LOW_MEAN_MIN}")
 
-    medians = {run: median_gpu_ms(run) for run in ("gpu-high", "gpu-low", "gpu-off")}
-    if all(value is not None for value in medians.values()):
-        for run, budget in BUDGET_MS.items():
-            share = medians[run] - medians["gpu-off"]
-            verdict = "within" if share <= budget else "OVER"
-            print(f"home-weather: {run}: median gpu {medians[run]:.2f} ms, Off {medians['gpu-off']:.2f} ms,"
-                  f" weather {share:.2f} ms, {verdict} the {budget} ms budget")
+    for shot in DAY_SHOTS:
+        shows = cloud_mean_difference(pictures["day-off"][shot], pictures["day-high"][shot])
+        print(f"home-weather: {shot}: Clouds High against Off in the cloud regions: mean difference {shows:.2f}")
+        if shows < WEATHER_SHOWS_MEAN_MIN:
+            failures.append(f"day-high: Clouds High drew nothing visible in {shot}:"
+                            f" {shows:.2f} < {WEATHER_SHOWS_MEAN_MIN}")
+
+    if "gpu-off" in shots:
+        check_gpu_budget()
 except (OSError, ValueError, KeyError) as error:
     failures.append(str(error))
 
@@ -423,22 +468,28 @@ PY
 
 main() {
     [ "$#" -eq 0 ] || fail 'the weather walk takes no arguments'
-    local tree walk run
+    local tree walk run runs=()
     tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
     [ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -n "${PWQ_OUT:-}" ] || fail 'run this walk grouped, through pwq verify'
     cd "$tree"
     [ -x "$tree/target/playtest/aetherfall" ] || fail "expected the queued binary at $tree/target/playtest/aetherfall"
     walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
     [ -x "$walk" ] || fail "the DF walker is unavailable at $walk"
-    for run in "${WEATHER_RUNS[@]}"; do
+    mapfile -t runs < <(weather_selected_runs)
+    if ! weather_has_the_gpu_alone; then
+        printf 'home-weather: GPU budget NOT MEASURED, other walks may share the GPU (PWQ_WALK_SLOTS=%s); measure it with: pwq focused-verify --run-indices %s\n' \
+            "${PWQ_WALK_SLOTS:-unset}" "$WEATHER_RUN_INDEX"
+    fi
+    for run in "${runs[@]}"; do
         weather_launch "$tree" "$walk" "$run"
     done
-    weather_judge "$tree"
+    weather_judge "$tree" "${runs[@]}"
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
         'home-weather: F4 changed the light in the Rock City preview; that does not show the march drew there.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
         'home-weather: Off matched no Clouds line. Open the tour and rock pictures to judge the look: opening and' \
-        'home-weather: the stills are at night light; pan, orbit, orbit-back, low and rock original are in daylight.'
+        'home-weather: the stills are at night light; pan, orbit, orbit-back, low and rock original are in daylight.' \
+        'home-weather: Compare day-off and day-high for the clouds in full daylight (day-opening, day-low).'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

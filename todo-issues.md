@@ -534,7 +534,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `the_clouds_default_is_off_until_the_owner_decides`. The walk's bars are still the first
   guesses; the same job measured High against Off at 16.17 (`WEATHER_SHOWS_MEAN_MIN` 0.5), High
   against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2) and Off against no Clouds line at 0.00
-  (`OFF_LOOK_MEAN_MAX` 1.6).
+  (`OFF_LOOK_MEAN_MAX` 1.6). To choose, open the walk's `day-off` and `day-high` pictures
+  (`day-opening`, `day-low`): the same poses in full daylight.
 - **Owner:** Agent 2.
 
 ## Home weather: split `weather.rs` (FX-06 follow-up)
@@ -562,7 +563,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A, and
-  High's 1.20 ms and Low's 0.15 ms include it.
+  High's 1.20 ms and Low's 0.15 ms include it. The walk takes and holds these to the budget only
+  with the GPU to itself (`PWQ_WALK_SLOTS=1`, `pwq focused-verify --run-indices 60`). A full
+  verify skips the `gpu-*` runs, so it says nothing about the cost.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
@@ -594,5 +597,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Unverified:** the `low` pictures of the walk (tour and rock) were added after walk 60 and
   have not been taken. A march that draws nothing in `rock` would still pass the walk (its
   first-frame line is logged whatever is drawn, and the city alone passes the F4 and view
-  limits), so open its pictures.
+  limits), so open its pictures. The `day-off` and `day-high` runs have not been taken either;
+  the 0.5 bar between them is the stills' first guess.
 - **Owner:** Agent 2.
