@@ -14,6 +14,8 @@ SIZE = (3840, 2160)
 TAG = "rock-banners.fixture"
 START_TIME = 1_700_000_000_000_000_000
 CROPS = {"left": (1188, 432, 1296, 528), "right": (2559, 408, 2667, 504)}
+# The 720p motion walk crops: same x range and top, bottom above the Pause dialog.
+CROPS_720P = {"left": (396, 144, 432, 161), "right": (853, 136, 889, 161)}
 TIMELINE = [
     (phase, number, offsets)
     for phase, samples in (
@@ -31,7 +33,7 @@ def full_frame(directory, phase, number):
 
 def draw_frame(
     directory, phase, number, offsets, *, shift=0, hide=None, clip=False, show_pause=None, shade=0,
-    changing_flanks=False,
+    changing_flanks=False, scene_tint=0,
 ):
     paused = phase == "paused"
     if show_pause is None:
@@ -47,9 +49,12 @@ def draw_frame(
         draw.rectangle((51, 53, 162 + number * 7, 68), fill=gold)
         if show_pause:
             draw.rectangle((1800, 985, 2040, 1027), fill=gold)
-        for (name, (left, top, _, _)), offset in zip(CROPS.items(), offsets, strict=True):
+        for (name, (left, top, right, bottom)), offset in zip(CROPS.items(), offsets, strict=True):
             if name == hide:
                 continue
+            if scene_tint:
+                # Island and cloud around the fall change with the sample: flanks and streak alike.
+                draw.rectangle((left - 4, top, right + 4, bottom), fill=((92 + scene_tint,) * 3))
             slope = 0.28 if name == "left" else -0.30
             for row in range(96):
                 x = left + 54 + round(row * slope) + shift
@@ -131,6 +136,23 @@ class BannerWalkReviewTests(unittest.TestCase):
                 with Image.open(crops / f"paused-1-{name}.png") as crop:
                     self.assertIsNone(ImageChops.difference(frame.crop(box), crop).getbbox())
 
+    def test_4k_crops_scale_the_720p_crops_and_are_reported(self):
+        result = self.review()
+        self.assertIn(f"Full frame {SIZE}, waterfall crops {CROPS}", result.stdout)
+        for name, (left, top, right, bottom) in CROPS.items():
+            small = CROPS_720P[name]
+            self.assertEqual((left, top, right), tuple(3 * v for v in small[:3]))
+            self.assertEqual(bottom, 3 * (small[1] + 32))
+
+    def test_scores_each_consecutive_pair_against_its_flanks(self):
+        result = self.review()
+        for phase, pairs in (("home", 3), ("resumed", 3)):
+            for name in CROPS:
+                line = next(line for line in result.stdout.splitlines()
+                            if line.startswith(f"{phase} {name} waterfall consecutive pairs"))
+                self.assertEqual(line.count("(streak"), pairs, line)
+                self.assertIn("flank 0.00", line)
+
     def test_missing_frame_invalidates_previous_review(self):
         previous = self.directory / "banner-evidence.txt"
         previous.write_text("Old review")
@@ -180,6 +202,17 @@ class BannerWalkReviewTests(unittest.TestCase):
     def test_uniform_shading_does_not_qualify(self):
         for number in range(1, 5):
             draw_frame(self.directory, "home", number, (0, 1), shade=number * 10)
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_drift_that_moves_streak_and_flanks_together_does_not_qualify(self):
+        for number in range(1, 5):
+            draw_frame(self.directory, "home", number, (0, 1), scene_tint=30 * (number % 2))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_left_waterfall_must_move_at_4k(self):
+        # The 720p walk does not require the left fall. The 4K review does.
+        for phase, number, (_, right) in TIMELINE[:4]:
+            draw_frame(self.directory, phase, number, (0, right))
         self.assert_rejected("No visible home motion in left waterfall")
 
     def test_both_waterfalls_must_move_after_resume(self):

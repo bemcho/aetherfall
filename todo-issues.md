@@ -68,15 +68,3 @@ this checker for acceptance.
   `crates/aetherfall/src/hud.rs:1018`. They are plain text with nothing behind it.
 - **Suggested fix:** Give the name a dark outline, or put a chip behind it.
   Low priority. Owner lane: agent4.
-
-## Verify the wide waterfall samples against current Rock City renders
-
-During city-retire-legacy-effects repair on 2026-12-20, the retained
-`rock-preview-vista-wide.png` in receipt `f030ceb87dea45e68833d29ea0bd9ff5`
-showed the two waterfall strips and The Skirts at 1280×720. It provides
-no timed active comparison or 4K calibration for the new shared checks in
-`tools/walk_rock_banners.sh` and `tools/walk_rock_motion.sh`. A faint or
-partly obscured streak could fail the contrast or motion thresholds.
-Compare wide pairs at both settings and 4K active and paused crops during authorized
-integration verification. Check the district edges, Pause coverage and
-per-strip changes before adjusting thresholds or adding retained fixtures.
