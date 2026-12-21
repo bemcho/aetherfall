@@ -523,27 +523,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
 
-## Home weather: add `tools/walk_home_weather.sh` to `pwq.json` verify (FX-06)
-
-- **What:** The weather walk exists and its tool test passes, but no verify group runs it.
-- **Where:** `pwq.json` `phases.verify.run`; the walk is `tools/walk_home_weather.sh`.
-- **Found:** 21/12/2026, task `fx06-home-weather` (the brief kept `pwq.json` for the lead).
-- **Suggested fix:** Add one entry `tools/walk_home_weather.sh` in a grouped GPU slot after
-  Agent 4's city switch merges. It makes eight launches (about four and a half minutes).
-- **Owner:** the lead (DF-orc-1).
-
-## Home weather: the shared flags test refuses a live Home walk with the sky on (FX-06)
-
-- **What:** `tools/test_walk_flags.py` `test_every_walk_uses_shared_flags` wants every
-  `walk_home_*.sh` except `walk_home_default.sh` to pass `walk_live_home_flags` (`--no-sky`).
-  The weather shows only with the sky, so `walk_home_weather.sh` must not, and the tool test
-  fails on it (the gate's tool tests go red until this is fixed).
-- **Where:** `tools/test_walk_flags.py` line 71; outside the FX-06 write scope.
-- **Found:** 21/12/2026, task `fx06-home-weather`.
-- **Suggested fix:** Add `walk_home_weather.sh` next to `walk_home_default.sh` in that test's
-  exception: `script.name not in ("walk_home_default.sh", "walk_home_weather.sh")`.
-- **Owner:** the lead, or Agent 2 with that file in scope.
-
 ## Home weather: measure the GPU budget, then decide the Clouds default (FX-06)
 
 - **What:** The Clouds row defaults to Off until measured. Budget at 1280x720: High at most
@@ -592,22 +571,27 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Layer order from above:** the march composites the layers back to front as bank, mist,
   ring, shell. Seen from above the bank top, mist above the bank lies in front of the bank but
   is composited behind it. It is soft and thin there; check the opening pictures.
-- **Distances are measured from the scene:** each layer's fades count from where the ray goes
-  below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's cameras keep the study's
-  distances exactly. At the opening the bank shows around the island and past the far edge. The
-  mist is marched but hidden: over the deck its window starts only 0-20 m before the surface, and
-  over the void it lies behind the opaque bank. The ring shows faintly in the top corners
-  (review 2, N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the
-  walkway, which is not the same as visibility. No GPU picture confirms it yet.
+- **Distances are measured from the scene:** each layer's fades and colour ramps count from
+  where the ray goes below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's
+  cameras keep the study's distances and colours exactly. At the opening the bank shows around
+  the island and past the far edge. It is only 140-400 m past its entry there, so its aerial mix
+  is 0 and its warm factor stays at the floor (0.055) except near the frame's top: expect
+  slate-blue billows with little warm light, unlike the study's distant warm tops. The mist is
+  marched but hidden: over the deck its window starts only 0-20 m before the surface, and over
+  the void it lies behind the opaque bank. The ring shows faintly in the top corners (review 2,
+  N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the walkway,
+  which is not the same as visibility. No GPU picture of the colours measured this way exists
+  yet.
 - **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
   instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
   the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** `pwq check` 8c761628 passed fmt and Clippy on `e739431`. The round 4 commits
-  after it have had no `pwq check` yet. No Rust test, naga validation or GPU run has happened on
-  the task branch. The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's
-  WESL relative imports and its stripping of the march's unused entry point and bindings. That
-  was read from the source, never run. The integration gate and the weather walk are the first
-  real evidence.
+- **Unverified:** walk 60 (job c553d3080c75421b93604cfbfa100ccd, `86fc48b`) built the game and
+  ran the march and the upsample on the GPU. `gpu_ms` over Off (5.55 ms) was 1.31 ms for High
+  (budget 1.5) and 0.27 ms for Low (budget 0.8). Drift, Reduce Motion, F6, F9 and Off held. The
+  look failed (a flat brown bank), and High differed from Low by 0.09 against a bar of 0.2. The
+  colour distance change made after it has not been compiled: its Rust tests, naga validation,
+  GPU cost and look are unrun. The `rock` run has never run; it is also the first on a
+  single-sample depth prepass.
 - **Owner:** Agent 2.
