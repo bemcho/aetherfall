@@ -621,8 +621,28 @@ mod tests {
             "STANDARD_MATERIAL_CLEARCOAT",
         ];
 
-        /// A camera without HDR, which tonemaps in the shader.
-        const PLAIN_VIEW: &[&str] = &["TONEMAP_IN_SHADER"];
+        /// The flags Bevy's pipeline cache derives from a desktop device's storage-buffer limit
+        /// (`AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3` and `__GE_6`, with the limit itself in
+        /// [`VALUES`]). A device with storage buffers has no `PER_OBJECT_BUFFER_BATCH_SIZE`.
+        ///
+        /// The WebGL path (no `__GE_3`) is not validated: Bevy 0.20.1's fallback
+        /// `light_probe_iterator_next` in `bevy_pbr/src/light_probe.wesl` reads a bare
+        /// `is_irradiance_volume` (line 213) where its sibling reads
+        /// `(*iterator).is_irradiance_volume`, so any build with an environment map fails there.
+        /// That is Bevy's bug, not the shader's.
+        const DESKTOP_DEVICE: &[&str] = &[
+            "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
+            "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
+        ];
+
+        /// Live Home's camera without the look: it tonemaps in the shader with TonyMcMapface
+        /// (`look.rs`), dithers and draws with 4x MSAA, as Bevy's mesh pipeline names these.
+        const PLAIN_VIEW: &[&str] = &[
+            "TONEMAP_IN_SHADER",
+            "TONEMAP_METHOD_TONY_MC_MAPFACE",
+            "DEBAND_DITHER",
+            "MULTISAMPLED",
+        ];
 
         /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
         /// prepasses for the SSAO without MSAA, the generated environment light and the fog.
@@ -636,14 +656,16 @@ mod tests {
             "DISTANCE_FOG",
         ];
 
-        /// The shader defs that have a value, as gt_terrain sets them.
+        /// The shader defs that have a value. `AVAILABLE_STORAGE_BUFFER_BINDINGS` is what the
+        /// pipeline cache passes from `max_storage_buffers_per_shader_stage`: 8, wgpu's default
+        /// limit and typical for a desktop device (only `>= 6` matters to the shaders).
         const VALUES: &[(&str, u32)] = &[
+            ("AVAILABLE_STORAGE_BUFFER_BINDINGS", 8),
             ("MATERIAL_BIND_GROUP", 3),
             ("VIEW_BIND_GROUP", 0),
             ("MAX_DIRECTIONAL_LIGHTS", 10),
             ("MAX_CASCADES_PER_LIGHT", 4),
             ("MAX_RECT_LIGHTS", 4),
-            ("PER_OBJECT_BUFFER_BATCH_SIZE", 64),
             ("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18),
             ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
         ];
@@ -722,7 +744,12 @@ mod tests {
                 ..Default::default()
             };
             let names = VALUES.iter().map(|(name, _)| name);
-            for flag in SHEET_PASS.iter().chain(view).chain(names) {
+            for flag in SHEET_PASS
+                .iter()
+                .chain(DESKTOP_DEVICE)
+                .chain(view)
+                .chain(names)
+            {
                 options.features.flags.insert((*flag).into(), true.into());
             }
             let modules = Modules {
