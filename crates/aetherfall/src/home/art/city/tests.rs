@@ -1349,7 +1349,7 @@ fn a_flow_shader_import_that_stays_unresolved_fails_the_city_before_the_wait_lim
     );
     run(&mut app, half + 3);
     assert_failed_naming_the_shader(&app, "Shader import not yet available.");
-    assert!(FLOW_SHADER_RETRY_LIMIT_S < WAIT_LIMIT_S);
+    const _: () = assert!(FLOW_SHADER_RETRY_LIMIT_S < WAIT_LIMIT_S);
 }
 
 #[test]

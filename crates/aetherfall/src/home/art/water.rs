@@ -714,7 +714,7 @@ mod tests {
             .world_mut()
             .spawn((FlowWater, Visibility::Inherited))
             .id();
-        let mut press = |app: &mut App| {
+        let press = |app: &mut App| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.release(WATER_TIMING_KEY);
             keys.clear();
