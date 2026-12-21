@@ -2,7 +2,7 @@
 
   check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
                                               against the archived building map in CROWNS
-  check_city_buildings.py canal CITY          the installed R4a (CANAL): static canal surfaces
+  check_city_buildings.py canal CITY          the installed R4c (CANAL): static canal surfaces
                                               closer to the flowing water than Z_FIGHT_M
 
 Both read only the folders they are given.
@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from check_city_full_release import R4A, TIERS, decode, read, require, vector
+from check_city_full_release import R4C, TIERS, decode, read, require, vector
 
 
 class Release(NamedTuple):
@@ -32,9 +32,9 @@ class Release(NamedTuple):
 CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
                   "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
                   "release-51e4bd78/parts.json", 190)
-# RC-09 v2 R4a, the installed release, with its one flow file outside the 191 parts.
-CANAL = Release(R4A.pins["threshold/placement.json"], R4A.register, "release-2c4e6706/parts.json",
-                191, R4A.pins["water/flow.glb"], 3_572_996)
+# RC-09 v2 R4c, the installed release, with its one flow file outside the 191 parts.
+CANAL = Release(R4C.pins["threshold/placement.json"], R4C.register, "release-2c4e6706/parts.json",
+                191, R4C.pins["water/flow.glb"], 3_572_996)
 PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
 # Two surfaces closer than this flicker against each other at the 40 m canal view.
