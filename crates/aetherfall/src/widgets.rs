@@ -664,14 +664,50 @@ impl FanState {
     }
 }
 
-/// The clock fanned chips glide by: `None` while Reduce Motion is on or no clock runs.
-#[derive(bevy::ecs::system::SystemParam)]
-struct FanClock<'w> {
-    time: Option<Res<'w, Time<Real>>>,
-    reduced: Option<Res<'w, ReduceMotion>>,
+/// How the last frame's fan went. With `--agent-playtest` each change is one log line, which
+/// `tools/check_label_fan.py` reads.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FanCount {
+    /// Fanned labels with a spot.
+    shown: usize,
+    /// Fanned labels whose anchor is in the picture but which found no free spot.
+    hidden: usize,
+    /// Shown chips that touch another chip or a blocked rectangle: zero unless the fan is wrong.
+    overlaps: usize,
 }
 
-impl FanClock<'_> {
+impl FanCount {
+    fn of(placed: &[Rect], unplaced: usize, blocked: &[Rect]) -> Self {
+        let touching = |a: &Rect, b: &Rect| !a.intersect(*b).is_empty();
+        let between_chips = placed
+            .iter()
+            .enumerate()
+            .flat_map(|(n, a)| placed[n + 1..].iter().map(move |b| (a, b)))
+            .filter(|(a, b)| touching(a, b))
+            .count();
+        let on_blocked = placed
+            .iter()
+            .filter(|chip| blocked.iter().any(|rect| touching(chip, rect)))
+            .count();
+        Self {
+            shown: placed.len(),
+            hidden: unplaced,
+            overlaps: between_chips + on_blocked,
+        }
+    }
+}
+
+/// What the fan reads besides the labels, and where it leaves its count.
+#[derive(bevy::ecs::system::SystemParam)]
+struct FanSurroundings<'w, 's> {
+    keep_off: KeepOff<'w, 's>,
+    time: Option<Res<'w, Time<Real>>>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+    count: ResMut<'w, FanCount>,
+}
+
+impl FanSurroundings<'_, '_> {
+    /// The clock fanned chips glide by: `None` while Reduce Motion is on or no clock runs.
     fn now_s(&self) -> Option<f64> {
         if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
             return None;
@@ -1156,6 +1192,7 @@ pub fn add_widgets(app: &mut App) {
 
 pub(crate) fn add_widget_behaviour(app: &mut App) {
     app.init_resource::<WindowPlaces>()
+        .init_resource::<FanCount>()
         .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)
         .add_systems(
@@ -1168,7 +1205,12 @@ pub(crate) fn add_widget_behaviour(app: &mut App) {
         .add_systems(Update, animate_button.after(UiFeedbackSystems::Animate))
         .add_systems(
             PostUpdate,
-            (spawn_leaders, project_anchors, place_leaders)
+            (
+                spawn_leaders,
+                project_anchors,
+                place_leaders,
+                log_fanned_labels.run_if(agent_playtest),
+            )
                 .chain()
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
@@ -1273,9 +1315,8 @@ fn project_anchors(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
     exclusions: Query<(&ComputedNode, &UiGlobalTransform), With<WorldAnchorExclusion>>,
-    keep_off: KeepOff,
     readout: crate::frame_rate::Readout,
-    clock: FanClock,
+    mut surroundings: FanSurroundings,
     mut anchors: WorldAnchorQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -1338,8 +1379,10 @@ fn project_anchors(
     }
     place_plain_labels(plain, &mut occupied, readout, view_size);
     occupied.extend(readout);
-    occupied.extend(keep_off_rects(&keep_off));
-    place_fanned_labels(fanned, occupied, view_size, clock.now_s());
+    occupied.extend(keep_off_rects(&surroundings.keep_off));
+    let now_s = surroundings.now_s();
+    let count = place_fanned_labels(fanned, occupied, view_size, now_s);
+    surroundings.count.set_if_neq(count);
 }
 
 /// Keep the labels lower on screen when the camera brings several anchors together, and hide
@@ -1384,7 +1427,7 @@ fn place_fanned_labels(
     blocked: Vec<Rect>,
     view_size: Vec2,
     now_s: Option<f64>,
-) {
+) -> FanCount {
     let inputs: Vec<FanLabel> = labels
         .iter()
         .map(|label| FanLabel {
@@ -1397,6 +1440,7 @@ fn place_fanned_labels(
         view: Rect::from_corners(Vec2::ZERO, view_size),
         blocked,
     };
+    let mut placed = Vec::new();
     for (label, spot) in labels
         .iter_mut()
         .zip(label_fan::fan(&inputs, &area, ANCHOR_GAP_PX))
@@ -1409,7 +1453,29 @@ fn place_fanned_labels(
             Some(shown) => label.stand_at(shown),
             None => label.hide(),
         }
+        if let Some(spot) = spot {
+            placed.push(Rect::from_corners(spot.min, spot.min + label.size));
+        }
     }
+    FanCount::of(&placed, labels.len() - placed.len(), &area.blocked)
+}
+
+/// One line for each change of the fan's count, for the playtest's picture check.
+fn log_fanned_labels(count: Res<FanCount>, mut logged: Local<FanCount>) {
+    if *count == *logged {
+        return;
+    }
+    *logged = *count;
+    if count.shown + count.hidden > 0 {
+        info!(
+            "Labels fanned: shown={} hidden={} overlaps={}",
+            count.shown, count.hidden, count.overlaps
+        );
+    }
+}
+
+fn agent_playtest(flags: Option<Res<crate::GameFlags>>) -> bool {
+    flags.is_some_and(|flags| flags.0.agent_playtest)
 }
 
 fn keep_off_rects(keep_off: &KeepOff) -> Vec<Rect> {
@@ -3279,6 +3345,32 @@ mod tests {
         }
         let (a, b) = (chip_rect(&app, first), chip_rect(&app, second));
         assert!(a.intersect(b).is_empty(), "{a:?} {b:?}");
+        assert_eq!(
+            *app.world().resource::<FanCount>(),
+            FanCount {
+                shown: 2,
+                hidden: 0,
+                overlaps: 0
+            }
+        );
+    }
+
+    #[test]
+    fn the_count_sees_chips_that_touch_and_labels_with_no_spot() {
+        let chip = |x: f32| Rect::new(x, 0.0, x + 80.0, 24.0);
+        let window = Rect::new(300.0, 0.0, 400.0, 50.0);
+        assert_eq!(
+            FanCount::of(
+                &[chip(0.0), chip(70.0), chip(310.0), chip(500.0)],
+                1,
+                &[window]
+            ),
+            FanCount {
+                shown: 4,
+                hidden: 1,
+                overlaps: 2
+            }
+        );
     }
 
     #[test]

@@ -10,16 +10,24 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
+LABEL_SHOTS = ("labels-opening", "labels-topdown", "labels-low", "labels-222m", "labels-2400m")
+LABEL_STEPS = [
+    "at:640:360", "drag:3:-280:0:0.8", "at:640:360", "scroll:4", "sleep:1", "shot:labels-opening",
+    *["at:900:420", "drag:3:0:280:0.3"] * 3, "sleep:1", "shot:labels-topdown",
+    *["at:900:420", "drag:3:0:-280:0.3"] * 3, "sleep:1", "shot:labels-low",
+    "at:900:420", "drag:3:0:200:0.3", "at:640:360", "scroll:7", "sleep:1", "shot:labels-222m",
+    "scroll:-36", "sleep:1", "shot:labels-2400m",
+]
 CITY_SHOTS = (
     "city-opening", "city-opening-names-off", "city-opening-dawn", "city-opening-night",
     "city-opening-original-again", "city-222m", "city-222m-dawn", "city-222m-night",
     "city-222m-original-again", "city-40m", "city-40m-dawn", "city-2400m",
     "city-2400m-districts-off", "city-orbit", "city-orbit-dawn",
-)
+) + LABEL_SHOTS
 PREVIEW_SHOTS = (
     "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
     "city-preview-2400m", "city-preview-orbit",
-)
+) + LABEL_SHOTS
 SHOWN = "New Rock City shown: 190 parts"
 
 FAKE_WALK = r"""
@@ -126,8 +134,9 @@ def draw_opening(frame, name):
     # The hint, news edge and Library rim share the chip fill but aren't chips.
     for box in ((17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
         frame.paste(CHIP_FILL, box)
-    roots = (64, 626, 146, 650)
-    stillworks = (585, 594, 695, 618)
+    # Fanned: the bottom edges stand 8 px over the anchors (105, 651) and (640, 619).
+    roots = (64, 620, 146, 644)
+    stillworks = (585, 588, 695, 612)
     stray = (290, 600, 370, 624)
     if fault != "no-roots":
         frame.paste(CHIP_FILL, stray if fault == "replace-roots" and not hidden else roots)
@@ -253,6 +262,8 @@ for step in steps:
     elif step.startswith("shot:"):
         shot_count += 1
         capture(step[5:], shot_count)
+        if step == "shot:labels-opening" and mode != "no-fan-count":
+            emit(f"Labels fanned: shown=15 hidden=0 overlaps={int(mode == 'fan-overlap')}")
 
 # The shared walker sends the advertised quit key only after the last shot.
 if missing:
@@ -380,6 +391,9 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "key:F2:0.2", "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
                 "key:F4:0.2", "sleep:1", "shot:city-orbit-dawn",
+                "key:F4:0.2", "sleep:1",
+                "key:F4:0.2", "sleep:1",
+                *LABEL_STEPS,
             ],
         )
 
@@ -417,6 +431,7 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "scroll:9", "sleep:1", "shot:city-preview-40m",
                 "scroll:-36", "sleep:1", "at:640:360", "sleep:1", "shot:city-preview-2400m",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-preview-orbit",
+                *LABEL_STEPS,
             ],
         )
 
@@ -603,6 +618,17 @@ class NewRockCityWalkTest(unittest.TestCase):
                         f"{shown} chips in {view} (expected 15), "
                         f"{left} in {view}-names-off (expected 2)", run.stderr,
                     )
+
+    def test_fails_unless_the_game_counts_every_name_placed_and_none_touching(self):
+        for mode, message in (("fan-overlap", "overlaps=1"),
+                              ("no-fan-count", "no 'Labels fanned' line")):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+                self.assertIn("The label fan failed its own count in", run.stderr)
 
     def test_stray_chip_cannot_replace_a_district_even_with_correct_counts(self):
         for view in ("city-opening", "city-preview"):

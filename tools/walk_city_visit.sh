@@ -53,6 +53,16 @@
 # old Library button (62x4). So a chip blob is 44 to 130 px wide and 20 to 30 px high. The model of
 # reports/city-names-2-fix-5-layout.py puts all thirteen names on screen at the opening view, each of
 # them 55 to 116 px wide and 26 high with its border (the fill inside is 2 px less each way).
+# The label fan (design 2026-12-21-city-label-fan): each name points at its building with a line
+# and the chips keep off each other and the HUD. After their own steps runs 1 and 2 walk five poses
+# for the names: labels-opening (yaw 0, about 1,030 m: four notches in from the 2,400 m stop),
+# labels-topdown (right-drags down to the 86 degree limit), labels-low (up to the 12 degree limit),
+# labels-222m (back to about 58 degrees, seven notches in: about 236 m) and labels-2400m. A right-drag
+# turns 0.004 rad a pixel (gt_camera), so 280 px passes either limit; three drags make sure of it.
+# They come last, so the earlier pictures keep their framing. tools/check_label_fan.py then reads
+# the game's own count: every name in the picture had a spot and no chip touched another or the HUD.
+# The two district chips in the opening stand 8 px over their anchors (the 4 px gap and the 4 px
+# dot of label_fan.rs), with the names shown and with L pressed.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -121,7 +131,14 @@ scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-24
 key:F2:0.2 sleep:1 shot:city-2400m-districts-off
 key:F2:0.2 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit
-key:F4:0.2 sleep:1 shot:city-orbit-dawn'
+key:F4:0.2 sleep:1 shot:city-orbit-dawn
+key:F4:0.2 sleep:1
+key:F4:0.2 sleep:1
+at:640:360 drag:3:-280:0:0.8 at:640:360 scroll:4 sleep:1 shot:labels-opening
+at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 sleep:1 shot:labels-topdown
+at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 sleep:1 shot:labels-low
+at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m
+scroll:-36 sleep:1 shot:labels-2400m'
 preview_steps='waitlog:(?:^|:\s)Home:\snew\scity\sready$:60
 key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
 sleep:2 shot:city-preview
@@ -130,7 +147,12 @@ key:L:0.2 sleep:1
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m
 scroll:9 sleep:1 shot:city-preview-40m
 scroll:-36 sleep:1 at:640:360 sleep:1 shot:city-preview-2400m
-drag:3:280:0:0.8 sleep:1 shot:city-preview-orbit'
+drag:3:280:0:0.8 sleep:1 shot:city-preview-orbit
+at:640:360 drag:3:-280:0:0.8 at:640:360 scroll:4 sleep:1 shot:labels-opening
+at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 sleep:1 shot:labels-topdown
+at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 sleep:1 shot:labels-low
+at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m
+scroll:-36 sleep:1 shot:labels-2400m'
 missing_steps='sleep:1 shot:city-unavailable'
 
 # The shared walker sends the advertised F12 after the steps and waits for clean exit.
@@ -153,6 +175,10 @@ visit() {
         -S "$size" -T 600 -F 0 -r "$ready" -i "$steps" \
         -- "${walk_still_flags[@]}" "$@" || fail "The new Rock City walker failed in $out"
     check_evidence "$out" "$tag" "$started" "$steps" "$name"
+    if [[ $name != city-missing ]]; then
+        python3 -B "$(dirname "$0")/check_label_fan.py" "$out/game.log" --expect-shown 15 ||
+            fail "The label fan failed its own count in $out"
+    fi
 }
 
 # The log must say what the run is for, hold no error, and every picture must be fresh, whole
@@ -191,8 +217,12 @@ CHIP_WIDTH_PX = (44, 130)
 CHIP_HEIGHT_PX = (20, 30)
 # At 970 m only two of the six district tops project into the 1280x720 opening.
 # Focus at (0, 200) on the 7.58 m stair, pitch 60 degrees, vertical FOV 45.
-# label_at centres each chip above its anchor. Allow for the border and rounding.
+# A fanned chip with nothing in its way stands centred over its anchor, its bottom edge
+# DISTRICT_LIFT_PX over it (label_fan.rs: the 4 px gap and the 4 px dot). The fan keeps both there
+# with the names shown too (tools/test_city_label_distribution.py's fan_layout). Allow for the
+# border and rounding.
 DISTRICT_ANCHORS = {"The Roots": (105, 651), "The Stillworks": (640, 619)}
+DISTRICT_LIFT_PX = 8
 ANCHOR_TOLERANCE_PX = 6
 PLACE_NAMES = 13
 RC_CHIPS_WITH_NAMES = PLACE_NAMES + len(DISTRICT_ANCHORS)
@@ -401,7 +431,8 @@ def check_names_went(directory, tag, frames, opening):
             f"{len(left)} in {hidden} (expected {len(DISTRICT_ANCHORS)})"
         )
     for shot, chips in ((opening, shown), (hidden, left)):
-        for district, (x, y) in DISTRICT_ANCHORS.items():
+        for district, (x, anchor_y) in DISTRICT_ANCHORS.items():
+            y = anchor_y - DISTRICT_LIFT_PX
             matches = sum(max(abs(cx - x), abs(cy - y)) <= ANCHOR_TOLERANCE_PX for cx, cy in chips)
             if matches != 1:
                 raise ValueError(
@@ -495,6 +526,7 @@ visit city-missing "$missing_steps" --rock-city
 
 printf '%s\n' 'Rock City opened with 190 parts. F2 hid the district blocks and F4 cycled the light.' \
     'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
+    'Both walked the names at five poses (labels-*) and the fan showed every name in the picture, none touching.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
     'Missing city refused with zero steps, writes and renames through F12.' \
     'Inspect the pictures for name placement, districts and lighting. Check that city-unavailable shows recovery instructions and no city.'

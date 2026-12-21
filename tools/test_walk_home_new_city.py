@@ -73,6 +73,7 @@ def city_inputs(steps, out, tag, mode, lines):
     inputs("key:F1:0.2")
     lines.append("Home windows: Hidden")
     wait(lines[-1])
+    inputs("key:L:0.2")
     events = []
     for key, pixel, x, y in PLACES:
         inputs(f"at:640:360 sleep:0.3 scroll:-36 sleep:1 at:{pixel} sleep:0.3 drag:1:0:0:0.2")
@@ -93,6 +94,27 @@ def city_inputs(steps, out, tag, mode, lines):
         elif mode == f"no-arrival-{shot_name}":
             events.pop()
         shot(shot_name, index)
+    # Back next to the opening's focus, names and windows shown, then the five label poses.
+    inputs("at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2")
+    for line in ("Home picked tally_wall", "Home fly to tally_wall",
+                 "Home arrived tally_wall x=-71 y=172 distance=300"):
+        wait(line)
+        events.append(line)
+    inputs("key:L:0.2 key:F1:0.2")
+    events.append("Home windows: Shown")
+    wait(events[-1])
+    inputs("at:640:360 scroll:-6")
+    shot("labels-opening", 7)
+    inputs(" ".join(["at:900:420 drag:3:0:280:0.3"] * 3))
+    shot("labels-topdown", 8)
+    inputs(" ".join(["at:900:420 drag:3:0:-280:0.3"] * 3))
+    shot("labels-low", 9)
+    inputs("at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7")
+    shot("labels-222m", 10)
+    inputs("scroll:-36")
+    shot("labels-2400m", 11)
+    if mode != "no-fan-count":
+        lines.append(f"Labels fanned: shown=24 hidden=0 overlaps={int(mode == 'fan-overlap')}")
     assert not list(steps)
     if mode == "request-only":
         events.pop(2)
@@ -360,6 +382,16 @@ class LiveCityWalk(unittest.TestCase):
                     result = self.walk("live:" + case)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(reason, result.stderr)
+
+    def test_the_label_poses_need_the_games_fan_count_clean(self):
+        for case, reason in (("fan-overlap", "overlaps=1"),
+                             ("no-fan-count", "no 'Labels fanned' line"),
+                             ("missing-labels-topdown", "Missing, stale or out-of-order evidence"),
+                             ("repeat-labels-low", "Blank or repeated picture")):
+            with self.subTest(case=case):
+                result = self.walk("live:" + case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
 
     def test_bad_evidence(self):
         for case in ("walker", "parity", "wrong-path", "tick", "preview", "live", "missing-ready",

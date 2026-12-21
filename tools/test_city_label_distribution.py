@@ -630,6 +630,19 @@ class InstalledCity(unittest.TestCase):
             focus = focus_at(self.grid, x, z)
         check_walk(rows, list(events(selected)))
 
+    def test_the_label_walk_picks_the_tally_wall_from_the_compass_vault_stop(self):
+        script = (ROOT / 'tools/walk_home_new_city.sh').read_text()
+        stop = re.search(r"Home arrived compass_vault x=(-?\d+) y=(-?\d+) distance=40", script)
+        pick = re.search(r"at:(\d+):(\d+) sleep:0\.3 drag:1:0:0:0\.2'\n"
+                         r"expect_event 'Home picked tally_wall'", script)
+        self.assertIsNotNone(stop)
+        self.assertIsNotNone(pick)
+        project = plots.opening_camera(SIZES[0], 2400, focus_at(self.grid, *map(int, stop.groups())))
+        px, py = map(int, pick.groups())
+        for dx, dy in product((-2, 0, 2), repeat=2):
+            hit = first(project.ray(px+dx, py+dy), self.solids)
+            self.assertEqual(hit and hit.owner, 'tally_wall', (dx, dy, hit))
+
     def test_every_anchor_lies_inside_its_own_roof_or_court(self):
         rows = authored(self.parts)
         self.assertEqual(len(rows), 13)
