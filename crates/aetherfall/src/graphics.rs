@@ -49,7 +49,8 @@ pub(crate) struct CityLook;
 #[derive(Component)]
 struct Dressed;
 
-/// The system that applies the plans. What states a need runs before it.
+/// The system that applies the plans. The look states its need before it. The sky still marks its
+/// camera later in the frame.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct ApplyCameraPlans;
 
@@ -333,6 +334,11 @@ mod tests {
                 assert_eq!(carried(&app, camera), rock_city(), "clouds {clouds}");
                 tap(&mut app, KeyCode::F3);
                 assert_eq!(carried(&app, camera), live_home, "clouds {clouds}");
+                assert_eq!(
+                    app.world().get::<Msaa>(camera),
+                    Some(&Msaa::Sample4),
+                    "clouds {clouds}: the owner writes MSAA back, it does not remove it"
+                );
             }
         }
     }

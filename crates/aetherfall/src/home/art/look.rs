@@ -2,7 +2,8 @@
 //! so the new city reads like the combined master painting
 //! (`assets/art/splash/rock-city.png`): warm, high contrast, deep blue shade and a dark cloud sea.
 //!
-//! Every value is a named constant here. The look sits on the Home camera in the Rock City view
+//! Every value is a named constant here, but for those of bloom, SSAO and SMAA, which
+//! `graphics.rs` holds. The look sits on the Home camera in the Rock City view
 //! (`--rock-city` and F3) and comes off again on F3 back to live Home, which keeps its own look.
 //! The battle camera is another entity and is not touched.
 //!
