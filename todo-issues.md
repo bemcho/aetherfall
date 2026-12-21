@@ -492,7 +492,7 @@ this checker for acceptance.
 - **Where:** `pwq.json` `phases.verify.run`; the walk is `tools/walk_home_weather.sh`.
 - **Found:** 21/12/2026, task `fx06-home-weather` (the brief kept `pwq.json` for the lead).
 - **Suggested fix:** Add one entry `tools/walk_home_weather.sh` in a grouped GPU slot after
-  Agent 4's city switch merges. It makes seven launches (about four minutes).
+  Agent 4's city switch merges. It makes eight launches (about four and a half minutes).
 - **Owner:** the lead (DF-orc-1).
 
 ## Home weather: the shared flags test refuses a live Home walk with the sky on (FX-06)
@@ -521,20 +521,53 @@ this checker for acceptance.
   (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
 - **Owner:** Agent 2.
 
-## Home weather: known limits of the first pass (FX-06)
+## Home weather: the news Settings walk clicks the old Apply (FX-06 B1)
 
-- **Region guard:** the march orders the layers only from inside the clear centre. At the
-  970 m opening the camera is probably outside the upper shell's sphere (radius 2,400 m about
-  (0, -1,950, 0) below the deck), so the shell is dropped and logged once; at 2,400 m the rim
-  ring is dropped too. The mist always stays. Check the walk's region-guard lines.
-- **Hdr in live Home:** while the weather shows, live Home renders to `Hdr` (the weather
-  composites in linear HDR), so the sky cards and the Table pass through the same tonemapper
-  with an HDR target. Compare `still-a` of the stills and look-off runs for a shift outside
-  the clouds; if one shows, composite before tonemapping in the LDR path instead.
-- **Pipelines:** the two render pipelines stay in Bevy's `PipelineCache` after leaving Home
-  (it has no release); the low-resolution targets and the components are freed.
+- **What:** The Clouds row is now registered after the news rows, so the Game tab reads
+  Science news sources, Science news from the web, Clouds, Apply, Back (a headless test
+  holds the order). Apply moves down one row pitch (56 px at 1280x720): it is now y 256-300,
+  centre 278. `tools/walk_home_news_europe.sh` still clicks `apply=640:222`, the Clouds row.
+  The first row's arrow (`next_source=868:107`) does not move. The news keyboard tests in
+  `home/news.rs` may count the rows too.
+- **Where:** `tools/walk_home_news_europe.sh` lines 52-53; `crates/aetherfall/src/home/news.rs`
+  tests. Both were outside the FX-06 round 2 scope.
+- **Found:** 21/12/2026, task `fx06-home-weather` round 2 (review 1, finding B1).
+- **Suggested fix:** Change `apply=640:222` to `apply=640:278` and re-check the news keyboard
+  tests' row counts in the same merge as FX-06.
+- **Owner:** the lead (DF-orc-1).
+
+## Home weather: known limits after review round 2 (FX-06)
+
+- **N1, the whole frame is recoloured:** while the weather shows, live Home renders to `Hdr`,
+  so the tonemapping pass also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`)
+  and `city_flow.wesl`. Clouds Low or High, and F6, shift the sky's colours too, not only add
+  clouds. This was the lead's option A. Show it to the owner in the before/after pictures; if
+  rejected, composite before tonemapping in the LDR path instead.
+- **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
+  mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
+  1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
+- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A;
+  say so next to the measured numbers.
+- **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
+  30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
+  dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
+  sunset sky are tuned to it, so cloud light and Table light can disagree. Fix: read `PreviewSun`'s direction into the
+  uniform and retune the colours against each Home look, with a look review.
+- **Layer order from above:** the march composites the layers back to front as bank, mist,
+  ring, shell. Seen from above the bank top, mist above the bank lies in front of the bank but
+  is composited behind it. It is soft and thin there; check the opening pictures.
+- **Distances are measured from the scene:** each layer's fades count from where the ray goes
+  below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's cameras keep the study's
+  distances exactly and the opening keeps the bank and mist. The `shader_mirror` tests check
+  the reach for the opening, 2,400 m and the walkway; no GPU picture confirms it yet.
+- **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
+  instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
+  the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** no compile, Clippy, Rust test or naga run was allowed on the task branch;
-  `pwq check` and the integration gate are the first compile.
+- **Unverified:** no compile, Clippy, Rust test or naga run was allowed on the task branch.
+  The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's WESL relative
+  imports and its stripping of the march's unused entry point and bindings; read from the
+  source, never run. `pwq check` and the integration gate are the first compile.
 - **Owner:** Agent 2.
