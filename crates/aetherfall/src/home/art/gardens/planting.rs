@@ -4,7 +4,8 @@
 //! The garden root hangs from the city root, which carries the city altitude, so the release's
 //! deck-relative metres are applied once and the gardens hide whenever the city does. Under the
 //! root the plants are grouped in chunks of 64 m: a chunk beyond the reach of its farthest drawn
-//! plant is hidden whole, so its plants skip the per-entity visibility work. The plants are
+//! plant is hidden whole. That saves only the culling after the range check: Bevy still measures
+//! every plant against its visibility range each frame, hidden or not. The plants are
 //! decoration: not pickable, without colliders, and marked [`GardenDecoration`] so the city's
 //! routes and label occlusion can leave them out.
 

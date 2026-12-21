@@ -622,7 +622,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
   `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
   with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
-  pin with the installed city before planting (it is checked for form only).
+  pin with the installed city before planting (it is checked for form only); check that each
+  replacement GLB still shows the covers the plan's `keep_covers` names.
 - **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
   exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
   Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
@@ -641,4 +642,15 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
   reads component names, which Bevy fills only with its `debug` feature; without it the
   collider assertion holds trivially.
+- **Fixed 720 px thresholds:** `gardens/tiers.rs` computes the distance ranges for a 720 px high
+  view, so at 2160 px the detail switch is at 252 px and the cull at 12 px; rounding up to size
+  classes also moves them to 59 to 84 px and 2.8 to 4 px, so High draws more detail triangles
+  than the study's `budget.json` estimates. Fix: derive the ranges from the viewport height, or
+  state the 720 px rule in the budget (measure first).
+- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness, and
+  `gardens/tests.rs` copies `open_the_game_tab`, `screen_texts_around`, `collect_texts` and
+  `has_text` from `weather.rs`. Fix: one shared test module for each.
+- **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
+  and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
+  over frames if it shows.
 - **Owner:** Agent 2.
