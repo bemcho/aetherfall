@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from check_vigil_ring import blank_world, check_deck, check_rings
+from check_vigil_ring import blank_world, check_deck, check_rings, label_box
 
 
 BACKGROUND = (136, 143, 169)
@@ -45,26 +45,30 @@ def frame(pixels):
     return rgb
 
 
-# Exact 5x5 RGB crops at (345, 200) in the 110 m, 720x400 1x captures.
-# The final "m" moves onto the left arc in both deck and selected frames.
+# Exact 10x7 RGB crops at (340, 199) in the 110 m, 720x400 1x captures.
+# Include the complete final glyph so its rendered box can be found independently.
 ARC_BEFORE = """
-8a90a9 8b91a9 8b91aa 8d93ad 8c91aa
-8c92ab 8c92ac 8d93ab 8c92aa 8b92ab
-8c92aa 8c92aa 8c92ab 8c91aa 8a90a9
-8b91aa 8c92aa 8c91aa 8c91ab 8b91a9
-8c93ac 8d94ad 8d93ac 8b92ab 8c91aa
+dad7ce 777a8b dad7d0 cdcbc8 8a90a9 8b92aa 8c92ab 8b91ab 8c93ac 8d93ab
+767883 7d8295 dedbd3 c6c5c4 8b90aa 8a90a9 8b91a9 8b91aa 8d93ad 8c91aa
+666b7f 8c8f9f e5e1d7 b8b9be 8b91a9 8c92ab 8c92ac 8d93ab 8c92aa 8b92ab
+848899 c4c3c3 e1ddd5 979bae 8a90a8 8c92aa 8c92aa 8c92ab 8c91aa 8a90a9
+dddad3 d3d1cd aaadb7 8c91a9 8b91aa 8b91aa 8c92aa 8c91aa 8c91ab 8b91a9
+8b90a9 8c92aa 8b92ab 8c92ab 8d93ad 8c93ac 8d94ad 8d93ac 8b92ab 8c91aa
+8e94ae 8f95ae 8d94ad 8c93ab 8e94ae 8d94ac 8d94ad 8d94ad 8c93ac 8d93ac
 """
 ARC_SELECTED = """
-acbfb7 b6d0bb cfdaca 7cbf9d 85a9a4
-b2bbbb a8cbb3 ccd9c8 7cbf9d 80b4a1
-b2bbbb a8cbb3 cdd9c8 7cbe9d 80b5a0
-b3b4bd a8cbb3 cdd9c8 7dbe9d 7cbf9d
-b4b5be aac5b5 cdd9c8 7cbf9d 7dbe9d
+717177 cdcbc5 c8c6c5 d2d0cc c1c0c3 b7c5bd d7ddcf c4d5c3 7cbe9d 85aba4
+787a83 cecbc7 b2b3b9 b2b3ba cccac9 acbfb7 b6d0bb cfdaca 7cbf9d 85a9a4
+7d808a cfcdc9 b4b5bb a9acb7 d0cecc b2bbbb a8cbb3 ccd9c8 7cbf9d 80b4a1
+878a97 d0cecb b5b6bc a9abb7 d0cecc b2bbbb a8cbb3 cdd9c8 7cbe9d 80b5a0
+9093a3 d2cfcc b6b7bd aaacb7 d0cecc b3b4bd a8cbb3 cdd9c8 7dbe9d 7cbf9d
+9699a9 d2d0cd b7b8bf abadb9 d1cfcd b4b5be aac5b5 cdd9c8 7cbf9d 7dbe9d
+989cad d3d1ce b7b9c0 abadb9 d1cfcd b4b6be aeb9ba cdd9c8 7cbf9d 7cbe9d
 """
 
 
 def arc_pixels(crop):
-    return {(i % 5 - 15, i // 5): bytes.fromhex(rgb) for i, rgb in enumerate(crop.split())}
+    return {(i % 10 - 20, i // 10 - 1): bytes.fromhex(rgb) for i, rgb in enumerate(crop.split())}
 
 
 def annulus(radius_x, radius_y, inner_fraction=0.45):
@@ -194,9 +198,34 @@ class VigilRingTests(unittest.TestCase):
         result = self.check_label_arc(arc_pixels(ARC_SELECTED))
         self.assertIn("0 recovered", result)
 
-    def test_label_cannot_replace_a_missing_visible_sample(self):
+    def test_rendered_label_box_tracks_movement_and_scale(self):
+        for scale in (1, 2):
+            for dx, dy in ((0, 0), (-1, 2), (2, -1)):
+                patch = {((x + dx) * scale + u, (y + dy) * scale + v): rgb
+                         for (x, y), rgb in arc_pixels(ARC_SELECTED).items()
+                         for u in range(scale) for v in range(scale)}
+                expected = {(48 + x, 48 + y)
+                            for x in range((-19 + dx) * scale, (-12 + dx) * scale)
+                            for y in range((-1 + dy) * scale, (6 + dy) * scale)}
+                self.assertEqual(label_box(frame(patch), scale), expected)
+
+    def test_label_stems_survive_fractional_pixel_blending(self):
+        source = arc_pixels(ARC_SELECTED)
+        for shift in (0.25, 0.5, 0.75):
+            patch = {}
+            for (x, y), rgb in source.items():
+                neighbour = source.get((x - 1, y), BACKGROUND)
+                patch[x, y] = tuple(round(a * (1 - shift) + b * shift)
+                                    for a, b in zip(rgb, neighbour))
+            with self.subTest(shift=shift):
+                box = label_box(frame(patch), 1)
+                self.assertIn((48 - 13, 48 + 2), box)
+                self.assertNotIn((48 - 11, 48 + 2), box)
+
+    def test_label_cannot_replace_a_gap_in_the_visible_stroke(self):
         patch = arc_pixels(ARC_SELECTED)
-        patch[-12, 1] = arc_pixels(ARC_BEFORE)[-12, 1]
+        for y in range(4):
+            patch[-12, y] = arc_pixels(ARC_BEFORE)[-12, y]
         with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
             self.check_label_arc(patch)
 
@@ -221,8 +250,8 @@ class VigilRingTests(unittest.TestCase):
                 ValueError, r"0 recovered.*visible sectors, missing \[7\]"
             ):
                 patch = arc_pixels(ARC_SELECTED)
-                for y in range(1, 4):
-                    patch[-14, y] = ink
+                for y in range(4):
+                    patch[-12, y] = ink
                 self.check_label_arc(patch)
 
     def test_blended_mint_cannot_establish_deck_width(self):

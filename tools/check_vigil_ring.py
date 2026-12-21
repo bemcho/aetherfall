@@ -126,27 +126,46 @@ def compact_dimensions(pixels):
     return min(diameters), min(strokes), closed
 
 
-def label_edge(before, deck, col, row):
-    # The island label can move between shots. Its antialiased edge over
-    # mint brightens all channels but compresses the blue-red contrast.
-    i = 3 * (row * CROP + col)
-    r, g, b = deck[i:i + 3]
-    if not (32 <= g - r <= 4 * (b - r) and b - r < 15):
-        return False
-    dr, dg, db = (deck[j] - before[j] for j in range(i, i + 3))
-    if min(dr, db) <= 0 or dg < max(dr, db) + 24:
-        return False
-    # Require adjacent pale glyph ink. A weak green pixel alone is a miss.
-    for x in (col - 1, col + 1):
-        if 0 <= x < CROP:
-            j = 3 * (row * CROP + x)
-            ink = deck[j:j + 3]
-            if min(ink) >= 195 and max(ink) - min(ink) <= 20:
-                return True
-    return False
+def label_box(shot, scale):
+    """Find the trailing mono 'm' in Vigil's altitude label, left of the squad."""
+    # The HUD uses 14 px PRIMARY_TEXT (#e8e4da). Keep the light, nearly
+    # neutral glyph cores, allowing for antialiasing over the deck.
+    em = 14 * scale
+    centre = CROP // 2
+    stems = []
+    for x in range(centre):
+        start = None
+        for y in range(centre - em, centre + em):
+            i = 3 * (y * CROP + x)
+            rgb = shot[i:i + 3]
+            if min(rgb) < 184 or max(rgb) - min(rgb) > 32:
+                start = None
+                continue
+            if start is None:
+                start = y
+            if y - start + 1 >= em / 3:
+                if stems and x <= stems[-1][1] + 1:
+                    left, _, top, bottom = stems[-1]
+                    stems[-1] = (left, x, min(top, start), max(bottom, y))
+                else:
+                    stems.append((x, x, start, y))
+
+    # Require three separate, aligned stems within one character cell.
+    # Mask their measured box, including antialiased gaps between stems.
+    if len(stems) < 3:
+        return set()
+    glyph = stems[-3:]
+    left, right = glyph[0][0], glyph[-1][1]
+    top = min(s[2] for s in glyph)
+    bottom = max(s[3] for s in glyph)
+    overlap = min(s[3] for s in glyph) - max(s[2] for s in glyph) + 1
+    if not (em / 3 <= right - left + 1 <= em * 0.75
+            and overlap >= em / 3 and bottom - top + 1 <= em):
+        return set()
+    return {(x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)}
 
 
-def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m, before, deck):
+def deck_coverage(pixels, expected_px, pitch_sin, offset_y, pixels_per_m, label):
     sectors = 16
     visible = [0] * sectors
     hits = [0] * sectors
@@ -160,14 +179,12 @@ def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m,
         axis_y = min(-1.45 * lift, max(-4.45 * lift, y))
         for col in range(CROP):
             x = col + 0.5 - CROP / 2
-            if hypot(x, y - axis_y) <= 1.5 * pixels_per_m:
+            if (col, row) in label or hypot(x, y - axis_y) <= 1.5 * pixels_per_m:
                 continue
             # Count projected pixel centres. For a sub-two-pixel stroke,
             # antialiasing can put the only mint sample just across an edge.
             on_stroke = inner <= hypot(x, y / pitch_sin) <= outer
             sampled = (col, row) in mint
-            if on_stroke and not sampled and label_edge(before, deck, col, row):
-                continue
             if not on_stroke and (outer - inner >= 2 or not sampled):
                 continue
             angle = atan2(y / pitch_sin, x) % (2 * pi)
@@ -175,11 +192,10 @@ def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m,
             visible[sector] += on_stroke
             hits[sector] += sampled
 
-    # Require at least half the visible stroke in each direction.
-    return [i for i in range(sectors) if 2 * hits[i] < visible[i]]
+    return list(zip(hits, visible))
 
 
-def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixels_per_m=0):
+def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixels_per_m=0, scale=1):
     deck_pixels, recovered, outside_pixels = mint_samples(before, deck, expected_px / 2, pitch_sin, offset_y)
     deck_count = len(deck_pixels) + len(recovered)
     # Measure width from green-gain samples that intersect the projected stroke.
@@ -196,12 +212,14 @@ def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixel
         raise ValueError(f"{evidence} (deck ring width must match its independent projection)")
     if full_deck_width > expected_px + 2:
         raise ValueError(f"{evidence} (full green-gain span exceeds projected width)")
-    missing = missing_deck_sectors(
-        deck_pixels + recovered, expected_px, pitch_sin, offset_y, pixels_per_m, before, deck
+    coverage = deck_coverage(
+        deck_pixels + recovered, expected_px, pitch_sin, offset_y, pixels_per_m, label_box(deck, scale)
     )
+    missing = [i for i, (hits, visible) in enumerate(coverage) if 2 * hits < visible]
     if missing:
         raise ValueError(f"{evidence} (deck ring must cover all visible sectors, missing {missing})")
-    return evidence
+    shares = " ".join(f"{hits}/{visible}" if visible else "-" for hits, visible in coverage)
+    return f"{evidence}, visible sectors [{shares}]"
 
 
 def check_rings(before, deck, selected, width, height, scale, zoom):
@@ -225,7 +243,7 @@ def check_rings(before, deck, selected, width, height, scale, zoom):
         cap_px = 24 * pixels_per_m
         if expected_px >= cap_px:
             raise ValueError("near view must clear Vigil's 12 m cap")
-        projection = expected_px, sin(pitch), lift * cos(pitch) * pixels_per_m, pixels_per_m
+        projection = expected_px, sin(pitch), lift * cos(pitch) * pixels_per_m, pixels_per_m, scale
         evidence += check_deck(before, deck, *projection)
         check_deck(before, selected, *projection)
         if compact_pixels:
