@@ -611,3 +611,38 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   was read from the source, never run. The integration gate and the weather walk are the first
   real evidence.
 - **Owner:** Agent 2.
+
+## Home gardens (veg-01 stage 2): follow-ups before the default flips
+
+- **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
+  stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
+- **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
+  `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
+  `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
+  (`CITY_FOLDER_VARIABLE`, `CITY_FOLDER_IN_DATA`) and `gardens/planting.rs` (`CITY_SOURCE`); call
+  `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
+  with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
+  pin with the installed city before planting (it is checked for form only).
+- **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
+  exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
+  Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
+  while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
+- **The news walk clicks Apply by position:** the Gardens row sits between Clouds and Apply, so
+  Apply moves one 56 px row down to y 312-356 at 1280x720 (centre `640:334`), and Gardens takes
+  its old place at y 256-300. `tools/walk_home_news_europe.sh` still clicks `apply=640:278`,
+  which now hits Gardens; update it with the stage that lands this row on `integration`.
+- **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
+  documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
+  weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
+  The study's `planting` replacement takes out the Citron, Wisteria and Ivory flower covers; the
+  plan keeps a replaced module's covers listed in `flowering.json`, so the replacement GLB must
+  not carry them twice, or 3d_assets must cut the covers out of the replacement instead.
+- **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
+  walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
+  shadows). Only then flip the Gardens default from Off.
+- **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
+  resident and dog positions and headings once the walker hold lifts.
+- **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
+  reads component names, which Bevy fills only with its `debug` feature; without it the
+  collider assertion holds trivially.
+- **Owner:** Agent 2.
