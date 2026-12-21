@@ -2,7 +2,9 @@
 
 import hashlib
 import io
+import itertools
 import json
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -607,6 +609,331 @@ class FullRelease(unittest.TestCase):
     def test_activation(self):
         self.review["activate_walkers"] = True
         self.reject("offline policy")
+
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + bytes(17)
+JPEG = b"\xff\xd8\xff\xe0" + bytes(29)
+RC04 = "modules/detail/rc-04-reservoir-towers.glb"
+R2_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+                 "detail/rc-73-upper-workshop-plume"]
+
+
+def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
+               accessor_max=None, triangles=1, external_mime=None):
+    """A GLB whose POSITION accessor reads real vertices from its buffer."""
+    vertices = vertices or [(0, 0, 0), (extent, 0, 0), (0, extent, extent)]
+    blob = struct.pack(f"<{3 * len(vertices)}f", *itertools.chain(*vertices))
+    views = [{"buffer": 0, "byteLength": len(blob)}]
+    images = []
+    for key in maps:
+        image = {"uri": "../maps/" + key}
+        if external_mime:
+            image["mimeType"] = external_mime
+        images.append(image)
+    if embedded is not None:
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(embedded)})
+        images.append({"bufferView": 1, "mimeType": mime})
+        blob += embedded
+    doc = {
+        "asset": {"version": "2.0"},
+        "nodes": [{"mesh": 0}],
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": views,
+        "images": images,
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": len(vertices),
+             "min": [0, 0, 0], "max": accessor_max or [extent] * 3},
+            {"count": 3 * triangles},
+        ],
+    }
+    raw = json.dumps(doc).encode()
+    raw += b" " * (-len(raw) % 4)
+    blob += b"\0" * (-len(blob) % 4)
+    header = struct.pack("<4sIII4s", b"glTF", 2, 28 + len(raw) + len(blob), len(raw), b"JSON")
+    return header + raw + struct.pack("<I4s", len(blob), b"BIN\0") + blob
+
+
+def roof_row(part, translation, extent=1, foot=None, alt=None):
+    low = [2 * translation[0], 2 * translation[2]]
+    high = [2 * (translation[0] + extent), 2 * (translation[2] + extent)]
+    foot = 1600 + translation[1] if foot is None else foot
+    alt = 1600 + translation[1] + extent if alt is None else alt
+    return (f"        (place: None, footprint: (min: ({low[0]}, {low[1]}), max: ({high[0]}, "
+            f"{high[1]})), foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // {part}")
+
+
+class R2Release(unittest.TestCase):
+    """A complete synthetic R2: the pinned register names rc-04's original JPEG detail, the city
+    ships its PNG re-encode, and every image of both tiers is a PNG by MIME and bytes."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def build(self, *, rc04=None, maps_bytes=PNG, first=None, roofs=None, exclusions=None,
+              sums=None, replaced=None):
+        """Writes the city and returns its Version, pinned on its own bytes."""
+        city = self.root / f"city-{len(list(self.root.iterdir()))}"
+        self.city = city
+        pins = {}
+
+        def put(name, value):
+            raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+            path = city / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+            pins[name] = digest(raw)
+            return {"sha256": digest(raw), "bytes": len(raw)}
+
+        maps = {}
+        for i in range(37):
+            key = f"map-{i}.png"
+            maps[key] = dict(put("modules/maps/" + key, maps_bytes + key.encode()),
+                             file="maps/" + key)
+        put(release.MAPS, maps)
+        ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
+               *(f"part-{i}" for i in range(188))]
+        rows, distance = [], {}
+        original = positioned(1, embedded=JPEG, mime="image/jpeg")
+        shipped = rc04 if rc04 is not None else positioned(1, embedded=PNG)
+        self.original, self.shipped = original, shipped
+        for i, key in enumerate(ids):
+            translation = [i, 1, -i]
+            row = {"id": key, "translation": translation,
+                   "bounds": {"min": translation, "max": [v + 1 for v in translation]}}
+            for tier, extent in (("detail", 1), ("distance", 2)):
+                name = f"modules/{tier}/{key}.glb"
+                if i == 0:
+                    raw = (first or {}).get(tier) or positioned(extent, maps, embedded=PNG)
+                elif name == RC04:
+                    raw = shipped
+                else:
+                    raw = positioned(extent)
+                record = put(name, raw)
+                if name == RC04:
+                    record = {"sha256": digest(original), "bytes": len(original)}
+                row[tier] = dict(record, file="../" + name, triangles=1)
+            distance[key] = {"min": translation, "max": [v + 2 for v in translation]}
+            rows.append(row)
+        flow = put(release.FLOW, positioned(1, triangles=134984))
+        water = put(release.WATER, {
+            "asset": dict(flow, file="flow.glb", translation=[0, 0, 0], triangles=134984,
+                          external=[], embedded=[]),
+            "instances": 1, "collision": False, "navigation": False, "picking": False,
+            "runtime_shader_verified": False, "sheets": {"RC22 | West": {}, "RC22 | East": {}}})
+        put(release.CHECKPOINTS, {})
+        put("heights.bin", b"floor")
+        placement = put(release.PLACEMENT, {"parts": rows})
+        collision = {
+            "auto_generate_from_render_mesh": False, "verified_in_engine": False,
+            "exclude_collision_navigation_and_picking": exclusions or R2_EXCLUSIONS,
+            "quays_excluded_material_indices": list(range(9, 17)),
+            "quays_candidate_floor_material_indices": [8],
+        }
+        register = put(release.RC_REGISTER, {
+            "parts": rows, "placement_sha256": placement["sha256"],
+            "maps_sha256": pins[release.MAPS], "water_sha256": water["sha256"],
+            "retired": release.RETIRED, "collision": collision})
+        readme = put(release.RC_README, b"r2")
+        if roofs is None:
+            roofs = [roof_row("part-5", rows[8]["translation"]),
+                     roof_row("west-arcade-slab", [-31, 7, 70], extent=15)]
+        table = put(release.TABLE, ("(\n    table: (\n        deck: (size_m: (1200, 800), "
+                                    "top_alt_m: 1600, thickness_m: 40),\n    ),\n"
+                                    "    roofs: [\n" + "\n".join(roofs) + "\n    ],\n)\n")
+                    .encode())
+        put(release.SUMS, release.checksum_bytes(dict(pins)))
+        replaced = replaced if replaced is not None else {
+            RC04: ({"sha256": digest(original), "bytes": len(original)},
+                   {"sha256": digest(shipped), "bytes": len(shipped)})}
+        return release.R2._replace(
+            pins={k: pins[k] for k in (release.PLACEMENT, release.FLOW, release.MAPS,
+                                       release.WATER, release.CHECKPOINTS, "heights.bin")},
+            register=register["sha256"], register_size=register["bytes"],
+            readme=readme["sha256"], table=table["sha256"],
+            distance_bounds=digest(json.dumps(distance, sort_keys=True).encode()),
+            canal={"island": rows[1]["detail"]["sha256"],
+                   "rc-70-quays": rows[0]["detail"]["sha256"]},
+            exclusions=exclusions or R2_EXCLUSIONS, sums=sums or pins[release.SUMS],
+            replaced=replaced)
+
+    def refuse(self, reason, version=None):
+        version = version or self.build()
+        with self.assertRaisesRegex(ValueError, reason):
+            release.check_rc09(self.city, version=version)
+
+    def test_the_pinned_replacement_and_png_images_pass(self):
+        version = self.build()
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+
+    def test_the_original_jpeg_file_is_refused(self):
+        version = self.build(rc04=positioned(1, embedded=JPEG, mime="image/jpeg"))
+        version = version._replace(replaced={RC04: (
+            {"sha256": digest(self.original), "bytes": len(self.original)},
+            {"sha256": digest(positioned(1, embedded=PNG)),
+             "bytes": len(positioned(1, embedded=PNG))})})
+        self.refuse("mismatch", version)
+
+    def test_a_register_naming_other_than_the_replaced_original_is_refused(self):
+        version = self.build()
+        original, shipped = version.replaced[RC04]
+        for field, value in (("sha256", digest(self.shipped)), ("sha256", "0" * 64),
+                             ("bytes", original["bytes"] + 1), ("bytes", str(original["bytes"]))):
+            with self.subTest(field=field, value=value):
+                mixed = version._replace(replaced={RC04: (dict(original, **{field: value}),
+                                                          shipped)})
+                self.refuse("mixed replacement", mixed)
+
+    def test_a_replacement_naming_no_part_file_is_refused(self):
+        version = self.build()
+        for path in ("modules/detail/nothing.glb", release.FLOW, "modules/maps/map-1.png"):
+            with self.subTest(path=path):
+                self.refuse("replacement names no part file",
+                            version._replace(replaced={path: version.replaced[RC04]}))
+
+    def test_without_its_replacement_the_shipped_file_is_refused(self):
+        self.refuse("mismatch", self.build()._replace(replaced={}))
+
+    def test_a_jpeg_mime_is_refused_even_with_every_pin_matching(self):
+        self.refuse("non-PNG image", self.build(rc04=positioned(1, embedded=JPEG,
+                                                                mime="image/jpeg")))
+
+    def test_png_mime_over_jpeg_bytes_is_refused(self):
+        self.refuse("not a PNG", self.build(rc04=positioned(1, embedded=JPEG)))
+
+    def test_a_distance_tier_jpeg_is_refused(self):
+        maps = [f"map-{i}.png" for i in range(37)]
+        first = {"distance": positioned(2, maps, embedded=JPEG, mime="image/jpeg")}
+        self.refuse("non-PNG image", self.build(first=first))
+
+    def test_a_map_that_is_not_png_bytes_is_refused(self):
+        self.refuse("not a PNG", self.build(maps_bytes=JPEG))
+
+    def test_an_external_image_with_another_mime_is_refused(self):
+        maps = [f"map-{i}.png" for i in range(37)]
+        first = {"detail": positioned(1, maps, embedded=PNG, external_mime="image/jpeg")}
+        self.refuse("non-PNG image", self.build(first=first))
+
+    def test_accessor_extrema_the_vertices_do_not_reach_are_refused(self):
+        short = [(0, 0, 0), (0.5, 0, 0), (0, 1, 1)]
+        self.refuse("POSITION extrema", self.build(
+            first={"detail": positioned(1, [f"map-{i}.png" for i in range(37)], embedded=PNG,
+                                        vertices=short, accessor_max=[1, 1, 1])}))
+
+    def test_nonfinite_positions_are_refused(self):
+        broken = [(0, 0, 0), (1, 0, 0), (0, 1, float("nan")), (0, 1, 1)]
+        self.refuse("nonfinite POSITION", self.build(
+            first={"detail": positioned(1, [f"map-{i}.png" for i in range(37)], embedded=PNG,
+                                        vertices=broken)}))
+
+    def test_flow_positions_are_decoded_too(self):
+        version = self.build()
+        flow = positioned(1, triangles=134984, vertices=[(0, 0, 0), (0.5, 0, 0), (0, 1, 1)],
+                          accessor_max=[1, 1, 1])
+        (self.city / release.FLOW).write_bytes(flow)
+        water = json.loads((self.city / release.WATER).read_bytes())
+        water["asset"].update(sha256=digest(flow), bytes=len(flow))
+        raw = json.dumps(water).encode()
+        (self.city / release.WATER).write_bytes(raw)
+        self.refuse("POSITION extrema", version._replace(pins=dict(
+            version.pins, **{release.FLOW: digest(flow), release.WATER: digest(raw)})))
+
+    def test_a_table_roof_off_its_part_is_refused(self):
+        version = self.build()
+        rows = json.loads((self.city / release.PLACEMENT).read_bytes())["parts"]
+        translation = rows[8]["translation"]
+        for roof in (roof_row("part-5", translation, alt=1600 + translation[1] + 1.5),
+                     roof_row("part-5", translation, foot=1590.0),
+                     roof_row("part-5", [translation[0] + 1, *translation[1:]])):
+            with self.subTest(roof=roof):
+                self.refuse("table roof part-5", self.build(roofs=[roof]))
+        self.assertTrue(version.sums)
+
+    def test_a_table_roof_over_an_excluded_part_is_refused(self):
+        rows = [roof_row("part-5", [8, 1, -8])]
+        self.refuse("excluded part part-5", self.build(
+            roofs=rows, exclusions=[*R2_EXCLUSIONS, "detail/part-5"]))
+
+    def test_a_table_roof_naming_no_part_is_refused(self):
+        self.refuse("table roof names no part nothing-here",
+                    self.build(roofs=[roof_row("nothing-here", [8, 1, -8])]))
+
+    def test_an_unparsed_table_roof_is_refused(self):
+        self.refuse("unparsed table roof",
+                    self.build(roofs=["        (place: None, footprint: oops), // part-5"]))
+
+    def test_the_sums_pin_is_required(self):
+        self.refuse("SHA256SUMS pin", self.build(sums="0" * 64))
+
+    def test_the_original_version_refuses_r2(self):
+        self.build()
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            release.check_rc09(self.city)
+
+    def test_the_r2_pins_are_fixed_and_distinct_from_the_original(self):
+        r2 = release.R2
+        self.assertEqual(r2.name, "2c4e6706-r2")
+        self.assertEqual(dict(r2.pins), {
+            release.PLACEMENT: "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
+            release.FLOW: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
+            release.MAPS: "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
+            release.WATER: "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
+            release.CHECKPOINTS: "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
+            "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+        })
+        self.assertEqual((r2.register, r2.register_size),
+                         ("e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
+                          158967))
+        self.assertEqual(r2.sums,
+                         "88b13167047d641c70f1739f6eb51d36b8df31d1b720376e8b2e14b682f2e599")
+        self.assertEqual(r2.table, release.RC_TABLE)
+        self.assertEqual(r2.readme, release.RC_README_PIN)
+        self.assertEqual(r2.distance_bounds,
+                         "bed8ad16bdb55d2b501de1d4db4c425194a23e99ac53c4e13db1e18dac67407e")
+        self.assertEqual(list(r2.exclusions), R2_EXCLUSIONS)
+        self.assertEqual(dict(r2.replaced), {RC04: (
+            {"sha256": "051f63db88c9375302ec04742aa073c3edb5981dd32b3700a8cf59401e52c1f7",
+             "bytes": 17745516},
+            {"sha256": "22f74bf746be7fc3d6dcd62cc9a3e0e60245eceb720a86b908aaf28e8c679e1b",
+             "bytes": 57279112})})
+        original = release.original()
+        self.assertEqual(original.name, "2c4e6706")
+        self.assertEqual(original.pins[release.PLACEMENT], release.RC09[release.PLACEMENT])
+        self.assertNotEqual(original.pins[release.PLACEMENT], r2.pins[release.PLACEMENT])
+        self.assertNotEqual(original.register, r2.register)
+        self.assertNotEqual(original.distance_bounds, r2.distance_bounds)
+        self.assertEqual((dict(original.replaced), original.sums), ({}, None))
+
+    def test_the_command_line_names_the_r2_version(self):
+        with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
+                patch("sys.argv", ["check", "city", "--version", "2c4e6706-r2"]), \
+                patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(release.main(), 0)
+        check.assert_called_once_with(Path("city"), version=release.R2)
+        self.assertIn("2c4e6706-r2", out.getvalue())
+        self.assertIn("PNG", out.getvalue())
+        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r2",
+                                "--require-stair-access"]), \
+                patch("sys.stderr", io.StringIO()):
+            self.assertEqual(release.main(), 1)
+
+
+class InstalledR2(unittest.TestCase):
+    """The accepted R2 on disk, read only. Skipped where it is not installed."""
+
+    def test_the_installed_r2_passes_its_own_version(self):
+        city = Path(os.environ.get(
+            "AETHERFALL_R2_CITY_DIR",
+            Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+            / "aetherfall/release-2c4e6706-r2/city"))
+        if not (city / release.SUMS).is_file():
+            self.skipTest(f"R2 not installed: {city}")
+        self.assertEqual(release.check_rc09(city, version=release.R2), release.R2.sums)
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            release.check_rc09(city)
 
 
 if __name__ == "__main__":

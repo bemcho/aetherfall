@@ -1,14 +1,17 @@
 """Small in-memory GLBs, independent of the installed release."""
+import hashlib
 import json
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import numpy as np
 
 import check_city_buildings
+import check_city_full_release as full_release
 from check_city_buildings import flow_overlaps, geometry, indexed, reconcile
 
 TOOLS = Path(__file__).resolve().parent
@@ -35,6 +38,10 @@ def triangle(indices=(0, 1, 2), height=1.0, **changes):
     data += b" " * (-len(data) % 4)
     header = struct.pack("<4sIII4s", b"glTF", 2, 28 + len(data) + len(binary), len(data), b"JSON")
     return header + data + struct.pack("<I4s", len(binary), b"BIN\0") + binary
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
 
 
 class BuildingAudit(unittest.TestCase):
@@ -119,14 +126,57 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_release_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769")
-        self.assertEqual(canal.register, "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c")
+        self.assertEqual(canal.placement, "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5")
+        self.assertEqual(canal.register, "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
         self.assertEqual(canal.parts, 191)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
+        self.assertIs(canal.replaced, full_release.R2.replaced)
+        self.assertEqual((canal.placement, canal.flow),
+                         (full_release.R2.pins["threshold/placement.json"],
+                          full_release.R2.pins["water/flow.glb"]))
+        self.assertEqual(check_city_buildings.CONTROL.replaced, {})
+
+
+class ReplacedDetail(unittest.TestCase):
+    """The canal reads a replaced detail file by its pinned shipped bytes, and nothing else."""
+
+    ORIGINAL = b"original detail"
+    SHIPPED = b"shipped detail, re-encoded"
+    PATH = "modules/detail/tower.glb"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.city = Path(temp.name).resolve()
+        (self.city / "modules/detail").mkdir(parents=True)
+        (self.city / "threshold").mkdir()
+        self.part = {"detail": {"file": "../" + self.PATH, "sha256": digest(self.ORIGINAL),
+                                "bytes": len(self.ORIGINAL)}}
+        self.replaced = {self.PATH: (
+            {"sha256": digest(self.ORIGINAL), "bytes": len(self.ORIGINAL)},
+            {"sha256": digest(self.SHIPPED), "bytes": len(self.SHIPPED)})}
+
+    def detail(self, on_disk, replaced):
+        (self.city / self.PATH).write_bytes(on_disk)
+        return check_city_buildings.read_detail(self.city, self.part, replaced)
+
+    def test_the_shipped_bytes_stand_in_for_the_registered_original(self):
+        self.assertEqual(self.detail(self.SHIPPED, self.replaced), self.SHIPPED)
+
+    def test_the_original_or_unreplaced_bytes_are_refused(self):
+        for on_disk, replaced in ((self.ORIGINAL, self.replaced), (self.SHIPPED, {})):
+            with self.subTest(replaced=bool(replaced)), self.assertRaisesRegex(ValueError, "mismatch"):
+                self.detail(on_disk, replaced)
+        self.assertEqual(self.detail(self.ORIGINAL, {}), self.ORIGINAL)
+
+    def test_a_register_naming_another_original_is_refused(self):
+        self.part["detail"]["sha256"] = digest(b"another original")
+        with self.assertRaisesRegex(ValueError, "mixed replacement"):
+            self.detail(self.SHIPPED, self.replaced)
 
     def test_the_command_line_takes_the_city_folder_and_refuses_none(self):
         result = subprocess.run([sys.executable, "-B", str(TOOLS / "check_city_buildings.py")],

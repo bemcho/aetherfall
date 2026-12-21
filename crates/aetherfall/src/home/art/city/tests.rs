@@ -67,6 +67,7 @@ fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
             placement_pin: &digest(placed_a.as_bytes()),
             register_pin: &digest(register.as_bytes()),
             water: None,
+            replacements: &[],
         },
         table_pin: &digest(table),
         heights_pin: &digest(&heights),
@@ -914,7 +915,7 @@ fn leaked(text: String) -> &'static str {
 /// The made-up city in `folder` as a pinned release, with this flowing water or none.
 fn fixture_release(
     folder: &std::path::Path,
-    water: Option<WaterPin<'static>>,
+    water: Option<FilePin<'static>>,
 ) -> &'static ArtPins<'static> {
     let pin = |file: &str| leaked(sha256_hex(&std::fs::read(folder.join(file)).unwrap()));
     Box::leak(Box::new(ArtPins {
@@ -922,31 +923,38 @@ fn fixture_release(
         placement_pin: pin(files::fixtures::placement_file()),
         register_pin: pin(files::fixtures::register_file()),
         water,
+        replacements: &[],
     }))
 }
 
 /// Writes `bytes` as the release's flow file and returns the pin that admits them.
-fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> WaterPin<'static> {
+fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     let path = folder.join(files::FLOW_FILE);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
-    WaterPin {
+    FilePin {
         bytes: bytes.len() as u64,
         sha256: leaked(sha256_hex(bytes)),
     }
 }
 
+/// Release 2c4e6706 as first installed: its placement and register, which R2 must not stand for.
+const ORIGINAL_PLACEMENT_PIN: &str =
+    "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
+const ORIGINAL_REGISTER_PIN: &str =
+    "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
+
 #[test]
-fn the_installed_release_is_rc09_v2_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706/city");
+fn the_installed_release_is_r2_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r2/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769"
+        "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c"
+        "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4"
     );
     assert_eq!(
         INSTALLED.table_pin,
@@ -975,6 +983,52 @@ fn the_installed_release_is_rc09_v2_in_its_own_folder_with_one_flow_pin() {
         "the made-up city of the tests has no water"
     );
     assert!(NewCity::awaiting().art.water.is_none());
+}
+
+#[test]
+fn r2_replaces_only_the_rc04_detail_its_register_still_names() {
+    let [replacement] = INSTALLED.art.replacements else {
+        panic!("R2 replaces exactly one file");
+    };
+    assert_eq!(
+        replacement.path,
+        "modules/detail/rc-04-reservoir-towers.glb"
+    );
+    assert_eq!(
+        (replacement.registered.bytes, replacement.registered.sha256),
+        (
+            17_745_516,
+            "051f63db88c9375302ec04742aa073c3edb5981dd32b3700a8cf59401e52c1f7"
+        ),
+        "the original JPEG file, as both pinned metadata files still name it"
+    );
+    assert_eq!(
+        (replacement.shipped.bytes, replacement.shipped.sha256),
+        (
+            57_279_112,
+            "22f74bf746be7fc3d6dcd62cc9a3e0e60245eceb720a86b908aaf28e8c679e1b"
+        ),
+        "the PNG re-encode of pins-r2.json"
+    );
+    assert!(
+        FIXTURE_ART.replacements.is_empty(),
+        "the made-up city replaces nothing"
+    );
+}
+
+#[test]
+fn r2_never_stands_for_the_original_release_or_the_control() {
+    assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
+    assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
+    assert_ne!(
+        INSTALLED.art.placement_pin,
+        "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
+    );
+    assert!(
+        !INSTALLED.folder_in_data.starts_with("city"),
+        "never the retired aetherfall/city folder"
+    );
 }
 
 #[test]
@@ -1010,12 +1064,12 @@ fn a_water_pin_checks_the_flow_file_like_a_part() {
         path: files::FLOW_FILE.into(),
         what,
     };
-    let wrong_size = WaterPin {
+    let wrong_size = FilePin {
         bytes: pin.bytes + 1,
         ..pin
     };
     assert_eq!(check(wrong_size), Err(changed("size")));
-    let wrong_digest = WaterPin {
+    let wrong_digest = FilePin {
         sha256: leaked(sha256_hex(b"other water")),
         ..pin
     };
@@ -1238,7 +1292,7 @@ fn a_flow_that_cannot_load_fails_the_city_and_names_the_flow_file() {
 fn a_wrong_flow_digest_fails_the_real_check_and_never_asks_for_the_flow() {
     let scratch = Scratch::new("city-flow-digest");
     write_city(&scratch.0);
-    let pin = WaterPin {
+    let pin = FilePin {
         sha256: leaked(sha256_hex(b"other water")),
         ..write_flow(&scratch.0, FLOW_BYTES)
     };

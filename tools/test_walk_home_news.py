@@ -112,7 +112,7 @@ class TreeWallPick(unittest.TestCase):
 
 class InstalledFolder(unittest.TestCase):
     def test_the_layout_is_the_installed_release_not_the_retired_city_folder(self):
-        self.assertIn("release-2c4e6706/city", str(installed_folder()))
+        self.assertIn("release-2c4e6706-r2/city", str(installed_folder()))
         self.assertNotIn("/home/bemcho", (TOOLS / "home_world_pick.sh").read_text())
 
 

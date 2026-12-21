@@ -18,7 +18,7 @@ class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
-        default = "/player home/.local/share/aetherfall/release-2c4e6706/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r2/city"
         scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
                    "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}

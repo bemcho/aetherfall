@@ -505,6 +505,7 @@ mod tests {
         placement_pin: "f09a4544c9f9e7b0d8193279c0cc744f891e90764c3e396df628b12306490161",
         register_pin: "dcb9bb06a82ab240cae10ed1aa7daea8bb9ce94d85a38eb9d17d5610f748cac8",
         water: None,
+        replacements: &[],
     };
 
     const PAYLOAD: &[u8] = b"synthetic tower";
@@ -554,6 +555,7 @@ mod tests {
                 placement_pin: &digest(placement.as_bytes()),
                 register_pin: &digest(register.as_bytes()),
                 water: None,
+                replacements: &[],
             },
         )
     }
@@ -592,6 +594,7 @@ mod tests {
                 placement_pin: &digest(placement.as_bytes()),
                 register_pin: &digest(register.as_bytes()),
                 water: None,
+                replacements: &[],
             };
             for (p, r, path) in [
                 (&other, &register, PLACEMENT),
@@ -619,6 +622,7 @@ mod tests {
             placement_pin: &digest(&fs::read(folder.join(PLACEMENT)).unwrap()),
             register_pin: &digest(&fs::read(folder.join(INSTALLED.art.register)).unwrap()),
             water: None,
+            replacements: &[],
         };
         assert_eq!(
             check_release(folder, &release),
@@ -715,6 +719,210 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// The re-encoded tower a pinned replacement ships in place of `PAYLOAD`, longer than it.
+    const SHIPPED: &[u8] = b"synthetic tower, re-encoded";
+
+    fn file_pin(bytes: &[u8]) -> FilePin<'static> {
+        FilePin {
+            bytes: bytes.len() as u64,
+            sha256: Box::leak(digest(bytes).into_boxed_str()),
+        }
+    }
+
+    /// The tower replacement: the register's `PAYLOAD` entry admits `SHIPPED` and nothing else.
+    fn tower_replacement() -> PinnedReplacement<'static> {
+        PinnedReplacement {
+            path: "threshold/tower.glb",
+            registered: file_pin(PAYLOAD),
+            shipped: file_pin(SHIPPED),
+        }
+    }
+
+    /// Writes the tower rows, `on_disk` as the tower's file, and checks them under `replacements`.
+    fn check_replaced(
+        folder: &Path,
+        registered: Value,
+        on_disk: &[u8],
+        replacements: &'static [PinnedReplacement<'static>],
+    ) -> Result<Vec<CityPart>, CityProblem> {
+        let (placed, _) = rows("tower");
+        let (placement, register) = manifests(&[placed], &[registered]);
+        write_manifest(folder, PLACEMENT, &placement);
+        write_manifest(folder, CANDIDATE.register, &register);
+        fs::write(folder.join("threshold/tower.glb"), on_disk).unwrap();
+        check_release(
+            folder,
+            &ArtPins {
+                register: CANDIDATE.register,
+                placement_pin: &digest(placement.as_bytes()),
+                register_pin: &digest(register.as_bytes()),
+                water: None,
+                replacements,
+            },
+        )
+    }
+
+    fn replaced(
+        replacements: Vec<PinnedReplacement<'static>>,
+    ) -> &'static [PinnedReplacement<'static>] {
+        Box::leak(replacements.into_boxed_slice())
+    }
+
+    #[test]
+    fn a_pinned_replacement_admits_its_shipped_bytes_in_place_of_the_registered_ones() {
+        let scratch = Scratch::new("city-replaced-part");
+        let (_, registered) = rows("tower");
+        let parts = check_replaced(
+            &scratch.0,
+            registered,
+            SHIPPED,
+            replaced(vec![tower_replacement()]),
+        )
+        .unwrap();
+        assert_eq!(
+            (parts[0].bytes, parts[0].sha256.as_str()),
+            (SHIPPED.len() as u64, digest(SHIPPED).as_str()),
+            "the part streams with the shipped size and is checked against the shipped digest"
+        );
+    }
+
+    #[test]
+    fn a_pinned_replacement_refuses_the_old_file_or_any_other() {
+        let scratch = Scratch::new("city-replaced-old");
+        let refused = |on_disk: &[u8], what| {
+            let (_, registered) = rows("tower");
+            assert_eq!(
+                check_replaced(
+                    &scratch.0,
+                    registered,
+                    on_disk,
+                    replaced(vec![tower_replacement()])
+                ),
+                Err(CityProblem::ChangedFile {
+                    path: "threshold/tower.glb".into(),
+                    what,
+                })
+            );
+        };
+        refused(PAYLOAD, "size");
+        let mut same_size = SHIPPED.to_vec();
+        same_size[0] ^= 0xff;
+        refused(&same_size, "checksum");
+    }
+
+    #[test]
+    fn without_its_replacement_the_shipped_file_is_refused() {
+        let scratch = Scratch::new("city-not-replaced");
+        let (_, registered) = rows("tower");
+        assert_eq!(
+            check_replaced(&scratch.0, registered, SHIPPED, &[]),
+            Err(CityProblem::ChangedFile {
+                path: "threshold/tower.glb".into(),
+                what: "size",
+            }),
+            "no generic bypass: only a pinned replacement admits other bytes"
+        );
+    }
+
+    #[test]
+    fn a_register_entry_other_than_the_replaced_original_is_refused() {
+        let scratch = Scratch::new("city-replaced-mixed");
+        for (field, value) in [
+            ("sha256", json!(digest(SHIPPED))),
+            ("bytes", json!(SHIPPED.len())),
+            ("sha256", json!(digest(b"another original"))),
+            ("bytes", json!(PAYLOAD.len() + 1)),
+        ] {
+            let (_, mut registered) = rows("tower");
+            registered["detail"][field] = value;
+            assert_eq!(
+                check_replaced(
+                    &scratch.0,
+                    registered,
+                    SHIPPED,
+                    replaced(vec![tower_replacement()])
+                ),
+                Err(CityProblem::ReplacedFileDiffers {
+                    path: "threshold/tower.glb".into()
+                }),
+                "a register naming {field} other than the pinned original mixes releases"
+            );
+        }
+        let (_, mut registered) = rows("tower");
+        registered["detail"]["sha256"] = json!(digest(PAYLOAD).to_uppercase());
+        assert_eq!(
+            check_replaced(
+                &scratch.0,
+                registered,
+                SHIPPED,
+                replaced(vec![tower_replacement()])
+            ),
+            Err(CityProblem::ReplacedFileDiffers {
+                path: "threshold/tower.glb".into()
+            }),
+            "the original's digest must match exactly as pinned"
+        );
+    }
+
+    #[test]
+    fn a_replacement_no_part_names_is_refused() {
+        let scratch = Scratch::new("city-replaced-unused");
+        for path in ["threshold/other.glb", FLOW_FILE, "modules/detail/tower.glb"] {
+            let (_, registered) = rows("tower");
+            let replacement = PinnedReplacement {
+                path,
+                ..tower_replacement()
+            };
+            assert_eq!(
+                check_replaced(&scratch.0, registered, PAYLOAD, replaced(vec![replacement])),
+                Err(CityProblem::ReplacedFileDiffers { path: path.into() }),
+                "a replacement that replaces nothing is a release mismatch"
+            );
+        }
+        assert!(
+            CityProblem::ReplacedFileDiffers {
+                path: "threshold/other.glb".into()
+            }
+            .to_string()
+            .contains("threshold/other.glb"),
+            "the refusal names the file"
+        );
+    }
+
+    #[test]
+    fn a_replacement_leaves_every_other_part_to_its_own_register_entry() {
+        let scratch = Scratch::new("city-replaced-other");
+        let (tower, tower_registered) = rows("tower");
+        let (mut island, mut island_registered) = rows("island");
+        island["detail"]["file"] = json!("island.glb");
+        island_registered["detail"]["file"] = json!("island.glb");
+        island_registered["detail"]["bytes"] = json!(SHIPPED.len());
+        island_registered["detail"]["sha256"] = json!(digest(SHIPPED));
+        let (placement, register) =
+            manifests(&[tower, island], &[tower_registered, island_registered]);
+        write_manifest(&scratch.0, PLACEMENT, &placement);
+        write_manifest(&scratch.0, CANDIDATE.register, &register);
+        fs::write(scratch.0.join("threshold/tower.glb"), SHIPPED).unwrap();
+        fs::write(scratch.0.join("threshold/island.glb"), PAYLOAD).unwrap();
+        assert_eq!(
+            check_release(
+                &scratch.0,
+                &ArtPins {
+                    register: CANDIDATE.register,
+                    placement_pin: &digest(placement.as_bytes()),
+                    register_pin: &digest(register.as_bytes()),
+                    water: None,
+                    replacements: replaced(vec![tower_replacement()]),
+                },
+            ),
+            Err(CityProblem::ChangedFile {
+                path: "threshold/island.glb".into(),
+                what: "size",
+            }),
+            "the island keeps its own registered size and digest"
+        );
     }
 
     fn city(test: &str) -> Scratch {
@@ -931,8 +1139,8 @@ mod tests {
         );
         assert_eq!(
             city_folder(None, data.clone()),
-            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706/city")),
-            "the installed release's own folder, never the retired aetherfall/city"
+            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706-r2/city")),
+            "R2's own folder, never the original 2c4e6706 folder or the retired aetherfall/city"
         );
         assert_eq!(
             city_folder(Some("relative/city".into()), data),

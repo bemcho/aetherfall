@@ -327,7 +327,7 @@ class LiveCityWalk(unittest.TestCase):
         # The fake walker compares path strings without opening installed city files.
         # The installed release under the player's own HOME, never the retired city folder.
         self.env["HOME"] = "/player home"
-        default = "/player home/.local/share/aetherfall/release-2c4e6706/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r2/city"
         art = "AETHERFALL_CITY_WALK_DIR"
         layout = "AETHERFALL_CITY_WALK_LAYOUT_DIR"
         for overrides, expected_art, expected_layout in [
