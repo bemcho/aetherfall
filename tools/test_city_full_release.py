@@ -1050,6 +1050,11 @@ def compressed_maps():
     return {f"map-{i}.ktx2": ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i in range(37)}
 
 
+def map_materials():
+    """Binds each of the 37 maps, in order, in the slot its format suits."""
+    return [material(MAP_SLOTS[i % len(MAP_SLOTS)][0], i) for i in range(37)]
+
+
 def embedded_ktx2(raw, *slots, materials=None):
     """A part whose one embedded image is `raw`, bound to each of `slots`."""
     materials = materials or [material(slot, 0) for slot in slots]
@@ -1062,8 +1067,7 @@ class CompressedRelease(SyntheticCity):
 
     def compressed(self, *, rc04=None, maps=None, models=None, first=None):
         maps = maps or compressed_maps()
-        slots = [MAP_SLOTS[i % len(MAP_SLOTS)][0] for i in range(len(maps))]
-        materials = [material(slot, i) for i, slot in enumerate([*slots, "baseColorTexture"])]
+        materials = [*map_materials(), material("baseColorTexture", len(maps))]
         steam = {f"modules/{tier}/{part}.glb": positioned(
             extent, embedded=PNG, materials=[material("baseColorTexture", 0)])
             for tier, extent in (("detail", 1), ("distance", 2)) for part in STEAM_PARTS}
@@ -1110,8 +1114,9 @@ class CompressedRelease(SyntheticCity):
 
     def test_an_external_image_with_another_mime_is_refused(self):
         maps = [f"map-{i}.ktx2" for i in range(37)]
-        first = {"detail": positioned(1, maps, external_mime="image/png")}
-        first["distance"] = positioned(2, maps)
+        first = {"detail": positioned(1, maps, external_mime="image/png",
+                                      materials=map_materials()),
+                 "distance": positioned(2, maps, materials=map_materials())}
         self.refuse("non-KTX2 image", self.compressed(first=first))
 
     def test_more_than_one_2d_image_is_refused(self):
@@ -1178,9 +1183,10 @@ class CompressedRelease(SyntheticCity):
     def test_accessor_extrema_are_still_decoded(self):
         maps = [f"map-{i}.ktx2" for i in range(37)]
         short = positioned(1, maps, vertices=[(0, 0, 0), (0.5, 0, 0), (0, 1, 1)],
-                           accessor_max=[1, 1, 1])
+                           accessor_max=[1, 1, 1], materials=map_materials())
         self.refuse("POSITION extrema", self.compressed(
-            first={"detail": short, "distance": positioned(2, maps)}))
+            first={"detail": short,
+                   "distance": positioned(2, maps, materials=map_materials())}))
 
 
 class FileLimits(unittest.TestCase):
