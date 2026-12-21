@@ -1,7 +1,12 @@
-"""Check decoded screenshots from one 1280x720 ordinary Rock City walk."""
+"""Check decoded screenshots from one 1280x720 ordinary Rock City walk.
+
+The walk also judges its log with `check_bench_clock`. The command line reads screenshots only.
+"""
 
 import argparse
+from itertools import dropwhile
 from pathlib import Path
+import re
 
 from PIL import Image, ImageChops
 
@@ -42,6 +47,18 @@ MIN_VISTA_CHANGE = 15.0
 MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
 MIN_BRASS_GREEN_OVER_BLUE = 60  # See `brass_pixels`.
+
+# The Home clock ticks a bench day every minute, so the walk holds it with Space around the Bench
+# shots and lets it run only for F5 and after the last shot. These are the lines Space logs.
+BENCH_SPEEDS = ("paused", "1x", "paused", "1x")
+BENCH_IDS = range(len(BENCH_BARS))  # `BenchId(0)` fills the Bench 1 track.
+BENCH_ADVANCED = "Science Bench advanced"
+INFO_MESSAGE = re.compile(r"^\S+\s+INFO\s+\S+: (.*)$")
+SPEED_MESSAGE = re.compile(r"Home speed: (paused|1x|3x)")
+EVENT_MESSAGE = re.compile(r"Home \d+: .+")
+BENCH_DAY_MESSAGE = re.compile(r"Home \d+: BenchDay \{ bench: BenchId\((\d+)\), .+")
+HASH_MESSAGE = re.compile(r"Home \d+ hash [0-9a-f]+")
+VIEW_PREFIX = "Home view: "
 
 
 def decode_png(path):
@@ -119,6 +136,73 @@ def brass_pixels(image, region):
         red >= 120 and red - green >= 20 and green - blue >= MIN_BRASS_GREEN_OVER_BLUE
         for red, green, blue in zip(*channels, strict=True)
     )
+
+
+def info_messages(log_text):
+    return [match[1] for line in log_text.splitlines() if (match := INFO_MESSAGE.match(line))]
+
+
+def speed_line_positions(messages):
+    changes = [
+        (position, match[1]) for position, message in enumerate(messages)
+        if (match := SPEED_MESSAGE.fullmatch(message))
+    ]
+    speeds = tuple(speed for _, speed in changes)
+    if speeds != BENCH_SPEEDS:
+        raise ValueError(
+            f"expected the speed lines {', '.join(BENCH_SPEEDS)}; got {', '.join(speeds) or 'none'}"
+        )
+    return [position for position, _ in changes]
+
+
+def check_f5_day(running):
+    """F5 must give each Bench a day itself. Its events follow the line that reports it."""
+    if BENCH_ADVANCED not in running:
+        raise ValueError("F5 did not advance between the 1x and the pause around it")
+    after_f5 = running[running.index(BENCH_ADVANCED) + 1:]
+    credited = {int(match[1]) for message in after_f5 if (match := BENCH_DAY_MESSAGE.fullmatch(message))}
+    missing = [f"Bench {bench + 1}" for bench in BENCH_IDS if bench not in credited]
+    if missing:
+        raise ValueError(f"F5 gave no bench day of its own to {', '.join(missing)}")
+
+
+def after_the_pause_frame(paused):
+    """Drop the events written straight after the pause line.
+
+    The clock steps before Space is read and the step's events are written after it, so these
+    belong to a step that ran before the hold.
+    """
+    return list(dropwhile(EVENT_MESSAGE.fullmatch, paused))
+
+
+def check_hold(held):
+    for message in held:
+        if BENCH_DAY_MESSAGE.fullmatch(message) or HASH_MESSAGE.fullmatch(message):
+            raise ValueError(f"Home's clock moved while it was held: {message}")
+
+
+def returned_view(held):
+    views = [message for message in held if message.startswith(VIEW_PREFIX)]
+    if len(views) != 2:
+        raise ValueError(f"expected the Home view of both returns during the hold, got {len(views)}")
+    first, second = views
+    if first != second:
+        raise ValueError(f"a battle moved Home: {first!r} then {second!r}")
+    return first
+
+
+def check_bench_clock(log_text):
+    """Check that F5 alone had to move the Bench: the clock stayed held from then to the last shot."""
+    messages = info_messages(log_text)
+    _, resumed, paused, released = speed_line_positions(messages)
+    check_f5_day(messages[resumed + 1:paused])
+    held = after_the_pause_frame(messages[paused + 1:released])
+    check_hold(held)
+    view = returned_view(held)
+    return [
+        "F5 gave every Bench its own day",
+        f"the clock stayed held through both battles: {view}",
+    ]
 
 
 def check_walk(directory):
