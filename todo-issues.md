@@ -1,20 +1,5 @@
 # Open issues
 
-## Vigil ring check accepts a ground ring with gaps
-
-Found on 2026-12-17 in the review of `2e04eb0` (BT-07).
-`tools/check_vigil_ring.py` (`missing_deck_sectors`) tests the ground ring of
-the three near views in 16 directions. It excuses the four at the top because
-the capsule can cover them, and one sample is enough for each of the others. A
-ring without its whole top quarter passes, and so does one with a quarter of
-each direction left (64 samples at 200 m). Half rings, wrong widths and
-flattened bright rings are refused. In `tools/test_vigil_ring.py` the cases for
-too few samples, wrong colour, the hole and unrelated pixels use an incomplete
-ring and match only `deck ring must`, so they could pass for a missing
-direction instead. Fix: ask for a share of each direction's visible stroke that
-fits the ring's size in pixels, excuse only what the capsule covers at the
-outer radius too, and let each negative case name its own reason.
-
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
