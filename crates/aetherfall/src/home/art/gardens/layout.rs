@@ -17,12 +17,11 @@ use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use super::subtractions::{FloweringCover, Subtraction};
+use crate::home::art::city::INSTALLED;
 
 /// The variable that names the city folder when it is not in the player's data folder.
 // TODO(stage 3): share `city::files::FOLDER_VARIABLE` instead of repeating its name here.
 const CITY_FOLDER_VARIABLE: &str = "AETHERFALL_CITY_DIR";
-/// The city folder in the player's data folder (`city::files`).
-const CITY_FOLDER_IN_DATA: &str = "city";
 /// The gardens' folder in the city folder.
 pub(super) const GARDENS_FOLDER: &str = "gardens";
 const SUMS: &str = "SHA256SUMS";
@@ -227,7 +226,8 @@ impl fmt::Display for GardenError {
 }
 
 /// Where the game looks for the gardens: `gardens` in the city folder, which is the folder
-/// `AETHERFALL_CITY_DIR` names or else `aetherfall/city` in the player's data folder.
+/// `AETHERFALL_CITY_DIR` names or else the installed release's city folder in the player's data
+/// folder.
 pub(super) fn gardens_folder(
     variable: Option<OsString>,
     data_folder: Option<PathBuf>,
@@ -241,7 +241,7 @@ pub(super) fn gardens_folder(
             path
         }
         None => data_folder
-            .map(|folder| folder.join(CITY_FOLDER_IN_DATA))
+            .map(|folder| folder.join(INSTALLED.folder_in_data))
             .ok_or(GardenError::NoDataFolder)?,
     };
     Ok(city.join(GARDENS_FOLDER))
@@ -710,9 +710,11 @@ mod tests {
             gardens_folder(Some("/srv/city".into()), None),
             Ok(PathBuf::from("/srv/city/gardens"))
         );
+        let data = PathBuf::from("/data/aetherfall");
         assert_eq!(
-            gardens_folder(None, Some(PathBuf::from("/data/aetherfall"))),
-            Ok(PathBuf::from("/data/aetherfall/city/gardens"))
+            gardens_folder(None, Some(data.clone())),
+            Ok(data.join(INSTALLED.folder_in_data).join(GARDENS_FOLDER)),
+            "the folder the city loads from, or the hashed files are not the loaded ones"
         );
         assert_eq!(gardens_folder(None, None), Err(GardenError::NoDataFolder));
         let relative = gardens_folder(Some("city".into()), None).expect_err("relative");

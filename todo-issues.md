@@ -619,7 +619,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
   `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
   `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
-  (`CITY_FOLDER_VARIABLE`, `CITY_FOLDER_IN_DATA`) and `gardens/planting.rs` (`CITY_SOURCE`); call
+  (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
   `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
   with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
   pin with the installed city before planting (it is checked for form only).
