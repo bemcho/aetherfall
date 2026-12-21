@@ -37,17 +37,24 @@ resume_face = (size[0] // 2 - 110, size[1] // 2 - 89,
 # Projected near island strips in rock-preview-vista-wide, above the dialog.
 # The two camera-facing cards slope inward in opposite directions.
 falls = {"left": (414, 144, 0.28), "right": (871, 136, -0.30)}
-boxes = {name: tuple(v * scale for v in (x - 18, y, x + 18, 161 if motion else y + 32))
-         for name, (x, y, _) in falls.items()}
 # The 4K boxes are the 720p ones scaled by 3 in x and at the top. They run 32
 # source rows down, where 720p stops at row 161 to stay above the Pause dialog.
+# The 720p boxes above were placed for the camera probe reading [4, 1] in the retained
+# integration runs. Another reading moves them by the difference, x with x and y with y
+# (see fall_boxes). The 4K probe is not measured, so the 4K boxes never move.
+PROBE_REFERENCE_720P = (4, 1)
+PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box ends above it
 
-# Waterfall motion score. A pair of frames is scored per fall as the mean change
-# of the streak (the six-pixel window) against the mean change of its own flank
-# average, in gray levels per row. Island, cloud and light drift moves streak and
-# flank alike, so a fall moves only when its streak changes more than its flanks.
-# Measured on the retained 1280x720 runs, consecutive pairs 1 s apart: verify
-# e39c1a66f71c477c8be8bf99508f4b59 (Reduce Motion off, then on in its own walk).
+# Waterfall motion score. Each phase has four frames. All six unordered pairs of them are
+# scored with one rule, and a phase moves when a strict majority of its pairs do (four of
+# six), so one weak sample of the fall's non-repeating streak cannot decide a phase. A pair
+# of frames is scored per fall as the mean change of the streak (the six-pixel window)
+# against the mean change of its own flank average, in gray levels per row. Island, cloud
+# and light drift moves streak and flank alike, so a fall moves only when its streak
+# changes more than its flanks.
+# Measured on the retained 1280x720 runs, consecutive pairs 1 s apart, when only those three
+# pairs were scored: verify e39c1a66f71c477c8be8bf99508f4b59 (Reduce Motion off, then on in
+# its own walk).
 #   right fall, Home          streak 2.35 / 7.60 / 6.71, flank 0.24 / 0.36 / 0.32,
 #                             rows 6 / 21 / 19
 #   right fall, Resumed Home  streak 4.98 / 4.91 / 4.88, flank 0.20 / 0.24 / 0.24,
@@ -61,6 +68,14 @@ boxes = {name: tuple(v * scale for v in (x - 18, y, x + 18, 161 if motion else y
 #     phase clears gain, ratio and rows together: borderline, not separated
 #   Pause and Reduced Home (the Reduced run is its own walk): streak 0.00, flank 0.00
 #     on both falls in every pair, so the zero control is measured at 720p
+# Walk 41 (retained run bL5VkE) failed the three-pair score in Resumed Home with 4 and 5
+# rows although the fall moved at the normal rate: its streak is noise that does not repeat,
+# the box holds only a few cells of it, and the camera probe read [6, 3] where the other
+# integration runs read [4, 1], which put the fall top two rows into the box. Scored on all
+# six pairs with the box placed from the probe and the limits below unchanged, the 11 retained
+# complete runs pass, the right fall moving in 4 to 6 of 6 pairs per phase (bL5VkE: Home 6,
+# Resumed 4), and Pause and the nine complete Reduced runs stay 0.00 in all six pairs. The
+# left fall moved in 0 to 3 of 6 pairs, so it stays unseparated at 720p.
 # The 2 s runs c35ad83e, a95ded4f and 51815f43 showed the same split (right fall
 # gain 2.2-4.9, ratio 5.2-10; left fall gain <= -0.07 in Home). Still unmeasured:
 # any 4K frame, the 4K Reduced and Pause control, the 4K spread of either fall. The
@@ -97,6 +112,18 @@ def camera_position(frame):
             raise ValueError("Missing district edge for camera check")
         positions.append(median(i for _, i in samples))
     return positions
+
+
+def fall_boxes(position):
+    # Crop boxes for both falls. At 720p the scene sits (dx, dy) from the reference probe
+    # reading, and the boxes sit with it: x with the first reading, y with the second.
+    # Every box keeps its height until the Pause dialog caps its bottom.
+    if scale > 1:
+        return {name: tuple(v * scale for v in (x - 18, y, x + 18, y + 32))
+                for name, (x, y, _) in falls.items()}
+    dx, dy = (found - wanted for found, wanted in zip(position, PROBE_REFERENCE_720P))
+    return {name: (x - 18 + dx, y + dy, x + 18 + dx, min(161 + dy, PAUSE_TOP))
+            for name, (x, y, _) in falls.items()}
 
 
 def strip(crop, name, shot):
@@ -188,6 +215,13 @@ def unrequired_report(phase, name, moved, moving, pairs):
             "(scale 3, run by hand, not in pwq.json verify)")
 
 
+def placement_report(position):
+    if scale > 1:
+        return []
+    return [f"Camera probe {list(position)} against reference {list(PROBE_REFERENCE_720P)}: "
+            "waterfall crops follow it"]
+
+
 def read_frame(path):
     try:
         with Image.open(path, formats=("PNG",)) as image:
@@ -231,7 +265,7 @@ def review():
         raise ValueError(f"Missing capture start marker at {started}")
     start_time = last_capture = started.stat().st_mtime_ns
     rows = []
-    messages = [f"Full frame {size}, waterfall crops {boxes}"]
+    boxes = None
     captures = {}
     crop_dir = directory / "banner-crops"
     if not motion:
@@ -253,11 +287,16 @@ def review():
             paused = phase in ("Pause", "paused")
             if (gold * 2 >= face.width * face.height) != paused:
                 raise ValueError(f"Expected {'visible' if paused else 'closed'} Pause in {shot}")
+            position = camera_position(frame)
+            if boxes is None:
+                # The first frame fixes the run's boxes: the camera holds within a pixel.
+                boxes = fall_boxes(position)
+                messages = [f"Full frame {size}, waterfall crops {boxes}", *placement_report(position)]
             crops = {name: frame.crop(box) for name, box in boxes.items()}
             if not motion:
                 for name, crop in crops.items():
                     crop.save(crop_dir / f"{shot}-{name}.png")
-            captures[phase].append((shot, camera_position(frame), crops))
+            captures[phase].append((shot, position, crops))
 
     if not motion:
         with timeline.open("w", newline="") as output:
@@ -278,7 +317,7 @@ def review():
         for name in falls:
             samples = [strip(crops[name], name, shot) for shot, _, crops in frames]
             counts = [changes(a, b, frozen=frozen) for a, b in combinations(samples, 2)]
-            scores = [fall_change(a, b) for a, b in zip(samples, samples[1:])]
+            scores = [fall_change(a, b) for a, b in combinations(samples, 2)]
             if frozen:
                 peak = max(max(pair) for pair in counts)
                 still_rows += peak
@@ -287,13 +326,14 @@ def review():
             else:
                 moving = sum(score.moving() for score in scores)
                 moved = 2 * moving > len(scores)
+                messages.append(f"{phase} {name} waterfall moving pairs {moving} of {len(scores)}")
                 if name in required:
                     if not moved:
                         raise ValueError(f"No visible {phase} motion in {name} waterfall")
                 else:
                     messages.append(unrequired_report(phase, name, moved, moving, len(scores)))
             messages.append(f"{phase} {name} waterfall rows (brighter, darker) {counts}")
-            messages.append(f"{phase} {name} waterfall consecutive pairs {[str(score) for score in scores]}")
+            messages.append(f"{phase} {name} waterfall pair scores {[str(score) for score in scores]}")
         if still_rows >= 2 * scale:
             raise ValueError(f"Waterfalls changed during {phase}")
     if not motion:
