@@ -101,10 +101,12 @@ umask 077
 # Use the same 2400 m wide view as the 4K review.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
 frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1'
-home='shot:home-start sleep:2 shot:home-later'
+# Four Home samples about 1 s apart, scored per consecutive pair. Pause stays a pair.
+home='shot:home-start sleep:1 shot:home-mid-1 sleep:1 shot:home-mid-2 sleep:1 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
-resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
-reduced='shot:home-reduced-start sleep:2 shot:home-reduced-later'
+resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:1 shot:home-resumed-mid-1 sleep:1 shot:home-resumed-mid-2 sleep:1 shot:home-resumed-later'
+# The Reduced run is the zero control: the falls must not move here.
+reduced='shot:home-reduced-start sleep:1 shot:home-reduced-mid-1 sleep:1 shot:home-reduced-mid-2 sleep:1 shot:home-reduced-later'
 quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.5 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'

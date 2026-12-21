@@ -7,9 +7,9 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
-SHOTS = ("home-start", "home-later", "home-pause", "home-pause-later",
-         "home-resumed", "home-resumed-later")
-REDUCED_SHOTS = ("home-reduced-start", "home-reduced-later")
+SHOTS = ("home-start", "home-mid-1", "home-mid-2", "home-later", "home-pause", "home-pause-later",
+         "home-resumed", "home-resumed-mid-1", "home-resumed-mid-2", "home-resumed-later")
+REDUCED_SHOTS = ("home-reduced-start", "home-reduced-mid-1", "home-reduced-mid-2", "home-reduced-later")
 OWNER_SETTINGS = "display.mode = fullscreen\ndisplay.reduce_motion = on\n"
 
 BINARY = r'''#!/usr/bin/env python3
@@ -103,11 +103,15 @@ frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
     at:1100:600 sleep:0.5 scroll:-56 sleep:1
 """
-# All framing is in the prelude. Each pair waits two seconds with no input.
-captures = "shot:home-reduced-start sleep:2 shot:home-reduced-later" if reduced else """
-    shot:home-start sleep:2 shot:home-later
+# All framing is in the prelude. Four samples about a second apart, no input.
+captures = """
+    shot:home-reduced-start sleep:1 shot:home-reduced-mid-1 sleep:1
+    shot:home-reduced-mid-2 sleep:1 shot:home-reduced-later
+""" if reduced else """
+    shot:home-start sleep:1 shot:home-mid-1 sleep:1 shot:home-mid-2 sleep:1 shot:home-later
     key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
-    key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later
+    key:Escape:0.2 sleep:1 shot:home-resumed sleep:1 shot:home-resumed-mid-1 sleep:1
+    shot:home-resumed-mid-2 sleep:1 shot:home-resumed-later
 """
 quit = r"""
     key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2
@@ -216,12 +220,21 @@ unrelated = {
     "overlay-only": (620, 38),
 }
 still_fall = {
-    "one-fall-home": ("home", 1),
-    "one-fall-resume": ("home-resumed", 0),
-    "left-fall-reduced": ("home", 1),
-    "right-fall-reduced": ("home", 0),
-}.get(fault)
+    "one-fall-home": {("home", 1)},
+    "one-fall-resume": {("home-resumed", 1)},
+    "left-fall-reduced": {("home", 1)},
+    "right-fall-reduced": {("home", 0)},
+    "left-drift": {("home", 0), ("home-resumed", 0)},
+    "right-drift": {("home", 1), ("home-resumed", 1)},
+}.get(fault, set())
+# A drifting fall sits still while the island and cloud around it change with the sample.
+drifting = {
+    "drift": {0, 1},
+    "left-drift": {0},
+    "right-drift": {1},
+}.get(fault, set())
 first, second = ("home-reduced-start", "home-reduced-later") if reduced else ("home-start", "home-later")
+samples_seen = {}
 for step in options["-i"].split():
     if not step.startswith("shot:"):
         continue
@@ -234,7 +247,10 @@ for step in options["-i"].split():
             shot.write_text("not a PNG")
             continue
     paused = "pause" in name
-    later = name.endswith("-later")
+    # Consecutive samples of a phase alternate between two states of the fall.
+    phase_key = "reduced" if "reduced" in name else "pause" if paused else "resumed" if "resumed" in name else "home"
+    later = samples_seen.get(phase_key, 0) % 2 == 1
+    samples_seen[phase_key] = samples_seen.get(phase_key, 0) + 1
     moves = {
         "home": fault not in ("frozen-home", "changing-flanks"),
         "home-pause": fault == "moving-pause",
@@ -248,14 +264,17 @@ for step in options["-i"].split():
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
     fall_fault = fault in ("left-fall-reduced", "right-fall-reduced")
-    moved = later and moves[phase] and (not reduced_motion or fall_fault) and fault not in unrelated
+    moved = later and moves[phase] and (not reduced_motion or fall_fault) and fault not in (*unrelated, "drift")
     shift = 3 if fault == "camera" and later else 0
     if fault != "no-landmark":
         draw.rectangle((231 + shift, 220, 370 + shift, 432), fill="#735848")
     for fall, (x, y, slope) in enumerate(((414, 144, 0.28), (871, 136, -0.30))):
         if fault == "missing-fall" and fall == 1:
             continue
-        flowing = moved and (phase, fall) != still_fall
+        flowing = moved and (phase, fall) not in still_fall
+        if fall in drifting and not paused and later:
+            tint = 30
+            draw.rectangle((x - 18, y, x + 18, 160), fill=(22 + tint, 28 + tint, 37 + tint))
         for row in range(161 - y):
             column = x + round(row * slope)
             bright = (row % 8 < 4) != flowing
@@ -387,7 +406,8 @@ class RockMotionWalkTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
                               (outputs[mode] / "game.log").read_text())
-                self.assertIn("Reduced Home right waterfall rows (brighter, darker) [(0, 0)]", result.stdout)
+                self.assertIn("Reduced Home right waterfall consecutive pairs "
+                              "['(streak 0.00, flank 0.00, rows 0)'", result.stdout)
 
     def test_persistent_black_fails_before_taking_motion_samples(self):
         for mode, fault in (("off", "persistent-black"), ("on", "persistent-black"),
@@ -499,10 +519,62 @@ class RockMotionWalkTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
 
+    def test_scores_four_samples_per_animated_phase_by_consecutive_pair(self):
+        result, _ = self.walk()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for phase in ("Home", "Resumed Home", "Reduced Home"):
+            for side in ("left", "right"):
+                line = next(line for line in result.stdout.splitlines()
+                            if line.startswith(f"{phase} {side} waterfall consecutive pairs"))
+                self.assertEqual(line.count("(streak"), 3, line)
+        pause = next(line for line in result.stdout.splitlines()
+                     if line.startswith("Pause left waterfall consecutive pairs"))
+        self.assertEqual(pause.count("(streak"), 1, pause)
+
+    def test_720p_crops_are_scaled_down_from_the_4k_ones(self):
+        result, _ = self.walk()
+        self.assertIn("Full frame (1280, 720), waterfall crops "
+                      "{'left': (396, 144, 432, 161), 'right': (853, 136, 889, 161)}", result.stdout)
+
+    def test_rejects_drift_that_moves_streak_and_flanks_together(self):
+        result, _ = self.walk("drift")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No visible Home motion in right waterfall", result.stderr)
+
+    def test_right_fall_must_move_even_when_the_left_drifts(self):
+        result, _ = self.walk("right-drift")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No visible Home motion in right waterfall", result.stderr)
+
+    def test_left_fall_is_reported_but_not_required_at_720p(self):
+        # Its streak was not separated from flank drift in the retained 720p runs.
+        result, _ = self.walk("left-drift")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for phase in ("Home", "Resumed Home"):
+            self.assertIn(f"{phase} left waterfall did not move by the score (0 of 3 pairs): "
+                          "reported, not required at 720p; required in the 4K walk "
+                          "tools/walk_rock_banners.sh (scale 3, run by hand, not in pwq.json verify)",
+                          result.stdout)
+        self.assertNotIn("Home right waterfall did not move", result.stdout)
+
+    def test_every_720p_run_says_whether_the_left_fall_moved(self):
+        # A passing walk must never read as both falls proven, moving or not.
+        result, _ = self.walk()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for phase in ("Home", "Resumed Home"):
+            line = next(line for line in result.stdout.splitlines()
+                        if line.startswith(f"{phase} left waterfall moved by the score"))
+            self.assertIn("(3 of 3 pairs)", line)
+            self.assertIn("reported, not required at 720p", line)
+            self.assertIn("required in the 4K walk tools/walk_rock_banners.sh", line)
+            self.assertIn("not in pwq.json verify", line)
+        self.assertNotIn("right waterfall moved by the score", result.stdout)
+        self.assertNotIn("Reduced Home left waterfall moved", result.stdout)
+
     def test_rejects_changing_flanks_with_stationary_waterfalls(self):
         result, _ = self.walk("changing-flanks")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("No visible Home motion in left waterfall", result.stderr)
+        self.assertIn("No visible Home motion in right waterfall", result.stderr)
 
     def test_rejects_bad_pause_and_motion_with_reduce_motion_off(self):
         for fault, message in (
@@ -512,13 +584,13 @@ class RockMotionWalkTests(unittest.TestCase):
             ("split-pause-motion", "Waterfalls changed during Pause"),
             ("frozen-home", "No visible Home motion"),
             ("one-fall-home", "No visible Home motion in right waterfall"),
-            ("walker-only", "No visible Home motion in left waterfall"),
+            ("walker-only", "No visible Home motion in right waterfall"),
             ("roof-only", "No visible Home motion"),
             ("cloud-only", "No visible Home motion"),
             ("sparse-noise", "No visible Home motion"),
             ("overlay-only", "No visible Home motion"),
             ("frozen-resume", "No visible Resumed Home motion"),
-            ("one-fall-resume", "No visible Resumed Home motion in left waterfall"),
+            ("one-fall-resume", "No visible Resumed Home motion in right waterfall"),
         ):
             with self.subTest(fault=fault):
                 result, _ = self.walk(fault)

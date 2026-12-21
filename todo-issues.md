@@ -69,14 +69,34 @@ this checker for acceptance.
 - **Suggested fix:** Give the name a dark outline, or put a chip behind it.
   Low priority. Owner lane: agent4.
 
-## Verify the wide waterfall samples against current Rock City renders
+## Calibrate the 4K left-fall check and the Reduced Home zero control on a live run, and decide whether walk_rock_banners.sh belongs in verify
 
-During city-retire-legacy-effects repair on 2026-12-20, the retained
-`rock-preview-vista-wide.png` in receipt `f030ceb87dea45e68833d29ea0bd9ff5`
-showed the two waterfall strips and The Skirts at 1280×720. It provides
-no timed active comparison or 4K calibration for the new shared checks in
-`tools/walk_rock_banners.sh` and `tools/walk_rock_motion.sh`. A faint or
-partly obscured streak could fail the contrast or motion thresholds.
-Compare wide pairs at both settings and 4K active and paused crops during authorized
-integration verification. Check the district edges, Pause coverage and
-per-strip changes before adjusting thresholds or adding retained fixtures.
+- **What:** The waterfall motion score in `tools/walk_rock_banners.sh` (gain, ratio and
+  row limits, `FROZEN_MAX_CHANGE`) is calibrated at 1280x720 only. At 720p the left fall
+  is reported, not required: its streak change stays above its flank drift but is not
+  separated from it, so `tools/walk_rock_motion.sh` (in `pwq.json` verify) does not
+  enforce its motion and every run prints one `left waterfall moved/did not move by the
+  score` line per animated phase. The 4K walk `tools/walk_rock_banners.sh` (scale 3) is
+  the only place the left fall is required to move. It runs by hand and is not in
+  `pwq.json` verify, so today nothing in verify requires the left fall to move.
+- **Still unmeasured:** any 4K frame, the 4K Pause and Reduced control, and the 4K spread
+  of either fall. No 4K run is retained. The first live 4K run must record the pair scores
+  it prints (`consecutive pairs` lines in `banner-evidence.txt`) and calibrate the 4K
+  limits from them, then decide whether the 4K walk joins `verify` or stays manual.
+- **Where:** `tools/walk_rock_banners.sh` (limits and `UNSEPARATED_AT_720P`),
+  `tools/walk_rock_motion.sh`, `tools/test_walk_rock_banners.py`,
+  `tools/test_walk_rock_motion.py`.
+- **Why:** Found on 2026-12-20 in city-retire-legacy-effects repair and calibrated on
+  2026-12-21 in task `rock-waterfall-calibrate`. The 720p limits could be set from live
+  frames; the 4K ones cannot be guessed.
+- **Evidence runs:** the three retained 2 s runs `c35ad83e`, `a95ded4f` and `51815f43`
+  (2026-12-14 runs show unchanged crops and are not used), and verify
+  `e39c1a66f71c477c8be8bf99508f4b59` on `5d25c2c` (walk 41 passed, 1 s pairs, 1280x720).
+  In e39c1a66 the right fall moves in all six pairs (streak 2.35-7.60 against flank
+  0.20-0.36). The left fall has streak 2.35-5.59 against flank 1.35-2.18, with one
+  pair per phase clearing all three limits. Pause and Reduced Home score 0.00 on both
+  falls in every pair. No 4K run exists.
+- **Owner of the 4K manual review:** Agent 2, until the lead reassigns it.
+- **Suggested fix:** Run `tools/walk_rock_banners.sh` once in grouped verify at 4K, keep
+  the output, record the pair scores here, set the 4K limits and the left-fall requirement
+  from them, and either add the walk to `pwq.json` verify or note why it stays manual.
