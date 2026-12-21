@@ -286,6 +286,9 @@ fn new_image(pixels: UVec2) -> Image {
     let mut image = Image::new_target_texture(pixels.x, pixels.y, PICTURE_FORMAT, None);
     // At 2x one linear sample is the average of four pixels.
     image.sampler = ImageSampler::linear();
+    // The camera draws every pixel, so there is nothing to keep, upload or copy.
+    image.data = None;
+    image.copy_on_resize = false;
     image
 }
 
@@ -423,7 +426,8 @@ fn presenter() -> impl Bundle {
 fn shown_picture(image: Handle<Image>) -> impl Bundle {
     (
         ShownPicture,
-        ImageNode::new(image),
+        // At an odd size the picture's sides are not exactly in the window's proportion.
+        ImageNode::new(image).with_mode(NodeImageMode::Stretch),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -439,6 +443,7 @@ fn shown_picture(image: Handle<Image>) -> impl Bundle {
 mod tests {
     use bevy::{
         ecs::system::RunSystemOnce,
+        image::ImageFilterMode,
         render::{camera::camera_system, texture::ManualTextureViews},
         ui::DefaultUiCamera,
         window::{WindowCreated, WindowResized, WindowResolution, WindowScaleFactorChanged},
@@ -628,8 +633,45 @@ mod tests {
             .query_filtered::<(&ImageNode, &GlobalZIndex, &Pickable), With<ShownPicture>>();
         let (node, layer, pickable) = shown.single(app.world()).unwrap();
         assert_eq!(node.image, image_target(&app, scene).unwrap().handle);
+        assert!(matches!(node.image_mode, NodeImageMode::Stretch));
         assert_eq!(*layer, GlobalZIndex(i32::MIN));
         assert_eq!(*pickable, Pickable::IGNORE);
+    }
+
+    #[test]
+    fn the_picture_keeps_the_window_s_colours_and_holds_no_pixels_in_memory() {
+        let scratch = Scratch::new("present-colours");
+        let mut app = present_app(&scratch, "game.gfx_scale = 2\n", 1.0);
+        let scene = scene_camera(&mut app);
+        app.update();
+
+        let images = app.world().resource::<Assets<Image>>();
+        let image = images
+            .get(&image_target(&app, scene).unwrap().handle)
+            .unwrap();
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert!(matches!(
+            &image.sampler,
+            ImageSampler::Descriptor(sampler)
+                if matches!(sampler.min_filter, ImageFilterMode::Linear)
+                    && matches!(sampler.mag_filter, ImageFilterMode::Linear)
+        ));
+        assert!(image.data.is_none());
+        assert!(!image.copy_on_resize);
+        let CameraOutputMode::Write {
+            blend_state: Some(blend),
+            ..
+        } = &camera(&app, scene).output_mode
+        else {
+            panic!("the scene is blended into the picture");
+        };
+        assert_eq!(blend.color.src_factor, BlendFactor::One);
+        assert_eq!(blend.color.dst_factor, BlendFactor::Zero);
+        assert_eq!(blend.alpha.src_factor, BlendFactor::Zero);
+        assert_eq!(blend.alpha.dst_factor, BlendFactor::One);
     }
 
     #[test]

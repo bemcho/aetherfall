@@ -219,8 +219,10 @@ fn log_battle_presentation(
     };
     let size = UVec2::new(window.physical_width, window.physical_height);
     // Above Render scale 1x the 3D view draws into an image and another camera shows it.
-    let scene_in_an_image = cameras.iter().any(|(camera, _, scene)| {
-        scene && matches!(camera.target, Some(NormalizedRenderTarget::Image(_)))
+    let scene_in_an_image = cameras.iter().any(|(camera, view, scene)| {
+        scene
+            && matches!(camera.target, Some(NormalizedRenderTarget::Image(_)))
+            && view.needs_present()
     });
     // The renderer takes the acquired surface texture when it queues a present.
     // Check that the 3D view's picture drew to it and its pipelines have finished compiling.

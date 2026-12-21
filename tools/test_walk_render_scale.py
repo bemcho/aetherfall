@@ -178,6 +178,17 @@ class WalkRenderScaleTests(unittest.TestCase):
         self.assertEqual(steps[0], steps[1])
         self.assertEqual(steps[0], steps[2])
 
+    def test_2x_goes_through_the_battle_and_a_smaller_window(self):
+        self.assertEqual(self.walk().returncode, 0)
+
+        run = next(run for run in self.receipts() if run["name"] == "pick-2x")
+        steps = run["walker"][run["walker"].index("-i") + 1].split()
+        self.assertEqual(steps.count("key:F9:0.2"), 2)
+        self.assertEqual([step for step in steps if step.startswith("resize:")],
+                         ["resize:roadside:960:540", "resize:roadside:1280:720"])
+        self.assertEqual([step for step in steps if step.startswith("shot:")],
+                         ["shot:picked", "shot:battle-2x", "shot:home-again-2x", "shot:resized-2x"])
+
     def test_a_different_building_at_2x_fails(self):
         self.assert_fails("pick-2x:other-pick", "expected only 'Home picked bench_hall_1'")
 

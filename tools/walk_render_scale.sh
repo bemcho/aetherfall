@@ -6,12 +6,14 @@
 #     picture of the tab and of the city before and after. Their mean difference is printed.
 #   small (--rock-city, 720x400): the same tab in the small window.
 #   pick-1x, pick-2x (live Home, 1280x720): one click on one roof picks the same building at 1x and
-#     after 2x is applied. This runs in live Home because --rock-city logs no pick.
+#     after 2x is applied. This runs in live Home because --rock-city logs no pick. Then 2x goes
+#     through F9 to the battle and back, and through a smaller window and back.
 #   move-1x, move-15x, move-2x (--rock-city, 2560x1440, vsync off): one slow orbit from the same
 #     start at each scale, as video and as stills at the same steps, with frames.csv. The median
 #     gpu_ms of each is printed for comparison and is not judged.
 # Look at the pictures and videos: edges must crawl less above 1x, colours must stay the same and
-# no UI may be scaled.
+# no UI may be scaled. The walk does not prove a pick at 1.5x, nor that no single frame is wrong
+# when the scale changes.
 set -eu
 
 fail() {
@@ -75,7 +77,15 @@ key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30'
 click_roof='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:588:386 sleep:0.3 drag:1:0:0:0.2
 waitlog:(?:^|:\s)Home\spicked\sbench_hall_1$:30 sleep:2 shot:picked'
 pick_1x_steps="$hide_ui $click_roof"
-pick_2x_steps="$hide_ui $open_graphics_tab $apply_2x $close_settings $click_roof"
+# F9 to the battle and back, then a smaller window and back, all at 2x.
+battle_and_back='key:F9:0.2 waitlog:(?:^|:\s)Game\sready$:60 sleep:3 shot:battle-2x
+key:F9:0.2 waitlog:(?:^|:\s)Home\sview:\slive\sHome\s.*:60 sleep:3 shot:home-again-2x'
+smaller_and_back='resize:roadside:960:540
+waitlog:Render\sscale:\s2x,\spicture\s1920x1080,\swindow\s960x540$:30 sleep:2
+resize:roadside:1280:720
+waitlog:Render\sscale:\s2x,\spicture\s2560x1440,\swindow\s1280x720$:30 sleep:2 shot:resized-2x'
+pick_2x_steps="$hide_ui $open_graphics_tab $apply_2x $close_settings $click_roof
+$battle_and_back $smaller_and_back"
 
 # Three equal slow right-drags from the middle of the window, a still before and after each.
 orbit='at:1280:720 scroll:4 sleep:5 shot:move-0
