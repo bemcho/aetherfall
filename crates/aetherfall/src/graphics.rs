@@ -1,25 +1,37 @@
-//! The owner of the camera's graphics components: `Hdr`, `Msaa`, the depth and normal prepasses,
-//! bloom, SSAO and SMAA. A module states a need through a marker, [`plan`] decides what the camera
-//! carries, and one system applies the difference.
+//! The owner of the camera's graphics components: `Hdr`, `Msaa`, the depth, normal and motion
+//! prepasses, bloom, SSAO, SMAA, and TAA with its jitter and mip bias. A module states a need
+//! through a marker, [`plan`] decides what the camera carries from it and the antialiasing choice,
+//! and one system applies the difference.
 //!
 //! The sky (`sky.rs`) and the weather pass (`weather.rs`) still handle their own depth prepass and
 //! `Hdr`. Until they only state a need, this module touches only the cameras it dressed for the
 //! look, and reads no weather need.
 
+mod antialiasing;
 mod plan;
 
 use bevy::{
-    anti_alias::smaa::{Smaa, SmaaPreset},
+    anti_alias::{
+        smaa::{Smaa, SmaaPreset},
+        taa::TemporalAntiAliasing,
+    },
     camera::Hdr,
-    core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+    core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
     ecs::query::QueryData,
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
-    render::view::Msaa,
+    render::{
+        camera::{MipBias, TemporalJitter},
+        view::Msaa,
+    },
 };
+use gt_settings::Settings;
 
-use self::plan::{CameraPlan, Needs, View, plan};
+use self::{
+    antialiasing::AntialiasingReader,
+    plan::{CameraPlan, Needs, View, plan},
+};
 use crate::home::HomeScene;
 
 /// Bloom adds only light above the threshold, in the added mode, so the dark cloud sea and the
@@ -38,7 +50,7 @@ const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
 const SSAO_RADIUS_M: f32 = 5.0;
 const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
 
-/// Edges are drawn by SMAA, since SSAO needs MSAA off.
+/// The preset of SMAA, the default edge smoothing since SSAO needs MSAA off.
 const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 
 /// The look's statement of need: its camera shows Rock City.
@@ -74,9 +86,13 @@ struct PlannedCamera<SkyNeed: Component> {
     hdr: Has<Hdr>,
     depth_prepass: Has<DepthPrepass>,
     normal_prepass: Has<NormalPrepass>,
+    motion_prepass: Has<MotionVectorPrepass>,
     bloom: Has<Bloom>,
     ssao: Has<ScreenSpaceAmbientOcclusion>,
     smaa: Has<Smaa>,
+    temporal_jitter: Has<TemporalJitter>,
+    mip_bias: Has<MipBias>,
+    taa: Has<TemporalAntiAliasing>,
 }
 
 impl<SkyNeed: Component> PlannedCameraItem<'_, '_, SkyNeed> {
@@ -97,15 +113,31 @@ impl<SkyNeed: Component> PlannedCameraItem<'_, '_, SkyNeed> {
             weather_pass: false,
         }
     }
+
+    /// Whether `wanted` gives Rock City's edges to another antialiasing than the camera has.
+    fn changes_antialiasing(&self, wanted: CameraPlan) -> bool {
+        (wanted.smaa || wanted.taa) && (self.smaa, self.taa) != (wanted.smaa, wanted.taa)
+    }
 }
 
 type LookCameras<'w, 's, SkyNeed> =
     Query<'w, 's, PlannedCamera<SkyNeed>, (With<Camera3d>, Or<(With<CityLook>, With<Dressed>)>)>;
 
-fn apply_camera_plans<SkyNeed: Component>(mut commands: Commands, cameras: LookCameras<SkyNeed>) {
+fn apply_camera_plans<SkyNeed: Component>(
+    mut commands: Commands,
+    cameras: LookCameras<SkyNeed>,
+    settings: Option<Res<Settings>>,
+    mut reader: Local<AntialiasingReader>,
+) {
+    let antialiasing = reader.read(settings.as_deref());
     for camera in &cameras {
         let mut entity = commands.entity(camera.entity);
-        apply_the_difference(&mut entity, &camera, plan(camera.view(), camera.needs()));
+        let wanted = plan(camera.view(), antialiasing, camera.needs());
+        if camera.changes_antialiasing(wanted) {
+            // `tools/walk_taa.sh` reads this line to know which picture it filmed.
+            info!("Rock City antialiasing: {antialiasing:?}");
+        }
+        apply_the_difference(&mut entity, &camera, wanted);
         reconcile(
             &mut entity,
             camera.dressed,
@@ -136,12 +168,25 @@ fn apply_the_difference<SkyNeed: Component>(
         camera.normal_prepass,
         wanted.normal_prepass.then_some(NormalPrepass),
     );
+    reconcile(
+        entity,
+        camera.motion_prepass,
+        wanted.motion_prepass.then_some(MotionVectorPrepass),
+    );
     reconcile(entity, camera.bloom, wanted.bloom.then(bloom));
     reconcile(entity, camera.ssao, wanted.ssao.then(ssao));
     reconcile(entity, camera.smaa, wanted.smaa.then(smaa));
+    reconcile(
+        entity,
+        camera.temporal_jitter,
+        wanted.taa.then(TemporalJitter::default),
+    );
+    // A bias left behind would over-sharpen every texture of the views without TAA.
+    reconcile(entity, camera.mip_bias, wanted.taa.then(MipBias::default));
+    reconcile(entity, camera.taa, wanted.taa.then(taa));
 }
 
-/// Bloom and SSAO require `Hdr` and the prepasses, but removing them does not take those away, so
+/// Bloom, SSAO and TAA require other components, but removing them does not take those away, so
 /// every component is reconciled by itself.
 fn reconcile<C: Component>(entity: &mut EntityCommands, carried: bool, wanted: Option<C>) {
     match (carried, wanted) {
@@ -181,11 +226,20 @@ fn smaa() -> Smaa {
     }
 }
 
+/// The history starts empty each time TAA comes on: what it last held is not this picture.
+fn taa() -> TemporalAntiAliasing {
+    TemporalAntiAliasing { reset: true }
+}
+
 #[cfg(test)]
 mod tests {
     use bevy::{core_pipeline::core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, input::ButtonState};
+    use gt_settings::SetGameValue;
 
-    use super::*;
+    use super::{
+        antialiasing::{ANTIALIASING_SETTING, Antialiasing},
+        *,
+    };
     use crate::{
         AppState,
         home::live_home_app,
@@ -201,7 +255,11 @@ mod tests {
     }
 
     fn rock_city() -> CameraPlan {
-        plan(View::RockCity, Needs::default())
+        plan(View::RockCity, Antialiasing::Smaa, Needs::default())
+    }
+
+    fn rock_city_with_taa() -> CameraPlan {
+        plan(View::RockCity, Antialiasing::Taa, Needs::default())
     }
 
     fn live_home_under_the_sky() -> CameraPlan {
@@ -209,7 +267,7 @@ mod tests {
             sky_depth: DEPTH_PREPASS_TEXTURE_SUPPORTED,
             weather_pass: false,
         };
-        plan(View::LiveHome, needs)
+        plan(View::LiveHome, Antialiasing::Smaa, needs)
     }
 
     fn live_home_under_the_weather() -> CameraPlan {
@@ -217,15 +275,69 @@ mod tests {
             sky_depth: true,
             weather_pass: true,
         };
-        plan(View::LiveHome, needs)
+        plan(View::LiveHome, Antialiasing::Smaa, needs)
+    }
+
+    fn store_settings(scratch: &Scratch, lines: &str) {
+        std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
 
     fn set_clouds(scratch: &Scratch, choice: &str) {
-        std::fs::write(
-            scratch.0.join("settings.txt"),
-            format!("game.clouds = {choice}\n"),
-        )
-        .expect("a settings file");
+        store_settings(scratch, &format!("game.clouds = {choice}\n"));
+    }
+
+    fn set_antialiasing(scratch: &Scratch, choice: &str) {
+        store_settings(
+            scratch,
+            &format!("game.{ANTIALIASING_SETTING} = {choice}\n"),
+        );
+    }
+
+    /// What the Settings screen's Apply sends for the row.
+    fn apply_antialiasing(app: &mut App, choice: &str) {
+        app.world_mut().write_message(SetGameValue {
+            key: ANTIALIASING_SETTING.to_owned(),
+            value: choice.to_owned(),
+        });
+        app.update();
+    }
+
+    fn rock_city_app(scratch: &Scratch) -> (App, Entity) {
+        let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
+        app.update();
+        app.update();
+        let camera = the_camera(&mut app);
+        (app, camera)
+    }
+
+    fn history_is_reset(app: &App, camera: Entity) -> bool {
+        app.world()
+            .get::<TemporalAntiAliasing>(camera)
+            .expect("a camera with TAA")
+            .reset
+    }
+
+    /// What the renderer does once it has started a history.
+    fn use_the_history(app: &mut App, camera: Entity) {
+        app.world_mut()
+            .get_mut::<TemporalAntiAliasing>(camera)
+            .expect("a camera with TAA")
+            .reset = false;
+    }
+
+    /// Everything `TemporalAntiAliasing` brings that removing it leaves behind, by name.
+    fn assert_nothing_of_taa(app: &App, camera: Entity) {
+        let entity = app.world().entity(camera);
+        assert!(
+            !entity.contains::<TemporalAntiAliasing>(),
+            "TemporalAntiAliasing"
+        );
+        assert!(!entity.contains::<TemporalJitter>(), "TemporalJitter");
+        assert!(!entity.contains::<MipBias>(), "MipBias");
+        assert!(
+            !entity.contains::<MotionVectorPrepass>(),
+            "MotionVectorPrepass"
+        );
     }
 
     fn the_camera(app: &mut App) -> Entity {
@@ -244,9 +356,11 @@ mod tests {
             hdr: entity.contains::<Hdr>(),
             depth_prepass: entity.contains::<DepthPrepass>(),
             normal_prepass: entity.contains::<NormalPrepass>(),
+            motion_prepass: entity.contains::<MotionVectorPrepass>(),
             bloom: entity.contains::<Bloom>(),
             ssao: entity.contains::<ScreenSpaceAmbientOcclusion>(),
             smaa: entity.contains::<Smaa>(),
+            taa: entity.contains::<TemporalAntiAliasing>(),
         }
     }
 
@@ -268,6 +382,104 @@ mod tests {
         assert_eq!(entity.get::<ScreenSpaceAmbientOcclusion>(), Some(&ssao()));
         let smaa = entity.get::<Smaa>().expect("SMAA instead of MSAA");
         assert!(smaa.preset == EDGE_SMOOTHING);
+        assert_nothing_of_taa(&app, camera);
+    }
+
+    #[test]
+    fn the_rock_city_camera_under_taa_carries_it_with_its_exact_values() {
+        let scratch = Scratch::new("graphics-taa");
+        set_antialiasing(&scratch, "taa");
+        let (app, camera) = rock_city_app(&scratch);
+
+        assert_eq!(carried(&app, camera), rock_city_with_taa());
+        assert!(history_is_reset(&app, camera));
+        let entity = app.world().entity(camera);
+        assert_eq!(entity.get::<MipBias>().map(|bias| bias.0), Some(-1.0));
+        assert!(entity.contains::<TemporalJitter>());
+    }
+
+    #[test]
+    fn an_unknown_antialiasing_value_draws_with_smaa() {
+        let scratch = Scratch::new("graphics-unknown-aa");
+        set_antialiasing(&scratch, "fxaa");
+        let (app, camera) = rock_city_app(&scratch);
+
+        assert_eq!(carried(&app, camera), rock_city());
+        assert_nothing_of_taa(&app, camera);
+    }
+
+    #[test]
+    fn apply_changes_the_antialiasing_in_the_same_frame() {
+        let scratch = Scratch::new("graphics-aa-apply");
+        let (mut app, camera) = rock_city_app(&scratch);
+
+        for _ in 0..2 {
+            apply_antialiasing(&mut app, "taa");
+            assert_eq!(carried(&app, camera), rock_city_with_taa());
+            apply_antialiasing(&mut app, "smaa");
+            assert_eq!(carried(&app, camera), rock_city());
+            assert_nothing_of_taa(&app, camera);
+        }
+    }
+
+    #[test]
+    fn the_history_starts_empty_each_time_taa_comes_on() {
+        let scratch = Scratch::new("graphics-taa-history");
+        set_antialiasing(&scratch, "taa");
+        let (mut app, camera) = rock_city_app(&scratch);
+
+        use_the_history(&mut app, camera);
+        app.update();
+        assert!(
+            !history_is_reset(&app, camera),
+            "a quiet frame must keep the history"
+        );
+
+        apply_antialiasing(&mut app, "smaa");
+        apply_antialiasing(&mut app, "taa");
+        assert!(history_is_reset(&app, camera));
+    }
+
+    #[test]
+    fn f3_under_taa_leaves_nothing_of_it_in_live_home() {
+        let scratch = Scratch::new("graphics-taa-f3");
+        set_antialiasing(&scratch, "taa");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+        assert_eq!(carried(&app, camera), live_home_under_the_sky());
+        assert_nothing_of_taa(&app, camera);
+
+        for _ in 0..2 {
+            tap(&mut app, KeyCode::F3);
+            assert_eq!(carried(&app, camera), rock_city_with_taa());
+            assert!(history_is_reset(&app, camera));
+            use_the_history(&mut app, camera);
+
+            tap(&mut app, KeyCode::F3);
+            assert_eq!(carried(&app, camera), live_home_under_the_sky());
+            assert_nothing_of_taa(&app, camera);
+        }
+    }
+
+    #[test]
+    fn f9_under_taa_leaves_nothing_of_it_in_battle_and_home_comes_back_with_it() {
+        let scratch = Scratch::new("graphics-taa-f9");
+        set_antialiasing(&scratch, "taa");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        tap(&mut app, KeyCode::F3);
+
+        tap(&mut app, KeyCode::F9);
+        let battle = the_camera(&mut app);
+        assert_eq!(carried(&app, battle), plain());
+        assert_nothing_of_taa(&app, battle);
+
+        tap(&mut app, KeyCode::F9);
+        app.update();
+        let home = the_camera(&mut app);
+        assert_eq!(carried(&app, home), rock_city_with_taa());
+        assert!(history_is_reset(&app, home));
     }
 
     #[test]
@@ -401,9 +613,13 @@ mod tests {
         Changed<Hdr>,
         Changed<DepthPrepass>,
         Changed<NormalPrepass>,
+        Changed<MotionVectorPrepass>,
         Changed<Bloom>,
         Changed<ScreenSpaceAmbientOcclusion>,
         Changed<Smaa>,
+        Changed<TemporalJitter>,
+        Changed<MipBias>,
+        Changed<TemporalAntiAliasing>,
     )>;
 
     #[derive(Resource, Default)]
@@ -449,6 +665,14 @@ mod tests {
         assert_quiet_frames(&mut app, camera);
         tap(&mut app, KeyCode::F3);
         assert_quiet_frames(&mut app, camera);
+
+        let scratch = Scratch::new("graphics-quiet-taa");
+        set_antialiasing(&scratch, "taa");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], watch_the_writes);
+        app.update();
+        app.update();
+        let camera = the_camera(&mut app);
+        assert_quiet_frames(&mut app, camera);
     }
 
     fn owner_app() -> App {
@@ -480,7 +704,7 @@ mod tests {
             sky_depth: true,
             weather_pass: false,
         };
-        assert_eq!(row, plan(View::LiveHome, under_the_sky));
+        assert_eq!(row, plan(View::LiveHome, Antialiasing::Smaa, under_the_sky));
     }
 
     #[test]
