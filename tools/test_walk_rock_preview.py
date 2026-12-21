@@ -42,10 +42,19 @@ PREVIEW_MESSAGES = (
 )
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
+REWARM = "New Rock City shown: 190 parts"
+# The game logs Home ready as the picture is held, re-warms the city under a
+# new cover, then logs Home ready again when the cover clears.
+HOME_RETURN_WAITS = [
+    r"waitlog:Home\sready:30",
+    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30",
+    r"waitlog:Home\sready:30",
+]
 MARKERS = (
-    "Agent playtest quit shortcut: F12", "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
+    "Agent playtest quit shortcut: F12", REWARM, "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
     "Home light dawn", "Home light night",
-    "Game ready", FIRST_SHOWN, BOX_SELECTED, "Home ready", RETURN_SHOWN, "Game ready", "Home ready",
+    "Game ready", FIRST_SHOWN, BOX_SELECTED, "Home ready", REWARM, "Home ready",
+    RETURN_SHOWN, "Game ready", "Home ready", REWARM, "Home ready",
     "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
@@ -252,10 +261,10 @@ class RockPreviewWalkTests(unittest.TestCase):
             r"waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30", "sleep:1", "shot:battle-1",
             "at:60:80", "sleep:0.2", "drag:1:1160:600:0.6",
             r"waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected\s4\ssquads$:15", "sleep:0.5", f"shot:{BATTLE_SELECTED}",
-            "key:F9:0.2", r"waitlog:Home\sready:30", "sleep:1", "shot:home-return-1",
+            "key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1", "shot:home-return-1",
             "key:F9:0.2", *([r"waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30"] * 2),
             "sleep:1", "shot:battle-2",
-            "key:F9:0.2", r"waitlog:Home\sready:30", "sleep:1", "shot:home-return-2",
+            "key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1", "shot:home-return-2",
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sopened$:30", "sleep:1", "shot:bench-return",
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sclosed$:30",
             "at:640:360", "sleep:0.5", "shot:vista-start", "scroll:-56", "sleep:1", "shot:vista-wide",
@@ -402,6 +411,72 @@ class RockPreviewWalkTests(unittest.TestCase):
         markers[index:index + 2] = ["Game ready", RETURN_SHOWN]
         result, _, _ = self.run_walk(markers)
         self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_each_return_waits_for_the_ready_after_the_rewarm_before_f8(self):
+        _, args, _ = self.run_walk()
+        steps = args[args.index("-i") + 1].split()
+        for shot in ("home-return-1", "home-return-2"):
+            with self.subTest(shot=shot):
+                end = steps.index(f"shot:{shot}")
+                self.assertEqual(
+                    ["key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1"], steps[end - 5:end],
+                )
+        self.assertLess(steps.index("shot:home-return-2"), steps.index("key:F8:0.2", steps.index("shot:home-return-2")))
+
+    def test_both_variants_of_the_second_entry_are_accepted_with_the_rewarm(self):
+        second_entry = MARKERS.index(RETURN_SHOWN)
+        variants = {
+            "battle shown first": MARKERS,
+            "game ready first": (
+                *MARKERS[:second_entry], "Game ready", RETURN_SHOWN, *MARKERS[second_entry + 2:],
+            ),
+        }
+        for name, markers in variants.items():
+            with self.subTest(name=name):
+                result, _, _ = self.run_walk(markers)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(
+                    2, result.stdout.splitlines().count(REWARM) - 1,
+                    "startup shows the city once; each return shows it again",
+                )
+
+    def test_a_return_without_the_rewarm_fails(self):
+        rewarms = [i for i, line in enumerate(MARKERS) if line == REWARM]
+        startup, first_return, second_return = rewarms
+        cases = {
+            "doubled ready without rewarm, first return": (first_return,),
+            "doubled ready without rewarm, second return": (second_return,),
+            "single ready without rewarm, first return": (first_return, first_return + 1),
+            "single ready without rewarm, second return": (second_return, second_return + 1),
+            "no rewarm on either return": (first_return, second_return),
+        }
+        for name, dropped in cases.items():
+            with self.subTest(name=name):
+                markers = tuple(line for i, line in enumerate(MARKERS) if i not in dropped)
+                result, _, _ = self.run_walk(markers)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertTrue(
+                    "stub waitlog missed" in result.stderr
+                    or "Unexpected Rock City preview log sequence" in result.stderr,
+                    result.stderr,
+                )
+                self.assertNotIn("exited cleanly", result.stdout)
+
+    def test_a_missing_startup_rewarm_or_an_extra_ready_fails_the_full_log(self):
+        startup, first_return, second_return = [i for i, line in enumerate(MARKERS) if line == REWARM]
+        cases = {
+            "no startup rewarm": (*MARKERS[:startup], *MARKERS[startup + 1:]),
+            "third ready on the first return": (*MARKERS[:first_return + 2], "Home ready", *MARKERS[first_return + 2:]),
+            "second rewarm on the second return": (
+                *MARKERS[:second_return + 1], REWARM, *MARKERS[second_return + 1:],
+            ),
+            "rewarm after the last ready": (*MARKERS[:second_return + 2], REWARM, *MARKERS[second_return + 2:]),
+        }
+        for name, markers in cases.items():
+            with self.subTest(name=name):
+                result, _, _ = self.run_walk(markers)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("Unexpected Rock City preview log sequence", result.stderr)
 
     def test_battle_shots_wait_for_release(self):
         for marker, replacement, shot in (

@@ -17,6 +17,13 @@ startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 # cursor, then require one of each in the full log below.
 return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
 
+# Every return to Home logs `Home ready` as the picture is held, re-warms the
+# 190-part city under a new cover, then logs `Home ready` once more when that
+# cover clears. Wait for all three in order so input never lands under the cover.
+home_return_wait='waitlog:Home\sready:30
+waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30
+waitlog:Home\sready:30'
+
 # Keep the early startup frames at the old capture times. Allow two more
 # seconds of warmup, then take two separate samples before sending any keys.
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
@@ -39,9 +46,9 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-
 key:F9:0.2 waitlog:Game\sready:30 resize:roadside:1280:720
 waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30 sleep:1 shot:battle-1
 at:60:80 sleep:0.2 drag:1:1160:600:0.6 waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected\s4\ssquads$:15 sleep:0.5 shot:battle-1-selected
-key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
+key:F9:0.2 '"$home_return_wait"' sleep:1 shot:home-return-1
 key:F9:0.2 '"$return_wait $return_wait"' sleep:1 shot:battle-2
-key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
+key:F9:0.2 '"$home_return_wait"' sleep:1 shot:home-return-2
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-return
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30
 at:640:360 sleep:0.5 shot:vista-start
@@ -92,7 +99,9 @@ if ! awk '
 fi
 
 # Compare all occurrences, including any duplicates the live waits skipped.
-before_return='Agent playtest quit shortcut: F12
+rewarm='New Rock City shown: 190 parts'
+before_return="Agent playtest quit shortcut: F12
+$rewarm
 Home ready
 Home light dawn
 Home light night
@@ -109,10 +118,14 @@ Home light night
 Game ready
 Battle shown
 Box selected 4 squads
-Home ready'
-after_return='Home ready
+Home ready
+$rewarm
+Home ready"
+after_return="Home ready
+$rewarm
+Home ready
 Science Bench opened
-Science Bench closed'
+Science Bench closed"
 expected="$before_return
 Battle shown after 0 ms
 Game ready
