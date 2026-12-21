@@ -1,0 +1,497 @@
+//! The owner of the camera's graphics components: `Hdr`, `Msaa`, the depth and normal prepasses,
+//! bloom, SSAO and SMAA. A module states a need through a marker, [`plan`] decides what the camera
+//! carries, and one system applies the difference.
+//!
+//! The sky (`sky.rs`) and the weather pass (`weather.rs`) still handle their own depth prepass and
+//! `Hdr`. Until they only state a need, this module touches only the cameras it dressed for the
+//! look, and reads no weather need.
+
+mod plan;
+
+use bevy::{
+    anti_alias::smaa::{Smaa, SmaaPreset},
+    camera::Hdr,
+    core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+    ecs::query::QueryData,
+    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
+    post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
+    prelude::*,
+    render::view::Msaa,
+};
+
+use self::plan::{CameraPlan, Needs, View, plan};
+use crate::home::HomeScene;
+
+/// Bloom adds only light above the threshold, in the added mode, so the dark cloud sea and the
+/// sky stay as painted and only the brightest brass, lamps and cloud glints glow. A lit stone
+/// wall sits near 1.0 before tonemapping; the knee (threshold times softness) starts the glow a
+/// little under 1.2. Windows and lamps are not emissive yet (a later step), so this is a first
+/// guess to judge on the walk pictures.
+const BLOOM_INTENSITY: f32 = 0.3;
+const BLOOM_THRESHOLD: f32 = 1.2;
+const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
+
+/// SSAO sample radius and object thickness in metres. The city's buildings are 10 to 30 m, and at
+/// the 970 m opening one pixel is about 1 m, so Bevy's 0.7 m default would be invisible; 5 m
+/// darkens the street corners and stair feet at 222 m and the roofs' undersides at 40 m. A wall is
+/// a few metres thick, so rays pass behind it after 1.5 m.
+const SSAO_RADIUS_M: f32 = 5.0;
+const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
+
+/// Edges are drawn by SMAA, since SSAO needs MSAA off.
+const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
+
+/// The look's statement of need: its camera shows Rock City.
+#[derive(Component)]
+pub(crate) struct CityLook;
+
+/// Marks a camera that carries what the look brought, so that it comes off when the look goes.
+#[derive(Component)]
+struct Dressed;
+
+/// The system that applies the plans. What states a need runs before it.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct ApplyCameraPlans;
+
+/// `SkyNeed` marks a camera whose depth prepass the sky reads. The sky keeps that type to itself,
+/// so the caller names it.
+pub(crate) fn add<SkyNeed: Component>(app: &mut App) {
+    app.add_systems(
+        Update,
+        apply_camera_plans::<SkyNeed>.in_set(ApplyCameraPlans),
+    );
+}
+
+#[derive(QueryData)]
+struct PlannedCamera<SkyNeed: Component> {
+    entity: Entity,
+    city_look: Has<CityLook>,
+    home: Has<HomeScene>,
+    sky_depth: Has<SkyNeed>,
+    dressed: Has<Dressed>,
+    msaa: Option<&'static Msaa>,
+    hdr: Has<Hdr>,
+    depth_prepass: Has<DepthPrepass>,
+    normal_prepass: Has<NormalPrepass>,
+    bloom: Has<Bloom>,
+    ssao: Has<ScreenSpaceAmbientOcclusion>,
+    smaa: Has<Smaa>,
+}
+
+impl<SkyNeed: Component> PlannedCameraItem<'_, '_, SkyNeed> {
+    fn view(&self) -> View {
+        if self.city_look {
+            View::RockCity
+        } else if self.home {
+            View::LiveHome
+        } else {
+            View::Battle
+        }
+    }
+
+    fn needs(&self) -> Needs {
+        Needs {
+            sky_depth: self.sky_depth,
+            // The weather still brings its own `Hdr`.
+            weather_pass: false,
+        }
+    }
+}
+
+type LookCameras<'w, 's, SkyNeed> =
+    Query<'w, 's, PlannedCamera<SkyNeed>, (With<Camera3d>, Or<(With<CityLook>, With<Dressed>)>)>;
+
+fn apply_camera_plans<SkyNeed: Component>(mut commands: Commands, cameras: LookCameras<SkyNeed>) {
+    for camera in &cameras {
+        let mut entity = commands.entity(camera.entity);
+        apply_the_difference(&mut entity, &camera, plan(camera.view(), camera.needs()));
+        reconcile(
+            &mut entity,
+            camera.dressed,
+            camera.city_look.then_some(Dressed),
+        );
+    }
+}
+
+/// Writes only where the camera and its plan differ: every `Hdr` or `Msaa` change recompiles
+/// pipelines and can blink.
+fn apply_the_difference<SkyNeed: Component>(
+    entity: &mut EntityCommands,
+    camera: &PlannedCameraItem<'_, '_, SkyNeed>,
+    wanted: CameraPlan,
+) {
+    if camera.msaa != Some(&wanted.msaa) {
+        entity.insert(wanted.msaa);
+    }
+    // What an effect requires goes in before it, so that each component is written once.
+    reconcile(entity, camera.hdr, wanted.hdr.then_some(Hdr));
+    reconcile(
+        entity,
+        camera.depth_prepass,
+        wanted.depth_prepass.then_some(DepthPrepass),
+    );
+    reconcile(
+        entity,
+        camera.normal_prepass,
+        wanted.normal_prepass.then_some(NormalPrepass),
+    );
+    reconcile(entity, camera.bloom, wanted.bloom.then(bloom));
+    reconcile(entity, camera.ssao, wanted.ssao.then(ssao));
+    reconcile(entity, camera.smaa, wanted.smaa.then(smaa));
+}
+
+/// Bloom and SSAO require `Hdr` and the prepasses, but removing them does not take those away, so
+/// every component is reconciled by itself.
+fn reconcile<C: Component>(entity: &mut EntityCommands, carried: bool, wanted: Option<C>) {
+    match (carried, wanted) {
+        (false, Some(component)) => {
+            entity.insert(component);
+        }
+        (true, None) => {
+            entity.remove::<C>();
+        }
+        (true, Some(_)) | (false, None) => {}
+    }
+}
+
+fn bloom() -> Bloom {
+    Bloom {
+        intensity: BLOOM_INTENSITY,
+        prefilter: BloomPrefilter {
+            threshold: BLOOM_THRESHOLD,
+            threshold_softness: BLOOM_THRESHOLD_SOFTNESS,
+        },
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
+}
+
+fn ssao() -> ScreenSpaceAmbientOcclusion {
+    ScreenSpaceAmbientOcclusion {
+        quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
+        radius: SSAO_RADIUS_M,
+        constant_object_thickness: SSAO_OBJECT_THICKNESS_M,
+    }
+}
+
+fn smaa() -> Smaa {
+    Smaa {
+        preset: EDGE_SMOOTHING,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{core_pipeline::core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, input::ButtonState};
+
+    use super::*;
+    use crate::{
+        AppState,
+        home::live_home_app,
+        tests::{Scratch, key, launch_app_with, tap},
+    };
+
+    /// Stands for the sky's marker in a bare app.
+    #[derive(Component)]
+    struct SkyAsks;
+
+    fn plain() -> CameraPlan {
+        CameraPlan::default()
+    }
+
+    fn rock_city() -> CameraPlan {
+        plan(View::RockCity, Needs::default())
+    }
+
+    fn live_home_under_the_sky() -> CameraPlan {
+        let needs = Needs {
+            sky_depth: DEPTH_PREPASS_TEXTURE_SUPPORTED,
+            weather_pass: false,
+        };
+        plan(View::LiveHome, needs)
+    }
+
+    fn live_home_under_the_weather() -> CameraPlan {
+        let needs = Needs {
+            sky_depth: true,
+            weather_pass: true,
+        };
+        plan(View::LiveHome, needs)
+    }
+
+    fn set_clouds(scratch: &Scratch, choice: &str) {
+        std::fs::write(
+            scratch.0.join("settings.txt"),
+            format!("game.clouds = {choice}\n"),
+        )
+        .expect("a settings file");
+    }
+
+    fn the_camera(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// The camera's row. A headless camera without `Msaa` draws with Bevy's default.
+    fn carried(app: &App, camera: Entity) -> CameraPlan {
+        let entity = app.world().entity(camera);
+        CameraPlan {
+            msaa: entity.get::<Msaa>().copied().unwrap_or_default(),
+            hdr: entity.contains::<Hdr>(),
+            depth_prepass: entity.contains::<DepthPrepass>(),
+            normal_prepass: entity.contains::<NormalPrepass>(),
+            bloom: entity.contains::<Bloom>(),
+            ssao: entity.contains::<ScreenSpaceAmbientOcclusion>(),
+            smaa: entity.contains::<Smaa>(),
+        }
+    }
+
+    #[test]
+    fn the_rock_city_camera_carries_the_looks_exact_values() {
+        let scratch = Scratch::new("graphics-rock-city");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        app.update();
+        let camera = the_camera(&mut app);
+
+        assert_eq!(carried(&app, camera), rock_city());
+        let entity = app.world().entity(camera);
+        let bloom = entity.get::<Bloom>().expect("a bloom");
+        assert_eq!(bloom.intensity, BLOOM_INTENSITY);
+        assert_eq!(bloom.prefilter.threshold, BLOOM_THRESHOLD);
+        assert_eq!(bloom.prefilter.threshold_softness, BLOOM_THRESHOLD_SOFTNESS);
+        assert_eq!(bloom.composite_mode, BloomCompositeMode::Additive);
+        assert_eq!(entity.get::<ScreenSpaceAmbientOcclusion>(), Some(&ssao()));
+        let smaa = entity.get::<Smaa>().expect("SMAA instead of MSAA");
+        assert!(smaa.preset == EDGE_SMOOTHING);
+    }
+
+    #[test]
+    fn live_home_carries_the_skys_depth_prepass_and_nothing_else() {
+        let scratch = Scratch::new("graphics-live-home");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        assert_eq!(carried(&app, camera), live_home_under_the_sky());
+    }
+
+    #[test]
+    fn live_home_without_a_sky_is_a_plain_camera() {
+        let scratch = Scratch::new("graphics-no-sky");
+        let save = scratch.0.join("home-save.ron");
+        let flags = [
+            "--home",
+            "--new",
+            "--home-save",
+            save.to_str().expect("a UTF-8 save path"),
+            "--no-sky",
+        ];
+        let mut app = launch_app_with(&scratch, &flags, |_| {});
+        app.update();
+        app.update();
+        let camera = the_camera(&mut app);
+
+        assert_eq!(carried(&app, camera), plain());
+    }
+
+    #[test]
+    fn live_home_under_the_weather_has_hdr_and_the_depth_prepass() {
+        if !DEPTH_PREPASS_TEXTURE_SUPPORTED {
+            return;
+        }
+        let scratch = Scratch::new("graphics-weather");
+        set_clouds(&scratch, "high");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        assert_eq!(carried(&app, camera), live_home_under_the_weather());
+    }
+
+    #[test]
+    fn the_look_on_off_and_on_leaves_no_stray_component() {
+        if !DEPTH_PREPASS_TEXTURE_SUPPORTED {
+            return;
+        }
+        let rows = [
+            ("off", live_home_under_the_sky()),
+            ("high", live_home_under_the_weather()),
+        ];
+        for (clouds, live_home) in rows {
+            let scratch = Scratch::new(&format!("graphics-f3-{clouds}"));
+            set_clouds(&scratch, clouds);
+            let mut app = live_home_app(&scratch, |_| {});
+            app.update();
+            let camera = the_camera(&mut app);
+
+            for _ in 0..2 {
+                tap(&mut app, KeyCode::F3);
+                assert_eq!(carried(&app, camera), rock_city(), "clouds {clouds}");
+                tap(&mut app, KeyCode::F3);
+                assert_eq!(carried(&app, camera), live_home, "clouds {clouds}");
+            }
+        }
+    }
+
+    #[test]
+    fn f3_changes_the_camera_in_the_frame_it_is_pressed() {
+        let scratch = Scratch::new("graphics-f3-same-frame");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        for expected in [rock_city(), live_home_under_the_sky()] {
+            key(&mut app, KeyCode::F3, ButtonState::Pressed);
+            app.update();
+            assert_eq!(carried(&app, camera), expected);
+            key(&mut app, KeyCode::F3, ButtonState::Released);
+            app.update();
+        }
+    }
+
+    #[test]
+    fn a_sky_hidden_during_the_look_leaves_no_depth_prepass_behind() {
+        let scratch = Scratch::new("graphics-f6-in-the-look");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        tap(&mut app, KeyCode::F3);
+        tap(&mut app, KeyCode::F6);
+        assert_eq!(carried(&app, camera), rock_city());
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(carried(&app, camera), plain());
+        tap(&mut app, KeyCode::F6);
+        assert_eq!(carried(&app, camera), live_home_under_the_sky());
+    }
+
+    #[test]
+    fn the_battle_camera_is_plain_and_home_comes_back_with_its_row() {
+        let scratch = Scratch::new("graphics-f9");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        tap(&mut app, KeyCode::F3);
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Match
+        );
+        let battle = the_camera(&mut app);
+        assert_eq!(carried(&app, battle), plain());
+
+        tap(&mut app, KeyCode::F9);
+        app.update();
+        let home = the_camera(&mut app);
+        assert_eq!(carried(&app, home), rock_city());
+    }
+
+    type Written = Or<(
+        Changed<Msaa>,
+        Changed<Hdr>,
+        Changed<DepthPrepass>,
+        Changed<NormalPrepass>,
+        Changed<Bloom>,
+        Changed<ScreenSpaceAmbientOcclusion>,
+        Changed<Smaa>,
+    )>;
+
+    #[derive(Resource, Default)]
+    struct Writes(usize);
+
+    fn count_writes(cameras: Query<(), (With<Camera3d>, Written)>, mut writes: ResMut<Writes>) {
+        writes.0 += cameras.iter().count();
+    }
+
+    fn watch_the_writes(app: &mut App) {
+        app.init_resource::<Writes>()
+            .add_systems(Last, count_writes);
+    }
+
+    fn assert_quiet_frames(app: &mut App, camera: Entity) {
+        app.world_mut().resource_mut::<Writes>().0 = 0;
+        let row = carried(app, camera);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(carried(app, camera), row);
+        }
+        assert_eq!(app.world().resource::<Writes>().0, 0);
+    }
+
+    #[test]
+    fn a_frame_without_a_change_writes_nothing() {
+        let scratch = Scratch::new("graphics-quiet-rock-city");
+        set_clouds(&scratch, "high");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], watch_the_writes);
+        app.update();
+        app.update();
+        let camera = the_camera(&mut app);
+        assert_quiet_frames(&mut app, camera);
+
+        let scratch = Scratch::new("graphics-quiet-live-home");
+        set_clouds(&scratch, "high");
+        let mut app = live_home_app(&scratch, watch_the_writes);
+        app.update();
+        let camera = the_camera(&mut app);
+        assert_quiet_frames(&mut app, camera);
+
+        tap(&mut app, KeyCode::F3);
+        assert_quiet_frames(&mut app, camera);
+        tap(&mut app, KeyCode::F3);
+        assert_quiet_frames(&mut app, camera);
+    }
+
+    fn owner_app() -> App {
+        let mut app = App::new();
+        add::<SkyAsks>(&mut app);
+        app
+    }
+
+    /// The row left on a Home camera with `extra` once the look came and went.
+    fn row_after_the_look(extra: impl Bundle) -> CameraPlan {
+        let mut app = owner_app();
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), HomeScene, CityLook, extra))
+            .id();
+        app.update();
+        assert_eq!(carried(&app, camera), rock_city());
+
+        app.world_mut().entity_mut(camera).remove::<CityLook>();
+        app.update();
+        carried(&app, camera)
+    }
+
+    #[test]
+    fn the_skys_depth_prepass_survives_the_look_going_away() {
+        let row = row_after_the_look((DepthPrepass, SkyAsks));
+
+        let under_the_sky = Needs {
+            sky_depth: true,
+            weather_pass: false,
+        };
+        assert_eq!(row, plan(View::LiveHome, under_the_sky));
+    }
+
+    #[test]
+    fn the_depth_prepass_goes_with_the_look_when_no_sky_reads_it() {
+        assert_eq!(row_after_the_look(()), plain());
+    }
+
+    #[test]
+    fn a_camera_the_look_never_dressed_keeps_what_others_put_on_it() {
+        let mut app = owner_app();
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), HomeScene, Hdr, DepthPrepass))
+            .id();
+        app.update();
+
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<Hdr>() && entity.contains::<DepthPrepass>());
+    }
+}
