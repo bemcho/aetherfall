@@ -118,6 +118,25 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(result.failures[w.b], "no floor")
 
 
+    def test_an_impact_node_left_without_floor_and_children_is_retired_unless_kept(self):
+        w = World()
+        w.impact[[w.a, w.b]] = True
+        w.floor[w.a] = r.MISSING
+        detour = [cell(2, 1), cell(1, 1), cell(0, 1)]
+        for k in detour:
+            w.impact[k] = True
+            w.floor[k] = 100
+        w.support |= {pair(w.b, detour[0]), pair(detour[0], detour[1]),
+                      pair(detour[1], detour[2]), pair(detour[2], w.root)}
+        result = w.rebuild()
+        self.assertEqual(result.retired, [w.a])
+        self.assertNotIn(w.a, result.streets)
+        self.assertEqual(r.edge_report(result)["failed"], {})
+        kept = r.rebuild(w.old, w.floor, w.impact, w.support, w.stairs, w.covered, w.root,
+                         keep={w.a})
+        self.assertEqual((kept.retired, kept.failures[w.a]), ([], "no floor"))
+
+
 class Checks(unittest.TestCase):
     def test_an_approach_that_does_not_reach_the_hall_fails(self):
         w = World()
@@ -196,7 +215,7 @@ class PrivateWitness(unittest.TestCase):
         files, _ = r.build(inputs)
         report = r.decode(files["report.json"])
         self.assertEqual(report["impact"]["finite_cells"], 37833)
-        self.assertEqual(report["edges"]["legacy"], 8007)
+        self.assertEqual(report["edges"]["legacy"] + report["edges"]["retired"], 8007)
         self.assertEqual(report["bindings"]["total"], 72)
         self.assertEqual(report["walks"]["total"], 42)
         self.assertEqual(len(report["approaches"]), 5)
