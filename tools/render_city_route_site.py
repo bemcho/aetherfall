@@ -1,7 +1,7 @@
 """Headless Blender 4.5 renders of one Rock City route site from the detail tier.
 
     python3 -B tools/render_city_route_site.py CITY --east E --south S --radius R \\
-        --name NAME --out DIR [--ramp GLB] [--azimuth DEG]
+        --name NAME --out DIR [--ramp GLB] [--route JSON] [--azimuth DEG]
 
 CITY is an unpacked release city root, verified through its own SHA256SUMS. The tool imports
 every detail-tier GLB whose placement box touches the square of the given radius around cell
@@ -10,8 +10,11 @@ about 40 m (camera azimuth from north, default 225, the south-west; nothing near
 than the site square is drawn) and NAME-top.png, a north-up top view cut 3 m above the site so
 roofs do not hide the ground. A red post marks the site cell. An
 optional ramp GLB is already in city coordinates and is verified through the SHA256SUMS beside
-it. A missing GLB or a digest mismatch is refused; the distance tier is never read. The plan
-the renders came from is kept as NAME-plan.json.
+it. An optional route overlay (rebuild_city_routes' south-flights-route.json, verified the
+same way) draws a thin post at every route node in the square: green on a south-flights
+binding's chain, yellow elsewhere, magenta in a garden. A missing GLB or route or a digest
+mismatch is refused; the distance tier is never read. The plan the renders came from is kept
+as NAME-plan.json.
 """
 import argparse
 import hashlib
@@ -39,6 +42,8 @@ DISTANCE = 40  # Metres from the site to the oblique camera.
 ELEVATION = 35  # Degrees above the horizon for the oblique camera.
 CUT = 3  # Metres above the site where the top view starts.
 POST = 2.5  # Metres, height of the red site marker, below the top view's cut.
+NODE_POST = (.06, 1.2)  # Metres, radius and height of a route node's post.
+NODE_COLOURS = dict(chain=(.1, .85, .2, 1), garden=(.9, .1, .8, 1), other=(.95, .85, .1, 1))
 SIZE = (1280, 960)
 BLENDER = "blender"
 
@@ -78,7 +83,16 @@ def ramp_entry(ramp):
     return dict(file=str(ramp), sha256=routes.bank.sha(raw))
 
 
-def plan_site(city_path, east, south, radius, ramp=None):
+def route_entry(route, east, south, radius):
+    """A route overlay beside a SHA256SUMS that lists it, with its points in the site square."""
+    require(route.is_file(), f"missing route {route}")
+    raw = routes.release_root(route.parent).read(route.name)
+    points = [p for p in decode(raw)["points"]
+              if abs(p["point"][0]-east) <= radius and abs(p["point"][2]-south) <= radius]
+    return dict(file=str(route), sha256=routes.bank.sha(raw), points=points)
+
+
+def plan_site(city_path, east, south, radius, ramp=None, route=None):
     require(radius > 0, "radius must be positive")
     city = routes.release_root(city_path)
     box = (east-radius, south-radius), (east+radius, south+radius)
@@ -86,7 +100,8 @@ def plan_site(city_path, east, south, radius, ramp=None):
              if routes.touches(p["bounds"], box)]
     return dict(city_sums=city.sums, site=[east, south], radius=radius,
                 up=site_height(city, east, south, radius), parts=parts,
-                ramp=None if ramp is None else ramp_entry(ramp))
+                ramp=None if ramp is None else ramp_entry(ramp),
+                route=None if route is None else route_entry(route, east, south, radius))
 
 
 def run_blender(plan_path, out, name, azimuth):
@@ -110,10 +125,11 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--ramp", type=Path)
+    parser.add_argument("--route", type=Path, help="a south-flights-route.json overlay")
     parser.add_argument("--azimuth", type=float, default=225)
     args = parser.parse_args()
     require(args.out.is_absolute() and args.out.is_dir(), "absolute existing --out folder")
-    plan = plan_site(args.city, args.east, args.south, args.radius, args.ramp)
+    plan = plan_site(args.city, args.east, args.south, args.radius, args.ramp, args.route)
     plan_path = args.out/f"{args.name}-plan.json"
     plan_path.write_text(json.dumps(plan, indent=1, sort_keys=True) + "\n")
     for picture in run_blender(plan_path, args.out, args.name, args.azimuth):
@@ -152,6 +168,19 @@ def site_post(plan):
     bpy.ops.mesh.primitive_cylinder_add(radius=.15, depth=POST,
                                         location=blender_point(east, plan["up"]+POST/2, south))
     bpy.context.object.data.materials.append(material("Site post", (.9, .05, .05, 1)))
+
+
+def route_posts(route):
+    """A thin post standing on every route node, coloured by what the node is."""
+    verified(route)
+    radius, height = NODE_POST
+    looks = {kind: material(f"Route {kind}", colour) for kind, colour in NODE_COLOURS.items()}
+    for node in route["points"]:
+        east, up, south = node["point"]
+        kind = "garden" if node["garden"] else "chain" if node["chain"] else "other"
+        bpy.ops.mesh.primitive_cylinder_add(radius=radius, depth=height, vertices=12,
+                                            location=blender_point(east, up+height/2, south))
+        bpy.context.object.data.materials.append(looks[kind])
 
 
 def scene_look(scene):
@@ -196,6 +225,8 @@ def render_plan(plan_path, out, name, azimuth):
     if plan["ramp"]:
         import_glb(plan["ramp"], [0, 0, 0])
     site_post(plan)
+    if plan["route"]:
+        route_posts(plan["route"])
     scene_look(scene)
     east, south = plan["site"]
     target = blender_point(east, plan["up"], south)
