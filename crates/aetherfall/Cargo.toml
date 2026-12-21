@@ -31,6 +31,9 @@ gt_stream = { workspace = true }
 af_cards = { workspace = true, features = ["testkit"] }
 af_home = { workspace = true, features = ["testkit"] }
 gt_anim = { workspace = true }
+# The offline check of the city flow shader (home/art/water.rs), as gt_terrain's ground shader test.
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+wesl = "0.6.0"
 
 [features]
 dev = ["bevy/dynamic_linking", "bevy/file_watcher"]

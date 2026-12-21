@@ -119,12 +119,14 @@ dependencies = [
  "gt_splash",
  "gt_stream",
  "gt_synth",
+ "naga",
  "ron",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
  "ureq",
+ "wesl",
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ use super::{
 use crate::{
     camera::{CameraBounds, FocusAlt},
     home::{
+        art::water::{CityFlow, FlowMaterial, FlowWater},
         driver::{HomeGame, HomeSpeed, build_home},
         ground::StreetGrid,
         hud::fly_to,
@@ -1030,7 +1031,6 @@ fn flow_app(scratch: &Scratch, mut city: NewCity) -> App {
 }
 
 fn flow_roots(app: &mut App) -> Vec<(Entity, Transform, Option<AssetPath<'static>>)> {
-    use crate::home::art::water::FlowWater;
     let world = app.world_mut();
     world
         .query_filtered::<(&ChildOf, &Transform, &WorldAssetRoot), With<FlowWater>>()
@@ -1048,10 +1048,7 @@ fn the_installed_city_requests_no_flow_file_and_spawns_no_flow() {
     run(&mut app, 12);
     assert!(city(&app).shows());
     assert_eq!(city(&app).flow_scene(), None);
-    assert!(
-        !app.world()
-            .contains_resource::<crate::home::art::water::CityFlow>()
-    );
+    assert!(!app.world().contains_resource::<CityFlow>());
     assert!(flow_roots(&mut app).is_empty());
     let server = app.world().resource::<AssetServer>();
     for file in [files::FLOW_FILE, files::FLOW_SCENE] {
@@ -1086,8 +1083,153 @@ fn a_release_with_water_spawns_one_flow_under_the_city_root() {
         Some(city_asset(files::FLOW_SCENE)),
     )];
     assert_eq!(flow_roots(&mut app), expected);
-    land(&mut app, 0..PARTS.len());
     run(&mut app, 12);
-    assert!(city(&app).shows());
     assert_eq!(flow_roots(&mut app), expected, "one flow, not one a frame");
+}
+
+/// A checked release with water whose flow is already requested as a scene that has not loaded:
+/// its sheets stand only once the test spawns them, as the scene's instance would.
+fn water_release_app(scratch: &Scratch) -> App {
+    write_city(&scratch.0);
+    let release = fixture_release(&scratch.0, Some(write_flow(&scratch.0, FLOW_BYTES)));
+    let mut app = flow_app(
+        scratch,
+        NewCity::new(Ok(scratch.0.clone())).with_release(release),
+    );
+    let world = app.world_mut();
+    let scene = world
+        .resource::<Assets<bevy::world_serialization::WorldAsset>>()
+        .reserve_handle();
+    let flow = CityFlow::of_scene(scene, &mut world.resource_mut::<Assets<FlowMaterial>>());
+    world.insert_resource(flow);
+    app
+}
+
+/// The flow scene's two sheets under the flow root, with the standard material glTF gives them.
+fn spawn_flow_sheets(app: &mut App) -> [Entity; 2] {
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<Entity, With<FlowWater>>()
+        .single(world)
+        .expect("the flow root stands under the city root");
+    ["RC22 | West", "RC22 | East"].map(|name| {
+        world
+            .spawn((
+                ChildOf(root),
+                Name::new(name),
+                Mesh3d::default(),
+                MeshMaterial3d(Handle::<StandardMaterial>::default()),
+            ))
+            .id()
+    })
+}
+
+#[test]
+fn a_release_with_water_is_shown_only_once_its_flow_is_bound_and_its_shaders_are_quiet() {
+    let scratch = Scratch::new("city-flow-warm");
+    let mut app = water_release_app(&scratch);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 30);
+    assert!(
+        matches!(city(&app).phase, Phase::Warming(_)),
+        "every part is warm, but the water has not come"
+    );
+    assert!(awaited(app.world()), "the cover is held for the water");
+
+    let sheets = spawn_flow_sheets(&mut app);
+    app.update();
+    app.world().resource::<PipelineBacklog>().publish(2);
+    run(&mut app, 10);
+    for sheet in sheets {
+        assert!(
+            app.world()
+                .entity(sheet)
+                .contains::<MeshMaterial3d<FlowMaterial>>()
+        );
+    }
+    assert!(
+        matches!(city(&app).phase, Phase::Warming(_)),
+        "the bound water's shaders compile under the cover, under the same warm-up rules"
+    );
+
+    app.world().resource::<PipelineBacklog>().publish(0);
+    run(&mut app, 6);
+    assert!(
+        city(&app).shows(),
+        "a bound flow and quiet shaders end the warm-up"
+    );
+    assert!(!awaited(app.world()));
+}
+
+#[test]
+fn a_flow_that_cannot_load_fails_the_city_and_names_the_flow_file() {
+    let scratch = Scratch::new("city-flow-unreadable");
+    write_city(&scratch.0);
+    let release = fixture_release(&scratch.0, Some(write_flow(&scratch.0, FLOW_BYTES)));
+    let mut app = flow_app(
+        &scratch,
+        NewCity::new(Ok(scratch.0.clone())).with_release(release),
+    );
+    // Frames so short that the wait limit cannot be what ends the wait. The made-up flow file is
+    // no glTF, and this app has no glTF loader, so the asset server reports the load failed.
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(
+        10,
+    )));
+    land(&mut app, 0..PARTS.len());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(city(&app).phase, Phase::Failed) {
+        assert!(
+            Instant::now() < deadline,
+            "the city still waits, {}, on a flow that cannot load",
+            city(&app).phase.name()
+        );
+        app.update();
+        std::thread::yield_now();
+    }
+    let failure = city(&app).failure.clone().expect("a failed city says why");
+    assert!(
+        failure.contains(&format!(
+            "the city file {} cannot be read",
+            files::FLOW_FILE
+        )),
+        "{failure}"
+    );
+    assert!(
+        city(&app).waited_s < WAIT_LIMIT_S,
+        "the load failure ends the wait, not the time limit"
+    );
+    assert!(awaited(app.world()), "the cover stays over a failed city");
+}
+
+#[test]
+fn a_wrong_flow_digest_fails_the_real_check_and_never_asks_for_the_flow() {
+    let scratch = Scratch::new("city-flow-digest");
+    write_city(&scratch.0);
+    let pin = WaterPin {
+        sha256: leaked(sha256_hex(b"other water")),
+        ..write_flow(&scratch.0, FLOW_BYTES)
+    };
+    let release = fixture_release(&scratch.0, Some(pin));
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(StreamedModels::new(PLENTY))
+        .insert_resource(NewCity::new(Ok(scratch.0.clone())).with_release(release))
+        .add_systems(Update, (begin_checking, finish_checking).chain());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+        assert!(Instant::now() < deadline, "the check did not end");
+        assert_eq!(city(&app).flow_scene(), None, "{}", city(&app).phase.name());
+        app.update();
+        std::thread::yield_now();
+    }
+    assert!(matches!(city(&app).phase, Phase::Failed));
+    let failure = city(&app).failure.as_ref().expect("a failed city says why");
+    assert!(
+        failure.contains(&format!(
+            "the city file {} has a changed checksum",
+            files::FLOW_FILE
+        )),
+        "{failure}"
+    );
+    assert_eq!(city(&app).flow_scene(), None, "failed");
 }
