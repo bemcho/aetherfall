@@ -241,15 +241,15 @@ mod tests {
 
     const GAP_PX: f32 = 4.0;
     const ROOT_M: f32 = 1600.0;
-    const FOCUS: Vec3 = Vec3::new(0.0, 1607.58, 200.0);
+    const FOCUS: Vec3 = Vec3::new(0.0, 1619.95, 200.0);
     const SIZES: [Vec2; 2] = [Vec2::new(1280.0, 720.0), Vec2::new(1920.0, 1080.0)];
 
     /// Name, east, up, south in metres.
     const NAMES: [(&str, f32, f32, f32); 13] = [
-        ("Weigh House", 8.7, 1714.1, -107.6),
+        ("Weigh House", 8.7, 1741.9, -107.6),
         ("The Cradle", 270.8, 1645.0, 73.3),
-        ("Tally Wall", -71.4, 1665.2, 172.2),
-        ("Library", -71.4, 1665.2, 172.2),
+        ("Tally Wall", -62.0, 1636.0, 141.0),
+        ("Library", -62.0, 1716.0, 141.0),
         ("Vault", 202.9, 1646.5, -175.5),
         ("Bench 1 hall", -141.0, 1627.2, 279.2),
         ("Bench 2 hall", -263.4, 1628.8, 234.8),
@@ -258,7 +258,7 @@ mod tests {
         ("Watch Stair", 420.5, 1645.9, -240.4),
         ("Plot 1", -309.0, 1601.6, -270.0),
         ("Plot 2", -309.0, 1601.6, -228.0),
-        ("Ember Shelf", -71.4, 1665.2, 172.2),
+        ("Ember Shelf", -56.0, 1617.0, 144.0),
     ];
 
     #[derive(Clone, Copy, Debug)]

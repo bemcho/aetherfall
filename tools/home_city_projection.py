@@ -7,10 +7,10 @@ Live Home takes its table from the layout, not from data/home/table.ron (whose f
 library_marker and the roof boxes, heights.bin the street height under the focus, and crates/aetherfall/src/camera.rs
 the pitch (PITCH_DEG).
 
-The game's focus altitude is the nearest street's height (ground.rs), 1607.58 m at 0 E, 200 S, not the city root
-1600 m: a focus 7.6 m too low moves a roof point by up to 4 px. The field of view is Bevy's default 45 degrees (no
-camera code sets one). Checked against the chips of verify ce778eca (Tally Wall chip bottom projected at y 310.5,
-drawn at about 308-310), so the model is good to about 3 px, not exact: a pick must lie well inside its target.
+The opening camera focuses on the nearest street (ground.rs). At 0 E, 200 S in release 2c4e6706 the street
+is at 1619.95 m, 19.95 m above the city root. The field of view is Bevy's default 45 degrees. On the earlier
+release, verify ce778eca put the Tally Wall chip bottom at about y 308-310 against a projection of 310.5.
+Allow about 3 px of projection error and pick well inside the target.
 
 Command line: home_city_projection.py ROOT LAYOUT_DIR QUERY [ARGS...], with ROOT the game checkout and LAYOUT_DIR
 the installed city layout. Queries:
