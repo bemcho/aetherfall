@@ -29,6 +29,7 @@ LAST_FRAME = 1300
 HEADING = "frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms,squads,tide_dm,seen"
 WARM_UP = range(220, 300)
 HIDDEN_3 = range(700, 780)
+SHOWN_6 = range(1180, 1260)
 
 
 def gpu_ms(case, frame):
@@ -41,6 +42,12 @@ def gpu_ms(case, frame):
             state, since = name, at
     if case == "short" and frame - since > 26:
         return ""
+    # One slow shown window. The hidden spread decides whether its cost is reliable.
+    if case in ("stable-limit", "stable-over", "unstable"):
+        if frame in HIDDEN_3:
+            return "3.051" if case == "unstable" else "3.050"
+        if frame in SHOWN_6:
+            return "4.010" if case == "stable-over" else "4.000"
     base = 0.002 * frame if case == "common-drift" else 0.0
     if state == "Hidden":
         return f"{base + 3.0 + (0.8 if case == 'noisy' and frame in HIDDEN_3 else 0.0):.3f}"
@@ -180,7 +187,8 @@ class BuildingWalk(unittest.TestCase):
             (tree / fixture).write_bytes((TOOLS.parent / fixture).read_bytes())
             for case in ("good", "load", "distance", "tier", "quit", "order", "extra", "fallback", "blank", "repeat",
                          "stale", "over-budget", "noisy", "no-gpu", "short", "no-frames", "malformed", "unordered",
-                         "no-mark", "water-unchanged", "common-drift", "warmup-outlier", "drift"):
+                         "no-mark", "water-unchanged", "common-drift", "warmup-outlier",
+                         "stable-limit", "stable-over", "unstable", "drift"):
                 if case == "drift":
                     (tree / fixture).write_text("wrong")
                 env = dict(os.environ, PWQ_TREE=tmp, PWQ_OUT=tmp, PWQ_GPU_TARGET="90",
@@ -188,12 +196,13 @@ class BuildingWalk(unittest.TestCase):
                 result = subprocess.run(["bash", TOOLS / "walk_city_buildings.sh"], cwd=tree,
                                         env=env, text=True, capture_output=True)
                 with self.subTest(case=case):
-                    passes = case in ("good", "common-drift", "warmup-outlier")
+                    passes = case in ("good", "common-drift", "warmup-outlier", "stable-limit")
                     self.assertEqual(result.returncode == 0, passes, result.stderr)
                     output = result.stdout + result.stderr
                     verdict = {"good": "PASS", "common-drift": "PASS", "warmup-outlier": "PASS",
                                "over-budget": "FAIL", "noisy": "HOLD", "no-gpu": "HOLD", "short": "HOLD",
-                               "no-frames": "HOLD"}.get(case)
+                               "no-frames": "HOLD", "stable-limit": "PASS", "stable-over": "FAIL",
+                               "unstable": "HOLD"}.get(case)
                     if verdict:
                         self.assertIn(f"Water budget {verdict}:", output)
                     if case in ("good", "warmup-outlier"):
@@ -216,7 +225,11 @@ class BuildingWalk(unittest.TestCase):
                         # Both states drift 4 ms over the run; only each adjacent pair's own difference counts.
                         self.assertRegex(output, r"water costs 0\.\d\d ms of the 1\.00 ms budget")
                         self.assertNotIn("HOLD", output)
-                    if case == "noisy":
+                    if case in ("stable-limit", "stable-over"):
+                        peak = "1.00" if case == "stable-limit" else "1.01"
+                        self.assertIn(f"maximum paired cost {peak} ms", output)
+                        self.assertIn(f"water costs {peak} ms of the 1.00 ms budget", output)
+                    if case in ("noisy", "unstable"):
                         self.assertIn("paired deltas spread", output)
                     if case == "no-frames":
                         self.assertIn("shown 2 has 0 timed frames", output)
