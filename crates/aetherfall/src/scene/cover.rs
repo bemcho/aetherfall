@@ -1301,6 +1301,15 @@ mod tests {
 
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
+        assert_eq!(
+            entities::<Cover>(app.world_mut()).len(),
+            1,
+            "the cover waits for the city, not only for frames"
+        );
+
+        app.insert_resource(home::NewCity::showing());
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
         assert!(entities::<Cover>(app.world_mut()).is_empty());
         assert!(
             app.world()
