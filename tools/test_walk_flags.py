@@ -1,6 +1,8 @@
 """Check the shared picture settings without starting Aetherfall."""
 
 from pathlib import Path
+import os
+import pwd
 import re
 import subprocess
 import unittest
@@ -15,6 +17,30 @@ STILL = [
 
 
 class WalkFlagsTests(unittest.TestCase):
+    def test_isolated_queue_uses_installed_city_without_moving_writable_roots(self):
+        private = "/queue/job/playtest-abcd"
+        tree = f"{private}/tree"
+        env = {"PWQ_TREE": tree, "BEVY_ASSET_ROOT": tree, "HOME": f"{private}/home",
+               "XDG_DATA_HOME": f"{private}/data", "XDG_CONFIG_HOME": f"{private}/config"}
+        home = pwd.getpwuid(os.getuid()).pw_dir
+        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r2/city"
+        for overrides, art, layout in [
+            ({}, city, city),
+            ({"AETHERFALL_CITY_WALK_DIR": "/other art"}, "/other art", city),
+            ({"AETHERFALL_CITY_WALK_LAYOUT_DIR": "/layout"}, city, "/layout"),
+            ({"AETHERFALL_CITY_WALK_DIR": "/art", "AETHERFALL_CITY_WALK_LAYOUT_DIR": "/layout"},
+             "/art", "/layout"),
+        ]:
+            with self.subTest(overrides=overrides):
+                result = subprocess.check_output(
+                    ["bash", "-euc", 'source "$1"; printenv AETHERFALL_CITY_DIR '
+                     'AETHERFALL_CITY_LAYOUT_DIR HOME XDG_DATA_HOME XDG_CONFIG_HOME', "bash", FLAGS],
+                    env=env | overrides, text=True,
+                )
+                self.assertEqual(result.splitlines(), [
+                    art, layout, env["HOME"], env["XDG_DATA_HOME"], env["XDG_CONFIG_HOME"],
+                ])
+
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
