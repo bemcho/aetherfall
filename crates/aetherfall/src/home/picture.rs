@@ -148,8 +148,12 @@ pub(crate) fn picture_prepared(
                 }),
             )
         } else if let Some(handle) = flow {
-            // Report the previously unrecognized material without changing the readiness gate.
-            ("FlowMaterial", handle.0.id().untyped(), None)
+            let material = world.resource::<Assets<FlowMaterial>>().get(&handle.0);
+            (
+                "FlowMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
+            )
         } else {
             ("unknown material on mesh", mesh.0.id().untyped(), None)
         };
