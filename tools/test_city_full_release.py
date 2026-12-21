@@ -16,7 +16,7 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def model(images, extent=1, transform=False):
+def model(images, extent=1, transform=False, triangles=1):
     node = {"mesh": 0}
     if transform:
         node["translation"] = [1, 0, 0]
@@ -27,7 +27,7 @@ def model(images, extent=1, transform=False):
         "images": images,
         "bufferViews": [{"buffer": 0, "byteLength": 4}],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
-        "accessors": [{"min": [0] * 3, "max": [extent] * 3}, {"count": 3}],
+        "accessors": [{"min": [0] * 3, "max": [extent] * 3}, {"count": 3 * triangles}],
     }
     raw = json.dumps(doc).encode()
     raw += b" " * (-len(raw) % 4)
@@ -142,6 +142,114 @@ class FullRelease(unittest.TestCase):
         self.seal()
         with self.assertRaisesRegex(ValueError, reason):
             release.check(self.city)
+
+    def rc09_stage(self):
+        rows = self.register["parts"]
+        rows[-1]["id"] = "island"
+        for tier, extent in (("detail", 1), ("distance", 2)):
+            (self.city / f"modules/{tier}/part-188.glb").unlink()
+            name = f"modules/{tier}/island.glb"
+            record = write(self.city, name, model(self.images, extent))
+            rows[-1][tier] = dict(record, file="../" + name, triangles=1)
+        flow = self.pin(release.FLOW, model([], triangles=134984))
+        self.water["asset"].update(sha256=flow["sha256"], bytes=flow["bytes"], triangles=134984)
+        self.water["sheets"] = {"RC22 | West": {}, "RC22 | East": {}}
+        self.register["placement_sha256"] = self.pin(release.PLACEMENT, {"parts": rows})["sha256"]
+        self.register["water_sha256"] = self.pin(release.WATER, self.water)["sha256"]
+        self.pin(release.CHECKPOINTS, {})
+        self.pin("heights.bin", b"floor")
+        self.pins[release.MAPS] = self.register["maps_sha256"]
+        register = write(self.city, release.RC_REGISTER, self.register)
+        readme = write(self.city, release.RC_README, b"2a")
+        partial = {f.relative_to(self.city).as_posix(): digest(f.read_bytes())
+                   for f in self.city.rglob("*") if f.is_file()}
+        self.assertEqual(len(partial), 427)
+        write(self.city, release.SUMS, release.checksum_bytes(partial))
+        bounds = {row["id"]: {"min": [1]*3, "max": [3]*3} for row in rows}
+        canal = {row["id"]: row["detail"]["sha256"] for row in (rows[0], rows[-1])}
+        self.enterContext(patch.multiple(release, RC09=self.pins, RC_CANAL=canal,
+            RC_REGISTER_PIN=register["sha256"], RC_REGISTER_SIZE=register["bytes"],
+            RC_README_PIN=readme["sha256"], RC_TABLE=digest(b"table"),
+            DISTANCE_BOUNDS=digest(json.dumps(bounds, sort_keys=True).encode())))
+
+    def test_rc09_stage_and_complete(self):
+        self.rc09_stage()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            release.check_rc09(self.city)
+        with self.assertRaisesRegex(ValueError, "stale table"):
+            release.check_rc09(self.city, candidate=b"old")
+        predicted = release.check_rc09(self.city, candidate=b"table")
+        write(self.city, release.TABLE, b"table")
+        with self.assertRaisesRegex(ValueError, "SHA256"):
+            release.check_rc09(self.city)
+        (self.city / release.SUMS).unlink()
+        pins = {f.relative_to(self.city).as_posix(): digest(f.read_bytes())
+                for f in self.city.rglob("*") if f.is_file()}
+        sums = release.checksum_bytes(pins)
+        write(self.city, release.SUMS, sums)
+        self.assertEqual(predicted, release.check_rc09(self.city))
+        write(self.city, release.SUMS, sums + sums.splitlines(keepends=True)[0])
+        with self.assertRaisesRegex(ValueError, "SHA256"):
+            release.check_rc09(self.city)
+
+    def test_rc09_mixed_missing_and_unsafe(self):
+        self.rc09_stage()
+        rows = list(reversed(self.register["parts"]))
+        with self.assertRaisesRegex(ValueError, "mixed register"):
+            release.rc_register(json.dumps(self.register).encode(), rows)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            release.rc_register(b'{"parts":[],"parts":[]}', rows)
+        with self.assertRaises(json.JSONDecodeError):
+            release.rc_register(b'{', rows)
+        write(self.city, release.RC_REGISTER, dict(self.register, parts=rows))
+        with self.assertRaisesRegex(ValueError, "SHA256"):
+            release.check_rc09(self.city, candidate=b"table")
+        path = self.city / "modules/distance/island.glb"
+        path.unlink()
+        with self.assertRaises(KeyError):
+            release.check_rc09(self.city, candidate=b"table")
+        path.symlink_to(self.city / "modules/detail/island.glb")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            release.check_rc09(self.city, candidate=b"table")
+
+    def test_rc09_stale_payloads_and_navigation(self):
+        self.rc09_stage()
+        for key in ("heights.bin", release.FLOW, "modules/maps/map-1.png",
+                    "modules/detail/island.glb", "modules/distance/rc-70-quays.glb"):
+            path = self.city / key
+            original = path.read_bytes()
+            path.write_bytes(b"X" + original[1:])
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "SHA256"):
+                release.check_rc09(self.city, candidate=b"table")
+            path.write_bytes(original)
+        write(self.city, release.CROSSING, {})
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            release.check_rc09(self.city, candidate=b"table")
+
+    def test_rc09_water_exclusions_even_with_updated_metadata_digest(self):
+        self.rc09_stage()
+        for key, value in (("instances", 2), ("collision", True), ("picking", True),
+                           ("navigation", True), ("sheets", {})):
+            self.pin(release.WATER, {**self.water, key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "water|sheets"):
+                release.rc_payloads(release.rc_files(self.city))
+
+    def test_rc09_retired_or_duplicate_pair(self):
+        self.rc09_stage()
+        rows = self.register["parts"]
+        for name in ("rc-11-west-plaza-wall", "flow", rows[0]["id"]):
+            rows[1]["id"] = name
+            self.pin(release.PLACEMENT, {"parts": rows})
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "inventory"):
+                release.rc_payloads(release.rc_files(self.city))
+
+    def test_rc09_model_transform_and_map_escape(self):
+        row = dict(detail=dict(file="part", triangles=1), translation=[0]*3,
+                   bounds={"min": [0]*3, "max": [1]*3})
+        for raw in (model([], transform=True), model([{"uri": "../maps/../bad.png"}]),
+                    model([], extent=2)):
+            with self.assertRaises(ValueError):
+                release.rc_model(raw, row, "detail", set())
 
     def test_complete_distinct_tier_bounds(self):
         self.seal()

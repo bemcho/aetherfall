@@ -288,3 +288,17 @@ class CanalRelease(unittest.TestCase):
         self.run_check("missing, empty or unsafe")
         self.data["water"]["file"] = "../outside.glb"
         self.run_check("unsafe replacement file")
+
+
+class VersionedCanal(unittest.TestCase):
+    def test_explicit_rc09_requires_full_city_and_no_proposal(self):
+        args = ["check", "city", "--version", "2c4e6706"]
+        with patch("sys.stdout", io.StringIO()), patch.object(canal.full, "check_rc09") as check:
+            with patch("sys.argv", args):
+                self.assertEqual(canal.main(), 0)
+                check.assert_called_once_with(Path("city"))
+                check.side_effect = ValueError("incomplete")
+                self.assertEqual(canal.main(), 1)
+            with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
+                self.assertEqual(canal.main(), 1)
+            self.assertEqual(check.call_count, 2)
