@@ -627,10 +627,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
   Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
   while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
-- **The news walk clicks Apply by position:** the Gardens row sits between Clouds and Apply, so
-  Apply moves one 56 px row down to y 312-356 at 1280x720 (centre `640:334`), and Gardens takes
-  its old place at y 256-300. `tools/walk_home_news_europe.sh` still clicks `apply=640:278`,
-  which now hits Gardens; update it with the stage that lands this row on `integration`.
 - **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
   documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
   weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
