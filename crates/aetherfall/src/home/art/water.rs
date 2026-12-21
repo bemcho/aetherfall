@@ -2,16 +2,19 @@
 //!
 //! The release's two sheets hang from the city root at zero translation and wear one
 //! `FlowMaterial`. Its shader moves the surface along the arrival time `1 - V` the export bakes
-//! into the sheets, so the flow follows the canal and the falls without any per-frame mesh work.
-//! The installed 51e4bd78 city declares no water: nothing here loads or spawns for it, and its
-//! static canal part stays as it is. The sheets take no collision and no picking.
+//! into the sheets, so the flow follows the canal and the falls without any per-frame mesh work,
+//! and lights it on Bevy's PBR path. The installed 51e4bd78 city declares no water: nothing here
+//! loads or spawns for it, and its static canal part stays as it is. The sheets take no collision
+//! and no picking. A city with water is not shown before its sheets wear the flow material
+//! (`FlowReadings`), and a flow that cannot load fails the city.
 //!
 //! The values come from the release's `water/water.json` contract.
 
 use std::time::Duration;
 
 use bevy::{
-    asset::AssetApp,
+    asset::{AssetApp, LoadState, RecursiveDependencyLoadState},
+    ecs::system::SystemParam,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
@@ -21,13 +24,9 @@ use bevy::{
 use gt_settings::{ReduceMotion, settings_closed};
 
 use super::city::{CityRoot, NewCity};
-use crate::{
-    AetherfallPlugin, AppState,
-    home::{TableLight, light::daylight_fraction},
-    pause::pause_closed,
-};
+use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 
-const SHADER_PATH: &str = "shaders/city_flow.wgsl";
+const SHADER_PATH: &str = "shaders/city_flow.wesl";
 
 /// `phase_s = (1 - V) - elapsed_seconds * speed_factor`: the contract's speed factors.
 const MAIN_SPEED: f32 = 1.0;
@@ -41,6 +40,11 @@ const LACE: Vec4 = Vec4::new(1.02, 1.88, MAIN_SPEED, 0.7);
 const SILK: Vec4 = Vec4::new(2.3, 0.74, MAIN_SPEED, 0.19);
 const CURL: Vec4 = Vec4::new(0.28, 0.53, MAIN_SPEED, 0.43);
 const BUBBLES: Vec4 = Vec4::new(4.1, 14.2, BUBBLES_SPEED, 0.23);
+const LAYERS: [Vec4; 6] = [STREAM, CHOP, LACE, SILK, CURL, BUBBLES];
+
+/// Noise cells along the stream after which every layer's noise repeats (`NOISE_PERIOD` in the
+/// shader), so a layer offset wrapped to it moves the pattern without a seam.
+const NOISE_PERIOD_CELLS: u32 = 256;
 
 /// The contract's surface: clear water at the low roughness, foam at the high one.
 const ROUGHNESS_CLEAR: f32 = 0.112;
@@ -51,7 +55,7 @@ const METALLIC: f32 = 0.13;
 const TRANSMISSION: f32 = 0.23;
 const NORMAL_STRENGTH: f32 = 0.67;
 const WATER_IOR: f32 = 1.333;
-/// Deep canal water, the base colour under the shader's own body colour.
+/// Deep canal water. The shader replaces it with its own body and foam colour.
 const DEEP_WATER: Color = Color::srgb(0.05, 0.16, 0.18);
 
 /// The city's flowing water material: Bevy's standard surface values with the flow on top.
@@ -63,21 +67,20 @@ pub(in crate::home) struct FlowExtension {
     flow: FlowUniform,
 }
 
-/// What `city_flow.wgsl` reads, in its field order.
+/// What `city_flow.wesl` reads, in its field order. The base `StandardMaterial` carries the
+/// metallic, the coat and its roughness.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType, Reflect)]
 struct FlowUniform {
-    /// Seconds of flow so far. Held while Reduce Motion is on.
-    elapsed_s: f32,
-    /// Night (`NIGHT_PM / DAY_PM`) to full daylight (1), as the Table's light says.
-    daylight: f32,
     roughness_clear: f32,
     roughness_foam: f32,
-    metallic: f32,
-    coat: f32,
     transmission: f32,
     normal_strength: f32,
     /// Stream, chop, lace, silk, curl and bubbles.
     noise: [Vec4; 6],
+    /// Each layer's downstream offset in noise cells, wrapped to `NOISE_PERIOD_CELLS`: stream,
+    /// chop, lace and silk in the first, curl and bubbles in the second. Held while Reduce Motion
+    /// is on.
+    offsets: [Vec4; 2],
 }
 
 impl MaterialExtension for FlowExtension {
@@ -103,6 +106,74 @@ pub(super) struct CityFlow {
 #[derive(Component)]
 pub(super) struct FlowWater;
 
+/// How far the water of a release that declares it has come, for the city's warm-up.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum FlowProgress {
+    /// The release has no water to wait for.
+    NoWater,
+    /// The scene is loading, or its sheets do not wear the flow material yet.
+    Loading,
+    /// Every sheet wears the flow material, so its pipeline goes through the shader backlog.
+    Bound,
+    /// The scene cannot load, for this reason.
+    Failed(String),
+}
+
+impl FlowProgress {
+    /// Nothing about the water keeps the city from showing.
+    pub(super) fn settled(&self) -> bool {
+        matches!(self, Self::NoWater | Self::Bound)
+    }
+}
+
+/// What the city's warm-up reads of the water. Every resource is optional, as headless fixtures
+/// without an asset server or the flow plugin still run the city's streaming.
+#[derive(SystemParam)]
+pub(super) struct FlowReadings<'w, 's> {
+    flow: Option<Res<'w, CityFlow>>,
+    server: Option<Res<'w, AssetServer>>,
+    roots: Query<'w, 's, Entity, With<FlowWater>>,
+    children: Query<'w, 's, &'static Children>,
+    sheets: Query<'w, 's, Has<MeshMaterial3d<FlowMaterial>>, With<Mesh3d>>,
+}
+
+impl FlowReadings<'_, '_> {
+    /// The water of a release that declares it. Until it is requested, it is still loading.
+    pub(super) fn progress(&self) -> FlowProgress {
+        let Some(flow) = &self.flow else {
+            return FlowProgress::Loading;
+        };
+        if let Some(reason) = self.load_failure(&flow.scene) {
+            FlowProgress::Failed(reason)
+        } else if self.sheets_bound() {
+            FlowProgress::Bound
+        } else {
+            FlowProgress::Loading
+        }
+    }
+
+    fn load_failure(&self, scene: &Handle<WorldAsset>) -> Option<String> {
+        let (load, _, recursive) = self.server.as_ref()?.get_load_states(scene.id())?;
+        match (load, recursive) {
+            (LoadState::Failed(error), _) | (_, RecursiveDependencyLoadState::Failed(error)) => {
+                Some(error.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// The scene's instance stands, it has sheets, and each wears the flow material.
+    fn sheets_bound(&self) -> bool {
+        let mut bound = self
+            .roots
+            .iter()
+            .flat_map(|root| self.children.iter_descendants(root))
+            .filter_map(|entity| self.sheets.get(entity).ok())
+            .peekable();
+        bound.peek().is_some() && bound.all(|sheet| sheet)
+    }
+}
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_flow(app: &mut App) {
         if app.is_plugin_added::<PbrPlugin>() {
@@ -114,7 +185,7 @@ impl AetherfallPlugin {
             Update,
             (
                 request_flow.run_if(flow_wanted),
-                (spawn_flow, bind_flow_sheets, sync_flow_daylight)
+                (spawn_flow, bind_flow_sheets)
                     .chain()
                     .run_if(resource_exists::<CityFlow>),
             )
@@ -147,17 +218,40 @@ fn flow_material() -> FlowMaterial {
         },
         extension: FlowExtension {
             flow: FlowUniform {
-                elapsed_s: 0.0,
-                daylight: 1.0,
                 roughness_clear: ROUGHNESS_CLEAR,
                 roughness_foam: ROUGHNESS_FOAM,
-                metallic: METALLIC,
-                coat: COAT,
                 transmission: TRANSMISSION,
                 normal_strength: NORMAL_STRENGTH,
-                noise: [STREAM, CHOP, LACE, SILK, CURL, BUBBLES],
+                noise: LAYERS,
+                offsets: layer_offsets(Duration::ZERO),
             },
         },
+    }
+}
+
+/// Each layer's downstream offset after `elapsed` of flow, in noise cells, wrapped to the noise
+/// period: the shader's `phase_s * stretch * scale` term, which never grows.
+fn layer_offsets(elapsed: Duration) -> [Vec4; 2] {
+    let seconds = elapsed.as_secs_f64();
+    let [stream, chop, lace, silk, curl, bubbles] =
+        LAYERS.map(|layer| wrapped_offset(layer, seconds));
+    [
+        Vec4::new(stream, chop, lace, silk),
+        Vec4::new(curl, bubbles, 0.0, 0.0),
+    ]
+}
+
+/// `seconds * speed * stretch * scale` cells, wrapped to `[0, NOISE_PERIOD_CELLS)` in double
+/// precision before the shader's single precision sees it.
+fn wrapped_offset(layer: Vec4, seconds: f64) -> f32 {
+    let period = f64::from(NOISE_PERIOD_CELLS);
+    let cells_per_second = f64::from(layer.x) * f64::from(layer.y) * f64::from(layer.z);
+    let wrapped = (seconds * cells_per_second).rem_euclid(period) as f32;
+    // Rounding to single precision can land on the period itself, which is the start again.
+    if wrapped < NOISE_PERIOD_CELLS as f32 {
+        wrapped
+    } else {
+        0.0
     }
 }
 
@@ -222,8 +316,9 @@ fn bind_flow_sheets(
     }
 }
 
-/// The flow time accumulates frame steps as a `Duration`, so a step stays exact after hours.
-/// It holds while Reduce Motion is on and resumes from the held time.
+/// The flow time accumulates frame steps as a `Duration`, so a step stays exact after hours, and
+/// the shader gets it only as wrapped layer offsets. It holds while Reduce Motion is on and
+/// resumes from the held time.
 fn advance_flow_clock(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
@@ -236,23 +331,7 @@ fn advance_flow_clock(
     }
     flow.elapsed += delta;
     if let Some(mut material) = materials.get_mut(&flow.material) {
-        material.extension.flow.elapsed_s = flow.elapsed.as_secs_f64() as f32;
-    }
-}
-
-fn sync_flow_daylight(
-    light: Option<Res<TableLight>>,
-    flow: Res<CityFlow>,
-    mut materials: ResMut<Assets<FlowMaterial>>,
-) {
-    let Some(light) = light else { return };
-    let daylight = daylight_fraction(light.daylight_pm);
-    // Read first: `get_mut` alone marks the material changed and prepares it again.
-    let stale = materials
-        .get(&flow.material)
-        .is_some_and(|material| material.extension.flow.daylight != daylight);
-    if stale && let Some(mut material) = materials.get_mut(&flow.material) {
-        material.extension.flow.daylight = daylight;
+        material.extension.flow.offsets = layer_offsets(flow.elapsed);
     }
 }
 
