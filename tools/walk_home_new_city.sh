@@ -36,15 +36,24 @@ digest=43696610d6c33818
 # so a skipped, repeated or incorrect stop cannot be hidden by a later match.
 steps=''
 expected=()
+# Wait for a game line. Home events also join the ordered list check_run compares.
+wait_for() {
+    steps+=" waitlog:(?:^|:\s)${1// /\\s}\$:60"
+}
+
 expect_event() {
     expected+=("$1")
-    steps+=" waitlog:(?:^|:\s)${1// /\\s}\$:60"
+    wait_for "$1"
 }
 
 expect_event "Home view: live Home at tick 1800 hash $digest"
 expect_event 'Home: new city ready'
 steps+=' at:640:360 sleep:1 shot:opening key:F1:0.2'
 expect_event 'Home windows: Hidden'
+# Live name chips take clicks (the label fan, 2026-12-21): L takes them away while the walk clicks
+# roofs, so a chip fanned over a roof cannot take the click meant for the roof.
+steps+=' key:L:0.2'
+wait_for 'City names: Hidden'
 # Projected roof pixels at the zoom-out stop, then the step 6b centre in metres.
 # The next projection starts at the preceding arrival, with Tree Wall last.
 while read -r place px py x y; do
@@ -81,6 +90,38 @@ expect_event 'Home arrived north_row x=175 y=-235 distance=40'
 steps+=' sleep:1 shot:north-row key:KP_Subtract:0.2'
 expect_event 'Home arrived compass_vault x=205 y=-132 distance=40'
 steps+=' sleep:1 shot:compass-vault'
+
+# The label fan at five poses (design 2026-12-21-city-label-fan). A pick on the Tally Wall's roof
+# from the Compass Vault stop brings the focus back next to the opening's
+# (tools/test_city_label_distribution.py projects the pixel), and six notches out from the 300 m
+# arrival stand about 1,060 m off, zoomed while the windows are hidden: a shown window takes the
+# wheel. A click on the sky (60:400, no place under it at that pose) clears the selection, so
+# the picked place's window does not come back in full and leave the names no room. F1 shows
+# the windows and with them the tree wall board the tree_wall stop opened, over most of the
+# Table; a click on its Close (280:146 at 1280x720) shuts it while L still hides the names. L
+# then shows them, and check_label_fan judges the fan from that line on: if the Close missed,
+# the names under the board find no spot and it fails on hidden= (verify 75b41704 logged
+# hidden=6 at this pose). The windows stay for all five poses: F1 hides the Table names with
+# them, and the names must keep off every window. 640:360 and 900:420 stand clear of the
+# windows, so the wheel and the right-drags reach the camera. The right-drags turn 0.004 rad a
+# pixel (gt_camera), so three of 280 px pass the 86 degree limit (labels-topdown) and three back
+# pass the 12 degree one (labels-low); 200 px down then stands at about 58 degrees for
+# labels-222m (seven notches in: about 245 m) and labels-2400m.
+steps+=' at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2'
+expect_event 'Home picked tally_wall'
+expect_event 'Home fly to tally_wall'
+expect_event 'Home arrived tally_wall x=-71 y=172 distance=300'
+steps+=' at:640:360 scroll:-6 sleep:1 at:60:400 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:F1:0.2'
+expect_event 'Home windows: Shown'
+steps+=' at:280:146 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:L:0.2'
+wait_for 'City names: Shown'
+steps+=' sleep:1 shot:labels-opening'
+steps+=' at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3'
+steps+=' sleep:1 shot:labels-topdown'
+steps+=' at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3'
+steps+=' sleep:1 shot:labels-low'
+steps+=' at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m'
+steps+=' scroll:-36 sleep:1 shot:labels-2400m'
 
 # The walker gives each run private XDG roots, sends F12 and waits for clean
 # shutdown. Keep saves and their sibling slots separate from walker artifacts.
@@ -122,6 +163,12 @@ visit() {
         cmp "$out/before" "$out/after" || fail "Changed scratch tree in $out"
     fi
     check_run "$out" "$kind" "$save" "$digest" "${expected[@]}"
+    if [[ $kind == live ]]; then
+        # Districts in view, the place names, the Library and the nine names on the Tally Wall.
+        python3 -B "$(dirname "$0")/check_label_fan.py" "$out/game.log" --expect-shown 20 \
+            --after 'City names: Shown' ||
+            fail "The label fan failed its own count in $out"
+    fi
 }
 
 snapshot() {
@@ -198,7 +245,8 @@ print(f"Loaded and live Home at tick 1800 hash {digest}")
 after = (new / ".capture-start").stat().st_mtime_ns
 pictures = set()
 for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e",
-             "north-row", "compass-vault"):
+             "north-row", "compass-vault", "labels-opening", "labels-topdown", "labels-low",
+             "labels-222m", "labels-2400m"):
     path = new / f"{new.name.removeprefix('walk-')}-{shot}.png"
     after = fresh(path, after)
     with Image.open(path, formats=("PNG",)) as image:
@@ -211,9 +259,11 @@ for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e",
         if rgb.getcolors(1) or pixels in pictures:
             sys.exit(f"Blank or repeated picture at {path}")
         pictures.add(pixels)
-print(f"Manual review required in {new}. Check framing and missing art in all seven shots, "
+print(f"Manual review required in {new}. Check framing and missing art in all twelve shots "
+      "(L hides the names from terrace-ne to compass-vault), "
       "roof clipping at both terraces, clear street sightlines at NE and E, "
-      "and building visibility at North Row and Compass Vault (40 m).")
+      "building visibility at North Row and Compass Vault (40 m), and in the five labels-* "
+      "shots that every name points at its own building, clear of the windows and of each other.")
 PY
 
 }

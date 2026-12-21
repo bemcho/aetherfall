@@ -184,7 +184,7 @@ pub(crate) fn add_input(app: &mut App) {
                     (
                         select_on_click
                             .run_if(input_just_pressed(MouseButton::Left))
-                            .run_if(pointer_off_ui),
+                            .run_if(pointer_reaches_scene),
                         finish_left_gesture,
                     )
                         .chain()
@@ -275,7 +275,13 @@ fn project_squads(
     projected.0.sort_unstable_by_key(|s| s.squad);
 }
 
-pub(crate) fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
+/// UI that keeps the mouse from the scene. A name standing on the Table (a `WorldAnchor` label)
+/// takes its own click but lets the camera's wheel and drags through to the scene.
+pub(crate) type SceneCovers<'w, 's> =
+    Query<'w, 's, (), (With<Node>, Without<crate::widgets::WorldAnchor>)>;
+
+/// Whether the mouse is off every UI node that covers the scene.
+pub(crate) fn pointer_reaches_scene(hover: Option<Res<HoverMap>>, nodes: SceneCovers) -> bool {
     hover
         .as_deref()
         .and_then(|map| map.get(&PointerId::Mouse))
@@ -751,7 +757,7 @@ fn order_on_click(
     mut mode: ResMut<OrderMode>,
     picker: SquadPicker,
     mut game: ResMut<Match>,
-    (hover, nodes): (Option<Res<HoverMap>>, Query<(), With<Node>>),
+    (hover, nodes): (Option<Res<HoverMap>>, SceneCovers),
 ) {
     if selection.0.is_empty() || (mouse.right_order && *mode == OrderMode::AttackMove) {
         mode.set_if_neq(OrderMode::Normal);
@@ -767,7 +773,7 @@ fn order_on_click(
     } else {
         return;
     };
-    if !pointer_off_ui(hover, nodes) {
+    if !pointer_reaches_scene(hover, nodes) {
         return;
     }
     let order_mode = *mode;

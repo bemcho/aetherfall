@@ -45,11 +45,7 @@ impl HomeSelection {
         }
 
         if is_click(press, release) {
-            self.place = ray_at(release).and_then(|ray| solids.place_under(ray));
-            self.benches.clear();
-            if let Some(Place::BenchHall(bench)) = self.place {
-                self.benches.push(bench);
-            }
+            self.select(ray_at(release).and_then(|ray| solids.place_under(ray)));
             return;
         }
 
@@ -62,6 +58,15 @@ impl HomeSelection {
         if let Some(benches) = benches_in_box(solids.layout, corners_at) {
             self.place = None;
             self.benches = benches;
+        }
+    }
+
+    /// Selects one place, and its Bench when the place is a hall. `None` clears the selection.
+    pub fn select(&mut self, place: Option<Place>) {
+        self.place = place;
+        self.benches.clear();
+        if let Some(Place::BenchHall(bench)) = place {
+            self.benches.push(bench);
         }
     }
 

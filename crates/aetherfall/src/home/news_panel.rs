@@ -27,7 +27,8 @@ use crate::{
         FOCUS_RING_PX, ROW_ACTION_GAP_PX, SECTION_GAP_PX, TITLE_TEXT_GAP_PX, UiTheme,
     },
     widgets::{
-        self, BadgeFill, Draggable, PANEL_MARGIN_PX, TextStyle, WindowHeader, badge, styled_text,
+        self, BadgeFill, Draggable, KeepLabelsOff, PANEL_MARGIN_PX, TextStyle, WindowHeader, badge,
+        styled_text,
     },
 };
 
@@ -600,6 +601,7 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: 
     commands
         .spawn((
             NewsSlot,
+            KeepLabelsOff,
             HomeScene,
             GlobalZIndex(NEWS_LAYER),
             widgets::panel_at(Node {

@@ -45,10 +45,6 @@ impl Bounds {
     pub(super) fn top(self) -> f32 {
         self.max[1]
     }
-
-    pub(super) fn south_face(self) -> f32 {
-        self.max[2]
-    }
 }
 
 /// One part of the city, checked against the register.

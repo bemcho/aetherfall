@@ -133,7 +133,9 @@ struct BenchBar;
 #[derive(Component)]
 pub(super) struct AlertsBar;
 
+/// Drawn over the Table's names, so they keep off it.
 #[derive(Component)]
+#[require(widgets::KeepLabelsOff)]
 pub(super) struct Notification;
 
 #[derive(Component)]
@@ -955,6 +957,13 @@ mod tests {
 
     fn as_meters(look: LookAt) -> [f32; 3] {
         [look.x_m, look.y_m, look.distance_m]
+    }
+
+    #[test]
+    fn the_notification_keeps_the_table_names_off() {
+        let mut world = World::new();
+        let chip = world.spawn(Notification).id();
+        assert!(world.get::<widgets::KeepLabelsOff>(chip).is_some());
     }
 
     #[test]

@@ -1,23 +1,21 @@
-//! The place names over the new Rock City (step 2c of the Rock City plan). Read-only: a name takes
-//! no click and starts no flight (those are plan step 7a). L shows and hides them (owner decision
-//! 2026-12-18: "yes and some toggle key").
+//! The place names over the new Rock City (step 2c of the Rock City plan). L shows and hides them
+//! (owner decision 2026-12-18: "yes and some toggle key").
 //!
-//! Where each name stands is data (`data/home/city_names.ron`): a module of the city, or a free
-//! court, and a clearance above its top. The tops come from `bounds.max` of each module in the
+//! Each name points at one spot of its building, from `data/home/city_names.ron`: the middle of a
+//! module's roof, or the middle of a free court. The roofs come from `bounds` of each module in the
 //! city's `threshold/placement.json`, which the city's own check has read into `NewCity`; this
 //! module reads no file. The points are worked out once, when the names first stand. A row whose
 //! module the city does not have is one clear message in the log, and no name stands.
 //!
-//! A name stands where `project_anchors` can place it at the 970 m opening view of the Rock City
-//! view (1280x720), and at F3's: clear of the key hint, the news chip and the other names. The old
-//! base's labels take no label space meanwhile (`hide.rs` takes their anchors away). The clearances
-//! in the data file were worked out against that frame, see its header.
+//! Both previews spawn read-only names. Live Home keeps its interactive labels, the Library button
+//! among them, and moves only their anchors onto the same points. Every one of these is `Fanned`:
+//! `label_fan.rs` keeps the chips off each other and off the HUD windows, with a line to the point.
+//! L and F3 stash the live anchors in `hide.rs` and restore the same points.
 //!
-//! The names exist only in a visible preview with the choice `Shown`. Hiding them
-//! takes their entities away and showing them spawns the labels anew, so there is nothing to hide
-//! after the Table labels' `project_anchors` set their visibility, no flash, and a hidden name
-//! takes no label space from the others. A new label stays hidden until its first layout. The choice
-//! lives in a resource shared with the interactive Live labels across F3 and the F9 trip.
+//! The preview names exist only in a visible preview with the choice `Shown`. Hiding them takes
+//! their entities away and showing them spawns the labels anew, so a hidden name takes no label
+//! space from the others. A new label stays hidden until its first layout. The choice lives in a
+//! resource shared with the interactive live labels across F3 and the F9 trip.
 
 use std::fmt;
 
@@ -28,10 +26,16 @@ use serde::Deserialize;
 use super::{NewCity, shows};
 use crate::{
     AppState,
-    home::{HomeMode, HomeScene, driver::HomeLook, scene::label_at},
+    home::{
+        HomeMode, HomeScene,
+        driver::HomeLook,
+        library::LibraryMarker,
+        scene::{PlaceLabel, label_at},
+    },
     pause::pause_closed,
     scene::TIDEWARDEN_PYLON,
     ui_theme::UiTheme,
+    widgets::{Fanned, WorldAnchor},
 };
 
 const NAMES_RON: &str = include_str!("../../../../../../data/home/city_names.ron");
@@ -60,7 +64,6 @@ struct CityName;
 /// The rows of `city_names.ron`.
 #[derive(Resource, Deserialize)]
 struct NameRows {
-    default_clearance_m: f32,
     names: Vec<NameRow>,
 }
 
@@ -69,16 +72,13 @@ struct NameRow {
     /// The key of the words in `text.ron`.
     text: String,
     anchor: Anchor,
-    clearance_m: Option<f32>,
 }
 
 #[derive(Deserialize)]
 enum Anchor {
-    /// Over the middle of the module's top.
-    Top(String),
-    /// Over the middle of the module's south face, at the height of its top plus the clearance.
-    SouthFace(String),
-    /// Over a free court, `ground_m` above the city root.
+    /// The middle of the module's roof.
+    Roof(String),
+    /// The middle of a free court, `ground_m` above the city root.
     Court {
         east: f32,
         south: f32,
@@ -97,45 +97,33 @@ impl NameRows {
     fn place(&self, city: &NewCity, root_m: f32) -> Result<Vec<NamePlace>, MissingModule> {
         self.names
             .iter()
-            .map(|row| self.place_row(row, city, root_m))
+            .map(|row| row.place(city, root_m))
             .collect()
     }
+}
 
-    fn place_row(
-        &self,
-        row: &NameRow,
-        city: &NewCity,
-        root_m: f32,
-    ) -> Result<NamePlace, MissingModule> {
-        let clearance_m = row.clearance_m.unwrap_or(self.default_clearance_m);
-        let up = |top_m: f32| root_m + top_m + clearance_m;
-        let module = |id: &str| {
-            city.bounds_of(id).ok_or_else(|| MissingModule {
-                module: id.to_owned(),
-                text: row.text.clone(),
-            })
-        };
-        let point = match &row.anchor {
-            Anchor::Top(id) => {
-                let module = module(id)?;
+impl NameRow {
+    fn place(&self, city: &NewCity, root_m: f32) -> Result<NamePlace, MissingModule> {
+        let point = match &self.anchor {
+            Anchor::Roof(id) => {
+                let module = city.bounds_of(id).ok_or_else(|| MissingModule {
+                    module: id.to_owned(),
+                    text: self.text.clone(),
+                })?;
                 Vec3::new(
                     module.middle_east(),
-                    up(module.top()),
+                    root_m + module.top(),
                     module.middle_south(),
                 )
-            }
-            Anchor::SouthFace(id) => {
-                let module = module(id)?;
-                Vec3::new(module.middle_east(), up(module.top()), module.south_face())
             }
             Anchor::Court {
                 east,
                 south,
                 ground_m,
-            } => Vec3::new(*east, up(*ground_m), *south),
+            } => Vec3::new(*east, root_m + ground_m, *south),
         };
         Ok(NamePlace {
-            text: row.text.clone(),
+            text: self.text.clone(),
             point,
         })
     }
@@ -206,6 +194,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             Update,
             (
+                anchor_live_names
+                    .run_if(shows)
+                    .run_if(resource_equals(HomeMode::Live)),
                 stand_names
                     .run_if(names_wanted)
                     .run_if(not(any_with_component::<CityName>)),
@@ -218,7 +209,39 @@ pub(super) fn add(app: &mut App) {
         );
 }
 
-/// Live Home keeps its interactive labels. Both previews use the authored clearances.
+type LiveNames<'w, 's> = Query<
+    'w,
+    's,
+    (Option<&'static PlaceLabel>, &'static mut WorldAnchor),
+    Or<(With<PlaceLabel>, With<LibraryMarker>)>,
+>;
+
+/// Points live Home's place labels and the Library button at the same spots as the preview names,
+/// without spawning chips of their own. A place without a row keeps its Table point.
+fn anchor_live_names(
+    rows: Res<NameRows>,
+    city: Res<NewCity>,
+    look: Res<HomeLook>,
+    mut labels: LiveNames,
+) {
+    for (label, mut anchor) in &mut labels {
+        if !anchor.is_added() && !city.is_changed() && !look.is_changed() {
+            continue;
+        }
+        let key = label.map_or_else(
+            || "library.title".to_owned(),
+            |label| format!("places.{}", label.0.key()),
+        );
+        let Some(row) = rows.names.iter().find(|row| row.text == key) else {
+            continue;
+        };
+        if let Ok(name) = row.place(&city, look.table.root_height_m()) {
+            anchor.0 = name.point;
+        }
+    }
+}
+
+/// Live Home keeps its interactive labels; the previews spawn the names.
 fn names_wanted(
     choice: Res<NameLabels>,
     city: Option<Res<NewCity>>,
@@ -252,6 +275,7 @@ fn stand_names(
         commands.spawn((
             CityName,
             HomeScene,
+            Fanned,
             label_at(
                 place.point,
                 &theme,
@@ -296,11 +320,13 @@ mod tests {
         scene::HomeCover,
         tests::{Scratch, launch_app_with, tap},
         ui_feedback::Interactive,
-        widgets::{WorldAnchor, WorldAnchorExclusion},
+        widgets::{LeaderDot, LeaderLine, WorldAnchorExclusion},
     };
 
     const ROOT_M: f32 = 1_600.0;
     const THIRTEEN: usize = 13;
+    /// Three of the thirteen names share the Tally Wall's roof.
+    const POINTS: usize = 11;
 
     /// The modules the shipped rows stand over, in the order of the made-up city.
     const MODULES: [&str; 9] = [
@@ -361,28 +387,25 @@ mod tests {
             .point
     }
 
-    fn over_the_top_of(module: &str, clearance_m: f32) -> Vec3 {
+    fn middle_of_the_roof_of(module: &str) -> Vec3 {
         let module = made_up_module(module);
         Vec3::new(
             module.middle_east(),
-            ROOT_M + module.top() + clearance_m,
+            ROOT_M + module.top(),
             module.middle_south(),
         )
     }
 
-    /// The clearance of the row of `text`: its own, or the default.
-    fn clearance_of(rows: &NameRows, text: &str) -> f32 {
-        let row = rows.names.iter().find(|row| row.text == text).unwrap();
-        row.clearance_m.unwrap_or(rows.default_clearance_m)
-    }
-
     #[test]
-    fn each_name_stands_over_the_top_of_its_building_plus_its_clearance() {
+    fn each_name_stands_on_the_middle_of_its_own_roof() {
         let places = places_over_the_made_up_city();
-        let rows = NameRows::builtin();
         for (text, module) in [
+            ("places.weigh_house", "weigh-house"),
             ("places.cradle", "south-works"),
             ("places.tally_wall", "rc-11-west-plaza-wall"),
+            ("library.title", "rc-11-west-plaza-wall"),
+            ("nine_falls.8", "rc-11-west-plaza-wall"),
+            ("places.vault", "rc-10-compass-vault"),
             ("places.bench_hall_1", "rc-39-southwest-house"),
             ("places.bench_hall_2", "rc-33-west-long-hall"),
             ("places.tree_wall", "garden-15-copper-conservatory"),
@@ -391,7 +414,7 @@ mod tests {
         ] {
             assert_eq!(
                 point_of(&places, text),
-                over_the_top_of(module, clearance_of(&rows, text)),
+                middle_of_the_roof_of(module),
                 "{text} over {module}: without the placement's bounds and the root height it \
                  would stand at the old base's height"
             );
@@ -399,72 +422,16 @@ mod tests {
     }
 
     #[test]
-    fn the_weigh_house_and_the_vault_stand_on_the_south_face_of_their_own_building() {
+    fn each_plot_name_stands_on_the_middle_of_its_court() {
         let places = places_over_the_made_up_city();
-        let rows = NameRows::builtin();
-        for (text, module, why) in [
-            (
-                "places.weigh_house",
-                "weigh-house",
-                "the armillary's top is under the news chip at the opening view",
-            ),
-            (
-                "places.vault",
-                "rc-10-compass-vault",
-                "over its roof the name stands under the news chip with a digest",
-            ),
-        ] {
-            let building = made_up_module(module);
+        // The courts of tools/test_city_plot_rows.py, 56 x 40 m at east -337 to -281.
+        for (text, south) in [("places.plot_1", -270.0), ("places.plot_2", -228.0)] {
             assert_eq!(
                 point_of(&places, text),
-                Vec3::new(
-                    building.middle_east(),
-                    ROOT_M + building.top() + clearance_of(&rows, text),
-                    building.south_face()
-                ),
-                "{text}: {why}"
-            );
-        }
-    }
-
-    #[test]
-    fn plot_1_stands_west_and_plot_2_east_of_its_court_above_the_root() {
-        let places = places_over_the_made_up_city();
-        // No clearance: the default 10 m would lift each name off the court's rows it stands level with.
-        for (text, east, south) in [
-            ("places.plot_1", -366.0, -254.0),
-            ("places.plot_2", -252.0, -198.0),
-        ] {
-            assert_eq!(
-                point_of(&places, text),
-                Vec3::new(east, ROOT_M + 1.6, south),
+                Vec3::new(-309.0, ROOT_M + 1.6, south),
                 "{text}"
             );
         }
-    }
-
-    #[test]
-    fn the_library_stands_above_the_tally_wall_and_ember_shelf_on_its_south_face_below() {
-        let places = places_over_the_made_up_city();
-        let wall = made_up_module("rc-11-west-plaza-wall");
-        let library = point_of(&places, "library.title");
-        let tally_wall = point_of(&places, "places.tally_wall");
-        let ember_shelf = point_of(&places, "nine_falls.8");
-        assert!(
-            library.y > tally_wall.y && tally_wall.y > ember_shelf.y,
-            "without their own clearances the three names would stand on one spot: \
-             {library} {tally_wall} {ember_shelf}"
-        );
-        assert_eq!(
-            (library.x, library.z),
-            (tally_wall.x, tally_wall.z),
-            "the Library stands straight over the Tally Wall"
-        );
-        assert_eq!(
-            (ember_shelf.x, ember_shelf.z),
-            (wall.middle_east(), wall.south_face()),
-            "Ember Shelf stands on the south face, where the plan puts the plaque"
-        );
     }
 
     #[test]
@@ -503,7 +470,7 @@ mod tests {
     #[test]
     fn every_module_the_shipped_rows_stand_over_is_one_the_tests_know() {
         for row in &NameRows::builtin().names {
-            if let Anchor::Top(id) | Anchor::SouthFace(id) = &row.anchor {
+            if let Anchor::Roof(id) = &row.anchor {
                 assert!(
                     MODULES.contains(&id.as_str()),
                     "{id}: add it to MODULES, or the placing tests would refuse the row"
@@ -675,7 +642,7 @@ mod tests {
             app.update();
             assert!(live_anchors(&mut app).is_empty());
             assert_eq!(standing(&mut app), THIRTEEN);
-            assert_eq!(points_standing(&mut app).len(), THIRTEEN);
+            assert_eq!(points_standing(&mut app).len(), POINTS);
             let world = app.world_mut();
             assert_no_legacy_effects(world);
             let visible = world
@@ -762,6 +729,103 @@ mod tests {
         assert_eq!(standing(&mut app), THIRTEEN);
         assert_no_legacy_effects(app.world_mut());
         assert!(live_anchors(&mut app).is_empty());
+    }
+
+    /// Lines and dots standing in the world, whoever they belong to.
+    fn leader_parts(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), Or<(With<LeaderLine>, With<LeaderDot>)>>()
+            .iter(world)
+            .count()
+    }
+
+    #[test]
+    fn every_city_name_is_fanned_and_has_a_line() {
+        let scratch = Scratch::new("city-names-fanned");
+        let mut app = rock_city_over(&scratch, shown_city(""));
+        let world = app.world_mut();
+        let names: Vec<Entity> = world
+            .query_filtered::<Entity, With<CityName>>()
+            .iter(world)
+            .collect();
+        assert_eq!(names.len(), THIRTEEN);
+        let mut parts = world.query::<(&ChildOf, Has<LeaderLine>, Has<LeaderDot>)>();
+        for name in names {
+            assert!(world.get::<Fanned>(name).is_some());
+            let (lines, dots) = parts
+                .iter(world)
+                .filter(|(parent, ..)| parent.parent() == name)
+                .fold((0, 0), |(l, d), (_, line, dot)| {
+                    (l + usize::from(line), d + usize::from(dot))
+                });
+            assert_eq!((lines, dots), (1, 1), "one line and one dot for each name");
+        }
+    }
+
+    #[test]
+    fn l_and_f3_leave_no_line_or_dot_behind() {
+        let scratch = Scratch::new("city-names-no-orphans");
+        let mut app = opening_app(&scratch, HomeMode::Live);
+        let world = app.world_mut();
+        let fanned_live = world
+            .query_filtered::<(), (With<Fanned>, With<LiveLabel>)>()
+            .iter(world)
+            .count();
+        let fanned_districts = world
+            .query_filtered::<(), (With<Fanned>, With<SilhouetteLabel>)>()
+            .iter(world)
+            .count();
+        let fanned_live_home = 2 * (fanned_live + fanned_districts);
+        assert_eq!(leader_parts(&mut app), fanned_live_home);
+
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(
+            leader_parts(&mut app),
+            fanned_live_home + 2 * THIRTEEN,
+            "the preview names add their own; the live ones stay with their stashed labels"
+        );
+        tap(&mut app, KeyCode::KeyL);
+        assert_eq!(leader_parts(&mut app), fanned_live_home);
+        tap(&mut app, KeyCode::KeyL);
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(leader_parts(&mut app), fanned_live_home);
+    }
+
+    #[test]
+    fn live_place_labels_take_their_anchor_from_the_rows_without_offsets() {
+        let scratch = Scratch::new("city-names-live-rows");
+        let mut app = opening_app(&scratch, HomeMode::Live);
+        let places = NameRows::builtin()
+            .place(app.world().resource::<NewCity>(), ROOT_M)
+            .unwrap();
+        let world = app.world_mut();
+        let mut labels = world.query::<(
+            &WorldAnchor,
+            &UiTransform,
+            Option<&PlaceLabel>,
+            Has<LibraryMarker>,
+        )>();
+        let mut anchored = 0;
+        for (anchor, transform, label, library) in labels.iter(world) {
+            let key = match (label, library) {
+                (Some(label), _) => format!("places.{}", label.0.key()),
+                (None, true) => "library.title".to_owned(),
+                (None, false) => continue,
+            };
+            assert_eq!(anchor.0, point_of(&places, &key), "{key}");
+            assert_eq!(
+                transform.translation,
+                Val2::percent(-50.0, -100.0),
+                "{key}: the fan places the chip, not a per-name offset"
+            );
+            anchored += 1;
+        }
+        assert_eq!(
+            anchored,
+            THIRTEEN - 1,
+            "every place and the Library, not Ember Shelf"
+        );
     }
 
     #[test]
