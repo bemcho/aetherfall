@@ -1,11 +1,16 @@
-"""Offline regression witnesses for the pre-repair city, not rendered UI measurements.
+"""Offline witnesses for the Rock City names and clicks, not rendered UI measurements.
 
 Run with python3 -B tools/test_city_label_distribution.py. Only the installed
 suite needs the three private files. Never substitute the legacy table for them.
 Models settled yaw-zero views at UI scale one, names and districts enabled,
 unlit Lamp, no dragged windows, frame readout, case, shelves, Tenders or modal cards.
-Working and paused use a sample Long Count line at Bench 1. HUD intersections
-are risks only. No Bevy layout, pointer dispatch or rendered frames are measured.
+HUD windows are planning envelopes, not ComputedNode sizes.
+
+Each name points at one spot of its building (data/home/city_names.ron: a roof's
+middle or a court's middle) and the label fan of crates/aetherfall/src/label_fan.rs
+places its chip, with a line back to that spot. `fan` below mirrors that module, so
+the installed city can be checked offline at every size, distance and mode, and it
+prints the Rust tests' fixture: python3 -B tools/test_city_label_distribution.py --print-fixture
 """
 from collections import Counter
 from dataclasses import dataclass
@@ -18,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 import unittest
 
 from PIL import ImageFont
@@ -186,41 +192,168 @@ def districts(table):
     return {k: (int(x), int(y), int(z)) for k, x, z, y in rows}
 
 
-def labels(table, parts, places, mode):
-    chips = {k: (p, WORDS['districts.'+k]) for k, p in districts(table).items()}
-    if mode in ('preview', 'F3'):
-        ron = plots.current_ron()
-        default = float(re.search(r'default_clearance_m: ([\d.]+)', ron)[1])
-        for k, p in plots.plot_anchors_m(ron).items():
-            chips[k.removeprefix('places.')] = p, WORDS[k]
-        for k, face, module, rise in re.findall(
-                r'\(text: "([^"]+)", anchor: (Top|SouthFace)\("([^"]+)"\)(?:, clearance_m: Some\(([-.\d]+)\))?', ron):
-            lo, hi = parts[module]['min'], parts[module]['max']
-            z = hi[2] if face == 'SouthFace' else (lo[2]+hi[2])/2
-            point = ((lo[0]+hi[0])/2, plots.CITY_ROOT_M+hi[1]+float(rise or default), z)
-            chips[k.removeprefix('places.')] = point, WORDS[k]
-        return chips
+FAN = SRC / 'label_fan.rs'
+# The names of label_fan.rs's own tests, in their fixture's order, with their rows' keys.
+FIXTURE = (('Weigh House', 'places.weigh_house'), ('The Cradle', 'places.cradle'),
+           ('Tally Wall', 'places.tally_wall'), ('Library', 'library.title'),
+           ('Vault', 'places.vault'), ('Bench 1 hall', 'places.bench_hall_1'),
+           ('Bench 2 hall', 'places.bench_hall_2'), ('Tree wall', 'places.tree_wall'),
+           ('Covenant lamp', 'places.covenant_lamp'), ('Watch Stair', 'places.watch_stair'),
+           ('Plot 1', 'places.plot_1'), ('Plot 2', 'places.plot_2'), ('Ember Shelf', 'nine_falls.8'))
 
-    for k, p in places.items():
-        chips[k] = p, WORDS['places.'+k]
-    # Display::None on the place label. LampPlate hangs DOWN from the south foot.
+
+def fan_constant(name):
+    return float(re.search(rf'const {name}: f32 = ([\d.]+);', FAN.read_text())[1])
+
+
+def authored(parts):
+    """`text` -> (east, up, south) of every row of city_names.ron, as names.rs places it."""
+    points = dict(plots.plot_anchors_m(plots.current_ron()))
+    for text, module in re.findall(r'\(text: "([^"]+)", anchor: Roof\("([^"]+)"\)\)', plots.current_ron()):
+        lo, hi = parts[module]['min'], parts[module]['max']
+        points[text] = ((lo[0]+hi[0])/2, plots.CITY_ROOT_M+hi[1], (lo[2]+hi[2])/2)
+    return points
+
+
+def fanned_chips(table, parts, mode):
+    """`key` -> (point, words) of every label marked Fanned in `mode`."""
+    chips = {k: (p, WORDS['districts.'+k]) for k, p in districts(table).items()}
+    rows = authored(parts)
+    if mode in ('preview', 'F3'):
+        return chips | {k.removeprefix('places.'): (p, WORDS[k]) for k, p in rows.items()}
+    # Live Home: the place labels and the Library follow the rows (names.rs anchor_live_names);
+    # the lamp's place label is Display::None under its plate; the nine names stand on the wall.
+    for k, p in rows.items():
+        if k.startswith('places.') and k != 'places.covenant_lamp' or k == 'library.title':
+            chips[k.removeprefix('places.')] = p, WORDS[k]
+    points = table.split('name_points: [')[1].split('],')[0]
+    for i, point in enumerate(re.findall(r'\((-?\d+), (-?\d+), (\d+)\)', points)):
+        x, z, y = map(int, point)
+        chips[f'nine_falls.{i}'] = (x, y, z), WORDS[f'nine_falls.{i}']
+    return chips
+
+
+def plain_chips(table, places, mode):
+    """`key` -> (point, words, hangs down) of the live labels that keep the older rule."""
+    if mode in ('preview', 'F3'):
+        return {}
     lamp = next(row for row in table.splitlines() if 'place: CovenantLamp,' in row)
     depth, height = map(int, re.search(r'size_m: \(\d+, (\d+), (\d+)\)', lamp).groups())
     x, y, z = places['covenant_lamp']
-    chips['covenant_lamp'] = (x, y-height, z+depth/2), WORDS['places.covenant_lamp']
+    chips = {'lamp_plate': ((x, y-height, z+depth/2), WORDS['places.covenant_lamp'], True)}
     ring = int(re.search(r'ring: \(segments:.*?height_m: (\d+)', table)[1])
     for n in (1, 2):
         x, y, z = places[f'bench_hall_{n}']
         template = WORDS['hall.' + (mode if n == 1 else 'idle')]
-        chips[f'status{n}'] = (x, y+ring, z), template.format(bench=n, job='Long Count', done=4, needed=10)
-    points = table.split('name_points: [')[1].split('],')[0]
-    for i, point in enumerate(re.findall(r'\((-?\d+), (-?\d+), (\d+)\)', points)):
-        x, z, y = map(int, point)
-        k = f'nine_falls.{i}'
-        chips[k] = (x, y, z), WORDS[k]
-    x, z, y = map(int, re.search(r'library_marker: \((.*?)\)', table)[1].split(','))
-    chips['library.title'] = (x, y, z), WORDS['library.title']
+        line = template.format(bench=n, job='Long Count', done=4, needed=10)
+        chips[f'status{n}'] = (x, y+ring, z), line, False
     return chips
+
+
+def chip_size(words):
+    return width(words) + plots.CHIP_SIDES_PX, plots.CHIP_HEIGHT_PX
+
+
+def inflate(r, m):
+    return (r[0]-m, r[1]-m, r[2]+m, r[3]+m)
+
+
+def inside(r, outer):
+    return r[0] >= outer[0] and r[1] >= outer[1] and r[2] <= outer[2] and r[3] <= outer[3]
+
+
+def contains(r, p):
+    return r[0] <= p[0] <= r[2] and r[1] <= p[1] <= r[3]
+
+
+def centred(c, size):
+    return (c[0]-size[0]/2, c[1]-size[1]/2, c[0]+size[0]/2, c[1]+size[1]/2)
+
+
+def fan(labels, view, blocked, gap=GAP):
+    """label_fan::fan. `labels` are (anchor, size, last) with `last` (min, offset) or None,
+    `blocked` already grown by their gap. Returns (min, offset) or None for each label."""
+    step, edge = fan_constant('STEP_PX'), fan_constant('EDGE_MARGIN_PX')
+    cap, dot = fan_constant('TRAVEL_CAP_PX'), fan_constant('DOT_PX')
+    free = inflate(view, -edge)
+    shown = [a for a, _, _ in labels if contains(view, a)]
+    middle = (tuple(sum(c)/len(shown) for c in zip(*shown)) if shown
+              else ((view[0]+view[2])/2, (view[1]+view[3])/2))
+    order = sorted(range(len(labels)), key=lambda i: (math.dist(labels[i][0], middle)**2, i))
+    placed, taken = [None]*len(labels), []
+    for i in order:
+        anchor, size, last = labels[i]
+        if not contains(view, anchor):
+            continue
+        hx, hy = size[0]/2, size[1]/2
+
+        def fits(c):
+            r = centred(c, size)
+            return (inside(r, free) and not overlaps(inflate(r, gap), centred(anchor, (dot, dot)))
+                    and not any(overlaps(r, b) for b in blocked + taken))
+
+        def clamped(c):
+            return (min(max(c[0], free[0]+hx), max(free[2]-hx, free[0]+hx)),
+                    min(max(c[1], free[1]+hy), max(free[3]-hy, free[1]+hy)))
+
+        above = (anchor[0], anchor[1] - (hy + gap + dot))
+        spots = []
+        if last is not None:
+            (lmin, loff) = last
+            spots += [(anchor[0]+loff[0], anchor[1]+loff[1]),
+                      clamped((anchor[0]+loff[0], anchor[1]+loff[1]))]
+            stay = (lmin[0]+hx, lmin[1]+hy)
+            if math.dist(stay, anchor) <= cap:
+                spots.append(stay)
+        spots.append(above)
+        out = (anchor[0]-middle[0], anchor[1]-middle[1])
+        n = math.hypot(*out)
+        out = (out[0]/n, out[1]/n) if n > 1e-6 else (0.0, -1.0)
+        for k in range(1, int(cap/step)+1):
+            c = clamped((above[0]+out[0]*k*step, above[1]+out[1]*k*step))
+            if math.dist(c, anchor) <= cap:
+                spots.append(c)
+        spot = next((c for c in spots if fits(c)), None)
+        lo, hi = (free[0]+hx, free[1]+hy), (free[2]-hx, free[3]-hy)
+        if spot is None and lo[0] <= hi[0] and lo[1] <= hi[1]:
+            grid = [(lo[0]+x*step, lo[1]+y*step) for y in range(int((hi[1]-lo[1])/step)+1)
+                    for x in range(int((hi[0]-lo[0])/step)+1)]
+            spot = next((g for g in sorted(grid, key=lambda g: math.dist(g, anchor)) if fits(g)), None)
+        if spot is None:
+            continue
+        r = centred(spot, size)
+        taken.append(inflate(r, gap))
+        placed[i] = ((r[0], r[1]), (spot[0]-anchor[0], spot[1]-anchor[1]))
+    return placed
+
+
+def fan_layout(project, size, mode, digest, chips, plain):
+    """The fanned chips' boxes (None when hidden), the in-picture keys, and what was blocked."""
+    hint, overlays = hud(size, mode, digest)
+    w, h = size
+    blocked = [inflate(hint, GAP)] + [inflate(box, GAP) for box in overlays.values()]
+    for point, words, down in plain.values():
+        x, y = project(*point)
+        if 0 <= x <= w and 0 <= y <= h:
+            dx, dy = chip_size(words)
+            top = y if down else y-dy
+            blocked.append(inflate((x-dx/2, top, x+dx/2, top+dy), GAP))
+    keys = list(chips)
+    labels = [(project(*chips[k][0]), chip_size(chips[k][1]), None) for k in keys]
+    placed = fan(labels, (0, 0, w, h), blocked)
+    boxes = {k: p and (p[0][0], p[0][1], p[0][0]+s[0], p[0][1]+s[1])
+             for k, p, (_, s, _) in zip(keys, placed, labels)}
+    in_view = {k for k, (a, _, _) in zip(keys, labels) if contains((0, 0, w, h), a)}
+    return boxes, in_view, blocked
+
+
+def print_fixture():
+    """The fixture rows of label_fan.rs's tests, from the installed city."""
+    _, _, parts = installed()
+    points = authored(parts)
+    for name, text in FIXTURE:
+        east, up, south = points[text]
+        print(f'        ("{name}", {east:.1f}, {up:.1f}, {south:.1f}),')
 
 
 @cache
@@ -272,45 +405,6 @@ def hud(size, mode, digest):
     return hint, overlays
 
 
-def layout(project, size, mode, chips, digest=True):
-    hint, overlays = hud(size, mode, digest)
-    boxes, rejected, conflicts = {}, {}, {}
-    points = {k: project(*p) for k, (p, _) in chips.items()}
-    for k in sorted(points, key=lambda k: -points[k][1]):
-        x, y = points[k]
-        w, h = size
-        if not (0 <= x <= w and 0 <= y <= h):
-            rejected[k] = 'offscreen'
-            continue
-        dx = width(chips[k][1]) + plots.CHIP_SIDES_PX
-        dy = plots.CHIP_HEIGHT_PX
-        down = k == 'covenant_lamp' and mode not in ('preview', 'F3')
-        x = min(max(x-dx/2, 0), w-dx)
-        y = min(max(y if down else y-dy, 0), h-dy)
-        boxes[k] = (x, y, x+dx, y+dy)
-    occupied = {'hint': hint}
-    for k, rect in boxes.items():
-        blocker = next((name for name, box in occupied.items() if overlaps(rect, box, GAP)), None)
-        if blocker:
-            rejected[k] = blocker
-            continue
-        occupied[k] = rect
-        for name, box in overlays.items():
-            if overlaps(rect, box):
-                conflicts.setdefault(k, set()).add(name)
-    return boxes, rejected, conflicts
-
-
-def visible_names(boxes, rejected, conflicts):
-    return boxes.keys() - rejected.keys() - conflicts.keys()
-
-
-def probes(box):
-    a, b, c, d = box
-    x, y = (a+c)/2, (b+d)/2
-    return [(x,y), (a+1,y), (c-1,y), (x,b+1), (x,d-1)]
-
-
 def walk_rows(script):
     body = script.split("<<'PLACES'\n")[1].split('\nPLACES')[0]
     return [(key, *map(int, fields)) for key, *fields in map(str.split, body.splitlines())]
@@ -346,7 +440,6 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(number('ui_theme.rs', 'SURFACE_BORDER_PX'), plots.CHIP_BORDER_PX)
         self.assertIn('CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0))',
                       source('widgets.rs'))
-        self.assertIn('b_pos.y.total_cmp(&a_pos.y)', source('widgets.rs'))
         self.assertIn('Val2::percent(-50.0, -100.0)', source('home/scene.rs'))
         self.assertIn('node.display = Display::None', source('home/scene.rs'))
         self.assertEqual(number('camera.rs', 'PITCH_DEG'), 60)
@@ -360,34 +453,26 @@ class PortableTests(unittest.TestCase):
                 self.assertLess(wide[0], narrow[0])
                 self.assertEqual(wide[0]+wide[2], size[0])
 
-    def test_missing_is_not_visible_and_a_rejected_name_reserves_no_space(self):
-        # Identity projection, deliberately in upper-first input order.
-        chips = {k: (p, 'Plot 1') for k, p in [
-            ('high', (500, 300)), ('middle', (500, 320)), ('low', (500, 340)),
-            ('outside', (-1, 200)), ('under_hint', (40, 50)), ('under_news', (640, 50))]}
-        boxes, rejected, conflicts = layout(lambda x, y: (x, y), SIZES[0], 'preview', chips)
-        self.assertEqual(rejected, {'middle': 'low', 'outside': 'offscreen', 'under_hint': 'hint'})
-        self.assertEqual(conflicts, {'under_news': {'news'}})
-        self.assertEqual(visible_names(boxes, rejected, conflicts), {'high', 'low'})
+    def test_the_python_fan_follows_label_fan_rs(self):
+        self.assertEqual([fan_constant(k) for k in
+                          ('STEP_PX', 'EDGE_MARGIN_PX', 'TRAVEL_CAP_PX', 'DOT_PX')], [8, 8, 160, 4])
+        self.assertIn('label_fan::fan(&inputs, &area, ANCHOR_GAP_PX)', source('widgets.rs'))
+        for name, _ in FIXTURE:
+            self.assertIn(f'("{name}", ', FAN.read_text())
 
-    def test_absent_hidden_and_covered_places_fail_the_same_inventory(self):
-        chips = {k: ((330 + 180*(i % 5), 300 + 80*(i // 5)), WORDS['places.'+k])
-                 for i, k in enumerate(ORDER)}
+    def test_all_nine_names_find_a_spot_even_without_private_art(self):
+        size = SIZES[0]
+        labels = [((400, 300+i), chip_size(WORDS[f'nine_falls.{i}']), None) for i in range(9)]
+        placed = fan(labels, (0, 0, *size), [])
+        boxes = [(m[0], m[1], m[0]+s[0], m[1]+s[1]) for (m, _), (_, s, _) in zip(placed, labels)]
+        for a, b in combinations(boxes, 2):
+            self.assertFalse(overlaps(a, b, GAP), (a, b))
 
-        def missing():
-            return set(ORDER) - visible_names(*layout(lambda x, y: (x, y), SIZES[0], 'idle', chips))
-
-        self.assertEqual(missing(), set())
-        del chips['watch_stair']
-        chips['covenant_lamp'] = ((640, 60), WORDS['places.covenant_lamp'])
-        chips['plot_1'] = ((1050, 299), WORDS['places.plot_1'])
-        self.assertEqual(missing(), {'watch_stair', 'covenant_lamp', 'plot_1'})
-
-    def test_all_nine_names_compete_even_without_private_art(self):
-        chips = {f'nine_falls.{i}': ((400, 300+i), WORDS[f'nine_falls.{i}']) for i in range(9)}
-        boxes, hidden, _ = layout(lambda x, y: (x, y), SIZES[0], 'idle', chips)
-        self.assertEqual(boxes.keys()-hidden.keys(), {'nine_falls.8'})
-        self.assertEqual(len(hidden), 8)
+    def test_a_name_off_the_picture_or_with_no_room_has_no_chip(self):
+        size = SIZES[0]
+        words = chip_size(WORDS['places.vault'])
+        self.assertEqual(fan([((-1, 200), words, None)], (0, 0, *size), []), [None])
+        self.assertEqual(fan([((640, 360), words, None)], (0, 0, *size), [(0, 0, *size)]), [None])
 
     def test_nearer_house_and_foreign_court_defeat_owner_only_picking(self):
         ray = (0, 0, 10), (0, 0, -1)
@@ -545,153 +630,54 @@ class InstalledCity(unittest.TestCase):
             focus = focus_at(self.grid, x, z)
         check_walk(rows, list(events(selected)))
 
-    def test_nine_falls_and_lower_first_suppression(self):
-        chips = labels(self.table, self.parts, self.places, 'idle')
-        for size in SIZES:
-            project = plots.opening_camera(size, 970, self.focus)
-            boxes, hidden, _ = layout(project, size, 'idle', chips)
-            falls = {f'nine_falls.{i}' for i in range(9)}
-            for a, b in combinations(falls, 2):
-                self.assertTrue(overlaps(boxes[a], boxes[b]), (size, a, b))
-            self.assertEqual(falls-hidden.keys(), {'nine_falls.8'})
-            self.assertEqual({hidden[k] for k in falls if k in hidden}, {'nine_falls.8'})
-            self.assertEqual(hidden['library.title'], 'tally_wall')
-            if size[1] == 720:
-                self.assertEqual(hidden['bench_hall_1'], 'covenant_lamp')
-                self.assertEqual(hidden['status2'], 'bench_hall_2')
-            if size[1] < 1080:
-                self.assertEqual(hidden['plot_1'], 'plot_2')
+    def test_every_anchor_lies_inside_its_own_roof_or_court(self):
+        rows = authored(self.parts)
+        self.assertEqual(len(rows), 13)
+        for text, point in rows.items():
+            owner = 'tally_wall' if text in ('library.title', 'nine_falls.8') else text.removeprefix('places.')
+            if owner.startswith('plot_'):
+                # A court's pick box stands 1 m over its floor; the name points at the floor.
+                court = next(box for box in self.solids if box.owner == owner)
+                self.assertEqual((point[0], point[2]),
+                                 ((court.low[0]+court.high[0])/2, (court.low[2]+court.high[2])/2))
+                self.assertAlmostEqual(point[1], court.low[1], delta=0.05, msg=text)
+                continue
+            hits = [box for box in self.solids
+                    if all(lo <= p <= hi for p, lo, hi in zip(point, box.low, box.high))]
+            self.assertIn(owner, {box.owner for box in hits}, (text, point, hits))
 
-    def test_visible_names_after_culling(self):
+    def test_the_rust_fixture_is_the_installed_city(self):
+        points = authored(self.parts)
+        for name, text in FIXTURE:
+            row = re.search(rf'\("{re.escape(name)}", (-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)',
+                            FAN.read_text())
+            self.assertIsNotNone(row, name)
+            for fixture, real in zip(map(float, row.groups()), points[text]):
+                self.assertAlmostEqual(fixture, real, delta=0.051, msg=name)
+
+    def test_every_name_in_the_picture_is_shown_clear_of_the_hud(self):
         for size, distance, mode, digest in product(
-                SIZES, (970, 2400), ('idle', 'working', 'paused', 'F3', 'preview'), (False, True)):
+                SIZES, (970, 2400), ('idle', 'working', 'F3', 'preview'), (False, True)):
             with self.subTest(size=size, distance=distance, mode=mode, digest=digest):
                 project = plots.opening_camera(size, distance, self.focus)
-                chips = labels(self.table, self.parts, self.places, mode)
-                boxes, rejected, conflicts = layout(project, size, mode, chips, digest)
-                live = mode not in ('F3', 'preview')
-                expected = set(ORDER) | DISTRICTS | {'library.title', 'nine_falls.8'}
-                if live:
-                    expected.update({'status1', 'status2'} | {f'nine_falls.{i}' for i in range(8)})
-                self.assertEqual(set(chips), expected)
-                outside = set()
+                chips = fanned_chips(self.table, self.parts, mode)
+                plain = plain_chips(self.table, self.places, mode)
+                boxes, in_view, blocked = fan_layout(project, size, mode, digest, chips, plain)
+                self.assertEqual({k for k, box in boxes.items() if box}, in_view)
+                shown = [box for box in boxes.values() if box]
+                self.assertFalse([b for b in shown if any(overlaps(b, x) for x in blocked)])
+                for a, b in combinations(shown, 2):
+                    self.assertFalse(overlaps(a, b, GAP), (a, b))
                 if distance == 970:
-                    outside = {'bower', 'masts'}
-                    if size[0] != 2560:
-                        outside.update({'ledges', 'skirts'})
-                self.assertEqual({k for k, v in rejected.items() if v == 'offscreen'}, outside)
-                placed = boxes.keys()-rejected.keys()
-                self.assertEqual(placed & DISTRICTS, DISTRICTS-outside)
-                self.assertEqual(placed-DISTRICTS, expected_names(size[1], distance, mode))
-                risks = expected_hud(size, distance, digest) if live else {}
-                self.assertEqual(conflicts, risks)
-                visible = visible_names(boxes, rejected, conflicts)
-                self.assertEqual(visible, (expected_names(size[1], distance, mode) |
-                                           (DISTRICTS-outside))-risks.keys())
-
-    def test_chip_centre_and_four_edges(self):
-        # Indices into probes: centre, left, right, top, bottom. A dash means
-        # none select the owner. Hidden candidates are diagnostic rays only.
-        masks = {
-            970: {
-                720:  '04 04 - 04 - 4 04 0124 4 0124 04',
-                768:  '04 04 - 04 - 4 04 01234 4 0124 04',
-                900:  '04 04 3 04 - 4 04 01234 4 01234 04',
-                1080: '034 0234 3 01234 - 014 04 01234 4 01234 014',
-            },
-            2400: {
-                720:  '4 4 - 4 - 4 4 4 4 4 4',
-                768:  '4 4 - 4 - 4 4 4 4 4 4',
-                900:  '4 4 - 4 - 4 4 04 4 4 4',
-                1080: '4 4 - 4 - 4 4 04 4 04 4',
-            },
-        }
-        # Both previews are read-only. Their rays describe alignment only.
-        preview = {
-            970: {
-                720:  '4 04 04 4 - 2 01234 01234 4 0124 4',
-                768:  '04 04 04 4 - 2 01234 01234 4 0124 4',
-                900:  '04 04 04 04 - - 01234 01234 4 0124 04',
-                1080: '04 024 04 0124 - - 01234 01234 4 01234 014',
-            },
-            2400: {
-                720:  '4 4 4 4 - - 034 034 4 4 4',
-                768:  '4 4 4 4 1 - 034 034 4 4 4',
-                900:  '4 4 4 4 - - 034 034 4 4 4',
-                1080: '4 4 4 4 - 2 034 034 4 4 4',
-            },
-        }
-        for size, distance, mode in product(SIZES, masks, ('idle', 'working', 'paused', 'F3', 'preview')):
-            project = plots.opening_camera(size, distance, self.focus)
-            chips = labels(self.table, self.parts, self.places, mode)
-            boxes, hidden, risks = layout(project, size, mode, chips)
-            live = mode not in ('F3', 'preview')
-            expected = (masks if live else preview)[distance][size[1]]
-            for k, wanted in zip(ORDER, expected.split(), strict=True):
-                hits = [first(project.ray(*pt), self.solids) for pt in probes(boxes[k])]
-                owned = ''.join(str(i) for i, hit in enumerate(hits) if hit and hit.owner == k)
-                self.assertEqual(owned or '-', wanted, (size, distance, k, hidden.get(k), risks.get(k), hits))
-                if live and k == 'plot_2':
-                    self.assertEqual(hits[0].owner, None if distance == 970 else 'plot_1')
+                    self.assertGreaterEqual(len(in_view), 13 if mode in ('F3', 'preview') else 20)
 
 
-def expected_names(h, distance, mode):
-    """Pinned pre-repair survivors. Status lines never substitute for place names."""
-    names = set(ORDER)
-    if mode in ('F3', 'preview'):
-        names.update(('library.title', 'nine_falls.8'))
-        if distance == 2400:
-            names -= {'bench_hall_2', 'covenant_lamp', 'plot_1'}
-            names.remove('nine_falls.8' if h == 720 else 'tally_wall')
-            if h <= 768:
-                names.remove('library.title')
-            if h < 1080:
-                names.remove('vault')
-    elif distance == 970:
-        names.add('nine_falls.8')
-        if h < 1080:
-            names.remove('plot_1')
-        if h == 720:
-            names.remove('bench_hall_1')
-            names.add('status1')
-            if mode != 'idle':
-                names.remove('bench_hall_2')
-                names.add('status2')
+def main():
+    if '--print-fixture' in sys.argv:
+        print_fixture()
     else:
-        names -= {'bench_hall_1', 'bench_hall_2', 'plot_1'}
-        names.add('status1')
-        if h < 1080:
-            names.remove('weigh_house')
-        if h <= 768:
-            names.remove('watch_stair')
-        if h == 720 and mode == 'paused':
-            names.remove('tree_wall')
-        if h >= 900:
-            names.remove('tally_wall')
-            names.add('nine_falls.1' if h == 900 else 'nine_falls.8')
-        if h == 1080:
-            names.add('library.title')
-    return names
-
-
-def expected_hud(size, distance, digest):
-    w, h = size
-    if distance == 2400:
-        return {'masts': {'news'}} if h <= 768 else {}
-    risks = {'weigh_house': {'news'}}
-    if h < 1080:
-        risks['weigh_house'].add('clock')
-    if h == 720 or (digest and h <= 900):
-        risks['vault'] = {'news'}
-    if h <= 768:
-        risks['roots'] = {'docket'}
-        risks['watch_stair'] = {'board'}
-        if digest:
-            risks['plot_2'] = {'news'}
-    if w == 2560:
-        risks['skirts'] = {'docket'}
-    return risks
+        unittest.main()
 
 
 if __name__ == '__main__':
-    unittest.main()
+    main()
