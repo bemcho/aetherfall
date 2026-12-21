@@ -6,6 +6,7 @@ mod deck;
 mod outcrop;
 mod pillar;
 mod pylon;
+mod rock;
 
 use af_sim::{
     AnchorId, Faction, IslandId, IslandKind, OutcropId, PillarId, Seat, SectionId, Sim,
@@ -89,6 +90,37 @@ pub struct TidePlaneView;
 #[derive(Component)]
 pub struct DropLineView(pub IslandId);
 
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RockLook {
+    #[default]
+    Box,
+    Torn,
+}
+
+impl RockLook {
+    fn for_game(flags: &GameFlags) -> Self {
+        let playtest = flags.0.agent_playtest;
+        let value = std::env::var_os("AF_ROCK_LOOK");
+        let look = Self::select(playtest, value.as_deref());
+        if playtest
+            && look == Self::Box
+            && let Some(value) = value
+            && value != "box"
+        {
+            warn!("Unknown AF_ROCK_LOOK {value:?}, using box");
+        }
+        look
+    }
+
+    fn select(playtest: bool, value: Option<&std::ffi::OsStr>) -> Self {
+        if playtest && value == Some("torn".as_ref()) {
+            Self::Torn
+        } else {
+            Self::default()
+        }
+    }
+}
+
 #[derive(Component)]
 struct DeckPlate;
 
@@ -109,6 +141,10 @@ fn refresh_atlas(
 }
 
 pub(crate) fn add_scene(app: &mut App) {
+    let look = RockLook::for_game(app.world().resource::<GameFlags>());
+    if look == RockLook::Torn {
+        app.insert_resource(look);
+    }
     cover::add_cover(app);
     app.add_systems(
         OnEnter(AppState::Match),
@@ -154,7 +190,7 @@ fn adapt_scene_to_zoom(
 
 fn spawn_scene(
     game: Res<Match>,
-    flags: Res<GameFlags>,
+    (flags, look): (Res<GameFlags>, Option<Res<RockLook>>),
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -177,6 +213,7 @@ fn spawn_scene(
         &mut meshes,
         &mut materials,
         flags.0.fade_rock,
+        look.as_deref().copied().unwrap_or_default(),
         atlas.0.as_ref(),
     );
     spawn_parts(&mut commands, sim, &mut meshes, &mut materials, &roots);
@@ -189,6 +226,7 @@ fn spawn_sections(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     fade_rock: bool,
+    look: RockLook,
     atlas: Option<&Handle<Image>>,
 ) -> Vec<Entity> {
     let rock_material = materials.add(terrain_material(ROCK_COLOR, fade_rock));
@@ -230,13 +268,18 @@ fn spawn_sections(
                     if let Some(atlas) = atlas {
                         plate.insert(deck::PendingAtlas(atlas.clone()));
                     }
+                    let size = Vec3::new(rock_width, ROCK_BOTTOM_M - thickness, rock_depth);
+                    let body = match look {
+                        RockLook::Torn if island.name == "Vigil" => rock::mesh(
+                            size,
+                            section.half,
+                            sim.data().balance.fall.underside_drop_m as f32,
+                        ),
+                        _ => Mesh::from(Cuboid::from_size(size)),
+                    };
                     parts.spawn((
                         RockView(section.id),
-                        Mesh3d(meshes.add(Cuboid::new(
-                            rock_width,
-                            ROCK_BOTTOM_M - thickness,
-                            rock_depth,
-                        ))),
+                        Mesh3d(meshes.add(body)),
                         MeshMaterial3d(rock_material.clone()),
                         Transform::from_xyz(0.0, -(ROCK_BOTTOM_M + thickness) / 2.0, 0.0),
                     ));
@@ -794,16 +837,30 @@ mod tests {
     }
 
     #[test]
+    fn torn_rock_requires_both_playtest_and_an_explicit_opt_in() {
+        let torn = Some(std::ffi::OsStr::new("torn"));
+        assert_eq!(RockLook::select(false, torn), RockLook::Box);
+        assert_eq!(RockLook::select(true, None), RockLook::Box);
+        assert_eq!(RockLook::select(true, torn), RockLook::Torn);
+        assert_eq!(
+            RockLook::select(true, Some("unknown".as_ref())),
+            RockLook::Box
+        );
+    }
+
+    #[test]
     fn fade_rock_makes_decks_and_rock_translucent_and_leaves_pillars_opaque() {
         for (flags, mode, alpha) in [
             (&[][..], AlphaMode::Opaque, 1.0),
             (&["--fade-rock"][..], AlphaMode::Blend, 0.25),
         ] {
             let scratch = Scratch::new(&format!("strait-materials-{alpha}"));
-            let mut app = scene_app(&scratch, flags);
+            let mut app = game_app(&scratch, flags);
+            app.insert_resource(RockLook::Torn);
+            app.update();
             let world = app.world_mut();
             let mut sections = world.query_filtered::<Entity, With<SectionView>>();
-            let mut rocks = world.query_filtered::<Entity, With<RockView>>();
+            let mut rocks = world.query::<(Entity, &RockView)>();
             let mut pillars = world.query_filtered::<Entity, With<PillarView>>();
             for root in sections.iter(world) {
                 let deck = deck_child(world, root);
@@ -817,11 +874,23 @@ mod tests {
                 assert!(material.base_color_texture.is_none());
                 assert!(world.get::<deck::PendingAtlas>(deck).is_none());
             }
-            for entity in rocks.iter(world) {
+            assert_eq!(rocks.iter(world).count(), 14);
+            let mut vigil = Vec::new();
+            for (entity, view) in rocks.iter(world) {
                 let material = material(world, entity);
+                assert_eq!(material.base_color, ROCK_COLOR.with_alpha(alpha));
                 assert_eq!(material.alpha_mode, mode);
                 assert_eq!(material.base_color.alpha(), alpha);
+                if matches!(view.0, SectionId(4 | 5)) {
+                    vigil.push(view.0);
+                    let handle = world.get::<Mesh3d>(entity).unwrap();
+                    let body = world.resource::<Assets<Mesh>>().get(&handle.0).unwrap();
+                    let sim = &world.resource::<Match>().sim;
+                    rock::tests::assert_torn(sim, view.0, body);
+                }
             }
+            vigil.sort();
+            assert_eq!(vigil, [SectionId(4), SectionId(5)]);
             for entity in pillars.iter(world) {
                 let material = material(world, entity);
                 assert_eq!(material.alpha_mode, AlphaMode::Opaque);
