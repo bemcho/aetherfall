@@ -310,88 +310,85 @@ this checker for acceptance.
   (see the Bevy 0.20.1 entry in `todo-issues.md`)" to the `DESKTOP_DEVICE` comment.
 - **Owner:** Agent 2.
 
-## RC-11 routes: 27 bindings (19 distinct keys) and 18 walks still need geometry
+## RC-11 routes: 18 bindings (10 distinct keys) and 11 walks still need floor data or geometry
 
-- **What:** After the citywide rebuild, 45 of the 72 bindings land (33 of 52 distinct keys).
-  The other 27 bindings (19 distinct keys) and 18 of the 42 walks (2-7, 20, 21, 30, 31, 34-36,
-  38-42) break on 11 first cells: 101191 (no support, 2 distinct keys (6 bindings)), 644664
-  (no support, 4 distinct keys (4 bindings)), 81255 (no support, 2 distinct keys
-  (4 bindings)), 104166 (no floor, 1 distinct key (3 bindings)), 152363 (no floor), 547555
-  (no support), 642724 (no floor), 194785, 205620, 458377 and 544053 (no support).
-  Round 1's two big outside cells: all 19 bindings (16 distinct keys) that passed through
-  150033 now land, but 150033 stays in the tree as a failing dead branch (no floor). 317809
-  is retired and no chain passes through it, but only 8 of its 19 bindings (5 of 10 distinct
-  keys) land. Of round 1's three inside spots, 478319 was retired (no binding needs it now);
-  642724 and 644664 remain. Bindings 602460 and 665495 also wait on the RC-17 garden pit
-  (see the withdrawn ramp entry).
-- **Where:** `geometry-fixes.json` in
-  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-r2-2c4e6706/`
-  lists 105 cells (67 no floor, 38 no support, 0 headroom), each with bindings, walks,
-  nearby register ids and a fix in words. `report.json` `bindings.first_breaks`.
-- **Found:** 21/12/2026, task `city-routes-rc11-r2` (replaces round 1 limitations 1 and 2).
-- **Fix:** 3d_assets gives each listed cell walkable floor or a continuous surface across the
-  pair, then rerun `tools/rebuild_city_routes.py` on the new release. The list holds every
-  failing link on each chain, so fixing the first break alone may not land a binding.
-- **Owner:** 3d_assets (geometry); Agent 2 reruns the tool.
+- **What:** After the gardens round, 54 of the 72 bindings land (42 of 52 distinct keys). The
+  other 18 bindings (10 distinct keys) and 11 of the 42 walks (2-7, 20, 34, 35, 40, 42) break
+  on 7 first cells: five floor-data gaps (61684, 100206, 104166, 152363, 662356: paving at the
+  street height that `heights.bin` misses) and two with no support (458377 for walk 34, 547555
+  for walks 35 and 40). `geometry-fixes.json` lists 50 cells on the failing chains: 48
+  floor-data gaps (46 `street-slopes-and-retaining-edges` Warm paving, 593717 Sandstone
+  courses, 662356 `portico-and-approach` Lift | Paving), each with the cm to add, and the 2
+  no-support cells; 0 no floor, 0 headroom. All 48 gaps equal 3d_assets' r3 floor changes
+  (`release-2c4e6706-r3/evidence/rc11-cells.json` `changes`) to the cm, and 3d_assets
+  regraded r3's geometry at both no-support cells (`regrade.log`).
+- **Where:** `geometry-fixes.json` and `report.json` `bindings.first_breaks` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-gardens-2c4e6706/`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`; updated by `city-routes-rc11-gardens`.
+- **Fix:** Add the 48 gaps to the floor (r3's "final floor and pins"); Agent 4 runs the
+  continuity survey on r3; then rerun `tools/rebuild_city_routes.py` on r3. This round stays
+  on the 2c4e6706 inputs and never uses a gap as floor.
+- **Owner:** 3d_assets (floor and geometry); Agent 4 (continuity on r3); Agent 2 reruns.
 
-## RC-11 routes: the E23 S272 ramp is withdrawn; bindings 602460 and 665495 wait on garden cells
+## RC-11 routes: RC-17 garden beds applied; limits of the bed exclusion
 
-- **What:** Owner decision RC-17 (21/12/2026) makes the sunken empty pits mini gardens (soil
-  and planting, not navigable), so the E23 S272 ramp proposal (link 642735 → 642734) is
-  withdrawn: a garden pit is not a missing join. Disclosure (review NIT 1): the 2.31 m drop
-  that qualified it was made by round 2 attempt 1's own regrade, which flattened row S272
-  E16-E22 onto the -0.49 m plaza (the RC-17 garden pit); the legacy row climbed from 0.20 m
-  to 1.82 m over the plaza, and the ramp nearly re-created that gradient. The pair
-  642735-642734 also has no continuity support, so even a built ramp would have needed a new
-  support survey. The fix round no longer regrades into the pit: the row keeps its legacy
-  heights and its links fail "off floor" (E17-E23) and "no floor" (E12-E16). Bindings 602460
-  and 665495 (walks 38 and 41) stay failing; their chain also breaks at 642724-642727 (no
-  floor) and 642736-642740 (no support).
-- **Where:** `report.json` `withdrawn_ramps` in the r2 output folder above; the attempt 1
-  ramp files and renders stay in `city-routes-rc11-r2-2c4e6706-attempt1/`; the renders are
-  copied unchanged to `renders/`. `WITHDRAWN_RAMPS` in `tools/rebuild_city_routes.py`.
-- **Found:** 21/12/2026, task `city-routes-rc11-r2` (replaces round 1 limitation 3).
-- **Fix:** 3d_assets sends the garden cell list; a later round adds a `--garden-cells` input
-  and re-routes the two bindings round the gardens. If ramps are ever built elsewhere, the
-  owner sets a ramp rule (slope, width, guards); the tool only derives steps = ceil(rise /
-  0.36 m) from the step rule.
-- **Owner:** 3d_assets (garden cells), then Agent 2.
+- **What:** `--garden-cells` takes 3d_assets' bed list
+  (`/home/bemcho/.local/share/aetherfall/release-2c4e6706-r3/evidence/garden-cells.json`,
+  sha256 `3f4ec795…`, 14 beds, 470 cells; r3's `heights.bin` is byte-identical to
+  2c4e6706's, sha256 `ff129580…`). Garden cells are off the walkable floor, never missing
+  floor, never patched. 9 links touched a bed: 8 retired (E15..22 S272), 1 rerouted
+  (642735), 0 failing. Bindings 602460 and 665495 (walks 38 and 41) land on the railed ramp
+  S274 E13..23, at least 0.94 m from the rails, off the pedestal 642724. The E23 S272 ramp
+  stays withdrawn (`WITHDRAWN_RAMPS`). Limits: (1) exclusion is by cell centre: leaf node
+  642735 (E23 S272), which no binding, approach or route uses, stands 0.06 m from bed
+  east-north (x 22.94), so a 0.35 m capsule reaches 0.29 m over its rim. (2) 3d_assets' `via`
+  passes 21 of 22 steps; E29 S272 to S271 fails because E29 S271 has no floor on 2c4e6706, so
+  the chain turns at E24 S273 instead. (3) The railing is every `south-flights/Houses |
+  Bronze` face; no other part's railing is measured.
+- **Where:** `report.json` `gardens` and `south_flights` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-gardens-2c4e6706/`;
+  renders in its `renders/`.
+- **Found:** 21/12/2026, task `city-routes-rc11-gardens` (replaces the withdrawn-ramp entry
+  of `city-routes-rc11-r2`).
+- **Fix:** Retire leaf nodes within a capsule radius of a bed, or add the rim cells to
+  `exclude_keys`; rerun with one command and the new file (`--garden-cells FILE`).
+- **Owner:** 3d_assets (bed list); Agent 2 (tool).
 
-## RC-11 routes: the south-flights incline heads have no supported join
+## RC-11 routes: the continuity tools compare steps in float
 
-- **What:** Both side inclines of `south-flights` end at a 1.82 m crest with no supported
-  cardinal join to the street slope beside them: E23 S274 (644705) to E24 S274 (644706, 1.46 m)
-  in the east, and E-17 S274 (644665) to E-18 S274 (644664, 1.46 m) in the west. Both rises are
-  0.36 m, within the step rule; Agent 4's continuity survey found no spanning surface. The
-  western pair is the first break of 4 bindings (walks 30, 36, 39, 42). The render of 644664
-  shows floored paving on both sides and no visible wall or lip at that scale.
-- **Where:** continuity `street-tree.json` `neighbours`, the r2 `geometry-fixes.json` entry
-  644664 and `renders/spot-644664-*.png`.
-- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
-- **Fix:** Check the crest profile and railing ends against the resolver's support survey;
-  either smooth the seam in the geometry or record why the survey refuses it.
-- **Owner:** Agent 4 (continuity survey) with 3d_assets.
+- **What:** `resolve_city_street_layers.legal` and `rebuild_city_streets.eligible`, `grade` and
+  `blocked` test `|dY| <= 0.36 m` on float32-derived heights, so a 36 cm step (146 to 182 cm
+  on `heights.bin`) reads 0.36000061 m and is refused for "rise" and never surveyed for
+  support. Both south-flights incline heads (644664-644665 and 644705-644706) failed this
+  way. `check_city_full_release.safe_step` is correct (whole cm). The route tool re-derives
+  each such pair on the detail tier in whole cm and lists it in `support_overrides`: 832
+  supported, 53 refused (support gap or grade span). Limits: the distance tier is not
+  re-swept, and whole-cm rounding admits up to about 1 cm more rise than 0.1 mm would.
+- **Where:** `tools/resolve_city_street_layers.py` `legal`; `tools/rebuild_city_streets.py`
+  `eligible`, `grade`, `blocked`; `report.json` `support_overrides`.
+- **Found:** 21/12/2026, task `city-routes-rc11-gardens` (replaces the incline-heads entry).
+- **Fix:** Agent 4 compares steps in whole cm in the continuity tools; the overrides then
+  become ordinary support and the list empties.
+- **Owner:** Agent 4.
 
-## RC-11 routes: 925 floor mismatches are reconciled by a private floor patch, not built
+## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 
-- **What:** Round 2 attempt 1 counted 23 link cells as headroom failures, but every covering
-  face sat 0.02-0.33 m above `heights.bin`: walkable top surfaces the sampled floor misses,
-  not overhead cover. Under lead decision 3f16dd36 a face no higher than the safe-step rise
-  (`check_city_full_release.safe_step`) above the floor is a floor mismatch and never counts
-  against headroom. 925 floored cells citywide are floor mismatches; 27 are link ends:
-  145086-150034 and 151033 on the `west-stairs` Travertine and its retaining edge (sampled
-  1.37-1.64 m and 6.54-6.60 m, walkable 1.70 m and 6.60-6.62 m), and 16 cells E-57..-50
-  S284-291 on the `portico-and-approach/Lift | Paving` deck over the concourse lower passage
-  (route 42). Attempt 1's regrade had moved 146071, 146072, 150011 and 150012 down under the
-  Travertine; they now stay on it. With the patch, headroom fails 0 link cells. 64 cells
-  citywide have real overhead cover, all inside the `weigh-house` (a Meridian Limestone
-  ceiling 2.16 m above a patched floor), none on a link. The probe makes one pass: a second
-  surface within a safe step of the patched top counts as cover.
-- **Where:** `floor-patch.json` (private, 925 rows: old and new cm, part, material) and
-  `report.json` `floor_mismatches` and `headroom` in the r2 output folder above.
-- **Found:** 21/12/2026, task `city-routes-rc11-r2`, review of b054625 (BLOCKING 1).
-- **Fix:** 3d_assets and the owner check the patch against the release: either `heights.bin`
-  takes the walkable tops in a new floor, or the tool keeps patching. Nothing is removed.
+- **What:** A paving face no higher than a safe step above `heights.bin` is a walkable top the
+  sampled floor misses (lead decision 3f16dd36). 838 floored cells are floor mismatches; 28
+  are link ends (the `west-stairs` Travertine and the `portico-and-approach/Lift | Paving`
+  deck). Only paving tops are used (paving, travertine, limestone, sandstone, canal | floor,
+  compass pavement, teal slate, grout); 144 non-paving tops (Bronze 83, Brass 12, canopies,
+  planting) are listed as `needs_review` and never used as floor or cover. Heights compare
+  in whole cm. 63 cells have real overhead cover, none on a link: 62 in the `weigh-house` (a
+  Meridian Limestone ceiling 220 cm over the patched 57.60 m Limestone floor) and 159122
+  (`upper-court` Travertine at 220 cm); each is listed with its cover rows and the surface it
+  stands on.
+- **Where:** `floor-patch.json` (private, 838 rows, `by_material`, `needs_review`) and
+  `report.json` `floor_mismatches` and `headroom.covered` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-gardens-2c4e6706/`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`; updated by `city-routes-rc11-gardens`.
+- **Fix:** 3d_assets and the owner check the patch and the review rows against the release:
+  either `heights.bin` takes the walkable tops in a new floor, or the tool keeps patching.
 - **Owner:** 3d_assets with the owner; Agent 2 for the tool.
 
 ## RC-11 routes: headroom probes only cell centres (round 1 limitation 6)
@@ -453,17 +450,16 @@ this checker for acceptance.
 - **Fix:** Rename, and format the neighbours as "north 6.96 m, east 7.12 m".
 - **Owner:** Agent 2.
 
-## RC-11 routes: 11 links outside the walkable region keep their legacy rows
+## RC-11 routes: 4 links outside the walkable region keep their legacy rows
 
-- **What:** A link is regraded only when both ends lie in main_stair's walkable region
-  (cardinal safe steps over floored, supported, uncovered cells of the patched floor). 11
-  links stay "off floor" with their legacy rows: the RC-17 pit row S272 E17-E23 (642729-642735),
-  146081 and 146082 (E-191..-190 S-232), 150025 (E-187 S-228) and 450732 (E95 S77). None
-  is the first break of a binding.
+- **What:** A link is regraded only when both ends lie in main_stair's walkable region. 4 links
+  stay "off floor" with their legacy rows: 146081 and 146082 (E-191..-190 S-232), 150025
+  (E-187 S-228) and 450732 (E95 S77). None is the first break of a binding. (The RC-17 row
+  S272 E15-E23 is retired or rerouted by the gardens round.)
 - **Where:** `report.json` `edges.failed["off floor"]` and `regrades`.
-- **Found:** 21/12/2026, task `city-routes-rc11-r2` fix round 1.
-- **Fix:** After the garden cells, check the four non-garden links against the release and
-  retire or rejoin them.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2` fix round 1; updated by
+  `city-routes-rc11-gardens`.
+- **Fix:** Check the four links against the release and retire or rejoin them.
 - **Owner:** Agent 2.
 
 ## RC-11 routes: main_stair is regraded by 0.75 m
