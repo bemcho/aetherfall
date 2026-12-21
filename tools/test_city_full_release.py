@@ -719,6 +719,8 @@ class R2Release(unittest.TestCase):
             distance[key] = {"min": translation, "max": [v + 2 for v in translation]}
             rows.append(row)
         flow = put(release.FLOW, positioned(1, triangles=134984))
+        # The shared water policy reads the flow pin of the f09a4544 table, as the real R2 does.
+        self.enterContext(patch.dict(release.PINS, {release.FLOW: flow["sha256"]}))
         water = put(release.WATER, {
             "asset": dict(flow, file="flow.glb", translation=[0, 0, 0], triangles=134984,
                           external=[], embedded=[]),
@@ -838,6 +840,7 @@ class R2Release(unittest.TestCase):
         water["asset"].update(sha256=digest(flow), bytes=len(flow))
         raw = json.dumps(water).encode()
         (self.city / release.WATER).write_bytes(raw)
+        self.enterContext(patch.dict(release.PINS, {release.FLOW: digest(flow)}))
         self.refuse("POSITION extrema", version._replace(pins=dict(
             version.pins, **{release.FLOW: digest(flow), release.WATER: digest(raw)})))
 
@@ -851,6 +854,20 @@ class R2Release(unittest.TestCase):
             with self.subTest(roof=roof):
                 self.refuse("table roof part-5", self.build(roofs=[roof]))
         self.assertTrue(version.sums)
+
+    def test_tiles_of_a_part_overlap_it_within_one_grid_cell(self):
+        def tile(west, north, east, south, foot=1601.0, alt=1601.5):
+            return (f"        (place: None, footprint: (min: ({west}, {north}), max: ({east}, "
+                    f"{south})), foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // part-5")
+
+        # part-5 stands on 16..18 east and -16..-14 south in half-metres.
+        inside = tile(16, -16, 18, -14)
+        version = self.build(roofs=[inside, tile(17, -17, 18, -15)])
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+        for far in (tile(19, -16, 21, -14), tile(16, -13, 18, -11), tile(16, -16, 37, -14),
+                    tile(16, -16, 18, -14, foot=1600.0), tile(16, -16, 18, -14, alt=1602.5)):
+            with self.subTest(far=far):
+                self.refuse("table roof part-5", self.build(roofs=[inside, far]))
 
     def test_a_table_roof_over_an_excluded_part_is_refused(self):
         rows = [roof_row("part-5", [8, 1, -8])]

@@ -3,7 +3,7 @@
 # game settings. Offline walkers can substitute either fixture directory.
 # The installed release's own folder in the player's data, as city.rs INSTALLED.folder_in_data
 # names it; never the retired city folder of release 51e4bd78.
-walk_installed_city="$HOME/.local/share/aetherfall/release-2c4e6706/city"
+walk_installed_city="$HOME/.local/share/aetherfall/release-2c4e6706-r2/city"
 export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
 export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 

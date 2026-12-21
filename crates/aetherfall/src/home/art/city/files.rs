@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{ArtPins, INSTALLED};
+use super::{ArtPins, FilePin, INSTALLED, PinnedReplacement};
 use bevy::math::Vec3;
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -88,6 +88,11 @@ pub(super) enum CityProblem {
     PartsDiffer {
         id: String,
     },
+    /// A pinned replacement replaces no part, or the register's entry for its file is not the
+    /// exact original it replaces: the files belong to different releases.
+    ReplacedFileDiffers {
+        path: String,
+    },
     /// A paired part names the flowing water, which stands once, outside the parts.
     FlowInParts {
         id: String,
@@ -145,6 +150,10 @@ impl fmt::Display for CityProblem {
                 "part {id} is not the same in {PLACEMENT} and {}",
                 INSTALLED.art.register
             ),
+            Self::ReplacedFileDiffers { path } => write!(
+                formatter,
+                "the city file {path} is not the original the release's pinned replacement is for"
+            ),
             Self::FlowInParts { id } => write!(
                 formatter,
                 "part {id} names {FLOW_FILE}, which the release keeps outside its parts"
@@ -170,7 +179,8 @@ impl fmt::Display for CityProblem {
 }
 
 /// Where the game looks for the city: the variable if it is set, else the installed release's
-/// own folder (`aetherfall/release-2c4e6706/city`) in the player's data folder. A folder that is not there is the first problem of the check, not of this.
+/// own folder (`aetherfall/release-2c4e6706-r2/city`) in the player's data folder. A folder that
+/// is not there is the first problem of the check, not of this.
 pub(super) fn city_folder(
     variable: Option<OsString>,
     data_folder: Option<PathBuf>,
@@ -205,7 +215,7 @@ pub(super) fn check_release(
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, Some(release.placement_pin))?;
     let register = read_json(folder, release.register, Some(release.register_pin))?;
-    let parts = check_parts(folder, placement, register)?;
+    let parts = check_parts(folder, placement, register, release.replacements)?;
     if let Some(water) = &release.water {
         check_payload(folder, FLOW_FILE, water.bytes, water.sha256)?;
     }
@@ -217,7 +227,7 @@ pub(super) fn check_fixture(folder: &Path) -> Result<Vec<CityPart>, CityProblem>
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, None)?;
     let register = read_json(folder, INSTALLED.art.register, None)?;
-    check_parts(folder, placement, register)
+    check_parts(folder, placement, register, &[])
 }
 
 fn check_folder(folder: &Path) -> Result<(), CityProblem> {
@@ -231,6 +241,7 @@ fn check_parts(
     folder: &Path,
     placement: Placement,
     register: Register,
+    replacements: &[PinnedReplacement<'_>],
 ) -> Result<Vec<CityPart>, CityProblem> {
     if placement.parts.is_empty() {
         return Err(CityProblem::NoParts);
@@ -273,10 +284,35 @@ fn check_parts(
     if let Some(id) = registered.into_keys().next() {
         return Err(CityProblem::PartsDiffer { id });
     }
+    replacements
+        .iter()
+        .try_for_each(|replacement| apply_replacement(&mut parts, replacement))?;
     parts
         .iter()
         .try_for_each(|part| check_payload(folder, &part.path, part.bytes, &part.sha256))?;
     Ok(parts)
+}
+
+/// Puts the shipped size and digest of `replacement` on the one part whose registered entry is
+/// exactly the original it replaces. Any other entry, or no part at all, mixes releases.
+fn apply_replacement(
+    parts: &mut [CityPart],
+    replacement: &PinnedReplacement<'_>,
+) -> Result<(), CityProblem> {
+    let differs = || CityProblem::ReplacedFileDiffers {
+        path: replacement.path.to_owned(),
+    };
+    let part = parts
+        .iter_mut()
+        .find(|part| part.path == replacement.path)
+        .ok_or_else(differs)?;
+    let FilePin { bytes, sha256 } = replacement.registered;
+    if part.bytes != bytes || part.sha256 != sha256 {
+        return Err(differs());
+    }
+    part.bytes = replacement.shipped.bytes;
+    part.sha256 = replacement.shipped.sha256.to_owned();
+    Ok(())
 }
 
 fn read_json<T: DeserializeOwned>(
