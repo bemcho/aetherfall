@@ -975,36 +975,40 @@ fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     }
 }
 
-/// Release 2c4e6706 as first installed: its placement and register, which R4 must not stand for.
+/// Release 2c4e6706 as first installed: its placement and register, which R4a must not stand for.
 const ORIGINAL_PLACEMENT_PIN: &str =
     "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
 const ORIGINAL_REGISTER_PIN: &str =
     "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
-/// The retired R2: its folder, placement, register and floor, which R4 must not stand for.
+/// The retired R2: its folder, placement, register and floor, which R4a must not stand for.
 const R2_FOLDER: &str = "release-2c4e6706-r2/city";
 const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
 const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
 const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
+/// The retired R4: its folder, placement and register, which R4a must not stand for.
+const R4_FOLDER: &str = "release-2c4e6706-r4/city";
+const R4_PLACEMENT_PIN: &str = "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba";
+const R4_REGISTER_PIN: &str = "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5";
 
 #[test]
-fn the_installed_release_is_r4_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r4/city");
+fn the_installed_release_is_r4a_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r4a/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba"
+        "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5"
+        "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89"
     );
     assert_eq!(
         INSTALLED.table_pin, "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-        "R4 keeps the table"
+        "R4a keeps R4's table"
     );
     assert_eq!(
-        INSTALLED.heights_pin,
-        "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4"
+        INSTALLED.heights_pin, "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+        "R4a keeps R4's heights"
     );
     let water = INSTALLED
         .art
@@ -1016,7 +1020,7 @@ fn the_installed_release_is_r4_in_its_own_folder_with_one_flow_pin() {
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
         ),
-        "R4 keeps the water"
+        "R4a keeps R4's water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1029,7 +1033,7 @@ fn the_installed_release_is_r4_in_its_own_folder_with_one_flow_pin() {
 }
 
 #[test]
-fn r4_never_stands_for_the_original_release_the_retired_r2_or_the_control() {
+fn r4a_never_stands_for_the_original_release_the_retired_r2_and_r4_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
@@ -1037,6 +1041,9 @@ fn r4_never_stands_for_the_original_release_the_retired_r2_or_the_control() {
     assert_ne!(INSTALLED.art.placement_pin, R2_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, R2_REGISTER_PIN);
     assert_ne!(INSTALLED.heights_pin, R2_HEIGHTS_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R4_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R4_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R4_REGISTER_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"

@@ -131,7 +131,7 @@ pub(super) mod paired {
         table_error,
     };
 
-    /// The floor of release 2c4e6706's R4, the RC-09 refit: the same main stair as the original
+    /// The floor of release 2c4e6706's R4a, the RC-09 refit: the same main stair as the original
     /// floor, 279 fewer measured cells, and the original table.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
         street_cells: 225_527,
@@ -866,7 +866,7 @@ mod release_tests {
                 stair_top_cm: 3_495,
                 stair_foot_cm: 79,
             },
-            "R4's floor: 279 fewer measured cells than R2's 225,806, the same main stair"
+            "R4a keeps R4's floor: 279 fewer measured cells than R2's 225,806, the same main stair"
         );
     }
 
@@ -1033,7 +1033,7 @@ mod release_tests {
         assert_eq!(
             RC09_PINS.heights_pin,
             "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
-            "R4's heights, never R2's ff129580"
+            "R4a keeps R4's heights, never R2's ff129580"
         );
         // The offline control names its own digests and does not follow INSTALLED.
         assert_eq!(
@@ -1115,7 +1115,7 @@ mod release_tests {
     // or private files belong in a checkout, and this test never writes to the given folders.
     // The live loader on the installed release folder, and its refusal of the control's files.
     #[test]
-    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r4/city folder> and --skip city-dir=<51e4bd78 folder>"]
+    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r4a/city folder> and --skip city-dir=<51e4bd78 folder>"]
     fn private_installed_layout_loads_through_the_live_loader_and_the_control_does_not() {
         let rc09_dir = private_dir("rc09-dir");
         let (_, heights) = private_pair(&rc09_dir, &rc09_dir);
