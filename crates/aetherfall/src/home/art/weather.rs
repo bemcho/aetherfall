@@ -2223,7 +2223,9 @@ mod tests {
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = active_perspective_camera(&mut app);
-        let tonemapping = *app.world().get::<Tonemapping>(camera).unwrap();
+        // The headless app has no `Core3dPlugin`, so the camera may carry no tonemapper at all;
+        // the weather must leave it as it is, present or absent.
+        let tonemapping = app.world().get::<Tonemapping>(camera).copied();
         assert!(!app.world().entity(camera).contains::<Hdr>());
 
         for _ in 0..2 {
@@ -2231,13 +2233,13 @@ mod tests {
             let entity = app.world().entity(camera);
             assert!(entity.contains::<HomeWeather>());
             assert!(entity.contains::<Hdr>() && entity.contains::<WeatherHdr>());
-            assert_eq!(entity.get::<Tonemapping>(), Some(&tonemapping));
+            assert_eq!(entity.get::<Tonemapping>().copied(), tonemapping);
 
             choose_clouds(&mut app, "off");
             let entity = app.world().entity(camera);
             assert!(!entity.contains::<HomeWeather>());
             assert!(!entity.contains::<Hdr>() && !entity.contains::<WeatherHdr>());
-            assert_eq!(entity.get::<Tonemapping>(), Some(&tonemapping));
+            assert_eq!(entity.get::<Tonemapping>().copied(), tonemapping);
         }
     }
 
@@ -2635,9 +2637,31 @@ mod tests {
             "SOURCES.md names the sha256"
         );
         assert!(
-            !sources.contains("/home/"),
+            !names_an_absolute_local_path(&sources),
             "SOURCES.md names no local path"
         );
+    }
+
+    /// True when a word of the text starts an absolute local path (`/home/`, `/tmp/` or `~/`).
+    /// A repo-relative path such as `crates/aetherfall/src/home/art/weather.rs` is not one.
+    fn names_an_absolute_local_path(text: &str) -> bool {
+        const LOCAL_ROOTS: [&str; 3] = ["/home/", "/tmp/", "~/"];
+        text.split_whitespace().any(|word| {
+            let word = word.trim_start_matches(['`', '(', '[', '<', '"', '\'']);
+            LOCAL_ROOTS.iter().any(|root| word.starts_with(root))
+        })
+    }
+
+    #[test]
+    fn only_an_absolute_path_counts_as_a_local_path() {
+        assert!(!names_an_absolute_local_path(
+            "Used by `crates/aetherfall/src/home/art/weather.rs` and assets/shaders/home_weather.wesl."
+        ));
+        assert!(names_an_absolute_local_path(
+            "Study: /home/someone/study/noise.py"
+        ));
+        assert!(names_an_absolute_local_path("Study: (`/tmp/study`)"));
+        assert!(names_an_absolute_local_path("Study: ~/study"));
     }
 
     #[test]
