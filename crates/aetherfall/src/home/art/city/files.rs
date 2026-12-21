@@ -84,6 +84,8 @@ pub(super) enum CityProblem {
         reason: String,
     },
     UnsafePath(String),
+    /// The release's maps are block compressed and the graphics card cannot read them.
+    NoBlockCompression,
     NoParts,
     PartsDiffer {
         id: String,
@@ -139,6 +141,10 @@ impl fmt::Display for CityProblem {
                     "the city file name {path} leaves the city folder"
                 )
             }
+            Self::NoBlockCompression => write!(
+                formatter,
+                "this graphics card cannot read the city's compressed textures (BC)"
+            ),
             Self::NoParts => write!(formatter, "the city has no parts"),
             Self::PartsDiffer { id } => write!(
                 formatter,
@@ -164,6 +170,22 @@ impl fmt::Display for CityProblem {
             ),
             Self::TooSlow { phase, limit_s } => {
                 write!(formatter, "not shown after {limit_s} s, still {phase}")
+            }
+        }
+    }
+}
+
+impl CityProblem {
+    /// What the player can do about the problem.
+    pub(super) fn advice(&self) -> &'static str {
+        match self {
+            Self::NoBlockCompression => {
+                "Restoring the city files will not help: use a graphics card and driver that \
+                 read BC textures, then restart."
+            }
+            _ => {
+                "Restore the matching city files, layout and heights. Check AETHERFALL_CITY_DIR \
+                 and AETHERFALL_CITY_LAYOUT_DIR, then restart."
             }
         }
     }
@@ -212,6 +234,25 @@ pub(super) struct CheckedCity {
 pub(super) struct SharedMap {
     pub path: String,
     pub is_srgb: bool,
+    pub format: MapFormat,
+}
+
+/// The image formats a shared map may come in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MapFormat {
+    Png,
+    /// Block compressed (BC7 or BC5), which not every graphics card can read.
+    Ktx2,
+}
+
+impl MapFormat {
+    fn of(name: &str) -> Option<Self> {
+        match name.rsplit_once('.')?.1 {
+            "png" => Some(Self::Png),
+            "ktx2" => Some(Self::Ktx2),
+            _ => None,
+        }
+    }
 }
 
 /// Check the pinned register, placement and every detail, map and flow file off the main thread.
@@ -246,12 +287,10 @@ fn check_maps(folder: &Path, pin: &str) -> Result<Vec<SharedMap>, CityProblem> {
     let manifest: BTreeMap<String, Map> = read_json(folder, MAPS, Some(pin))?;
     let mut maps = Vec::with_capacity(manifest.len());
     for (name, map) in manifest {
-        if !name.ends_with(".png")
-            || name.contains(['/', '\\', '#', ':'])
-            || map.file != format!("maps/{name}")
-        {
+        let is_safe = !name.contains(['/', '\\', '#', ':']) && map.file == format!("maps/{name}");
+        let Some(format) = MapFormat::of(&name).filter(|_| is_safe) else {
             return Err(CityProblem::UnsafePath(map.file));
-        }
+        };
         let is_srgb = match map.bindings.values().next().map(String::as_str) {
             Some("sRGB") if map.bindings.values().all(|v| v == "sRGB") => true,
             Some("linear") if map.bindings.values().all(|v| v == "linear") => false,
@@ -264,7 +303,11 @@ fn check_maps(folder: &Path, pin: &str) -> Result<Vec<SharedMap>, CityProblem> {
         };
         let path = format!("modules/{}", map.file);
         check_payload(folder, &path, map.bytes, &map.sha256)?;
-        maps.push(SharedMap { path, is_srgb });
+        maps.push(SharedMap {
+            path,
+            is_srgb,
+            format,
+        });
     }
     Ok(maps)
 }

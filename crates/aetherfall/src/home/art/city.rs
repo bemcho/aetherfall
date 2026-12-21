@@ -20,7 +20,10 @@ use bevy::{
     },
     ecs::system::SystemParam,
     gltf::DefaultGltfImageSampler,
-    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    image::{
+        CompressedImageFormatSupport, CompressedImageFormats, ImageAddressMode,
+        ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+    },
     prelude::*,
     render::error_handler::RenderErrorHandler,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
@@ -29,7 +32,7 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
-use self::files::{Bounds, CityPart, CityProblem};
+use self::files::{Bounds, CityPart, CityProblem, MapFormat, SharedMap};
 pub(in crate::home) use self::hide::LiveLabel;
 // For the agent playtest's walk systems in `home::input`, outside `art`.
 pub(in crate::home) use super::water::toggle_water_for_timing;
@@ -101,6 +104,8 @@ const WAIT_LIMIT_S: f32 = 60.0;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
 /// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
 const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
+/// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
+const MAP_ANISOTROPY: u16 = 16;
 
 /// Where the game looks for the city, settled once before the plugins are built.
 #[derive(Resource, Clone)]
@@ -375,8 +380,9 @@ impl NewCity {
             |_| files::FOLDER_VARIABLE.to_owned(),
             |path| path.display().to_string(),
         );
+        let advice = problem.advice();
         let message = format!(
-            "Rock City unavailable\n\n{folder}\n{problem}\n\nRestore the matching city files, layout and heights. Check AETHERFALL_CITY_DIR and AETHERFALL_CITY_LAYOUT_DIR, then restart.\n\nPress F12 to quit."
+            "Rock City unavailable\n\n{folder}\n{problem}\n\n{advice}\n\nPress F12 to quit."
         );
         warn!("Home: city unavailable reason={reason}");
         warn!("{message}");
@@ -942,9 +948,17 @@ fn configure_map(
 ) {
     sampler.address_mode_u = ImageAddressMode::Repeat;
     sampler.address_mode_v = ImageAddressMode::Repeat;
+    sampler.set_anisotropic_filter(MAP_ANISOTROPY);
     settings.sampler = ImageSampler::Descriptor(sampler);
     settings.is_srgb = is_srgb;
     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+}
+
+/// Whether the graphics card can read every one of these maps. A card nothing is known of
+/// cannot read compressed ones.
+fn card_reads(maps: &[SharedMap], card: Option<&CompressedImageFormatSupport>) -> bool {
+    let reads_bc = card.is_some_and(|card| card.0.contains(CompressedImageFormats::BC));
+    reads_bc || maps.iter().all(|map| map.format == MapFormat::Png)
 }
 
 fn finish_checking(
@@ -953,6 +967,7 @@ fn finish_checking(
     writer: Option<ResMut<SaveWriter>>,
     server: Option<Res<AssetServer>>,
     sampler: Option<Res<DefaultGltfImageSampler>>,
+    card: Option<Res<CompressedImageFormatSupport>>,
 ) {
     if matches!(city.phase, Phase::Maps(_)) {
         let server = server.expect("the shared maps were requested from this server");
@@ -966,6 +981,10 @@ fn finish_checking(
         _ => None,
     };
     match finished {
+        Some(Ok(checked)) if !card_reads(&checked.maps, card.as_deref()) => city.fail(
+            &CityProblem::NoBlockCompression,
+            writer.map(ResMut::into_inner),
+        ),
         Some(Ok(checked)) if checked.maps.is_empty() => {
             city.start_streaming(checked.parts, &mut models)
         }
