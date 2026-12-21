@@ -199,8 +199,10 @@ class BuildingWalk(unittest.TestCase):
                     if case in ("good", "warmup-outlier"):
                         self.assertRegex(output, r"water costs 0\.40 ms of the 1\.00 ms budget")
                         evidence = next(tree.glob("target/playtest/walk-city-buildings.*/water-budget.txt")).read_text()
-                        self.assertIn("warm-up shown frames 220-299", evidence)
-                        self.assertIn("discarded", evidence)
+                        warmup = "9.00" if case == "warmup-outlier" else "3.40"
+                        self.assertIn(f"warm-up shown frames 220-299: 60 timed of 80, median {warmup} ms, discarded",
+                                      evidence)
+                        self.assertIn("shown 2 frames 460-539: 60 timed of 80, median 3.40 ms", evidence)
                         self.assertIn("hidden 3 frames 700-779", evidence)
                         self.assertIn("hidden 4 frames 780-859", evidence)
                         for pair in range(1, 7):
