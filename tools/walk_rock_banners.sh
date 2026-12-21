@@ -46,25 +46,37 @@ boxes = {name: tuple(v * scale for v in (x - 18, y, x + 18, 161 if motion else y
 # of the streak (the six-pixel window) against the mean change of its own flank
 # average, in gray levels per row. Island, cloud and light drift moves streak and
 # flank alike, so a fall moves only when its streak changes more than its flanks.
-# Measured on the retained 1280x720 Home runs c35ad83e, a95ded4f and 51815f43
-# (the 2026-12-14 runs show unchanged crops and are not used), one 2 s pair per phase:
-#   moving right fall  streak 2.7-5.6, flank 0.4-0.6 (gain 2.2-4.9, ratio 5.2-10),
-#                      14-17 coherent rows of 25
-#   left fall          streak 0.9-1.2, flank 4.0-4.1 (Home); streak 2.7-3.0, flank
-#                      3.0-3.1 (Resumed): gain <= -0.07, ratio <= 1.0, so its
-#                      change is drift, not separable from the island and cloud
-#   Pause pairs (motion off, 3 runs x 2 falls): streak 0.00, flank 0.00
-# No Reduced Home run and no 4K run is retained, so the zero control and the 4K
-# spread are unmeasured: the first live run prints them (the score lines below).
-# Each limit sits between the weakest moving pair and the largest still pair.
-MOTION_GAIN = 1.0       # streak change minus flank change (weakest moving 2.2, still 0.0)
-MOTION_RATIO = 2.0      # streak change over flank change (weakest moving 5.2, drift 1.0)
-ROW_CHANGE = 3          # contrast change that marks a row as changed (right fall: 14-17 rows)
-MOTION_ROWS = 6         # rows in runs of 2+ changed rows, per scale; isolated flecks do not count
+# Measured on the retained 1280x720 runs, consecutive pairs 1 s apart: verify
+# e39c1a66f71c477c8be8bf99508f4b59 (Reduce Motion off, then on in its own walk).
+#   right fall, Home          streak 2.35 / 7.60 / 6.71, flank 0.24 / 0.36 / 0.32,
+#                             rows 6 / 21 / 19
+#   right fall, Resumed Home  streak 4.98 / 4.91 / 4.88, flank 0.20 / 0.24 / 0.24,
+#                             rows 18 / 16 / 16
+#     weakest moving pair: gain 2.1, ratio 9.8, rows 6 (Home pair 1, at the limit)
+#   left fall, Home           streak 3.02 / 3.21 / 5.59, flank 2.12 / 2.18 / 2.06,
+#                             rows 5 / 14 / 6
+#   left fall, Resumed Home   streak 3.28 / 3.52 / 2.35, flank 1.65 / 1.41 / 1.35,
+#                             rows 9 / 7 / 8
+#     streak above flank in all six pairs (ratio 1.4-2.7), but only one pair per
+#     phase clears gain, ratio and rows together: borderline, not separated
+#   Pause and Reduced Home (the Reduced run is its own walk): streak 0.00, flank 0.00
+#     on both falls in every pair, so the zero control is measured at 720p
+# The 2 s runs c35ad83e, a95ded4f and 51815f43 showed the same split (right fall
+# gain 2.2-4.9, ratio 5.2-10; left fall gain <= -0.07 in Home). Still unmeasured:
+# any 4K frame, the 4K Reduced and Pause control, the 4K spread of either fall. The
+# first live 4K run must record the pair scores printed below and calibrate from them.
+# Each limit sits between the weakest moving right-fall pair and the largest still pair.
+MOTION_GAIN = 1.0       # streak change minus flank change (weakest moving 2.1, still 0.0)
+MOTION_RATIO = 2.0      # streak change over flank change (weakest moving 9.8, still 0.0)
+ROW_CHANGE = 3          # contrast change that marks a row as changed
+MOTION_ROWS = 6         # rows in runs of 2+ changed rows, per scale (weakest moving 6); flecks do not count
 FROZEN_MAX_CHANGE = 1.0  # streak change allowed when motion must be off (measured 0.00)
-# The left fall is required to move at 4K only: at 720p its streak change never
-# exceeds its flank drift, so it is reported and left to the 4K review.
+# A streak that changes against still flanks counts as motion: the check reads the
+# fall's own pixels, not the direction of flow, so the manual review judges the flow.
+# The left fall is required to move at 4K only: at 720p its streak is not separated
+# from its flank drift, so it is reported and left to the 4K review.
 UNSEPARATED_AT_720P = ("left",)
+FOUR_K_WALK = "tools/walk_rock_banners.sh"
 
 
 def camera_position(frame):
@@ -168,6 +180,14 @@ def fall_change(before, after):
                       adjacent_rows([abs(c) >= ROW_CHANGE for c in contrast]))
 
 
+def unrequired_report(phase, name, moved, moving, pairs):
+    # A pass at 720p must never read as proof of both falls.
+    verdict = "moved" if moved else "did not move"
+    return (f"{phase} {name} waterfall {verdict} by the score ({moving} of {pairs} pairs): "
+            f"reported, not required at 720p; required in the 4K walk {FOUR_K_WALK} "
+            "(scale 3, run by hand, not in pwq.json verify)")
+
+
 def read_frame(path):
     try:
         with Image.open(path, formats=("PNG",)) as image:
@@ -266,12 +286,12 @@ def review():
                     raise ValueError(f"{name} waterfall changed during {phase}")
             else:
                 moving = sum(score.moving() for score in scores)
-                if 2 * moving <= len(scores):
-                    if name not in required:
-                        messages.append(f"{phase} {name} waterfall not separable from drift at 720p: "
-                                        "reported, not required")
-                    else:
+                moved = 2 * moving > len(scores)
+                if name in required:
+                    if not moved:
                         raise ValueError(f"No visible {phase} motion in {name} waterfall")
+                else:
+                    messages.append(unrequired_report(phase, name, moved, moving, len(scores)))
             messages.append(f"{phase} {name} waterfall rows (brighter, darker) {counts}")
             messages.append(f"{phase} {name} waterfall consecutive pairs {[str(score) for score in scores]}")
         if still_rows >= 2 * scale:

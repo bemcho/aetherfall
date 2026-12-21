@@ -547,12 +547,29 @@ class RockMotionWalkTests(unittest.TestCase):
         self.assertIn("No visible Home motion in right waterfall", result.stderr)
 
     def test_left_fall_is_reported_but_not_required_at_720p(self):
-        # Its streak never rose above flank drift in the retained 720p runs.
+        # Its streak was not separated from flank drift in the retained 720p runs.
         result, _ = self.walk("left-drift")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Home left waterfall not separable from drift at 720p: reported, not required",
-                      result.stdout)
-        self.assertNotIn("Home right waterfall not separable", result.stdout)
+        for phase in ("Home", "Resumed Home"):
+            self.assertIn(f"{phase} left waterfall did not move by the score (0 of 3 pairs): "
+                          "reported, not required at 720p; required in the 4K walk "
+                          "tools/walk_rock_banners.sh (scale 3, run by hand, not in pwq.json verify)",
+                          result.stdout)
+        self.assertNotIn("Home right waterfall did not move", result.stdout)
+
+    def test_every_720p_run_says_whether_the_left_fall_moved(self):
+        # A passing walk must never read as both falls proven, moving or not.
+        result, _ = self.walk()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for phase in ("Home", "Resumed Home"):
+            line = next(line for line in result.stdout.splitlines()
+                        if line.startswith(f"{phase} left waterfall moved by the score"))
+            self.assertIn("(3 of 3 pairs)", line)
+            self.assertIn("reported, not required at 720p", line)
+            self.assertIn("required in the 4K walk tools/walk_rock_banners.sh", line)
+            self.assertIn("not in pwq.json verify", line)
+        self.assertNotIn("right waterfall moved by the score", result.stdout)
+        self.assertNotIn("Reduced Home left waterfall moved", result.stdout)
 
     def test_rejects_changing_flanks_with_stationary_waterfalls(self):
         result, _ = self.walk("changing-flanks")

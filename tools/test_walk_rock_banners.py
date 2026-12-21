@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -27,13 +28,21 @@ TIMELINE = [
 ]
 
 
+class Lift(NamedTuple):
+    # Raise a band of rows of both falls: the whole streak window (18 px at 4K) by `window`
+    # gray levels and, when `flank` is set, the two flank pixels by `flank`.
+    rows: range
+    window: int = 0
+    flank: int = 0
+
+
 def full_frame(directory, phase, number):
     return directory / f"{TAG}-{phase}-{number}.png"
 
 
 def draw_frame(
     directory, phase, number, offsets, *, shift=0, hide=None, clip=False, show_pause=None, shade=0,
-    changing_flanks=False, scene_tint=0,
+    changing_flanks=False, scene_tint=0, halo=0, lift=None,
 ):
     paused = phase == "paused"
     if show_pause is None:
@@ -61,7 +70,14 @@ def draw_frame(
                 if clip and name == "left":
                     x = left
                 value = (155 if (row - offset * 8) % 32 < 16 else 119) - shade
-                draw.line((x - 2, top + row, x + 2, top + row), fill=(value,) * 3)
+                raised = lift.window if lift and row in lift.rows else 0
+                if halo or raised:
+                    # Brighten the 18 px streak window around the streak line.
+                    draw.line((x - 9, top + row, x + 8, top + row), fill=((stone[0] + halo + raised,) * 3))
+                draw.line((x - 2, top + row, x + 2, top + row), fill=((value + raised,) * 3))
+                if lift and raised and lift.flank:
+                    for side in (x - 18, x + 18):
+                        draw.point((side, top + row), fill=((stone[0] + lift.flank,) * 3))
                 if changing_flanks:
                     flank = 104 if (row // 16 + number) % 2 else 80
                     for side in (x - 18, x + 18):
@@ -214,6 +230,50 @@ class BannerWalkReviewTests(unittest.TestCase):
         for phase, number, (_, right) in TIMELINE[:4]:
             draw_frame(self.directory, phase, number, (0, right))
         self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_streak_change_below_the_frozen_limit_is_still_a_change_during_pause(self):
+        # A faint halo around the streak moves no row by 4 gray levels, so the row count
+        # alone misses it. Only FROZEN_MAX_CHANGE rejects its mean change of 1.3.
+        draw_frame(self.directory, "paused", 2, (1, 2), halo=2)
+        self.assert_rejected("left waterfall changed during paused")
+
+    def draw_home(self, lifted):
+        # Constant streaks: only the lift changes between frames, on alternate frames.
+        for phase, number, _ in TIMELINE[:4]:
+            lift = lifted if number % 2 == 0 else None
+            draw_frame(self.directory, phase, number, (0, 0), lift=lift)
+
+    def test_one_moving_pair_of_three_is_not_motion(self):
+        # Frames 2 to 4 repeat frame 2. Only the first pair changes.
+        for phase, number, _ in TIMELINE[:4]:
+            offset = 0 if number == 1 else 1
+            draw_frame(self.directory, phase, number, (offset, offset))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_two_moving_pairs_of_three_are_motion(self):
+        for phase, number, _ in TIMELINE[:4]:
+            offset = (0, 1, 1, 2)[number - 1]
+            draw_frame(self.directory, phase, number, (offset, offset))
+        result = self.review()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gain_alone_rejects_a_streak_change_under_one_gray_level(self):
+        # Flanks still (ratio infinite), 22 coherent rows, but streak change 0.92 < 1.0.
+        self.draw_home(Lift(range(10, 32), window=4))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_ratio_alone_rejects_a_streak_that_barely_leads_its_flanks(self):
+        # Streak 3.33 against flank 2.08: gain 1.25 and 40 rows clear, ratio 1.6 does not.
+        self.draw_home(Lift(range(0, 40), window=8, flank=5))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_streak_only_change_with_still_flanks_counts_as_motion(self):
+        # The check reads the fall's own pixels against its flanks, not the direction of flow.
+        self.draw_home(Lift(range(0, 40), window=4))
+        result = self.review()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("flank 0.00", next(line for line in result.stdout.splitlines()
+                                         if line.startswith("home left waterfall consecutive pairs")))
 
     def test_both_waterfalls_must_move_after_resume(self):
         for phase, number, (left, _) in TIMELINE[-4:]:
