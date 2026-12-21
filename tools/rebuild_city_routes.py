@@ -24,8 +24,9 @@ patched floor. A non-paving top there (canopy, planting, Bronze, Brass) is flagg
 and never used as floor. Only a face above the walkable top and under the clearance is
 overhead cover (headroom).
 
-Steps are compared in whole cm (heights.bin), never in float: the continuity survey's float32
-heights put a 36 cm step at 0.36000061 m and refused it. Such a pair is re-derived on the
+Steps and headroom are compared in whole cm (heights.bin), never in float: the continuity
+survey's float32 heights put a 36 cm step at 0.36000061 m and refused it, and a ceiling 220 cm
+over a patched floor reads 2.200001 m. Such a pair is re-derived on the
 detail tier (stone support and an obstruction sweep in whole cm) and, if clear,
 supported as an override listed in report.json. No other support refusal is weakened.
 
@@ -306,28 +307,40 @@ def probe(source, cells, floor):
     """Split every face above a cell's floor Y. A face whose top lies within a safe step of Y is
     a near-floor surface: the highest paving one raises the floor to it, and a non-paving one
     above that is left for review; neither is ever cover. A face in (top+0.02, top+H] above
-    the walkable top is overhead cover."""
+    the walkable top is overhead cover. Heights compare in whole cm, like heights.bin."""
     hits = layers.overhead(source, cells)
     surfaces, tops, review, covered = {}, {}, {}, {}
     for k in sorted(cells):
-        y = floor[k]/100
-        above = sorted(h for h in hits.get(k, ()) if h[1] > y+COVER_MARGIN)
-        near = [h for h in above if within_safe_step(y, h[1])]
+        above = sorted(h for h in hits.get(k, ()) if over_margin(floor[k], h))
+        near = [h for h in above if within_safe_step(floor[k]/100, h[1])]
         paved = [h for h in near if paving(h[2])]
-        top = y
+        top = floor[k]
         if near:
             surfaces[k] = near
         if paved:
-            tops[k] = round(max(h[1] for h in paved)*100)
-            top = tops[k]/100
-        unpaved = [h for h in near if not paving(h[2]) and h[1] > top+COVER_MARGIN]
+            tops[k] = top = max(centimetres(h[1]) for h in paved)
+        unpaved = [h for h in near if not paving(h[2]) and over_margin(top, h)]
         if unpaved:
             review[k] = unpaved
-        covers = [h for h in above if h not in near and h[1] > top+COVER_MARGIN
-                  and h[0] <= top+H]
+        covers = [h for h in above if h not in near and over_margin(top, h)
+                  and under_clearance(top, h)]
         if covers:
             covered[k] = covers
     return Survey(surfaces, tops, review, covered)
+
+
+def centimetres(metres):
+    return round(metres*100)
+
+
+def over_margin(top_cm, hit):
+    """A face whose top is more than the cover margin above a walkable top, in whole cm."""
+    return centimetres(hit[1]) > top_cm+centimetres(COVER_MARGIN)
+
+
+def under_clearance(top_cm, hit):
+    """A face whose bottom is no higher than H above a walkable top, in whole cm."""
+    return centimetres(hit[0]) <= top_cm+centimetres(H)
 
 
 def part_and_material(name):
@@ -370,7 +383,7 @@ def floor_data_gaps(source, old, floor):
     for k in sorted(cells):
         street, here = old[k][2], hits.get(k, ())
         tops = [h for h in here if paving(h[2]) and h[1]-h[0] < 1e-6
-                and step_ok(street, height_units(h[1])) and not covering(here, h[1])]
+                and step_ok(street, height_units(h[1])) and not covering(here, h)]
         if tops:
             top = min(tops, key=lambda h: (abs(height_units(h[1])-street), h))
             part, material = part_and_material(top[2])
@@ -379,17 +392,18 @@ def floor_data_gaps(source, old, floor):
     return gaps
 
 
-def covering(hits, top_m):
-    """The hits that cover a top: above the near-floor band, bottom under the clearance."""
-    return [h for h in hits if not within_safe_step(top_m, h[1]) and h[1] > top_m+COVER_MARGIN
-            and h[0] <= top_m+H]
+def covering(hits, top):
+    """The hits that cover a top face: above the near-floor band, bottom under the clearance."""
+    top_cm = centimetres(top[1])
+    return [h for h in hits if not within_safe_step(top[1], h[1]) and over_margin(top_cm, h)
+            and under_clearance(top_cm, h)]
 
 
 # Steps at the continuity's float limit, re-derived in whole 0.1 mm units on the detail tier.
 
 def height_units(metres):
     """A surveyed height rounded to whole cm, in 0.1 mm units (heights.bin's precision)."""
-    return round(metres*100)*100
+    return centimetres(metres)*100
 
 
 def tier_heights(tree, k):

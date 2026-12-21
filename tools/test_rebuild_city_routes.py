@@ -787,10 +787,10 @@ PRIVATE = os.environ.get("RC11_PRIVATE_WITNESS")
 # 4-path form runs without them and compares with an output only if it was made without them.
 SHARED = dict(approaches=5, approaches_passed=5, bindings=72, bindings_landed=54, walks=42,
               walks_passed=31, walks_checked="endpoints and chains", headroom_failures=0,
-              covered_cells=1, ramps=0, off_path_joins=0, stair_joins=0, links_kept=7263,
+              covered_cells=63, ramps=0, off_path_joins=0, stair_joins=0, links_kept=7263,
               links_rebuilt=530, nodes_added=1397, rejoins=173, nodes_regraded=489,
-              regrade_violations=0, floor_mismatches=848, floor_mismatch_link_ends=29,
-              floor_patch_needs_review=160, withdrawn_ramps=1, support_overrides=832,
+              regrade_violations=0, floor_mismatches=838, floor_mismatch_link_ends=28,
+              floor_patch_needs_review=144, withdrawn_ramps=1, support_overrides=832,
               support_override_refusals=53, geometry_fixes=50, geometry_fixes_no_floor=0,
               geometry_fixes_floor_data_gaps=48, geometry_fixes_no_support=2,
               geometry_fixes_headroom=0)
@@ -822,8 +822,12 @@ class PrivateWitness(unittest.TestCase):
         headroom = report["headroom"]
         self.assertEqual((headroom["cells"], headroom["floorless_ends"], headroom["probed"]),
                          HEADROOM[bool(garden_path)])
-        self.assertEqual((headroom["garden_ends"], [c["key"] for c in headroom["covered"]]),
-                         (0, [159122]), "only 159122 has real cover, 2.20 m up")
+        covered = {c["key"]: c["covers"][0] for c in headroom["covered"]}
+        self.assertEqual((headroom["garden_ends"], len(covered), covered[159122]["part"]),
+                         (0, 63, "upper-court"), "a Travertine ceiling 2.20 m up")
+        self.assertEqual({(c["part"], c["material"]) for k, c in covered.items() if k != 159122},
+                         {("weigh-house", "Meridian | Limestone")}, "62 cells, 220 cm in whole cm")
+        self.assertFalse(any(c["link_end"] for c in headroom["covered"]))
         self.assertTrue({146071, 146072, 150011, 150012} <= set(
             headroom["floor_mismatch_link_ends"]), "the four nodes stand on the Travertine")
         overrides = {tuple(o["pair"]): o for o in report["support_overrides"]["support_overrides"]}
@@ -845,7 +849,7 @@ class PrivateWitness(unittest.TestCase):
             self.assertEqual(report["gardens"]["bindings"]["landed"], [602460, 665495])
         patch_file = r.decode(files["floor-patch.json"])
         self.assertTrue(patch_file["private"] and not patch_file["activation_enabled"])
-        self.assertEqual((len(patch_file["cells"]), len(patch_file["needs_review"])), (848, 160))
+        self.assertEqual((len(patch_file["cells"]), len(patch_file["needs_review"])), (838, 144))
         self.assertEqual(patch_file["needs_review_by_material"]["great-stair/Houses | Bronze"], 83)
         r.cardinal_tree({int(k): row for k, row in tree["streets"].items()})
         release = r.decode(files["release.json"])["inputs"]
