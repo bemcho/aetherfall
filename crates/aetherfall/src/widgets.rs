@@ -600,10 +600,84 @@ pub(crate) struct WorldAnchorExclusion;
 #[require(FanState)]
 pub(crate) struct Fanned;
 
-/// Where the fan placed a label last frame.
+/// Where the fan placed a label last frame, and where the chip shows on its way there.
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(crate) struct FanState {
+    /// The fan's spot: the chip's target, and the fan's memory for the next frame.
     pub last: Option<Placed>,
+    /// The chip's top-left corner on screen, which trails `last` while it glides.
+    shown: Vec2,
+    glide: Option<Glide>,
+}
+
+/// A chip moving from where it showed to a new spot, over [`FAN_EASE_S`].
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    from: Vec2,
+    started_s: f64,
+}
+
+/// How long a chip takes to reach a new spot.
+pub(crate) const FAN_EASE_S: f64 = 0.12;
+/// A new offset this much away from the old one starts a glide; smaller steps follow at once, as
+/// a chip sliding along the screen edge does while the camera moves.
+const GLIDE_FROM_PX: f32 = 2.0;
+
+impl FanState {
+    /// Takes the fan's new spot and returns where the chip shows this frame. `now_s` is the time
+    /// in seconds, or `None` to snap (Reduce Motion, or no clock).
+    fn follow(&mut self, spot: Placed, now_s: Option<f64>) -> Vec2 {
+        let jumped = self
+            .last
+            .is_some_and(|last| last.offset.distance(spot.offset) > GLIDE_FROM_PX);
+        self.glide = match (now_s, self.last, jumped) {
+            (Some(now_s), Some(_), true) => Some(Glide {
+                from: self.shown,
+                started_s: now_s,
+            }),
+            (Some(_), Some(_), _) => self.glide,
+            _ => None,
+        };
+        self.last = Some(spot);
+        self.shown = match (self.glide, now_s) {
+            (Some(glide), Some(now_s)) => {
+                let done = ((now_s - glide.started_s) / FAN_EASE_S).clamp(0.0, 1.0);
+                if done >= 1.0 {
+                    self.glide = None;
+                }
+                glide.from.lerp(spot.min, done as f32)
+            }
+            _ => spot.min,
+        };
+        self.shown
+    }
+
+    fn forget(&mut self) {
+        self.last = None;
+        self.glide = None;
+    }
+
+    /// The anchor in the chip's own coordinates, from its top-left corner as it shows.
+    fn anchor_in_chip(&self, size: Vec2) -> Option<Vec2> {
+        self.last
+            .map(|spot| spot.min + size / 2.0 - spot.offset - self.shown)
+    }
+}
+
+/// The clock fanned chips glide by: `None` while Reduce Motion is on or no clock runs.
+#[derive(bevy::ecs::system::SystemParam)]
+struct FanClock<'w> {
+    time: Option<Res<'w, Time<Real>>>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+}
+
+impl FanClock<'_> {
+    fn now_s(&self) -> Option<f64> {
+        if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
+            return None;
+        }
+        self.time.as_ref().map(|time| time.elapsed_secs_f64())
+    }
 }
 
 /// HUD that fanned labels keep clear of: the Home windows, their buttons, the clock, the news
@@ -1179,7 +1253,7 @@ impl Projected<'_> {
     fn hide(&mut self) {
         self.visibility.set_if_neq(Visibility::Hidden);
         if let Some(fan) = self.fan.as_mut() {
-            fan.last = None;
+            fan.forget();
         }
     }
 }
@@ -1201,6 +1275,7 @@ fn project_anchors(
     exclusions: Query<(&ComputedNode, &UiGlobalTransform), With<WorldAnchorExclusion>>,
     keep_off: KeepOff,
     readout: crate::frame_rate::Readout,
+    clock: FanClock,
     mut anchors: WorldAnchorQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -1211,7 +1286,7 @@ fn project_anchors(
         for (.., mut visibility, fan) in &mut anchors {
             visibility.set_if_neq(Visibility::Hidden);
             if let Some(mut fan) = fan {
-                fan.last = None;
+                fan.forget();
             }
         }
         return;
@@ -1264,7 +1339,7 @@ fn project_anchors(
     place_plain_labels(plain, &mut occupied, readout, view_size);
     occupied.extend(readout);
     occupied.extend(keep_off_rects(&keep_off));
-    place_fanned_labels(fanned, occupied, view_size);
+    place_fanned_labels(fanned, occupied, view_size, clock.now_s());
 }
 
 /// Keep the labels lower on screen when the camera brings several anchors together, and hide
@@ -1304,7 +1379,12 @@ fn place_plain_labels(
 }
 
 /// Fan the marked labels around everything already on screen.
-fn place_fanned_labels(mut labels: Vec<Projected>, blocked: Vec<Rect>, view_size: Vec2) {
+fn place_fanned_labels(
+    mut labels: Vec<Projected>,
+    blocked: Vec<Rect>,
+    view_size: Vec2,
+    now_s: Option<f64>,
+) {
     let inputs: Vec<FanLabel> = labels
         .iter()
         .map(|label| FanLabel {
@@ -1321,13 +1401,12 @@ fn place_fanned_labels(mut labels: Vec<Projected>, blocked: Vec<Rect>, view_size
         .iter_mut()
         .zip(label_fan::fan(&inputs, &area, ANCHOR_GAP_PX))
     {
-        match spot {
-            Some(spot) => {
-                label.stand_at(spot.min);
-                if let Some(fan) = label.fan.as_mut() {
-                    fan.last = Some(spot);
-                }
-            }
+        let fan = label
+            .fan
+            .as_mut()
+            .map(|fan| spot.map(|spot| fan.follow(spot, now_s)));
+        match fan.flatten() {
+            Some(shown) => label.stand_at(shown),
             None => label.hide(),
         }
     }
@@ -1403,13 +1482,12 @@ fn place_leaders(labels: Query<(&FanState, &ComputedNode)>, mut leaders: Leaders
         let Ok((fan, measured)) = labels.get(parent.parent()) else {
             continue;
         };
-        let Some(spot) = fan.last else {
+        let size = measured.unrounded_size() * measured.inverse_scale_factor();
+        let Some(anchor) = fan.anchor_in_chip(size) else {
             continue;
         };
-        let size = measured.unrounded_size() * measured.inverse_scale_factor();
         let border = measured.border.min_inset * measured.inverse_scale_factor();
         let chip = Rect::from_corners(Vec2::ZERO, size);
-        let anchor = size / 2.0 - spot.offset;
         let end = label_fan::leader_end(anchor, chip);
         let (centre, length) = if is_line {
             ((anchor + end) / 2.0, anchor.distance(end))
@@ -3243,6 +3321,66 @@ mod tests {
         let world = app.world_mut();
         let mut parts = world.query_filtered::<(), Or<(With<LeaderLine>, With<LeaderDot>)>>();
         assert_eq!(parts.iter(world).count(), 0);
+    }
+
+    fn spot_at(min: Vec2, offset: Vec2) -> Placed {
+        Placed { min, offset }
+    }
+
+    #[test]
+    fn a_first_placement_does_not_slide_in() {
+        let mut fan = FanState::default();
+        let spot = spot_at(Vec2::new(300.0, 200.0), Vec2::new(0.0, -21.0));
+        assert_eq!(fan.follow(spot, Some(5.0)), spot.min);
+    }
+
+    #[test]
+    fn a_chip_reaches_its_new_spot_in_120_ms() {
+        let mut fan = FanState::default();
+        let old = spot_at(Vec2::new(300.0, 200.0), Vec2::new(0.0, -21.0));
+        let new = spot_at(Vec2::new(340.0, 160.0), Vec2::new(40.0, -61.0));
+        fan.follow(old, Some(1.0));
+        assert_eq!(
+            fan.follow(new, Some(1.0)),
+            old.min,
+            "the glide starts where it showed"
+        );
+        let halfway = fan.follow(new, Some(1.0 + FAN_EASE_S / 2.0));
+        assert!(
+            halfway.distance(old.min.midpoint(new.min)) < 0.01,
+            "{halfway}"
+        );
+        assert_eq!(fan.follow(new, Some(1.0 + FAN_EASE_S)), new.min);
+        assert_eq!(fan.follow(new, Some(2.0)), new.min);
+    }
+
+    #[test]
+    fn reduce_motion_snaps() {
+        let mut fan = FanState::default();
+        let old = spot_at(Vec2::new(300.0, 200.0), Vec2::new(0.0, -21.0));
+        let new = spot_at(Vec2::new(340.0, 160.0), Vec2::new(40.0, -61.0));
+        fan.follow(old, None);
+        assert_eq!(fan.follow(new, None), new.min);
+    }
+
+    #[test]
+    fn the_line_follows_the_chip_while_it_glides() {
+        let mut fan = FanState::default();
+        let size = Vec2::new(80.0, 24.0);
+        let anchor = Vec2::new(340.0, 233.0);
+        let at = |offset: Vec2| spot_at(anchor + offset - size / 2.0, offset);
+        fan.follow(at(Vec2::new(0.0, -21.0)), Some(1.0));
+        let shown = fan.follow(at(Vec2::new(40.0, -61.0)), Some(1.03));
+        assert_eq!(fan.anchor_in_chip(size), Some(anchor - shown));
+    }
+
+    #[test]
+    fn a_camera_move_keeps_a_chip_on_its_offset_without_a_glide() {
+        let mut fan = FanState::default();
+        let offset = Vec2::new(0.0, -21.0);
+        fan.follow(spot_at(Vec2::new(300.0, 200.0), offset), Some(1.0));
+        let moved = spot_at(Vec2::new(311.0, 196.0), offset);
+        assert_eq!(fan.follow(moved, Some(1.01)), moved.min);
     }
 
     #[test]
