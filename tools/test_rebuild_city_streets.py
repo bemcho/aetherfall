@@ -1,17 +1,172 @@
 """Synthetic regressions for the private citywide paired survey."""
+from contextlib import redirect_stderr
+from io import StringIO
+import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 import rebuild_city_streets as s
+from test_rebuild_city_bank import release_folder
+
+FACES = s.STUDY_FACES
+
+
+def glb(doc):
+    text = json.dumps(doc).encode()
+    text += b" "*(-len(text) % 4)
+    return (struct.pack("<4sIII4s", b"glTF", 2, 28+len(text), len(text), b"JSON") + text
+            + struct.pack("<I4s", 0, b"BIN\0"))
+
+
+MODEL = glb(dict(nodes=[dict(mesh=0)], images=[dict(uri="../maps/stone.png")],
+                 meshes=[dict(primitives=[dict(attributes=dict(POSITION=0), indices=1)])],
+                 accessors=[dict(min=[0, 0, 0], max=[1, 1, 1]), dict(count=3)]))
+
+
+def part(key="wall", translation=(0, 0, 0), model=MODEL):
+    entry = dict(sha256=s.sha(model), bytes=len(model), triangles=1)
+    return dict(id=key, translation=list(translation),
+                bounds=dict(min=list(translation), max=[v+1 for v in translation]),
+                **{t: dict(entry, file=f"../modules/{t}/{key}.glb") for t in s.TIERS})
+
+
+def marked(ordinals):
+    """One flat triangle per ordinal, its east coordinate naming it."""
+    return np.array([[[i, 0., 50.], [i, 0., 51.], [i+.5, 0., 50.]] for i in ordinals], float)
+
+
+class Faces(unittest.TestCase):
+    def test_the_block_is_found_where_it_moved(self):
+        block = marked(range(100, 104))
+        moved = np.concatenate((marked(range(3)), block, marked(range(3, 6))))
+        self.assertEqual(s.find_block(moved, block, "paving"), 3)
+
+    def test_an_absent_altered_or_repeated_block_is_refused(self):
+        block = marked(range(100, 104))
+        altered = block.copy()
+        altered[2, 1, 1] = .01
+        for faces in (marked(range(9)), altered, block[:3], np.concatenate((block, block))):
+            with self.assertRaisesRegex(ValueError, "paving: expected the study's 4 faces once"):
+                s.find_block(faces, block, "paving")
+
+    def test_geometry_reads_the_works_and_landing_where_this_release_has_them(self):
+        island = marked(range(500))
+        quay = np.full((12, 3, 3), 2.2008)
+        files = dict(base=Path("/city"), faces={"detail": s.Faces(range(20, 120), 1, 7)})
+        files["resolver"] = s.dump(dict(modules={"m.glb": "m.glb"}))
+        files["placement.json"] = s.dump(dict(parts=[dict(detail=dict(file="../m.glb",
+                                                                      sha256=""))]))
+        rows = [("island/Warm paving", island), (s.QUAY, quay+1), (s.QUAY, quay)]
+        with patch.object(s, "checked", return_value=b""), patch.object(
+                s, "triangles", return_value=rows):
+            chunks = list(s.geometry(Path("/crowns"), files, "detail", True))
+        read = [(surface, first, len(faces)) for surface, _, first, faces in chunks]
+        self.assertEqual(read, [("island/Warm paving", 92, 28), ("island/Warm paving", 0, 20),
+                                ("island/Warm paving", 120, 380), (s.QUAY, 7, 2)])
+        self.assertEqual(chunks[0][3][0, 0, 0], 92)
+
+    def test_landing_and_apron_follow_the_located_ordinals(self):
+        faces = s.Faces(range(1000, 1348), 4, 40)
+        k = next(iter(s.LANDING))
+        hits = {k: [(2.2008, s.QUAY, 4, f) for f in (39, 40, 41, 42)]+[(2.2008, s.QUAY, 8, 530)]}
+        s.supports(hits, "detail", {}, faces)
+        self.assertEqual([h[2:] for h in hits[k]], [(4, 40), (4, 41)])
+        bed, apron = (9.95, "island/Warm paving", 0, 1), (8.386, "island/Warm paving", 0, 1072)
+        rows = s.paired([{1: [bed, apron]}]*2, {}, {1}, dict.fromkeys(s.TIERS, faces))[2]
+        self.assertEqual(rows["1"]["detail"]["triangle"], 1072)
+
+
+class City(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name).resolve()
+
+    def city(self, name="city", **changed):
+        files = {f"modules/{t}/wall.glb": MODEL for t in s.TIERS}
+        files["modules/maps/stone.png"] = b"png"
+        files["water/flow.glb"] = b"flow"
+        files.update(changed)
+        return s.bank.release_root(release_folder(self.tmp, name, files))
+
+    def test_a_moved_added_or_missing_part_is_refused(self):
+        approaches = [part("wall"), part("roof")]
+        s.require_unmoved([part("roof"), part("wall")], approaches)
+        for rows in ([part("wall", (1, 0, 0)), part("roof")], [part("wall")],
+                     approaches+[part("new")], [part("wall"), part("wall")]):
+            with self.assertRaisesRegex(ValueError, "part moved, added or removed"):
+                s.require_unmoved(rows, approaches)
+
+    def test_models_and_their_maps_are_read_through_the_city_sums(self):
+        modules, maps = s.city_models(self.city(), [part()])
+        self.assertEqual(modules, {f"modules/{t}/wall.glb": f"modules/{t}/wall.glb"
+                                   for t in s.TIERS})
+        self.assertEqual(maps, {"modules/maps/stone.png": s.sha(b"png")})
+
+    def test_a_tampered_or_mixed_model_is_refused(self):
+        city = self.city()
+        (city.path/"modules/maps/stone.png").write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "stale hash"):
+            s.city_models(city, [part()])
+        with self.assertRaisesRegex(ValueError, "placement entry wall"):
+            s.city_models(self.city("mixed"), [part(model=MODEL+b"newer")])
+
+    def test_registered_bounds_must_be_the_models_own(self):
+        row = dict(part(), bounds=dict(min=[0, 0, 0], max=[1, 2, 1]))
+        with self.assertRaisesRegex(ValueError, "max bounds"):
+            s.city_models(self.city(), [row])
+
+    def test_the_water_stays_the_pinned_canal_flow(self):
+        with patch.dict(s.bank.PINS, {s.bank.FLOW: s.sha(b"flow")}):
+            self.assertEqual(s.city_water(self.city()), s.sha(b"flow"))
+            with self.assertRaisesRegex(ValueError, "water differs"):
+                s.city_water(self.city("wet", **{"water/flow.glb": b"new"}))
+
+
+class ApproachesPairing(unittest.TestCase):
+    def test_approaches_made_from_other_stairs_are_refused(self):
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name).resolve()
+
+            def root(folder, files):
+                return s.bank.release_root(release_folder(tmp, folder, files))
+
+            stairs = root("stairs", {"release.json": b"{}"})
+            files = {k: b"{}" for k in s.stairs.FILES[:-1]}
+            files.update({"placement.json": b"p", "floor.i16le": b"f"})
+            record = dict(placement=s.sha(b"p"), floor=s.sha(b"f"), stairs_inventory=stairs.sums,
+                          stairs_release=stairs.listing["release.json"])
+            files["release.json"] = s.dump(record)
+            stages = s.Stages(None, stairs, root("approaches", files))
+            self.assertEqual(sorted(s.approaches_files(stages)), sorted(s.stairs.FILES))
+            files["release.json"] = s.dump(dict(record, stairs_inventory="other stairs"))
+            with self.assertRaisesRegex(ValueError, "stairs_inventory does not match"):
+                s.approaches_files(s.Stages(None, stairs, root("other", files)))
+
+
+class CommandLine(unittest.TestCase):
+    def refused(self, *argv):
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit):
+            s.main(list(argv))
+        return errors.getvalue()
+
+    def test_earlier_stages_are_arguments(self):
+        self.assertIn("--approaches", self.refused("/crowns", "--bank", "/b", "--stairs", "/s"))
+
+    def test_relative_paths_are_refused(self):
+        stages = ["/crowns", "--bank", "/b", "--stairs", "/s", "--approaches", "/a"]
+        self.assertIn("absolute path required", self.refused(*stages, "--city", "city"))
 
 
 class Streets(unittest.TestCase):
     def test_submerged_in_either_tier_on_either_sheet(self):
-        from unittest.mock import patch
         slab = np.array([[[-.2, 0, -.2], [-.2, 0, .2], [.2, 0, 0]]])
         k = s.bank.index((0, 0))
         for sheet in ("West", "East"):
@@ -22,7 +177,8 @@ class Streets(unittest.TestCase):
 
                     sheets = [(name, 0, 0, slab[:, ::-1] + [0, 0 if name == sheet else -1, 0])
                               for name in ("West", "East")]
-                    files = {"street-tree.json": s.dump(dict(bindings={}, physical=[], retired=[]))}
+                    files = dict(faces=FACES)
+                    files["street-tree.json"] = s.dump(dict(bindings={}, physical=[], retired=[]))
                     with patch.object(s, "geometry", faces), patch.object(
                             s, "water_geometry", return_value=sheets):
                         binding, refused, edges, *_ = s.survey(None, files, {})
@@ -46,7 +202,8 @@ class Streets(unittest.TestCase):
 
     def test_both_tiers_required(self):
         hit = (0., "island/Warm paving", 0, 0)
-        _, reasons, binding = s.paired([{1: [hit], 2: [hit]}, {2: [(.06, *hit[1:])]}], {}, {1, 2})
+        _, reasons, binding = s.paired([{1: [hit], 2: [hit]}, {2: [(.06, *hit[1:])]}], {}, {1, 2},
+                                       FACES)
         self.assertEqual(reasons, {1: "distance missing stone", 2: "tier mismatch"})
         self.assertFalse(binding)
 
@@ -100,7 +257,6 @@ class Streets(unittest.TestCase):
                 s.checked(Path(tmp)/"coverage.json", "0"*64)
 
     def test_survey_rejects_a_distance_only_midspan_obstacle(self):
-        from unittest.mock import patch
         x, z = s.position(s.ROOT)
         slab = np.array([[[-.1, 0, -.2], [-.1, 0, .2], [1.2, 0, 0]]]) + [x, 0, z]
         trim = np.array([[[.5, 1, 0], [.51, 1, 0], [.5, 1, .1]]]) + [x, 0, z]
@@ -113,14 +269,13 @@ class Streets(unittest.TestCase):
         old = dict(bindings={}, physical=[], retired=[])
         with patch.object(s, "geometry", faces), patch.object(s, "water_geometry", return_value=[]):
             binding, refused, edges, reasons, gaps = s.survey(
-                None, {"street-tree.json": s.dump(old)}, {})
+                None, {"street-tree.json": s.dump(old), "faces": FACES}, {})
         self.assertEqual(len(binding), 2)
         self.assertFalse(refused or edges)
         self.assertEqual(reasons["distance obstruction"], [[s.ROOT, s.ROOT+1]])
         self.assertFalse(gaps)
 
     def test_historical_pair_needs_paired_clearance_and_distinct_extrema(self):
-        from unittest.mock import patch
         a, b = min(s.GAPS)
         x, z = s.position(a)
         slab = np.array([[[-.2, 0, -.1], [0, 0, 1.2], [.2, 0, -.1]]]) + [x, 0, z]
@@ -135,7 +290,7 @@ class Streets(unittest.TestCase):
 
         old = dict(bindings={}, physical=[], retired=[])
         for obstructed in (False, True):
-            files = {"street-tree.json": s.dump(old)}
+            files = {"street-tree.json": s.dump(old), "faces": FACES}
             with patch.object(s, "geometry", faces), patch.object(s, "water_geometry", return_value=[]):
                 _, _, edges, reasons, forbidden = s.survey(None, files, {})
             self.assertNotIn((a, b), forbidden)
@@ -184,7 +339,7 @@ class Streets(unittest.TestCase):
     def test_quay_is_limited_to_six_cells_and_two_faces(self):
         face = (2.2008, s.QUAY, 8, 531)
         hits = {k: [face, (2.2008, s.QUAY, 8, 529)] for k in s.LANDING | {575881}}
-        s.supports(hits, "detail", {})
+        s.supports(hits, "detail", {}, FACES["detail"])
         self.assertEqual(len(hits), 6)
         self.assertEqual(hits, {k: [face] for k in s.LANDING})
 
@@ -193,7 +348,7 @@ class Streets(unittest.TestCase):
         metal = (36., "compass/Dark bronze.001", 0, 1)
         hits = {0: [(36., "compass/Teal slate.001", 1, 3)], 1: [base, metal],
                 2: [base, (36.021, *metal[1:])], 3: [metal]}
-        s.supports(hits, "distance", {})
+        s.supports(hits, "distance", {}, FACES["distance"])
         self.assertEqual(hits[1], [metal])
         self.assertNotIn(2, hits)
         self.assertNotIn(3, hits)
@@ -202,7 +357,7 @@ class Streets(unittest.TestCase):
         old = {"1": {t: {"y": 9.95} for t in s.TIERS}}
         hits = [{1: [(9.95, "island/Warm paving", 0, 1), (8.386, "island/Warm paving", 0, f)]}
                 for f in (736045, 256887)]
-        _, _, rows = s.paired(hits, old, {1})
+        _, _, rows = s.paired(hits, old, {1}, FACES)
         self.assertEqual([rows["1"][t]["y"] for t in s.TIERS], [8.386, 8.386])
 
     def test_regression_counts_mirror_and_policy_conflict_even_when_connected(self):

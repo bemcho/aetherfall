@@ -1,4 +1,6 @@
 """Small synthetic fixtures for the offline continuity proof."""
+from contextlib import redirect_stderr
+from io import StringIO
 from itertools import permutations
 from pathlib import Path
 import tempfile
@@ -8,6 +10,81 @@ from unittest.mock import patch
 import numpy as np
 
 import resolve_city_street_layers as l
+from test_rebuild_city_bank import release_folder
+
+FACES = l.s.STUDY_FACES
+
+
+class Pairing(unittest.TestCase):
+    """A network folder is accepted only for the stages and release it was made from."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name).resolve()
+        self.approaches = self.root("approaches", {"release.json": b"{}"})
+        self.stages = l.s.Stages(None, None, self.approaches)
+        self.files = {"placement.json": b"placement", "city": {"sums": "this city"}}
+
+    def root(self, name, files):
+        return l.bank.release_root(release_folder(self.tmp, name, files))
+
+    def network(self, name, placement=b"placement", floor=b"floor", **record):
+        files = {k: b"{}" for k in l.s.FILES[:-1]}
+        files.update({"placement.json": placement, "floor.i16le": floor})
+        release = dict(placement=l.sha(placement), floor=l.sha(b"floor"),
+                       approaches_inventory=self.approaches.sums,
+                       approaches_release=self.approaches.listing["release.json"],
+                       city=self.files["city"], street_tree=l.sha(b"{}"), coverage=l.sha(b"{}"),
+                       sections=l.sha(b"{}"))
+        files["release.json"] = l.dump(dict(release, **record))
+        return self.root(name, files)
+
+    def refused(self, network, message):
+        with self.assertRaisesRegex(ValueError, message):
+            l.network_files(network, self.files, self.stages)
+
+    def test_the_matching_network_is_accepted(self):
+        raw = l.network_files(self.network("network"), self.files, self.stages)
+        self.assertEqual(sorted(raw), sorted(l.s.FILES))
+
+    def test_mixed_releases_and_parents_are_refused(self):
+        self.refused(self.network("placement", b"other"), "another placement")
+        self.refused(self.network("floor", floor=b"other"), "placement and floor")
+        self.refused(self.network("parent", approaches_inventory="x"), "approaches_inventory")
+        self.refused(self.network("city", city={"sums": "other city"}), "another release city")
+        self.refused(self.network("tree", street_tree="0"), "street-tree.json")
+
+    def test_a_tampered_network_is_refused(self):
+        network = self.network("network")
+        (network.path/"coverage.json").write_bytes(b"[]")
+        self.refused(network, "stale hash .*coverage.json")
+
+
+class ReleaseFloor(unittest.TestCase):
+    def test_a_floor_that_differs_from_the_city_heights_is_refused_with_its_cells(self):
+        heights = np.full(l.N, 12, "<i2")
+        floor = heights.copy()
+        floor[[0, l.W+1]] = -32768, 48
+        l.require_release_floor(dict(heights=heights.tobytes()), heights.tobytes())
+        l.require_release_floor({}, floor.tobytes())
+        with self.assertRaisesRegex(ValueError, "heights.bin in 2 cells.*-32768.*48"):
+            l.require_release_floor(dict(heights=heights.tobytes()), floor.tobytes())
+
+
+class CommandLine(unittest.TestCase):
+    def refused(self, *argv):
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit):
+            l.main(list(argv))
+        return errors.getvalue()
+
+    def test_earlier_stages_are_arguments(self):
+        self.assertIn("--network", self.refused("/crowns", "/c", "--bank", "/b",
+                                                "--stairs", "/s", "--approaches", "/a"))
+
+    def test_relative_paths_are_refused(self):
+        self.assertIn("absolute path required", self.refused("/crowns", "comparison"))
 
 
 class Layers(unittest.TestCase):
@@ -31,7 +108,7 @@ class Layers(unittest.TestCase):
         self.assertEqual(l.resolve({1}, [((2, 0), (3, 0))]), ({}, {}, [], []))
         self.assertEqual(l.resolve({1}, [((1, 0), (2, 0))])[0], {2: 0})
         hit = (9., "a", 0, 0)
-        self.assertEqual(l.levels([hit, hit, (36., "b", 0, 0)], "detail"),
+        self.assertEqual(l.levels([hit, hit, (36., "b", 0, 0)], FACES["detail"]),
                          [hit, (36., "b", 0, 0)])
 
     def test_both_tiers_raw_rounded_and_exclusions(self):
@@ -64,7 +141,7 @@ class Layers(unittest.TestCase):
         for sheet in ("West", "East"):
             with patch.object(l.s, "geometry", source), patch.object(
                     l.s, "water_geometry", return_value=[(sheet, 0, 0, slab(1.))]):
-                _, _, options, _ = l.survey(None, {}, {}, {"bindings": {}},
+                _, _, options, _ = l.survey(None, {"faces": FACES}, {}, {"bindings": {}},
                     {"refused_ids": {"detail ambiguous layers": [k]}})
                 self.assertEqual(options, {k: [(2., 2.)]})
 
