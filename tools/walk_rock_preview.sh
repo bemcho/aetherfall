@@ -17,12 +17,20 @@ startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 # cursor, then require one of each in the full log below.
 return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
 
-# Every return to Home logs `Home ready` as the picture is held, re-warms the
-# 190-part city under a new cover, then logs `Home ready` once more when that
-# cover clears. Wait for all three in order so input never lands under the cover.
-home_return_wait='waitlog:Home\sready:30
-waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30
+# Every return to Home re-warms the 190-part city under a cover and logs
+# `Home ready` once, when that cover clears. Wait for both in order so input
+# never lands under the cover.
+home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30
 waitlog:Home\sready:30'
+
+# Shadows and lighting can still move a second after a scene change, so each shot
+# that the checker compares against a "nearly unchanged" limit is a burst: the shot
+# and two more, half a second apart, enough for a few frames to render between them.
+# The checker takes the first frame that equals its successor (settled_frame).
+burst_gap=0.5
+burst_shots='home-start home-start-later home-pause home-pause-later home-resumed
+home-light-original home-light-night home-light-night-before-battle sky-off sky-on
+bench-open bench-progress home-closed home-return-1 home-return-2 bench-return vista-start'
 
 # Keep the early startup frames at the old capture times. Allow two more
 # seconds of warmup, then take two separate samples before sending any keys.
@@ -59,6 +67,20 @@ at:640:360 drag:3:280:0:0.8 sleep:0.6 shot:vista-orbit'
 steps="$steps
 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
+
+# Expand `shot:NAME` of every burst shot into the shot and its two settle captures.
+steps=$(printf '%s\n' "$steps" | awk -v bursts="$burst_shots" -v gap="$burst_gap" '
+    BEGIN { count = split(bursts, names, /[[:space:]]+/); for (i = 1; i <= count; i++) burst["shot:" names[i]] = 1 }
+    {
+        for (i = 1; i <= NF; i++) {
+            if ($i in burst) {
+                name = substr($i, 6)
+                $i = $i " sleep:" gap " shot:" name "-settle-1 sleep:" gap " shot:" name "-settle-2"
+            }
+        }
+        print
+    }
+')
 
 # A reused output directory can still contain evidence from a prior run.
 rm -f -- "$font_report" "$log"
@@ -118,11 +140,9 @@ Home light night
 Game ready
 Battle shown
 Box selected 4 squads
-Home ready
 $rewarm
 Home ready"
-after_return="Home ready
-$rewarm
+after_return="$rewarm
 Home ready
 Science Bench opened
 Science Bench closed"
@@ -152,10 +172,14 @@ if [ "$sequence" != "$expected" ] && [ "$sequence" != "$ready_first" ]; then
 fi
 
 pause_samples='home-pause home-pause-later home-resumed'
+settle_captures=
+for shot in $burst_shots; do
+    settle_captures="$settle_captures $shot-settle-1 $shot-settle-2"
+done
 for shot in $startup_shots $pause_samples home-light-dawn home-light-night home-light-original \
     sky-off sky-on home-overview bench-open bench-progress home-closed home-light-night-before-battle \
     battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-return \
-    vista-start vista-wide vista-low vista-orbit; do
+    vista-start vista-wide vista-low vista-orbit $settle_captures; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
@@ -182,7 +206,7 @@ from pathlib import Path
 
 tools, output, *shots = sys.argv[1:]
 sys.path.insert(0, tools)
-from check_rock_preview import MAX_RESTORED, TABLE, changed_percent, check_walk, decode_png, table_coverage
+from check_rock_preview import MAX_RESTORED, TABLE, changed_percent, check_walk, percent_text, settled_frame, table_coverage
 
 directory = Path(output)
 warmup_shots = shots[:-2]
@@ -192,7 +216,7 @@ LOWER_PLATFORM = (220, 630, 1020, 660)
 
 
 def load(shot):
-    return decode_png(directory / f"rock-preview-{shot}.png")
+    return settled_frame(directory, shot)
 
 
 try:
@@ -231,7 +255,7 @@ try:
             comparisons.append(("home-light-original", reset))
         for target, reference in comparisons:
             changed = changed_percent(frame, reference, TABLE)
-            result = f"Startup restoration ({shot} -> {target}): {changed:.2f}% changed"
+            result = f"Startup restoration ({shot} -> {target}): {percent_text(changed)} changed"
             if changed > MAX_RESTORED:
                 raise ValueError(f"{result}, expected 0% to {MAX_RESTORED:g}%")
             report.append(result)

@@ -79,7 +79,9 @@ impl Cover {
     }
 }
 
-#[derive(Component)]
+/// A Home loading cover, and the set of systems that decide on entering Home whether to raise it.
+/// The city goes back to warming before that decision.
+#[derive(Component, SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HomeCover;
 
 impl HomeCover {
@@ -146,7 +148,7 @@ pub(super) fn add_cover(app: &mut App) {
     );
     app.init_resource::<PictureReady>()
         .add_systems(OnEnter(AppState::Match), show)
-        .add_systems(OnEnter(AppState::Home), show)
+        .add_systems(OnEnter(AppState::Home), show.in_set(HomeCover))
         .add_systems(Last, expire);
 }
 
@@ -156,6 +158,7 @@ fn show(
     state: Res<State<AppState>>,
     mode: Res<HomeMode>,
     game: Option<Res<home::driver::HomeGame>>,
+    city: home::CityWait,
     mut ready: ResMut<PictureReady>,
 ) {
     let view = match state.get() {
@@ -163,8 +166,10 @@ fn show(
         AppState::Match => View::Battle,
         _ => return,
     };
-    // A new Month can start on an already warm Table after a closed Month.
-    if view == View::Home && home::first_dawn_pending(*mode, game.as_deref()) {
+    // A new Month can start on an already warm Table after a closed Month, and a city that is
+    // warmed again on return is no picture to show yet.
+    let home_waits = home::first_dawn_pending(*mode, game.as_deref()) || city.awaited();
+    if view == View::Home && home_waits {
         ready.0.retain(|&seen| seen != View::Home);
     }
     if ready.0.contains(&view) {
@@ -1252,6 +1257,67 @@ mod tests {
             "readiness never came, so the cover expires"
         );
         assert!(app.world().resource::<PictureReady>().0.is_empty());
+    }
+
+    #[test]
+    fn a_home_return_under_the_city_rewarm_waits_for_the_cover() {
+        let scratch = Scratch::new("cover-return-rewarm");
+        let mut app = preview(&scratch);
+        assert!(
+            app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "the preview has shown Home once, as at any F9 return"
+        );
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        app.insert_resource(home::NewCity::awaiting());
+
+        tap(&mut app, KeyCode::F9);
+
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        assert_eq!(
+            entities::<HomeCover>(app.world_mut())
+                .into_iter()
+                .filter(|&cover| app.world().get::<Cover>(cover).is_some())
+                .count(),
+            1,
+            "Home is not ready while its city is re-warmed, so a cover stands"
+        );
+        assert!(
+            !app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "Home's picture is no longer ready"
+        );
+
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert_eq!(
+            entities::<Cover>(app.world_mut()).len(),
+            1,
+            "the cover waits for the city, not only for frames"
+        );
+
+        app.insert_resource(home::NewCity::showing());
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+        assert!(
+            app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "the cover lifted by its picture being ready"
+        );
     }
 
     #[test]

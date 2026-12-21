@@ -15,6 +15,8 @@ SHOTS = (
     "bench-return", *VISTA_SHOTS,
 )
 PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
+# A shot the walk takes as a burst has these further captures, a fixed gap apart.
+SETTLE_SUFFIXES = ("-settle-1", "-settle-2")
 
 # Regions of the ordinary startup camera and overlay at 1280x720.
 TABLE = (300, 60, 950, 460)
@@ -64,6 +66,36 @@ def changed_percent(before, after, region=None):
     return 100 * changed / (before.width * before.height)
 
 
+def percent_text(percent):
+    # A change under 0.005% must never print as 0.00%: it still fails a zero limit.
+    if percent == 0 or percent >= 0.01:
+        return f"{percent:.2f}%"
+    return f"{percent:.6f}%"
+
+
+def settled_frame(directory, shot):
+    """Return the first frame of the shot's burst that equals its successor.
+
+    Shadows and lighting can still move a second after a scene change, so the walk
+    takes a burst per compared shot. A walk from before bursts has the single frame.
+    """
+    first = directory / f"rock-preview-{shot}.png"
+    later = [directory / f"rock-preview-{shot}{suffix}.png" for suffix in SETTLE_SUFFIXES]
+    if not any(path.exists() or path.is_symlink() for path in later):
+        return decode_png(first)
+    burst = [decode_png(path) for path in (first, *later)]
+    smallest_difference = None
+    for frame, successor in zip(burst, burst[1:]):
+        difference = changed_percent(frame, successor)
+        if difference == 0:
+            return frame
+        if smallest_difference is None or difference < smallest_difference:
+            smallest_difference = difference
+    raise ValueError(
+        f"{shot} never settled: consecutive frames differ by {percent_text(smallest_difference)} at least"
+    )
+
+
 def table_coverage(frame, region=TABLE, minimum=55):
     # Daylight stone is warm or neutral. The cool distant backdrop alone
     # cannot count as a rendered deck during startup.
@@ -90,16 +122,16 @@ def brass_pixels(image, region):
 
 
 def check_walk(directory):
-    frames = {shot: decode_png(directory / f"rock-preview-{shot}.png") for shot in SHOTS}
-    pause_paths = {shot: directory / f"rock-preview-{shot}.png" for shot in PAUSE_SHOTS}
+    frames = {shot: settled_frame(directory, shot) for shot in SHOTS}
+    pause_paths = [directory / f"rock-preview-{shot}.png" for shot in PAUSE_SHOTS]
     # Older walks have none of the timed samples. Once one is present, require all four.
-    has_pause_samples = any(path.exists() or path.is_symlink() for path in pause_paths.values())
+    has_pause_samples = any(path.exists() or path.is_symlink() for path in pause_paths)
     if has_pause_samples:
-        frames.update({shot: decode_png(path) for shot, path in pause_paths.items()})
+        frames.update({shot: settled_frame(directory, shot) for shot in PAUSE_SHOTS})
 
     def compare(before, after, label, *, region=None, minimum=0.0, maximum=100.0):
         changed = changed_percent(frames[before], frames[after], region)
-        result = f"{label} ({before} -> {after}): {changed:.2f}% changed"
+        result = f"{label} ({before} -> {after}): {percent_text(changed)} changed"
         if not minimum <= changed <= maximum:
             raise ValueError(f"{result}, expected {minimum:g}% to {maximum:g}%")
         return result
