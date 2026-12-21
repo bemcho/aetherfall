@@ -40,7 +40,6 @@ proved_line=1100:222      # 44 px Board header, 12 px after the last line, then 
 abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 431-1229, y 522-566
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
-window_centre=640:360     # Inside the game window and over the open Library, where a click does nothing.
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
 pay_for_the_repair=640:360 # Proof Hall, first choice at mid-height
 send_the_courier=640:255   # Fever, first of four choices with wrapping details
@@ -78,7 +77,9 @@ require_file() {
 }
 
 # Fails the walk, naming the failed step and its capture, unless one capture after the click on Close
-# shows the Library gone. Evidence that is missing is no verdict when walk status $1 is already a failure.
+# shows the Library gone. Evidence that is missing is no verdict when walk status $1 is already a
+# failure: the checker's "not evaluated" is printed, and library_close_evaluated is set to no.
+library_close_evaluated=yes
 require_library_dismissed() {
     walk_failed=$1
     set --
@@ -91,7 +92,11 @@ require_library_dismissed() {
     case $verdict_status in
     0) printf 'home-question-reload: %s\n' "$verdict" ;;
     1) fail "$verdict" ;;
-    *) [ "$walk_failed" -ne 0 ] || fail "$verdict" ;;
+    *)
+        [ "$walk_failed" -ne 0 ] || fail "$verdict"
+        printf 'home-question-reload: %s\n' "$verdict" >&2
+        library_close_evaluated=no
+        ;;
     esac
 }
 
@@ -188,9 +193,9 @@ printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\
 # the first classic, which tells that opening from the proved line's.
 #
 # The game logs nothing when the Library closes and the walker cannot wait on pixels. So after the
-# link the walk puts the pointer back inside the window (a browser stand-in may have taken it and the
-# focus), settles, clicks Close and takes library_close_captures captures library_close_interval
-# seconds apart: the Library has to be gone within about 2 s of the click, which is the bound, before
+# link the walk sends center:roadside, which the walker turns into centring the pointer on the game
+# window and focusing it (a browser stand-in may have taken both), settles 0.3 s, clicks Close and
+# takes library_close_captures captures library_close_interval seconds apart: the Library has to be gone within about 2 s of the click, which is the bound, before
 # the click on the marker. check_library_closed.py reads them against the capture of the board taken
 # just before the Library opened.
 library_close_captures=4
@@ -215,7 +220,7 @@ reload_steps="$reload_steps at:$abstract_button drag:1:0:0:0.1 sleep:0.5 shot:ab
 reload_steps="$reload_steps scroll:-20 sleep:0.5"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slink:\s:15 sleep:0.5 shot:link-followed"
-reload_steps="$reload_steps at:$window_centre sleep:0.3 at:$library_close drag:1:0:0:0.1"
+reload_steps="$reload_steps center:roadside sleep:0.3 at:$library_close drag:1:0:0:0.1"
 for n in $(seq 1 "$library_close_captures"); do
     reload_steps="$reload_steps sleep:$library_close_interval shot:library-closed-$n"
 done
@@ -226,7 +231,12 @@ reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:l
 walk_status=0
 play home-question-reload "$reload_steps" || walk_status=$?
 require_library_dismissed "$walk_status"
-[ "$walk_status" -eq 0 ] || fail "the reload walk failed with status $walk_status after the Library closed"
+if [ "$walk_status" -ne 0 ]; then
+    if [ "$library_close_evaluated" = yes ]; then
+        fail "the reload walk failed with status $walk_status after the Library closed"
+    fi
+    fail "the reload walk failed with status $walk_status before the Library close was evaluated"
+fi
 
 reload_log="$reload_out/game.log"
 require_text "$reload_log" "Home $quit_tick: loaded $save hash $quit_hash"

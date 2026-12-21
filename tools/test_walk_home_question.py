@@ -1,5 +1,7 @@
 """Check the Home question walk's Library dismissal evidence on synthetic pictures. No test needs X or the game."""
 
+import contextlib
+import io
 import os
 from pathlib import Path
 import re
@@ -96,6 +98,28 @@ class LibraryDismissal(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("expected 1280x720", result.stderr)
 
+    def test_missing_pillow_is_unevaluated_not_dismissed(self):
+        script = ("import runpy, sys; sys.modules['PIL'] = None; "
+                  f"sys.argv = [{str(CHECKER)!r}, *sys.argv[1:]]; "
+                  f"runpy.run_path({str(CHECKER)!r}, run_name='__main__')")
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(self.reference), str(self.reference)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Library close not evaluated: Pillow is not installed", result.stderr)
+
+    def test_an_unexpected_failure_of_the_tool_is_unevaluated_not_dismissed(self):
+        def explode(capture, reference):
+            raise RuntimeError("boom")
+
+        original = check_library_closed.changed_share
+        check_library_closed.changed_share = explode
+        self.addCleanup(setattr, check_library_closed, "changed_share", original)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status = check_library_closed.main([str(self.reference), str(self.reference)])
+        self.assertEqual(status, 2)
+        self.assertIn("Library close not evaluated: unexpected RuntimeError: boom", stderr.getvalue())
+
     def test_a_file_that_is_no_picture_is_unevaluated(self):
         broken = self.root / "library-closed-1.png"
         broken.write_text("not a png")
@@ -113,7 +137,7 @@ class WalkScript(unittest.TestCase):
         self.assertEqual(subprocess.run(["sh", "-n", str(WALK)], check=False).returncode, 0)
 
     def test_close_captures_come_between_the_close_click_and_the_marker_click(self):
-        close = self.script.index("at:$window_centre sleep:0.3 at:$library_close")
+        close = self.script.index("center:roadside sleep:0.3 at:$library_close")
         captures = self.script.index("shot:library-closed-$n")
         marker = self.script.index("at:$world_library_marker")
         self.assertLess(close, captures)
@@ -130,6 +154,12 @@ class WalkScript(unittest.TestCase):
         reported = self.script.index("the reload walk failed with status")
         self.assertLess(judged, reported)
 
+    def test_focus_is_restored_with_the_walkers_centre_step_before_the_close_click(self):
+        link = self.script.index("shot:link-followed")
+        centre = self.script.index("center:roadside sleep:0.3 at:$library_close")
+        self.assertLess(link, centre)
+        self.assertNotIn("window_centre", self.script)
+
     def test_the_bound_is_four_captures_half_a_second_apart(self):
         captures = int(re.search(r"^library_close_captures=(\d+)$", self.script, re.M).group(1))
         interval = float(re.search(r"^library_close_interval=([\d.]+)$", self.script, re.M).group(1))
@@ -137,7 +167,8 @@ class WalkScript(unittest.TestCase):
 
     def test_function_runs_under_sh_and_reports_the_failed_step_instead_of_a_reopen_timeout(self):
         """Runs require_library_dismissed itself, on a stand-in tree, for a persistent failure."""
-        function = re.search(r"^require_library_dismissed\(\) \{\n.*?^\}\n", self.script, re.M | re.S).group(0)
+        function = re.search(r"^library_close_evaluated=yes\nrequire_library_dismissed\(\) \{\n.*?^\}\n",
+                             self.script, re.M | re.S).group(0)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "tools").mkdir()
@@ -151,7 +182,7 @@ class WalkScript(unittest.TestCase):
                 "set -eu\n"
                 f"tree={root}\nreload_out={out}\nlibrary_close_captures=4\n"
                 "fail() { printf 'home-question: %s\\n' \"$*\" >&2; exit 1; }\n"
-                f"{function}\nrequire_library_dismissed \"$1\"\necho passed\n")
+                f"{function}\nrequire_library_dismissed \"$1\"\necho passed evaluated=$library_close_evaluated\n")
             for walk_failed in ("0", "1"):
                 with self.subTest(walk_failed=walk_failed):
                     result = subprocess.run(["sh", "-c", harness, "sh", walk_failed],
@@ -168,9 +199,27 @@ class WalkScript(unittest.TestCase):
             (out / "home-question-reload-library-closed-3.png").unlink()
             missing_ok = subprocess.run(["sh", "-c", harness, "sh", "1"], capture_output=True, text=True, check=False)
             self.assertEqual(missing_ok.returncode, 0, "a failed walk's missing capture is left to its own report")
+            self.assertIn("home-question-reload: Library close not evaluated", missing_ok.stderr)
+            self.assertIn("evaluated=no", missing_ok.stdout)
             missing = subprocess.run(["sh", "-c", harness, "sh", "0"], capture_output=True, text=True, check=False)
             self.assertEqual(missing.returncode, 1)
             self.assertIn("not evaluated", missing.stderr)
+
+    def test_a_failed_walk_names_what_is_known_about_the_library_close(self):
+        """Runs the script's final report of a failed reload walk, for a close that was and was not evaluated."""
+        report = re.search(r'^if \[ "\$walk_status" -ne 0 \]; then\n.*?^fi\n', self.script, re.M | re.S).group(0)
+        harness = ("set -eu\n"
+                   "fail() { printf 'home-question: %s\\n' \"$*\" >&2; exit 1; }\n"
+                   f"walk_status=7 library_close_evaluated=$1\n{report}echo reported\n")
+        cases = {"yes": "status 7 after the Library closed",
+                 "no": "status 7 before the Library close was evaluated"}
+        for evaluated, message in cases.items():
+            with self.subTest(evaluated=evaluated):
+                result = subprocess.run(["sh", "-c", harness, "sh", evaluated],
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("reported", result.stdout)
 
 
 if __name__ == "__main__":

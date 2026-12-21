@@ -10,14 +10,19 @@ against the reference 0.00, the Library open against it 0.58.
     check_library_closed.py REFERENCE CAPTURE...
 
 Exit 0 and the first dismissed capture on stdout; exit 1 when none is dismissed, with the failed step
-and the last capture's path on stderr; exit 2 when a capture or the reference is missing or unusable.
+and the last capture's path on stderr; exit 2 when the verdict cannot be reached: a capture or the reference is missing or unusable, Pillow
+is missing, or the tool itself fails. Only a real verdict exits 1.
 """
 
 import argparse
 from pathlib import Path
 import sys
 
-from PIL import Image, ImageChops
+try:
+    from PIL import Image, ImageChops
+except ImportError as import_error:
+    Image = ImageChops = None
+    PILLOW_ERROR = import_error
 
 WINDOW_SIZE = (1280, 720)
 # The Library panel: x 431-1229 from library.rs, from the heading's top to near the window's foot.
@@ -28,10 +33,12 @@ CLOSED_SHARE = 0.20
 
 
 class EvidenceError(Exception):
-    """A capture is missing, unreadable or not a 1280x720 window picture."""
+    """The captures cannot be read: one is missing, unreadable or not a 1280x720 window picture, or Pillow is missing."""
 
 
 def panel(path):
+    if Image is None:
+        raise EvidenceError(f"Pillow is not installed: {PILLOW_ERROR}")
     try:
         with Image.open(path) as image:
             rgb = image.convert("RGB")
@@ -44,7 +51,8 @@ def panel(path):
 
 def changed_share(capture, reference):
     """The share of the panel's pixels in `capture` that differ from `reference` by more than a step."""
-    difference = ImageChops.difference(panel(capture), panel(reference)).convert("L")
+    captured, expected = panel(capture), panel(reference)
+    difference = ImageChops.difference(captured, expected).convert("L")
     histogram = difference.histogram()
     return sum(histogram[CHANNEL_STEP + 1:]) / sum(histogram)
 
@@ -71,6 +79,9 @@ def main(argv):
         found, shares = first_dismissed(arguments.reference, arguments.captures)
     except EvidenceError as error:
         print(f"Library close not evaluated: {error}", file=sys.stderr)
+        return 2
+    except Exception as error:  # noqa: BLE001 - a failure of this tool is no verdict on the Library.
+        print(f"Library close not evaluated: unexpected {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     if found is None:
         print(not_dismissed_message(shares), file=sys.stderr)
