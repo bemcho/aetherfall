@@ -10,6 +10,29 @@ import rebuild_city_streets as s
 
 
 class Streets(unittest.TestCase):
+    def test_submerged_in_either_tier_on_either_sheet(self):
+        from unittest.mock import patch
+        slab = np.array([[[-.2, 0, -.2], [-.2, 0, .2], [.2, 0, 0]]])
+        k = s.bank.index((0, 0))
+        for sheet in ("West", "East"):
+            for wet in s.TIERS:
+                with self.subTest(sheet=sheet, wet=wet):
+                    def faces(root, files, tier, floors):
+                        yield "island/Warm paving", 0, 0, slab + [0, -.01 if tier == wet else .01, 0]
+
+                    sheets = [(name, 0, 0, slab[:, ::-1] + [0, 0 if name == sheet else -1, 0])
+                              for name in ("West", "East")]
+                    files = {"street-tree.json": s.dump(dict(bindings={}, physical=[], retired=[]))}
+                    with patch.object(s, "geometry", faces), patch.object(
+                            s, "water_geometry", return_value=sheets):
+                        binding, refused, edges, *_ = s.survey(None, files, {})
+                    self.assertNotIn(str(k), binding)
+                    self.assertEqual(refused[k], "submerged paving")
+                    self.assertFalse(edges)
+                    row, = files["submerged"]
+                    self.assertEqual((row["tier"], row["sheet"]), (wet, sheet))
+                    self.assertAlmostEqual(row["depth"], .01)
+
     def test_missing_stale_ambiguous_and_coincident(self):
         hit = (-1., "island/Warm paving", 2, 5)
         other = (-.8, *hit[1:])
@@ -88,7 +111,7 @@ class Streets(unittest.TestCase):
                 yield "trim", 1, 0, trim
 
         old = dict(bindings={}, physical=[], retired=[])
-        with patch.object(s, "geometry", faces):
+        with patch.object(s, "geometry", faces), patch.object(s, "water_geometry", return_value=[]):
             binding, refused, edges, reasons, gaps = s.survey(
                 None, {"street-tree.json": s.dump(old)}, {})
         self.assertEqual(len(binding), 2)
@@ -113,7 +136,7 @@ class Streets(unittest.TestCase):
         old = dict(bindings={}, physical=[], retired=[])
         for obstructed in (False, True):
             files = {"street-tree.json": s.dump(old)}
-            with patch.object(s, "geometry", faces):
+            with patch.object(s, "geometry", faces), patch.object(s, "water_geometry", return_value=[]):
                 _, _, edges, reasons, forbidden = s.survey(None, files, {})
             self.assertNotIn((a, b), forbidden)
             self.assertEqual((a, b) in edges, not obstructed)
@@ -226,3 +249,43 @@ class Streets(unittest.TestCase):
         self.assertFalse(result["screened_walk_passed"])
         failure = result["failures"][f"{b}-{c}"]
         self.assertEqual(failure["tiers"]["distance"]["contacts"], [dict(kind="support gap")])
+
+
+def verify_private_water_delta(previous, result):
+    """Explicit private preflight/readback regression, outside synthetic discovery."""
+    pin = "8ae555d93ed042d5c922b6acede6702ba418bef172f545bc858ab4f303112048"
+    inventory = s.bank.inventory(previous, pin)
+
+    def prior(name):
+        return s.checked(previous/name, inventory[name])
+
+    k = 530622
+    tree = s.decode(prior("street-tree.json"))
+    s.require(tree["streets"].pop(str(k))[0] is None, "previous singleton")
+    old = tree["bindings"].pop(str(k))
+    tree["floor"] = s.sha(result["floor.i16le"])
+    s.require(tree == s.decode(result["street-tree.json"]), "unexpected forest delta")
+    floor = np.frombuffer(prior("floor.i16le"), "<i2").copy()
+    floor[k] = s.bank.MISSING
+    s.require(floor.tobytes() == result["floor.i16le"], "unexpected floor delta")
+    sections = s.decode(prior("sections.json"))
+    current = s.decode(result["sections.json"])
+    sections["method"] = current["method"]
+    s.require(sections == current, "changed geometry evidence")
+    report = s.decode(result["coverage.json"])
+    before = s.decode(prior("coverage.json"))
+    for name in ("regression", "stairs", "sites", "inlays", "prior_links", "rise"):
+        s.require(report[name] == before[name], "changed "+name)
+    s.require(report["refused_ids"]["submerged paving"] == [k], "water refusals")
+    wet = report["water"]["submerged"]
+    for tier in s.TIERS:
+        s.require({r["id"] for r in wet if r["tier"] == tier} == {529637, k, 530623},
+                  "submerged support coverage")
+    rows = [r for r in wet if r["id"] == k]
+    for tier, face in (("detail", 553903), ("distance", 191438)):
+        contacts = [r for r in rows if r["tier"] == tier and r["face"] == face]
+        s.require({r["triangle"] for r in contacts} == {19918, 20013}, "East contacts")
+        for r in contacts:
+            s.require(r["ES"] == [200, 158] and r["sheet"] == "East"
+                      and r["paving"] == old[tier]["y"] and round(r["paving"], 6) == -2.110466
+                      and round(r["water"], 6) == -1.210364, "submerged paving heights")

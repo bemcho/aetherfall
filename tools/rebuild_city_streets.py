@@ -16,6 +16,7 @@ import rebuild_city_approaches as app
 import rebuild_city_bank as bank
 import rebuild_city_stairs as stairs
 from check_city_full_release import TIERS, decode, require
+from check_city_buildings import accessor
 from classify_city_bank import triangles
 from rebuild_city_bank import checked, dump, position, sha
 from audit_city_bank_sections import R, H, STEP, EPS
@@ -233,10 +234,33 @@ def upward(faces):
                           (np.hypot(normal[:, 0], normal[:, 2]) <= normal[:, 1]))
 
 
-def centres(source):
+def water_geometry(root, files):
+    path = f"{bank.NAV}/city/{bank.FLOW}"
+    digest = bank.PINS[bank.FLOW]
+    require(decode(files["resolver"])["water"] == {path: digest}, "water resolution")
+    raw = checked(root/path, digest)
+    end = 20 + struct.unpack_from("<I", raw, 12)[0]
+    doc = decode(raw[20:end])
+    data = memoryview(raw)[end+8:]
+    for i, (sheet, node, mesh) in enumerate(zip(("West", "East"), doc["nodes"],
+                                                doc["meshes"], strict=True)):
+        require(node == {"mesh": i, "name": "RC22 | "+sheet}, "water at origin")
+        primitive, = mesh["primitives"]
+        vertices = accessor(doc, data, primitive["attributes"]["POSITION"], True)
+        indices = accessor(doc, data, primitive["indices"], False)
+        yield sheet, 0, 0, vertices[indices.reshape(-1, 3)].astype(float)
+
+
+def projected(faces):
+    # Water has no walkable slope or winding constraint.
+    a, b, c = faces.transpose(1, 0, 2)
+    return np.flatnonzero(np.cross(b-a, c-a)[:, 1] != 0)
+
+
+def centres(source, select=upward):
     hits = defaultdict(list)
     for surface, primitive, start, faces in source:
-        keep = upward(faces)
+        keep = select(faces)
         if not len(keep):
             continue
         for ids, f in raster(faces[keep]):
@@ -599,6 +623,21 @@ def survey(root, files, groups):
     groups["current"] = set(hits[0]) | set(hits[1])
     candidates = set.union(*groups.values())
     h, refused, binding = paired(hits, original["bindings"], candidates)
+    # Check every support, keeping ambiguous layers refused even if one is wet.
+    water = centres(water_geometry(root, files), projected)
+    submerged = files["submerged"] = []
+    wet = set()
+    for tier, rows in zip(TIERS, hits):
+        for k in sorted(water.keys() & rows.keys()):
+            for y, surface, primitive, face in rows[k]:
+                for level, sheet, _, triangle in water[k]:
+                    if y >= level:
+                        continue
+                    submerged.append(dict(id=k, ES=position(k), tier=tier, surface=surface,
+                                          primitive=primitive, face=face, paving=y, sheet=sheet,
+                                          triangle=triangle, water=level, depth=level-y))
+                    if str(k) in binding and binding[str(k)][tier]["y"] < level:
+                        wet.add(k)
     files["sites"] = {}
     for site, point in dict(rotunda=(77, -304), works=(284, -10), loggia=(-82, 315),
                             exchange=(368, 32)).items():
@@ -653,6 +692,10 @@ def survey(root, files, groups):
         limits[i, collisions] = np.nan
         samples[i].clear()
         print("sweep", t, collisions.sum(1), flush=True)
+    # Preserve independent obstruction and link measurements for wet candidates.
+    for k in sorted(wet):
+        refused.setdefault(k, "submerged paving")
+        binding.pop(str(k), None)
     cells = set(map(int, binding))
     edges = []
     for j, step in enumerate(STEPS, 1):
@@ -858,6 +901,8 @@ def build(files, groups, measured):
     report["regression"] = regression(files, old, roots, accepted, refused, set(forbidden))
     report["inlays"] = inlay_report(old, files, roots)
     report["sites"] = files["sites"]
+    report["water"] = dict(sha256=bank.PINS[bank.FLOW], translation=[0, 0, 0],
+                           sheets=["West", "East"], submerged=files["submerged"])
     require(all(abs(report["sites"]["rotunda"]["paired"][t]["y"]-8.386) < .001 for t in TIERS),
             "rotunda binding")
     for row in report["sites"].values():
@@ -877,7 +922,7 @@ def build(files, groups, measured):
                     method="Eight neighbours. Continuous upward paving footprint union plus "
                     "17 stations on the exposed grade. Exact relative prism clipped to "
                     "(0.36, 2.20] m for each chord, moving segment and turn, radius 0.35 m. "
-                    "All module triangles included. Separate water flow excluded.",
+                    "All module triangles included. Both flow sheets exclude submerged paving at grid centres.",
                     materials=sorted(STONE), exceptions=dict(
                         compass="Within 2 cm of local slate/limestone and backed by arcades travertine. "
                                 "Line inlays within 2 cm of the 36 m paving over measured travertine.",
