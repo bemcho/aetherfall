@@ -165,6 +165,33 @@ class WalkScript(unittest.TestCase):
         interval = float(re.search(r"^library_close_interval=([\d.]+)$", self.script, re.M).group(1))
         self.assertEqual((captures, interval), (4, 0.5))
 
+    def fund_steps(self):
+        """The fund phase's step list as the script spells it, one assignment per line."""
+        return re.findall(r'^fund_steps="\$fund_steps (.*)"$', self.script, re.M)
+
+    def test_tree_wall_click_waits_for_the_pick_line_before_the_capture(self):
+        steps = self.fund_steps()
+        click = next(i for i, step in enumerate(steps) if "at:$world_tree_wall" in step)
+        self.assertIn("waitlog:Home\\spicked\\stree_wall\\$:15", steps[click + 1])
+        self.assertLess(steps[click + 1].index("waitlog"), steps[click + 1].index("shot:tree-wall"))
+        self.assertNotIn("shot:", steps[click], "the capture must come after the pick line")
+
+    def test_tree_wall_pick_is_on_the_building_not_on_the_flat_tables_footprint(self):
+        pick = re.search(r"^world_tree_wall=(\d+):(\d+)\b", self.script, re.M)
+        x, y = map(int, pick.groups())
+        # The Tree wall label chip's centre is 903:350 and its roof spans x 880-925, y 365-384.
+        self.assertTrue(880 <= x <= 925 and 365 <= y <= 384, f"{x}:{y} is off the roof")
+        self.assertNotEqual((x, y), (930, 400), "the stale pick of the flat table")
+
+    def test_tree_wall_comment_names_where_the_pixel_comes_from(self):
+        comment = self.script[:self.script.index("world_tree_wall=")]
+        for source in ("table_city.ron", "opening camera", "Home picked", "0cded0c8"):
+            self.assertIn(source, comment)
+
+    def test_the_open_assertion_and_its_capture_name_are_kept(self):
+        self.assertIn("\ncheck_tree_wall_shots\n", self.script)
+        self.assertIn("shot:tree-wall", self.script)
+
     def test_function_runs_under_sh_and_reports_the_failed_step_instead_of_a_reopen_timeout(self):
         """Runs require_library_dismissed itself, on a stand-in tree, for a persistent failure."""
         function = re.search(r"^library_close_evaluated=yes\nrequire_library_dismissed\(\) \{\n.*?^\}\n",
