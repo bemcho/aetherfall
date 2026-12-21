@@ -56,12 +56,25 @@ def mint_samples(base, shot, deck_radius=None, pitch_sin=PITCH_SIN, offset_y=0):
     recovered = []
     for i in range(0, len(shot), 3):
         r, g, b = shot[i:i + 3]
-        if g - r < 32 or b - r < 15 or g - b < 5:
+        if g - r < 32 or g - b < 5:
             continue
         base_r, base_g, base_b = base[i:i + 3]
         y, x = divmod(i // 3, CROP)
         on_ring = deck_radius is None or intersects_deck_annulus(x, y, deck_radius, pitch_sin, offset_y)
-        if g - base_g >= 8:
+        if b - r < 15:
+            # Pale text over mint compresses blue-red contrast. Count only
+            # a mint hue (blue at least a quarter of the way to green) with
+            # all channels brighter and green gaining strongly over both.
+            # This weaker evidence can fill coverage but never set width.
+            if (
+                deck_radius is not None
+                and on_ring
+                and 4 * (b - r) >= g - r
+                and min(r - base_r, b - base_b) > 0
+                and g - base_g >= max(r - base_r, b - base_b) + 24
+            ):
+                recovered.append((x, y))
+        elif g - base_g >= 8:
             (pixels if on_ring else outside_pixels).append((x, y))
         elif (
             deck_radius is not None

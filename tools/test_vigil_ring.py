@@ -45,6 +45,28 @@ def frame(pixels):
     return rgb
 
 
+# Exact 5x5 RGB crops at (345, 200) in the 110 m, 720x400 1x captures.
+# The final "m" moves onto the left arc in both deck and selected frames.
+ARC_BEFORE = """
+8a90a9 8b91a9 8b91aa 8d93ad 8c91aa
+8c92ab 8c92ac 8d93ab 8c92aa 8b92ab
+8c92aa 8c92aa 8c92ab 8c91aa 8a90a9
+8b91aa 8c92aa 8c91aa 8c91ab 8b91a9
+8c93ac 8d94ad 8d93ac 8b92ab 8c91aa
+"""
+ARC_SELECTED = """
+acbfb7 b6d0bb cfdaca 7cbf9d 85a9a4
+b2bbbb a8cbb3 ccd9c8 7cbf9d 80b4a1
+b2bbbb a8cbb3 cdd9c8 7cbe9d 80b5a0
+b3b4bd a8cbb3 cdd9c8 7dbe9d 7cbf9d
+b4b5be aac5b5 cdd9c8 7cbf9d 7dbe9d
+"""
+
+
+def arc_pixels(crop):
+    return {(i % 5 - 15, i // 5): bytes.fromhex(rgb) for i, rgb in enumerate(crop.split())}
+
+
 def annulus(radius_x, radius_y, inner_fraction=0.45):
     return {
         (x, y): MINT
@@ -162,6 +184,38 @@ class VigilRingTests(unittest.TestCase):
 
     def check_far(self, compact, scale=1, zoom=1500):
         return check_rings(frame({}), frame({}), frame(compact), 720, 400, scale, zoom)
+
+    def check_label_arc(self, patch):
+        ring = {(x, y + 1): MINT for x, y in annulus(14, 12)}
+        shot = frame(ring | patch)
+        return check_rings(frame(arc_pixels(ARC_BEFORE)), shot, shot, 720, 400, 1, 110)
+
+    def test_mint_under_shifted_label_covers_sector_seven(self):
+        result = self.check_label_arc(arc_pixels(ARC_SELECTED))
+        self.assertIn("3 recovered", result)
+
+    def test_gap_in_retained_arc_fails_sector_seven(self):
+        patch = arc_pixels(ARC_SELECTED)
+        for point, rgb in arc_pixels(ARC_BEFORE).items():
+            if point[0] in (-14, -13):
+                patch[point] = rgb
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
+            self.check_label_arc(patch)
+
+    def test_wrong_colour_and_neutral_shadow_cannot_complete_label_arc(self):
+        for ink in ((168, 203, 169), (168, 230, 179), (150, 185, 161), (80, 80, 80)):
+            with self.subTest(ink=ink), self.assertRaisesRegex(
+                ValueError, r"0 recovered.*visible sectors, missing \[7\]"
+            ):
+                patch = arc_pixels(ARC_SELECTED)
+                for y in range(1, 4):
+                    patch[-14, y] = ink
+                self.check_label_arc(patch)
+
+    def test_blended_mint_cannot_establish_deck_width(self):
+        edges = {point: (168, 203, 179) for point in FULL_DECK if point[0] in (-4, 3)}
+        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*6 recovered.*deck ring width must"):
+            self.check_old_deck(deck=FULL_DECK | edges)
 
     def test_pale_label_in_unselected_frame_does_not_hide_deck_samples(self):
         for before, recovered in (({}, 0), (LABEL, 4)):
