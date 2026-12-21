@@ -250,3 +250,62 @@ this checker for acceptance.
   `failed to process shader` in the log. If it can happen in the field, read the flow
   pipeline's state from the render world and fail the city with the shader named.
 - **Owner:** Agent 3 (step-3 switch).
+
+## Bevy 0.20.1 upstream: the WebGL light-probe fallback fails to compile with an environment map
+
+- **What:** In `bevy_pbr-0.20.1`, the `@if(!AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)` variant
+  of `light_probe_iterator_next` reads a bare `is_irradiance_volume` where its sibling at
+  line 116 reads `(*iterator).is_irradiance_volume`. Any PBR shader that uses an
+  environment map therefore fails to compile on a device without three storage buffers
+  (WebGL2). It is upstream, not ours. For us the flow shader test (`shader_check`) validates
+  only the desktop storage-buffer path (`DESKTOP_DEVICE`); the WebGL path is unvalidated.
+- **Where:** `bevy_pbr-0.20.1/src/light_probe.wesl:213` (under
+  `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`); our side
+  `crates/aetherfall/src/home/art/water.rs:626-633` (`DESKTOP_DEVICE` and its comment).
+- **Found:** 21/12/2026, integration gate `b1fe67c578e64ad79f16738a10a78407` (after the
+  city-flow-harden-shader-test review).
+- **Suggested fix:** Nothing to fix in the game today: it targets desktop only. Revisit when
+  a Bevy upgrade fixes that line (then add a WebGL variant to the shader test, with the
+  `AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3` flag absent) or if the game ever targets WebGL.
+  Report the line upstream if no fix has landed by the next Bevy upgrade.
+- **Owner:** Agent 2 (the revisit).
+
+## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
+
+- **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
+  reused for the `FlowProgress`. One name carries two meanings in one function.
+- **Where:** `crates/aetherfall/src/home/art/city.rs:873-878` (the `FrameReadings`
+  destructuring, `flow: water`) and `:913` (`let flow = city.flow_progress(&water)`).
+- **Found:** 21/12/2026, city-flow-harden review (`reports/city-flow-harden-review1.md`, NIT-1).
+- **Suggested fix:** Give each name one meaning: bind the field as `flow_readings` (or rename
+  the field) and call the progress `flow_progress`.
+- **Owner:** Agent 2.
+
+## City flow water: a `sheets_bound` that ignored the material would stay green (city-flow-harden NIT-2)
+
+- **What:** The bound test cannot tell "bound" from "has meshes". The material swap takes
+  one 100 ms frame, which is under the 0.4 s settle, so a `sheets_bound` that ignored the
+  material would still pass.
+- **Where:** `crates/aetherfall/src/home/art/city/tests.rs:1128`
+  (`a_release_with_water_is_shown_only_once_its_flow_is_bound_and_its_shaders_are_quiet`,
+  sheets spawned by `spawn_flow_sheets` at `:1108`) with
+  `crates/aetherfall/src/home/art/water.rs:166` (`sheets_bound`; `progress` at `:142`).
+- **Found:** 21/12/2026, city-flow-harden review (NIT-2).
+- **Suggested fix:** Add a direct `FlowReadings::progress` test: a sheet with
+  `StandardMaterial` gives `Loading`, a sheet with `FlowMaterial` gives `Bound`.
+- **Owner:** Agent 2.
+
+## City flow water: shader-test comment nits, `MULTISAMPLED` and the WebGL revisit (shader-test NIT-1, NIT-2)
+
+- **What:** Two comment gaps in `shader_check`. (1) `MULTISAMPLED` in `PLAIN_VIEW` cannot
+  make any test fail on this shader path; it is there to mirror the live pipeline, and the
+  doc comment should say so. (2) The comment on `DESKTOP_DEVICE` says the WebGL path is
+  unvalidated because of Bevy's bug but gives no condition for revisiting it.
+- **Where:** `crates/aetherfall/src/home/art/water.rs:638-645` (`PLAIN_VIEW`, with
+  `MULTISAMPLED` at `:644`) and `:626-633` (the Bevy-bug comment by `DESKTOP_DEVICE`).
+- **Found:** 21/12/2026, city-flow-harden-shader-test review
+  (`reports/city-flow-harden-shader-test-review1.md`, NIT-1 and NIT-2).
+- **Suggested fix:** Add "`MULTISAMPLED` is here to mirror the live pipeline, not to catch a
+  fault" to the `PLAIN_VIEW` doc, and "revisit when Bevy fixes `light_probe.wesl:213`
+  (see the Bevy 0.20.1 entry in `todo-issues.md`)" to the `DESKTOP_DEVICE` comment.
+- **Owner:** Agent 2.

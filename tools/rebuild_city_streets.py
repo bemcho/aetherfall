@@ -1023,6 +1023,26 @@ def publish(fd, files):
     return {name: bank.read_at(fd, name) for name in FILES}
 
 
+def checksums_named(files, names):
+    """SHA256SUMS bytes for the named files, in byte order."""
+    return "".join(f"{sha(files[k])}  {k}\n" for k in sorted(names)).encode()
+
+
+def publish_named(fd, files, names):
+    """Write the named files once into an empty private directory, the last name last."""
+    info = os.fstat(fd)
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
+    require(not os.listdir(fd), "nonempty destination")
+    for name in names:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=fd), "wb") as stream:
+            require(stream.write(files[name]) == len(files[name]), "short write")
+            stream.flush()
+            os.fsync(stream.fileno())
+    os.fsync(fd)
+    return {name: bank.read_at(fd, name) for name in names}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("crowns", type=Path)
