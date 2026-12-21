@@ -212,7 +212,7 @@ pub(super) const SWAY_SHARE: f32 = 0.51;
 
 #[cfg(test)]
 mod tests {
-    use bevy::asset::uuid_handle;
+    use bevy::{asset::uuid_handle, render::render_resource::VertexState};
 
     use super::*;
 
