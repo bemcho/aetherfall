@@ -13,6 +13,110 @@
 //! root of two, so the ranges are few (Bevy uploads each distinct range once) and a plant is
 //! never culled before its own 4 px.
 
+use std::{f32::consts::FRAC_PI_4, ops::Range};
+
+use bevy::camera::visibility::VisibilityRange;
+
+use super::{GardenQuality, layout::Tier};
+
+/// The view height the study's thresholds belong to (1280x720).
+const VIEW_HEIGHT_PX: f32 = 720.0;
+/// Home's vertical field of view: Bevy's default perspective, which `camera.rs` keeps.
+const VERTICAL_FOV: f32 = FRAC_PI_4;
+/// A plant projecting less is not drawn (`budget.json`).
+const CULL_PX: f32 = 4.0;
+/// A plant projecting more draws its detail mesh (`budget.json`).
+const DETAIL_PX: f32 = 84.0;
+/// Low's nearer cull: twice the study's, for half the distance.
+const LOW_CULL_PX: f32 = 8.0;
+/// The share of a switch's distance its crossfade spans on either side.
+const MARGIN: f32 = 0.1;
+/// Size classes per doubling of size: steps of the square root of two.
+const CLASSES_PER_DOUBLING: f32 = 2.0;
+
+/// The focal length in pixels of a view `view_height_px` high with the vertical field of view
+/// `vertical_fov` (radians).
+pub(super) fn focal_px(view_height_px: f32, vertical_fov: f32) -> f32 {
+    0.5 * view_height_px / (0.5 * vertical_fov).tan()
+}
+
+/// The distance at which something `size_m` across projects `pixels` through `focal_px`.
+pub(super) fn distance_for_pixels(size_m: f32, pixels: f32, focal_px: f32) -> f32 {
+    size_m * focal_px / pixels
+}
+
+/// The size a plant projects: the larger of its width and its height, as `budget.py` takes it.
+pub(super) fn projected_size(radius_m: f32, height_m: f32) -> f32 {
+    (2.0 * radius_m).max(height_m)
+}
+
+/// A plant size rounded up to the next step of the square root of two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SizeClass(i32);
+
+impl SizeClass {
+    pub(super) fn of(size_m: f32) -> Self {
+        Self((CLASSES_PER_DOUBLING * size_m.log2()).ceil() as i32)
+    }
+
+    pub(super) fn size_m(self) -> f32 {
+        (self.0 as f32 / CLASSES_PER_DOUBLING).exp2()
+    }
+
+    /// Where a plant of this class projects `pixels` in Home's view at 1280x720.
+    fn distance_at(self, pixels: f32) -> f32 {
+        distance_for_pixels(
+            self.size_m(),
+            pixels,
+            focal_px(VIEW_HEIGHT_PX, VERTICAL_FOV),
+        )
+    }
+}
+
+/// The meshes `quality` draws for a plant of `class`, each with the range it shows in: Low the
+/// distance mesh alone, culled nearer; High the detail mesh up close and the distance mesh beyond,
+/// crossfading at the 84 px switch.
+pub(super) fn tier_ranges(
+    quality: GardenQuality,
+    class: SizeClass,
+) -> Vec<(Tier, VisibilityRange)> {
+    match quality {
+        GardenQuality::Off => Vec::new(),
+        GardenQuality::Low => vec![(
+            Tier::Distance,
+            from_the_camera_to(class.distance_at(LOW_CULL_PX)),
+        )],
+        GardenQuality::High => {
+            let switch = class.distance_at(DETAIL_PX);
+            vec![
+                (Tier::Detail, from_the_camera_to(switch)),
+                (Tier::Distance, between(switch, class.distance_at(CULL_PX))),
+            ]
+        }
+    }
+}
+
+/// The crossfade band around a switch distance.
+fn band(distance: f32) -> Range<f32> {
+    distance * (1.0 - MARGIN)..distance * (1.0 + MARGIN)
+}
+
+fn from_the_camera_to(end: f32) -> VisibilityRange {
+    VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: band(end),
+        use_aabb: false,
+    }
+}
+
+fn between(start: f32, end: f32) -> VisibilityRange {
+    VisibilityRange {
+        start_margin: band(start),
+        end_margin: band(end),
+        use_aabb: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

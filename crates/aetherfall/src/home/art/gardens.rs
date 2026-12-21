@@ -41,3 +41,365 @@ mod tests;
 mod tiers;
 #[path = "gardens/wind.rs"]
 mod wind;
+
+use std::{fmt, path::PathBuf};
+
+use bevy::{
+    camera::visibility::VisibilitySystems,
+    ecs::system::SystemParam,
+    pbr::{MaterialPlugin, PbrPlugin},
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+    transform::TransformSystems,
+};
+use gt_settings::{GameChoice, GameRow, GameRows, Settings};
+
+use self::{
+    layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
+    planting::{GardenChunk, GardenRoot, GardenSpecies},
+    wind::{BREEZE, GardenMaterial},
+};
+use super::weather::WeatherClock;
+use crate::{
+    AppState,
+    home::{art::city::CityRoot, districts::DistrictBlocks, text::HomeText},
+};
+
+/// The Settings row's key: `game.gardens` in the settings file.
+const GARDENS_SETTING: &str = "gardens";
+
+/// The Gardens row's choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GardenQuality {
+    Off,
+    Low,
+    High,
+}
+
+/// A stored `game.gardens` value that names no quality.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnknownGardens(String);
+
+impl fmt::Display for UnknownGardens {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "the Gardens value {:?} is not off, low or high",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownGardens {}
+
+impl GardenQuality {
+    /// Off until the GPU budget walk measures the gardens: the Home look must not change for the
+    /// other walks before then.
+    const DEFAULT: Self = Self::Off;
+
+    /// The quality a stored `game.gardens` value names; a missing one is the default.
+    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
+        match value {
+            None => Ok(Self::DEFAULT),
+            Some("off") => Ok(Self::Off),
+            Some("low") => Ok(Self::Low),
+            Some("high") => Ok(Self::High),
+            Some(other) => Err(UnknownGardens(other.to_owned())),
+        }
+    }
+
+    /// The meshes this quality draws.
+    fn tiers(self) -> &'static [Tier] {
+        match self {
+            Self::Off => &[],
+            Self::Low => &[Tier::Distance],
+            Self::High => &Tier::ALL,
+        }
+    }
+
+    /// How hard the wind blows: Low holds the plants still.
+    fn breeze(self) -> f32 {
+        match self {
+            Self::High => BREEZE,
+            Self::Off | Self::Low => 0.0,
+        }
+    }
+}
+
+/// The quality the Gardens row asks for this frame.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+struct GardenRow(GardenQuality);
+
+/// Where this launch looks for the gardens. A test inserts its own before the game is built.
+#[derive(Resource, Clone, Debug)]
+struct GardenFolder(Result<PathBuf, GardenError>);
+
+/// How far the release check has come. It runs once a launch.
+enum ReleaseCheck {
+    NotAsked,
+    Checking(Task<Result<GardenRelease, GardenError>>),
+    Ready(GardenRelease),
+    Refused(GardenError),
+}
+
+#[derive(Resource)]
+struct GardenState {
+    release: ReleaseCheck,
+    /// An unknown Gardens value has been reported.
+    warned_unknown: bool,
+}
+
+pub(super) fn add(app: &mut App) {
+    add_gardens_setting(app);
+    if !app.world().contains_resource::<GardenFolder>() {
+        app.insert_resource(GardenFolder(discover_gardens_folder()));
+    }
+    if app.is_plugin_added::<PbrPlugin>() {
+        app.add_plugins(MaterialPlugin::<GardenMaterial>::default());
+    } else {
+        app.init_asset::<GardenMaterial>();
+    }
+    app.insert_resource(GardenRow(GardenQuality::DEFAULT))
+        .insert_resource(GardenState {
+            release: ReleaseCheck::NotAsked,
+            warned_unknown: false,
+        })
+        .init_resource::<GardenSpecies>()
+        .add_systems(
+            Update,
+            (
+                read_the_gardens_row,
+                (ask_for_the_release, finish_the_check)
+                    .chain()
+                    .run_if(gardens_wanted),
+                uproot_changed_gardens,
+                plant_the_gardens
+                    .run_if(gardens_wanted)
+                    .run_if(not(any_with_component::<GardenRoot>)),
+                adopt_the_surfaces,
+            )
+                .chain()
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(
+            PostUpdate,
+            (follow_the_weather_clock, show_the_gardens, cull_far_chunks)
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate)
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(OnExit(AppState::Home), uproot_the_gardens);
+}
+
+/// Registers the Game tab's Gardens row after every startup row, the Clouds row included, so the
+/// tab's order is fixed: the news rows, Clouds, Gardens, then Apply and Back.
+fn add_gardens_setting(app: &mut App) {
+    app.add_systems(
+        PostStartup,
+        register_gardens_setting
+            .run_if(resource_exists::<GameRows>)
+            .run_if(resource_exists::<HomeText>),
+    );
+}
+
+fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    rows.register_game_row(gardens_row(&text))
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+}
+
+/// The Game tab's "Gardens" row: Off, Low and High, Off by default.
+fn gardens_row(text: &HomeText) -> GameRow {
+    let choice = |value: &str| GameChoice {
+        value: value.to_owned(),
+        label: text.line(&format!("gardens.quality.{value}")).to_owned(),
+    };
+    GameRow {
+        key: GARDENS_SETTING.to_owned(),
+        label: text.line("gardens.quality_label").to_owned(),
+        choices: ["off", "low", "high"].map(choice).to_vec(),
+        default: "off".to_owned(),
+    }
+}
+
+/// Reads the Gardens row; an unknown value is the default, and is reported once.
+fn read_the_gardens_row(
+    settings: Option<Res<Settings>>,
+    mut state: ResMut<GardenState>,
+    mut row: ResMut<GardenRow>,
+) {
+    let value = settings
+        .as_deref()
+        .and_then(|settings| settings.game_value(GARDENS_SETTING));
+    let quality = GardenQuality::from_setting(value).unwrap_or_else(|unknown| {
+        if !state.warned_unknown {
+            state.warned_unknown = true;
+            warn!(
+                "Home gardens: {unknown}; Gardens falls back to {:?}",
+                GardenQuality::DEFAULT
+            );
+        }
+        GardenQuality::DEFAULT
+    });
+    row.set_if_neq(GardenRow(quality));
+}
+
+fn gardens_wanted(row: Res<GardenRow>) -> bool {
+    row.0 != GardenQuality::Off
+}
+
+/// Starts the release check the first time the gardens are wanted.
+fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>) {
+    if !matches!(state.release, ReleaseCheck::NotAsked) {
+        return;
+    }
+    state.release = match &folder.0 {
+        Ok(path) => {
+            let path = path.clone();
+            ReleaseCheck::Checking(
+                AsyncComputeTaskPool::get().spawn(async move { read_release(&path) }),
+            )
+        }
+        Err(error) => refused(error.clone()),
+    };
+}
+
+fn finish_the_check(mut state: ResMut<GardenState>) {
+    let ReleaseCheck::Checking(task) = &mut state.release else {
+        return;
+    };
+    let Some(checked) = block_on(poll_once(task)) else {
+        return;
+    };
+    state.release = match checked {
+        Ok(release) => ReleaseCheck::Ready(release),
+        Err(error) => refused(error),
+    };
+}
+
+/// The refused check, after logging why.
+fn refused(error: GardenError) -> ReleaseCheck {
+    warn!(
+        "Home: gardens unavailable reason={}: {error}",
+        error.refusal()
+    );
+    ReleaseCheck::Refused(error)
+}
+
+/// Takes away gardens planted at another quality than the row asks for, Off included.
+fn uproot_changed_gardens(
+    mut commands: Commands,
+    row: Res<GardenRow>,
+    gardens: Query<(Entity, &GardenRoot)>,
+) {
+    for (entity, garden) in &gardens {
+        if garden.quality != row.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+fn uproot_the_gardens(mut commands: Commands, gardens: Query<Entity, With<GardenRoot>>) {
+    for entity in &gardens {
+        commands.entity(entity).despawn();
+    }
+}
+
+/// What planting reads and writes besides the commands.
+#[derive(SystemParam)]
+struct Planting<'w, 's> {
+    state: Res<'w, GardenState>,
+    row: Res<'w, GardenRow>,
+    clock: Res<'w, WeatherClock>,
+    server: Res<'w, AssetServer>,
+    materials: ResMut<'w, Assets<GardenMaterial>>,
+    species: ResMut<'w, GardenSpecies>,
+    cities: Query<'w, 's, Entity, With<CityRoot>>,
+}
+
+/// Plants the checked release under the city root at the row's quality, asking first for the
+/// species meshes it draws, with the wind the row asks for.
+fn plant_the_gardens(mut commands: Commands, planting: Planting) {
+    let Planting {
+        state,
+        row,
+        clock,
+        server,
+        mut materials,
+        mut species,
+        cities,
+    } = planting;
+    let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
+        return;
+    };
+    planting::request_species(
+        release,
+        row.0,
+        clock.seconds(),
+        &server,
+        &mut materials,
+        &mut species,
+    );
+    planting::plant(&mut commands, city, release, row.0, &species);
+}
+
+fn adopt_the_surfaces(
+    mut species: ResMut<GardenSpecies>,
+    server: Res<AssetServer>,
+    surfaces: Res<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<GardenMaterial>>,
+) {
+    planting::adopt_surfaces(&mut species, &server, &surfaces, &mut materials);
+}
+
+/// Hands the weather clock's time to every garden material while the clock moves.
+fn follow_the_weather_clock(
+    clock: Res<WeatherClock>,
+    species: Res<GardenSpecies>,
+    mut materials: ResMut<Assets<GardenMaterial>>,
+) {
+    if !clock.is_changed() {
+        return;
+    }
+    for meshes in species.0.values() {
+        if let Some(mut material) = materials.get_mut(&meshes.material) {
+            material.extension.wind.seconds = clock.seconds();
+        }
+    }
+}
+
+/// Shows the gardens once every species wears its own surface, unless F2 hides the districts.
+fn show_the_gardens(
+    species: Res<GardenSpecies>,
+    blocks: Option<Res<DistrictBlocks>>,
+    mut gardens: Query<(&GardenRoot, &mut Visibility)>,
+) {
+    let districts_shown = blocks.is_none_or(|blocks| *blocks == DistrictBlocks::Shown);
+    for (garden, mut visibility) in &mut gardens {
+        let shown = districts_shown && species.dressed_for(garden.quality);
+        visibility.set_if_neq(if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Hides each chunk that no active camera is within reach of.
+fn cull_far_chunks(
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    mut chunks: Query<(&GardenChunk, &GlobalTransform, &mut Visibility)>,
+) {
+    let eyes: Vec<Vec3> = cameras
+        .iter()
+        .filter(|(camera, _)| camera.is_active)
+        .map(|(_, transform)| transform.translation())
+        .collect();
+    for (chunk, transform, mut visibility) in &mut chunks {
+        let near = planting::chunk_in_reach(transform.translation(), chunk.reach_m, &eyes);
+        visibility.set_if_neq(if near {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}

@@ -6,6 +6,162 @@
 //! plan. The flowers stay: a module with a cover in `flowering.json` is never omitted, and when the
 //! release replaces it the plan carries those covers, which the replacement must keep.
 
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use super::layout::GARDENS_FOLDER;
+
+/// One entry of `subtractions.json` for one tier.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub(super) enum Subtraction {
+    Omit {
+        module: String,
+        original_sha256: String,
+    },
+    Replace {
+        module: String,
+        original_sha256: String,
+        /// Relative to the gardens folder.
+        replacement: String,
+        replacement_sha256: String,
+    },
+}
+
+impl Subtraction {
+    pub(super) fn module(&self) -> &str {
+        match self {
+            Self::Omit { module, .. } | Self::Replace { module, .. } => module,
+        }
+    }
+
+    pub(super) fn original_sha256(&self) -> &str {
+        match self {
+            Self::Omit {
+                original_sha256, ..
+            }
+            | Self::Replace {
+                original_sha256, ..
+            } => original_sha256,
+        }
+    }
+
+    /// The replacement file and its SHA-256, for a replacement.
+    pub(super) fn replacement(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Omit { .. } => None,
+            Self::Replace {
+                replacement,
+                replacement_sha256,
+                ..
+            } => Some((replacement, replacement_sha256)),
+        }
+    }
+}
+
+/// A cover of a city module that must stay (`flowering.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct FloweringCover {
+    pub(super) module: String,
+    pub(super) cover: String,
+}
+
+/// A city module as the launch loaded it: its name in the placement and its file's SHA-256.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CityModule<'a> {
+    pub(super) name: &'a str,
+    pub(super) sha256: &'a str,
+}
+
+/// What the city does with one of its modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ModuleAction {
+    Keep,
+    Omit,
+    /// Draw this file instead, relative to the city folder (it is in the gardens release).
+    Replace {
+        file: String,
+        sha256: String,
+        /// The flowering covers the replacement must still show.
+        keep_covers: Vec<String>,
+    },
+}
+
+/// Why the plan cannot be made for the loaded city.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PlanError {
+    /// The loaded module is not the one the subtraction was fitted to.
+    HashMismatch {
+        module: String,
+        expected: String,
+        found: String,
+    },
+    /// The release subtracts a module the city does not have.
+    UnknownModule(String),
+}
+
+/// The action for every module in `modules`: keep, unless one of `subtractions` (one tier's)
+/// omits or replaces it.
+pub(super) fn plan_subtractions(
+    subtractions: &[Subtraction],
+    flowering: &[FloweringCover],
+    modules: &[CityModule<'_>],
+) -> Result<BTreeMap<String, ModuleAction>, PlanError> {
+    let mut plan: BTreeMap<String, ModuleAction> = modules
+        .iter()
+        .map(|module| (module.name.to_owned(), ModuleAction::Keep))
+        .collect();
+    for subtraction in subtractions {
+        let module = loaded(subtraction, modules)?;
+        let covers = covers_of(flowering, module.name);
+        plan.insert(module.name.to_owned(), action(subtraction, covers));
+    }
+    Ok(plan)
+}
+
+/// The loaded module `subtraction` names, if it is the version the subtraction was fitted to.
+fn loaded<'a>(
+    subtraction: &Subtraction,
+    modules: &[CityModule<'a>],
+) -> Result<CityModule<'a>, PlanError> {
+    let name = subtraction.module();
+    let module = modules
+        .iter()
+        .find(|module| module.name == name)
+        .ok_or_else(|| PlanError::UnknownModule(name.to_owned()))?;
+    if module.sha256 == subtraction.original_sha256() {
+        Ok(*module)
+    } else {
+        Err(PlanError::HashMismatch {
+            module: name.to_owned(),
+            expected: subtraction.original_sha256().to_owned(),
+            found: module.sha256.to_owned(),
+        })
+    }
+}
+
+fn covers_of(flowering: &[FloweringCover], module: &str) -> Vec<String> {
+    flowering
+        .iter()
+        .filter(|cover| cover.module == module)
+        .map(|cover| cover.cover.clone())
+        .collect()
+}
+
+/// A flowering module is never omitted: it stays whole, or its replacement keeps the covers.
+fn action(subtraction: &Subtraction, keep_covers: Vec<String>) -> ModuleAction {
+    match subtraction.replacement() {
+        None if keep_covers.is_empty() => ModuleAction::Omit,
+        None => ModuleAction::Keep,
+        Some((file, sha256)) => ModuleAction::Replace {
+            file: format!("{GARDENS_FOLDER}/{file}"),
+            sha256: sha256.to_owned(),
+            keep_covers,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

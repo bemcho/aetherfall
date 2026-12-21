@@ -364,6 +364,8 @@ impl AetherfallPlugin {
             );
         // The weather shows with the sky and reads its deck altitude.
         weather::add(app);
+        // The gardens are city decoration, not sky: they sit here until stage 3 moves them.
+        gardens::add(app);
     }
 }
 
