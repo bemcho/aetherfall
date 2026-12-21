@@ -297,21 +297,25 @@ fn is_window(target: &RenderTarget, primary: Option<Entity>) -> bool {
     }
 }
 
+type AimedCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Camera,
+        &'static mut RenderTarget,
+        &'static mut Projection,
+        Has<DrawsScaled>,
+    ),
+    With<Camera3d>,
+>;
+
 /// Points every 3D camera of the window at the picture, or back at the window.
 fn aim_the_cameras(
     mut commands: Commands,
     picture: Res<Picture>,
     primary: Query<Entity, With<PrimaryWindow>>,
-    mut cameras: Query<
-        (
-            Entity,
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            Has<DrawsScaled>,
-        ),
-        With<Camera3d>,
-    >,
+    mut cameras: AimedCameras,
 ) {
     let primary = primary.single().ok();
     for (entity, mut camera, mut target, mut projection, scaled) in &mut cameras {
