@@ -637,6 +637,16 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
   walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
   shadows). Only then flip the Gardens default from Off.
+- **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
+  High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
+  Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
+  not guaranteed. Also launch once without `AETHERFALL_CITY_DIR`.
+- **The prepass dither runs for every plant** (review 2, N3): every range has a faded end, so
+  Bevy sets the dither bit at any distance. Measure the prepass in the budget walk, and correct
+  the "crossfading" wording in `wind.rs`.
+- **Two gaps in `tools/check_garden_layout.py`** (review 2, N1 and N2): it accepts a lone surrogate
+  escape such as `"\ud800"`, which the game's reader refuses, and a misspelt subtraction module even
+  when the city's placement is beside the release. The game refuses both safely.
 - **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
   resident and dog positions and headings once the walker hold lifts.
 - **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
