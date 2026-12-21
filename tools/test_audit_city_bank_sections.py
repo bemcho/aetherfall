@@ -25,9 +25,43 @@ class Sections(unittest.TestCase):
         face = wall(.03125, .35)
         self.assertFalse(audit.sweep([face], ZERO, ZERO)["contacts"])
         hit = audit.sweep([face], ZERO, end)["contacts"][0]
-        self.assertAlmostEqual(hit["body_radial_m"], .35)
-        self.assertEqual(hit["kind"], "body")
+        self.assertAlmostEqual(hit["obstruction_radial_m"], .35)
+        self.assertEqual(hit["kind"], "obstruction")
         self.assertFalse(audit.sweep([wall(.03125, .35001)], ZERO, end)["contacts"])
+
+    def test_flat_floor_alone(self):
+        hit = audit.sweep([floor(0)], ZERO, np.array([.5, 0., 0.]))
+        self.assertEqual(hit["obstruction_contacts"], 0)
+        self.assertEqual(hit["support_contacts"], 1)
+        self.assertTrue(hit["has_support_candidate"])
+        self.assertFalse(audit.sweep([], ZERO, ZERO)["has_support_candidate"])
+
+    def test_step_boundary_and_protrusions(self):
+        above = np.nextafter(.36, np.inf)
+        hit = audit.sweep([floor(.36), floor(above), wall(0, 0, .3)], ZERO, ZERO)
+        self.assertEqual([c["kind"] for c in hit["contacts"]],
+                         ["support", "obstruction", "obstruction"])
+        self.assertEqual(hit["contacts"][0]["highest_relative_y_bounds_m"][1], .36)
+        self.assertGreater(hit["contacts"][1]["highest_relative_y_bounds_m"][0], .36)
+        self.assertAlmostEqual(hit["contacts"][2]["highest_relative_y_bounds_m"][0],
+                               .4, delta=.000029)
+
+    def test_low_trim_and_wall_are_not_floor_evidence(self):
+        trim = ("side-stairs/Houses | Bronze", "up", floor(.12)[2])
+        hit = audit.sweep([trim, wall(0, .35, .1)], ZERO, ZERO)
+        self.assertEqual(hit["support_contacts"], 2)
+        self.assertFalse(hit["has_support_candidate"])
+        self.assertEqual(hit["contacts"][0]["surface"], trim[0])
+
+    def test_moving_feet_on_grade(self):
+        end = np.array([1., 1., 0.])
+        for a, b in ((ZERO, end), (end, ZERO)):
+            hit = audit.sweep([floor(.5)], a, b)
+            self.assertEqual(hit["obstruction_contacts"], 1)
+            self.assertAlmostEqual(hit["contacts"][0]["highest_relative_y_bounds_m"][0],
+                                   .5, delta=.000029)
+            self.assertEqual(audit.sweep([wall(.8, 0, .6)], a, b)["outcome"],
+                             "support band only")
 
     def test_grade_and_reverse(self):
         end = np.array([1., 1., 0.])
@@ -36,7 +70,7 @@ class Sections(unittest.TestCase):
             self.assertFalse(audit.sweep([wall(.1, .35, 3.1)], a, b)["contacts"])
 
     def test_stationary_caps_and_interior(self):
-        for y, expected in ((0, "base"), (.00001, "body"), (2.2, "body")):
+        for y, expected in ((0, "support"), (.00001, "support"), (2.2, "obstruction")):
             hit = audit.sweep([floor(y)], ZERO, ZERO)["contacts"][0]
             self.assertEqual(hit["kind"], expected)
             self.assertEqual(hit["radial_m"], 0)

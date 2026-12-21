@@ -16,7 +16,8 @@ OUTPUT = prior.OUTPUT.with_name("city-bank-v4-sections-a21ec0bb")
 CLASSIFICATION = "a2f9b6ca6f666734479b3e861220ac7ee21f1b333bdaf9ff63b868b67dab835a"
 SUMS = "0778038dcd90f47fcca1e47535f4b1d44dc652f345af285fdbdf65d990f95466"
 STALE = "stale once stairs-4f018c1a-v1 is accepted"
-R, H, EPS = .35, 2.20, 1e-8
+R, H, STEP, EPS = .35, 2.20, .36, 1e-8
+ABOVE_STEP = float(np.nextafter(STEP, np.inf))
 
 
 def stale(modules):
@@ -119,6 +120,16 @@ def distance(vertices, bottom):
     return radial_distance(points) if points else float("inf")
 
 
+def summary(contacts):
+    counts = Counter(c["kind"] for c in contacts)
+    floor = any(c["kind"] == "support" and c["side"] == "up"
+                and c["surface"] in prior.FLOORS for c in contacts)
+    outcome = ("obstruction" if counts["obstruction"] else
+               "support band only" if contacts else "no contact")
+    return dict(outcome=outcome, support_contacts=counts["support"],
+                obstruction_contacts=counts["obstruction"], has_support_candidate=floor)
+
+
 def sweep(faces, start, end):
     contacts = []
     for surface, side, tri in faces:
@@ -126,27 +137,22 @@ def sweep(faces, start, end):
         d = distance(prism, -EPS)
         if d > R+EPS:
             continue
-        body = distance(prism, EPS)
-        kind = "body" if body <= R+EPS else "base"
-        if kind == "base" and (side != "up" or surface not in prior.FLOORS):
-            kind = "other base contact"
-        # Slabs shrink monotonically. Bracket the highest in-radius point
-        # rather than attributing an entire tall face to the cylinder.
-        lo, hi = -EPS, H+EPS
+        # Test the open lower boundary directly, before any height rounding.
+        above = distance(prism, ABOVE_STEP)
+        blocked = above <= R+EPS
+        # Bracket the highest in-radius point within its classified band.
+        lo, hi = (ABOVE_STEP, H+EPS) if blocked else (-EPS, STEP)
         for _ in range(16):
             mid = (lo+hi)/2
             if distance(prism, mid) <= R+EPS:
                 lo = mid
             else:
                 hi = mid
-        contacts.append(dict(surface=surface, side=side, triangle=tri.tolist(), kind=kind,
-                             highest_relative_y_bounds_m=[lo, hi],
-                             radial_m=d, body_radial_m=body if np.isfinite(body) else None))
-    counts = Counter(c["kind"] for c in contacts)
-    outcome = ("body intersection" if counts["body"] else
-               "uncertain base" if counts["other base contact"] else
-               "floor contact only" if counts else "no contact, support unverified")
-    return dict(start=start.tolist(), end=end.tolist(), outcome=outcome, contacts=contacts)
+        contacts.append(dict(surface=surface, side=side, triangle=tri.tolist(),
+                             kind="obstruction" if blocked else "support",
+                             highest_relative_y_bounds_m=[lo, hi], radial_m=d,
+                             obstruction_radial_m=above if blocked else None))
+    return dict(start=start.tolist(), end=end.tolist(), contacts=contacts, **summary(contacts))
 
 
 def cuts(faces, axis, station, left, right):
@@ -321,10 +327,15 @@ metal/lime down-up pair <=0.08 thick, not proof of object identity or free space
 All other intrusions retained. Sections cannot certify between-cut width or solids.
 Sweeps use closed upright cylinders along both street and prior sampled linear pieces,
 stationary at single IDs. Relative triangle prism clipped to base/head then projected
-to XZ gives minimum radial distance. EPS expands closed boundaries. Only upward floor
-contacts confined below EPS count as base, all higher grade incursions count as body,
-including slopes, trim and tangency. Distances are face minima in each height slab.
-Highest relative Y is bracketed by 16 slab bisections (under 0.034 mm).
+to XZ gives minimum radial distance. EPS expands radius, base and head only.
+Each triangle per segment counts once by highest contact relative to moving feet.
+Support band extends through 0.36 m inclusive. Any contact above it through 2.20 m
+is an obstruction, including trim, slopes and tangencies. Obstruction radial distance
+uses only that upper slab. Highest relative Y is bracketed by 16 bisections within
+the classified band (under 0.029 mm). Support counts describe height only. Only
+upward known floor faces confined to that band are support candidates. Low walls,
+trim and other non-floor contacts remain evidence. Neither a candidate nor absence
+of obstruction establishes continuous support or walkability.
 Surface tests cannot rule out containment, missing support or tier differences."""
 
 
@@ -351,11 +362,14 @@ def audit(root):
         record.update(modules=sorted(names), stale=stale(names))
     return bank.dump(dict(classification=CLASSIFICATION, checksums=SUMS, release=prior.RELEASE,
                           pins=bank.LISTS, placement=bank.PLACEMENT, method=METHOD,
-                          radius_m=R, height_m=H, epsilon_m=EPS, records=records)), rows
+                          radius_m=R, height_m=H, support_allowance_m=STEP, epsilon_m=EPS, records=records)), rows
 
 
 def readback(raw, rows):
-    records = decode(raw)["records"]
+    data = decode(raw)
+    require((data["radius_m"], data["height_m"], data["support_allowance_m"],
+             data["epsilon_m"], data["method"]) == (R, H, STEP, EPS, METHOD), "sweep method")
+    records = data["records"]
     require([r["prior"] for r in records] == rows, "record identity")
     totals = Counter()
     for record in records:
@@ -376,8 +390,26 @@ def readback(raw, rows):
                                 min(i+1, len(row["samples"])-1)])):
                             y = s["reference_y"] if key == "street" else s[tier]["y"]
                             require(seg[label] == [s["xz"][0], y, s["xz"][1]], "sweep grade")
-                    totals[tier+" "+key+" "+row["status"]+" body"] += int(
-                        any(s["outcome"] == "body intersection" for s in segments))
+                        for c in seg["contacts"]:
+                            lo, hi = c["highest_relative_y_bounds_m"]
+                            require(-EPS <= lo <= hi <= H+EPS and hi-lo < .000029
+                                    and 0 <= c["radial_m"] <= R+EPS, "contact bounds")
+                            radial = c["obstruction_radial_m"]
+                            if c["kind"] == "support":
+                                require(hi <= STEP and radial is None, "support band")
+                            else:
+                                require(c["kind"] == "obstruction" and lo > STEP
+                                        and 0 <= radial <= R+EPS, "obstruction band")
+                        require(summary(seg["contacts"]).items() <= seg.items(), "contact split")
+                    require(result["outcome"][key] == Counter(s["outcome"] for s in segments),
+                            "path outcomes")
+                    prefix = f"{tier} {key} {row['status']} "
+                    for kind in ("support", "obstruction"):
+                        totals[prefix+kind+" contacts"] += sum(s[kind+"_contacts"] for s in segments)
+                    totals[prefix+"records with obstruction"] += int(
+                        any(s["obstruction_contacts"] for s in segments))
+                    totals[prefix+"segments without support candidate"] += sum(
+                        not s["has_support_candidate"] for s in segments)
         require(record["modules"] == sorted(names) and record["stale"] == stale(names), "stale")
         totals["stale"] += int(bool(record["stale"]))
     return totals
