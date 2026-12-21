@@ -139,7 +139,13 @@ enum ReleaseCheck {
     NotAsked,
     Checking(Task<Result<GardenRelease, GardenError>>),
     Ready(GardenRelease),
-    Refused(GardenError),
+    Refused(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "the refusal is logged; the tests read it back")
+        )]
+        GardenError,
+    ),
 }
 
 #[derive(Resource)]

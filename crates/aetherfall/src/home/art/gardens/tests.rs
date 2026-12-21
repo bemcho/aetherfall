@@ -139,6 +139,9 @@ fn choose_gardens(app: &mut App, choice: &str) {
     app.update();
 }
 
+/// The mesh and material a planted mesh draws with.
+type DrawHandles = (AssetId<Mesh>, AssetId<GardenMaterial>);
+
 /// One planted mesh as a test reads it back.
 struct PlantView {
     name: String,
@@ -438,8 +441,7 @@ fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
     let planted = plants(&mut app);
     assert_eq!(planted.len(), 2 * fixtures::PLANTS.len());
 
-    let mut handles: BTreeMap<(&str, Tier), BTreeSet<(AssetId<Mesh>, AssetId<GardenMaterial>)>> =
-        BTreeMap::new();
+    let mut handles: BTreeMap<(&str, Tier), BTreeSet<DrawHandles>> = BTreeMap::new();
     for plant in &planted {
         let ((_, species, ..), tier) = fixture_of(&plant.name);
         handles
@@ -586,7 +588,7 @@ fn plants_are_decoration_without_picking_or_colliders_and_their_bounds_hold_the_
 #[test]
 fn the_all_near_assemblies_are_never_loaded() {
     let scratch = Scratch::new("gardens-assemblies");
-    let mut app = planted_app(&scratch, "high");
+    let app = planted_app(&scratch, "high");
     let server = app.world().resource::<AssetServer>().clone();
     let species = app.world().resource::<GardenSpecies>();
     let ids: Vec<UntypedAssetId> = species

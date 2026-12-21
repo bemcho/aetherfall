@@ -173,7 +173,7 @@ fn failed(server: &AssetServer, mesh: &Handle<Mesh>, surface: &Handle<StandardMa
 }
 
 /// One mesh of one plant, ready to spawn in its chunk.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct PlantedMesh<'a> {
     pub(super) name: String,
     pub(super) tier: Tier,
@@ -185,7 +185,7 @@ pub(super) struct PlantedMesh<'a> {
 }
 
 /// The meshes of one cell.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct ChunkPlan<'a> {
     /// The cell's middle on the deck.
     pub(super) middle: Vec3,
