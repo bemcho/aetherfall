@@ -1,7 +1,8 @@
 """Read-only canal substitution check. Run with CITY_DIR ASSEMBLY_JSON for 51e4bd78,
-or --version 2c4e6706 CITY_DIR for the full separate-flow release, or --version 2c4e6706-r4a
-CITY_DIR for its R4a (the RC-12 and RC-14 repair, rc-04's detail images as PNG, one skin on the
-stair faces, its own placement, register, floor and canal details).
+or --version 2c4e6706 CITY_DIR for the full separate-flow release, or --version 2c4e6706-r4c
+CITY_DIR for its R4c (the RC-12 and RC-14 repair, rc-04's detail images as PNG, one skin on the
+south stair's treads and risers, the R4b and R4c geometry rounds, its own placement, register,
+floor and canal details).
 
 Contract for a release-relative proposal (not a runtime manifest):
 parent_sha256 identifies the exact parts.json, whose core pins placement.json.
@@ -294,15 +295,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("city", type=Path)
     parser.add_argument("assembly", type=Path, nargs="?")
-    parser.add_argument("--version", choices=("51e4bd78", "2c4e6706", "2c4e6706-r4a"),
+    parser.add_argument("--version", choices=("51e4bd78", "2c4e6706", "2c4e6706-r4c"),
                         default="51e4bd78")
     args = parser.parse_args()
     try:
-        if args.version in ("2c4e6706", "2c4e6706-r4a"):
+        if args.version in ("2c4e6706", "2c4e6706-r4c"):
             if args.assembly is not None:
                 raise ValueError("RC-09 requires only the complete city root")
-            if args.version == "2c4e6706-r4a":
-                full.check_rc09(args.city, version=full.R4A)
+            if args.version == "2c4e6706-r4c":
+                full.check_rc09(args.city, version=full.R4C)
             else:
                 full.check_rc09(args.city)
             print(f"RC-09 {args.version} offline canal integrity OK. No activation approval.")
