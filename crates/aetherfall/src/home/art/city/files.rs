@@ -650,8 +650,12 @@ mod tests {
     }
 
     /// The check of a manifest naming one map `name` at `file`, whose payload stands under `name`.
-    fn check_one_map(name: &str, file: &str) -> Result<Vec<SharedMap>, CityProblem> {
-        let scratch = Scratch::new("city-map-name");
+    /// Tests run at the same time, so each brings its own `scratch`.
+    fn check_one_map(
+        scratch: &Scratch,
+        name: &str,
+        file: &str,
+    ) -> Result<Vec<SharedMap>, CityProblem> {
         let maps_folder = scratch.0.join("modules/maps");
         fs::create_dir_all(&maps_folder).unwrap();
         fs::write(maps_folder.join(name), PAYLOAD).unwrap();
@@ -664,11 +668,12 @@ mod tests {
 
     #[test]
     fn a_shared_map_may_be_a_png_or_a_ktx2() {
+        let scratch = Scratch::new("city-map-formats");
         for (name, format) in [
             ("colour.png", MapFormat::Png),
             ("colour.ktx2", MapFormat::Ktx2),
         ] {
-            let maps = check_one_map(name, &format!("maps/{name}")).unwrap();
+            let maps = check_one_map(&scratch, name, &format!("maps/{name}")).unwrap();
             assert_eq!(maps[0].path, format!("modules/maps/{name}"));
             assert_eq!(maps[0].format, format);
         }
@@ -676,6 +681,7 @@ mod tests {
 
     #[test]
     fn a_shared_map_of_another_kind_or_with_an_unsafe_name_is_refused() {
+        let scratch = Scratch::new("city-map-refused");
         for (name, file) in [
             ("colour.jpg", "maps/colour.jpg"),
             ("colour", "maps/colour"),
@@ -687,7 +693,7 @@ mod tests {
             ("city:colour.ktx2", "maps/city:colour.ktx2"),
         ] {
             assert!(
-                matches!(check_one_map(name, file),
+                matches!(check_one_map(&scratch, name, file),
                     Err(CityProblem::UnsafePath(refused)) if refused == file),
                 "{name} at {file}"
             );
