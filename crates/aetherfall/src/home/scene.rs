@@ -1427,6 +1427,8 @@ mod tests {
                 text.line(&format!("places.{}", label.0.key())),
                 MARKS.tidewardens,
                 Vec3::new(x as f32, top as f32, south as f32),
+                // A live place name takes the click that selects its place.
+                Pickable::default(),
             );
         }
         for (entity, label) in world.query::<(Entity, &SilhouetteLabel)>().iter(world) {
@@ -1443,11 +1445,19 @@ mod tests {
                 text.line(&format!("districts.{}", silhouette.district)),
                 colour,
                 Vec3::new(x as f32, silhouette.alt_m[1] as f32, south as f32),
+                Pickable::IGNORE,
             );
         }
     }
 
-    fn assert_label(world: &World, entity: Entity, text: &str, colour: Color, point: Vec3) {
+    fn assert_label(
+        world: &World,
+        entity: Entity,
+        text: &str,
+        colour: Color,
+        point: Vec3,
+        pickable: Pickable,
+    ) {
         let label = world.entity(entity);
         assert_eq!(label.get::<WorldAnchor>().unwrap().0, point);
         assert_eq!(label.get::<Children>().unwrap().len(), 1);
@@ -1456,7 +1466,7 @@ mod tests {
         assert_eq!(contents.get::<TextColor>().unwrap().0, colour);
         assert!(!contents.contains::<BackgroundGradient>());
         assert!(label.contains::<BackgroundGradient>() && label.contains::<BorderGradient>());
-        assert_eq!(label.get::<Pickable>(), Some(&Pickable::IGNORE));
+        assert_eq!(label.get::<Pickable>(), Some(&pickable));
         assert_eq!(contents.get::<Pickable>(), Some(&Pickable::IGNORE));
         let font = contents.get::<TextFont>().unwrap();
         let theme = world.resource::<UiTheme>();
