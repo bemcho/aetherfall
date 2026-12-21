@@ -46,21 +46,6 @@ this checker for acceptance.
 - **Suggested fix:** The spec fixes the lean at 3 degrees. Add a marker if the
   owner chooses one.
 
-## Home question walk can mistake a missed Library close for a reopen failure
-
-On 2026-12-16, R114 integration verification at `da2412f` failed only
-group 21 in receipt `d0e8f7ef9cf54fae8e5b0539979da89c`. After following
-the source link, `tools/walk_home_question.sh` clicks Close, waits half
-a second and clicks the Library marker without checking for dismissal.
-The retained `home-question-reload-library-closed.png` still shows the
-Library covering the marker. The walk then times out waiting for another
-open event. Group 21 passed in receipts `4a37818d` and `e5dff02c`.
-
-Check focus and pointer readiness after following the link. Require bounded
-evidence of dismissal before the marker click and report the failed step
-with its capture. Keep the reopen assertion. Cover a delayed close and a
-persistent failure with offline tests before running the queued walk.
-
 ## Rock City sky-off shot can miss the Table floor and lamps
 
 - **What and how it shows:** On 2026-12-16 the `sky-off` shot of the Rock City

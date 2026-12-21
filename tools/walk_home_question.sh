@@ -40,6 +40,7 @@ proved_line=1100:222      # 44 px Board header, 12 px after the last line, then 
 abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 431-1229, y 522-566
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
+window_centre=640:360     # Inside the game window and over the open Library, where a click does nothing.
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
 pay_for_the_repair=640:360 # Proof Hall, first choice at mid-height
 send_the_courier=640:255   # Fever, first of four choices with wrapping details
@@ -74,6 +75,24 @@ refuse_text() {
 
 require_file() {
     [ -s "$1" ] || fail "missing or empty $1"
+}
+
+# Fails the walk, naming the failed step and its capture, unless one capture after the click on Close
+# shows the Library gone. Evidence that is missing is no verdict when walk status $1 is already a failure.
+require_library_dismissed() {
+    walk_failed=$1
+    set --
+    for n in $(seq 1 "$library_close_captures"); do
+        set -- "$@" "$reload_out/home-question-reload-library-closed-$n.png"
+    done
+    verdict_status=0
+    verdict=$(python3 -B "$tree/tools/check_library_closed.py" \
+        "$reload_out/home-question-reload-proved.png" "$@" 2>&1) || verdict_status=$?
+    case $verdict_status in
+    0) printf 'home-question-reload: %s\n' "$verdict" ;;
+    1) fail "$verdict" ;;
+    *) [ "$walk_failed" -ne 0 ] || fail "$verdict" ;;
+    esac
 }
 
 # "<tick> <hash>" of the last "Home <tick>: saved <save> hash <16 hex>" line in game log $1.
@@ -167,6 +186,15 @@ printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\
 # board's click. Between the two, the Fever's card opens at the dawn of day 24 (tick 5520) and holds
 # the clock at tick 5521 until the click on its first choice. The Library opened from the marker shows
 # the first classic, which tells that opening from the proved line's.
+#
+# The game logs nothing when the Library closes and the walker cannot wait on pixels. So after the
+# link the walk puts the pointer back inside the window (a browser stand-in may have taken it and the
+# focus), settles, clicks Close and takes library_close_captures captures library_close_interval
+# seconds apart: the Library has to be gone within about 2 s of the click, which is the bound, before
+# the click on the marker. check_library_closed.py reads them against the capture of the board taken
+# just before the Library opened.
+library_close_captures=4
+library_close_interval=0.5
 reload_steps='waitlog:Home\s[0-9]+:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 reload_steps="$reload_steps sleep:2 shot:trial"
 reload_steps="$reload_steps at:$lead_2_pick drag:1:0:0:0.1"
@@ -187,10 +215,18 @@ reload_steps="$reload_steps at:$abstract_button drag:1:0:0:0.1 sleep:0.5 shot:ab
 reload_steps="$reload_steps scroll:-20 sleep:0.5"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slink:\s:15 sleep:0.5 shot:link-followed"
-reload_steps="$reload_steps at:$library_close drag:1:0:0:0.1 sleep:0.5 shot:library-closed"
+reload_steps="$reload_steps at:$window_centre sleep:0.3 at:$library_close drag:1:0:0:0.1"
+for n in $(seq 1 "$library_close_captures"); do
+    reload_steps="$reload_steps sleep:$library_close_interval shot:library-closed-$n"
+done
 reload_steps="$reload_steps at:$world_library_marker drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-marker"
-play home-question-reload "$reload_steps"
+# A marker click on a Library that stayed open ends in a reopen timeout, so a failed walk is first
+# judged by the captures and reported as a missed close when that is what they show.
+walk_status=0
+play home-question-reload "$reload_steps" || walk_status=$?
+require_library_dismissed "$walk_status"
+[ "$walk_status" -eq 0 ] || fail "the reload walk failed with status $walk_status after the Library closed"
 
 reload_log="$reload_out/game.log"
 require_text "$reload_log" "Home $quit_tick: loaded $save hash $quit_hash"
