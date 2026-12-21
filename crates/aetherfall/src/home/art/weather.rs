@@ -20,7 +20,12 @@
 //! - **HDR.** The composite needs a linear target, so the camera carries `Hdr` while the weather
 //!   shows. [`WeatherHdr`] marks an `Hdr` the weather added; only that one comes off again, and
 //!   not while bloom (the Rock City look) still needs it. The tonemapper is never changed.
-//! - **Clock and light.** The clouds drift on [`WeatherClock`], which runs while they show and
+//! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It asks for the
+//!   Settings row "Steam" and a shown city, nothing else, so it shows with Clouds Off and with F6
+//!   off. With only the steam wanted no layer is marched. [`PassRequest`] is the one rule for
+//!   whether the pass is needed: the rider, the `Hdr` and the sky's depth prepass follow it.
+//! - **Clock and light.** The clouds, the steam and the gardens' wind move on [`WeatherClock`],
+//!   which runs while Home runs and
 //!   keeps its time across F6, Clouds Off and On, the battle and leaving Home. Pause, Settings
 //!   and Reduce Motion hold it. F4's daylight dims the sun and the ambient light and tints them
 //!   blue at night.
@@ -85,7 +90,13 @@ use bevy::{
 };
 use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, settings_closed};
 
-use super::{SkyDeckAltitude, SkyRoot};
+use super::{
+    SkyDeckAltitude, SkyRoot,
+    steam::{
+        self, DrawnVisit, STEAM_SETTING, ShownCity, SteamCards, SteamMarch, SteamQuality,
+        SteamScreen, SteamUniform, SteamVents, UnknownSteam,
+    },
+};
 use crate::{
     AppState,
     home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
@@ -213,7 +224,7 @@ impl CloudQuality {
 /// How much one weather frame marches: the target's divisor of the window on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
 /// several hundred steps a layer offline; these are first guesses for the budget walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct MarchBudget {
     downscale: u32,
     sun_steps: u32,
@@ -238,6 +249,13 @@ impl LayerWeights {
         mist: 1.0,
         ring: 1.0,
         shell: 1.0,
+    };
+    /// Nothing to march: only the steam is wanted.
+    const NONE: Self = Self {
+        bank: 0.0,
+        mist: 0.0,
+        ring: 0.0,
+        shell: 0.0,
     };
 
     /// The bank, the mist, the ring and the shell, in the shader's order.
@@ -291,8 +309,10 @@ fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
 /// The weather on the Home camera: what one frame of the pass needs from the main world.
 #[derive(Component, Clone, Debug)]
 struct HomeWeather {
-    quality: CloudQuality,
-    budget: MarchBudget,
+    /// The clouds to march; none while only the steam is wanted.
+    clouds: Option<(CloudQuality, MarchBudget)>,
+    /// The workshop steam to march; none while its row or the city asks for none.
+    steam: Option<SteamMarch>,
     /// The [`WeatherClock`]'s time: how long the clouds have drifted.
     clock: Duration,
     /// F4's way from night (0) to day (1).
@@ -309,11 +329,12 @@ struct HomeWeather {
 #[cfg(test)]
 impl HomeWeather {
     fn quality(&self) -> CloudQuality {
-        self.quality
+        self.clouds
+            .map_or(CloudQuality::Off, |(quality, _)| quality)
     }
 
     fn budget(&self) -> MarchBudget {
-        self.budget
+        self.clouds.expect("the weather marches clouds").1
     }
 
     fn weights(&self) -> LayerWeights {
@@ -340,10 +361,18 @@ impl HomeWeather {
         )
     }
 
+    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for.
+    fn downscale(&self) -> u32 {
+        let clouds = self.clouds.map(|(_, budget)| budget.downscale);
+        let steam = self.steam.map(|march| march.downscale);
+        clouds.into_iter().chain(steam).min().unwrap_or(1)
+    }
+
     fn extracted(&self) -> ExtractedWeather {
         ExtractedWeather {
-            quality: self.quality,
-            budget: self.budget,
+            clouds: self.clouds,
+            steam: self.steam,
+            downscale: self.downscale(),
             time_s: self.time_s(),
             light: self.light(),
             weights: self.weights,
@@ -363,8 +392,8 @@ fn share_by_daylight(night: f32, daylight: f32) -> f32 {
 #[derive(Component)]
 struct WeatherHdr;
 
-/// The clouds' presentation time. It outlives the weather on the camera, so after F6, Clouds Off
-/// and On, the battle or leaving Home the clouds pick up where they were.
+/// The presentation time of Home's moving air. It runs while Home runs, whether or not the pass
+/// is on a camera, and keeps its time across the battle and leaving Home.
 #[derive(Resource, Default)]
 pub(in crate::home::art) struct WeatherClock(Duration);
 
@@ -387,6 +416,7 @@ struct WeatherVisit {
 enum VisitLine {
     Fading,
     UnknownClouds,
+    UnknownSteam,
     NoDraw(NoDraw),
 }
 
@@ -406,7 +436,7 @@ impl WeatherVisit {
     }
 }
 
-/// Why the weather the Clouds row asks for cannot draw.
+/// Why what the pass is asked for cannot draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoDraw {
     NoSingleCamera,
@@ -428,6 +458,7 @@ impl fmt::Display for NoDraw {
 
 pub(super) fn add(app: &mut App) {
     add_clouds_setting(app);
+    steam::add(app);
     app.init_resource::<WeatherClock>()
         .init_resource::<WeatherVisit>()
         .add_systems(OnEnter(AppState::Home), begin_a_visit)
@@ -435,7 +466,6 @@ pub(super) fn add(app: &mut App) {
             Update,
             advance_the_clock
                 .run_if(in_state(AppState::Home))
-                .run_if(any_with_component::<HomeWeather>)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         )
@@ -446,6 +476,8 @@ pub(super) fn add(app: &mut App) {
                 .after(TransformSystems::Propagate)
                 // The sky puts its depth prepass on the camera first: the rider needs to see it.
                 .after(super::sync_depth_prepass)
+                // The steam's cards follow what the rider asked for in the same frame.
+                .before(SteamCards)
                 .run_if(in_state(AppState::Home)),
         )
         // F4 writes the light in PostUpdate: read it in the same frame, like the sky.
@@ -500,7 +532,7 @@ fn begin_a_visit(mut visit: ResMut<WeatherVisit>) {
     visit.begin();
 }
 
-/// The clouds drift while they show; Reduce Motion holds them where they are.
+/// The air moves while Home runs; Pause, Settings and Reduce Motion hold it where it is.
 fn advance_the_clock(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
@@ -581,12 +613,12 @@ struct FreshWeather<'w> {
 }
 
 impl FreshWeather<'_> {
-    /// The weather of `quality` at the clock's time. A headless app without images holds no
-    /// billows; the guard's weights follow in the same frame.
-    fn weather(&self, (quality, budget): (CloudQuality, MarchBudget), visit: u32) -> HomeWeather {
+    /// The weather `wanted` at the clock's time. A headless app without images holds no billows;
+    /// the guard's weights follow in the same frame.
+    fn weather(&self, wanted: &Wanted, visit: u32) -> HomeWeather {
         HomeWeather {
-            quality,
-            budget,
+            clouds: wanted.clouds,
+            steam: wanted.steam,
             clock: self.clock.0,
             daylight: 1.0,
             weights: LayerWeights::FULL,
@@ -597,64 +629,169 @@ impl FreshWeather<'_> {
     }
 }
 
-/// Puts the weather on the Home camera while the Clouds row and the sky ask for it, and takes it
-/// off every other camera.
+/// What the Settings rows and the world ask the pass to draw: the clouds need the Clouds row and
+/// the sky, the steam its row and a shown city. One rule, read by the rider (and so the `Hdr`)
+/// and by the sky's depth prepass.
+#[derive(SystemParam)]
+pub(super) struct PassRequest<'w, 's> {
+    settings: Option<Res<'w, Settings>>,
+    sky: Query<'w, 's, (), With<SkyRoot>>,
+    city: ShownCity<'w, 's>,
+    vents: Option<Res<'w, SteamVents>>,
+}
+
+/// What the pass is to draw, and the stored row values it could not read.
+struct Wanted {
+    clouds: Option<(CloudQuality, MarchBudget)>,
+    steam: Option<SteamMarch>,
+    unknown_clouds: Option<UnknownClouds>,
+    unknown_steam: Option<UnknownSteam>,
+}
+
+impl Wanted {
+    fn is_nothing(&self) -> bool {
+        self.clouds.is_none() && self.steam.is_none()
+    }
+
+    /// The rows that ask for the pass, for a warning.
+    fn rows_on(&self) -> &'static str {
+        match (self.clouds.is_some(), self.steam.is_some()) {
+            (true, true) => "the Clouds and Steam rows are",
+            (false, true) => "the Steam row is",
+            _ => "the Clouds row is",
+        }
+    }
+}
+
+/// A stored value's quality, or `default` with the reason it could not be read.
+fn or_default<Quality, Unknown>(
+    parsed: Result<Quality, Unknown>,
+    default: Quality,
+) -> (Quality, Option<Unknown>) {
+    match parsed {
+        Ok(quality) => (quality, None),
+        Err(unknown) => (default, Some(unknown)),
+    }
+}
+
+impl PassRequest<'_, '_> {
+    pub(super) fn sky_shows(&self) -> bool {
+        !self.sky.is_empty()
+    }
+
+    pub(super) fn needs_the_pass(&self) -> bool {
+        !self.wanted().is_nothing()
+    }
+
+    fn stored(&self, key: &str) -> Option<&str> {
+        self.settings
+            .as_deref()
+            .and_then(|settings| settings.game_value(key))
+    }
+
+    fn wanted(&self) -> Wanted {
+        let (clouds, unknown_clouds) = or_default(
+            CloudQuality::from_setting(self.stored(CLOUDS_SETTING)),
+            CloudQuality::DEFAULT,
+        );
+        let (steam, unknown_steam) = or_default(
+            SteamQuality::from_setting(self.stored(STEAM_SETTING)),
+            SteamQuality::DEFAULT,
+        );
+        Wanted {
+            clouds: clouds
+                .budget()
+                .map(|budget| (clouds, budget))
+                .filter(|_| self.sky_shows()),
+            steam: self
+                .vents
+                .as_deref()
+                .and_then(|vents| vents.march(steam))
+                .filter(|_| self.city.shows()),
+            unknown_clouds,
+            unknown_steam,
+        }
+    }
+}
+
+/// Puts the weather on the Home camera while [`PassRequest`] asks for it, and takes it off every
+/// other camera.
 fn ride_the_home_camera(
     mut commands: Commands,
-    settings: Option<Res<Settings>>,
-    sky: Query<(), With<SkyRoot>>,
+    request: PassRequest,
     mut visit: ResMut<WeatherVisit>,
+    mut screen: ResMut<SteamScreen>,
     cameras: HomeCameras,
     mut weathers: Query<&mut HomeWeather>,
     fresh: FreshWeather,
 ) {
-    let wanted = wanted_weather(settings.as_deref(), &mut visit).filter(|_| !sky.is_empty());
-    let rider = wanted.and_then(|_| rider_camera(&cameras, &mut visit));
+    let wanted = request.wanted();
+    report_unknown_values(&wanted, &mut visit);
+    let rider = if wanted.is_nothing() {
+        None
+    } else {
+        rider_camera(&cameras, &wanted, &mut visit)
+    };
+    screen.ask_for(rider.and(wanted.steam).map(|_| visit.number));
     strip_other_cameras(&mut commands, &cameras, rider);
-    let (Some(wanted), Some(camera)) = (wanted, rider) else {
+    let Some(camera) = rider else {
         return;
     };
     if let Ok(mut weather) = weathers.get_mut(camera) {
-        let (quality, budget) = wanted;
-        if weather.quality != quality {
-            weather.quality = quality;
-            weather.budget = budget;
-        }
+        take_up(&mut weather, &wanted);
     } else {
         commands
             .entity(camera)
-            .insert(fresh.weather(wanted, visit.number));
+            .insert(fresh.weather(&wanted, visit.number));
     }
     bring_hdr(&mut commands, &cameras, camera);
 }
 
-/// The quality and budget the Clouds row asks for; none for Off. An unknown value is the
-/// default, and is reported once a visit.
-fn wanted_weather(
-    settings: Option<&Settings>,
-    visit: &mut WeatherVisit,
-) -> Option<(CloudQuality, MarchBudget)> {
-    let value = settings.and_then(|settings| settings.game_value(CLOUDS_SETTING));
-    let quality = CloudQuality::from_setting(value).unwrap_or_else(|unknown| {
-        if visit.first_time(VisitLine::UnknownClouds) {
-            warn!(
-                "Home weather: {unknown}; Clouds falls back to {:?}",
-                CloudQuality::DEFAULT
-            );
-        }
-        CloudQuality::DEFAULT
-    });
-    quality.budget().map(|budget| (quality, budget))
+/// An unknown row value is the default, and is reported once a visit.
+fn report_unknown_values(wanted: &Wanted, visit: &mut WeatherVisit) {
+    if let Some(unknown) = &wanted.unknown_clouds
+        && visit.first_time(VisitLine::UnknownClouds)
+    {
+        warn!(
+            "Home weather: {unknown}; Clouds falls back to {:?}",
+            CloudQuality::DEFAULT
+        );
+    }
+    if let Some(unknown) = &wanted.unknown_steam
+        && visit.first_time(VisitLine::UnknownSteam)
+    {
+        warn!(
+            "Home weather: {unknown}; Steam falls back to {:?}",
+            SteamQuality::DEFAULT
+        );
+    }
+}
+
+/// Changes what a riding weather draws, marking it changed only when it differs.
+fn take_up(weather: &mut Mut<HomeWeather>, wanted: &Wanted) {
+    if weather.clouds != wanted.clouds {
+        weather.clouds = wanted.clouds;
+    }
+    if weather.steam != wanted.steam {
+        weather.steam = wanted.steam;
+    }
 }
 
 /// The camera the weather can draw on. Without one the weather stays off, and the reason is
 /// reported once a visit.
-fn rider_camera(cameras: &HomeCameras, visit: &mut WeatherVisit) -> Option<Entity> {
+fn rider_camera(
+    cameras: &HomeCameras,
+    wanted: &Wanted,
+    visit: &mut WeatherVisit,
+) -> Option<Entity> {
     match home_camera(camera_facts(cameras)) {
         Ok(camera) => Some(camera),
         Err(reason) => {
             if visit.first_time(VisitLine::NoDraw(reason)) {
-                warn!("Home weather: the Clouds row is on but nothing can draw: {reason}");
+                warn!(
+                    "Home weather: {} on but nothing can draw: {reason}",
+                    wanted.rows_on()
+                );
             }
             None
         }
@@ -699,7 +836,12 @@ fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHol
 type RiddenCameras<'w, 's> =
     Query<'w, 's, (Entity, Has<WeatherHdr>, Has<Bloom>), Or<(With<HomeWeather>, With<WeatherHdr>)>>;
 
-fn leave_every_camera(mut commands: Commands, cameras: RiddenCameras) {
+fn leave_every_camera(
+    mut commands: Commands,
+    cameras: RiddenCameras,
+    mut screen: ResMut<SteamScreen>,
+) {
+    screen.ask_for(None);
     for (camera, owns_hdr, has_bloom) in &cameras {
         let holders = HdrHolders {
             weather: owns_hdr,
@@ -715,11 +857,16 @@ fn follow_the_camera(
     mut weathers: Query<(&GlobalTransform, &mut HomeWeather)>,
 ) {
     for (transform, mut weather) in &mut weathers {
-        let weights = guard_weights(transform.translation() - weather.origin);
+        let clouds = weather.clouds.is_some();
+        let weights = if clouds {
+            guard_weights(transform.translation() - weather.origin)
+        } else {
+            LayerWeights::NONE
+        };
         if weather.weights != weights {
             weather.weights = weights;
         }
-        if weights != LayerWeights::FULL && visit.first_time(VisitLine::Fading) {
+        if clouds && weights != LayerWeights::FULL && visit.first_time(VisitLine::Fading) {
             info!(
                 "Home weather: the camera left the clear centre; fading {}",
                 weights.faded_names().join(", ")
@@ -819,14 +966,27 @@ impl AssetLoader for BillowsLoader {
 /// One frame of the weather on a view, extracted from [`HomeWeather`].
 #[derive(Component, Clone)]
 struct ExtractedWeather {
-    quality: CloudQuality,
-    budget: MarchBudget,
+    clouds: Option<(CloudQuality, MarchBudget)>,
+    steam: Option<SteamMarch>,
+    downscale: u32,
     time_s: f32,
     light: Vec4,
     weights: LayerWeights,
     origin: Vec3,
     billows: Option<AssetId<Image>>,
     visit: u32,
+}
+
+impl ExtractedWeather {
+    /// What the frame asks for, for the log: "Clouds High and Steam Low".
+    fn asked(&self) -> String {
+        let clouds = self
+            .clouds
+            .map(|(quality, _)| format!("Clouds {quality:?}"));
+        let steam = self.steam.map(|march| format!("Steam {:?}", march.quality));
+        let asked: Vec<String> = clouds.into_iter().chain(steam).collect();
+        asked.join(" and ")
+    }
 }
 
 /// Whether the depth prepass the passes read has one sample a pixel or several (MSAA).
@@ -914,11 +1074,13 @@ struct WeatherUniform {
     sun_steps: UVec4,
     /// The guard's weights of the bank, the mist, the ring and the shell.
     layer_weights: Vec4,
+    /// The workshop vents; none while the steam is not wanted.
+    steam: SteamUniform,
 }
 
 impl WeatherUniform {
     #[cfg(test)]
-    const FIELDS: [&'static str; 8] = [
+    const FIELDS: [&'static str; 9] = [
         "view_from_clip",
         "world_from_view",
         "origin_time",
@@ -927,10 +1089,11 @@ impl WeatherUniform {
         "steps",
         "sun_steps",
         "layer_weights",
+        "steam",
     ];
 
     fn new(view: &ExtractedView, weather: &ExtractedWeather, low_res: UVec2) -> Self {
-        let budget = weather.budget;
+        let budget = weather.clouds.map(|(_, budget)| budget).unwrap_or_default();
         // Bevy's rule: an orthographic projection has 1 in its last cell.
         let orthographic = view.clip_from_view.w_axis.w == 1.0;
         Self {
@@ -941,7 +1104,7 @@ impl WeatherUniform {
             low_res: Vec4::new(
                 low_res.x as f32,
                 low_res.y as f32,
-                budget.downscale as f32,
+                weather.downscale as f32,
                 f32::from(u8::from(orthographic)),
             ),
             steps: UVec4::new(
@@ -952,6 +1115,7 @@ impl WeatherUniform {
             ),
             sun_steps: UVec4::new(budget.sun_steps, 0, 0, 0),
             layer_weights: weather.weights.as_vec4(),
+            steam: weather.steam.map(|march| march.uniform).unwrap_or_default(),
         }
     }
 }
@@ -1096,11 +1260,13 @@ impl SpecializedRenderPipeline for WeatherPipelines {
 }
 
 fn add_render(app: &mut App) {
+    let steam_visit = app.world().resource::<SteamScreen>().drawn_visit();
     app.add_plugins(ExtractComponentPlugin::<HomeWeather>::default());
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
     render_app
+        .insert_resource(steam_visit)
         .init_gpu_resource::<SpecializedRenderPipelines<WeatherPipelines>>()
         .init_gpu_resource::<WeatherUniformBuffer>()
         .add_systems(RenderStartup, init_weather_pipelines)
@@ -1187,7 +1353,7 @@ fn prepare_weather_uniforms(
         let Some(full) = camera.physical_viewport_size else {
             continue;
         };
-        let low_res = low_res_size(full, weather.budget.downscale);
+        let low_res = low_res_size(full, weather.downscale);
         let offset = writer.write(&WeatherUniform::new(view, weather, low_res));
         commands
             .entity(entity)
@@ -1226,7 +1392,7 @@ fn prepare_weather_targets(
         let Some(full) = camera.physical_viewport_size else {
             continue;
         };
-        let size = low_res_size(full, weather.budget.downscale);
+        let size = low_res_size(full, weather.downscale);
         let radiance = low_res_target("home_weather_radiance", size, RADIANCE_FORMAT);
         let depth = low_res_target("home_weather_depth", size, MARCH_DEPTH_FORMAT);
         commands.entity(entity).insert(ViewWeatherTargets {
@@ -1315,6 +1481,7 @@ fn watch_the_weather(
         Option<&ViewPrepassTextures>,
     )>,
     images: Res<RenderAssets<GpuImage>>,
+    steam_visit: Res<DrawnVisit>,
     mut watch: Local<DrawWatch>,
 ) {
     for (view, weather, prepass) in &views {
@@ -1323,11 +1490,12 @@ fn watch_the_weather(
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
         };
-        if let Some(reason) = watch.observe(weather.visit, readiness.blocker(), Instant::now()) {
-            warn!(
-                "Home weather: Clouds {:?} cannot draw: {reason}",
-                weather.quality
-            );
+        let blocker = readiness.blocker();
+        if blocker.is_some() {
+            steam_visit.blocked();
+        }
+        if let Some(reason) = watch.observe(weather.visit, blocker, Instant::now()) {
+            warn!("Home weather: {} cannot draw: {reason}", weather.asked());
         }
     }
 }
@@ -1389,7 +1557,7 @@ fn draw_home_weather(
     pipelines: Res<WeatherPipelines>,
     uniforms: Res<WeatherUniformBuffer>,
     images: Res<RenderAssets<GpuImage>>,
-    mut first_drawn: Local<FirstDrawn>,
+    mut frames: DrawnFrames,
     mut ctx: RenderContext,
 ) {
     let (target, prepass, weather, view_pipelines, targets, uniform) = view.into_inner();
@@ -1421,12 +1589,41 @@ fn draw_home_weather(
     record_upsample(&mut ctx, &frame, upsample, target);
     time_span.end(ctx.command_encoder());
 
-    if first_drawn.first_of(weather.visit) {
-        // The walk reads the clock from this line: a later visit must start later on it.
-        info!(
-            "Home weather: first frame drawn quality={:?} clock={:.2}s",
-            weather.quality, weather.time_s
-        );
+    frames.note(weather);
+}
+
+/// What the draw says of the frames it recorded: each visit's first with clouds and first with
+/// steam, and the visit the steam is on screen in, for its cards.
+#[derive(SystemParam)]
+struct DrawnFrames<'w, 's> {
+    steam_visit: Res<'w, DrawnVisit>,
+    first_clouds: Local<'s, FirstDrawn>,
+    first_steam: Local<'s, FirstDrawn>,
+}
+
+impl DrawnFrames<'_, '_> {
+    fn note(&mut self, weather: &ExtractedWeather) {
+        // The walks read the clock from these lines: a later visit must start later on it.
+        if let Some((quality, _)) = weather.clouds
+            && self.first_clouds.first_of(weather.visit)
+        {
+            info!(
+                "Home weather: first frame drawn quality={quality:?} clock={:.2}s",
+                weather.time_s
+            );
+        }
+        let Some(march) = weather.steam else {
+            return;
+        };
+        self.steam_visit.drew(weather.visit);
+        if self.first_steam.first_of(weather.visit) {
+            info!(
+                "Home steam: on quality={:?} vents={} clock={:.2}s",
+                march.quality,
+                march.vent_count(),
+                weather.time_s
+            );
+        }
     }
 }
 
@@ -1750,9 +1947,13 @@ mod tests {
     use gt_settings::{GameRows, OpenSettings, SetGameValue, SetReduceMotion};
     use sha2::{Digest, Sha256};
 
-    use super::{shader_mirror::*, *};
+    use super::{
+        super::steam::shader_mirror::{BANK_WIND, STEAM_CONSTANTS},
+        shader_mirror::*,
+        *,
+    };
     use crate::{
-        home::{add_news_settings, live_home_app},
+        home::{add_news_settings, art::city::CityRoot, districts::DistrictBlocks, live_home_app},
         tests::{Scratch, base_app, key, launch_app_with, tap},
         ui_feedback::fixtures::ui_tap,
         ui_theme::add_ui_theme,
@@ -2557,8 +2758,9 @@ mod tests {
     fn the_shaders_keep_the_rust_constants() {
         // Both ways: every listed constant has its value in the shader, and every `const NAME: f32`
         // in the shader is listed, so a constant added to either side fails until it is mirrored.
+        let march_constants = [&MARCH_CONSTANTS[..], &STEAM_CONSTANTS[..]].concat();
         for (shader, mirrored) in [
-            (MARCH_SHADER, &MARCH_CONSTANTS[..]),
+            (MARCH_SHADER, &march_constants[..]),
             (UPSAMPLE_SHADER, &UPSAMPLE_CONSTANTS[..]),
         ] {
             let listed: std::collections::BTreeSet<String> = mirrored
@@ -2572,7 +2774,7 @@ mod tests {
             );
         }
         let march = shader_source(MARCH_SHADER);
-        for (name, value) in MARCH_CONSTANTS {
+        for (name, value) in march_constants {
             assert_eq!(shader_check::f32_const(&march, name), Some(value), "{name}");
         }
         let upsample = shader_source(UPSAMPLE_SHADER);
@@ -2597,6 +2799,299 @@ mod tests {
             "the upsample imports the struct, it keeps no copy"
         );
         assert!(upsample.contains("import super::home_weather::"));
+    }
+
+    #[test]
+    fn the_bank_and_the_steam_share_one_wind() {
+        let march = shader_source(MARCH_SHADER);
+        let [x, y, z] = BANK_WIND.to_array();
+        let declared = format!("const BANK_WIND: vec3<f32> = vec3<f32>({x}, {y:.1}, {z});");
+        assert!(march.contains(&declared), "{declared}");
+        assert!(march.contains("let wind = BANK_WIND * time;"));
+        assert_eq!(march.matches("1.17").count(), 1, "the wind is written once");
+    }
+
+    #[test]
+    fn the_uniform_is_laid_out_as_the_shader_reads_it() {
+        let wgsl = shader_check::validate(
+            MARCH_SHADER,
+            &shader_source(MARCH_SHADER),
+            DepthSamples::Single,
+        )
+        .expect("the march shader");
+        let module = naga::front::wgsl::parse_str(&wgsl).expect("the compiled WGSL");
+        let spans: Vec<u64> = module
+            .global_variables
+            .iter()
+            .filter(|(_, variable)| variable.space == naga::AddressSpace::Uniform)
+            .filter_map(|(_, variable)| match module.types[variable.ty].inner {
+                naga::TypeInner::Struct { span, .. } => Some(u64::from(span)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spans, [WeatherUniform::min_size().get()]);
+    }
+
+    // ---- The workshop steam ------------------------------------------------------------------
+
+    /// A test's Settings file with the given game rows.
+    fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
+        let lines: String = rows
+            .iter()
+            .map(|(key, value)| format!("game.{key} = {value}\n"))
+            .collect();
+        std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+    }
+
+    /// A shown city root: the tests have no city files.
+    fn show_a_city(app: &mut App) -> Entity {
+        let city = app
+            .world_mut()
+            .spawn((CityRoot, Transform::default(), Visibility::Visible))
+            .id();
+        app.update();
+        app.update();
+        city
+    }
+
+    /// The Rock City preview with `rows` set, under a city of its own.
+    fn city_app(scratch: &Scratch, rows: &[(&str, &str)]) -> (App, Entity) {
+        row_settings(scratch, rows);
+        let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
+        app.update();
+        let city = show_a_city(&mut app);
+        (app, city)
+    }
+
+    fn choose_steam(app: &mut App, choice: &str) {
+        app.world_mut().write_message(SetGameValue {
+            key: STEAM_SETTING.into(),
+            value: choice.into(),
+        });
+        app.update();
+        app.update();
+    }
+
+    fn set_visibility(app: &mut App, entity: Entity, visibility: Visibility) {
+        app.world_mut().entity_mut(entity).insert(visibility);
+        app.update();
+        app.update();
+    }
+
+    #[test]
+    fn the_steam_row_comes_after_clouds_and_gardens() {
+        let scratch = Scratch::new("steam-row-order");
+        let mut app = rock_city_app(&scratch, None);
+        let text = app.world().resource::<HomeText>().clone();
+        let line = |key: &str| text.line(key).to_owned();
+        let steam = line("steam.quality_label");
+        let expected = [
+            line("weather.clouds_label"),
+            line("gardens.quality_label"),
+            steam.clone(),
+            "Apply".to_owned(),
+            "Back".to_owned(),
+        ];
+        open_the_game_tab(&mut app, &steam);
+        let order: Vec<String> = screen_texts_around(&mut app, &steam)
+            .into_iter()
+            .filter(|line| expected.contains(line))
+            .collect();
+        assert_eq!(order, expected);
+    }
+
+    #[test]
+    fn the_steam_shows_with_clouds_off_and_marches_no_cloud_layer() {
+        let scratch = Scratch::new("steam-clouds-off");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let camera = active_perspective_camera(&mut app);
+        let weather = the_weather(&mut app);
+        assert_eq!(weather.clouds, None);
+        assert_eq!(
+            weather.steam.map(|march| march.quality),
+            Some(SteamQuality::High)
+        );
+        assert_eq!(weather.weights(), LayerWeights::NONE);
+        assert_eq!(weather.downscale(), 2);
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<Hdr>() && entity.contains::<DepthPrepass>());
+        assert_eq!(logged(&app, VisitLine::Fading), 0);
+    }
+
+    #[test]
+    fn the_pass_marches_at_the_finer_of_what_the_clouds_and_the_steam_ask() {
+        let scratch = Scratch::new("steam-downscale");
+        let rows = [(CLOUDS_SETTING, "low"), (STEAM_SETTING, "low")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        assert_eq!(the_weather(&mut app).downscale(), 4);
+        choose_steam(&mut app, "high");
+        assert_eq!(the_weather(&mut app).downscale(), 2);
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Low);
+    }
+
+    #[test]
+    fn steam_alone_brings_its_own_hdr_and_depth_prepass_with_f6_off_and_gives_both_back() {
+        let scratch = Scratch::new("steam-hdr-prepass");
+        row_settings(&scratch, &[]);
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        show_a_city(&mut app);
+        tap(&mut app, KeyCode::F6);
+        app.update();
+        let camera = active_perspective_camera(&mut app);
+        let carried = |app: &App| {
+            let entity = app.world().entity(camera);
+            [
+                entity.contains::<HomeWeather>(),
+                entity.contains::<Hdr>(),
+                entity.contains::<WeatherHdr>(),
+                entity.contains::<DepthPrepass>(),
+            ]
+        };
+        assert_eq!(carried(&app), [false; 4]);
+        for _ in 0..2 {
+            choose_steam(&mut app, "high");
+            assert_eq!(carried(&app), [true; 4]);
+            choose_steam(&mut app, "off");
+            assert_eq!(carried(&app), [false; 4]);
+        }
+    }
+
+    #[test]
+    fn the_steam_leaves_with_the_city_and_comes_back_with_it() {
+        let scratch = Scratch::new("steam-city");
+        let (mut app, city) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        assert_eq!(weather_cameras(&mut app).len(), 1);
+
+        set_visibility(&mut app, city, Visibility::Hidden);
+        assert!(weather_cameras(&mut app).is_empty());
+        set_visibility(&mut app, city, Visibility::Visible);
+        assert_eq!(weather_cameras(&mut app).len(), 1);
+
+        tap(&mut app, KeyCode::F2);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<DistrictBlocks>(),
+            DistrictBlocks::Hidden
+        );
+        assert!(weather_cameras(&mut app).is_empty());
+        tap(&mut app, KeyCode::F2);
+        app.update();
+        assert_eq!(weather_cameras(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn no_pass_rides_the_camera_while_nothing_is_wanted() {
+        let scratch = Scratch::new("steam-nothing");
+        let (mut app, _) = city_app(&scratch, &[]);
+        assert!(weather_cameras(&mut app).is_empty(), "both rows are off");
+
+        let scratch = Scratch::new("steam-no-city");
+        let mut app = rock_city_app(&scratch, None);
+        choose_steam(&mut app, "high");
+        assert!(weather_cameras(&mut app).is_empty(), "no city shows");
+    }
+
+    #[test]
+    fn an_unknown_steam_value_is_off_and_reported_once_a_visit() {
+        let scratch = Scratch::new("steam-unknown");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "thick")]);
+        assert!(weather_cameras(&mut app).is_empty());
+        assert_eq!(logged(&app, VisitLine::UnknownSteam), 1);
+    }
+
+    fn clock_seconds(app: &App) -> f32 {
+        app.world().resource::<WeatherClock>().seconds()
+    }
+
+    fn assert_the_clock_runs(app: &mut App, when: &str) {
+        let before = clock_seconds(app);
+        app.update();
+        app.update();
+        assert!(clock_seconds(app) > before, "{when}: the clock stood");
+    }
+
+    fn assert_the_clock_holds(app: &mut App, when: &str) {
+        app.update();
+        let held = clock_seconds(app);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            clock_seconds(app).to_bits(),
+            held.to_bits(),
+            "{when}: the clock ran"
+        );
+    }
+
+    #[test]
+    fn the_clock_runs_with_no_pass_and_pause_settings_and_reduce_motion_hold_it() {
+        let scratch = Scratch::new("steam-clock");
+        let (mut app, _) = city_app(&scratch, &[("gardens", "high")]);
+        assert!(weather_cameras(&mut app).is_empty(), "no clouds, no steam");
+        assert_the_clock_runs(&mut app, "Gardens High, Clouds and Steam off");
+
+        tap(&mut app, KeyCode::Escape);
+        assert_the_clock_holds(&mut app, "Pause");
+        tap(&mut app, KeyCode::Escape);
+        assert_the_clock_runs(&mut app, "after Pause");
+
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert_the_clock_holds(&mut app, "Settings");
+        tap(&mut app, KeyCode::Escape);
+        assert_the_clock_runs(&mut app, "after Settings");
+
+        app.world_mut().write_message(SetReduceMotion(true));
+        app.update();
+        assert_the_clock_holds(&mut app, "Reduce Motion");
+        app.world_mut().write_message(SetReduceMotion(false));
+        app.update();
+        assert_the_clock_runs(&mut app, "after Reduce Motion");
+    }
+
+    #[test]
+    fn f4_changes_the_light_of_steam_with_no_clouds() {
+        let scratch = Scratch::new("steam-f4");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let original = the_weather(&mut app).light();
+        key(&mut app, KeyCode::F4, ButtonState::Pressed);
+        app.update();
+        let dawn = the_weather(&mut app).light();
+        assert!(dawn.x < original.x, "{original} then {dawn}");
+    }
+
+    #[test]
+    fn the_cards_hide_once_the_steam_is_drawn_and_show_again_with_the_row_off() {
+        let scratch = Scratch::new("steam-cards");
+        let (mut app, city) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let card = app
+            .world_mut()
+            .spawn((
+                ChildOf(city),
+                Name::new("south-works-vent-1-wisp-00"),
+                Visibility::Inherited,
+            ))
+            .id();
+        app.update();
+        let shown = |app: &App| app.world().get::<Visibility>(card).copied();
+        assert_eq!(
+            shown(&app),
+            Some(Visibility::Inherited),
+            "nothing drawn yet"
+        );
+
+        // The headless app has no render world: say what its draw would.
+        let visit = app.world().resource::<WeatherVisit>().number;
+        app.world()
+            .resource::<SteamScreen>()
+            .drawn_visit()
+            .drew(visit);
+        app.update();
+        assert_eq!(shown(&app), Some(Visibility::Hidden));
+
+        choose_steam(&mut app, "off");
+        assert_eq!(shown(&app), Some(Visibility::Inherited));
     }
 
     #[test]

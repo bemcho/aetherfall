@@ -664,3 +664,32 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
   over frames if it shows.
 - **Owner:** Agent 2.
+
+## The news walk's Apply click misses once the Steam row is on the Game tab
+
+- **Found** 22/12/2026 in FX-07 (workshop steam), by arithmetic on the row pitch. Not run.
+- **What and how it shows:** the new "Steam" row stands below "Gardens" and moves Apply down by one
+  row (56 px). `tools/walk_home_news_europe.sh` still clicks `apply=640:334`, which is now the Steam
+  row, so its first `Home news: source set` wait should time out in `pwq verify`.
+- **Where:** `tools/walk_home_news_europe.sh`, the `apply=` line and its comment.
+- **Suggested fix:** `apply=640:390` (the button spans y 368-412, below the fifth row). FX-07 was not
+  allowed to edit that walk, so fix it before the integration verify.
+
+## A gardens test comment says High clouds run the weather clock
+
+- **Found** 22/12/2026 in FX-07. The weather clock now runs whenever Home runs, with or without
+  clouds.
+- **Where:** `crates/aetherfall/src/home/art/gardens/tests.rs`, the doc comment of
+  `gardens_under_a_running_clock`. The tests still hold; the High clouds in that helper are no
+  longer needed.
+- **Suggested fix:** correct the comment, and drop the clouds from the helper if nothing else needs
+  them.
+
+## The workshop steam's look, walk thresholds and GPU cost are unmeasured
+
+- **Found** 22/12/2026 in FX-07, written without a build or a game run.
+- **Where:** `assets/shaders/home_weather.wesl` (the `STEAM_` constants), `tools/walk_home_steam.sh`
+  (regions, thresholds, camera steps).
+- **What is open:** open the walk's pictures and tune the constants and thresholds. Measure the
+  budget (Steam High at most 0.6 ms over Off) with `pwq focused-verify --run-indices 60`. Steam stays
+  Off by default until then.
