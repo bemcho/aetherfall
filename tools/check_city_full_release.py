@@ -202,7 +202,7 @@ def parts(city, assembly, rows, used):
             glb(read(city / path, entry["sha256"], entry["bytes"]), entry, used)
 
 
-def check(city):
+def check(city, *, require_stair_access=False):
     city = Path(city).absolute()
     require(".." not in city.parts and not any(p.is_symlink() for p in city.parents),
             "unsafe city path")
@@ -227,6 +227,117 @@ def check(city):
     navigation(data)
     separate_water(assembly, data)
     render_files(city, files, digests, assembly, data)
+    if require_stair_access:
+        return stair_access(data)
+
+
+METRE = 10_000  # Street coordinates are in tenths of a millimetre.
+
+
+def street_id(value):
+    require(type(value) is int and value >= 0, "invalid street ID")
+    return value
+
+
+def street(tree, key):
+    row = tree["streets"].get(str(street_id(key)))
+    require(isinstance(row, list) and len(row) == 4, f"orphan or invalid street {key}")
+    parent, *xyz = row
+    if parent is not None:
+        street_id(parent)
+    require(all(type(v) is int for v in xyz), f"invalid street coordinates {key}")
+    return parent, xyz
+
+
+def safe_step(a, b):
+    dx, dz = abs(a[0] - b[0]), abs(a[2] - b[2])
+    require((dx, dz) in ((METRE, 0), (0, METRE)), "expected cardinal metre step")
+    require(abs(round(a[1] / 100) - round(b[1] / 100)) <= 36, "step exceeds 36 cm")
+
+
+def approach(tree, key):
+    root = street_id(tree["main_stair"])
+    seen = set()
+    while True:
+        require(key not in seen, f"cycle at street {key}")
+        seen.add(key)
+        parent, xyz = street(tree, key)
+        if parent is None:
+            require(key == root, f"wrong root {key}")
+            return
+        require(key != root, "main_stair has a parent")
+        _, target = street(tree, parent)
+        safe_step(xyz, target)
+        key = parent
+
+
+def measured_stations(crossing, raw):
+    grid = crossing["grid"]
+    rows, columns = grid["rows"], grid["columns"]
+    origin = grid["origin_east_south"]
+    require(all(type(n) is int and n > 0 for n in (rows, columns))
+            and isinstance(origin, list) and len(origin) == 2
+            and all(type(n) in (int, float) and math.isfinite(n) for n in origin)
+            and type(grid["step_m"]) in (int, float) and grid["step_m"] == 1
+            and grid["missing"] == -32768, "invalid bank grid")
+    stations = crossing["stations"]
+    require(isinstance(stations, list) and len(stations) >= 2, "missing crossing stations")
+    previous = None
+    for station in stations:
+        require(isinstance(station, list) and len(station) == 4
+                and type(station[3]) is int and station[3] >= 0, "invalid station")
+        vector(station[:3])
+        east, height, south, _ = station
+        col, row = east - origin[0], south - origin[1]
+        require(0 <= col < columns and 0 <= row < rows
+                and col == int(col) and row == int(row), "station off grid")
+        offset = 2 * (int(row) * columns + int(col))
+        cell, = struct.unpack_from("<h", raw, offset)
+        xyz = [round(v * METRE) for v in station[:3]]
+        require(cell != grid["missing"] and cell == round(height * 100) == round(xyz[1] / 100),
+                "missing or mismatched measured cell")
+        if previous is None:
+            first = xyz
+        else:
+            safe_step(previous, xyz)
+        previous = xyz
+    return first, previous
+
+
+def stair_access(data):
+    tree, crossing = data[TREE], data[CROSSING]
+    require(tree["placement"] == PINS[PLACEMENT], "stale tree placement")
+    joins = crossing["joins"]
+    require(isinstance(joins, list) and len(joins) == 2, "expected two bank joins")
+    endpoints = measured_stations(crossing, data[GRID])
+    require(joins[0]["street"] != joins[1]["street"]
+            and endpoints[0][::2] != endpoints[1][::2], "banks must be distinct")
+    reports = []
+    verified = True
+    reached = False
+    for index, (join, endpoint) in enumerate(zip(joins, endpoints)):
+        label = f"bank {index} street {join['street']}"
+        try:
+            parent, xyz = street(tree, join["street"])
+            existing = join["existing_xyz_01mm"]
+            require(type(parent) is type(join["existing_parent"])
+                    and parent == join["existing_parent"], "join parent mismatch")
+            require(existing == xyz == endpoint and all(type(v) is int for v in existing),
+                    "join coordinates or ordered endpoint mismatch")
+        except (ValueError, KeyError) as error:
+            verified = False
+            reports.append(f"{label}: {error}")
+            continue
+        try:
+            approach(tree, join["street"])
+        except (ValueError, KeyError) as error:
+            reports.append(f"{label}: {error}")
+        else:
+            reached = True
+            reports.append(f"{label}: reaches main_stair")
+    report = "; ".join(reports)
+    require(verified and reached, report)
+    return report
 
 
 def navigation(data):
@@ -285,13 +396,19 @@ def render_files(city, files, digests, assembly, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("city", type=Path)
+    parser.add_argument("--require-stair-access", action="store_true",
+                        help="also require measured crossing and offline access to main_stair")
     args = parser.parse_args()
     try:
-        check(args.city)
+        report = check(args.city, require_stair_access=args.require_stair_access)
     except (OSError, ValueError, LookupError, TypeError, OverflowError,
             RecursionError, struct.error, AttributeError) as error:
         print(f"Offline integrity failed: {error}", file=sys.stderr)
         return 1
+    if report:
+        print(f"Offline stair access prerequisite OK: {report}. Layout unresolved. "
+              "Collision and runtime activation unverified. No gameplay approval.")
+        return 0
     print("Offline integrity OK: f09a4544, 191 paired rows, 37 maps, separate water, "
           "430 city files, pinned SHA256SUMS covers 429 payloads. "
           "Layout unresolved. Navigation overlay only, retained tree "
