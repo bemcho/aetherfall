@@ -15,6 +15,101 @@ PIN = "d3b4439c25554f9ca5adf1d2a12595bcf0fcd43bb4200d6af203cd9cfcf3639d"
 OUTPUT = s.OUTPUT.with_name("city-streets-layer-continuity-2c4e6706")
 
 
+COMPARISON = "d4493e584002d7e707fe74a91a57a608e40d9d01e36868c3dae099cd1344e57b"
+
+
+def comparison(path):
+    require(path.is_absolute(), "absolute comparison path required")
+    listing = bank.inventory(path, COMPARISON)
+    require(set(listing) == set(s.FILES[:-1]), "comparison files")
+    raw = {name: checked(path/name, digest) for name, digest in listing.items()}
+    return decode(raw["coverage.json"]), decode(raw["street-tree.json"])
+
+
+def vertical_ranges(tri, ids):
+    """Closed ray intersections, including rays lying in a vertical triangle."""
+    lo = np.full(len(ids), np.inf)
+    hi = -lo
+    flat = np.ones(len(ids), bool)
+    flat[s.projected(tri)] = False
+    if (~flat).any():
+        w = s.weights(tri[~flat], ids[~flat])
+        hit = w.min(1) >= -1e-10
+        y = (w*tri[~flat, :, 1]).sum(1)
+        lo[~flat] = np.where(hit, y, np.inf)
+        hi[~flat] = np.where(hit, y, -np.inf)
+    if flat.any():
+        # A vertical section through a coplanar face ends on its edges.
+        p = np.column_stack((ids[flat] % W + bank.WEST, ids[flat] // W + bank.NORTH))
+        for i in range(3):
+            a, b = tri[flat, i], tri[flat, i-1]
+            d = b[:, ::2]-a[:, ::2]
+            length = (d*d).sum(1)
+            t = ((p-a[:, ::2])*d).sum(1)/np.where(length, length, 1)
+            t = t.clip(0, 1)
+            hit = (abs(a[:, ::2]+t[:, None]*d-p) <= 1e-10).all(1)
+            y = a[:, 1]+t*(b[:, 1]-a[:, 1])
+            lo[flat] = np.minimum(lo[flat], np.where(hit, y, np.inf))
+            hi[flat] = np.maximum(hi[flat], np.where(hit, y, -np.inf))
+    return lo, hi
+
+
+def overhead(source, cells):
+    active = np.zeros(N, bool)
+    active[sorted(cells)] = True
+    hits = defaultdict(list)
+    for name, primitive, first, faces in source:
+        for ids, f in s.raster(faces):
+            use = active[ids]
+            if not use.any():
+                continue
+            ids, f = ids[use], f[use]
+            lo, hi = vertical_ranges(faces[f], ids)
+            for i in np.flatnonzero(lo <= hi):
+                hits[int(ids[i])].append((float(lo[i]), float(hi[i]), name,
+                                          primitive, first+int(f[i])))
+    return hits
+
+
+def exposure(root, files, options, cells):
+    buried = defaultdict(dict)
+    for n, tier in enumerate(TIERS):
+        hits = overhead(s.geometry(root, files, tier, False), cells)
+        for k in sorted(cells):
+            for i, pair in enumerate(options[k]):
+                y = pair[n]
+                covers = sorted(h for h in hits[k] if h[1] > y+.02 and h[0] <= y+s.H)
+                if covers:
+                    buried[k, i][tier] = covers
+    return dict(buried)
+
+
+def exposed_edges(edges, buried, evidence):
+    """Keep one actual paired support per coincident floor, never splice its links."""
+    clear = [(a, b) for a, b in edges if a not in buried and b not in buried]
+    degree = Counter(p for edge in clear for p in edge)
+    aliases = {}
+    for k, row in evidence.items():
+        pairs = row["pairs"]
+        remaining = {i for i in range(len(pairs)) if (k, i) not in buried}
+        while remaining:
+            i = min(remaining)
+            group = {j for j in remaining if all(abs(x[0]-y[0]) <= .02
+                     for x, y in zip(pairs[i], pairs[j]))}
+            # Require pairwise coincidence, even across a chain of close heights.
+            for n in range(2):
+                low = min(pairs[j][n][0] for j in group)
+                group = {j for j in group if pairs[j][n][0] <= low+.02}
+            def rank(j):
+                a, b = pairs[j]
+                return -degree[k, j], abs(a[0]-b[0]), a[1:], b[1:], j
+            representative = min(group, key=rank)
+            for j in group-{representative}:
+                aliases[k, j] = representative
+            remaining -= group
+    return [(a, b) for a, b in clear if a not in aliases and b not in aliases], aliases
+
+
 def inputs(root):
     require(root.is_absolute(), "absolute crowns path required")
     listing = bank.inventory(s.OUTPUT, PIN)
@@ -331,10 +426,40 @@ def binding(pair):
             for t, (y, name, p, f) in zip(TIERS, pair, strict=True)}
 
 
-def build(data, survey_data, measured, net):
+def compare(previous, options, chosen, conflicts, refused, accepted, roots, buried, aliases):
+    prior, tree = previous
+    groups = defaultdict(lambda: defaultdict(list))
+    for key, arrivals in prior["conflicts"].items():
+        k = int(key)
+        layers = [options[k][int(i)] for i in arrivals]
+        kind = "within_step" if all(max(v)-min(v) <= STEP for v in zip(*layers)) else "separated"
+        status = "resolved" if k in chosen else refused[k]
+        groups[kind][status].append(k)
+    prior_edges = set(map(tuple, tree["neighbours"]))
+    current = set(accepted)
+    prior_cells = set(map(int, tree["bindings"]))
+    removed = sorted(prior_cells-roots.keys())
+    changed = sorted(k for k in chosen if str(k) in prior["choices"]
+                     and chosen[k] != prior["choices"][str(k)])
+    multi = sorted(k for k, row in conflicts.items()
+                   if any(max(v)-min(v) > STEP for v in zip(*(options[k][i] for i in row))))
+    return dict(inventory=COMPARISON, prior_conflicts=groups,
+                exposed_prior={kind: Counter(sum((k, i) not in buried and (k, i) not in aliases
+                    for i in range(len(options[k]))) for ids in rows.values() for k in ids)
+                    for kind, rows in groups.items()},
+                separated_crossings=multi, close_ambiguities=sorted(conflicts.keys()-set(multi)),
+                lost_cells=removed, changed_pairs=changed, lost_links=sorted(prior_edges-current),
+                added_links=len(current-prior_edges), added_cells=len(roots.keys()-prior_cells),
+                covered_m2=len(roots)-len(prior_cells),
+                root_m2=sum(r == ROOT for r in roots.values())-prior["component_sizes"][str(ROOT)],
+                components=len(set(roots.values()))-len(prior["component_sizes"]),
+                edges=len(current)-len(prior_edges))
+
+
+def build(data, survey_data, measured, net, previous):
     files, groups, old, prior, release = data
     fixed, original, options, evidence = survey_data
-    blocked, edges, bad, hashes = measured
+    blocked, edges, bad, hashes, buried, aliases, raw_edges = measured
     chosen, conflicts, dependent, accepted, parents, roots, joins = net
     refused = original.copy()
     bindings = old["bindings"].copy()
@@ -346,7 +471,9 @@ def build(data, survey_data, measured, net):
             refused[k] = "multiple reachable layers"
         elif not row["pairs"]:
             refused[k] = "no dry tier match"
-        elif all((k, i) in blocked for i in range(len(options[k]))):
+        elif all((k, i) in buried for i in range(len(options[k]))):
+            refused[k] = "all supports buried"
+        elif all((k, i) in blocked or (k, i) in buried for i in range(len(options[k]))):
             refused[k] = "no clear turn"
         else:
             refused[k] = "no continuous arrival"
@@ -365,7 +492,9 @@ def build(data, survey_data, measured, net):
     require(all(roots[k] == ROOT for k in bank_ids) and
             all(s.stairs.edge(*e) in seen for e in pairwise(chain)) and
             all(s.stairs.edge(*e) in seen for e in pairwise(bank_ids)), "bank regression")
-    report.update(stairs=joins, centreline=bank_ids, bank_chain=chain,
+    delta = compare(previous, options, chosen, conflicts, refused, accepted, roots, buried, aliases)
+    downstream = files["prior"]["downstream"]
+    report.update(comparison=delta, downstream={k: roots.get(k) for k in downstream}, stairs=joins, centreline=bank_ids, bank_chain=chain,
                   screened_total=len(screened), screened_missing=missing,
                   witnesses=witnesses(options, chosen, roots, seen, refused),
                   choices=chosen, conflicts=conflicts, dependent=dependent,
@@ -376,7 +505,13 @@ def build(data, survey_data, measured, net):
     sections = dict(network=PIN, placement=s.PLACEMENT, inventory=s.INVENTORY,
                     tiers=TIERS, candidates=evidence, profiles_sha256=hashes,
                     blocked_turns=sorted(blocked.items()), failed_links=sorted(bad.items()),
-                    compatible=edges,
+                    compatible=edges, before_exposure=raw_edges,
+                    buried=sorted(buried.items()), coincident=sorted(aliases.items()),
+                    ES={k: position(k) for k in evidence},
+                    exposure="At each candidate centre in each tier, all faces in (Y+.02,Y+2.20]. "
+                    "Cover records [low Y, high Y, surface, primitive, triangle]. "
+                    "Coincident pairs use greatest clear degree, then tier agreement and provenance. "
+                    "Only measured edges of that representative survive.",
                     method="Nodes [cell, zero-based dry pair index], fixed index 0. "
                     "Hits [Y, surface, primitive, triangle]. All fixed components seed reachability. "
                     "Propagate every possibility, remove multi-level cells, then recompute. "
@@ -469,6 +604,10 @@ def verify_geometry(root, files, old, result):
             require((h[k], b["surface"], b["primitive"], b["triangle"]) in hits[k],
                     "published support absent")
         del hits
+        rays = overhead(s.geometry(root, files, t, False), added)
+        require(all(hi <= h[k]+.02 or lo > h[k]+s.H for k in added
+                    for lo, hi, *_ in rays[k]), "published buried support")
+        del rays
         limits = np.full((*active.shape, 2), np.nan)
         limits[0, active[0]] = h[active[0], None]
         samples = [None]
@@ -485,19 +624,33 @@ def verify_geometry(root, files, old, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("crowns", type=Path)
+    parser.add_argument("comparison", type=Path)
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
+    previous = comparison(args.comparison)
     data = inputs(args.crowns)
     files, groups, old, report, _ = data
     surveyed = survey(args.crowns, files, groups, old, report)
-    fixed, _, options, _ = surveyed
+    fixed, _, options, evidence = surveyed
+    buried = exposure(args.crowns, files, options, options.keys()-fixed)
+    print("buried", len(buried), flush=True)
     blocked = turns(args.crowns, files, options, fixed)
     measured = (blocked, *links(args.crowns, files, options, fixed, old, blocked))
-    net = network(old, fixed, measured[1])
-    result = build(data, surveyed, measured, net)
+    blocked, raw_edges, bad, hashes = measured
+    edges, aliases = exposed_edges(raw_edges, buried, evidence)
+    measured = blocked, edges, bad, hashes, buried, aliases, raw_edges
+    net = network(old, fixed, edges)
+    result = build(data, surveyed, measured, net, previous)
     readback(result, data, surveyed, measured)
-    require(result == build(data, surveyed, measured, net), "determinism")
+    require(result == build(data, surveyed, measured, net, previous), "determinism")
     print("preflight", sha(result["SHA256SUMS"]), flush=True)
+    coverage = decode(result["coverage.json"])
+    delta = coverage["comparison"]
+    print("comparison", {k: len(v) if isinstance(v, list) else v for k, v in delta.items()
+                         if k != "prior_conflicts"}, flush=True)
+    print("prior conflicts", {k: {r: len(ids) for r, ids in rows.items()}
+                              for k, rows in delta["prior_conflicts"].items()}, flush=True)
+    require(all(j["bank_cells"] == j["total"] for j in net[-1]), "stair regression")
     if args.write:
         with bank.directory(OUTPUT) as fd:
             actual = s.publish(fd, result)

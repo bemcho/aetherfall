@@ -78,6 +78,55 @@ class Layers(unittest.TestCase):
             live = l.sweep([("wall", 1, 2, tri)], probes, grades, {}, "detail")
             self.assertEqual(live.tolist(), [clear, True])
 
+    def test_point_exposure_apron_bridge_and_boundaries(self):
+        k = l.bank.index((0, 0))
+        def cover(y, x=0.):
+            return np.array([[[x-.1, y, -.1], [x+.1, y, 0.], [x-.1, y, .1]]])
+        for y, x, buried in ((.02, 0, False), (np.nextafter(.02, 1), 0, True),
+                             (.36, 0, True), (2.2, 0, True),
+                             (np.nextafter(2.2, 3), 0, False), (.25, .2, False)):
+            def source(root, files, tier, floors):
+                self.assertFalse(floors)
+                if tier == "distance":
+                    yield "nonfloor", 7, 9, cover(y, x)
+            with patch.object(l.s, "geometry", source):
+                hits = l.exposure(None, {}, {k: [(0., 0.)]}, [k])
+                self.assertEqual(bool(hits), buried)
+                if buried:
+                    self.assertEqual(hits[k, 0], {"distance": [(y, y, "nonfloor", 7, 9)]})
+
+    def test_apron_and_true_crossing_keep_pinned_links(self):
+        k = l.bank.index((0, 0))
+        edges = [((k-1, 0), (k, 0)), ((k, 1), (k+1, 0))]
+        for height in (.30, 3.):
+            tri = np.array([[[-1., height, -1.], [1., height, 0.], [-1., height, 1.]]])
+            with patch.object(l.s, "geometry", return_value=[("apron", 0, 0, tri)]):
+                buried = l.exposure(None, {}, {k: [(0., 0.), (height, height)]}, [k])
+            pairs = [[(y, "stone", 0, i)]*2 for i, y in enumerate((0., height))]
+            for order in permutations(edges):
+                clear, _ = l.exposed_edges(order, buried, {k: {"pairs": pairs}})
+                chosen, conflicts, _, _ = l.resolve({k-1, k+1}, clear)
+                self.assertEqual(chosen, {k: 1} if height < 1 else {})
+                self.assertEqual(set(conflicts), {k} if height == 3 else set())
+
+    def test_coincident_no_link_transfer(self):
+        pairs = [[(y, "stone", 0, i)]*2 for i, y in enumerate((0., .02))]
+        edges = [((1, 0), (2, 0)), ((2, 1), (3, 0))]
+        for order in permutations(edges):
+            clear, aliases = l.exposed_edges(order, {}, {2: {"pairs": pairs}})
+            self.assertEqual((clear, aliases), ([edges[0]], {(2, 1): 0}))
+
+    def test_slope_step_and_vertical_tangent(self):
+        k = l.bank.index((0, 0))
+        tri = np.array([[[-1., 0., -1.], [1., .36, 0.], [-1., 0., 1.]],
+                        [[0., 0., -1.], [0., .3, 0.], [0., 0., 1.]]])
+        lo, hi = l.vertical_ranges(tri, np.array([k, k]))
+        np.testing.assert_allclose(lo, [.18, 0.])
+        np.testing.assert_allclose(hi, [.18, .3])
+        self.assertIsNotNone(l.support([("stone", 0., 1., 0., .36)], 0., .36))
+        self.assertIsNotNone(l.support([("stone", 0., .5, 0., 0.),
+                                         ("stone", .5, 1., .36, .36)], 0., .36))
+
     def test_stale_and_exclusive(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"floor.i16le"
