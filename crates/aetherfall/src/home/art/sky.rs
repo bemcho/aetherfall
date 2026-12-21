@@ -9,6 +9,8 @@
 //! displaying the sky on a backend with depth texture support, the sky supplies a
 //! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
 //! changes, when toggled off and on Home exit.
+//!
+//! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky.
 
 #[path = "archipelago.rs"]
 mod archipelago;
@@ -358,6 +360,8 @@ impl AetherfallPlugin {
                     .before(AssetEventSystems)
                     .run_if(in_state(AppState::Home)),
             );
+        // The weather shows with the sky and reads its deck altitude.
+        weather::add(app);
     }
 }
 
