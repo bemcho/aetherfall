@@ -101,7 +101,7 @@ umask 077
 # Use the same 2400 m wide view as the 4K review.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
 frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1'
-# Four Home samples about 1 s apart, scored per consecutive pair. Pause stays a pair.
+# Four Home samples about 1 s apart give six pairs. Pause has just one pair.
 home='shot:home-start sleep:1 shot:home-mid-1 sleep:1 shot:home-mid-2 sleep:1 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:1 shot:home-resumed-mid-1 sleep:1 shot:home-resumed-mid-2 sleep:1 shot:home-resumed-later'

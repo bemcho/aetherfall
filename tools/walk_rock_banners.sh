@@ -38,14 +38,14 @@ resume_face = (size[0] // 2 - 110, size[1] // 2 - 89,
 # The two camera-facing cards slope inward in opposite directions.
 falls = {"left": (414, 144, 0.28), "right": (871, 136, -0.30)}
 # The 4K boxes are the 720p ones scaled by 3 in x and at the top. They run 32
-# source rows down, where 720p stops at row 161 to stay above the Pause dialog.
+# source rows down. At 720p the reference crop ends at 161 and follows the probe.
 # The 720p boxes above were placed for the camera probe reading [4, 1] in the retained
 # integration runs. Another reading moves them by the difference, x with x and y with y
 # (see fall_boxes). The 4K probe is not measured, so the 4K boxes never move.
 PROBE_REFERENCE_720P = (4, 1)
 PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box ends above it
 
-# Waterfall motion score. Each phase has four frames. All six unordered pairs of them are
+# Waterfall motion score. Each animated phase has four frames. All six unordered pairs are
 # scored with one rule, and a phase moves when a strict majority of its pairs do (four of
 # six), so one weak sample of the fall's non-repeating streak cannot decide a phase. A pair
 # of frames is scored per fall as the mean change of the streak (the six-pixel window)
@@ -74,8 +74,8 @@ PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box end
 # integration runs read [4, 1], which put the fall top two rows into the box. Scored on all
 # six pairs with the box placed from the probe and the limits below unchanged, the 11 retained
 # complete runs pass, the right fall moving in 4 to 6 of 6 pairs per phase (bL5VkE: Home 6,
-# Resumed 4), and Pause and the nine complete Reduced runs stay 0.00 in all six pairs. The
-# left fall moved in 0 to 3 of 6 pairs, so it stays unseparated at 720p.
+# Resumed 4). The single Pause pair and all six pairs in each of the nine complete Reduced
+# runs stay at 0.00. The left fall moved in 0 to 3 of 6 pairs and stays unseparated at 720p.
 # The 2 s runs c35ad83e, a95ded4f and 51815f43 showed the same split (right fall
 # gain 2.2-4.9, ratio 5.2-10; left fall gain <= -0.07 in Home). Still unmeasured:
 # any 4K frame, the 4K Reduced and Pause control, the 4K spread of either fall. The
