@@ -8,6 +8,7 @@ use bevy::{
     image::ImageSampler,
     prelude::*,
     render::{
+        error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy},
         render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState, TextureFormat},
         renderer::RenderDevice,
         view::Msaa,
@@ -77,6 +78,16 @@ impl Default for LargestTexture {
         Self(u32::MAX)
     }
 }
+
+/// Set once the graphics card has run out of memory above 1x: the rest of the session stays at 1x.
+#[derive(Resource, Default)]
+struct GivenUp(bool);
+
+type ErrorHandler = for<'a> fn(&'a RenderError, &'a mut World, &'a mut World) -> RenderErrorPolicy;
+
+/// The game's own handler, which runs after [`give_up_the_scale`].
+#[derive(Resource)]
+struct NextErrorHandler(ErrorHandler);
 
 /// The size of the picture for one window and one chosen scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,12 +164,14 @@ struct ShownPicture;
 pub(crate) fn add_present(app: &mut App) {
     app.init_resource::<RenderScale>()
         .init_resource::<LargestTexture>()
+        .init_resource::<GivenUp>()
         .init_resource::<WantedSize>()
         .init_resource::<Picture>()
         .add_systems(
             Startup,
             (
                 ask_the_device.run_if(resource_exists::<RenderDevice>),
+                handle_errors_first.run_if(resource_exists::<RenderErrorHandler>),
                 register_scale_row
                     .run_if(resource_exists::<GameRows>)
                     .run_if(resource_exists::<HomeText>),
@@ -180,6 +193,27 @@ pub(crate) fn add_present(app: &mut App) {
 
 fn ask_the_device(device: Res<RenderDevice>, mut largest: ResMut<LargestTexture>) {
     largest.0 = device.limits().max_texture_dimension_2d;
+}
+
+fn handle_errors_first(mut commands: Commands, mut handler: ResMut<RenderErrorHandler>) {
+    commands.insert_resource(NextErrorHandler(handler.0));
+    handler.0 = give_up_the_scale;
+}
+
+/// Goes back to 1x when the graphics card runs out of memory above it, then lets the game's own
+/// handler decide. The saved choice stays, so the next start tries it again.
+fn give_up_the_scale(
+    error: &RenderError,
+    main_world: &mut World,
+    render_world: &mut World,
+) -> RenderErrorPolicy {
+    let scaled = main_world.resource::<Picture>().0.is_some();
+    if scaled && matches!(error.ty, ErrorType::OutOfMemory) {
+        warn!("Render scale: the graphics card ran out of memory, using 1x until the next start");
+        main_world.resource_mut::<GivenUp>().0 = true;
+    }
+    let next = main_world.resource::<NextErrorHandler>().0;
+    next(error, main_world, render_world)
 }
 
 fn register_scale_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
@@ -221,7 +255,8 @@ fn read_the_scale_row(
 }
 
 fn measure_the_window(
-    scale: Res<RenderScale>,
+    chosen: Res<RenderScale>,
+    given_up: Res<GivenUp>,
     largest: Res<LargestTexture>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut wanted: ResMut<WantedSize>,
@@ -234,7 +269,12 @@ fn measure_the_window(
     if window.resolution.physical_size().min_element() == 0 {
         return;
     }
-    let size = PictureSize::of(window, *scale, largest.0);
+    let scale = if given_up.0 {
+        RenderScale::Native
+    } else {
+        *chosen
+    };
+    let size = PictureSize::of(window, scale, largest.0);
     if size.factor < scale.factor() && !std::mem::replace(&mut *warned, true) {
         warn!(
             "Render scale: {}x does not fit a {} pixel texture, using {}x",
@@ -813,6 +853,44 @@ mod tests {
 
         assert!(image_target(&app, scene).is_none());
         assert_eq!(count::<Presenter>(&mut app), 0);
+    }
+
+    fn error(ty: ErrorType) -> RenderError {
+        RenderError {
+            ty,
+            description: String::new(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn running_out_of_memory_goes_back_to_native_and_asks_the_game_s_handler() {
+        let scratch = Scratch::new("present-memory");
+        let mut app = present_app(&scratch, "game.gfx_scale = 2\n", 1.0);
+        app.insert_resource(RenderErrorHandler(|_, _, _| RenderErrorPolicy::Ignore));
+        let scene = scene_camera(&mut app);
+        app.update();
+        let handler = app.world().resource::<RenderErrorHandler>().0;
+        let mut render_world = World::new();
+
+        let other = error(ErrorType::Validation);
+        handler(&other, app.world_mut(), &mut render_world);
+        app.update();
+        assert!(image_target(&app, scene).is_some(), "not a lack of memory");
+
+        let policy = handler(
+            &error(ErrorType::OutOfMemory),
+            app.world_mut(),
+            &mut render_world,
+        );
+        app.update();
+        assert!(matches!(policy, RenderErrorPolicy::Ignore));
+        assert!(image_target(&app, scene).is_none());
+        assert_eq!(
+            app.world().resource::<Settings>().game_value(SCALE_SETTING),
+            Some("2"),
+            "the choice stays saved"
+        );
     }
 
     #[test]
