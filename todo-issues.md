@@ -309,3 +309,268 @@ this checker for acceptance.
   fault" to the `PLAIN_VIEW` doc, and "revisit when Bevy fixes `light_probe.wesl:213`
   (see the Bevy 0.20.1 entry in `todo-issues.md`)" to the `DESKTOP_DEVICE` comment.
 - **Owner:** Agent 2.
+
+## RC-11 routes: 18 bindings (10 distinct keys) and 11 walks still need floor data or geometry
+
+- **What:** After the gardens round, 54 of the 72 bindings land (42 of 52 distinct keys). The
+  other 18 bindings (10 distinct keys) and 11 of the 42 walks (2-7, 20, 34, 35, 40, 42) break
+  on 7 first cells: five floor-data gaps (61684, 100206, 104166, 152363, 662356: paving at the
+  street height that `heights.bin` misses) and two with no support (458377 for walk 34, 547555
+  for walks 35 and 40). `geometry-fixes.json` lists 50 cells on the failing chains: 48
+  floor-data gaps (46 `street-slopes-and-retaining-edges` Warm paving, 593717 Sandstone
+  courses, 662356 `portico-and-approach` Lift | Paving), each with the cm to add, and the 2
+  no-support cells; 0 no floor, 0 headroom. All 48 gaps equal 3d_assets' r3 floor changes
+  (`release-2c4e6706-r3/evidence/rc11-cells.json` `changes`) to the cm, and 3d_assets
+  regraded r3's geometry at both no-support cells (`regrade.log`).
+- **Where:** `geometry-fixes.json` and `report.json` `bindings.first_breaks` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-gardens-2c4e6706/`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`; updated by `city-routes-rc11-gardens`.
+- **Fix:** Add the 48 gaps to the floor (r3's "final floor and pins"); Agent 4 runs the
+  continuity survey on r3; then rerun `tools/rebuild_city_routes.py` on r3. This round stays
+  on the 2c4e6706 inputs and never uses a gap as floor.
+- **Owner:** 3d_assets (floor and geometry); Agent 4 (continuity on r3); Agent 2 reruns.
+
+## RC-11 routes: RC-17 garden beds applied; limits of the bed exclusion
+
+- **What:** `--garden-cells` takes 3d_assets' bed list
+  (`/home/bemcho/.local/share/aetherfall/release-2c4e6706-r3/evidence/garden-cells.json`,
+  sha256 `3f4ec795…`, 14 beds, 470 cells; r3's `heights.bin` is byte-identical to
+  2c4e6706's, sha256 `ff129580…`). Garden cells are off the walkable floor, never missing
+  floor, never patched. 9 links touched a bed: 8 retired (E15..22 S272), 1 rerouted
+  (642735), 0 failing. Bindings 602460 and 665495 (walks 38 and 41) land on the railed ramp
+  S274 E13..23, at least 0.94 m from the rails, off the pedestal 642724. The E23 S272 ramp
+  stays withdrawn (`WITHDRAWN_RAMPS`). Limits: (1) exclusion is by cell centre: leaf node
+  642735 (E23 S272), which no binding, approach or route uses, stands 0.06 m from bed
+  east-north (x 22.94), so a 0.35 m capsule reaches 0.29 m over its rim. (2) 3d_assets' `via`
+  passes 21 of 22 steps; E29 S272 to S271 fails because E29 S271 has no floor on 2c4e6706, so
+  the chain turns at E24 S273 instead. (3) The railing is every `south-flights/Houses |
+  Bronze` face; no other part's railing is measured.
+- **Where:** `report.json` `gardens` and `south_flights` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-gardens-2c4e6706/`;
+  renders in its `renders/`.
+- **Found:** 21/12/2026, task `city-routes-rc11-gardens` (replaces the withdrawn-ramp entry
+  of `city-routes-rc11-r2`).
+- **Fix:** Retire leaf nodes within a capsule radius of a bed, or add the rim cells to
+  `exclude_keys`; rerun with one command and the new file (`--garden-cells FILE`).
+- **Owner:** 3d_assets (bed list); Agent 2 (tool).
+
+## RC-11 routes: the continuity tools compare steps in float
+
+- **What:** `resolve_city_street_layers.legal` and `rebuild_city_streets.eligible`, `grade` and
+  `blocked` test `|dY| <= 0.36 m` on float32-derived heights, so a 36 cm step (146 to 182 cm
+  on `heights.bin`) reads 0.36000061 m and is refused for "rise" and never surveyed for
+  support. Both south-flights incline heads (644664-644665 and 644705-644706) failed this
+  way. `check_city_full_release.safe_step` is correct (whole cm). The route tool re-derives
+  each such pair on the detail tier in whole cm and lists it in `support_overrides`: 832
+  supported, 53 refused (support gap or grade span). Limits: the distance tier is not
+  re-swept, and whole-cm rounding admits up to about 1 cm more rise than 0.1 mm would.
+- **Where:** `tools/resolve_city_street_layers.py` `legal`; `tools/rebuild_city_streets.py`
+  `eligible`, `grade`, `blocked`; `report.json` `support_overrides`.
+- **Found:** 21/12/2026, task `city-routes-rc11-gardens` (replaces the incline-heads entry).
+- **Fix:** Agent 4 compares steps in whole cm in the continuity tools; the overrides then
+  become ordinary support and the list empties.
+- **Owner:** Agent 4.
+
+## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
+
+- **What:** A paving face no higher than a safe step above `heights.bin` is a walkable top the
+  sampled floor misses (lead decision 3f16dd36). 838 floored cells are floor mismatches; 28
+  are link ends (the `west-stairs` Travertine and the `portico-and-approach/Lift | Paving`
+  deck). Only paving tops are used (paving, travertine, limestone, sandstone, canal | floor,
+  compass pavement, teal slate, grout); 144 non-paving tops (Bronze 83, Brass 12, canopies,
+  planting) are listed as `needs_review` and never used as floor or cover. Heights compare
+  in whole cm. 63 cells have real overhead cover, none on a link: 62 in the `weigh-house` (a
+  Meridian Limestone ceiling 220 cm over the patched 57.60 m Limestone floor) and 159122
+  (`upper-court` Travertine at 220 cm); each is listed with its cover rows and the surface it
+  stands on.
+- **Where:** `floor-patch.json` (private, 838 rows, `by_material`, `needs_review`) and
+  `report.json` `floor_mismatches` and `headroom.covered` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-gardens-2c4e6706/`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`; updated by `city-routes-rc11-gardens`.
+- **Fix:** 3d_assets and the owner check the patch and the review rows against the release:
+  either `heights.bin` takes the walkable tops in a new floor, or the tool keeps patching.
+- **Owner:** 3d_assets with the owner; Agent 2 for the tool.
+
+## RC-11 routes: headroom probes only cell centres (round 1 limitation 6)
+
+- **What:** A cover is any face in (Y+0.02, Y+2.20] above a cell centre (`H` from
+  `audit_city_bank_sections`). The lateral study used a 12 m, five-probe survey per pair. No
+  body or shoulder sweep is made.
+- **Where:** `tools/rebuild_city_routes.py` `probe`, `floored_cells`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 8); still true after round 2.
+- **Fix:** Add midpoint and shoulder probes (±0.30 m) per link and the study's probe height.
+- **Owner:** Agent 2.
+
+## RC-11 routes: the landing tolerance comes from the archive (round 1 limitation 5)
+
+- **What:** `LAND = 2250` (0.225 m) is the legacy survey's centre tolerance from the archive's
+  `check-city.py`, not a repo constant. A 0.02 m tolerance would fail many more links.
+- **Where:** `tools/rebuild_city_routes.py` `LAND`.
+- **Found:** 21/12/2026, RC-11 round 1.
+- **Fix:** Name one floor tolerance in a shared tool module, with the owner's value.
+- **Owner:** owner decision; Agent 2.
+
+## RC-11 routes: walks are checked by endpoints and chains only (round 1 limitation 7)
+
+- **What:** `walk_report` checks that each walk's bindings land and reach main_stair. It never
+  casts the 1,731 path points onto the floor; round 1's reviewer measured 111 points with no
+  floor or more than 0.225 m off it under `cell_of`'s round-half-to-even.
+- **Where:** `tools/rebuild_city_routes.py` `walk_report`, `rebuilt_routes`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 1); still true after round 2.
+- **Fix:** Cast every path point onto the floor with an explicit rule for cell-boundary points.
+- **Owner:** Agent 2.
+
+## RC-11 routes: Agent 4's screened chain is 8-connected (round 1 limitation 8)
+
+- **What:** 45 of the 137 pairs of the continuity `screened_ids` are diagonal steps, so only 92
+  walk under the cardinal rule; 21 of the pairs are links of the rebuilt network.
+  `regression_passed` and `screened_walk_passed` were not re-run.
+- **Where:** `report.json` `screened.failed_pairs`.
+- **Found:** 21/12/2026, RC-11 round 1; counts from round 2.
+- **Fix:** Agent 4 decides whether the screened chain must be cardinal and whether the route
+  network must contain it.
+- **Owner:** Agent 4.
+
+## RC-11 routes: `publish_named` repeats `publish` (round 1 limitation 10)
+
+- **What:** `rebuild_city_streets.publish_named` repeats most of `publish`, because only
+  additive edits were allowed there.
+- **Where:** `tools/rebuild_city_streets.py` `publish`, `publish_named`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 6).
+- **Fix:** Make `publish` call `publish_named(fd, files, FILES)` in a receipt that allows it.
+- **Owner:** Agent 2.
+
+## RC-11 routes: Clean Code leftovers in the route tool (round 1 limitation 12)
+
+- **What:** Single-letter names (`k`, `c`, `v`, `w`) remain in the rule code, and the geometry
+  fix text prints the floored neighbours as a Python dict. (The kept proof is now derived from
+  the input and published trees, and `readback` re-derives the changed rows.)
+- **Where:** `tools/rebuild_city_routes.py`, `fix_words`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 3, NIT 4); still partly true after round 2.
+- **Fix:** Rename, and format the neighbours as "north 6.96 m, east 7.12 m".
+- **Owner:** Agent 2.
+
+## RC-11 routes: 4 links outside the walkable region keep their legacy rows
+
+- **What:** A link is regraded only when both ends lie in main_stair's walkable region. 4 links
+  stay "off floor" with their legacy rows: 146081 and 146082 (E-191..-190 S-232), 150025
+  (E-187 S-228) and 450732 (E95 S77). None is the first break of a binding. (The RC-17 row
+  S272 E15-E23 is retired or rerouted by the gardens round.)
+- **Where:** `report.json` `edges.failed["off floor"]` and `regrades`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2` fix round 1; updated by
+  `city-routes-rc11-gardens`.
+- **Fix:** Check the four links against the release and retire or rejoin them.
+- **Owner:** Agent 2.
+
+## RC-11 routes: main_stair is regraded by 0.75 m
+
+- **What:** The legacy tree's root 522545 sits at 33.00 m, 0.75 m below its 2c4e6706 floor
+  of 33.75 m, so its links failed "off floor" and the rebuild moved it onto the floor. Every
+  chain now starts from the moved root.
+- **Where:** `report.json` `main_stair` (before and after rows).
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
+- **Fix:** Confirm the main stair's floor height on the release, then accept the move.
+- **Owner:** 3d_assets.
+
+## RC-11 site renders: the top view's 3 m cut can show ground under a terrace
+
+- **What:** `tools/render_city_route_site.py` cuts the top view 3 m above the site height. At a
+  floorless site it takes the median floor within the radius. At 478319 (E102 S105, at the
+  foot of a 10 m retaining wall between the 19.08 m side-stairs terrace and the 8.88 m island
+  paving; the cell straddles the wall face) the cut removes the terrace and shows paving
+  under it. The oblique view shows the wall, with paving running up to the post at its foot,
+  so part of the cell may be walkable; no binding needs it now.
+- **Where:** `render_city_route_site.py` `CUT`, `site_height`;
+  `renders/spot-478319-top.png` in the r2 output folder.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
+- **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
+- **Owner:** Agent 2.
+
+## Home weather: add `tools/walk_home_weather.sh` to `pwq.json` verify (FX-06)
+
+- **What:** The weather walk exists and its tool test passes, but no verify group runs it.
+- **Where:** `pwq.json` `phases.verify.run`; the walk is `tools/walk_home_weather.sh`.
+- **Found:** 21/12/2026, task `fx06-home-weather` (the brief kept `pwq.json` for the lead).
+- **Suggested fix:** Add one entry `tools/walk_home_weather.sh` in a grouped GPU slot after
+  Agent 4's city switch merges. It makes eight launches (about four and a half minutes).
+- **Owner:** the lead (DF-orc-1).
+
+## Home weather: the shared flags test refuses a live Home walk with the sky on (FX-06)
+
+- **What:** `tools/test_walk_flags.py` `test_every_walk_uses_shared_flags` wants every
+  `walk_home_*.sh` except `walk_home_default.sh` to pass `walk_live_home_flags` (`--no-sky`).
+  The weather shows only with the sky, so `walk_home_weather.sh` must not, and the tool test
+  fails on it (the gate's tool tests go red until this is fixed).
+- **Where:** `tools/test_walk_flags.py` line 71; outside the FX-06 write scope.
+- **Found:** 21/12/2026, task `fx06-home-weather`.
+- **Suggested fix:** Add `walk_home_weather.sh` next to `walk_home_default.sh` in that test's
+  exception: `script.name not in ("walk_home_default.sh", "walk_home_weather.sh")`.
+- **Owner:** the lead, or Agent 2 with that file in scope.
+
+## Home weather: measure the GPU budget, then decide the Clouds default (FX-06)
+
+- **What:** The Clouds row defaults to Off until measured. Budget at 1280x720: High at most
+  1.5 ms and Low at most 0.8 ms of `gpu_ms` over Off.
+- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`, the
+  `MarchBudget` steps), `assets/shaders/home_weather.wesl`.
+- **Found:** 21/12/2026, task `fx06-home-weather`; nothing was compiled or run on a GPU.
+- **Suggested fix:** Read the `gpu-high`, `gpu-low` and `gpu-off` lines of the walk. If High
+  fits, flip `DEFAULT` to Low or High with the owner and update
+  `the_clouds_default_is_off_until_the_budget_walk_measures_them`; if not, cut steps
+  (bank and ring first) or move High to quarter resolution. Raise the walk's guessed bars
+  (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
+- **Owner:** Agent 2.
+
+## Home weather: split `weather.rs` (FX-06 follow-up)
+
+- **What:** `crates/aetherfall/src/home/art/weather.rs` is about 2,770 lines and mixes three
+  things: the main world (about 800 lines), the render world (about 680) and test-only code
+  (about 1,250, of which the shader mirror is about 230).
+- **Where:** `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 21/12/2026, task `fx06-home-weather`, review 2 (finding N-j). Not split in round 4:
+  the new files lie outside the task's receipt.
+- **Suggested fix:** Move the render world to `weather/render.rs`, the `#[cfg(test)]` shader
+  mirror to `weather/mirror.rs` and the tests to `weather/tests.rs`, with no change in
+  behaviour, under a widened scope.
+- **Owner:** Agent 2.
+
+## Home weather: known limits after review round 2 (FX-06)
+
+- **N1, the whole frame is recoloured:** while the weather shows, live Home renders to `Hdr`,
+  so the tonemapping pass also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`)
+  and `city_flow.wesl`. Clouds Low or High, and F6, shift the sky's colours too, not only add
+  clouds. This was the lead's option A. Show it to the owner in the before/after pictures; if
+  rejected, composite before tonemapping in the LDR path instead.
+- **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
+  mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
+  1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
+- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A;
+  say so next to the measured numbers.
+- **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
+  30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
+  dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
+  sunset sky are tuned to it, so cloud light and Table light can disagree. Fix: read `PreviewSun`'s direction into the
+  uniform and retune the colours against each Home look, with a look review.
+- **Layer order from above:** the march composites the layers back to front as bank, mist,
+  ring, shell. Seen from above the bank top, mist above the bank lies in front of the bank but
+  is composited behind it. It is soft and thin there; check the opening pictures.
+- **Distances are measured from the scene:** each layer's fades count from where the ray goes
+  below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's cameras keep the study's
+  distances exactly. At the opening the bank shows around the island and past the far edge. The
+  mist is marched but hidden: over the deck its window starts only 0-20 m before the surface, and
+  over the void it lies behind the opaque bank. The ring shows faintly in the top corners
+  (review 2, N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the
+  walkway, which is not the same as visibility. No GPU picture confirms it yet.
+- **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
+  instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
+  the ring is in; at 2,400 m both are out.
+- **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
+  perspective Home camera (the depth prepass is the sky's), so that path is untested.
+- **Unverified:** `pwq check` 8c761628 passed fmt and Clippy on `e739431`. The round 4 commits
+  after it have had no `pwq check` yet. No Rust test, naga validation or GPU run has happened on
+  the task branch. The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's
+  WESL relative imports and its stripping of the march's unused entry point and bindings. That
+  was read from the source, never run. The integration gate and the weather walk are the first
+  real evidence.
+- **Owner:** Agent 2.
