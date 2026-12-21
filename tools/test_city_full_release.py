@@ -589,6 +589,27 @@ class FullRelease(unittest.TestCase):
             self.register["parts"][0]["detail"][field] = record[field]
         self.assembly["distance"]["rc-70-quays"]["paired_detail_sha256"] = digest(raw)
 
+    def rename_first_map(self, name):
+        old = self.images[0]["uri"].removeprefix("../maps/")
+        maps = json.loads((self.city / release.MAPS).read_bytes())
+        del maps[old]
+        (self.city / "modules/maps" / old).unlink()
+        maps[name] = write(self.city / "modules", "maps/" + name, name.encode())
+        self.review["maps"] = write(self.city, release.MAPS, maps)
+        self.register["maps_sha256"] = self.review["maps"]["sha256"]
+        self.images[0]["uri"] = "../maps/" + name
+        self.first["external"][0].update(uri="../maps/" + name, map="city/modules/maps/" + name)
+        self.replace_model(model(self.images))
+
+    def test_a_ktx2_map_name_and_uri_are_accepted(self):
+        self.rename_first_map("map-0.ktx2")
+        self.seal()
+        release.check(self.city)
+
+    def test_a_map_name_of_another_kind_is_refused(self):
+        self.rename_first_map("map-0.jpg")
+        self.reject("unsafe map")
+
     def test_node_transform(self):
         self.replace_model(model(self.images, transform=True))
         self.reject("node transform")
@@ -636,7 +657,7 @@ R4A_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
 
 
 def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
-               accessor_max=None, triangles=1, external_mime=None):
+               accessor_max=None, triangles=1, external_mime=None, materials=None):
     """A GLB whose POSITION accessor reads real vertices from its buffer."""
     vertices = vertices or [(0, 0, 0), (extent, 0, 0), (0, extent, extent)]
     blob = struct.pack(f"<{3 * len(vertices)}f", *itertools.chain(*vertices))
@@ -658,7 +679,7 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
         "bufferViews": views,
         "images": images,
         "textures": [{"source": i} for i in range(len(images))],
-        "materials": [{"normalTexture": {"index": i}} for i in range(len(images))],
+        "materials": materials or [{"normalTexture": {"index": i}} for i in range(len(images))],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": len(vertices),
@@ -682,9 +703,11 @@ def roof_row(part, translation, extent=1, foot=None, alt=None):
             f"{high[1]})), foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // {part}")
 
 
-class R4aRelease(unittest.TestCase):
-    """A complete synthetic R4a:the pinned register names rc-04's measured PNG detail by its own
-    bytes, with no replacement, and every image of both tiers is a PNG by MIME and bytes."""
+STEAM_PARTS = ("rc-67-lower-workshop-plume", "rc-73-upper-workshop-plume")
+
+
+class SyntheticCity(unittest.TestCase):
+    """Builds a complete synthetic release in the shape of R4a."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -692,10 +715,11 @@ class R4aRelease(unittest.TestCase):
         self.root = Path(temp.name).resolve()
 
     def build(self, *, rc04=None, registered_rc04=None, maps_bytes=PNG, first=None, roofs=None,
-              exclusions=None, sums=None):
+              exclusions=None, sums=None, map_payloads=None, models=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (the measured PNG by default); the register names `registered_rc04`, which
-        defaults to those same bytes."""
+        defaults to those same bytes. `map_payloads` names the 37 shared maps and their bytes, and
+        `models` replaces part files by path."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -708,14 +732,13 @@ class R4aRelease(unittest.TestCase):
             pins[name] = digest(raw)
             return {"sha256": digest(raw), "bytes": len(raw)}
 
-        maps = {}
-        for i in range(37):
-            key = f"map-{i}.png"
-            maps[key] = dict(put("modules/maps/" + key, maps_bytes + key.encode()),
-                             file="maps/" + key)
+        payloads = map_payloads or {f"map-{i}.png": maps_bytes + f"map-{i}.png".encode()
+                                    for i in range(37)}
+        maps = {key: dict(put("modules/maps/" + key, raw), file="maps/" + key)
+                for key, raw in payloads.items()}
         put(release.MAPS, maps)
         ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
-               *(f"part-{i}" for i in range(188))]
+               *(f"part-{i}" for i in range(186)), *STEAM_PARTS]
         rows, distance = [], {}
         measured = rc04 if rc04 is not None else positioned(1, embedded=PNG)
         registered = registered_rc04 if registered_rc04 is not None else measured
@@ -730,7 +753,7 @@ class R4aRelease(unittest.TestCase):
                 elif name == RC04:
                     raw = measured
                 else:
-                    raw = positioned(extent)
+                    raw = (models or {}).get(name) or positioned(extent)
                 record = put(name, raw)
                 if name == RC04:
                     record = {"sha256": digest(registered), "bytes": len(registered)}
@@ -782,6 +805,11 @@ class R4aRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, reason):
             release.check_rc09(self.city, version=version)
 
+
+class R4aRelease(SyntheticCity):
+    """A complete synthetic R4a:the pinned register names rc-04's measured PNG detail by its own
+    bytes, with no replacement, and every image of both tiers is a PNG by MIME and bytes."""
+
     def test_the_measured_png_passes_by_its_own_register_entry(self):
         version = self.build()
         self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
@@ -818,6 +846,16 @@ class R4aRelease(unittest.TestCase):
 
     def test_a_map_that_is_not_png_bytes_is_refused(self):
         self.refuse("not a PNG", self.build(maps_bytes=JPEG))
+
+    def test_r4a_still_refuses_ktx2(self):
+        for reason, change in (
+            ("non-PNG image", {"rc04": positioned(1, embedded=ktx2(BC7_COLOUR), mime="image/ktx2")}),
+            ("not a PNG", {"maps_bytes": ktx2(BC7_COLOUR)}),
+            ("non-PNG image", {"first": {"detail": positioned(
+                1, [f"map-{i}.ktx2" for i in range(37)], embedded=PNG)}}),
+        ):
+            with self.subTest(reason=reason):
+                self.refuse(reason, self.build(**change))
 
     def test_an_external_image_with_another_mime_is_refused(self):
         maps = [f"map-{i}.png" for i in range(37)]
@@ -974,6 +1012,190 @@ class R4aRelease(unittest.TestCase):
                     self.assertRaises(SystemExit) as refused:
                 release.main()
             self.assertEqual(refused.exception.code, 2)
+
+
+KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
+BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
+MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
+             ("metallicRoughnessTexture", BC7_DATA), ("occlusionTexture", BC7_DATA),
+             ("normalTexture", BC5_NORMAL))
+
+
+def ktx2(vk_format, width=8, height=4, *, levels=None, depth=0, layers=0, faces=1, scheme=2):
+    """A KTX2 header, level index and one placeholder block per level. Nothing decompresses it."""
+    levels = max(width, height).bit_length() if levels is None else levels
+    start = 80 + 24 * levels
+    header = struct.pack("<12s9I", KTX2_SIGNATURE, vk_format, 1, width, height, depth, layers,
+                         faces, levels, scheme)
+    index = b"".join(struct.pack("<3Q", start + 16 * level, 16, 16) for level in range(levels))
+    return header + bytes(32) + index + bytes(16 * levels)
+
+
+def first_level(raw, offset=None, length=None):
+    """`raw` with the offset or length of its first level changed."""
+    old_offset, old_length = struct.unpack_from("<2Q", raw, 80)
+    changed = struct.pack("<2Q", old_offset if offset is None else offset,
+                          old_length if length is None else length)
+    return raw[:80] + changed + raw[96:]
+
+
+def material(slot, index):
+    binding = {slot: {"index": index}}
+    if slot in ("baseColorTexture", "metallicRoughnessTexture"):
+        return {"pbrMetallicRoughness": binding}
+    return binding
+
+
+def compressed_maps():
+    return {f"map-{i}.ktx2": ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i in range(37)}
+
+
+def embedded_ktx2(raw, *slots, materials=None):
+    """A part whose one embedded image is `raw`, bound to each of `slots`."""
+    materials = materials or [material(slot, 0) for slot in slots]
+    return positioned(1, embedded=raw, mime="image/ktx2", materials=materials or [{}])
+
+
+class CompressedRelease(SyntheticCity):
+    """A synthetic release with KTX2 maps and images, and the steam images still PNG. No real
+    compressed release has a Version yet, so these tests give R4a's the compressed audits."""
+
+    def compressed(self, *, rc04=None, maps=None, models=None, first=None):
+        maps = maps or compressed_maps()
+        slots = [MAP_SLOTS[i % len(MAP_SLOTS)][0] for i in range(len(maps))]
+        materials = [material(slot, i) for i, slot in enumerate([*slots, "baseColorTexture"])]
+        steam = {f"modules/{tier}/{part}.glb": positioned(
+            extent, embedded=PNG, materials=[material("baseColorTexture", 0)])
+            for tier, extent in (("detail", 1), ("distance", 2)) for part in STEAM_PARTS}
+        whole = {tier: positioned(extent, maps, embedded=ktx2(BC7_COLOUR), mime="image/ktx2",
+                                  materials=materials)
+                 for tier, extent in (("detail", 1), ("distance", 2))}
+        version = self.build(
+            rc04=rc04 or embedded_ktx2(ktx2(BC7_COLOUR), "baseColorTexture", "emissiveTexture"),
+            map_payloads=maps, models=steam | (models or {}), first=first or whole)
+        return version._replace(model_audit=release.ktx2_model, map_audit=release.ktx2_map)
+
+    def test_a_compressed_release_passes(self):
+        version = self.compressed()
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+
+    def test_png_is_allowed_only_in_the_steam_plume_models(self):
+        png = positioned(1, embedded=PNG, materials=[material("baseColorTexture", 0)])
+        for change in ({"rc04": png}, {"models": {"modules/distance/part-3.glb": positioned(
+                2, embedded=PNG, materials=[material("baseColorTexture", 0)])}}):
+            with self.subTest(change=list(change)):
+                self.refuse("non-KTX2 image", self.compressed(**change))
+
+    def test_a_steam_image_must_be_a_png_by_mime_and_bytes(self):
+        for reason, mime in (("not a PNG", "image/png"), ("non-KTX2 image", "image/jpeg")):
+            steam = positioned(1, embedded=JPEG, mime=mime,
+                               materials=[material("baseColorTexture", 0)])
+            with self.subTest(mime=mime):
+                self.refuse(reason, self.compressed(
+                    models={f"modules/detail/{STEAM_PARTS[0]}.glb": steam}))
+
+    def test_an_image_without_the_ktx2_signature_is_refused(self):
+        self.refuse("not a KTX2", self.compressed(rc04=embedded_ktx2(PNG, "baseColorTexture")))
+        self.refuse("not a KTX2", self.compressed(maps=compressed_maps() | {"map-0.ktx2": PNG}))
+
+    def test_a_map_not_named_ktx2_is_refused(self):
+        maps = compressed_maps()
+        maps["map-0.png"] = maps.pop("map-0.ktx2")
+        self.refuse("non-KTX2 map", self.compressed(maps=maps))
+
+    def test_a_map_name_of_another_kind_is_refused(self):
+        maps = compressed_maps()
+        maps["map-0.jpg"] = maps.pop("map-0.ktx2")
+        self.refuse("unsafe map", self.compressed(maps=maps))
+
+    def test_an_external_image_with_another_mime_is_refused(self):
+        maps = [f"map-{i}.ktx2" for i in range(37)]
+        first = {"detail": positioned(1, maps, external_mime="image/png")}
+        first["distance"] = positioned(2, maps)
+        self.refuse("non-KTX2 image", self.compressed(first=first))
+
+    def test_more_than_one_2d_image_is_refused(self):
+        for change in (dict(layers=2), dict(faces=6), dict(faces=0), dict(depth=1)):
+            with self.subTest(change=change):
+                self.refuse("not one 2D image", self.compressed(
+                    rc04=embedded_ktx2(ktx2(BC7_COLOUR, **change), "baseColorTexture")))
+
+    def test_an_incomplete_or_overlong_mip_chain_is_refused(self):
+        for levels in (0, 1, 3, 5):
+            with self.subTest(levels=levels):
+                self.refuse("mip chain", self.compressed(
+                    rc04=embedded_ktx2(ktx2(BC7_COLOUR, levels=levels), "baseColorTexture")))
+
+    def test_anything_but_zstd_supercompression_is_refused(self):
+        for scheme in (0, 1, 3):
+            with self.subTest(scheme=scheme):
+                self.refuse("not zstd", self.compressed(
+                    rc04=embedded_ktx2(ktx2(BC7_COLOUR, scheme=scheme), "baseColorTexture")))
+
+    def test_a_level_outside_the_file_is_refused(self):
+        whole = ktx2(BC7_COLOUR)
+        for case, raw in (("truncated", whole[:-1]),
+                          ("inside the index", first_level(whole, offset=80)),
+                          ("past the end", first_level(whole, offset=len(whole))),
+                          ("too long", first_level(whole, length=len(whole))),
+                          ("empty", first_level(whole, length=0))):
+            with self.subTest(case=case):
+                self.refuse("level range", self.compressed(
+                    rc04=embedded_ktx2(raw, "baseColorTexture")))
+        self.refuse("level index", self.compressed(
+            rc04=embedded_ktx2(whole[:100], "baseColorTexture")))
+
+    def test_each_slot_takes_only_the_format_of_its_role(self):
+        for slot, right in MAP_SLOTS:
+            for wrong in {BC5_NORMAL, BC7_DATA, BC7_COLOUR} - {right}:
+                with self.subTest(slot=slot, wrong=wrong):
+                    self.refuse("wrong format", self.compressed(
+                        rc04=embedded_ktx2(ktx2(wrong), slot)))
+
+    def test_a_shared_map_in_the_wrong_format_for_its_slot_is_refused(self):
+        maps = compressed_maps() | {"map-0.ktx2": ktx2(BC7_DATA)}
+        self.refuse("wrong format", self.compressed(maps=maps))
+
+    def test_an_image_no_material_binds_still_needs_a_compressed_format(self):
+        version = self.compressed(rc04=embedded_ktx2(ktx2(BC7_DATA)))
+        with patch("sys.stderr", io.StringIO()):
+            self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+        self.refuse("not BC7 or BC5", self.compressed(rc04=embedded_ktx2(ktx2(RGBA8))))
+
+    def test_a_format_other_than_bc7_or_bc5_is_refused(self):
+        self.refuse("not BC7 or BC5", self.compressed(
+            rc04=embedded_ktx2(ktx2(RGBA8), "baseColorTexture")))
+
+    def test_an_image_whose_slots_need_different_roles_is_refused(self):
+        self.refuse("conflicting roles", self.compressed(
+            rc04=embedded_ktx2(ktx2(BC7_COLOUR), "baseColorTexture", "normalTexture")))
+
+    def test_a_slot_of_unknown_role_is_refused(self):
+        sheen = {"extensions": {"KHR_materials_sheen": {"sheenColorTexture": {"index": 0}}}}
+        self.refuse("unknown texture slot", self.compressed(
+            rc04=embedded_ktx2(ktx2(BC7_COLOUR), materials=[sheen])))
+
+    def test_accessor_extrema_are_still_decoded(self):
+        maps = [f"map-{i}.ktx2" for i in range(37)]
+        short = positioned(1, maps, vertices=[(0, 0, 0), (0.5, 0, 0), (0, 1, 1)],
+                           accessor_max=[1, 1, 1])
+        self.refuse("POSITION extrema", self.compressed(
+            first={"detail": short, "distance": positioned(2, maps)}))
+
+
+class FileLimits(unittest.TestCase):
+    def test_a_ktx2_map_has_the_png_limit_of_8_mib(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for suffix in (".png", ".ktx2"):
+                path = Path(folder) / ("map" + suffix)
+                for size, accepted in ((8 * 1024**2, True), (8 * 1024**2 + 1, False)):
+                    with self.subTest(suffix=suffix, size=size):
+                        path.write_bytes(bytes(size))
+                        if accepted:
+                            self.assertEqual(len(release.read(path, digest(bytes(size)))), size)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "size limit"):
+                                release.read(path, digest(bytes(size)))
 
 
 def data_home():
