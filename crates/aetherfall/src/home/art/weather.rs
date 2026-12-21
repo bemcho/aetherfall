@@ -25,8 +25,8 @@
 //!   not while bloom (the Rock City look) still needs it. The tonemapper is never changed.
 //! - **Clock and light.** The clouds drift on [`WeatherClock`], which runs while they show and
 //!   keeps its time across F6, Clouds Off and On, the battle and leaving Home. Pause, Settings
-//!   and Reduce Motion hold it. F4's daylight dims the sun and the ambient light and tints them
-//!   blue at night.
+//!   and Reduce Motion hold it. The daylight (the Home clock's, or F4's) takes the sun and the
+//!   ambient light from their night shares to their day shares, and night tints them blue.
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
 //!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
@@ -122,6 +122,13 @@ const GUARD_MARGIN: f32 = 0.1;
 /// faintly readable against the night sky. A first guess, to judge on the walk's night pictures.
 const NIGHT_SUN_SHARE: f32 = 0.08;
 const NIGHT_AMBIENT_SHARE: f32 = 0.35;
+/// The sun and the ambient light by day (daylight 1). 1.0 is the owner's study, which reads much
+/// darker than the sky around a sunlit city, so these light the billows more. They wait for the
+/// owner's choice between the two. Every daylight above 0 is brighter for it, the start card and
+/// F4's dawn too. The bank's ambient term, `(0.64 + 0.58 * sun) * ambient` in the shader, takes
+/// both shares, so in full sun it is 4.4 times the study's.
+const DAY_SUN_SHARE: f32 = 2.0;
+const DAY_AMBIENT_SHARE: f32 = 3.0;
 
 /// How long, in real time, the render world lets a blocked pass wait before it warns. Loading the
 /// billows (an 8 MB read and a 3D upload) and the frame after the look takes its `Hdr` away hold
@@ -336,8 +343,8 @@ impl HomeWeather {
     /// The light uniform: the sun's share, the ambient share and how far into the night.
     fn light(&self) -> Vec4 {
         Vec4::new(
-            share_by_daylight(NIGHT_SUN_SHARE, self.daylight),
-            share_by_daylight(NIGHT_AMBIENT_SHARE, self.daylight),
+            share_by_daylight(NIGHT_SUN_SHARE, DAY_SUN_SHARE, self.daylight),
+            share_by_daylight(NIGHT_AMBIENT_SHARE, DAY_AMBIENT_SHARE, self.daylight),
             1.0 - self.daylight,
             0.0,
         )
@@ -357,9 +364,9 @@ impl HomeWeather {
     }
 }
 
-/// A light's share at `daylight`: `night` at 0, all of it at 1.
-fn share_by_daylight(night: f32, daylight: f32) -> f32 {
-    night + (1.0 - night) * daylight
+/// A light's share at `daylight`: `night` at 0, `day` at 1, linear between.
+fn share_by_daylight(night: f32, day: f32, daylight: f32) -> f32 {
+    night * (1.0 - daylight) + day * daylight
 }
 
 /// Marks a camera whose `Hdr` the weather added, so leaving takes off only that one.
@@ -724,7 +731,8 @@ fn follow_the_camera(
     }
 }
 
-/// F4's dawn and night dim the weather's light with the sky's daylight.
+/// Gives the weather the Table's daylight. Night and dawn light it less than full day, though
+/// with the day shares above 1 dawn is still brighter than the owner's study.
 fn follow_the_daylight(light: Option<Res<TableLight>>, mut weathers: Query<&mut HomeWeather>) {
     let daylight = light.map_or(1.0, |light| daylight_fraction(light.daylight_pm));
     for mut weather in &mut weathers {
@@ -2252,6 +2260,16 @@ mod tests {
             "the sun share dims"
         );
         assert!(night.y < original.y, "the ambient share dims");
+        assert_eq!(
+            [original.x, original.y],
+            [DAY_SUN_SHARE, DAY_AMBIENT_SHARE],
+            "the day end of the ramp"
+        );
+        assert_eq!(
+            [night.x, night.y],
+            [NIGHT_SUN_SHARE, NIGHT_AMBIENT_SHARE],
+            "the night end of the ramp"
+        );
     }
 
     #[test]

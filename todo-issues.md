@@ -538,6 +538,16 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   (`day-opening`, `day-low`), both in full daylight. Tell the owner next to them that more than
   the clouds can differ: High also turns HDR on, which recolours the sky and the city water (N1
   under "known limits"), and the two `day-low` pictures may not share a yaw exactly.
+- **Brighter days:** `DAY_SUN_SHARE` 2.0 and `DAY_AMBIENT_SHARE` 3.0 light the billows more by
+  day than the owner's study (1.0 each). The owner chooses from three sets of those two
+  pictures: today's sky (`day-off`), High as studied (`day-high` on the commit before these
+  shares) and High with brighter days (`day-high` with them). If the study wins, set both to 1.0
+  or drop their commit.
+- **Brighter days, beyond full day:** only full night is unchanged. The start card (tick 1) goes
+  from a sun share of 0.095 to 0.112 and an ambient share of 0.361 to 0.394, F4's dawn from 0.54
+  to 1.04 and from 0.68 to 1.68. The two shares multiply in the bank, whose ambient term is
+  `(0.64 + 0.58 * sun) * ambient` (`home_weather.wesl`): in full sun it is 4.4 times the
+  study's, not 3.
 - **`day-low` tolerance:** the game drops the drag motion that shares a frame with the button's
   press or release. The walk turns in motions of 1 px, so each lost one is 0.23 degrees of yaw,
   about 3.5 px at the picture's centre in the far sky. At walk 60's 21 ms frames two launches
