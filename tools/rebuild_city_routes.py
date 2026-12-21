@@ -10,11 +10,19 @@ CONTINUITY the layer-continuity output made on the same floor; each is verified 
 own SHA256SUMS and every digest is recorded in release.json. A city floor or placement that
 differs from the continuity's is refused.
 
-Every link of the 8,007-link tree is checked against the floor: cardinal 1 m steps, landing
-tolerance, step, support and headroom. A passing link is kept byte-equal. A failing link is
-regraded onto the floor or rejoined by cardinal 1 m steps over floored, supported, uncovered
-cells; stairs v2 are never reshaped. A ramp is proposed only at a missing join that a binding
-chain or an approach needs; its GLB and height patch go to the private output only. Cells a
+Every floored cell is probed against the detail faces above it. A face no higher than a safe
+step above heights.bin is a walkable surface the sampled floor misses (a floor mismatch): the
+private floor-patch.json raises the cell to it, and every check runs on the patched floor.
+Only a face above that walkable top and under the clearance is overhead cover (headroom).
+
+Every link of the 8,007-link tree is checked against the patched floor: cardinal 1 m steps,
+landing tolerance, step, support and headroom. A passing link is kept byte-equal, proven by
+rows derived from the input and published trees. A failing link is regraded onto the floor
+only when both its ends lie in main_stair's walkable region (never down into a sunken pit),
+or rejoined by cardinal 1 m steps over floored, supported, uncovered cells; stairs v2 are
+never reshaped. A ramp is proposed only at a missing join that a binding
+chain or an approach needs, unless an owner decision withdrew it (WITHDRAWN_RAMPS); its GLB
+and height patch go to the private output only. Cells a
 binding or approach needs that have no floor, no support or no headroom are listed in
 geometry-fixes.json, in words only.
 The distance tier is never read. Nothing is activated.
@@ -56,6 +64,22 @@ HALL = (2, -6)
 RAMP_RULE = ("RC-11 owner scope: a ramp only at a missing join that a binding chain or an "
              "approach needs, with no cardinal rejoin and no stair at either end")
 RAMP_WIDTH = 1.0  # Metres, one street cell.
+# Owner decisions that withdrew a ramp proposal (history): never published, the link keeps failing.
+WITHDRAWN_RAMPS = {(642735, 642734): dict(
+    site="E23 S272, a 2.31 m drop to the sunken plaza strip E16-E22 S270-S272 west of it",
+    decision="RC-17 (owner, 21/12/2026): the sunken empty pits become mini gardens, soil and "
+             "planting, not navigable. The marked picture is ramp-642735-before-oblique.png.",
+    reason="A garden pit is not a missing join, so no ramp is built there.",
+    review="NIT 1 (review of b054625): round 2 attempt 1's regrade flattened row S272 E16-E22 "
+           "onto the plaza (the RC-17 garden pit) and so made the 2.31 m drop; the legacy row "
+           "climbed from 0.20 m to 1.82 m over the -0.49 m plaza. Its ramp nearly re-created "
+           "that gradient.",
+    proposed_in="round 2 attempt 1 (b054625), ramp-642735.glb and ramp-642735-heights.json, "
+                "kept only in the attempt 1 output",
+    evidence=["renders/ramp-642735-before-oblique.png", "renders/ramp-642735-before-top.png",
+              "renders/ramp-642735-after-oblique.png", "renders/ramp-642735-after-top.png"],
+    pending="Garden cells come later: 3d_assets sends a garden cell list, and a later round "
+            "takes it as --garden-cells. Until then the bindings through this site stay failing.")}
 FLAGS = dict(private=True, complete=False, walkers_enabled=False, activation_enabled=False)
 SUMS = "SHA256SUMS"
 REGISTER = "parts.json"  # The one release-*/parts.json listed; its placement digest must match.
@@ -72,14 +96,10 @@ def pair(a, b):
     return (a, b) if a < b else (b, a)
 
 
-def pinned(path, digest):
-    return bank.checked(path, digest)
-
-
 def listed(root, pin, name):
     listing = bank.inventory(root, pin)
     require(name in listing, f"{name} not listed")
-    return pinned(root/name, listing[name])
+    return bank.checked(root/name, listing[name])
 
 
 def cell_of(point):
@@ -122,7 +142,7 @@ class Root:
 
     def read(self, name):
         require(name in self.listing, f"{name} not listed in {self.path/SUMS}")
-        return pinned(self.path/name, self.listing[name])
+        return bank.checked(self.path/name, self.listing[name])
 
 
 def release_root(path):
@@ -194,16 +214,60 @@ def floored_cells(floor):
     return set(np.flatnonzero(floor != MISSING).tolist())
 
 
-def headroom(source, cells, floor):
-    """Cells with any face in (Y+0.02, Y+H] above their floor height Y."""
+def within_safe_step(floor_m, top_m):
+    """A top no higher above the floor than check_city_full_release.safe_step allows a step."""
+    try:
+        safe_step([0, round(floor_m*METRE), 0], [METRE, round(top_m*METRE), 0])
+    except ValueError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class Survey:
+    """The probe hits of each cell, split by the safe step: walkable surfaces just above
+    heights.bin (floor mismatches, with the walkable top in cm) and overhead covers."""
+    surfaces: dict
+    tops: dict
+    covered: dict
+
+
+def probe(source, cells, floor):
+    """Split every face above a cell's floor Y: a top within a safe step of Y is a walkable
+    surface and raises the floor to it; a face in (top+0.02, top+H] is overhead cover."""
     hits = layers.overhead(source, cells)
-    covered = {}
+    surfaces, tops, covered = {}, {}, {}
     for k in sorted(cells):
         y = floor[k]/100
-        covers = sorted(h for h in hits.get(k, ()) if h[1] > y+COVER_MARGIN and h[0] <= y+H)
+        above = sorted(h for h in hits.get(k, ()) if h[1] > y+COVER_MARGIN)
+        near = [h for h in above if within_safe_step(y, h[1])]
+        top = y
+        if near:
+            surfaces[k], tops[k] = near, round(max(h[1] for h in near)*100)
+            top = tops[k]/100
+        covers = [h for h in above if h[1] > top+COVER_MARGIN and h[0] <= top+H]
         if covers:
             covered[k] = covers
-    return covered
+    return Survey(surfaces, tops, covered)
+
+
+def part_and_material(name):
+    part, _, material = name.partition("/")
+    return part, material
+
+
+def floor_patch(floor, survey):
+    """heights.bin with every floor mismatch raised to its walkable top, and one row per cell."""
+    patched, rows = floor.copy(), {}
+    for k, cm in sorted(survey.tops.items()):
+        patched[k] = cm
+        top = max(survey.surfaces[k], key=lambda h: (h[1], h))
+        part, material = part_and_material(top[2])
+        east, south = bank.position(k)
+        rows[k] = dict(key=k, east=east, south=south, old_cm=int(floor[k]), new_cm=cm,
+                       part=part, material=material, surface_m=round(top[1], 4),
+                       heights_bin_m=int(floor[k])/100)
+    return patched, rows
 
 
 # Part boxes at the given placement.
@@ -243,6 +307,7 @@ class Rebuild:
     streets: dict = field(default_factory=dict)
     failures: dict = field(default_factory=dict)
     resolved: set = field(default_factory=set)
+    region: set = field(default_factory=set)
     regraded: set = field(default_factory=set)
     added: set = field(default_factory=set)
     rebuilt: set = field(default_factory=set)
@@ -253,6 +318,16 @@ class Rebuild:
     ramps: list = field(default_factory=list)
     off_path_joins: list = field(default_factory=list)
     stair_joins: list = field(default_factory=list)
+    withdrawn: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Joins:
+    """Links still too steep, sorted by what they are."""
+    ramps: list
+    stair_joins: list
+    off_path_joins: list
+    withdrawn: list
 
 
 @dataclass(frozen=True)
@@ -265,13 +340,15 @@ class Needs:
 
 @dataclass
 class World:
-    """The measured city a rebuild runs on: floor, lateral set, support, stairs and headroom."""
+    """The measured city a rebuild runs on: the patched floor, lateral set, support, stairs,
+    overhead cover and the floor mismatches the patch reconciled."""
     floor: np.ndarray
     lateral: np.ndarray
     support: set
     stairs: set
     covered: dict
     probed: set
+    mismatches: dict = field(default_factory=dict)
     graph: dict = field(init=False)
 
     def __post_init__(self):
@@ -337,19 +414,35 @@ def floor_height(world, k):
     return int(world.floor[k])*100
 
 
+def walkable_region(world, root):
+    """Cells main_stair reaches by cardinal safe steps over floored, supported, uncovered cells
+    of the patched floor. A sunken pit, like a garden strip below a wall, lies outside it."""
+    if world.floor[root] == MISSING or root in world.covered:
+        return set()
+    region, queue = {root}, deque([root])
+    while queue:
+        u = queue.popleft()
+        for v in sorted(world.graph.get(u, ())):
+            if (v not in region and world.floor[v] != MISSING and v not in world.covered
+                    and joins(u, v, floor_height(world, u), floor_height(world, v), world)):
+                region.add(v)
+                queue.append(v)
+    return region
+
+
 def regrade(state, order, world):
-    """Move each floored end of a link failing off floor or by rise onto the floor, until
-    none moves."""
+    """Move both ends of a link failing off floor or by rise onto the patched floor, until none
+    moves, but only when both ends lie in the walkable region."""
     moved = True
     while moved:
         moved = False
         for k in order[1:]:
-            if link_failure(state, k, world) not in REGRADED:
+            ends = (k, state.streets[k][0])
+            if link_failure(state, k, world) not in REGRADED or not set(ends) <= state.region:
                 continue
-            for end in (k, state.streets[k][0]):
-                height = None if world.floor[end] == MISSING else floor_height(world, end)
-                if height is not None and state.streets[end][2] != height:
-                    state.streets[end][2] = height
+            for end in ends:
+                if state.streets[end][2] != floor_height(world, end):
+                    state.streets[end][2] = floor_height(world, end)
                     state.regraded.add(end)
                     moved = True
 
@@ -493,18 +586,23 @@ def walking_links(result, needs):
     return links
 
 
-def missing_joins(state, world, walking):
-    """A link still too steep is a missing join: a ramp on the walking path, else only a record."""
+def sorted_joins(state, world, walking):
+    """Each link still too steep: a stair join, a ramp at a missing join on the walking path,
+    a ramp an owner decision withdrew, or an off-path record."""
+    found = Joins([], [], [], [])
     for k, reason in sorted(state.failures.items()):
         if reason != "rise":
             continue
         parent = state.streets[k][0]
         if k in world.stairs or parent in world.stairs:
-            state.stair_joins.append([k, parent])
+            found.stair_joins.append([k, parent])
+        elif (k, parent) in WITHDRAWN_RAMPS:
+            found.withdrawn.append([k, parent])
         elif k in walking:
-            state.ramps.append(ramp(state, k))
+            found.ramps.append(ramp(state, k))
         else:
-            state.off_path_joins.append([k, parent])
+            found.off_path_joins.append([k, parent])
+    return found
 
 
 def classify(state, old):
@@ -522,14 +620,17 @@ def classify(state, old):
 
 def rebuild(old, world, root, keep=frozenset(), needs=Needs()):
     """Re-derive the street tree on the floor; needs tells which missing joins are ramp sites."""
-    state = Rebuild(root, streets={k: list(row) for k, row in old.items()})
+    state = Rebuild(root, streets={k: list(row) for k, row in old.items()},
+                    region=walkable_region(world, root))
     order = breadth_first(old, root)
     regrade(state, order, world)
     state.failures, state.resolved = status(state, world)
     rejoin(state, old, order, world)
     retire(state, world, keep)
     state.failures, state.resolved = status(state, world)
-    missing_joins(state, world, walking_links(state, needs))
+    found = sorted_joins(state, world, walking_links(state, needs))
+    state.ramps, state.stair_joins = found.ramps, found.stair_joins
+    state.off_path_joins, state.withdrawn = found.off_path_joins, found.withdrawn
     classify(state, old)
     return state
 
@@ -707,10 +808,58 @@ def headroom_report(result, world):
     unprobed = [c for c in cells if c not in world.probed]
     require(not unprobed, f"headroom not probed at {unprobed[:5]} ({len(unprobed)} cells)")
     failed = [c for c in cells if c in world.covered]
-    covers = {str(c): [[round(lo, 4), round(hi, 4), name, primitive, triangle]
-                       for lo, hi, name, primitive, triangle in world.covered[c]] for c in failed}
+    covers = {str(c): cover_rows(world, c) for c in failed}
+    mismatched = [c for c in cells if c in world.mismatches]
     return dict(cells=len(cells), floorless_ends=len(ends)-len(cells), probed=len(world.probed),
-                failed_cells=failed, covers=covers)
+                covered_cells=len(world.covered), failed_cells=failed, covers=covers,
+                floor_mismatch_cells=len(world.mismatches), floor_mismatch_link_ends=mismatched,
+                rule="overhead cover only: a face no higher than a safe step above heights.bin "
+                "is a floor mismatch, never cover")
+
+
+def cover_rows(world, k):
+    """Each cover of cell k with its low and top heights above the cell's walkable floor."""
+    y = int(world.floor[k])/100
+    return [dict(low_m=round(lo, 4), top_m=round(hi, 4), part=part_and_material(name)[0],
+                 material=part_and_material(name)[1], primitive=primitive, triangle=triangle,
+                 low_above_floor_m=round(lo-y, 4), top_above_floor_m=round(hi-y, 4))
+            for lo, hi, name, primitive, triangle in world.covered[k]]
+
+
+def floor_mismatch_report(result, world):
+    """The walkable surfaces heights.bin does not match, reconciled by the floor patch."""
+    ends = {c for k, row in result.streets.items() if row[0] is not None for c in (k, row[0])}
+    rows = [dict(row, link_end=k in ends) for k, row in sorted(world.mismatches.items())]
+    parts = defaultdict(int)
+    for row in rows:
+        parts[row["part"]] += 1
+    return dict(cells=len(rows), link_ends=sum(row["link_end"] for row in rows),
+                by_part=dict(sorted(parts.items())), rows=rows,
+                reconciled_by="floor-patch.json (private): the walkable surface wins over the "
+                "sampled floor; never written into the release, no geometry is removed")
+
+
+def regrade_report(result, world):
+    """Every regraded node lies in the walkable region on its patched floor: never under a
+    walkable surface it stood on, never under cover and never down in a sunken pit."""
+    region = walkable_region(world, result.root)
+    violations = sorted(k for k in result.regraded if k not in region
+                        or result.streets[k][2] != floor_height(world, k))
+    return dict(nodes=len(result.regraded), region_cells=len(region), violations=violations)
+
+
+def withdrawn_report(result, world, needs):
+    """Ramp proposals an owner decision withdrew, with the bindings still waiting on them."""
+    rows = []
+    for link, record in sorted(WITHDRAWN_RAMPS.items()):
+        cells = set(link)
+        waiting = sorted({b for b in needs.bindings if b in result.streets
+                          and cells & set(chain(result, b))})
+        rows.append(dict(record, link=list(link), supported=pair(*link) in world.support,
+                         failure=result.failures.get(link[0]),
+                         found_by_rule_this_run=list(link) in result.withdrawn,
+                         bindings_waiting=waiting))
+    return rows
 
 
 def screened_report(result, screened, world):
@@ -796,8 +945,10 @@ def fix_words(cell, cause, world, result):
                 "survey found no surface spanning the pair. Make one walkable surface continuous "
                 "across the seam (no gap, wall, rail or lip between the two cell centres), or "
                 "remove the obstruction there.")
-    return (f"Cell E{x} S{z} has a face within 2.20 m above its floor. Raise or remove the "
-            "covering geometry over the street, or confirm the street must move.")
+    low = min(world.covered[cell], key=lambda h: h[0])
+    return (f"Cell E{x} S{z} has overhead cover ({low[2]}) {low[0]-world.floor[cell]/100:.2f} m "
+            f"above its walkable floor ({world.floor[cell]/100:.2f} m), under the {H:.2f} m "
+            "clearance. Raise or remove that overhead geometry, or confirm the street must move.")
 
 
 def geometry_fixes(result, world, boxes, needs):
@@ -873,13 +1024,13 @@ def load_lateral(crowns):
     root = crowns/LATERAL
     listing = bank.inventory(root, LATERAL_SUMS)
     require(listing["study.json"] == STUDY, "lateral study pin")
-    return {name: decode(pinned(root/name, listing[name]))
+    return {name: decode(bank.checked(root/name, listing[name]))
             for name in ("study.json", "approaches.json")}, listing
 
 
 def load_legacy(crowns):
-    threshold = decode(pinned(crowns/BASE/"routes.json", s.JSON))
-    nav = decode(pinned(crowns/bank.NAV/"city"/TREE, CANAL_PINS[TREE]))
+    threshold = decode(bank.checked(crowns/BASE/"routes.json", s.JSON))
+    nav = decode(bank.checked(crowns/bank.NAV/"city"/TREE, CANAL_PINS[TREE]))
     require(nav["placement"] == BASE_PLACEMENT and nav["study"] == STUDY
             and nav["source_routes"] == s.JSON and nav["main_stair"] == s.ROOT
             and len(nav["streets"]) == 8008 and len(threshold["routes"]) == 42
@@ -893,15 +1044,16 @@ def load(crowns, city_path, continuity_path):
     heights, placement = city.read("heights.bin"), city.read(PLACEMENT)
     tree = continuity_tree(continuity, heights, placement)
     register_name, register = city_register(city, bank.sha(placement))
-    floor = np.frombuffer(heights, "<i2").astype(np.int64)
-    require(floor.size == N, "city floor size")
+    sampled = np.frombuffer(heights, "<i2").astype(np.int64)
+    require(sampled.size == N, "city floor size")
     parts = decode(placement)["parts"]
     lateral, listing = load_lateral(crowns)
     threshold, nav = load_legacy(crowns)
-    probed = floored_cells(floor)
-    covered = headroom(detail_source(city, parts, cells_box(probed)), probed, floor)
+    probed = floored_cells(sampled)
+    survey = probe(detail_source(city, parts, cells_box(probed)), probed, sampled)
+    floor, mismatches = floor_patch(sampled, survey)
     world = World(floor, lateral_mask(part_boxes(parts), lateral_ids(lateral["study.json"])),
-                  supported_pairs(tree), stair_cells(tree), covered, probed)
+                  supported_pairs(tree), stair_cells(tree), survey.covered, probed, mismatches)
     digests = dict(city_sums=city.sums, continuity_sums=continuity.sums,
                    continuity_tree=continuity.listing["street-tree.json"],
                    floor=bank.sha(heights), placement=bank.sha(placement),
@@ -923,13 +1075,37 @@ def keep(inputs):
         k for ends in inputs.needs.approaches.values() for k in ends)
 
 
+def row_changes(old, streets, root):
+    """The rows a rebuild changed, derived from the input tree and the published one alone."""
+    common = (set(old) & set(streets)) - {root}
+    return dict(rebuilt=sorted(k for k in common if streets[k] != old[k]),
+                added=sorted(set(streets) - set(old)), retired=sorted(set(old) - set(streets)))
+
+
 def kept_proof(old, result):
-    """Digest of every kept row in the input tree and in the rebuilt one."""
-    keys = sorted(result.kept)
+    """Digest of every legacy row the trees show unchanged, in the input and in the output."""
+    changes = row_changes(old, result.streets, result.root)
+    keys = sorted((set(old) & set(result.streets)) - {result.root} - set(changes["rebuilt"]))
     before = bank.sha(bank.dump({str(k): old[k] for k in keys}))
     after = bank.sha(bank.dump({str(k): result.streets[k] for k in keys}))
-    require(before == after, "a kept link changed")
-    return dict(links=len(keys), sha256_before=before, sha256_after=after)
+    require(before == after, "an unchanged row differs")
+    return dict(links=len(keys), passing=len(result.kept),
+                failing_unchanged=len(result.failing), sha256_before=before,
+                sha256_after=after, derived_from="the input tree and the published tree")
+
+
+def require_changes(old, result, sets):
+    """The report's rebuilt, added and retired sets must be the rows the trees show changed."""
+    for name, derived in row_changes(old, result.streets, result.root).items():
+        require(sorted(sets[name]) == derived,
+                f"report {name} differs from the rows the trees show changed")
+
+
+def floor_patch_file(world, digests):
+    return dict(FLAGS, floor=digests["floor"], units="cm, heights.bin cells",
+                rule="a walkable top surface within a safe step above heights.bin wins over the "
+                "sampled floor; an input to 3d_assets and the owner, never an install",
+                cells=[world.mismatches[k] for k in sorted(world.mismatches)])
 
 
 def main_stair(old, result):
@@ -944,6 +1120,9 @@ def checks(inputs, result):
                 bindings=binding_report(result, needs.bindings, world.floor),
                 walks=walk_report(result, needs.routes, world.floor),
                 headroom=headroom_report(result, world),
+                floor_mismatches=floor_mismatch_report(result, world),
+                regrades=regrade_report(result, world),
+                withdrawn_ramps=withdrawn_report(result, world, needs),
                 screened=screened_report(result, inputs.screened, world),
                 stairs=stair_report(result, world))
 
@@ -954,8 +1133,15 @@ def constants():
                 "cardinal 1 m steps only (check_city_full_release.safe_step)",
                 land_m=LAND/METRE, land_rule="legacy survey centre tolerance (check-city.py, .225)",
                 headroom_m=H, cover_margin_m=COVER_MARGIN,
-                headroom_rule="faces in (Y+0.02, Y+2.20] above each floored cell centre, "
-                "citywide on the detail tier (audit_city_bank_sections.H, resolver exposure)",
+                floor_mismatch_rule="a face whose top lies in (Y+0.02 m, Y + the safe step] above "
+                "a cell's heights.bin floor Y (check_city_full_release.safe_step's limit) is a "
+                "walkable surface heights.bin does not match; floor-patch.json raises Y to it",
+                headroom_rule="overhead cover only: faces in (T+0.02, T+2.20] above each floored "
+                "cell centre's walkable top T (the patched floor), citywide on the detail tier "
+                "(audit_city_bank_sections.H, resolver exposure)",
+                regrade_rule="a link is regraded only when both ends lie in main_stair's walkable "
+                "region (cardinal safe steps over floored, supported, uncovered cells of the "
+                "patched floor); a sunken pit outside it keeps its legacy rows and fails",
                 lateral_pad_m=IMPACT_PAD, nearby_m=NEARBY, tier=DETAIL, ramp_rule=RAMP_RULE,
                 ramp_record="rise, run 1 m, and steps = ceil(rise / STEP): the cardinal cells a "
                 "patch needs so that each 1 m step passes the step rule",
@@ -974,7 +1160,11 @@ def build(inputs):
     world = inputs.world
     result = rebuild(inputs.old, world, s.ROOT, keep=keep(inputs), needs=inputs.needs)
     cardinal_tree(result.streets)
+    require_changes(inputs.old, result, dict(rebuilt=result.rebuilt, added=result.added,
+                                             retired=result.retired))
     report = checks(inputs, result)
+    require(not report["regrades"]["violations"],
+            f"regrade off the walkable region {report['regrades']['violations'][:5]}")
     routes, changed = rebuilt_routes(inputs.needs.routes, result, inputs.old)
     streets = {str(k): result.streets[k] for k in sorted(result.streets)}
     digests = inputs.digests
@@ -984,13 +1174,13 @@ def build(inputs):
                 + [bank.index(HALL)], bindings=inputs.needs.bindings,
                 streets=streets)
     report.update(constants=constants(), lateral=lateral_report(result, world),
-                  covered_cells=len(world.covered), rebuilt=sorted(result.rebuilt),
+                  rebuilt=sorted(result.rebuilt),
                   regraded=sorted(result.regraded), kept=kept_proof(inputs.old, result),
                   failing_unchanged=sorted(result.failing), added=sorted(result.added),
                   retired=result.retired, main_stair=main_stair(inputs.old, result),
                   rejoins=result.rejoins, ramps=result.ramps,
                   off_path_joins=result.off_path_joins, stair_joins=result.stair_joins,
-                  routes_changed=changed)
+                  withdrawn=result.withdrawn, routes_changed=changed)
     fixes = geometry_fixes(result, world, inputs.boxes, inputs.needs)
     files = {"street-tree.json": bank.dump(tree),
              "routes.json": bank.dump(dict(FLAGS, placement=digests["placement"],
@@ -998,6 +1188,7 @@ def build(inputs):
                                            routes=routes)),
              "report.json": bank.dump(report),
              "geometry-fixes.json": bank.dump(fixes),
+             "floor-patch.json": bank.dump(floor_patch_file(world, digests)),
              **ramp_files(result.ramps, world)}
     summary = summarize(report, result, fixes)
     files["release.json"] = bank.dump(dict(FLAGS, inputs=digests, summary=summary,
@@ -1021,31 +1212,49 @@ def summarize(report, result, fixes):
                 walks_checked=report["walks"]["checked"],
                 walks_passed=report["walks"]["passed"], walks=report["walks"]["total"],
                 headroom_failures=len(report["headroom"]["failed_cells"]),
+                floor_mismatches=report["floor_mismatches"]["cells"],
+                floor_mismatch_link_ends=report["floor_mismatches"]["link_ends"],
+                regrade_violations=len(report["regrades"]["violations"]),
+                withdrawn_ramps=len(report["withdrawn_ramps"]),
                 geometry_fixes=len(fixes["cells"]))
 
 
-def published(files):
-    """The published tree as a Rebuild with the report's own sets."""
+def published(files, inputs):
+    """The published tree as a Rebuild whose sets are re-derived from the trees and the floor;
+    only the regraded nodes come from the report, and the regrade check tests each one."""
     tree, report = decode(files["street-tree.json"]), decode(files["report.json"])
     require(all(tree[k] is v for k, v in FLAGS.items()), "flags")
-    return Rebuild(s.ROOT, streets={int(k): row for k, row in tree["streets"].items()},
-                   rebuilt=set(report["rebuilt"]), added=set(report["added"]),
-                   retired=report["retired"], ramps=report["ramps"]), report
+    result = Rebuild(s.ROOT, streets={int(k): row for k, row in tree["streets"].items()},
+                     regraded=set(report["regraded"]))
+    changes = row_changes(inputs.old, result.streets, result.root)
+    result.rebuilt, result.added = set(changes["rebuilt"]), set(changes["added"])
+    result.retired = changes["retired"]
+    result.failures, result.resolved = status(result, inputs.world)
+    found = sorted_joins(result, inputs.world, walking_links(result, inputs.needs))
+    result.ramps, result.stair_joins = found.ramps, found.stair_joins
+    result.off_path_joins, result.withdrawn = found.off_path_joins, found.withdrawn
+    classify(result, inputs.old)
+    return result, report
 
 
 def readback(files, inputs):
-    """Re-derive every check from the published files and compare it with the report."""
+    """Re-derive every set and check from the published files and compare it with the report."""
     names = sorted(k for k in files if k != SUMS)
     require(s.checksums_named(files, names) == files[SUMS], "checksums")
-    result, report = published(files)
+    result, report = published(files, inputs)
     cardinal_tree(result.streets)
-    result.failures, result.resolved = status(result, inputs.world)
-    for k in sorted(set(result.streets) - result.rebuilt - result.added - {result.root}):
-        require(result.streets[k] == inputs.old[k], f"kept link {k} differs")
+    require_changes(inputs.old, result, report)
+    require(report["kept"] == kept_proof(inputs.old, result), "kept proof readback")
     require(report["main_stair"] == main_stair(inputs.old, result), "main_stair readback")
-    require(checks(inputs, result) == {k: report[k] for k in checks(inputs, result)},
-            "check readback")
+    derived = checks(inputs, result)
+    require(derived == {k: report[k] for k in derived}, "check readback")
+    require(dict(ramps=result.ramps, withdrawn=result.withdrawn,
+                 failing_unchanged=sorted(result.failing))
+            == {k: report[k] for k in ("ramps", "withdrawn", "failing_unchanged")},
+            "join readback")
     require(ramp_files(result.ramps, inputs.world).items() <= files.items(), "ramp readback")
+    require(decode(files["floor-patch.json"]) == decode(bank.dump(
+        floor_patch_file(inputs.world, inputs.digests))), "floor patch readback")
 
 
 def output_folder(path):
