@@ -8,7 +8,7 @@
 //! decoration: not pickable, without colliders, and marked [`GardenDecoration`] so the city's
 //! routes and label occlusion can leave them out.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use bevy::{
     asset::AssetPath,
@@ -58,8 +58,6 @@ pub(super) struct SpeciesMeshes {
     pub(super) surface: Handle<StandardMaterial>,
     pub(super) material: Handle<GardenMaterial>,
     adopted: bool,
-    /// Whether a failed load has been reported.
-    reported: bool,
 }
 
 /// Every species mesh the gardens have asked for, by tier and species.
@@ -74,6 +72,38 @@ impl GardenSpecies {
             .iter()
             .filter(|((tier, _), _)| tiers.contains(tier))
             .all(|(_, meshes)| meshes.adopted)
+    }
+
+    /// The species files that did not load, once no load is still under way: `None` while one
+    /// is, and when none failed.
+    pub(super) fn lost(&self, server: &AssetServer) -> Option<LostSpecies> {
+        let mut lost = Vec::new();
+        for ((tier, name), meshes) in self.0.iter().filter(|(_, meshes)| !meshes.adopted) {
+            if !failed(server, &meshes.mesh, &meshes.surface) {
+                return None;
+            }
+            lost.push(species_file(*tier, name));
+        }
+        let count = lost.len();
+        let first = lost.into_iter().next()?;
+        Some(LostSpecies { first, count })
+    }
+}
+
+/// The species files that did not load: the first by tier and name, and how many.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LostSpecies {
+    pub(super) first: String,
+    pub(super) count: usize,
+}
+
+impl fmt::Display for LostSpecies {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "{} does not load (species files lost: {})",
+            self.first, self.count
+        )
     }
 }
 
@@ -120,7 +150,6 @@ fn species_meshes(
         surface: server.load(file.with_label(surface_label())),
         material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
         adopted: false,
-        reported: false,
     }
 }
 
@@ -141,26 +170,19 @@ fn surface_label() -> String {
     format!("{material}/std")
 }
 
-/// Copies each loaded species surface into its garden material, and reports a species file that
-/// cannot load once: its plants stay hidden.
+/// Copies each loaded species surface into its garden material; the plants of a species that
+/// has none stay hidden.
 pub(super) fn adopt_surfaces(
     species: &mut GardenSpecies,
-    server: &AssetServer,
     surfaces: &Assets<StandardMaterial>,
     materials: &mut Assets<GardenMaterial>,
 ) {
-    for ((tier, name), meshes) in species.0.iter_mut().filter(|(_, meshes)| !meshes.adopted) {
+    for meshes in species.0.values_mut().filter(|meshes| !meshes.adopted) {
         if let Some(surface) = surfaces.get(&meshes.surface)
             && let Some(mut material) = materials.get_mut(&meshes.material)
         {
             material.base = surface.clone();
             meshes.adopted = true;
-        } else if !meshes.reported && failed(server, &meshes.mesh, &meshes.surface) {
-            meshes.reported = true;
-            warn!(
-                "Home: gardens unavailable reason=invalid: {} does not load",
-                species_file(*tier, name)
-            );
         }
     }
 }

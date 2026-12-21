@@ -32,7 +32,7 @@ use crate::{
 const SETTINGS_TAB_COUNT: usize = 5;
 /// The city root's height in the tests: the city altitude the gardens hang under.
 const CITY_ALTITUDE_M: f32 = 1_600.0;
-/// How long a test waits for the release check, which runs off the main thread.
+/// How long a test waits for the release check or a load, which run off the main thread.
 const CHECK_DEADLINE: Duration = Duration::from_secs(20);
 /// The surface a test hands every species file, so a test can tell it was adopted.
 const TEST_SURFACE: Color = Color::srgb(0.2, 0.6, 0.3);
@@ -110,6 +110,33 @@ fn dress_the_species(app: &mut App) {
         materials
             .insert(surface, StandardMaterial::from_color(TEST_SURFACE))
             .expect("a live surface handle");
+    }
+    app.update();
+}
+
+/// Hands one species file its surface, as the glTF loader would.
+fn dress_one_species(app: &mut App, tier: Tier, species: &str) {
+    let surface = app.world().resource::<GardenSpecies>().0[&(tier, species.to_owned())]
+        .surface
+        .id();
+    app.world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .insert(surface, StandardMaterial::from_color(TEST_SURFACE))
+        .expect("a live surface handle");
+    app.update();
+}
+
+/// Runs frames until every species load has ended, and one more for the report.
+fn settle_the_loads(app: &mut App) {
+    let deadline = Instant::now() + CHECK_DEADLINE;
+    while app
+        .world()
+        .resource::<GardenSpecies>()
+        .lost(app.world().resource::<AssetServer>())
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the loads never ended");
+        app.update();
     }
     app.update();
 }
@@ -746,6 +773,67 @@ fn the_wind_clock_is_left_alone_while_nothing_sways() {
     let app = gardens_under_a_running_clock(&scratch, "low");
     assert!(weather_seconds(&app) > 0.0, "the weather clock runs");
     assert_eq!(wind_seconds(&app), 0.0, "Low has no wind to time");
+}
+
+#[test]
+fn off_lets_go_of_every_species_asset_and_a_later_choice_loads_them_again() {
+    let scratch = Scratch::new("gardens-off-frees");
+    let mut app = planted_app(&scratch, "high");
+    dress_the_species(&mut app);
+
+    choose_gardens(&mut app, "off");
+    app.update();
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert_eq!(app.world().resource::<Assets<GardenMaterial>>().len(), 0);
+
+    choose_gardens(&mut app, "low");
+    assert_eq!(plants(&mut app).len(), fixtures::PLANTS.len());
+}
+
+#[test]
+fn off_chosen_in_battle_lets_go_of_the_species_too() {
+    let scratch = Scratch::new("gardens-off-in-battle");
+    let mut app = planted_app(&scratch, "high");
+    tap(&mut app, KeyCode::F9);
+
+    choose_gardens(&mut app, "off");
+    assert_eq!(
+        *app.world().resource::<State<AppState>>().get(),
+        AppState::Match
+    );
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+}
+
+#[test]
+fn lost_species_files_are_reported_once_with_the_first_and_the_count() {
+    // The tests register no `city://` source, so every species load fails.
+    let scratch = Scratch::new("gardens-lost");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
+    settle_the_check(&mut app);
+    dress_one_species(&mut app, Tier::Detail, "cypress");
+    settle_the_loads(&mut app);
+    let lost = LostSpecies {
+        first: "species/detail/dandelion.glb".into(),
+        count: 3,
+    };
+    assert_eq!(
+        app.world().resource::<GardenState>().lost_species,
+        Some(lost.clone())
+    );
+    assert_eq!(
+        lost.to_string(),
+        "species/detail/dandelion.glb does not load (species files lost: 3)"
+    );
+
+    choose_gardens(&mut app, "off");
+    choose_gardens(&mut app, "low");
+    settle_the_loads(&mut app);
+    assert_eq!(
+        app.world().resource::<GardenState>().lost_species,
+        Some(lost),
+        "one report a launch"
+    );
 }
 
 #[test]

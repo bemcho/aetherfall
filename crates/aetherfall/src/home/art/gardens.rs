@@ -2,13 +2,15 @@
 //! with the study's wind.
 //!
 //! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low or High; with Off
-//!   nothing is read, loaded or spawned. Low draws the distance meshes alone, culled nearer and
-//!   without wind; High draws both tiers with the wind. An unknown value is warned once and is Off.
+//!   nothing is read, loaded or spawned, and turning it Off lets go of the species already loaded.
+//!   Low draws the distance meshes alone, culled nearer and without wind; High draws both tiers
+//!   with the wind. An unknown value is warned once and is Off.
 //! - **The release.** `<city dir>/gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS` or a malformed file logs one
 //!   line, `Home: gardens unavailable reason=<missing|pin|invalid>: <detail>`, and nothing spawns;
-//!   the city and Home go on as before.
+//!   the city and Home go on as before. Species files that pass the check and then do not load
+//!   log one such line a launch, with the first file and the count.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
@@ -56,7 +58,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 use self::{
     layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
-    planting::{GardenChunk, GardenRoot, GardenSpecies},
+    planting::{GardenChunk, GardenRoot, GardenSpecies, LostSpecies},
     wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
 };
 use super::weather::WeatherClock;
@@ -153,6 +155,8 @@ struct GardenState {
     release: ReleaseCheck,
     /// An unknown Gardens value has been reported.
     warned_unknown: bool,
+    /// The species files that did not load, kept from the one report a launch.
+    lost_species: Option<LostSpecies>,
 }
 
 pub(super) fn add(app: &mut App) {
@@ -170,12 +174,21 @@ pub(super) fn add(app: &mut App) {
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
             warned_unknown: false,
+            lost_species: None,
         })
         .init_resource::<GardenSpecies>()
+        // In every state: Off chosen in battle lets go of the species there.
         .add_systems(
             Update,
             (
                 read_the_gardens_row,
+                drop_the_species.run_if(not(gardens_wanted)),
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            (
                 (ask_for_the_release, finish_the_check)
                     .chain()
                     .run_if(gardens_wanted),
@@ -184,8 +197,10 @@ pub(super) fn add(app: &mut App) {
                     .run_if(gardens_wanted)
                     .run_if(not(any_with_component::<GardenRoot>)),
                 adopt_the_surfaces,
+                report_lost_species,
             )
                 .chain()
+                .after(drop_the_species)
                 .run_if(in_state(AppState::Home)),
         )
         .add_systems(
@@ -252,6 +267,11 @@ fn read_the_gardens_row(
 
 fn gardens_wanted(row: Res<GardenRow>) -> bool {
     row.0 != GardenQuality::Off
+}
+
+/// Lets go of every species mesh and material; Low or High loads them again.
+fn drop_the_species(mut species: ResMut<GardenSpecies>) {
+    species.0.clear();
 }
 
 /// Starts the release check the first time the gardens are wanted.
@@ -351,11 +371,25 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
 
 fn adopt_the_surfaces(
     mut species: ResMut<GardenSpecies>,
-    server: Res<AssetServer>,
     surfaces: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
-    planting::adopt_surfaces(&mut species, &server, &surfaces, &mut materials);
+    planting::adopt_surfaces(&mut species, &surfaces, &mut materials);
+}
+
+/// Logs the species files that did not load, once a launch.
+fn report_lost_species(
+    species: Res<GardenSpecies>,
+    server: Res<AssetServer>,
+    mut state: ResMut<GardenState>,
+) {
+    if state.lost_species.is_some() {
+        return;
+    }
+    if let Some(lost) = species.lost(&server) {
+        warn!("Home: gardens unavailable reason=invalid: {lost}");
+        state.lost_species = Some(lost);
+    }
 }
 
 /// Hands the weather clock's time to the gardens' shared buffer while their wind blows.
