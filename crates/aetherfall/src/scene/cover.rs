@@ -1255,6 +1255,58 @@ mod tests {
     }
 
     #[test]
+    fn a_home_return_under_the_city_rewarm_waits_for_the_cover() {
+        let scratch = Scratch::new("cover-return-rewarm");
+        let mut app = preview(&scratch);
+        assert!(
+            app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "the preview has shown Home once, as at any F9 return"
+        );
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        app.insert_resource(home::NewCity::awaiting());
+
+        tap(&mut app, KeyCode::F9);
+
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        assert_eq!(
+            entities::<HomeCover>(app.world_mut())
+                .into_iter()
+                .filter(|&cover| app.world().get::<Cover>(cover).is_some())
+                .count(),
+            1,
+            "Home is not ready while its city is re-warmed, so a cover stands"
+        );
+        assert!(
+            !app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "Home's picture is no longer ready"
+        );
+
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+        assert!(
+            app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "the cover lifted by its picture being ready"
+        );
+    }
+
+    #[test]
     fn a_raised_cover_is_a_home_cover_that_starts_now() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
