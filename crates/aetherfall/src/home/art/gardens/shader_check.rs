@@ -1,0 +1,354 @@
+//! The garden wind shader compiled offline the way Bevy's shader cache compiles a `.wesl` asset:
+//! WESL imports and conditional translation, the pipeline's shader defs as feature flags and a
+//! virtual `constants` module, then validated by naga. A copy of `water.rs`'s check, itself a copy
+//! of gt_terrain's `tests/ground_shader.rs` (the template has no shared harness). It proves that
+//! the shader builds against Bevy's own modules for the forward pass, the prepass and the shadow
+//! pass, and that the depth-only prepass has a fragment stage that dithers, not that it looks
+//! right or that the GPU accepts it.
+
+use std::{borrow::Cow, env, fs, path::PathBuf};
+
+use wesl::{
+    CompileOptions, Resolver,
+    error::ResolveError,
+    syntax::{ModulePath, PathOrigin},
+};
+
+use super::wind::{SHADER_PATH, WindUniform};
+
+/// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
+const BEVY: &str = "0.20.1";
+
+/// The vertex streams of a species mesh (POSITION, NORMAL, TEXCOORD_0, TEXCOORD_1), instanced.
+const PLANT_MESH: &[&str] = &[
+    "VERTEX_POSITIONS",
+    "VERTEX_NORMALS",
+    "VERTEX_UVS",
+    "VERTEX_UVS_A",
+    "VERTEX_UVS_B",
+    "VERTEX_OUTPUT_INSTANCE_INDEX",
+];
+
+/// The forward main pass of a perspective camera.
+const FORWARD: &[&str] = &[
+    "VIEW_PROJECTION_PERSPECTIVE",
+    "SHADOW_FILTER_METHOD_GAUSSIAN",
+    "VISIBILITY_RANGE_DITHER",
+];
+
+/// The Rock City look's prepass (`home/art/look.rs`): depth and normals for the SSAO, with motion
+/// vectors so the motion branch is checked too.
+const PREPASS: &[&str] = &[
+    "PREPASS_PIPELINE",
+    "VIEW_PROJECTION_PERSPECTIVE",
+    "DEPTH_PREPASS",
+    "NORMAL_PREPASS",
+    "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
+    "MOTION_VECTOR_PREPASS",
+    "PREPASS_FRAGMENT",
+    "VISIBILITY_RANGE_DITHER",
+];
+
+/// Live Home's prepass under the sky (`sky.rs` adds the `DepthPrepass` alone): depth and nothing
+/// else.
+const DEPTH_ONLY: &[&str] = &[
+    "PREPASS_PIPELINE",
+    "VIEW_PROJECTION_PERSPECTIVE",
+    "DEPTH_PREPASS",
+    "VISIBILITY_RANGE_DITHER",
+];
+
+/// `DEPTH_ONLY` for a species surface with an alpha mask.
+const MASKED_DEPTH_ONLY: &[&str] = &[
+    "PREPASS_PIPELINE",
+    "VIEW_PROJECTION_PERSPECTIVE",
+    "DEPTH_PREPASS",
+    "VISIBILITY_RANGE_DITHER",
+    "MAY_DISCARD",
+];
+
+/// A directional light's shadow map: an orthographic depth-only prepass on a device that
+/// emulates unclipped depth. Bevy never dithers a shadow map.
+const SHADOW: &[&str] = &[
+    "PREPASS_PIPELINE",
+    "VIEW_PROJECTION_ORTHOGRAPHIC",
+    "DEPTH_CLAMP_ORTHO",
+    "UNCLIPPED_DEPTH_ORTHO_EMULATION",
+    "PREPASS_FRAGMENT",
+];
+
+/// As in `water.rs`: the flags Bevy derives from a desktop device's storage-buffer limit.
+const DESKTOP_DEVICE: &[&str] = &[
+    "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
+    "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
+];
+
+/// The shader defs that have a value, as in `water.rs`.
+const VALUES: &[(&str, u32)] = &[
+    ("AVAILABLE_STORAGE_BUFFER_BINDINGS", 8),
+    ("MATERIAL_BIND_GROUP", 3),
+    ("VIEW_BIND_GROUP", 0),
+    ("MAX_DIRECTIONAL_LIGHTS", 10),
+    ("MAX_CASCADES_PER_LIGHT", 4),
+    ("MAX_RECT_LIGHTS", 4),
+    ("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18),
+    ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
+];
+
+fn shader_source() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets")
+        .join(SHADER_PATH);
+    fs::read_to_string(path).expect("the garden shader")
+}
+
+/// Finds the garden shader, Bevy's modules and the `constants` module.
+struct Modules<'a> {
+    root: ModulePath,
+    shader: &'a str,
+    constants: String,
+}
+
+impl Resolver for Modules<'_> {
+    /// Bevy's rule: the package `bevy_pbr/bevy_render` is `bevy_render`.
+    fn canonical_path(&self, path: &ModulePath) -> ModulePath {
+        match &path.origin {
+            PathOrigin::Package(name) if name.contains('/') => ModulePath {
+                origin: PathOrigin::Package(name.rsplit('/').next().unwrap_or(name).into()),
+                components: path.components.clone(),
+            },
+            _ => path.clone(),
+        }
+    }
+
+    fn resolve_source(&self, path: &ModulePath) -> Result<Cow<'_, str>, ResolveError> {
+        let path = &self.canonical_path(path);
+        let missing = |why: String| ResolveError::ModuleNotFound(path.clone(), why);
+        if *path == self.root {
+            return Ok(Cow::Borrowed(self.shader));
+        }
+        let PathOrigin::Package(package) = &path.origin else {
+            return Err(missing("not the garden shader nor a package".into()));
+        };
+        if package == "constants" {
+            return Ok(Cow::Borrowed(&self.constants));
+        }
+        let mut file = registry_source(package).map_err(missing)?;
+        file.extend(&path.components);
+        file.set_extension("wesl");
+        fs::read_to_string(&file)
+            .map(Cow::Owned)
+            .map_err(|error| missing(format!("{}: {error}", file.display())))
+    }
+}
+
+/// The `src` folder of a Bevy crate in the cargo registry.
+fn registry_source(package: &str) -> Result<PathBuf, String> {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+        .ok_or("no cargo home")?;
+    let registries = cargo_home.join("registry/src");
+    fs::read_dir(&registries)
+        .map_err(|error| format!("{}: {error}", registries.display()))?
+        .flatten()
+        .map(|registry| registry.path().join(format!("{package}-{BEVY}/src")))
+        .find(|source| source.is_dir())
+        .ok_or_else(|| format!("{package} {BEVY} is not in {}", registries.display()))
+}
+
+/// The module path Bevy gives a `.wesl` asset: its asset path without the extension.
+fn asset_module() -> ModulePath {
+    let (stem, _) = SHADER_PATH.rsplit_once('.').expect("an extension");
+    ModulePath {
+        origin: PathOrigin::Absolute,
+        components: stem.split('/').map(str::to_owned).collect(),
+    }
+}
+
+/// Compiles `shader` for a species mesh under the pass `pass`, validates it and returns the WGSL.
+fn check(shader: &str, pass: &[&str]) -> Result<String, String> {
+    check_mesh(shader, PLANT_MESH, pass)
+}
+
+/// Compiles `shader` for a mesh with the vertex streams `mesh` under the pass `pass`.
+fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, String> {
+    let mut options = CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
+    };
+    let names = VALUES.iter().map(|(name, _)| name);
+    for flag in mesh.iter().chain(DESKTOP_DEVICE).chain(pass).chain(names) {
+        options.features.flags.insert((*flag).into(), true.into());
+    }
+    let modules = Modules {
+        root: asset_module(),
+        shader,
+        constants: VALUES
+            .iter()
+            .map(|(name, value)| format!("const {name} = {value};\n"))
+            .collect(),
+    };
+    let wgsl = wesl::compile(&modules.root, &options, &modules)
+        .map_err(|error| format!("WESL: {}", error.diagnostic().render_plain()))?
+        .to_string();
+    let module = naga::front::wgsl::parse_str(&wgsl)
+        .map_err(|error| format!("WGSL: {}", error.emit_to_string(&wgsl)))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
+    Ok(wgsl)
+}
+
+/// The compiled vertex stage moves the plant with the study's deformation. Unused declarations
+/// are stripped, so a function that is in the output is called.
+fn assert_swayed(pass: &[&str]) {
+    let wgsl = compiled(pass);
+    assert!(
+        wgsl.contains("garden_position"),
+        "the vertex stage skips the sway"
+    );
+    assert_eq!(
+        wgsl.contains("get_visibility_range_dither_level"),
+        pass.contains(&"VISIBILITY_RANGE_DITHER"),
+        "the vertex stage and the crossfade disagree"
+    );
+}
+
+/// The shipped shader compiled for `pass`.
+fn compiled(pass: &[&str]) -> String {
+    check(&shader_source(), pass).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn has_a_fragment_stage(wgsl: &str) -> bool {
+    naga::front::wgsl::parse_str(wgsl)
+        .expect("checked WGSL")
+        .entry_points
+        .iter()
+        .any(|entry| entry.stage == naga::ShaderStage::Fragment)
+}
+
+/// The field names of `struct name` in `source`, in order.
+fn wgsl_fields(source: &str, name: &str) -> Vec<String> {
+    let start = source
+        .find(&format!("struct {name} {{"))
+        .unwrap_or_else(|| panic!("no struct {name}"));
+    let body = &source[start..];
+    let body = &body[body.find('{').expect("a body") + 1..body.find('}').expect("an end")];
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .filter_map(|line| {
+            line.split_once(':')
+                .map(|(field, _)| field.trim().to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn the_garden_shader_is_a_wesl_asset() {
+    assert!(
+        SHADER_PATH.ends_with(".wesl"),
+        "Bevy resolves imports only in a .wesl shader"
+    );
+}
+
+#[test]
+fn the_wind_uniform_matches_the_shader_struct() {
+    let source = shader_source();
+    assert_eq!(
+        wgsl_fields(&source, "WindUniform"),
+        [
+            "breeze",
+            "contact_gain",
+            "model_height",
+            "resident",
+            "dog",
+            "human_heading",
+            "dog_heading",
+        ]
+    );
+    // The Rust struct in the same order: a literal that names every field fails to build when
+    // one is added, renamed or dropped.
+    let WindUniform {
+        breeze: _,
+        contact_gain: _,
+        model_height: _,
+        resident: _,
+        dog: _,
+        human_heading: _,
+        dog_heading: _,
+    } = WindUniform::new(1.0, 0.0);
+    for binding in [
+        "@binding(100) var<uniform> wind: WindUniform;",
+        "@binding(101) var<storage, read> wind_seconds: f32;",
+    ] {
+        assert!(source.contains(binding), "{binding}");
+    }
+}
+
+#[test]
+fn the_garden_shader_sways_the_forward_pass() {
+    assert_swayed(FORWARD);
+}
+
+#[test]
+fn the_garden_shader_sways_the_prepass_with_normals_and_motion() {
+    assert_swayed(PREPASS);
+}
+
+#[test]
+fn the_garden_shader_sways_the_shadow_pass() {
+    assert_swayed(SHADOW);
+}
+
+#[test]
+fn the_depth_only_prepass_fragment_dithers_the_crossfade() {
+    for pass in [DEPTH_ONLY, MASKED_DEPTH_ONLY] {
+        let wgsl = compiled(pass);
+        assert!(
+            has_a_fragment_stage(&wgsl),
+            "{pass:?}: nothing to discard with"
+        );
+        assert!(
+            wgsl.contains("DITHER_THRESHOLD_MAP"),
+            "{pass:?}: the fragment does not dither"
+        );
+    }
+}
+
+#[test]
+fn no_other_pass_takes_a_fragment_stage_from_the_garden_shader() {
+    for pass in [FORWARD, PREPASS, SHADOW] {
+        assert!(!has_a_fragment_stage(&compiled(pass)), "{pass:?}");
+    }
+}
+
+#[test]
+fn a_mesh_without_wind_weights_still_compiles() {
+    let without_weights: Vec<&str> = PLANT_MESH
+        .iter()
+        .copied()
+        .filter(|flag| *flag != "VERTEX_UVS_B")
+        .collect();
+    for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
+        check_mesh(&shader_source(), &without_weights, pass)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+}
+
+#[test]
+fn a_broken_garden_shader_fails_the_check() {
+    let shader = shader_source();
+    let broken = shader.replace("get_world_from_local", "get_no_world_from_local");
+    assert_ne!(broken, shader, "the call to rename is gone");
+
+    let error = check(&broken, FORWARD).expect_err("a renamed import");
+
+    assert!(error.contains("get_no_world_from_local"), "{error}");
+}

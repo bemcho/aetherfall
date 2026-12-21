@@ -611,3 +611,56 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   was read from the source, never run. The integration gate and the weather walk are the first
   real evidence.
 - **Owner:** Agent 2.
+
+## Home gardens (veg-01 stage 2): follow-ups before the default flips
+
+- **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
+  stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
+- **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
+  `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
+  `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
+  (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
+  `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
+  with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
+  pin with the installed city before planting (it is checked for form only); check that each
+  replacement GLB still shows the covers the plan's `keep_covers` names.
+- **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
+  exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
+  Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
+  while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
+- **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
+  documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
+  weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
+  The study's `planting` replacement takes out the Citron, Wisteria and Ivory flower covers; the
+  plan keeps a replaced module's covers listed in `flowering.json`, so the replacement GLB must
+  not carry them twice, or 3d_assets must cut the covers out of the replacement instead.
+- **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
+  walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
+  shadows). Only then flip the Gardens default from Off.
+- **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
+  High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
+  Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
+  not guaranteed. Also launch once without `AETHERFALL_CITY_DIR`.
+- **The prepass dither runs for every plant** (review 2, N3): every range has a faded end, so
+  Bevy sets the dither bit at any distance. Measure the prepass in the budget walk, and correct
+  the "crossfading" wording in `wind.rs`.
+- **Two gaps in `tools/check_garden_layout.py`** (review 2, N1 and N2): it accepts a lone surrogate
+  escape such as `"\ud800"`, which the game's reader refuses, and a misspelt subtraction module even
+  when the city's placement is beside the release. The game refuses both safely.
+- **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
+  resident and dog positions and headings once the walker hold lifts.
+- **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
+  reads component names, which Bevy fills only with its `debug` feature; without it the
+  collider assertion holds trivially.
+- **Fixed 720 px thresholds:** `gardens/tiers.rs` computes the distance ranges for a 720 px high
+  view, so at 2160 px the detail switch is at 252 px and the cull at 12 px; rounding up to size
+  classes also moves them to 59 to 84 px and 2.8 to 4 px, so High draws more detail triangles
+  than the study's `budget.json` estimates. Fix: derive the ranges from the viewport height, or
+  state the 720 px rule in the budget (measure first).
+- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness, and
+  `gardens/tests.rs` copies `open_the_game_tab`, `screen_texts_around`, `collect_texts` and
+  `has_text` from `weather.rs`. Fix: one shared test module for each.
+- **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
+  and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
+  over frames if it shows.
+- **Owner:** Agent 2.

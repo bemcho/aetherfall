@@ -1,0 +1,866 @@
+//! The gardens in the running game: the Settings row, the release check, the planted entities,
+//! the wind's clock and when the gardens show.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use bevy::{
+    asset::UntypedAssetId,
+    camera::{
+        primitives::Aabb,
+        visibility::{NoAutoAabb, VisibilityRange},
+    },
+};
+use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
+
+use super::{
+    layout::{GARDENS_FOLDER, Refusal, fixtures},
+    planting::GardenDecoration,
+    tiers::{SizeClass, projected_size, tier_ranges},
+    *,
+};
+use crate::{
+    home::text::HomeText,
+    tests::{Scratch, launch_app_with, tap},
+    ui_feedback::fixtures::ui_tap,
+};
+
+/// The tabs of the game's Settings screen: Display, Audio, Graphics, Controls, then Game.
+const SETTINGS_TAB_COUNT: usize = 5;
+/// The city root's height in the tests: the city altitude the gardens hang under.
+const CITY_ALTITUDE_M: f32 = 1_600.0;
+/// How long a test waits for the release check or a load, which run off the main thread.
+const CHECK_DEADLINE: Duration = Duration::from_secs(20);
+/// The surface a test hands every species file, so a test can tell it was adopted.
+const TEST_SURFACE: Color = Color::srgb(0.2, 0.6, 0.3);
+
+/// A test's settings file with the given `game.*` lines.
+fn write_settings(scratch: &Scratch, lines: &[(&str, &str)]) {
+    let file: String = lines
+        .iter()
+        .map(|(key, value)| format!("game.{key} = {value}\n"))
+        .collect();
+    std::fs::write(scratch.0.join("settings.txt"), file).expect("a settings file");
+}
+
+/// The fixture release in the scratch folder, as a city folder's `gardens/` holds it.
+fn fixture_release(scratch: &Scratch) -> PathBuf {
+    let folder = scratch.0.join("city").join(GARDENS_FOLDER);
+    fixtures::write_release(&folder);
+    folder
+}
+
+/// The Rock City preview with the gardens read from `folder` and the given settings, under a
+/// city root of its own (the tests have no city files).
+fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
+    write_settings(scratch, settings);
+    let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
+        app.init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(GardenFolder(Ok(folder)));
+    });
+    app.update();
+    app.world_mut().spawn((
+        CityRoot,
+        Transform::from_xyz(0.0, CITY_ALTITUDE_M, 0.0),
+        Visibility::Visible,
+    ));
+    app.update();
+    app
+}
+
+/// `gardens_app` on the fixture release with the Gardens row set to `quality`.
+fn planted_app(scratch: &Scratch, quality: &str) -> App {
+    let folder = fixture_release(scratch);
+    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, quality)]);
+    settle_the_check(&mut app);
+    app.update();
+    app
+}
+
+/// Runs frames until the release check has answered.
+fn settle_the_check(app: &mut App) {
+    let deadline = Instant::now() + CHECK_DEADLINE;
+    while matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::NotAsked | ReleaseCheck::Checking(_)
+    ) {
+        assert!(
+            Instant::now() < deadline,
+            "the release check never answered"
+        );
+        app.update();
+    }
+}
+
+/// Hands every requested species file its surface, as the glTF loader would.
+fn dress_the_species(app: &mut App) {
+    let surfaces: Vec<_> = app
+        .world()
+        .resource::<GardenSpecies>()
+        .0
+        .values()
+        .map(|meshes| meshes.surface.id())
+        .collect();
+    let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+    for surface in surfaces {
+        materials
+            .insert(surface, StandardMaterial::from_color(TEST_SURFACE))
+            .expect("a live surface handle");
+    }
+    app.update();
+}
+
+/// Hands one species file its surface, as the glTF loader would.
+fn dress_one_species(app: &mut App, tier: Tier, species: &str) {
+    let surface = app.world().resource::<GardenSpecies>().0[&(tier, species.to_owned())]
+        .surface
+        .id();
+    app.world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .insert(surface, StandardMaterial::from_color(TEST_SURFACE))
+        .expect("a live surface handle");
+    app.update();
+}
+
+/// Runs frames until every species load has ended, and one more for the report.
+fn settle_the_loads(app: &mut App) {
+    let deadline = Instant::now() + CHECK_DEADLINE;
+    while app
+        .world()
+        .resource::<GardenSpecies>()
+        .lost(app.world().resource::<AssetServer>())
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the loads never ended");
+        app.update();
+    }
+    app.update();
+}
+
+fn refusal_of(app: &App) -> Option<Refusal> {
+    match &app.world().resource::<GardenState>().release {
+        ReleaseCheck::Refused(error) => Some(error.refusal()),
+        _ => None,
+    }
+}
+
+fn count<C: Component>(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world.query_filtered::<(), With<C>>().iter(world).count()
+}
+
+fn row(app: &App) -> GardenQuality {
+    app.world().resource::<GardenRow>().0
+}
+
+fn choose_gardens(app: &mut App, choice: &str) {
+    app.world_mut().write_message(SetGameValue {
+        key: GARDENS_SETTING.into(),
+        value: choice.into(),
+    });
+    app.update();
+    app.update();
+}
+
+/// The mesh and material a planted mesh draws with.
+type DrawHandles = (AssetId<Mesh>, AssetId<GardenMaterial>);
+
+/// One planted mesh as a test reads it back.
+struct PlantView {
+    name: String,
+    mesh: AssetId<Mesh>,
+    material: AssetId<GardenMaterial>,
+    range: VisibilityRange,
+    chunk: Entity,
+}
+
+fn plants(app: &mut App) -> Vec<PlantView> {
+    let world = app.world_mut();
+    let mut views: Vec<PlantView> = world
+        .query_filtered::<(
+            &Name,
+            &Mesh3d,
+            &MeshMaterial3d<GardenMaterial>,
+            &VisibilityRange,
+            &ChildOf,
+        ), With<GardenDecoration>>()
+        .iter(world)
+        .map(|(name, mesh, material, range, parent)| PlantView {
+            name: name.as_str().to_owned(),
+            mesh: mesh.id(),
+            material: material.id(),
+            range: range.clone(),
+            chunk: parent.parent(),
+        })
+        .collect();
+    views.sort_by(|a, b| a.name.cmp(&b.name));
+    views
+}
+
+/// The fixture plant and the tier a planted mesh's name (`<id> <tier>`) gives.
+fn fixture_of(name: &str) -> ((&'static str, &'static str, f32, f32, f32, f32), Tier) {
+    let (id, tier) = name.split_once(' ').expect("a name of `<id> <tier>`");
+    let plant = fixtures::PLANTS
+        .into_iter()
+        .find(|plant| plant.0 == id)
+        .unwrap_or_else(|| panic!("no fixture plant {id}"));
+    let tier = Tier::ALL
+        .into_iter()
+        .find(|known| known.name() == tier)
+        .unwrap_or_else(|| panic!("no tier {tier}"));
+    (plant, tier)
+}
+
+fn describe(range: &VisibilityRange) -> String {
+    format!(
+        "{:?} .. {:?} (use_aabb: {})",
+        range.start_margin, range.end_margin, range.use_aabb
+    )
+}
+
+fn the_garden_material(app: &App, id: AssetId<GardenMaterial>) -> GardenMaterial {
+    app.world()
+        .resource::<Assets<GardenMaterial>>()
+        .get(id)
+        .expect("the species material")
+        .clone()
+}
+
+/// The seconds the gardens' shared clock buffer was last given.
+fn wind_seconds(app: &App) -> f32 {
+    app.world().resource::<WindClock>().seconds
+}
+
+fn weather_seconds(app: &App) -> f32 {
+    app.world().resource::<WeatherClock>().seconds()
+}
+
+/// Gardens at `choice` under High clouds, which run the weather clock, dressed and settled.
+fn gardens_under_a_running_clock(scratch: &Scratch, choice: &str) -> App {
+    let folder = fixture_release(scratch);
+    let mut app = gardens_app(
+        scratch,
+        folder,
+        &[("clouds", "high"), (GARDENS_SETTING, choice)],
+    );
+    settle_the_check(&mut app);
+    app.update();
+    dress_the_species(&mut app);
+    app.update();
+    app.update();
+    app
+}
+
+fn root_visibility(app: &mut App) -> Visibility {
+    let world = app.world_mut();
+    *world
+        .query_filtered::<&Visibility, With<GardenRoot>>()
+        .single(world)
+        .expect("one garden root")
+}
+
+fn has_text(app: &mut App, line: &str) -> bool {
+    let world = app.world_mut();
+    world
+        .query::<&Text>()
+        .iter(world)
+        .any(|text| text.0 == line)
+}
+
+/// Opens Settings and taps the tabs until the row labelled `row_label` shows.
+fn open_the_game_tab(app: &mut App, row_label: &str) {
+    app.world_mut().write_message(OpenSettings);
+    app.update();
+    for _ in 0..=SETTINGS_TAB_COUNT {
+        if has_text(app, row_label) {
+            return;
+        }
+        ui_tap(app, KeyCode::Tab);
+    }
+    panic!("the Game tab never showed {row_label:?}");
+}
+
+/// Every text of the screen that shows `line`, in the order the screen lays them out.
+fn screen_texts_around(app: &mut App, line: &str) -> Vec<String> {
+    let world = app.world_mut();
+    let mut root = world
+        .query::<(Entity, &Text)>()
+        .iter(world)
+        .find_map(|(entity, text)| (text.0 == line).then_some(entity))
+        .unwrap_or_else(|| panic!("the screen shows no {line:?}"));
+    while let Some(parent) = world.get::<ChildOf>(root) {
+        root = parent.parent();
+    }
+    let mut lines = Vec::new();
+    collect_texts(world, root, &mut lines);
+    lines
+}
+
+fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
+    if let Some(text) = world.get::<Text>(entity) {
+        texts.push(text.0.clone());
+    }
+    if let Some(children) = world.get::<Children>(entity) {
+        for child in children.iter() {
+            collect_texts(world, child, texts);
+        }
+    }
+}
+
+#[test]
+fn the_gardens_row_offers_off_low_and_high_and_defaults_to_off() {
+    let text = HomeText::builtin().expect("the home text");
+    let row = gardens_row(&text);
+    assert_eq!(row.key, "gardens");
+    assert_eq!(row.label, "Gardens");
+    assert_eq!(row.default, "off");
+    let choices: Vec<(&str, &str)> = row
+        .choices
+        .iter()
+        .map(|choice| (choice.value.as_str(), choice.label.as_str()))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            ("off", text.line("gardens.quality.off")),
+            ("low", text.line("gardens.quality.low")),
+            ("high", text.line("gardens.quality.high")),
+        ]
+    );
+
+    for (value, quality) in [
+        (None, GardenQuality::Off),
+        (Some("off"), GardenQuality::Off),
+        (Some("low"), GardenQuality::Low),
+        (Some("high"), GardenQuality::High),
+    ] {
+        assert_eq!(GardenQuality::from_setting(value), Ok(quality), "{value:?}");
+    }
+    assert_eq!(
+        GardenQuality::from_setting(Some("lush")),
+        Err(UnknownGardens("lush".into()))
+    );
+    assert_eq!(GardenQuality::Off.tiers(), &[] as &[Tier]);
+    assert_eq!(GardenQuality::Low.tiers(), &[Tier::Distance]);
+    assert_eq!(GardenQuality::High.tiers(), &Tier::ALL);
+    assert_eq!(
+        GardenQuality::Low.breeze(),
+        0.0,
+        "Low holds the plants still"
+    );
+    assert!(GardenQuality::High.breeze() > 0.0);
+}
+
+#[test]
+fn the_gardens_row_sits_after_clouds_and_before_apply() {
+    let scratch = Scratch::new("gardens-row-order");
+    let folder = scratch.0.join("no-gardens");
+    let mut app = gardens_app(&scratch, folder, &[]);
+    let text = HomeText::builtin().expect("the home text");
+    let gardens = text.line("gardens.quality_label").to_owned();
+    let expected = [
+        text.line("news.sources_label").to_owned(),
+        text.line("news.switch_label").to_owned(),
+        text.line("weather.clouds_label").to_owned(),
+        gardens.clone(),
+        "Apply".to_owned(),
+        "Back".to_owned(),
+    ];
+
+    open_the_game_tab(&mut app, &gardens);
+    let order: Vec<String> = screen_texts_around(&mut app, &gardens)
+        .into_iter()
+        .filter(|line| expected.contains(line))
+        .collect();
+    assert_eq!(order, expected);
+}
+
+#[test]
+fn the_gardens_choice_persists_and_replants_at_the_new_quality() {
+    let scratch = Scratch::new("gardens-persists");
+    let mut app = planted_app(&scratch, "high");
+    assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
+
+    choose_gardens(&mut app, "low");
+    let file = std::fs::read_to_string(scratch.0.join("settings.txt")).unwrap();
+    assert!(
+        file.lines().any(|line| line.trim() == "game.gardens = low"),
+        "{file}"
+    );
+    assert_eq!(row(&app), GardenQuality::Low);
+    let low = plants(&mut app);
+    assert_eq!(
+        low.len(),
+        fixtures::PLANTS.len(),
+        "one distance mesh a plant"
+    );
+    assert!(low.iter().all(|plant| plant.name.ends_with(" distance")));
+
+    choose_gardens(&mut app, "off");
+    assert_eq!(
+        count::<GardenRoot>(&mut app),
+        0,
+        "Off takes the gardens away"
+    );
+    assert_eq!(count::<GardenDecoration>(&mut app), 0);
+}
+
+#[test]
+fn an_unknown_gardens_value_is_warned_once_and_is_off() {
+    let scratch = Scratch::new("gardens-unknown");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "lush")]);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(row(&app), GardenQuality::Off);
+    assert!(app.world().resource::<GardenState>().warned_unknown);
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::NotAsked
+    ));
+    assert_eq!(count::<GardenRoot>(&mut app), 0);
+}
+
+#[test]
+fn off_reads_loads_and_spawns_nothing() {
+    let scratch = Scratch::new("gardens-off");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[]);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert_eq!(row(&app), GardenQuality::Off, "Off is the default");
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::NotAsked
+    ));
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert_eq!(count::<GardenRoot>(&mut app), 0);
+    assert_eq!(count::<GardenDecoration>(&mut app), 0);
+}
+
+#[test]
+fn a_missing_folder_a_pin_mismatch_and_invalid_json_refuse_and_spawn_nothing() {
+    type Spoil = fn(&Path);
+    let cases: [(&str, Spoil, Refusal); 3] = [
+        (
+            "missing",
+            |folder| std::fs::remove_dir_all(folder).expect("the folder goes"),
+            Refusal::Missing,
+        ),
+        (
+            "pin",
+            |folder| fixtures::write(folder, "flowering.json", b"{\"keep\": []}"),
+            Refusal::Pin,
+        ),
+        (
+            "invalid",
+            |folder| {
+                fixtures::write(folder, "garden-layout.json", b"{ not json");
+                fixtures::seal(folder);
+            },
+            Refusal::Invalid,
+        ),
+    ];
+    for (name, spoil, refusal) in cases {
+        let scratch = Scratch::new(&format!("gardens-refuse-{name}"));
+        let folder = fixture_release(&scratch);
+        spoil(&folder);
+        let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
+        settle_the_check(&mut app);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(refusal_of(&app), Some(refusal), "{name}");
+        assert_eq!(count::<GardenRoot>(&mut app), 0, "{name}");
+        assert_eq!(count::<GardenDecoration>(&mut app), 0, "{name}");
+        assert!(
+            app.world().resource::<GardenSpecies>().0.is_empty(),
+            "{name}: a refused release loads no species"
+        );
+    }
+}
+
+#[test]
+fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
+    let scratch = Scratch::new("gardens-shared");
+    let mut app = planted_app(&scratch, "high");
+    let planted = plants(&mut app);
+    assert_eq!(planted.len(), 2 * fixtures::PLANTS.len());
+
+    let mut handles: BTreeMap<(&str, Tier), BTreeSet<DrawHandles>> = BTreeMap::new();
+    for plant in &planted {
+        let ((_, species, ..), tier) = fixture_of(&plant.name);
+        handles
+            .entry((species, tier))
+            .or_default()
+            .insert((plant.mesh, plant.material));
+    }
+    assert_eq!(handles.len(), fixtures::SPECIES.len() * Tier::ALL.len());
+    for (key, shared) in &handles {
+        assert_eq!(shared.len(), 1, "{key:?} draws with one mesh and material");
+    }
+    let distinct: BTreeSet<_> = handles.values().flatten().collect();
+    assert_eq!(
+        distinct.len(),
+        handles.len(),
+        "no two species share handles"
+    );
+}
+
+#[test]
+fn each_plant_shows_over_the_range_its_projected_size_gives_its_tier() {
+    for (quality, choice) in [(GardenQuality::High, "high"), (GardenQuality::Low, "low")] {
+        let scratch = Scratch::new(&format!("gardens-ranges-{choice}"));
+        let mut app = planted_app(&scratch, choice);
+        for plant in plants(&mut app) {
+            let ((_, _, _, _, height, radius), tier) = fixture_of(&plant.name);
+            let class = SizeClass::of(projected_size(radius, height));
+            let ranges = tier_ranges(quality, class);
+            let (_, expected) = ranges
+                .iter()
+                .find(|(known, _)| *known == tier)
+                .unwrap_or_else(|| panic!("{choice}: {} draws no {tier:?}", plant.name));
+            assert!(
+                plant.range == *expected,
+                "{choice} {}: {} is not {}",
+                plant.name,
+                describe(&plant.range),
+                describe(expected)
+            );
+        }
+    }
+}
+
+#[test]
+fn chunks_group_the_plants_by_their_64_m_cell() {
+    let scratch = Scratch::new("gardens-chunks");
+    let mut app = planted_app(&scratch, "high");
+    let mut per_chunk: BTreeMap<Entity, usize> = BTreeMap::new();
+    for plant in plants(&mut app) {
+        *per_chunk.entry(plant.chunk).or_default() += 1;
+    }
+
+    let world = app.world_mut();
+    let mut cells: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+    for (chunk, transform, parent) in world
+        .query_filtered::<(Entity, &Transform, &ChildOf), With<GardenChunk>>()
+        .iter(world)
+    {
+        assert!(
+            world.entity(parent.parent()).contains::<GardenRoot>(),
+            "every chunk hangs from the garden root"
+        );
+        let middle = transform.translation;
+        let cell = (
+            (middle.x / 64.0).floor() as i32,
+            (middle.z / 64.0).floor() as i32,
+        );
+        assert_eq!(middle.y, 0.0, "the chunk sits on the deck");
+        cells.insert(cell, per_chunk.get(&chunk).copied().unwrap_or(0));
+    }
+    // Two plants share the cell at the origin, one stands east of it and one across the origin;
+    // High draws two meshes a plant.
+    assert_eq!(
+        cells,
+        BTreeMap::from([((-1, -1), 2), ((0, 0), 4), ((1, 0), 2)])
+    );
+}
+
+#[test]
+fn the_gardens_hang_from_the_city_root_and_place_each_plant_in_deck_metres() {
+    let scratch = Scratch::new("gardens-placement");
+    let mut app = planted_app(&scratch, "high");
+    let world = app.world_mut();
+    let root_parent = world
+        .query_filtered::<&ChildOf, With<GardenRoot>>()
+        .single(world)
+        .expect("one garden root")
+        .parent();
+    assert!(world.entity(root_parent).contains::<CityRoot>());
+
+    let mut placed = world.query_filtered::<(&Name, &GlobalTransform), With<GardenDecoration>>();
+    // Transforms propagate in the frame after the spawn; the planted app has run it.
+    for (name, transform) in placed.iter(world) {
+        let ((_, _, east, south, ..), tier) = fixture_of(name.as_str());
+        let elevation = match tier {
+            Tier::Detail => 1.0,
+            Tier::Distance => 1.02,
+        };
+        let expected = Vec3::new(east, CITY_ALTITUDE_M + elevation, south);
+        let found = transform.translation();
+        assert!(
+            found.abs_diff_eq(expected, 1e-3),
+            "{name}: {found} is not {expected}"
+        );
+    }
+}
+
+#[test]
+fn plants_are_decoration_without_picking_or_colliders_and_their_bounds_hold_the_sway() {
+    let scratch = Scratch::new("gardens-decoration");
+    let mut app = planted_app(&scratch, "high");
+    let world = app.world_mut();
+    let planted: Vec<Entity> = world
+        .query_filtered::<Entity, With<GardenDecoration>>()
+        .iter(world)
+        .collect();
+    assert_eq!(planted.len(), 2 * fixtures::PLANTS.len());
+    for plant in planted {
+        assert_eq!(world.get::<Pickable>(plant), Some(&Pickable::IGNORE));
+        let names: Vec<String> = world
+            .inspect_entity(plant)
+            .expect("a spawned plant")
+            .map(|(_, info)| info.name().to_string())
+            .collect();
+        // Component names need Bevy's `debug` feature; without it this check sees none.
+        assert!(
+            names.iter().all(|name| !name.contains("Collider")),
+            "a plant has no collider: {names:?}"
+        );
+        assert!(
+            world.entity(plant).contains::<NoAutoAabb>(),
+            "the plant keeps the bounds it was given"
+        );
+        let aabb = world.get::<Aabb>(plant).expect("explicit bounds");
+        let half_height = fixtures::MESH_HEIGHT / 2.0;
+        assert!(
+            aabb.half_extents.x > 0.5,
+            "the bounds reach past the mesh radius for the sway: {aabb:?}"
+        );
+        assert!((aabb.half_extents.y - half_height).abs() < 1e-4, "{aabb:?}");
+    }
+}
+
+#[test]
+fn the_all_near_assemblies_are_never_loaded() {
+    let scratch = Scratch::new("gardens-assemblies");
+    let app = planted_app(&scratch, "high");
+    let server = app.world().resource::<AssetServer>().clone();
+    let species = app.world().resource::<GardenSpecies>();
+    let ids: Vec<UntypedAssetId> = species
+        .0
+        .values()
+        .flat_map(|meshes| [meshes.mesh.id().untyped(), meshes.surface.id().untyped()])
+        .collect();
+    assert_eq!(ids.len(), 2 * fixtures::SPECIES.len() * Tier::ALL.len());
+    for id in ids {
+        let path = server.get_path(id).expect("a loaded path").to_string();
+        assert!(
+            path.starts_with("city://gardens/species/"),
+            "only species files load: {path}"
+        );
+        assert!(
+            !path.contains("gardens-detail.glb") && !path.contains("gardens-distance.glb"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_gardens_show_once_every_species_wears_its_surface_and_hide_with_f2() {
+    let scratch = Scratch::new("gardens-f2");
+    let mut app = planted_app(&scratch, "high");
+    assert_eq!(
+        root_visibility(&mut app),
+        Visibility::Hidden,
+        "undressed plants stay hidden"
+    );
+
+    dress_the_species(&mut app);
+    assert_eq!(root_visibility(&mut app), Visibility::Inherited);
+    for plant in plants(&mut app) {
+        let material = the_garden_material(&app, plant.material);
+        assert_eq!(
+            material.base.base_color, TEST_SURFACE,
+            "{}: the species wears its file's surface",
+            plant.name
+        );
+    }
+
+    for _ in 0..2 {
+        tap(&mut app, KeyCode::F2);
+        assert_eq!(
+            *app.world().resource::<DistrictBlocks>(),
+            DistrictBlocks::Hidden
+        );
+        assert_eq!(root_visibility(&mut app), Visibility::Hidden, "F2 off");
+        tap(&mut app, KeyCode::F2);
+        assert_eq!(root_visibility(&mut app), Visibility::Inherited, "F2 on");
+    }
+}
+
+#[test]
+fn low_holds_the_plants_still_and_high_lets_the_wind_blow() {
+    for (choice, breeze) in [("low", 0.0), ("high", BREEZE)] {
+        let scratch = Scratch::new(&format!("gardens-breeze-{choice}"));
+        let mut app = planted_app(&scratch, choice);
+        for plant in plants(&mut app) {
+            let wind = the_garden_material(&app, plant.material).extension.wind;
+            assert_eq!(wind.breeze, breeze, "{choice} {}", plant.name);
+            assert_eq!(wind.contact_gain, 0.0, "no walker brushes the plants yet");
+            assert_eq!(wind.model_height, fixtures::MESH_HEIGHT);
+        }
+    }
+}
+
+#[test]
+fn the_wind_runs_on_the_weather_clock_and_holds_under_reduce_motion() {
+    let scratch = Scratch::new("gardens-clock");
+    let mut app = gardens_under_a_running_clock(&scratch, "high");
+
+    let before = wind_seconds(&app);
+    app.update();
+    let moving = wind_seconds(&app);
+    assert!(moving > before, "the wind moves: {before} then {moving}");
+    assert_eq!(moving.to_bits(), weather_seconds(&app).to_bits());
+
+    app.world_mut().write_message(SetReduceMotion(true));
+    app.update();
+    let held = wind_seconds(&app);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(wind_seconds(&app).to_bits(), held.to_bits());
+    }
+
+    app.world_mut().write_message(SetReduceMotion(false));
+    app.update();
+    app.update();
+    assert!(wind_seconds(&app) > held);
+    assert_eq!(
+        wind_seconds(&app).to_bits(),
+        weather_seconds(&app).to_bits()
+    );
+}
+
+#[test]
+fn a_clock_tick_changes_no_garden_material() {
+    let scratch = Scratch::new("gardens-clock-assets");
+    let mut app = gardens_under_a_running_clock(&scratch, "high");
+    let shared = app.world().resource::<WindClock>().buffer.clone();
+    for plant in plants(&mut app) {
+        let material = the_garden_material(&app, plant.material);
+        assert_eq!(material.extension.seconds, shared, "{}", plant.name);
+    }
+    let mut events = app
+        .world()
+        .resource::<Messages<AssetEvent<GardenMaterial>>>()
+        .get_cursor_current();
+    let start = wind_seconds(&app);
+
+    for _ in 0..3 {
+        app.update();
+        let messages = app
+            .world()
+            .resource::<Messages<AssetEvent<GardenMaterial>>>();
+        let modified = events
+            .read(messages)
+            .filter(|event| matches!(event, AssetEvent::Modified { .. }))
+            .count();
+        assert_eq!(modified, 0, "a modified material marks its every plant");
+    }
+    assert!(wind_seconds(&app) > start, "the clock did tick");
+}
+
+#[test]
+fn the_wind_clock_is_left_alone_while_nothing_sways() {
+    let scratch = Scratch::new("gardens-clock-still");
+    let app = gardens_under_a_running_clock(&scratch, "low");
+    assert!(weather_seconds(&app) > 0.0, "the weather clock runs");
+    assert_eq!(wind_seconds(&app), 0.0, "Low has no wind to time");
+}
+
+#[test]
+fn off_lets_go_of_every_species_asset_and_a_later_choice_loads_them_again() {
+    let scratch = Scratch::new("gardens-off-frees");
+    let mut app = planted_app(&scratch, "high");
+    dress_the_species(&mut app);
+
+    choose_gardens(&mut app, "off");
+    app.update();
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert_eq!(app.world().resource::<Assets<GardenMaterial>>().len(), 0);
+
+    choose_gardens(&mut app, "low");
+    assert_eq!(plants(&mut app).len(), fixtures::PLANTS.len());
+}
+
+#[test]
+fn off_chosen_in_battle_lets_go_of_the_species_too() {
+    let scratch = Scratch::new("gardens-off-in-battle");
+    let mut app = planted_app(&scratch, "high");
+    tap(&mut app, KeyCode::F9);
+
+    choose_gardens(&mut app, "off");
+    assert_eq!(
+        *app.world().resource::<State<AppState>>().get(),
+        AppState::Match
+    );
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+}
+
+#[test]
+fn lost_species_files_are_reported_once_with_the_first_and_the_count() {
+    // The tests register no `city://` source, so every species load fails.
+    let scratch = Scratch::new("gardens-lost");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
+    settle_the_check(&mut app);
+    dress_one_species(&mut app, Tier::Detail, "cypress");
+    settle_the_loads(&mut app);
+    let lost = LostSpecies {
+        first: "species/detail/dandelion.glb".into(),
+        count: 3,
+    };
+    assert_eq!(
+        app.world().resource::<GardenState>().lost_species,
+        Some(lost.clone())
+    );
+    assert_eq!(
+        lost.to_string(),
+        "species/detail/dandelion.glb does not load (species files lost: 3)"
+    );
+
+    choose_gardens(&mut app, "off");
+    choose_gardens(&mut app, "low");
+    settle_the_loads(&mut app);
+    assert_eq!(
+        app.world().resource::<GardenState>().lost_species,
+        Some(lost),
+        "one report a launch"
+    );
+}
+
+#[test]
+fn leaving_home_takes_the_gardens_and_coming_back_plants_them_again() {
+    let scratch = Scratch::new("gardens-home-exit");
+    let mut app = planted_app(&scratch, "high");
+    assert_eq!(count::<GardenRoot>(&mut app), 1);
+    for _ in 0..2 {
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        assert_eq!(
+            count::<GardenRoot>(&mut app),
+            0,
+            "the battle has no gardens"
+        );
+        assert_eq!(count::<GardenDecoration>(&mut app), 0);
+
+        tap(&mut app, KeyCode::F9);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        assert_eq!(count::<GardenRoot>(&mut app), 1, "Home plants them again");
+        assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
+    }
+}
