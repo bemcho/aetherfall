@@ -1123,23 +1123,43 @@ mod tests {
         post_process::bloom::Bloom,
     };
     use gt_camera::OrbitCamera;
-    use gt_settings::{GameRows, SetGameValue, SetReduceMotion};
+    use gt_settings::{GameRows, OpenSettings, SetGameValue, SetReduceMotion};
     use sha2::{Digest, Sha256};
 
-    use super::*;
+    use super::{shader_mirror::*, *};
     use crate::{
-        home::live_home_app,
-        tests::{Scratch, key, launch_app_with, tap},
+        home::{add_news_settings, live_home_app},
+        tests::{Scratch, base_app, key, launch_app_with, tap},
+        ui_feedback::fixtures::ui_tap,
+        ui_theme::add_ui_theme,
     };
 
-    /// The study's file (`cliff-weather/SHA256SUMS`): 128³ RGBA8 texels.
-    const BILLOWS_BYTES: u64 = 128 * 128 * 128 * 4;
+    /// The study's file (`cliff-weather/SHA256SUMS`).
     const BILLOWS_SHA256: &str = "a13f7153fbb244a1de61bf06e7322422eb389e124276890be9823934cbd101a5";
+    /// The tabs of the game's Settings screen: Display, Audio, Graphics, Controls, then Game.
+    const SETTINGS_TAB_COUNT: usize = 5;
+
+    /// The Table's opening in the study's metres from the city root: the focus 7.5 m over the
+    /// deck at z 200 (`table.ron`), the eye 970 m out, 60 degrees down, yaw 0.
+    const OPENING_EYE: Vec3 = Vec3::new(0.0, 847.5, 685.0);
+    /// The same focus and pitch zoomed out to 2,400 m.
+    const ZOOMED_OUT_EYE: Vec3 = Vec3::new(0.0, 2_085.96, 1_400.0);
+    /// The study's walkway camera (`pass-camera.npz`) and the heading it looks along.
+    const WALKWAY_EYE: Vec3 = Vec3::new(-36.98, -65.0, 457.72);
+    const WALKWAY_HEADING: Vec2 = Vec2::new(-0.7335, -0.6549);
+    /// The heights of the study's three cameras (`pass`, `dusk` and `ring`).
+    const STUDY_CAMERA_HEIGHTS: [f32; 3] = [-65.0, -32.0, 45.0];
+    /// The top edge of the opening's frame: 60 degrees down less half the 45-degree view.
+    const OPENING_TOP_EDGE_DEG: f32 = 37.5;
 
     fn asset(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(path)
+    }
+
+    fn shader_source(path: &str) -> String {
+        std::fs::read_to_string(asset(path)).expect("the shader file")
     }
 
     /// A test's Settings file with the Clouds row set to `choice`, or without the row.
@@ -1211,16 +1231,87 @@ mod tests {
         *app.world().resource::<State<AppState>>().get()
     }
 
+    /// How many times this visit has logged `line`.
+    fn logged(app: &App, line: VisitLine) -> usize {
+        let visit = app.world().resource::<WeatherVisit>();
+        visit.logged.iter().filter(|known| **known == line).count()
+    }
+
+    fn has_text(app: &mut App, line: &str) -> bool {
+        let world = app.world_mut();
+        let mut texts = world.query::<&Text>();
+        texts.iter(world).any(|text| text.0 == line)
+    }
+
+    /// Opens Settings and taps the tabs until the row labelled `row_label` shows.
+    fn open_the_game_tab(app: &mut App, row_label: &str) {
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        for _ in 0..=SETTINGS_TAB_COUNT {
+            if has_text(app, row_label) {
+                return;
+            }
+            ui_tap(app, KeyCode::Tab);
+        }
+        panic!("the Game tab never showed {row_label:?}");
+    }
+
+    /// Every text of the screen that shows `line`, in the order the screen lays them out.
+    fn screen_texts_around(app: &mut App, line: &str) -> Vec<String> {
+        let world = app.world_mut();
+        let mut texts = world.query::<(Entity, &Text)>();
+        let mut root = texts
+            .iter(world)
+            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
+            .unwrap_or_else(|| panic!("the screen shows no {line:?}"));
+        while let Some(parent) = world.get::<ChildOf>(root) {
+            root = parent.parent();
+        }
+        let mut lines = Vec::new();
+        collect_texts(world, root, &mut lines);
+        lines
+    }
+
+    fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
+        if let Some(text) = world.get::<Text>(entity) {
+            texts.push(text.0.clone());
+        }
+        if let Some(children) = world.get::<Children>(entity) {
+            for child in children.iter() {
+                collect_texts(world, child, texts);
+            }
+        }
+    }
+
+    /// A ray along the orbit's yaw 0 (toward -z), `degrees` below the horizon.
+    fn ray_down(degrees: f32) -> Vec3 {
+        let pitch = degrees.to_radians();
+        Vec3::new(0.0, -pitch.sin(), -pitch.cos())
+    }
+
+    /// The layers that can add weather along a ray that meets no surface, with the guard's
+    /// weights for `eye`.
+    fn drawn(eye: Vec3, direction: Vec3) -> Vec<&'static str> {
+        layer_reach(eye, direction, NO_SURFACE, guard_weights(eye)).drawn()
+    }
+
+    fn taps(depths: [f32; 4], shares: [f32; 4]) -> [Tap; 4] {
+        std::array::from_fn(|i| Tap {
+            depth: depths[i],
+            share: shares[i],
+        })
+    }
+
     #[test]
     fn the_quality_row_maps_off_low_and_high_to_their_budgets() {
-        assert_eq!(CloudQuality::from_setting(Some("off")).budget(), None);
-        let low = CloudQuality::from_setting(Some("low")).budget().unwrap();
+        assert_eq!(CloudQuality::Off.budget(), None);
+        let low = CloudQuality::Low.budget().unwrap();
         assert_eq!(
             (low.downscale, low.sun_steps),
             (4, 4),
             "quarter-res, 4 sun steps"
         );
-        let high = CloudQuality::from_setting(Some("high")).budget().unwrap();
+        let high = CloudQuality::High.budget().unwrap();
         assert_eq!(
             (high.downscale, high.sun_steps),
             (2, 6),
@@ -1234,22 +1325,39 @@ mod tests {
         ] {
             assert!(primary(low) > 0 && primary(low) < primary(high));
         }
+        for (value, quality) in [
+            ("off", CloudQuality::Off),
+            ("low", CloudQuality::Low),
+            ("high", CloudQuality::High),
+        ] {
+            assert_eq!(CloudQuality::from_setting(Some(value)), Ok(quality));
+        }
     }
 
     #[test]
     fn the_clouds_default_is_off_until_the_budget_walk_measures_them() {
         assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
-        assert_eq!(CloudQuality::from_setting(None), CloudQuality::Off);
-        assert_eq!(
-            CloudQuality::from_setting(Some("bright")),
-            CloudQuality::Off
-        );
+        assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
 
         let scratch = Scratch::new("weather-default-off");
         let mut app = rock_city_app(&scratch, None);
         assert!(weather_cameras(&mut app).is_empty());
         let world = app.world_mut();
         assert_eq!(world.query::<&WeatherHdr>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn an_unknown_clouds_value_is_off_and_reported_once_a_visit() {
+        assert_eq!(
+            CloudQuality::from_setting(Some("bright")),
+            Err(UnknownClouds("bright".to_owned()))
+        );
+
+        let scratch = Scratch::new("weather-unknown-value");
+        let mut app = rock_city_app(&scratch, Some("bright"));
+        app.update();
+        assert!(weather_cameras(&mut app).is_empty());
+        assert_eq!(logged(&app, VisitLine::UnknownClouds), 1);
     }
 
     #[test]
@@ -1285,6 +1393,46 @@ mod tests {
     }
 
     #[test]
+    fn the_clouds_row_comes_after_the_news_rows_whichever_is_added_first() {
+        let text = HomeText::builtin().expect("the home text");
+        let clouds = text.line("weather.clouds_label").to_owned();
+        let expected = [
+            text.line("news.sources_label").to_owned(),
+            text.line("news.switch_label").to_owned(),
+            clouds.clone(),
+            "Apply".to_owned(),
+            "Back".to_owned(),
+        ];
+        let news_then_weather: [fn(&mut App, &HomeText); 2] = [
+            |app, text| add_news_settings(app, text.clone()),
+            |app, _| add_clouds_setting(app),
+        ];
+        let weather_then_news: [fn(&mut App, &HomeText); 2] =
+            [news_then_weather[1], news_then_weather[0]];
+        for (case, (name, adds)) in [
+            ("the game's order", news_then_weather),
+            ("the reverse", weather_then_news),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let scratch = Scratch::new(&format!("weather-row-order-{case}"));
+            let mut app = base_app(&scratch, &[]);
+            add_ui_theme(&mut app);
+            for add in adds {
+                add(&mut app, &text);
+            }
+            app.update();
+            open_the_game_tab(&mut app, &clouds);
+            let order: Vec<String> = screen_texts_around(&mut app, &clouds)
+                .into_iter()
+                .filter(|line| expected.contains(line))
+                .collect();
+            assert_eq!(order, expected, "{name}");
+        }
+    }
+
+    #[test]
     fn the_clouds_choice_persists_like_the_news_rows() {
         let scratch = Scratch::new("weather-persists");
         let mut app = rock_city_app(&scratch, None);
@@ -1295,10 +1443,9 @@ mod tests {
             file.lines().any(|line| line.trim() == "game.clouds = low"),
             "{file}"
         );
-        assert_eq!(
-            Some(the_weather(&mut app).budget()),
-            CloudQuality::Low.budget()
-        );
+        let weather = the_weather(&mut app);
+        assert_eq!(weather.quality(), CloudQuality::Low);
+        assert_eq!(Some(weather.budget()), CloudQuality::Low.budget());
     }
 
     #[test]
@@ -1372,6 +1519,39 @@ mod tests {
         app.update();
         app.update();
         assert!(the_weather(&mut app).time_s() > held);
+    }
+
+    #[test]
+    fn the_weather_clock_keeps_its_time_across_re_inserts() {
+        let scratch = Scratch::new("weather-clock");
+        let mut app = rock_city_app(&scratch, Some("high"));
+        app.update();
+        let mut before = the_weather(&mut app).time_s();
+        assert!(before > 0.0, "the clouds drift before the first round trip");
+        let round_trips: [(&str, fn(&mut App)); 3] = [
+            ("F6 off and on", |app| {
+                tap(app, KeyCode::F6);
+                tap(app, KeyCode::F6);
+            }),
+            ("Clouds Off then High", |app| {
+                choose_clouds(app, "off");
+                choose_clouds(app, "high");
+            }),
+            ("the battle and back", |app| {
+                tap(app, KeyCode::F9);
+                tap(app, KeyCode::F9);
+                app.update();
+            }),
+        ];
+        for (name, round_trip) in round_trips {
+            round_trip(&mut app);
+            let after = the_weather(&mut app).time_s();
+            assert!(
+                after >= before,
+                "{name}: the clock went from {before} to {after}"
+            );
+            before = after;
+        }
     }
 
     #[test]
@@ -1465,21 +1645,138 @@ mod tests {
     }
 
     #[test]
-    fn the_region_guard_drops_the_layers_it_cannot_order() {
-        let clear = Vec3::new(0.0, 100.0, 0.0);
-        assert_eq!(orderable_layers(clear), Layers::ALL);
+    fn the_weather_needs_one_active_perspective_camera_with_a_depth_prepass() {
+        let mut world = World::new();
+        let [home, other] = [world.spawn_empty().id(), world.spawn_empty().id()];
+        let facts = |entity, active_perspective, depth_prepass| CameraFacts {
+            entity,
+            active_perspective,
+            depth_prepass,
+        };
+        assert_eq!(
+            home_camera([facts(home, true, true), facts(other, false, false)]),
+            Ok(home)
+        );
+        assert_eq!(
+            home_camera([facts(home, true, false)]),
+            Err(NoDraw::NoDepthPrepass)
+        );
+        assert_eq!(
+            home_camera([facts(home, true, true), facts(other, true, true)]),
+            Err(NoDraw::NoSingleCamera)
+        );
+        assert_eq!(
+            home_camera(std::iter::empty::<CameraFacts>()),
+            Err(NoDraw::NoSingleCamera)
+        );
+    }
 
-        let past_the_rim = orderable_layers(Vec3::new(900.0, 100.0, 0.0));
-        assert!(!past_the_rim.contains(Layers::RING));
-        assert!(past_the_rim.contains(Layers::BANK | Layers::MIST | Layers::SHELL));
+    #[test]
+    fn a_camera_the_pass_cannot_draw_on_keeps_no_hdr_and_is_reported_once() {
+        let scratch = Scratch::new("weather-no-camera");
+        let mut app = live_app(&scratch, "high");
+        let camera = active_perspective_camera(&mut app);
+        assert!(app.world().entity(camera).contains::<WeatherHdr>());
 
-        let in_the_bank = orderable_layers(Vec3::new(0.0, -100.0, 0.0));
-        assert!(!in_the_bank.contains(Layers::BANK) && !in_the_bank.contains(Layers::VEIL));
-        assert!(in_the_bank.contains(Layers::RING | Layers::MIST | Layers::SHELL));
+        let second = app.world_mut().spawn(Camera3d::default()).id();
+        for _ in 0..3 {
+            app.update();
+        }
+        for entity in [camera, second] {
+            let entity = app.world().entity(entity);
+            assert!(!entity.contains::<HomeWeather>());
+            assert!(!entity.contains::<Hdr>(), "no Hdr where nothing can draw");
+        }
+        assert_eq!(logged(&app, VisitLine::NoDraw(NoDraw::NoSingleCamera)), 1);
+    }
 
-        let in_the_shell = orderable_layers(Vec3::new(0.0, 600.0, 0.0));
-        assert!(!in_the_shell.contains(Layers::SHELL));
-        assert!(in_the_shell.contains(Layers::BANK | Layers::RING | Layers::MIST));
+    #[test]
+    fn the_render_world_names_what_keeps_the_pass_from_drawing() {
+        let ready = ViewReadiness {
+            target_format: HDR_FORMAT,
+            depth_prepass: true,
+            billows_resident: true,
+        };
+        assert_eq!(ready.blocker(), None);
+        let cases = [
+            (
+                ViewReadiness {
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    ..ready
+                },
+                NoDraw::NotHdr,
+            ),
+            (
+                ViewReadiness {
+                    depth_prepass: false,
+                    ..ready
+                },
+                NoDraw::NoDepthPrepass,
+            ),
+            (
+                ViewReadiness {
+                    billows_resident: false,
+                    ..ready
+                },
+                NoDraw::BillowsNotResident,
+            ),
+        ];
+        for (readiness, reason) in cases {
+            assert_eq!(readiness.blocker(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn the_render_world_warns_once_a_visit_after_a_grace_period() {
+        let blocked = Some(NoDraw::BillowsNotResident);
+        let mut watch = DrawWatch::default();
+        for visit in [1, 2] {
+            for _ in 1..GRACE_FRAMES {
+                assert_eq!(watch.observe(visit, blocked), None, "still loading");
+            }
+            assert_eq!(watch.observe(visit, blocked), blocked);
+            for _ in 0..2 * GRACE_FRAMES {
+                assert_eq!(watch.observe(visit, blocked), None, "once a visit");
+            }
+        }
+        // A drawn frame starts the grace again.
+        let mut watch = DrawWatch::default();
+        for _ in 1..GRACE_FRAMES {
+            watch.observe(1, blocked);
+        }
+        assert_eq!(watch.observe(1, None), None);
+        assert_eq!(watch.observe(1, blocked), None);
+    }
+
+    #[test]
+    fn the_first_drawn_frame_is_logged_once_a_visit() {
+        let mut drawn = FirstDrawn::default();
+        assert!(drawn.first_of(1));
+        assert!(!drawn.first_of(1));
+        assert!(drawn.first_of(2));
+    }
+
+    #[test]
+    fn each_guarded_layer_fades_over_the_last_tenth_of_its_region() {
+        let ring = |radius: f32| guard_weights(Vec3::new(radius, 100.0, 0.0)).ring;
+        assert_eq!(ring(700.0), 1.0);
+        assert_eq!(ring(RIM_RADIUS_M), 0.0);
+        let ramp: Vec<f32> = [720.0, 740.0, 760.0, 780.0].map(ring).to_vec();
+        assert!(ramp.windows(2).all(|pair| pair[0] > pair[1]), "{ramp:?}");
+        assert!(ramp.iter().all(|weight| *weight > 0.0 && *weight < 1.0));
+
+        // The shell's inner sphere is 2,400 m about a centre 1,950 m under the root.
+        let shell = |height: f32| guard_weights(Vec3::new(0.0, height, 0.0)).shell;
+        assert_eq!(shell(200.0), 1.0);
+        assert!(shell(330.0) > 0.0 && shell(330.0) < 1.0);
+        assert_eq!(shell(450.0), 0.0);
+
+        let bank = |height: f32| guard_weights(Vec3::new(0.0, height, 0.0)).bank;
+        assert_eq!(bank(-60.0), 1.0);
+        assert!(bank(-74.0) > 0.0 && bank(-74.0) < 1.0);
+        assert_eq!(bank(BANK_TOP_M), 0.0);
+
+        assert_eq!(guard_weights(Vec3::new(5_000.0, -500.0, 0.0)).mist, 1.0);
     }
 
     #[test]
@@ -1500,33 +1797,130 @@ mod tests {
             .unwrap()
             .translation();
         let weather = the_weather(&mut app);
-        assert_eq!(weather.layers(), orderable_layers(eye - weather.origin()));
-        assert_ne!(
-            weather.layers(),
-            Layers::ALL,
-            "2,400 m leaves the clear region"
+        let weights = weather.weights();
+        assert_eq!(weights, guard_weights(eye - weather.origin()));
+        assert_eq!(
+            (weights.ring, weights.shell),
+            (0.0, 0.0),
+            "2,400 m leaves the rim and the shell"
+        );
+        assert_eq!(logged(&app, VisitLine::Fading), 1);
+    }
+
+    #[test]
+    fn the_opening_reaches_the_bank_and_the_mist_over_the_far_edge() {
+        // The frame's top edge passes the far deck edge over the void: the old 1,500 m cap
+        // from the eye ended the bank before it.
+        assert_eq!(
+            drawn(OPENING_EYE, ray_down(OPENING_TOP_EDGE_DEG)),
+            ["bank", "mist"]
+        );
+        // The ring is kept, and stands just above the frame: a ray 20 degrees down meets it.
+        assert_eq!(guard_weights(OPENING_EYE).ring, 1.0);
+        assert!(drawn(OPENING_EYE, ray_down(20.0)).contains(&"ring"));
+        assert_eq!(guard_weights(OPENING_EYE).shell, 0.0, "above the shell");
+    }
+
+    #[test]
+    fn zoomed_out_to_2400_m_the_bank_and_the_mist_still_draw() {
+        assert_eq!(
+            drawn(ZOOMED_OUT_EYE, ray_down(OPENING_TOP_EDGE_DEG)),
+            ["bank", "mist"]
         );
     }
 
     #[test]
-    fn the_uniform_matches_both_shaders() {
-        for shader in [MARCH_SHADER, UPSAMPLE_SHADER] {
-            let source = std::fs::read_to_string(asset(shader)).unwrap();
+    fn at_walkway_height_every_layer_draws_at_the_study_distances() {
+        let heading = WALKWAY_HEADING.normalize();
+        let pitch = 2.0_f32.to_radians();
+        let ray = Vec3::new(
+            heading.x * pitch.cos(),
+            -pitch.sin(),
+            heading.y * pitch.cos(),
+        );
+        assert_eq!(drawn(WALKWAY_EYE, ray), ["bank", "mist", "ring", "shell"]);
+        // Every study camera stands under every layer's ceiling: its distances are the eye's.
+        for ceiling in [WALKWAY_TOP_M, MIST_TOP_M, RING_TOP_M] {
+            for height in STUDY_CAMERA_HEIGHTS {
+                assert_eq!(scene_entry(height, -0.2, ceiling), Some(0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_ray_that_stays_above_a_layer_never_marches_it() {
+        assert_eq!(scene_entry(OPENING_EYE.y, 0.1, MIST_TOP_M), None);
+        assert!(drawn(OPENING_EYE, Vec3::new(0.0, 0.2, -1.0).normalize()).is_empty());
+    }
+
+    #[test]
+    fn a_thin_rail_in_front_of_far_march_taps_gets_no_weather() {
+        // A one-pixel rail 40 m away; every texel around it marched past it into the bank.
+        let pick = upsample_pick(40.0, taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]));
+        assert_eq!(pick, UpsamplePick::Clear);
+    }
+
+    #[test]
+    fn a_surface_at_the_taps_depth_keeps_the_bilinear_blend() {
+        let shares = [0.1, 0.2, 0.3, 0.4];
+        let UpsamplePick::Blend(weights) = upsample_pick(250.0, taps([250.0; 4], shares)) else {
+            panic!("an equal-depth surface blends");
+        };
+        for (weight, share) in weights.iter().zip(shares) {
+            assert!((weight - share).abs() < 1e-6, "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_tap_stands_in_only_near_the_pixel_or_in_front_of_it() {
+        // The tap at the pixel's depth has no bilinear share: it still stands in.
+        let pick = upsample_pick(
+            100.0,
+            taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
+        );
+        assert_eq!(pick, UpsamplePick::Nearest(1));
+        // Sky through a railing: the texels marched to the rails, which lie in front of it.
+        let pick = upsample_pick(NO_SURFACE, taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]));
+        assert_eq!(pick, UpsamplePick::Nearest(1));
+    }
+
+    #[test]
+    fn the_shaders_keep_the_rust_constants() {
+        let march = shader_source(MARCH_SHADER);
+        for (name, value) in MARCH_CONSTANTS {
+            assert_eq!(shader_check::f32_const(&march, name), Some(value), "{name}");
+        }
+        let upsample = shader_source(UPSAMPLE_SHADER);
+        for (name, value) in UPSAMPLE_CONSTANTS {
             assert_eq!(
-                shader_check::struct_fields(&source, "Weather"),
-                WeatherUniform::FIELDS,
-                "{shader}"
+                shader_check::f32_const(&upsample, name),
+                Some(value),
+                "{name}"
             );
         }
     }
 
     #[test]
+    fn the_uniform_matches_the_shared_shader_struct() {
+        assert_eq!(
+            shader_check::struct_fields(&shader_source(MARCH_SHADER), "Weather"),
+            WeatherUniform::FIELDS
+        );
+        let upsample = shader_source(UPSAMPLE_SHADER);
+        assert!(
+            shader_check::struct_fields(&upsample, "Weather").is_empty(),
+            "the upsample imports the struct, it keeps no copy"
+        );
+        assert!(upsample.contains("import super::home_weather::"));
+    }
+
+    #[test]
     fn both_shaders_validate_on_the_desktop_def_set() {
         for shader in [MARCH_SHADER, UPSAMPLE_SHADER] {
-            let source = std::fs::read_to_string(asset(shader)).unwrap();
-            for multisampled in [false, true] {
-                if let Err(error) = shader_check::validate(shader, &source, multisampled) {
-                    panic!("{shader} (multisampled {multisampled}): {error}");
+            let source = shader_source(shader);
+            for samples in [DepthSamples::Single, DepthSamples::Multi] {
+                if let Err(error) = shader_check::validate(shader, &source, samples) {
+                    panic!("{shader} ({samples:?}): {error}");
                 }
             }
         }
@@ -1534,10 +1928,10 @@ mod tests {
 
     #[test]
     fn a_broken_shader_fails_the_check() {
-        let source = std::fs::read_to_string(asset(MARCH_SHADER)).unwrap();
+        let source = shader_source(MARCH_SHADER);
         let broken = source.replace("fn cloud_bank(", "fn cloud_banks(");
         assert_ne!(broken, source, "the function to rename is gone");
-        assert!(shader_check::validate(MARCH_SHADER, &broken, false).is_err());
+        assert!(shader_check::validate(MARCH_SHADER, &broken, DepthSamples::Single).is_err());
     }
 
     #[test]
@@ -1553,7 +1947,7 @@ mod tests {
 
         let bytes = std::fs::read(asset(BILLOWS)).unwrap();
         assert_eq!(
-            bytes.len() as u64,
+            bytes.len(),
             BILLOWS_BYTES,
             "an LFS pointer is not the noise"
         );
@@ -1564,25 +1958,25 @@ mod tests {
             sources.contains(BILLOWS_SHA256),
             "SOURCES.md names the sha256"
         );
+        assert!(
+            !sources.contains("/home/"),
+            "SOURCES.md names no local path"
+        );
     }
 
     #[test]
     fn the_billows_load_as_a_repeating_volume() {
-        let bytes = vec![0_u8; BILLOWS_BYTES as usize];
-        let image = billows_image(bytes).unwrap();
-        assert_eq!(image.texture_descriptor.size.width, 128);
-        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 128);
+        let image = billows_image(vec![0_u8; BILLOWS_BYTES]).unwrap();
+        assert_eq!(image.texture_descriptor.size.width, BILLOWS_SIDE);
         assert_eq!(
-            image.texture_descriptor.dimension,
-            bevy::render::render_resource::TextureDimension::D3
+            image.texture_descriptor.size.depth_or_array_layers,
+            BILLOWS_SIDE
         );
-        let bevy::image::ImageSampler::Descriptor(sampler) = &image.sampler else {
+        assert_eq!(image.texture_descriptor.dimension, TextureDimension::D3);
+        let ImageSampler::Descriptor(sampler) = &image.sampler else {
             panic!("the billows need their own repeating sampler");
         };
-        assert_eq!(
-            sampler.address_mode_w,
-            bevy::image::ImageAddressMode::Repeat
-        );
+        assert_eq!(sampler.address_mode_w, ImageAddressMode::Repeat);
 
         assert!(
             billows_image(vec![0_u8; 16]).is_err(),
@@ -1591,8 +1985,8 @@ mod tests {
     }
 
     /// The two weather shaders compiled offline the way Bevy's shader cache compiles a `.wesl`
-    /// asset: conditional translation with the pipeline's shader defs as feature flags, then
-    /// naga's validator. The shaders import nothing, so one virtual module is the whole source.
+    /// asset: conditional translation with the pipeline's shader defs as feature flags, the
+    /// upsample's import of the march module resolved from the assets, then naga's validator.
     /// It proves that they build, not that they look right or that the GPU accepts them.
     mod shader_check {
         use std::borrow::Cow;
@@ -1602,6 +1996,8 @@ mod tests {
             resolver::VirtualResolver,
             syntax::{ModulePath, PathOrigin},
         };
+
+        use super::{DepthSamples, MARCH_SHADER, shader_source};
 
         /// The defs Bevy's pipeline cache adds for a desktop device (see `water.rs`): the
         /// storage-buffer flags. The weather reads no storage buffer, so they only have to pass.
@@ -1619,12 +2015,12 @@ mod tests {
             }
         }
 
-        /// Compiles `source` (the asset at `path`) with or without a multisampled depth
-        /// prepass, validates it and returns the WGSL.
+        /// Compiles `source` (the asset at `path`) for a depth prepass of `samples`, validates
+        /// it and returns the WGSL. The march module is there to import, as in the game.
         pub(super) fn validate(
             path: &str,
             source: &str,
-            multisampled: bool,
+            samples: DepthSamples,
         ) -> Result<String, String> {
             let mut options = CompileOptions {
                 imports: true,
@@ -1635,12 +2031,16 @@ mod tests {
             for flag in DESKTOP_DEVICE {
                 options.features.flags.insert((*flag).into(), true.into());
             }
-            options
-                .features
-                .flags
-                .insert("MULTISAMPLED".into(), multisampled.into());
+            options.features.flags.insert(
+                "MULTISAMPLED".into(),
+                (samples == DepthSamples::Multi).into(),
+            );
             let root = asset_module(path);
             let mut resolver = VirtualResolver::new();
+            resolver.add_module(
+                asset_module(MARCH_SHADER),
+                Cow::Owned(shader_source(MARCH_SHADER)),
+            );
             resolver.add_module(root.clone(), Cow::Borrowed(source));
 
             let wgsl = wesl::compile(&root, &options, &resolver)
@@ -1657,7 +2057,7 @@ mod tests {
             Ok(wgsl)
         }
 
-        /// The field names of `struct name { ... }` in a shader, in order.
+        /// The field names of `struct name { ... }` in a shader, in order; none without it.
         pub(super) fn struct_fields(source: &str, name: &str) -> Vec<String> {
             let header = format!("struct {name} {{");
             let body = source
@@ -1669,6 +2069,15 @@ mod tests {
                 .map(|(field, _)| field.trim().to_owned())
                 .filter(|field| !field.starts_with("//"))
                 .collect()
+        }
+
+        /// The value of `const name: f32 = value;` in a shader.
+        pub(super) fn f32_const(source: &str, name: &str) -> Option<f32> {
+            let declaration = format!("const {name}: f32 = ");
+            source.lines().find_map(|line| {
+                let value = line.trim().strip_prefix(&declaration)?;
+                value.strip_suffix(';')?.parse().ok()
+            })
         }
     }
 }
