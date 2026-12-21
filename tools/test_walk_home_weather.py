@@ -10,20 +10,21 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 WALK = TOOLS / "walk_home_weather.sh"
-RUNS = ["tour", "stills", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
+RUNS = ["tour", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
 TOUR_SHOTS = [
     "opening", "opening-later", "pan", "222m", "40m", "orbit", "original", "dawn", "night",
     "original-again", "weather-off", "weather-on", "home-again",
 ]
 CLOUDS = {
-    "tour": "high", "stills": "high", "gpu-high": "high", "gpu-low": "low",
+    "tour": "high", "stills": "high", "stills-low": "low", "gpu-high": "high", "gpu-low": "low",
     "look-off": "off", "gpu-off": "off", "baseline": None,
 }
 
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
-# then writes the game log, one picture per shot (a plain colour: one per shot name, except that
-# the still pictures take one colour per Clouds value, so Off and no line look alike and the
-# clock holds) and a frame trace when asked.
+# then writes the game log (with the render world's first drawn frame for each Home visit when
+# Clouds is Low or High), one picture per shot (a plain colour: one per shot name, except that
+# the still pictures take one colour per Clouds value, so Off and no line look alike, High and
+# Low differ and the clock holds) and a frame trace when asked. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -44,8 +45,16 @@ FAKE_WALKER = textwrap.dedent(
         record.write(json.dumps({"tag": tag, "options": options, "game": game, "settings": clouds}) + "\n")
     lines = ["INFO gt_playtest: Agent playtest quit shortcut: F12", "INFO aetherfall: Home shown after 900 ms",
              "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"]
+    quality = {"game.clouds = high\n": "High", "game.clouds = low\n": "Low"}.get(clouds)
+    drawn = f"INFO aetherfall::home::art::weather: Home weather: first frame drawn quality={quality}"
+    if quality and not os.environ.get("FAKE_NOTHING_DRAWN"):
+        lines.append(drawn)
     if "key:F9:0.2" in steps:
         lines += ["INFO aetherfall: Game ready", "INFO aetherfall::home: Home view: live Home at tick 90 hash 00000000000000bb"]
+        if quality and not os.environ.get("FAKE_DRAWN_ONCE"):
+            lines.append(drawn)
+    if os.environ.get("FAKE_CANNOT_DRAW"):
+        lines.append("WARN aetherfall::home::art::weather: Home weather: Clouds High cannot draw: the frame is not HDR")
     if os.environ.get("FAKE_SHADER_ERROR"):
         lines.append("ERROR bevy_render: failed to process shader home_weather.wesl")
     (out / "game.log").write_text("\n".join(lines) + "\n")
@@ -54,8 +63,12 @@ FAKE_WALKER = textwrap.dedent(
             continue
         shot = step[5:]
         key = shot
+        if shot == "opening-later" and os.environ.get("FAKE_NO_DRIFT"):
+            key = "opening"
         if shot.startswith("still-"):
-            key = "still:" + ("off" if clouds in (None, "game.clouds = off\n") else clouds)
+            low_as_high = os.environ.get("FAKE_LOW_LIKE_HIGH") and clouds == "game.clouds = low\n"
+            key = "still:" + ("off" if clouds in (None, "game.clouds = off\n") else
+                              "game.clouds = high\n" if low_as_high else clouds)
             if shot == "still-b" and os.environ.get("FAKE_STILLS_MOVE"):
                 key += ":moved"
         colour = tuple(hashlib.sha256(key.encode()).digest()[:3])
@@ -90,9 +103,9 @@ class Plan(unittest.TestCase):
     def test_the_tour_takes_every_picture_the_brief_asks_for_in_order(self):
         self.assertEqual(sourced("weather_shots", "tour").split(), TOUR_SHOTS)
 
-    def test_the_stills_take_two_pictures_and_the_look_pair_one_each(self):
+    def test_the_stills_take_two_pictures_and_the_low_still_and_look_pair_one_each(self):
         self.assertEqual(sourced("weather_shots", "stills").split(), ["still-a", "still-b"])
-        for run in ("look-off", "baseline"):
+        for run in ("stills-low", "look-off", "baseline"):
             with self.subTest(run=run):
                 self.assertEqual(sourced("weather_shots", run).split(), ["still-a"])
 
@@ -102,7 +115,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(sourced("weather_shots", "gpu-high"), "")
 
     def test_the_stills_and_the_look_pair_are_taken_on_the_held_start_card(self):
-        for run in ("stills", "look-off", "baseline"):
+        for run in ("stills", "stills-low", "look-off", "baseline"):
             with self.subTest(run=run):
                 self.assertNotIn("key:Return", sourced("weather_steps", run))
 
@@ -182,7 +195,8 @@ class Launches(unittest.TestCase):
     def test_only_the_held_runs_reduce_motion(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
-                self.assertEqual("--reduce-motion" in entry["game"], run in ("stills", "look-off", "baseline"))
+                held = run in ("stills", "stills-low", "look-off", "baseline")
+                self.assertEqual("--reduce-motion" in entry["game"], held)
 
     def test_only_the_gpu_runs_trace_frames(self):
         for run, entry in self.records.items():
@@ -199,6 +213,36 @@ class Launches(unittest.TestCase):
         result, _ = self.walk(FAKE_STILLS_MOVE="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Reduce Motion did not hold the clouds", result.stderr)
+
+    def test_the_first_drawn_frames_are_printed_per_run(self):
+        self.assertIn("home-weather: tour: first drawn frames ['High', 'High']", self.result.stdout)
+        self.assertIn("home-weather: stills-low: first drawn frames ['Low']", self.result.stdout)
+        self.assertIn("home-weather: gpu-off: first drawn frames []", self.result.stdout)
+
+    def test_a_run_with_no_first_drawn_frame_fails_the_walk(self):
+        result, _ = self.walk(FAKE_NOTHING_DRAWN="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gpu-high: expected 1 of quality High", result.stderr)
+
+    def test_a_visit_back_to_home_with_no_first_drawn_frame_fails_the_walk(self):
+        result, _ = self.walk(FAKE_DRAWN_ONCE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tour: expected 2 of quality High", result.stderr)
+
+    def test_a_weather_warning_in_the_log_fails_the_walk(self):
+        result, _ = self.walk(FAKE_CANNOT_DRAW="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a weather warning", result.stderr)
+
+    def test_clouds_that_do_not_drift_while_the_clock_runs_fail_the_walk(self):
+        result, _ = self.walk(FAKE_NO_DRIFT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the clouds did not drift", result.stderr)
+
+    def test_low_that_looks_like_high_fails_the_walk(self):
+        result, _ = self.walk(FAKE_LOW_LIKE_HIGH="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("High and Low look alike", result.stderr)
 
     def test_a_shader_error_in_the_log_fails_the_walk(self):
         result, _ = self.walk(FAKE_SHADER_ERROR="1")

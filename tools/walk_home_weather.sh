@@ -1,26 +1,34 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
-# Seven launches of live Home at 1280x720, each with its own settings file and save under its own
+# Eight launches of live Home at 1280x720, each with its own settings file and save under its own
 # walk directory (the walker gives each its own XDG data). The sky stays on: no --no-sky.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
 #            close zoom, an orbit, F4's dawn, night and back, F6 off and on, then F9 to the battle
-#            and F9 back to Home (home-again).
+#            and F9 back to Home (home-again). The two opening pictures must differ in the cloud
+#            regions: the clouds drift while the clock runs.
 #  stills    Clouds High under Reduce Motion: two start-card pictures 3 s apart (still-a,
 #            still-b) must be identical in the cloud regions: the weather clock holds.
+#  stills-low
+#            Clouds Low under Reduce Motion: its still-a must differ from the stills run's in the
+#            cloud regions. Both frames are HDR, so only the march can make them differ.
 #  look-off  Clouds Off under Reduce Motion, and
 #  baseline  no Clouds line at all: their start-card pictures (still-a) must match (Off changes
-#            nothing), and the stills run's still-a must differ from look-off's (High draws).
+#            nothing), and the stills run's still-a must differ from look-off's (High changes
+#            the picture; with Off the frame is not HDR either, so this alone does not prove the
+#            march drew).
 #  gpu-high, gpu-low, gpu-off
 #            the same camera path after Begin with --trace-frames (-f): the median gpu_ms of each
 #            and the weather's share against Off, printed against the budget (High 1.5 ms, Low
 #            0.8 ms at 1280x720). Over budget is reported, not failed: the default stays Off until
 #            the owner reads these numbers (todo-issues.md).
 #
-# Every log must hold no error, no panic and no shader or pipeline failure. Nothing here judges
-# the look of the clouds: open the pictures.
+# Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
+# (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
+# High must log the render world's first drawn frame of that quality, and Off none. Nothing here
+# judges the look of the clouds: open the pictures.
 #
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
 # 9 more reach the 40 m stop, 16 out come back to 970 m. A right-drag turns 0.004 rad a pixel.
@@ -29,7 +37,7 @@ set -eu
 export LC_ALL=C
 
 WEATHER_SIZE=1280x720
-WEATHER_RUNS=(tour stills look-off baseline gpu-high gpu-low gpu-off)
+WEATHER_RUNS=(tour stills stills-low look-off baseline gpu-high gpu-low gpu-off)
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
@@ -40,7 +48,7 @@ fail() {
 weather_clouds() {
     case $1 in
         tour | stills | gpu-high) printf 'high\n' ;;
-        gpu-low) printf 'low\n' ;;
+        stills-low | gpu-low) printf 'low\n' ;;
         look-off | gpu-off) printf 'off\n' ;;
         baseline) ;;
         *) fail "no run named $1" ;;
@@ -50,7 +58,7 @@ weather_clouds() {
 # The runs that show the clock frozen use the walk's still flags; the others let the clouds drift.
 weather_flags() {
     case $1 in
-        stills | look-off | baseline) printf '%s\n' "${walk_still_flags[@]}" ;;
+        stills | stills-low | look-off | baseline) printf '%s\n' "${walk_still_flags[@]}" ;;
         *)
             local flag
             for flag in "${walk_still_flags[@]}"; do
@@ -83,7 +91,7 @@ weather_steps() {
                 ' key:F9:0.2 waitlog:Home\sview:\s:60 sleep:2 shot:home-again'
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
-        look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
+        stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
         gpu-*)
             printf '%s' "$start_card sleep:1 $begin sleep:3 at:640:360 scroll:7 sleep:3 scroll:9 sleep:3" \
                 ' scroll:-16 sleep:3 drag:3:280:0:2.0 sleep:3 drag:3:-280:0:2.0 sleep:3'
@@ -161,6 +169,17 @@ OFF_LOOK_MEAN_MAX = 1.6
 # High must change the held start-card picture somewhere in the cloud regions. A guess, to be
 # raised from the first run: the weather is soft, and part of it may lie under the card.
 WEATHER_SHOWS_MEAN_MIN = 0.5
+# High and Low march the same clouds at other resolutions and step counts, so they differ only
+# where the march draws. A guess, to be raised from the first run.
+HIGH_LOW_MEAN_MIN = 0.2
+# The render world's line for each visit's first drawn frame, and what each run must log: the
+# quality and the number of Home visits (the tour leaves for the battle and comes back).
+FIRST_DRAWN = "Home weather: first frame drawn quality="
+EXPECTED_DRAWN = {
+    "tour": ("High", 2), "stills": ("High", 1), "stills-low": ("Low", 1),
+    "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
+}
+# The weather's own warnings: an unknown Clouds value, or weather that cannot draw.
 BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
 VIEW_PAIRS = (
     ("opening-later", "pan"), ("pan", "222m"), ("222m", "40m"), ("40m", "orbit"), ("orbit", "original"),
@@ -175,6 +194,7 @@ game_error = re.compile(
     r"|billows volume",
     re.IGNORECASE,
 )
+weather_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)")
 
 failures = []
 
@@ -221,9 +241,20 @@ def check_log(run):
     for line in lines:
         if error_level.search(line) or game_error.search(line):
             failures.append(f"{run}: an error in {log}: {line}")
+        if weather_warning.search(line):
+            failures.append(f"{run}: a weather warning in {log}: {line}")
     guard = [line for line in lines if "Home weather: the camera left the clear centre" in line]
     print(f"home-weather: {run}: {len(guard)} region-guard line(s)" + (f": {guard[0]}" if guard else ""))
     return lines
+
+
+def check_first_drawn(run, lines):
+    drawn = [line.split(FIRST_DRAWN, 1)[1].strip() for line in lines if FIRST_DRAWN in line]
+    print(f"home-weather: {run}: first drawn frames {drawn}")
+    quality, visits = EXPECTED_DRAWN.get(run, (None, 0))
+    if drawn != [quality] * visits:
+        expected = f"{visits} of quality {quality}" if quality else "none (Clouds Off)"
+        failures.append(f"{run}: expected {expected} '{FIRST_DRAWN}' line(s), saw {drawn}")
 
 
 def check_pairs(run, frames, pairs, minimum, what):
@@ -249,6 +280,8 @@ try:
     shots = dict(entry.split("=", 1) for entry in run_shots)
     pictures = {run: {shot: picture(run, shot) for shot in names.split(",") if shot} for run, names in shots.items()}
     logs = {run: check_log(run) for run in shots}
+    for run, lines in logs.items():
+        check_first_drawn(run, lines)
 
     tour = pictures["tour"]
     check_pairs("tour", tour, VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
@@ -256,6 +289,8 @@ try:
     check_pairs("tour", tour, SKY_PAIRS, LIGHT_CHANGE_MEAN_MIN, "F6 did not change the sky")
     drift = changed_cloud_pixels(tour["opening"], tour["opening-later"])
     print(f"home-weather: tour: the clouds drifted over {drift} cloud-region pixels in 2 s on the start card")
+    if not drift:
+        failures.append("tour: the clouds did not drift in 2 s while the clock ran")
     views = [line for line in logs["tour"] if re.search(r"Home view: .* at tick \d+", line)]
     if (len(views) != 2 or "Home view: live Home" not in views[0]
             or not any("Game ready" in line for line in logs["tour"])):
@@ -274,6 +309,10 @@ try:
     print(f"home-weather: Clouds High against Off in the cloud regions: mean difference {shows:.2f}")
     if shows < WEATHER_SHOWS_MEAN_MIN:
         failures.append(f"stills: Clouds High drew nothing visible: {shows:.2f} < {WEATHER_SHOWS_MEAN_MIN}")
+    march = cloud_mean_difference(pictures["stills"]["still-a"], pictures["stills-low"]["still-a"])
+    print(f"home-weather: Clouds High against Low in the cloud regions: mean difference {march:.2f}")
+    if march < HIGH_LOW_MEAN_MIN:
+        failures.append(f"stills-low: High and Low look alike, so the march drew nothing: {march:.2f} < {HIGH_LOW_MEAN_MIN}")
 
     medians = {run: median_gpu_ms(run) for run in ("gpu-high", "gpu-low", "gpu-off")}
     if all(value is not None for value in medians.values()):
@@ -304,7 +343,8 @@ main() {
     done
     weather_judge "$tree"
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F4, F6, the zooms, the orbit and F9 out and back held.' \
-        'home-weather: Reduce Motion held the clouds; Off matched no Clouds line. Open the tour pictures to judge the look.'
+        'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
+        'home-weather: Off matched no Clouds line. Open the tour pictures to judge the look.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
