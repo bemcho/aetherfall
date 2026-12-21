@@ -100,3 +100,153 @@ this checker for acceptance.
 - **Suggested fix:** Run `tools/walk_rock_banners.sh` once in grouped verify at 4K, keep
   the output, record the pair scores here, set the 4K limits and the left-fall requirement
   from them, and either add the walk to `pwq.json` verify or note why it stays manual.
+
+## City flow water: the flow material loads its shader for a city without water (step 2d N1)
+
+- **What:** `MaterialPlugin::<FlowMaterial>` loads `shaders/city_flow.wesl` once at
+  startup even for the installed 51e4bd78 city, which has no water. It reads no city
+  file and draws nothing. Still open after step 2e.
+- **Where:** `crates/aetherfall/src/home/art/water.rs:180` (`add_city_flow`).
+- **Found:** 21/12/2026, step 2d review (`reports/city-flow-water-review1.md`, N1).
+- **Suggested fix:** Accept it, or register the material only when the checked release
+  declares water. Decide at the step-3 pin switch, when a release with water is active.
+- **Owner:** Agent 2.
+
+## City flow water: shimmer of the fine layers is unmeasured (step 2d N4)
+
+- **What:** Step 2e fades every noise octave by its screen-space footprint and raises
+  roughness and coat roughness as the chop and silk fade, so features under about a
+  pixel should fade rather than sparkle. Nobody has looked at it moving. The roughness
+  floors (`ROUGHNESS_UNRESOLVED` 0.30, `COAT_ROUGHNESS_UNRESOLVED` 0.25) are guesses.
+- **Where:** `assets/shaders/city_flow.wesl:54-55` and `fn resolved` at line 89.
+- **Found:** 21/12/2026, step 2d review (N4). Partly resolved in step 2e (the fade).
+- **Suggested fix:** In the step-3 water walk, record a slow pan over the water at
+  222 m and 40 m and score it with agentic-tooling `testing/shimmer-meter` against a
+  control with the fade off. Tune the two floors from the frames.
+- **Owner:** Agent 3 (step-3 switch).
+
+## City flow water: duplicated test helpers (step 2d N6)
+
+- **What:** `sha256_hex` is the third copy of the digest helper, and `flow_app`
+  repeats most of `streaming_app`.
+- **Where:** `crates/aetherfall/src/home/art/city/tests.rs:904` (`sha256_hex`),
+  `:1003` (`flow_app`) beside `:248` (`streaming_app`).
+- **Found:** 21/12/2026, step 2d review (N6).
+- **Suggested fix:** Share one digest helper with `files::fixtures`, and build
+  `flow_app` on `streaming_app` with an optional asset source.
+- **Owner:** Agent 2.
+
+## City flow water: `WaterPin` may trip dead code in game builds (step 2d N7)
+
+- **What:** The game only writes `water: None`, so the compiler may report `WaterPin`
+  as never constructed outside tests. Not resolved in step 2e: no build or Clippy ran
+  on the branch.
+- **Where:** `crates/aetherfall/src/home/art/city.rs:61`.
+- **Found:** 21/12/2026, step 2d review (N7).
+- **Suggested fix:** Read the next `pwq check`. If it warns, add
+  `#[allow(dead_code, reason = "...")]` (not `expect`, which fails once step 3 sets a
+  pin), and remove it at the pin switch.
+- **Owner:** Agent 2.
+
+## home-ready-once: the cover count can be one query, and the red is the second assertion (NIT-1)
+
+- **What:** The test counts covers by filtering `entities::<HomeCover>` for `Cover`. A
+  single `With<(Cover, HomeCover)>` query says the same. The first assertion also passes
+  on pre-fix code; the red comes from the `PictureReady` assertion, and the messages
+  could say so.
+- **Where:** `crates/aetherfall/src/scene/cover.rs:1263`
+  (`a_home_return_under_the_city_rewarm_waits_for_the_cover`), lines 1286-1293.
+- **Found:** 21/12/2026, home-ready-once review (NIT-1).
+- **Suggested fix:** Use the one query and name the defect in the second message.
+- **Owner:** Agent 2.
+
+## home-ready-once: the `HomeCover` doc joins the component and the set (NIT-2)
+
+- **What:** One sentence documents both the cover component and the system set.
+- **Where:** `crates/aetherfall/src/scene/cover.rs:82-85`.
+- **Found:** 21/12/2026, home-ready-once review (NIT-2).
+- **Suggested fix:** One sentence for the component, one for the set's ordering role.
+- **Owner:** Agent 2.
+
+## home-ready-once: a Pause that keeps animating reports "never settled" (NIT-3)
+
+- **What:** `settled_frame` reports `home-pause never settled`, not a Pause fault,
+  when the Pause view keeps changing.
+- **Where:** `tools/check_rock_preview.py:76-95` (`settled_frame`).
+- **Found:** 21/12/2026, home-ready-once review (NIT-3).
+- **Suggested fix:** Say in the message that the view kept changing, and name the
+  shot's expected still state.
+- **Owner:** Agent 2.
+
+## home-ready-once: `percent_text` rounds 2.004 to "2.00%" against a 2% limit (NIT-4)
+
+- **What:** A value just over a limit can print equal to it. It is not a zero-limit
+  case.
+- **Where:** `tools/check_rock_preview.py:69` (`percent_text`).
+- **Found:** 21/12/2026, home-ready-once review (NIT-4).
+- **Suggested fix:** Leave it, or print one more decimal when a value is within 0.01
+  of its limit.
+- **Owner:** Agent 2.
+
+## home-ready-once: `burst_shots` is a second list of the compared shots (NIT-5)
+
+- **What:** The walk's `burst_shots` and the checker's comparisons must name the same
+  shots. A shot added only to the checker would be judged on a single frame.
+- **Where:** `tools/walk_rock_preview.sh:31-33` (`burst_shots`) and the
+  comparisons in `tools/check_rock_preview.py`.
+- **Found:** 21/12/2026, home-ready-once review (NIT-5).
+- **Suggested fix:** Have the checker fail on a compared shot without settle files,
+  or keep one list both read.
+- **Owner:** Agent 2.
+
+## City flow water: check the static canal part against the flow sheets for z-fighting (step 3)
+
+- **What:** The release keeps a static canal part beside `water/flow.glb`. Where their
+  surfaces meet or overlap they may flicker.
+- **Where:** the RC-09 v2 release's canal part and `water/flow.glb`, spawned by
+  `crates/aetherfall/src/home/art/water.rs` (`spawn_flow`) under the city root.
+- **Found:** 21/12/2026, step 2d review ("Before any pin switch", item 6).
+- **Suggested fix:** Compare the canal part's top faces with the sheets in Blender
+  (vertical gap per sample), then look at grazing angles in the step-3 walk. Lower the
+  covered canal faces or drop them if they overlap.
+- **Owner:** Agent 3 (step-3 switch).
+
+## City flow water: a walk with the water in view (step 3)
+
+- **What:** The look of the water is unjudged: no walk can show it while `INSTALLED`
+  has no water. Step 2e moved it to Bevy's PBR path and dropped the shader's own sun
+  and daylight tint, trusting the scene's sun, environment light and fog. Whether the
+  environment light makes night water too bright is unknown.
+- **Where:** `assets/shaders/city_flow.wesl`, `crates/aetherfall/src/home/art/water.rs`.
+- **Found:** 21/12/2026, step 2d review (item 7) and step 2e.
+- **Suggested fix:** Once a release with water is installed, walk the water at 40 m,
+  222 m and in an orbit, cycle F4 (Original, Dawn, Night, Original) and take Reduce
+  Motion stills, and check that the city shows only after the flow is bound
+  (`New Rock City shown` after the flow load, no grey sheets).
+- **Owner:** Agent 3 (step-3 switch).
+
+## City flow water: GPU budget of 1.0 ms at 1280x720 (step 3)
+
+- **What:** The water's GPU cost is unmeasured. Step 2e computes each noise layer once
+  with analytic gradients (about 96 hashes a pixel against about 384) and skips layers
+  a pixel cannot show, but no frame has been timed.
+- **Where:** `assets/shaders/city_flow.wesl` (`flow_layer`).
+- **Found:** 21/12/2026, step 2d review (N3 and item 4).
+- **Suggested fix:** In the step-3 walk, fill the view with water at 40 m at 1280x720
+  and compare `gpu_ms` in `--trace-frames` with and without the sheets. Budget 1.0 ms.
+- **Owner:** Agent 3 (step-3 switch).
+
+## City flow water: an unresolved shader import would hold the warm-up to its 60 s cap (step 3)
+
+- **What:** Bevy retries a pipeline whose shader import is missing
+  (`ShaderImportNotYetAvailable`) every frame, so it stays in gt_gpu's backlog and the
+  city waits until `WAIT_LIMIT_S` fails it as too slow instead of naming the shader. A
+  shader that fails to compile leaves the backlog and the water draws nothing. The
+  offline WESL test catches both before a build, but only for the shader defs it covers.
+- **Where:** `crates/aetherfall/src/home/art/city.rs` (`warm_up`, `WAIT_LIMIT_S`) and
+  `bevy_render` `pipeline_cache.rs` (retry in `process_pipeline`).
+- **Found:** 21/12/2026, step 2d review ("Before any pin switch", item 2), step 2e.
+- **Suggested fix:** Watch the first step-3 run for `has an unresolved import` or
+  `failed to process shader` in the log. If it can happen in the field, read the flow
+  pipeline's state from the render world and fail the city with the shader named.
+- **Owner:** Agent 3 (step-3 switch).

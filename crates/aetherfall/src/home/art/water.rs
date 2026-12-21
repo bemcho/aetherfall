@@ -2,16 +2,19 @@
 //!
 //! The release's two sheets hang from the city root at zero translation and wear one
 //! `FlowMaterial`. Its shader moves the surface along the arrival time `1 - V` the export bakes
-//! into the sheets, so the flow follows the canal and the falls without any per-frame mesh work.
-//! The installed 51e4bd78 city declares no water: nothing here loads or spawns for it, and its
-//! static canal part stays as it is. The sheets take no collision and no picking.
+//! into the sheets, so the flow follows the canal and the falls without any per-frame mesh work,
+//! and lights it on Bevy's PBR path. The installed 51e4bd78 city declares no water: nothing here
+//! loads or spawns for it, and its static canal part stays as it is. The sheets take no collision
+//! and no picking. A city with water is not shown before its sheets wear the flow material
+//! (`FlowReadings`), and a flow that cannot load fails the city.
 //!
 //! The values come from the release's `water/water.json` contract.
 
 use std::time::Duration;
 
 use bevy::{
-    asset::AssetApp,
+    asset::{AssetApp, LoadState, RecursiveDependencyLoadState},
+    ecs::system::SystemParam,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
@@ -21,13 +24,9 @@ use bevy::{
 use gt_settings::{ReduceMotion, settings_closed};
 
 use super::city::{CityRoot, NewCity};
-use crate::{
-    AetherfallPlugin, AppState,
-    home::{TableLight, light::daylight_fraction},
-    pause::pause_closed,
-};
+use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 
-const SHADER_PATH: &str = "shaders/city_flow.wgsl";
+const SHADER_PATH: &str = "shaders/city_flow.wesl";
 
 /// `phase_s = (1 - V) - elapsed_seconds * speed_factor`: the contract's speed factors.
 const MAIN_SPEED: f32 = 1.0;
@@ -41,6 +40,11 @@ const LACE: Vec4 = Vec4::new(1.02, 1.88, MAIN_SPEED, 0.7);
 const SILK: Vec4 = Vec4::new(2.3, 0.74, MAIN_SPEED, 0.19);
 const CURL: Vec4 = Vec4::new(0.28, 0.53, MAIN_SPEED, 0.43);
 const BUBBLES: Vec4 = Vec4::new(4.1, 14.2, BUBBLES_SPEED, 0.23);
+const LAYERS: [Vec4; 6] = [STREAM, CHOP, LACE, SILK, CURL, BUBBLES];
+
+/// Noise cells along the stream after which every layer's noise repeats (`NOISE_PERIOD` in the
+/// shader), so a layer offset wrapped to it moves the pattern without a seam.
+const NOISE_PERIOD_CELLS: u32 = 256;
 
 /// The contract's surface: clear water at the low roughness, foam at the high one.
 const ROUGHNESS_CLEAR: f32 = 0.112;
@@ -51,7 +55,7 @@ const METALLIC: f32 = 0.13;
 const TRANSMISSION: f32 = 0.23;
 const NORMAL_STRENGTH: f32 = 0.67;
 const WATER_IOR: f32 = 1.333;
-/// Deep canal water, the base colour under the shader's own body colour.
+/// Deep canal water. The shader replaces it with its own body and foam colour.
 const DEEP_WATER: Color = Color::srgb(0.05, 0.16, 0.18);
 
 /// The city's flowing water material: Bevy's standard surface values with the flow on top.
@@ -63,21 +67,20 @@ pub(in crate::home) struct FlowExtension {
     flow: FlowUniform,
 }
 
-/// What `city_flow.wgsl` reads, in its field order.
+/// What `city_flow.wesl` reads, in its field order. The base `StandardMaterial` carries the
+/// metallic, the coat and its roughness.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType, Reflect)]
 struct FlowUniform {
-    /// Seconds of flow so far. Held while Reduce Motion is on.
-    elapsed_s: f32,
-    /// Night (`NIGHT_PM / DAY_PM`) to full daylight (1), as the Table's light says.
-    daylight: f32,
     roughness_clear: f32,
     roughness_foam: f32,
-    metallic: f32,
-    coat: f32,
     transmission: f32,
     normal_strength: f32,
     /// Stream, chop, lace, silk, curl and bubbles.
     noise: [Vec4; 6],
+    /// Each layer's downstream offset in noise cells, wrapped to `NOISE_PERIOD_CELLS`: stream,
+    /// chop, lace and silk in the first, curl and bubbles in the second. Held while Reduce Motion
+    /// is on.
+    offsets: [Vec4; 2],
 }
 
 impl MaterialExtension for FlowExtension {
@@ -103,6 +106,74 @@ pub(super) struct CityFlow {
 #[derive(Component)]
 pub(super) struct FlowWater;
 
+/// How far the water of a release that declares it has come, for the city's warm-up.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum FlowProgress {
+    /// The release has no water to wait for.
+    NoWater,
+    /// The scene is loading, or its sheets do not wear the flow material yet.
+    Loading,
+    /// Every sheet wears the flow material, so its pipeline goes through the shader backlog.
+    Bound,
+    /// The scene cannot load, for this reason.
+    Failed(String),
+}
+
+impl FlowProgress {
+    /// Nothing about the water keeps the city from showing.
+    pub(super) fn settled(&self) -> bool {
+        matches!(self, Self::NoWater | Self::Bound)
+    }
+}
+
+/// What the city's warm-up reads of the water. Every resource is optional, as headless fixtures
+/// without an asset server or the flow plugin still run the city's streaming.
+#[derive(SystemParam)]
+pub(super) struct FlowReadings<'w, 's> {
+    flow: Option<Res<'w, CityFlow>>,
+    server: Option<Res<'w, AssetServer>>,
+    roots: Query<'w, 's, Entity, With<FlowWater>>,
+    children: Query<'w, 's, &'static Children>,
+    sheets: Query<'w, 's, Has<MeshMaterial3d<FlowMaterial>>, With<Mesh3d>>,
+}
+
+impl FlowReadings<'_, '_> {
+    /// The water of a release that declares it. Until it is requested, it is still loading.
+    pub(super) fn progress(&self) -> FlowProgress {
+        let Some(flow) = &self.flow else {
+            return FlowProgress::Loading;
+        };
+        if let Some(reason) = self.load_failure(&flow.scene) {
+            FlowProgress::Failed(reason)
+        } else if self.sheets_bound() {
+            FlowProgress::Bound
+        } else {
+            FlowProgress::Loading
+        }
+    }
+
+    fn load_failure(&self, scene: &Handle<WorldAsset>) -> Option<String> {
+        let (load, _, recursive) = self.server.as_ref()?.get_load_states(scene.id())?;
+        match (load, recursive) {
+            (LoadState::Failed(error), _) | (_, RecursiveDependencyLoadState::Failed(error)) => {
+                Some(error.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// The scene's instance stands, it has sheets, and each wears the flow material.
+    fn sheets_bound(&self) -> bool {
+        let mut bound = self
+            .roots
+            .iter()
+            .flat_map(|root| self.children.iter_descendants(root))
+            .filter_map(|entity| self.sheets.get(entity).ok())
+            .peekable();
+        bound.peek().is_some() && bound.all(|sheet| sheet)
+    }
+}
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_flow(app: &mut App) {
         if app.is_plugin_added::<PbrPlugin>() {
@@ -114,7 +185,7 @@ impl AetherfallPlugin {
             Update,
             (
                 request_flow.run_if(flow_wanted),
-                (spawn_flow, bind_flow_sheets, sync_flow_daylight)
+                (spawn_flow, bind_flow_sheets)
                     .chain()
                     .run_if(resource_exists::<CityFlow>),
             )
@@ -147,17 +218,40 @@ fn flow_material() -> FlowMaterial {
         },
         extension: FlowExtension {
             flow: FlowUniform {
-                elapsed_s: 0.0,
-                daylight: 1.0,
                 roughness_clear: ROUGHNESS_CLEAR,
                 roughness_foam: ROUGHNESS_FOAM,
-                metallic: METALLIC,
-                coat: COAT,
                 transmission: TRANSMISSION,
                 normal_strength: NORMAL_STRENGTH,
-                noise: [STREAM, CHOP, LACE, SILK, CURL, BUBBLES],
+                noise: LAYERS,
+                offsets: layer_offsets(Duration::ZERO),
             },
         },
+    }
+}
+
+/// Each layer's downstream offset after `elapsed` of flow, in noise cells, wrapped to the noise
+/// period: the shader's `phase_s * stretch * scale` term, which never grows.
+fn layer_offsets(elapsed: Duration) -> [Vec4; 2] {
+    let seconds = elapsed.as_secs_f64();
+    let [stream, chop, lace, silk, curl, bubbles] =
+        LAYERS.map(|layer| wrapped_offset(layer, seconds));
+    [
+        Vec4::new(stream, chop, lace, silk),
+        Vec4::new(curl, bubbles, 0.0, 0.0),
+    ]
+}
+
+/// `seconds * speed * stretch * scale` cells, wrapped to `[0, NOISE_PERIOD_CELLS)` in double
+/// precision before the shader's single precision sees it.
+fn wrapped_offset(layer: Vec4, seconds: f64) -> f32 {
+    let period = f64::from(NOISE_PERIOD_CELLS);
+    let cells_per_second = f64::from(layer.x) * f64::from(layer.y) * f64::from(layer.z);
+    let wrapped = (seconds * cells_per_second).rem_euclid(period) as f32;
+    // Rounding to single precision can land on the period itself, which is the start again.
+    if wrapped < NOISE_PERIOD_CELLS as f32 {
+        wrapped
+    } else {
+        0.0
     }
 }
 
@@ -222,8 +316,9 @@ fn bind_flow_sheets(
     }
 }
 
-/// The flow time accumulates frame steps as a `Duration`, so a step stays exact after hours.
-/// It holds while Reduce Motion is on and resumes from the held time.
+/// The flow time accumulates frame steps as a `Duration`, so a step stays exact after hours, and
+/// the shader gets it only as wrapped layer offsets. It holds while Reduce Motion is on and
+/// resumes from the held time.
 fn advance_flow_clock(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
@@ -236,23 +331,23 @@ fn advance_flow_clock(
     }
     flow.elapsed += delta;
     if let Some(mut material) = materials.get_mut(&flow.material) {
-        material.extension.flow.elapsed_s = flow.elapsed.as_secs_f64() as f32;
+        material.extension.flow.offsets = layer_offsets(flow.elapsed);
     }
 }
 
-fn sync_flow_daylight(
-    light: Option<Res<TableLight>>,
-    flow: Res<CityFlow>,
-    mut materials: ResMut<Assets<FlowMaterial>>,
-) {
-    let Some(light) = light else { return };
-    let daylight = daylight_fraction(light.daylight_pm);
-    // Read first: `get_mut` alone marks the material changed and prepares it again.
-    let stale = materials
-        .get(&flow.material)
-        .is_some_and(|material| material.extension.flow.daylight != daylight);
-    if stale && let Some(mut material) = materials.get_mut(&flow.material) {
-        material.extension.flow.daylight = daylight;
+#[cfg(test)]
+impl CityFlow {
+    /// The water of a release whose flow scene is `scene`, as `request_flow` would ask for it, for
+    /// the city's warm-up tests.
+    pub(super) fn of_scene(
+        scene: Handle<WorldAsset>,
+        materials: &mut Assets<FlowMaterial>,
+    ) -> Self {
+        Self {
+            scene,
+            material: materials.add(flow_material()),
+            elapsed: Duration::ZERO,
+        }
     }
 }
 
@@ -262,7 +357,6 @@ mod tests {
 
     use bevy::{
         ecs::system::RunSystemOnce,
-        pbr::MATERIAL_BIND_GROUP_INDEX,
         picking::Pickable,
         reflect::{TypeInfo, Typed},
     };
@@ -298,12 +392,18 @@ mod tests {
             .flow
     }
 
-    /// One frame of `delta` for the flow clock, as the Home schedule would run it.
-    fn flow_seconds_after(app: &mut App, delta: Duration) -> f32 {
+    /// One frame of `delta` for the flow clock, as the Home schedule would run it: the layer
+    /// offsets the shader then gets.
+    fn offsets_after(app: &mut App, delta: Duration) -> [Vec4; 2] {
         let world = app.world_mut();
         world.resource_mut::<Time<Virtual>>().advance_by(delta);
         world.run_system_once(advance_flow_clock).unwrap();
-        flow_uniform(world).elapsed_s
+        flow_uniform(world).offsets
+    }
+
+    /// The six layer offsets in the contract's order: stream, chop, lace, silk, curl, bubbles.
+    fn per_layer([first, second]: [Vec4; 2]) -> [f32; 6] {
+        [first.x, first.y, first.z, first.w, second.x, second.y]
     }
 
     #[test]
@@ -352,9 +452,11 @@ mod tests {
     fn flow_time_runs_with_frames_holds_under_reduce_motion_and_resumes_without_a_jump() {
         let mut app = flow_app();
         let frame = Duration::from_millis(50);
-        let seconds = |frames: u32| (frame * frames).as_secs_f64() as f32;
         for frames in 1..=3 {
-            assert_eq!(flow_seconds_after(&mut app, frame), seconds(frames));
+            assert_eq!(
+                offsets_after(&mut app, frame),
+                layer_offsets(frame * frames)
+            );
         }
         for preference in [
             ReduceMotion {
@@ -368,45 +470,39 @@ mod tests {
         ] {
             app.insert_resource(preference);
             for _ in 0..4 {
-                assert_eq!(flow_seconds_after(&mut app, frame), seconds(3));
+                assert_eq!(offsets_after(&mut app, frame), layer_offsets(frame * 3));
             }
         }
         app.insert_resource(ReduceMotion::default());
         assert_eq!(
-            flow_seconds_after(&mut app, frame),
-            seconds(4),
+            offsets_after(&mut app, frame),
+            layer_offsets(frame * 4),
             "the flow resumes from the held time, one frame on"
         );
     }
 
     #[test]
-    fn flow_time_keeps_small_frame_steps_after_long_elapsed_time() {
+    fn each_layer_offset_stays_within_one_period_and_moves_one_frame_on_after_a_million_seconds() {
         let mut app = flow_app();
-        let long_elapsed = Duration::from_secs(1_000_000);
-        let frame = Duration::from_millis(80);
-        flow_seconds_after(&mut app, long_elapsed);
-        for _ in 0..9 {
-            flow_seconds_after(&mut app, frame);
-        }
-        let last = flow_seconds_after(&mut app, frame);
-        assert_eq!(
-            last.to_bits(),
-            ((long_elapsed + 10 * frame).as_secs_f64() as f32).to_bits()
-        );
-    }
-
-    #[test]
-    fn flow_daylight_follows_the_table_light() {
-        let mut app = flow_app();
-        app.update();
-        assert_eq!(flow_uniform(app.world()).daylight, 1.0);
-        for daylight_pm in [150, 500, 1_000] {
-            app.insert_resource(TableLight { daylight_pm });
-            app.update();
-            assert_eq!(
-                flow_uniform(app.world()).daylight,
-                daylight_fraction(daylight_pm)
-            );
+        let period = NOISE_PERIOD_CELLS as f32;
+        let frame = Duration::from_millis(16);
+        let mut before = per_layer(offsets_after(&mut app, Duration::from_secs(1_000_000)));
+        for _ in 0..10 {
+            let after = per_layer(offsets_after(&mut app, frame));
+            for (layer, row) in LAYERS.iter().enumerate() {
+                assert!(
+                    (0.0..period).contains(&after[layer]),
+                    "layer {layer}: {} is outside one period",
+                    after[layer]
+                );
+                let moved = (after[layer] - before[layer]).rem_euclid(period);
+                let expected = frame.as_secs_f32() * row.x * row.y * row.z;
+                assert!(
+                    (moved - expected).abs() < 1e-3,
+                    "layer {layer} moved {moved} cells in a frame, not {expected}"
+                );
+            }
+            before = after;
         }
     }
 
@@ -433,14 +529,12 @@ mod tests {
             (
                 flow.roughness_clear,
                 flow.roughness_foam,
-                flow.metallic,
-                flow.coat,
                 flow.transmission,
                 flow.normal_strength,
             ),
-            (0.112, 0.462, 0.13, 0.22, 0.23, 0.67)
+            (0.112, 0.462, 0.23, 0.67)
         );
-        assert_eq!((flow.elapsed_s, flow.daylight), (0.0, 1.0));
+        assert_eq!(flow.offsets, [Vec4::ZERO; 2], "the flow starts at rest");
         assert_eq!(
             flow.noise,
             [
@@ -464,7 +558,7 @@ mod tests {
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
-    /// The field names of `struct NAME { .. }` in WGSL source, in order.
+    /// The field names of `struct NAME { .. }` in the shader source, in order.
     fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
         let (_, rest) = source
             .split_once(&format!("struct {name} {{"))
@@ -477,8 +571,6 @@ mod tests {
             .collect()
     }
 
-    /// Bevy 0.20 re-exports no WGSL parser (naga sits behind wgpu, which Bevy does not
-    /// re-export), so this holds the declarations the binding depends on instead of compiling.
     #[test]
     fn the_flow_shader_reads_the_uniform_the_material_sends() {
         let source = shader_source();
@@ -486,19 +578,230 @@ mod tests {
             panic!("FlowUniform is a struct");
         };
         assert_eq!(wgsl_fields(&source, "FlowUniform"), uniform.field_names());
-        assert!(source.contains(&format!(
-            "@group({MATERIAL_BIND_GROUP_INDEX}) @binding(100) var<uniform> flow: FlowUniform;"
-        )));
-        // Bevy's mesh vertex stage writes these locations (bevy_pbr forward_io VertexOutput).
-        for input in [
-            "@location(0) world_position: vec4<f32>",
-            "@location(1) world_normal: vec3<f32>",
-            "@location(2) uv: vec2<f32>",
-            "@location(5) color: vec4<f32>",
-        ] {
-            assert!(source.contains(input), "{input}");
+        assert!(source.contains(
+            "@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> flow: FlowUniform;"
+        ));
+        assert!(
+            source.contains(&format!("const NOISE_PERIOD: i32 = {NOISE_PERIOD_CELLS};")),
+            "the shader's noise repeats where the game wraps the layer offsets"
+        );
+    }
+
+    /// The flow shader compiled offline the way Bevy's shader cache compiles a `.wesl` asset:
+    /// WESL imports and conditional translation, the pipeline's shader defs as feature flags and
+    /// a virtual `constants` module, then validated by naga. A copy of gt_terrain's
+    /// `tests/ground_shader.rs` (the template has no shared harness). It proves that the shader
+    /// builds against Bevy's own modules, not that it looks right or that the GPU accepts it.
+    mod shader_check {
+        use std::{borrow::Cow, env, fs, path::PathBuf};
+
+        use wesl::{
+            CompileOptions, Resolver,
+            error::ResolveError,
+            syntax::{ModulePath, PathOrigin},
+        };
+
+        use super::{super::SHADER_PATH, shader_source};
+
+        /// The Bevy whose shaders are imported: the workspace's, as
+        /// `the_imported_bevy_is_the_locked_one` holds it to be.
+        const BEVY: &str = "0.20.1";
+
+        /// The shader defs of Bevy's forward main pass for a flow sheet: positions, normals, UVs
+        /// and COLOR_0 without tangents, a perspective camera and the material's clear coat.
+        const SHEET_PASS: &[&str] = &[
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS",
+            "VERTEX_UVS_A",
+            "VERTEX_COLORS",
+            "VERTEX_OUTPUT_INSTANCE_INDEX",
+            "VIEW_PROJECTION_PERSPECTIVE",
+            "SHADOW_FILTER_METHOD_GAUSSIAN",
+            "STANDARD_MATERIAL_CLEARCOAT",
+        ];
+
+        /// A camera without HDR, which tonemaps in the shader.
+        const PLAIN_VIEW: &[&str] = &["TONEMAP_IN_SHADER"];
+
+        /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
+        /// prepasses for the SSAO without MSAA, the generated environment light and the fog.
+        const CITY_LOOK: &[&str] = &[
+            "DEPTH_PREPASS",
+            "NORMAL_PREPASS",
+            "LOAD_PREPASS_NORMALS",
+            "SCREEN_SPACE_AMBIENT_OCCLUSION",
+            "ENVIRONMENT_MAP",
+            "MULTIPLE_LIGHT_PROBES_IN_ARRAY",
+            "DISTANCE_FOG",
+        ];
+
+        /// The shader defs that have a value, as gt_terrain sets them.
+        const VALUES: &[(&str, u32)] = &[
+            ("MATERIAL_BIND_GROUP", 3),
+            ("VIEW_BIND_GROUP", 0),
+            ("MAX_DIRECTIONAL_LIGHTS", 10),
+            ("MAX_CASCADES_PER_LIGHT", 4),
+            ("MAX_RECT_LIGHTS", 4),
+            ("PER_OBJECT_BUFFER_BATCH_SIZE", 64),
+            ("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18),
+            ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
+        ];
+
+        /// Finds the flow shader, Bevy's modules and the `constants` module.
+        struct Modules<'a> {
+            root: ModulePath,
+            shader: &'a str,
+            constants: String,
         }
-        assert!(source.contains("@fragment\nfn fragment("));
+
+        impl Resolver for Modules<'_> {
+            /// Bevy's rule: the package `bevy_pbr/bevy_render` is `bevy_render`.
+            fn canonical_path(&self, path: &ModulePath) -> ModulePath {
+                match &path.origin {
+                    PathOrigin::Package(name) if name.contains('/') => ModulePath {
+                        origin: PathOrigin::Package(name.rsplit('/').next().unwrap_or(name).into()),
+                        components: path.components.clone(),
+                    },
+                    _ => path.clone(),
+                }
+            }
+
+            fn resolve_source(&self, path: &ModulePath) -> Result<Cow<'_, str>, ResolveError> {
+                let path = &self.canonical_path(path);
+                let missing = |why: String| ResolveError::ModuleNotFound(path.clone(), why);
+                if *path == self.root {
+                    return Ok(Cow::Borrowed(self.shader));
+                }
+                let PathOrigin::Package(package) = &path.origin else {
+                    return Err(missing("not the flow shader nor a package".into()));
+                };
+                if package == "constants" {
+                    return Ok(Cow::Borrowed(&self.constants));
+                }
+                // `bevy_pbr::render::forward_io` is `src/render/forward_io.wesl`.
+                let mut file = registry_source(package).map_err(missing)?;
+                file.extend(&path.components);
+                file.set_extension("wesl");
+                fs::read_to_string(&file)
+                    .map(Cow::Owned)
+                    .map_err(|error| missing(format!("{}: {error}", file.display())))
+            }
+        }
+
+        /// The `src` folder of a Bevy crate in the cargo registry.
+        fn registry_source(package: &str) -> Result<PathBuf, String> {
+            let cargo_home = env::var_os("CARGO_HOME")
+                .map(PathBuf::from)
+                .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+                .ok_or("no cargo home")?;
+            let registries = cargo_home.join("registry/src");
+            fs::read_dir(&registries)
+                .map_err(|error| format!("{}: {error}", registries.display()))?
+                .flatten()
+                .map(|registry| registry.path().join(format!("{package}-{BEVY}/src")))
+                .find(|source| source.is_dir())
+                .ok_or_else(|| format!("{package} {BEVY} is not in {}", registries.display()))
+        }
+
+        /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.
+        fn asset_module() -> ModulePath {
+            let (stem, _) = SHADER_PATH.rsplit_once('.').expect("an extension");
+            ModulePath {
+                origin: PathOrigin::Absolute,
+                components: stem.split('/').map(str::to_owned).collect(),
+            }
+        }
+
+        /// Compiles `shader` for the sheet pass under `view`, validates it and returns the WGSL.
+        fn check(shader: &str, view: &[&str]) -> Result<String, String> {
+            let mut options = CompileOptions {
+                imports: true,
+                condcomp: true,
+                visibility: false,
+                ..Default::default()
+            };
+            let names = VALUES.iter().map(|(name, _)| name);
+            for flag in SHEET_PASS.iter().chain(view).chain(names) {
+                options.features.flags.insert((*flag).into(), true.into());
+            }
+            let modules = Modules {
+                root: asset_module(),
+                shader,
+                constants: VALUES
+                    .iter()
+                    .map(|(name, value)| format!("const {name} = {value};\n"))
+                    .collect(),
+            };
+
+            let wgsl = wesl::compile(&modules.root, &options, &modules)
+                .map_err(|error| format!("WESL: {}", error.diagnostic().render_plain()))?
+                .to_string();
+            let module = naga::front::wgsl::parse_str(&wgsl)
+                .map_err(|error| format!("WGSL: {}", error.emit_to_string(&wgsl)))?;
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
+            Ok(wgsl)
+        }
+
+        /// The compiled shader lights the water with Bevy's PBR functions. Unused declarations
+        /// are stripped, so a function that is in the output is called.
+        fn assert_on_the_lighting_path(view: &[&str]) {
+            let wgsl = check(&shader_source(), view).unwrap_or_else(|error| panic!("{error}"));
+            for function in ["apply_pbr_lighting", "main_pass_post_lighting_processing"] {
+                assert!(wgsl.contains(function), "the water skips {function}");
+            }
+        }
+
+        /// The registry keeps old versions, so after an upgrade a stale [`BEVY`] would go on
+        /// checking the shader against the old modules.
+        #[test]
+        fn the_imported_bevy_is_the_locked_one() {
+            let lock = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+            let lock = fs::read_to_string(lock).expect("the workspace's Cargo.lock");
+            let mut lines = lock.lines();
+            let mut locked = Vec::new();
+            while let Some(line) = lines.next() {
+                if line == r#"name = "bevy_pbr""# {
+                    locked.extend(lines.next());
+                }
+            }
+            assert_eq!(locked, [format!(r#"version = "{BEVY}""#)]);
+        }
+
+        #[test]
+        fn the_flow_shader_is_a_wesl_asset() {
+            assert!(
+                SHADER_PATH.ends_with(".wesl"),
+                "Bevy resolves imports only in a .wesl shader"
+            );
+        }
+
+        #[test]
+        fn the_flow_shader_compiles_on_the_lighting_path_for_a_plain_camera() {
+            assert_on_the_lighting_path(PLAIN_VIEW);
+        }
+
+        #[test]
+        fn the_flow_shader_compiles_on_the_lighting_path_under_the_city_look() {
+            assert_on_the_lighting_path(CITY_LOOK);
+        }
+
+        #[test]
+        fn a_broken_flow_shader_fails_the_check() {
+            let shader = shader_source();
+            // The import and its use, so that the module asks for something Bevy lacks.
+            let broken = shader.replace("apply_pbr_lighting", "apply_no_lighting");
+            assert_ne!(broken, shader, "the import to rename is gone");
+
+            let error = check(&broken, CITY_LOOK).expect_err("a renamed import");
+
+            assert!(error.contains("apply_no_lighting"), "{error}");
+        }
     }
 
     /// The private RC-09 v2 water, as the staged release holds it.
