@@ -70,7 +70,7 @@ class WalkFlagsTests(unittest.TestCase):
         city = (TOOLS.parent / "crates/aetherfall/src/home/art/city.rs").read_text()
         folder = re.search(r'^\s*folder_in_data: "([^"]+)",', city, re.MULTILINE)
         self.assertIsNotNone(folder, "city.rs INSTALLED names no folder_in_data")
-        self.assertIn(f'walk_installed_city="$HOME/.local/share/aetherfall/{folder[1]}"',
+        self.assertIn(f'walk_installed_city="$walk_city_home/.local/share/aetherfall/{folder[1]}"',
                       FLAGS.read_text())
 
     def test_no_walk_names_a_machine_path_or_the_retired_city_folder(self):
