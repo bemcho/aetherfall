@@ -58,7 +58,7 @@ class Faces(unittest.TestCase):
     def test_geometry_reads_the_works_and_landing_where_this_release_has_them(self):
         island = marked(range(500))
         quay = np.full((12, 3, 3), 2.2008)
-        files = dict(base=Path("/city"), faces={"detail": s.Faces(range(20, 120), 1, 7)})
+        files = dict(city_path=Path("/city"), faces={"detail": s.Faces(range(20, 120), 2, 7)})
         files["resolver"] = s.dump(dict(modules={"m.glb": "m.glb"}))
         files["placement.json"] = s.dump(dict(parts=[dict(detail=dict(file="../m.glb",
                                                                       sha256=""))]))
