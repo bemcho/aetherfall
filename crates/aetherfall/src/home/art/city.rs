@@ -40,6 +40,29 @@ use crate::{
     scene::{Cover, HomeCover},
 };
 
+/// Art and layout may live in separate folders, but must match one release.
+pub(in crate::home) struct CityRelease<'a> {
+    art: ArtPins<'a>,
+    pub(in crate::home) table_pin: &'a str,
+    pub(in crate::home) heights_pin: &'a str,
+}
+
+struct ArtPins<'a> {
+    register: &'static str,
+    placement_pin: &'a str,
+    register_pin: &'a str,
+}
+
+pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
+    art: ArtPins {
+        register: "release-51e4bd78/parts.json",
+        placement_pin: "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
+        register_pin: "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
+    },
+    table_pin: "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
+    heights_pin: "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+};
+
 /// The asset source the city's files load from.
 const SOURCE: &str = "city";
 /// The log line a walk waits for.

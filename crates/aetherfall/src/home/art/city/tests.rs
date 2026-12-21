@@ -31,6 +31,93 @@ const ROOT_HEIGHT_M: f32 = 1_600.0;
 const PLENTY: u64 = 1 << 30;
 
 #[test]
+fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{fs, io, path};
+
+    let scratch = Scratch::new("city-split-release");
+    let root = path::absolute(&scratch.0).unwrap();
+    let art_a = root.join("art-a");
+    let art_b = root.join("art-b");
+    let layout_a = root.join("layout-a");
+    let layout_b = root.join("layout-b");
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let payload = b"synthetic tower";
+    let register = json!({"parts": [{"id": "tower", "detail": {
+        "file": "tower.glb", "bytes": payload.len(), "sha256": digest(payload)
+    }}]})
+    .to_string();
+    let placement = |x: i32| {
+        json!({"parts": [{
+            "id": "tower", "detail": {"file": "tower.glb"},
+            "translation": [x, 0, 0], "bounds": {"min": [x, 0, 0], "max": [x + 1, 1, 1]}
+        }]})
+        .to_string()
+    };
+    let placed_a = placement(1);
+    let placed_b = placement(2);
+    let table = b"(revision: 1)";
+    let heights = [1, 0];
+    let release = CityRelease {
+        art: ArtPins {
+            register: "synthetic/parts.json",
+            placement_pin: &digest(placed_a.as_bytes()),
+            register_pin: &digest(register.as_bytes()),
+        },
+        table_pin: &digest(table),
+        heights_pin: &digest(&heights),
+    };
+    for (folder, placed) in [(&art_a, placed_a), (&art_b, placed_b)] {
+        fs::create_dir_all(folder.join("threshold")).unwrap();
+        fs::create_dir_all(folder.join("synthetic")).unwrap();
+        fs::write(folder.join(files::fixtures::placement_file()), placed).unwrap();
+        fs::write(folder.join(release.art.register), &register).unwrap();
+        fs::write(folder.join("threshold/tower.glb"), payload).unwrap();
+    }
+    for (folder, grid) in [(&layout_a, heights), (&layout_b, [2, 0])] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("table_city.ron"), table).unwrap();
+        fs::write(folder.join("heights.bin"), grid).unwrap();
+    }
+
+    // Only the pinned bytes are under test here, before layout parsing or streaming.
+    let check = |art: &path::Path, layout: &path::Path| {
+        (
+            files::check_release(art, &release.art),
+            release.read_layout(layout),
+        )
+    };
+    let (parts, pair) = check(&art_a, &layout_a);
+    let parts = parts.unwrap();
+    assert_eq!(parts[0].translation, Vec3::X);
+    let pair = pair.unwrap();
+    assert_eq!(pair, (table.to_vec(), heights.to_vec()));
+
+    let (art, layout) = check(&art_a, &layout_b);
+    assert_eq!(art.unwrap(), parts);
+    let error = layout.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{}: SHA-256 mismatch",
+            layout_b.join("heights.bin").display()
+        )
+    );
+
+    let (art, layout) = check(&art_b, &layout_a);
+    assert_eq!(layout.unwrap(), pair);
+    assert_eq!(
+        art,
+        Err(CityProblem::ChangedFile {
+            path: files::fixtures::placement_file().into(),
+            what: "release pin",
+        })
+    );
+}
+
+#[test]
 #[ignore = "requires --skip city-dir=<private step 6b folder> and installed city art"]
 fn private_city_step7a() {
     let layout = std::env::args()
