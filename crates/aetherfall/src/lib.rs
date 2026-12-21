@@ -10,6 +10,7 @@ mod frame_rate;
 pub mod home;
 mod hud;
 mod input;
+mod label_fan;
 pub mod mock_ui;
 mod pause;
 mod pick;
