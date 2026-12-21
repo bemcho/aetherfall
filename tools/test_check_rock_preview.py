@@ -8,7 +8,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 from check_rock_preview import (
-    MIN_BRASS_GAIN, PAUSE_RESUME_FACE, SIZE, SKY, brass_pixels, check_walk,
+    MIN_BRASS_GAIN, PAUSE_RESUME_FACE, SIZE, SKY, brass_pixels, changed_percent, check_walk, percent_text,
 )
 
 
@@ -420,6 +420,87 @@ class RockPreviewPixelTests(unittest.TestCase):
         Image.new("RGB", (1280, 719)).save(shot_path(self.frames, "home-overview"))
         with self.assertRaisesRegex(ValueError, r"rock-preview-home-overview\.png: expected 1280x720 PNG, got 1280x719"):
             check_walk(self.frames)
+
+    def write_burst(self, shot, *frames):
+        names = (shot, f"{shot}-settle-1", f"{shot}-settle-2")
+        for name, frame in zip(names, frames, strict=True):
+            frame.save(shot_path(self.frames, name))
+
+    def moving_return(self, shot, offset):
+        # Island pixels that shadows and lighting still move, like the flaky Home return.
+        with Image.open(shot_path(self.valid, shot)) as frame:
+            moving = frame.copy()
+        ImageDraw.Draw(moving).rectangle((400 + offset, 150, 700 + offset, 300), fill=(240, 240, 240))
+        return moving
+
+    def test_a_burst_settles_on_the_first_frame_equal_to_its_successor(self):
+        with Image.open(shot_path(self.valid, "home-return-2")) as settled:
+            settled = settled.copy()
+        self.write_burst("home-return-2", self.moving_return("home-return-2", 0), settled, settled.copy())
+        report = "\n".join(check_walk(self.frames))
+        self.assertIn("F9 restores Home 2 (home-start -> home-return-2): ", report)
+
+    def test_a_burst_that_is_settled_from_the_start_passes(self):
+        with Image.open(shot_path(self.valid, "home-return-1")) as settled:
+            settled = settled.copy()
+        self.write_burst("home-return-1", settled, settled.copy(), self.moving_return("home-return-1", 0))
+        check_walk(self.frames)
+
+    def test_a_burst_picks_a_moving_frame_only_when_it_repeats(self):
+        # The unsettled first frame would fail the restoration limit, and so would a
+        # settled but wrong frame: the pick is judged, not skipped.
+        moving = self.moving_return("home-return-2", 0)
+        self.write_burst("home-return-2", moving, moving.copy(), moving.copy())
+        with self.assertRaisesRegex(ValueError, "F9 restores Home 2"):
+            check_walk(self.frames)
+
+    def test_a_burst_that_never_settles_fails_naming_the_smallest_difference(self):
+        frames = [self.moving_return("home-return-2", offset) for offset in (0, 6, 12)]
+        self.write_burst("home-return-2", *frames)
+        with self.assertRaisesRegex(
+            ValueError, r"^home-return-2 never settled: consecutive frames differ by \d+\.\d+% at least$",
+        ):
+            check_walk(self.frames)
+
+    def test_an_unsettled_burst_reports_the_smaller_consecutive_difference(self):
+        first, second, third = (self.moving_return("home-return-2", offset) for offset in (0, 6, 60))
+        self.write_burst("home-return-2", first, second, third)
+        with self.assertRaises(ValueError) as caught:
+            check_walk(self.frames)
+        reported = float(str(caught.exception).rsplit("by ", 1)[1].split("%")[0])
+        self.assertAlmostEqual(
+            min(changed_percent(first, second), changed_percent(second, third)), reported, places=2,
+        )
+
+    def test_a_partial_burst_is_incomplete_evidence(self):
+        with Image.open(shot_path(self.valid, "home-return-2")) as settled:
+            settled.save(shot_path(self.frames, "home-return-2-settle-1"))
+        with self.assertRaisesRegex(ValueError, r"rock-preview-home-return-2-settle-2\.png: cannot decode PNG"):
+            check_walk(self.frames)
+
+    def test_a_walk_without_bursts_is_read_the_old_way(self):
+        self.assertFalse(list(self.frames.glob("*settle*")))
+        self.assertIn("F9 restores Home 2", "\n".join(check_walk(self.frames)))
+        shutil.copyfile(shot_path(self.valid, "home-light-night"), shot_path(self.frames, "home-return-2"))
+        with self.assertRaisesRegex(ValueError, "F9 restores Home 2"):
+            check_walk(self.frames)
+
+    def test_a_tiny_change_against_the_zero_limit_fails_and_prints_a_nonzero_value(self):
+        with Image.open(shot_path(self.frames, "home-pause-later")) as frame:
+            frame.putpixel((5, 5), (255, 255, 255))
+            frame.save(shot_path(self.frames, "home-pause-later"))
+        with self.assertRaises(ValueError) as caught:
+            check_walk(self.frames)
+        message = str(caught.exception)
+        self.assertIn("Pause stays stable (home-pause -> home-pause-later): 0.000109% changed", message)
+        self.assertNotIn(" 0.00% changed", message)
+        self.assertIn("expected 0% to 0%", message)
+
+    def test_percentages_stay_short_unless_they_would_round_to_zero(self):
+        self.assertEqual("0.00%", percent_text(0))
+        self.assertEqual("8.42%", percent_text(8.4213))
+        self.assertEqual("0.01%", percent_text(0.01))
+        self.assertEqual("0.004000%", percent_text(0.004))
 
 
 if __name__ == "__main__":

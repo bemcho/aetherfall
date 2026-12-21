@@ -43,18 +43,17 @@ PREVIEW_MESSAGES = (
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
 REWARM = "New Rock City shown: 190 parts"
-# The game logs Home ready as the picture is held, re-warms the city under a
-# new cover, then logs Home ready again when the cover clears.
+# A return re-warms the city under a cover and logs Home ready once, when
+# the cover clears.
 HOME_RETURN_WAITS = [
-    r"waitlog:Home\sready:30",
     r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30",
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (
     "Agent playtest quit shortcut: F12", REWARM, "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
     "Home light dawn", "Home light night",
-    "Game ready", FIRST_SHOWN, BOX_SELECTED, "Home ready", REWARM, "Home ready",
-    RETURN_SHOWN, "Game ready", "Home ready", REWARM, "Home ready",
+    "Game ready", FIRST_SHOWN, BOX_SELECTED, REWARM, "Home ready",
+    RETURN_SHOWN, "Game ready", REWARM, "Home ready",
     "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
@@ -63,6 +62,14 @@ SHOTS = (
     BATTLE_SELECTED, "home-return-1", "battle-2", "home-return-2", "bench-return",
     "vista-start", "vista-wide", "vista-low", "vista-orbit",
 )
+# Shots the walk takes as a burst: the shot and two captures half a second apart.
+BURST_SHOTS = (
+    "home-start", "home-start-later", "home-pause", "home-pause-later", "home-resumed",
+    "home-light-original", "home-light-night", NIGHT_BEFORE_BATTLE, "sky-off", "sky-on",
+    "bench-open", "bench-progress", "home-closed", "home-return-1", "home-return-2",
+    "bench-return", "vista-start",
+)
+SETTLE_SHOTS = tuple(f"{shot}-settle-{number}" for shot in BURST_SHOTS for number in (1, 2))
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
 )
@@ -110,7 +117,9 @@ STUB = r"""
                 if name == fixture["empty"]:
                     path.write_bytes(b"")
                 else:
-                    source = fixture["copies"].get(name, name)
+                    # A settle capture shows what its burst's first shot shows.
+                    base = re.sub(r"-settle-[0-9]+$", "", name)
+                    source = fixture["copies"].get(name, fixture["copies"].get(base, base))
                     shutil.copyfile(Path(fixture["frames"]) / f"{tag}-{source}.png", path)
 """
 
@@ -138,6 +147,13 @@ class RockPreviewWalkTests(unittest.TestCase):
                 frame.save(path)
         for shot in WARMUP_SHOTS:
             shutil.copyfile(startup_path, cls.frames / f"rock-preview-{shot}.png")
+        for settle in SETTLE_SHOTS:
+            base = settle.rsplit("-settle-", 1)[0]
+            shutil.copyfile(cls.frames / f"rock-preview-{base}.png", cls.frames / f"rock-preview-{settle}.png")
+        # Island pixels still moving: shadows and lighting of a Home that has just returned.
+        with Image.open(cls.frames / "rock-preview-home-return-2.png") as moving:
+            ImageDraw.Draw(moving).rectangle((400, 150, 700, 300), fill=(240, 240, 240))
+            moving.save(cls.frames / "rock-preview-return-still-moving.png")
         (cls.frames / "rock-preview-truncated.png").write_bytes(startup_path.read_bytes()[:-32])
         Image.new("RGB", (1280, 719)).save(cls.frames / "rock-preview-wrong-size.png")
         Image.new("RGB", (1280, 720)).save(cls.frames / "rock-preview-wrong-format.png", "JPEG")
@@ -237,14 +253,22 @@ class RockPreviewWalkTests(unittest.TestCase):
             pattern = message.replace(" ", r"\s")
             return ["key:F4:0.2", rf"waitlog:^\S+\s+INFO\s+\S+:\s{pattern}$:30"]
 
+        def burst(shot):
+            return [
+                f"shot:{shot}", "sleep:0.5", f"shot:{shot}-settle-1", "sleep:0.5", f"shot:{shot}-settle-2",
+            ]
+
+        def take(shot):
+            return burst(shot) if shot in BURST_SHOTS else [f"shot:{shot}"]
+
         expected = [
             r"waitlog:Home\sready:30", "sleep:1", "shot:home-warmup-early",
-            "sleep:2", "shot:home-warmup-later", "sleep:2", "shot:home-start", "sleep:2", "shot:home-start-later",
-            "key:Escape:0.2", "sleep:1", "shot:home-pause", "sleep:2", "shot:home-pause-later",
-            "key:Escape:0.2", "sleep:1", "shot:home-resumed",
+            "sleep:2", "shot:home-warmup-later", "sleep:2", *take("home-start"), "sleep:2", *take("home-start-later"),
+            "key:Escape:0.2", "sleep:1", *take("home-pause"), "sleep:2", *take("home-pause-later"),
+            "key:Escape:0.2", "sleep:1", *take("home-resumed"),
         ]
         for message, shot in zip(LIGHT_MESSAGES, LIGHT_SHOTS, strict=True):
-            expected += [*light_step(message), "sleep:1", f"shot:{shot}"]
+            expected += [*light_step(message), "sleep:1", *take(shot)]
         for key, message, shot in zip(
             ("F6", "F6", "F7", "F7", "F8", "F5", "F8"), PREVIEW_MESSAGES,
             ("sky-off", "sky-on", "home-overview", None, "bench-open", "bench-progress", "home-closed"),
@@ -253,28 +277,28 @@ class RockPreviewWalkTests(unittest.TestCase):
             pattern = message.replace(" ", r"\s")
             expected += [f"key:{key}:0.2", rf"waitlog:(?:^|:\s){pattern}$:30"]
             if shot:
-                expected += ["sleep:1", f"shot:{shot}"]
+                expected += ["sleep:1", *take(shot)]
         expected += [
             *light_step("Home light dawn"), *light_step("Home light night"),
-            "sleep:1", f"shot:{NIGHT_BEFORE_BATTLE}",
+            "sleep:1", *take(NIGHT_BEFORE_BATTLE),
             "key:F9:0.2", r"waitlog:Game\sready:30", "resize:roadside:1280:720",
             r"waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30", "sleep:1", "shot:battle-1",
             "at:60:80", "sleep:0.2", "drag:1:1160:600:0.6",
             r"waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected\s4\ssquads$:15", "sleep:0.5", f"shot:{BATTLE_SELECTED}",
-            "key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1", "shot:home-return-1",
+            "key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1", *take("home-return-1"),
             "key:F9:0.2", *([r"waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30"] * 2),
             "sleep:1", "shot:battle-2",
-            "key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1", "shot:home-return-2",
-            "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sopened$:30", "sleep:1", "shot:bench-return",
+            "key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1", *take("home-return-2"),
+            "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sopened$:30", "sleep:1", *take("bench-return"),
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sclosed$:30",
-            "at:640:360", "sleep:0.5", "shot:vista-start", "scroll:-56", "sleep:1", "shot:vista-wide",
+            "at:640:360", "sleep:0.5", *take("vista-start"), "scroll:-56", "sleep:1", "shot:vista-wide",
             "drag:3:0:-225:0.8", "sleep:0.6", "shot:vista-low",
             "at:640:360", "drag:3:280:0:0.8", "sleep:0.6", "shot:vista-orbit",
             "key:Escape:0.2", "sleep:0.5", "key:Up:0.2", "sleep:0.3", "key:Return:0.2", "sleep:0.5", "key:Right:0.2", "sleep:0.3", "key:Return:0.2",
         ]
         self.assertEqual(expected, steps.split())
         self.assertEqual(
-            {"game.log", "font-audit.txt", *(f"rock-preview-{name}.png" for name in SHOTS)},
+            {"game.log", "font-audit.txt", *(f"rock-preview-{name}.png" for name in (*SHOTS, *SETTLE_SHOTS))},
             evidence.keys(),
         )
         self.assertTrue(all(size > 0 for size in evidence.values()))
@@ -419,7 +443,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             with self.subTest(shot=shot):
                 end = steps.index(f"shot:{shot}")
                 self.assertEqual(
-                    ["key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1"], steps[end - 5:end],
+                    ["key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1"], steps[end - 4:end],
                 )
         self.assertLess(steps.index("shot:home-return-2"), steps.index("key:F8:0.2", steps.index("shot:home-return-2")))
 
@@ -440,15 +464,15 @@ class RockPreviewWalkTests(unittest.TestCase):
                     "startup shows the city once; each return shows it again",
                 )
 
-    def test_a_return_without_the_rewarm_fails(self):
+    def test_a_return_without_the_rewarm_or_its_ready_fails(self):
         rewarms = [i for i, line in enumerate(MARKERS) if line == REWARM]
         startup, first_return, second_return = rewarms
         cases = {
-            "doubled ready without rewarm, first return": (first_return,),
-            "doubled ready without rewarm, second return": (second_return,),
-            "single ready without rewarm, first return": (first_return, first_return + 1),
-            "single ready without rewarm, second return": (second_return, second_return + 1),
+            "ready without rewarm, first return": (first_return,),
+            "ready without rewarm, second return": (second_return,),
             "no rewarm on either return": (first_return, second_return),
+            "rewarm without ready, first return": (first_return + 1,),
+            "rewarm without ready, second return": (second_return + 1,),
         }
         for name, dropped in cases.items():
             with self.subTest(name=name):
@@ -466,7 +490,18 @@ class RockPreviewWalkTests(unittest.TestCase):
         startup, first_return, second_return = [i for i, line in enumerate(MARKERS) if line == REWARM]
         cases = {
             "no startup rewarm": (*MARKERS[:startup], *MARKERS[startup + 1:]),
-            "third ready on the first return": (*MARKERS[:first_return + 2], "Home ready", *MARKERS[first_return + 2:]),
+            "doubled ready after the rewarm, first return": (
+                *MARKERS[:first_return + 2], "Home ready", *MARKERS[first_return + 2:],
+            ),
+            "doubled ready after the rewarm, second return": (
+                *MARKERS[:second_return + 2], "Home ready", *MARKERS[second_return + 2:],
+            ),
+            "ready before the rewarm, first return": (
+                *MARKERS[:first_return], "Home ready", *MARKERS[first_return:],
+            ),
+            "ready before the rewarm, second return": (
+                *MARKERS[:second_return], "Home ready", *MARKERS[second_return:],
+            ),
             "second rewarm on the second return": (
                 *MARKERS[:second_return + 1], REWARM, *MARKERS[second_return + 1:],
             ),
@@ -594,7 +629,7 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertIn(line, result.stderr)
 
     def test_rejects_missing_and_empty_shots(self):
-        for shot in SHOTS:
+        for shot in (*SHOTS, *SETTLE_SHOTS):
             for mode in ("missing", "empty"):
                 with self.subTest(shot=shot, mode=mode):
                     result, _, _ = self.run_walk(**{mode: shot})
@@ -606,6 +641,7 @@ class RockPreviewWalkTests(unittest.TestCase):
         for shot in (
             *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off", BATTLE_SELECTED, "bench-return",
             "vista-start", "vista-wide", "vista-low", "vista-orbit",
+            "home-return-2-settle-1", "home-return-2-settle-2",
         ):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(missing=shot, stale=shot)
@@ -631,6 +667,23 @@ class RockPreviewWalkTests(unittest.TestCase):
                     result, _, _ = self.run_walk(copies={shot: source})
                     self.assertEqual(1, result.returncode, result.stderr)
                     self.assertIn(f"rock-preview-{shot}.png: {diagnostic}", result.stderr)
+
+    def test_a_return_that_settles_in_its_burst_passes_on_the_settled_frame(self):
+        result, _, _ = self.run_walk(copies={
+            "home-return-2": "return-still-moving", "home-return-2-settle-1": "home-return-2",
+            "home-return-2-settle-2": "home-return-2",
+        })
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Rock City pixels: F9 restores Home 2 (home-start -> home-return-2)", result.stdout)
+
+    def test_a_return_that_never_settles_fails_naming_the_burst(self):
+        result, _, _ = self.run_walk(copies={
+            "home-return-2": "return-still-moving", "home-return-2-settle-1": "home-return-2",
+            "home-return-2-settle-2": "return-still-moving",
+        })
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("home-return-2 never settled: consecutive frames differ by", result.stderr)
+        self.assertNotIn("exited cleanly", result.stdout)
 
     def test_propagates_walker_failure_and_retains_log(self):
         result, _, evidence = self.run_walk(status=37)

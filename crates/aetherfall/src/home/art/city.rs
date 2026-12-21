@@ -450,7 +450,7 @@ pub(in crate::home) fn add(app: &mut App) {
     )
     .add_systems(Startup, warm_up_camera)
     .add_systems(OnExit(AppState::Home), hide_root)
-    .add_systems(OnEnter(AppState::Home), warm_on_return)
+    .add_systems(OnEnter(AppState::Home), warm_on_return.before(HomeCover))
     .add_systems(
         Update,
         begin_checking
