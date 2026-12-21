@@ -4,7 +4,9 @@
 //! Each module is kept, omitted, or replaced by a file of the gardens release. A subtraction was
 //! fitted to one version of its module, so a loaded module whose SHA-256 differs refuses the whole
 //! plan. The flowers stay: a module with a cover in `flowering.json` is never omitted, and when the
-//! release replaces it the plan carries those covers, which the replacement must keep.
+//! release replaces it the plan carries those covers, which the replacement must keep. A cover of a
+//! module the city does not have (a misspelt name) refuses the plan too, or its flowers would be
+//! lost without a word. The release check cannot do this: it does not know the city.
 
 use std::collections::BTreeMap;
 
@@ -99,6 +101,8 @@ pub(super) enum PlanError {
     },
     /// The release subtracts a module the city does not have.
     UnknownModule(String),
+    /// `flowering.json` keeps a cover of a module the city does not have.
+    UnknownFlowering(String),
 }
 
 /// The action for every module in `modules`: keep, unless one of `subtractions` (one tier's)
@@ -108,6 +112,7 @@ pub(super) fn plan_subtractions(
     flowering: &[FloweringCover],
     modules: &[CityModule<'_>],
 ) -> Result<BTreeMap<String, ModuleAction>, PlanError> {
+    check_flowering_modules(flowering, modules)?;
     let mut plan: BTreeMap<String, ModuleAction> = modules
         .iter()
         .map(|module| (module.name.to_owned(), ModuleAction::Keep))
@@ -118,6 +123,19 @@ pub(super) fn plan_subtractions(
         plan.insert(module.name.to_owned(), action(subtraction, covers));
     }
     Ok(plan)
+}
+
+fn check_flowering_modules(
+    flowering: &[FloweringCover],
+    modules: &[CityModule<'_>],
+) -> Result<(), PlanError> {
+    let unknown = flowering
+        .iter()
+        .find(|cover| modules.iter().all(|module| module.name != cover.module));
+    match unknown {
+        Some(cover) => Err(PlanError::UnknownFlowering(cover.module.clone())),
+        None => Ok(()),
+    }
 }
 
 /// The loaded module `subtraction` names, if it is the version the subtraction was fitted to.
@@ -258,6 +276,15 @@ mod tests {
         assert_eq!(
             plan_subtractions(&release(), &[], &without_infill),
             Err(PlanError::UnknownModule("infill".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_flowering_module_the_city_lacks_refuses_the_plan() {
+        let misspelt = [cover("plantng", "Houses | Wisteria")];
+        assert_eq!(
+            plan_subtractions(&release(), &misspelt, &city()),
+            Err(PlanError::UnknownFlowering("plantng".to_owned()))
         );
     }
 

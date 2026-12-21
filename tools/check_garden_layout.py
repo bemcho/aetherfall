@@ -7,7 +7,8 @@ This tool lets 3d_assets prove a release before it ships: it prints one summary 
 or prints every problem it found and exits 1. The game reads the folder again
 (crates/aetherfall/src/home/art/gardens/layout.rs). The tool is stricter on purpose: it also
 refuses what the game never looks at, such as an unlisted file, the inside of a species GLB, a GLB
-of no species, an inspection assembly, an omit that names a replacement or an extra tier.
+of no species, an inspection assembly, an omit that names a replacement, an extra tier or a
+flowering module that nothing names.
 
 SCHEMA
 ------
@@ -65,7 +66,9 @@ city root. Tiers are `detail` and `distance`.
 `flowering.json`
     {"keep": [{"module": "infill", "cover": "east gallery hanging flowers"}]}
     Covers that must stay. A module with a listed cover is never omitted; when the release
-    replaces it, the replacement must keep the cover.
+    replaces it, the replacement must keep the cover. Each `module` is one that
+    `subtractions.json` names, or one of the city the folder lies in
+    (`<city dir>/threshold/placement.json`): a misspelt name would protect nothing.
 
 The study's all-near inspection assemblies (`gardens-detail.glb`, `gardens-distance.glb`) are
 never part of a release.
@@ -76,6 +79,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import struct
 import sys
@@ -86,6 +90,7 @@ SUMS = "SHA256SUMS"
 LAYOUT = "garden-layout.json"
 SUBTRACTIONS = "subtractions.json"
 FLOWERING = "flowering.json"
+CITY_PLACEMENT = "threshold/placement.json"
 FORMAT = 1
 FORBIDDEN = ("gardens-detail.glb", "gardens-distance.glb")
 GLB_ATTRIBUTES = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")
@@ -118,7 +123,8 @@ def check(folder: Path) -> str:
     if subtractions is not None:
         summary += check_subtractions(subtractions, sums, problems)
     if flowering is not None:
-        summary += check_flowering(flowering, problems)
+        known = subtracted_modules(subtractions) | city_modules(folder, problems)
+        summary += check_flowering(flowering, known, problems)
     if problems:
         raise GardenReleaseInvalid(problems)
     return f"garden release ok: {summary}"
@@ -417,7 +423,35 @@ def check_subtraction(entry, label: str, modules: set[str], sums: dict[str, str]
         problems.append(f"{label}: action {action!r} is not omit or replace")
 
 
-def check_flowering(flowering, problems: list[str]) -> str:
+def subtracted_modules(subtractions) -> set[str]:
+    """The modules `subtractions.json` names, as far as it can be read."""
+    if not isinstance(subtractions, dict):
+        return set()
+    return {
+        entry["module"]
+        for entries in subtractions.values()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("module"), str)
+    }
+
+
+def city_modules(folder: Path, problems: list[str]) -> set[str]:
+    """The modules of the city release the gardens folder lies in; none when it lies in no city."""
+    city = Path(os.path.abspath(folder)).parent
+    if not (city / CITY_PLACEMENT).is_file():
+        return set()
+    placement = read_json(city, CITY_PLACEMENT, problems)
+    if placement is None:
+        return set()
+    parts = placement.get("parts") if isinstance(placement, dict) else None
+    if not isinstance(parts, list):
+        problems.append(f"{CITY_PLACEMENT}: needs a parts list")
+        return set()
+    return {part["id"] for part in parts if isinstance(part, dict) and isinstance(part.get("id"), str)}
+
+
+def check_flowering(flowering, known_modules: set[str], problems: list[str]) -> str:
     keep = flowering.get("keep") if isinstance(flowering, dict) else None
     if not isinstance(keep, list):
         problems.append(f"{FLOWERING}: needs a keep list")
@@ -431,6 +465,11 @@ def check_flowering(flowering, problems: list[str]) -> str:
             and cover["cover"]
         ):
             problems.append(f"{FLOWERING}: keep[{index}] needs a module and a cover")
+        elif cover["module"] not in known_modules:
+            problems.append(
+                f"{FLOWERING}: keep[{index}]: module {cover['module']!r} is named by no subtraction "
+                "and is no module of the city"
+            )
     return f"{len(keep)} flowering covers kept"
 
 

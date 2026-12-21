@@ -246,6 +246,28 @@ class CheckGardenLayoutTests(unittest.TestCase):
         self.release.edit_json("flowering.json", lambda value: value["keep"].append({"cover": "Citron"}))
         self.assertIn("keep[1] needs a module and a cover", self.problems())
 
+    def write_city_placement(self, *modules):
+        path = Path(self.scratch.name) / "threshold/placement.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"parts": [{"id": module} for module in modules]}))
+
+    def test_a_misspelt_flowering_module_fails(self):
+        self.release.edit_json("flowering.json", lambda value: value["keep"][0].update(module="grvoe"))
+        unknown = "keep[0]: module 'grvoe' is named by no subtraction and is no module of the city"
+        self.assertIn(unknown, self.problems())
+        self.write_city_placement("grove", "island")
+        self.assertIn(unknown, self.problems())
+
+    def test_a_flowering_module_only_the_city_knows_passes(self):
+        self.write_city_placement("grove", "island")
+        self.release.edit_json("flowering.json", lambda value: value["keep"][0].update(module="island"))
+        self.assertIn("1 flowering covers kept", check(self.release.folder))
+
+    def test_an_unreadable_city_placement_is_reported(self):
+        self.write_city_placement("grove")
+        (Path(self.scratch.name) / "threshold/placement.json").write_text("{}")
+        self.assertIn("threshold/placement.json: needs a parts list", self.problems())
+
     def test_malformed_json_fails(self):
         self.release.write("garden-layout.json", b"{ not json")
         self.release.seal()
