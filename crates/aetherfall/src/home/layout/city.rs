@@ -866,7 +866,7 @@ mod release_tests {
                 stair_top_cm: 3_495,
                 stair_foot_cm: 79,
             },
-            "R4a keeps R4's floor: 279 fewer measured cells than R2's 225,806, the same main stair"
+            "R4c keeps R4a's floor: 279 fewer measured cells than R2's 225,806, the same main stair"
         );
     }
 
@@ -1033,7 +1033,7 @@ mod release_tests {
         assert_eq!(
             RC09_PINS.heights_pin,
             "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
-            "R4a keeps R4's heights, never R2's ff129580"
+            "R4c keeps R4a's heights, never R2's ff129580"
         );
         // The offline control names its own digests and does not follow INSTALLED.
         assert_eq!(
