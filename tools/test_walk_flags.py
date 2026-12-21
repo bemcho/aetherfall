@@ -112,6 +112,6 @@ class WalkFlagsTests(unittest.TestCase):
                 source = script.read_text()
                 self.assertRegex(source, r'(?m)^\s*\. ".*?/walk_flags\.sh"$')
                 self.assertIn('"${walk_still_flags[@]}"', source)
-                live = script.name.startswith("walk_home_") and script.name != "walk_home_default.sh"
+                live = script.name.startswith("walk_home_") and script.name not in ("walk_home_default.sh", "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
                                  live or script.name in ("walk_frame_rate.sh", "walk_splash.sh"))
