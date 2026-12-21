@@ -8,6 +8,254 @@
 //!
 //! The values come from the release's `water/water.json` contract.
 
+use std::time::Duration;
+
+use bevy::{
+    asset::AssetApp,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
+    prelude::*,
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::ShaderRef,
+    world_serialization::WorldAsset,
+};
+use gt_settings::{ReduceMotion, settings_closed};
+
+use super::city::{CityRoot, NewCity};
+use crate::{
+    AetherfallPlugin, AppState,
+    home::{TableLight, light::daylight_fraction},
+    pause::pause_closed,
+};
+
+const SHADER_PATH: &str = "shaders/city_flow.wgsl";
+
+/// `phase_s = (1 - V) - elapsed_seconds * speed_factor`: the contract's speed factors.
+const MAIN_SPEED: f32 = 1.0;
+const SMALL_CHOP_SPEED: f32 = 0.81;
+const BUBBLES_SPEED: f32 = 0.993;
+
+/// The contract's noise layers: scale, along-stream stretch, speed factor and distortion.
+const STREAM: Vec4 = Vec4::new(0.36, 2.95, MAIN_SPEED, 0.41);
+const CHOP: Vec4 = Vec4::new(1.26, 10.45, SMALL_CHOP_SPEED, 0.26);
+const LACE: Vec4 = Vec4::new(1.02, 1.88, MAIN_SPEED, 0.7);
+const SILK: Vec4 = Vec4::new(2.3, 0.74, MAIN_SPEED, 0.19);
+const CURL: Vec4 = Vec4::new(0.28, 0.53, MAIN_SPEED, 0.43);
+const BUBBLES: Vec4 = Vec4::new(4.1, 14.2, BUBBLES_SPEED, 0.23);
+
+/// The contract's surface: clear water at the low roughness, foam at the high one.
+const ROUGHNESS_CLEAR: f32 = 0.112;
+const ROUGHNESS_FOAM: f32 = 0.462;
+const COAT: f32 = 0.22;
+const COAT_ROUGHNESS: f32 = 0.09;
+const METALLIC: f32 = 0.13;
+const TRANSMISSION: f32 = 0.23;
+const NORMAL_STRENGTH: f32 = 0.67;
+const WATER_IOR: f32 = 1.333;
+/// Deep canal water, the base colour under the shader's own body colour.
+const DEEP_WATER: Color = Color::srgb(0.05, 0.16, 0.18);
+
+/// The city's flowing water material: Bevy's standard surface values with the flow on top.
+pub(in crate::home) type FlowMaterial = ExtendedMaterial<StandardMaterial, FlowExtension>;
+
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub(in crate::home) struct FlowExtension {
+    #[uniform(100)]
+    flow: FlowUniform,
+}
+
+/// What `city_flow.wgsl` reads, in its field order.
+#[derive(Clone, Copy, Debug, PartialEq, ShaderType, Reflect)]
+struct FlowUniform {
+    /// Seconds of flow so far. Held while Reduce Motion is on.
+    elapsed_s: f32,
+    /// Night (`NIGHT_PM / DAY_PM`) to full daylight (1), as the Table's light says.
+    daylight: f32,
+    roughness_clear: f32,
+    roughness_foam: f32,
+    metallic: f32,
+    coat: f32,
+    transmission: f32,
+    normal_strength: f32,
+    /// Stream, chop, lace, silk, curl and bubbles.
+    noise: [Vec4; 6],
+}
+
+impl MaterialExtension for FlowExtension {
+    fn fragment_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
+    /// Light passes through water: a sheet's shadow would darken its own canal bed.
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
+/// The water of the checked release: its scene, its one material and its flow time.
+#[derive(Resource)]
+pub(super) struct CityFlow {
+    scene: Handle<WorldAsset>,
+    material: Handle<FlowMaterial>,
+    elapsed: Duration,
+}
+
+/// The flowing water's scene root, a child of the city root.
+#[derive(Component)]
+pub(super) struct FlowWater;
+
+impl AetherfallPlugin {
+    pub(crate) fn add_city_flow(app: &mut App) {
+        if app.is_plugin_added::<PbrPlugin>() {
+            app.add_plugins(MaterialPlugin::<FlowMaterial>::default());
+        } else {
+            app.init_asset::<FlowMaterial>();
+        }
+        app.add_systems(
+            Update,
+            (
+                request_flow.run_if(flow_wanted),
+                (spawn_flow, bind_flow_sheets, sync_flow_daylight)
+                    .chain()
+                    .run_if(resource_exists::<CityFlow>),
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            advance_flow_clock
+                .run_if(resource_exists::<CityFlow>)
+                .run_if(in_state(AppState::Home))
+                .run_if(pause_closed)
+                .run_if(settings_closed()),
+        );
+    }
+}
+
+fn flow_material() -> FlowMaterial {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: DEEP_WATER,
+            perceptual_roughness: ROUGHNESS_CLEAR,
+            metallic: METALLIC,
+            clearcoat: COAT,
+            clearcoat_perceptual_roughness: COAT_ROUGHNESS,
+            // The shader lights the body from `transmission` itself. A base transmission would
+            // move the sheets into Bevy's transmissive pass, whose texture the shader never reads.
+            specular_transmission: 0.0,
+            ior: WATER_IOR,
+            ..default()
+        },
+        extension: FlowExtension {
+            flow: FlowUniform {
+                elapsed_s: 0.0,
+                daylight: 1.0,
+                roughness_clear: ROUGHNESS_CLEAR,
+                roughness_foam: ROUGHNESS_FOAM,
+                metallic: METALLIC,
+                coat: COAT,
+                transmission: TRANSMISSION,
+                normal_strength: NORMAL_STRENGTH,
+                noise: [STREAM, CHOP, LACE, SILK, CURL, BUBBLES],
+            },
+        },
+    }
+}
+
+/// Only a release that declares water, once its files passed the check, asks for the flow.
+fn flow_wanted(city: Option<Res<NewCity>>, flow: Option<Res<CityFlow>>) -> bool {
+    flow.is_none() && city.is_some_and(|city| city.flow_scene().is_some())
+}
+
+fn request_flow(
+    mut commands: Commands,
+    city: Res<NewCity>,
+    server: Res<AssetServer>,
+    mut materials: ResMut<Assets<FlowMaterial>>,
+) {
+    let Some(scene) = city.flow_scene() else {
+        return;
+    };
+    commands.insert_resource(CityFlow {
+        scene: server.load(scene),
+        material: materials.add(flow_material()),
+        elapsed: Duration::ZERO,
+    });
+}
+
+/// One instance at zero translation under the city root, shown and hidden with the city.
+fn spawn_flow(
+    mut commands: Commands,
+    flow: Res<CityFlow>,
+    roots: Query<Entity, With<CityRoot>>,
+    spawned: Query<(), With<FlowWater>>,
+) {
+    if !spawned.is_empty() {
+        return;
+    }
+    if let Ok(root) = roots.single() {
+        commands.spawn((
+            ChildOf(root),
+            FlowWater,
+            WorldAssetRoot(flow.scene.clone()),
+            Transform::IDENTITY,
+        ));
+    }
+}
+
+/// The export carries no material, so each sheet arrives with the default standard one.
+fn bind_flow_sheets(
+    mut commands: Commands,
+    flow: Res<CityFlow>,
+    roots: Query<Entity, With<FlowWater>>,
+    children: Query<&Children>,
+    unbound: Query<(), (With<Mesh3d>, Without<MeshMaterial3d<FlowMaterial>>)>,
+) {
+    for root in &roots {
+        for sheet in children.iter_descendants(root) {
+            if unbound.contains(sheet) {
+                commands
+                    .entity(sheet)
+                    .remove::<MeshMaterial3d<StandardMaterial>>()
+                    .insert(MeshMaterial3d(flow.material.clone()));
+            }
+        }
+    }
+}
+
+/// The flow time accumulates frame steps as a `Duration`, so a step stays exact after hours.
+/// It holds while Reduce Motion is on and resumes from the held time.
+fn advance_flow_clock(
+    time: Res<Time<Virtual>>,
+    reduced: Option<Res<ReduceMotion>>,
+    mut flow: ResMut<CityFlow>,
+    mut materials: ResMut<Assets<FlowMaterial>>,
+) {
+    let delta = time.delta();
+    if delta.is_zero() || reduced.is_some_and(|reduced| reduced.on()) {
+        return;
+    }
+    flow.elapsed += delta;
+    if let Some(mut material) = materials.get_mut(&flow.material) {
+        material.extension.flow.elapsed_s = flow.elapsed.as_secs_f64() as f32;
+    }
+}
+
+fn sync_flow_daylight(
+    light: Option<Res<TableLight>>,
+    flow: Res<CityFlow>,
+    mut materials: ResMut<Assets<FlowMaterial>>,
+) {
+    let Some(light) = light else { return };
+    let daylight = daylight_fraction(light.daylight_pm);
+    // Read first: `get_mut` alone marks the material changed and prepares it again.
+    let stale = materials
+        .get(&flow.material)
+        .is_some_and(|material| material.extension.flow.daylight != daylight);
+    if stale && let Some(mut material) = materials.get_mut(&flow.material) {
+        material.extension.flow.daylight = daylight;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

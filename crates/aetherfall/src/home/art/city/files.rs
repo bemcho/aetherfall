@@ -25,6 +25,10 @@ const FOLDER_IN_DATA: &str = "city";
 const PLACEMENT: &str = "threshold/placement.json";
 /// The folder the placement's file names are relative to.
 const PLACEMENT_FOLDER: &str = "threshold";
+/// A release's flowing water: two sheets in one instance at the city root, outside the register.
+pub(super) const FLOW_FILE: &str = "water/flow.glb";
+/// The flowing water's scene in `FLOW_FILE`.
+pub(super) const FLOW_SCENE: &str = "water/flow.glb#Scene0";
 
 /// The box of a part in the city's frame: `east, up, south` in metres, up from the city root.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -167,12 +171,14 @@ pub(super) fn city_folder(
     }
 }
 
-/// Reads the placement and the register, joins them, and checks every file's size and SHA-256.
-/// It reads about 300 MB, so it runs off the main thread.
+#[cfg(test)]
 pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
     check_release(folder, &INSTALLED.art)
 }
 
+/// Reads the placement and the register, joins them, and checks every file's size and SHA-256,
+/// the flowing water's too when the release has it. It reads about 300 MB, so it runs off the
+/// main thread.
 pub(super) fn check_release(
     folder: &Path,
     release: &ArtPins<'_>,
@@ -180,7 +186,11 @@ pub(super) fn check_release(
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, Some(release.placement_pin))?;
     let register = read_json(folder, release.register, Some(release.register_pin))?;
-    check_parts(folder, placement, register)
+    let parts = check_parts(folder, placement, register)?;
+    if let Some(water) = &release.water {
+        check_payload(folder, FLOW_FILE, water.bytes, water.sha256)?;
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -240,7 +250,9 @@ fn check_parts(
     if let Some(id) = registered.into_keys().next() {
         return Err(CityProblem::PartsDiffer { id });
     }
-    parts.iter().try_for_each(|part| check_file(folder, part))?;
+    parts
+        .iter()
+        .try_for_each(|part| check_payload(folder, &part.path, part.bytes, &part.sha256))?;
     Ok(parts)
 }
 
@@ -295,18 +307,19 @@ fn path_in_folder(file: &str) -> Result<String, CityProblem> {
     Ok(steps.join("/"))
 }
 
-fn check_file(folder: &Path, part: &CityPart) -> Result<(), CityProblem> {
-    let path = folder.join(&part.path);
+/// Checks the file `file` under the city folder against its registered size and SHA-256.
+fn check_payload(folder: &Path, file: &str, bytes: u64, sha256: &str) -> Result<(), CityProblem> {
+    let path = folder.join(file);
     let changed = |what| CityProblem::ChangedFile {
-        path: part.path.clone(),
+        path: file.to_owned(),
         what,
     };
-    let metadata = fs::metadata(&path).map_err(|error| unreadable(&part.path, &error))?;
-    if metadata.len() != part.bytes {
+    let metadata = fs::metadata(&path).map_err(|error| unreadable(file, &error))?;
+    if metadata.len() != bytes {
         return Err(changed("size"));
     }
-    let checksum = sha256_of(&path).map_err(|error| unreadable(&part.path, &error))?;
-    if checksum.eq_ignore_ascii_case(&part.sha256) {
+    let checksum = sha256_of(&path).map_err(|error| unreadable(file, &error))?;
+    if checksum.eq_ignore_ascii_case(sha256) {
         Ok(())
     } else {
         Err(changed("checksum"))

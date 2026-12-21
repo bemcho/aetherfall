@@ -51,6 +51,15 @@ struct ArtPins<'a> {
     register: &'static str,
     placement_pin: &'a str,
     register_pin: &'a str,
+    /// The flowing water, for a release that has one. The 51e4bd78 city has none.
+    water: Option<WaterPin<'a>>,
+}
+
+/// The size and SHA-256 of a release's `water/flow.glb`, checked like a part's.
+#[derive(Clone, Copy)]
+struct WaterPin<'a> {
+    bytes: u64,
+    sha256: &'a str,
 }
 
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
@@ -58,11 +67,14 @@ pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
         register: "release-51e4bd78/parts.json",
         placement_pin: "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
         register_pin: "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
+        water: None,
     },
     table_pin: "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
     heights_pin: "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
 };
 
+/// The release the game checks and shows.
+const INSTALLED_ART: &ArtPins<'static> = &INSTALLED.art;
 /// The asset source the city's files load from.
 const SOURCE: &str = "city";
 /// The log line a walk waits for.
@@ -198,6 +210,7 @@ impl Phase {
 #[derive(Resource)]
 pub(crate) struct NewCity {
     folder: Result<PathBuf, CityProblem>,
+    art: &'static ArtPins<'static>,
     phase: Phase,
     failure: Option<String>,
     reported_totals: Option<(u64, u64, u64)>,
@@ -230,12 +243,18 @@ impl NewCity {
             ..Self::awaiting()
         }
     }
+
+    /// A city of another release than the installed one, for the flowing water's tests.
+    fn with_release(self, art: &'static ArtPins<'static>) -> Self {
+        Self { art, ..self }
+    }
 }
 
 impl NewCity {
     fn new(folder: Result<PathBuf, CityProblem>) -> Self {
         Self {
             folder,
+            art: INSTALLED_ART,
             phase: Phase::Idle,
             failure: None,
             reported_totals: None,
@@ -265,6 +284,15 @@ impl NewCity {
 
     fn awaited(&self) -> bool {
         !self.shows()
+    }
+
+    /// The flowing water's scene, once the files of a release that has water passed the check.
+    pub(super) fn flow_scene(&self) -> Option<AssetPath<'static>> {
+        let checked = matches!(
+            self.phase,
+            Phase::Streaming | Phase::Warming(_) | Phase::Shown
+        );
+        (checked && self.art.water.is_some()).then(|| city_asset(files::FLOW_SCENE))
     }
 
     /// Counts one frame of waiting. The city fails when the limit has run out.
@@ -745,8 +773,9 @@ fn begin_checking(mut city: ResMut<NewCity>, writer: Option<ResMut<SaveWriter>>)
     }
     match city.folder.clone() {
         Ok(folder) => {
-            let check =
-                AsyncComputeTaskPool::get().spawn(async move { files::check_city(&folder) });
+            let art = city.art;
+            let check = AsyncComputeTaskPool::get()
+                .spawn(async move { files::check_release(&folder, art) });
             city.phase = Phase::Checking(check);
         }
         Err(problem) => city.fail(&problem, writer.map(ResMut::into_inner)),
@@ -771,7 +800,7 @@ fn finish_checking(
 
 /// The city's root: the city hangs from it at the root height, with no turning or scaling.
 #[derive(Component)]
-struct CityRoot;
+pub(super) struct CityRoot;
 
 /// Which of the city's parts a spawned module is.
 #[derive(Component)]

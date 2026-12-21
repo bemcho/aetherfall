@@ -999,7 +999,7 @@ fn a_water_pin_checks_the_flow_file_like_a_part() {
 
 /// `streaming_app` with an asset server over the made-up city and the flowing water wired by
 /// the plugin's own `add_city_flow`.
-fn flow_app(scratch: &Scratch, city: NewCity) -> App {
+fn flow_app(scratch: &Scratch, mut city: NewCity) -> App {
     let checked = files::check_fixture(&scratch.0).unwrap();
     let folder = scratch.0.clone();
     let mut app = App::new();
@@ -1019,7 +1019,6 @@ fn flow_app(scratch: &Scratch, city: NewCity) -> App {
         })
         .insert_resource(PipelineBacklog::default())
         .insert_resource(StreamedModels::new(PLENTY));
-    let mut city = city;
     city.start_streaming(
         checked,
         &mut app.world_mut().resource_mut::<StreamedModels>(),
