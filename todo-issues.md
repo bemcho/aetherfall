@@ -535,7 +535,17 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   guesses; the same job measured High against Off at 16.17 (`WEATHER_SHOWS_MEAN_MIN` 0.5), High
   against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2) and Off against no Clouds line at 0.00
   (`OFF_LOOK_MEAN_MAX` 1.6). To choose, open the walk's `day-off` and `day-high` pictures
-  (`day-opening`, `day-low`): the same poses in full daylight.
+  (`day-opening`, `day-low`), both in full daylight. Tell the owner next to them that more than
+  the clouds can differ: High also turns HDR on, which recolours the sky and the city water (N1
+  under "known limits"), and the two `day-low` pictures may not share a yaw exactly.
+- **`day-low` tolerance:** the game drops the drag motion that shares a frame with the button's
+  press or release. The walk turns in motions of 1 px, so each lost one is 0.23 degrees of yaw,
+  about 3.5 px at the picture's centre in the far sky. At walk 60's 21 ms frames two launches
+  end at most 2 motions apart (0.46 degrees, 7 px); longer frames lose more. This is
+  arithmetic, not measured on pictures. The walk's 0.5 bar cannot tell such a shift, or HDR,
+  from clouds: `day-high`'s first drawn frame in its log is what shows the march drew.
+- **Stale comment:** `data/home/text.ron:276` still says "Off until measured". Walk 60 measured
+  the cost; Off now waits for the owner. Reword it when that file is next in scope.
 - **Owner:** Agent 2.
 
 ## Home weather: split `weather.rs` (FX-06 follow-up)
@@ -565,7 +575,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A, and
   High's 1.20 ms and Low's 0.15 ms include it. The walk takes and holds these to the budget only
   with the GPU to itself (`PWQ_WALK_SLOTS=1`, `pwq focused-verify --run-indices 60`). A full
-  verify skips the `gpu-*` runs, so it says nothing about the cost.
+  verify skips the `gpu-*` runs, so it says nothing about the cost. One slot limits that job
+  only: another lane's job counts the running walks against its own limit and may start one
+  beside it. Contention during `gpu-high` can fail a good build, and during `gpu-off` can pass a
+  build over budget, so rerun a surprising number before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the

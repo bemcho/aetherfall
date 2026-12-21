@@ -28,6 +28,12 @@ ROCK_SHOTS = ["original", "dawn", "night", "original-again", "low"]
 LOW_VIEWS = (("tour", "low"), ("rock", "low"), ("day-off", "day-low"), ("day-high", "day-low"))
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
 PICTURE_RUNS = ("tour", "stills", "stills-low", "day-high")
+# xinput.py, the walker's input tool, sends a drag as this many relative motions a second.
+XINPUT_STEPS_PER_SECOND = 60
+# The low view's turn: the most one motion may move the pointer, so that a motion the game drops
+# costs no more, and the whole turn.
+LOW_TURN_STEP_PX = 1
+LOW_TURN_PX = -330
 VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"
 CARD = "INFO aetherfall::home::driver: Home 0: PromptOpened(StartCard)"
 DRAWN = "INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s"
@@ -47,7 +53,8 @@ CLOUDS = {
 # Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per
 # shot name, except that F4 back to Original gives Original's colour again, and the still pictures
 # take one colour per Clouds value, so Off and no line look alike, High and Low differ and the
-# clock holds; the day pictures take one per shot and Clouds value) and a frame trace when asked. FAKE_* variables break one part.
+# clock holds; the day pictures take one per shot and Clouds value) and a frame trace when asked.
+# FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -131,8 +138,7 @@ def sourced(function, *arguments):
 def camera_at_each_shot(run):
     """The Table's orbit at each picture: distance (m), yaw and pitch (degrees), from the run's
     wheel and right-drag steps. The limits are layout.rs's table_orbit; an F9 trip opens anew."""
-    opening = (970.0, 0.0, 60.0)
-    distance, yaw, pitch = opening
+    distance, yaw, pitch = OPENING_POSE
     poses = {}
     presses = 0
     for step in sourced("weather_steps", run).split():
@@ -146,10 +152,21 @@ def camera_at_each_shot(run):
         elif step == "key:F9:0.2":
             presses += 1
             if presses == 2:
-                distance, yaw, pitch = opening
+                distance, yaw, pitch = OPENING_POSE
         elif kind == "shot":
             poses[value] = (distance, yaw, pitch)
     return poses
+
+
+def motions(drag):
+    """The relative motions xinput.py sends for a drag step, as (dx, dy) pairs."""
+    _, _, dx, dy, seconds = drag.split(":")
+    count = max(1, int(float(seconds) * XINPUT_STEPS_PER_SECOND))
+
+    def share(total, index):
+        return round(total * (index + 1) / count) - round(total * index / count)
+
+    return [(share(int(dx), index), share(int(dy), index)) for index in range(count)]
 
 
 def eye_from_the_city_root(distance, yaw, pitch):
@@ -286,14 +303,26 @@ class Plan(unittest.TestCase):
                 self.assertLess(math.hypot(east, south), 0.9 * 790.0, "the ring starts to fade")
 
     def test_the_low_view_keeps_its_tilt_when_a_quarter_of_the_drag_is_lost(self):
-        dy = int(sourced('printf "%s" "$WEATHER_LOW_DRAG"').split(":")[3])
+        dy = int(sourced('printf "%s" "$WEATHER_LOW_TILT"').split(":")[3])
         self.assertLessEqual(60.0 + math.degrees(0.004 * dy * 0.75), 12.0)
+
+    def test_the_low_view_tilts_first_and_then_turns_in_steps_of_at_most_1_px(self):
+        """A motion the game drops costs the tilt nothing, past its limit, and the turn one step."""
+        for run, shot in LOW_VIEWS:
+            with self.subTest(run=run):
+                steps = sourced("weather_steps", run).split()
+                before = steps[:steps.index(f"shot:{shot}")]
+                tilt, turn = [motions(step) for step in before if step.startswith("drag:3:")][-2:]
+                self.assertEqual({dx for dx, _ in tilt}, {0})
+                self.assertEqual({dy for _, dy in turn}, {0})
+                self.assertLessEqual(max(abs(dx) for dx, _ in turn), LOW_TURN_STEP_PX)
+                self.assertEqual(sum(dx for dx, _ in turn), LOW_TURN_PX)
 
     def test_the_tour_takes_the_low_view_last_before_the_battle(self):
         """Its clamped tilt does not undo; F9 back opens Home's camera anew."""
         steps = sourced("weather_steps", "tour").split()
         self.assertEqual(steps[steps.index("shot:low") + 1], "key:F9:0.2")
-        self.assertEqual(camera_at_each_shot("tour")["home-again"], (970.0, 0.0, 60.0))
+        self.assertEqual(camera_at_each_shot("tour")["home-again"], OPENING_POSE)
 
     def test_each_run_picturing_the_clouds_waits_for_their_first_frame_before_its_first_picture(self):
         for run in PICTURE_RUNS:
@@ -431,7 +460,7 @@ class Launches(unittest.TestCase):
 
     def test_a_walk_that_shares_the_gpu_skips_the_budget_and_never_reports_it_passed(self):
         """The full walk in setUpClass left frame traces behind: none may be judged here."""
-        for slots in ("8", "2", None):
+        for slots in ("8", "2", "", "many", None):
             with self.subTest(slots=slots):
                 result, records = self.walk(slots=slots, FAKE_HIGH_GPU_MS="4.0")
                 self.assertEqual(result.returncode, 0, result.stderr)

@@ -29,15 +29,21 @@
 #            the picture; with Off the frame is not HDR either, so this alone does not prove the
 #            march drew).
 #  day-off, day-high
-#            Clouds Off and High under Reduce Motion, identical otherwise: Begin, wait for the
+#            Clouds Off and High under Reduce Motion, with the same input: Begin, wait for the
 #            hash line of tick 60 (light.rs DAWN_TICKS: full daylight), then the opening view
-#            (day-opening) and rock's low view (day-low). Each High picture must differ from
-#            Off's. These are the pairs to compare the clouds' look on.
+#            (day-opening) and rock's low view (day-low). These are the pairs to compare the
+#            clouds' look on. More than the clouds can differ: High also turns HDR on, which
+#            recolours the sky and the city water, and the two day-low pictures can be a few
+#            pixels apart (the low view, below). Each High picture must differ from Off's. That
+#            bar proves only that the two differ: HDR alone may pass it, and on day-low a shift
+#            alone can. day-high's first drawn frame, in its log, is what shows the march drew.
 #  gpu-high, gpu-low, gpu-off
 #            the same camera path after Begin with --trace-frames (-f): the median gpu_ms of each
 #            and the weather's share against Off, held to the budget (High 1.5 ms, Low 0.8 ms at
 #            1280x720). Only when the walk has the GPU to itself: beside other walks the times
-#            mean nothing.
+#            mean nothing. One walk slot limits this job only. Another lane's job counts the
+#            running walks against its own limit and may start one beside these, so rerun a
+#            surprising number before you believe it.
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
@@ -52,11 +58,20 @@
 #
 # The low view looks along the clouds, as the owner's study does: their tops turn warm on view
 # rays less than about 20 degrees down. The tour is 3 notches in from 1,164 m (619 m), rock 2 in
-# from 970 m (636 m). The drag turns the view 76 degrees, so the eye stands about 600 m east and
+# from 970 m (636 m). The low view turns 76 degrees, so the eye stands about 600 m east and
 # 350 m south of the city root, 140 m over it, looking west towards the weather's sun past the
 # city's south edge. The city's parts reach 494 m east, so the eye is outside it, and within
-# 711 m of the root, where the weather keeps its rim ring whole. The drag's 280 px up is 64
-# degrees, past the 48 from the opening's 60 to the 12-degree limit.
+# 711 m of the root, where the weather keeps its rim ring whole.
+#
+# It takes two right-drags (weather_low_view). The tilt goes first and alone: 280 px up is 64 degrees,
+# past the 48 from the opening's 60 to the 12-degree limit, so it clamps there. The turn follows
+# alone: 330 px in 5.5 s, which xinput.py sends as 330 motions of 1 px, 60 a second. The game
+# drops the motion of the frame that presses the button (gt_camera) and of the frame that
+# releases it (camera.rs end_rotation), so a launch turns a little short of 330 px, and two
+# launches can stop apart. Each lost motion is 0.23 degrees of yaw, about 3.5 px at the
+# picture's centre in the far sky and clouds. At the 21 ms frames of walk 60 a launch loses 1 to
+# 3, so two launches end up to 2 apart: 0.46 degrees, 7 px. Longer frames lose more, about one
+# motion for every 17 ms of frame at each end. This is arithmetic, not measured on pictures.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
@@ -66,14 +81,17 @@ WEATHER_LOOK_RUNS=(tour rock stills stills-low look-off baseline day-off day-hig
 WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-high gpu-low gpu-off)
 # This walk's command in pwq.json's verify phase, counted from zero.
 WEATHER_RUN_INDEX=60
-WEATHER_LOW_DRAG='drag:3:-330:-280:0.8'
+# The low view's two right-drags, in the order weather_low_view makes them.
+WEATHER_LOW_TILT='drag:3:0:-280:0.8'
+WEATHER_LOW_TURN='drag:3:-330:0:5.5'
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
     exit 1
 }
 
-# The queue gives a focused run one walk slot. With more, other walks share the GPU.
+# The queue gives a focused run one walk slot. With more, other walks share the GPU. One slot
+# limits this job only, so it does not prove the GPU free (see the gpu-* runs above).
 weather_has_the_gpu_alone() {
     [[ ${PWQ_WALK_SLOTS:-} == 1 ]]
 }
@@ -153,6 +171,13 @@ weather_start_card() {
     fi
 }
 
+# The low view and its picture: NOTCHES of the wheel in, the tilt alone, then the turn alone.
+weather_low_view() {
+    local notches=$1 shot=$2
+    printf '%s' "at:640:360 scroll:$notches $WEATHER_LOW_TILT" \
+        " at:640:360 $WEATHER_LOW_TURN sleep:1 shot:$shot"
+}
+
 weather_steps() {
     local start_card
     start_card=$(weather_start_card "$1")
@@ -167,7 +192,7 @@ weather_steps() {
                 ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:orbit-back' \
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \
                 ' key:F6:0.2 waitlog:Home\ssky\senabled:15 sleep:1 shot:weather-on' \
-                " at:640:360 scroll:3 $WEATHER_LOW_DRAG sleep:1 shot:low" \
+                " $(weather_low_view 3 low)" \
                 ' key:F9:0.2 waitlog:Game\sready:60 sleep:1' \
                 " key:F9:0.2 waitlog:Home\\sview:\\s:60 waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:home-again"
             ;;
@@ -177,13 +202,13 @@ weather_steps() {
                 ' key:F4:0.2 waitlog:Home\slight\sdawn$:15 sleep:1 shot:dawn' \
                 ' key:F4:0.2 waitlog:Home\slight\snight$:15 sleep:1 shot:night' \
                 ' key:F4:0.2 waitlog:Home\slight\soriginal$:15 sleep:1 shot:original-again' \
-                " at:640:360 scroll:2 $WEATHER_LOW_DRAG sleep:1 shot:low"
+                " $(weather_low_view 2 low)"
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
         stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
         day-off | day-high)
             printf '%s' "$start_card $begin sleep:1 shot:day-opening" \
-                " at:640:360 scroll:2 $WEATHER_LOW_DRAG sleep:1 shot:day-low"
+                " $(weather_low_view 2 day-low)"
             ;;
         gpu-*)
             printf '%s' "$start_card sleep:1 $begin sleep:3 at:640:360 scroll:7 sleep:3 scroll:9 sleep:3" \
@@ -489,7 +514,8 @@ main() {
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
         'home-weather: Off matched no Clouds line. Open the tour and rock pictures to judge the look: opening and' \
         'home-weather: the stills are at night light; pan, orbit, orbit-back, low and rock original are in daylight.' \
-        'home-weather: Compare day-off and day-high for the clouds in full daylight (day-opening, day-low).'
+        'home-weather: Compare day-off and day-high for the clouds in full daylight (day-opening, day-low).' \
+        'home-weather: High also turns HDR on, which recolours the sky and water; day-low may be a few px apart.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
