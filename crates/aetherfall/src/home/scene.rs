@@ -35,7 +35,7 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, ReduceMotion, Skin, Tween},
     ui_theme::{ButtonLook, UiFont, UiTheme},
-    widgets::{self, WorldAnchor},
+    widgets::{self, Fanned, WorldAnchor},
 };
 
 pub(super) const PROP_GREY: Color = Color::srgb(0.54, 0.54, 0.54);
@@ -215,17 +215,22 @@ pub(crate) fn spawn_table(
                     }
                 });
         }
-        commands.spawn((
-            ChildOf(labels),
-            PlaceLabel(place.place),
-            LiveLabel,
-            label_at(
-                map_point(place.centre_m, table.label_alt_m(place)),
-                theme,
-                text.line(&format!("places.{}", place.place.key())),
-                marks.tidewardens,
-            ),
-        ));
+        commands
+            .spawn((
+                ChildOf(labels),
+                PlaceLabel(place.place),
+                LiveLabel,
+                Fanned,
+                label_at(
+                    map_point(place.centre_m, table.label_alt_m(place)),
+                    theme,
+                    text.line(&format!("places.{}", place.place.key())),
+                    marks.tidewardens,
+                ),
+            ))
+            // A label lets the pointer through to the Table; a live place name takes the click.
+            .insert(Pickable::default())
+            .observe(super::input::select_the_place_of_the_chip);
     }
 
     spawn_plot_outlines(commands, geometry, table, &cube, materials);
@@ -276,6 +281,7 @@ pub(crate) fn spawn_table(
         commands.spawn((
             ChildOf(labels),
             SilhouetteLabel(index),
+            Fanned,
             label_at(
                 map_point(silhouette.centre_m, top),
                 theme,
@@ -312,6 +318,7 @@ fn spawn_tally_names(
             ChildOf(labels),
             TallyName(index),
             LiveLabel,
+            Fanned,
             label_at(
                 map_point([x, south], altitude as f32),
                 theme,
@@ -336,6 +343,7 @@ fn spawn_library_marker(
             ChildOf(labels),
             LibraryMarker,
             LiveLabel,
+            Fanned,
             Button,
             Interactive,
             Skin::Button(ButtonLook::Slate),
@@ -1419,6 +1427,8 @@ mod tests {
                 text.line(&format!("places.{}", label.0.key())),
                 MARKS.tidewardens,
                 Vec3::new(x as f32, top as f32, south as f32),
+                // A live place name takes the click that selects its place.
+                Pickable::default(),
             );
         }
         for (entity, label) in world.query::<(Entity, &SilhouetteLabel)>().iter(world) {
@@ -1435,11 +1445,19 @@ mod tests {
                 text.line(&format!("districts.{}", silhouette.district)),
                 colour,
                 Vec3::new(x as f32, silhouette.alt_m[1] as f32, south as f32),
+                Pickable::IGNORE,
             );
         }
     }
 
-    fn assert_label(world: &World, entity: Entity, text: &str, colour: Color, point: Vec3) {
+    fn assert_label(
+        world: &World,
+        entity: Entity,
+        text: &str,
+        colour: Color,
+        point: Vec3,
+        pickable: Pickable,
+    ) {
         let label = world.entity(entity);
         assert_eq!(label.get::<WorldAnchor>().unwrap().0, point);
         assert_eq!(label.get::<Children>().unwrap().len(), 1);
@@ -1448,7 +1466,7 @@ mod tests {
         assert_eq!(contents.get::<TextColor>().unwrap().0, colour);
         assert!(!contents.contains::<BackgroundGradient>());
         assert!(label.contains::<BackgroundGradient>() && label.contains::<BorderGradient>());
-        assert_eq!(label.get::<Pickable>(), Some(&Pickable::IGNORE));
+        assert_eq!(label.get::<Pickable>(), Some(&pickable));
         assert_eq!(contents.get::<Pickable>(), Some(&Pickable::IGNORE));
         let font = contents.get::<TextFont>().unwrap();
         let theme = world.resource::<UiTheme>();

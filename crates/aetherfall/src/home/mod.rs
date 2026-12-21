@@ -118,8 +118,7 @@ use self::{
 use crate::tests::Scratch;
 
 // Four short lines, none wider than 252 px (Inter Medium 13 px): the hint's box then ends at x 293.
-// At 1280x720 the news chip stands at the top centre from x 404 with a digest, and the Plot names
-// stand between the two, from x 340 (data/home/city_names.ron). tools/test_city_hints.py measures it.
+// It keeps the fanned names off itself (`WorldAnchorExclusion`). tools/test_city_hints.py measures it.
 // `L Names` is on line 1: the F7 and F8 windows cover the lower lines of the hint when open.
 const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · L Names\nF7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom\nF1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
