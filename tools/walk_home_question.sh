@@ -26,7 +26,13 @@ pack="$out/test-pack"
 save="$out/home-question-save.ron"
 
 # Screen points at 1280x720, as X:Y. The Tree wall pick is shared (home_world_pick.sh).
-world_library_marker=479:183 # World-anchored Library label over the Tally Wall.
+# The Library chip, which the label fan places near its marker over the Tally Wall's slab
+# (release 2c4e6706: library_marker -62 E, 141 S, 1716 m, projecting to 581:266). The fan keeps a
+# chip where the modals pushed it, so the walk takes the names away and back (L twice), which
+# makes every chip start over; at the opening camera with the board, clock, purse and docket shown
+# test_city_label_distribution.py's fan mirror puts the chip at x 522-588, y 183-208, in every
+# Bench and news mode. The click is its middle. The old 479:183 was the flat table's marker.
+world_library_marker=555:196 # The Library chip after the names start over.
 
 # UI controls and drag endpoints at 1280x720.
 weather_tag=898:307       # First tag below the question title at 1280x720.
@@ -222,6 +228,8 @@ reload_steps="$reload_steps center:roadside sleep:0.3 at:$library_close drag:1:0
 for n in $(seq 1 "$library_close_captures"); do
     reload_steps="$reload_steps sleep:$library_close_interval shot:library-closed-$n"
 done
+reload_steps="$reload_steps key:L:0.2 waitlog:City\snames:\sHidden\$:15"
+reload_steps="$reload_steps key:L:0.2 waitlog:City\snames:\sShown\$:15 sleep:1 shot:library-chip"
 reload_steps="$reload_steps at:$world_library_marker drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-marker"
 # A marker click on a Library that stayed open ends in a reopen timeout, so a failed walk is first

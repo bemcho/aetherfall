@@ -160,12 +160,12 @@ class BannerWalkReviewTests(unittest.TestCase):
             self.assertEqual((left, top, right), tuple(3 * v for v in small[:3]))
             self.assertEqual(bottom, 3 * (small[1] + 32))
 
-    def test_scores_each_consecutive_pair_against_its_flanks(self):
+    def test_scores_all_six_pairs_of_a_phase_against_their_flanks(self):
         result = self.review()
-        for phase, pairs in (("home", 3), ("resumed", 3)):
+        for phase, pairs in (("home", 6), ("resumed", 6)):
             for name in CROPS:
                 line = next(line for line in result.stdout.splitlines()
-                            if line.startswith(f"{phase} {name} waterfall consecutive pairs"))
+                            if line.startswith(f"{phase} {name} waterfall pair scores"))
                 self.assertEqual(line.count("(streak"), pairs, line)
                 self.assertIn("flank 0.00", line)
 
@@ -243,19 +243,30 @@ class BannerWalkReviewTests(unittest.TestCase):
             lift = lifted if number % 2 == 0 else None
             draw_frame(self.directory, phase, number, (0, 0), lift=lift)
 
-    def test_one_moving_pair_of_three_is_not_motion(self):
-        # Frames 2 to 4 repeat frame 2. Only the first pair changes.
+    def draw_home_offsets(self, offsets):
+        # Both falls at the same offset per frame. Offsets 4 apart are the same picture.
         for phase, number, _ in TIMELINE[:4]:
-            offset = 0 if number == 1 else 1
+            offset = offsets[number - 1]
             draw_frame(self.directory, phase, number, (offset, offset))
+
+    def test_three_moving_pairs_of_six_are_not_motion(self):
+        # Frames 2 to 4 repeat frame 1's picture: only the three pairs with frame 4 change.
+        self.draw_home_offsets((0, 0, 0, 1))
         self.assert_rejected("No visible home motion in left waterfall")
 
-    def test_two_moving_pairs_of_three_are_motion(self):
-        for phase, number, _ in TIMELINE[:4]:
-            offset = (0, 1, 1, 2)[number - 1]
-            draw_frame(self.directory, phase, number, (offset, offset))
+    def test_four_moving_pairs_of_six_are_motion(self):
+        self.draw_home_offsets((0, 0, 1, 1))
         result = self.review()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_motion_is_counted_over_all_pairs_not_only_consecutive_ones(self):
+        # Consecutive pairs: still, moving, still (one of three). All six pairs: four move.
+        self.draw_home_offsets((0, 4, 1, 5))
+        result = self.review()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = next(line for line in result.stdout.splitlines()
+                    if line.startswith("home left waterfall pair scores"))
+        self.assertEqual(line.count("(streak"), 6, line)
 
     def test_gain_alone_rejects_a_streak_change_under_one_gray_level(self):
         # Flanks still (ratio infinite), 22 coherent rows, but streak change 0.92 < 1.0.
@@ -273,7 +284,7 @@ class BannerWalkReviewTests(unittest.TestCase):
         result = self.review()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("flank 0.00", next(line for line in result.stdout.splitlines()
-                                         if line.startswith("home left waterfall consecutive pairs")))
+                                         if line.startswith("home left waterfall pair scores")))
 
     def test_both_waterfalls_must_move_after_resume(self):
         for phase, number, (left, _) in TIMELINE[-4:]:

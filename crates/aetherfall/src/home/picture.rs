@@ -22,6 +22,7 @@ use super::{
         city,
         sky::{self, SkyMaterial},
         surface,
+        water::FlowMaterial,
     },
     toggle_preview,
 };
@@ -116,46 +117,54 @@ pub(crate) fn picture_prepared(
     uploaded: impl Fn(AssetId<Image>) -> bool,
     mesh_ready: impl Fn(AssetId<Mesh>) -> bool,
     material_ready: impl Fn(UntypedAssetId) -> bool,
+    pending: &mut Vec<(&'static str, UntypedAssetId)>,
 ) -> [(&'static str, bool); 4] {
+    pending.clear();
     let mut meshes = world.query::<(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<SkyMaterial>>,
+        Option<&MeshMaterial3d<FlowMaterial>>,
     )>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
-    let mut materials_ready = true;
     let mut textures_ready = true;
-    for (mesh, standard, sky) in meshes {
+    for (mesh, standard, sky, flow) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
-        let (id, textures) = if let Some(handle) = standard {
+        let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
             (
+                "StandardMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| textures_ready && textures_uploaded(m, &uploaded)),
             )
         } else if let Some(handle) = sky {
             let material = world.resource::<Assets<SkyMaterial>>().get(&handle.0);
             (
+                "SkyMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| {
                     textures_ready && m.clouds.as_ref().is_none_or(|image| uploaded(image.id()))
                 }),
             )
+        } else if let Some(handle) = flow {
+            let material = world.resource::<Assets<FlowMaterial>>().get(&handle.0);
+            (
+                "FlowMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
+            )
         } else {
-            materials_ready = false;
-            continue;
+            ("unknown material on mesh", mesh.0.id().untyped(), None)
         };
-        if let Some(uploaded) = textures {
-            materials_ready = materials_ready && material_ready(id);
-            textures_ready = uploaded;
-        } else {
-            materials_ready = false;
+        if (textures.is_none() || !material_ready(id)) && !pending.contains(&(kind, id)) {
+            pending.push((kind, id));
         }
+        textures_ready = textures.unwrap_or(textures_ready);
     }
     [
         ("meshes", meshes_ready),
-        ("materials", materials_ready),
+        ("materials", pending.is_empty()),
         ("textures", textures_ready),
         ("new city", !city::awaited(world)),
     ]
@@ -294,6 +303,44 @@ fn discard<M: Message + Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_needs_its_asset_prepared_material_and_uploaded_base_texture() {
+        use crate::home::art::water::test_flow_material;
+
+        let mut world = World::new();
+        let mut materials = Assets::<FlowMaterial>::default();
+        let mut flow = test_flow_material();
+        let texture = Handle::<Image>::default();
+        let image = texture.id();
+        flow.base.normal_map_texture = Some(texture);
+        let handle = materials.add(flow);
+        let id = handle.id();
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let check = |world: &mut World, gpu_ready: bool, uploaded: bool| {
+            let mut pending = Vec::new();
+            let ready = picture_prepared(
+                world,
+                |asset| asset != image || uploaded,
+                |_| true,
+                |asset| asset == id.untyped() && gpu_ready,
+                &mut pending,
+            );
+            let missing: Vec<_> = ready
+                .into_iter()
+                .filter_map(|(name, ready)| (!ready).then_some(name))
+                .collect();
+            (missing, pending)
+        };
+        let waiting = (vec!["materials"], vec![("FlowMaterial", id.untyped())]);
+        assert_eq!(check(&mut world, false, true), waiting);
+        assert_eq!(check(&mut world, true, false), (vec!["textures"], vec![]));
+        assert_eq!(check(&mut world, true, true), (vec![], vec![]));
+        world.resource_mut::<Assets<FlowMaterial>>().remove(id);
+        assert_eq!(check(&mut world, true, true), waiting);
+    }
 
     #[test]
     fn failed_font_stops_holding_the_picture() {

@@ -30,7 +30,7 @@ mod art {
     pub(super) mod registration;
     pub(super) mod sky;
     pub(super) mod surface;
-    mod water;
+    pub(super) mod water;
 }
 #[cfg(test)]
 pub(crate) use art::sky::hold_sky_painting;

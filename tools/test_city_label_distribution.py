@@ -1,7 +1,10 @@
 """Offline witnesses for the Rock City names and clicks, not rendered UI measurements.
 
 Run with python3 -B tools/test_city_label_distribution.py. Only the installed
-suite needs the three private files. Never substitute the legacy table for them.
+suite needs the three private files of the release city.rs INSTALLED names
+(folder_in_data under $XDG_DATA_HOME/aetherfall). Never substitute the 51e4bd78
+control for them: the control suite reads that city, pinned by layout/city.rs
+CONTROL_PINS, only for the witnesses measured on its floor.
 Models settled yaw-zero views at UI scale one, names and districts enabled,
 unlit Lamp, no dragged windows, frame readout, case, shelves, Tenders or modal cards.
 HUD windows are planning envelopes, not ComputedNode sizes.
@@ -54,12 +57,21 @@ def check_pin(rust, field, data, path):
         raise AssertionError(f'unpinned city input: {path} (INSTALLED.{field})')
 
 
-def installed():
-    city = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'aetherfall/city'
-    city = Path(os.environ.get('AETHERFALL_CITY_DIR', city))
-    layout = Path(os.environ.get('AETHERFALL_CITY_LAYOUT_DIR', city))
+def player_data():
+    return Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'aetherfall'
 
+
+def installed_folder(rust):
+    folder = re.search(r'^\s*folder_in_data: "([^"]+)",', rust, re.MULTILINE)
+    if not folder:
+        raise AssertionError('city.rs INSTALLED names no folder_in_data')
+    return player_data() / folder[1]
+
+
+def installed():
     rust = source('home/art/city.rs')
+    city = Path(os.environ.get('AETHERFALL_CITY_DIR', installed_folder(rust)))
+    layout = Path(os.environ.get('AETHERFALL_CITY_LAYOUT_DIR', city))
 
     def checked(path, field):
         if not path.is_file():
@@ -72,6 +84,27 @@ def installed():
     heights = checked(layout / 'heights.bin', 'heights_pin')
     parts = json.loads(checked(city / 'threshold/placement.json', 'placement_pin'))
     return table, heights, {p['id']: p['bounds'] for p in parts['parts']}
+
+
+def control():
+    """The 51e4bd78 table and heights, pinned by layout/city.rs CONTROL_PINS, never the live city."""
+    pins = re.search(r"const CONTROL_PINS: ReleasePins<'static> = ReleasePins \{(.*?)\};",
+                     source('home/layout/city.rs'), re.DOTALL)
+    if not pins:
+        raise AssertionError('layout/city.rs has no CONTROL_PINS')
+    folder = Path(os.environ.get('AETHERFALL_CONTROL_CITY_DIR', player_data() / 'city'))
+
+    def checked(name, field):
+        path = folder / name
+        if not path.is_file():
+            raise unittest.SkipTest(f'control city missing: {path}')
+        data = path.read_bytes()
+        pin = re.search(rf'{field}: "([0-9a-f]{{64}})"', pins[1])
+        if not pin or hashlib.sha256(data).hexdigest() != pin[1]:
+            raise AssertionError(f'not the control city: {path} (CONTROL_PINS.{field})')
+        return data
+
+    return checked('table_city.ron', 'table_pin').decode(), checked('heights.bin', 'heights_pin')
 
 
 def focus_at(grid, x, z):
@@ -206,19 +239,55 @@ def fan_constant(name):
     return float(re.search(rf'const {name}: f32 = ([\d.]+);', FAN.read_text())[1])
 
 
-def authored(parts):
+@dataclass(frozen=True)
+class TallyWall:
+    """The Tally Wall in table_city.ron: its slab roof, the plaque, the nine names and the marker."""
+    slab: Box
+    plaque: Box
+    names: tuple
+    marker: tuple
+
+    @property
+    def slab_top(self):
+        (a, _, c), (b, top, d) = self.slab.low, self.slab.high
+        return (a+b)/2, top, (c+d)/2
+
+
+def tally_wall(table):
+    _, solids = geometry(table)
+    slab = next(box for box in solids if box.owner == 'tally_wall')
+    x, z, w, d, h, cm = map(int, re.findall(r'-?\d+', re.search(
+        r'plaque: \(place: TallyWall, centre_m: (.*?)\),\n', table)[1]))
+    y = plots.CITY_ROOT_M + cm/100
+    plaque = Box('tally_wall', (x-w/2, y, z-d/2), (x+w/2, y+h, z+d/2), 'plaque')
+    block = table.split('tally_wall: (')[1].split('library_marker:')
+    names = tuple((e, alt, s) for e, s, alt in
+                  (map(int, n) for n in re.findall(r'\((-?\d+), (-?\d+), (\d+)\)', block[0])))
+    e, s, alt = map(int, re.match(r' \((-?\d+), (-?\d+), (\d+)\)', block[1]).groups())
+    return TallyWall(slab, plaque, names, (e, alt, s))
+
+
+def authored(parts, table):
     """`text` -> (east, up, south) of every row of city_names.ron, as names.rs places it."""
-    points = dict(plots.plot_anchors_m(plots.current_ron()))
-    for text, module in re.findall(r'\(text: "([^"]+)", anchor: Roof\("([^"]+)"\)\)', plots.current_ron()):
+    ron = plots.current_ron()
+    points = dict(plots.plot_anchors_m(ron))
+    for text, module in re.findall(r'\(text: "([^"]+)", anchor: Roof\("([^"]+)"\)\)', ron):
         lo, hi = parts[module]['min'], parts[module]['max']
         points[text] = ((lo[0]+hi[0])/2, plots.CITY_ROOT_M+hi[1], (lo[2]+hi[2])/2)
+    wall = tally_wall(table)
+    for text in re.findall(r'\(text: "([^"]+)", anchor: TallyWall\)', ron):
+        points[text] = wall.slab_top
+    for text in re.findall(r'\(text: "([^"]+)", anchor: LibraryMarker\)', ron):
+        points[text] = wall.marker
+    for text, index in re.findall(r'\(text: "([^"]+)", anchor: TallyName\((\d)\)\)', ron):
+        points[text] = wall.names[int(index)]
     return points
 
 
 def fanned_chips(table, parts, mode):
     """`key` -> (point, words) of every label marked Fanned in `mode`."""
     chips = {k: (p, WORDS['districts.'+k]) for k, p in districts(table).items()}
-    rows = authored(parts)
+    rows = authored(parts, table)
     if mode in ('preview', 'F3'):
         return chips | {k.removeprefix('places.'): (p, WORDS[k]) for k, p in rows.items()}
     # Live Home: the place labels and the Library follow the rows (names.rs anchor_live_names);
@@ -347,8 +416,8 @@ def fan_layout(project, size, mode, digest, chips, plain):
 
 def print_fixture():
     """The fixture rows of label_fan.rs's tests, from the installed city."""
-    _, _, parts = installed()
-    points = authored(parts)
+    table, _, parts = installed()
+    points = authored(parts, table)
     for name, text in FIXTURE:
         east, up, south = points[text]
         print(f'        ("{name}", {east:.1f}, {up:.1f}, {south:.1f}),')
@@ -504,37 +573,19 @@ class PortableTests(unittest.TestCase):
         self.assertIn('layout.place_box(place).centre_m', source('home/hud.rs'))
 
 
-class InstalledCity(unittest.TestCase):
+class ControlCity(unittest.TestCase):
+    """Witnesses measured on the 51e4bd78 floor, kept on that floor: why Plot 2 stays in the
+    north-west court. The live city never reads these files."""
+
     @classmethod
     def setUpClass(cls):
-        cls.table, cls.grid, cls.parts = installed()
+        cls.table, cls.grid = control()
         cls.places, cls.solids = geometry(cls.table)
         cls.focus = focus_at(cls.grid, 0, 200)
 
-    def test_all_owners_and_courts(self):
-        self.assertEqual(set(self.places), set(ORDER))
-        self.assertEqual(set(districts(self.table)), DISTRICTS)
+    def test_the_control_is_the_51e4bd78_floor(self):
         self.assertEqual(self.focus, (0, 1607.58, 200))
-        self.assertIn('start_focus_m: (0, 200), start_distance_m: 970', self.table)
-        self.assertIn('window_boxes: []', self.table)
-        counts = Counter(box.owner for box in self.solids)
-        self.assertEqual(counts, {**dict.fromkeys(ORDER, 1), None: 77, 'weigh_house': 379})
-        for box in self.solids[:2]:
-            x, _, z = box.low
-            a, top, b = box.high
-            self.assertEqual((x, a, z, b), plots.COURTS_M['places.'+box.owner])
-            self.assertEqual(((x+a)/2, top, (z+b)/2), self.places[box.owner])
-        owners = {
-            'south-works': 'cradle', 'rc-10-compass-vault': 'vault',
-            'rc-11-west-plaza-wall': 'tally_wall', 'rc-33-west-long-hall': 'bench_hall_2',
-            'rc-39-southwest-house': 'bench_hall_1', 'rc-50-west-stair-lantern': 'covenant_lamp',
-            'rc-52-northeast-dome': 'watch_stair', 'garden-15-copper-conservatory': 'tree_wall',
-            **dict.fromkeys(('weigh-house', 'rc-27-weigh-house-steps', 'meridian-great-doors',
-                             'armillary'), 'weigh_house'),
-        }
-        for box in self.solids[2:]:
-            self.assertIn(box.module, self.parts)
-            self.assertEqual(box.owner, owners.get(box.module), box)
+        self.assertIn('library_marker: (-71, 172, 1690)', self.table)
 
     def test_no_opening_cursor_reaches_plot_two(self):
         # A nonempty denominator and positive control guard against an empty search.
@@ -614,6 +665,85 @@ class InstalledCity(unittest.TestCase):
                 news = (cx-236, 52, cx+236, 98)
                 self.assertEqual(overlaps(chip, news), distance == 970 and size[1] in (720, 768))
 
+
+class InstalledCity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.table, cls.grid, cls.parts = installed()
+        cls.places, cls.solids = geometry(cls.table)
+        cls.focus = focus_at(cls.grid, 0, 200)
+
+    def test_all_owners_and_courts(self):
+        self.assertEqual(set(self.places), set(ORDER))
+        self.assertEqual(set(districts(self.table)), DISTRICTS)
+        self.assertEqual(self.focus, (0, 1619.95, 200))
+        self.assertIn('start_focus_m: (0, 200), start_distance_m: 970', self.table)
+        self.assertIn('window_boxes: []', self.table)
+        counts = Counter(box.owner for box in self.solids)
+        self.assertEqual(counts, {**dict.fromkeys(ORDER, 1), None: 77, 'weigh_house': 379})
+        for box in self.solids[:2]:
+            x, _, z = box.low
+            a, top, b = box.high
+            self.assertEqual((x, a, z, b), plots.COURTS_M['places.'+box.owner])
+            self.assertEqual(((x+a)/2, top, (z+b)/2), self.places[box.owner])
+        owners = {
+            'south-works': 'cradle', 'rc-10-compass-vault': 'vault',
+            'west-arcade-slab': 'tally_wall', 'rc-33-west-long-hall': 'bench_hall_2',
+            'rc-39-southwest-house': 'bench_hall_1', 'rc-50-west-stair-lantern': 'covenant_lamp',
+            'rc-52-northeast-dome': 'watch_stair', 'garden-15-copper-conservatory': 'tree_wall',
+            **dict.fromkeys(('weigh-house', 'great-stair-annex', 'meridian-great-doors',
+                             'armillary'), 'weigh_house'),
+        }
+        # Roofs measured from the release's meshes, not placement rows: the west arcade's slab
+        # carries the Tally Wall, the great stair's annex belongs to the Weigh House.
+        measured = {'east-arcade-and-steps', 'west-arcade-slab', 'inner-edge',
+                    'great-stair-annex', 'inner-fragment'}
+        for box in self.solids[2:]:
+            self.assertIn(box.module, self.parts.keys() | measured)
+            self.assertEqual(box.owner, owners.get(box.module), box)
+        self.assertNotIn('rc-11-west-plaza-wall', {box.module for box in self.solids})
+
+    def test_the_tally_wall_stands_on_the_measured_west_arcade_slab(self):
+        wall = tally_wall(self.table)
+        self.assertEqual((wall.slab.module, wall.slab.low, wall.slab.high),
+                         ('west-arcade-slab', (-77.0, 1607.0, 140.0), (-47.0, 1636.0, 142.0)))
+        self.assertEqual(wall.slab_top, (-62.0, 1636.0, 141.0))
+        self.assertEqual(self.places['tally_wall'], wall.slab_top)
+        self.assertEqual(wall.marker, (-62, 1716, 141))
+        self.assertEqual((wall.plaque.low, wall.plaque.high), ((-59.0, 1614.0, 142.0), (-53.0, 1636.0, 144.0)))
+        self.assertEqual(wall.names, tuple((-56, 1633 - 2*i, 144) for i in range(9)))
+
+    def test_the_opening_cursor_reaches_plot_two_past_the_reservoir_towers(self):
+        # On this release's higher floor the opening focus rises 12.4 m and Plot 2 shows past
+        # rc-04 (on the control floor no cursor reached it, ControlCity below).
+        for size, total, own in zip(SIZES, (856, 958, 1326, 1960, 1960), (399, 467, 622, 948, 948)):
+            with self.subTest(size=size):
+                project = plots.opening_camera(size, 970, self.focus)
+                one, two = self.solids[:2]
+                self.assertGreater(witnesses(project, self.solids, one)['plot_1'], 0)
+                hits = witnesses(project, self.solids, two)
+                self.assertEqual(sum(hits.values()), total)
+                self.assertEqual(hits['plot_2'], own, hits)
+                self.assertLessEqual(set(hits), {'plot_2', 'rc-04-reservoir-towers', 'rc-16-northwest-courtyard'})
+                self.assertEqual(witnesses(project, [two], two), {'plot_2': total})
+
+    def test_the_question_walk_clicks_the_library_chip_where_the_fan_puts_it(self):
+        # walk_home_question.sh shows the names again (L twice) before the click, so the fan
+        # starts over at the opening camera with the board, clock, purse and docket shown.
+        script = (ROOT / 'tools/walk_home_question.sh').read_text()
+        px, py = map(int, re.search(r'^world_library_marker=(\d+):(\d+) ', script, re.M).groups())
+        size = SIZES[0]
+        project = plots.opening_camera(size, 970, self.focus)
+        for mode, digest in product(('idle', 'working'), (False, True)):
+            with self.subTest(mode=mode, digest=digest):
+                chips = fanned_chips(self.table, self.parts, mode)
+                plain = plain_chips(self.table, self.places, mode)
+                boxes, _, _ = fan_layout(project, size, mode, digest, chips, plain)
+                left, top, right, bottom = boxes['library.title']
+                # The projection is good to about 3 px; keep the click 6 px inside the chip.
+                self.assertTrue(left+6 <= px <= right-6 and top+6 <= py <= bottom-6,
+                                (px, py, boxes['library.title']))
+
     def test_normal_walk_from_each_previous_arrival(self):
         rows = walk_rows((ROOT / 'tools/walk_home_new_city.sh').read_text())
         focus = self.focus
@@ -654,11 +784,23 @@ class InstalledCity(unittest.TestCase):
             hit = first(project.ray(px+dx, py+dy), self.solids)
             self.assertIsNone(hit and hit.owner, (dx, dy, hit))
 
+    def test_the_library_marker_stands_over_the_slab_and_the_ember_shelf_on_the_plaque(self):
+        rows = authored(self.parts, self.table)
+        wall = tally_wall(self.table)
+        east, up, south = rows['library.title']
+        (a, _, c), (b, top, d) = wall.slab.low, wall.slab.high
+        self.assertTrue(a <= east <= b and c <= south <= d and up > top, rows['library.title'])
+        east, up, south = rows['nine_falls.8']
+        (a, low, c), (b, high, d) = wall.plaque.low, wall.plaque.high
+        self.assertTrue(a <= east <= b and low <= up <= high and south == d, rows['nine_falls.8'])
+
     def test_every_anchor_lies_inside_its_own_roof_or_court(self):
-        rows = authored(self.parts)
+        rows = authored(self.parts, self.table)
         self.assertEqual(len(rows), 13)
         for text, point in rows.items():
-            owner = 'tally_wall' if text in ('library.title', 'nine_falls.8') else text.removeprefix('places.')
+            if text in ('library.title', 'nine_falls.8'):
+                continue  # Over the slab and on the plaque, the test above.
+            owner = text.removeprefix('places.')
             if owner.startswith('plot_'):
                 # A court's pick box stands 1 m over its floor; the name points at the floor.
                 court = next(box for box in self.solids if box.owner == owner)
@@ -671,7 +813,7 @@ class InstalledCity(unittest.TestCase):
             self.assertIn(owner, {box.owner for box in hits}, (text, point, hits))
 
     def test_the_rust_fixture_is_the_installed_city(self):
-        points = authored(self.parts)
+        points = authored(self.parts, self.table)
         for name, text in FIXTURE:
             row = re.search(rf'\("{re.escape(name)}", (-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)',
                             FAN.read_text())

@@ -13,7 +13,7 @@ use super::{
 use crate::{
     camera::{CameraBounds, FocusAlt},
     home::{
-        art::water::{CityFlow, FlowMaterial, FlowWater},
+        art::water::{CityFlow, FlowMaterial, FlowShaderReport, FlowShaderWatch, FlowWater},
         driver::{HomeGame, HomeSpeed, build_home},
         ground::StreetGrid,
         hud::fly_to,
@@ -30,6 +30,45 @@ use crate::{
 
 const ROOT_HEIGHT_M: f32 = 1_600.0;
 const PLENTY: u64 = 1 << 30;
+
+#[test]
+fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
+    let mut city = NewCity::awaiting();
+    let mut models = StreamedModels::new(PLENTY);
+    let mut images = Assets::<Image>::default();
+    let first = images.add(Image::default());
+    let last = images.add(Image::default());
+    let last_id = last.id();
+    city.shared_maps = vec![first, last];
+    city.phase = Phase::Maps(Vec::new());
+    city.wait_for_maps(&mut models, None, |id| {
+        if id == last_id {
+            LoadState::Loading
+        } else {
+            LoadState::Loaded
+        }
+    });
+    assert!(matches!(city.phase, Phase::Maps(_)));
+    city.wait_for_maps(&mut models, None, |_| LoadState::Loaded);
+    assert!(matches!(city.phase, Phase::Streaming));
+    assert_eq!(city.shared_maps.len(), 2);
+    assert_eq!(city.shared_maps[1].id(), last_id);
+}
+
+#[test]
+fn shared_map_settings_match_the_default_gltf_sampler_and_stream_upload_policy() {
+    for is_srgb in [false, true] {
+        let mut settings = ImageLoaderSettings::default();
+        configure_map(&mut settings, is_srgb, ImageSamplerDescriptor::linear());
+        assert_eq!(settings.is_srgb, is_srgb);
+        assert_eq!(settings.asset_usage, RenderAssetUsages::MAIN_WORLD);
+        let ImageSampler::Descriptor(sampler) = settings.sampler else {
+            panic!("expected glTF texture sampler");
+        };
+        assert_eq!(sampler.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(sampler.address_mode_v, ImageAddressMode::Repeat);
+    }
+}
 
 #[test]
 fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
@@ -61,6 +100,7 @@ fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
     let table = b"(revision: 1)";
     let heights = [1, 0];
     let release = CityRelease {
+        folder_in_data: "synthetic/city",
         art: ArtPins {
             register: "synthetic/parts.json",
             placement_pin: &digest(placed_a.as_bytes()),
@@ -260,7 +300,7 @@ fn streaming_app(scratch: &Scratch, mode: HomeMode, budget: u64) -> App {
         })
         .insert_resource(PipelineBacklog::default())
         .insert_resource(StreamedModels::new(budget));
-    let mut city = NewCity::new(Ok(scratch.0.clone()));
+    let mut city = NewCity::fixture(Ok(scratch.0.clone()));
     city.start_streaming(
         checked,
         &mut app.world_mut().resource_mut::<StreamedModels>(),
@@ -537,7 +577,7 @@ fn live_stream(scratch: &Scratch) -> App {
     let mut app = launch_app_with(scratch, &flags, |app| {
         crate::home::tests::add_headless_visibility(app);
         let mut models = StreamedModels::new(PLENTY);
-        let mut city = NewCity::new(Ok(scratch.0.clone()));
+        let mut city = NewCity::fixture(Ok(scratch.0.clone()));
         city.start_streaming(files::check_fixture(&scratch.0).unwrap(), &mut models);
         app.insert_resource(city)
             .insert_resource(models)
@@ -913,7 +953,7 @@ fn leaked(text: String) -> &'static str {
 /// The made-up city in `folder` as a pinned release, with this flowing water or none.
 fn fixture_release(
     folder: &std::path::Path,
-    water: Option<WaterPin<'static>>,
+    water: Option<FilePin<'static>>,
 ) -> &'static ArtPins<'static> {
     let pin = |file: &str| leaked(sha256_hex(&std::fs::read(folder.join(file)).unwrap()));
     Box::leak(Box::new(ArtPins {
@@ -925,23 +965,86 @@ fn fixture_release(
 }
 
 /// Writes `bytes` as the release's flow file and returns the pin that admits them.
-fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> WaterPin<'static> {
+fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     let path = folder.join(files::FLOW_FILE);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
-    WaterPin {
+    FilePin {
         bytes: bytes.len() as u64,
         sha256: leaked(sha256_hex(bytes)),
     }
 }
 
+/// Release 2c4e6706 as first installed: its placement and register, which R4 must not stand for.
+const ORIGINAL_PLACEMENT_PIN: &str =
+    "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
+const ORIGINAL_REGISTER_PIN: &str =
+    "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
+/// The retired R2: its folder, placement, register and floor, which R4 must not stand for.
+const R2_FOLDER: &str = "release-2c4e6706-r2/city";
+const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
+const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
+const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
+
 #[test]
-fn the_installed_release_keeps_no_water_pin() {
+fn the_installed_release_is_r4_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r4/city");
+    assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
+    assert_eq!(
+        INSTALLED.art.placement_pin,
+        "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba"
+    );
+    assert_eq!(
+        INSTALLED.art.register_pin,
+        "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5"
+    );
+    assert_eq!(
+        INSTALLED.table_pin, "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
+        "R4 keeps the table"
+    );
+    assert_eq!(
+        INSTALLED.heights_pin,
+        "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4"
+    );
+    let water = INSTALLED
+        .art
+        .water
+        .expect("the RC-09 v2 city declares its flowing water");
+    assert_eq!(
+        (water.bytes, water.sha256),
+        (
+            3_572_996,
+            "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
+        ),
+        "R4 keeps the water"
+    );
     assert!(
-        INSTALLED.art.water.is_none(),
-        "the 51e4bd78 city keeps its static canal and asks for no flow file"
+        NewCity::fixture(Err(CityProblem::NoDataFolder))
+            .art
+            .water
+            .is_none(),
+        "the made-up city of the tests has no water"
     );
     assert!(NewCity::awaiting().art.water.is_none());
+}
+
+#[test]
+fn r4_never_stands_for_the_original_release_the_retired_r2_or_the_control() {
+    assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
+    assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R2_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R2_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R2_REGISTER_PIN);
+    assert_ne!(INSTALLED.heights_pin, R2_HEIGHTS_PIN);
+    assert_ne!(
+        INSTALLED.art.placement_pin,
+        "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
+    );
+    assert!(
+        !INSTALLED.folder_in_data.starts_with("city"),
+        "never the retired aetherfall/city folder"
+    );
 }
 
 #[test]
@@ -977,12 +1080,12 @@ fn a_water_pin_checks_the_flow_file_like_a_part() {
         path: files::FLOW_FILE.into(),
         what,
     };
-    let wrong_size = WaterPin {
+    let wrong_size = FilePin {
         bytes: pin.bytes + 1,
         ..pin
     };
     assert_eq!(check(wrong_size), Err(changed("size")));
-    let wrong_digest = WaterPin {
+    let wrong_digest = FilePin {
         sha256: leaked(sha256_hex(b"other water")),
         ..pin
     };
@@ -1040,10 +1143,10 @@ fn flow_roots(app: &mut App) -> Vec<(Entity, Transform, Option<AssetPath<'static
 }
 
 #[test]
-fn the_installed_city_requests_no_flow_file_and_spawns_no_flow() {
-    let scratch = Scratch::new("city-installed-no-flow");
+fn a_release_without_water_requests_no_flow_file_and_spawns_no_flow() {
+    let scratch = Scratch::new("city-dry-no-flow");
     write_city(&scratch.0);
-    let mut app = flow_app(&scratch, NewCity::new(Ok(scratch.0.clone())));
+    let mut app = flow_app(&scratch, NewCity::fixture(Ok(scratch.0.clone())));
     land(&mut app, 0..PARTS.len());
     run(&mut app, 12);
     assert!(city(&app).shows());
@@ -1205,7 +1308,7 @@ fn a_flow_that_cannot_load_fails_the_city_and_names_the_flow_file() {
 fn a_wrong_flow_digest_fails_the_real_check_and_never_asks_for_the_flow() {
     let scratch = Scratch::new("city-flow-digest");
     write_city(&scratch.0);
-    let pin = WaterPin {
+    let pin = FilePin {
         sha256: leaked(sha256_hex(b"other water")),
         ..write_flow(&scratch.0, FLOW_BYTES)
     };
@@ -1232,4 +1335,115 @@ fn a_wrong_flow_digest_fails_the_real_check_and_never_asks_for_the_flow() {
         "{failure}"
     );
     assert_eq!(city(&app).flow_scene(), None, "failed");
+}
+
+/// The release with water, every part landed and both sheets bound: only the shader is left.
+fn bound_water(scratch: &Scratch) -> App {
+    let mut app = water_release_app(scratch);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 3);
+    spawn_flow_sheets(&mut app);
+    run(&mut app, 2);
+    app
+}
+
+/// What the render world's watch on the flow shader's pipelines says this frame.
+fn report_flow_shader(app: &mut App, report: FlowShaderReport) {
+    app.world().resource::<FlowShaderWatch>().publish(report);
+}
+
+fn assert_failed_naming_the_shader(app: &App, detail: &str) {
+    assert!(
+        matches!(city(app).phase, Phase::Failed),
+        "still {}",
+        city(app).phase.name()
+    );
+    let failure = city(app).failure.clone().expect("a failed city says why");
+    assert!(
+        failure.contains("the flowing water's shader shaders/city_flow.wesl failed"),
+        "{failure}"
+    );
+    assert!(failure.contains(detail), "{failure}");
+    assert!(
+        city(app).waited_s < WAIT_LIMIT_S,
+        "the shader ends the wait, not the time limit"
+    );
+    assert!(awaited(app.world()), "the cover stays over a failed city");
+}
+
+#[test]
+fn a_flow_shader_that_cannot_be_built_fails_the_city_and_names_the_shader() {
+    let scratch = Scratch::new("city-flow-shader-failed");
+    let mut app = bound_water(&scratch);
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+    report_flow_shader(
+        &mut app,
+        FlowShaderReport::Failed("expected `;`, found `}`".into()),
+    );
+    run(&mut app, 2);
+    assert_failed_naming_the_shader(&app, "expected `;`, found `}`");
+}
+
+#[test]
+fn a_flow_shader_that_fails_after_the_city_shows_still_fails_the_city() {
+    let scratch = Scratch::new("city-flow-shader-late");
+    let mut app = bound_water(&scratch);
+    run(&mut app, 8);
+    assert!(
+        city(&app).shows(),
+        "bound water and quiet shaders show the city"
+    );
+    // A new view (the Night look, a resize) specialises a new pipeline of the same shader.
+    report_flow_shader(
+        &mut app,
+        FlowShaderReport::Failed("could not create shader module".into()),
+    );
+    run(&mut app, 2);
+    assert_failed_naming_the_shader(&app, "could not create shader module");
+}
+
+#[test]
+fn a_flow_shader_import_that_stays_unresolved_fails_the_city_before_the_wait_limit() {
+    let scratch = Scratch::new("city-flow-shader-import");
+    let mut app = bound_water(&scratch);
+    report_flow_shader(
+        &mut app,
+        FlowShaderReport::Retrying("Shader import not yet available.".into()),
+    );
+    // flow_app's frames last 100 ms.
+    let half = (FLOW_SHADER_RETRY_LIMIT_S / 0.2) as usize;
+    run(&mut app, half);
+    assert!(
+        matches!(city(&app).phase, Phase::Warming(_)),
+        "a retry inside the limit is still a wait, not a failure or a shown city"
+    );
+    run(&mut app, half + 3);
+    assert_failed_naming_the_shader(&app, "Shader import not yet available.");
+    const _: () = assert!(FLOW_SHADER_RETRY_LIMIT_S < WAIT_LIMIT_S);
+}
+
+#[test]
+fn a_flow_shader_import_that_resolves_in_time_lets_the_city_show() {
+    let scratch = Scratch::new("city-flow-shader-resolved");
+    let mut app = bound_water(&scratch);
+    report_flow_shader(
+        &mut app,
+        FlowShaderReport::Retrying("Shader import not yet available.".into()),
+    );
+    let half = (FLOW_SHADER_RETRY_LIMIT_S / 0.2) as usize;
+    run(&mut app, half);
+    report_flow_shader(&mut app, FlowShaderReport::Clear);
+    run(&mut app, 8);
+    assert!(city(&app).shows());
+    report_flow_shader(
+        &mut app,
+        FlowShaderReport::Retrying("Shader import not yet available.".into()),
+    );
+    run(&mut app, half);
+    report_flow_shader(&mut app, FlowShaderReport::Clear);
+    run(&mut app, half + 3);
+    assert!(
+        city(&app).shows(),
+        "each retry is timed from its own start, not added to an earlier one"
+    );
 }

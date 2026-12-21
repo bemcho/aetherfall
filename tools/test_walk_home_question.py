@@ -144,6 +144,27 @@ class WalkScript(unittest.TestCase):
         self.assertLess(close, captures)
         self.assertLess(captures, marker)
 
+    def test_the_names_start_over_before_the_library_chip_is_clicked(self):
+        # The fan keeps a chip where the modals pushed it; L hides the names and forgets every spot
+        # (widgets.rs forget_the_spot_of_a_label_off_the_scene), so the click meets the measured layout.
+        closed = self.script.index("shot:library-closed-$n")
+        hidden = self.script.index("key:L:0.2 waitlog:City\\snames:\\sHidden\\$:15")
+        shown = self.script.index("key:L:0.2 waitlog:City\\snames:\\sShown\\$:15")
+        marker = self.script.index("at:$world_library_marker")
+        self.assertLess(closed, hidden)
+        self.assertLess(hidden, shown)
+        self.assertLess(shown, marker)
+        self.assertIn("shot:library-chip", self.script[shown:marker])
+
+    def test_the_library_chip_click_is_the_fans_spot_not_the_flat_tables_marker(self):
+        pick = re.search(r"^world_library_marker=(\d+):(\d+) ", self.script, re.M)
+        self.assertIsNotNone(pick)
+        x, y = map(int, pick.groups())
+        self.assertNotEqual((x, y), (479, 183), "the flat table's marker")
+        # test_city_label_distribution.py's fan mirror at the opening camera, 1280x720, live Home with the
+        # board shown: the Library chip spans x 522-588, y 183-208 in every Bench and news mode.
+        self.assertTrue(522 + 6 <= x <= 588 - 6 and 183 + 6 <= y <= 208 - 6, f"{x}:{y} is off the chip")
+
     def test_reopen_assertion_is_kept_after_the_marker_click(self):
         marker = self.script.index("at:$world_library_marker")
         reopen = self.script.index("waitlog:Home\\slibrary:\\sopened\\s:15 sleep:0.5 shot:library-from-marker")

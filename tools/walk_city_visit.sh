@@ -10,7 +10,7 @@
 # their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 190 parts". It takes fifteen pictures at 1280x720, the game window's settings
+# "New Rock City shown: 191 parts". It takes fifteen pictures at 1280x720, the game window's settings
 # default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
@@ -90,9 +90,9 @@ walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integration
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
 
 # Only the offline fake walker supplies the WALK overrides. The game checks the release pins.
-city_dir=${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}
-layout_dir=${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}
-[[ $city_dir = /* && -f $city_dir/threshold/placement.json && -f $city_dir/release-51e4bd78/parts.json ]] ||
+city_dir=${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}
+layout_dir=${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}
+[[ $city_dir = /* && -f $city_dir/threshold/placement.json && -f $city_dir/release-2c4e6706/parts.json ]] ||
     fail "The new Rock City is not at $city_dir"
 [[ $layout_dir = /* && -f $layout_dir/table_city.ron && -f $layout_dir/heights.bin ]] ||
     fail "Missing city layout or heights at $layout_dir"
@@ -111,7 +111,7 @@ size=1280x720
 # picture then looks at that building. A middle drag grabs the ground under the pointer, and its
 # reach grows with the distance, so the pan is undone at 2,400 m with the same pull scaled by
 # 222/2400 (about 30 and 14 pixels), which leaves the 2,400 m and orbit pictures on the stairs.
-city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
+city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:300
 at:640:360 sleep:1 shot:city-opening
 key:L:0.2 sleep:1 shot:city-opening-names-off
 key:L:0.2 sleep:1
@@ -258,8 +258,8 @@ LIGHT_PICTURES = (
     ("city-40m", "city-40m-dawn"),
     ("city-orbit", "city-orbit-dawn"),
 )
-LOADING = "New Rock City checked: 190 parts, loading"
-SHOWN = "New Rock City shown: 190 parts"
+LOADING = "New Rock City checked: 191 parts, loading"
+SHOWN = "New Rock City shown: 191 parts"
 HOME_SHOWN = r"Home shown after \d+ ms"
 LIVE_VIEW = r"Home view: live Home at tick \d+ hash [0-9a-f]{16}"
 ROCK_VIEW = r"Home view: Rock City at tick \d+ hash [0-9a-f]{16}"
@@ -523,7 +523,7 @@ visit city-visit "$city_steps" --rock-city
 visit city-preview "$preview_steps"
 visit city-missing "$missing_steps" --rock-city
 
-printf '%s\n' 'Rock City opened with 190 parts. F2 hid the district blocks and F4 cycled the light.' \
+printf '%s\n' 'Rock City opened with 191 parts. F2 hid the district blocks and F4 cycled the light.' \
     'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \

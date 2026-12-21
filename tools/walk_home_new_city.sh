@@ -21,8 +21,8 @@ binary="$base/aetherfall"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
 # Keep both inputs independent of scratch XDG roots and each other's WALK override.
-export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}"
-export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}"
+export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
+export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
@@ -55,24 +55,26 @@ expect_event 'Home windows: Hidden'
 steps+=' key:L:0.2'
 wait_for 'City names: Hidden'
 # Projected roof pixels at the zoom-out stop, then the step 6b centre in metres.
-# The next projection starts at the preceding arrival, with Tree Wall last.
+# The next projection starts at the preceding arrival, with Tree Wall last. Re-measured on
+# release 2c4e6706 with test_city_label_distribution.py's first-hit mirror: each pixel and the
+# pixels 2 px around it (3 px for all but the Tally Wall's 11 x 6 px slab) hit only its place.
 while read -r place px py x y; do
     steps+=" at:640:360 sleep:0.3 scroll:-36 sleep:1 at:$px:$py sleep:0.3 drag:1:0:0:0.2"
     expect_event "Home picked $place"
     expect_event "Home fly to $place"
     expect_event "Home arrived $place x=$x y=$y distance=300"
 done <<'PLACES'
-bench_hall_1 588 382 -141 279
-bench_hall_2 596 341 -263 235
-covenant_lamp 724 355 -34 244
-tally_wall 626 325 -71 172
-plot_2 561 242 -309 -228
+bench_hall_1 588 386 -141 279
+bench_hall_2 596 344 -263 235
+covenant_lamp 724 359 -34 244
+tally_wall 630 324 -62 141
+plot_2 557 259 -309 -228
 plot_1 640 347 -309 -270
-weigh_house 764 386 9 -108
-vault 710 332 203 -175
-watch_stair 719 333 420 -240
-cradle 581 459 271 73
-tree_wall 645 403 283 222
+weigh_house 763 403 9 -108
+vault 709 342 203 -175
+watch_stair 718 336 420 -240
+cradle 581 462 271 73
+tree_wall 644 406 283 222
 PLACES
 
 # Agent playtest LookAt presets, yaw 0 and pitch 60 degrees. Keep the two
@@ -107,10 +109,10 @@ steps+=' sleep:1 shot:compass-vault'
 # pixel (gt_camera), so three of 280 px pass the 86 degree limit (labels-topdown) and three back
 # pass the 12 degree one (labels-low); 200 px down then stands at about 58 degrees for
 # labels-222m (seven notches in: about 245 m) and labels-2400m.
-steps+=' at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2'
+steps+=' at:640:360 sleep:0.3 scroll:-36 sleep:1 at:537:448 sleep:0.3 drag:1:0:0:0.2'
 expect_event 'Home picked tally_wall'
 expect_event 'Home fly to tally_wall'
-expect_event 'Home arrived tally_wall x=-71 y=172 distance=300'
+expect_event 'Home arrived tally_wall x=-62 y=141 distance=300'
 steps+=' at:640:360 scroll:-6 sleep:1 at:60:400 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:F1:0.2'
 expect_event 'Home windows: Shown'
 steps+=' at:280:146 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:L:0.2'
@@ -143,9 +145,9 @@ visit() {
         AETHERFALL_CITY_DIR="$out/art"
         AETHERFALL_CITY_LAYOUT_DIR="$out/layout"
         if [[ $kind == invalid ]]; then
-            mkdir -p "$out/art/threshold" "$out/art/release-51e4bd78" "$out/layout"
+            mkdir -p "$out/art/threshold" "$out/art/release-2c4e6706" "$out/layout"
             printf 'invalid\n' > "$out/art/threshold/placement.json"
-            printf 'invalid\n' > "$out/art/release-51e4bd78/parts.json"
+            printf 'invalid\n' > "$out/art/release-2c4e6706/parts.json"
             printf 'invalid\n' > "$out/layout/table_city.ron"
             printf 'invalid\n' > "$out/layout/heights.bin"
         fi
