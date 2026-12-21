@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw
 TOOLS = Path(__file__).resolve().parent
 CHECKER = TOOLS / "check_library_closed.py"
 WALK = TOOLS / "walk_home_question.sh"
+PICK = TOOLS / "home_world_pick.sh"
 sys.path.insert(0, str(TOOLS))
 import check_library_closed  # noqa: E402
 
@@ -169,22 +170,26 @@ class WalkScript(unittest.TestCase):
         """The fund phase's step list as the script spells it, one assignment per line."""
         return re.findall(r'^fund_steps="\$fund_steps (.*)"$', self.script, re.M)
 
-    def test_tree_wall_click_waits_for_the_pick_line_before_the_capture(self):
-        steps = self.fund_steps()
-        click = next(i for i, step in enumerate(steps) if "at:$world_tree_wall" in step)
-        self.assertIn("waitlog:Home\\spicked\\stree_wall\\$:15", steps[click + 1])
-        self.assertLess(steps[click + 1].index("waitlog"), steps[click + 1].index("shot:tree-wall"))
-        self.assertNotIn("shot:", steps[click], "the capture must come after the pick line")
+    def test_tree_wall_is_picked_through_the_shared_definition_and_has_no_pixel_of_its_own(self):
+        self.assertIn(". \"$(dirname \"$0\")/walk_home_news.sh\"", self.script)
+        for pixel in ("world_tree_wall=", "903:375", "930:400"):
+            self.assertNotIn(pixel, self.script)
+        self.assertIn("$(tree_wall_pick_steps) sleep:0.5 shot:tree-wall", "\n".join(self.fund_steps()))
 
-    def test_tree_wall_pick_is_on_the_building_not_on_the_flat_tables_footprint(self):
-        pick = re.search(r"^world_tree_wall=(\d+):(\d+)\b", self.script, re.M)
+    def test_shared_pick_waits_for_the_pick_line_after_the_click(self):
+        steps = PICK.read_text()
+        self.assertRegex(steps, r'at:\$world_tree_wall drag:1:0:0:0\.1 waitlog:Home\\\\spicked\\\\stree_wall\\\$:15"')
+
+    def test_shared_pick_is_on_the_building_not_on_the_flat_tables_footprint(self):
+        pick = re.search(r"^world_tree_wall=(\d+):(\d+)\b", PICK.read_text(), re.M)
         x, y = map(int, pick.groups())
         # The Tree wall label chip's centre is 903:350 and its roof spans x 880-925, y 365-384.
         self.assertTrue(880 <= x <= 925 and 365 <= y <= 384, f"{x}:{y} is off the roof")
         self.assertNotEqual((x, y), (930, 400), "the stale pick of the flat table")
 
-    def test_tree_wall_comment_names_where_the_pixel_comes_from(self):
-        comment = self.script[:self.script.index("world_tree_wall=")]
+    def test_shared_pick_comment_names_where_the_pixel_comes_from(self):
+        text = PICK.read_text()
+        comment = text[:text.index("world_tree_wall=")]
         for source in ("table_city.ron", "opening camera", "Home picked", "0cded0c8"):
             self.assertIn(source, comment)
 

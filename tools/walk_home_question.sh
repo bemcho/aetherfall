@@ -25,16 +25,7 @@ pack="$out/test-pack"
 # Both runs use this copy; the committed save is never written.
 save="$out/home-question-save.ron"
 
-# Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera (focus 0 m E,
-# 200 m S, 970 m, 60 degrees). Live Home draws the Rock City, and a click on it picks the first building
-# box the ray from the eye enters (pick.rs TableSolids::place_under), not the label above it; the walk
-# city logs `Home picked <key>` for it (input.rs walk_city).
-# TreeWall is table_city.ron's 52 x 38 x 35 m box centred 283 m E, 222 m S, roof at 1634.5 m. At the
-# opening camera its roof is the teal conservatory roof that the Tree wall label stands on, so the pick
-# is on that roof, 12 px below the chip (the chip's centre is 903:350 and the roof's centre projects to
-# about 905:362). Read off day16 of verify 0cded0c8 (1280x720, x 880-925, y 365-384); the old 930:400
-# was the flat table's footprint and now meets bare ground.
-world_tree_wall=903:375
+# Screen points at 1280x720, as X:Y. The Tree wall pick is shared (home_world_pick.sh).
 world_library_marker=479:183 # World-anchored Library label over the Tally Wall.
 
 # UI controls and drag endpoints at 1280x720.
@@ -165,9 +156,7 @@ fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-
 fund_steps="$fund_steps sleep:2 shot:say"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
-# A click that missed the building fails here with the pick it waited for, before the panel check.
-fund_steps="$fund_steps at:$world_tree_wall drag:1:0:0:0.1"
-fund_steps="$fund_steps waitlog:Home\spicked\stree_wall\$:15 sleep:0.5 shot:tree-wall"
+fund_steps="$fund_steps $(tree_wall_pick_steps) sleep:0.5 shot:tree-wall"
 fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
 fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:target-in-view"
 fund_steps="$fund_steps drag:1:$((target_x - tile_x)):$((target_y - tile_y)):0.8 sleep:0.5 shot:funded"
