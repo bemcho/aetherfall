@@ -16,8 +16,10 @@ const DEPTH_SHARPNESS: f32 = 24.0;
 // Below this total weight no texel shares the pixel's surface.
 const LEAST_WEIGHT: f32 = 1.0e-4;
 // A pixel nearer than every texel by more than this share of its depth stands in front of all
-// they marched through: their weather lies behind its surface, so it gets none. A thin rail
-// against the far bank is the case. Within it, or behind a texel, the nearest texel stands in.
+// they marched through: their weather lies behind its surface, so it gets none, however much
+// bilateral weight the texels keep. A thin rail against the far bank, or a deck-edge rail against
+// the cliff a little farther below, is the case. Within it, or behind a texel, the blend or the
+// nearest texel stands in.
 const FRONT_GAP_BOUND: f32 = 0.1;
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -27,14 +29,14 @@ fn bilinear_share(offset: vec2<i32>, along: vec2<f32>) -> f32 {
     return share.x * share.y;
 }
 
-// The blend when some texel shares the pixel's surface; otherwise no weather in front of a near
+// No weather in front of every texel; otherwise the blend when some texel shares the pixel's
 // surface, or the texel nearest in depth.
 fn pick(blended: vec4<f32>, weight: f32, nearest: vec4<f32>, front_gap: f32) -> vec4<f32> {
-    if weight >= LEAST_WEIGHT {
-        return blended / weight;
-    }
     if front_gap > FRONT_GAP_BOUND {
         return CLEAR;
+    }
+    if weight >= LEAST_WEIGHT {
+        return blended / weight;
     }
     return nearest;
 }

@@ -35,7 +35,10 @@
 //!   six-entry bind group and its own clock, and is not a dependency here; the template has no
 //!   other render-pass helper. Bevy's volumetric fog and FXAA are the patterns followed.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::{AssetLoader, LoadContext, RenderAssetUsages, io::Reader},
@@ -45,7 +48,10 @@ use bevy::{
         prepass::{DepthPrepass, ViewPrepassTextures},
         schedule::{Core3d, Core3dSystems},
     },
-    ecs::{query::QueryItem, system::SystemParam},
+    ecs::{
+        query::{QueryData, QueryItem},
+        system::SystemParam,
+    },
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     pbr::PbrPlugin,
     post_process::bloom::Bloom,
@@ -114,10 +120,11 @@ const GUARD_MARGIN: f32 = 0.1;
 const NIGHT_SUN_SHARE: f32 = 0.08;
 const NIGHT_AMBIENT_SHARE: f32 = 0.35;
 
-/// How many frames the render world lets a blocked pass wait before it warns. Loading the
-/// billows and the frame after the look takes its `Hdr` away hold the pass for a few frames
-/// on every visit; two seconds at 60 frames a second is past both.
-const GRACE_FRAMES: u32 = 120;
+/// How long, in real time, the render world lets a blocked pass wait before it warns. Loading the
+/// billows (an 8 MB read and a 3D upload) and the frame after the look takes its `Hdr` away hold
+/// the pass briefly on every visit. Counted in time, not frames, so an uncapped frame rate does
+/// not shorten it.
+const GRACE: Duration = Duration::from_secs(3);
 
 /// The march's pair of low-resolution targets: linear radiance with transmittance, and the view
 /// depth of the surface each texel marched to (the upsample's edge test).
@@ -503,21 +510,19 @@ fn advance_the_clock(
 }
 
 /// What a Home camera carries, as [`ride_the_home_camera`] reads it.
-type HomeCameras<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static Camera,
-        &'static Projection,
-        Has<DepthPrepass>,
-        Has<HomeWeather>,
-        Has<Hdr>,
-        Has<WeatherHdr>,
-        Has<Bloom>,
-    ),
-    With<Camera3d>,
->;
+#[derive(QueryData)]
+struct HomeCamera {
+    entity: Entity,
+    camera: &'static Camera,
+    projection: &'static Projection,
+    depth_prepass: Has<DepthPrepass>,
+    carries_weather: Has<HomeWeather>,
+    hdr: Has<Hdr>,
+    weather_hdr: Has<WeatherHdr>,
+    bloom: Has<Bloom>,
+}
+
+type HomeCameras<'w, 's> = Query<'w, 's, HomeCamera, With<Camera3d>>;
 
 /// What decides whether a camera can carry the weather.
 #[derive(Clone, Copy, Debug)]
@@ -542,14 +547,12 @@ fn home_camera(candidates: impl IntoIterator<Item = CameraFacts>) -> Result<Enti
 fn camera_facts(cameras: &HomeCameras) -> Vec<CameraFacts> {
     cameras
         .iter()
-        .map(
-            |(entity, camera, projection, depth_prepass, ..)| CameraFacts {
-                entity,
-                active_perspective: camera.is_active
-                    && matches!(projection, Projection::Perspective(_)),
-                depth_prepass,
-            },
-        )
+        .map(|home| CameraFacts {
+            entity: home.entity,
+            active_perspective: home.camera.is_active
+                && matches!(home.projection, Projection::Perspective(_)),
+            depth_prepass: home.depth_prepass,
+        })
         .collect()
 }
 
@@ -653,13 +656,13 @@ fn rider_camera(cameras: &HomeCameras, visit: &mut WeatherVisit) -> Option<Entit
 
 /// Takes the weather off every camera but `rider`.
 fn strip_other_cameras(commands: &mut Commands, cameras: &HomeCameras, rider: Option<Entity>) {
-    for (entity, _, _, _, carries, _, owns_hdr, has_bloom) in cameras.iter() {
-        if carries && Some(entity) != rider {
+    for home in cameras.iter() {
+        if home.carries_weather && Some(home.entity) != rider {
             let holders = HdrHolders {
-                weather: owns_hdr,
-                bloom: has_bloom,
+                weather: home.weather_hdr,
+                bloom: home.bloom,
             };
-            take_the_weather_off(commands, entity, holders);
+            take_the_weather_off(commands, home.entity, holders);
         }
     }
 }
@@ -667,7 +670,7 @@ fn strip_other_cameras(commands: &mut Commands, cameras: &HomeCameras, rider: Op
 /// The composite needs the HDR target: the weather brings its own while the camera has none.
 /// The look takes its `Hdr` off when it goes, and the weather still needs one.
 fn bring_hdr(commands: &mut Commands, cameras: &HomeCameras, camera: Entity) {
-    let has_hdr = cameras.get(camera).is_ok_and(|(.., has_hdr, _, _)| has_hdr);
+    let has_hdr = cameras.get(camera).is_ok_and(|home| home.hdr);
     if !has_hdr {
         commands.entity(camera).insert((Hdr, WeatherHdr));
     }
@@ -1249,19 +1252,19 @@ impl ViewReadiness {
     }
 }
 
-/// The render world's watch over one visit: how long the pass has been blocked, and what it
+/// The render world's watch over one visit: since when the pass has been blocked, and what it
 /// has warned about.
 #[derive(Default)]
 struct DrawWatch {
     visit: u32,
-    blocked_frames: u32,
+    blocked_since: Option<Instant>,
     warned: Vec<NoDraw>,
 }
 
 impl DrawWatch {
-    /// One frame's blocker. Returns the reason to warn about once it has held the pass for
-    /// [`GRACE_FRAMES`] in a row, at most once a visit for each reason.
-    fn observe(&mut self, visit: u32, blocker: Option<NoDraw>) -> Option<NoDraw> {
+    /// The blocker of the frame at `now`. Returns the reason to warn about once the pass has been
+    /// blocked for [`GRACE`] without a drawn frame, at most once a visit for each reason.
+    fn observe(&mut self, visit: u32, blocker: Option<NoDraw>, now: Instant) -> Option<NoDraw> {
         if visit != self.visit {
             *self = Self {
                 visit,
@@ -1269,11 +1272,11 @@ impl DrawWatch {
             };
         }
         let Some(reason) = blocker else {
-            self.blocked_frames = 0;
+            self.blocked_since = None;
             return None;
         };
-        self.blocked_frames = self.blocked_frames.saturating_add(1);
-        if self.blocked_frames < GRACE_FRAMES || self.warned.contains(&reason) {
+        let since = *self.blocked_since.get_or_insert(now);
+        if now.duration_since(since) < GRACE || self.warned.contains(&reason) {
             return None;
         }
         self.warned.push(reason);
@@ -1313,7 +1316,7 @@ fn watch_the_weather(
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
         };
-        if let Some(reason) = watch.observe(weather.visit, readiness.blocker()) {
+        if let Some(reason) = watch.observe(weather.visit, readiness.blocker(), Instant::now()) {
             warn!(
                 "Home weather: Clouds {:?} cannot draw: {reason}",
                 weather.quality
@@ -1412,9 +1415,10 @@ fn draw_home_weather(
     time_span.end(ctx.command_encoder());
 
     if first_drawn.first_of(weather.visit) {
+        // The walk reads the clock from this line: a later visit must start later on it.
         info!(
-            "Home weather: first frame drawn quality={:?}",
-            weather.quality
+            "Home weather: first frame drawn quality={:?} clock={:.2}s",
+            weather.quality, weather.time_s
         );
     }
 }
@@ -1488,7 +1492,7 @@ fn record_upsample(
 
 /// The shaders' reach and upsample rules in Rust, for the tests. Each function mirrors the WESL
 /// function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`), and
-/// `the_shaders_keep_the_rust_constants` keeps the constants equal. A change on one side belongs
+/// `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one side belongs
 /// on the other.
 #[cfg(test)]
 mod shader_mirror {
@@ -1519,12 +1523,19 @@ mod shader_mirror {
     const SHELL_HORIZON_HIGH: f32 = 0.025;
     const MIN_FALL: f32 = 0.00001;
     const MIN_SLOPE: f32 = 0.001;
+    // The shadow marches' reach and growth. The mirror marches no shadows; they are listed so the
+    // guard pins every constant of the march.
+    const BANK_SHADOW_REACH_M: f32 = 88.5;
+    const RING_SHADOW_REACH_M: f32 = 414.9;
+    const SHELL_SHADOW_REACH_M: f32 = 432.6;
+    const SHADOW_GROWTH: f32 = 1.65;
+    const SHELL_SHADOW_GROWTH: f32 = 1.68;
     const DEPTH_SHARPNESS: f32 = 24.0;
     const LEAST_WEIGHT: f32 = 1.0e-4;
     const FRONT_GAP_BOUND: f32 = 0.1;
 
     /// Every `const NAME: f32` of the march shader, with its Rust value.
-    pub(super) const MARCH_CONSTANTS: [(&str, f32); 22] = [
+    pub(super) const MARCH_CONSTANTS: [(&str, f32); 27] = [
         ("NO_SURFACE", NO_SURFACE),
         ("WALKWAY_TOP_M", WALKWAY_TOP_M),
         ("BANK_TOP_M", BANK_TOP_M),
@@ -1547,6 +1558,11 @@ mod shader_mirror {
         ("SHELL_HORIZON_HIGH", SHELL_HORIZON_HIGH),
         ("MIN_FALL", MIN_FALL),
         ("MIN_SLOPE", MIN_SLOPE),
+        ("BANK_SHADOW_REACH_M", BANK_SHADOW_REACH_M),
+        ("RING_SHADOW_REACH_M", RING_SHADOW_REACH_M),
+        ("SHELL_SHADOW_REACH_M", SHELL_SHADOW_REACH_M),
+        ("SHADOW_GROWTH", SHADOW_GROWTH),
+        ("SHELL_SHADOW_GROWTH", SHELL_SHADOW_GROWTH),
     ];
 
     /// Every `const NAME: f32` of the upsample shader, with its Rust value.
@@ -1697,12 +1713,12 @@ mod shader_mirror {
         let gaps = taps.map(|tap| (tap.depth - depth) / scale);
         let shares: [f32; 4] =
             std::array::from_fn(|i| taps[i].share * (-DEPTH_SHARPNESS * gaps[i].abs()).exp());
+        if gaps.iter().copied().fold(f32::INFINITY, f32::min) > FRONT_GAP_BOUND {
+            return UpsamplePick::Clear;
+        }
         let weight: f32 = shares.iter().sum();
         if weight >= LEAST_WEIGHT {
             return UpsamplePick::Blend(shares.map(|share| share / weight));
-        }
-        if gaps.iter().copied().fold(f32::INFINITY, f32::min) > FRONT_GAP_BOUND {
-            return UpsamplePick::Clear;
         }
         let nearest = (1..taps.len()).fold(0, |best, i| {
             if gaps[i].abs() < gaps[best].abs() {

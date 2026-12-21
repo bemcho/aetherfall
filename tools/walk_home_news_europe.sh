@@ -50,7 +50,7 @@ pause_settings=640:442
 # keeps its top edge and its tabs in place on every page.
 game_tab=790:48         # the fifth tab, x 758-822, y 32-64
 next_source=868:107     # the first row's right arrow, x 856-881, y 94-119
-apply=640:222           # the full-width button, y 200-244
+apply=640:278           # the full-width button, y 256-300, below the third row (Clouds, y 200-244)
 
 # X11 sends two 40 px lines per notch. Twenty notches exceed both scroll limits.
 scroll_to_credits=-20

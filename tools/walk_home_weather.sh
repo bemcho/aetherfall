@@ -8,7 +8,9 @@
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
 #            close zoom, an orbit, F4's dawn, night and back, F6 off and on, then F9 to the battle
 #            and F9 back to Home (home-again). The two opening pictures must differ in the cloud
-#            regions: the clouds drift while the clock runs.
+#            regions (something drifts: the sky's own layers move too), and the weather clock in
+#            the second visit's first drawn line must be at least 5 s past the first visit's: the
+#            weather clock itself ran.
 #  stills    Clouds High under Reduce Motion: two start-card pictures 3 s apart (still-a,
 #            still-b) must be identical in the cloud regions: the weather clock holds.
 #  stills-low
@@ -27,8 +29,10 @@
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
-# High must log the render world's first drawn frame of that quality, and Off none. Nothing here
-# judges the look of the clouds: open the pictures.
+# High must log the render world's first drawn frame of that quality, and Off none. The runs that
+# picture Clouds Low or High wait for that line before their first picture, and the tour again
+# after F9 brings it back to Home. Nothing here judges the look of the clouds: open the
+# pictures.
 #
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
 # 9 more reach the 40 m stop, 16 out come back to 970 m. A right-drag turns 0.004 rad a pixel.
@@ -72,8 +76,36 @@ weather_traces_frames() {
     [[ $1 == gpu-* ]]
 }
 
+# The render world's line for a visit's first drawn frame, as a walker regex.
+WEATHER_FIRST_DRAWN='Home\sweather:\sfirst\sframe\sdrawn'
+
+# The runs that take pictures of Clouds Low or High. The GPU runs take none and keep one camera
+# path with Off.
+weather_pictures_clouds() {
+    case $1 in
+        tour | stills | stills-low) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The live Home start card, held at tick 1. A run that pictures the clouds also waits for their
+# first drawn frame. That line and the card's prompt both come as the loading cover lifts, in
+# either order, and the walker's log cursor only moves forward, so it waits twice for either line:
+# both waits pass once both lines are logged.
+weather_start_card() {
+    local view='waitlog:Home\sview:\slive\sHome\sat\stick\s:60'
+    local card='Home\s0:\sPromptOpened\(StartCard\)'
+    if weather_pictures_clouds "$1"; then
+        local either="waitlog:$WEATHER_FIRST_DRAWN|$card:60"
+        printf '%s' "$view $either $either"
+    else
+        printf '%s' "$view waitlog:$card:60"
+    fi
+}
+
 weather_steps() {
-    local start_card='waitlog:Home\sview:\slive\sHome\sat\stick\s:60 waitlog:Home\s0:\sPromptOpened\(StartCard\):60'
+    local start_card
+    start_card=$(weather_start_card "$1")
     local begin='key:Return:0.1 waitlog:Home\s60\shash\s:45'
     case $1 in
         tour)
@@ -88,7 +120,7 @@ weather_steps() {
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \
                 ' key:F6:0.2 waitlog:Home\ssky\senabled:15 sleep:1 shot:weather-on' \
                 ' key:F9:0.2 waitlog:Game\sready:60 sleep:1' \
-                ' key:F9:0.2 waitlog:Home\sview:\s:60 sleep:2 shot:home-again'
+                " key:F9:0.2 waitlog:Home\\sview:\\s:60 waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:home-again"
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
         stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
@@ -172,15 +204,19 @@ WEATHER_SHOWS_MEAN_MIN = 0.5
 # High and Low march the same clouds at other resolutions and step counts, so they differ only
 # where the march draws. A guess, to be raised from the first run.
 HIGH_LOW_MEAN_MIN = 0.2
-# The render world's line for each visit's first drawn frame, and what each run must log: the
-# quality and the number of Home visits (the tour leaves for the battle and comes back).
-FIRST_DRAWN = "Home weather: first frame drawn quality="
+# The render world's line for each visit's first drawn frame, with the weather clock's time then,
+# and what each run must log: the quality and the number of Home visits (the tour leaves for the
+# battle and comes back).
+FIRST_DRAWN = re.compile(r"Home weather: first frame drawn quality=(\w+) clock=([0-9.]+)s")
 EXPECTED_DRAWN = {
     "tour": ("High", 2), "stills": ("High", 1), "stills-low": ("Low", 1),
     "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
 }
 # The weather's own warnings: an unknown Clouds value, or weather that cannot draw.
 BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
+# How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
+# alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
+TOUR_CLOCK_MIN_S = 5.0
 VIEW_PAIRS = (
     ("opening-later", "pan"), ("pan", "222m"), ("222m", "40m"), ("40m", "orbit"), ("orbit", "original"),
 )
@@ -248,13 +284,29 @@ def check_log(run):
     return lines
 
 
+def first_drawn(lines):
+    """Each first drawn frame's quality and weather clock, in log order."""
+    return [(found[1], float(found[2])) for found in map(FIRST_DRAWN.search, lines) if found]
+
+
 def check_first_drawn(run, lines):
-    drawn = [line.split(FIRST_DRAWN, 1)[1].strip() for line in lines if FIRST_DRAWN in line]
-    print(f"home-weather: {run}: first drawn frames {drawn}")
+    drawn = first_drawn(lines)
+    qualities = [quality for quality, _ in drawn]
+    print(f"home-weather: {run}: first drawn frames {qualities} at clock {[clock for _, clock in drawn]}")
     quality, visits = EXPECTED_DRAWN.get(run, (None, 0))
-    if drawn != [quality] * visits:
+    if qualities != [quality] * visits:
         expected = f"{visits} of quality {quality}" if quality else "none (Clouds Off)"
-        failures.append(f"{run}: expected {expected} '{FIRST_DRAWN}' line(s), saw {drawn}")
+        failures.append(f"{run}: expected {expected} '{FIRST_DRAWN.pattern}' line(s), saw {qualities}")
+
+
+def check_tour_clock(lines):
+    clocks = [clock for _, clock in first_drawn(lines)]
+    if len(clocks) != 2:
+        return
+    ran = clocks[1] - clocks[0]
+    print(f"home-weather: tour: the weather clock ran {ran:.2f} s between the two visits' first frames")
+    if ran < TOUR_CLOCK_MIN_S:
+        failures.append(f"tour: the weather clock did not run: {ran:.2f} s < {TOUR_CLOCK_MIN_S} s between the visits")
 
 
 def check_pairs(run, frames, pairs, minimum, what):
@@ -291,6 +343,7 @@ try:
     print(f"home-weather: tour: the clouds drifted over {drift} cloud-region pixels in 2 s on the start card")
     if not drift:
         failures.append("tour: the clouds did not drift in 2 s while the clock ran")
+    check_tour_clock(logs["tour"])
     views = [line for line in logs["tour"] if re.search(r"Home view: .* at tick \d+", line)]
     if (len(views) != 2 or "Home view: live Home" not in views[0]
             or not any("Game ready" in line for line in logs["tour"])):
