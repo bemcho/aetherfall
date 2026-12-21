@@ -1,4 +1,5 @@
-"""Read-only canal substitution check. Run with CITY_DIR ASSEMBLY_JSON.
+"""Read-only canal substitution check. Run with CITY_DIR ASSEMBLY_JSON for 51e4bd78,
+or --version 2c4e6706 CITY_DIR for the full separate-flow release.
 
 Contract for a release-relative proposal (not a runtime manifest):
 parent_sha256 identifies the exact parts.json, whose core pins placement.json.
@@ -23,6 +24,8 @@ import math
 import re
 import struct
 from pathlib import Path
+
+import check_city_full_release as full
 
 from check_table_kit import (
     INDEX_COMPONENT_FORMATS,
@@ -288,11 +291,21 @@ def check(city, assembly):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("city", type=Path)
-    parser.add_argument("assembly", type=Path)
+    parser.add_argument("assembly", type=Path, nargs="?")
+    parser.add_argument("--version", choices=("51e4bd78", "2c4e6706"), default="51e4bd78")
     args = parser.parse_args()
     try:
+        if args.version == "2c4e6706":
+            if args.assembly is not None:
+                raise ValueError("RC-09 requires only the complete city root")
+            full.check_rc09(args.city)
+            print("RC-09 offline canal integrity OK. No activation approval.")
+            return 0
+        if args.assembly is None:
+            raise ValueError("51e4bd78 requires an assembly")
         errors = check(args.city, args.assembly)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError,
+            OverflowError, struct.error) as exc:
         errors = [f"invalid input: {exc}"]
     for error in errors:
         print(f"BLOCK: {error}")

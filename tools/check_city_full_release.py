@@ -1,4 +1,4 @@
-"""Read-only integrity check for the f09a4544 city and adjacent assembly.json."""
+"""Read-only integrity check for f09a4544 (default) or --version 2c4e6706."""
 
 import argparse
 import hashlib
@@ -33,6 +33,26 @@ PINS = {
     GRID: "4eaf85da56d63b87df8103d0a8d2b2b662bbd0764f643ebf72a006dafc221649",
     FLOW: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
     REVIEW: "117f63b9b28306ca45fbe4b197d607de0d6b1b35e84da815bf332ef3db6455d6",
+}
+RC_REGISTER = "release-2c4e6706/parts.json"
+RC_REGISTER_PIN = "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c"
+RC_REGISTER_SIZE = 158882
+RC_README = "README.md"
+RC_README_PIN = "163600000161ecc4536c1dcad9b6c02df9b2eb5292c4c31a4c973301de15eb8a"
+TABLE = "table_city.ron"
+RC_TABLE = "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620"
+DISTANCE_BOUNDS = "16cb35f6a088efb5a9780e02bf9eebe54923b95ab4a308d95347a24351478ca8"
+RC_CANAL = {
+    "island": "bcbfd99db063b8cae9f76a464d5d02f94ea3d20ffce21ac16d76783158290391",
+    "rc-70-quays": "c6c3512cabe62dde593d359a5e938c821b4c9ed9e16ace20189eba8c0277398f",
+}
+RC09 = {
+    "threshold/placement.json": "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769",
+    "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
+    "modules/maps.json": "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
+    "water/water.json": "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
+    "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
+    "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 TIERS = ("detail", "distance")
 RETIRED = ["rc-22-canal-and-falls", "rc-70-bridge-section"]
@@ -424,6 +444,139 @@ def render_files(city, files, digests, assembly, data):
     check_manifest(city, payloads)
 
 
+def rc_files(city):
+    city = Path(city).absolute()
+    require(city.resolve(strict=True) == city, "unsafe city path")
+    dirs = {"modules", "modules/maps", "modules/detail", "modules/distance",
+            "threshold", "water", "release-2c4e6706"}
+    files = {}
+    for folder in ["", *sorted(dirs)]:
+        path = city / folder
+        require(not path.is_symlink() and path.is_dir(), f"unsafe directory {path}")
+        for item in path.iterdir():
+            key = item.relative_to(city).as_posix()
+            require(not item.is_symlink(), f"symlink {key}")
+            if key not in dirs:
+                require(item.is_file() and len(files) < 429, f"unexpected {key}")
+                files[key] = item
+    return files
+
+
+def rc_model(raw, row, tier, used):
+    # Both the GLB and placement are byte-pinned. Derive image references
+    # directly from the GLB rather than trusting an older assembly.
+    length, = struct.unpack_from("<I", raw, 12)
+    doc = decode(raw[20:20+length])
+    binary = memoryview(raw)[28+length:]
+    entry = dict(row[tier], translation=row["translation"], external=[], embedded=[])
+    for index, image in enumerate(doc.get("images", [])):
+        if "uri" in image:
+            uri = image["uri"]
+            entry["external"].append(dict(image=index, uri=uri, map="city/modules/" + uri[3:]))
+        else:
+            view = doc["bufferViews"][image["bufferView"]]
+            start = view.get("byteOffset", 0)
+            data = binary[start:start+view["byteLength"]]
+            entry["embedded"].append(dict(image=index, mime=image["mimeType"], bytes=len(data),
+                                          sha256=hashlib.sha256(data).hexdigest()))
+    positions = [doc["accessors"][p["attributes"]["POSITION"]]
+                 for mesh in doc["meshes"] for p in mesh["primitives"]]
+    bounds = {side: [extreme(pos[side][i] for pos in positions) + offset
+                     for i, offset in enumerate(row["translation"])]
+              for side, extreme in (("min", min), ("max", max))}
+    entry["bounds"] = row["bounds"] if tier == "detail" else bounds
+    glb(raw, entry, used)
+    return bounds
+
+
+def rc_payloads(paths):
+    data = {key: read(paths[key], pin) for key, pin in RC09.items()}
+    rows = decode(data[PLACEMENT])["parts"]
+    ids = {row["id"]: row for row in rows}
+    retired = {*RETIRED, "east-threshold", "rc-06-east-plaza-wall-and-steps",
+               "rc-11-west-plaza-wall", "rc-21-inner-terrace-edge",
+               "rc-27-weigh-house-steps", "rc-64-inner-terrace-fragment", "south-stairs"}
+    require(len(ids) == len(rows) == 191 and ids.keys().isdisjoint(retired | {"flow", "water"}),
+            "RC-09 paired inventory")
+    for name, pin in RC_CANAL.items():
+        require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
+    pins = RC09.copy()
+    maps = decode(data[MAPS])
+    require(len(maps) == 37, "map count")
+    for name, spec in maps.items():
+        key = "modules/maps/" + name
+        require(re.fullmatch(r"[a-z0-9_-]+\.png", name) and spec["file"] == "maps/" + name,
+                "unsafe map")
+        read(paths[key], spec["sha256"], spec["bytes"])
+        pins[key] = spec["sha256"]
+    for tier in TIERS:
+        used, bounds = set(), {}
+        for name, row in ids.items():
+            key = f"modules/{tier}/{name}.glb"
+            spec = row[tier]
+            vector(row["translation"])
+            require(re.fullmatch("[a-z0-9_-]+", name) and spec["file"] == "../" + key,
+                    f"unsafe tier path {name}")
+            raw = read(paths[key], spec["sha256"], spec["bytes"])
+            bounds[name] = rc_model(raw, row, tier, used)
+            pins[key] = spec["sha256"]
+        require(used == maps.keys(), f"wrong {tier} maps")
+        if tier == "distance":
+            require(hashlib.sha256(json.dumps(bounds, sort_keys=True).encode()).hexdigest()
+                    == DISTANCE_BOUNDS, "distance bounds")
+    water = decode(data[WATER])
+    require(set(water["sheets"]) == {"RC22 | West", "RC22 | East"}
+            and water["asset"]["triangles"] == 134984, "flow sheets")
+    separate_water({"water": dict(water["asset"], file="city/" + FLOW)},
+                   {WATER: water, FLOW: data[FLOW]})
+    return rows, pins
+
+
+def checksum_bytes(pins):
+    return "".join(f"{pins[key]}  {key}\n" for key in sorted(pins)).encode("ascii")
+
+
+def rc_register(raw, rows):
+    register = decode(raw)
+    require(set(register) == {"parts", "placement_sha256", "maps_sha256", "water_sha256",
+                              "retired", "collision"} and register["retired"] == RETIRED
+            and register["parts"] == rows and register["placement_sha256"] == RC09[PLACEMENT]
+            and register["maps_sha256"] == RC09[MAPS]
+            and register["water_sha256"] == RC09[WATER], "mixed register")
+    collision = register["collision"]
+    require(collision["auto_generate_from_render_mesh"] is False
+            and collision["verified_in_engine"] is False
+            and collision["exclude_collision_navigation_and_picking"] == EXCLUSIONS
+            and collision["quays_excluded_material_indices"] == list(range(9, 17))
+            and collision["quays_candidate_floor_material_indices"] == [8],
+            "RC-09 collision exclusions")
+
+
+def check_rc09(city, *, candidate=None):
+    """Check a complete release, or preflight the exact 2a stage in memory."""
+    paths = rc_files(city)
+    require(SUMS in paths, "incomplete RC-09 release: missing checksums")
+    if candidate is None:
+        require(TABLE in paths, "incomplete RC-09 release: missing table")
+    else:
+        require(TABLE not in paths, "expected unfinished stage")
+    rows, pins = rc_payloads(paths)
+    raw = read(paths[RC_REGISTER], RC_REGISTER_PIN, RC_REGISTER_SIZE)
+    rc_register(raw, rows)
+    pins[RC_REGISTER] = RC_REGISTER_PIN
+    read(paths[RC_README], RC_README_PIN)
+    pins[RC_README] = RC_README_PIN
+    if candidate is None:
+        read(paths[TABLE], RC_TABLE)
+        pins[TABLE] = RC_TABLE
+    require(paths.keys() == pins.keys() | {SUMS}, "RC-09 inventory mismatch")
+    read(paths[SUMS], hashlib.sha256(checksum_bytes(pins)).hexdigest())
+    if candidate is not None:
+        require(hashlib.sha256(candidate).hexdigest() == RC_TABLE, "stale table")
+        pins[TABLE] = RC_TABLE
+    return hashlib.sha256(checksum_bytes(pins)).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("city", type=Path)
@@ -432,8 +585,15 @@ def main():
     parser.add_argument("--require-west-stair-access", action="store_true",
                         help="require the measured crossing and offline access to main_stair "
                              "from the endpoint with the smaller east coordinate")
+    parser.add_argument("--version", choices=("f09a4544", "2c4e6706"), default="f09a4544")
     args = parser.parse_args()
     try:
+        if args.version == "2c4e6706":
+            require(not (args.require_stair_access or args.require_west_stair_access),
+                    "no RC-09 crossing evidence")
+            sums = check_rc09(args.city)
+            print(f"Offline integrity OK: 2c4e6706, SHA256SUMS {sums}. No navigation approval.")
+            return 0
         report = check(args.city, require_stair_access=args.require_stair_access,
                        require_west_stair_access=args.require_west_stair_access)
     except (OSError, ValueError, LookupError, TypeError, OverflowError,
