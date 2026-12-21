@@ -35,7 +35,7 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, ReduceMotion, Skin, Tween},
     ui_theme::{ButtonLook, UiFont, UiTheme},
-    widgets::{self, WorldAnchor},
+    widgets::{self, Fanned, WorldAnchor},
 };
 
 pub(super) const PROP_GREY: Color = Color::srgb(0.54, 0.54, 0.54);
@@ -219,6 +219,7 @@ pub(crate) fn spawn_table(
             ChildOf(labels),
             PlaceLabel(place.place),
             LiveLabel,
+            Fanned,
             label_at(
                 map_point(place.centre_m, table.label_alt_m(place)),
                 theme,
@@ -276,6 +277,7 @@ pub(crate) fn spawn_table(
         commands.spawn((
             ChildOf(labels),
             SilhouetteLabel(index),
+            Fanned,
             label_at(
                 map_point(silhouette.centre_m, top),
                 theme,
@@ -312,6 +314,7 @@ fn spawn_tally_names(
             ChildOf(labels),
             TallyName(index),
             LiveLabel,
+            Fanned,
             label_at(
                 map_point([x, south], altitude as f32),
                 theme,
@@ -336,6 +339,7 @@ fn spawn_library_marker(
             ChildOf(labels),
             LibraryMarker,
             LiveLabel,
+            Fanned,
             Button,
             Interactive,
             Skin::Button(ButtonLook::Slate),
