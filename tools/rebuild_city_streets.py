@@ -473,7 +473,7 @@ def exact(tri, start, end):
     return result
 
 
-def blocked(tri, ids, bounds, dx, dz, samples=None, record=None):
+def blocked(tri, ids, bounds, dx, dz, samples=None, record=None, exhaustive=None):
     """Check the chord and all sixteen moving-grade segments after box pruning."""
     x = ids % W + bank.WEST
     z = ids // W + bank.NORTH
@@ -492,7 +492,10 @@ def blocked(tri, ids, bounds, dx, dz, samples=None, record=None):
     if record:
         record(idx, ok[idx], start, end, "chord")
     if grades.shape[1] == 17:
-        moving = np.flatnonzero(~ok[idx] & (np.ptp(grades, axis=1) > 0))
+        pending = ~ok[idx]
+        if exhaustive is not None:
+            pending |= exhaustive[idx]
+        moving = np.flatnonzero(pending & (np.ptp(grades, axis=1) > 0))
         for offset in range(0, len(moving), 2048):
             m = moving[offset:offset+2048]
             line = np.linspace(start[m], end[m], 17, axis=1)
@@ -513,7 +516,29 @@ DIRECTIONS = ((0, 0), (1, 0), (0, 1), (-1, 1), (1, 1))
 STEPS = tuple(x+W*z for x, z in DIRECTIONS[1:])
 
 
-def sweep(source, limits, samples, watched, diagnostics):
+def obstruction(tri, start, end, kind, surface, primitive, triangle):
+    prism = np.vstack((tri-start, tri-end))
+    radial = audit.distance(prism, audit.ABOVE_STEP)
+    require(radial <= R+EPS, "scalar obstruction mismatch")
+    lo, hi = audit.ABOVE_STEP, H+EPS
+    # Raising the bottom of the clipped slab can only remove contacts.
+    for _ in range(24):
+        mid = (lo+hi)/2
+        if audit.distance(prism, mid) <= R+EPS:
+            lo = mid
+        else:
+            hi = mid
+    return dict(kind=kind, surface=surface, primitive=primitive, triangle=triangle,
+                obstruction_radial_m=radial, highest_relative_y_bounds_m=[lo, hi],
+                xyz=tri.tolist(), start=start.tolist(), end=end.tolist())
+
+
+def sweep(source, limits, samples, watched, diagnostics, screened=()):
+    exhaustive = np.zeros(limits.shape[:2], bool)
+    for a, b in screened:
+        exhaustive[0, [a, b]] = True
+        exhaustive[1+STEPS.index(b-a), a] = True
+    extrema = {}
     collision = np.zeros((len(DIRECTIONS), N), bool)
     live = np.isfinite(limits[:, :, 0])
     for surface, primitive, first, faces in source:
@@ -523,7 +548,7 @@ def sweep(source, limits, samples, watched, diagnostics):
                 continue
             ids, f = ids[use], f[use]
             for j, (dx, dz) in enumerate(DIRECTIONS):
-                use = live[j, ids] & ~collision[j, ids]
+                use = live[j, ids] & (~collision[j, ids] | exhaustive[j, ids])
                 k, face = ids[use], f[use]
                 if not len(k):
                     continue
@@ -534,18 +559,22 @@ def sweep(source, limits, samples, watched, diagnostics):
                         key = int(k[q])
                         if key in watched:
                             pair = (key, key+dx+W*dz)
-                            if pair not in diagnostics:
-                                tri = faces[face[q]]
-                                prism = np.vstack((tri-a[n], tri-b[n]))
-                                radial = audit.distance(prism, audit.ABOVE_STEP)
-                                require(radial <= R+EPS, "scalar obstruction mismatch")
-                                diagnostics[pair] = dict(kind=kind, surface=surface, primitive=primitive,
-                                    obstruction_radial_m=radial,
-                                    triangle=int(first+face[q]), xyz=faces[face[q]].tolist(),
-                                    start=a[n].tolist(), end=b[n].tolist())
+                            if pair in diagnostics and not exhaustive[j, key]:
+                                continue
+                            hit = obstruction(faces[face[q]], a[n], b[n], kind, surface,
+                                              primitive, int(first+face[q]))
+                            diagnostics.setdefault(pair, hit)
+                            if exhaustive[j, key]:
+                                nearest, highest = extrema.get(pair, (hit, hit))
+                                extrema[pair] = (
+                                    min(nearest, hit, key=lambda h: h["obstruction_radial_m"]),
+                                    max(highest, hit, key=lambda h: h["highest_relative_y_bounds_m"]))
 
-                mask = blocked(faces[face], k, limits[j, k], dx, dz, samples[j], record)
+                mask = blocked(faces[face], k, limits[j, k], dx, dz, samples[j], record,
+                               exhaustive[j, k])
                 collision[j, k[mask]] = True
+    for pair, (nearest, highest) in extrema.items():
+        diagnostics[pair] = dict(diagnostics[pair], nearest=nearest, highest=highest)
     return collision
 
 
@@ -579,12 +608,15 @@ def survey(root, files, groups):
     del hits, rows
     print("centres", len(binding), Counter(refused.values()), flush=True)
     physical = {tuple(e) for e in original["physical"]}
-    forbidden = GAPS | ({stairs.edge(*r["ids"]) for r in original["retired"]} - physical)
+    forbidden = {stairs.edge(*r["ids"]) for r in original["retired"]} - physical
     stair_ids = {k for pair in physical for k in pair}
     forbidden.update((a, a+d) for a in stair_ids for d in STEPS
                      if a+d in stair_ids and (a, a+d) not in physical)
     watched = set(map(int, original["bindings"]))
+    watched.update(k for pair in GAPS for k in pair)
+    screened = set(map(tuple, files.get("prior", {}).get("links", {}).get("screened", [])))
     diagnostics = {t: {} for t in TIERS}
+    files["profiles"] = {t: {} for t in TIERS}
     files["diagnostics"] = diagnostics
     files["observed"] = {k: v for k, v in binding.items() if int(k) in watched}
     limits = np.full((2, len(DIRECTIONS), N, 2), np.nan)
@@ -604,12 +636,15 @@ def survey(root, files, groups):
         for i, t in enumerate(TIERS):
             limits[i, j], grade_rows = profiles(source(t), h[i], active, dx, dz, watched, diagnostics[t])
             samples[i].append(grade_rows)
+            for a, b in sorted(GAPS):
+                if b-a == step and np.isfinite(grade_rows[a]).all():
+                    files["profiles"][t][a, b] = grade_rows[a].tolist()
             missing = active & ~np.isfinite(limits[i, j, :, 0])
             reasons[t+" support gap or span"].extend([[k, k+step] for k in np.flatnonzero(missing).tolist()])
         active &= np.isfinite(limits[:, j, :, 0]).all(0)
         print("continuous", step, active.sum(), flush=True)
     for i, t in enumerate(TIERS):
-        collisions = sweep(source(t, False), limits[i], samples[i], watched, diagnostics[t])
+        collisions = sweep(source(t, False), limits[i], samples[i], watched, diagnostics[t], screened | GAPS)
         for k in np.flatnonzero(collisions[0]).tolist():
             refused.setdefault(k, t+" obstruction")
             binding.pop(str(k), None)
@@ -627,7 +662,7 @@ def survey(root, files, groups):
     for k in sorted(cells):
         for d in STEPS:
             if k+d in cells and (k, k+d) in forbidden:
-                reasons["retired, gap or off-route stair pair"].append([k, k+d])
+                reasons["retired or off-route stair pair"].append([k, k+d])
     return binding, refused, sorted(edges), reasons, sorted(forbidden)
 
 
@@ -720,6 +755,32 @@ def regression(files, old, roots, accepted, refused, forbidden):
     prior = files["prior"]
     measurements = files["observed"]
     diagnostics = files["diagnostics"]
+    def evidence(a, b):
+        row = dict(ids=[a, b], ES=[position(a), position(b)], tiers={},
+                   root_connected=[roots.get(k) == ROOT for k in (a, b)])
+        for t in TIERS:
+            ends = [measurements.get(str(k), {}).get(t) for k in (a, b)]
+            contacts = [diagnostics[t][e] for e in ((a, a), (b, b), (a, b)) if e in diagnostics[t]]
+            detail = dict(endpoints=ends, contacts=contacts)
+            if all(ends):
+                u, v = [end["y"] for end in ends]
+                detail.update(raw_m=abs(u-v), rounded_cm=abs(round(u*100)-round(v*100)))
+            hits = [c for c in contacts if "nearest" in c]
+            if hits:
+                detail["nearest"] = min((c["nearest"] for c in hits),
+                                        key=lambda h: h["obstruction_radial_m"])
+                detail["highest"] = max((c["highest"] for c in hits),
+                                        key=lambda h: h["highest_relative_y_bounds_m"])
+                detail["classification"] = ("lateral narrowing" if
+                    detail["nearest"]["obstruction_radial_m"] > EPS else "centre obstruction")
+            if (a, b) in GAPS:
+                detail["continuous_grade_m"] = files.get("profiles", {}).get(t, {}).get((a, b))
+            row["tiers"][t] = detail
+        return row
+
+    screened = {stairs.edge(*pair) for pair in prior["links"]["screened"]}
+    historical = [dict(evidence(*pair), admitted=pair in accepted, screened=pair in screened)
+                  for pair in sorted(GAPS)]
     failures = {}
     groups = {}
     conflicts = []
@@ -733,18 +794,10 @@ def regression(files, old, roots, accepted, refused, forbidden):
             key = f"{a}-{b}"
             if key in failures:
                 continue
-            row = dict(ids=[a, b], ES=[position(a), position(b)], tiers={})
+            row = evidence(a, b)
             if (a, b) in forbidden:
                 conflicts.append([a, b])
-                row["policy"] = "historic gap" if (a, b) in GAPS else "retired or off-route"
-            for t in TIERS:
-                ends = [measurements.get(str(k), {}).get(t) for k in (a, b)]
-                detail = dict(endpoints=ends, contacts=[diagnostics[t][e] for e in
-                              ((a, a), (b, b), (a, b)) if e in diagnostics[t]])
-                if all(ends):
-                    u, v = [end["y"] for end in ends]
-                    detail.update(raw_m=abs(u-v), rounded_cm=abs(round(u*100)-round(v*100)))
-                row["tiers"][t] = detail
+                row["policy"] = "retired or off-route"
             failures[key] = row
         groups[name] = dict(total=len(pairs), admitted=len(pairs)-len(missing),
                             failed_ordinal_and_ids=missing)
@@ -760,7 +813,11 @@ def regression(files, old, roots, accepted, refused, forbidden):
     unavailable = {k: refused[int(k)] for k in old["bindings"] if int(k) not in roots}
     return dict(passed=not failures and not unavailable and walk, links=groups, cells=cells,
                 missing_existing=unavailable, failures=failures, policy_conflicts=conflicts,
-                gaps=sorted(GAPS), landing=sorted(LANDING), chain=chain, chain_passed=route,
+                historical_pairs=historical, gaps=sorted(GAPS-accepted),
+                root_575881=roots.get(575881), centreline_passed=all(
+                    roots.get(k) == ROOT for k in prior["centres"]) and
+                    not any(stairs.edge(*e) not in accepted for e in pairwise(prior["centres"])),
+                landing=sorted(LANDING), chain=chain, chain_passed=route,
                 screened_walk_passed=walk, downstream={k: roots.get(k) for k in prior["downstream"]})
 
 
@@ -858,7 +915,7 @@ def readback(result, files, groups, measured):
             all(d[k] is v for d in (tree, release) for k, v in stairs.FLAGS.items()), "identity")
     binding, refused, edges, _, forbidden = measured
     require(tree["bindings"] == binding and list(map(tuple, tree["neighbours"])) == edges
-            and not set(edges).intersection(forbidden) and GAPS <= set(forbidden), "geometry")
+            and not set(edges).intersection(forbidden) and GAPS.isdisjoint(forbidden), "geometry")
     grid = np.frombuffer(result["floor.i16le"], "<i2")
     streets = tree["streets"]
     keys = set(map(int, streets))
@@ -890,6 +947,9 @@ def readback(result, files, groups, measured):
     require(release["placement"] == tree["placement"] == sha(result["placement.json"]) == PLACEMENT,
             "placement readback")
     gate = report["regression"]
+    require({tuple(r["ids"]) for r in gate["historical_pairs"] if r["admitted"]}
+            == GAPS.intersection(edges) and set(map(tuple, gate["gaps"])) == GAPS.difference(edges),
+            "historical decisions")
     require(release["regression_passed"] == gate["passed"] and
             release["screened_walk_passed"] == gate["screened_walk_passed"], "gate flags")
     require({k for k in keys if any(binding[str(k)][t]["surface"] == QUAY for t in TIERS)}

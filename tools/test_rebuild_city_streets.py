@@ -94,7 +94,41 @@ class Streets(unittest.TestCase):
         self.assertEqual(len(binding), 2)
         self.assertFalse(refused or edges)
         self.assertEqual(reasons["distance obstruction"], [[s.ROOT, s.ROOT+1]])
-        self.assertEqual(set(gaps), s.GAPS)
+        self.assertFalse(gaps)
+
+    def test_historical_pair_needs_paired_clearance_and_distinct_extrema(self):
+        from unittest.mock import patch
+        a, b = min(s.GAPS)
+        x, z = s.position(a)
+        slab = np.array([[[-.2, 0, -.1], [0, 0, 1.2], [.2, 0, -.1]]]) + [x, 0, z]
+        walls = np.array([[[r, .4, .5], [r, y, .5], [r, .4, .51]]
+                          for r, y in ((.3, .5), (.2, .45), (.32, .7))]) + [x, 0, z]
+
+        def faces(root, files, tier, floors):
+            yield "island/Warm paving", 0, 0, slab
+            if obstructed and tier == "distance" and not floors:
+                for i, wall in enumerate(walls):
+                    yield "trim", 1, i, wall[None]
+
+        old = dict(bindings={}, physical=[], retired=[])
+        for obstructed in (False, True):
+            files = {"street-tree.json": s.dump(old)}
+            with patch.object(s, "geometry", faces):
+                _, _, edges, reasons, forbidden = s.survey(None, files, {})
+            self.assertNotIn((a, b), forbidden)
+            self.assertEqual((a, b) in edges, not obstructed)
+        self.assertEqual(reasons["distance obstruction"], [[a, b]])
+        contact = files["diagnostics"]["distance"][a, b]
+        self.assertEqual(contact["triangle"], 0)
+        self.assertEqual(contact["nearest"]["triangle"], 1)
+        self.assertEqual(contact["highest"]["triangle"], 2)
+        lo, hi = contact["highest"]["highest_relative_y_bounds_m"]
+        self.assertTrue(lo <= .7 <= hi < .700001)
+
+    def test_obstruction_height_clips_to_radius(self):
+        tri = np.array([[.3, .4, 0], [.5, 1.4, 0], [.3, .4, .1]])
+        hit = s.obstruction(tri, np.zeros(3), np.zeros(3), "chord", "trim", 0, 0)
+        self.assertAlmostEqual(hit["highest_relative_y_bounds_m"][0], .65, places=6)
 
     def test_exact_prisms_match_scalar_including_degenerate_and_clipped(self):
         rng = np.random.default_rng(77)
