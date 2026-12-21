@@ -1,5 +1,6 @@
 """Offline regressions for the Vigil screenshot proof."""
 
+from math import atan2, hypot, sqrt, tau
 import os
 from pathlib import Path
 import subprocess
@@ -53,6 +54,19 @@ def annulus(radius_x, radius_y, inner_fraction=0.45):
     }
 
 
+def projected_stroke(radius):
+    # Synthetic 60-degree deck projection, indexed by direction and radius.
+    stroke = {}
+    for y in range(-32, 32):
+        for x in range(-32, 32):
+            dx, dy = x + 0.5, (y + 0.5) * 2 / sqrt(3)
+            distance = hypot(dx, dy)
+            if radius * 2.4 / 3.3 <= distance <= radius:
+                sector = int(atan2(dy, dx) % tau * 16 / tau)
+                stroke[x, y] = sector, distance
+    return stroke
+
+
 class VigilReadinessTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -66,8 +80,9 @@ class VigilReadinessTests(unittest.TestCase):
                "-draw", "rectangle 450,10 830,40 rectangle 270,360 370,370 rectangle 610,399 670,410"]
         world = hud + ["-fill", "#426b99", "-draw", "rectangle 200,290 1080,670",
                        "-fill", "#888fa9", "-draw", "rectangle 590,315 690,405"]
-        ring = world + ["-fill", "none", "-stroke", "#8af5c2", "-strokewidth", "2",
-                        "-draw", "ellipse 640,360 13,11 0,360"]
+        # At 200 m the projected radii are 10.4 and 14.3 px along the major axis.
+        ring = world + ["-fill", "none", "-stroke", "#8af5c2", "-strokewidth", "3.9",
+                        "-draw", "ellipse 639.5,359.5 12.4,10.7 0,360"]
         for name, args in (("blank", hud), ("world", world), ("ring", ring)):
             subprocess.run([*args, self.root / f"{name}.png"], check=True)
 
@@ -157,33 +172,42 @@ class VigilRingTests(unittest.TestCase):
 
     def test_wrong_colour_or_obscured_deck_still_fails_coverage(self):
         for ink in ((178, 181, 178), (115, 180, 119)):
-            with self.subTest(ink=ink), self.assertRaisesRegex(ValueError, "deck ring must"):
-                self.check_old_deck(before=LABEL, deck=DECK | dict.fromkeys(LABEL, ink))
+            with self.subTest(ink=ink), self.assertRaisesRegex(
+                ValueError, "0 mint samples, 0 recovered.*at least 8 mint samples"
+            ):
+                self.check_old_deck(before=LABEL, deck=dict.fromkeys(FULL_DECK, ink))
+
+    def test_wrong_colour_over_pale_labels_cannot_recover_missing_sectors(self):
+        for ink in ((178, 181, 178), (115, 180, 119)):
+            with self.subTest(ink=ink), self.assertRaisesRegex(
+                ValueError, "14 mint samples, 0 recovered.*visible sectors"
+            ):
+                self.check_old_deck(before=LABEL, deck=FULL_DECK | dict.fromkeys(LABEL, ink))
 
     def test_missing_deck_still_fails(self):
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
             self.check_old_deck(before=LABEL, deck={})
 
     def test_seven_samples_cannot_pass_even_with_right_span(self):
         scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "7 mint samples.*at least 8 mint samples"):
             self.check_old_deck(before=LABEL, deck=scant)
 
     def test_green_gain_outside_annulus_cannot_replace_the_deck_ring(self):
         unrelated = dict.fromkeys([(x, 18) for x in range(-4, 4)], MINT)
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
             self.check_old_deck(deck=unrelated)
 
     def test_green_gain_in_annulus_hole_cannot_supply_coverage(self):
         scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
         unrelated = dict.fromkeys([(-1, -1), (0, -1)], MINT)
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "7 mint samples.*at least 8 mint samples"):
             self.check_old_deck(deck=scant | unrelated)
 
     def test_green_gain_outside_annulus_cannot_supply_width(self):
         narrow = {pixel: rgb for pixel, rgb in annulus(4, 3).items() if -2 <= pixel[0] <= 1}
         unrelated = {(-4, 18): MINT, (3, 18): MINT}
-        with self.assertRaisesRegex(ValueError, "deck ring 4 px .*deck ring must"):
+        with self.assertRaisesRegex(ValueError, "deck ring 4 px .*deck ring width must"):
             self.check_old_deck(deck=narrow | unrelated)
 
     def test_visible_deck_passes_without_counting_unrelated_mint(self):
@@ -197,18 +221,73 @@ class VigilRingTests(unittest.TestCase):
         for pixels in ([(-1, -1), (0, -1)], [(x, 18) for x in range(-4, 4)]):
             before = dict.fromkeys(pixels, (216, 214, 210))
             unrelated = dict.fromkeys(pixels, DECK[(1, -3)])
-            with self.subTest(pixels=pixels), self.assertRaisesRegex(ValueError, "deck ring must"):
+            with self.subTest(pixels=pixels), self.assertRaisesRegex(
+                ValueError, "7 mint samples, 0 recovered.*at least 8 mint samples"
+            ):
                 self.check_old_deck(before=before, deck=scant | unrelated)
 
     def test_pale_label_samples_cannot_establish_deck_width(self):
-        edges = {pixel: (216, 214, 210) for pixel in DECK if pixel[0] in (-4, 3)}
-        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*deck ring must"):
-            self.check_old_deck(before=edges, deck=DECK)
+        edges = {pixel: (216, 214, 210) for pixel in FULL_DECK if pixel[0] in (-4, 3)}
+        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*deck ring width must"):
+            self.check_old_deck(before=edges, deck=FULL_DECK)
 
     def test_incorrect_deck_width_still_fails_with_enough_samples(self):
-        for deck in (annulus(2, 2), DECK | {(-7, -1): MINT, (6, -1): MINT}):
-            with self.subTest(samples=len(deck)), self.assertRaisesRegex(ValueError, "deck ring must"):
-                self.check_old_deck(deck=deck)
+        with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
+            self.check_old_deck(deck=annulus(2, 2))
+        with self.assertRaisesRegex(ValueError, "full green-gain span 14 px.*exceeds projected width"):
+            self.check_old_deck(deck=FULL_DECK | {(-7, -1): MINT, (6, -1): MINT})
+
+    def test_fragmented_and_isolated_samples_fail_at_both_scales(self):
+        for scale in (1, 2):
+            radius = 14.35 * scale
+            stroke = projected_stroke(radius)
+            for fraction in (0, 0.25):
+                sparse = {}
+                for sector in range(16):
+                    points = [pt for pt in stroke if stroke[pt][0] == sector]
+                    points.sort(key=lambda pt: abs(pt[0] + 0.5), reverse=True)
+                    sparse.update(dict.fromkeys(points[:max(1, round(len(points) * fraction))], MINT))
+                with self.subTest(scale=scale, fraction=fraction), self.assertRaisesRegex(
+                    ValueError, "visible sectors, missing .*0, 1, 2"
+                ):
+                    check_deck(frame({}), frame(sparse), 2 * radius, pixels_per_m=4.35 * scale)
+
+    def test_thin_arc_fails_on_thick_ring_even_with_full_width(self):
+        stroke = projected_stroke(28.7)
+        thin = {pt: MINT for pt, (sector, r) in stroke.items() if sector != 2 or r > 27}
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[2\]"):
+            check_deck(frame({}), frame(thin), 57.4)
+
+    def test_antialiased_edges_can_fade_at_both_scales(self):
+        for radius in (14.35, 28.7):
+            deck = {pt: MINT if radius * 2.4 / 3.3 + 0.5 < r < radius - 0.5 else (137, 154, 172)
+                    for pt, (_, r) in projected_stroke(radius).items()}
+            with self.subTest(radius=radius):
+                check_deck(frame({}), frame(deck), 2 * radius)
+
+    def test_capsule_only_excuses_covered_parts_of_inner_and_outer_edges(self):
+        stroke = projected_stroke(28.7)
+        for ppm, sector in ((8.7, 10), (7, 11)):
+            # At 7 px/m only a sliver at the outer edge of sector 11 is visible.
+            # At 8.7 px/m the capsule clips both edges of sector 10.
+            covered = set()
+            for x, y in stroke:
+                dy = max(0, -y - 0.5 - 2.225 * ppm)
+                if y < 0 and hypot(x + 0.5, dy) <= 1.5 * ppm:
+                    covered.add((x, y))
+            visible = dict.fromkeys(stroke.keys() - covered, MINT)
+            with self.subTest(ppm=ppm):
+                check_deck(frame({}), frame(visible), 57.4, pixels_per_m=ppm)
+                # Even mint under the capsule cannot replace the exposed outer arc.
+                gap = {pt: MINT for pt, (i, r) in stroke.items()
+                       if pt in covered or i != sector or r < 24.7}
+                with self.assertRaisesRegex(ValueError, rf"visible sectors, missing \[{sector}\]"):
+                    check_deck(frame({}), frame(gap), 57.4, pixels_per_m=ppm)
+
+    def test_missing_top_quarter_fails_at_200_m(self):
+        deck = {pt: MINT for pt, (i, _) in projected_stroke(14.35).items() if not 10 <= i <= 13}
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[10, 13\]"):
+            check_rings(frame({}), frame(deck), frame(deck), 1280, 720, 1, 200)
 
     def test_missing_compact_marker_fails(self):
         with self.assertRaisesRegex(ValueError, "compact marker 0 px .*independent display size"):
@@ -219,7 +298,7 @@ class VigilRingTests(unittest.TestCase):
         for compact in (scant, annulus(4, 4), annulus(12, 12)):
             with (
                 self.subTest(samples=len(compact)),
-                self.assertRaisesRegex(ValueError, "compact marker must"),
+                self.assertRaisesRegex(ValueError, "independent display size"),
             ):
                 self.check_far(compact=compact)
 
@@ -269,8 +348,8 @@ class VigilRingTests(unittest.TestCase):
         for zoom in (300, 1500):
             with self.subTest(zoom=zoom):
                 self.assertIn("compact marker 16 px", self.check_far(ring, zoom=zoom))
-                for bad in ({}, half):
-                    with self.assertRaisesRegex(ValueError, "compact marker must"):
+                for bad, reason in (({}, "independent display size"), (half, "centre on the selected squad")):
+                    with self.assertRaisesRegex(ValueError, reason):
                         self.check_far(bad, zoom=zoom)
                 with self.assertRaisesRegex(ValueError, "unselected"):
                     check_rings(frame(ring), frame({}), frame(ring), 720, 400, 1, zoom)
@@ -301,14 +380,17 @@ class VigilRingTests(unittest.TestCase):
                 deck = {(x, y + offset): MINT for x, y in annulus(radius, minor)}
                 result = check_rings(frame({}), frame(deck), frame(deck), *view)
                 self.assertIn("expected hidden", result)
-                with self.assertRaisesRegex(ValueError, "deck ring must"):
+                with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
                     check_rings(frame({}), frame(deck), frame({}), *view)
                 for upper in (True, False):
                     half = {pt: MINT for pt in deck if (pt[1] < offset) == upper}
                     with self.assertRaisesRegex(ValueError, "visible sectors"):
                         check_rings(frame({}), frame(half), frame(half), *view)
-                for bad in ({}, annulus(radius - 2, minor), annulus(radius + 2, minor)):
-                    with self.assertRaisesRegex(ValueError, "deck ring must"):
+                with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
+                    check_rings(frame({}), frame({}), frame({}), *view)
+                for delta, reason in ((-2, "deck ring width must"), (2, "span exceeds projected width")):
+                    bad = {(x, y + offset): MINT for x, y in annulus(radius + delta, minor)}
+                    with self.assertRaisesRegex(ValueError, reason):
                         check_rings(frame({}), frame(bad), frame(bad), *view)
                 with self.assertRaisesRegex(ValueError, "compact marker should be hidden"):
                     combined = frame(deck | annulus(8, 8))

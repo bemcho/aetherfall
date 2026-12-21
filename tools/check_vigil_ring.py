@@ -127,27 +127,34 @@ def compact_dimensions(pixels):
 
 
 def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m):
-    # Undo foreshortening before dividing the annulus into equal angles.
     sectors = 16
-    step = 2 * pi / sectors
-    seen = set()
-    for x, y in pixels:
-        angle = atan2((y + 0.5 - CROP / 2 - offset_y) / pitch_sin, x + 0.5 - CROP / 2)
-        seen.add(int((angle % (2 * pi)) / step))
-
-    # Only excuse directions where the projected capsule can reach the inner
-    # edge. Its axis runs from 1.5 to 4.5 m above the deck, the ring at 0.05 m.
-    inner = expected_px / 2 * DECK_INNER_RADIUS / DECK_OUTER_RADIUS
+    visible = [0] * sectors
+    hits = [0] * sectors
+    mint = set(pixels)
+    outer = expected_px / 2
+    inner = outer * DECK_INNER_RADIUS / DECK_OUTER_RADIUS
     lift = pixels_per_m * (1 - pitch_sin ** 2) ** 0.5
-    missing = []
-    for sector in range(sectors):
-        angle = (sector + 0.5) * step
-        x = inner * cos(angle)
-        y = inner * sin(angle) * pitch_sin
+    for row in range(CROP):
+        y = row + 0.5 - CROP / 2 - offset_y
+        # The capsule axis is 1.5 to 4.5 m above the deck, the ring at 0.05 m.
         axis_y = min(-1.45 * lift, max(-4.45 * lift, y))
-        if sector not in seen and hypot(x, y - axis_y) > 1.5 * pixels_per_m:
-            missing.append(sector)
-    return missing
+        for col in range(CROP):
+            x = col + 0.5 - CROP / 2
+            if hypot(x, y - axis_y) <= 1.5 * pixels_per_m:
+                continue
+            # Count projected pixel centres. For a sub-two-pixel stroke,
+            # antialiasing can put the only mint sample just across an edge.
+            on_stroke = inner <= hypot(x, y / pitch_sin) <= outer
+            sampled = (col, row) in mint
+            if not on_stroke and (outer - inner >= 2 or not sampled):
+                continue
+            angle = atan2(y / pitch_sin, x) % (2 * pi)
+            sector = int(angle * sectors / (2 * pi))
+            visible[sector] += on_stroke
+            hits[sector] += sampled
+
+    # Require at least half the visible stroke in each direction.
+    return [i for i in range(sectors) if 2 * hits[i] < visible[i]]
 
 
 def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixels_per_m=0):
@@ -161,8 +168,12 @@ def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixel
         f"deck ring {deck_width} px (projected {expected_px:.2f} px; "
         f"{deck_count} mint samples, {len(recovered)} recovered; full green-gain span {full_deck_width} px)"
     )
-    if deck_count < 8 or abs(deck_width - expected_px) > 2 or full_deck_width > expected_px + 2:
-        raise ValueError(f"{evidence} (deck ring must match its independent projection)")
+    if deck_count < 8:
+        raise ValueError(f"{evidence} (deck ring must have at least 8 mint samples)")
+    if abs(deck_width - expected_px) > 2:
+        raise ValueError(f"{evidence} (deck ring width must match its independent projection)")
+    if full_deck_width > expected_px + 2:
+        raise ValueError(f"{evidence} (full green-gain span exceeds projected width)")
     missing = missing_deck_sectors(deck_pixels + recovered, expected_px, pitch_sin, offset_y, pixels_per_m)
     if missing:
         raise ValueError(f"{evidence} (deck ring must cover all visible sectors, missing {missing})")
