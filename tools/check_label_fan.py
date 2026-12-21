@@ -10,7 +10,8 @@ The check fails unless the log has such a line, every line says hidden=0 and ove
 least one line shows EXPECT_SHOWN names or more: the walk's widest view must show them all. It
 reports the most chips past the cap, which the design allows when nothing nearer is free.
 It reads the game's own count at the fan's targets, so it does not see what a picture shows, a
-gliding chip included; look at the pictures.
+gliding chip included, and live Home's F1 hides the names after the fan has counted them; look
+at the pictures.
 
 python3 -B tools/check_label_fan.py GAME_LOG --expect-shown N
 """

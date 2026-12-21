@@ -641,6 +641,19 @@ class InstalledCity(unittest.TestCase):
             hit = first(project.ray(px+dx, py+dy), self.solids)
             self.assertEqual(hit and hit.owner, 'tally_wall', (dx, dy, hit))
 
+    def test_the_label_walk_clears_the_selection_with_a_click_on_no_place(self):
+        script = (ROOT / 'tools/walk_home_new_city.sh').read_text()
+        stop = re.search(r"Home arrived tally_wall x=(-?\d+) y=(-?\d+) distance=300", script)
+        miss = re.search(r"scroll:-(\d+) sleep:1 at:(\d+):(\d+) sleep:0\.3 drag:1:0:0:0\.2", script)
+        self.assertIsNotNone(stop)
+        self.assertIsNotNone(miss)
+        notches, px, py = map(int, miss.groups())
+        distance = 300 / 0.9 ** (2 * notches)
+        project = plots.opening_camera(SIZES[0], distance, focus_at(self.grid, *map(int, stop.groups())))
+        for dx, dy in product((-4, 0, 4), repeat=2):
+            hit = first(project.ray(px+dx, py+dy), self.solids)
+            self.assertIsNone(hit and hit.owner, (dx, dy, hit))
+
     def test_every_anchor_lies_inside_its_own_roof_or_court(self):
         rows = authored(self.parts)
         self.assertEqual(len(rows), 13)

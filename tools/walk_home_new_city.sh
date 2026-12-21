@@ -95,22 +95,23 @@ steps+=' sleep:1 shot:compass-vault'
 # from the Compass Vault stop brings the focus back next to the opening's
 # (tools/test_city_label_distribution.py projects the pixel), and six notches out from the 300 m
 # arrival stand about 1,060 m off, zoomed while the windows are hidden: a shown window takes the
-# wheel. L and F1 then show the names and the windows, with the picked place's window in full, for
-# labels-opening: the names keep off every window. F1 hides the windows again, as a right press on
-# a window cannot turn the camera. The right-drags turn 0.004 rad a pixel (gt_camera), so three of
-# 280 px pass the 86 degree limit (labels-topdown) and three back pass the 12 degree one
-# (labels-low); 200 px down then stands at about 58 degrees for labels-222m (seven notches in:
-# about 245 m) and labels-2400m.
+# wheel. A click on the sky (60:400, no place under it at that pose) clears the selection, so
+# the picked place's window does not come back in full and leave the names no room. L and F1
+# then show the names and the windows, and the windows stay for all five poses: F1 hides the
+# Table names with them, and the names must keep off every window. 640:360 and 900:420 stand
+# clear of the windows, so the wheel and the right-drags reach the camera. The right-drags turn
+# 0.004 rad a pixel (gt_camera), so three of 280 px pass the 86 degree limit (labels-topdown)
+# and three back pass the 12 degree one (labels-low); 200 px down then stands at about 58
+# degrees for labels-222m (seven notches in: about 245 m) and labels-2400m.
 steps+=' at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2'
 expect_event 'Home picked tally_wall'
 expect_event 'Home fly to tally_wall'
 expect_event 'Home arrived tally_wall x=-71 y=172 distance=300'
-steps+=' at:640:360 scroll:-6 sleep:1 key:L:0.2'
+steps+=' at:640:360 scroll:-6 sleep:1 at:60:400 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:L:0.2'
 wait_for 'City names: Shown'
 steps+=' key:F1:0.2'
 expect_event 'Home windows: Shown'
-steps+=' sleep:1 shot:labels-opening key:F1:0.2'
-expect_event 'Home windows: Hidden'
+steps+=' sleep:1 shot:labels-opening'
 steps+=' at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3'
 steps+=' sleep:1 shot:labels-topdown'
 steps+=' at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3'
