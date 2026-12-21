@@ -42,7 +42,7 @@ fn read_city_pair(
 fn checked_file(path: &Path, digest: &str) -> io::Result<Vec<u8>> {
     let bytes = fs::read(path)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != digest {
+    if sha256_hex(&bytes) != digest {
         return Err(io::Error::other(format!(
             "{}: SHA-256 mismatch",
             path.display()
@@ -51,9 +51,37 @@ fn checked_file(path: &Path, digest: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 const NORTH_WEST: [i32; 2] = [-492, -380];
 const COLUMNS: usize = 985;
 const ROWS: usize = 761;
+
+/// What one release's street grid must show: how many cells are measured, and the heights
+/// of the two ends of the main stair, in centimetres. Every release's file has the same
+/// size and marks a missing cell with `i16::MIN`, so these numbers tell the floors apart.
+#[derive(Debug, PartialEq)]
+struct FloorProfile {
+    street_cells: usize,
+    stair_top_cm: i16,
+    stair_foot_cm: i16,
+}
+
+/// The floor of the installed release 51e4bd78, the only one the live loader reads.
+const INSTALLED_FLOOR: FloorProfile = FloorProfile {
+    street_cells: 171_795,
+    stair_top_cm: 894,
+    stair_foot_cm: 47,
+};
+
+const STAIR_TOP: [i32; 2] = [3, 146];
+const STAIR_FOOT: [i32; 2] = [3, 340];
+
+fn metres(cm: i16) -> f32 {
+    f32::from(cm) / 100.0
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,9 +91,18 @@ struct City {
     roofs: Vec<Roof>,
 }
 
-/// Read the private layout and the matching headerless, little-endian centimetre grid.
-/// Check street coverage before StreetGrid fills every hole with a neighbour's height.
+/// Read the private layout and the matching headerless, little-endian centimetre grid
+/// of the installed release. Only its own floor passes.
 pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, TableLayoutError> {
+    parse_city_floor(text, heights, &INSTALLED_FLOOR)
+}
+
+/// Check street coverage before StreetGrid fills every hole with a neighbour's height.
+fn parse_city_floor(
+    text: &str,
+    heights: &[u8],
+    floor: &FloorProfile,
+) -> Result<TableLayout, TableLayoutError> {
     let City {
         mut table,
         plaque,
@@ -78,12 +115,97 @@ pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, Table
     validate_plaque(&table)?;
     validate_roofs(&table)?;
     let raw = RawStreets::decode(heights)?;
-    raw.validate(&table)?;
+    raw.validate(&table, floor)?;
     table.street_grid = Some(
         StreetGrid::new(NORTH_WEST, COLUMNS, &raw.0)
             .map_err(|error| table_error("heights.bin", error.to_string()))?,
     );
     Ok(table)
+}
+
+/// Tables and heights of the known releases, read together by their pinned digests.
+/// The live loader does not use it: it keeps reading the installed release alone.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the private release proof and the later release switch call it"
+    )
+)]
+pub(super) mod paired {
+    use super::{
+        FloorProfile, INSTALLED_FLOOR, TableLayout, TableLayoutError, parse_city_floor, sha256_hex,
+        table_error,
+    };
+    use crate::home::art::city::INSTALLED;
+
+    /// The floor of release 2c4e6706, the RC-09 refit.
+    pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
+        street_cells: 225_806,
+        stair_top_cm: 3_495,
+        stair_foot_cm: 79,
+    };
+
+    /// The SHA-256 of the two files of one release, and the floor they must show.
+    pub(super) struct ReleasePins<'a> {
+        pub(super) table_pin: &'a str,
+        pub(super) heights_pin: &'a str,
+        pub(super) floor: &'a FloorProfile,
+    }
+
+    pub(super) const INSTALLED_PINS: ReleasePins<'static> = ReleasePins {
+        table_pin: INSTALLED.table_pin,
+        heights_pin: INSTALLED.heights_pin,
+        floor: &INSTALLED_FLOOR,
+    };
+
+    pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
+        table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
+        heights_pin: "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+        floor: &RC09_FLOOR,
+    };
+
+    const KNOWN_RELEASES: [ReleasePins<'static>; 2] = [INSTALLED_PINS, RC09_PINS];
+
+    /// Read a table and heights that are the pinned bytes of one known release.
+    /// Mixed, corrupt, truncated and unknown files are refused before any is parsed.
+    pub(in crate::home) fn parse_paired_city(
+        table: &[u8],
+        heights: &[u8],
+    ) -> Result<TableLayout, TableLayoutError> {
+        let floor = release_of(&KNOWN_RELEASES, table, heights)?;
+        let text = std::str::from_utf8(table)
+            .map_err(|error| table_error("table_city.ron", error.to_string()))?;
+        parse_city_floor(text, heights, floor)
+    }
+
+    /// The floor of the release that both files belong to.
+    pub(super) fn release_of<'a>(
+        releases: &[ReleasePins<'a>],
+        table: &[u8],
+        heights: &[u8],
+    ) -> Result<&'a FloorProfile, TableLayoutError> {
+        let table_digest = sha256_hex(table);
+        let Some(release) = releases
+            .iter()
+            .find(|release| release.table_pin == table_digest)
+        else {
+            return Err(table_error("table_city.ron", "matches no known release"));
+        };
+        let heights_digest = sha256_hex(heights);
+        if release.heights_pin == heights_digest {
+            return Ok(release.floor);
+        }
+        let reason = if releases
+            .iter()
+            .any(|other| other.heights_pin == heights_digest)
+        {
+            "belongs to another release than table_city.ron"
+        } else {
+            "matches no known release"
+        };
+        Err(table_error("heights.bin", reason))
+    }
 }
 
 fn validate_districts(table: &TableLayout) -> Result<(), TableLayoutError> {
@@ -204,13 +326,41 @@ impl RawStreets {
             .iter()
             .map(|&pair| {
                 let cm = i16::from_le_bytes(pair);
-                (cm != i16::MIN).then_some(f32::from(cm) / 100.0)
+                (cm != i16::MIN).then_some(metres(cm))
             })
             .collect();
-        if cells.iter().flatten().count() != 171_795 {
-            return Err(table_error("heights.bin", "expected 171795 street cells"));
+        let raw = Self(cells);
+        if raw.measured() == 0 {
+            return Err(table_error("heights.bin", "no street cells"));
         }
-        Ok(Self(cells))
+        Ok(raw)
+    }
+
+    fn measured(&self) -> usize {
+        self.0.iter().flatten().count()
+    }
+
+    fn check_street_cells(&self, floor: &FloorProfile) -> Result<(), TableLayoutError> {
+        let measured = self.measured();
+        if measured != floor.street_cells {
+            return Err(table_error(
+                "heights.bin",
+                format!(
+                    "expected {} street cells, found {measured}",
+                    floor.street_cells
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_stair_elevations(&self, floor: &FloorProfile) -> Result<(), TableLayoutError> {
+        if self.height(STAIR_TOP) != Some(metres(floor.stair_top_cm))
+            || self.height(STAIR_FOOT) != Some(metres(floor.stair_foot_cm))
+        {
+            return Err(table_error("heights.bin", "wrong main stair elevations"));
+        }
+        Ok(())
     }
 
     fn height(&self, [x, z]: [i32; 2]) -> Option<f32> {
@@ -243,16 +393,15 @@ impl RawStreets {
         Ok(())
     }
 
-    fn validate(&self, table: &TableLayout) -> Result<(), TableLayoutError> {
+    fn validate(&self, table: &TableLayout, floor: &FloorProfile) -> Result<(), TableLayoutError> {
+        self.check_street_cells(floor)?;
         if table.stair_width_m != 6 || table.stair_segments != [[[3, 146], [3, 340]]] {
             return Err(table_error("stair_segments", "expected the 6 m main stair"));
         }
         for z in 146..=340 {
             self.require("stair_segments", [3, z], [3, 0])?;
         }
-        if self.height([3, 146]) != Some(8.94) || self.height([3, 340]) != Some(0.47) {
-            return Err(table_error("heights.bin", "wrong main stair elevations"));
-        }
+        self.check_stair_elevations(floor)?;
         for plot in table.plots() {
             // Samples strictly inside the court. Its boundary can meet a neighbouring wall.
             let [w, d, _] = plot.size_m;
@@ -625,6 +774,377 @@ mod tests {
                 city.root_height_m() + height
             );
             crate::camera::assert_close_view_clear(&city, name, at);
+        }
+    }
+}
+
+/// The street grid and the pair of files of each known release: one floor profile per release,
+/// and a pair is accepted only when both files are the pinned bytes of the same release.
+#[cfg(test)]
+mod release_tests {
+    use super::paired::{
+        INSTALLED_PINS, RC09_FLOOR, RC09_PINS, ReleasePins, parse_paired_city, release_of,
+    };
+    use super::*;
+    use std::{env, fs, path::PathBuf};
+
+    const TABLE_A: &[u8] = b"(release: a)";
+    const TABLE_B: &[u8] = b"(release: b)";
+    const HEIGHTS_A: &[u8] = b"heights of a";
+    const HEIGHTS_B: &[u8] = b"heights of b";
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// A grid of `measured` street cells: the given ones, then the first free cells in row order.
+    fn grid_bytes(fixed: &[([i32; 2], i16)], measured: usize) -> Vec<u8> {
+        let mut cells = vec![i16::MIN; ROWS * COLUMNS];
+        for &([east, south], cm) in fixed {
+            let column = usize::try_from(east - NORTH_WEST[0]).unwrap();
+            let row = usize::try_from(south - NORTH_WEST[1]).unwrap();
+            cells[row * COLUMNS + column] = cm;
+        }
+        let spare = measured
+            .checked_sub(fixed.len())
+            .expect("more fixed cells than measured cells");
+        cells
+            .iter_mut()
+            .filter(|cell| **cell == i16::MIN)
+            .take(spare)
+            .for_each(|cell| *cell = 0);
+        cells.iter().flat_map(|cell| cell.to_le_bytes()).collect()
+    }
+
+    fn stair_ends(top_cm: i16, foot_cm: i16) -> [([i32; 2], i16); 2] {
+        [([3, 146], top_cm), ([3, 340], foot_cm)]
+    }
+
+    fn floor_bytes(floor: &FloorProfile) -> Vec<u8> {
+        grid_bytes(
+            &stair_ends(floor.stair_top_cm, floor.stair_foot_cm),
+            floor.street_cells,
+        )
+    }
+
+    fn floor_grid(floor: &FloorProfile) -> RawStreets {
+        RawStreets::decode(&floor_bytes(floor)).unwrap()
+    }
+
+    fn field_and_message(error: TableLayoutError) -> (String, String) {
+        let TableLayoutError::InvalidField { field, message } = error else {
+            panic!("expected an invalid field, got {error}");
+        };
+        (field, message)
+    }
+
+    fn with_two_releases(check: impl FnOnce(&[ReleasePins<'_>])) {
+        let (table_a, heights_a) = (digest(TABLE_A), digest(HEIGHTS_A));
+        let (table_b, heights_b) = (digest(TABLE_B), digest(HEIGHTS_B));
+        check(&[
+            ReleasePins {
+                table_pin: &table_a,
+                heights_pin: &heights_a,
+                floor: &INSTALLED_FLOOR,
+            },
+            ReleasePins {
+                table_pin: &table_b,
+                heights_pin: &heights_b,
+                floor: &RC09_FLOOR,
+            },
+        ]);
+    }
+
+    #[test]
+    fn floor_profiles_hold_the_measured_numbers_of_each_release() {
+        assert_eq!(
+            INSTALLED_FLOOR,
+            FloorProfile {
+                street_cells: 171_795,
+                stair_top_cm: 894,
+                stair_foot_cm: 47,
+            }
+        );
+        assert_eq!(
+            RC09_FLOOR,
+            FloorProfile {
+                street_cells: 225_806,
+                stair_top_cm: 3_495,
+                stair_foot_cm: 79,
+            }
+        );
+    }
+
+    #[test]
+    fn both_releases_share_one_file_size_and_the_missing_sentinel() {
+        for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+            let bytes = floor_bytes(floor);
+            assert_eq!(bytes.len(), 1_499_170);
+            assert_eq!(floor_grid(floor).measured(), floor.street_cells);
+            assert!(RawStreets::decode(&bytes[..bytes.len() - 2]).is_err());
+            assert!(RawStreets::decode(&bytes[..bytes.len() - 1]).is_err());
+            let mut longer = bytes.clone();
+            longer.extend([0, 0]);
+            assert!(RawStreets::decode(&longer).is_err());
+        }
+        let no_sentinel = vec![0; ROWS * COLUMNS * 2];
+        let raw = RawStreets::decode(&no_sentinel).unwrap();
+        for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+            assert!(raw.check_street_cells(floor).is_err());
+        }
+    }
+
+    #[test]
+    fn a_floor_takes_exactly_its_own_street_count() {
+        for (floor, other) in [
+            (&INSTALLED_FLOOR, &RC09_FLOOR),
+            (&RC09_FLOOR, &INSTALLED_FLOOR),
+        ] {
+            let ends = stair_ends(floor.stair_top_cm, floor.stair_foot_cm);
+            floor_grid(floor).check_street_cells(floor).unwrap();
+            for measured in [floor.street_cells - 1, floor.street_cells + 1] {
+                let raw = RawStreets::decode(&grid_bytes(&ends, measured)).unwrap();
+                let (field, message) =
+                    field_and_message(raw.check_street_cells(floor).unwrap_err());
+                assert_eq!(field, "heights.bin");
+                assert!(
+                    message.contains(&floor.street_cells.to_string()),
+                    "{message}"
+                );
+            }
+            assert!(floor_grid(floor).check_street_cells(other).is_err());
+        }
+    }
+
+    #[test]
+    fn a_floor_takes_exactly_its_own_stair_ends() {
+        for (floor, other) in [
+            (&INSTALLED_FLOOR, &RC09_FLOOR),
+            (&RC09_FLOOR, &INSTALLED_FLOOR),
+        ] {
+            let raw = floor_grid(floor);
+            raw.check_stair_elevations(floor).unwrap();
+            let (field, _) = field_and_message(raw.check_stair_elevations(other).unwrap_err());
+            assert_eq!(field, "heights.bin");
+            let swapped = stair_ends(floor.stair_foot_cm, floor.stair_top_cm);
+            let raw = RawStreets::decode(&grid_bytes(&swapped, floor.street_cells)).unwrap();
+            assert!(raw.check_stair_elevations(floor).is_err());
+            for (top_cm, foot_cm) in [
+                (floor.stair_top_cm + 1, floor.stair_foot_cm),
+                (floor.stair_top_cm, floor.stair_foot_cm - 1),
+            ] {
+                let ends = stair_ends(top_cm, foot_cm);
+                let raw = RawStreets::decode(&grid_bytes(&ends, floor.street_cells)).unwrap();
+                assert!(raw.check_stair_elevations(floor).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_stair_end_is_refused_not_read_as_zero() {
+        for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+            for only in [
+                [([3, 146], floor.stair_top_cm)],
+                [([3, 340], floor.stair_foot_cm)],
+            ] {
+                let raw = RawStreets::decode(&grid_bytes(&only, floor.street_cells)).unwrap();
+                assert!(raw.check_stair_elevations(floor).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_grid_that_mixes_one_floors_count_with_the_others_stair_is_refused_by_both() {
+        for (counted, staired) in [
+            (&RC09_FLOOR, &INSTALLED_FLOOR),
+            (&INSTALLED_FLOOR, &RC09_FLOOR),
+        ] {
+            let ends = stair_ends(staired.stair_top_cm, staired.stair_foot_cm);
+            let raw = RawStreets::decode(&grid_bytes(&ends, counted.street_cells)).unwrap();
+            raw.check_street_cells(counted).unwrap();
+            assert!(raw.check_stair_elevations(counted).is_err());
+            assert!(raw.check_street_cells(staired).is_err());
+            raw.check_stair_elevations(staired).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_release_pair_is_the_two_pinned_files_of_one_release() {
+        with_two_releases(|releases| {
+            assert_eq!(
+                release_of(releases, TABLE_A, HEIGHTS_A).unwrap(),
+                &INSTALLED_FLOOR
+            );
+            assert_eq!(
+                release_of(releases, TABLE_B, HEIGHTS_B).unwrap(),
+                &RC09_FLOOR
+            );
+        });
+    }
+
+    #[test]
+    fn a_release_pair_refuses_a_table_and_heights_of_different_releases() {
+        with_two_releases(|releases| {
+            for (table, heights) in [(TABLE_A, HEIGHTS_B), (TABLE_B, HEIGHTS_A)] {
+                let error = release_of(releases, table, heights).unwrap_err();
+                let (field, message) = field_and_message(error);
+                assert_eq!(field, "heights.bin");
+                assert!(message.contains("another release"), "{message}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_release_pair_refuses_unknown_corrupt_and_truncated_files() {
+        with_two_releases(|releases| {
+            let mut flipped_table = TABLE_A.to_vec();
+            flipped_table[0] ^= 1;
+            let mut flipped_heights = HEIGHTS_A.to_vec();
+            flipped_heights[0] ^= 1;
+            let mut longer_table = TABLE_A.to_vec();
+            longer_table.push(b' ');
+            let tables: [&[u8]; 4] = [
+                &flipped_table,
+                &TABLE_A[..TABLE_A.len() - 1],
+                &longer_table,
+                b"",
+            ];
+            for table in tables {
+                let error = release_of(releases, table, HEIGHTS_A).unwrap_err();
+                assert_eq!(field_and_message(error).0, "table_city.ron");
+            }
+            let heights_list: [&[u8]; 3] =
+                [&flipped_heights, &HEIGHTS_A[..HEIGHTS_A.len() - 1], b""];
+            for heights in heights_list {
+                let error = release_of(releases, TABLE_A, heights).unwrap_err();
+                let (field, message) = field_and_message(error);
+                assert_eq!(field, "heights.bin");
+                assert!(message.contains("no known release"), "{message}");
+            }
+            let error = release_of(&[], TABLE_A, HEIGHTS_A).unwrap_err();
+            assert_eq!(field_and_message(error).0, "table_city.ron");
+        });
+    }
+
+    #[test]
+    fn a_release_pair_refuses_an_impostor_grid_with_the_right_shape() {
+        with_two_releases(|releases| {
+            for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+                let impostor = floor_bytes(floor);
+                for table in [TABLE_A, TABLE_B] {
+                    let error = release_of(releases, table, &impostor).unwrap_err();
+                    assert_eq!(field_and_message(error).0, "heights.bin");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_known_releases_pin_different_files_and_the_installed_one_keeps_its_pins() {
+        assert_eq!(INSTALLED_PINS.table_pin, INSTALLED.table_pin);
+        assert_eq!(INSTALLED_PINS.heights_pin, INSTALLED.heights_pin);
+        assert_eq!(INSTALLED_PINS.floor, &INSTALLED_FLOOR);
+        assert_eq!(RC09_PINS.floor, &RC09_FLOOR);
+        assert_ne!(RC09_PINS.table_pin, INSTALLED_PINS.table_pin);
+        assert_ne!(RC09_PINS.heights_pin, INSTALLED_PINS.heights_pin);
+        for pin in [
+            INSTALLED_PINS.table_pin,
+            INSTALLED_PINS.heights_pin,
+            RC09_PINS.table_pin,
+            RC09_PINS.heights_pin,
+        ] {
+            assert_eq!(pin.len(), 64);
+            assert!(pin.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+    }
+
+    #[test]
+    fn the_paired_parser_refuses_unknown_files_before_reading_them() {
+        let unknown: [(&[u8], &[u8]); 3] = [
+            (b"(revision: 1)", &[0, 0xff, 2, 0]),
+            (b"", b""),
+            (b"\xff\xfe", b"\xff\xfe"),
+        ];
+        for (table, heights) in unknown {
+            let Err(error) = parse_paired_city(table, heights) else {
+                panic!("accepted unknown files");
+            };
+            assert_eq!(field_and_message(error).0, "table_city.ron");
+        }
+    }
+
+    fn private_dir(name: &str) -> PathBuf {
+        env::args()
+            .find_map(|arg| {
+                arg.strip_prefix(format!("{name}=").as_str())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| panic!("pass --skip {name}=<private folder>"))
+    }
+
+    fn private_pair(table_dir: &Path, heights_dir: &Path) -> (Vec<u8>, Vec<u8>) {
+        (
+            fs::read(table_dir.join("table_city.ron")).unwrap(),
+            fs::read(heights_dir.join("heights.bin")).unwrap(),
+        )
+    }
+
+    fn assert_floor_kept(city: &TableLayout, heights: &[u8], floor: &FloorProfile) {
+        assert_eq!(city.places.len(), 11);
+        assert_eq!(city.silhouettes.len(), 6);
+        assert!(city.tally_plaque.is_some());
+        assert!(!city.city_roofs.is_empty());
+        assert_eq!(city.stair_segments, vec![[[3, 146], [3, 340]]]);
+        let raw = RawStreets::decode(heights).unwrap();
+        assert_eq!(raw.measured(), floor.street_cells);
+        let mut stair_samples = 0;
+        for south in 146..=340 {
+            raw.require("stair", [3, south], [3, 0]).unwrap();
+            stair_samples += 7;
+        }
+        assert_eq!(stair_samples, 1_365);
+        for (south, cm) in [(146, floor.stair_top_cm), (340, floor.stair_foot_cm)] {
+            assert_eq!(
+                city.ground_height_m([3.0, south as f32]),
+                city.root_height_m() + metres(cm)
+            );
+        }
+    }
+
+    // The queue forwards test arguments, including libtest's --skip value. No machine path
+    // or private files belong in a checkout, and this test never writes to the given folders.
+    #[test]
+    #[ignore = "requires --skip city-dir=<51e4bd78 folder>, --skip rc09-table-dir=<folder> and --skip rc09-heights-dir=<folder>"]
+    fn private_city_pairs_parse_under_their_own_floor_and_refuse_every_other() {
+        let installed_dir = private_dir("city-dir");
+        let installed = private_pair(&installed_dir, &installed_dir);
+        let rc09 = private_pair(
+            &private_dir("rc09-table-dir"),
+            &private_dir("rc09-heights-dir"),
+        );
+        for ((table, heights), floor) in [(&installed, &INSTALLED_FLOOR), (&rc09, &RC09_FLOOR)] {
+            let city = parse_paired_city(table, heights).unwrap();
+            assert_floor_kept(&city, heights, floor);
+        }
+
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        parse_city_table(&text(&installed.0), &installed.1).unwrap();
+        for table in [&installed.0, &rc09.0] {
+            assert!(parse_city_table(&text(table), &rc09.1).is_err());
+        }
+
+        for (table, heights) in [(&installed.0, &rc09.1), (&rc09.0, &installed.1)] {
+            assert!(parse_paired_city(table, heights).is_err());
+        }
+        for (table, heights) in [&installed, &rc09] {
+            assert!(parse_paired_city(table, &heights[..heights.len() - 2]).is_err());
+            assert!(parse_paired_city(&table[..table.len() - 1], heights).is_err());
+            let mut longer = heights.clone();
+            longer.extend([0, 0]);
+            assert!(parse_paired_city(table, &longer).is_err());
+            let mut flipped = table.clone();
+            flipped[0] ^= 1;
+            assert!(parse_paired_city(&flipped, heights).is_err());
         }
     }
 }
