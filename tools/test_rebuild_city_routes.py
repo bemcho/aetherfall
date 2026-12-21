@@ -74,7 +74,8 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([ramp["link"] for ramp in result.ramps], [[w.b, w.a]])
         ramp = result.ramps[0]
         self.assertEqual((ramp["rise_m"], ramp["run_m"]), (1.0, 1))
-        self.assertLessEqual(ramp["rise_m"]/ramp["length_m"], r.STEP)
+        self.assertNotIn("length_m", ramp, "no ramp length rule is cited, so none is invented")
+        self.assertNotIn("slope", ramp)
         self.assertFalse(ramp["built"])
         self.assertEqual(ramp["rule"], r.RAMP_RULE)
         self.assertEqual(result.failures[w.b], "rise")
@@ -95,6 +96,37 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(result.streets[w.b][0], detour[0])
         self.assertEqual(result.streets[detour[1]], street(w.a, 1, 1, 1.0))
         self.assertEqual(r.edge_report(result)["failed"], {})
+
+    def test_a_diagonal_pair_is_never_used_even_as_the_only_supported_path(self):
+        w = World()
+        w.impact[[w.a, w.b]] = True
+        w.support.discard(pair(w.a, w.b))
+        corner = cell(1, 1)
+        w.impact[corner] = True
+        w.floor[corner] = 100
+        w.support |= {pair(w.b, corner), pair(corner, w.a)}
+        result = w.rebuild()
+        self.assertEqual(result.rejoins, [], "b to (1, 1) is a diagonal step")
+        self.assertNotIn(corner, result.streets)
+        self.assertEqual(result.failures[w.b], "no geometric support")
+        r.cardinal_tree(result.streets)
+
+    def test_every_link_of_the_output_tree_is_cardinal(self):
+        w = World()
+        w.impact[[w.a, w.b]] = True
+        w.support.discard(pair(w.a, w.b))
+        detour = [cell(2, 1), cell(1, 1)]
+        for k in detour:
+            w.impact[k] = True
+            w.floor[k] = 100
+        w.support |= {pair(w.b, detour[0]), pair(detour[0], detour[1]), pair(detour[1], w.a)}
+        r.cardinal_tree(w.rebuild().streets)
+        corner = {w.root: street(None, 0, 0, 1.0), cell(1, 1): street(w.root, 1, 1, 1.0)}
+        with self.assertRaisesRegex(ValueError, "cardinal"):
+            r.cardinal_tree(corner)
+        leap = {w.root: street(None, 0, 0, 1.0), cell(2, 0): street(w.root, 2, 0, 1.0)}
+        with self.assertRaisesRegex(ValueError, "cardinal"):
+            r.cardinal_tree(leap)
 
     def test_a_stair_cell_is_never_reshaped_or_ramped(self):
         w = World()
@@ -160,6 +192,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(bindings["failed"], {str(w.c): "no floor"})
         walks = r.walk_report(result, routes, w.floor, w.impact)
         self.assertEqual((walks["total"], walks["passed"]), (2, 1))
+        self.assertEqual(walks["checked"], "endpoints and chains")
         self.assertIn("2", walks["failed"])
 
     def test_headroom_under_a_low_overhead_fails(self):
@@ -175,6 +208,27 @@ class Checks(unittest.TestCase):
         result = w.rebuild()
         self.assertEqual(result.failures[w.b], "headroom")
         self.assertEqual(r.headroom_report(result, covered)["failed_cells"], [w.b])
+
+    def test_a_rebuilt_link_whose_outer_end_is_covered_fails_headroom(self):
+        w = World()
+        w.impact[w.a] = True
+        cells = r.headroom_cells(w.impact, w.floor)
+        self.assertEqual(cells, {w.root, w.a, w.b, w.c}, "floored cells two cardinal steps out")
+        arch = np.array([[[1.5, 2.5, -1], [3.5, 2.5, -1], [1.5, 2.5, 1]]], float)
+        w.covered = r.headroom([("arch", 0, 0, arch)], cells, w.floor)
+        self.assertEqual(sorted(w.covered), [w.b], "b lies outside the impact set")
+        result = w.rebuild()
+        self.assertIn(w.b, result.rebuilt, "b's parent a is an impact cell")
+        self.assertEqual(result.failures[w.b], "headroom")
+        report = r.headroom_report(result, w.covered, cells)
+        self.assertEqual((report["cells"], report["failed_cells"]), (3, [w.b]))
+
+    def test_headroom_refuses_a_floored_end_it_never_probed(self):
+        w = World()
+        w.impact[w.a] = True
+        result = w.rebuild()
+        with self.assertRaisesRegex(ValueError, "not probed"):
+            r.headroom_report(result, {}, {w.a})
 
     def test_the_distance_tier_is_never_read_for_walking(self):
         part = dict(id="p", translation=[0, 0, 0],
@@ -220,6 +274,8 @@ class PrivateWitness(unittest.TestCase):
         self.assertEqual(report["bindings"]["total"], 72)
         self.assertEqual(report["walks"]["total"], 42)
         self.assertEqual(len(report["approaches"]), 5)
+        tree = r.decode(files["street-tree.json"])
+        r.cardinal_tree({int(k): row for k, row in tree["streets"].items()})
         listing = r.bank.inventory(r.OUTPUT, r.bank.sha(files["SHA256SUMS"]))
         for name, digest in listing.items():
             self.assertEqual(r.pinned(r.OUTPUT/name, digest), files[name])
