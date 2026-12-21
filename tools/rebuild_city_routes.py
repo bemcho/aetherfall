@@ -529,6 +529,7 @@ class Inputs:
     approaches: dict
     screened: list
     digests: dict
+    study_impact: dict
 
 
 def supported_pairs(tree):
@@ -624,7 +625,13 @@ def load(crowns, city):
                    source_routes=s.JSON, source_network=s.NPZ, source_tree=CANAL_PINS[TREE])
     return Inputs(old, nav, threshold["routes"], floor, impact, supported_pairs(tree),
                   stair_cells(tree), covered, approach_ends(lateral["approaches.json"], nav),
-                  tree["prior_evidence"]["screened_ids"], digests)
+                  tree["prior_evidence"]["screened_ids"], digests,
+                  study_impact(lateral["impact.json"]))
+
+
+def study_impact(impact):
+    """The study's own impact counts, on the c3a7468f grid, already reproduced by verify_impact."""
+    return {k: impact[k] for k in ("finite_cells", "street_nodes", "incident_links")}
 
 
 # Output.
@@ -678,7 +685,8 @@ def build(inputs):
                 approaches=inputs.nav["approaches"], bindings=inputs.nav["bindings"],
                 streets=streets)
     report.update(constants=constants(), impact=dict(
-        finite_cells=int((inputs.impact & (inputs.floor != MISSING)).sum()),
+        study=inputs.study_impact,
+        floor_cells=int((inputs.impact & (inputs.floor != MISSING)).sum()),
         mask_cells=int(inputs.impact.sum()), covered_cells=len(inputs.covered)),
         rebuilt=sorted(result.rebuilt), unchanged=unchanged_proof(inputs, result),
         added=sorted(result.added), retired=result.retired, rejoins=result.rejoins,

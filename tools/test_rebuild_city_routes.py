@@ -214,7 +214,8 @@ class PrivateWitness(unittest.TestCase):
         inputs = r.load(crowns, city)
         files, _ = r.build(inputs)
         report = r.decode(files["report.json"])
-        self.assertEqual(report["impact"]["finite_cells"], 37833)
+        self.assertEqual(report["impact"]["study"], dict(finite_cells=37833, street_nodes=1357,
+                                                         incident_links=1367))
         self.assertEqual(report["edges"]["legacy"] + report["edges"]["retired"], 8007)
         self.assertEqual(report["bindings"]["total"], 72)
         self.assertEqual(report["walks"]["total"], 42)
