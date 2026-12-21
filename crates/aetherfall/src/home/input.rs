@@ -299,6 +299,10 @@ fn walk_city(
             ("street_ne", 120.0, -223.0)
         } else if keys.just_pressed(KeyCode::NumpadMultiply) {
             ("street_e", 138.0, -183.0)
+        } else if keys.just_pressed(KeyCode::NumpadAdd) {
+            ("north_row", 175.0, -235.0)
+        } else if keys.just_pressed(KeyCode::NumpadSubtract) {
+            ("compass_vault", 205.0, -132.0)
         } else {
             return;
         };
@@ -758,6 +762,27 @@ pub(crate) fn test_view(app: &mut App) -> Entity {
 }
 
 #[cfg(test)]
+pub(super) fn isolate_walk_events(app: &mut App) {
+    use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
+
+    // A thread-local subscriber could see another app's work on the shared pool.
+    // Check before set_executor, which itself resets the initialization flag.
+    fn isolate(schedule: &mut Schedule) {
+        assert!(schedule.systems().is_err());
+        schedule.set_executor(SingleThreadedExecutor::new());
+    }
+
+    assert!(app.world().resource::<Time<Real>>().last_update().is_none());
+    app.edit_schedule(Update, isolate);
+    app.edit_schedule(PostUpdate, isolate);
+    app.insert_resource(WalkExecutorsInstalled);
+}
+
+#[cfg(test)]
+#[derive(Resource)]
+struct WalkExecutorsInstalled;
+
+#[cfg(test)]
 mod tests {
     use af_home::{
         command::{HomeEvent, HomeRefusal},
@@ -784,9 +809,7 @@ mod tests {
             live_home_app,
             pick::{ray_toward, straight_down},
             reach_tick,
-            scene::{
-                CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_bounds, case_point,
-            },
+            scene::{CaseSpot, HallView, PlotOutline, SELECTED_HALL, case_bounds, case_point},
             tree_wall::TreeCard,
             ui_toggle::fixtures::{Showing, put_away, showing},
             views::{ShelfLabel, ShelfProp},
@@ -925,7 +948,7 @@ mod tests {
 
     // Stand in for streamed art only. Use the real click, selection, HUD and camera systems.
     fn walk_app(scratch: &Scratch) -> (App, Entity) {
-        let (mut app, window) = begun_live_home(scratch, |_| {});
+        let (mut app, window) = begun_live_home(scratch, isolate_walk_events);
         assert!(!app.world().contains_resource::<Messages<CityFlight>>());
         add_city_walk(&mut app, || true);
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
@@ -955,19 +978,9 @@ mod tests {
     }
 
     fn walk_log(scratch: &Scratch, app: &mut App, run: impl FnOnce(&mut App)) -> Vec<String> {
-        use bevy::{
-            ecs::schedule::SingleThreadedExecutor,
-            log::tracing_subscriber::{self, util::SubscriberInitExt},
-        };
+        use bevy::log::tracing_subscriber::{self, util::SubscriberInitExt};
         use std::fs;
 
-        // Keep both logs on the thread with the test subscriber.
-        app.edit_schedule(Update, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
-        app.edit_schedule(PostUpdate, |s| {
-            s.set_executor(SingleThreadedExecutor::new());
-        });
         let log = scratch.0.join("walk.log");
         let _subscriber = tracing_subscriber::registry().set_default();
         let _capture = tracing_subscriber::fmt()
@@ -1106,6 +1119,62 @@ mod tests {
     }
 
     #[test]
+    fn city_walk_preset_and_focus_regain_keep_separate_logs() {
+        // Keep the focus capture open across both producers. Each endpoint has
+        // one owner so a panic disconnects its peer instead of stranding it.
+        let (preset, focus) = std::sync::mpsc::sync_channel(0);
+        let (uncaptured, producer) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let scratch = Scratch::new("city-walk-concurrent-uncaptured");
+                let (mut app, _) = walk_app(&scratch);
+                // Installing executors only in walk_log would leave this app unprepared.
+                assert!(app.world().contains_resource::<WalkExecutorsInstalled>());
+                uncaptured.send(()).unwrap();
+                key(&mut app, KeyCode::BracketLeft, ButtonState::Pressed);
+                app.update();
+                assert_eq!(walk_stops(&app), [("terrace_ne", [101.0, -210.0, 40.0])]);
+                uncaptured.send(()).unwrap();
+            });
+            scope.spawn(move || {
+                let scratch = Scratch::new("city-walk-concurrent-preset");
+                let (mut app, _) = walk_app(&scratch);
+                let stops = walk_log(&scratch, &mut app, |app| {
+                    preset.send(()).unwrap();
+                    tap(app, KeyCode::BracketLeft);
+                    preset.send(()).unwrap();
+                });
+                assert_eq!(stops, ["arrived terrace_ne x=101 y=-210 distance=40"]);
+            });
+            scope.spawn(move || {
+                let scratch = Scratch::new("city-walk-concurrent-focus");
+                let (mut app, window) = walk_app(&scratch);
+                let [x, y] = hall_centre(&app, 0).map(|m| m as f32);
+                let stops = walk_log(&scratch, &mut app, |app| {
+                    let hall = hall_screen_point(app, 0);
+                    move_cursor(app, window, hall);
+                    queue_focus(app, window, false);
+                    app.update();
+                    focus.recv().unwrap();
+                    producer.recv().unwrap();
+                    queue_focus(app, window, true);
+                    queue_button(app, window, ButtonState::Pressed);
+                    app.update();
+                    release_left(app);
+                    app.update();
+                    focus.recv().unwrap();
+                    producer.recv().unwrap();
+                });
+                let arrived = format!("arrived bench_hall_1 x={x} y={y} distance=300");
+                assert_eq!(
+                    stops,
+                    ["picked bench_hall_1", "fly to bench_hall_1", &arrived]
+                );
+            });
+        });
+    }
+
+    #[test]
     fn city_walk_keeps_a_fresh_press_after_an_interrupted_release_in_one_update() {
         let scratch = Scratch::new("city-walk-fresh-press");
         let (mut app, window) = walk_app(&scratch);
@@ -1209,7 +1278,7 @@ mod tests {
     #[test]
     fn city_walk_rejects_preview_art_on_the_fallback_table() {
         let scratch = Scratch::new("city-walk-fallback");
-        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        let (mut app, window) = begun_live_home(&scratch, isolate_walk_events);
         app.insert_resource(crate::home::NewCity::showing());
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
@@ -1254,6 +1323,8 @@ mod tests {
             (KeyCode::BracketRight, "terrace_e", [100.0, -183.0]),
             (KeyCode::NumpadDivide, "street_ne", [120.0, -223.0]),
             (KeyCode::NumpadMultiply, "street_e", [138.0, -183.0]),
+            (KeyCode::NumpadAdd, "north_row", [175.0, -235.0]),
+            (KeyCode::NumpadSubtract, "compass_vault", [205.0, -132.0]),
         ];
         for (code, name, xy) in presets {
             key(&mut app, code, ButtonState::Pressed);
@@ -1281,16 +1352,24 @@ mod tests {
         boxes.single(world).expect("one drag box").display
     }
 
-    fn hall_colours(app: &mut App) -> Vec<(BenchId, Color)> {
+    fn visible_hall_outlines(app: &mut App) -> Vec<BenchId> {
         let world = app.world_mut();
-        let mut halls = world.query::<(&HallView, &MeshMaterial3d<StandardMaterial>)>();
+        let mut halls = world.query::<(&HallView, &Children)>();
         let materials = world.resource::<Assets<StandardMaterial>>();
-        let mut colours: Vec<_> = halls
-            .iter(world)
-            .map(|(hall, material)| (hall.0, materials.get(&material.0).unwrap().base_color))
-            .collect();
-        colours.sort_by_key(|(bench, _)| *bench);
-        colours
+        let mut visible = Vec::new();
+        for (hall, children) in halls.iter(world) {
+            assert_eq!(children.len(), 4);
+            for &child in children {
+                let bar = world.entity(child);
+                assert!(bar.contains::<Mesh3d>());
+                let handle = bar.get::<MeshMaterial3d<StandardMaterial>>().unwrap();
+                assert_eq!(materials.get(&handle.0).unwrap().base_color, SELECTED_HALL);
+                if bar.get::<InheritedVisibility>().unwrap().get() {
+                    visible.push(hall.0);
+                }
+            }
+        }
+        visible
     }
 
     #[test]
@@ -1447,15 +1526,28 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_hall_wears_the_squads_selection_colour() {
-        let scratch = Scratch::new("home-hall-colour");
-        let (mut app, window) = viewed_live_home(&scratch);
-        let hall = hall_screen_point(&mut app, 1);
-        left_drag(&mut app, window, hall, hall);
+    fn real_hall_clicks_move_the_visible_outline_without_place_meshes() {
+        let scratch = Scratch::new("home-hall-outline");
+        let (mut app, window) =
+            begun_live_home(&scratch, crate::home::tests::add_headless_visibility);
+        let world = app.world_mut();
         assert_eq!(
-            hall_colours(&mut app),
-            [(BenchId(0), PLACE_GREY), (BenchId(1), SELECTED_HALL)]
+            world
+                .query_filtered::<&Mesh3d, With<crate::home::scene::PlaceView>>()
+                .iter(world)
+                .count(),
+            0
         );
+        assert!(visible_hall_outlines(&mut app).is_empty());
+        for bench in [1, 0] {
+            let hall = hall_screen_point(&mut app, bench);
+            left_drag(&mut app, window, hall, hall);
+            assert_eq!(selection(&app).benches, [BenchId(bench)]);
+            assert_eq!(visible_hall_outlines(&mut app), [BenchId(bench); 4]);
+        }
+        let gap = screen_point(&mut app, [45, 270]);
+        left_drag(&mut app, window, gap, gap);
+        assert!(visible_hall_outlines(&mut app).is_empty());
     }
 
     #[test]

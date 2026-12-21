@@ -1,6 +1,9 @@
-//! Candidate Rock City routes. Neither lane construction nor spawning uses these yet.
+//! Candidate Rock City routes. Kept separate from Streets::of until destination and party routing are proven.
 
-use super::{Block, Point, Route, SAME_POINT_M, between, distance, map_point, mitre};
+use super::{
+    Block, Corners, Lane, Point, Route, SAME_POINT_M, Stop, StopKind, Streets, TableLayout,
+    between, distance, map_point, mitre,
+};
 use crate::home::ground::StreetGrid;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -285,30 +288,246 @@ pub(super) fn split_crossings(
     supported(grid, north_west_m, &boxes).then_some(edges)
 }
 
+/// Step 6b supplies the main stair. These measured transverse runs cross it
+/// at the upper, middle and lower landings. Keep them as candidates only:
+/// a changed mask or an unsafe join must never produce a partial route.
+/// Neither hall nor the plaza has a verified approach from this spine.
+pub(super) fn city_streets(table: &TableLayout) -> Option<Streets> {
+    let grid = table.street_grid.as_ref()?;
+    let [stair] = table.stair_segments.as_slice() else {
+        return None;
+    };
+    let mut spine = *stair;
+    spine.sort();
+    if spine != [[3, 146], [3, 340]] || table.stair_width_m != 6 {
+        return None;
+    }
+    let runs = [
+        spine,
+        [[-14, 156], [20, 156]],
+        [[-15, 210], [20, 210]],
+        [[-31, 275], [45, 275]],
+    ];
+    // Mirror LifeRules::ring_room_m (private): half the true-size play
+    // diameter times RING_ROOM_SHARE. Drawn people_scale does not apply.
+    let ring_m = f32::from(table.walkers.life.child_near_m) * 0.5 * 0.8;
+    network(grid, [-492, -380], &runs, 3.0, ring_m)
+}
+
+fn network(
+    grid: &StreetGrid,
+    origin: Cell,
+    runs: &[Run],
+    half_width_m: f32,
+    ring_m: f32,
+) -> Option<Streets> {
+    // Canonical edge order also fixes node, stop and detour-draw indices.
+    let edges = split_crossings(grid, origin, runs, half_width_m)?;
+    let mut corners = Corners::default();
+    let mut lanes = Vec::new();
+    for edge in edges {
+        let path = edge.map(map_point);
+        lanes.push(Lane {
+            ends: path.map(|p| corners.node(p)),
+            path: path.to_vec(),
+        });
+    }
+
+    // Only genuine dead ends are destinations. Never treat a cut, bend or
+    // isolated component as a substitute for an unreachable place.
+    let mut neighbours = vec![Vec::new(); corners.0.len()];
+    for lane in &lanes {
+        let [a, b] = lane.ends;
+        neighbours[a].push(b);
+        neighbours[b].push(a);
+    }
+    let stops: Vec<_> = neighbours
+        .iter()
+        .enumerate()
+        .filter_map(|(node, adjacent)| {
+            let &[other] = adjacent.as_slice() else {
+                return None;
+            };
+            // Life's Way joins each seat to the offset file by a straight
+            // segment, in either direction. Bound both by one rectangle:
+            // full file width across the lane, ring reach even past its end.
+            let at = corners.0[node];
+            let across = usize::from(at[0] != corners.0[other][0]);
+            let mut reach = [ring_m; 2];
+            reach[across] = ring_m.max(half_width_m);
+            let area = Block { min: at, max: at }.grown(reach);
+            supported(grid, origin, &[area]).then_some(Stop {
+                node,
+                kind: StopKind::StreetEnd,
+            })
+        })
+        .collect();
+    if stops.len() < 2 {
+        return None;
+    }
+    let streets = Streets {
+        half_width_m,
+        nodes: corners.0,
+        lanes,
+        stops,
+        strips: Vec::new(), // Grid heights replace the old raised strips.
+    };
+    let ways = streets.ways_from(streets.stops[0].node, |_| 1.0);
+    ways.cost
+        .iter()
+        .all(|cost| cost.is_finite())
+        .then_some(streets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::{
-        crowd::{StopKind, Streets},
-        layout::{Place, builtin_table, parse_city_table},
-    };
+    use crate::home::layout::{Place, builtin_table, parse_city_table};
+    use crate::home::walkers::life::{Activity, Moment, Role, StreetLife, check_party_schedule};
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
     const ORIGIN: Cell = [-5, -5];
 
-    fn grid(mut height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
+    fn grid(height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
+        square_grid(5, height)
+    }
+
+    fn square_grid(radius: i32, mut height: impl FnMut(Cell) -> Option<f32>) -> StreetGrid {
         let mut cells = Vec::new();
-        for z in ORIGIN[1]..=5 {
-            for x in ORIGIN[0]..=5 {
+        for z in -radius..=radius {
+            for x in -radius..=radius {
                 cells.push(height([x, z]));
             }
         }
-        StreetGrid::new(ORIGIN, 11, &cells).unwrap()
+        StreetGrid::new([-radius; 2], (2 * radius + 1) as usize, &cells).unwrap()
     }
 
     const EAST: Run = [[-4, 0], [4, 0]];
     const SOUTH: Run = [[0, -4], [0, 4]];
+
+    fn check_trips(streets: &Streets, grid: &StreetGrid, origin: Cell) {
+        for from in &streets.stops {
+            let ways = streets.ways_from(from.node, |i| streets.lanes[i].length_m());
+            for to in &streets.stops {
+                if from.node == to.node {
+                    continue;
+                }
+                let mut points = vec![streets.nodes[from.node]];
+                for (path, node) in streets.paths_to(&ways, to.node) {
+                    assert_eq!(path.first(), points.last());
+                    assert_eq!(path.last(), Some(&streets.nodes[node]));
+                    points.extend(path.into_iter().skip(1));
+                }
+                assert_eq!(points.last(), Some(&streets.nodes[to.node]));
+                assert!(
+                    safe_corridor(grid, origin, &points, streets.half_width_m),
+                    "{points:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bridge_joins_both_banks_in_both_directions_with_stable_stops() {
+        let west = [[-3, -4], [-3, 4]];
+        let east = [[3, -4], [3, 4]];
+        let bridge = [[-3, 0], [3, 0]];
+        let runs = [west, bridge, east];
+        // Include two metres beyond each bank end for the waiting parties.
+        let origin = [-6, -6];
+        let banks = square_grid(6, |[x, _]| Some(if x.abs() < 2 { 0.25 } else { 0.0 }));
+        let streets = network(&banks, origin, &runs, 1.0, 2.0).unwrap();
+        assert_eq!(streets.lanes.len(), 5);
+        let destinations = |s: &Streets| {
+            s.stops
+                .iter()
+                .map(|stop| {
+                    assert_eq!(stop.kind, StopKind::StreetEnd);
+                    s.nodes[stop.node]
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            destinations(&streets),
+            [west[0], west[1], east[0], east[1]].map(map_point)
+        );
+        check_trips(&streets, &banks, origin);
+
+        let shuffled = [east, [bridge[1], bridge[0]], west, bridge];
+        let again = network(&banks, origin, &shuffled, 1.0, 2.0).unwrap();
+        assert_eq!(streets.nodes, again.nodes);
+        assert_eq!(destinations(&streets), destinations(&again));
+        assert!(
+            streets
+                .lanes
+                .iter()
+                .map(|l| l.ends)
+                .eq(again.lanes.iter().map(|l| l.ends))
+        );
+
+        // Even a completely supported space between runs is not a declared lane.
+        assert!(network(&banks, origin, &[east, west], 1.0, 2.0).is_none());
+        for gap in [[0, 0], [1, 1], [-4, 1]] {
+            let broken = square_grid(6, |p| (p != gap).then_some(0.0));
+            assert!(network(&broken, origin, &runs, 1.0, 2.0).is_none());
+        }
+    }
+
+    #[test]
+    fn only_supported_waits_survive_and_two_are_required() {
+        let runs = [[[-3, 0], [3, 0]], [[0, -3], [0, 3]]];
+        // Missing seats beyond both horizontal ends leave the vertical pair.
+        // The narrow lane itself would never check these cells.
+        let banks = grid(|[x, z]| (x.abs() != 5 || z != 0).then_some(0.0));
+        let streets = network(&banks, ORIGIN, &runs, 1.0, 2.0).unwrap();
+        assert_eq!(streets.lanes.len(), 4);
+        let stops: Vec<_> = streets
+            .stops
+            .iter()
+            .map(|s| streets.nodes[s.node])
+            .collect();
+        assert_eq!(stops, runs[1].map(map_point));
+        check_trips(&streets, &banks, ORIGIN);
+
+        let one = grid(|p| (!matches!(p, [-5, 0] | [5, 0] | [0, -5])).then_some(0.0));
+        assert!(split_crossings(&one, ORIGIN, &runs, 1.0).is_some());
+        assert!(network(&one, ORIGIN, &runs, 1.0, 2.0).is_none());
+    }
+
+    #[test]
+    fn seat_to_file_approaches_need_support_outside_the_ring_and_lane() {
+        for (run, gap) in [([[-3, 0], [3, 0]], [-4, 2]), ([[0, -3], [0, 3]], [2, -4])] {
+            // The cell just beyond the negative end, 2..3 m across,
+            // misses the ring. A seat 2 m past the end moving to the
+            // opposite corner of the file (3 m across) passes through it.
+            for (height, safe) in [(Some(0.36), true), (Some(0.37), false), (None, false)] {
+                let ground = grid(|p| if p == gap { height } else { Some(0.0) });
+                assert!(split_crossings(&ground, ORIGIN, &[run], 3.0).is_some());
+                assert_eq!(network(&ground, ORIGIN, &[run], 3.0, 2.0).is_some(), safe);
+            }
+        }
+    }
+
+    #[test]
+    fn supported_legs_cannot_turn_across_a_missing_outer_corner() {
+        let bend = [[[-4, 0], [0, 0]], [[0, 0], [0, 4]]];
+        let gap = grid(|p| (p != [1, -1]).then_some(0.0));
+        for leg in bend {
+            assert!(split_crossings(&gap, ORIGIN, &[leg], 1.0).is_some());
+        }
+        assert!(split_crossings(&gap, ORIGIN, &bend, 1.0).is_none());
+    }
+
+    #[test]
+    fn no_city_network_without_grid_or_two_distinct_destinations() {
+        assert!(city_streets(&builtin_table()).is_none());
+        let flat = grid(|_| Some(0.0));
+        let ring = [[-3, -3], [3, -3], [3, 3], [-3, 3]];
+        let runs = [0, 1, 2, 3].map(|i| [ring[i], ring[(i + 1) % 4]]);
+        assert!(network(&flat, ORIGIN, &runs, 1.0, 2.0).is_none());
+        assert!(network(&flat, ORIGIN, &[], 1.0, 2.0).is_none());
+    }
 
     #[test]
     fn gaps_anywhere_in_the_swept_width_reject_the_run() {
@@ -493,6 +712,59 @@ mod tests {
             split_crossings(&streets, ORIGIN, &[short, south], 1.0),
             None
         );
+    }
+
+    #[test]
+    fn bridge_bank_turns_reject_folded_files_even_on_flat_ground() {
+        // RC-13 eastbound points 4..8. Centre the grid on point 6 and
+        // double both short legs for the wider landing, preserving the turns.
+        let bank = [
+            [238.75, 190.875],
+            [238.75, 178.375],
+            [239.0, 176.0],
+            [242.0, 176.0],
+            [245.0, 178.0],
+        ];
+        let streets = square_grid(32, |_| Some(0.0));
+        let cases: &[(f32, f32, &[usize])] = &[
+            (1.0, 2.0, &[]),
+            (1.0, 2.5, &[6]),
+            (1.0, 3.0, &[5, 6]),
+            (2.0, 3.0, &[]),
+        ];
+        for &(scale, half, folded_legs) in cases {
+            let mut path = bank.map(|[x, z]| [(x - 239.0) * scale, (z - 176.0) * scale]);
+            for eastbound in [true, false] {
+                if !eastbound {
+                    path.reverse();
+                }
+                let route = Route::through(path.to_vec());
+                for right in [half, -half] {
+                    // The same physical file is on the left going west.
+                    let inside = (right > 0.0) == eastbound;
+                    for (i, leg) in route.reached_m.windows(2).enumerate() {
+                        let audit_leg = if eastbound { 4 + i } else { 7 - i };
+                        let (a, heading) = route.at(leg[0], right);
+                        let (b, _) = route.at(leg[1], right);
+                        let progress = (b[0] - a[0]) * heading[0] + (b[1] - a[1]) * heading[1];
+                        let folds = inside && folded_legs.contains(&audit_leg);
+                        assert!(
+                            if folds {
+                                progress < 0.0
+                            } else {
+                                progress > 0.0
+                            },
+                            "scale {scale}, eastbound {eastbound}, right {right}, leg {audit_leg}, progress {progress}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    safe_corridor(&streets, [-32; 2], &path, half),
+                    folded_legs.is_empty(),
+                    "scale {scale}, eastbound {eastbound}, half width {half}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -709,9 +981,294 @@ mod tests {
         }
     }
 
+    const STAIR: [Point; 5] = [
+        [3.0, 146.0],
+        [3.0, 156.0],
+        [3.0, 210.0],
+        [3.0, 275.0],
+        [3.0, 340.0],
+    ];
+
+    // StreetLife builds Streets::of internally. Reproduce the three junctions
+    // with unreachable-by-draw spurs in memory. Keep the census, formations,
+    // pace, pauses and dwell rules intact. The census still needs plaza spots.
+    fn stage_stair(table: &mut TableLayout, turn: bool) {
+        table.walkers.life.trips.hall_pm = 0;
+        table.walkers.life.trips.plaza_pm = 0;
+        table.town_anchors.plaza.centre_m = [100, 275];
+        table.places.retain(|p| {
+            matches!(p.place, Place::BenchHall(_)) || (turn && p.place == Place::WeighHouse)
+        });
+        for place in &mut table.places {
+            match place.place {
+                Place::BenchHall(i) => {
+                    place.centre_m = [-50, if i.0 == 0 { 156 } else { 210 }];
+                    place.size_m = [10; 3];
+                }
+                // A synthetic obstacle forces four bends between junctions.
+                Place::WeighHouse => {
+                    place.centre_m = [5, 242];
+                    place.size_m = [33, 17, 10];
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn stair_path(streets: &Streets, reverse: bool) -> Vec<Point> {
+        let mut ends = streets
+            .stops
+            .iter()
+            .filter(|s| s.kind == StopKind::StreetEnd);
+        let mut from = ends.next().unwrap().node;
+        let mut to = ends.next().unwrap().node;
+        assert!(ends.next().is_none());
+        let mut expected = STAIR;
+        if reverse {
+            std::mem::swap(&mut from, &mut to);
+            expected.reverse();
+        }
+        let ways = streets.ways_from(from, |i| streets.lanes[i].length_m());
+        let mut path = vec![streets.nodes[from]];
+        let mut nodes = path.clone();
+        for (leg, node) in streets.paths_to(&ways, to) {
+            assert_eq!(leg.first(), path.last());
+            assert!(node == to || streets.is_junction(node));
+            nodes.push(streets.nodes[node]);
+            path.extend(leg.into_iter().skip(1));
+        }
+        assert_eq!(nodes, expected);
+        path
+    }
+
+    fn supported_sample(grid: &StreetGrid, at: Point) -> bool {
+        at.into_iter().all(f32::is_finite) && grid.street_height_m(at).is_some()
+    }
+
+    fn check_traversal(route: &Route, samples: &[Moment], companions: bool) {
+        use super::super::off_path_m;
+
+        let start = samples[0].at;
+        let end = samples.last().unwrap().at;
+        assert!(distance(start, route.points[0]) <= 2.001);
+        assert!(distance(end, *route.points.last().unwrap()) <= 2.001);
+
+        // Recover this seat's actual lateral offset on an unobstructed leg.
+        // Follow that same file through each mitre and both seat approaches.
+        let crossing = samples
+            .iter()
+            .find(|m| (m.at[1] - 180.0).abs() < 0.5)
+            .unwrap();
+        let right = (3.0 - crossing.at[0]) * route.headings[0][1];
+        assert!(right > 0.0 && right <= 3.0);
+        let mut track = vec![start];
+        for &along in &route.reached_m {
+            let at = route.at(along, right).0;
+            assert!(
+                samples.iter().any(|m| distance(m.at, at) < 0.5),
+                "missed {at:?}"
+            );
+            track.push(at);
+        }
+        track.push(end);
+        let mut paused = false;
+        for pair in samples.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            assert!(
+                off_path_m(&track, a.at) < SAME_POINT_M,
+                "{a:?} off {track:?}"
+            );
+            assert!(distance(a.at, b.at) < 0.5);
+            if a.state.activity == Activity::Wait
+                && b.state.activity == Activity::Wait
+                && a.state.started_s == b.state.started_s
+            {
+                assert!(distance(a.at, b.at) < SAME_POINT_M);
+                assert_eq!(a.state.speed_mps, 0.0);
+                if (165.0..320.0).contains(&a.at[1]) {
+                    paused = true;
+                }
+            }
+        }
+        if companions {
+            assert!(paused, "no junction pause on {track:?}");
+        }
+    }
+
+    fn check_parties(table: &TableLayout, grid: &StreetGrid, paths: [Vec<Point>; 2]) {
+        let routes = paths.map(Route::through);
+        let mut life = StreetLife::of(table);
+        let walkers: Vec<_> = life.walkers().cloned().collect();
+        assert_eq!(
+            walkers.iter().filter(|w| w.role != Role::Dog).count(),
+            usize::from(table.walkers.count)
+        );
+        assert!(walkers.iter().any(|w| w.role == Role::Dog));
+        let mut traces = vec![Vec::<Moment>::new(); walkers.len()];
+        let mut done = vec![[false; 2]; walkers.len()];
+        // Each party starts partway through a trip. Trace from the first
+        // observed dwell to the next two arrivals at 20 samples per second.
+        for tick in 0..10_000 {
+            let clock = tick as f32 / 20.0;
+            life.advance(clock);
+            for (i, walker) in walkers.iter().enumerate() {
+                if done[i] == [true; 2] {
+                    continue;
+                }
+                let m = life.moment(walker.id, clock);
+                assert!(supported_sample(grid, m.at), "{walker:?} at {clock}: {m:?}");
+                let trace = &mut traces[i];
+                match m.state.activity {
+                    Activity::Stand | Activity::Greet => {
+                        if trace.len() == 1 {
+                            assert_eq!(trace[0].at, m.at);
+                        } else if trace.len() > 1 {
+                            let direction = usize::from(trace[0].at[1] > 240.0);
+                            assert!(!done[i][direction]);
+                            trace.push(m);
+                            check_traversal(
+                                &routes[direction],
+                                trace,
+                                walker.group.is_some() || walker.role == Role::Dog,
+                            );
+                            done[i][direction] = true;
+                        }
+                        trace.clear();
+                        trace.push(m);
+                    }
+                    Activity::Walk | Activity::Wait => {
+                        if !trace.is_empty() {
+                            trace.push(m);
+                        }
+                    }
+                    other => panic!("unexpected stair activity {other:?}"),
+                }
+            }
+            if done.iter().all(|both| *both == [true; 2]) {
+                return;
+            }
+        }
+        panic!("incomplete stair round trips: {done:?}");
+    }
+
     #[test]
     #[ignore = "requires --skip city-dir=<private step 6b folder>"]
-    fn private_city_stair_passes_but_three_spurs_and_two_hall_loops_fail() {
+    fn private_city_parties_cross_the_straight_stair_both_ways() {
+        let mut city = pinned_city();
+        let candidate = city_streets(&city).unwrap();
+        assert_eq!(candidate.stops.len(), 2);
+        stage_stair(&mut city, false);
+        let staged = Streets::of(&city);
+        assert_eq!(staged.half_width_m, candidate.half_width_m);
+        let grid = city.street_grid.as_ref().unwrap();
+        let paths = [false, true].map(|reverse| {
+            let path = stair_path(&candidate, reverse);
+            assert_eq!(path.len(), STAIR.len());
+            assert_eq!(stair_path(&staged, reverse), path);
+            assert!(safe_corridor(
+                grid,
+                [-492, -380],
+                &path,
+                candidate.half_width_m
+            ));
+            path
+        });
+        check_parties(&city, grid, paths);
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_planner_pauses_on_the_straight_stair_both_ways() {
+        let city = pinned_city();
+        let streets = city_streets(&city).unwrap();
+        let grid = city.street_grid.as_ref().unwrap();
+        // The first southbound junction is only 10 m from the start.
+        let pauses: [&[f32]; 2] = [&[61.0, 126.0], &[62.0, 127.0, 181.0]];
+        check_party_schedule(&city, streets, &STAIR, pauses, |at| {
+            supported_sample(grid, at)
+        });
+    }
+
+    #[test]
+    fn synthetic_planner_pauses_and_turns_at_the_elbow_both_ways() {
+        // The third arm makes the bend a junction. Its lane is supported,
+        // but the missing cell beyond its tip rules out a third seat ring.
+        let grid = square_grid(65, |p| (p != [22, 0]).then_some(0.0));
+        let runs = [[[-60, 0], [20, 0]], [[0, 0], [0, 60]]];
+        let streets = network(&grid, [-65; 2], &runs, 3.0, 2.0).unwrap();
+        let elbow = [[-60.0, 0.0], [0.0, 0.0], [0.0, 60.0]];
+        let pauses: [&[f32]; 2] = [&[57.0], &[57.0]];
+        check_party_schedule(&builtin_table(), streets, &elbow, pauses, |at| {
+            supported_sample(&grid, at)
+        });
+    }
+
+    fn check_two_junction_elbow(with_spur: bool) {
+        // Keep both expected junctions fixed even when the planner loses
+        // the first spur. The elbow still requires a pause in either case.
+        let grid = square_grid(105, |p| (![[22, 0], [-30, 22]].contains(&p)).then_some(0.0));
+        let mut runs = vec![[[-100, 0], [20, 0]], [[0, 0], [0, 60]]];
+        if with_spur {
+            runs.push([[-30, 0], [-30, 20]]);
+        }
+        let streets = network(&grid, [-105; 2], &runs, 3.0, 2.0).unwrap();
+        let path = [[-100.0, 0.0], [-30.0, 0.0], [0.0, 0.0], [0.0, 60.0]];
+        // Crossings are 70 and 100 m out, 60 and 90 m back. Stopping 3 m
+        // short still leaves the whole file 10 m to walk after departure.
+        let pauses: [&[f32]; 2] = [&[67.0, 97.0], &[57.0, 87.0]];
+        check_party_schedule(&builtin_table(), streets, &path, pauses, |at| {
+            supported_sample(&grid, at)
+        });
+    }
+
+    #[test]
+    fn synthetic_planner_pauses_at_the_spur_and_elbow_both_ways() {
+        check_two_junction_elbow(true);
+    }
+
+    #[test]
+    #[should_panic(expected = "junction pauses from 0: expected [67.0, 97.0], got [97.0]")]
+    fn missing_spur_pause_is_detected_even_when_the_elbow_pause_remains() {
+        check_two_junction_elbow(false);
+    }
+
+    #[test]
+    fn synthetic_parties_keep_their_files_around_turns_both_ways() {
+        let mut table = builtin_table();
+        table.stair_segments = vec![[[3, 146], [3, 340]]];
+        table.stair_width_m = 6;
+        stage_stair(&mut table, true);
+        let streets = Streets::of(&table);
+        let grid = square_grid(350, |_| Some(0.0));
+        let paths = [false, true].map(|reverse| {
+            let path = stair_path(&streets, reverse);
+            assert_eq!(path.len(), STAIR.len() + 4);
+            assert!(safe_corridor(&grid, [-350; 2], &path, streets.half_width_m));
+            path
+        });
+        check_parties(&table, &grid, paths);
+    }
+
+    #[test]
+    fn reject_unsupported_files_and_invalid_party_routes_before_sampling() {
+        let grid = grid(|p| (p != [-2, 0]).then_some(0.0));
+        let straight = SOUTH.map(map_point);
+        assert!(safe_corridor(&grid, ORIGIN, &straight, 0.0));
+        let route = Route::through(straight.to_vec());
+        let off_middle = route.at(4.0, 1.5).0;
+        assert!(!supported_sample(&grid, off_middle));
+        assert!(!safe_corridor(&grid, ORIGIN, &straight, 1.5));
+        for bad in [[f32::NAN, 0.0], [0.0, f32::INFINITY], [6.0, 0.0]] {
+            assert!(!supported_sample(&grid, bad));
+            assert!(!safe_corridor(&grid, ORIGIN, &[straight[0], bad], 0.0));
+        }
+        let [a, b] = straight;
+        for path in [vec![], vec![a], vec![a, a], vec![a, b, a]] {
+            assert!(!safe_corridor(&grid, ORIGIN, &path, 0.0));
+        }
+    }
+
+    fn pinned_city() -> TableLayout {
         let dir = env::args()
             .find_map(|arg| arg.strip_prefix("city-dir=").map(PathBuf::from))
             .expect("pass --skip city-dir=<private step 6b folder>");
@@ -725,9 +1282,113 @@ mod tests {
             format!("{:x}", Sha256::digest(&bytes)),
             "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc"
         );
-        let city = parse_city_table(&text, &bytes).unwrap();
+        parse_city_table(&text, &bytes).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_rejects_missing_bridge_and_both_bank_approaches() {
+        let city = pinned_city();
+        let grid = city.street_grid.as_ref().unwrap();
+        let origin = [-492, -380];
+
+        // Installed placement.json (SHA-256 51e4bd78), RC 70 at (x=179, z=199).
+        // Its x bounds 153.4927..204.6364 locate the section, not a walkable height.
+        // routes.npz (SHA-256 f0480a4d), row 579: NaN and direction 0 at every
+        // x=150..=247. The two flanking samples round to 224 and 116 cm.
+        let west = [149, 199];
+        let east = [248, 199];
+        for (bank, cm) in [(west, 224), (east, 116)] {
+            let height = grid.street_height_m(map_point(bank)).unwrap();
+            assert_eq!((height * 100.0).round() as i32, cm);
+            let x = bank[0];
+            for path in [[[x, 198], [x, 201]], [[x, 201], [x, 198]]] {
+                assert!(safe_corridor(grid, origin, &path.map(map_point), 0.0));
+            }
+        }
+
+        for (part, first, last) in [
+            ("west approach", 150, 153),
+            ("RC 70", 154, 204),
+            ("east approach", 205, 247),
+        ] {
+            for x in first..=last {
+                assert_eq!(
+                    grid.street_height_m(map_point([x, 199])),
+                    None,
+                    "{part} at x={x}"
+                );
+            }
+        }
+
+        // Check each approach without entering the section. Only the complete
+        // crossing has two supported ends, so it also exercises interior checks.
+        let half = city.stair_width_m as f32 / 2.0;
+        assert!(network(grid, origin, &city.stair_segments, half, 2.0).is_some());
+        for [a, b] in [
+            [west, [153, 199]],
+            [[154, 199], [204, 199]],
+            [[205, 199], east],
+            [west, east],
+        ] {
+            for run in [[a, b], [b, a]] {
+                for width in [0.0, half] {
+                    assert!(
+                        !safe_corridor(grid, origin, &run.map(map_point), width),
+                        "{run:?} at half width {width}"
+                    );
+                }
+                assert!(
+                    split_crossings(grid, origin, &[run], half).is_none(),
+                    "{run:?}"
+                );
+                assert!(
+                    network(grid, origin, &[run], half, 2.0).is_none(),
+                    "{run:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires --skip city-dir=<private step 6b folder>"]
+    fn private_city_stair_passes_but_three_spurs_and_two_hall_loops_fail() {
+        let city = pinned_city();
         let grid = city.street_grid.as_ref().unwrap();
         let origin = [-492, -380]; // NORTH_WEST of the pinned step 6b export.
+        let candidate = city_streets(&city).unwrap();
+        assert_eq!(candidate.nodes.len(), 11);
+        assert_eq!(candidate.lanes.len(), 10);
+        assert_eq!(
+            candidate.lanes.iter().map(Lane::length_m).sum::<f32>(),
+            339.0
+        );
+        // All six transverse ends lack cells in the seat/file envelope.
+        for gap in [
+            [-16, 157],
+            [22, 156],
+            [-17, 211],
+            [22, 210],
+            [-33, 272],
+            [47, 272],
+        ] {
+            assert_eq!(grid.street_height_m(map_point(gap)), None, "{gap:?}");
+        }
+        let destinations: Vec<_> = candidate
+            .stops
+            .iter()
+            .map(|s| candidate.nodes[s.node])
+            .collect();
+        assert_eq!(destinations, city.stair_segments[0].map(map_point));
+        assert!(
+            candidate
+                .stops
+                .iter()
+                .all(|s| s.kind == StopKind::StreetEnd)
+        );
+        check_trips(&candidate, grid, origin);
+
+        // Compare with the legacy geometry only to document why it cannot be activated.
         let streets = Streets::of(&city);
         let half = streets.half_width_m;
         let stair = [[3, 146], [3, 340]];

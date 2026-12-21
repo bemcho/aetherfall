@@ -33,6 +33,8 @@ PRESETS = [
     ("bracketright", "terrace_e", 100, -183),
     ("KP_Divide", "street_ne", 120, -223),
     ("KP_Multiply", "street_e", 138, -183),
+    ("KP_Add", "north_row", 175, -235),
+    ("KP_Subtract", "compass_vault", 205, -132),
 ]
 
 
@@ -86,8 +88,10 @@ def city_inputs(steps, out, tag, mode, lines):
         shot_name = name.replace("_", "-")
         if mode == f"wrong-{shot_name}":
             events[-1] = events[-1].replace(f"x={x}", f"x={x + 1}")
-        elif mode == "terrace" and name == "terrace_e":
+        elif mode == f"distance-{shot_name}":
             events[-1] = events[-1].replace("distance=40", "distance=41")
+        elif mode == f"no-arrival-{shot_name}":
+            events.pop()
         shot(shot_name, index)
     assert not list(steps)
     if mode == "request-only":
@@ -100,6 +104,8 @@ def city_inputs(steps, out, tag, mode, lines):
         events.insert(4, events[3])
     elif mode == "order":
         events[0], events[1] = events[1], events[0]
+    elif mode == "building-order":
+        events[-2], events[-1] = events[-1], events[-2]
     elif mode == "focus":
         events[2] = events[2].replace("-141", "-140")
     lines.extend(events)
@@ -337,9 +343,16 @@ class LiveCityWalk(unittest.TestCase):
                 self.assertIn(f"Home {kind} evidence", result.stdout)
                 self.assertNotIn("Traceback", result.stderr)
 
-    def test_each_street_requires_exact_arrival_and_distinct_picture(self):
-        for shot in ("street-ne", "street-e"):
+    def test_building_arrival_order(self):
+        result = self.walk("live:building-order")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected ordered live view", result.stderr)
+
+    def test_each_street_and_building_requires_exact_arrival_and_distinct_picture(self):
+        for shot in ("street-ne", "street-e", "north-row", "compass-vault"):
             for case, reason in (
+                    (f"no-arrival-{shot}", "expected ordered live view"),
+                    (f"distance-{shot}", "expected ordered live view"),
                     (f"wrong-{shot}", "expected ordered live view"),
                     (f"missing-{shot}", "Missing, stale or out-of-order evidence"),
                     (f"repeat-{shot}", "Blank or repeated picture")):
@@ -352,7 +365,7 @@ class LiveCityWalk(unittest.TestCase):
         for case in ("walker", "parity", "wrong-path", "tick", "preview", "live", "missing-ready",
                      "load-only-wrong", "malformed", "no-load", "late-load", "fallback", "preview-later", "extra-load", "wrong-save",
                      "expired", "error", "clock", "stale-log", "request-only", "no-pick",
-                     "no-flight", "duplicate", "order", "focus", "terrace", "missing", "size",
+                     "no-flight", "duplicate", "order", "focus", "distance-terrace-e", "missing", "size",
                      "blank", "repeat", "stale"):
             with self.subTest(case=case):
                 result = self.walk("live:" + case)

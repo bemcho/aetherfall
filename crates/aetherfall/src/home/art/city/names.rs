@@ -281,12 +281,15 @@ mod tests {
     use crate::{
         home::{
             HomeHint, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
-            art::city::{Part, Phase, files::Bounds, hide::OldCity},
+            art::city::{Part, Phase, files::Bounds, hide::LiveLabel},
             layout::builtin_table,
             library::LibraryMarker,
             live_home_app,
             scene::{PlaceLabel, SilhouetteLabel, SilhouetteView},
-            tests::{add_headless_visibility, run, set_camera_viewport, settled, shut_gates},
+            tests::{
+                add_headless_visibility, assert_no_legacy_effects, run, set_camera_viewport,
+                settled, shut_gates,
+            },
             text::HomeText,
         },
         pause::MatchPhase,
@@ -674,6 +677,7 @@ mod tests {
             assert_eq!(standing(&mut app), THIRTEEN);
             assert_eq!(points_standing(&mut app).len(), THIRTEEN);
             let world = app.world_mut();
+            assert_no_legacy_effects(world);
             let visible = world
                 .query_filtered::<&Visibility, With<CityName>>()
                 .iter(world)
@@ -686,7 +690,7 @@ mod tests {
     fn live_anchors(app: &mut App) -> Vec<(Entity, Vec3)> {
         let world = app.world_mut();
         let mut anchors: Vec<_> = world
-            .query_filtered::<(Entity, &WorldAnchor), With<OldCity>>()
+            .query_filtered::<(Entity, &WorldAnchor), With<LiveLabel>>()
             .iter(world)
             .map(|(id, anchor)| (id, anchor.0))
             .collect();
@@ -703,11 +707,13 @@ mod tests {
             .query_filtered::<Entity, With<LibraryMarker>>()
             .single(world)
             .unwrap();
+        assert_no_legacy_effects(app.world_mut());
         let original = live_anchors(&mut app);
         assert!(original.iter().any(|(id, _)| *id == library));
         assert_eq!(standing(&mut app), 0);
 
         tap(&mut app, KeyCode::F3);
+        assert_no_legacy_effects(app.world_mut());
         assert!(live_anchors(&mut app).is_empty());
         assert_eq!(standing(&mut app), THIRTEEN);
         assert_eq!(
@@ -717,6 +723,7 @@ mod tests {
         for expected in [0, 6] {
             tap(&mut app, KeyCode::F2);
             let world = app.world_mut();
+            assert_no_legacy_effects(world);
             let blocks = world
                 .query_filtered::<&Visibility, With<SilhouetteView>>()
                 .iter(world)
@@ -734,6 +741,7 @@ mod tests {
         }
         tap(&mut app, KeyCode::F3);
         assert_eq!(standing(&mut app), 0);
+        assert_no_legacy_effects(app.world_mut());
         assert_eq!(live_anchors(&mut app), original);
         assert_eq!(
             app.world().get::<Pickable>(library),
@@ -742,6 +750,7 @@ mod tests {
 
         tap(&mut app, KeyCode::KeyL);
         tap(&mut app, KeyCode::F3);
+        assert_no_legacy_effects(app.world_mut());
         assert!(live_anchors(&mut app).is_empty());
         assert_eq!(standing(&mut app), 0);
         tap(&mut app, KeyCode::KeyL);
@@ -751,6 +760,7 @@ mod tests {
         tap(&mut app, KeyCode::F9);
         run(&mut app, 20);
         assert_eq!(standing(&mut app), THIRTEEN);
+        assert_no_legacy_effects(app.world_mut());
         assert!(live_anchors(&mut app).is_empty());
     }
 
@@ -776,14 +786,11 @@ mod tests {
         let mut app = rock_city_over(&scratch, shown_city(""));
         assert_eq!(standing(&mut app), THIRTEEN);
 
-        // A part went missing: the old city is back, and its labels with it.
+        // Losing a part must leave neither label set in the layout.
         app.insert_resource(NewCity::awaiting());
         run(&mut app, 2);
-        assert_eq!(
-            standing(&mut app),
-            0,
-            "without the city's `shows` the names would stand beside the old base"
-        );
+        assert_eq!(standing(&mut app), 0);
+        assert!(live_anchors(&mut app).is_empty());
     }
 
     #[test]

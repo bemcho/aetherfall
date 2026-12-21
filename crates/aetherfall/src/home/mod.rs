@@ -54,12 +54,11 @@ pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_off
 mod scene;
 pub(crate) mod script;
 mod sounds;
-mod steam;
 pub mod text;
 mod views;
 
 pub(crate) use self::art::glow::TableLight;
-pub(in crate::home) use art::city::OldCity;
+use art::city::LiveLabel;
 
 mod browser;
 pub mod driver;
@@ -210,7 +209,18 @@ fn previewing(mode: Option<Res<HomeMode>>) -> bool {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
+/// Only the common walker parent carries this marker. Keep it hidden even
+/// during loading and recovery, independent of the city and label systems.
+#[derive(Component)]
+struct OldCity;
+
+fn conceal_walkers(mut roots: Query<&mut Visibility, With<OldCity>>) {
+    for mut visibility in &mut roots {
+        visibility.set_if_neq(Visibility::Hidden);
+    }
+}
+
+/// Registers the Table scene, the sealed case, the hall labels, Trial kite state, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
 /// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
 /// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
@@ -235,6 +245,10 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     library::add_library(app, flags);
     watch::add_watch(app);
     walkers::add_walkers(app);
+    app.add_systems(
+        PostUpdate,
+        conceal_walkers.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    );
     script::add_home_script(app, flags);
     if mode == HomeMode::Live {
         light::add_light(app);
@@ -324,7 +338,6 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add(app);
     art::city::add_names(app);
     art::look::add(app);
-    steam::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a

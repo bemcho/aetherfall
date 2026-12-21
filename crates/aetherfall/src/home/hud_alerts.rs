@@ -838,8 +838,9 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            KeyHint, home_app_with,
-            hud::{fly_line, fly_to},
+            KeyHint, home_app_mounting,
+            hud::{add_hud, fly_line, fly_to},
+            input::isolate_walk_events,
             layout::builtin_table,
             pick::HomeSelection,
             texts,
@@ -855,8 +856,15 @@ mod tests {
         }
     }
 
+    fn alert_app(which: Staged) -> App {
+        home_app_mounting(staged(which), |app| {
+            isolate_walk_events(app);
+            add_hud(app);
+        })
+    }
+
     fn selecting(which: Staged, selection: HomeSelection) -> App {
-        let mut app = home_app_with(staged(which));
+        let mut app = alert_app(which);
         *app.world_mut().resource_mut::<HomeSelection>() = selection;
         app.update();
         app.update();
@@ -1050,7 +1058,7 @@ mod tests {
 
     #[test]
     fn tab_flies_to_the_newest_alert_and_a_click_removes_it() {
-        let mut app = home_app_with(staged(Staged::ShelfDayEight));
+        let mut app = alert_app(Staged::ShelfDayEight);
         app.update();
         let tick = app.world().resource::<HomeGame>().sim.tick();
         app.world_mut().write_message(HomeEventMsg {

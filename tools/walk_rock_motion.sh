@@ -98,81 +98,16 @@ export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info,winit::platform_impl::linux::x11::window=info'
 umask 077
 
-# Pan to the south limit at 970 m. Each X11 wheel notch produces a winit line
-# for its press and another for its release, so scroll:2 zooms to 636.417 m.
+# Use the same 2400 m wide view as the 4K review.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
-frame='sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1'
+frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1'
 home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
 reduced='shot:home-reduced-start sleep:2 shot:home-reduced-later'
-quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.5 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
-check_frames() {
-    python3 -B - "$tree/tools" "$out" "$tag" "$started" "$motion" <<'PY'
-import sys
-from pathlib import Path
-
-from PIL import ImageChops
-
-tools, directory, tag, started, motion = sys.argv[1:]
-sys.path.insert(0, tools)
-from check_rock_preview import brass_pixels, decode_png
-
-# Score the left plume's core. The full projected card extends to x=644,
-# but pedestrians behind it can move from x=625 even with Reduce Motion on.
-plumes = ((597, 104, 622, 188), (861, 104, 933, 188))
-# The Pause menu's first row: y 267-311 in the middle of the window, under the hint on its two
-# rows that are off here.
-resume_fill = (530, 271, 750, 302)
-min_visible_pixels = 16
-
-
-def changed_pixels(before, after, crop):
-    red, green, blue = ImageChops.difference(before.crop(crop), after.crop(crop)).split()
-    largest_delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    return sum(largest_delta.histogram()[5:])
-
-
-try:
-    last_capture = Path(started).stat().st_mtime_ns
-    if motion == "on":
-        phases = (("Reduced Home", "home-reduced-start", "home-reduced-later"),)
-    else:
-        phases = (
-            ("Home", "home-start", "home-later"),
-            ("Pause", "home-pause", "home-pause-later"),
-            ("Resumed Home", "home-resumed", "home-resumed-later"),
-        )
-    for phase, first, second in phases:
-        frames = []
-        for shot in (first, second):
-            path = Path(directory) / f"{tag}-{shot}.png"
-            if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns <= last_capture:
-                raise ValueError(f"Missing, stale or out-of-order screenshot at {path}")
-            last_capture = path.stat().st_mtime_ns
-            frame = decode_png(path)
-            if frame.getbbox() is None:
-                raise ValueError(f"Blank Rock City motion screenshot at {path}")
-            frames.append(frame)
-        for shot, frame in zip((first, second), frames, strict=True):
-            has_pause = brass_pixels(frame, resume_fill) >= 3410  # Half the sampled fill.
-            if has_pause != (phase == "Pause"):
-                raise ValueError(f"Expected {'visible' if phase == 'Pause' else 'closed'} Pause in {shot}")
-        changed = [changed_pixels(*frames, crop) for crop in plumes]
-        if phase in ("Pause", "Reduced Home"):
-            if sum(changed) >= min_visible_pixels:
-                context = "settled Pause" if phase == "Pause" else "Home with Reduce Motion on"
-                raise ValueError(f"Rooftop region changed during {context} ({changed} pixels per plume)")
-        elif min(changed) < min_visible_pixels:
-            raise ValueError(f"No visible {phase} motion in both rooftop plumes ({changed} pixels per plume)")
-        print(f"{phase} rooftop plumes: {changed} changed pixels per plume")
-except (OSError, ValueError) as error:
-    sys.exit(str(error))
-PY
-}
-
 run_walk() (
     motion=$1
     out=$(mktemp -d "$base/walk-rock-motion$2.XXXXXX")
@@ -215,7 +150,7 @@ $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
         fail "Expected isolated windowed $size in $log"
     check_settings
     # DisplayTrace identifies the loaded file. The timed images verify the effect.
-    check_frames
+    bash "$tree/tools/walk_rock_banners.sh" --review-motion "$out" "$motion"
 )
 
 run_walk off '' "$home $pause $resume"

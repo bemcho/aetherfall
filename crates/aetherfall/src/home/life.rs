@@ -1478,6 +1478,213 @@ impl StreetLife {
     }
 }
 
+/// Every interior fixture point is a required junction candidate. Measure the
+/// front row's limits from the fixture and seat geometry, before looking at stages.
+#[cfg(test)]
+fn expected_pauses_m(
+    points: &[Point],
+    route: &Route,
+    ring: &Ring,
+    slots: &[Slot],
+    half_width_m: f32,
+) -> Vec<f32> {
+    assert!(slots.len() > 1);
+    let mut all_left = f32::NEG_INFINITY;
+    let mut gathered = f32::NEG_INFINITY;
+    for (seat, slot) in slots.iter().enumerate() {
+        let start = ring.seat_at(points[0], seat);
+        let end = ring.seat_at(*points.last().unwrap(), seat);
+        let join = route.at(0.0, slot.right_m).0;
+        let exit = route.at(route.length_m(), slot.right_m).0;
+        all_left = all_left.max(slot.back_m - distance(start, join));
+        gathered = gathered.max(route.length_m() + distance(exit, end) + slot.back_m);
+    }
+
+    // Leave a full walk after the last departure or accepted pause, and
+    // another before the last companion reaches the destination ring.
+    let mut earliest = all_left + MIN_STAGE_M;
+    let latest = gathered - MIN_STAGE_M;
+    let mut pauses = Vec::new();
+    for i in 1..points.len() - 1 {
+        let stop = path_length_m(&points[..=i]) - half_width_m;
+        if (earliest..=latest).contains(&stop) {
+            pauses.push(stop);
+            earliest = stop + MIN_STAGE_M;
+        }
+    }
+    pauses
+}
+
+/// Exercise an owned candidate without using the live street or plaza selection.
+#[cfg(test)]
+pub(in crate::home) fn check_party_schedule(
+    table: &TableLayout,
+    streets: Streets,
+    path: &[Point],
+    required_pauses_m: [&[f32]; 2],
+    supported: impl Fn(Point) -> bool,
+) {
+    let town = Town {
+        streets,
+        spots: Vec::new(),
+        rules: table.walkers.life.clone(),
+        pace_m_s: table.walkers.speed_m_s(),
+    };
+    let stops = &town.streets.stops;
+    assert_eq!(stops.len(), 2);
+    assert!(stops.iter().all(|stop| stop.kind == StopKind::StreetEnd));
+    let (residents, lists) = Census::take(table.walkers.count, &town.rules).into_town(&town.rules);
+    let list = lists
+        .iter()
+        .find(|list| !list.dogs.is_empty())
+        .expect("a household walking its dog");
+    let walkers: Vec<_> = list
+        .people
+        .iter()
+        .chain(&list.dogs)
+        .map(|&i| &residents[i].walker)
+        .collect();
+    assert!(walkers.iter().any(|w| w.role != Role::Dog));
+    assert!(walkers.iter().any(|w| w.role == Role::Dog));
+
+    let mut points = path.to_vec();
+    for (from, stop) in stops.iter().enumerate() {
+        assert_eq!(town.streets.nodes[stop.node], points[0]);
+        // The plaza spot is unused. Zero departure keeps boundary clocks exact.
+        let band = Band::of(&walkers, points[0], town.rules.ring_room_m());
+        let trip = Planner {
+            town: &town,
+            band: &band,
+        }
+        .plan(0, from, 0.0);
+        assert_eq!(trip.destination, 1 - from);
+        assert_eq!(trip.centre, *points.last().unwrap());
+        let expected = Route::through(points.clone());
+        let pauses = expected_pauses_m(
+            &points,
+            &expected,
+            &band.ring,
+            &trip.slots,
+            town.streets.half_width_m,
+        );
+        assert!(!pauses.is_empty(), "no eligible junction from {from}");
+        assert_eq!(
+            pauses.as_slice(),
+            required_pauses_m[from],
+            "eligibility from {from}"
+        );
+        let actual: Vec<_> = trip.stages.windows(2).map(|pair| pair[0].to_m).collect();
+        assert_eq!(
+            actual, pauses,
+            "junction pauses from {from}: expected {pauses:?}, got {actual:?}"
+        );
+        assert!(matches!(trip.activity, Activity::Stand | Activity::Greet));
+        let party = Party { band, trip };
+        for seat in 0..walkers.len() {
+            party.check_schedule(&town, seat, &points, &expected, &supported);
+        }
+        points.reverse();
+    }
+}
+
+#[cfg(test)]
+impl Party {
+    fn check_schedule(
+        &self,
+        town: &Town,
+        seat: usize,
+        points: &[Point],
+        expected: &Route,
+        supported: &impl Fn(Point) -> bool,
+    ) {
+        let trip = &self.trip;
+        let slot = &trip.slots[seat];
+        assert!(slot.right_m > 0.0 && slot.right_m <= town.streets.half_width_m);
+        let sample = |clock| {
+            let m = self.moment(town, seat, clock);
+            assert!(supported(m.at), "seat {seat} at {clock}: {m:?}");
+            m
+        };
+        // Converting an individual distance to a clock and back rounds in f32.
+        let near = |at, target| {
+            assert!(
+                distance(at, target) < 0.001,
+                "seat {seat}: {at:?} vs {target:?}"
+            );
+        };
+        let origin = self.band.ring.seat_at(points[0], seat);
+        let departure = sample(0.0);
+        near(departure.at, origin);
+        if trip.leaves_s[seat] > 0.0 {
+            assert_eq!(departure.state.activity, Activity::Wait);
+            assert_eq!(departure.state.speed_mps, 0.0);
+        }
+        let leaving = sample(trip.leaves_s[seat]);
+        near(leaving.at, origin);
+        assert_eq!(leaving.state.activity, Activity::Walk);
+
+        for pair in trip.stages.windows(2) {
+            let [stage, next] = [&pair[0], &pair[1]];
+            assert_eq!(stage.ends_s, next.starts_s);
+            let last = stage.arrives_s.iter().copied().fold(0.0, f32::max);
+            assert!(last < stage.ends_s);
+            let arrives = stage.arrives_s[seat];
+            let wait = sample(arrives);
+            let middle = sample(last.midpoint(stage.ends_s));
+            let along = stage.to_m - slot.back_m;
+            let target = expected.at(along, slot.right_m).0;
+            near(wait.at, target);
+            assert_eq!(wait.at, middle.at);
+            for m in [wait, middle] {
+                assert_eq!(m.state.activity, Activity::Wait);
+                assert_eq!(m.state.speed_mps, 0.0);
+                assert_eq!(m.state.started_s, arrives);
+                assert_eq!(m.state.ends_s, stage.ends_s);
+            }
+            // Stages are half-open. At the end the next walk owns the pose.
+            let resumed = sample(stage.ends_s);
+            near(resumed.at, target);
+            assert_eq!(resumed.state.activity, Activity::Walk);
+            assert_eq!(resumed.state.started_s, stage.ends_s);
+            assert!(resumed.state.speed_mps > 0.0);
+        }
+
+        // Straddle each join to witness the actual headings on both legs.
+        // At the mitre itself rounding can put the facing on either leg.
+        for i in 1..points.len() - 1 {
+            let join = path_length_m(&points[..=i]);
+            for along in [join - 1.0, join, join + 1.0] {
+                let clock = Stage::reaches_s(&trip.stages, seat, along + slot.back_m);
+                let m = sample(clock);
+                let (at, facing) = expected.at(along, slot.right_m);
+                near(m.at, at);
+                if along != join {
+                    assert_eq!(m.facing, facing);
+                }
+            }
+        }
+
+        let destination = self.band.ring.seat_at(trip.centre, seat);
+        let final_stage = trip.stages.last().unwrap();
+        assert_eq!(final_stage.ends_s, trip.closed_s);
+        near(sample(final_stage.arrives_s[seat]).at, destination);
+        let seated = sample(trip.seated_s[seat]);
+        near(seated.at, destination);
+        if trip.seated_s[seat] < trip.closed_s {
+            assert_eq!(seated.state.activity, Activity::Wait);
+            assert_eq!(seated.state.speed_mps, 0.0);
+        }
+        for clock in [trip.closed_s, trip.closed_s.midpoint(trip.ends_s)] {
+            let m = sample(clock);
+            assert_eq!(m.at, destination);
+            assert_eq!(m.state.activity, trip.activity);
+            assert_eq!(m.state.started_s, trip.closed_s);
+            assert_eq!(m.state.ends_s, trip.ends_s);
+            assert_eq!(m.state.speed_mps, 0.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
