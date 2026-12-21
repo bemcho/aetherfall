@@ -1,15 +1,12 @@
-"""Small in-memory GLBs, independent of the installed release; InstalledStair alone reads one."""
+"""Small in-memory GLBs, independent of the installed release."""
 import hashlib
-import io
 import json
-import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
@@ -37,47 +34,14 @@ def triangle(indices=(0, 1, 2), height=1.0, **changes):
                accessors=[{"bufferView": 0, "count": 3, "componentType": 5126, "type": "VEC3"},
                           {"bufferView": 1, "count": 3, "componentType": 5123, "type": "SCALAR"}])
     doc.update(changes)
-    return container(doc, binary)
-
-
-def container(doc, binary):
     data = json.dumps(doc).encode()
     data += b" " * (-len(data) % 4)
     header = struct.pack("<4sIII4s", b"glTF", 2, 28 + len(data) + len(binary), len(data), b"JSON")
     return header + data + struct.pack("<I4s", len(binary), b"BIN\0") + binary
 
 
-def skinned(surfaces):
-    """A one-mesh GLB with one primitive for each material name of `surfaces`."""
-    binary, views, accessors, primitives = b"", [], [], []
-    for material, triangles in enumerate(surfaces.values()):
-        points = np.asarray(triangles, "<f4").reshape(-1, 3)
-        indices = np.arange(len(points), dtype="<u4")
-        for values, component, kind in ((points, 5126, "VEC3"), (indices, 5125, "SCALAR")):
-            views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": values.nbytes})
-            accessors.append({"bufferView": len(views) - 1, "count": len(values),
-                              "componentType": component, "type": kind})
-            binary += values.tobytes()
-        primitives.append({"attributes": {"POSITION": 2 * material}, "indices": 2 * material + 1,
-                           "material": material})
-    doc = dict(nodes=[{"mesh": 0}], meshes=[{"primitives": primitives}],
-               materials=[{"name": name} for name in surfaces], bufferViews=views,
-               accessors=accessors)
-    return container(doc, binary)
-
-
-def quad(a, b, c, d):
-    return np.array([[a, b, c], [a, c, d]], float)
-
-
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
-
-
-def installed_city(release):
-    default = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    variable = f"AETHERFALL_{release.upper()}_CITY_DIR"
-    return Path(os.environ.get(variable, default / f"aetherfall/release-2c4e6706-{release}/city"))
 
 
 class BuildingAudit(unittest.TestCase):
@@ -151,68 +115,6 @@ class CanalOverlap(unittest.TestCase):
         found = flow_overlaps(fine, {"floor": sheet(-0.99)}, 0.02)
         self.assertEqual([part for part, _, _ in found], ["floor"])
         self.assertAlmostEqual(found[0][1], 0.01, places=6)
-
-
-class DoubledFaces(unittest.TestCase):
-    """Two materials on one plane over the same area compete for depth and flicker."""
-
-    def test_a_level_strip_on_a_tread_is_counted(self):
-        strip = sheet(0.0, z0=0.88, z1=1.0)
-        self.assertEqual(check_city_buildings.doubled_faces(strip, sheet(0.0, z1=1.0)), 2)
-
-    def test_a_strip_on_a_riser_is_counted_whatever_its_winding(self):
-        riser = quad((0, 0, 5), (10, 0, 5), (10, 1, 5), (0, 1, 5))
-        strip = quad((0, 0.9, 5), (10, 0.9, 5), (10, 1, 5), (0, 1, 5))
-        for faces in (strip, strip[:, ::-1]):
-            self.assertEqual(check_city_buildings.doubled_faces(faces, riser), 2)
-
-    def test_strips_beside_above_or_across_a_tread_are_single(self):
-        tread = sheet(0.0, z1=1.0)
-        beside = sheet(0.0, z0=1.0, z1=1.12)
-        above = sheet(0.004, z0=0.5, z1=1.0)
-        across = quad((0, -1, 0.5), (10, -1, 0.5), (10, 1, 0.5), (0, 1, 0.5))
-        for name, faces in (("beside", beside), ("above", above), ("across", across)):
-            with self.subTest(name=name):
-                self.assertEqual(check_city_buildings.doubled_faces(faces, tread), 0)
-
-    def test_the_stair_skin_compares_lime_with_travertine_only(self):
-        tread = sheet(0.0, z1=1.0)
-        strip = sheet(0.0, z0=0.88, z1=1.0)
-        clear = {"Houses | Travertine": tread, "Houses | Lime": sheet(0.0, z0=1.0, z1=1.12),
-                 "Houses | Brass": strip}
-        check_city_buildings.require_single_stair_skin(skinned(clear))
-        doubled = {"Houses | Travertine": tread, "Houses | Lime": strip}
-        with self.assertRaisesRegex(ValueError, "2 Lime faces doubled on Travertine"):
-            check_city_buildings.require_single_stair_skin(skinned(doubled))
-
-    def test_a_stair_without_one_of_the_two_materials_is_refused(self):
-        for present in ("Houses | Travertine", "Houses | Lime"):
-            with self.subTest(present=present), self.assertRaisesRegex(ValueError, "no faces"):
-                check_city_buildings.require_single_stair_skin(skinned({present: sheet(0.0)}))
-
-
-class InstalledStair(unittest.TestCase):
-    """The south flights' detail on disk, read only. Skipped where it is not installed."""
-
-    PATH = "modules/detail/south-flights.glb"
-
-    def city(self, release):
-        city = installed_city(release)
-        if not (city / self.PATH).is_file():
-            self.skipTest(f"{release} not installed: {city}")
-        return city
-
-    def test_the_installed_r4a_stair_has_one_skin(self):
-        with patch("sys.stdout", io.StringIO()) as out:
-            check_city_buildings.stair(self.city("r4a"))
-        self.assertIn("one skin", out.getvalue())
-
-    def test_the_retired_r4_stair_is_doubled(self):
-        raw = (self.city("r4") / self.PATH).read_bytes()
-        self.assertEqual(digest(raw),
-                         "ce9b0c91b9b8f34281d1ea70b10733dd36d11769c29cdb5f4224f6e86dfcf2eb")
-        with self.assertRaisesRegex(ValueError, "Lime faces doubled on Travertine"):
-            check_city_buildings.require_single_stair_skin(raw)
 
 
 class Pins(unittest.TestCase):

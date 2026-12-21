@@ -70,16 +70,17 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// RC-09 v2 R4: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
-/// PNG, which this build reads without a JPEG decoder, and its own placement, register and floor.
-/// 191 parts, the measured west arcade and the flowing water. Its register names every part file,
-/// rc-04's PNG detail included, by the file's own measured size and digest.
+/// RC-09 v2 R4a: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
+/// PNG, which this build reads without a JPEG decoder, one skin on the stair faces, and its own
+/// placement, register and floor. 191 parts, the measured west arcade and the flowing water. Its
+/// register names every part file, rc-04's PNG detail included, by the file's own measured size
+/// and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r4/city",
+    folder_in_data: "release-2c4e6706-r4a/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba",
-        register_pin: "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5",
+        placement_pin: "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8",
+        register_pin: "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
