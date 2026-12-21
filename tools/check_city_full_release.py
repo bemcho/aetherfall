@@ -2,6 +2,7 @@
 
 import argparse
 from array import array
+from collections import defaultdict
 import hashlib
 import json
 import math
@@ -74,6 +75,10 @@ R4C_CANAL = MappingProxyType({
     "rc-70-quays": "c4c79319280cfe76cbfd2704925dd5dd9948924304000f26a8b627add03bde47",
 })
 TIERS = ("detail", "distance")
+# The only models of a compressed release that keep PNG images: BC7 ruins their steam density.
+STEAM_MODELS = frozenset(
+    f"modules/{tier}/{part}.glb" for tier in TIERS
+    for part in ("rc-67-lower-workshop-plume", "rc-73-upper-workshop-plume"))
 RETIRED = ["rc-22-canal-and-falls", "rc-70-bridge-section"]
 EXCLUSIONS = [
     "distance/*", "detail/understory", "water/*", "spray", "drifting leaves",
@@ -83,6 +88,17 @@ R4C_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                   "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
+KTX2_LEVEL_INDEX = 80  # The level index follows the identifier, the header and the other index.
+KTX2_LEVEL = struct.Struct("<3Q")  # Byte offset, byte length and uncompressed byte length.
+KTX2_ZSTD = 2
+BC5_UNORM, BC7_UNORM, BC7_SRGB = 141, 145, 146  # VkFormat values.
+ROLE_FORMATS = MappingProxyType({"colour": BC7_SRGB, "data": BC7_UNORM, "normal": BC5_UNORM})
+SLOT_ROLES = MappingProxyType({
+    "baseColorTexture": "colour", "emissiveTexture": "colour",
+    "metallicRoughnessTexture": "data", "occlusionTexture": "data", "normalTexture": "normal",
+})
+MAP_NAME = r"[a-z0-9_-]+\.(?:png|ktx2)"
 # Roofs of table_city.ron measured from something other than one placement part.
 MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner-edge",
                             "inner-fragment", "west-arcade-slab"})
@@ -107,8 +123,8 @@ class Version(NamedTuple):
     exclusions: tuple
     canal: Mapping           # the detail digests of island and rc-70-quays
     sums: Optional[str]      # the SHA256SUMS digest, or None: derived from the payloads only
-    model_audit: Callable    # (raw GLB, name)
-    map_audit: Callable      # (raw map, name)
+    model_audit: Callable    # (raw GLB, name, what map_audit returned for each map name)
+    map_audit: Callable      # (raw map, name): its format, where the models must match it
     table_audit: Callable    # (raw table, placement rows, IDs excluded from picking)
 
 
@@ -141,7 +157,7 @@ def decode(raw):
 
 
 def read(path, digest, size=None):
-    limit = {".glb": 128, ".png": 8}.get(path.suffix, 2) * 1024**2
+    limit = {".glb": 128, ".png": 8, ".ktx2": 8}.get(path.suffix, 2) * 1024**2
     require(not path.is_symlink() and path.is_file(), f"unsafe file {path}")
     length = path.stat().st_size
     require(0 < length <= limit, f"size limit {path}")
@@ -204,16 +220,20 @@ def geometry(doc, entry):
                                            entry["bounds"]["max"])), f"bounds {name}")
 
 
-def warn_unbound_images(doc, name):
-    """Bevy loads every declared texture. Only material bindings keep its handle alive."""
+def material_bindings(doc):
+    """The slot and image index of every texture a material binds."""
     textures = doc.get("textures", [])
-    bound = set()
     for material in doc.get("materials", []):
         for slots in (material, material.get("pbrMetallicRoughness", {}),
                       *material.get("extensions", {}).values()):
             for key, binding in slots.items():
                 if key.endswith("Texture") and isinstance(binding, dict) and "index" in binding:
-                    bound.add(textures[binding["index"]]["source"])
+                    yield key, textures[binding["index"]]["source"]
+
+
+def warn_unbound_images(doc, name):
+    """Bevy loads every declared texture. Only material bindings keep its handle alive."""
+    bound = {image for _, image in material_bindings(doc)}
     for index, image in enumerate(doc.get("images", [])):
         if "uri" in image and index not in bound:
             print(f"warning: {name} image {index} {image['uri']} has no material binding",
@@ -239,7 +259,7 @@ def glb(raw, entry, used):
     for ref in entry["external"]:
         image = images.pop(ref["image"])
         uri = image["uri"]
-        require(re.fullmatch(r"\.\./maps/[a-z0-9_-]+\.png", uri)
+        require(re.fullmatch(r"\.\./maps/" + MAP_NAME, uri)
                 and uri == ref["uri"] and "bufferView" not in image
                 and ref["map"] == "city/modules/" + uri[3:], f"image URI {name}")
         used.add(uri.removeprefix("../maps/"))
@@ -506,7 +526,7 @@ def render_files(city, files, digests, assembly, data):
     require(len(maps) == 37, "map count")
     payloads = {REVIEW: PINS[REVIEW], **digests}
     for key, entry in maps.items():
-        require(re.fullmatch(r"[a-z0-9_-]+\.png", key)
+        require(re.fullmatch(MAP_NAME, key)
                 and entry["file"] == "maps/" + key, "unsafe map")
         path = "modules/maps/" + key
         read(city / path, entry["sha256"], entry["bytes"])
@@ -535,6 +555,12 @@ def png_bytes(data, name):
             f"not a PNG {name}")
 
 
+def embedded_bytes(doc, binary, image):
+    view = doc["bufferViews"][image["bufferView"]]
+    start = view.get("byteOffset", 0)
+    return binary[start:start + view["byteLength"]]
+
+
 def png_images(doc, binary, name):
     """Every image is a PNG: an external `.png` map (its bytes are checked as a map) without
     another MIME, or an embedded `image/png` buffer view holding PNG bytes."""
@@ -545,9 +571,7 @@ def png_images(doc, binary, name):
                     == "image/png", f"non-PNG image {label}")
             continue
         require(image.get("mimeType") == "image/png", f"non-PNG image {label}")
-        view = doc["bufferViews"][image["bufferView"]]
-        start = view.get("byteOffset", 0)
-        png_bytes(binary[start:start + view["byteLength"]], label)
+        png_bytes(embedded_bytes(doc, binary, image), label)
 
 
 def decoded_positions(doc, binary, name):
@@ -576,9 +600,97 @@ def decoded_positions(doc, binary, name):
                         f"POSITION extrema {name}")
 
 
-def png_model(raw, name):
+def png_model(raw, name, _map_formats=None):
     doc, binary = glb_chunks(raw, name)
     png_images(doc, binary, name)
+    decoded_positions(doc, binary, name)
+
+
+def block_bytes(width, height, level):
+    """The exact size of one mip level in BC7 or BC5: 16 bytes per 4 x 4 block, blocks rounded
+    up, each side at least one texel."""
+    across, down = ((max(1, side >> level) + 3) // 4 for side in (width, height))
+    return 16 * across * down
+
+
+def check_levels(data, width, height, levels, name):
+    """Every level lies in its own bytes of the file and declares the size of its blocks."""
+    first_byte = KTX2_LEVEL_INDEX + KTX2_LEVEL.size * levels
+    require(first_byte <= len(data), f"truncated level index {name}")
+    index = KTX2_LEVEL.iter_unpack(data[KTX2_LEVEL_INDEX:first_byte])
+    ranges = []
+    for level, (offset, length, uncompressed) in enumerate(index):
+        require(first_byte <= offset and 0 < length <= len(data) - offset, f"level range {name}")
+        require(uncompressed == block_bytes(width, height, level), f"level size {name}")
+        ranges.append((offset, offset + length))
+    ranges.sort()
+    require(all(end <= start for (_, end), (start, _) in zip(ranges, ranges[1:])),
+            f"overlapping levels {name}")
+
+
+def ktx2_format(data, name):
+    """The format of one 2D BC7 or BC5 KTX2 image in whole blocks with every mip level, zstd
+    supercompressed, by its header and level index. Nothing is decompressed."""
+    require(len(data) >= KTX2_LEVEL_INDEX and bytes(data[:12]) == KTX2_SIGNATURE,
+            f"not a KTX2 {name}")
+    vk_format, _, width, height, depth, layers, faces, levels, scheme = struct.unpack_from(
+        "<9I", data, 12)
+    require(width > 0 and height > 0 and depth == 0 and layers <= 1 and faces == 1,
+            f"not one 2D image {name}")
+    # wgpu refuses a block-compressed texture of any other size, and the game quits.
+    require(width % 4 == 0 and height % 4 == 0, f"size not a multiple of 4 {name}")
+    require(levels == max(width, height).bit_length(), f"incomplete mip chain {name}")
+    require(scheme == KTX2_ZSTD, f"not zstd supercompressed {name}")
+    require(vk_format in ROLE_FORMATS.values(), f"not BC7 or BC5 {name}")
+    check_levels(data, width, height, levels, name)
+    return vk_format
+
+
+def ktx2_map(raw, name):
+    require(name.endswith(".ktx2"), f"non-KTX2 map {name}")
+    return ktx2_format(raw, name)
+
+
+def needed_role(slots, name):
+    """The one role an image's material slots ask of it, or None where nothing binds it."""
+    require(slots <= SLOT_ROLES.keys(), f"unknown texture slot {name}")
+    roles = {SLOT_ROLES[slot] for slot in slots}
+    require(len(roles) <= 1, f"conflicting roles {name}")
+    return next(iter(roles), None)
+
+
+def compressed_format(doc, binary, image, map_formats, name):
+    """The format of an external map (already audited) or of an embedded `image/ktx2`."""
+    if "uri" in image:
+        key = image["uri"].removeprefix("../maps/")
+        require(image["uri"] == "../maps/" + key and key in map_formats
+                and image.get("mimeType", "image/ktx2") == "image/ktx2", f"non-KTX2 image {name}")
+        return map_formats[key]
+    require(image.get("mimeType") == "image/ktx2", f"non-KTX2 image {name}")
+    return ktx2_format(embedded_bytes(doc, binary, image), name)
+
+
+def ktx2_images(doc, binary, name, map_formats):
+    """Every image is a KTX2 in the format of its role. Only the steam plume models may embed
+    a PNG, and only as colour."""
+    slots = defaultdict(set)
+    for slot, index in material_bindings(doc):
+        slots[index].add(slot)
+    for index, image in enumerate(doc.get("images", [])):
+        label = f"{name} image {index}"
+        role = needed_role(slots[index], label)
+        if name in STEAM_MODELS and "uri" not in image and image.get("mimeType") == "image/png":
+            require(role == "colour", f"PNG outside a colour slot {label}")
+            png_bytes(embedded_bytes(doc, binary, image), label)
+            continue
+        vk_format = compressed_format(doc, binary, image, map_formats, label)
+        require(role is None or vk_format == ROLE_FORMATS[role],
+                f"wrong format for {role} {label}")
+
+
+def ktx2_model(raw, name, map_formats):
+    doc, binary = glb_chunks(raw, name)
+    ktx2_images(doc, binary, name, map_formats)
     decoded_positions(doc, binary, name)
 
 
@@ -694,11 +806,13 @@ def rc_payloads(paths, version=None):
     pins = dict(version.pins)
     maps = decode(data[MAPS])
     require(len(maps) == 37, "map count")
+    map_formats = {}
     for name, spec in maps.items():
         key = "modules/maps/" + name
-        require(re.fullmatch(r"[a-z0-9_-]+\.png", name) and spec["file"] == "maps/" + name,
+        require(re.fullmatch(MAP_NAME, name) and spec["file"] == "maps/" + name,
                 "unsafe map")
-        version.map_audit(read(paths[key], spec["sha256"], spec["bytes"]), key)
+        map_formats[name] = version.map_audit(
+            read(paths[key], spec["sha256"], spec["bytes"]), key)
         pins[key] = spec["sha256"]
     for tier in TIERS:
         used, bounds = set(), {}
@@ -709,7 +823,7 @@ def rc_payloads(paths, version=None):
             require(re.fullmatch("[a-z0-9_-]+", name) and spec["file"] == "../" + key,
                     f"unsafe tier path {name}")
             raw = read(paths[key], spec["sha256"], spec["bytes"])
-            version.model_audit(raw, key)
+            version.model_audit(raw, key, map_formats)
             bounds[name] = rc_model(raw, row, tier, used)
             pins[key] = spec["sha256"]
         require(used == maps.keys(), f"wrong {tier} maps")
@@ -721,7 +835,7 @@ def rc_payloads(paths, version=None):
             and water["asset"]["triangles"] == 134984, "flow sheets")
     separate_water({"water": dict(water["asset"], file="city/" + FLOW)},
                    {WATER: water, FLOW: data[FLOW]})
-    version.model_audit(data[FLOW], FLOW)
+    version.model_audit(data[FLOW], FLOW, map_formats)
     return rows, pins
 
 

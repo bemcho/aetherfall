@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use bevy::time::TimeUpdateStrategy;
+use bevy::{image::ImageFilterMode, time::TimeUpdateStrategy};
 
 use super::hide::LiveLabel;
 use super::{
@@ -67,7 +67,136 @@ fn shared_map_settings_match_the_default_gltf_sampler_and_stream_upload_policy()
         };
         assert_eq!(sampler.address_mode_u, ImageAddressMode::Repeat);
         assert_eq!(sampler.address_mode_v, ImageAddressMode::Repeat);
+        assert_eq!(sampler.anisotropy_clamp, 16);
+        for filter in [
+            sampler.mag_filter,
+            sampler.min_filter,
+            sampler.mipmap_filter,
+        ] {
+            assert_eq!(filter, ImageFilterMode::Linear);
+        }
     }
+}
+
+/// A made-up release in `folder` whose register names one shared map, `name`.
+fn release_with_map(folder: &std::path::Path, name: &str) -> &'static ArtPins<'static> {
+    write_city(folder);
+    let payload = b"synthetic shared map";
+    let maps_folder = folder.join("modules/maps");
+    std::fs::create_dir_all(&maps_folder).unwrap();
+    std::fs::write(maps_folder.join(name), payload).unwrap();
+    let manifest = serde_json::json!({name: {
+        "file": format!("maps/{name}"), "bytes": payload.len(),
+        "sha256": sha256_hex(payload), "bindings": {"baseColorTexture": "sRGB"}
+    }})
+    .to_string();
+    std::fs::write(folder.join("modules/maps.json"), &manifest).unwrap();
+    let register_file = folder.join(files::fixtures::register_file());
+    let mut register: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&register_file).unwrap()).unwrap();
+    register["maps_sha256"] = sha256_hex(manifest.as_bytes()).into();
+    std::fs::write(register_file, register.to_string()).unwrap();
+    fixture_release(folder, None)
+}
+
+/// The made-up city with one shared map, after the real check of its files on a card with these
+/// compressed formats, or with no reading of the card.
+fn checked_map_city(scratch: &Scratch, map: &str, card: Option<CompressedImageFormats>) -> App {
+    let release = release_with_map(&scratch.0, map);
+    let folder = scratch.0.clone();
+    let mut app = App::new();
+    app.register_asset_source(
+        SOURCE,
+        AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&folder))),
+    );
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .insert_resource(StreamedModels::new(PLENTY))
+        .insert_resource(NewCity::new(Ok(scratch.0.clone())).with_release(release))
+        .add_systems(Update, (begin_checking, finish_checking).chain());
+    if let Some(formats) = card {
+        app.insert_resource(CompressedImageFormatSupport(formats));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+        assert!(Instant::now() < deadline, "the check did not end");
+        app.update();
+        std::thread::yield_now();
+    }
+    app
+}
+
+fn assert_loading_maps(app: &App, what: &str) {
+    assert!(
+        matches!(city(app).phase, Phase::Maps(_)),
+        "{what}: {:?}",
+        city(app).failure
+    );
+    assert_eq!(city(app).shared_maps.len(), 1, "{what}");
+}
+
+#[test]
+fn a_png_city_is_never_refused_for_the_card() {
+    for (card, what) in [
+        (Some(CompressedImageFormats::BC), "BC"),
+        (Some(CompressedImageFormats::NONE), "no BC"),
+        (None, "no reading of the card"),
+    ] {
+        let scratch = Scratch::new("city-png-card");
+        let app = checked_map_city(&scratch, "colour.png", card);
+        assert_loading_maps(&app, what);
+    }
+}
+
+#[test]
+fn a_ktx2_city_loads_on_a_card_that_reads_bc() {
+    let scratch = Scratch::new("city-ktx2-bc");
+    let app = checked_map_city(&scratch, "colour.ktx2", Some(CompressedImageFormats::BC));
+    assert_loading_maps(&app, "BC");
+}
+
+#[test]
+fn a_ktx2_city_is_refused_before_any_map_loads_on_a_card_without_bc() {
+    for card in [Some(CompressedImageFormats::NONE), None] {
+        let scratch = Scratch::new("city-ktx2-no-bc");
+        let app = checked_map_city(&scratch, "colour.ktx2", card);
+        assert!(matches!(city(&app).phase, Phase::Failed), "{card:?}");
+        assert!(city(&app).shared_maps.is_empty(), "{card:?}");
+        let server = app.world().resource::<AssetServer>();
+        assert_eq!(
+            server.get_path_id(city_asset("modules/maps/colour.ktx2")),
+            None,
+            "{card:?}"
+        );
+        assert_eq!(
+            city(&app).failure.as_deref(),
+            Some(
+                format!(
+                    "Rock City unavailable\n\n{}\nthis graphics card cannot read the city's \
+                     compressed textures (BC)\n\nRestoring the city files will not help: use a \
+                     graphics card and driver that read BC textures, then restart.\n\n\
+                     Press F12 to quit.",
+                    scratch.0.display()
+                )
+                .as_str()
+            )
+        );
+    }
+}
+
+#[test]
+fn another_problem_still_advises_restoring_the_city_files() {
+    let folder = PathBuf::from("/made-up/city");
+    let mut city = NewCity::fixture(Ok(folder));
+    city.fail(&CityProblem::NoParts, None);
+    assert_eq!(
+        city.failure.as_deref(),
+        Some(
+            "Rock City unavailable\n\n/made-up/city\nthe city has no parts\n\nRestore the matching \
+             city files, layout and heights. Check AETHERFALL_CITY_DIR and \
+             AETHERFALL_CITY_LAYOUT_DIR, then restart.\n\nPress F12 to quit."
+        )
+    );
 }
 
 #[test]
