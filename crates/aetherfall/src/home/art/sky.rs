@@ -14,6 +14,8 @@
 
 #[path = "archipelago.rs"]
 mod archipelago;
+#[path = "gardens.rs"]
+mod gardens;
 #[path = "weather.rs"]
 mod weather;
 
