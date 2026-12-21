@@ -2122,6 +2122,8 @@ mod tests {
         assert!(the_weather(&mut app).time_s() > held);
     }
 
+    type RoundTrip = (&'static str, fn(&mut App));
+
     #[test]
     fn the_weather_clock_keeps_its_time_across_re_inserts() {
         let scratch = Scratch::new("weather-clock");
@@ -2129,7 +2131,7 @@ mod tests {
         app.update();
         let mut before = the_weather(&mut app).time_s();
         assert!(before > 0.0, "the clouds drift before the first round trip");
-        let round_trips: [(&str, fn(&mut App)); 3] = [
+        let round_trips: [RoundTrip; 3] = [
             ("F6 off and on", |app| {
                 tap(app, KeyCode::F6);
                 tap(app, KeyCode::F6);
