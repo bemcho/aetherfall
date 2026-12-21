@@ -1500,23 +1500,27 @@ fn spawn_leaders(
             .map_or(UiTheme::PRIMARY_TEXT, |ink| ink.0)
             .with_alpha(LEADER_ALPHA);
         commands.entity(label).with_children(|chip| {
-            chip.spawn((LeaderLine, leader_part(ink)));
-            chip.spawn((LeaderDot, leader_part(ink), dot_node()));
+            chip.spawn((LeaderLine, leader_part(line_node(), ink)));
+            chip.spawn((LeaderDot, leader_part(dot_node(), ink)));
         });
     }
 }
 
-fn leader_part(ink: Color) -> impl Bundle {
+fn leader_part(node: Node, ink: Color) -> impl Bundle {
     (
-        Node {
-            position_type: PositionType::Absolute,
-            height: Val::Px(LEADER_WIDTH_PX),
-            ..default()
-        },
+        node,
         BackgroundColor(ink),
         UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
         Pickable::IGNORE,
     )
+}
+
+fn line_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        height: Val::Px(LEADER_WIDTH_PX),
+        ..default()
+    }
 }
 
 fn dot_node() -> Node {
