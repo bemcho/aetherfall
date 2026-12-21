@@ -29,6 +29,7 @@ use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
 use self::files::{Bounds, CityPart, CityProblem};
 pub(in crate::home) use self::hide::LiveLabel;
+use super::water::{FlowProgress, FlowReadings};
 use crate::{
     AppState,
     args::Flags,
@@ -226,6 +227,8 @@ struct Progress {
     /// `StreamedModels::settled`, which is also true after a failure or a part that did not fit.
     settled: bool,
     pipelines_waiting: usize,
+    /// The release's flowing water, which must stand bound before the city shows.
+    flow: FlowProgress,
     delta_s: f32,
 }
 
@@ -358,7 +361,25 @@ impl NewCity {
         self.phase = Phase::Streaming;
     }
 
+    /// The water of this release, if it declares any.
+    fn flow_progress(&self, readings: &FlowReadings) -> FlowProgress {
+        if self.art.water.is_some() {
+            readings.progress()
+        } else {
+            FlowProgress::NoWater
+        }
+    }
+
     fn advance(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
+        if let FlowProgress::Failed(reason) = &progress.flow {
+            // Like a missing part: the city fails at once instead of waiting out its limit.
+            let problem = CityProblem::Unreadable {
+                file: files::FLOW_FILE.to_owned(),
+                reason: reason.clone(),
+            };
+            self.fail(&problem, writer);
+            return;
+        }
         match self.phase {
             Phase::Warming(_) | Phase::Shown if progress.missing > 0 => {
                 self.fail(
@@ -377,10 +398,11 @@ impl NewCity {
         }
     }
 
-    /// `WarmUp` also ends at its time cap, which is not accepted while a part or a shader is
-    /// still on its way: a city shown then would be half drawn.
+    /// `WarmUp` also ends at its time cap, which is not accepted while a part, the water or a
+    /// shader is still on its way: a city shown then would be half drawn. Binding the water's
+    /// sheets queues their pipelines, so the same quiet time covers them.
     fn warm_up(&mut self, progress: &Progress) {
-        let quiet = progress.settled && progress.pipelines_waiting == 0;
+        let quiet = progress.settled && progress.pipelines_waiting == 0 && progress.flow.settled();
         let Phase::Warming(warm_up) = &mut self.phase else {
             return;
         };
@@ -852,6 +874,7 @@ fn stream_city(
         models,
         backlog,
         time,
+        flow: water,
     } = frame;
     let Ok(root) = roots.single() else {
         return;
@@ -887,24 +910,27 @@ fn stream_city(
         }
     }
     let settled = models.settled() && (missing > 0 || instances.complete(city.parts.len()));
+    let flow = city.flow_progress(&water);
     city.advance(
         &Progress {
             missing,
             first_missing,
             settled,
             pipelines_waiting: backlog.pending(),
+            flow,
             delta_s: time.delta_secs(),
         },
         writer.map(ResMut::into_inner),
     );
 }
 
-/// What this frame says about the parts, the shaders, the view and the clock.
+/// What this frame says about the parts, the shaders, the water and the clock.
 #[derive(SystemParam)]
-struct FrameReadings<'w> {
+struct FrameReadings<'w, 's> {
     models: Res<'w, StreamedModels>,
     backlog: Res<'w, PipelineBacklog>,
     time: Res<'w, Time<Real>>,
+    flow: FlowReadings<'w, 's>,
 }
 
 fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<CityRoot>>) {
