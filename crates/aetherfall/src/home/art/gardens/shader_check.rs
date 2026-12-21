@@ -264,7 +264,6 @@ fn the_wind_uniform_matches_the_shader_struct() {
     assert_eq!(
         wgsl_fields(&source, "WindUniform"),
         [
-            "seconds",
             "breeze",
             "contact_gain",
             "model_height",
@@ -277,7 +276,6 @@ fn the_wind_uniform_matches_the_shader_struct() {
     // The Rust struct in the same order: a literal that names every field fails to build when
     // one is added, renamed or dropped.
     let WindUniform {
-        seconds: _,
         breeze: _,
         contact_gain: _,
         model_height: _,
@@ -285,10 +283,13 @@ fn the_wind_uniform_matches_the_shader_struct() {
         dog: _,
         human_heading: _,
         dog_heading: _,
-    } = WindUniform::new(1.0, 0.0, 0.0);
-    assert!(source.contains(
-        "@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: WindUniform;"
-    ));
+    } = WindUniform::new(1.0, 0.0);
+    for binding in [
+        "@binding(100) var<uniform> wind: WindUniform;",
+        "@binding(101) var<storage, read> wind_seconds: f32;",
+    ] {
+        assert!(source.contains(binding), "{binding}");
+    }
 }
 
 #[test]

@@ -4,19 +4,27 @@
 //! The same vertex shader runs in the forward pass and in the prepass, which draws the depth, the
 //! normals and the shadow maps, so a swaying plant's depth and shadow sway with it. The wind's time
 //! is the weather's (`WeatherClock`): Pause, Settings and Reduce Motion hold it under the clock's
-//! own rules. Low draws without wind. Contact with walkers is held until live walkers come: the
-//! gain is 0 and the two bodies stand far outside the gardens.
+//! own rules. It reaches the shader through one buffer every garden material binds (`WindClock`).
+//! Low draws without wind. Contact with walkers is held until live walkers come: the gain is 0 and
+//! the two bodies stand far outside the gardens.
 
 use bevy::{
+    asset::RenderAssetUsages,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
         ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
         MeshPipelineKey,
     },
     prelude::*,
-    render::render_resource::{
-        AsBindGroup, FragmentState, RenderPipelineDescriptor, ShaderType,
-        SpecializedMeshPipelineError,
+    render::{
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+        render_asset::RenderAssets,
+        render_resource::{
+            AsBindGroup, FragmentState, RenderPipelineDescriptor, ShaderType,
+            SpecializedMeshPipelineError,
+        },
+        renderer::RenderQueue,
+        storage::{GpuShaderBuffer, ShaderBuffer},
     },
     shader::ShaderRef,
 };
@@ -39,12 +47,14 @@ pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
 pub(super) struct GardenWind {
     #[uniform(100)]
     pub(super) wind: WindUniform,
+    /// `WindClock`'s buffer, the same one for every species.
+    #[storage(101, read_only)]
+    pub(super) seconds: Handle<ShaderBuffer>,
 }
 
 /// What `garden_motion.wesl` reads, in its field order.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub(super) struct WindUniform {
-    pub(super) seconds: f32,
     pub(super) breeze: f32,
     pub(super) contact_gain: f32,
     /// The species mesh's height in its own units: the world matrix's Y scale makes it metres.
@@ -56,11 +66,10 @@ pub(super) struct WindUniform {
 }
 
 impl WindUniform {
-    /// The wind of a species whose mesh is `model_height` high, at `seconds` on the weather clock,
-    /// blowing at `breeze` (0 holds the plants still).
-    pub(super) fn new(model_height: f32, seconds: f32, breeze: f32) -> Self {
+    /// The wind of a species whose mesh is `model_height` high, blowing at `breeze` (0 holds the
+    /// plants still).
+    pub(super) fn new(model_height: f32, breeze: f32) -> Self {
         Self {
-            seconds,
             breeze,
             contact_gain: CONTACT_GAIN,
             model_height,
@@ -117,11 +126,83 @@ fn dither_the_depth_prepass(descriptor: &mut RenderPipelineDescriptor, mesh_key:
     fragment.shader = vertex.shader.clone();
 }
 
-/// A species surface as its file gives it, with the wind on top.
-pub(super) fn garden_material(surface: StandardMaterial, wind: WindUniform) -> GardenMaterial {
+/// A species surface as its file gives it, with the wind on top, timed by `clock`.
+pub(super) fn garden_material(
+    surface: StandardMaterial,
+    wind: WindUniform,
+    clock: Handle<ShaderBuffer>,
+) -> GardenMaterial {
     ExtendedMaterial {
         base: surface,
-        extension: GardenWind { wind },
+        extension: GardenWind {
+            wind,
+            seconds: clock,
+        },
+    }
+}
+
+/// The wind's time and the small buffer every garden material binds it from. A clock tick writes
+/// that buffer in the render world and changes no material asset, which would mark every plant
+/// as changed.
+#[derive(Resource)]
+pub(super) struct WindClock {
+    pub(super) seconds: f32,
+    pub(super) buffer: Handle<ShaderBuffer>,
+}
+
+impl FromWorld for WindClock {
+    fn from_world(world: &mut World) -> Self {
+        let seconds = 0.0_f32;
+        let buffer = world
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .add(ShaderBuffer::new(
+                vec![seconds],
+                RenderAssetUsages::default(),
+            ));
+        Self { seconds, buffer }
+    }
+}
+
+/// The seconds the GPU buffer has yet to be given.
+#[derive(Resource, Default)]
+struct UnwrittenSeconds(Option<(AssetId<ShaderBuffer>, f32)>);
+
+/// The shared clock and, with a renderer, the systems that write it to the GPU.
+pub(super) fn add_wind_clock(app: &mut App) {
+    if !app.world().contains_resource::<Assets<ShaderBuffer>>() {
+        app.init_asset::<ShaderBuffer>();
+    }
+    app.init_resource::<WindClock>();
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        render_app
+            .init_resource::<UnwrittenSeconds>()
+            .add_systems(ExtractSchedule, extract_the_seconds)
+            .add_systems(
+                Render,
+                write_the_seconds.in_set(RenderSystems::PrepareResources),
+            );
+    }
+}
+
+fn extract_the_seconds(clock: Extract<Res<WindClock>>, mut unwritten: ResMut<UnwrittenSeconds>) {
+    if clock.is_changed() {
+        unwritten.0 = Some((clock.buffer.id(), clock.seconds));
+    }
+}
+
+/// Writes the seconds into the uploaded buffer in place, so the materials' bind groups stay valid;
+/// until the buffer is uploaded they wait.
+fn write_the_seconds(
+    mut unwritten: ResMut<UnwrittenSeconds>,
+    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    queue: Res<RenderQueue>,
+) {
+    let Some((id, seconds)) = unwritten.0 else {
+        return;
+    };
+    if let Some(gpu) = buffers.get(id) {
+        queue.write_buffer(&gpu.buffer, 0, &seconds.to_le_bytes());
+        unwritten.0 = None;
     }
 }
 
@@ -209,7 +290,7 @@ mod tests {
 
     #[test]
     fn contact_is_held_with_both_bodies_far_outside() {
-        let wind = WindUniform::new(0.99, 12.0, BREEZE);
+        let wind = WindUniform::new(0.99, BREEZE);
         assert_eq!(wind.contact_gain, 0.0);
         for body in [wind.resident, wind.dog] {
             assert!(body.y < -10_000.0, "{body}");

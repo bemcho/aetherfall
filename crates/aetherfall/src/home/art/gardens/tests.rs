@@ -203,6 +203,31 @@ fn the_garden_material(app: &App, id: AssetId<GardenMaterial>) -> GardenMaterial
         .clone()
 }
 
+/// The seconds the gardens' shared clock buffer was last given.
+fn wind_seconds(app: &App) -> f32 {
+    app.world().resource::<WindClock>().seconds
+}
+
+fn weather_seconds(app: &App) -> f32 {
+    app.world().resource::<WeatherClock>().seconds()
+}
+
+/// Gardens at `choice` under High clouds, which run the weather clock, dressed and settled.
+fn gardens_under_a_running_clock(scratch: &Scratch, choice: &str) -> App {
+    let folder = fixture_release(scratch);
+    let mut app = gardens_app(
+        scratch,
+        folder,
+        &[("clouds", "high"), (GARDENS_SETTING, choice)],
+    );
+    settle_the_check(&mut app);
+    app.update();
+    dress_the_species(&mut app);
+    app.update();
+    app.update();
+    app
+}
+
 fn root_visibility(app: &mut App) -> Visibility {
     let world = app.world_mut();
     *world
@@ -660,25 +685,13 @@ fn low_holds_the_plants_still_and_high_lets_the_wind_blow() {
 #[test]
 fn the_wind_runs_on_the_weather_clock_and_holds_under_reduce_motion() {
     let scratch = Scratch::new("gardens-clock");
-    let folder = fixture_release(&scratch);
-    let mut app = gardens_app(
-        &scratch,
-        folder,
-        &[("clouds", "high"), (GARDENS_SETTING, "high")],
-    );
-    settle_the_check(&mut app);
-    app.update();
-    dress_the_species(&mut app);
-    let material = plants(&mut app)[0].material;
-    let wind_seconds = |app: &App| the_garden_material(app, material).extension.wind.seconds;
-    let clock_seconds = |app: &App| app.world().resource::<WeatherClock>().seconds();
+    let mut app = gardens_under_a_running_clock(&scratch, "high");
 
-    app.update();
     let before = wind_seconds(&app);
     app.update();
     let moving = wind_seconds(&app);
     assert!(moving > before, "the wind moves: {before} then {moving}");
-    assert_eq!(moving.to_bits(), clock_seconds(&app).to_bits());
+    assert_eq!(moving.to_bits(), weather_seconds(&app).to_bits());
 
     app.world_mut().write_message(SetReduceMotion(true));
     app.update();
@@ -692,7 +705,47 @@ fn the_wind_runs_on_the_weather_clock_and_holds_under_reduce_motion() {
     app.update();
     app.update();
     assert!(wind_seconds(&app) > held);
-    assert_eq!(wind_seconds(&app).to_bits(), clock_seconds(&app).to_bits());
+    assert_eq!(
+        wind_seconds(&app).to_bits(),
+        weather_seconds(&app).to_bits()
+    );
+}
+
+#[test]
+fn a_clock_tick_changes_no_garden_material() {
+    let scratch = Scratch::new("gardens-clock-assets");
+    let mut app = gardens_under_a_running_clock(&scratch, "high");
+    let shared = app.world().resource::<WindClock>().buffer.clone();
+    for plant in plants(&mut app) {
+        let material = the_garden_material(&app, plant.material);
+        assert_eq!(material.extension.seconds, shared, "{}", plant.name);
+    }
+    let mut events = app
+        .world()
+        .resource::<Messages<AssetEvent<GardenMaterial>>>()
+        .get_cursor_current();
+    let start = wind_seconds(&app);
+
+    for _ in 0..3 {
+        app.update();
+        let messages = app
+            .world()
+            .resource::<Messages<AssetEvent<GardenMaterial>>>();
+        let modified = events
+            .read(messages)
+            .filter(|event| matches!(event, AssetEvent::Modified { .. }))
+            .count();
+        assert_eq!(modified, 0, "a modified material marks its every plant");
+    }
+    assert!(wind_seconds(&app) > start, "the clock did tick");
+}
+
+#[test]
+fn the_wind_clock_is_left_alone_while_nothing_sways() {
+    let scratch = Scratch::new("gardens-clock-still");
+    let app = gardens_under_a_running_clock(&scratch, "low");
+    assert!(weather_seconds(&app) > 0.0, "the weather clock runs");
+    assert_eq!(wind_seconds(&app), 0.0, "Low has no wind to time");
 }
 
 #[test]

@@ -19,8 +19,6 @@ import bevy_pbr::render::{pbr_functions, pbr_prepass_functions};
 
 // `WindUniform` of wind.rs.
 struct WindUniform {
-    // The weather clock's seconds (weather.rs `WeatherClock`).
-    seconds: f32,
     // 0 holds the plants still; the study's slider runs 0 to 2 with 1 its default.
     breeze: f32,
     // 0 while contact with walkers is held.
@@ -35,6 +33,9 @@ struct WindUniform {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: WindUniform;
+// The weather clock's seconds (weather.rs `WeatherClock`), one buffer for every species, written
+// without touching the materials (wind.rs `WindClock`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> wind_seconds: f32;
 
 // The plants' bend when no weights come with the mesh: the whole bend and no flutter.
 const NO_WEIGHTS: vec2<f32> = vec2<f32>(1.0, 0.0);
@@ -87,7 +88,7 @@ fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: ve
 fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>) -> vec3<f32> {
     let root = world_from_local[3].xyz;
     let plant_height = wind.model_height * length(world_from_local[1].xyz);
-    return garden_position(world, root, plant_height, weights, wind.seconds, wind.breeze,
+    return garden_position(world, root, plant_height, weights, wind_seconds, wind.breeze,
                            wind.contact_gain, wind.resident, wind.dog, wind.human_heading,
                            wind.dog_heading);
 }

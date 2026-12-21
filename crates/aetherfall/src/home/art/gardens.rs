@@ -57,7 +57,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 use self::{
     layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
     planting::{GardenChunk, GardenRoot, GardenSpecies},
-    wind::{BREEZE, GardenMaterial},
+    wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
 };
 use super::weather::WeatherClock;
 use crate::{
@@ -165,6 +165,7 @@ pub(super) fn add(app: &mut App) {
     } else {
         app.init_asset::<GardenMaterial>();
     }
+    add_wind_clock(app);
     app.insert_resource(GardenRow(GardenQuality::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
@@ -315,7 +316,7 @@ fn uproot_the_gardens(mut commands: Commands, gardens: Query<Entity, With<Garden
 struct Planting<'w, 's> {
     state: Res<'w, GardenState>,
     row: Res<'w, GardenRow>,
-    clock: Res<'w, WeatherClock>,
+    wind: Res<'w, WindClock>,
     server: Res<'w, AssetServer>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
@@ -328,7 +329,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let Planting {
         state,
         row,
-        clock,
+        wind,
         server,
         mut materials,
         mut species,
@@ -340,7 +341,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     planting::request_species(
         release,
         row.0,
-        clock.seconds(),
+        &wind.buffer,
         &server,
         &mut materials,
         &mut species,
@@ -357,19 +358,15 @@ fn adopt_the_surfaces(
     planting::adopt_surfaces(&mut species, &server, &surfaces, &mut materials);
 }
 
-/// Hands the weather clock's time to every garden material while the clock moves.
+/// Hands the weather clock's time to the gardens' shared buffer while their wind blows.
 fn follow_the_weather_clock(
-    clock: Res<WeatherClock>,
-    species: Res<GardenSpecies>,
-    mut materials: ResMut<Assets<GardenMaterial>>,
+    row: Res<GardenRow>,
+    weather: Res<WeatherClock>,
+    mut wind: ResMut<WindClock>,
 ) {
-    if !clock.is_changed() {
-        return;
-    }
-    for meshes in species.0.values() {
-        if let Some(mut material) = materials.get_mut(&meshes.material) {
-            material.extension.wind.seconds = clock.seconds();
-        }
+    let seconds = weather.seconds();
+    if row.0.breeze() > 0.0 && wind.seconds.to_bits() != seconds.to_bits() {
+        wind.seconds = seconds;
     }
 }
 

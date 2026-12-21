@@ -18,6 +18,7 @@ use bevy::{
     },
     gltf::GltfAssetLabel,
     prelude::*,
+    render::storage::ShaderBuffer,
 };
 
 use super::{
@@ -76,22 +77,22 @@ impl GardenSpecies {
     }
 }
 
-/// Asks for the species meshes of the tiers `quality` draws and sets their wind.
+/// Asks for the species meshes of the tiers `quality` draws and sets their wind, timed by
+/// `clock`.
 pub(super) fn request_species(
     release: &GardenRelease,
     quality: GardenQuality,
-    seconds: f32,
+    clock: &Handle<ShaderBuffer>,
     server: &AssetServer,
     materials: &mut Assets<GardenMaterial>,
     species: &mut GardenSpecies,
 ) {
     for &tier in quality.tiers() {
         for (name, bounds) in &release.species {
-            let wind = WindUniform::new(bounds.of(tier).height, seconds, quality.breeze());
-            let meshes = species
-                .0
-                .entry((tier, name.clone()))
-                .or_insert_with(|| species_meshes(tier, name, wind, server, materials));
+            let wind = WindUniform::new(bounds.of(tier).height, quality.breeze());
+            let meshes = species.0.entry((tier, name.clone())).or_insert_with(|| {
+                species_meshes(tier, name, wind, clock.clone(), server, materials)
+            });
             if let Some(mut material) = materials.get_mut(&meshes.material) {
                 material.extension.wind = wind;
             }
@@ -103,6 +104,7 @@ fn species_meshes(
     tier: Tier,
     species: &str,
     wind: WindUniform,
+    clock: Handle<ShaderBuffer>,
     server: &AssetServer,
     materials: &mut Assets<GardenMaterial>,
 ) -> SpeciesMeshes {
@@ -116,7 +118,7 @@ fn species_meshes(
             .from_asset(file.clone()),
         ),
         surface: server.load(file.with_label(surface_label())),
-        material: materials.add(garden_material(StandardMaterial::default(), wind)),
+        material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
         adopted: false,
         reported: false,
     }
