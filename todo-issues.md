@@ -521,20 +521,18 @@ this checker for acceptance.
   (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
 - **Owner:** Agent 2.
 
-## Home weather: the news Settings walk clicks the old Apply (FX-06 B1)
+## Home weather: split `weather.rs` (FX-06 follow-up)
 
-- **What:** The Clouds row is now registered after the news rows, so the Game tab reads
-  Science news sources, Science news from the web, Clouds, Apply, Back (a headless test
-  holds the order). Apply moves down one row pitch (56 px at 1280x720): it is now y 256-300,
-  centre 278. `tools/walk_home_news_europe.sh` still clicks `apply=640:222`, the Clouds row.
-  The first row's arrow (`next_source=868:107`) does not move. The news keyboard tests in
-  `home/news.rs` may count the rows too.
-- **Where:** `tools/walk_home_news_europe.sh` lines 52-53; `crates/aetherfall/src/home/news.rs`
-  tests. Both were outside the FX-06 round 2 scope.
-- **Found:** 21/12/2026, task `fx06-home-weather` round 2 (review 1, finding B1).
-- **Suggested fix:** Change `apply=640:222` to `apply=640:278` and re-check the news keyboard
-  tests' row counts in the same merge as FX-06.
-- **Owner:** the lead (DF-orc-1).
+- **What:** `crates/aetherfall/src/home/art/weather.rs` is about 2,770 lines and mixes three
+  things: the main world (about 800 lines), the render world (about 680) and test-only code
+  (about 1,250, of which the shader mirror is about 230).
+- **Where:** `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 21/12/2026, task `fx06-home-weather`, review 2 (finding N-j). Not split in round 4:
+  the new files lie outside the task's receipt.
+- **Suggested fix:** Move the render world to `weather/render.rs`, the `#[cfg(test)]` shader
+  mirror to `weather/mirror.rs` and the tests to `weather/tests.rs`, with no change in
+  behaviour, under a widened scope.
+- **Owner:** Agent 2.
 
 ## Home weather: known limits after review round 2 (FX-06)
 
@@ -559,15 +557,20 @@ this checker for acceptance.
   is composited behind it. It is soft and thin there; check the opening pictures.
 - **Distances are measured from the scene:** each layer's fades count from where the ray goes
   below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's cameras keep the study's
-  distances exactly and the opening keeps the bank and mist. The `shader_mirror` tests check
-  the reach for the opening, 2,400 m and the walkway; no GPU picture confirms it yet.
+  distances exactly. At the opening the bank shows around the island and past the far edge. The
+  mist is marched but hidden: over the deck its window starts only 0-20 m before the surface, and
+  over the void it lies behind the opaque bank. The ring shows faintly in the top corners
+  (review 2, N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the
+  walkway, which is not the same as visibility. No GPU picture confirms it yet.
 - **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
   instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
   the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** no compile, Clippy, Rust test or naga run was allowed on the task branch.
-  The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's WESL relative
-  imports and its stripping of the march's unused entry point and bindings; read from the
-  source, never run. `pwq check` and the integration gate are the first compile.
+- **Unverified:** `pwq check` 8c761628 passed fmt and Clippy on `e739431`. The round 4 commits
+  after it have had no `pwq check` yet. No Rust test, naga validation or GPU run has happened on
+  the task branch. The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's
+  WESL relative imports and its stripping of the march's unused entry point and bindings. That
+  was read from the source, never run. The integration gate and the weather walk are the first
+  real evidence.
 - **Owner:** Agent 2.
