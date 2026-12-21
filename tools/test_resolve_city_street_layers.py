@@ -72,6 +72,19 @@ class ReleaseFloor(unittest.TestCase):
             l.require_release_floor(dict(heights=heights.tobytes()), floor.tobytes())
 
 
+class PriorConflicts(unittest.TestCase):
+    """Historical arrivals are support numbers on the geometry that recorded them."""
+
+    def test_a_recorded_conflict_is_classified_by_the_rise_between_its_supports(self):
+        supports = [(1.0, 1.0), (1.3, 1.3), (2.0, 2.0)]
+        self.assertEqual(l.prior_kind(supports, {"0": [], "1": []}), "within_step")
+        self.assertEqual(l.prior_kind(supports, {"0": [], "2": []}), "separated")
+
+    def test_an_arrival_this_release_has_no_support_for_is_reported_not_indexed(self):
+        self.assertEqual(l.prior_kind([(1.0, 1.0)], {"0": [], "1": []}), "supports_changed")
+        self.assertEqual(l.prior_kind([], {"0": []}), "supports_changed")
+
+
 class CommandLine(unittest.TestCase):
     def refused(self, *argv):
         errors = StringIO()

@@ -443,15 +443,21 @@ def binding(pair):
             for t, (y, name, p, f) in zip(TIERS, pair, strict=True)}
 
 
+def prior_kind(supports, arrivals):
+    """A historical conflict's arrivals number the supports of the geometry that recorded them."""
+    if any(int(i) >= len(supports) for i in arrivals):
+        return "supports_changed"
+    layers = [supports[int(i)] for i in arrivals]
+    return "within_step" if all(max(v)-min(v) <= STEP for v in zip(*layers)) else "separated"
+
+
 def compare(previous, options, chosen, conflicts, refused, accepted, roots, buried, aliases):
     prior, tree = previous
     groups = defaultdict(lambda: defaultdict(list))
     for key, arrivals in prior["conflicts"].items():
         k = int(key)
-        layers = [options[k][int(i)] for i in arrivals]
-        kind = "within_step" if all(max(v)-min(v) <= STEP for v in zip(*layers)) else "separated"
-        status = "resolved" if k in chosen else refused[k]
-        groups[kind][status].append(k)
+        status = "resolved" if k in chosen else refused.get(k, "bound")
+        groups[prior_kind(options.get(k, []), arrivals)][status].append(k)
     prior_edges = set(map(tuple, tree["neighbours"]))
     current = set(accepted)
     prior_cells = set(map(int, tree["bindings"]))
@@ -462,7 +468,7 @@ def compare(previous, options, chosen, conflicts, refused, accepted, roots, buri
                    if any(max(v)-min(v) > STEP for v in zip(*(options[k][i] for i in row))))
     return dict(inventory=COMPARISON, prior_conflicts=groups,
                 exposed_prior={kind: Counter(sum((k, i) not in buried and (k, i) not in aliases
-                    for i in range(len(options[k]))) for ids in rows.values() for k in ids)
+                    for i in range(len(options.get(k, [])))) for ids in rows.values() for k in ids)
                     for kind, rows in groups.items()},
                 separated_crossings=multi, close_ambiguities=sorted(conflicts.keys()-set(multi)),
                 lost_cells=removed, changed_pairs=changed, lost_links=sorted(prior_edges-current),
