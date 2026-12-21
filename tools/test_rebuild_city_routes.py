@@ -320,7 +320,8 @@ class Checks(unittest.TestCase):
     def test_the_distance_tier_is_never_read_for_walking(self):
         part = dict(id="p", translation=[0, 0, 0],
                     detail=dict(file="../modules/detail/p.glb", sha256="d", bytes=1, triangles=1),
-                    distance=dict(file="../modules/distance/p.glb", sha256="f", bytes=1, triangles=1),
+                    distance=dict(file="../modules/distance/p.glb", sha256="f", bytes=1,
+                                  triangles=1),
                     bounds=dict(min=[0, 0, 0], max=[1, 1, 1]))
         read = []
         with patch.object(r, "read_model", side_effect=lambda city, p: read.append(p) or b""), \
