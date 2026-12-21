@@ -977,31 +977,37 @@ fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     }
 }
 
-/// Release 2c4e6706 as first installed: its placement and register, which R2 must not stand for.
+/// Release 2c4e6706 as first installed: its placement and register, which R4 must not stand for.
 const ORIGINAL_PLACEMENT_PIN: &str =
     "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
 const ORIGINAL_REGISTER_PIN: &str =
     "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
+/// The retired R2: its folder, placement, register and floor, which R4 must not stand for.
+const R2_FOLDER: &str = "release-2c4e6706-r2/city";
+const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
+const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
+const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
 
 #[test]
-fn the_installed_release_is_r2_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r2/city");
+fn the_installed_release_is_r4_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r4/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5"
+        "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4"
+        "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5"
     );
     assert_eq!(
         INSTALLED.table_pin,
-        "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620"
+        "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
+        "R4 keeps the table"
     );
     assert_eq!(
         INSTALLED.heights_pin,
-        "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1"
+        "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4"
     );
     let water = INSTALLED
         .art
@@ -1012,7 +1018,8 @@ fn the_installed_release_is_r2_in_its_own_folder_with_one_flow_pin() {
         (
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
-        )
+        ),
+        "R4 keeps the water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1025,41 +1032,14 @@ fn the_installed_release_is_r2_in_its_own_folder_with_one_flow_pin() {
 }
 
 #[test]
-fn r2_replaces_only_the_rc04_detail_its_register_still_names() {
-    let [replacement] = INSTALLED.art.replacements else {
-        panic!("R2 replaces exactly one file");
-    };
-    assert_eq!(
-        replacement.path,
-        "modules/detail/rc-04-reservoir-towers.glb"
-    );
-    assert_eq!(
-        (replacement.registered.bytes, replacement.registered.sha256),
-        (
-            17_745_516,
-            "051f63db88c9375302ec04742aa073c3edb5981dd32b3700a8cf59401e52c1f7"
-        ),
-        "the original JPEG file, as both pinned metadata files still name it"
-    );
-    assert_eq!(
-        (replacement.shipped.bytes, replacement.shipped.sha256),
-        (
-            57_279_112,
-            "22f74bf746be7fc3d6dcd62cc9a3e0e60245eceb720a86b908aaf28e8c679e1b"
-        ),
-        "the PNG re-encode of pins-r2.json"
-    );
-    assert!(
-        FIXTURE_ART.replacements.is_empty(),
-        "the made-up city replaces nothing"
-    );
-}
-
-#[test]
-fn r2_never_stands_for_the_original_release_or_the_control() {
+fn r4_never_stands_for_the_original_release_the_retired_r2_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R2_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R2_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R2_REGISTER_PIN);
+    assert_ne!(INSTALLED.heights_pin, R2_HEIGHTS_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"

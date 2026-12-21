@@ -112,8 +112,15 @@ class TreeWallPick(unittest.TestCase):
 
 class InstalledFolder(unittest.TestCase):
     def test_the_layout_is_the_installed_release_not_the_retired_city_folder(self):
-        self.assertIn("release-2c4e6706-r2/city", str(installed_folder()))
+        self.assertIn("release-2c4e6706-r4/city", str(installed_folder()))
         self.assertNotIn("/home/bemcho", (TOOLS / "home_world_pick.sh").read_text())
+
+    def test_the_pick_query_defaults_to_the_installed_folder_only(self):
+        script = (TOOLS / "home_world_pick.sh").read_text()
+        defaults = re.findall(r"\$HOME/\.local/share/aetherfall/([\w./-]+)", script)
+        folder = installed_folder().relative_to(installed_folder().parents[1])
+        self.assertTrue(defaults)
+        self.assertEqual(set(defaults), {folder.as_posix()})
 
 
 class SyntheticLayout(unittest.TestCase):

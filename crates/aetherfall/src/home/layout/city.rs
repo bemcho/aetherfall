@@ -861,10 +861,11 @@ mod release_tests {
         assert_eq!(
             RC09_FLOOR,
             FloorProfile {
-                street_cells: 225_806,
+                street_cells: 225_527,
                 stair_top_cm: 3_495,
                 stair_foot_cm: 79,
-            }
+            },
+            "R4's floor: 279 fewer measured cells than R2's 225,806, the same main stair"
         );
     }
 
@@ -1028,6 +1029,11 @@ mod release_tests {
         assert_eq!(RC09_PINS.table_pin, INSTALLED.table_pin);
         assert_eq!(RC09_PINS.heights_pin, INSTALLED.heights_pin);
         assert_eq!(RC09_PINS.floor, &RC09_FLOOR);
+        assert_eq!(
+            RC09_PINS.heights_pin,
+            "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+            "R4's heights, never R2's ff129580"
+        );
         // The offline control names its own digests and does not follow INSTALLED.
         assert_eq!(
             CONTROL_PINS.table_pin,

@@ -126,26 +126,24 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r4_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5")
-        self.assertEqual(canal.register, "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4")
+        self.assertEqual(canal.placement, "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba")
+        self.assertEqual(canal.register, "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
         self.assertEqual(canal.parts, 191)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
-        self.assertIs(canal.replaced, full_release.R2.replaced)
-        self.assertEqual((canal.placement, canal.flow),
-                         (full_release.R2.pins["threshold/placement.json"],
-                          full_release.R2.pins["water/flow.glb"]))
-        self.assertEqual(check_city_buildings.CONTROL.replaced, {})
+        self.assertEqual((canal.placement, canal.register, canal.flow),
+                         (full_release.R4.pins["threshold/placement.json"], full_release.R4.register,
+                          full_release.R4.pins["water/flow.glb"]))
+        self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 
-class ReplacedDetail(unittest.TestCase):
-    """The canal reads a replaced detail file by its pinned shipped bytes, and nothing else."""
+class RegisteredDetail(unittest.TestCase):
+    """The canal reads a detail file by exactly its registered size and SHA-256, and nothing else."""
 
-    ORIGINAL = b"original detail"
-    SHIPPED = b"shipped detail, re-encoded"
+    REGISTERED = b"registered detail"
     PATH = "modules/detail/tower.glb"
 
     def setUp(self):
@@ -154,29 +152,21 @@ class ReplacedDetail(unittest.TestCase):
         self.city = Path(temp.name).resolve()
         (self.city / "modules/detail").mkdir(parents=True)
         (self.city / "threshold").mkdir()
-        self.part = {"detail": {"file": "../" + self.PATH, "sha256": digest(self.ORIGINAL),
-                                "bytes": len(self.ORIGINAL)}}
-        self.replaced = {self.PATH: (
-            {"sha256": digest(self.ORIGINAL), "bytes": len(self.ORIGINAL)},
-            {"sha256": digest(self.SHIPPED), "bytes": len(self.SHIPPED)})}
+        self.part = {"detail": {"file": "../" + self.PATH, "sha256": digest(self.REGISTERED),
+                                "bytes": len(self.REGISTERED)}}
 
-    def detail(self, on_disk, replaced):
+    def detail(self, on_disk):
         (self.city / self.PATH).write_bytes(on_disk)
-        return check_city_buildings.read_detail(self.city, self.part, replaced)
+        return check_city_buildings.read_detail(self.city, self.part)
 
-    def test_the_shipped_bytes_stand_in_for_the_registered_original(self):
-        self.assertEqual(self.detail(self.SHIPPED, self.replaced), self.SHIPPED)
+    def test_the_registered_bytes_are_read(self):
+        self.assertEqual(self.detail(self.REGISTERED), self.REGISTERED)
 
-    def test_the_original_or_unreplaced_bytes_are_refused(self):
-        for on_disk, replaced in ((self.ORIGINAL, self.replaced), (self.SHIPPED, {})):
-            with self.subTest(replaced=bool(replaced)), self.assertRaisesRegex(ValueError, "mismatch"):
-                self.detail(on_disk, replaced)
-        self.assertEqual(self.detail(self.ORIGINAL, {}), self.ORIGINAL)
-
-    def test_a_register_naming_another_original_is_refused(self):
-        self.part["detail"]["sha256"] = digest(b"another original")
-        with self.assertRaisesRegex(ValueError, "mixed replacement"):
-            self.detail(self.SHIPPED, self.replaced)
+    def test_other_bytes_are_refused_without_any_replacement(self):
+        changed = bytes([self.REGISTERED[0] ^ 0xff]) + self.REGISTERED[1:]
+        for on_disk in (b"re-encoded detail, longer", changed):
+            with self.subTest(on_disk=on_disk), self.assertRaisesRegex(ValueError, "mismatch"):
+                self.detail(on_disk)
 
     def test_the_command_line_takes_the_city_folder_and_refuses_none(self):
         result = subprocess.run([sys.executable, "-B", str(TOOLS / "check_city_buildings.py")],
