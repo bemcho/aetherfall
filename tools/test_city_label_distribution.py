@@ -414,6 +414,15 @@ def fan_layout(project, size, mode, digest, chips, plain):
     return boxes, in_view, blocked
 
 
+def name_chip_line(words, box):
+    """The line widgets.rs name_chip_lines logs for a chip at `box`, None when it has no spot."""
+    if box is None:
+        return f'Name chip: {words} hidden'
+    left, top, right, bottom = box
+    return (f'Name chip: {words} at {round((left+right)/2)}:{round((top+bottom)/2)}'
+            f' size {round(right-left)}x{round(bottom-top)}')
+
+
 def print_fixture():
     """The fixture rows of label_fan.rs's tests, from the installed city."""
     table, _, parts = installed()
@@ -727,22 +736,24 @@ class InstalledCity(unittest.TestCase):
                 self.assertLessEqual(set(hits), {'plot_2', 'rc-04-reservoir-towers', 'rc-16-northwest-courtyard'})
                 self.assertEqual(witnesses(project, [two], two), {'plot_2': total})
 
-    def test_the_question_walk_clicks_the_library_chip_where_the_fan_puts_it(self):
+    def test_the_question_walk_picks_only_the_library_chip_from_the_logged_names(self):
         # walk_home_question.sh shows the names again (L twice) before the click, so the fan
         # starts over at the opening camera with the board, clock, purse and docket shown.
         script = (ROOT / 'tools/walk_home_question.sh').read_text()
-        px, py = map(int, re.search(r'^world_library_marker=(\d+):(\d+) ', script, re.M).groups())
+        picked = re.compile(re.search(r'atlog:(\S+):\d+ drag:1:0:0:', script)[1])
         size = SIZES[0]
         project = plots.opening_camera(size, 970, self.focus)
         for mode, digest in product(('idle', 'working'), (False, True)):
             with self.subTest(mode=mode, digest=digest):
                 chips = fanned_chips(self.table, self.parts, mode)
                 plain = plain_chips(self.table, self.places, mode)
-                boxes, _, _ = fan_layout(project, size, mode, digest, chips, plain)
-                left, top, right, bottom = boxes['library.title']
-                # The projection is good to about 3 px; keep the click 6 px inside the chip.
-                self.assertTrue(left+6 <= px <= right-6 and top+6 <= py <= bottom-6,
-                                (px, py, boxes['library.title']))
+                boxes, _, blocked = fan_layout(project, size, mode, digest, chips, plain)
+                lines = {key: name_chip_line(chips[key][1], box) for key, box in boxes.items()}
+                self.assertEqual([key for key, line in lines.items() if picked.search(line)], ['library.title'])
+                chip = boxes['library.title']
+                self.assertIsNotNone(chip, 'the walk has no Library chip to click')
+                self.assertTrue(inside(chip, (0, 0, *size)), chip)
+                self.assertFalse([box for box in blocked if overlaps(chip, box)], chip)
 
     def test_normal_walk_from_each_previous_arrival(self):
         rows = walk_rows((ROOT / 'tools/walk_home_new_city.sh').read_text())

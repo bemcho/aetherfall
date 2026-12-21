@@ -1237,6 +1237,7 @@ pub(crate) fn add_widget_behaviour(app: &mut App) {
                 project_anchors,
                 place_leaders,
                 log_fanned_labels.run_if(agent_playtest),
+                name_chip_lines.pipe(write_lines).run_if(agent_playtest),
             )
                 .chain()
                 .after(CameraUpdateSystems)
@@ -1290,10 +1291,45 @@ fn animate_button(
     }
 }
 
+/// Where the labels' UI pixels meet the window's logical pixels: they count from the camera
+/// viewport's corner, and `UiScale` of the window's pixels make one of them.
+#[derive(Clone, Copy)]
+struct LabelSpace {
+    viewport: Rect,
+    scale: f32,
+}
+
+impl LabelSpace {
+    fn of(camera: &Camera, scale: Option<&UiScale>) -> Option<Self> {
+        Some(Self {
+            viewport: camera.logical_viewport_rect()?,
+            scale: scale.map_or(1.0, |scale| scale.0),
+        })
+    }
+
+    fn view_size(self) -> Vec2 {
+        self.viewport.size() / self.scale
+    }
+
+    fn point_from_window(self, point: Vec2) -> Vec2 {
+        (point - self.viewport.min) / self.scale
+    }
+
+    fn rect_to_window(self, rect: Rect) -> Rect {
+        let to_window = |point: Vec2| self.viewport.min + point * self.scale;
+        Rect::from_corners(to_window(rect.min), to_window(rect.max))
+    }
+}
+
+/// The node's size in UI pixels, before the layout rounds it.
+fn unrounded_ui_size(node: &ComputedNode) -> Vec2 {
+    node.unrounded_size() * node.inverse_scale_factor()
+}
+
 /// A projected world label waiting for its place on screen.
 struct Projected<'a> {
     entity: Entity,
-    /// The anchor in logical pixels from the viewport's corner.
+    /// The anchor in the labels' UI pixels.
     position: Vec2,
     size: Vec2,
     /// The node's own `UiTransform` translation, resolved.
@@ -1346,10 +1382,10 @@ fn project_anchors(
     mut surroundings: FanSurroundings,
     mut anchors: WorldAnchorQuery,
 ) {
-    let Some((camera, eye, viewport)) = cameras
+    let Some((camera, eye, space)) = cameras
         .single()
         .ok()
-        .and_then(|(camera, eye)| Some((camera, eye, camera.logical_viewport_rect()?)))
+        .and_then(|(camera, eye)| Some((camera, eye, LabelSpace::of(camera, scale.as_deref())?)))
     else {
         for (.., mut visibility, fan) in &mut anchors {
             visibility.set_if_neq(Visibility::Hidden);
@@ -1360,8 +1396,7 @@ fn project_anchors(
         surroundings.count.set_if_neq(FanCount::default());
         return;
     };
-    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
-    let view_size = viewport.size() / scale;
+    let view_size = space.view_size();
     let mut occupied: Vec<_> = exclusions
         .iter()
         .filter(|(measured, _)| measured.size().cmpgt(Vec2::ZERO).all())
@@ -1372,7 +1407,7 @@ fn project_anchors(
     let mut plain = Vec::new();
     let mut fanned = Vec::new();
     for (entity, anchor, measured, transform, node, visibility, fan) in &mut anchors {
-        let size = measured.unrounded_size() * measured.inverse_scale_factor();
+        let size = unrounded_ui_size(measured);
         let offset = transform.translation.resolve(
             1.0,
             size,
@@ -1394,11 +1429,14 @@ fn project_anchors(
             continue;
         };
         // Wait for the first layout so a new label can't flash over the fixed HUD.
-        if !viewport.contains(point) || size.min_element() <= 0.0 || size.cmpgt(view_size).any() {
+        if !space.viewport.contains(point)
+            || size.min_element() <= 0.0
+            || size.cmpgt(view_size).any()
+        {
             label.hide();
             continue;
         }
-        label.position = (point - viewport.min) / scale;
+        label.position = space.point_from_window(point);
         if label.fan.is_some() {
             fanned.push(label);
         } else {
@@ -1516,6 +1554,97 @@ fn agent_playtest(flags: Option<Res<crate::GameFlags>>) -> bool {
     flags.is_some_and(|flags| flags.0.agent_playtest)
 }
 
+/// What the name-chip lines know of one fanned label.
+#[derive(Default)]
+struct ChipLog {
+    /// The chip's target in the window last frame.
+    aim: Option<Rect>,
+    /// The name and line last written for a place, until the chip loses it.
+    placed: Option<(String, String)>,
+}
+
+impl ChipLog {
+    /// Takes this frame's target and tells whether it is last frame's too.
+    fn aim_at(&mut self, target: Rect) -> bool {
+        self.aim.replace(target) == Some(target)
+    }
+
+    /// The line for a chip resting at `target`, unless it is the one already written.
+    fn rest_at(&mut self, name: String, target: Rect) -> Option<String> {
+        let centre = target.center().round().as_ivec2();
+        let size = target.size().round().as_ivec2();
+        let line = format!(
+            "Name chip: {name} at {}:{} size {}x{}",
+            centre.x, centre.y, size.x, size.y
+        );
+        if self.placed.as_ref().is_some_and(|(_, last)| *last == line) {
+            return None;
+        }
+        self.placed = Some((name, line.clone()));
+        Some(line)
+    }
+
+    fn lose_place(&mut self) -> Option<String> {
+        self.aim = None;
+        self.placed
+            .take()
+            .map(|(name, _)| format!("Name chip: {name} hidden"))
+    }
+}
+
+/// Where a playtest walk can click each name: a line when a chip has settled somewhere new, and
+/// one when it loses its place.
+fn name_chip_lines(
+    cameras: Query<&Camera, With<Camera3d>>,
+    scale: Option<Res<UiScale>>,
+    chips: Query<(Entity, &FanState, &ComputedNode), With<Fanned>>,
+    children: Query<&Children>,
+    texts: Query<&Text>,
+    mut logs: Local<BTreeMap<Entity, ChipLog>>,
+) -> Vec<String> {
+    let space = cameras
+        .single()
+        .ok()
+        .and_then(|camera| LabelSpace::of(camera, scale.as_deref()));
+    let mut lines = Vec::new();
+    logs.retain(|&entity, log| {
+        let lives = chips.contains(entity);
+        if !lives {
+            lines.extend(log.lose_place());
+        }
+        lives
+    });
+    for (entity, fan, measured) in &chips {
+        let log = logs.entry(entity).or_default();
+        let Some((space, spot)) = space.zip(fan.last) else {
+            lines.extend(log.lose_place());
+            continue;
+        };
+        let chip = Rect::from_corners(spot.min, spot.min + unrounded_ui_size(measured));
+        let target = space.rect_to_window(chip);
+        if log.aim_at(target) && fan.glide.is_none() {
+            lines.extend(log.rest_at(chip_name(entity, &children, &texts), target));
+        }
+    }
+    lines
+}
+
+/// What the player reads on a chip, on one line. A button chip holds its text further down.
+fn chip_name(chip: Entity, children: &Query<&Children>, texts: &Query<&Text>) -> String {
+    children
+        .iter_descendants(chip)
+        .filter_map(|part| texts.get(part).ok())
+        .flat_map(|text| text.0.lines())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn write_lines(In(lines): In<Vec<String>>) {
+    for line in lines {
+        info!("{line}");
+    }
+}
+
 fn keep_off_rects(keep_off: &KeepOff) -> Vec<Rect> {
     keep_off
         .iter()
@@ -1593,7 +1722,7 @@ fn place_leaders(labels: Query<(&FanState, &ComputedNode)>, mut leaders: Leaders
         let Ok((fan, measured)) = labels.get(parent.parent()) else {
             continue;
         };
-        let size = measured.unrounded_size() * measured.inverse_scale_factor();
+        let size = unrounded_ui_size(measured);
         let Some(anchor) = fan.anchor_in_chip(size) else {
             continue;
         };
@@ -2073,6 +2202,7 @@ pub(crate) mod ui_fixtures {
 mod tests {
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, Viewport},
+        ecs::system::SystemId,
         input::ButtonState::{Pressed as Down, Released as Up},
         input_focus::tab_navigation::TabIndex,
         text::FontSize,
@@ -3606,6 +3736,213 @@ mod tests {
         fan.follow(spot_at(Vec2::new(300.0, 200.0), offset), Some(1.0));
         let moved = spot_at(Vec2::new(311.0, 196.0), offset);
         assert_eq!(fan.follow(moved, Some(1.01)), moved.min);
+    }
+
+    /// The name-chip system, registered so a test reads each frame's lines.
+    type ChipReader = SystemId<(), Vec<String>>;
+
+    fn reading_chips(mut app: App) -> (App, ChipReader) {
+        let reader = app.world_mut().register_system(name_chip_lines);
+        (app, reader)
+    }
+
+    fn next_frame_lines(app: &mut App, reader: ChipReader) -> Vec<String> {
+        app.update();
+        app.world_mut().run_system(reader).unwrap()
+    }
+
+    /// The lines of the two frames a chip needs to show that it has come to rest.
+    fn lines_at_rest(app: &mut App, reader: ChipReader) -> Vec<String> {
+        let mut lines = next_frame_lines(app, reader);
+        lines.extend(next_frame_lines(app, reader));
+        lines
+    }
+
+    fn spawn_named(app: &mut App, anchor: Vec3, name: &str) -> Entity {
+        let chip = spawn_fanned(app, anchor);
+        app.world_mut().spawn((Text::new(name), ChildOf(chip)));
+        chip
+    }
+
+    fn only_line(lines: Vec<String>) -> String {
+        let [line] = <[String; 1]>::try_from(lines).expect("one name chip line");
+        line
+    }
+
+    const LIBRARY_AT_REST: &str = "Name chip: Library at 680:340 size 160x48";
+    const LIBRARY_HIDDEN: &str = "Name chip: Library hidden";
+
+    #[test]
+    fn a_resting_name_chip_is_reported_at_its_centre_in_window_pixels() {
+        for (scale, expected) in [
+            (2.0, LIBRARY_AT_REST),
+            (1.0, "Name chip: Library at 680:360 size 80x24"),
+        ] {
+            let (mut app, reader) = reading_chips(projecting_app());
+            app.insert_resource(UiScale(scale));
+            spawn_named(&mut app, Vec3::NEG_Z, "Library");
+            assert_eq!(next_frame_lines(&mut app, reader), Vec::<String>::new());
+            assert_eq!(next_frame_lines(&mut app, reader), [expected], "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_resting_name_chip_is_reported_once_and_not_on_every_frame() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+        assert_eq!(lines_at_rest(&mut app, reader), Vec::<String>::new());
+    }
+
+    #[test]
+    fn no_name_chip_is_reported_while_the_camera_moves() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        for step in 1..=4u8 {
+            let moved = GlobalTransform::from_xyz(f32::from(step) * 0.01, 0.0, 0.0);
+            app.world_mut().entity_mut(camera).insert(moved);
+            assert_eq!(next_frame_lines(&mut app, reader), Vec::<String>::new());
+        }
+        let line = only_line(next_frame_lines(&mut app, reader));
+        assert!(line.starts_with("Name chip: Library at "), "{line}");
+        assert_ne!(line, LIBRARY_AT_REST);
+    }
+
+    #[test]
+    fn a_name_chip_that_moves_or_is_renamed_is_reported_again() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        let chip = spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+        spawn_window_over(&mut app, Vec2::new(320.0, 160.0), Vec2::new(90.0, 34.0));
+        let moved = only_line(lines_at_rest(&mut app, reader));
+        assert!(moved.starts_with("Name chip: Library at "), "{moved}");
+        assert_ne!(moved, LIBRARY_AT_REST);
+        let name = app.world().get::<Children>(chip).unwrap()[0];
+        app.world_mut().entity_mut(name).insert(Text::new("Stacks"));
+        assert_eq!(
+            lines_at_rest(&mut app, reader),
+            [moved.replace("Library", "Stacks")]
+        );
+    }
+
+    #[test]
+    fn a_gliding_name_chip_is_reported_only_where_it_lands() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        app.init_resource::<Time<Real>>();
+        spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+        spawn_window_over(&mut app, Vec2::new(320.0, 160.0), Vec2::new(90.0, 34.0));
+        let half_an_ease = Duration::from_secs_f64(FAN_EASE_S / 2.0);
+        assert_eq!(lines_at_rest(&mut app, reader), Vec::<String>::new());
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(half_an_ease);
+        assert_eq!(lines_at_rest(&mut app, reader), Vec::<String>::new());
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(half_an_ease * 2);
+        let landed = only_line(lines_at_rest(&mut app, reader));
+        assert_ne!(landed, LIBRARY_AT_REST);
+    }
+
+    #[test]
+    fn reduce_motion_reports_a_new_spot_with_no_glide_to_wait_for() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        app.init_resource::<Time<Real>>()
+            .insert_resource(ReduceMotion {
+                setting: true,
+                forced: false,
+            });
+        spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+        spawn_window_over(&mut app, Vec2::new(320.0, 160.0), Vec2::new(90.0, 34.0));
+        assert_ne!(only_line(lines_at_rest(&mut app, reader)), LIBRARY_AT_REST);
+    }
+
+    #[test]
+    fn a_lost_name_chip_is_hidden_once_and_reported_again_on_its_return() {
+        type Change = fn(&mut App, Entity) -> Option<Entity>;
+        let losses: [(&str, Change); 3] = [
+            ("anchor removed", |app, chip| {
+                app.world_mut().entity_mut(chip).remove::<WorldAnchor>();
+                None
+            }),
+            ("anchor out of the picture", |app, chip| {
+                app.world_mut()
+                    .entity_mut(chip)
+                    .insert(WorldAnchor(Vec3::Z));
+                None
+            }),
+            ("no free spot", |app, _| {
+                let centre = Vec2::new(320.0, 180.0);
+                Some(spawn_window_over(app, centre, Vec2::new(640.0, 360.0)))
+            }),
+        ];
+        for (loss, lose) in losses {
+            let (mut app, reader) = reading_chips(projecting_app());
+            let chip = spawn_named(&mut app, Vec3::NEG_Z, "Library");
+            assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+            let cover = lose(&mut app, chip);
+            assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_HIDDEN], "{loss}");
+            if let Some(cover) = cover {
+                app.world_mut().despawn(cover);
+            }
+            app.world_mut()
+                .entity_mut(chip)
+                .insert(WorldAnchor(Vec3::NEG_Z));
+            assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST], "{loss}");
+        }
+    }
+
+    #[test]
+    fn a_despawned_name_chip_is_hidden_once() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        let chip = spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+        app.world_mut().despawn(chip);
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_HIDDEN]);
+    }
+
+    #[test]
+    fn a_name_chip_with_no_camera_left_is_hidden() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        spawn_named(&mut app, Vec3::NEG_Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_AT_REST]);
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        world.despawn(camera);
+        assert_eq!(lines_at_rest(&mut app, reader), [LIBRARY_HIDDEN]);
+    }
+
+    #[test]
+    fn a_name_chip_never_placed_is_never_reported_hidden() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        let chip = spawn_named(&mut app, Vec3::Z, "Library");
+        assert_eq!(lines_at_rest(&mut app, reader), Vec::<String>::new());
+        app.world_mut().despawn(chip);
+        assert_eq!(lines_at_rest(&mut app, reader), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_name_on_a_nested_button_face_is_read_as_one_line() {
+        let (mut app, reader) = reading_chips(projecting_app());
+        let chip = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.world_mut().entity_mut(chip).insert(children![(
+            Node::default(),
+            children![Text::new("The\nRoots")]
+        )]);
+        assert_eq!(
+            lines_at_rest(&mut app, reader),
+            ["Name chip: The Roots at 680:340 size 160x48"]
+        );
     }
 
     #[test]
