@@ -4,6 +4,8 @@ use super::{
     CovenantPropLayout, Footprint, Place, PlaceBox, Roof, StreetGrid, Streets, TableLayout,
     TableLayoutError, play_spots, table_error,
 };
+use crate::home::art::city::{CityRelease, INSTALLED};
+use af_sim::ids::Faction;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
@@ -11,13 +13,15 @@ use std::{fs, io, path::Path};
 /// Keep the I/O kind for the recovery screen and walker. The art check separately
 /// pins the placement and register on the exact bytes it parses.
 pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
-    let (table, heights) = read_city_pair(
-        layout,
-        "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
-        "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
-    )?;
+    let (table, heights) = INSTALLED.read_layout(layout)?;
     let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
     parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+}
+
+impl CityRelease<'_> {
+    pub(in crate::home) fn read_layout(&self, layout: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        read_city_pair(layout, self.table_pin, self.heights_pin)
+    }
 }
 
 fn read_city_pair(
@@ -70,6 +74,7 @@ pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, Table
     table.tally_plaque = Some(plaque);
     table.city_roofs = roofs;
     table.validate()?;
+    validate_districts(&table)?;
     validate_plaque(&table)?;
     validate_roofs(&table)?;
     let raw = RawStreets::decode(heights)?;
@@ -79,6 +84,43 @@ pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, Table
             .map_err(|error| table_error("heights.bin", error.to_string()))?,
     );
     Ok(table)
+}
+
+fn validate_districts(table: &TableLayout) -> Result<(), TableLayoutError> {
+    const DISTRICTS: [(&str, Option<Faction>); 6] = [
+        ("masts", None),
+        ("bower", None),
+        ("ledges", None),
+        ("skirts", Some(Faction::Tidewardens)),
+        ("stillworks", Some(Faction::Ironcrown)),
+        ("roots", None),
+    ];
+    let count = table.silhouettes.len();
+    if count != DISTRICTS.len() {
+        return Err(table_error(
+            "silhouettes",
+            format!("expected {} entries, found {count}", DISTRICTS.len()),
+        ));
+    }
+    for (index, row) in table.silhouettes.iter().enumerate() {
+        let (district, faction) = DISTRICTS[index];
+        if row.district != district {
+            return Err(table_error(
+                format!("silhouettes[{index}].district"),
+                format!("expected {district}, found {:?}", row.district),
+            ));
+        }
+        if row.faction != faction {
+            return Err(table_error(
+                format!("silhouettes[{index}].faction"),
+                format!(
+                    "expected {faction:?} for {district}, found {:?}",
+                    row.faction
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_plaque(table: &TableLayout) -> Result<(), TableLayoutError> {
@@ -364,6 +406,66 @@ mod tests {
         };
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert!(error.to_string().contains("must be an absolute path"));
+    }
+
+    fn assert_district_error(table: &TableLayout, expected: &str) {
+        let error = validate_districts(table).unwrap_err();
+        let TableLayoutError::InvalidField { field, .. } = error else {
+            panic!("expected an invalid field, got {error}");
+        };
+        assert_eq!(field, expected);
+    }
+
+    #[test]
+    fn city_districts_accept_the_six_fixture_rows() {
+        validate_districts(&builtin_table()).unwrap();
+    }
+
+    #[test]
+    fn city_districts_reject_missing_and_extra_rows() {
+        let mut table = builtin_table();
+        let roots = table.silhouettes.pop().unwrap();
+        assert_district_error(&table, "silhouettes");
+        let mut table = builtin_table();
+        table.silhouettes.push(roots);
+        assert_district_error(&table, "silhouettes");
+    }
+
+    #[test]
+    fn city_districts_reject_duplicate_reordered_and_renamed_rows() {
+        let mut table = builtin_table();
+        table.silhouettes[1].district = "masts".into();
+        assert_district_error(&table, "silhouettes[1].district");
+        let mut table = builtin_table();
+        table.silhouettes.swap(0, 2);
+        assert_district_error(&table, "silhouettes[0].district");
+        let mut table = builtin_table();
+        table.silhouettes[5].district = "root".into();
+        assert_district_error(&table, "silhouettes[5].district");
+    }
+
+    #[test]
+    fn city_districts_reject_swapped_and_missing_factions() {
+        let mut table = builtin_table();
+        table.silhouettes[3].faction = Some(Faction::Ironcrown);
+        table.silhouettes[4].faction = Some(Faction::Tidewardens);
+        assert_district_error(&table, "silhouettes[3].faction");
+        table.silhouettes[3].faction = Some(Faction::Tidewardens);
+        assert_district_error(&table, "silhouettes[4].faction");
+        for index in [3, 4] {
+            let mut table = builtin_table();
+            table.silhouettes[index].faction = None;
+            assert_district_error(&table, &format!("silhouettes[{index}].faction"));
+        }
+    }
+
+    #[test]
+    fn city_districts_reject_factions_on_neutral_rows() {
+        for index in [0, 1, 2, 5] {
+            let mut table = builtin_table();
+            table.silhouettes[index].faction = Some(Faction::Ironcrown);
+            assert_district_error(&table, &format!("silhouettes[{index}].faction"));
+        }
     }
 
     #[test]
