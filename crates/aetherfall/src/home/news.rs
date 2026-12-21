@@ -1149,6 +1149,8 @@ mod tests {
     /// A staged home save: no Settings write may touch it (HARCH 1.9 keeps the digest out of saves).
     const SAVE_FILE: &str = "save.ron";
     const SAVE_FIXTURE: &str = "(home_save: staged)\n";
+    /// A Game-tab row another module adds after the news rows, as the Clouds row does.
+    const ANOTHER_ROW_LABEL: &str = "Another module's row";
 
     /// Counts the writes the Settings screen's Apply makes, so a test can wait for one and check
     /// it happened.
@@ -1207,6 +1209,25 @@ mod tests {
         });
         watch_settings_changes(&mut app);
         app
+    }
+
+    /// Registers a row after the news rows, so it sits between the web switch and Apply.
+    fn add_another_row_after_the_news_rows(app: &mut App) {
+        app.add_systems(Startup, register_another_row.after(register_news_settings));
+    }
+
+    fn register_another_row(mut rows: ResMut<GameRows>) {
+        let choice = |value: &str| GameChoice {
+            value: value.to_owned(),
+            label: value.to_uppercase(),
+        };
+        rows.register_game_row(GameRow {
+            key: "another_row".to_owned(),
+            label: ANOTHER_ROW_LABEL.to_owned(),
+            choices: vec![choice("a"), choice("b")],
+            default: "a".to_owned(),
+        })
+        .expect("a free Game-tab key");
     }
 
     fn watch_settings_changes(app: &mut App) {
@@ -1585,6 +1606,17 @@ mod tests {
         assert!(!live_news_switch(&app));
         assert_eq!(live_source_set(&app), SourceSet::Europe);
         assert_eq!(save_bytes(&scratch), original_save_fixture_bytes());
+    }
+
+    #[test]
+    fn the_keyboard_reaches_apply_past_a_row_another_module_adds() {
+        let scratch = news_settings_scratch();
+        let mut app = news_settings_app(&scratch);
+        add_another_row_after_the_news_rows(&mut app);
+        open_game_tab(&mut app);
+        assert!(has_row(&mut app, ANOTHER_ROW_LABEL));
+        choose_source_and_apply(&mut app, "Europe");
+        assert_eq!(live_source_set(&app), SourceSet::Europe);
     }
 
     #[test]

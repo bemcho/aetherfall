@@ -1838,6 +1838,16 @@ mod tests {
         visit.logged.iter().filter(|known| **known == line).count()
     }
 
+    /// How many "nothing can draw" warnings this visit has logged, whatever their reason.
+    fn no_draw_warnings(app: &App) -> usize {
+        let visit = app.world().resource::<WeatherVisit>();
+        visit
+            .logged
+            .iter()
+            .filter(|line| matches!(line, VisitLine::NoDraw(_)))
+            .count()
+    }
+
     fn has_text(app: &mut App, line: &str) -> bool {
         let world = app.world_mut();
         let mut texts = world.query::<&Text>();
@@ -2067,6 +2077,7 @@ mod tests {
         let camera = active_perspective_camera(&mut app);
         assert_eq!(weather_cameras(&mut app), [camera]);
         assert!(!app.world().entity(idle).contains::<HomeWeather>());
+        assert_eq!(no_draw_warnings(&app), 0, "the first visit draws");
 
         for _ in 0..2 {
             tap(&mut app, KeyCode::F9);
@@ -2083,6 +2094,12 @@ mod tests {
             assert_eq!(state(&app), AppState::Home);
             let camera = active_perspective_camera(&mut app);
             assert_eq!(weather_cameras(&mut app), [camera]);
+            // The walk fails on any weather warning, so the return to Home must log none.
+            assert_eq!(
+                no_draw_warnings(&app),
+                0,
+                "the return from the battle draws"
+            );
         }
     }
 
@@ -2332,23 +2349,33 @@ mod tests {
     #[test]
     fn the_render_world_warns_once_a_visit_after_a_grace_period() {
         let blocked = Some(NoDraw::BillowsNotResident);
+        let just_under = GRACE - Duration::from_millis(1);
+        let start = Instant::now();
         let mut watch = DrawWatch::default();
-        for visit in [1, 2] {
-            for _ in 1..GRACE_FRAMES {
-                assert_eq!(watch.observe(visit, blocked), None, "still loading");
-            }
-            assert_eq!(watch.observe(visit, blocked), blocked);
-            for _ in 0..2 * GRACE_FRAMES {
-                assert_eq!(watch.observe(visit, blocked), None, "once a visit");
-            }
+        for (visit, begin) in [(1, start), (2, start + GRACE * 4)] {
+            assert_eq!(watch.observe(visit, blocked, begin), None, "still loading");
+            assert_eq!(watch.observe(visit, blocked, begin + just_under), None);
+            assert_eq!(watch.observe(visit, blocked, begin + GRACE), blocked);
+            let later = begin + GRACE * 2;
+            assert_eq!(watch.observe(visit, blocked, later), None, "once a visit");
         }
         // A drawn frame starts the grace again.
         let mut watch = DrawWatch::default();
-        for _ in 1..GRACE_FRAMES {
-            watch.observe(1, blocked);
+        watch.observe(1, blocked, start);
+        assert_eq!(watch.observe(1, None, start + just_under), None);
+        assert_eq!(watch.observe(1, blocked, start + GRACE), None);
+    }
+
+    #[test]
+    fn the_grace_is_real_time_however_fast_the_frames_come() {
+        let blocked = Some(NoDraw::BillowsNotResident);
+        let start = Instant::now();
+        let mut watch = DrawWatch::default();
+        // A thousand frames a second for two seconds stay inside the three-second grace.
+        for frame in 0..2_000 {
+            let now = start + Duration::from_millis(frame);
+            assert_eq!(watch.observe(1, blocked, now), None, "frame {frame}");
         }
-        assert_eq!(watch.observe(1, None), None);
-        assert_eq!(watch.observe(1, blocked), None);
     }
 
     #[test]
@@ -2464,6 +2491,20 @@ mod tests {
     }
 
     #[test]
+    fn a_rail_in_front_of_a_slightly_farther_surface_gets_no_weather() {
+        // A deck-edge rail 100 m away against the cliff 1.1 to 1.3 times farther below: the taps
+        // keep bilateral weight, but their weather lies behind the rail.
+        for far in [1.11, 1.2, 1.3] {
+            let tap_depths = [0.0, 5.0, 2.0, 0.0].map(|beyond| 100.0 * far + beyond);
+            let pick = upsample_pick(100.0, taps(tap_depths, [0.25; 4]));
+            assert_eq!(pick, UpsamplePick::Clear, "{far} times farther");
+        }
+        // Within the bound the surface still blends.
+        let pick = upsample_pick(100.0, taps([105.0; 4], [0.25; 4]));
+        assert!(matches!(pick, UpsamplePick::Blend(_)), "{pick:?}");
+    }
+
+    #[test]
     fn a_surface_at_the_taps_depth_keeps_the_bilinear_blend() {
         let shares = [0.1, 0.2, 0.3, 0.4];
         let UpsamplePick::Blend(weights) = upsample_pick(250.0, taps([250.0; 4], shares)) else {
@@ -2489,6 +2530,22 @@ mod tests {
 
     #[test]
     fn the_shaders_keep_the_rust_constants() {
+        // Both ways: every listed constant has its value in the shader, and every `const NAME: f32`
+        // in the shader is listed, so a constant added to either side fails until it is mirrored.
+        for (shader, mirrored) in [
+            (MARCH_SHADER, &MARCH_CONSTANTS[..]),
+            (UPSAMPLE_SHADER, &UPSAMPLE_CONSTANTS[..]),
+        ] {
+            let listed: std::collections::BTreeSet<String> = mirrored
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+            assert_eq!(
+                shader_check::f32_const_names(&shader_source(shader)),
+                listed,
+                "{shader}"
+            );
+        }
         let march = shader_source(MARCH_SHADER);
         for (name, value) in MARCH_CONSTANTS {
             assert_eq!(shader_check::f32_const(&march, name), Some(value), "{name}");
@@ -2592,7 +2649,7 @@ mod tests {
     /// upsample's import of the march module resolved from the assets, then naga's validator.
     /// It proves that they build, not that they look right or that the GPU accepts them.
     mod shader_check {
-        use std::borrow::Cow;
+        use std::{borrow::Cow, collections::BTreeSet};
 
         use wesl::{
             CompileOptions,
@@ -2675,6 +2732,20 @@ mod tests {
         }
 
         /// The value of `const name: f32 = value;` in a shader.
+        /// The name of every `const NAME: f32` the shader declares.
+        pub(super) fn f32_const_names(source: &str) -> BTreeSet<String> {
+            source
+                .lines()
+                .filter_map(|line| {
+                    let declaration = line.trim().strip_prefix("const ")?;
+                    let (name, rest) = declaration.split_once(':')?;
+                    rest.trim_start()
+                        .starts_with("f32 =")
+                        .then(|| name.trim().to_owned())
+                })
+                .collect()
+        }
+
         pub(super) fn f32_const(source: &str, name: &str) -> Option<f32> {
             let declaration = format!("const {name}: f32 = ");
             source.lines().find_map(|line| {
