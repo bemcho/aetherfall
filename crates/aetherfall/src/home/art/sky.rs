@@ -12,6 +12,8 @@
 
 #[path = "archipelago.rs"]
 mod archipelago;
+#[path = "weather.rs"]
+mod weather;
 
 use std::time::Duration;
 
