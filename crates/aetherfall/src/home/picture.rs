@@ -296,6 +296,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn flow_needs_its_asset_prepared_material_and_uploaded_base_texture() {
+        use crate::home::art::water::test_flow_material;
+
+        let mut world = World::new();
+        let mut materials = Assets::<FlowMaterial>::default();
+        let mut flow = test_flow_material();
+        let texture = Handle::<Image>::default();
+        let image = texture.id();
+        flow.base.normal_map_texture = Some(texture);
+        let handle = materials.add(flow);
+        let id = handle.id();
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let check = |world: &mut World, gpu_ready: bool, uploaded: bool| {
+            let mut pending = Vec::new();
+            let ready = picture_prepared(
+                world,
+                |asset| asset != image || uploaded,
+                |_| true,
+                |asset| asset == id.untyped() && gpu_ready,
+                &mut pending,
+            );
+            let missing: Vec<_> = ready
+                .into_iter()
+                .filter_map(|(name, ready)| (!ready).then_some(name))
+                .collect();
+            (missing, pending)
+        };
+        let waiting = (vec!["materials"], vec![("FlowMaterial", id.untyped())]);
+        assert_eq!(check(&mut world, false, true), waiting);
+        assert_eq!(check(&mut world, true, false), (vec!["textures"], vec![]));
+        assert_eq!(check(&mut world, true, true), (vec![], vec![]));
+        world.resource_mut::<Assets<FlowMaterial>>().remove(id);
+        assert_eq!(check(&mut world, true, true), waiting);
+    }
+
+    #[test]
     fn failed_font_stops_holding_the_picture() {
         let scratch = crate::tests::Scratch::new("cover-font-fallback");
         let mut app = crate::tests::base_app(&scratch, &[]);

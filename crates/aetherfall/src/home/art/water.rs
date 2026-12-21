@@ -378,6 +378,11 @@ impl AetherfallPlugin {
     }
 }
 
+#[cfg(test)]
+pub(in crate::home) fn test_flow_material() -> FlowMaterial {
+    flow_material()
+}
+
 fn flow_material() -> FlowMaterial {
     ExtendedMaterial {
         base: StandardMaterial {

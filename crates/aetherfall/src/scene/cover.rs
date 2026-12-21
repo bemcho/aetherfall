@@ -632,6 +632,10 @@ mod tests {
             |id| id != material.untyped(),
         );
         assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["materials"]);
+        assert_eq!(
+            world.get::<Cover>(cover).unwrap().pending_materials,
+            [("StandardMaterial", material.untyped())]
+        );
         let texture = world.resource_mut::<Assets<Image>>().add(Image::default());
         world
             .resource_mut::<Assets<StandardMaterial>>()
@@ -640,6 +644,13 @@ mod tests {
             .normal_map_texture = Some(texture.clone());
         check_picture(world, || true, |id| id != texture.id(), |_| true, |_| true);
         assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["textures"]);
+        assert!(
+            world
+                .get::<Cover>(cover)
+                .unwrap()
+                .pending_materials
+                .is_empty()
+        );
         check_picture(world, || false, |_| true, |_| true, |_| true);
         assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["pipelines"]);
         extract_ready(world);
