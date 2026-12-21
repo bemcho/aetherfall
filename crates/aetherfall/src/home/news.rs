@@ -1138,10 +1138,11 @@ mod tests {
     const BACK_LABEL: &str = "Back";
     /// The tabs on the game's screen: Display, Audio, Graphics, Controls, then Game.
     const VISIBLE_TAB_COUNT: usize = 5;
-    /// The Game tab's rows: the source set, the web switch, then Apply and Back.
-    const GAME_ROW_COUNT: usize = 4;
-    const SOURCE_ROW: usize = 0;
-    const APPLY_ROW: usize = 2;
+    /// The most arrow presses a keyboard walk from one Game-tab row to another may take. It bounds
+    /// the walk rather than counting the tab's rows, because other modules add rows to the tab (the
+    /// Clouds row sits between the news rows and Apply), and the news tests find their rows by
+    /// label, not by position.
+    const ARROW_PRESS_LIMIT: usize = 8;
     /// The source set's three choices, so an arrow reaches any of them in two presses.
     const SOURCE_CHOICE_COUNT: usize = 3;
     /// The template's settings file, the one the fixture hands to `--settings`.
@@ -1149,6 +1150,8 @@ mod tests {
     /// A staged home save: no Settings write may touch it (HARCH 1.9 keeps the digest out of saves).
     const SAVE_FILE: &str = "save.ron";
     const SAVE_FIXTURE: &str = "(home_save: staged)\n";
+    /// A Game-tab row another module adds after the news rows, as the Clouds row does.
+    const ANOTHER_ROW_LABEL: &str = "Another module's row";
 
     /// Counts the writes the Settings screen's Apply makes, so a test can wait for one and check
     /// it happened.
@@ -1207,6 +1210,25 @@ mod tests {
         });
         watch_settings_changes(&mut app);
         app
+    }
+
+    /// Registers a row after the news rows, so it sits between the web switch and Apply.
+    fn add_another_row_after_the_news_rows(app: &mut App) {
+        app.add_systems(Startup, register_another_row.after(register_news_settings));
+    }
+
+    fn register_another_row(mut rows: ResMut<GameRows>) {
+        let choice = |value: &str| GameChoice {
+            value: value.to_owned(),
+            label: value.to_uppercase(),
+        };
+        rows.register_game_row(GameRow {
+            key: "another_row".to_owned(),
+            label: ANOTHER_ROW_LABEL.to_owned(),
+            choices: vec![choice("a"), choice("b")],
+            default: "a".to_owned(),
+        })
+        .expect("a free Game-tab key");
     }
 
     fn watch_settings_changes(app: &mut App) {
@@ -1294,33 +1316,33 @@ mod tests {
     fn choose_source_and_apply(app: &mut App, label: &str) {
         focus_source_row(app);
         step_source_to(app, label);
-        for _ in 0..GAME_ROW_COUNT {
-            if focused_game_row(app) == APPLY_ROW {
-                break;
-            }
-            ui_tap(app, KeyCode::ArrowDown);
-        }
-        assert_eq!(
-            focused_game_row(app),
-            APPLY_ROW,
-            "Apply never held the focus"
-        );
+        focus_apply(app);
         ui_tap(app, KeyCode::Enter);
         app.update();
     }
 
     fn focus_source_row(app: &mut App) {
-        for _ in 0..GAME_ROW_COUNT {
-            if focused_game_row(app) == SOURCE_ROW {
+        for _ in 0..ARROW_PRESS_LIMIT {
+            if source_row_is_the_screen_row(app) {
                 return;
             }
             ui_tap(app, KeyCode::ArrowUp);
         }
-        assert_eq!(
-            focused_game_row(app),
-            SOURCE_ROW,
+        assert!(
+            source_row_is_the_screen_row(app),
             "the source row never held the focus"
         );
+    }
+
+    /// Walks the keyboard focus down to Apply, past any row between it and the source row.
+    fn focus_apply(app: &mut App) {
+        for _ in 0..ARROW_PRESS_LIMIT {
+            if apply_holds_the_focus(app) {
+                return;
+            }
+            ui_tap(app, KeyCode::ArrowDown);
+        }
+        assert!(apply_holds_the_focus(app), "Apply never held the focus");
     }
 
     fn step_source_to(app: &mut App, label: &str) {
@@ -1393,20 +1415,29 @@ mod tests {
         row_face(app.world(), row).expect("the Apply row's face")
     }
 
-    /// Which Game-tab row is the screen's row: the source set, the switch, Apply or Back. The
-    /// keyboard focus draws an outline; the pointer selects without one, so its row is read from
-    /// the brass selection band, and Apply's own primary band only counts once no other row is
-    /// selected.
-    fn focused_game_row(app: &mut App) -> usize {
-        let rows = game_rows(app);
+    /// Whether the source row is the screen's row. The keyboard focus draws an outline; the
+    /// pointer selects without one, so with no news row outlined its row is read from the brass
+    /// selection band. Apply's primary band is brass too, so only the source row is read this way.
+    fn source_row_is_the_screen_row(app: &mut App) -> bool {
+        let source = row_holding(app, SOURCES_LABEL);
+        let news_rows = news_rows(app);
         let world = app.world();
-        rows.iter()
-            .position(|&row| row_has_focus(world, row))
-            .or_else(|| rows.iter().position(|&row| row_is_selected(world, row)))
-            .expect("the Game tab marks one row as the screen's row")
+        match news_rows.iter().find(|&&row| row_has_focus(world, row)) {
+            Some(&focused) => focused == source,
+            None => row_is_selected(world, source),
+        }
     }
 
-    fn game_rows(app: &mut App) -> [Entity; GAME_ROW_COUNT] {
+    /// Whether Apply holds the keyboard focus. Read from Apply's own outline only: its brass
+    /// primary band shows whichever row holds the focus, including a row the news code does not
+    /// own, such as Clouds.
+    fn apply_holds_the_focus(app: &mut App) -> bool {
+        let apply = button_for(app, APPLY_LABEL);
+        row_has_focus(app.world(), apply)
+    }
+
+    /// The Game-tab rows the news code owns or relies on, found by their labels.
+    fn news_rows(app: &mut App) -> [Entity; 4] {
         [
             row_holding(app, SOURCES_LABEL),
             row_holding(app, SWITCH_LABEL),
@@ -1588,6 +1619,17 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_reaches_apply_past_a_row_another_module_adds() {
+        let scratch = news_settings_scratch();
+        let mut app = news_settings_app(&scratch);
+        add_another_row_after_the_news_rows(&mut app);
+        open_game_tab(&mut app);
+        assert!(has_row(&mut app, ANOTHER_ROW_LABEL));
+        choose_source_and_apply(&mut app, "Europe");
+        assert_eq!(live_source_set(&app), SourceSet::Europe);
+    }
+
+    #[test]
     fn science_news_settings_use_the_existing_ui_theme() {
         let scratch = news_settings_scratch();
         let mut app = news_settings_pointer_app(&scratch);
@@ -1608,7 +1650,7 @@ mod tests {
         assert_eq!(apply_ink(&mut app), UiTheme::ON_ACCENT);
         click_source_step_right(&mut app);
         assert_eq!(source_row_text(&mut app).1, "Europe");
-        assert_eq!(focused_game_row(&mut app), 0);
+        assert!(source_row_is_the_screen_row(&mut app));
         drain_settings_changes(&mut app);
         click_apply(&mut app);
         app.update();

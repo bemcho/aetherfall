@@ -485,3 +485,92 @@ this checker for acceptance.
 - **Found:** 21/12/2026, task `city-routes-rc11-r2`.
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
+
+## Home weather: add `tools/walk_home_weather.sh` to `pwq.json` verify (FX-06)
+
+- **What:** The weather walk exists and its tool test passes, but no verify group runs it.
+- **Where:** `pwq.json` `phases.verify.run`; the walk is `tools/walk_home_weather.sh`.
+- **Found:** 21/12/2026, task `fx06-home-weather` (the brief kept `pwq.json` for the lead).
+- **Suggested fix:** Add one entry `tools/walk_home_weather.sh` in a grouped GPU slot after
+  Agent 4's city switch merges. It makes eight launches (about four and a half minutes).
+- **Owner:** the lead (DF-orc-1).
+
+## Home weather: the shared flags test refuses a live Home walk with the sky on (FX-06)
+
+- **What:** `tools/test_walk_flags.py` `test_every_walk_uses_shared_flags` wants every
+  `walk_home_*.sh` except `walk_home_default.sh` to pass `walk_live_home_flags` (`--no-sky`).
+  The weather shows only with the sky, so `walk_home_weather.sh` must not, and the tool test
+  fails on it (the gate's tool tests go red until this is fixed).
+- **Where:** `tools/test_walk_flags.py` line 71; outside the FX-06 write scope.
+- **Found:** 21/12/2026, task `fx06-home-weather`.
+- **Suggested fix:** Add `walk_home_weather.sh` next to `walk_home_default.sh` in that test's
+  exception: `script.name not in ("walk_home_default.sh", "walk_home_weather.sh")`.
+- **Owner:** the lead, or Agent 2 with that file in scope.
+
+## Home weather: measure the GPU budget, then decide the Clouds default (FX-06)
+
+- **What:** The Clouds row defaults to Off until measured. Budget at 1280x720: High at most
+  1.5 ms and Low at most 0.8 ms of `gpu_ms` over Off.
+- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`, the
+  `MarchBudget` steps), `assets/shaders/home_weather.wesl`.
+- **Found:** 21/12/2026, task `fx06-home-weather`; nothing was compiled or run on a GPU.
+- **Suggested fix:** Read the `gpu-high`, `gpu-low` and `gpu-off` lines of the walk. If High
+  fits, flip `DEFAULT` to Low or High with the owner and update
+  `the_clouds_default_is_off_until_the_budget_walk_measures_them`; if not, cut steps
+  (bank and ring first) or move High to quarter resolution. Raise the walk's guessed bars
+  (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
+- **Owner:** Agent 2.
+
+## Home weather: split `weather.rs` (FX-06 follow-up)
+
+- **What:** `crates/aetherfall/src/home/art/weather.rs` is about 2,770 lines and mixes three
+  things: the main world (about 800 lines), the render world (about 680) and test-only code
+  (about 1,250, of which the shader mirror is about 230).
+- **Where:** `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 21/12/2026, task `fx06-home-weather`, review 2 (finding N-j). Not split in round 4:
+  the new files lie outside the task's receipt.
+- **Suggested fix:** Move the render world to `weather/render.rs`, the `#[cfg(test)]` shader
+  mirror to `weather/mirror.rs` and the tests to `weather/tests.rs`, with no change in
+  behaviour, under a widened scope.
+- **Owner:** Agent 2.
+
+## Home weather: known limits after review round 2 (FX-06)
+
+- **N1, the whole frame is recoloured:** while the weather shows, live Home renders to `Hdr`,
+  so the tonemapping pass also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`)
+  and `city_flow.wesl`. Clouds Low or High, and F6, shift the sky's colours too, not only add
+  clouds. This was the lead's option A. Show it to the owner in the before/after pictures; if
+  rejected, composite before tonemapping in the LDR path instead.
+- **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
+  mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
+  1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
+- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A;
+  say so next to the measured numbers.
+- **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
+  30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
+  dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
+  sunset sky are tuned to it, so cloud light and Table light can disagree. Fix: read `PreviewSun`'s direction into the
+  uniform and retune the colours against each Home look, with a look review.
+- **Layer order from above:** the march composites the layers back to front as bank, mist,
+  ring, shell. Seen from above the bank top, mist above the bank lies in front of the bank but
+  is composited behind it. It is soft and thin there; check the opening pictures.
+- **Distances are measured from the scene:** each layer's fades count from where the ray goes
+  below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's cameras keep the study's
+  distances exactly. At the opening the bank shows around the island and past the far edge. The
+  mist is marched but hidden: over the deck its window starts only 0-20 m before the surface, and
+  over the void it lies behind the opaque bank. The ring shows faintly in the top corners
+  (review 2, N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the
+  walkway, which is not the same as visibility. No GPU picture confirms it yet.
+- **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
+  instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
+  the ring is in; at 2,400 m both are out.
+- **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
+  perspective Home camera (the depth prepass is the sky's), so that path is untested.
+- **Unverified:** `pwq check` 8c761628 passed fmt and Clippy on `e739431`. The round 4 commits
+  after it have had no `pwq check` yet. No Rust test, naga validation or GPU run has happened on
+  the task branch. The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's
+  WESL relative imports and its stripping of the march's unused entry point and bindings. That
+  was read from the source, never run. The integration gate and the weather walk are the first
+  real evidence.
+- **Owner:** Agent 2.
