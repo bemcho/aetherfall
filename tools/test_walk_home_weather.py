@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""The Home weather walk's launches and captures, read through a fake walker: no game runs."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+TOOLS = Path(__file__).resolve().parent
+WALK = TOOLS / "walk_home_weather.sh"
+RUNS = ["tour", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
+TOUR_SHOTS = [
+    "opening", "opening-later", "pan", "222m", "40m", "orbit", "original", "dawn", "night",
+    "original-again", "weather-off", "weather-on", "home-again",
+]
+# The runs that picture Clouds Low or High, and the log lines their first picture waits on.
+PICTURE_RUNS = ("tour", "stills", "stills-low")
+VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"
+CARD = "INFO aetherfall::home::driver: Home 0: PromptOpened(StartCard)"
+DRAWN = "INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s"
+CLOUDS = {
+    "tour": "high", "stills": "high", "stills-low": "low", "gpu-high": "high", "gpu-low": "low",
+    "look-off": "off", "gpu-off": "off", "baseline": None,
+}
+
+# Stands in for the DF walker: records its arguments and the settings file the game would read,
+# then writes the game log (with the render world's first drawn frame for each Home visit when
+# Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per shot name, except that
+# the still pictures take one colour per Clouds value, so Off and no line look alike, High and
+# Low differ and the clock holds) and a frame trace when asked. FAKE_* variables break one part.
+FAKE_WALKER = textwrap.dedent(
+    r'''
+    #!/usr/bin/env python3
+    import json, hashlib, os, re, sys
+    from pathlib import Path
+    from PIL import Image
+
+    argv = sys.argv[1:]
+    split = argv.index("--")
+    options, game = argv[:split], argv[split + 1:]
+    tag = options[options.index("-t") + 1]
+    checkout = options[options.index("-c") + 1]
+    steps = options[options.index("-i") + 1].split()
+    out = Path(checkout) / "target/playtest" / f"walk-{tag}"
+    settings = out / "data/aetherfall/settings.txt"
+    clouds = settings.read_text() if settings.exists() else None
+    with open(os.environ["FAKE_RECORD"], "a") as record:
+        record.write(json.dumps({"tag": tag, "options": options, "game": game, "settings": clouds}) + "\n")
+    lines = ["INFO gt_playtest: Agent playtest quit shortcut: F12", "INFO aetherfall: Home shown after 900 ms",
+             "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"]
+    quality = {"game.clouds = high\n": "High", "game.clouds = low\n": "Low"}.get(clouds)
+    def drawn(clock):
+        return f"INFO aetherfall::home::art::weather: Home weather: first frame drawn quality={quality} clock={clock:.2f}s"
+    if quality and not os.environ.get("FAKE_NOTHING_DRAWN"):
+        lines.append(drawn(1.5))
+    if "key:F9:0.2" in steps:
+        lines += ["INFO aetherfall: Game ready", "INFO aetherfall::home: Home view: live Home at tick 90 hash 00000000000000bb"]
+        if quality and not os.environ.get("FAKE_DRAWN_ONCE"):
+            lines.append(drawn(1.5 if os.environ.get("FAKE_CLOCK_HELD") else 24.0))
+    if os.environ.get("FAKE_CANNOT_DRAW"):
+        lines.append("WARN aetherfall::home::art::weather: Home weather: Clouds High cannot draw: the frame is not HDR")
+    if os.environ.get("FAKE_SHADER_ERROR"):
+        lines.append("ERROR bevy_render: failed to process shader home_weather.wesl")
+    (out / "game.log").write_text("\n".join(lines) + "\n")
+    for step in steps:
+        if not step.startswith("shot:"):
+            continue
+        shot = step[5:]
+        key = shot
+        if shot == "opening-later" and os.environ.get("FAKE_NO_DRIFT"):
+            key = "opening"
+        if shot.startswith("still-"):
+            low_as_high = os.environ.get("FAKE_LOW_LIKE_HIGH") and clouds == "game.clouds = low\n"
+            key = "still:" + ("off" if clouds in (None, "game.clouds = off\n") else
+                              "game.clouds = high\n" if low_as_high else clouds)
+            if shot == "still-b" and os.environ.get("FAKE_STILLS_MOVE"):
+                key += ":moved"
+        colour = tuple(hashlib.sha256(key.encode()).digest()[:3])
+        Image.new("RGB", (1280, 720), colour).save(out / f"{tag}-{shot}.png")
+    if "-f" in options:
+        gpu = {"game.clouds = high\n": 3.1, "game.clouds = low\n": 2.4}.get(clouds, 2.0)
+        rows = ["frame_index,elapsed_s,tick,gpu_ms"]
+        rows += [f"{i},{i * 0.05:.4f},{2 + i},{gpu:.2f}" for i in range(120)]
+        (out / "frames.csv").write_text("\n".join(rows) + "\n")
+    '''
+).lstrip()
+
+
+def bash(*arguments, env=None):
+    return subprocess.run(["bash", "-c", *arguments], capture_output=True, text=True, check=False, env=env)
+
+
+def sourced(function, *arguments):
+    result = bash(f'. "$1"; shift; {function} "$@"', "bash", str(WALK), *arguments)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result.stdout
+
+
+def waits(steps):
+    """Each waitlog step's regex, in order, without the timeout after its last colon."""
+    return [re.compile(step[len("waitlog:"):].rpartition(":")[0]) for step in steps if step.startswith("waitlog:")]
+
+
+def waits_pass(steps, lines):
+    """Whether every wait finds its line, each after the last match: the walker keeps one cursor."""
+    cursor = 0
+    for pattern in waits(steps):
+        found = next((index for index in range(cursor, len(lines)) if pattern.search(lines[index])), None)
+        if found is None:
+            return False
+        cursor = found + 1
+    return True
+
+
+def before_first_shot(run):
+    steps = sourced("weather_steps", run).split()
+    return steps[:next(index for index, step in enumerate(steps) if step.startswith("shot:"))]
+
+
+class Plan(unittest.TestCase):
+    def test_the_script_parses(self):
+        self.assertEqual(bash('bash -n "$1"', "bash", str(WALK)).returncode, 0)
+
+    def test_the_runs_are_the_tour_the_stills_the_look_pair_and_the_gpu_window(self):
+        self.assertEqual(sourced('printf "%s\\n" "${WEATHER_RUNS[@]}"').split(), RUNS)
+
+    def test_the_tour_takes_every_picture_the_brief_asks_for_in_order(self):
+        self.assertEqual(sourced("weather_shots", "tour").split(), TOUR_SHOTS)
+
+    def test_the_stills_take_two_pictures_and_the_low_still_and_look_pair_one_each(self):
+        self.assertEqual(sourced("weather_shots", "stills").split(), ["still-a", "still-b"])
+        for run in ("stills-low", "look-off", "baseline"):
+            with self.subTest(run=run):
+                self.assertEqual(sourced("weather_shots", run).split(), ["still-a"])
+
+    def test_the_gpu_runs_share_one_camera_path_and_take_no_picture(self):
+        paths = {sourced("weather_steps", run) for run in ("gpu-high", "gpu-low", "gpu-off")}
+        self.assertEqual(len(paths), 1)
+        self.assertEqual(sourced("weather_shots", "gpu-high"), "")
+
+    def test_the_stills_and_the_look_pair_are_taken_on_the_held_start_card(self):
+        for run in ("stills", "stills-low", "look-off", "baseline"):
+            with self.subTest(run=run):
+                self.assertNotIn("key:Return", sourced("weather_steps", run))
+
+    def test_the_tour_reaches_222_m_the_40_m_stop_and_back_to_the_opening(self):
+        steps = sourced("weather_steps", "tour")
+        self.assertIn("scroll:7 sleep:1 shot:222m", steps)
+        self.assertIn("scroll:9 sleep:1 shot:40m", steps)
+        self.assertIn("scroll:-16", steps)
+
+    def test_each_run_picturing_the_clouds_waits_for_their_first_frame_before_its_first_picture(self):
+        for run in PICTURE_RUNS:
+            steps = before_first_shot(run)
+            # The drawn line and the card's prompt both come as the cover lifts, in either order.
+            for lines in ([VIEW, DRAWN, CARD], [VIEW, CARD, DRAWN]):
+                with self.subTest(run=run, lines=lines):
+                    self.assertTrue(waits_pass(steps, lines))
+            with self.subTest(run=run, lines="no drawn frame"):
+                self.assertFalse(waits_pass(steps, [VIEW, CARD]))
+
+    def test_the_tour_waits_for_the_first_frame_again_after_the_battle(self):
+        steps = sourced("weather_steps", "tour").split()
+        back = len(steps) - steps[::-1].index("key:F9:0.2")
+        return_steps = steps[back:steps.index("shot:home-again")]
+        again = VIEW.replace("tick 0", "tick 90")
+        self.assertTrue(waits_pass(return_steps, [again, DRAWN]))
+        self.assertFalse(waits_pass(return_steps, [again]))
+
+    def test_the_runs_without_cloud_pictures_never_wait_for_a_drawn_frame(self):
+        for run in ("look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"):
+            with self.subTest(run=run):
+                steps = sourced("weather_steps", run).split()
+                self.assertFalse(any(pattern.search(DRAWN) for pattern in waits(steps)))
+
+    def test_the_tour_waits_for_f6_and_f9_to_be_logged(self):
+        steps = sourced("weather_steps", "tour")
+        for wait in (r"Home\ssky\sdisabled", r"Home\ssky\senabled", r"Game\sready"):
+            with self.subTest(wait=wait):
+                self.assertIn(f"waitlog:{wait}", steps)
+
+
+class Launches(unittest.TestCase):
+    """One full run of the walk against the fake walker."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name)
+        cls.tree = root / "tree"
+        binary = cls.tree / "target/playtest/aetherfall"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        walker = root / "factory/integrations/roadside/walk/walk.sh"
+        walker.parent.mkdir(parents=True)
+        walker.write_text(FAKE_WALKER)
+        walker.chmod(0o755)
+        cls.root = root
+        cls.result, cls.records = cls.walk()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    @classmethod
+    def walk(cls, **fake):
+        record = cls.root / f"record-{len(fake)}-{'-'.join(fake)}.jsonl"
+        record.unlink(missing_ok=True)
+        env = dict(os.environ)
+        env.update(
+            PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
+            DF_FACTORY=str(cls.root / "factory"), FAKE_RECORD=str(record), **fake,
+        )
+        result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
+        records = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+        return result, {entry["tag"].removeprefix("home-weather-"): entry for entry in records}
+
+    def test_the_walk_passes_on_plausible_evidence(self):
+        self.assertEqual(self.result.returncode, 0, self.result.stderr)
+
+    def test_every_run_launches_once_in_order(self):
+        self.assertEqual(list(self.records), RUNS)
+
+    def test_each_run_reads_its_own_clouds_line(self):
+        for run, clouds in CLOUDS.items():
+            with self.subTest(run=run):
+                expected = None if clouds is None else f"game.clouds = {clouds}\n"
+                self.assertEqual(self.records[run]["settings"], expected)
+
+    def test_live_home_at_1280x720_with_its_own_save_and_the_sky_on(self):
+        for run, entry in self.records.items():
+            with self.subTest(run=run):
+                options, game = entry["options"], entry["game"]
+                self.assertEqual(options[options.index("-S") + 1], "1280x720")
+                self.assertEqual(options[options.index("-r") + 1], "Home shown after")
+                self.assertEqual(game[-6:-1], ["--home", "--new", "--age-seed", "1", "--home-save"])
+                save = Path(game[-1])
+                self.assertEqual(save, self.tree / f"target/playtest/walk-home-weather-{run}/save.ron")
+                self.assertNotIn("--no-sky", game)
+                self.assertNotIn("--settings", game)
+
+    def test_only_the_held_runs_reduce_motion(self):
+        for run, entry in self.records.items():
+            with self.subTest(run=run):
+                held = run in ("stills", "stills-low", "look-off", "baseline")
+                self.assertEqual("--reduce-motion" in entry["game"], held)
+
+    def test_only_the_gpu_runs_trace_frames(self):
+        for run, entry in self.records.items():
+            with self.subTest(run=run):
+                self.assertEqual("-f" in entry["options"], run.startswith("gpu-"))
+
+    def test_the_gpu_window_is_printed_against_the_budget(self):
+        self.assertIn("gpu-high: median gpu 3.10 ms, Off 2.00 ms, weather 1.10 ms, within the 1.5 ms budget",
+                      self.result.stdout)
+        self.assertIn("gpu-low: median gpu 2.40 ms, Off 2.00 ms, weather 0.40 ms, within the 0.8 ms budget",
+                      self.result.stdout)
+
+    def test_clouds_that_move_under_reduce_motion_fail_the_walk(self):
+        result, _ = self.walk(FAKE_STILLS_MOVE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Reduce Motion did not hold the clouds", result.stderr)
+
+    def test_the_first_drawn_frames_are_printed_per_run(self):
+        self.assertIn("home-weather: tour: first drawn frames ['High', 'High']", self.result.stdout)
+        self.assertIn("home-weather: stills-low: first drawn frames ['Low']", self.result.stdout)
+        self.assertIn("home-weather: gpu-off: first drawn frames []", self.result.stdout)
+
+    def test_the_weather_clock_between_the_tour_visits_is_printed(self):
+        self.assertIn("home-weather: tour: the weather clock ran 22.50 s between the two visits' first frames",
+                      self.result.stdout)
+
+    def test_a_weather_clock_that_did_not_run_between_the_visits_fails_the_walk(self):
+        result, _ = self.walk(FAKE_CLOCK_HELD="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tour: the weather clock did not run", result.stderr)
+
+    def test_a_run_with_no_first_drawn_frame_fails_the_walk(self):
+        result, _ = self.walk(FAKE_NOTHING_DRAWN="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gpu-high: expected 1 of quality High", result.stderr)
+
+    def test_a_visit_back_to_home_with_no_first_drawn_frame_fails_the_walk(self):
+        result, _ = self.walk(FAKE_DRAWN_ONCE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tour: expected 2 of quality High", result.stderr)
+
+    def test_a_weather_warning_in_the_log_fails_the_walk(self):
+        result, _ = self.walk(FAKE_CANNOT_DRAW="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a weather warning", result.stderr)
+
+    def test_clouds_that_do_not_drift_while_the_clock_runs_fail_the_walk(self):
+        result, _ = self.walk(FAKE_NO_DRIFT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the clouds did not drift", result.stderr)
+
+    def test_low_that_looks_like_high_fails_the_walk(self):
+        result, _ = self.walk(FAKE_LOW_LIKE_HIGH="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("High and Low look alike", result.stderr)
+
+    def test_a_shader_error_in_the_log_fails_the_walk(self):
+        result, _ = self.walk(FAKE_SHADER_ERROR="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to process shader", result.stderr)
+
+    def test_the_walk_refuses_to_run_outside_grouped_verify(self):
+        env = dict(os.environ, PWQ_TREE=str(self.tree))
+        env.pop("PWQ_GPU_TARGET", None)
+        result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("through pwq verify", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
