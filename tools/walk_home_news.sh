@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "${BASH_SOURCE[0]}")/home_world_pick.sh"
 # Shared with the Europe and question walks. TreeWallOpen has no log event.
 # steps.py waits for capture.sh to succeed before sending the next input.
 # Keep the selected X11 helpers and check the fresh PNG inside that boundary.
@@ -9,7 +10,7 @@ check_tree_wall_shots() {
     wall_helpers=$(mktemp -d)
     trap 'rm -rf -- "$wall_helpers"' EXIT
     ln -s "$helpers/xinput.py" "$wall_helpers/xinput.py"
-    export HOME_WALK_CAPTURE="$helpers/capture.sh"
+    export HOME_WALK_CAPTURE="$helpers/capture.sh" HOME_WALK_TREE_WALL_PICK="$world_tree_wall"
     cat > "$wall_helpers/capture.sh" <<'CAPTURE'
 #!/usr/bin/env bash
 set -eu
@@ -22,6 +23,7 @@ case ${shot##*/} in
     *) exit 0 ;;
 esac
 python3 - "$shot" "$expected" <<'PY'
+import os
 import sys
 from pathlib import Path
 from PIL import Image
@@ -53,7 +55,7 @@ else:
     if expected == "open":
         ok = ok and 220 < title[2] < 470 and 90 < close < 260
 if not ok:
-    sys.exit(f"tree wall: expected {expected} in {path}, check pick 930:400, Close 280:147 or reload "
+    sys.exit(f"tree wall: expected {expected} in {path}, check pick {os.environ['HOME_WALK_TREE_WALL_PICK']}, Close 280:147 or reload "
              f"(title ink {title}, Close {close}, News switch slate/ink {slate}/{label})")
 PY
 CAPTURE
@@ -92,10 +94,8 @@ digest='8 rows (6 fields), age 0 days'
 # newest day in Field order (select.rs row_key).
 physorg_link=https://phys.org/news/2026-12-fixture-18.html
 
-# World footprint at the opening camera. Dismiss the digest before picking it.
-world_tree_wall=930:400       # TreeWall behind the digest
-
-# UI controls at 1280x720. The digest spans x 280-1000, y 378-666.
+# UI controls at 1280x720. The digest spans x 280-1000, y 378-666; Escape dismisses it before the Tree
+# wall pick (home_world_pick.sh).
 wall_close=280:147      # Restore the News controls after dismissing the digest.
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 news_switch=739:75      # news_panel.rs spawn_slot: the title row's right button, x 605-874, y 53-97
@@ -141,7 +141,7 @@ steps='waitlog:Home\snews:\sshown\s:60 waitlog:Home\s0:\sPromptOpened\(StartCard
 steps="$steps sleep:2 shot:start key:Return:0.1 sleep:1"
 steps="$steps shot:panel"
 steps="$steps key:Escape:0.1 sleep:0.5 shot:closed"
-steps="$steps at:$world_tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
+steps="$steps $(tree_wall_pick_steps) sleep:0.5 shot:tree-wall"
 steps="$steps at:$wall_close drag:1:0:0:0.1 sleep:0.5 shot:after-wall-closed"
 steps="$steps at:$news_button drag:1:0:0:0.1 waitlog:Home\snews:\sshown\s:15 sleep:0.5 shot:reopened"
 steps="$steps at:$panel_column scroll:$scroll_to_physorg sleep:0.5 shot:physorg-row"
