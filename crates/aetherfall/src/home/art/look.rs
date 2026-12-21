@@ -1,19 +1,19 @@
-//! The Rock City look (plan step 2d.2, light): what the Home camera carries while Rock City shows,
-//! so the new city reads like the combined master painting
-//! (`assets/art/splash/rock-city.png`): warm, high contrast, deep blue shade and a dark cloud sea.
+//! The Rock City look (plan step 2d.2, light): what the Home camera carries, in live Home and in
+//! the Rock City view (`--rock-city` and F3) alike, so the new city reads like the combined master
+//! painting (`assets/art/splash/rock-city.png`): warm, high contrast, deep blue shade and a dark
+//! cloud sea.
 //!
 //! Every value is a named constant here, but for those of bloom, SSAO and SMAA, which
-//! `graphics.rs` holds. The look sits on the Home camera in the Rock City view
-//! (`--rock-city` and F3) and comes off again on F3 back to live Home, which keeps its own look.
-//! The battle camera is another entity and is not touched.
+//! `graphics.rs` holds. The battle camera is another entity and is not touched.
 //!
 //! What it carries, and why each piece:
 //! - [`CityLook`], which asks `graphics.rs` for the camera's part of the look: bloom, SSAO with
 //!   its prepasses, and SMAA instead of MSAA.
 //! - [`TONEMAPPER`], one constant to flip after the walk pictures (TonyMcMapface, AcesFitted or AgX).
 //! - A sky light: a generated environment map of the sunset sky ([`sky_cubemap`]), so shaded
-//!   sides pick up the sky's colour. It follows F4's daylight like the Table glow does.
-//! - Fog ([`fog`]) in the sunset colour, which follows F4's daylight too. It tints the city only:
+//!   sides pick up the sky's colour. It follows [`TableLight`] like the Table glow does: the Home
+//!   clock in live Home, F4 in the Rock City view.
+//! - Fog ([`fog`]) in the sunset colour, which follows the same daylight. It tints the city only:
 //!   the sky cards, the far islands and the cloud sea are `SkyMaterial`'s own shader and take no fog.
 
 use bevy::{
@@ -29,10 +29,7 @@ use super::sky::SkyDepthPrepass;
 use crate::{
     AppState,
     graphics::{self, CityLook},
-    home::{
-        HomeMode, TableLight, light::daylight_share, preview_light::PreviewLight,
-        table_light_consumers,
-    },
+    home::{TableLight, light::daylight_share, preview_light::PreviewLight, table_light_consumers},
 };
 
 /// The tonemapper of the whole frame. Flip this one constant to compare on the walk pictures.
@@ -76,8 +73,8 @@ const FOG_START_M: f32 = 800.0;
 const FOG_END_M: f32 = 5_000.0;
 const _: () = assert!(FOG_START_M < FOG_END_M, "the fog must start before it ends");
 
-/// The Home camera and whether it carries the look.
-type HomeCameras<'w, 's> = Query<'w, 's, (Entity, Has<CityLook>), With<PreviewLight>>;
+/// The Home camera while it has yet to get the look.
+type BareHomeCameras<'w, 's> = Query<'w, 's, Entity, (With<PreviewLight>, Without<CityLook>)>;
 
 type DaylightLooks<'w, 's> = Query<
     'w,
@@ -94,7 +91,7 @@ pub(in crate::home) fn add(app: &mut App) {
     graphics::add::<SkyDepthPrepass>(app);
     app.add_systems(
         Update,
-        carry_the_look_in_rock_city
+        carry_the_look
             .run_if(in_state(AppState::Home))
             .before(graphics::ApplyCameraPlans),
     )
@@ -118,7 +115,7 @@ fn fog(daylight: f32) -> DistanceFog {
     }
 }
 
-/// The haze dims with the daylight: F4's night must not stand in a sunset fog.
+/// The haze dims with the daylight: a night must not stand in a sunset fog.
 fn fog_colour(daylight: f32) -> Color {
     let LinearRgba {
         red,
@@ -202,42 +199,24 @@ fn city_look(sky: Handle<Image>) -> impl Bundle {
     )
 }
 
-/// Puts the look on the Home camera in the Rock City view and takes it off in live Home.
-fn carry_the_look_in_rock_city(
+/// Puts the look on the Home camera, in live Home and in the Rock City view alike.
+fn carry_the_look(
     mut commands: Commands,
-    mode: Res<HomeMode>,
-    cameras: HomeCameras,
+    cameras: BareHomeCameras,
     mut images: ResMut<Assets<Image>>,
     mut sky_light: Local<Option<Handle<Image>>>,
 ) {
-    let rock_city = *mode != HomeMode::Live;
-    for (camera, carries) in &cameras {
-        if rock_city && !carries {
-            let sky = sky_light
-                .get_or_insert_with(|| images.add(sky_cubemap()))
-                .clone();
-            commands.entity(camera).insert(city_look(sky));
-        } else if !rock_city && carries {
-            take_the_look_off(&mut commands, camera);
-        }
+    for camera in &cameras {
+        let sky = sky_light
+            .get_or_insert_with(|| images.add(sky_cubemap()))
+            .clone();
+        commands.entity(camera).insert(city_look(sky));
     }
 }
 
-/// Back to what the camera had: Bevy's default tonemapping, with no sky light and no fog.
-fn take_the_look_off(commands: &mut Commands, camera: Entity) {
-    commands
-        .entity(camera)
-        .remove::<(
-            CityLook,
-            GeneratedEnvironmentMapLight,
-            EnvironmentMapLight,
-            DistanceFog,
-        )>()
-        .insert(Tonemapping::default());
-}
-
-/// F4's dawn and night dim the sky light and the haze with the Table glow's daylight. The
-/// generator copies the light's intensity into its `EnvironmentMapLight` once, so both are set.
+/// The Home clock, and F4's dawn and night, dim the sky light and the haze with the Table glow's
+/// daylight. The generator copies the light's intensity into its `EnvironmentMapLight` once, so
+/// both are set.
 fn follow_the_daylight(light: Option<Res<TableLight>>, mut cameras: DaylightLooks) {
     let daylight = light.map_or(1.0, |light| daylight_share(light.daylight_pm));
     let (haze, intensity) = (fog_colour(daylight), sky_light_intensity(daylight));
@@ -260,11 +239,22 @@ fn follow_the_daylight(light: Option<Res<TableLight>>, mut cameras: DaylightLook
 mod tests {
     use super::*;
     use crate::{
-        home::{driver::HomeLook, light::NIGHT_PM, live_home_app, tests::add_headless_visibility},
+        home::{
+            driver::{HomeGame, HomeLook},
+            light::{NIGHT_PM, daylight_pm},
+            live_home_app,
+            tests::add_headless_visibility,
+        },
         tests::{Scratch, key, launch_app_with, tap},
     };
+    use af_home::time::tick_of_day;
     use bevy::{
-        input::ButtonState, pbr::ScreenSpaceAmbientOcclusion, post_process::bloom::Bloom,
+        anti_alias::smaa::Smaa,
+        camera::Hdr,
+        core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+        input::ButtonState,
+        pbr::ScreenSpaceAmbientOcclusion,
+        post_process::bloom::Bloom,
         render::view::Msaa,
     };
     use gt_camera::{Orbit, OrbitCamera};
@@ -281,17 +271,45 @@ mod tests {
         app.world().entity(camera).contains::<CityLook>()
     }
 
+    fn the_clocks_daylight(app: &App) -> f32 {
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        daylight_share(daylight_pm(tick_of_day(tick)))
+    }
+
+    /// Every part of the look, with the sky light and the haze of `daylight`. The values of bloom,
+    /// SSAO and SMAA are pinned in `graphics.rs`, whose one system gives them to every view.
+    fn assert_carries_the_whole_look(app: &App, camera: Entity, daylight: f32) {
+        let entity = app.world().entity(camera);
+
+        assert!(entity.contains::<CityLook>());
+        assert_eq!(entity.get::<Tonemapping>(), Some(&TONEMAPPER));
+        assert_eq!(entity.get::<Msaa>(), Some(&Msaa::Off));
+        assert!(entity.contains::<Hdr>());
+        assert!(entity.contains::<DepthPrepass>() && entity.contains::<NormalPrepass>());
+        assert!(entity.contains::<Bloom>() && entity.contains::<ScreenSpaceAmbientOcclusion>());
+        assert!(entity.contains::<Smaa>());
+        let sky = entity
+            .get::<GeneratedEnvironmentMapLight>()
+            .expect("a sky light");
+        assert_eq!(sky.intensity, sky_light_intensity(daylight));
+        let fog = entity.get::<DistanceFog>().expect("a fog");
+        assert_eq!(fog.color, fog_colour(daylight));
+        assert!(matches!(
+            fog.falloff,
+            FogFalloff::Linear { start, end } if start == FOG_START_M && end == FOG_END_M
+        ));
+    }
+
     fn luminance(color: Color) -> f32 {
         let linear = color.to_linear();
         linear.red + linear.green + linear.blue
     }
 
-    /// A camera marked as the Home camera, in a bare app with only the look's system.
-    fn look_app(mode: HomeMode) -> App {
+    /// A bare app with only the look's system.
+    fn look_app() -> App {
         let mut app = App::new();
-        app.insert_resource(mode)
-            .insert_resource(Assets::<Image>::default())
-            .add_systems(Update, carry_the_look_in_rock_city);
+        app.insert_resource(Assets::<Image>::default())
+            .add_systems(Update, carry_the_look);
         app
     }
 
@@ -318,52 +336,63 @@ mod tests {
     }
 
     #[test]
-    fn live_home_keeps_its_own_look() {
+    fn live_home_carries_the_look_from_its_first_frame() {
         let scratch = Scratch::new("city-look-live-home");
         let mut app = live_home_app(&scratch, add_headless_visibility);
-        app.update();
         let camera = the_home_camera(&mut app);
-        let entity = app.world().entity(camera);
 
-        assert!(!entity.contains::<CityLook>());
-        assert!(!entity.contains::<Bloom>());
-        assert!(!entity.contains::<ScreenSpaceAmbientOcclusion>());
-        assert!(!entity.contains::<GeneratedEnvironmentMapLight>());
-        assert!(!entity.contains::<DistanceFog>());
-        // The headless app has no render plugin to give the camera an MSAA setting.
-        assert_ne!(entity.get::<Msaa>(), Some(&Msaa::Off));
+        assert_carries_the_whole_look(&app, camera, the_clocks_daylight(&app));
     }
 
     #[test]
-    fn f3_puts_the_look_on_and_takes_it_off() {
+    fn f3_keeps_the_look_and_changes_only_the_hour() {
         let scratch = Scratch::new("city-look-f3");
         let mut app = live_home_app(&scratch, add_headless_visibility);
-        app.update();
         let camera = the_home_camera(&mut app);
 
         for _ in 0..2 {
             tap(&mut app, KeyCode::F3);
-            app.update();
-            assert!(carries_the_look(&app, camera));
+            assert_carries_the_whole_look(&app, camera, 1.0);
 
             tap(&mut app, KeyCode::F3);
-            app.update();
-            let entity = app.world().entity(camera);
-            assert!(!entity.contains::<CityLook>());
-            assert!(!entity.contains::<GeneratedEnvironmentMapLight>());
-            assert!(!entity.contains::<DistanceFog>());
-            assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::default()));
+            assert_carries_the_whole_look(&app, camera, the_clocks_daylight(&app));
         }
     }
 
     #[test]
+    fn the_battle_camera_has_none_of_the_look_and_home_comes_back_with_it() {
+        let scratch = Scratch::new("city-look-f9");
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+
+        tap(&mut app, KeyCode::F9);
+        let world = app.world_mut();
+        let battle = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let entity = world.entity(battle);
+        assert!(!entity.contains::<CityLook>());
+        assert!(!entity.contains::<Bloom>());
+        assert!(!entity.contains::<ScreenSpaceAmbientOcclusion>());
+        assert!(!entity.contains::<Smaa>());
+        assert!(!entity.contains::<GeneratedEnvironmentMapLight>());
+        assert!(!entity.contains::<DistanceFog>());
+
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        app.update();
+        let home = the_home_camera(&mut app);
+        assert_carries_the_whole_look(&app, home, the_clocks_daylight(&app));
+    }
+
+    #[test]
     fn the_look_goes_on_only_the_home_camera() {
-        let mut app = look_app(HomeMode::RockCity);
+        let mut app = look_app();
         let other = app.world_mut().spawn(Camera3d::default()).id();
         let home = app
             .world_mut()
             .spawn((Camera3d::default(), PreviewLight::new(1.0, Color::BLACK)))
             .id();
+        app.update();
         app.update();
 
         assert!(carries_the_look(&app, home));

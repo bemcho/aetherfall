@@ -1,6 +1,7 @@
-//! The Table's daylight curve. In live Home play the Home clock drives the Home sun, the Home
-//! camera's sky and the Table glow with it; the Rock City preview, F3's too, keeps F4's fixed
-//! samples.
+//! The Table's daylight curve. In live Home play the Home clock drives the Home sun's strength,
+//! the Home camera's sky and [`TableLight`], which the Table glow, the sky light and the haze
+//! follow; the Rock City preview, F3's too, keeps F4's fixed samples. The hour never turns or
+//! tints the sun.
 //!
 //! Home spawns its own sun and camera and despawns them on exit, and the battle spawns its own,
 //! so leaving Home needs no restore and the global `ClearColor` is never written.
@@ -51,7 +52,8 @@ pub(super) fn daylight_look(tick_of_day: HomeTick, illuminance: f32, sky: Color)
     (illuminance * fraction, NIGHT_SKY.mix(&sky, fraction))
 }
 
-/// Live Home play: the clock owns the Home sun, the Home camera's sky and the Table glow.
+/// Live Home play: the clock owns the Home sun's strength, the Home camera's sky and the
+/// daylight.
 pub(crate) fn add_light(app: &mut App) {
     app.add_systems(
         Update,
@@ -100,8 +102,74 @@ fn dim_the_glow(game: Res<HomeGame>, mut table_light: ResMut<TableLight>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use af_home::testkit;
+    use bevy::light::GeneratedEnvironmentMapLight;
+
     use super::*;
+    use crate::{
+        home::{driver::HomeSpeed, live_home_app, tests::add_headless_visibility},
+        tests::Scratch,
+    };
+
+    /// Stands the Home clock, paused, at `tick` of a Month begun on day 1, and draws the frame.
+    pub(in crate::home) fn stand_the_clock_at(app: &mut App, tick: HomeTick) {
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        testkit::run_to_tick(&mut sim, tick);
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.sim = sim;
+        game.speed = HomeSpeed::Paused;
+        app.update();
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= expected * 1e-5,
+            "{actual} is not {expected}"
+        );
+    }
+
+    /// The sun, the sky light and the haze at full daylight times `share`. Returns the sun's place
+    /// and tint, which the hour must not move.
+    fn assert_the_daylight(app: &mut App, share: f32) -> (Transform, Color) {
+        let world = app.world_mut();
+        let sun = world
+            .query_filtered::<Entity, With<PreviewSun>>()
+            .single(world)
+            .unwrap();
+        let camera = world
+            .query_filtered::<Entity, With<PreviewLight>>()
+            .single(world)
+            .unwrap();
+        let light = world.get::<DirectionalLight>(sun).unwrap();
+        let sky_light = world.get::<GeneratedEnvironmentMapLight>(camera).unwrap();
+        let haze = world.get::<DistanceFog>(camera).unwrap().color.to_linear();
+        let full_haze = Color::srgb(0.58, 0.45, 0.38).to_linear();
+
+        assert_close(light.illuminance, 10_000.0 * share);
+        assert_close(sky_light.intensity, 1_200.0 * share);
+        assert_close(haze.red, full_haze.red * share);
+        assert_close(haze.green, full_haze.green * share);
+        assert_close(haze.blue, full_haze.blue * share);
+        (*world.get::<Transform>(sun).unwrap(), light.color)
+    }
+
+    #[test]
+    fn live_homes_sun_sky_light_and_fog_follow_the_clock_under_a_sun_that_stands_still() {
+        let scratch = Scratch::new("light-follows-the-clock");
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let noon = TICKS_PER_DAY / 2;
+        let dusk = DUSK_TICK + DUSK_FADE_TICKS / 2;
+        let night = DUSK_TICK + DUSK_FADE_TICKS;
+
+        stand_the_clock_at(&mut app, noon);
+        let sun = assert_the_daylight(&mut app, 1.0);
+        stand_the_clock_at(&mut app, dusk);
+        assert_eq!(assert_the_daylight(&mut app, 0.575), sun);
+        stand_the_clock_at(&mut app, night);
+        assert_eq!(assert_the_daylight(&mut app, 0.15), sun);
+    }
 
     #[test]
     fn the_daylight_rises_through_dawn_holds_and_falls_at_dusk() {
