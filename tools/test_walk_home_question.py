@@ -148,8 +148,8 @@ class WalkScript(unittest.TestCase):
         # The fan keeps a chip where the modals pushed it; L hides the names and forgets every spot
         # (widgets.rs forget_the_spot_of_a_label_off_the_scene), so the click meets the measured layout.
         closed = self.script.index("shot:library-closed-$n")
-        hidden = self.script.index("key:L:0.2 waitlog:City\\snames:\\sHidden$:15")
-        shown = self.script.index("key:L:0.2 waitlog:City\\snames:\\sShown$:15")
+        hidden = self.script.index("key:L:0.2 waitlog:City\\snames:\\sHidden\\$:15")
+        shown = self.script.index("key:L:0.2 waitlog:City\\snames:\\sShown\\$:15")
         marker = self.script.index("at:$world_library_marker")
         self.assertLess(closed, hidden)
         self.assertLess(hidden, shown)

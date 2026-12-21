@@ -1,17 +1,50 @@
-"""Read-only RC-09 audit. Geometry coverage does not establish native visibility."""
+"""Read-only RC-09 audits. Geometry coverage does not establish native visibility.
+
+  check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
+                                              against the archived building map in CROWNS
+  check_city_buildings.py canal CITY          the installed release (CANAL): static canal surfaces
+                                              closer to the flowing water than Z_FIGHT_M
+
+Both read only the folders they are given.
+"""
+import argparse
+from collections import defaultdict
 import csv
 from pathlib import Path
 import struct
+from typing import NamedTuple
 
 import numpy as np
 
 from check_city_full_release import TIERS, decode, read, require, vector
 
-CITY = Path("/home/bemcho/.local/share/aetherfall/city")
-CROWNS = Path("/home/bemcho/Projects/agentic/archive/Aetherfall/models/studies/rock-city/master-fit/crowns")
-PLACEMENT = "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
-REGISTER = "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68"
+
+class Release(NamedTuple):
+    placement: str
+    register: str
+    register_path: str
+    parts: int
+    flow: str = ""
+    flow_bytes: int = 0
+
+
+# The control the building map was reviewed on; the live game no longer reads it.
+CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
+                  "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
+                  "release-51e4bd78/parts.json", 190)
+# RC-09 v2, the installed release, with its one flow file outside the 191 parts.
+CANAL = Release("2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769",
+                "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c",
+                "release-2c4e6706/parts.json", 191,
+                "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58", 3_572_996)
+PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
+# Two surfaces closer than this flicker against each other at the 40 m canal view.
+Z_FIGHT_M = 0.02
+# How near a static surface the canal check reports, as evidence beside the verdict.
+NEAR_M = 0.5
+# A surface is a sheet when its normal stands within about 25 degrees of up or down.
+SHEET_NORMAL_Y = 0.9
 PILOTS = {"rc-26-west-terrace-corner", "rc-80-west-edge-lodge"}
 LANDMARKS = {"weigh-house", "north-works", "south-works"}
 
@@ -140,11 +173,11 @@ def reconcile(part, registered, row, tier):
     return path
 
 
-def audit(city=CITY, crowns=CROWNS):
-    placement = decode(read(city / "threshold/placement.json", PLACEMENT))
-    register = decode(read(city / "release-51e4bd78/parts.json", REGISTER))
-    parts = indexed(placement["parts"], 190)
-    registered = indexed(register["parts"], 190)
+def audit(city, crowns):
+    placement = decode(read(city / "threshold/placement.json", CONTROL.placement))
+    register = decode(read(city / CONTROL.register_path, CONTROL.register))
+    parts = indexed(placement["parts"], CONTROL.parts)
+    registered = indexed(register["parts"], CONTROL.parts)
     require(parts.keys() == registered.keys() and register["core"]["threshold/placement.json"] == PLACEMENT
             and placement["axes"] == ["east", "up", "south"] and placement["units"] == "metres",
             "placement/register mismatch")
@@ -165,10 +198,154 @@ def audit(city=CITY, crowns=CROWNS):
                 primitives += part[tier]["primitives"]
                 if delta > 1e-5 or valid != count:
                     print(f"{tier} {name}: bounds delta {delta:.8f} m, degenerate {count-valid}")
-        print(f"{tier}: 190 hashes, {city_total} city triangles, 76 buildings, {primitives} opaque "
+        print(f"{tier}: {CONTROL.parts} hashes, {city_total} city triangles, 76 buildings, {primitives} opaque "
               f"primitives, {visible}/{total} nondegenerate indexed triangles")
     print("Offline only: 54 profiles, 2 pilots, 17 retained local, 3 landmarks. Native visibility unverified.")
 
 
+def sheets(triangles):
+    """The triangles of `triangles` (N x 3 x 3, east/up/south) that lie within about 25 degrees
+    of level; walls and falls are not sheets."""
+    triangles = np.asarray(triangles, float).reshape(-1, 3, 3)
+    a, b, c = triangles.transpose(1, 0, 2)
+    normal = np.cross(b - a, c - a)
+    length = np.linalg.norm(normal, axis=1)
+    level = (length > 0) & (np.abs(normal[:, 1]) >= SHEET_NORMAL_Y * np.where(length > 0, length, 1))
+    return triangles[level]
+
+
+def samples(triangles):
+    """The corners and middles of `triangles`, the points where two surfaces are compared."""
+    return np.concatenate([triangles.reshape(-1, 3), triangles.mean(axis=1)])
+
+
+class SheetIndex:
+    """Level triangles bucketed by 1 m cells of their east/south box, for height look-ups."""
+
+    def __init__(self, triangles):
+        self.triangles = triangles
+        self.cells = defaultdict(list)
+        for index, triangle in enumerate(triangles):
+            (e0, s0), (e1, s1) = np.floor(triangle[:, [0, 2]].min(0)), np.floor(triangle[:, [0, 2]].max(0))
+            for east in range(int(e0), int(e1) + 1):
+                for south in range(int(s0), int(s1) + 1):
+                    self.cells[east, south].append(index)
+
+    def heights(self, point):
+        """The height of every triangle whose inside (not its edge) holds `point` across."""
+        found = []
+        for index in self.cells.get((int(np.floor(point[0])), int(np.floor(point[2]))), ()):
+            height = height_inside(self.triangles[index], point)
+            if height is not None:
+                found.append(height)
+        return found
+
+
+def height_inside(triangle, point, edge=1e-6):
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = triangle
+    px, pz = point[0], point[2]
+    area = (bx - ax) * (cz - az) - (cx - ax) * (bz - az)
+    if area == 0:
+        return None
+    u = ((bx - px) * (cz - pz) - (cx - px) * (bz - pz)) / area
+    v = ((cx - px) * (az - pz) - (ax - px) * (cz - pz)) / area
+    w = 1 - u - v
+    if min(u, v, w) <= edge:
+        return None
+    return u * ay + v * by + w * cy
+
+
+def flow_overlaps(flow, static, tolerance=Z_FIGHT_M):
+    """Static parts with a level surface closer than `tolerance` to a level stretch of the flowing
+    water, as (part, smallest gap in metres, sample points under the tolerance), nearest first.
+    The sample points are the corners and middles of either surface's triangles that lie inside
+    the other's triangles across."""
+    water = sheets(flow)
+    if not len(water):
+        return []
+    water_index = SheetIndex(water)
+    water_points = samples(water)
+    found = []
+    for part, triangles in static.items():
+        level = sheets(triangles)
+        if not len(level):
+            continue
+        part_index = SheetIndex(level)
+        gaps = [abs(height - point[1]) for point in water_points for height in part_index.heights(point)]
+        gaps += [abs(height - point[1]) for point in samples(level) for height in water_index.heights(point)]
+        close = [gap for gap in gaps if gap < tolerance]
+        if close:
+            found.append((part, min(close), len(close)))
+    return sorted(found, key=lambda row: row[1])
+
+
+def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
+    """Every triangle of every mesh node of a GLB whose nodes carry no transform, moved by
+    `translation` (east, up, south) in metres."""
+    magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
+    require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), "GLB header")
+    end = 20 + length
+    doc = decode(raw[20:end])
+    size, kind = struct.unpack_from("<I4s", raw, end)
+    data = memoryview(raw)[end + 8:end + 8 + size]
+    require(kind == b"BIN\0", "GLB buffer")
+    result = []
+    for node in doc["nodes"]:
+        require(set(node) <= {"mesh", "name"}, "unexpected node transform")
+        if "mesh" not in node:
+            continue
+        for primitive in item(doc["meshes"], node["mesh"])["primitives"]:
+            require(primitive.get("mode", 4) == 4, "non-triangle mode")
+            positions = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
+            indices = accessor(doc, data, primitive["indices"], False).reshape(-1)
+            require(indices.max() < len(positions), "invalid index")
+            result.append(positions[indices].reshape(-1, 3, 3) + np.asarray(translation, float))
+    return np.concatenate(result) if result else np.zeros((0, 3, 3))
+
+
+def canal(city):
+    """The static parts whose box meets the flowing water's, checked against its level stretches."""
+    placement = decode(read(city / "threshold/placement.json", CANAL.placement))
+    register = decode(read(city / CANAL.register_path, CANAL.register))
+    parts = indexed(placement["parts"], CANAL.parts)
+    require(parts.keys() == indexed(register["parts"], CANAL.parts).keys(), "placement/register mismatch")
+    require(all(p["detail"]["file"] != "../water/flow.glb" for p in parts.values()), "flow among the parts")
+    flow = glb_triangles(read(city / "water/flow.glb", CANAL.flow, CANAL.flow_bytes))
+    low, high = flow.reshape(-1, 3).min(0), flow.reshape(-1, 3).max(0)
+    static = {}
+    for name, part in parts.items():
+        box = part["bounds"]
+        if all(box["min"][i] <= high[i] and low[i] <= box["max"][i] for i in (0, 2)):
+            detail = part["detail"]
+            raw = read((city / "threshold" / detail["file"]).resolve(), detail["sha256"], detail["bytes"])
+            static[name] = glb_triangles(raw, part["translation"])
+    near = flow_overlaps(flow, static, NEAR_M)
+    found = [row for row in near if row[1] < Z_FIGHT_M]
+    print(f"canal: {len(sheets(flow))} level water triangles of {len(flow)}, {len(static)} static parts "
+          f"meet the water's box: {', '.join(sorted(static))}")
+    for part, gap, points in near[:5]:
+        print(f"canal: {part} comes {gap * 1000:.1f} mm from the water ({points} sample points within "
+              f"{NEAR_M * 1000:.0f} mm)")
+    require(not found, f"static surfaces within {Z_FIGHT_M * 1000:.0f} mm of the flowing water: "
+            + ", ".join(part for part, _, _ in found))
+    print(f"canal: no static level surface within {Z_FIGHT_M * 1000:.0f} mm of the flowing water. "
+          "Offline only: the 40 m canal pictures of walk 59 show the rendered result.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    control = commands.add_parser("audit", help="the 51e4bd78 control's buildings")
+    control.add_argument("city", type=Path)
+    control.add_argument("crowns", type=Path)
+    installed = commands.add_parser("canal", help="static canal against the flowing water")
+    installed.add_argument("city", type=Path)
+    arguments = parser.parse_args()
+    if arguments.command == "audit":
+        audit(arguments.city, arguments.crowns)
+    else:
+        canal(arguments.city)
+
+
 if __name__ == "__main__":
-    audit()
+    main()

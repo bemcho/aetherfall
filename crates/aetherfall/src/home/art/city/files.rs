@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 
 /// The folder of the new city, when the player's data folder is not where it stands.
 pub(super) const FOLDER_VARIABLE: &str = "AETHERFALL_CITY_DIR";
-/// The city's folder in the player's data folder.
-const FOLDER_IN_DATA: &str = "city";
+/// The installed release's own city folder in the player's data folder.
+const FOLDER_IN_DATA: &str = INSTALLED.folder_in_data;
 /// Where each part stands and the box it fills, `(east, up, south)` in metres from the city root.
 const PLACEMENT: &str = "threshold/placement.json";
 /// The folder the placement's file names are relative to.
@@ -88,6 +88,15 @@ pub(super) enum CityProblem {
     PartsDiffer {
         id: String,
     },
+    /// A paired part names the flowing water, which stands once, outside the parts.
+    FlowInParts {
+        id: String,
+    },
+    /// A pipeline of the flowing water's shader cannot be built, or Bevy kept retrying it.
+    FlowShader {
+        shader: String,
+        reason: String,
+    },
     ChangedFile {
         path: String,
         what: &'static str,
@@ -136,6 +145,16 @@ impl fmt::Display for CityProblem {
                 "part {id} is not the same in {PLACEMENT} and {}",
                 INSTALLED.art.register
             ),
+            Self::FlowInParts { id } => write!(
+                formatter,
+                "part {id} names {FLOW_FILE}, which the release keeps outside its parts"
+            ),
+            Self::FlowShader { shader, reason } => {
+                write!(
+                    formatter,
+                    "the flowing water's shader {shader} failed: {reason}"
+                )
+            }
             Self::ChangedFile { path, what } => {
                 write!(formatter, "the city file {path} has a changed {what}")
             }
@@ -150,8 +169,8 @@ impl fmt::Display for CityProblem {
     }
 }
 
-/// Where the game looks for the city: the variable if it is set, else `aetherfall/city` in the
-/// player's data folder. A folder that is not there is the first problem of the check, not of this.
+/// Where the game looks for the city: the variable if it is set, else the installed release's
+/// own folder (`aetherfall/release-2c4e6706/city`) in the player's data folder. A folder that is not there is the first problem of the check, not of this.
 pub(super) fn city_folder(
     variable: Option<OsString>,
     data_folder: Option<PathBuf>,
@@ -238,8 +257,12 @@ fn check_parts(
         if placed.detail.file != entry.file {
             return Err(differ());
         }
+        let path = path_in_folder(&entry.file)?;
+        if path == FLOW_FILE {
+            return Err(CityProblem::FlowInParts { id: placed.id });
+        }
         parts.push(CityPart {
-            path: path_in_folder(&entry.file)?,
+            path,
             translation: Vec3::from(placed.translation),
             bounds: placed.bounds,
             id: placed.id,

@@ -956,7 +956,10 @@ fn the_installed_release_is_rc09_v2_in_its_own_folder_with_one_flow_pin() {
         INSTALLED.heights_pin,
         "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1"
     );
-    let water = INSTALLED.art.water.expect("the RC-09 v2 city declares its flowing water");
+    let water = INSTALLED
+        .art
+        .water
+        .expect("the RC-09 v2 city declares its flowing water");
     assert_eq!(
         (water.bytes, water.sha256),
         (
@@ -1316,7 +1319,10 @@ fn a_flow_shader_that_fails_after_the_city_shows_still_fails_the_city() {
     let scratch = Scratch::new("city-flow-shader-late");
     let mut app = bound_water(&scratch);
     run(&mut app, 8);
-    assert!(city(&app).shows(), "bound water and quiet shaders show the city");
+    assert!(
+        city(&app).shows(),
+        "bound water and quiet shaders show the city"
+    );
     // A new view (the Night look, a resize) specialises a new pipeline of the same shader.
     report_flow_shader(
         &mut app,

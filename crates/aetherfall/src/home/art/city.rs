@@ -29,7 +29,9 @@ use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
 use self::files::{Bounds, CityPart, CityProblem};
 pub(in crate::home) use self::hide::LiveLabel;
-use super::water::{FlowProgress, FlowReadings};
+// For the agent playtest's walk systems in `home::input`, outside `art`.
+pub(in crate::home) use super::water::toggle_water_for_timing;
+use super::water::{FlowProgress, FlowReadings, SHADER_PATH as FLOW_SHADER};
 use crate::{
     AppState,
     args::Flags,
@@ -43,6 +45,9 @@ use crate::{
 
 /// Art and layout may live in separate folders, but must match one release.
 pub(in crate::home) struct CityRelease<'a> {
+    /// The release's own folder under the player's data folder. Each release keeps its own, so
+    /// a new one never overwrites, reads or falls back to an older city.
+    pub(in crate::home) folder_in_data: &'a str,
     art: ArtPins<'a>,
     pub(in crate::home) table_pin: &'a str,
     pub(in crate::home) heights_pin: &'a str,
@@ -52,7 +57,7 @@ struct ArtPins<'a> {
     register: &'static str,
     placement_pin: &'a str,
     register_pin: &'a str,
-    /// The flowing water, for a release that has one. The 51e4bd78 city has none.
+    /// The flowing water, for a release that has one. The 51e4bd78 control has none.
     water: Option<WaterPin<'a>>,
 }
 
@@ -63,15 +68,20 @@ struct WaterPin<'a> {
     sha256: &'a str,
 }
 
+/// RC-09 v2, release 2c4e6706: 191 parts, the measured west arcade and the flowing water.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
+    folder_in_data: "release-2c4e6706/city",
     art: ArtPins {
-        register: "release-51e4bd78/parts.json",
-        placement_pin: "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
-        register_pin: "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
-        water: None,
+        register: "release-2c4e6706/parts.json",
+        placement_pin: "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769",
+        register_pin: "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c",
+        water: Some(WaterPin {
+            bytes: 3_572_996,
+            sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
+        }),
     },
-    table_pin: "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
-    heights_pin: "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+    table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
+    heights_pin: "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 };
 
 /// The release the game checks and shows.
@@ -82,6 +92,9 @@ const SOURCE: &str = "city";
 const SHOWN_LINE: &str = "New Rock City shown";
 /// Maximum combined check, streaming and warm-up time. Cold starts still need measurement.
 const WAIT_LIMIT_S: f32 = 60.0;
+/// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
+/// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
+const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
 
 /// Where the game looks for the city, settled once before the plugins are built.
 #[derive(Resource, Clone)]
@@ -218,6 +231,9 @@ pub(crate) struct NewCity {
     parts: Vec<Part>,
     /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
     waited_s: f32,
+    /// Seconds the flow shader has been retried without a break, which
+    /// `FLOW_SHADER_RETRY_LIMIT_S` ends.
+    shader_retry_s: f32,
 }
 
 /// What one frame learned of the streaming.
@@ -232,11 +248,25 @@ struct Progress {
     delta_s: f32,
 }
 
+/// The made-up city of `files::fixtures`: its register, no pins and no water.
+#[cfg(test)]
+const FIXTURE_ART: ArtPins<'static> = ArtPins {
+    register: INSTALLED.art.register,
+    placement_pin: "",
+    register_pin: "",
+    water: None,
+};
+
 #[cfg(test)]
 impl NewCity {
+    /// The made-up city in `folder`, which streams without asking for water.
+    fn fixture(folder: Result<PathBuf, CityProblem>) -> Self {
+        Self::new(folder).with_release(&FIXTURE_ART)
+    }
+
     /// For the loading cover's tests in `scene`: a city the Rock City view waits for.
     pub(crate) fn awaiting() -> Self {
-        Self::new(Err(CityProblem::NoDataFolder))
+        Self::fixture(Err(CityProblem::NoDataFolder))
     }
 
     /// For the same tests: a city that shows, so that nothing is awaited.
@@ -263,6 +293,7 @@ impl NewCity {
             reported_totals: None,
             parts: Vec::new(),
             waited_s: 0.0,
+            shader_retry_s: 0.0,
         }
     }
 
@@ -371,12 +402,8 @@ impl NewCity {
     }
 
     fn advance(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
-        if let FlowProgress::Failed(reason) = &progress.flow {
+        if let Some(problem) = self.flow_problem(&progress.flow, progress.delta_s) {
             // Like a missing part: the city fails at once instead of waiting out its limit.
-            let problem = CityProblem::Unreadable {
-                file: files::FLOW_FILE.to_owned(),
-                reason: reason.clone(),
-            };
             self.fail(&problem, writer);
             return;
         }
@@ -395,6 +422,30 @@ impl NewCity {
                 self.finish_streaming(progress, writer);
             }
             _ => {}
+        }
+    }
+
+    /// A flow that cannot load, a flow shader that cannot be built, or one Bevy has retried for
+    /// longer than `FLOW_SHADER_RETRY_LIMIT_S`. Each retry is timed from its own start.
+    fn flow_problem(&mut self, flow: &FlowProgress, delta_s: f32) -> Option<CityProblem> {
+        let shader_failed = |reason: &String| CityProblem::FlowShader {
+            shader: FLOW_SHADER.to_owned(),
+            reason: reason.clone(),
+        };
+        if !matches!(flow, FlowProgress::ShaderRetrying(_)) {
+            self.shader_retry_s = 0.0;
+        }
+        match flow {
+            FlowProgress::Failed(reason) => Some(CityProblem::Unreadable {
+                file: files::FLOW_FILE.to_owned(),
+                reason: reason.clone(),
+            }),
+            FlowProgress::ShaderFailed(reason) => Some(shader_failed(reason)),
+            FlowProgress::ShaderRetrying(reason) => {
+                self.shader_retry_s += delta_s;
+                (self.shader_retry_s >= FLOW_SHADER_RETRY_LIMIT_S).then(|| shader_failed(reason))
+            }
+            FlowProgress::NoWater | FlowProgress::Loading | FlowProgress::Bound => None,
         }
     }
 

@@ -3,22 +3,33 @@
 //! The release's two sheets hang from the city root at zero translation and wear one
 //! `FlowMaterial`. Its shader moves the surface along the arrival time `1 - V` the export bakes
 //! into the sheets, so the flow follows the canal and the falls without any per-frame mesh work,
-//! and lights it on Bevy's PBR path. The installed 51e4bd78 city declares no water: nothing here
-//! loads or spawns for it, and its static canal part stays as it is. The sheets take no collision
-//! and no picking. A city with water is not shown before its sheets wear the flow material
-//! (`FlowReadings`), and a flow that cannot load fails the city.
+//! and lights it on Bevy's PBR path. A release without water (the 51e4bd78 control) loads and
+//! spawns nothing here. The sheets take no collision and no picking. A city with water is not
+//! shown before its sheets wear the flow material (`FlowReadings`), a flow that cannot load fails
+//! the city, and so does a flow shader whose pipeline cannot be built (`FlowShaderWatch`), before
+//! the city shows or after.
 //!
 //! The values come from the release's `water/water.json` contract.
 
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use bevy::{
-    asset::{AssetApp, LoadState, RecursiveDependencyLoadState},
+    asset::{AssetApp, AssetPath, LoadState, RecursiveDependencyLoadState},
+    diagnostic::FrameCount,
     ecs::system::SystemParam,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
-    shader::ShaderRef,
+    render::{
+        Render, RenderApp, RenderSystems,
+        render_resource::{
+            AsBindGroup, CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderType,
+        },
+    },
+    shader::{Shader, ShaderCacheError, ShaderRef},
     world_serialization::WorldAsset,
 };
 use gt_settings::{ReduceMotion, settings_closed};
@@ -26,7 +37,10 @@ use gt_settings::{ReduceMotion, settings_closed};
 use super::city::{CityRoot, NewCity};
 use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 
-const SHADER_PATH: &str = "shaders/city_flow.wesl";
+pub(super) const SHADER_PATH: &str = "shaders/city_flow.wesl";
+/// With `--agent-playtest`, hides and shows the flowing water so a walk can time the frames
+/// with and without it from the same camera.
+pub(in crate::home) const WATER_TIMING_KEY: KeyCode = KeyCode::Numpad0;
 
 /// `phase_s = (1 - V) - elapsed_seconds * speed_factor`: the contract's speed factors.
 const MAIN_SPEED: f32 = 1.0;
@@ -104,7 +118,7 @@ pub(super) struct CityFlow {
 
 /// The flowing water's scene root, a child of the city root.
 #[derive(Component)]
-pub(super) struct FlowWater;
+pub(in crate::home) struct FlowWater;
 
 /// How far the water of a release that declares it has come, for the city's warm-up.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +131,11 @@ pub(super) enum FlowProgress {
     Bound,
     /// The scene cannot load, for this reason.
     Failed(String),
+    /// Bevy queues a pipeline of the flow shader again each frame, for this reason: an import or
+    /// the shader itself has not arrived yet. The city times it out (`FLOW_SHADER_RETRY_LIMIT_S`).
+    ShaderRetrying(String),
+    /// A pipeline of the flow shader cannot be built, for this reason.
+    ShaderFailed(String),
 }
 
 impl FlowProgress {
@@ -135,11 +154,22 @@ pub(super) struct FlowReadings<'w, 's> {
     roots: Query<'w, 's, Entity, With<FlowWater>>,
     children: Query<'w, 's, &'static Children>,
     sheets: Query<'w, 's, Has<MeshMaterial3d<FlowMaterial>>, With<Mesh3d>>,
+    shader: Option<Res<'w, FlowShaderWatch>>,
 }
 
 impl FlowReadings<'_, '_> {
-    /// The water of a release that declares it. Until it is requested, it is still loading.
+    /// The water of a release that declares it. Until it is requested, it is still loading. What
+    /// the render world says of the flow shader comes first: it holds whatever the scene does.
     pub(super) fn progress(&self) -> FlowProgress {
+        let report = self.shader.as_ref().map(|watch| watch.report());
+        match report.unwrap_or_default() {
+            FlowShaderReport::Failed(reason) => FlowProgress::ShaderFailed(reason),
+            FlowShaderReport::Retrying(reason) => FlowProgress::ShaderRetrying(reason),
+            FlowShaderReport::Clear => self.scene_progress(),
+        }
+    }
+
+    fn scene_progress(&self) -> FlowProgress {
         let Some(flow) = &self.flow else {
             return FlowProgress::Loading;
         };
@@ -174,6 +204,142 @@ impl FlowReadings<'_, '_> {
     }
 }
 
+/// What the render world saw of the flow shader's pipelines in its last frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::home) enum FlowShaderReport {
+    #[default]
+    Clear,
+    /// Bevy queues a pipeline again each frame because an import or the shader is not there yet.
+    Retrying(String),
+    /// A pipeline of the shader cannot be built: the shader does not process or does not compile.
+    Failed(String),
+}
+
+/// One report shared by the main and the render world: the render world publishes it after its
+/// pipeline queue ran, the city reads it.
+#[derive(Resource, Clone, Default)]
+pub(in crate::home) struct FlowShaderWatch(Arc<Mutex<FlowShaderReport>>);
+
+impl FlowShaderWatch {
+    pub(in crate::home) fn publish(&self, report: FlowShaderReport) {
+        *self.lock() = report;
+    }
+
+    pub(in crate::home) fn report(&self) -> FlowShaderReport {
+        self.lock().clone()
+    }
+
+    /// A panic while the report was written leaves a whole report behind, so it stays readable.
+    fn lock(&self) -> MutexGuard<'_, FlowShaderReport> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The flow pipelines Bevy is retrying, by pipeline id, with the reason of each. Bevy turns a
+/// retryable error back into `Queued` the next frame, so a pipeline stays unresolved until it is
+/// built or gone.
+#[derive(Default)]
+struct UnresolvedFlow {
+    retrying: BTreeMap<usize, String>,
+}
+
+impl UnresolvedFlow {
+    fn report<'a>(
+        &mut self,
+        pipelines: impl IntoIterator<Item = (usize, &'a CachedPipelineState)>,
+    ) -> FlowShaderReport {
+        let mut failed = None;
+        let mut present = Vec::new();
+        for (id, state) in pipelines {
+            present.push(id);
+            match state {
+                CachedPipelineState::Err(error) => match shader_error(error) {
+                    FlowShaderReport::Retrying(reason) => {
+                        self.retrying.insert(id, reason);
+                    }
+                    report => {
+                        failed.get_or_insert(report);
+                    }
+                },
+                CachedPipelineState::Ok(_) => {
+                    self.retrying.remove(&id);
+                }
+                CachedPipelineState::Queued | CachedPipelineState::Creating(_) => {}
+            }
+        }
+        self.retrying.retain(|id, _| present.contains(id));
+        match (failed, self.retrying.values().next()) {
+            (Some(failed), _) => failed,
+            (None, Some(reason)) => FlowShaderReport::Retrying(reason.clone()),
+            (None, None) => FlowShaderReport::Clear,
+        }
+    }
+}
+
+/// Bevy retries a pipeline whose shader or import has not loaded (pipeline_cache.rs); any other
+/// error is final.
+fn shader_error(error: &ShaderCacheError) -> FlowShaderReport {
+    match error {
+        ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable => {
+            FlowShaderReport::Retrying(error.to_string())
+        }
+        ShaderCacheError::ProcessShaderError(reason)
+        | ShaderCacheError::CreateShaderModule(reason) => FlowShaderReport::Failed(reason.clone()),
+    }
+}
+
+/// The flow material's fragment shader, loaded from the default assets folder.
+fn is_flow_shader(path: Option<&AssetPath>) -> bool {
+    path.is_some_and(|path| *path == AssetPath::from(SHADER_PATH))
+}
+
+fn fragment_shader(descriptor: &PipelineDescriptor) -> Option<&Handle<Shader>> {
+    let fragment = match descriptor {
+        PipelineDescriptor::RenderPipelineDescriptor(pipeline) => pipeline.fragment.as_ref(),
+        PipelineDescriptor::MeshPipelineDescriptor(pipeline) => pipeline.fragment.as_ref(),
+        PipelineDescriptor::ComputePipelineDescriptor(_) => None,
+    };
+    fragment.map(|fragment| &fragment.shader)
+}
+
+/// Runs in the render world after its pipeline queue, over every pipeline of the flow shader.
+fn watch_flow_shader(
+    cache: Res<PipelineCache>,
+    watch: Res<FlowShaderWatch>,
+    mut unresolved: Local<UnresolvedFlow>,
+) {
+    let flow = cache
+        .pipelines()
+        .enumerate()
+        .filter(|(_, pipeline)| {
+            fragment_shader(&pipeline.descriptor)
+                .is_some_and(|shader| is_flow_shader(shader.path()))
+        })
+        .map(|(id, pipeline)| (id, &pipeline.state));
+    watch.publish(unresolved.report(flow));
+}
+
+/// Hides or shows the flowing water and logs the frame, for the walk's matched GPU windows.
+pub(in crate::home) fn toggle_water_for_timing(
+    keys: Res<ButtonInput<KeyCode>>,
+    frame: Res<FrameCount>,
+    mut water: Query<&mut Visibility, With<FlowWater>>,
+) {
+    if !keys.just_pressed(WATER_TIMING_KEY) {
+        return;
+    }
+    for mut visibility in &mut water {
+        let state = if *visibility == Visibility::Hidden {
+            *visibility = Visibility::Inherited;
+            "Shown"
+        } else {
+            *visibility = Visibility::Hidden;
+            "Hidden"
+        };
+        info!("City water: {state} at frame {}", frame.0);
+    }
+}
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_flow(app: &mut App) {
         if app.is_plugin_added::<PbrPlugin>() {
@@ -181,6 +347,16 @@ impl AetherfallPlugin {
         } else {
             app.init_asset::<FlowMaterial>();
         }
+        let watch = FlowShaderWatch::default();
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.insert_resource(watch.clone()).add_systems(
+                Render,
+                watch_flow_shader
+                    .in_set(RenderSystems::Cleanup)
+                    .run_if(resource_exists::<PipelineCache>),
+            );
+        }
+        app.insert_resource(watch);
         app.add_systems(
             Update,
             (
@@ -292,6 +468,7 @@ fn spawn_flow(
             FlowWater,
             WorldAssetRoot(flow.scene.clone()),
             Transform::IDENTITY,
+            Visibility::Inherited,
         ));
     }
 }
@@ -357,12 +534,9 @@ mod tests {
 
     use bevy::{
         app::SubApp,
-        asset::AssetPath,
         ecs::system::RunSystemOnce,
         picking::Pickable,
         reflect::{TypeInfo, Typed},
-        render::{RenderApp, render_resource::CachedPipelineState},
-        shader::ShaderCacheError,
     };
     use serde_json::Value;
 
@@ -499,7 +673,10 @@ mod tests {
         // pipeline_cache.rs turns the error back into Queued and tries again next frame.
         assert_eq!(unresolved.report([(3, &queued)]), retrying);
         assert_eq!(unresolved.report([(3, &waiting)]), retrying);
-        assert_eq!(UnresolvedFlow::default().report([(3, &queued)]), FlowShaderReport::Clear);
+        assert_eq!(
+            UnresolvedFlow::default().report([(3, &queued)]),
+            FlowShaderReport::Clear
+        );
         assert_eq!(
             UnresolvedFlow::default().report(std::iter::empty()),
             FlowShaderReport::Clear,
@@ -533,7 +710,10 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Update, toggle_water_for_timing);
-        let water = app.world_mut().spawn((FlowWater, Visibility::Inherited)).id();
+        let water = app
+            .world_mut()
+            .spawn((FlowWater, Visibility::Inherited))
+            .id();
         let mut press = |app: &mut App| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.release(WATER_TIMING_KEY);

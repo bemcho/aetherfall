@@ -137,9 +137,11 @@ class BuildingWalk(unittest.TestCase):
 
     def test_canal_preset_and_water_timing_key(self):
         source = (TOOLS.parent / "crates/aetherfall/src/home/input.rs").read_text()
-        canal = re.sub(r"\s+", "", source.split("const CANAL_STOP", 1)[1].split(";", 1)[0])
+        canal = re.sub(r"\s+", "", source.split("const CANAL_STOP", 1)[1].split("=", 1)[1].split(";", 1)[0])
         self.assertIn('(KeyCode::Numpad5,"canal",[185.,165.],[0.,30.])', canal)
-        self.assertIn('format!("canal yaw={yaw} pitch={pitch}")', source)
+        inspect = source.split("fn inspect_city_canal(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("CANAL_STOP", inspect)
+        self.assertIn('format!("{id} yaw={yaw} pitch={pitch}")', inspect)
         water = (TOOLS.parent / "crates/aetherfall/src/home/art/water.rs").read_text()
         self.assertIn("const WATER_TIMING_KEY: KeyCode = KeyCode::Numpad0;", water)
         self.assertIn('info!("City water: {state} at frame {}", frame.0)', water)

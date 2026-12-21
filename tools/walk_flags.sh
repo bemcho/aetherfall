@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Keep city inputs independent of the walk's scratch XDG roots and the caller's
 # game settings. Offline walkers can substitute either fixture directory.
-export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}"
-export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}"
+# The installed release's own folder in the player's data, as city.rs INSTALLED.folder_in_data
+# names it; never the retired city folder of release 51e4bd78.
+walk_installed_city="$HOME/.local/share/aetherfall/release-2c4e6706/city"
+export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
+export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 
 # Keep pictures stable across frame rates, pointer positions and capture times.
 # Skip the splash hold and mute audio during unattended runs.

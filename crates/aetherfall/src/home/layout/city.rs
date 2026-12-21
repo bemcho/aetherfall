@@ -11,11 +11,11 @@ use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
 
 /// Keep the I/O kind for the recovery screen and walker. The art check separately
-/// pins the placement and register on the exact bytes it parses.
+/// pins the placement and register on the exact bytes it parses. Only the installed
+/// release's pair is read; the paired parser then holds it to that release's floor.
 pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
     let (table, heights) = INSTALLED.read_layout(layout)?;
-    let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
-    parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+    paired::parse_paired_city(&table, &heights).map_err(|error| io::Error::other(error.to_string()))
 }
 
 impl CityRelease<'_> {
@@ -69,8 +69,8 @@ struct FloorProfile {
     stair_foot_cm: i16,
 }
 
-/// The floor of the installed release 51e4bd78, the only one the live loader reads.
-const INSTALLED_FLOOR: FloorProfile = FloorProfile {
+/// The floor of release 51e4bd78, the offline control. The live loader never reads it.
+const CONTROL_FLOOR: FloorProfile = FloorProfile {
     street_cells: 171_795,
     stair_top_cm: 894,
     stair_foot_cm: 47,
@@ -91,10 +91,10 @@ struct City {
     roofs: Vec<Roof>,
 }
 
-/// Read the private layout and the matching headerless, little-endian centimetre grid
-/// of the installed release. Only its own floor passes.
+/// Read the 51e4bd78 control's layout and its headerless, little-endian centimetre grid,
+/// for the offline tests measured on that city. Only the control's floor passes.
 pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, TableLayoutError> {
-    parse_city_floor(text, heights, &INSTALLED_FLOOR)
+    parse_city_floor(text, heights, &CONTROL_FLOOR)
 }
 
 /// Check street coverage before StreetGrid fills every hole with a neighbour's height.
@@ -124,20 +124,12 @@ fn parse_city_floor(
 }
 
 /// Tables and heights of the known releases, read together by their pinned digests.
-/// The live loader does not use it: it keeps reading the installed release alone.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private release proof and the later release switch call it"
-    )
-)]
+/// The control's pins are its own: they do not follow `INSTALLED`.
 pub(super) mod paired {
     use super::{
-        FloorProfile, INSTALLED_FLOOR, TableLayout, TableLayoutError, parse_city_floor, sha256_hex,
+        CONTROL_FLOOR, FloorProfile, TableLayout, TableLayoutError, parse_city_floor, sha256_hex,
         table_error,
     };
-    use crate::home::art::city::INSTALLED;
 
     /// The floor of release 2c4e6706, the RC-09 refit.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
@@ -153,10 +145,11 @@ pub(super) mod paired {
         pub(super) floor: &'a FloorProfile,
     }
 
-    pub(super) const INSTALLED_PINS: ReleasePins<'static> = ReleasePins {
-        table_pin: INSTALLED.table_pin,
-        heights_pin: INSTALLED.heights_pin,
-        floor: &INSTALLED_FLOOR,
+    /// Release 51e4bd78, the offline control.
+    pub(super) const CONTROL_PINS: ReleasePins<'static> = ReleasePins {
+        table_pin: "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
+        heights_pin: "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+        floor: &CONTROL_FLOOR,
     };
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
@@ -165,7 +158,7 @@ pub(super) mod paired {
         floor: &RC09_FLOOR,
     };
 
-    const KNOWN_RELEASES: [ReleasePins<'static>; 2] = [INSTALLED_PINS, RC09_PINS];
+    const KNOWN_RELEASES: [ReleasePins<'static>; 2] = [CONTROL_PINS, RC09_PINS];
 
     /// Read a table and heights that are the pinned bytes of one known release.
     /// Mixed, corrupt, truncated and unknown files are refused before any is parsed.
@@ -896,10 +889,7 @@ mod release_tests {
 
     #[test]
     fn a_floor_takes_exactly_its_own_street_count() {
-        for (floor, other) in [
-            (&CONTROL_FLOOR, &RC09_FLOOR),
-            (&RC09_FLOOR, &CONTROL_FLOOR),
-        ] {
+        for (floor, other) in [(&CONTROL_FLOOR, &RC09_FLOOR), (&RC09_FLOOR, &CONTROL_FLOOR)] {
             let ends = stair_ends(floor.stair_top_cm, floor.stair_foot_cm);
             floor_grid(floor).check_street_cells(floor).unwrap();
             for measured in [floor.street_cells - 1, floor.street_cells + 1] {
@@ -918,10 +908,7 @@ mod release_tests {
 
     #[test]
     fn a_floor_takes_exactly_its_own_stair_ends() {
-        for (floor, other) in [
-            (&CONTROL_FLOOR, &RC09_FLOOR),
-            (&RC09_FLOOR, &CONTROL_FLOOR),
-        ] {
+        for (floor, other) in [(&CONTROL_FLOOR, &RC09_FLOOR), (&RC09_FLOOR, &CONTROL_FLOOR)] {
             let raw = floor_grid(floor);
             raw.check_stair_elevations(floor).unwrap();
             let (field, _) = field_and_message(raw.check_stair_elevations(other).unwrap_err());
@@ -955,10 +942,7 @@ mod release_tests {
 
     #[test]
     fn a_grid_that_mixes_one_floors_count_with_the_others_stair_is_refused_by_both() {
-        for (counted, staired) in [
-            (&RC09_FLOOR, &CONTROL_FLOOR),
-            (&CONTROL_FLOOR, &RC09_FLOOR),
-        ] {
+        for (counted, staired) in [(&RC09_FLOOR, &CONTROL_FLOOR), (&CONTROL_FLOOR, &RC09_FLOOR)] {
             let ends = stair_ends(staired.stair_top_cm, staired.stair_foot_cm);
             let raw = RawStreets::decode(&grid_bytes(&ends, counted.street_cells)).unwrap();
             raw.check_street_cells(counted).unwrap();

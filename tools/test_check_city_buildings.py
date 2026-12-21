@@ -83,7 +83,8 @@ class CanalOverlap(unittest.TestCase):
         self.assertEqual([part for part, _, _ in found], ["quay"])
         part, gap, points = found[0]
         self.assertAlmostEqual(gap, 0.004, places=6)
-        self.assertEqual(points, 2)
+        # Each surface's two triangle middles lie inside the other's triangles; corners on edges do not count.
+        self.assertEqual(points, 4)
 
     def test_a_bed_below_the_water_and_a_bank_beside_it_are_clear(self):
         flow = sheet(-1.0)
