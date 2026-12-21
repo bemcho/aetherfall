@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::{ArtPins, INSTALLED};
 use bevy::math::Vec3;
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -24,19 +25,6 @@ const FOLDER_IN_DATA: &str = "city";
 const PLACEMENT: &str = "threshold/placement.json";
 /// The folder the placement's file names are relative to.
 const PLACEMENT_FOLDER: &str = "threshold";
-
-/// Both manifests belong to one frozen release.
-struct Release<'a> {
-    register: &'static str,
-    placement_pin: &'a str,
-    register_pin: &'a str,
-}
-
-const INSTALLED: Release<'static> = Release {
-    register: "release-51e4bd78/parts.json",
-    placement_pin: "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
-    register_pin: "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
-};
 
 /// The box of a part in the city's frame: `east, up, south` in metres, up from the city root.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -146,7 +134,7 @@ impl fmt::Display for CityProblem {
             Self::PartsDiffer { id } => write!(
                 formatter,
                 "part {id} is not the same in {PLACEMENT} and {}",
-                INSTALLED.register
+                INSTALLED.art.register
             ),
             Self::ChangedFile { path, what } => {
                 write!(formatter, "the city file {path} has a changed {what}")
@@ -186,10 +174,13 @@ pub(super) fn city_folder(
 /// Reads the placement and the register, joins them, and checks every file's size and SHA-256.
 /// It reads about 300 MB, so it runs off the main thread.
 pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
-    check_release(folder, &INSTALLED)
+    check_release(folder, &INSTALLED.art)
 }
 
-fn check_release(folder: &Path, release: &Release<'_>) -> Result<Vec<CityPart>, CityProblem> {
+pub(super) fn check_release(
+    folder: &Path,
+    release: &ArtPins<'_>,
+) -> Result<Vec<CityPart>, CityProblem> {
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, Some(release.placement_pin))?;
     let register = read_json(folder, release.register, Some(release.register_pin))?;
@@ -200,7 +191,7 @@ fn check_release(folder: &Path, release: &Release<'_>) -> Result<Vec<CityPart>, 
 pub(super) fn check_fixture(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, None)?;
-    let register = read_json(folder, INSTALLED.register, None)?;
+    let register = read_json(folder, INSTALLED.art.register, None)?;
     check_parts(folder, placement, register)
 }
 
@@ -432,7 +423,7 @@ pub(super) mod fixtures {
             ));
         }
         write_list(folder, PLACEMENT, &placed);
-        write_list(folder, INSTALLED.register, &registered);
+        write_list(folder, INSTALLED.art.register, &registered);
     }
 
     /// The box the made-up part with this translation fills: 10 east, 20 up and 30 south of it.
@@ -466,7 +457,7 @@ pub(super) mod fixtures {
     }
 
     pub(in crate::home) fn register_file() -> &'static str {
-        INSTALLED.register
+        INSTALLED.art.register
     }
 }
 
@@ -477,7 +468,7 @@ mod tests {
     use serde_json::{Value, json};
 
     // Frozen values from tools/check_city_full_release.py. Synthetic data has its own pins.
-    const CANDIDATE: Release<'static> = Release {
+    const CANDIDATE: ArtPins<'static> = ArtPins {
         register: "release-f09a4544/parts.json",
         placement_pin: "f09a4544c9f9e7b0d8193279c0cc744f891e90764c3e396df628b12306490161",
         register_pin: "dcb9bb06a82ab240cae10ed1aa7daea8bb9ce94d85a38eb9d17d5610f748cac8",
@@ -525,7 +516,7 @@ mod tests {
         fs::write(folder.join("threshold/tower.glb"), PAYLOAD).unwrap();
         check_release(
             folder,
-            &Release {
+            &ArtPins {
                 register: CANDIDATE.register,
                 placement_pin: &digest(placement.as_bytes()),
                 register_pin: &digest(register.as_bytes()),
@@ -561,8 +552,8 @@ mod tests {
         let (placement, register) = manifests(&[placed], &[registered]);
         let (other, other_register) = rows("island");
         let (other, other_register) = manifests(&[other], &[other_register]);
-        for release in [&INSTALLED, &CANDIDATE] {
-            let pins = Release {
+        for release in [&INSTALLED.art, &CANDIDATE] {
+            let pins = ArtPins {
                 register: release.register,
                 placement_pin: &digest(placement.as_bytes()),
                 register_pin: &digest(register.as_bytes()),
@@ -588,10 +579,10 @@ mod tests {
     fn the_other_register_is_never_a_fallback() {
         let scratch = city("city-wrong-register");
         let folder = &scratch.0;
-        let mut release = Release {
+        let mut release = ArtPins {
             register: CANDIDATE.register,
             placement_pin: &digest(&fs::read(folder.join(PLACEMENT)).unwrap()),
-            register_pin: &digest(&fs::read(folder.join(INSTALLED.register)).unwrap()),
+            register_pin: &digest(&fs::read(folder.join(INSTALLED.art.register)).unwrap()),
         };
         assert_eq!(
             check_release(folder, &release),
@@ -600,14 +591,14 @@ mod tests {
         let expected = check_fixture(folder).unwrap();
         let candidate = folder.join(CANDIDATE.register);
         fs::create_dir_all(candidate.parent().unwrap()).unwrap();
-        fs::rename(folder.join(INSTALLED.register), candidate).unwrap();
+        fs::rename(folder.join(INSTALLED.art.register), candidate).unwrap();
         assert_eq!(check_release(folder, &release), Ok(expected));
-        release.register = INSTALLED.register;
+        release.register = INSTALLED.art.register;
         assert_eq!(
             check_release(folder, &release),
-            Err(CityProblem::MissingFile(INSTALLED.register.into()))
+            Err(CityProblem::MissingFile(INSTALLED.art.register.into()))
         );
-        for pinned in [&INSTALLED, &CANDIDATE] {
+        for pinned in [&INSTALLED.art, &CANDIDATE] {
             assert_eq!(
                 check_release(folder, pinned),
                 Err(CityProblem::ChangedFile {
@@ -616,7 +607,7 @@ mod tests {
                 })
             );
         }
-        assert_eq!(check_city(folder), check_release(folder, &INSTALLED));
+        assert_eq!(check_city(folder), check_release(folder, &INSTALLED.art));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::{
     CovenantPropLayout, Footprint, Place, PlaceBox, Roof, StreetGrid, Streets, TableLayout,
     TableLayoutError, play_spots, table_error,
 };
+use crate::home::art::city::{CityRelease, INSTALLED};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
@@ -11,13 +12,15 @@ use std::{fs, io, path::Path};
 /// Keep the I/O kind for the recovery screen and walker. The art check separately
 /// pins the placement and register on the exact bytes it parses.
 pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
-    let (table, heights) = read_city_pair(
-        layout,
-        "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
-        "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
-    )?;
+    let (table, heights) = INSTALLED.read_layout(layout)?;
     let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
     parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+}
+
+impl CityRelease<'_> {
+    pub(in crate::home) fn read_layout(&self, layout: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        read_city_pair(layout, self.table_pin, self.heights_pin)
+    }
 }
 
 fn read_city_pair(
