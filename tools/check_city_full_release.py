@@ -606,26 +606,43 @@ def png_model(raw, name, _map_formats=None):
     decoded_positions(doc, binary, name)
 
 
-def levels_inside(data, levels, name):
+def block_bytes(width, height, level):
+    """The exact size of one mip level in BC7 or BC5: 16 bytes per 4 x 4 block, blocks rounded
+    up, each side at least one texel."""
+    across, down = ((max(1, side >> level) + 3) // 4 for side in (width, height))
+    return 16 * across * down
+
+
+def check_levels(data, width, height, levels, name):
+    """Every level lies in its own bytes of the file and declares the size of its blocks."""
     first_byte = KTX2_LEVEL_INDEX + KTX2_LEVEL.size * levels
     require(first_byte <= len(data), f"truncated level index {name}")
-    for offset, length, _ in KTX2_LEVEL.iter_unpack(data[KTX2_LEVEL_INDEX:first_byte]):
+    index = KTX2_LEVEL.iter_unpack(data[KTX2_LEVEL_INDEX:first_byte])
+    ranges = []
+    for level, (offset, length, uncompressed) in enumerate(index):
         require(first_byte <= offset and 0 < length <= len(data) - offset, f"level range {name}")
+        require(uncompressed == block_bytes(width, height, level), f"level size {name}")
+        ranges.append((offset, offset + length))
+    ranges.sort()
+    require(all(end <= start for (_, end), (start, _) in zip(ranges, ranges[1:])),
+            f"overlapping levels {name}")
 
 
 def ktx2_format(data, name):
-    """The format of one 2D BC7 or BC5 KTX2 image with every mip level, zstd supercompressed,
-    by its header and level index. Nothing is decompressed."""
+    """The format of one 2D BC7 or BC5 KTX2 image in whole blocks with every mip level, zstd
+    supercompressed, by its header and level index. Nothing is decompressed."""
     require(len(data) >= KTX2_LEVEL_INDEX and bytes(data[:12]) == KTX2_SIGNATURE,
             f"not a KTX2 {name}")
     vk_format, _, width, height, depth, layers, faces, levels, scheme = struct.unpack_from(
         "<9I", data, 12)
     require(width > 0 and height > 0 and depth == 0 and layers <= 1 and faces == 1,
             f"not one 2D image {name}")
+    # wgpu refuses a block-compressed texture of any other size, and the game quits.
+    require(width % 4 == 0 and height % 4 == 0, f"size not a multiple of 4 {name}")
     require(levels == max(width, height).bit_length(), f"incomplete mip chain {name}")
     require(scheme == KTX2_ZSTD, f"not zstd supercompressed {name}")
     require(vk_format in ROLE_FORMATS.values(), f"not BC7 or BC5 {name}")
-    levels_inside(data, levels, name)
+    check_levels(data, width, height, levels, name)
     return vk_format
 
 
@@ -655,7 +672,7 @@ def compressed_format(doc, binary, image, map_formats, name):
 
 def ktx2_images(doc, binary, name, map_formats):
     """Every image is a KTX2 in the format of its role. Only the steam plume models may embed
-    a PNG."""
+    a PNG, and only as colour."""
     slots = defaultdict(set)
     for slot, index in material_bindings(doc):
         slots[index].add(slot)
@@ -663,6 +680,7 @@ def ktx2_images(doc, binary, name, map_formats):
         label = f"{name} image {index}"
         role = needed_role(slots[index], label)
         if name in STEAM_MODELS and "uri" not in image and image.get("mimeType") == "image/png":
+            require(role == "colour", f"PNG outside a colour slot {label}")
             png_bytes(embedded_bytes(doc, binary, image), label)
             continue
         vk_format = compressed_format(doc, binary, image, map_formats, label)
