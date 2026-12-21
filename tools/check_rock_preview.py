@@ -4,7 +4,6 @@ The walk also judges its log with `check_bench_clock`. The command line reads sc
 """
 
 import argparse
-from itertools import dropwhile
 from pathlib import Path
 import re
 
@@ -48,17 +47,15 @@ MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
 MIN_BRASS_GREEN_OVER_BLUE = 60  # See `brass_pixels`.
 
-# The Home clock ticks a bench day every minute, so the walk holds it with Space around the Bench
-# shots and lets it run only for F5 and after the last shot. These are the lines Space logs.
-BENCH_SPEEDS = ("paused", "1x", "paused", "1x")
+# A bench day falls every 240 ticks of clock time, and F5 steps as far, so its bench day keeps
+# the clock's rhythm. The walk starts the Bench shots just after a day of the clock's own.
+TICKS_PER_DAY = 240
 BENCH_IDS = range(len(BENCH_BARS))  # `BenchId(0)` fills the Bench 1 track.
+BENCH_OPENED = "Science Bench opened"
 BENCH_ADVANCED = "Science Bench advanced"
+BENCH_CLOSED = "Science Bench closed"
 INFO_MESSAGE = re.compile(r"^\S+\s+INFO\s+\S+: (.*)$")
-SPEED_MESSAGE = re.compile(r"Home speed: (paused|1x|3x)")
-EVENT_MESSAGE = re.compile(r"Home \d+: .+")
-BENCH_DAY_MESSAGE = re.compile(r"Home \d+: BenchDay \{ bench: BenchId\((\d+)\), .+")
-HASH_MESSAGE = re.compile(r"Home \d+ hash [0-9a-f]+")
-VIEW_PREFIX = "Home view: "
+BENCH_DAY_MESSAGE = re.compile(r"Home (\d+): BenchDay \{ bench: BenchId\((\d+)\), .+")
 
 
 def decode_png(path):
@@ -142,67 +139,78 @@ def info_messages(log_text):
     return [match[1] for line in log_text.splitlines() if (match := INFO_MESSAGE.match(line))]
 
 
-def speed_line_positions(messages):
-    changes = [
-        (position, match[1]) for position, message in enumerate(messages)
-        if (match := SPEED_MESSAGE.fullmatch(message))
+def bench_days(messages):
+    """The (tick, bench) of each bench day in `messages`, in log order."""
+    return [
+        (int(match[1]), int(match[2])) for message in messages
+        if (match := BENCH_DAY_MESSAGE.fullmatch(message))
     ]
-    speeds = tuple(speed for _, speed in changes)
-    if speeds != BENCH_SPEEDS:
+
+
+def split_at_the_bench_shots(messages):
+    """The lines before the Bench first opened, and those from then to its last close."""
+    try:
+        opened = messages.index(BENCH_OPENED)
+        closed = len(messages) - 1 - messages[::-1].index(BENCH_CLOSED)
+    except ValueError:
+        raise ValueError("the Science Bench did not both open and close") from None
+    return messages[:opened], messages[opened + 1:closed]
+
+
+def last_clock_day_tick(before_the_bench):
+    days = bench_days(before_the_bench)
+    if not days:
+        raise ValueError("no natural bench day before the Science Bench opened")
+    tick, _ = days[-1]
+    return tick
+
+
+def too_slow(when, tick):
+    return ValueError(
+        f"the walk was too slow: the clock's own day fell among the Bench shots, {when}, at tick {tick}"
+    )
+
+
+def only_day_after_f5(shots):
+    """The bench days among the Bench shots, once none of them can be the clock's own."""
+    if BENCH_ADVANCED not in shots:
+        raise ValueError("F5 did not advance the Science Bench")
+    advanced = shots.index(BENCH_ADVANCED)
+    if early := bench_days(shots[:advanced]):
+        raise too_slow("between opening and F5", early[0][0])
+    days = bench_days(shots[advanced + 1:])
+    ticks = list(dict.fromkeys(tick for tick, _ in days))
+    if len(ticks) > 1:
+        raise too_slow("after F5's", ticks[1])
+    return days
+
+
+def bench_names(benches):
+    return ", ".join(f"Bench {bench + 1}" for bench in benches) or "none"
+
+
+def f5_day_tick(days):
+    benches = sorted(bench for _, bench in days)
+    if benches != list(BENCH_IDS):
         raise ValueError(
-            f"expected the speed lines {', '.join(BENCH_SPEEDS)}; got {', '.join(speeds) or 'none'}"
+            f"wrong number of bench days from F5: expected one for each of {bench_names(BENCH_IDS)}; "
+            f"got {bench_names(benches)}"
         )
-    return [position for position, _ in changes]
-
-
-def check_f5_day(running):
-    """F5 must give each Bench a day itself. Its events follow the line that reports it."""
-    if BENCH_ADVANCED not in running:
-        raise ValueError("F5 did not advance between the 1x and the pause around it")
-    after_f5 = running[running.index(BENCH_ADVANCED) + 1:]
-    credited = {int(match[1]) for message in after_f5 if (match := BENCH_DAY_MESSAGE.fullmatch(message))}
-    missing = [f"Bench {bench + 1}" for bench in BENCH_IDS if bench not in credited]
-    if missing:
-        raise ValueError(f"F5 gave no bench day of its own to {', '.join(missing)}")
-
-
-def after_the_pause_frame(paused):
-    """Drop the events written straight after the pause line.
-
-    The clock steps before Space is read and the step's events are written after it, so these
-    belong to a step that ran before the hold.
-    """
-    return list(dropwhile(EVENT_MESSAGE.fullmatch, paused))
-
-
-def check_hold(held):
-    for message in held:
-        if BENCH_DAY_MESSAGE.fullmatch(message) or HASH_MESSAGE.fullmatch(message):
-            raise ValueError(f"Home's clock moved while it was held: {message}")
-
-
-def returned_view(held):
-    views = [message for message in held if message.startswith(VIEW_PREFIX)]
-    if len(views) != 2:
-        raise ValueError(f"expected the Home view of both returns during the hold, got {len(views)}")
-    first, second = views
-    if first != second:
-        raise ValueError(f"a battle moved Home: {first!r} then {second!r}")
-    return first
+    tick, _ = days[0]
+    return tick
 
 
 def check_bench_clock(log_text):
-    """Check that F5 alone had to move the Bench: the clock stayed held from then to the last shot."""
-    messages = info_messages(log_text)
-    _, resumed, paused, released = speed_line_positions(messages)
-    check_f5_day(messages[resumed + 1:paused])
-    held = after_the_pause_frame(messages[paused + 1:released])
-    check_hold(held)
-    view = returned_view(held)
-    return [
-        "F5 gave every Bench its own day",
-        f"the clock stayed held through both battles: {view}",
-    ]
+    """Check that F5 alone moved the Bench: its day is the only one from opening to the last close."""
+    before_the_bench, shots = split_at_the_bench_shots(info_messages(log_text))
+    clock_tick = last_clock_day_tick(before_the_bench)
+    tick = f5_day_tick(only_day_after_f5(shots))
+    if tick != clock_tick + TICKS_PER_DAY:
+        raise ValueError(
+            f"F5's bench day is at tick {tick}, expected tick {clock_tick + TICKS_PER_DAY}, "
+            f"one day after the clock's at tick {clock_tick}"
+        )
+    return [f"F5 gave every Bench its own day at tick {tick}, one day after the clock's at tick {clock_tick}"]
 
 
 def check_walk(directory):
