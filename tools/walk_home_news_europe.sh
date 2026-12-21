@@ -50,7 +50,9 @@ pause_settings=640:442
 # keeps its top edge and its tabs in place on every page.
 game_tab=790:48         # the fifth tab, x 758-822, y 32-64
 next_source=868:107     # the first row's right arrow, x 856-881, y 94-119
-apply=640:334           # the full-width button, y 312-356, below the fourth row (Gardens, y 256-300)
+# Up from the first row wraps to Back, the last row, and once more reaches Apply above it. That holds
+# for any number of rows. The resting pointer takes no selection from the keys: only a move does.
+apply_from_first_row="key:Up:0.1 sleep:0.2 key:Up:0.1 sleep:0.2 key:Return:0.1"
 
 # X11 sends two 40 px lines per notch. Twenty notches exceed both scroll limits.
 scroll_to_credits=-20
@@ -84,11 +86,12 @@ open_game_tab() {
         " at:$game_tab drag:1:0:0:0.1 sleep:0.5"
 }
 
-# The steps that choose the next source set, $1, on the Game tab, apply it and return to Home.
+# The steps that choose the next source set, $1, on the Game tab, apply it and return to Home. The
+# click on the arrow also selects its row, the first, from which the keys reach Apply.
 # Escape leaves Settings for the Pause menu, and a second one resumes Home.
 apply_next_set() {
     printf '%s' "at:$next_source drag:1:0:0:0.1 sleep:0.5 shot:settings-$1" \
-        " at:$apply drag:1:0:0:0.1 waitlog:Home\\snews:\\ssource\\sset\\s$1\$:15 sleep:0.5" \
+        " $apply_from_first_row waitlog:Home\\snews:\\ssource\\sset\\s$1\$:15 sleep:0.5" \
         " key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5"
 }
 

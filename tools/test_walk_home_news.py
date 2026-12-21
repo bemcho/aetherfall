@@ -106,13 +106,27 @@ class TreeWallPick(unittest.TestCase):
         self.assertIn("os.environ['HOME_WALK_TREE_WALL_PICK']", text)
         self.assertNotIn("check pick 930:400", text)
 
+    def test_the_europe_walk_reaches_apply_by_keys_whatever_the_number_of_settings_rows(self):
+        text = EUROPE.read_text()
+        self.assertNotRegex(text, r"(?m)^apply=|at:\$apply\b")
+        definitions = "\n".join(
+            re.search(pattern, text, re.M | re.S)[0]
+            for pattern in (r"^next_source=\S+", r"^apply_from_first_row=[^\n]+", r"^apply_next_set\(\) \{.*?^\}")
+        )
+        result = bash(f"set -eu\n{definitions}\napply_next_set europe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = [step for step in result.stdout.split() if not step.startswith(("sleep:", "shot:"))]
+        first_row = re.search(r"^next_source=(\S+)", text, re.M)[1]
+        self.assertEqual(steps[:5], [f"at:{first_row}", "drag:1:0:0:0.1", "key:Up:0.1", "key:Up:0.1", "key:Return:0.1"])
+        self.assertTrue(steps[5].startswith("waitlog:Home\\snews:\\ssource\\sset\\seurope$"), steps[5])
+
     def test_the_failure_message_is_given_the_shared_value_not_a_literal(self):
         self.assertIn('HOME_WALK_TREE_WALL_PICK="$world_tree_wall"', NEWS.read_text())
 
 
 class InstalledFolder(unittest.TestCase):
     def test_the_layout_is_the_installed_release_not_the_retired_city_folder(self):
-        self.assertIn("release-2c4e6706-r4a/city", str(installed_folder()))
+        self.assertIn("release-2c4e6706-r4c/city", str(installed_folder()))
         self.assertNotIn("/home/bemcho", (TOOLS / "home_world_pick.sh").read_text())
 
     def test_the_pick_query_defaults_to_the_installed_folder_only(self):

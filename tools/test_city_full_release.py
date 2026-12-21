@@ -652,7 +652,7 @@ class FullRelease(unittest.TestCase):
 PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + bytes(17)
 JPEG = b"\xff\xd8\xff\xe0" + bytes(29)
 RC04 = "modules/detail/rc-04-reservoir-towers.glb"
-R4A_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+R4C_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                   "detail/rc-73-upper-workshop-plume"]
 
 
@@ -707,7 +707,7 @@ STEAM_PARTS = ("rc-67-lower-workshop-plume", "rc-73-upper-workshop-plume")
 
 
 class SyntheticCity(unittest.TestCase):
-    """Builds a complete synthetic release in the shape of R4a."""
+    """Builds a complete synthetic release in the shape of R4c."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -761,7 +761,7 @@ class SyntheticCity(unittest.TestCase):
             distance[key] = {"min": translation, "max": [v + 2 for v in translation]}
             rows.append(row)
         flow = put(release.FLOW, positioned(1, triangles=134984))
-        # The shared water policy reads the flow pin of the f09a4544 table, as the real R4a does.
+        # The shared water policy reads the flow pin of the f09a4544 table, as the real R4c does.
         self.enterContext(patch.dict(release.PINS, {release.FLOW: flow["sha256"]}))
         water = put(release.WATER, {
             "asset": dict(flow, file="flow.glb", translation=[0, 0, 0], triangles=134984,
@@ -773,7 +773,7 @@ class SyntheticCity(unittest.TestCase):
         placement = put(release.PLACEMENT, {"parts": rows})
         collision = {
             "auto_generate_from_render_mesh": False, "verified_in_engine": False,
-            "exclude_collision_navigation_and_picking": exclusions or R4A_EXCLUSIONS,
+            "exclude_collision_navigation_and_picking": exclusions or R4C_EXCLUSIONS,
             "quays_excluded_material_indices": list(range(9, 17)),
             "quays_candidate_floor_material_indices": [8],
         }
@@ -781,7 +781,7 @@ class SyntheticCity(unittest.TestCase):
             "parts": rows, "placement_sha256": placement["sha256"],
             "maps_sha256": pins[release.MAPS], "water_sha256": water["sha256"],
             "retired": release.RETIRED, "collision": collision})
-        readme = put(release.RC_README, b"r4a")
+        readme = put(release.RC_README, b"r4c")
         if roofs is None:
             roofs = [roof_row("part-5", rows[8]["translation"]),
                      roof_row("west-arcade-slab", [-31, 7, 70], extent=15)]
@@ -790,7 +790,7 @@ class SyntheticCity(unittest.TestCase):
                                     "    roofs: [\n" + "\n".join(roofs) + "\n    ],\n)\n")
                     .encode())
         put(release.SUMS, release.checksum_bytes(dict(pins)))
-        return release.R4A._replace(
+        return release.R4C._replace(
             pins={k: pins[k] for k in (release.PLACEMENT, release.FLOW, release.MAPS,
                                        release.WATER, release.CHECKPOINTS, "heights.bin")},
             register=register["sha256"], register_size=register["bytes"],
@@ -798,7 +798,7 @@ class SyntheticCity(unittest.TestCase):
             distance_bounds=digest(json.dumps(distance, sort_keys=True).encode()),
             canal={"island": rows[1]["detail"]["sha256"],
                    "rc-70-quays": rows[0]["detail"]["sha256"]},
-            exclusions=exclusions or R4A_EXCLUSIONS, sums=sums or pins[release.SUMS])
+            exclusions=exclusions or R4C_EXCLUSIONS, sums=sums or pins[release.SUMS])
 
     def refuse(self, reason, version=None):
         version = version or self.build()
@@ -806,8 +806,8 @@ class SyntheticCity(unittest.TestCase):
             release.check_rc09(self.city, version=version)
 
 
-class R4aRelease(SyntheticCity):
-    """A complete synthetic R4a:the pinned register names rc-04's measured PNG detail by its own
+class R4cRelease(SyntheticCity):
+    """A complete synthetic R4c: the pinned register names rc-04's measured PNG detail by its own
     bytes, with no replacement, and every image of both tiers is a PNG by MIME and bytes."""
 
     def test_the_measured_png_passes_by_its_own_register_entry(self):
@@ -847,7 +847,7 @@ class R4aRelease(SyntheticCity):
     def test_a_map_that_is_not_png_bytes_is_refused(self):
         self.refuse("not a PNG", self.build(maps_bytes=JPEG))
 
-    def test_r4a_still_refuses_ktx2(self):
+    def test_r4c_still_refuses_ktx2(self):
         for reason, change in (
             ("non-PNG image", {"rc04": positioned(1, embedded=ktx2(BC7_COLOUR), mime="image/ktx2")}),
             ("not a PNG", {"maps_bytes": ktx2(BC7_COLOUR)}),
@@ -915,7 +915,7 @@ class R4aRelease(SyntheticCity):
     def test_a_table_roof_over_an_excluded_part_is_refused(self):
         rows = [roof_row("part-5", [8, 1, -8])]
         self.refuse("excluded part part-5", self.build(
-            roofs=rows, exclusions=[*R4A_EXCLUSIONS, "detail/part-5"]))
+            roofs=rows, exclusions=[*R4C_EXCLUSIONS, "detail/part-5"]))
 
     def test_a_table_roof_naming_no_part_is_refused(self):
         self.refuse("table roof names no part nothing-here",
@@ -928,29 +928,29 @@ class R4aRelease(SyntheticCity):
     def test_the_sums_pin_is_required(self):
         self.refuse("SHA256SUMS pin", self.build(sums="0" * 64))
 
-    def test_the_original_version_refuses_r4a(self):
+    def test_the_original_version_refuses_r4c(self):
         self.build()
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             release.check_rc09(self.city)
 
-    def test_the_r4a_pins_are_fixed(self):
-        r4a = release.R4A
-        self.assertEqual(r4a.name, "2c4e6706-r4a")
-        self.assertEqual(r4a.pins[release.PLACEMENT],
-                         "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8")
-        self.assertEqual((r4a.register, r4a.register_size),
-                         ("5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
-                          158962))
-        self.assertEqual(r4a.sums,
-                         "925f18b33f6409db710ca9e1e1d05d08fd6c21a8c0451c5d3a8e213d33bf766a")
-        self.assertEqual(list(r4a.exclusions), R4A_EXCLUSIONS)
-        self.assertEqual((r4a.model_audit, r4a.map_audit, r4a.table_audit),
+    def test_the_r4c_pins_are_fixed(self):
+        r4c = release.R4C
+        self.assertEqual(r4c.name, "2c4e6706-r4c")
+        self.assertEqual(r4c.pins[release.PLACEMENT],
+                         "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0")
+        self.assertEqual((r4c.register, r4c.register_size),
+                         ("6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
+                          158964))
+        self.assertEqual(r4c.sums,
+                         "7e13109cc34bcc061067de5f7834a42732a74624793b9e9dcd4a994589ae264e")
+        self.assertEqual(list(r4c.exclusions), R4C_EXCLUSIONS)
+        self.assertEqual((r4c.model_audit, r4c.map_audit, r4c.table_audit),
                          (release.png_model, release.png_bytes, release.roofs_on_placement))
 
-    def test_r4a_keeps_the_table_heights_water_maps_canal_details_and_bounds_of_r4(self):
-        r4a = release.R4A
+    def test_r4c_keeps_the_table_heights_water_maps_canal_details_and_bounds_of_r4a(self):
+        r4c = release.R4C
         self.assertEqual(
-            {name: sha256 for name, sha256 in r4a.pins.items() if name != release.PLACEMENT}, {
+            {name: sha256 for name, sha256 in r4c.pins.items() if name != release.PLACEMENT}, {
                 release.FLOW: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
                 release.MAPS: "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
                 release.WATER: "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
@@ -958,26 +958,26 @@ class R4aRelease(SyntheticCity):
                     "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
                 "heights.bin": "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
             })
-        self.assertEqual(r4a.table, release.RC_TABLE)
-        self.assertEqual(r4a.readme, release.RC_README_PIN)
-        self.assertEqual(r4a.distance_bounds,
+        self.assertEqual(r4c.table, release.RC_TABLE)
+        self.assertEqual(r4c.readme, release.RC_README_PIN)
+        self.assertEqual(r4c.distance_bounds,
                          "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2")
-        self.assertEqual(dict(r4a.canal), {
+        self.assertEqual(dict(r4c.canal), {
             "island": "79684b32f19005c88ad8b1967f0a8158d75ab874b8cccd6ccf3c1d3d4d254317",
             "rc-70-quays": "c4c79319280cfe76cbfd2704925dd5dd9948924304000f26a8b627add03bde47",
         })
 
-    def test_r4a_is_distinct_from_the_original_and_the_retired_r2_and_r4(self):
-        r4a = release.R4A
+    def test_r4c_is_distinct_from_the_original_and_the_retired_r2_r4_and_r4a(self):
+        r4c = release.R4C
         original = release.original()
         self.assertEqual(original.name, "2c4e6706")
         self.assertEqual(original.pins[release.PLACEMENT], release.RC09[release.PLACEMENT])
         self.assertEqual(original.sums, None)
         for field in ("register", "distance_bounds", "canal"):
             with self.subTest(field=field):
-                self.assertNotEqual(getattr(original, field), getattr(r4a, field))
-        self.assertNotEqual(original.pins[release.PLACEMENT], r4a.pins[release.PLACEMENT])
-        self.assertNotEqual(original.pins["heights.bin"], r4a.pins["heights.bin"])
+                self.assertNotEqual(getattr(original, field), getattr(r4c, field))
+        self.assertNotEqual(original.pins[release.PLACEMENT], r4c.pins[release.PLACEMENT])
+        self.assertNotEqual(original.pins["heights.bin"], r4c.pins["heights.bin"])
         retired_r2 = {"d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
                       "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
                       "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
@@ -986,26 +986,30 @@ class R4aRelease(SyntheticCity):
         retired_r4 = {"39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba",
                       "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5",
                       "755cf7dad051e972310c031819792a538c34e48f5fdbd619b58e24f617106763"}
-        self.assertFalse((retired_r2 | retired_r4) & {*r4a.pins.values(), r4a.register, r4a.sums,
-                                                      r4a.distance_bounds})
-        for name in ("R4", "R4_PINS", "R4_CANAL", "R4_EXCLUSIONS"):
+        retired_r4a = {"570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8",
+                       "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
+                       "925f18b33f6409db710ca9e1e1d05d08fd6c21a8c0451c5d3a8e213d33bf766a"}
+        self.assertFalse((retired_r2 | retired_r4 | retired_r4a)
+                         & {*r4c.pins.values(), r4c.register, r4c.sums, r4c.distance_bounds})
+        for name in ("R4", "R4_PINS", "R4_CANAL", "R4_EXCLUSIONS",
+                     "R4A", "R4A_PINS", "R4A_CANAL", "R4A_EXCLUSIONS"):
             with self.subTest(name=name):
                 self.assertFalse(hasattr(release, name), name)
 
-    def test_the_command_line_names_the_r4a_version_and_no_longer_r2_or_r4(self):
+    def test_the_command_line_names_the_r4c_version_and_no_longer_r2_r4_or_r4a(self):
         with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
-                patch("sys.argv", ["check", "city", "--version", "2c4e6706-r4a"]), \
+                patch("sys.argv", ["check", "city", "--version", "2c4e6706-r4c"]), \
                 patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(release.main(), 0)
-        check.assert_called_once_with(Path("city"), version=release.R4A)
-        self.assertIn("2c4e6706-r4a", out.getvalue())
+        check.assert_called_once_with(Path("city"), version=release.R4C)
+        self.assertIn("2c4e6706-r4c", out.getvalue())
         self.assertIn("PNG", out.getvalue())
         self.assertNotIn("replacement", out.getvalue())
-        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r4a",
+        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r4c",
                                 "--require-stair-access"]), \
                 patch("sys.stderr", io.StringIO()):
             self.assertEqual(release.main(), 1)
-        for retired in ("2c4e6706-r2", "2c4e6706-r4"):
+        for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a"):
             with self.subTest(retired=retired), \
                     patch("sys.argv", ["check", "city", "--version", retired]), \
                     patch("sys.stderr", io.StringIO()), \
@@ -1078,7 +1082,7 @@ def embedded_ktx2(raw, *slots, materials=None):
 
 class CompressedRelease(SyntheticCity):
     """A synthetic release with KTX2 maps and images, and the steam images still PNG. No real
-    compressed release has a Version yet, so these tests give R4a's the compressed audits."""
+    compressed release has a Version yet, so these tests give R4c's the compressed audits."""
 
     def compressed(self, *, rc04=None, maps=None, models=None, first=None):
         maps = maps or compressed_maps()
@@ -1263,18 +1267,18 @@ def data_home():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "aetherfall"
 
 
-class InstalledR4a(unittest.TestCase):
-    """The sealed R4a on disk, read only. Skipped where it is not installed."""
+class InstalledR4c(unittest.TestCase):
+    """The sealed R4c on disk, read only. Skipped where it is not installed."""
 
     @classmethod
     def setUpClass(cls):
-        cls.city = Path(os.environ.get("AETHERFALL_R4A_CITY_DIR",
-                                       data_home() / "release-2c4e6706-r4a/city"))
+        cls.city = Path(os.environ.get("AETHERFALL_R4C_CITY_DIR",
+                                       data_home() / "release-2c4e6706-r4c/city"))
         if not (cls.city / release.SUMS).is_file():
-            raise unittest.SkipTest(f"R4a not installed: {cls.city}")
+            raise unittest.SkipTest(f"R4c not installed: {cls.city}")
 
-    def test_the_installed_r4a_passes_its_own_version_and_not_the_original(self):
-        self.assertEqual(release.check_rc09(self.city, version=release.R4A), release.R4A.sums)
+    def test_the_installed_r4c_passes_its_own_version_and_not_the_original(self):
+        self.assertEqual(release.check_rc09(self.city, version=release.R4C), release.R4C.sums)
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             release.check_rc09(self.city)
 
@@ -1292,45 +1296,45 @@ class InstalledR4a(unittest.TestCase):
         release.png_model(raw, RC04)
 
     def test_the_sealed_pins_record_matches_the_version(self):
-        """evidence/pins.json, read as data only, names the same bytes as R4a."""
-        pins_path = Path(os.environ.get("AETHERFALL_R4A_PINS",
+        """evidence/pins.json, read as data only, names the same bytes as R4c."""
+        pins_path = Path(os.environ.get("AETHERFALL_R4C_PINS",
                                         self.city.parent / "evidence/pins.json"))
         if not pins_path.is_file():
-            self.skipTest(f"R4a pins record missing: {pins_path}")
+            self.skipTest(f"R4c pins record missing: {pins_path}")
         sealed = json.loads(pins_path.read_bytes())
-        r4a = release.R4A
+        r4c = release.R4C
         self.assertEqual((sealed["package"], sealed["distance_bounds"]),
-                         ("release-2c4e6706-r4a", r4a.distance_bounds))
+                         ("release-2c4e6706-r4c", r4c.distance_bounds))
         expected = {
-            release.PLACEMENT: r4a.pins[release.PLACEMENT],
-            release.RC_REGISTER: r4a.register,
-            "heights.bin": r4a.pins["heights.bin"],
-            release.TABLE: r4a.table,
-            release.SUMS: r4a.sums,
-            release.MAPS: r4a.pins[release.MAPS],
-            "modules/detail/island.glb": r4a.canal["island"],
-            "modules/detail/rc-70-quays.glb": r4a.canal["rc-70-quays"],
-            release.FLOW: r4a.pins[release.FLOW],
+            release.PLACEMENT: r4c.pins[release.PLACEMENT],
+            release.RC_REGISTER: r4c.register,
+            "heights.bin": r4c.pins["heights.bin"],
+            release.TABLE: r4c.table,
+            release.SUMS: r4c.sums,
+            release.MAPS: r4c.pins[release.MAPS],
+            "modules/detail/island.glb": r4c.canal["island"],
+            "modules/detail/rc-70-quays.glb": r4c.canal["rc-70-quays"],
+            release.FLOW: r4c.pins[release.FLOW],
         }
         for name, sha256 in expected.items():
             with self.subTest(name=name):
                 self.assertEqual(sealed[name]["sha256"], sha256)
                 self.assertEqual(sealed[name]["bytes"], (self.city / name).stat().st_size)
-        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], r4a.register_size)
+        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], r4c.register_size)
 
 
 class InstalledRetired(unittest.TestCase):
-    """The retired R2 and R4 on disk stay distinct pre-switch inputs: R4a refuses them."""
+    """The retired R2, R4 and R4a on disk stay distinct pre-switch inputs: R4c refuses them."""
 
-    def test_r4a_refuses_the_installed_r2_and_r4(self):
-        for retired in ("r2", "r4"):
+    def test_r4c_refuses_the_installed_r2_r4_and_r4a(self):
+        for retired in ("r2", "r4", "r4a"):
             city = Path(os.environ.get(f"AETHERFALL_{retired.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{retired}/city"))
             with self.subTest(retired=retired):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{retired} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                    release.check_rc09(city, version=release.R4A)
+                    release.check_rc09(city, version=release.R4C)
 
 
 if __name__ == "__main__":
