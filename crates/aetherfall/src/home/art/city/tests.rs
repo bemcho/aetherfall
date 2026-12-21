@@ -64,6 +64,7 @@ fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
             register: "synthetic/parts.json",
             placement_pin: &digest(placed_a.as_bytes()),
             register_pin: &digest(register.as_bytes()),
+            water: None,
         },
         table_pin: &digest(table),
         heights_pin: &digest(&heights),
@@ -894,4 +895,200 @@ fn assert_return_frame_is_covered(app: &mut App, frame: usize) {
         1,
         "return frame {frame}: without the cover the old city, or nothing, is in sight"
     );
+}
+
+/// A made-up flow file for releases with water.
+const FLOW_BYTES: &[u8] = b"synthetic flowing water";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn leaked(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+/// The made-up city in `folder` as a pinned release, with this flowing water or none.
+fn fixture_release(
+    folder: &std::path::Path,
+    water: Option<WaterPin<'static>>,
+) -> &'static ArtPins<'static> {
+    let pin = |file: &str| leaked(sha256_hex(&std::fs::read(folder.join(file)).unwrap()));
+    Box::leak(Box::new(ArtPins {
+        register: files::fixtures::register_file(),
+        placement_pin: pin(files::fixtures::placement_file()),
+        register_pin: pin(files::fixtures::register_file()),
+        water,
+    }))
+}
+
+/// Writes `bytes` as the release's flow file and returns the pin that admits them.
+fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> WaterPin<'static> {
+    let path = folder.join(files::FLOW_FILE);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    WaterPin {
+        bytes: bytes.len() as u64,
+        sha256: leaked(sha256_hex(bytes)),
+    }
+}
+
+#[test]
+fn the_installed_release_keeps_no_water_pin() {
+    assert!(
+        INSTALLED.art.water.is_none(),
+        "the 51e4bd78 city keeps its static canal and asks for no flow file"
+    );
+    assert!(NewCity::awaiting().art.water.is_none());
+}
+
+#[test]
+fn a_release_without_water_never_reads_a_flow_file() {
+    let scratch = Scratch::new("city-no-water-pin");
+    write_city(&scratch.0);
+    let release = fixture_release(&scratch.0, None);
+    let expected = files::check_fixture(&scratch.0).unwrap();
+    assert_eq!(
+        files::check_release(&scratch.0, release),
+        Ok(expected.clone())
+    );
+    let flow = scratch.0.join(files::FLOW_FILE);
+    std::fs::create_dir_all(flow.parent().unwrap()).unwrap();
+    std::fs::write(flow, b"not the water").unwrap();
+    assert_eq!(
+        files::check_release(&scratch.0, release),
+        Ok(expected),
+        "a stray flow file beside a release without water is never read"
+    );
+}
+
+#[test]
+fn a_water_pin_checks_the_flow_file_like_a_part() {
+    let scratch = Scratch::new("city-water-pin");
+    write_city(&scratch.0);
+    let pin = write_flow(&scratch.0, FLOW_BYTES);
+    let expected = files::check_fixture(&scratch.0).unwrap();
+    let check = |water| files::check_release(&scratch.0, fixture_release(&scratch.0, Some(water)));
+    assert_eq!(check(pin), Ok(expected));
+
+    let changed = |what| CityProblem::ChangedFile {
+        path: files::FLOW_FILE.into(),
+        what,
+    };
+    let wrong_size = WaterPin {
+        bytes: pin.bytes + 1,
+        ..pin
+    };
+    assert_eq!(check(wrong_size), Err(changed("size")));
+    let wrong_digest = WaterPin {
+        sha256: leaked(sha256_hex(b"other water")),
+        ..pin
+    };
+    assert_eq!(check(wrong_digest), Err(changed("checksum")));
+    assert!(
+        changed("checksum").to_string().contains(files::FLOW_FILE),
+        "the refusal names the file"
+    );
+    std::fs::remove_file(scratch.0.join(files::FLOW_FILE)).unwrap();
+    assert_eq!(
+        check(pin),
+        Err(CityProblem::MissingFile(files::FLOW_FILE.into()))
+    );
+}
+
+/// `streaming_app` with an asset server over the made-up city and the flowing water wired by
+/// the plugin's own `add_city_flow`.
+fn flow_app(scratch: &Scratch, city: NewCity) -> App {
+    let checked = files::check_fixture(&scratch.0).unwrap();
+    let folder = scratch.0.clone();
+    let mut app = App::new();
+    app.register_asset_source(
+        SOURCE,
+        AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&folder))),
+    );
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<bevy::world_serialization::WorldAsset>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .insert_resource(HomeMode::RockCity)
+        .insert_resource(HomeLook {
+            table: builtin_table(),
+            text: HomeText::builtin().unwrap(),
+        })
+        .insert_resource(PipelineBacklog::default())
+        .insert_resource(StreamedModels::new(PLENTY));
+    let mut city = city;
+    city.start_streaming(
+        checked,
+        &mut app.world_mut().resource_mut::<StreamedModels>(),
+    );
+    app.insert_resource(city);
+    add_streaming_systems(&mut app, || true);
+    crate::AetherfallPlugin::add_city_flow(&mut app);
+    app
+}
+
+fn flow_roots(app: &mut App) -> Vec<(Entity, Transform, Option<AssetPath<'static>>)> {
+    use crate::home::art::water::FlowWater;
+    let world = app.world_mut();
+    world
+        .query_filtered::<(&ChildOf, &Transform, &WorldAssetRoot), With<FlowWater>>()
+        .iter(world)
+        .map(|(parent, at, scene)| (parent.parent(), *at, scene.0.path().cloned()))
+        .collect()
+}
+
+#[test]
+fn the_installed_city_requests_no_flow_file_and_spawns_no_flow() {
+    let scratch = Scratch::new("city-installed-no-flow");
+    write_city(&scratch.0);
+    let mut app = flow_app(&scratch, NewCity::new(Ok(scratch.0.clone())));
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 12);
+    assert!(city(&app).shows());
+    assert_eq!(city(&app).flow_scene(), None);
+    assert!(
+        !app.world()
+            .contains_resource::<crate::home::art::water::CityFlow>()
+    );
+    assert!(flow_roots(&mut app).is_empty());
+    let server = app.world().resource::<AssetServer>();
+    for file in [files::FLOW_FILE, files::FLOW_SCENE] {
+        assert_eq!(server.get_path_id(city_asset(file)), None, "{file}");
+    }
+}
+
+#[test]
+fn a_release_with_water_spawns_one_flow_under_the_city_root() {
+    let scratch = Scratch::new("city-flow");
+    write_city(&scratch.0);
+    let pin = write_flow(&scratch.0, FLOW_BYTES);
+    let release = fixture_release(&scratch.0, Some(pin));
+    let mut app = flow_app(
+        &scratch,
+        NewCity::new(Ok(scratch.0.clone())).with_release(release),
+    );
+    assert_eq!(
+        city(&app).flow_scene(),
+        Some(city_asset(files::FLOW_SCENE)),
+        "the checked release asks for its water"
+    );
+    run(&mut app, 3);
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<Entity, With<CityRoot>>()
+        .single(world)
+        .unwrap();
+    let expected = [(
+        root,
+        Transform::IDENTITY,
+        Some(city_asset(files::FLOW_SCENE)),
+    )];
+    assert_eq!(flow_roots(&mut app), expected);
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 12);
+    assert!(city(&app).shows());
+    assert_eq!(flow_roots(&mut app), expected, "one flow, not one a frame");
 }

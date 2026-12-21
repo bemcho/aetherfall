@@ -468,6 +468,7 @@ mod tests {
         register: "release-f09a4544/parts.json",
         placement_pin: "f09a4544c9f9e7b0d8193279c0cc744f891e90764c3e396df628b12306490161",
         register_pin: "dcb9bb06a82ab240cae10ed1aa7daea8bb9ce94d85a38eb9d17d5610f748cac8",
+        water: None,
     };
 
     const PAYLOAD: &[u8] = b"synthetic tower";
@@ -516,6 +517,7 @@ mod tests {
                 register: CANDIDATE.register,
                 placement_pin: &digest(placement.as_bytes()),
                 register_pin: &digest(register.as_bytes()),
+                water: None,
             },
         )
     }
@@ -553,6 +555,7 @@ mod tests {
                 register: release.register,
                 placement_pin: &digest(placement.as_bytes()),
                 register_pin: &digest(register.as_bytes()),
+                water: None,
             };
             for (p, r, path) in [
                 (&other, &register, PLACEMENT),
@@ -579,6 +582,7 @@ mod tests {
             register: CANDIDATE.register,
             placement_pin: &digest(&fs::read(folder.join(PLACEMENT)).unwrap()),
             register_pin: &digest(&fs::read(folder.join(INSTALLED.art.register)).unwrap()),
+            water: None,
         };
         assert_eq!(
             check_release(folder, &release),
