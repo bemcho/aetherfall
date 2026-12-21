@@ -836,12 +836,43 @@ fn limit_the_wait(
     writer: Option<ResMut<SaveWriter>>,
     models: Res<StreamedModels>,
     instances: CityInstances,
+    server: Option<Res<AssetServer>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
         if city.waited_s + time.delta_secs() >= WAIT_LIMIT_S {
             instances.log_wait(&city.parts, &models);
+            if let (Some(server), Some(materials)) = (server, materials) {
+                log_pending_assets(&city.parts, &server, &materials);
+            }
         }
         city.wait(time.delta_secs(), writer.map(ResMut::into_inner));
+    }
+}
+
+/// Match Bevy's dependency warnings to paths without retaining any extra handles.
+fn log_pending_assets(parts: &[Part], server: &AssetServer, materials: &Assets<StandardMaterial>) {
+    use bevy::asset::VisitAssetDependencies;
+
+    for part in parts {
+        let path = city_asset(part.path);
+        for id in server.get_path_ids(path.clone()) {
+            if !server.is_loaded_with_dependencies(id) {
+                warn!("City pending {path} {id} {:?}", server.get_load_states(id));
+            }
+        }
+    }
+    for (id, material) in materials.iter() {
+        if let Some(path) = server.get_path(id)
+            && !server.is_loaded_with_dependencies(id)
+        {
+            warn!("City pending material {path} {}", id.untyped());
+            material.visit_dependencies(&mut |dep| {
+                if !server.is_loaded_with_dependencies(dep) {
+                    warn!("City pending dependency {dep} {:?}", server.get_path(dep));
+                }
+            });
+        }
     }
 }
 
