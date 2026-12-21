@@ -262,6 +262,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         splash::add_splash(app, &flags);
         home::add_preview(app, &flags);
         AetherfallPlugin::add_home_sky(app, &flags);
+        AetherfallPlugin::add_city_flow(app);
     }
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
