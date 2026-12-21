@@ -76,6 +76,30 @@ require_file() {
     [ -s "$1" ] || fail "missing or empty $1"
 }
 
+# Fails the walk, naming the failed step and its capture, unless one capture after the click on Close
+# shows the Library gone. Evidence that is missing is no verdict when walk status $1 is already a
+# failure: the checker's "not evaluated" is printed, and library_close_evaluated is set to no.
+library_close_evaluated=yes
+require_library_dismissed() {
+    walk_failed=$1
+    set --
+    for n in $(seq 1 "$library_close_captures"); do
+        set -- "$@" "$reload_out/home-question-reload-library-closed-$n.png"
+    done
+    verdict_status=0
+    verdict=$(python3 -B "$tree/tools/check_library_closed.py" \
+        "$reload_out/home-question-reload-proved.png" "$@" 2>&1) || verdict_status=$?
+    case $verdict_status in
+    0) printf 'home-question-reload: %s\n' "$verdict" ;;
+    1) fail "$verdict" ;;
+    *)
+        [ "$walk_failed" -ne 0 ] || fail "$verdict"
+        printf 'home-question-reload: %s\n' "$verdict" >&2
+        library_close_evaluated=no
+        ;;
+    esac
+}
+
 # "<tick> <hash>" of the last "Home <tick>: saved <save> hash <16 hex>" line in game log $1.
 last_save() {
     sed -n "s|^.*Home \([0-9][0-9]*\): saved $save hash \([0-9a-f]\{16\}\).*\$|\1 \2|p" "$1" | tail -n 1
@@ -167,6 +191,15 @@ printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\
 # board's click. Between the two, the Fever's card opens at the dawn of day 24 (tick 5520) and holds
 # the clock at tick 5521 until the click on its first choice. The Library opened from the marker shows
 # the first classic, which tells that opening from the proved line's.
+#
+# The game logs nothing when the Library closes and the walker cannot wait on pixels. So after the
+# link the walk sends center:roadside, which the walker turns into centring the pointer on the game
+# window and focusing it (a browser stand-in may have taken both), settles 0.3 s, clicks Close and
+# takes library_close_captures captures library_close_interval seconds apart: the Library has to be gone within about 2 s of the click, which is the bound, before
+# the click on the marker. check_library_closed.py reads them against the capture of the board taken
+# just before the Library opened.
+library_close_captures=4
+library_close_interval=0.5
 reload_steps='waitlog:Home\s[0-9]+:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 reload_steps="$reload_steps sleep:2 shot:trial"
 reload_steps="$reload_steps at:$lead_2_pick drag:1:0:0:0.1"
@@ -187,10 +220,23 @@ reload_steps="$reload_steps at:$abstract_button drag:1:0:0:0.1 sleep:0.5 shot:ab
 reload_steps="$reload_steps scroll:-20 sleep:0.5"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slink:\s:15 sleep:0.5 shot:link-followed"
-reload_steps="$reload_steps at:$library_close drag:1:0:0:0.1 sleep:0.5 shot:library-closed"
+reload_steps="$reload_steps center:roadside sleep:0.3 at:$library_close drag:1:0:0:0.1"
+for n in $(seq 1 "$library_close_captures"); do
+    reload_steps="$reload_steps sleep:$library_close_interval shot:library-closed-$n"
+done
 reload_steps="$reload_steps at:$world_library_marker drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-marker"
-play home-question-reload "$reload_steps"
+# A marker click on a Library that stayed open ends in a reopen timeout, so a failed walk is first
+# judged by the captures and reported as a missed close when that is what they show.
+walk_status=0
+play home-question-reload "$reload_steps" || walk_status=$?
+require_library_dismissed "$walk_status"
+if [ "$walk_status" -ne 0 ]; then
+    if [ "$library_close_evaluated" = yes ]; then
+        fail "the reload walk failed with status $walk_status after the Library closed"
+    fi
+    fail "the reload walk failed with status $walk_status before the Library close was evaluated"
+fi
 
 reload_log="$reload_out/game.log"
 require_text "$reload_log" "Home $quit_tick: loaded $save hash $quit_hash"
