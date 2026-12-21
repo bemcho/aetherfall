@@ -2840,9 +2840,10 @@ mod tests {
                 .collect()
         }
 
-        /// The value of `const name: f32 = value;` in a shader.
         /// The name of every `const NAME: f32` the shader declares.
         pub(super) fn f32_const_names(source: &str) -> BTreeSet<String> {
+            // Sees one spelling only, `const NAME: f32 = value;` on one line, the one both shaders
+            // use. A constant without its type, or with `f32=`, would slip past the guard.
             source
                 .lines()
                 .filter_map(|line| {
@@ -2855,6 +2856,7 @@ mod tests {
                 .collect()
         }
 
+        /// The value of `const name: f32 = value;` in a shader.
         pub(super) fn f32_const(source: &str, name: &str) -> Option<f32> {
             let declaration = format!("const {name}: f32 = ");
             source.lines().find_map(|line| {

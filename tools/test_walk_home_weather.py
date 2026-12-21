@@ -11,7 +11,9 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 WALK = TOOLS / "walk_home_weather.sh"
-RUNS = ["tour", "rock", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
+RUNS = [
+    "tour", "rock", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off",
+]
 TOUR_SHOTS = [
     "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "orbit-back",
     "weather-off", "weather-on", "home-again",
@@ -23,10 +25,13 @@ VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 0000000000000
 CARD = "INFO aetherfall::home::driver: Home 0: PromptOpened(StartCard)"
 DRAWN = "INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s"
 ROCK_VIEW = VIEW.replace("live Home", "Rock City")
-LIGHTS = [f"INFO aetherfall::home::preview_light: Home light {name}" for name in ("dawn", "night", "original")]
+LIGHTS = [
+    f"INFO aetherfall::home::preview_light: Home light {name}"
+    for name in ("dawn", "night", "original")
+]
 CLOUDS = {
-    "tour": "high", "rock": "high", "stills": "high", "stills-low": "low", "gpu-high": "high", "gpu-low": "low",
-    "look-off": "off", "gpu-off": "off", "baseline": None,
+    "tour": "high", "rock": "high", "stills": "high", "stills-low": "low", "gpu-high": "high",
+    "gpu-low": "low", "look-off": "off", "gpu-off": "off", "baseline": None,
 }
 
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
