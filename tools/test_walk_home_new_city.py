@@ -96,8 +96,8 @@ def city_inputs(steps, out, tag, mode, lines):
         elif mode == f"no-arrival-{shot_name}":
             events.pop()
         shot(shot_name, index)
-    # Back next to the opening's focus, then the five label poses: the first with names and
-    # windows shown, the rest with the windows hidden again so the right-drags turn the camera.
+    # Back next to the opening's focus, the selection cleared, names and windows shown and the
+    # tree wall board closed, then the five label poses.
     inputs("at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2")
     for line in ("Home picked tally_wall", "Home fly to tally_wall",
                  "Home arrived tally_wall x=-71 y=172 distance=300"):
@@ -109,6 +109,7 @@ def city_inputs(steps, out, tag, mode, lines):
     inputs("key:F1:0.2")
     events.append("Home windows: Shown")
     wait(events[-1])
+    inputs("at:280:146 sleep:0.3 drag:1:0:0:0.2")
     shot("labels-opening", 7)
     inputs(" ".join(["at:900:420 drag:3:0:280:0.3"] * 3))
     shot("labels-topdown", 8)

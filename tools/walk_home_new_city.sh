@@ -97,7 +97,10 @@ steps+=' sleep:1 shot:compass-vault'
 # arrival stand about 1,060 m off, zoomed while the windows are hidden: a shown window takes the
 # wheel. A click on the sky (60:400, no place under it at that pose) clears the selection, so
 # the picked place's window does not come back in full and leave the names no room. L and F1
-# then show the names and the windows, and the windows stay for all five poses: F1 hides the
+# then show the names and the windows. The tree wall board the tree_wall stop opened comes back
+# with them, over most of the Table, so a click on its Close (280:146 at 1280x720) shuts it: if
+# that misses, the names under it find no spot and check_label_fan fails on hidden=. The
+# windows stay for all five poses: F1 hides the
 # Table names with them, and the names must keep off every window. 640:360 and 900:420 stand
 # clear of the windows, so the wheel and the right-drags reach the camera. The right-drags turn
 # 0.004 rad a pixel (gt_camera), so three of 280 px pass the 86 degree limit (labels-topdown)
@@ -111,7 +114,7 @@ steps+=' at:640:360 scroll:-6 sleep:1 at:60:400 sleep:0.3 drag:1:0:0:0.2 sleep:0
 wait_for 'City names: Shown'
 steps+=' key:F1:0.2'
 expect_event 'Home windows: Shown'
-steps+=' sleep:1 shot:labels-opening'
+steps+=' at:280:146 sleep:0.3 drag:1:0:0:0.2 sleep:1 shot:labels-opening'
 steps+=' at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3'
 steps+=' sleep:1 shot:labels-topdown'
 steps+=' at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3'
