@@ -1,12 +1,17 @@
 //! The Home weather (FX-06): the 3d_assets cliff-weather study's clouds and fog around Rock City,
 //! drawn as a pass of its own at a reduced resolution.
 //!
-//! - **What shows.** The study's five layers (`assets/shaders/home_weather.wesl`): the low bank
-//!   under the cliff with its walkway veil, the far-cliff mist, the rim cumulus ring and the
-//!   upper shell, with the study's winds. Positions are the study's metres from the city root.
-//! - **When.** In Home only, on the one active perspective camera, while the sky shows (F6 hides
-//!   both) and the Settings row "Clouds" is Low or High. Off is the default until the budget
-//!   walk (`tools/walk_home_weather.sh`) measures the pass; leaving Home takes it off.
+//! - **What shows.** The study's layers (`assets/shaders/home_weather.wesl`): the low bank under
+//!   the cliff with its walkway veil, the far-cliff mist, the rim cumulus ring and the upper
+//!   shell, with the study's winds. Positions are the study's metres from the city root.
+//! - **Distances from the scene.** The study measured its fades and march caps from a camera at
+//!   walkway height. The shader measures each layer's from where the ray comes down to that
+//!   layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera at
+//!   walkway height would, and a camera at walkway height sees the study's own distances.
+//! - **When.** In Home only, on the one active perspective camera, which must carry a depth
+//!   prepass, while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or High.
+//!   Off is the default until the budget walk (`tools/walk_home_weather.sh`) measures the pass;
+//!   leaving Home takes it off.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (the sky supplies one) and writes a quarter- or half-resolution
@@ -15,11 +20,17 @@
 //! - **HDR.** The composite needs a linear target, so the camera carries `Hdr` while the weather
 //!   shows. [`WeatherHdr`] marks an `Hdr` the weather added; only that one comes off again, and
 //!   not while bloom (the Rock City look) still needs it. The tonemapper is never changed.
-//! - **Clock and light.** The clouds drift on the presentation clock, held by pause, Settings and
-//!   Reduce Motion. F4's daylight dims the sun and the ambient light and tints them blue at night.
+//! - **Clock and light.** The clouds drift on [`WeatherClock`], which runs while they show and
+//!   keeps its time across F6, Clouds Off and On, the battle and leaving Home. Pause, Settings
+//!   and Reduce Motion hold it. F4's daylight dims the sun and the ambient light and tints them
+//!   blue at night.
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
-//!   the bank and under the shell. Outside it, [`orderable_layers`] drops each layer the march
-//!   cannot order, and the first drop of a visit is logged once.
+//!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
+//!   over the last tenth of the way to its region's edge, and the first fade of a visit is
+//!   logged.
+//! - **No silent failure.** When the Clouds row asks for weather that cannot draw (no single
+//!   camera, no depth prepass, no HDR target, no billows) or holds an unknown value, a warning
+//!   says so once a Home visit. The render world logs the first frame it draws in each visit.
 //! - **`gt_*`.** None fits: `gt_atmos`'s fog pass is a full-resolution ground fog with a fixed
 //!   six-entry bind group and its own clock, and is not a dependency here; the template has no
 //!   other render-pass helper. Bevy's volumetric fog and FXAA are the patterns followed.
@@ -31,10 +42,10 @@ use bevy::{
     camera::Hdr,
     core_pipeline::{
         FullscreenShader,
-        prepass::ViewPrepassTextures,
+        prepass::{DepthPrepass, ViewPrepassTextures},
         schedule::{Core3d, Core3dSystems},
     },
-    ecs::query::QueryItem,
+    ecs::{query::QueryItem, system::SystemParam},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     pbr::PbrPlugin,
     post_process::bloom::Bloom,
@@ -46,11 +57,11 @@ use bevy::{
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
         render_resource::{
-            BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-            BlendFactor, BlendOperation, BlendState, CachedRenderPipelineId, ColorTargetState,
-            ColorWrites, DynamicUniformBuffer, Extent3d, FragmentState, LoadOp, Operations,
-            PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-            RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
+            BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindingResource,
+            BlendComponent, BlendFactor, BlendOperation, BlendState, CachedRenderPipelineId,
+            ColorTargetState, ColorWrites, DynamicUniformBuffer, Extent3d, FragmentState, LoadOp,
+            Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+            RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
             SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
             TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
             binding_types::{
@@ -63,7 +74,7 @@ use bevy::{
         texture::{CachedTexture, GpuImage, TextureCache},
         view::{ExtractedView, Msaa, ViewTarget},
     },
-    shader::Shader,
+    shader::{Shader, ShaderDefVal},
     transform::TransformSystems,
 };
 use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, settings_closed};
@@ -88,15 +99,25 @@ const BILLOWS_BYTES: usize = (BILLOWS_SIDE * BILLOWS_SIDE * BILLOWS_SIDE * 4) as
 
 /// The region the study's layers are ordered for, in its metres from the city root: the bank's
 /// top, the rim of the cumulus ring and the inner sphere of the upper shell around its centre.
+/// The shader keeps the same values (`the_shaders_keep_the_rust_constants`).
 const BANK_TOP_M: f32 = -78.0;
 const RIM_RADIUS_M: f32 = 790.0;
-const SHELL_CENTRE: Vec3 = Vec3::new(0.0, -1_950.0, 0.0);
+const SHELL_CENTRE_Y_M: f32 = -1_950.0;
+const SHELL_CENTRE: Vec3 = Vec3::new(0.0, SHELL_CENTRE_Y_M, 0.0);
 const SHELL_INNER_RADIUS_M: f32 = 2_400.0;
+/// The share of a region's limit over which its layer fades out as the camera nears the edge,
+/// so zooming or tilting past it does not pop the layer.
+const GUARD_MARGIN: f32 = 0.1;
 
 /// What is left of the sun and the ambient light at F4's night (daylight 0), so the clouds stay
 /// faintly readable against the night sky. A first guess, to judge on the walk's night pictures.
 const NIGHT_SUN_SHARE: f32 = 0.08;
 const NIGHT_AMBIENT_SHARE: f32 = 0.35;
+
+/// How many frames the render world lets a blocked pass wait before it warns. Loading the
+/// billows and the frame after the look takes its `Hdr` away hold the pass for a few frames
+/// on every visit; two seconds at 60 frames a second is past both.
+const GRACE_FRAMES: u32 = 120;
 
 /// The march's pair of low-resolution targets: linear radiance with transmittance, and the view
 /// depth of the surface each texel marched to (the upsample's edge test).
@@ -127,18 +148,35 @@ enum CloudQuality {
     High,
 }
 
+/// A stored `game.clouds` value that names no quality.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnknownClouds(String);
+
+impl fmt::Display for UnknownClouds {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "the Clouds value {:?} is not off, low or high",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownClouds {}
+
 impl CloudQuality {
     /// Off until the pass has a measured GPU cost: the live Home look must not change for the
     /// other walks before the budget walk passes.
     const DEFAULT: Self = Self::Off;
 
-    /// The quality a stored `game.clouds` value names; a missing or unknown one is the default.
-    fn from_setting(value: Option<&str>) -> Self {
+    /// The quality a stored `game.clouds` value names; a missing one is the default.
+    fn from_setting(value: Option<&str>) -> Result<Self, UnknownClouds> {
         match value {
-            Some("low") => Self::Low,
-            Some("high") => Self::High,
-            Some("off") => Self::Off,
-            _ => Self::DEFAULT,
+            None => Ok(Self::DEFAULT),
+            Some("off") => Ok(Self::Off),
+            Some("low") => Ok(Self::Low),
+            Some("high") => Ok(Self::High),
+            Some(other) => Err(UnknownClouds(other.to_owned())),
         }
     }
 
@@ -178,92 +216,101 @@ struct MarchBudget {
     shell_steps: u32,
 }
 
-/// The study's layers as the shader's bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Layers(u32);
+/// How much of each layer the march draws, from 0 (dropped) to 1. The veil goes with the bank.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LayerWeights {
+    bank: f32,
+    mist: f32,
+    ring: f32,
+    shell: f32,
+}
 
-impl Layers {
-    const BANK: Self = Self(1);
-    const VEIL: Self = Self(2);
-    const MIST: Self = Self(4);
-    const RING: Self = Self(8);
-    const SHELL: Self = Self(16);
-    const ALL: Self = Self(31);
+impl LayerWeights {
+    const FULL: Self = Self {
+        bank: 1.0,
+        mist: 1.0,
+        ring: 1.0,
+        shell: 1.0,
+    };
 
-    fn contains(self, layers: Self) -> bool {
-        self.0 & layers.0 == layers.0
+    /// The bank, the mist, the ring and the shell, in the shader's order.
+    fn as_vec4(self) -> Vec4 {
+        Vec4::new(self.bank, self.mist, self.ring, self.shell)
     }
 
-    fn without(self, layers: Self) -> Self {
-        Self(self.0 & !layers.0)
-    }
-
-    fn missing_names(self) -> Vec<&'static str> {
+    /// The layers the guard is fading or has dropped.
+    fn faded_names(self) -> Vec<&'static str> {
         [
-            (Self::BANK, "bank"),
-            (Self::VEIL, "veil"),
-            (Self::MIST, "mist"),
-            (Self::RING, "ring"),
-            (Self::SHELL, "shell"),
+            ("bank", self.bank),
+            ("mist", self.mist),
+            ("ring", self.ring),
+            ("shell", self.shell),
         ]
         .into_iter()
-        .filter(|(layer, _)| !self.contains(*layer))
-        .map(|(_, name)| name)
+        .filter(|(_, weight)| *weight < 1.0)
+        .map(|(name, _)| name)
         .collect()
     }
 }
 
-impl std::ops::BitOr for Layers {
-    type Output = Self;
-
-    fn bitor(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+/// The region guard, from `eye` in the study's metres from the city root. In or under the bank
+/// the bank and its veil need intersections the march lacks; outside the rim the ring's march
+/// starts from the wrong side; past the shell's inner sphere the shell is entered from within.
+/// Each fades out over the last tenth of the way to its edge. The mist is ordered from anywhere.
+fn guard_weights(eye: Vec3) -> LayerWeights {
+    LayerWeights {
+        bank: inside_by(eye.y - BANK_TOP_M, BANK_TOP_M.abs()),
+        mist: 1.0,
+        ring: inside_by(RIM_RADIUS_M - eye.xz().length(), RIM_RADIUS_M),
+        shell: inside_by(
+            SHELL_INNER_RADIUS_M - eye.distance(SHELL_CENTRE),
+            SHELL_INNER_RADIUS_M,
+        ),
     }
 }
 
-/// The layers the study's march can order from `eye`, in its metres from the city root. Inside
-/// or under the bank the bank and its veil need intersections it lacks; outside the rim the
-/// ring's march starts from the wrong side; at or past the shell's inner sphere the shell is
-/// entered from within. The mist is measured from the viewer, so it always stays.
-fn orderable_layers(eye: Vec3) -> Layers {
-    let mut layers = Layers::ALL;
-    if eye.y <= BANK_TOP_M {
-        layers = layers.without(Layers::BANK | Layers::VEIL);
-    }
-    if eye.xz().length() >= RIM_RADIUS_M {
-        layers = layers.without(Layers::RING);
-    }
-    if eye.distance(SHELL_CENTRE) >= SHELL_INNER_RADIUS_M {
-        layers = layers.without(Layers::SHELL);
-    }
-    layers
+/// A layer's weight with `room` metres left to its region's edge: 0 at the edge, 1 once the room
+/// is a tenth of the region's `limit`, smooth between.
+fn inside_by(room: f32, limit: f32) -> f32 {
+    smoothstep(0.0, GUARD_MARGIN * limit, room)
+}
+
+/// WGSL's `smoothstep`: 0 at `low`, 1 at `high`, a smooth cubic between.
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// The weather on the Home camera: what one frame of the pass needs from the main world.
 #[derive(Component, Clone, Debug)]
 struct HomeWeather {
+    quality: CloudQuality,
     budget: MarchBudget,
-    /// Presentation time the clouds have drifted for.
+    /// The [`WeatherClock`]'s time: how long the clouds have drifted.
     clock: Duration,
     /// F4's way from night (0) to day (1).
     daylight: f32,
-    layers: Layers,
+    weights: LayerWeights,
     /// The city root in world space: the study's origin.
     origin: Vec3,
     /// Held while the weather shows, so the volume leaves the GPU with it.
     billows: Option<Handle<Image>>,
-    /// Whether this visit has logged the region guard's first drop.
-    guard_logged: bool,
+    /// The Home visit it shows in, so the render world reports once a visit.
+    visit: u32,
 }
 
 #[cfg(test)]
 impl HomeWeather {
+    fn quality(&self) -> CloudQuality {
+        self.quality
+    }
+
     fn budget(&self) -> MarchBudget {
         self.budget
     }
 
-    fn layers(&self) -> Layers {
-        self.layers
+    fn weights(&self) -> LayerWeights {
+        self.weights
     }
 
     fn origin(&self) -> Vec3 {
@@ -288,12 +335,14 @@ impl HomeWeather {
 
     fn extracted(&self) -> ExtractedWeather {
         ExtractedWeather {
+            quality: self.quality,
             budget: self.budget,
             time_s: self.time_s(),
             light: self.light(),
-            layers: self.layers,
+            weights: self.weights,
             origin: self.origin,
             billows: self.billows.as_ref().map(Handle::id),
+            visit: self.visit,
         }
     }
 }
@@ -307,42 +356,111 @@ fn share_by_daylight(night: f32, daylight: f32) -> f32 {
 #[derive(Component)]
 struct WeatherHdr;
 
+/// The clouds' presentation time. It outlives the weather on the camera, so after F6, Clouds Off
+/// and On, the battle or leaving Home the clouds pick up where they were.
+#[derive(Resource, Default)]
+struct WeatherClock(Duration);
+
+/// The current Home visit, and what it has logged, so each line comes once a visit.
+#[derive(Resource, Default)]
+struct WeatherVisit {
+    number: u32,
+    logged: Vec<VisitLine>,
+}
+
+/// A line the main world logs at most once a Home visit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisitLine {
+    Fading,
+    UnknownClouds,
+    NoDraw(NoDraw),
+}
+
+impl WeatherVisit {
+    fn begin(&mut self) {
+        self.number += 1;
+        self.logged.clear();
+    }
+
+    /// Whether `line` is new this visit; from now on it counts as logged.
+    fn first_time(&mut self, line: VisitLine) -> bool {
+        if self.logged.contains(&line) {
+            return false;
+        }
+        self.logged.push(line);
+        true
+    }
+}
+
+/// Why the weather the Clouds row asks for cannot draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoDraw {
+    NoSingleCamera,
+    NoDepthPrepass,
+    NotHdr,
+    BillowsNotResident,
+}
+
+impl fmt::Display for NoDraw {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoSingleCamera => "Home has no single active perspective camera",
+            Self::NoDepthPrepass => "the Home camera has no depth prepass",
+            Self::NotHdr => "the Home camera does not render to an HDR target",
+            Self::BillowsNotResident => "the billows volume is not on the GPU",
+        })
+    }
+}
+
 pub(super) fn add(app: &mut App) {
-    app.add_systems(
-        Startup,
-        register_clouds_setting
-            .run_if(resource_exists::<GameRows>)
-            .run_if(resource_exists::<HomeText>),
-    )
-    .add_systems(
-        Update,
-        advance_the_clock
-            .run_if(in_state(AppState::Home))
-            .run_if(pause_closed)
-            .run_if(settings_closed()),
-    )
-    .add_systems(
-        PostUpdate,
-        (ride_the_home_camera, follow_the_camera)
-            .chain()
-            .after(TransformSystems::Propagate)
-            .run_if(in_state(AppState::Home)),
-    )
-    // F4 writes the light in PostUpdate: read it in the same frame, like the sky.
-    .add_systems(
-        PostUpdate,
-        follow_the_daylight
-            .in_set(table_light_consumers())
-            .after(ride_the_home_camera)
-            .run_if(in_state(AppState::Home)),
-    )
-    .add_systems(OnExit(AppState::Home), leave_every_camera);
+    add_clouds_setting(app);
+    app.init_resource::<WeatherClock>()
+        .init_resource::<WeatherVisit>()
+        .add_systems(OnEnter(AppState::Home), begin_a_visit)
+        .add_systems(
+            Update,
+            advance_the_clock
+                .run_if(in_state(AppState::Home))
+                .run_if(any_with_component::<HomeWeather>)
+                .run_if(pause_closed)
+                .run_if(settings_closed()),
+        )
+        .add_systems(
+            PostUpdate,
+            (ride_the_home_camera, follow_the_camera)
+                .chain()
+                .after(TransformSystems::Propagate)
+                // The sky puts its depth prepass on the camera first: the rider needs to see it.
+                .after(super::sync_depth_prepass)
+                .run_if(in_state(AppState::Home)),
+        )
+        // F4 writes the light in PostUpdate: read it in the same frame, like the sky.
+        .add_systems(
+            PostUpdate,
+            follow_the_daylight
+                .in_set(table_light_consumers())
+                .after(ride_the_home_camera)
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(OnExit(AppState::Home), leave_every_camera);
     if app.world().contains_resource::<Assets<Image>>() {
         app.init_asset_loader::<BillowsLoader>();
     }
     if app.is_plugin_added::<PbrPlugin>() {
         add_render(app);
     }
+}
+
+/// Registers the Game tab's Clouds row after the news rows, so the tab's order is fixed: the
+/// news rows, Clouds, then Apply and Back. The news walk clicks those rows by position.
+fn add_clouds_setting(app: &mut App) {
+    app.add_systems(
+        Startup,
+        register_clouds_setting
+            .after(crate::home::news::register_news_settings)
+            .run_if(resource_exists::<GameRows>)
+            .run_if(resource_exists::<HomeText>),
+    );
 }
 
 fn register_clouds_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
@@ -364,17 +482,23 @@ fn clouds_row(text: &HomeText) -> GameRow {
     }
 }
 
-/// The clouds drift with the presentation clock; Reduce Motion holds them where they are.
+fn begin_a_visit(mut visit: ResMut<WeatherVisit>) {
+    visit.begin();
+}
+
+/// The clouds drift while they show; Reduce Motion holds them where they are.
 fn advance_the_clock(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
+    mut clock: ResMut<WeatherClock>,
     mut weathers: Query<&mut HomeWeather>,
 ) {
     if reduced.is_some_and(|reduced| reduced.on()) {
         return;
     }
+    clock.0 += time.delta();
     for mut weather in &mut weathers {
-        weather.clock += time.delta();
+        weather.clock = clock.0;
     }
 }
 
@@ -386,6 +510,7 @@ type HomeCameras<'w, 's> = Query<
         Entity,
         &'static Camera,
         &'static Projection,
+        Has<DepthPrepass>,
         Has<HomeWeather>,
         Has<Hdr>,
         Has<WeatherHdr>,
@@ -394,88 +519,168 @@ type HomeCameras<'w, 's> = Query<
     With<Camera3d>,
 >;
 
-/// The billows the weather holds while it shows. A headless app without images holds none.
-#[derive(bevy::ecs::system::SystemParam)]
-struct BillowsSource<'w> {
+/// What decides whether a camera can carry the weather.
+#[derive(Clone, Copy, Debug)]
+struct CameraFacts {
+    entity: Entity,
+    active_perspective: bool,
+    depth_prepass: bool,
+}
+
+/// The one active perspective camera, which must have the depth prepass the march reads.
+fn home_camera(candidates: impl IntoIterator<Item = CameraFacts>) -> Result<Entity, NoDraw> {
+    let mut drawable = candidates
+        .into_iter()
+        .filter(|camera| camera.active_perspective);
+    match (drawable.next(), drawable.next()) {
+        (Some(camera), None) if camera.depth_prepass => Ok(camera.entity),
+        (Some(_), None) => Err(NoDraw::NoDepthPrepass),
+        _ => Err(NoDraw::NoSingleCamera),
+    }
+}
+
+fn camera_facts(cameras: &HomeCameras) -> Vec<CameraFacts> {
+    cameras
+        .iter()
+        .map(
+            |(entity, camera, projection, depth_prepass, ..)| CameraFacts {
+                entity,
+                active_perspective: camera.is_active
+                    && matches!(projection, Projection::Perspective(_)),
+                depth_prepass,
+            },
+        )
+        .collect()
+}
+
+/// Who holds a camera's `Hdr` besides the weather: the weather's own marker, and the look's
+/// bloom, which needs the HDR target too.
+#[derive(Clone, Copy)]
+struct HdrHolders {
+    weather: bool,
+    bloom: bool,
+}
+
+/// What a fresh weather takes from the world when it first rides a camera.
+#[derive(SystemParam)]
+struct FreshWeather<'w> {
+    deck: Res<'w, SkyDeckAltitude>,
+    clock: Res<'w, WeatherClock>,
     server: Res<'w, AssetServer>,
     images: Option<Res<'w, Assets<Image>>>,
 }
 
-impl BillowsSource<'_> {
-    fn load(&self) -> Option<Handle<Image>> {
-        self.images.as_ref().map(|_| self.server.load(BILLOWS))
+impl FreshWeather<'_> {
+    /// The weather of `quality` at the clock's time. A headless app without images holds no
+    /// billows; the guard's weights follow in the same frame.
+    fn weather(&self, (quality, budget): (CloudQuality, MarchBudget), visit: u32) -> HomeWeather {
+        HomeWeather {
+            quality,
+            budget,
+            clock: self.clock.0,
+            daylight: 1.0,
+            weights: LayerWeights::FULL,
+            origin: Vec3::Y * self.deck.0,
+            billows: self.images.as_ref().map(|_| self.server.load(BILLOWS)),
+            visit,
+        }
     }
 }
 
-/// The weather's budget while the sky shows and the Clouds row asks for it.
-fn wanted_budget(settings: Option<&Settings>, sky_shows: bool) -> Option<MarchBudget> {
-    let quality = CloudQuality::from_setting(settings.and_then(|s| s.game_value(CLOUDS_SETTING)));
-    quality.budget().filter(|_| sky_shows)
-}
-
-/// The one active perspective camera, as the sky frames it; none when there are several.
-fn the_home_camera(cameras: &HomeCameras) -> Option<Entity> {
-    let mut active = cameras.iter().filter(|(_, camera, projection, ..)| {
-        camera.is_active && matches!(projection, Projection::Perspective(_))
-    });
-    match (active.next(), active.next()) {
-        (Some((entity, ..)), None) => Some(entity),
-        _ => None,
-    }
-}
-
-/// Puts the weather on the Home camera, keeps its budget and `Hdr` current, and takes it off
-/// every other camera.
+/// Puts the weather on the Home camera while the Clouds row and the sky ask for it, and takes it
+/// off every other camera.
 fn ride_the_home_camera(
     mut commands: Commands,
     settings: Option<Res<Settings>>,
     sky: Query<(), With<SkyRoot>>,
-    deck: Res<SkyDeckAltitude>,
-    billows: BillowsSource,
+    mut visit: ResMut<WeatherVisit>,
     cameras: HomeCameras,
     mut weathers: Query<&mut HomeWeather>,
+    fresh: FreshWeather,
 ) {
-    let budget = wanted_budget(settings.as_deref(), !sky.is_empty());
-    let rider = budget.and(the_home_camera(&cameras));
-    for (entity, _, _, carries, has_hdr, owns_hdr, has_bloom) in &cameras {
-        if Some(entity) != rider {
-            if carries {
-                take_the_weather_off(&mut commands, entity, owns_hdr, has_bloom);
-            }
-            continue;
+    let wanted = wanted_weather(settings.as_deref(), &mut visit).filter(|_| !sky.is_empty());
+    let rider = wanted.and_then(|_| rider_camera(&cameras, &mut visit));
+    strip_other_cameras(&mut commands, &cameras, rider);
+    let (Some(wanted), Some(camera)) = (wanted, rider) else {
+        return;
+    };
+    if let Ok(mut weather) = weathers.get_mut(camera) {
+        let (quality, budget) = wanted;
+        if weather.quality != quality {
+            weather.quality = quality;
+            weather.budget = budget;
         }
-        let Some(budget) = budget else { continue };
-        if let Ok(mut weather) = weathers.get_mut(entity) {
-            if weather.budget != budget {
-                weather.budget = budget;
-            }
-        } else {
-            let origin = Vec3::Y * deck.0;
-            commands.entity(entity).insert(HomeWeather {
-                budget,
-                clock: Duration::ZERO,
-                daylight: 1.0,
-                layers: Layers::ALL,
-                origin,
-                billows: billows.load(),
-                guard_logged: false,
-            });
+    } else {
+        commands
+            .entity(camera)
+            .insert(fresh.weather(wanted, visit.number));
+    }
+    bring_hdr(&mut commands, &cameras, camera);
+}
+
+/// The quality and budget the Clouds row asks for; none for Off. An unknown value is the
+/// default, and is reported once a visit.
+fn wanted_weather(
+    settings: Option<&Settings>,
+    visit: &mut WeatherVisit,
+) -> Option<(CloudQuality, MarchBudget)> {
+    let value = settings.and_then(|settings| settings.game_value(CLOUDS_SETTING));
+    let quality = CloudQuality::from_setting(value).unwrap_or_else(|unknown| {
+        if visit.first_time(VisitLine::UnknownClouds) {
+            warn!(
+                "Home weather: {unknown}; Clouds falls back to {:?}",
+                CloudQuality::DEFAULT
+            );
         }
-        // The look takes its Hdr off when it goes; the weather still needs one.
-        if !has_hdr {
-            commands.entity(entity).insert((Hdr, WeatherHdr));
+        CloudQuality::DEFAULT
+    });
+    quality.budget().map(|budget| (quality, budget))
+}
+
+/// The camera the weather can draw on. Without one the weather stays off, and the reason is
+/// reported once a visit.
+fn rider_camera(cameras: &HomeCameras, visit: &mut WeatherVisit) -> Option<Entity> {
+    match home_camera(camera_facts(cameras)) {
+        Ok(camera) => Some(camera),
+        Err(reason) => {
+            if visit.first_time(VisitLine::NoDraw(reason)) {
+                warn!("Home weather: the Clouds row is on but nothing can draw: {reason}");
+            }
+            None
         }
     }
 }
 
+/// Takes the weather off every camera but `rider`.
+fn strip_other_cameras(commands: &mut Commands, cameras: &HomeCameras, rider: Option<Entity>) {
+    for (entity, _, _, _, carries, _, owns_hdr, has_bloom) in cameras.iter() {
+        if carries && Some(entity) != rider {
+            let holders = HdrHolders {
+                weather: owns_hdr,
+                bloom: has_bloom,
+            };
+            take_the_weather_off(commands, entity, holders);
+        }
+    }
+}
+
+/// The composite needs the HDR target: the weather brings its own while the camera has none.
+/// The look takes its `Hdr` off when it goes, and the weather still needs one.
+fn bring_hdr(commands: &mut Commands, cameras: &HomeCameras, camera: Entity) {
+    let has_hdr = cameras.get(camera).is_ok_and(|(.., has_hdr, _, _)| has_hdr);
+    if !has_hdr {
+        commands.entity(camera).insert((Hdr, WeatherHdr));
+    }
+}
+
 /// Back to what the camera had: no weather, and no `Hdr` unless someone else needs it.
-fn take_the_weather_off(commands: &mut Commands, camera: Entity, owns_hdr: bool, has_bloom: bool) {
+fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHolders) {
     let mut entity = commands.entity(camera);
     entity.remove::<HomeWeather>();
-    if owns_hdr {
+    if holders.weather {
         entity.remove::<WeatherHdr>();
         // Bloom requires the HDR target: the look owns it now.
-        if !has_bloom {
+        if !holders.bloom {
             entity.remove::<Hdr>();
         }
     }
@@ -486,22 +691,28 @@ type RiddenCameras<'w, 's> =
 
 fn leave_every_camera(mut commands: Commands, cameras: RiddenCameras) {
     for (camera, owns_hdr, has_bloom) in &cameras {
-        take_the_weather_off(&mut commands, camera, owns_hdr, has_bloom);
+        let holders = HdrHolders {
+            weather: owns_hdr,
+            bloom: has_bloom,
+        };
+        take_the_weather_off(&mut commands, camera, holders);
     }
 }
 
-/// The region guard: the layers the march can order from where the camera stands now.
-fn follow_the_camera(mut weathers: Query<(&GlobalTransform, &mut HomeWeather)>) {
+/// The region guard: how much of each layer the march draws from where the camera stands now.
+fn follow_the_camera(
+    mut visit: ResMut<WeatherVisit>,
+    mut weathers: Query<(&GlobalTransform, &mut HomeWeather)>,
+) {
     for (transform, mut weather) in &mut weathers {
-        let layers = orderable_layers(transform.translation() - weather.origin);
-        if weather.layers != layers {
-            weather.layers = layers;
+        let weights = guard_weights(transform.translation() - weather.origin);
+        if weather.weights != weights {
+            weather.weights = weights;
         }
-        if layers != Layers::ALL && !weather.guard_logged {
-            weather.guard_logged = true;
+        if weights != LayerWeights::FULL && visit.first_time(VisitLine::Fading) {
             info!(
-                "Home weather: the camera left the clear centre; dropped {}",
-                layers.missing_names().join(", ")
+                "Home weather: the camera left the clear centre; fading {}",
+                weights.faded_names().join(", ")
             );
         }
     }
@@ -598,20 +809,47 @@ impl AssetLoader for BillowsLoader {
 /// One frame of the weather on a view, extracted from [`HomeWeather`].
 #[derive(Component, Clone)]
 struct ExtractedWeather {
+    quality: CloudQuality,
     budget: MarchBudget,
     time_s: f32,
     light: Vec4,
-    layers: Layers,
+    weights: LayerWeights,
     origin: Vec3,
     billows: Option<AssetId<Image>>,
+    visit: u32,
 }
 
-/// The view's two pipelines, and whether its depth prepass is multisampled.
+/// Whether the depth prepass the passes read has one sample a pixel or several (MSAA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DepthSamples {
+    Single,
+    Multi,
+}
+
+impl DepthSamples {
+    fn of(msaa: &Msaa) -> Self {
+        if msaa.samples() > 1 {
+            Self::Multi
+        } else {
+            Self::Single
+        }
+    }
+
+    /// The shaders bind a multisampled depth texture under `MULTISAMPLED`.
+    fn shader_defs(self) -> Vec<ShaderDefVal> {
+        match self {
+            Self::Single => Vec::new(),
+            Self::Multi => vec!["MULTISAMPLED".into()],
+        }
+    }
+}
+
+/// The view's two pipelines, and the kind of depth prepass they read.
 #[derive(Component)]
 struct ViewWeatherPipelines {
     march: CachedRenderPipelineId,
     upsample: CachedRenderPipelineId,
-    multisampled: bool,
+    samples: DepthSamples,
 }
 
 /// The view's low-resolution targets, from Bevy's texture cache, which frees them a few frames
@@ -648,7 +886,8 @@ impl ExtractComponent<RenderApp> for HomeWeather {
     }
 }
 
-/// The GPU form of one view's weather. Keep in step with `struct Weather` in both shaders.
+/// The GPU form of one view's weather. Keep in step with `struct Weather` in
+/// `home_weather.wesl`, which the upsample imports.
 #[derive(ShaderType)]
 struct WeatherUniform {
     view_from_clip: Mat4,
@@ -661,20 +900,23 @@ struct WeatherUniform {
     low_res: Vec4,
     /// Primary steps of the bank, the mist, the ring and the shell.
     steps: UVec4,
-    /// Sun steps, the layer bits, unused, unused.
-    sun_layers: UVec4,
+    /// Sun steps of each shadow march; the rest unused.
+    sun_steps: UVec4,
+    /// The guard's weights of the bank, the mist, the ring and the shell.
+    layer_weights: Vec4,
 }
 
 impl WeatherUniform {
     #[cfg(test)]
-    const FIELDS: [&'static str; 7] = [
+    const FIELDS: [&'static str; 8] = [
         "view_from_clip",
         "world_from_view",
         "origin_time",
         "light",
         "low_res",
         "steps",
-        "sun_layers",
+        "sun_steps",
+        "layer_weights",
     ];
 
     fn new(view: &ExtractedView, weather: &ExtractedWeather, low_res: UVec2) -> Self {
@@ -698,7 +940,8 @@ impl WeatherUniform {
                 budget.ring_steps,
                 budget.shell_steps,
             ),
-            sun_layers: UVec4::new(budget.sun_steps, weather.layers.0, 0, 0),
+            sun_steps: UVec4::new(budget.sun_steps, 0, 0, 0),
+            layer_weights: weather.weights.as_vec4(),
         }
     }
 }
@@ -718,11 +961,10 @@ struct WeatherLayouts {
 }
 
 impl WeatherLayouts {
-    fn new(multisampled: bool) -> Self {
-        let depth = if multisampled {
-            texture_depth_2d_multisampled()
-        } else {
-            texture_depth_2d()
+    fn new(samples: DepthSamples) -> Self {
+        let depth = match samples {
+            DepthSamples::Single => texture_depth_2d(),
+            DepthSamples::Multi => texture_depth_2d_multisampled(),
         };
         let uniform = uniform_buffer::<WeatherUniform>(true);
         let march = BindGroupLayoutEntries::sequential(
@@ -753,18 +995,17 @@ impl WeatherLayouts {
 #[derive(Resource)]
 struct WeatherPipelines {
     single: WeatherLayouts,
-    multisampled: WeatherLayouts,
+    multi: WeatherLayouts,
     fullscreen: FullscreenShader,
     march_shader: Handle<Shader>,
     upsample_shader: Handle<Shader>,
 }
 
 impl WeatherPipelines {
-    fn layouts(&self, multisampled: bool) -> &WeatherLayouts {
-        if multisampled {
-            &self.multisampled
-        } else {
-            &self.single
+    fn layouts(&self, samples: DepthSamples) -> &WeatherLayouts {
+        match samples {
+            DepthSamples::Single => &self.single,
+            DepthSamples::Multi => &self.multi,
         }
     }
 
@@ -772,15 +1013,11 @@ impl WeatherPipelines {
         &self,
         shader: &Handle<Shader>,
         entry: &'static str,
-        multisampled: bool,
+        samples: DepthSamples,
     ) -> FragmentState {
         FragmentState {
             shader: shader.clone(),
-            shader_defs: if multisampled {
-                vec!["MULTISAMPLED".into()]
-            } else {
-                Vec::new()
-            },
+            shader_defs: samples.shader_defs(),
             entry_point: Some(entry.into()),
             ..default()
         }
@@ -790,10 +1027,10 @@ impl WeatherPipelines {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum WeatherPipelineKey {
     March {
-        multisampled: bool,
+        samples: DepthSamples,
     },
     Upsample {
-        multisampled: bool,
+        samples: DepthSamples,
         target_format: TextureFormat,
     },
 }
@@ -803,9 +1040,9 @@ impl SpecializedRenderPipeline for WeatherPipelines {
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         let (label, layout, fragment) = match key {
-            WeatherPipelineKey::March { multisampled } => (
+            WeatherPipelineKey::March { samples } => (
                 "home_weather_march",
-                self.layouts(multisampled).march.clone(),
+                self.layouts(samples).march.clone(),
                 FragmentState {
                     targets: vec![
                         Some(ColorTargetState {
@@ -819,22 +1056,22 @@ impl SpecializedRenderPipeline for WeatherPipelines {
                             write_mask: ColorWrites::ALL,
                         }),
                     ],
-                    ..self.fragment(&self.march_shader, "march", multisampled)
+                    ..self.fragment(&self.march_shader, "march", samples)
                 },
             ),
             WeatherPipelineKey::Upsample {
-                multisampled,
+                samples,
                 target_format,
             } => (
                 "home_weather_upsample",
-                self.layouts(multisampled).upsample.clone(),
+                self.layouts(samples).upsample.clone(),
                 FragmentState {
                     targets: vec![Some(ColorTargetState {
                         format: target_format,
                         blend: Some(COMPOSITE),
                         write_mask: ColorWrites::ALL,
                     })],
-                    ..self.fragment(&self.upsample_shader, "upsample", multisampled)
+                    ..self.fragment(&self.upsample_shader, "upsample", samples)
                 },
             ),
         };
@@ -863,6 +1100,7 @@ fn add_render(app: &mut App) {
                 prepare_weather_pipelines.in_set(RenderSystems::Prepare),
                 prepare_weather_uniforms.in_set(RenderSystems::Prepare),
                 prepare_weather_targets.in_set(RenderSystems::PrepareResources),
+                watch_the_weather.in_set(RenderSystems::PrepareBindGroups),
             ),
         )
         .add_systems(
@@ -879,8 +1117,8 @@ fn init_weather_pipelines(
     server: Res<AssetServer>,
 ) {
     commands.insert_resource(WeatherPipelines {
-        single: WeatherLayouts::new(false),
-        multisampled: WeatherLayouts::new(true),
+        single: WeatherLayouts::new(DepthSamples::Single),
+        multi: WeatherLayouts::new(DepthSamples::Multi),
         fullscreen: fullscreen.clone(),
         march_shader: server.load(MARCH_SHADER),
         upsample_shader: server.load(UPSAMPLE_SHADER),
@@ -895,24 +1133,21 @@ fn prepare_weather_pipelines(
     views: Query<(Entity, &ExtractedView, &Msaa), With<ExtractedWeather>>,
 ) {
     for (entity, view, msaa) in &views {
-        let multisampled = msaa.samples() > 1;
-        let march = specialized.specialize(
-            &cache,
-            &pipelines,
-            WeatherPipelineKey::March { multisampled },
-        );
+        let samples = DepthSamples::of(msaa);
+        let march =
+            specialized.specialize(&cache, &pipelines, WeatherPipelineKey::March { samples });
         let upsample = specialized.specialize(
             &cache,
             &pipelines,
             WeatherPipelineKey::Upsample {
-                multisampled,
+                samples,
                 target_format: view.target_format,
             },
         );
         commands.entity(entity).insert(ViewWeatherPipelines {
             march,
             upsample,
-            multisampled,
+            samples,
         });
     }
 }
@@ -991,6 +1226,102 @@ fn prepare_weather_targets(
     }
 }
 
+/// What a view needs before the pass can draw on it.
+#[derive(Clone, Copy, Debug)]
+struct ViewReadiness {
+    target_format: TextureFormat,
+    depth_prepass: bool,
+    billows_resident: bool,
+}
+
+impl ViewReadiness {
+    /// What keeps the pass from drawing, in the order the draw checks it; none when it can.
+    fn blocker(self) -> Option<NoDraw> {
+        if self.target_format != HDR_FORMAT {
+            Some(NoDraw::NotHdr)
+        } else if !self.depth_prepass {
+            Some(NoDraw::NoDepthPrepass)
+        } else if !self.billows_resident {
+            Some(NoDraw::BillowsNotResident)
+        } else {
+            None
+        }
+    }
+}
+
+/// The render world's watch over one visit: how long the pass has been blocked, and what it
+/// has warned about.
+#[derive(Default)]
+struct DrawWatch {
+    visit: u32,
+    blocked_frames: u32,
+    warned: Vec<NoDraw>,
+}
+
+impl DrawWatch {
+    /// One frame's blocker. Returns the reason to warn about once it has held the pass for
+    /// [`GRACE_FRAMES`] in a row, at most once a visit for each reason.
+    fn observe(&mut self, visit: u32, blocker: Option<NoDraw>) -> Option<NoDraw> {
+        if visit != self.visit {
+            *self = Self {
+                visit,
+                ..Self::default()
+            };
+        }
+        let Some(reason) = blocker else {
+            self.blocked_frames = 0;
+            return None;
+        };
+        self.blocked_frames = self.blocked_frames.saturating_add(1);
+        if self.blocked_frames < GRACE_FRAMES || self.warned.contains(&reason) {
+            return None;
+        }
+        self.warned.push(reason);
+        Some(reason)
+    }
+}
+
+/// The last visit whose first drawn frame the render world logged.
+#[derive(Default)]
+struct FirstDrawn {
+    visit: Option<u32>,
+}
+
+impl FirstDrawn {
+    /// Whether this is the first drawn frame of `visit`.
+    fn first_of(&mut self, visit: u32) -> bool {
+        let first = self.visit != Some(visit);
+        self.visit = Some(visit);
+        first
+    }
+}
+
+/// Warns once a visit when a view asks for the weather but the pass cannot draw on it: the
+/// draw itself sees no view without a prepass, and returns quietly on the others.
+fn watch_the_weather(
+    views: Query<(
+        &ExtractedView,
+        &ExtractedWeather,
+        Option<&ViewPrepassTextures>,
+    )>,
+    images: Res<RenderAssets<GpuImage>>,
+    mut watch: Local<DrawWatch>,
+) {
+    for (view, weather, prepass) in &views {
+        let readiness = ViewReadiness {
+            target_format: view.target_format,
+            depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
+            billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
+        };
+        if let Some(reason) = watch.observe(weather.visit, readiness.blocker()) {
+            warn!(
+                "Home weather: Clouds {:?} cannot draw: {reason}",
+                weather.quality
+            );
+        }
+    }
+}
+
 /// A low-resolution target the march fills completely.
 fn cleared_attachment(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
     Some(RenderPassColorAttachment {
@@ -1030,13 +1361,25 @@ type WeatherView<'w, 's> = ViewQuery<
     ),
 >;
 
+/// What both passes of one view's frame bind.
+struct WeatherFrame<'a> {
+    cache: &'a PipelineCache,
+    layouts: &'a WeatherLayouts,
+    uniform: BindingResource<'a>,
+    uniform_offset: u32,
+    depth: &'a TextureView,
+    targets: &'a ViewWeatherTargets,
+}
+
 /// The march into the low-resolution pair, then the depth-aware upsample into the HDR target.
+/// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
     view: WeatherView,
     cache: Res<PipelineCache>,
     pipelines: Res<WeatherPipelines>,
     uniforms: Res<WeatherUniformBuffer>,
     images: Res<RenderAssets<GpuImage>>,
+    mut first_drawn: Local<FirstDrawn>,
     mut ctx: RenderContext,
 ) {
     let (target, prepass, weather, view_pipelines, targets, uniform) = view.into_inner();
@@ -1052,66 +1395,324 @@ fn draw_home_weather(
     ) else {
         return;
     };
-    let layouts = pipelines.layouts(view_pipelines.multisampled);
-    let device = ctx.render_device();
-    let march_group = device.create_bind_group(
-        "home_weather_march",
-        &cache.get_bind_group_layout(&layouts.march),
-        &BindGroupEntries::sequential((
-            binding.clone(),
-            depth,
-            &billows.texture_view,
-            &billows.sampler,
-        )),
-    );
-    let upsample_group = device.create_bind_group(
-        "home_weather_upsample",
-        &cache.get_bind_group_layout(&layouts.upsample),
-        &BindGroupEntries::sequential((
-            binding,
-            depth,
-            &targets.radiance.default_view,
-            &targets.depth.default_view,
-        )),
-    );
+    let frame = WeatherFrame {
+        cache: &cache,
+        layouts: pipelines.layouts(view_pipelines.samples),
+        uniform: binding,
+        uniform_offset: uniform.offset,
+        depth,
+        targets,
+    };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_weather");
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
-                label: Some("home_weather_march"),
-                color_attachments: &[
-                    cleared_attachment(&targets.radiance.default_view),
-                    cleared_attachment(&targets.depth.default_view),
-                ],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        pass.set_pipeline(march);
-        pass.set_bind_group(0, &march_group, &[uniform.offset]);
-        pass.draw(0..3, 0..1);
-    }
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
-                label: Some("home_weather_upsample"),
-                color_attachments: &[loaded_attachment(target.main_texture_view())],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        pass.set_pipeline(upsample);
-        pass.set_bind_group(0, &upsample_group, &[uniform.offset]);
-        pass.draw(0..3, 0..1);
-    }
+    record_march(&mut ctx, &frame, march, billows);
+    record_upsample(&mut ctx, &frame, upsample, target);
     time_span.end(ctx.command_encoder());
+
+    if first_drawn.first_of(weather.visit) {
+        info!(
+            "Home weather: first frame drawn quality={:?}",
+            weather.quality
+        );
+    }
+}
+
+/// The march: every texel of the low-resolution pair, from the depth prepass and the billows.
+fn record_march(
+    ctx: &mut RenderContext,
+    frame: &WeatherFrame,
+    pipeline: &RenderPipeline,
+    billows: &GpuImage,
+) {
+    let group = ctx.render_device().create_bind_group(
+        "home_weather_march",
+        &frame.cache.get_bind_group_layout(&frame.layouts.march),
+        &BindGroupEntries::sequential((
+            frame.uniform.clone(),
+            frame.depth,
+            &billows.texture_view,
+            &billows.sampler,
+        )),
+    );
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("home_weather_march"),
+            color_attachments: &[
+                cleared_attachment(&frame.targets.radiance.default_view),
+                cleared_attachment(&frame.targets.depth.default_view),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[frame.uniform_offset]);
+    pass.draw(0..3, 0..1);
+}
+
+/// The upsample: every full-resolution pixel of the view, blended over the scene.
+fn record_upsample(
+    ctx: &mut RenderContext,
+    frame: &WeatherFrame,
+    pipeline: &RenderPipeline,
+    target: &ViewTarget,
+) {
+    let group = ctx.render_device().create_bind_group(
+        "home_weather_upsample",
+        &frame.cache.get_bind_group_layout(&frame.layouts.upsample),
+        &BindGroupEntries::sequential((
+            frame.uniform.clone(),
+            frame.depth,
+            &frame.targets.radiance.default_view,
+            &frame.targets.depth.default_view,
+        )),
+    );
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("home_weather_upsample"),
+            color_attachments: &[loaded_attachment(target.main_texture_view())],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[frame.uniform_offset]);
+    pass.draw(0..3, 0..1);
+}
+
+/// The shaders' reach and upsample rules in Rust, for the tests. Each function mirrors the WESL
+/// function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`), and
+/// `the_shaders_keep_the_rust_constants` keeps the constants equal. A change on one side belongs
+/// on the other.
+#[cfg(test)]
+mod shader_mirror {
+    use std::ops::Range;
+
+    use bevy::prelude::*;
+
+    use super::{
+        BANK_TOP_M, LayerWeights, RIM_RADIUS_M, SHELL_CENTRE, SHELL_CENTRE_Y_M,
+        SHELL_INNER_RADIUS_M, smoothstep,
+    };
+
+    pub(super) const NO_SURFACE: f32 = 1.0e7;
+    pub(super) const WALKWAY_TOP_M: f32 = 45.0;
+    const BANK_FLOOR_M: f32 = -198.0;
+    const BANK_FADE_START_M: f32 = 800.0;
+    const BANK_REACH_M: f32 = 1_500.0;
+    pub(super) const MIST_TOP_M: f32 = 285.0;
+    const MIST_FADE_START_M: f32 = 312.0;
+    const MIST_FADE_END_M: f32 = 560.0;
+    const MIST_REACH_M: f32 = 770.0;
+    const RING_FLOOR_M: f32 = -195.0;
+    pub(super) const RING_TOP_M: f32 = 395.0;
+    const RING_FADE_START_M: f32 = 2_130.0;
+    const RING_REACH_M: f32 = 2_600.0;
+    const SHELL_OUTER_RADIUS_M: f32 = 2_820.0;
+    const SHELL_HORIZON_LOW: f32 = -0.15;
+    const SHELL_HORIZON_HIGH: f32 = 0.025;
+    const MIN_FALL: f32 = 0.00001;
+    const MIN_SLOPE: f32 = 0.001;
+    const DEPTH_SHARPNESS: f32 = 24.0;
+    const LEAST_WEIGHT: f32 = 1.0e-4;
+    const FRONT_GAP_BOUND: f32 = 0.1;
+
+    /// Every `const NAME: f32` of the march shader, with its Rust value.
+    pub(super) const MARCH_CONSTANTS: [(&str, f32); 22] = [
+        ("NO_SURFACE", NO_SURFACE),
+        ("WALKWAY_TOP_M", WALKWAY_TOP_M),
+        ("BANK_TOP_M", BANK_TOP_M),
+        ("BANK_FLOOR_M", BANK_FLOOR_M),
+        ("BANK_FADE_START_M", BANK_FADE_START_M),
+        ("BANK_REACH_M", BANK_REACH_M),
+        ("MIST_TOP_M", MIST_TOP_M),
+        ("MIST_FADE_START_M", MIST_FADE_START_M),
+        ("MIST_FADE_END_M", MIST_FADE_END_M),
+        ("MIST_REACH_M", MIST_REACH_M),
+        ("RIM_RADIUS_M", RIM_RADIUS_M),
+        ("RING_FLOOR_M", RING_FLOOR_M),
+        ("RING_TOP_M", RING_TOP_M),
+        ("RING_FADE_START_M", RING_FADE_START_M),
+        ("RING_REACH_M", RING_REACH_M),
+        ("SHELL_CENTRE_Y_M", SHELL_CENTRE_Y_M),
+        ("SHELL_INNER_RADIUS_M", SHELL_INNER_RADIUS_M),
+        ("SHELL_OUTER_RADIUS_M", SHELL_OUTER_RADIUS_M),
+        ("SHELL_HORIZON_LOW", SHELL_HORIZON_LOW),
+        ("SHELL_HORIZON_HIGH", SHELL_HORIZON_HIGH),
+        ("MIN_FALL", MIN_FALL),
+        ("MIN_SLOPE", MIN_SLOPE),
+    ];
+
+    /// Every `const NAME: f32` of the upsample shader, with its Rust value.
+    pub(super) const UPSAMPLE_CONSTANTS: [(&str, f32); 3] = [
+        ("DEPTH_SHARPNESS", DEPTH_SHARPNESS),
+        ("LEAST_WEIGHT", LEAST_WEIGHT),
+        ("FRONT_GAP_BOUND", FRONT_GAP_BOUND),
+    ];
+
+    /// The stretch of a ray, in metres from the eye, from `first` to `last` where a layer can
+    /// add weather; none when it is empty (the shader's `spans`).
+    fn span(first: f32, last: f32) -> Option<Range<f32>> {
+        (first < last).then_some(first..last)
+    }
+
+    /// `scene_entry`: how far the ray runs above `ceiling` before it comes down to it. A layer's
+    /// fades and reach count from there. None when the ray stays above it (the shader's
+    /// `NO_SURFACE`).
+    pub(super) fn scene_entry(eye_y: f32, direction_y: f32, ceiling: f32) -> Option<f32> {
+        if eye_y <= ceiling {
+            return Some(0.0);
+        }
+        if direction_y >= 0.0 {
+            return None;
+        }
+        Some((eye_y - ceiling) / -direction_y)
+    }
+
+    /// `bank_reach`.
+    fn bank_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
+        if direction.y >= 0.0 {
+            return None;
+        }
+        let fall = (-direction.y).max(MIN_FALL);
+        let entry = scene_entry(eye.y, direction.y, WALKWAY_TOP_M)?;
+        let first = ((eye.y - BANK_TOP_M) / fall).max(0.0);
+        let last = end.min(((eye.y - BANK_FLOOR_M) / fall).min(entry + BANK_REACH_M));
+        span(first, last)
+    }
+
+    /// `mist_reach`.
+    fn mist_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
+        let entry = scene_entry(eye.y, direction.y, MIST_TOP_M)?;
+        span(entry + MIST_FADE_START_M, end.min(entry + MIST_REACH_M))
+    }
+
+    /// `ring_reach`.
+    fn ring_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
+        let entry = scene_entry(eye.y, direction.y, RING_TOP_M)?;
+        let horizontal = direction.xz().length().max(MIN_SLOPE);
+        let flat_eye = Vec3::new(eye.x, 0.0, eye.z);
+        let flat_ray = Vec3::new(direction.x, 0.0, direction.z) / horizontal;
+        let rim = shell_exit(flat_eye, flat_ray, RIM_RADIUS_M) / horizontal;
+        let band_exit = if direction.y >= 0.0 {
+            (RING_TOP_M - eye.y) / direction.y.max(MIN_SLOPE)
+        } else {
+            (eye.y - RING_FLOOR_M) / (-direction.y).max(MIN_SLOPE)
+        };
+        span(rim.max(entry), end.min(entry + RING_REACH_M).min(band_exit))
+    }
+
+    /// `shell_reach`, with `weather_along`'s sky test and `upper_shell`'s horizon fade.
+    fn shell_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
+        let horizon = smoothstep(SHELL_HORIZON_LOW, SHELL_HORIZON_HIGH, direction.y);
+        if end < NO_SURFACE || horizon <= 0.0 {
+            return None;
+        }
+        let offset = eye - SHELL_CENTRE;
+        span(
+            shell_exit(offset, direction, SHELL_INNER_RADIUS_M),
+            shell_exit(offset, direction, SHELL_OUTER_RADIUS_M),
+        )
+    }
+
+    /// `shell_exit`: how far along `ray` from `offset` (from a sphere's centre) its surface lies.
+    fn shell_exit(offset: Vec3, ray: Vec3, radius: f32) -> f32 {
+        let b = offset.dot(ray);
+        (b * b + radius * radius - offset.dot(offset))
+            .max(0.0)
+            .sqrt()
+            - b
+    }
+
+    /// Where each layer can add weather along one ray.
+    #[derive(Debug)]
+    pub(super) struct LayerReach {
+        bank: Option<Range<f32>>,
+        mist: Option<Range<f32>>,
+        ring: Option<Range<f32>>,
+        shell: Option<Range<f32>>,
+    }
+
+    impl LayerReach {
+        /// The layers with a stretch to march, front to back from the bank.
+        pub(super) fn drawn(&self) -> Vec<&'static str> {
+            [
+                ("bank", &self.bank),
+                ("mist", &self.mist),
+                ("ring", &self.ring),
+                ("shell", &self.shell),
+            ]
+            .into_iter()
+            .filter(|(_, reach)| reach.is_some())
+            .map(|(name, _)| name)
+            .collect()
+        }
+    }
+
+    /// `weather_along`'s choice of what to march for a ray from `eye` (in the study's metres from
+    /// the city root) that meets its first surface at `end`: a layer the guard dropped, or one
+    /// the ray never enters, is skipped.
+    pub(super) fn layer_reach(
+        eye: Vec3,
+        direction: Vec3,
+        end: f32,
+        weights: LayerWeights,
+    ) -> LayerReach {
+        let weighed = |weight: f32, reach: Option<Range<f32>>| reach.filter(|_| weight > 0.0);
+        LayerReach {
+            bank: weighed(weights.bank, bank_reach(eye, direction, end)),
+            mist: weighed(weights.mist, mist_reach(eye, direction, end)),
+            ring: weighed(weights.ring, ring_reach(eye, direction, end)),
+            shell: weighed(weights.shell, shell_reach(eye, direction, end)),
+        }
+    }
+
+    /// One marched texel as the upsample reads it: its view depth and its bilinear share.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Tap {
+        pub(super) depth: f32,
+        pub(super) share: f32,
+    }
+
+    /// What a full-resolution pixel takes from its four taps.
+    #[derive(Debug, PartialEq)]
+    pub(super) enum UpsamplePick {
+        /// The taps blended with these weights, which sum to 1.
+        Blend([f32; 4]),
+        /// The tap nearest the pixel's depth.
+        Nearest(usize),
+        /// No weather: radiance 0, transmittance 1.
+        Clear,
+    }
+
+    /// `upsample` and its `pick`, for a pixel at view depth `depth`.
+    pub(super) fn upsample_pick(depth: f32, taps: [Tap; 4]) -> UpsamplePick {
+        let scale = depth.max(1.0);
+        let gaps = taps.map(|tap| (tap.depth - depth) / scale);
+        let shares: [f32; 4] =
+            std::array::from_fn(|i| taps[i].share * (-DEPTH_SHARPNESS * gaps[i].abs()).exp());
+        let weight: f32 = shares.iter().sum();
+        if weight >= LEAST_WEIGHT {
+            return UpsamplePick::Blend(shares.map(|share| share / weight));
+        }
+        if gaps.iter().copied().fold(f32::INFINITY, f32::min) > FRONT_GAP_BOUND {
+            return UpsamplePick::Clear;
+        }
+        let nearest = (1..taps.len()).fold(0, |best, i| {
+            if gaps[i].abs() < gaps[best].abs() {
+                i
+            } else {
+                best
+            }
+        });
+        UpsamplePick::Nearest(nearest)
+    }
 }
 
 #[cfg(test)]

@@ -5,8 +5,19 @@
 // and the result stays linear: radiance in rgb and transmittance in alpha, composited by
 // home_weather_upsample.wesl into the HDR target before tonemapping.
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
+//
+// Distances. The study measured its fades and march caps from a camera at walkway height.
+// Here each layer measures them from where the ray comes down to the layer's ceiling
+// (`scene_entry`): the highest point the layer reaches, and never lower than the study's
+// highest camera (WALKWAY_TOP_M). A study camera stands under every ceiling and sees the
+// study's own distances; Home's orbit camera, a kilometre up, sees each layer as a camera at
+// walkway height on its own ray would. Aerial colour still grows with the distance from the eye.
+//
+// This module also holds what the upsample imports: the uniform, the depth prepass,
+// `pixel_ndc`, `view_depth` and `NO_SURFACE`. weather.rs mirrors the reach functions and keeps
+// every `const NAME: f32` here equal to its own (`the_shaders_keep_the_rust_constants`).
 
-// Keep in step with home_weather_upsample.wesl and `WeatherUniform` in weather.rs.
+// Keep in step with `WeatherUniform` in weather.rs.
 struct Weather {
     view_from_clip: mat4x4<f32>,
     world_from_view: mat4x4<f32>,
@@ -14,7 +25,8 @@ struct Weather {
     light: vec4<f32>,
     low_res: vec4<f32>,
     steps: vec4<u32>,
-    sun_layers: vec4<u32>,
+    sun_steps: vec4<u32>,
+    layer_weights: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> weather: Weather;
@@ -25,22 +37,44 @@ struct Weather {
 @group(0) @binding(2) var billows: texture_3d<f32>;
 @group(0) @binding(3) var periodic: sampler;
 
-// The layer bits of `Layers` in weather.rs.
-const BANK: u32 = 1u;
-const VEIL: u32 = 2u;
-const MIST: u32 = 4u;
-const RING: u32 = 8u;
-const SHELL: u32 = 16u;
-
-// The distance of a pixel with nothing in the depth prepass: the sky.
+// The distance of a pixel with nothing in the depth prepass: the sky. Also "never".
 const NO_SURFACE: f32 = 1.0e7;
 // normalize(-0.92, 0.18, -0.33): the study's low western sun.
 const SUN: vec3<f32> = vec3<f32>(-0.92570, 0.18112, -0.33205);
-const SHELL_CENTRE: vec3<f32> = vec3<f32>(0.0, -1950.0, 0.0);
 // The colour of the sky behind the shell, for its faint sky light (the study's twilight).
 const DUSK_SKY: vec3<f32> = vec3<f32>(0.30, 0.20, 0.21);
 // What the night does to every layer's colour: dimmer and bluer.
 const NIGHT_TINT: vec3<f32> = vec3<f32>(0.45, 0.55, 0.85);
+
+// The study's highest camera: the bank's distances count from here (its own top is lower).
+const WALKWAY_TOP_M: f32 = 45.0;
+// The low bank lies between its top and its floor; it fades out between the two distances.
+const BANK_TOP_M: f32 = -78.0;
+const BANK_FLOOR_M: f32 = -198.0;
+const BANK_FADE_START_M: f32 = 800.0;
+const BANK_REACH_M: f32 = 1500.0;
+// The mist cannot reach its density threshold above MIST_TOP_M (its body at most 1.09 less
+// 0.002 a metre above -20 m). It fades in between the first two distances and stops at the third.
+const MIST_TOP_M: f32 = 285.0;
+const MIST_FADE_START_M: f32 = 312.0;
+const MIST_FADE_END_M: f32 = 560.0;
+const MIST_REACH_M: f32 = 770.0;
+// The cumulus ring rises beyond the rim between its floor and its top, and fades out far away.
+const RIM_RADIUS_M: f32 = 790.0;
+const RING_FLOOR_M: f32 = -195.0;
+const RING_TOP_M: f32 = 395.0;
+const RING_FADE_START_M: f32 = 2130.0;
+const RING_REACH_M: f32 = 2600.0;
+// The upper shell: a spherical layer about a centre under the city, seen above the horizon.
+const SHELL_CENTRE_Y_M: f32 = -1950.0;
+const SHELL_CENTRE: vec3<f32> = vec3<f32>(0.0, SHELL_CENTRE_Y_M, 0.0);
+const SHELL_INNER_RADIUS_M: f32 = 2400.0;
+const SHELL_OUTER_RADIUS_M: f32 = 2820.0;
+const SHELL_HORIZON_LOW: f32 = -0.15;
+const SHELL_HORIZON_HIGH: f32 = 0.025;
+// The smallest fall and slope a ray's divisions use, so level rays stay finite.
+const MIN_FALL: f32 = 0.00001;
+const MIN_SLOPE: f32 = 0.001;
 
 // The study's shadow marches reach this far: 6 steps from 3 m (bank), 8 from 5 m (ring) and 7
 // from 8 m (shell), each step 1.65 (1.68 for the shell) times the last. The game's shorter
@@ -62,9 +96,7 @@ struct Marched {
     @location(1) depth: f32,
 }
 
-fn shows(layer: u32) -> bool {
-    return (weather.sun_layers.y & layer) != 0u;
-}
+const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 
 fn noise(p: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(billows, periodic, p, 0.0);
@@ -108,7 +140,7 @@ fn surface_distance(ray: Ray, ndc: vec2<f32>, depth: f32) -> f32 {
     return length(view_point(ndc, depth) - ray.origin_view);
 }
 
-// The view depth the upsample compares against its own pixel's.
+// The view depth of a prepass sample: what the march stores and the upsample compares.
 fn view_depth(ndc: vec2<f32>, depth: f32) -> f32 {
     if depth <= 0.0 {
         return NO_SURFACE;
@@ -121,8 +153,30 @@ fn over(front: vec4<f32>, back: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(front.rgb + front.a * back.rgb, front.a * back.a);
 }
 
+// A layer's light and transmittance, faded toward clear air by the region guard's weight.
+fn weighed(layer: vec4<f32>, weight: f32) -> vec4<f32> {
+    return vec4<f32>(layer.rgb * weight, 1.0 - weight + weight * layer.a);
+}
+
 fn lit(colour: vec3<f32>) -> vec3<f32> {
     return colour * mix(vec3<f32>(1.0), NIGHT_TINT, weather.light.z);
+}
+
+// How far the ray runs above `ceiling` before it comes down to it: where a layer's distances
+// start. NO_SURFACE when the ray stays above it.
+fn scene_entry(ray: Ray, ceiling: f32) -> f32 {
+    if ray.eye.y <= ceiling {
+        return 0.0;
+    }
+    if ray.direction.y >= 0.0 {
+        return NO_SURFACE;
+    }
+    return (ray.eye.y - ceiling) / -ray.direction.y;
+}
+
+// Whether a reach (first, last) holds anything to march.
+fn spans(reach: vec2<f32>) -> bool {
+    return reach.x < reach.y;
 }
 
 // ---- The low bank and the walkway veil ------------------------------------------------------
@@ -147,7 +201,7 @@ fn bank_density(p: vec3<f32>, time: f32) -> f32 {
 
 // A short secondary march: how much sunlight survives the neighbouring lobes.
 fn bank_sunlight(p: vec3<f32>) -> f32 {
-    let steps = weather.sun_layers.x;
+    let steps = weather.sun_steps.x;
     var stride = first_stride(BANK_SHADOW_REACH_M, SHADOW_GROWTH, steps);
     var shadow = 0.0;
     var q = p;
@@ -159,24 +213,31 @@ fn bank_sunlight(p: vec3<f32>) -> f32 {
     return exp(-0.21 * shadow);
 }
 
-fn cloud_bank(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
-    let fall = max(-ray.direction.y, 0.00001);
-    let first = max(0.0, (ray.eye.y + 78.0) / fall);
-    let last = min(end, min((ray.eye.y + 198.0) / fall, 1500.0));
-    if ray.direction.y >= 0.0 || first >= last {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+// Where the ray runs through the bank, from its top to its floor, up to BANK_REACH_M past the
+// ray's scene entry. Empty when the ray rises or meets a surface first.
+fn bank_reach(ray: Ray, end: f32) -> vec2<f32> {
+    if ray.direction.y >= 0.0 {
+        return vec2<f32>(0.0);
     }
-    let veil_share = select(0.0, 1.0, shows(VEIL));
+    let fall = max(-ray.direction.y, MIN_FALL);
+    let entry = scene_entry(ray, WALKWAY_TOP_M);
+    let first = max(0.0, (ray.eye.y - BANK_TOP_M) / fall);
+    let last = min(end, min((ray.eye.y - BANK_FLOOR_M) / fall, entry + BANK_REACH_M));
+    return vec2<f32>(first, last);
+}
+
+fn cloud_bank(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
+    let entry = scene_entry(ray, WALKWAY_TOP_M);
     let steps = weather.steps.x;
-    let ds = (last - first) / f32(steps);
+    let ds = (reach.y - reach.x) / f32(steps);
     let wind = vec3<f32>(1.17, 0.0, -0.43) * time;
     var trans = 1.0;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < steps && trans > 0.003; i++) {
-        let t = first + (f32(i) + jitter) * ds;
+        let t = reach.x + (f32(i) + jitter) * ds;
         let p = ray.eye + ray.direction * t - wind;
         let veil = smoothstep(78.0, 108.0, -p.y) * (1.0 - smoothstep(102.0, 140.0, -p.y));
-        let rho = bank_density(p, time) + 0.0021 * veil * veil_share;
+        let rho = bank_density(p, time) + 0.0021 * veil;
         if rho > 0.0001 {
             let altitude = smoothstep(-139.0, -80.0, p.y);
             let sun = bank_sunlight(p) * weather.light.x;
@@ -186,7 +247,8 @@ fn cloud_bank(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
                 * (0.055 + 0.84 * smoothstep(205.0, 790.0, t));
             let colour = mix(ambient + warm, vec3<f32>(0.40, 0.223, 0.159) * weather.light.y,
                 smoothstep(575.0, 1750.0, t));
-            let absorb = 1.0 - exp(-ds * rho * (1.0 - smoothstep(800.0, 1500.0, t)));
+            let fade = 1.0 - smoothstep(BANK_FADE_START_M, BANK_REACH_M, t - entry);
+            let absorb = 1.0 - exp(-ds * rho * fade);
             light += trans * absorb * lit(colour);
             trans *= 1.0 - absorb;
         }
@@ -196,22 +258,30 @@ fn cloud_bank(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
 
 // ---- The far-cliff mist ---------------------------------------------------------------------
 
-// Intermittent ribbons that fade in between 312 and 560 m from the viewer.
-fn cliff_mist(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
+// The mist's window: from its fade-in to its reach past the ray's scene entry. Empty when the
+// ray meets a surface first or stays above the mist.
+fn mist_reach(ray: Ray, end: f32) -> vec2<f32> {
+    let entry = scene_entry(ray, MIST_TOP_M);
+    return vec2<f32>(entry + MIST_FADE_START_M, min(end, entry + MIST_REACH_M));
+}
+
+// Intermittent ribbons that fade in between 312 and 560 m past the scene entry.
+fn cliff_mist(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
+    let entry = scene_entry(ray, MIST_TOP_M);
     let wind = vec3<f32>(1.05, 0.065, -0.39) * time;
     let toward = pow(max(0.0, dot(ray.direction, SUN)), 6.0);
     let steps = weather.steps.y;
-    let stop = min(770.0, end);
-    let ds = stop / f32(steps);
+    let ds = (reach.y - reach.x) / f32(steps);
     var trans = 1.0;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < steps; i++) {
-        let t = ds * (f32(i) + jitter);
+        let t = reach.x + (f32(i) + jitter) * ds;
         let p = ray.eye + ray.direction * t;
         let q = p - wind;
         let n = noise(q / vec3<f32>(510.0, 210.0, 510.0));
         let body = n.r * 0.6 + n.g * 0.4 + 0.18 * (noise(q / 84.0).b - 0.5) - (p.y + 20.0) * 0.002;
-        let rho = 0.0045 * smoothstep(0.48, 0.79, body) * smoothstep(312.0, 560.0, t);
+        let rho = 0.0045 * smoothstep(0.48, 0.79, body)
+            * smoothstep(MIST_FADE_START_M, MIST_FADE_END_M, t - entry);
         let absorb = 1.0 - exp(-ds * rho);
         let colour = mix(vec3<f32>(0.15, 0.16, 0.20) * weather.light.y,
             vec3<f32>(0.46, 0.29, 0.21) * weather.light.x, toward);
@@ -234,13 +304,13 @@ fn tower(p: vec3<f32>, wind: vec3<f32>) -> f32 {
     let q = p - wind;
     let n = noise(q / 880.0);
     let height = (p.y - 36.0) / 300.0;
-    let rim = 1.0 - smoothstep(790.0, 1080.0, length(p.xz));
+    let rim = 1.0 - smoothstep(RIM_RADIUS_M, 1080.0, length(p.xz));
     return 0.44 * n.r + 0.56 * n.g + 0.29 * (noise(q / 1980.0).b - 0.5) - 0.484
         - 0.42 * height * height - 0.48 * rim;
 }
 
 fn tower_shadow(p: vec3<f32>, wind: vec3<f32>) -> f32 {
-    let steps = weather.sun_layers.x;
+    let steps = weather.sun_steps.x;
     var stride = first_stride(RING_SHADOW_REACH_M, SHADOW_GROWTH, steps);
     var shadow = 0.0;
     var probe = p;
@@ -252,24 +322,28 @@ fn tower_shadow(p: vec3<f32>, wind: vec3<f32>) -> f32 {
     return shadow;
 }
 
-fn rim_ring(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
+// Where the ray runs through the ring: past the rim, under the ring's top and over its floor,
+// up to RING_REACH_M past the ray's scene entry.
+fn ring_reach(ray: Ray, end: f32) -> vec2<f32> {
+    let entry = scene_entry(ray, RING_TOP_M);
+    let horizontal = max(length(ray.direction.xz), MIN_SLOPE);
+    let rim = shell_exit(vec3<f32>(ray.eye.x, 0.0, ray.eye.z),
+        vec3<f32>(ray.direction.x, 0.0, ray.direction.z) / horizontal, RIM_RADIUS_M) / horizontal;
+    let band_exit = select((ray.eye.y - RING_FLOOR_M) / max(MIN_SLOPE, -ray.direction.y),
+        (RING_TOP_M - ray.eye.y) / max(MIN_SLOPE, ray.direction.y), ray.direction.y >= 0.0);
+    return vec2<f32>(max(rim, entry), min(min(end, entry + RING_REACH_M), band_exit));
+}
+
+fn rim_ring(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
+    let entry = scene_entry(ray, RING_TOP_M);
     let wind = vec3<f32>(1.05, 0.065, -0.39) * time;
     let toward = pow(max(0.0, dot(ray.direction, SUN)), 6.0);
-    let limit = min(2600.0, end);
-    let horizontal = max(length(ray.direction.xz), 0.001);
-    let start = shell_exit(vec3<f32>(ray.eye.x, 0.0, ray.eye.z),
-        vec3<f32>(ray.direction.x, 0.0, ray.direction.z) / horizontal, 790.0) / horizontal;
-    let last = min(limit, select((ray.eye.y + 195.0) / max(0.001, -ray.direction.y),
-        (395.0 - ray.eye.y) / max(0.001, ray.direction.y), ray.direction.y >= 0.0));
-    if start >= last {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
     let steps = weather.steps.z;
-    let ds = (last - start) / f32(steps);
+    let ds = (reach.y - reach.x) / f32(steps);
     var trans = 1.0;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < steps && trans > 0.003; i++) {
-        let t = start + (f32(i) + jitter) * ds;
+        let t = reach.x + (f32(i) + jitter) * ds;
         let p = ray.eye + ray.direction * t;
         let mass = tower(p, wind);
         if mass < -0.16 {
@@ -280,7 +354,8 @@ fn rim_ring(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
         let fine = noise((q + curl.rgb * 6.0) / 56.0);
         let d = mass + (curl.r - 0.5) * 0.16 + (curl.a - 0.48) * 0.17 + (fine.b - 0.5) * 0.065
             + (fine.a - 0.48) * 0.043;
-        let rho = smoothstep(-0.032, 0.128, d) * 0.071 * (1.0 - smoothstep(2130.0, 2600.0, t));
+        let rho = smoothstep(-0.032, 0.128, d) * 0.071
+            * (1.0 - smoothstep(RING_FADE_START_M, RING_REACH_M, t - entry));
         if rho < 0.00001 {
             continue;
         }
@@ -317,7 +392,7 @@ fn cloud_mass(p: vec3<f32>, wind: vec3<f32>) -> f32 {
 }
 
 fn shell_shadow(p: vec3<f32>, wind: vec3<f32>) -> f32 {
-    let steps = weather.sun_layers.x;
+    let steps = weather.sun_steps.x;
     var stride = first_stride(SHELL_SHADOW_REACH_M, SHELL_SHADOW_GROWTH, steps);
     var shadow = 0.0;
     var probe = p;
@@ -329,22 +404,28 @@ fn shell_shadow(p: vec3<f32>, wind: vec3<f32>) -> f32 {
     return shadow;
 }
 
-// Drawn only where the sky shows through: behind every surface.
+// Where the ray runs through the shell, from its inner sphere to its outer one.
+fn shell_reach(ray: Ray) -> vec2<f32> {
+    let offset = ray.eye - SHELL_CENTRE;
+    return vec2<f32>(shell_exit(offset, ray.direction, SHELL_INNER_RADIUS_M),
+        shell_exit(offset, ray.direction, SHELL_OUTER_RADIUS_M));
+}
+
+// Drawn only where the sky shows through: behind every surface, above the horizon.
 fn upper_shell(ray: Ray, time: f32, jitter: f32) -> vec4<f32> {
-    let fade = smoothstep(-0.15, 0.025, ray.direction.y);
+    let fade = smoothstep(SHELL_HORIZON_LOW, SHELL_HORIZON_HIGH, ray.direction.y);
     if fade <= 0.0 {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return CLEAR;
     }
     let toward = max(0.0, dot(ray.direction, SUN));
-    let first = shell_exit(ray.eye - SHELL_CENTRE, ray.direction, 2400.0);
-    let last = shell_exit(ray.eye - SHELL_CENTRE, ray.direction, 2820.0);
+    let reach = shell_reach(ray);
     let wind = vec3<f32>(1.7, 0.0, 0.57) * time;
     let steps = weather.steps.w;
-    let ds = (last - first) / f32(steps);
+    let ds = (reach.y - reach.x) / f32(steps);
     var trans = 1.0;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < steps && trans > 0.004; i++) {
-        let p = ray.eye + ray.direction * (first + (f32(i) + jitter) * ds);
+        let p = ray.eye + ray.direction * (reach.x + (f32(i) + jitter) * ds);
         let mass = cloud_mass(p, wind);
         if mass < -0.20 {
             continue;
@@ -380,21 +461,32 @@ fn pixel_jitter(pixel: vec2<u32>) -> f32 {
     return 0.5 + 0.32 * (wave - 0.5);
 }
 
+// The layers back to front. A layer the guard dropped (weight 0), or one the ray never enters,
+// is not marched at all, so a view where nothing can draw costs little more than the rays.
 fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
     let time = weather.origin_time.w;
-    let clear = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    var behind = clear;
-    if shows(SHELL) && end >= NO_SURFACE {
-        behind = upper_shell(ray, time, jitter);
+    let weights = weather.layer_weights;
+    var behind = CLEAR;
+    if weights.w > 0.0 && end >= NO_SURFACE {
+        behind = weighed(upper_shell(ray, time, jitter), weights.w);
     }
-    if shows(RING) {
-        behind = over(rim_ring(ray, end, time, jitter), behind);
+    if weights.z > 0.0 {
+        let reach = ring_reach(ray, end);
+        if spans(reach) {
+            behind = over(weighed(rim_ring(ray, reach, time, jitter), weights.z), behind);
+        }
     }
-    if shows(MIST) {
-        behind = over(cliff_mist(ray, end, time, jitter), behind);
+    if weights.y > 0.0 {
+        let reach = mist_reach(ray, end);
+        if spans(reach) {
+            behind = over(weighed(cliff_mist(ray, reach, time, jitter), weights.y), behind);
+        }
     }
-    if shows(BANK) {
-        behind = over(cloud_bank(ray, end, time, jitter), behind);
+    if weights.x > 0.0 {
+        let reach = bank_reach(ray, end);
+        if spans(reach) {
+            behind = over(weighed(cloud_bank(ray, reach, time, jitter), weights.x), behind);
+        }
     }
     return behind;
 }

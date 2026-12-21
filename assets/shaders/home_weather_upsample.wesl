@@ -1,52 +1,42 @@
 // The Home weather's full-resolution composite (home/art/weather.rs). Each pixel blends the
 // four nearest marched texels of home_weather.wesl, weighted bilinearly and by how close their
-// view depth is to its own, so clouds keep the edges of rails and silhouettes. When none of
-// the four is near its depth it takes the nearest in depth. The pipeline blends the result into
-// the linear HDR target before tonemapping: colour = radiance + scene * transmittance.
+// view depth is to its own, so clouds keep the edges of rails and silhouettes (`pick`).
+// The pipeline blends the result into the linear HDR target before tonemapping:
+// colour = radiance + scene * transmittance.
+// weather.rs mirrors `pick` and keeps every `const NAME: f32` here equal to its own.
 
-// Keep in step with home_weather.wesl and `WeatherUniform` in weather.rs.
-struct Weather {
-    view_from_clip: mat4x4<f32>,
-    world_from_view: mat4x4<f32>,
-    origin_time: vec4<f32>,
-    light: vec4<f32>,
-    low_res: vec4<f32>,
-    steps: vec4<u32>,
-    sun_layers: vec4<u32>,
-}
+// The uniform, the depth prepass and the depth helpers live with the march.
+import super::home_weather::{weather, depth_texture, pixel_ndc, view_depth, NO_SURFACE};
 
-@group(0) @binding(0) var<uniform> weather: Weather;
-@if(MULTISAMPLED)
-@group(0) @binding(1) var depth_texture: texture_depth_multisampled_2d;
-@else
-@group(0) @binding(1) var depth_texture: texture_depth_2d;
 @group(0) @binding(2) var marched: texture_2d<f32>;
 @group(0) @binding(3) var marched_depth: texture_2d<f32>;
 
-// As in home_weather.wesl: the depth of a pixel with nothing in the depth prepass.
-const NO_SURFACE: f32 = 1.0e7;
 // How fast a texel's weight falls with its relative depth gap: a 10% gap keeps about a tenth.
 const DEPTH_SHARPNESS: f32 = 24.0;
 // Below this total weight no texel shares the pixel's surface.
 const LEAST_WEIGHT: f32 = 1.0e-4;
+// A pixel nearer than every texel by more than this share of its depth stands in front of all
+// they marched through: their weather lies behind its surface, so it gets none. A thin rail
+// against the far bank is the case. Within it, or behind a texel, the nearest texel stands in.
+const FRONT_GAP_BOUND: f32 = 0.1;
 
-fn pixel_ndc(pixel: vec2<u32>, size: vec2<u32>) -> vec2<f32> {
-    let uv = (vec2<f32>(pixel) + 0.5) / vec2<f32>(size);
-    return vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-}
-
-// The view depth of a prepass sample (reverse Z: 0 is the far end), as the march stores it.
-fn view_depth(ndc: vec2<f32>, depth: f32) -> f32 {
-    if depth <= 0.0 {
-        return NO_SURFACE;
-    }
-    let point = weather.view_from_clip * vec4<f32>(ndc, depth, 1.0);
-    return -point.z / point.w;
-}
+const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 
 fn bilinear_share(offset: vec2<i32>, along: vec2<f32>) -> f32 {
     let share = select(1.0 - along, along, offset == vec2<i32>(1));
     return share.x * share.y;
+}
+
+// The blend when some texel shares the pixel's surface; otherwise no weather in front of a near
+// surface, or the texel nearest in depth.
+fn pick(blended: vec4<f32>, weight: f32, nearest: vec4<f32>, front_gap: f32) -> vec4<f32> {
+    if weight >= LEAST_WEIGHT {
+        return blended / weight;
+    }
+    if front_gap > FRONT_GAP_BOUND {
+        return CLEAR;
+    }
+    return nearest;
 }
 
 @fragment
@@ -65,23 +55,24 @@ fn upsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
     var blended = vec4<f32>(0.0);
     var weight = 0.0;
-    var nearest = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    var nearest = CLEAR;
     var nearest_gap = NO_SURFACE;
+    // The smallest signed gap: how much farther than the pixel the nearest texel marched.
+    var front_gap = NO_SURFACE;
     for (var i = 0; i < 4; i++) {
         let offset = vec2<i32>(i & 1, i >> 1u);
         let tap = clamp(base + offset, vec2<i32>(0), low_size - vec2<i32>(1));
         let value = textureLoad(marched, tap, 0);
-        let gap = abs(textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        let gap = abs(signed_gap);
         let share = bilinear_share(offset, along) * exp(-DEPTH_SHARPNESS * gap);
         blended += value * share;
         weight += share;
+        front_gap = min(front_gap, signed_gap);
         if gap < nearest_gap {
             nearest_gap = gap;
             nearest = value;
         }
     }
-    if weight < LEAST_WEIGHT {
-        return nearest;
-    }
-    return blended / weight;
+    return pick(blended, weight, nearest, front_gap);
 }
