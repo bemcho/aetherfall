@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -14,6 +15,8 @@ SIZE = (3840, 2160)
 TAG = "rock-banners.fixture"
 START_TIME = 1_700_000_000_000_000_000
 CROPS = {"left": (1188, 432, 1296, 528), "right": (2559, 408, 2667, 504)}
+# The 720p motion walk crops: same x range and top, bottom above the Pause dialog.
+CROPS_720P = {"left": (396, 144, 432, 161), "right": (853, 136, 889, 161)}
 TIMELINE = [
     (phase, number, offsets)
     for phase, samples in (
@@ -25,13 +28,21 @@ TIMELINE = [
 ]
 
 
+class Lift(NamedTuple):
+    # Raise a band of rows of both falls: the whole streak window (18 px at 4K) by `window`
+    # gray levels and, when `flank` is set, the two flank pixels by `flank`.
+    rows: range
+    window: int = 0
+    flank: int = 0
+
+
 def full_frame(directory, phase, number):
     return directory / f"{TAG}-{phase}-{number}.png"
 
 
 def draw_frame(
     directory, phase, number, offsets, *, shift=0, hide=None, clip=False, show_pause=None, shade=0,
-    changing_flanks=False,
+    changing_flanks=False, scene_tint=0, halo=0, lift=None,
 ):
     paused = phase == "paused"
     if show_pause is None:
@@ -47,16 +58,26 @@ def draw_frame(
         draw.rectangle((51, 53, 162 + number * 7, 68), fill=gold)
         if show_pause:
             draw.rectangle((1800, 985, 2040, 1027), fill=gold)
-        for (name, (left, top, _, _)), offset in zip(CROPS.items(), offsets, strict=True):
+        for (name, (left, top, right, bottom)), offset in zip(CROPS.items(), offsets, strict=True):
             if name == hide:
                 continue
+            if scene_tint:
+                # Island and cloud around the fall change with the sample: flanks and streak alike.
+                draw.rectangle((left - 4, top, right + 4, bottom), fill=((92 + scene_tint,) * 3))
             slope = 0.28 if name == "left" else -0.30
             for row in range(96):
                 x = left + 54 + round(row * slope) + shift
                 if clip and name == "left":
                     x = left
                 value = (155 if (row - offset * 8) % 32 < 16 else 119) - shade
-                draw.line((x - 2, top + row, x + 2, top + row), fill=(value,) * 3)
+                raised = lift.window if lift and row in lift.rows else 0
+                if halo or raised:
+                    # Brighten the 18 px streak window around the streak line.
+                    draw.line((x - 9, top + row, x + 8, top + row), fill=((stone[0] + halo + raised,) * 3))
+                draw.line((x - 2, top + row, x + 2, top + row), fill=((value + raised,) * 3))
+                if lift and raised and lift.flank:
+                    for side in (x - 18, x + 18):
+                        draw.point((side, top + row), fill=((stone[0] + lift.flank,) * 3))
                 if changing_flanks:
                     flank = 104 if (row // 16 + number) % 2 else 80
                     for side in (x - 18, x + 18):
@@ -131,6 +152,23 @@ class BannerWalkReviewTests(unittest.TestCase):
                 with Image.open(crops / f"paused-1-{name}.png") as crop:
                     self.assertIsNone(ImageChops.difference(frame.crop(box), crop).getbbox())
 
+    def test_4k_crops_scale_the_720p_crops_and_are_reported(self):
+        result = self.review()
+        self.assertIn(f"Full frame {SIZE}, waterfall crops {CROPS}", result.stdout)
+        for name, (left, top, right, bottom) in CROPS.items():
+            small = CROPS_720P[name]
+            self.assertEqual((left, top, right), tuple(3 * v for v in small[:3]))
+            self.assertEqual(bottom, 3 * (small[1] + 32))
+
+    def test_scores_each_consecutive_pair_against_its_flanks(self):
+        result = self.review()
+        for phase, pairs in (("home", 3), ("resumed", 3)):
+            for name in CROPS:
+                line = next(line for line in result.stdout.splitlines()
+                            if line.startswith(f"{phase} {name} waterfall consecutive pairs"))
+                self.assertEqual(line.count("(streak"), pairs, line)
+                self.assertIn("flank 0.00", line)
+
     def test_missing_frame_invalidates_previous_review(self):
         previous = self.directory / "banner-evidence.txt"
         previous.write_text("Old review")
@@ -181,6 +219,61 @@ class BannerWalkReviewTests(unittest.TestCase):
         for number in range(1, 5):
             draw_frame(self.directory, "home", number, (0, 1), shade=number * 10)
         self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_drift_that_moves_streak_and_flanks_together_does_not_qualify(self):
+        for number in range(1, 5):
+            draw_frame(self.directory, "home", number, (0, 1), scene_tint=30 * (number % 2))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_left_waterfall_must_move_at_4k(self):
+        # The 720p walk does not require the left fall. The 4K review does.
+        for phase, number, (_, right) in TIMELINE[:4]:
+            draw_frame(self.directory, phase, number, (0, right))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_streak_change_below_the_frozen_limit_is_still_a_change_during_pause(self):
+        # A faint halo around the streak moves no row by 4 gray levels, so the row count
+        # alone misses it. Only FROZEN_MAX_CHANGE rejects its mean change of 1.3.
+        draw_frame(self.directory, "paused", 2, (1, 2), halo=2)
+        self.assert_rejected("left waterfall changed during paused")
+
+    def draw_home(self, lifted):
+        # Constant streaks: only the lift changes between frames, on alternate frames.
+        for phase, number, _ in TIMELINE[:4]:
+            lift = lifted if number % 2 == 0 else None
+            draw_frame(self.directory, phase, number, (0, 0), lift=lift)
+
+    def test_one_moving_pair_of_three_is_not_motion(self):
+        # Frames 2 to 4 repeat frame 2. Only the first pair changes.
+        for phase, number, _ in TIMELINE[:4]:
+            offset = 0 if number == 1 else 1
+            draw_frame(self.directory, phase, number, (offset, offset))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_two_moving_pairs_of_three_are_motion(self):
+        for phase, number, _ in TIMELINE[:4]:
+            offset = (0, 1, 1, 2)[number - 1]
+            draw_frame(self.directory, phase, number, (offset, offset))
+        result = self.review()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gain_alone_rejects_a_streak_change_under_one_gray_level(self):
+        # Flanks still (ratio infinite), 22 coherent rows, but streak change 0.92 < 1.0.
+        self.draw_home(Lift(range(10, 32), window=4))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_ratio_alone_rejects_a_streak_that_barely_leads_its_flanks(self):
+        # Streak 3.33 against flank 2.08: gain 1.25 and 40 rows clear, ratio 1.6 does not.
+        self.draw_home(Lift(range(0, 40), window=8, flank=5))
+        self.assert_rejected("No visible home motion in left waterfall")
+
+    def test_streak_only_change_with_still_flanks_counts_as_motion(self):
+        # The check reads the fall's own pixels against its flanks, not the direction of flow.
+        self.draw_home(Lift(range(0, 40), window=4))
+        result = self.review()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("flank 0.00", next(line for line in result.stdout.splitlines()
+                                         if line.startswith("home left waterfall consecutive pairs")))
 
     def test_both_waterfalls_must_move_after_resume(self):
         for phase, number, (left, _) in TIMELINE[-4:]:

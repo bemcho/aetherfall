@@ -25,9 +25,7 @@ pack="$out/test-pack"
 # Both runs use this copy; the committed save is never written.
 save="$out/home-question-save.ron"
 
-# Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
-# on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
-world_tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
+# Screen points at 1280x720, as X:Y. The Tree wall pick is shared (home_world_pick.sh).
 world_library_marker=479:183 # World-anchored Library label over the Tally Wall.
 
 # UI controls and drag endpoints at 1280x720.
@@ -158,7 +156,7 @@ fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-
 fund_steps="$fund_steps sleep:2 shot:say"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
-fund_steps="$fund_steps at:$world_tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
+fund_steps="$fund_steps $(tree_wall_pick_steps) sleep:0.5 shot:tree-wall"
 fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
 fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:target-in-view"
 fund_steps="$fund_steps drag:1:$((target_x - tile_x)):$((target_y - tile_y)):0.8 sleep:0.5 shot:funded"

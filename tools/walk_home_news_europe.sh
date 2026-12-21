@@ -35,10 +35,8 @@ source_sets='world
 europe
 both'
 
-# World footprint at the opening camera. Dismiss the digest before picking it.
-world_tree_wall=930:400       # TreeWall behind the digest
-
-# UI controls at 1280x720. The digest spans x 280-1000, y 378-666.
+# UI controls at 1280x720. The digest spans x 280-1000, y 378-666; Escape dismisses it before the Tree
+# wall pick (home_world_pick.sh).
 wall_close=280:147      # Restore the News controls after dismissing the digest.
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 panel_close=934:425     # Close spans about x 892-975, y 403-447
@@ -111,7 +109,7 @@ rm -f -- "$log" "$out/frames.csv" "$out"/home-news-europe-*.png
 steps='waitlog:Home\snews:\sshown\s:60 waitlog:Home\s0:\sPromptOpened\(StartCard\):15'
 steps="$steps sleep:2 key:Return:0.1 sleep:1"
 steps="$steps key:Escape:0.1 sleep:0.5 shot:wall-closed"
-steps="$steps at:$world_tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
+steps="$steps $(tree_wall_pick_steps) sleep:0.5 shot:tree-wall"
 steps="$steps at:$wall_close drag:1:0:0:0.1 sleep:0.5 shot:after-wall-closed"
 steps="$steps $(open_game_tab) shot:settings-world $(apply_next_set europe) $(read_panel europe)"
 steps="$steps $(open_game_tab) $(apply_next_set both) $(read_panel both)"
