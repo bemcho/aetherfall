@@ -20,7 +20,10 @@ use bevy::{
     },
     ecs::system::SystemParam,
     gltf::DefaultGltfImageSampler,
-    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    image::{
+        CompressedImageFormatSupport, CompressedImageFormats, ImageAddressMode,
+        ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+    },
     prelude::*,
     render::error_handler::RenderErrorHandler,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
@@ -29,7 +32,7 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
-use self::files::{Bounds, CityPart, CityProblem};
+use self::files::{Bounds, CityPart, CityProblem, MapFormat, SharedMap};
 pub(in crate::home) use self::hide::LiveLabel;
 // For the agent playtest's walk systems in `home::input`, outside `art`.
 pub(in crate::home) use super::water::toggle_water_for_timing;
@@ -70,17 +73,18 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// RC-09 v2 R4a: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
-/// PNG, which this build reads without a JPEG decoder, one skin on the stair faces, and its own
-/// placement, register and floor. 191 parts, the measured west arcade and the flowing water. Its
-/// register names every part file, rc-04's PNG detail included, by the file's own measured size
-/// and digest.
+/// RC-09 v2 R4c: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
+/// PNG, which this build reads without a JPEG decoder, one skin on the south stair's treads and
+/// risers, the R4b round (surfaces that touched, planted garden cells), the R4c round (RC-32
+/// gatehouse bays, dark holes, shrub colour) and its own placement, register and floor. 191
+/// parts, the measured west arcade and the flowing water. Its register names every part file,
+/// rc-04's PNG detail included, by the file's own measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r4a/city",
+    folder_in_data: "release-2c4e6706-r4c/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8",
-        register_pin: "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
+        placement_pin: "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0",
+        register_pin: "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
@@ -101,6 +105,8 @@ const WAIT_LIMIT_S: f32 = 60.0;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
 /// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
 const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
+/// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
+const MAP_ANISOTROPY: u16 = 16;
 
 /// Where the game looks for the city, settled once before the plugins are built.
 #[derive(Resource, Clone)]
@@ -375,8 +381,9 @@ impl NewCity {
             |_| files::FOLDER_VARIABLE.to_owned(),
             |path| path.display().to_string(),
         );
+        let advice = problem.advice();
         let message = format!(
-            "Rock City unavailable\n\n{folder}\n{problem}\n\nRestore the matching city files, layout and heights. Check AETHERFALL_CITY_DIR and AETHERFALL_CITY_LAYOUT_DIR, then restart.\n\nPress F12 to quit."
+            "Rock City unavailable\n\n{folder}\n{problem}\n\n{advice}\n\nPress F12 to quit."
         );
         warn!("Home: city unavailable reason={reason}");
         warn!("{message}");
@@ -942,9 +949,17 @@ fn configure_map(
 ) {
     sampler.address_mode_u = ImageAddressMode::Repeat;
     sampler.address_mode_v = ImageAddressMode::Repeat;
+    sampler.set_anisotropic_filter(MAP_ANISOTROPY);
     settings.sampler = ImageSampler::Descriptor(sampler);
     settings.is_srgb = is_srgb;
     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+}
+
+/// Whether the graphics card can read every one of these maps. A card nothing is known of
+/// cannot read compressed ones.
+fn card_reads(maps: &[SharedMap], card: Option<&CompressedImageFormatSupport>) -> bool {
+    let reads_bc = card.is_some_and(|card| card.0.contains(CompressedImageFormats::BC));
+    reads_bc || maps.iter().all(|map| map.format == MapFormat::Png)
 }
 
 fn finish_checking(
@@ -953,6 +968,7 @@ fn finish_checking(
     writer: Option<ResMut<SaveWriter>>,
     server: Option<Res<AssetServer>>,
     sampler: Option<Res<DefaultGltfImageSampler>>,
+    card: Option<Res<CompressedImageFormatSupport>>,
 ) {
     if matches!(city.phase, Phase::Maps(_)) {
         let server = server.expect("the shared maps were requested from this server");
@@ -966,6 +982,10 @@ fn finish_checking(
         _ => None,
     };
     match finished {
+        Some(Ok(checked)) if !card_reads(&checked.maps, card.as_deref()) => city.fail(
+            &CityProblem::NoBlockCompression,
+            writer.map(ResMut::into_inner),
+        ),
         Some(Ok(checked)) if checked.maps.is_empty() => {
             city.start_streaming(checked.parts, &mut models)
         }

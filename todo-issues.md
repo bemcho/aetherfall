@@ -101,7 +101,7 @@ this checker for acceptance.
   the output, record the pair scores here, set the 4K limits and the left-fall requirement
   from them, and either add the walk to `pwq.json` verify or note why it stays manual.
 
-## RC-09 switch follow-up for walks 41, 48 and 59 and the R4 release references
+## RC-09 switch follow-up for walks 41 and 59 and the R4 release references
 
 Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 `fefe610a` and native verification `484fed06`.
@@ -113,12 +113,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   and measure more motion phases before changing the vote. Check a camera
   shift over two rows, where the crop shortens to stay above Pause. Keep
   Pause and Reduce Motion still and check direction separately in video.
-- **Walk 48.** The Library chip in both R2 and R4 spans x 518–583 and y 175–200,
-  about eight pixels above the estimate in `tools/test_city_label_distribution.py`.
-  The click at 555,196 in `tools/walk_home_question.sh` has only about four
-  pixels below it. Use the settled chip centre from the planned name-chip
-  logging and walker support after the two label toggles. Keep the checks
-  for dismissal and reopening from the marker.
 - **Walk 59.** In `tools/walk_city_buildings.sh` the discarded warm-up still
   needs 30 timed frames. In solo run `75209beb` about 1 GiB was released in
   the first pair and GPU clocks fell in the second. Pair one cost 0.15 ms versus
@@ -665,16 +659,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   over frames if it shows.
 - **Owner:** Agent 2.
 
-## The news walk's Apply click misses once the Steam row is on the Game tab
-
-- **Found** 22/12/2026 in FX-07 (workshop steam), by arithmetic on the row pitch. Not run.
-- **What and how it shows:** the new "Steam" row stands below "Gardens" and moves Apply down by one
-  row (56 px). `tools/walk_home_news_europe.sh` still clicks `apply=640:334`, which is now the Steam
-  row, so its first `Home news: source set` wait should time out in `pwq verify`.
-- **Where:** `tools/walk_home_news_europe.sh`, the `apply=` line and its comment.
-- **Suggested fix:** `apply=640:390` (the button spans y 368-412, below the fifth row). FX-07 was not
-  allowed to edit that walk, so fix it before the integration verify.
-
 ## A gardens test comment says High clouds run the weather clock
 
 - **Found** 22/12/2026 in FX-07. The weather clock now runs whenever Home runs, with or without
@@ -693,3 +677,23 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **What is open:** open the walk's pictures and tune the constants and thresholds. Measure the
   budget (Steam High at most 0.6 ms over Off) with `pwq focused-verify --run-indices 60`. Steam stays
   Off by default until then.
+
+## Name chip lines: limits and test gaps
+
+Found on 2026-12-22 by the review of `task/name-chip-rects` at `5f8898b`. The log lines
+`Name chip: ...` come from `name_chip_lines` in `crates/aetherfall/src/widgets.rs`. Walk 48
+meets none of these cases.
+
+- **A moving chip leaves its old place as the newest line (N1).** Nothing is logged while a
+  chip glides or the camera moves, so `atlog` right after a camera flight points at the place
+  from before it. Until fixed, press L twice or sleep before `atlog`. Fix: log one line when a
+  chip that was reported starts to move, without a position, so that `atlog` waits.
+- **Names hidden another way keep their place (N2).** F1 hides the labels and a dialog can
+  cover them, but no `hidden` line follows, so `atlog` can point at a name nobody sees. Fix:
+  treat a hidden label root as lost, and name what is left in the doc comment.
+- **The registration is untested (N5).** The unit tests run the system on its own. Without its
+  `run_if(agent_playtest)` every test still passes and the lines appear in normal play. Fix: a
+  test through the plugin's own `add`, with and without `--agent-playtest`.
+- **The Python copy of the line format is not tied to Rust (N6).** `name_chip_line` in
+  `tools/test_city_label_distribution.py` keeps passing if `widgets.rs` changes the format.
+  Fix: assert that `widgets.rs` holds `Name chip: {name} at`.
