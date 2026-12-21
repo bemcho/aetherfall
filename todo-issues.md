@@ -309,3 +309,155 @@ this checker for acceptance.
   fault" to the `PLAIN_VIEW` doc, and "revisit when Bevy fixes `light_probe.wesl:213`
   (see the Bevy 0.20.1 entry in `todo-issues.md`)" to the `DESKTOP_DEVICE` comment.
 - **Owner:** Agent 2.
+
+## RC-11 routes: 27 bindings (19 distinct keys) and 18 walks still need geometry
+
+- **What:** After the citywide rebuild, 45 of the 72 bindings land (33 of 52 distinct keys).
+  The other 27 bindings (19 distinct keys) and 18 of the 42 walks (2-7, 20, 21, 30, 31, 34-36,
+  38-42) break on 11 first cells: 101191 (no support, 2 distinct keys (6 bindings)), 644664
+  (no support, 4 distinct keys (4 bindings)), 81255 (no support, 2 distinct keys
+  (4 bindings)), 104166 (no floor, 1 distinct key (3 bindings)), 152363 (no floor), 547555
+  (no support), 642724 (no floor), 194785, 205620, 458377 and 544053 (no support).
+  Round 1's two big outside cells are no longer needed: the bindings at 150033, 16 distinct
+  keys (19 bindings), and at 317809, 10 distinct keys (19 bindings), now rejoin round them.
+  Of round 1's three inside spots, 478319 was retired (its binding rejoined); 642724 and
+  644664 remain.
+- **Where:** `geometry-fixes.json` in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-routes-rc11-r2-2c4e6706/`
+  lists 120 cells (67 no floor, 38 no support, 15 headroom), each with bindings, walks,
+  nearby register ids and a fix in words. `report.json` `bindings.first_breaks`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2` (replaces round 1 limitations 1 and 2).
+- **Fix:** 3d_assets gives each listed cell walkable floor or a continuous surface across the
+  pair, then rerun `tools/rebuild_city_routes.py` on the new release. The list holds every
+  failing link on each chain, so fixing the first break alone may not land a binding.
+- **Owner:** 3d_assets (geometry); Agent 2 reruns the tool.
+
+## RC-11 routes: the E23 S272 ramp proposal duplicates the south-flights incline
+
+- **What:** Link 642735 → 642734 (E23 S272 → E22 S272, a 2.31 m drop over 1 m) meets the
+  round-2 ramp rule: the chain of bindings 602460 and 665495 (walks 38 and 41) needs it, no
+  cardinal rejoin exists and neither end is a stair. The private proposal (7 steps, E23 to
+  E16 S272) sits on the drop and climbs east, the right way. The renders show the railed
+  `south-flights` side incline two cells south (S273-S274), which already climbs from the
+  plaza to E23. The ramp's south edge abuts that incline's north railing, and it would cut
+  the plaza row S272 with unguarded sides up to 2 m high. The same chain also breaks at
+  642724-642727 (no floor) and 642736-642740 (no support), so the ramp alone lands nothing.
+- **Where:** `ramp-642735.glb`, `ramp-642735-heights.json` and
+  `renders/ramp-642735-{before,after}-{oblique,top}.png` in the r2 output folder above.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2` (replaces round 1 limitation 3).
+- **Fix:** Do not build the ramp. Give the incline heads a supported join instead (next
+  entry), and let the rejoin route the chain over the incline. If ramps are ever built, the
+  owner sets a ramp rule (slope, width, guards); the tool only derives steps = ceil(rise /
+  0.36 m) from the step rule.
+- **Owner:** owner decision, then 3d_assets.
+
+## RC-11 routes: the south-flights incline heads have no supported join
+
+- **What:** Both side inclines of `south-flights` end at a 1.82 m crest with no supported
+  cardinal join to the street slope beside them: E23 S274 (644705) to E24 S274 (644706, 1.46 m)
+  in the east, and E-17 S274 (644665) to E-18 S274 (644664, 1.46 m) in the west. Both rises are
+  0.36 m, within the step rule; Agent 4's continuity survey found no spanning surface. The
+  western pair is the first break of 4 bindings (walks 30, 36, 39, 42). The render of 644664
+  shows floored paving on both sides and no visible wall or lip at that scale.
+- **Where:** continuity `street-tree.json` `neighbours`, the r2 `geometry-fixes.json` entry
+  644664 and `renders/spot-644664-*.png`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
+- **Fix:** Check the crest profile and railing ends against the resolver's support survey;
+  either smooth the seam in the geometry or record why the survey refuses it.
+- **Owner:** Agent 4 (continuity survey) with 3d_assets.
+
+## RC-11 routes: citywide headroom fails 23 legacy cells on stairs and the lower passage
+
+- **What:** Headroom is now checked on every link, not only rebuilt ones. 926 floored cells are
+  covered citywide; 23 are ends of links: 146071, 146072, 146094, 150011, 150012, 150034
+  (under `west-stairs` courses), 151033 (`street-slopes-and-retaining-edges`) and 16 cells
+  E-57..-50 S284-291 under `portico-and-approach/Lift | Paving` over the concourse lower
+  passage (route 42). Round 1 never probed them.
+- **Where:** `report.json` `headroom.failed_cells` and `covers`.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
+- **Fix:** Decide whether the 2.20 m cover rule applies under stair flights and inside the
+  lower passage; if it does, these are geometry fixes, else name the exception in the tool.
+- **Owner:** owner decision; Agent 2 for the rule in the tool.
+
+## RC-11 routes: headroom probes only cell centres (round 1 limitation 6)
+
+- **What:** A cover is any face in (Y+0.02, Y+2.20] above a cell centre (`H` from
+  `audit_city_bank_sections`). The lateral study used a 12 m, five-probe survey per pair. No
+  body or shoulder sweep is made.
+- **Where:** `tools/rebuild_city_routes.py` `headroom`, `floored_cells`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 8); still true after round 2.
+- **Fix:** Add midpoint and shoulder probes (±0.30 m) per link and the study's probe height.
+- **Owner:** Agent 2.
+
+## RC-11 routes: the landing tolerance comes from the archive (round 1 limitation 5)
+
+- **What:** `LAND = 2250` (0.225 m) is the legacy survey's centre tolerance from the archive's
+  `check-city.py`, not a repo constant. A 0.02 m tolerance would fail many more links.
+- **Where:** `tools/rebuild_city_routes.py` `LAND`.
+- **Found:** 21/12/2026, RC-11 round 1.
+- **Fix:** Name one floor tolerance in a shared tool module, with the owner's value.
+- **Owner:** owner decision; Agent 2.
+
+## RC-11 routes: walks are checked by endpoints and chains only (round 1 limitation 7)
+
+- **What:** `walk_report` checks that each walk's bindings land and reach main_stair. It never
+  casts the 1,731 path points onto the floor; round 1's reviewer measured 111 points with no
+  floor or more than 0.225 m off it under `cell_of`'s round-half-to-even.
+- **Where:** `tools/rebuild_city_routes.py` `walk_report`, `rebuilt_routes`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 1); still true after round 2.
+- **Fix:** Cast every path point onto the floor with an explicit rule for cell-boundary points.
+- **Owner:** Agent 2.
+
+## RC-11 routes: Agent 4's screened chain is 8-connected (round 1 limitation 8)
+
+- **What:** 45 of the 137 pairs of the continuity `screened_ids` are diagonal steps, so only 92
+  walk under the cardinal rule; 21 of the pairs are links of the rebuilt network.
+  `regression_passed` and `screened_walk_passed` were not re-run.
+- **Where:** `report.json` `screened.failed_pairs`.
+- **Found:** 21/12/2026, RC-11 round 1; counts from round 2.
+- **Fix:** Agent 4 decides whether the screened chain must be cardinal and whether the route
+  network must contain it.
+- **Owner:** Agent 4.
+
+## RC-11 routes: `publish_named` repeats `publish` (round 1 limitation 10)
+
+- **What:** `rebuild_city_streets.publish_named` repeats most of `publish`, because only
+  additive edits were allowed there.
+- **Where:** `tools/rebuild_city_streets.py` `publish`, `publish_named`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 6).
+- **Fix:** Make `publish` call `publish_named(fd, files, FILES)` in a receipt that allows it.
+- **Owner:** Agent 2.
+
+## RC-11 routes: Clean Code leftovers in the route tool (round 1 limitation 12)
+
+- **What:** Single-letter names (`k`, `c`, `v`, `w`) remain in the rule code, and the geometry
+  fix text prints the floored neighbours as a Python dict. `kept_proof` hashes rows that are
+  copied by construction; the readback is the real check.
+- **Where:** `tools/rebuild_city_routes.py`, `fix_words`, `kept_proof`.
+- **Found:** 21/12/2026, RC-11 round 1 review (NIT 3, NIT 4); still partly true after round 2.
+- **Fix:** Rename, format the neighbours as "north 6.96 m, east 7.12 m", and drop or relabel
+  the kept proof.
+- **Owner:** Agent 2.
+
+## RC-11 routes: main_stair is regraded by 0.75 m
+
+- **What:** The legacy tree's root 522545 sits at 33.00 m, 0.75 m below its 2c4e6706 floor
+  of 33.75 m, so its links failed "off floor" and the rebuild moved it onto the floor. Every
+  chain now starts from the moved root.
+- **Where:** `report.json` `main_stair` (before and after rows).
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
+- **Fix:** Confirm the main stair's floor height on the release, then accept the move.
+- **Owner:** 3d_assets.
+
+## RC-11 site renders: the top view's 3 m cut can show ground under a terrace
+
+- **What:** `tools/render_city_route_site.py` cuts the top view 3 m above the site height. At a
+  floorless site it takes the median floor within the radius. At 478319 (E102 S105, the top of
+  a 10 m retaining wall between the 19.08 m side-stairs terrace and the 8.88 m island paving)
+  the cut removes the terrace and shows paving under it, so the top view looks walkable. The
+  oblique view shows the wall.
+- **Where:** `render_city_route_site.py` `CUT`, `site_height`;
+  `renders/spot-478319-top.png` in the r2 output folder.
+- **Found:** 21/12/2026, task `city-routes-rc11-r2`.
+- **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
+- **Owner:** Agent 2.
