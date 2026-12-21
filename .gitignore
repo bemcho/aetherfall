@@ -1,1 +1,8 @@
 /target
+
+# Local agent harness state (Pi)
+/.pi/
+
+# Python bytecode from the asset and tool scripts
+__pycache__/
+*.pyc
