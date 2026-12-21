@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
-# Eight launches of live Home at 1280x720, each with its own settings file and save under its own
-# walk directory (the walker gives each its own XDG data). The sky stays on: no --no-sky.
+# Nine launches at 1280x720, each with its own settings file under its own walk directory (the
+# walker gives each its own XDG data): eight of live Home with its own save, and one of the Rock
+# City preview. The sky stays on: no --no-sky.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
-#            close zoom, an orbit, F4's dawn, night and back, F6 off and on, then F9 to the battle
-#            and F9 back to Home (home-again). The two opening pictures must differ in the cloud
+#            close zoom, an orbit and back, F6 off and on, then F9 to the battle and F9 back to
+#            Home (home-again). The two opening pictures must differ in the cloud
 #            regions (something drifts: the sky's own layers move too), and the weather clock in
 #            the second visit's first drawn line must be at least 5 s past the first visit's: the
 #            weather clock itself ran.
+#  rock      Clouds High under Reduce Motion in the Rock City preview (--rock-city, a sample
+#            Month with no save): F4 works only there, live Home's clock owns the light. Pictures
+#            under Original, Dawn, Night and Original again; each F4 must change the picture.
 #  stills    Clouds High under Reduce Motion: two start-card pictures 3 s apart (still-a,
 #            still-b) must be identical in the cloud regions: the weather clock holds.
 #  stills-low
@@ -41,7 +45,7 @@ set -eu
 export LC_ALL=C
 
 WEATHER_SIZE=1280x720
-WEATHER_RUNS=(tour stills stills-low look-off baseline gpu-high gpu-low gpu-off)
+WEATHER_RUNS=(tour rock stills stills-low look-off baseline gpu-high gpu-low gpu-off)
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
@@ -51,7 +55,7 @@ fail() {
 # The Clouds line of a run's settings file; the baseline has none.
 weather_clouds() {
     case $1 in
-        tour | stills | gpu-high) printf 'high\n' ;;
+        tour | rock | stills | gpu-high) printf 'high\n' ;;
         stills-low | gpu-low) printf 'low\n' ;;
         look-off | gpu-off) printf 'off\n' ;;
         baseline) ;;
@@ -59,16 +63,26 @@ weather_clouds() {
     esac
 }
 
-# The runs that show the clock frozen use the walk's still flags; the others let the clouds drift.
+# The runs that hold the clouds still use the walk's still flags; the others let them drift.
 weather_flags() {
     case $1 in
-        stills | stills-low | look-off | baseline) printf '%s\n' "${walk_still_flags[@]}" ;;
+        rock | stills | stills-low | look-off | baseline) printf '%s\n' "${walk_still_flags[@]}" ;;
         *)
             local flag
             for flag in "${walk_still_flags[@]}"; do
                 [[ $flag == --reduce-motion ]] || printf '%s\n' "$flag"
             done
             ;;
+    esac
+}
+
+# What a run opens: live Home with its own save, or the Rock City preview, which refuses the
+# live Home flags.
+weather_view_flags() {
+    local run=$1 save=$2
+    case $run in
+        rock) printf '%s\n' --rock-city ;;
+        *) printf '%s\n' --home --new --age-seed 1 --home-save "$save" ;;
     esac
 }
 
@@ -114,13 +128,18 @@ weather_steps() {
                 ' drag:2:240:0:0.5 at:640:360 scroll:7 sleep:1 shot:at-222m' \
                 ' scroll:9 sleep:1 shot:at-40m' \
                 ' scroll:-16 sleep:1 drag:3:280:0:0.8 sleep:1 shot:orbit' \
-                ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:original' \
-                ' key:F4:0.2 sleep:1 shot:dawn key:F4:0.2 sleep:1 shot:night' \
-                ' key:F4:0.2 sleep:1 shot:original-again' \
+                ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:orbit-back' \
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \
                 ' key:F6:0.2 waitlog:Home\ssky\senabled:15 sleep:1 shot:weather-on' \
                 ' key:F9:0.2 waitlog:Game\sready:60 sleep:1' \
                 " key:F9:0.2 waitlog:Home\\sview:\\s:60 waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:home-again"
+            ;;
+        rock)
+            printf '%s' 'waitlog:Home\sview:\sRock\sCity\sat\stick\s:60' \
+                " waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:original" \
+                ' key:F4:0.2 waitlog:Home\slight\sdawn$:15 sleep:1 shot:dawn' \
+                ' key:F4:0.2 waitlog:Home\slight\snight$:15 sleep:1 shot:night' \
+                ' key:F4:0.2 waitlog:Home\slight\soriginal$:15 sleep:1 shot:original-again'
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
         stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
@@ -145,9 +164,9 @@ weather_out() {
     printf '%s/target/playtest/walk-home-weather-%s\n' "$1" "$2"
 }
 
-# One launch of live Home with this run's settings file and its own save.
+# One launch with this run's settings file, and its own save where the run plays live Home.
 weather_launch() {
-    local tree=$1 walk=$2 run=$3 out clouds flags=() frames=()
+    local tree=$1 walk=$2 run=$3 out clouds flags=() view=() frames=()
     out=$(weather_out "$tree" "$run")
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
     rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/home-weather-$run"-*.png
@@ -157,6 +176,7 @@ weather_launch() {
         (umask 077 && printf 'game.clouds = %s\n' "$clouds" > "$settings")
     fi
     mapfile -t flags < <(weather_flags "$run")
+    mapfile -t view < <(weather_view_flags "$run" "$save")
     if weather_traces_frames "$run"; then
         frames=(-f)
     fi
@@ -164,7 +184,7 @@ weather_launch() {
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "home-weather-$run" -c "$tree" -b target/playtest/aetherfall -S "$WEATHER_SIZE" \
         -r 'Home shown after' "${frames[@]}" -i "$(weather_steps "$run")" \
-        -- "${flags[@]}" --home --new --age-seed 1 --home-save "$save" ||
+        -- "${flags[@]}" "${view[@]}" ||
         fail "the walker failed for $run in $out"
 }
 
@@ -209,7 +229,7 @@ HIGH_LOW_MEAN_MIN = 0.2
 # battle and comes back).
 FIRST_DRAWN = re.compile(r"Home weather: first frame drawn quality=(\w+) clock=([0-9.]+)s")
 EXPECTED_DRAWN = {
-    "tour": ("High", 2), "stills": ("High", 1), "stills-low": ("Low", 1),
+    "tour": ("High", 2), "rock": ("High", 1), "stills": ("High", 1), "stills-low": ("Low", 1),
     "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
 }
 # The weather's own warnings: an unknown Clouds value, or weather that cannot draw.
@@ -218,10 +238,10 @@ BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
 VIEW_PAIRS = (
-    ("opening-later", "pan"), ("pan", "at-222m"), ("at-222m", "at-40m"), ("at-40m", "orbit"), ("orbit", "original"),
+    ("opening-later", "pan"), ("pan", "at-222m"), ("at-222m", "at-40m"), ("at-40m", "orbit"), ("orbit", "orbit-back"),
 )
 LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
-SKY_PAIRS = (("original-again", "weather-off"), ("weather-off", "weather-on"))
+SKY_PAIRS = (("orbit-back", "weather-off"), ("weather-off", "weather-on"))
 error_level = re.compile(r"(^|\s)ERROR\s")
 game_error = re.compile(
     r"panicked at|wgpu (error|validation error)|device lost|shadererror|rendererror"
@@ -337,13 +357,13 @@ try:
 
     tour = pictures["tour"]
     check_pairs("tour", tour, VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
-    check_pairs("tour", tour, LIGHT_PAIRS, LIGHT_CHANGE_MEAN_MIN, "F4 did not change the light")
     check_pairs("tour", tour, SKY_PAIRS, LIGHT_CHANGE_MEAN_MIN, "F6 did not change the sky")
     drift = changed_cloud_pixels(tour["opening"], tour["opening-later"])
     print(f"home-weather: tour: the clouds drifted over {drift} cloud-region pixels in 2 s on the start card")
     if not drift:
         failures.append("tour: the clouds did not drift in 2 s while the clock ran")
     check_tour_clock(logs["tour"])
+    check_pairs("rock", pictures["rock"], LIGHT_PAIRS, LIGHT_CHANGE_MEAN_MIN, "F4 did not change the light")
     views = [line for line in logs["tour"] if re.search(r"Home view: .* at tick \d+", line)]
     if (len(views) != 2 or "Home view: live Home" not in views[0]
             or not any("Game ready" in line for line in logs["tour"])):
@@ -395,9 +415,10 @@ main() {
         weather_launch "$tree" "$walk" "$run"
     done
     weather_judge "$tree"
-    printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F4, F6, the zooms, the orbit and F9 out and back held.' \
+    printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
+        'home-weather: F4 changed the light over the clouds in the Rock City preview.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
-        'home-weather: Off matched no Clouds line. Open the tour pictures to judge the look.'
+        'home-weather: Off matched no Clouds line. Open the tour and rock pictures to judge the look.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

@@ -11,26 +11,30 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 WALK = TOOLS / "walk_home_weather.sh"
-RUNS = ["tour", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
+RUNS = ["tour", "rock", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
 TOUR_SHOTS = [
-    "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "original", "dawn", "night",
-    "original-again", "weather-off", "weather-on", "home-again",
+    "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "orbit-back",
+    "weather-off", "weather-on", "home-again",
 ]
+ROCK_SHOTS = ["original", "dawn", "night", "original-again"]
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
 PICTURE_RUNS = ("tour", "stills", "stills-low")
 VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"
 CARD = "INFO aetherfall::home::driver: Home 0: PromptOpened(StartCard)"
 DRAWN = "INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s"
+ROCK_VIEW = VIEW.replace("live Home", "Rock City")
+LIGHTS = [f"INFO aetherfall::home::preview_light: Home light {name}" for name in ("dawn", "night", "original")]
 CLOUDS = {
-    "tour": "high", "stills": "high", "stills-low": "low", "gpu-high": "high", "gpu-low": "low",
+    "tour": "high", "rock": "high", "stills": "high", "stills-low": "low", "gpu-high": "high", "gpu-low": "low",
     "look-off": "off", "gpu-off": "off", "baseline": None,
 }
 
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
 # then writes the game log (with the render world's first drawn frame for each Home visit when
-# Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per shot name, except that
-# the still pictures take one colour per Clouds value, so Off and no line look alike, High and
-# Low differ and the clock holds) and a frame trace when asked. FAKE_* variables break one part.
+# Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per
+# shot name, except that F4 back to Original gives Original's colour again, and the still pictures
+# take one colour per Clouds value, so Off and no line look alike, High and Low differ and the
+# clock holds) and a frame trace when asked. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -49,8 +53,9 @@ FAKE_WALKER = textwrap.dedent(
     clouds = settings.read_text() if settings.exists() else None
     with open(os.environ["FAKE_RECORD"], "a") as record:
         record.write(json.dumps({"tag": tag, "options": options, "game": game, "settings": clouds}) + "\n")
+    view = "Rock City" if "--rock-city" in game else "live Home"
     lines = ["INFO gt_playtest: Agent playtest quit shortcut: F12", "INFO aetherfall: Home shown after 900 ms",
-             "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"]
+             f"INFO aetherfall::home: Home view: {view} at tick 0 hash 00000000000000aa"]
     quality = {"game.clouds = high\n": "High", "game.clouds = low\n": "Low"}.get(clouds)
     def drawn(clock):
         return f"INFO aetherfall::home::art::weather: Home weather: first frame drawn quality={quality} clock={clock:.2f}s"
@@ -70,6 +75,9 @@ FAKE_WALKER = textwrap.dedent(
             continue
         shot = step[5:]
         key = shot
+        lights_dead = os.environ.get("FAKE_F4_DEAD") and shot in ("dawn", "night")
+        if shot == "original-again" or lights_dead:
+            key = "original"
         if shot == "opening-later" and os.environ.get("FAKE_NO_DRIFT"):
             key = "opening"
         if shot.startswith("still-"):
@@ -125,11 +133,31 @@ class Plan(unittest.TestCase):
     def test_the_script_parses(self):
         self.assertEqual(bash('bash -n "$1"', "bash", str(WALK)).returncode, 0)
 
-    def test_the_runs_are_the_tour_the_stills_the_look_pair_and_the_gpu_window(self):
+    def test_the_runs_are_the_tour_the_rock_the_stills_the_look_pair_and_the_gpu_window(self):
         self.assertEqual(sourced('printf "%s\\n" "${WEATHER_RUNS[@]}"').split(), RUNS)
 
     def test_the_tour_takes_every_picture_the_brief_asks_for_in_order(self):
         self.assertEqual(sourced("weather_shots", "tour").split(), TOUR_SHOTS)
+
+    def test_the_rock_run_pictures_original_dawn_night_and_original_again(self):
+        self.assertEqual(sourced("weather_shots", "rock").split(), ROCK_SHOTS)
+
+    def test_only_the_rock_run_presses_f4(self):
+        """F4 does nothing in live Home, whose clock owns the light."""
+        for run in RUNS:
+            with self.subTest(run=run):
+                presses = sourced("weather_steps", run).split().count("key:F4:0.2")
+                self.assertEqual(presses, 3 if run == "rock" else 0)
+
+    def test_the_rock_run_waits_for_the_preview_its_first_frame_and_each_light(self):
+        steps = sourced("weather_steps", "rock").split()
+        lines = [ROCK_VIEW, DRAWN, *LIGHTS]
+        self.assertTrue(waits_pass(steps, lines))
+        for missing in lines:
+            with self.subTest(missing=missing):
+                self.assertFalse(waits_pass(steps, [line for line in lines if line != missing]))
+        self.assertTrue(waits_pass(before_first_shot("rock"), [ROCK_VIEW, DRAWN]))
+        self.assertFalse(waits_pass(before_first_shot("rock"), [ROCK_VIEW]))
 
     def test_the_stills_take_two_pictures_and_the_low_still_and_look_pair_one_each(self):
         self.assertEqual(sourced("weather_shots", "stills").split(), ["still-a", "still-b"])
@@ -239,22 +267,36 @@ class Launches(unittest.TestCase):
                 expected = None if clouds is None else f"game.clouds = {clouds}\n"
                 self.assertEqual(self.records[run]["settings"], expected)
 
-    def test_live_home_at_1280x720_with_its_own_save_and_the_sky_on(self):
+    def test_every_run_at_1280x720_with_the_sky_on(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
                 options, game = entry["options"], entry["game"]
                 self.assertEqual(options[options.index("-S") + 1], "1280x720")
                 self.assertEqual(options[options.index("-r") + 1], "Home shown after")
+                self.assertNotIn("--no-sky", game)
+                self.assertNotIn("--settings", game)
+
+    def test_every_run_but_rock_is_live_home_with_its_own_save(self):
+        for run, entry in self.records.items():
+            if run == "rock":
+                continue
+            with self.subTest(run=run):
+                game = entry["game"]
                 self.assertEqual(game[-6:-1], ["--home", "--new", "--age-seed", "1", "--home-save"])
                 save = Path(game[-1])
                 self.assertEqual(save, self.tree / f"target/playtest/walk-home-weather-{run}/save.ron")
-                self.assertNotIn("--no-sky", game)
-                self.assertNotIn("--settings", game)
+                self.assertNotIn("--rock-city", game)
+
+    def test_the_rock_run_starts_the_preview_with_no_live_home_flag(self):
+        game = self.records["rock"]["game"]
+        self.assertEqual(game[-1], "--rock-city")
+        # The game refuses --rock-city beside any of these (args.rs).
+        self.assertFalse({"--home", "--new", "--home-save", "--continue"} & set(game))
 
     def test_only_the_held_runs_reduce_motion(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
-                held = run in ("stills", "stills-low", "look-off", "baseline")
+                held = run in ("rock", "stills", "stills-low", "look-off", "baseline")
                 self.assertEqual("--reduce-motion" in entry["game"], held)
 
     def test_only_the_gpu_runs_trace_frames(self):
@@ -275,6 +317,7 @@ class Launches(unittest.TestCase):
 
     def test_the_first_drawn_frames_are_printed_per_run(self):
         self.assertIn("home-weather: tour: first drawn frames ['High', 'High']", self.result.stdout)
+        self.assertIn("home-weather: rock: first drawn frames ['High']", self.result.stdout)
         self.assertIn("home-weather: stills-low: first drawn frames ['Low']", self.result.stdout)
         self.assertIn("home-weather: gpu-off: first drawn frames []", self.result.stdout)
 
@@ -306,6 +349,11 @@ class Launches(unittest.TestCase):
         result, _ = self.walk(FAKE_NO_DRIFT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("the clouds did not drift", result.stderr)
+
+    def test_f4_that_does_not_change_the_preview_light_fails_the_walk(self):
+        result, _ = self.walk(FAKE_F4_DEAD="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rock: F4 did not change the light from original to dawn", result.stderr)
 
     def test_low_that_looks_like_high_fails_the_walk(self):
         result, _ = self.walk(FAKE_LOW_LIKE_HIGH="1")
