@@ -37,12 +37,12 @@ class Streets(unittest.TestCase):
         self.assertEqual((lo[0], hi[0]), (0, 1))
 
     def test_subprobe_gap_layer_conflict_and_rise(self):
-        self.assertIsNone(s.continuous([], 0, 0))
-        self.assertIsNone(s.continuous([(0, .51, 0, 0), (.51001, 1, 0, 0)], 0, 0))
-        self.assertIsNone(s.continuous([(0, 1, 0, 0), (.1, .2, .1, .1)], 0, 0))
-        self.assertEqual(s.continuous([(0, .5, 0, 0), (.5, 1, .36, .36)], 0, .36), (0, .36))
-        self.assertIsNone(s.continuous([(0, 1, 0, np.nextafter(.36, 1))], 0, 0))
-        self.assertIsNone(s.continuous([(0, 1, .005, .36500000000000005)], .005, .365))
+        self.assertIsNone(s.grade([], 0, 0))
+        self.assertIsNone(s.grade([(0, .51, 0, 0), (.51001, 1, 0, 0)], 0, 0))
+        self.assertIsNone(s.grade([(0, 1, 0, 0), (.101, .102, .361, .361)], 0, 0))
+        self.assertEqual(s.grade([(0, .5, 0, 0), (.5, 1, .36, .36)], 0, .36)[8], .36)
+        self.assertIsNone(s.grade([(0, 1, 0, np.nextafter(.36, 1))], 0, 0))
+        self.assertIsNone(s.grade([(0, 1, .005, .36500000000000005)], .005, .365))
 
     def test_interior_tangencies_and_support_boundary(self):
         k = s.bank.index((0, 0))
@@ -95,3 +95,100 @@ class Streets(unittest.TestCase):
         self.assertFalse(refused or edges)
         self.assertEqual(reasons["distance obstruction"], [[s.ROOT, s.ROOT+1]])
         self.assertEqual(set(gaps), s.GAPS)
+
+    def test_exact_prisms_match_scalar_including_degenerate_and_clipped(self):
+        rng = np.random.default_rng(77)
+        tri = rng.uniform(-3, 3, (2048, 3, 3))
+        tri[:100, 1] = tri[:100, 0]
+        tri[100:200, :, 1] = .36
+        tri[200:300, :, 1] = np.nextafter(.36, 1)
+        for chord in ([1., -.35, 1.], [-1., .36, 1.], [0., 0., 0.]):
+            prism = np.concatenate((tri, tri-chord), axis=1)
+            scalar = [s.audit.distance(p, s.audit.ABOVE_STEP) <= s.R+s.EPS for p in prism]
+            np.testing.assert_array_equal(s.cylinder(prism), scalar)
+
+    def test_corner_near_miss_and_diagonal_midpoint(self):
+        k = s.bank.index((0, 0))
+        tri = np.repeat(np.array([[[-.33, 1., -.33]], [[-.5, 1., .5]]]), 3, axis=1)
+        self.assertEqual(s.blocked(tri, np.array([k, k]), np.zeros((2, 2)), -1, 1).tolist(),
+                         [False, True])
+        h = np.zeros((2, 3*s.W))
+        self.assertFalse(s.eligible(h, s.W-1)[s.W])
+        self.assertFalse(s.eligible(h, s.W+1)[s.W-1])
+        self.assertTrue(s.eligible(h, s.W-1)[s.W+1])
+
+    def test_moving_grade_catches_chord_clear_head_contact(self):
+        tri = np.full((1, 3, 3), [s.bank.WEST+.5, 2.4, s.bank.NORTH])
+        samples = np.zeros((1, 17))
+        samples[0, 8] = .25
+        self.assertFalse(s.blocked(tri, np.array([0]), np.zeros((1, 2)), 1, 0)[0])
+        self.assertTrue(s.blocked(tri, np.array([0]), np.array([[0, .25]]), 1, 0, samples)[0])
+
+    def test_quay_is_limited_to_six_cells_and_two_faces(self):
+        face = (2.2008, s.QUAY, 8, 531)
+        hits = {k: [face, (2.2008, s.QUAY, 8, 529)] for k in s.LANDING | {575881}}
+        s.supports(hits, "detail", {})
+        self.assertEqual(len(hits), 6)
+        self.assertEqual(hits, {k: [face] for k in s.LANDING})
+
+    def test_raised_and_unbacked_inlays_do_not_bind(self):
+        base = (35.88, s.BACKING, 0, 2)
+        metal = (36., "compass/Dark bronze.001", 0, 1)
+        hits = {0: [(36., "compass/Teal slate.001", 1, 3)], 1: [base, metal],
+                2: [base, (36.021, *metal[1:])], 3: [metal]}
+        s.supports(hits, "distance", {})
+        self.assertEqual(hits[1], [metal])
+        self.assertNotIn(2, hits)
+        self.assertNotIn(3, hits)
+
+    def test_apron_supersedes_stale_layer_in_both_tiers(self):
+        old = {"1": {t: {"y": 9.95} for t in s.TIERS}}
+        hits = [{1: [(9.95, "island/Warm paving", 0, 1), (8.386, "island/Warm paving", 0, f)]}
+                for f in (736045, 256887)]
+        _, _, rows = s.paired(hits, old, {1})
+        self.assertEqual([rows["1"][t]["y"] for t in s.TIERS], [8.386, 8.386])
+
+    def test_regression_counts_mirror_and_policy_conflict_even_when_connected(self):
+        a, b = min(s.GAPS)
+        prior = dict(bank=[a, b], centres=[a, b], footprint=[a, b], downstream=[b],
+                     links=dict(screened=[[a, b]], directed=[[a, b], [b, a]]), chain=[a, b])
+        files = dict(prior=prior, observed={}, diagnostics={t: {} for t in s.TIERS})
+        result = s.regression(files, dict(bindings={}), {a: s.ROOT, b: s.ROOT}, set(), {}, s.GAPS)
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["screened_walk_passed"])
+        self.assertEqual(result["policy_conflicts"], [[a, b]])
+        self.assertEqual(result["links"]["directed"]["failed_ordinal_and_ids"],
+                         [[0, a, b], [1, b, a]])
+
+    def test_quay_cannot_fill_the_other_half_of_an_incident_link(self):
+        k = s.bank.index((152, 200))
+        self.assertIn(k+s.W, s.LANDING)
+        x, z = s.position(k)
+        tri = np.array([[[-1., 0, -.2], [0, 0, 2], [1, 0, -.2]]]) + [x, 2.2008, z]
+        active = np.zeros(s.N, bool)
+        active[k] = True
+        diagnostic = {}
+        bounds, _ = s.profiles([(s.QUAY, 8, 530, tri)], np.full(s.N, 2.2008),
+                               active, 0, 1, {k}, diagnostic)
+        self.assertTrue(np.isnan(bounds[k]).all())
+        self.assertEqual(diagnostic[k, k+s.W]["gaps_fraction"], [[0., .5]])
+
+    def test_turn_contact_at_open_foot_and_closed_head(self):
+        k = s.bank.index((0, 0))
+        triangles = np.repeat(np.array([[[.35, .36, 0]], [[.35, 2.2, 0]]]), 3, axis=1)
+        result = s.blocked(triangles, np.array([k, k]), np.zeros((2, 2)), 0, 0)
+        self.assertEqual(result.tolist(), [False, True])
+
+    def test_screened_edge_loss_holds_even_with_all_centres_connected(self):
+        a, b, c = s.ROOT, s.ROOT+1, s.ROOT+s.W
+        prior = dict(bank=[a, b, c], centres=[a, b], footprint=[a, b, c], downstream=[b],
+                     links=dict(screened=[[a, b], [a, c], [b, c]]), chain=[a, b])
+        contacts = {"detail": {}, "distance": {(b, c): dict(kind="support gap")}}
+        files = dict(prior=prior, observed={}, diagnostics=contacts)
+        result = s.regression(files, dict(bindings={}), dict.fromkeys([a, b, c], a),
+                              {(a, b), (a, c)}, {}, set())
+        self.assertTrue(result["chain_passed"])
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["screened_walk_passed"])
+        failure = result["failures"][f"{b}-{c}"]
+        self.assertEqual(failure["tiers"]["distance"]["contacts"], [dict(kind="support gap")])
