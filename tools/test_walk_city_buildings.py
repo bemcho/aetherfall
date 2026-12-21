@@ -60,8 +60,9 @@ def write_frames(path, case):
     rows = [f"{frame},{frame * 0.05:.3f},1800,,,{gpu_ms(case, frame)},,," for frame in range(LAST_FRAME)]
     if case == "no-frames":
         rows = [row for row in rows if int(row.split(",")[0]) not in range(460, 540)]
-    if case == "malformed":
-        rows[450] = f"450,{450 * 0.05:.3f},1800,,,abc,,,"
+    if case in ("malformed", "non-finite"):
+        invalid = "abc" if case == "malformed" else "NaN"
+        rows[450] = f"450,{450 * 0.05:.3f},1800,,,{invalid},,,"
     if case == "unordered":
         rows[450], rows[451] = rows[451], rows[450]
     path.write_text("\n".join([HEADING] + rows) + "\n")
@@ -186,7 +187,8 @@ class BuildingWalk(unittest.TestCase):
             walker.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
             (tree / fixture).write_bytes((TOOLS.parent / fixture).read_bytes())
             for case in ("good", "load", "distance", "tier", "quit", "order", "extra", "fallback", "blank", "repeat",
-                         "stale", "over-budget", "noisy", "no-gpu", "short", "no-frames", "malformed", "unordered",
+                         "stale", "over-budget", "noisy", "no-gpu", "short", "no-frames",
+                         "malformed", "non-finite", "unordered",
                          "no-mark", "water-unchanged", "common-drift", "warmup-outlier",
                          "stable-limit", "stable-over", "unstable", "drift"):
                 if case == "drift":
@@ -233,7 +235,7 @@ class BuildingWalk(unittest.TestCase):
                         self.assertIn("paired deltas spread", output)
                     if case == "no-frames":
                         self.assertIn("shown 2 has 0 timed frames", output)
-                    if case in ("malformed", "unordered"):
+                    if case in ("malformed", "non-finite", "unordered"):
                         self.assertIn("Malformed frames.csv", result.stderr)
                     if case == "no-mark":
                         self.assertIn("Expected thirteen alternating water toggles", result.stderr)

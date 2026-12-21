@@ -97,18 +97,20 @@ printf 'Retained building evidence at %s\n' "$out"
 
 python3 -B - "$out" "$save" "$digest" "${expected[@]}" <<'PYTHON'
 import csv
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
 from statistics import median
 import sys
 
 # The water's budget at 1280x720, and what makes paired windows evidence (todo-issues: 1.0 ms).
-BUDGET_MS = 1.0
+BUDGET_MS = Decimal("1.00")
 # GPU times trail the toggle by a few frames; the first second of each window is dropped.
 SETTLE_S = 1.0
 MIN_ROWS = 30
-# Adjacent shown/hidden pairs whose differences are further apart than this say the machine, not the water, moved.
-SPREAD_MS = 0.5
+# With a stable hidden baseline use the highest cost. Otherwise require consistent paired deltas.
+STABLE_HIDDEN_MS = Decimal("0.05")
+SPREAD_MS = Decimal("0.50")
 # One discarded warm-up window, then six measured pairs in the order S H S H S H H S H S H S.
 # Each window: label, index of the toggle that opens its interval, which part of that interval, how many parts.
 # An interval cut in two (the 8 s ones) splits at its middle by elapsed time.
@@ -215,10 +217,12 @@ def read_frames(path):
     """frame_index, elapsed_s and gpu_ms (None when blank) of every row, in file order."""
     try:
         with path.open(newline="") as trace:
-            rows = [(int(r["frame_index"]), float(r["elapsed_s"]), float(r["gpu_ms"]) if r["gpu_ms"] else None)
+            rows = [(int(r["frame_index"]), float(r["elapsed_s"]), Decimal(r["gpu_ms"]) if r["gpu_ms"] else None)
                     for r in csv.DictReader(trace)]
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError, InvalidOperation) as error:
         sys.exit(f"Malformed frames.csv at {path}: {error!r}")
+    if any(ms is not None and not ms.is_finite() for _, _, ms in rows):
+        sys.exit(f"Malformed frames.csv at {path}: non-finite GPU time")
     for (before, seen, _), (after, later, _) in zip(rows, rows[1:]):
         if after <= before or later < seen:
             sys.exit(f"Malformed frames.csv at {path}: frame {after} follows frame {before}")
@@ -243,7 +247,7 @@ def window(rows, start, end, part, parts):
 frames = read_frames(new / "frames.csv")
 report = [f"Water budget at 1280x720, camera at the canal stop; median gpu_ms per window, first {SETTLE_S:.1f} s of "
           f"each window dropped, budget {BUDGET_MS:.2f} ms, six adjacent shown/hidden pairs "
-          f"(S H S H S H H S H S H S), spread limit {SPREAD_MS:.2f} ms"]
+          f"(S H S H S H H S H S H S)"]
 medians = {}
 held = []
 for label, opening, part, parts in WINDOWS:
@@ -269,14 +273,21 @@ for shown_label, hidden_label in PAIRS:
     else:
         report.append(f"pair {number}: incomplete")
 if len(deltas) == len(PAIRS):
+    hidden = [medians[label] for _, label in PAIRS]
+    hidden_spread = max(hidden) - min(hidden)
     spread = max(deltas) - min(deltas)
-    report.append(f"paired deltas spread {spread:.2f} ms (limit {SPREAD_MS:.2f} ms), median {median(deltas):.2f} ms")
-    if spread > SPREAD_MS:
-        held.append(f"paired deltas spread {spread:.2f} ms, over {SPREAD_MS:.2f} ms")
+    report.append(f"hidden windows spread {hidden_spread:.3f} ms (stable through {STABLE_HIDDEN_MS:.2f} ms)")
+    report.append(f"paired deltas spread {spread:.2f} ms, median {median(deltas):.2f} ms")
+    if hidden_spread <= STABLE_HIDDEN_MS:
+        cost = max(deltas)
+        report.append(f"stable hidden windows, maximum paired cost {cost:.2f} ms")
+    else:
+        cost = median(deltas)
+        if spread > SPREAD_MS:
+            held.append(f"paired deltas spread {spread:.2f} ms, over {SPREAD_MS:.2f} ms")
 if held:
     verdict = "HOLD: inconclusive, " + "; ".join(held)
 else:
-    cost = median(deltas)
     state = "PASS" if cost <= BUDGET_MS else "FAIL"
     verdict = f"{state}: the water costs {cost:.2f} ms of the {BUDGET_MS:.2f} ms budget"
 report.append(f"Water budget {verdict}")
