@@ -523,18 +523,18 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
 
-## Home weather: measure the GPU budget, then decide the Clouds default (FX-06)
+## Home weather: decide the Clouds default (FX-06)
 
-- **What:** The Clouds row defaults to Off until measured. Budget at 1280x720: High at most
-  1.5 ms and Low at most 0.8 ms of `gpu_ms` over Off.
-- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`, the
-  `MarchBudget` steps), `assets/shaders/home_weather.wesl`.
-- **Found:** 21/12/2026, task `fx06-home-weather`; nothing was compiled or run on a GPU.
-- **Suggested fix:** Read the `gpu-high`, `gpu-low` and `gpu-off` lines of the walk. If High
-  fits, flip `DEFAULT` to Low or High with the owner and update
-  `the_clouds_default_is_off_until_the_budget_walk_measures_them`; if not, cut steps
-  (bank and ring first) or move High to quarter resolution. Raise the walk's guessed bars
-  (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
+- **What:** The Clouds row defaults to Off until the owner decides. The GPU budget is met: walk 60
+  (job 26f79a8c9f684506b37190410900589d, `df4dbc0`) measured `gpu_ms` over Off at 1280x720 of
+  1.20 ms for High (budget 1.5) and 0.15 ms for Low (budget 0.8).
+- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`).
+- **Found:** 21/12/2026, task `fx06-home-weather`.
+- **Suggested fix:** Ask the owner. To make Low or High the default, flip `DEFAULT` and update
+  `the_clouds_default_is_off_until_the_owner_decides`. The walk's bars are still the first
+  guesses; the same job measured High against Off at 16.17 (`WEATHER_SHOWS_MEAN_MIN` 0.5), High
+  against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2) and Off against no Clouds line at 0.00
+  (`OFF_LOOK_MEAN_MAX` 1.6).
 - **Owner:** Agent 2.
 
 ## Home weather: split `weather.rs` (FX-06 follow-up)
@@ -561,8 +561,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
-  the march plus the HDR target and its tonemapping pass. That is the real cost of option A;
-  say so next to the measured numbers.
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A, and
+  High's 1.20 ms and Low's 0.15 ms include it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
@@ -576,22 +576,23 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   cameras keep the study's distances and colours exactly. At the opening the bank shows around
   the island and past the far edge. It is only 140-400 m past its entry there, so its aerial mix
   is 0 and its warm factor stays at the floor (0.055) except near the frame's top: expect
-  slate-blue billows with little warm light, unlike the study's distant warm tops. The mist is
+  slate-blue billows with little warm light, unlike the study's distant warm tops. Walk 60 drew
+  that, and the supervisor judged it from above as matching the study. The mist is
   marched but hidden: over the deck its window starts only 0-20 m before the surface, and over
   the void it lies behind the opaque bank. The ring shows faintly in the top corners (review 2,
   N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the walkway,
-  which is not the same as visibility. No GPU picture of the colours measured this way exists
-  yet.
+  which is not the same as visibility.
+- **Judge the colours in daylight:** `opening`, `opening-later` and `still-*` are taken at night
+  light (the start card holds tick 1, daylight 164 per mille). Use the tour's `pan`, `orbit`,
+  `orbit-back` and `low`, and rock's `original` and `low`. The warm tops show only on view rays
+  less than about 20 degrees down, which is what the `low` pictures look along.
 - **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
   instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
   the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** walk 60 (job c553d3080c75421b93604cfbfa100ccd, `86fc48b`) built the game and
-  ran the march and the upsample on the GPU. `gpu_ms` over Off (5.55 ms) was 1.31 ms for High
-  (budget 1.5) and 0.27 ms for Low (budget 0.8). Drift, Reduce Motion, F6, F9 and Off held. The
-  look failed (a flat brown bank), and High differed from Low by 0.09 against a bar of 0.2. The
-  colour distance change made after it has not been compiled: its Rust tests, naga validation,
-  GPU cost and look are unrun. The `rock` run has never run; it is also the first on a
-  single-sample depth prepass.
+- **Unverified:** the `low` pictures of the walk (tour and rock) were added after walk 60 and
+  have not been taken. A march that draws nothing in `rock` would still pass the walk (its
+  first-frame line is logged whatever is drawn, and the city alone passes the F4 and view
+  limits), so open its pictures.
 - **Owner:** Agent 2.

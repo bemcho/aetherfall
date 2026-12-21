@@ -11,8 +11,10 @@
 //!   colours.
 //! - **When.** In Home only, on the one active perspective camera, which must carry a depth
 //!   prepass, while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or High.
-//!   Off is the default until the budget walk (`tools/walk_home_weather.sh`) measures the pass;
-//!   leaving Home takes it off.
+//!   Off is the default until the owner decides it; leaving Home takes it off.
+//! - **Cost.** The budget walk (`tools/walk_home_weather.sh`, job 26f79a8c) measured
+//!   `gpu_ms` over Off at 1280x720: High 1.20 ms (budget 1.5), Low 0.15 ms (budget 0.8). The
+//!   share includes the HDR target and its tonemapping pass.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (the sky supplies one) and writes a quarter- or half-resolution
@@ -173,8 +175,8 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// Off until the pass has a measured GPU cost: the live Home look must not change for the
-    /// other walks before the budget walk passes.
+    /// Off until the owner decides the default from the measured cost (module docs): the live
+    /// Home look does not change before then.
     const DEFAULT: Self = Self::Off;
 
     /// The quality a stored `game.clouds` value names; a missing one is the default.
@@ -213,7 +215,7 @@ impl CloudQuality {
 
 /// How much one weather frame marches: the target's divisor of the window on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
-/// several hundred steps a layer offline; these are first guesses for the budget walk.
+/// several hundred steps a layer offline; these counts fit the budget walk's GPU budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MarchBudget {
     downscale: u32,
@@ -1525,9 +1527,9 @@ mod shader_mirror {
     pub(super) const RING_TOP_M: f32 = 395.0;
     const RING_FADE_START_M: f32 = 2_130.0;
     const RING_REACH_M: f32 = 2_600.0;
-    const RING_AERIAL_MOST: f32 = 0.38;
-    const RING_AERIAL_START_M: f32 = 520.0;
-    const RING_AERIAL_END_M: f32 = 2_480.0;
+    pub(super) const RING_AERIAL_MOST: f32 = 0.38;
+    pub(super) const RING_AERIAL_START_M: f32 = 520.0;
+    pub(super) const RING_AERIAL_END_M: f32 = 2_480.0;
     const SHELL_OUTER_RADIUS_M: f32 = 2_820.0;
     const SHELL_HORIZON_LOW: f32 = -0.15;
     const SHELL_HORIZON_HIGH: f32 = 0.025;
@@ -1998,7 +2000,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_default_is_off_until_the_budget_walk_measures_them() {
+    fn the_clouds_default_is_off_until_the_owner_decides() {
         assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
         assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
 
@@ -2549,18 +2551,25 @@ mod tests {
     }
 
     #[test]
-    fn a_walkway_camera_keeps_the_study_colours() {
-        let bank_entry = scene_entry(WALKWAY_EYE.y, -0.2, WALKWAY_TOP_M).expect("under it");
-        let ring_entry = scene_entry(WALKWAY_EYE.y, -0.2, RING_TOP_M).expect("under it");
-        // The study's own ramps, over the distance from the eye.
-        for t in [100.0, 400.0, 800.0, 1_200.0, 2_000.0] {
-            let bank = Vec2::new(
-                0.055 + 0.84 * smoothstep(205.0, 790.0, t),
-                smoothstep(575.0, 1_750.0, t),
+    fn the_ring_counts_its_aerial_mix_from_where_a_ray_from_above_comes_down_to_it() {
+        let ray = ray_down(20.0);
+        let entry = scene_entry(OPENING_EYE.y, ray.y, RING_TOP_M).expect("it comes down");
+        assert!(
+            entry > RING_AERIAL_START_M,
+            "counted from the eye, the ring would be tinted where the ray enters it: {entry} m"
+        );
+        let halfway = (RING_AERIAL_START_M + RING_AERIAL_END_M) / 2.0;
+        for (past_entry, expected) in [
+            (0.0, 0.0),
+            (RING_AERIAL_START_M, 0.0),
+            (halfway, RING_AERIAL_MOST / 2.0),
+            (RING_AERIAL_END_M, RING_AERIAL_MOST),
+        ] {
+            let mix = ring_aerial_mix(entry + past_entry, entry);
+            assert!(
+                (mix - expected).abs() < 1.0e-6,
+                "{past_entry} m past the entry: {mix}"
             );
-            assert_eq!(bank_colour_by_distance(t, bank_entry), bank, "{t} m");
-            let ring = 0.38 * smoothstep(520.0, 2_480.0, t);
-            assert_eq!(ring_aerial_mix(t, ring_entry), ring, "{t} m");
         }
     }
 
