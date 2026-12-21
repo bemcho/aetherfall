@@ -485,3 +485,56 @@ this checker for acceptance.
 - **Found:** 21/12/2026, task `city-routes-rc11-r2`.
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
+
+## Home weather: add `tools/walk_home_weather.sh` to `pwq.json` verify (FX-06)
+
+- **What:** The weather walk exists and its tool test passes, but no verify group runs it.
+- **Where:** `pwq.json` `phases.verify.run`; the walk is `tools/walk_home_weather.sh`.
+- **Found:** 21/12/2026, task `fx06-home-weather` (the brief kept `pwq.json` for the lead).
+- **Suggested fix:** Add one entry `tools/walk_home_weather.sh` in a grouped GPU slot after
+  Agent 4's city switch merges. It makes seven launches (about four minutes).
+- **Owner:** the lead (DF-orc-1).
+
+## Home weather: the shared flags test refuses a live Home walk with the sky on (FX-06)
+
+- **What:** `tools/test_walk_flags.py` `test_every_walk_uses_shared_flags` wants every
+  `walk_home_*.sh` except `walk_home_default.sh` to pass `walk_live_home_flags` (`--no-sky`).
+  The weather shows only with the sky, so `walk_home_weather.sh` must not, and the tool test
+  fails on it (the gate's tool tests go red until this is fixed).
+- **Where:** `tools/test_walk_flags.py` line 71; outside the FX-06 write scope.
+- **Found:** 21/12/2026, task `fx06-home-weather`.
+- **Suggested fix:** Add `walk_home_weather.sh` next to `walk_home_default.sh` in that test's
+  exception: `script.name not in ("walk_home_default.sh", "walk_home_weather.sh")`.
+- **Owner:** the lead, or Agent 2 with that file in scope.
+
+## Home weather: measure the GPU budget, then decide the Clouds default (FX-06)
+
+- **What:** The Clouds row defaults to Off until measured. Budget at 1280x720: High at most
+  1.5 ms and Low at most 0.8 ms of `gpu_ms` over Off.
+- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`, the
+  `MarchBudget` steps), `assets/shaders/home_weather.wesl`.
+- **Found:** 21/12/2026, task `fx06-home-weather`; nothing was compiled or run on a GPU.
+- **Suggested fix:** Read the `gpu-high`, `gpu-low` and `gpu-off` lines of the walk. If High
+  fits, flip `DEFAULT` to Low or High with the owner and update
+  `the_clouds_default_is_off_until_the_budget_walk_measures_them`; if not, cut steps
+  (bank and ring first) or move High to quarter resolution. Raise the walk's guessed bars
+  (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
+- **Owner:** Agent 2.
+
+## Home weather: known limits of the first pass (FX-06)
+
+- **Region guard:** the march orders the layers only from inside the clear centre. At the
+  970 m opening the camera is probably outside the upper shell's sphere (radius 2,400 m about
+  (0, -1,950, 0) below the deck), so the shell is dropped and logged once; at 2,400 m the rim
+  ring is dropped too. The mist always stays. Check the walk's region-guard lines.
+- **Hdr in live Home:** while the weather shows, live Home renders to `Hdr` (the weather
+  composites in linear HDR), so the sky cards and the Table pass through the same tonemapper
+  with an HDR target. Compare `still-a` of the stills and look-off runs for a shift outside
+  the clouds; if one shows, composite before tonemapping in the LDR path instead.
+- **Pipelines:** the two render pipelines stay in Bevy's `PipelineCache` after leaving Home
+  (it has no release); the low-resolution targets and the components are freed.
+- **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
+  perspective Home camera (the depth prepass is the sky's), so that path is untested.
+- **Unverified:** no compile, Clippy, Rust test or naga run was allowed on the task branch;
+  `pwq check` and the integration gate are the first compile.
+- **Owner:** Agent 2.
