@@ -1,9 +1,10 @@
 //! The gardens release (`<city dir>/gardens/`), read and checked before a single plant spawns.
 //!
 //! The schema is the `SCHEMA` section of `tools/check_garden_layout.py`, which 3d_assets runs on a
-//! release before shipping it; this check refuses the same folder for the same reasons. Every file
-//! the game reads is pinned by `SHA256SUMS`: a file that differs from its line is a pin mismatch.
-//! The check reads every listed file, tens of megabytes, so it runs off the main thread.
+//! release before shipping it. That tool is stricter on purpose: it also refuses what this reader
+//! never looks at, such as an unlisted file or the inside of a species GLB. Every file the game
+//! reads is pinned by `SHA256SUMS`: a file that differs from its line is a pin mismatch. The check
+//! reads every listed file, tens of megabytes, so it runs off the main thread.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

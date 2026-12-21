@@ -3,9 +3,11 @@
 
 Run: python3 -B tools/check_garden_layout.py <city dir>/gardens
 
-The game (crates/aetherfall/src/home/art/gardens/layout.rs) refuses the same folder for the same
-reasons; this tool lets 3d_assets prove a release before it ships. It prints one summary line and
-exits 0, or prints every problem it found and exits 1.
+This tool lets 3d_assets prove a release before it ships: it prints one summary line and exits 0,
+or prints every problem it found and exits 1. The game reads the folder again
+(crates/aetherfall/src/home/art/gardens/layout.rs). The tool is stricter on purpose: it also
+refuses what the game never looks at, such as an unlisted file, the inside of a species GLB, a GLB
+of no species, an inspection assembly, an omit that names a replacement or an extra tier.
 
 SCHEMA
 ------
@@ -131,11 +133,12 @@ def sha256_of(path: Path) -> str:
 
 
 def inside(name: str) -> str | None:
-    """`name` as a plain relative path inside the folder, or None when it leaves it."""
-    path = PurePosixPath(name[2:] if name.startswith("./") else name)
-    if path.is_absolute() or ".." in path.parts or not path.parts:
+    """`name` as a plain relative path inside the folder, as the game takes it: one leading `./`
+    is dropped and no part may be empty, `.` or `..`. None for any other name."""
+    name = name.removeprefix("./")
+    if any(part in ("", ".", "..") for part in name.split("/")):
         return None
-    return path.as_posix()
+    return name
 
 
 def read_sums(folder: Path, problems: list[str]) -> dict[str, str]:
@@ -184,18 +187,46 @@ def read_json(folder: Path, name: str, problems: list[str]):
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return strict_json(path.read_text(encoding="utf-8"))
+    except ValueError as error:
         problems.append(f"{name}: not JSON: {error}")
         return None
 
 
+def strict_json(text: str):
+    """`text` as the game's JSON reader takes it: no `NaN` or `Infinity` and no key twice."""
+
+    def refuse_constant(constant: str):
+        raise ValueError(f"{constant} is not JSON")
+
+    def unique_keys(pairs: list) -> dict:
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("a key repeats")
+        return value
+
+    return json.loads(text, parse_constant=refuse_constant, object_pairs_hook=unique_keys)
+
+
+def whole(value) -> bool:
+    """A JSON integer, as the game takes the format and the counts: neither `true` nor `1.0`."""
+    return type(value) is int
+
+
+def as_f32(value) -> float:
+    """`value` as the game reads it, a 32-bit float: infinite when it overflows."""
+    try:
+        return struct.unpack("<f", struct.pack("<f", float(value)))[0]
+    except OverflowError:
+        return math.inf
+
+
 def finite(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(as_f32(value))
 
 
 def positive(value) -> bool:
-    return finite(value) and value > 0
+    return finite(value) and as_f32(value) > 0
 
 
 def check_layout(folder: Path, layout, problems: list[str]) -> str:
@@ -203,7 +234,7 @@ def check_layout(folder: Path, layout, problems: list[str]) -> str:
     if not isinstance(layout, dict):
         problems.append(f"{where}: not an object")
         return ""
-    if layout.get("format") != FORMAT:
+    if not (whole(layout.get("format")) and layout["format"] == FORMAT):
         problems.append(f"{where}: format is {layout.get('format')!r}, not {FORMAT}")
     if not (isinstance(layout.get("city"), str) and SHA256.fullmatch(layout["city"])):
         problems.append(f"{where}: city is not a lowercase SHA-256")
@@ -295,7 +326,7 @@ def check_plants(plants, species: set[str], problems: list[str]) -> dict[str, di
         else:
             seen.add(ident)
         name = plant.get("species")
-        if name not in species:
+        if not isinstance(name, str) or name not in species:
             problems.append(f"{label}: species {name!r} is not in the species list")
             continue
         if not all(finite(plant.get(key)) for key in ("east", "south", "yaw")):
@@ -332,7 +363,8 @@ def check_counts(counts, tally: dict[str, dict[str, int]], problems: list[str]) 
         problems.append(f"{LAYOUT}: counts is not an object")
         return
     for tier in TIERS:
-        if counts.get(tier) != tally[tier]:
+        given = counts.get(tier)
+        if given != tally[tier] or not all(map(whole, given.values())):
             problems.append(f"{LAYOUT}: counts.{tier} is {counts.get(tier)!r}, the plants give {tally[tier]}")
 
 

@@ -149,6 +149,56 @@ class CheckGardenLayoutTests(unittest.TestCase):
             sums.write(f"{'d' * 64}  ../city/parts.json\n")
         self.assertIn("not '<sha256>  <path inside the folder>'", self.problems())
 
+    def test_a_sums_path_the_game_refuses_fails(self):
+        sums = self.release.folder / "SHA256SUMS"
+        for listed, spelling in (
+            ("species/detail/cypress.glb", "species//detail/cypress.glb"),
+            ("species/detail/cypress.glb", "species/./detail/cypress.glb"),
+            ("flowering.json", "././flowering.json"),
+        ):
+            with self.subTest(spelling=spelling):
+                self.release.seal()
+                sums.write_text(sums.read_text().replace(f"./{listed}\n", f"{spelling}\n"))
+                self.assertIn("not '<sha256>  <path inside the folder>'", self.problems())
+
+    def test_a_format_that_is_not_the_integer_1_fails(self):
+        for value in (1.0, True):
+            with self.subTest(value=value):
+                self.release.edit_json("garden-layout.json", lambda layout: layout.update(format=value))
+                self.assertIn("format is", self.problems())
+
+    def test_a_count_that_is_not_an_integer_fails(self):
+        for value in (1.0, True):
+            with self.subTest(value=value):
+                self.release.edit_json("garden-layout.json",
+                                       lambda layout: layout["counts"]["detail"].update(cypress=value))
+                self.assertIn("counts.detail is", self.problems())
+
+    def test_a_number_a_32_bit_float_cannot_hold_fails(self):
+        for key, value, problem in (
+            ("east", 1e39, "east, south and yaw must be numbers"),
+            ("yaw", 10**400, "east, south and yaw must be numbers"),
+            ("height", 1e-46, "height and radius must be positive"),
+            ("scale", {"detail": [1e-46, 1.0], "distance": [1.0, 1.0]}, "detail needs an elevation"),
+        ):
+            with self.subTest(key=key, value=value):
+                record = plant("a", "cypress") | {key: value}
+                self.release.write_json("garden-layout.json", layout([record, plant("b", "dandelion")]))
+                self.release.seal()
+                self.assertIn(problem, self.problems())
+
+    def test_a_json_constant_or_a_repeated_key_fails(self):
+        for text in (b'{"keep": [], "note": NaN}', b'{"keep": [], "keep": []}'):
+            with self.subTest(text=text):
+                self.release.write("flowering.json", text)
+                self.release.seal()
+                self.assertIn("flowering.json: not JSON", self.problems())
+
+    def test_a_species_that_is_not_a_name_is_reported(self):
+        self.release.edit_json("garden-layout.json",
+                               lambda value: value["plants"][0].update(species=["cypress"]))
+        self.assertIn("species ['cypress'] is not in the species list", self.problems())
+
     def test_a_plant_naming_a_missing_species_fails(self):
         self.release.edit_json("garden-layout.json", lambda value: value["plants"].append(plant("c", "pine")))
         self.assertIn("species 'pine' is not in the species list", self.problems())
