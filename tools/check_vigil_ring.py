@@ -56,25 +56,12 @@ def mint_samples(base, shot, deck_radius=None, pitch_sin=PITCH_SIN, offset_y=0):
     recovered = []
     for i in range(0, len(shot), 3):
         r, g, b = shot[i:i + 3]
-        if g - r < 32 or g - b < 5:
+        if g - r < 32 or b - r < 15 or g - b < 5:
             continue
         base_r, base_g, base_b = base[i:i + 3]
         y, x = divmod(i // 3, CROP)
         on_ring = deck_radius is None or intersects_deck_annulus(x, y, deck_radius, pitch_sin, offset_y)
-        if b - r < 15:
-            # Pale text over mint compresses blue-red contrast. Count only
-            # a mint hue (blue at least a quarter of the way to green) with
-            # all channels brighter and green gaining strongly over both.
-            # This weaker evidence can fill coverage but never set width.
-            if (
-                deck_radius is not None
-                and on_ring
-                and 4 * (b - r) >= g - r
-                and min(r - base_r, b - base_b) > 0
-                and g - base_g >= max(r - base_r, b - base_b) + 24
-            ):
-                recovered.append((x, y))
-        elif g - base_g >= 8:
+        if g - base_g >= 8:
             (pixels if on_ring else outside_pixels).append((x, y))
         elif (
             deck_radius is not None
@@ -139,7 +126,27 @@ def compact_dimensions(pixels):
     return min(diameters), min(strokes), closed
 
 
-def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m):
+def label_edge(before, deck, col, row):
+    # The island label can move between shots. Its antialiased edge over
+    # mint brightens all channels but compresses the blue-red contrast.
+    i = 3 * (row * CROP + col)
+    r, g, b = deck[i:i + 3]
+    if not (32 <= g - r <= 4 * (b - r) and b - r < 15):
+        return False
+    dr, dg, db = (deck[j] - before[j] for j in range(i, i + 3))
+    if min(dr, db) <= 0 or dg < max(dr, db) + 24:
+        return False
+    # Require adjacent pale glyph ink. A weak green pixel alone is a miss.
+    for x in (col - 1, col + 1):
+        if 0 <= x < CROP:
+            j = 3 * (row * CROP + x)
+            ink = deck[j:j + 3]
+            if min(ink) >= 195 and max(ink) - min(ink) <= 20:
+                return True
+    return False
+
+
+def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m, before, deck):
     sectors = 16
     visible = [0] * sectors
     hits = [0] * sectors
@@ -159,6 +166,8 @@ def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m)
             # antialiasing can put the only mint sample just across an edge.
             on_stroke = inner <= hypot(x, y / pitch_sin) <= outer
             sampled = (col, row) in mint
+            if on_stroke and not sampled and label_edge(before, deck, col, row):
+                continue
             if not on_stroke and (outer - inner >= 2 or not sampled):
                 continue
             angle = atan2(y / pitch_sin, x) % (2 * pi)
@@ -187,7 +196,9 @@ def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixel
         raise ValueError(f"{evidence} (deck ring width must match its independent projection)")
     if full_deck_width > expected_px + 2:
         raise ValueError(f"{evidence} (full green-gain span exceeds projected width)")
-    missing = missing_deck_sectors(deck_pixels + recovered, expected_px, pitch_sin, offset_y, pixels_per_m)
+    missing = missing_deck_sectors(
+        deck_pixels + recovered, expected_px, pitch_sin, offset_y, pixels_per_m, before, deck
+    )
     if missing:
         raise ValueError(f"{evidence} (deck ring must cover all visible sectors, missing {missing})")
     return evidence

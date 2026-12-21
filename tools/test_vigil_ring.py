@@ -190,9 +190,22 @@ class VigilRingTests(unittest.TestCase):
         shot = frame(ring | patch)
         return check_rings(frame(arc_pixels(ARC_BEFORE)), shot, shot, 720, 400, 1, 110)
 
-    def test_mint_under_shifted_label_covers_sector_seven(self):
+    def test_shifted_label_is_excluded_without_adding_mint(self):
         result = self.check_label_arc(arc_pixels(ARC_SELECTED))
-        self.assertIn("3 recovered", result)
+        self.assertIn("0 recovered", result)
+
+    def test_label_cannot_replace_a_missing_visible_sample(self):
+        patch = arc_pixels(ARC_SELECTED)
+        patch[-12, 1] = arc_pixels(ARC_BEFORE)[-12, 1]
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
+            self.check_label_arc(patch)
+
+    def test_blended_colour_without_neighbouring_text_is_not_masked(self):
+        patch = arc_pixels(ARC_SELECTED)
+        for y in range(5):
+            patch[-13, y] = arc_pixels(ARC_BEFORE)[-13, y]
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
+            self.check_label_arc(patch)
 
     def test_gap_in_retained_arc_fails_sector_seven(self):
         patch = arc_pixels(ARC_SELECTED)
@@ -214,7 +227,7 @@ class VigilRingTests(unittest.TestCase):
 
     def test_blended_mint_cannot_establish_deck_width(self):
         edges = {point: (168, 203, 179) for point in FULL_DECK if point[0] in (-4, 3)}
-        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*6 recovered.*deck ring width must"):
+        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*0 recovered.*deck ring width must"):
             self.check_old_deck(deck=FULL_DECK | edges)
 
     def test_pale_label_in_unselected_frame_does_not_hide_deck_samples(self):
