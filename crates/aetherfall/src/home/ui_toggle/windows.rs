@@ -21,8 +21,8 @@ use crate::{
     home::{HomeScene, driver::HomeGame},
     ui_theme::{ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, UiTheme},
     widgets::{
-        Draggable, MODAL_LAYER, PANEL_MARGIN_PX, RoomBeside, WindowHeader, WindowPlaces,
-        button_with_look, icon_button, ui_rect,
+        Draggable, KeepLabelsOff, MODAL_LAYER, PANEL_MARGIN_PX, RoomBeside, WindowHeader,
+        WindowPlaces, button_with_look, icon_button, ui_rect,
     },
 };
 
@@ -280,7 +280,7 @@ fn give_new_windows_their_buttons(
             }
             (None, _) => commands.spawn((strip_at_the_header_end(), OverrideClip, ChildOf(window))),
         }
-        .insert((WindowButtons, ZIndex(1), Pickable::IGNORE))
+        .insert((WindowButtons, KeepLabelsOff, ZIndex(1), Pickable::IGNORE))
         .id();
         for action in [
             WindowAction::Minimize,
@@ -671,6 +671,7 @@ fn spawn_tray(commands: &mut Commands, theme: &UiTheme, chips: Vec<Chip>) {
         };
         commands.spawn((
             button_with_look(theme, &chip.title, ChipButton(chip.window), look),
+            KeepLabelsOff,
             ChildOf(tray),
         ));
     }

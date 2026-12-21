@@ -31,6 +31,7 @@ use bevy::{
 
 use crate::{
     AppState,
+    label_fan::{self, FanArea, FanLabel, Placed},
     ui_feedback::{Interactive, Lift, LiftVisual, ReduceMotion, Skin, Tween, UiFeedbackSystems},
     ui_theme::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_SHADE_MIX, BADGE_TEXT_PX,
@@ -593,6 +594,35 @@ pub struct WorldAnchor(pub Vec3);
 #[derive(Component)]
 pub(crate) struct WorldAnchorExclusion;
 
+/// A world label that moves out of the way of other labels and of the HUD instead of hiding,
+/// and keeps a leader line to its anchor (`label_fan`).
+#[derive(Component, Default)]
+#[require(FanState)]
+pub(crate) struct Fanned;
+
+/// Where the fan placed a label last frame.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub(crate) struct FanState {
+    pub last: Option<Placed>,
+}
+
+/// HUD that fanned labels keep clear of: the Home windows, their buttons, the clock, the news
+/// row and the tray. Plain labels keep their older rule and only avoid [`WorldAnchorExclusion`].
+#[derive(Component, Default)]
+pub(crate) struct KeepLabelsOff;
+
+/// The leader line of a fanned label, a child of its chip.
+#[derive(Component)]
+pub(crate) struct LeaderLine;
+
+/// The dot on a fanned label's anchor, a child of its chip.
+#[derive(Component)]
+pub(crate) struct LeaderDot;
+
+pub(crate) const LEADER_WIDTH_PX: f32 = 1.5;
+pub(crate) const LEADER_MIN_PX: f32 = 6.0;
+pub(crate) const LEADER_ALPHA: f32 = 0.7;
+
 type WorldAnchorQuery<'w, 's> = Query<
     'w,
     's,
@@ -603,6 +633,7 @@ type WorldAnchorQuery<'w, 's> = Query<
         &'static UiTransform,
         &'static mut Node,
         &'static mut Visibility,
+        Option<&'static mut FanState>,
     ),
     Without<gt_hud::FrameRateReadout>,
 >;
@@ -610,6 +641,7 @@ type WorldAnchorQuery<'w, 's> = Query<
 /// A window the player moves by its [`WindowHeader`]; a modal has neither. The name keeps the
 /// window's place while it closes and opens again, until Home is left.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[require(KeepLabelsOff)]
 pub(crate) struct Draggable(pub &'static str);
 
 /// The part of a draggable window that a primary press takes hold of. It owns the pointer, so the
@@ -1062,7 +1094,8 @@ pub(crate) fn add_widget_behaviour(app: &mut App) {
         .add_systems(Update, animate_button.after(UiFeedbackSystems::Animate))
         .add_systems(
             PostUpdate,
-            project_anchors
+            (spawn_leaders, project_anchors, place_leaders)
+                .chain()
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
                 .before(VisibilitySystems::VisibilityPropagate)
@@ -1114,10 +1147,59 @@ fn animate_button(
     }
 }
 
+/// A projected world label waiting for its place on screen.
+struct Projected<'a> {
+    entity: Entity,
+    /// The anchor in logical pixels from the viewport's corner.
+    position: Vec2,
+    size: Vec2,
+    /// The node's own `UiTransform` translation, resolved.
+    offset: Vec2,
+    node: Mut<'a, Node>,
+    visibility: Mut<'a, Visibility>,
+    fan: Option<Mut<'a, FanState>>,
+}
+
+impl Projected<'_> {
+    /// Puts the chip's top-left corner at `min`, undoing the node's own translation.
+    fn stand_at(&mut self, min: Vec2) {
+        let position = min - self.offset;
+        let (left, top) = (Val::Px(position.x), Val::Px(position.y));
+        if self.node.position_type != PositionType::Absolute
+            || self.node.left != left
+            || self.node.top != top
+        {
+            self.node.position_type = PositionType::Absolute;
+            self.node.left = left;
+            self.node.top = top;
+        }
+        self.visibility.set_if_neq(Visibility::Inherited);
+    }
+
+    fn hide(&mut self) {
+        self.visibility.set_if_neq(Visibility::Hidden);
+        if let Some(fan) = self.fan.as_mut() {
+            fan.last = None;
+        }
+    }
+}
+
+type KeepOff<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static InheritedVisibility,
+    ),
+    With<KeepLabelsOff>,
+>;
+
 fn project_anchors(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
     exclusions: Query<(&ComputedNode, &UiGlobalTransform), With<WorldAnchorExclusion>>,
+    keep_off: KeepOff,
     readout: crate::frame_rate::Readout,
     mut anchors: WorldAnchorQuery,
 ) {
@@ -1126,8 +1208,11 @@ fn project_anchors(
         .ok()
         .and_then(|(camera, eye)| Some((camera, eye, camera.logical_viewport_rect()?)))
     else {
-        for (_, _, _, _, _, mut visibility) in &mut anchors {
+        for (.., mut visibility, fan) in &mut anchors {
             visibility.set_if_neq(Visibility::Hidden);
+            if let Some(mut fan) = fan {
+                fan.last = None;
+            }
         }
         return;
     };
@@ -1140,19 +1225,10 @@ fn project_anchors(
         .collect();
     let readout =
         crate::frame_rate::visible_bounds(&readout).map(|line| line.inflate(ANCHOR_GAP_PX));
-    let mut projected = Vec::new();
-    for (entity, anchor, measured, transform, node, mut visibility) in &mut anchors {
+    let mut plain = Vec::new();
+    let mut fanned = Vec::new();
+    for (entity, anchor, measured, transform, node, visibility, fan) in &mut anchors {
         let size = measured.unrounded_size() * measured.inverse_scale_factor();
-        let Ok(point) = camera.world_to_viewport(eye, anchor.0) else {
-            visibility.set_if_neq(Visibility::Hidden);
-            continue;
-        };
-        // Wait for the first layout so a new label can't flash over the fixed HUD.
-        if !viewport.contains(point) || size.min_element() <= 0.0 || size.cmpgt(view_size).any() {
-            visibility.set_if_neq(Visibility::Hidden);
-            continue;
-        }
-        let position = (point - viewport.min) / scale;
         let offset = transform.translation.resolve(
             1.0,
             size,
@@ -1160,19 +1236,57 @@ fn project_anchors(
             measured.em_size,
             measured.rem_size,
         );
-        projected.push((entity, position, size, offset, node, visibility));
+        let mut label = Projected {
+            entity,
+            position: Vec2::ZERO,
+            size,
+            offset,
+            node,
+            visibility,
+            fan,
+        };
+        let Ok(point) = camera.world_to_viewport(eye, anchor.0) else {
+            label.hide();
+            continue;
+        };
+        // Wait for the first layout so a new label can't flash over the fixed HUD.
+        if !viewport.contains(point) || size.min_element() <= 0.0 || size.cmpgt(view_size).any() {
+            label.hide();
+            continue;
+        }
+        label.position = (point - viewport.min) / scale;
+        if label.fan.is_some() {
+            fanned.push(label);
+        } else {
+            plain.push(label);
+        }
     }
+    place_plain_labels(plain, &mut occupied, readout, view_size);
+    occupied.extend(readout);
+    occupied.extend(keep_off_rects(&keep_off));
+    place_fanned_labels(fanned, occupied, view_size);
+}
 
-    // Keep the labels lower on screen when the camera brings several anchors together.
-    projected.sort_unstable_by(|(a, a_pos, ..), (b, b_pos, ..)| {
-        b_pos.y.total_cmp(&a_pos.y).then(a.cmp(b))
+/// Keep the labels lower on screen when the camera brings several anchors together, and hide
+/// a label that would touch one placed before it.
+fn place_plain_labels(
+    mut labels: Vec<Projected>,
+    occupied: &mut Vec<Rect>,
+    readout: Option<Rect>,
+    view_size: Vec2,
+) {
+    labels.sort_unstable_by(|a, b| {
+        b.position
+            .y
+            .total_cmp(&a.position.y)
+            .then(a.entity.cmp(&b.entity))
     });
-    for (_, position, size, offset, mut node, mut visibility) in projected {
-        let mut min = (position + offset).clamp(Vec2::ZERO, view_size - size);
-        let label = Rect::from_corners(min, min + size);
-        let shift = crate::frame_rate::readout_shift(label, readout);
+    for mut label in labels {
+        let size = label.size;
+        let mut min = (label.position + label.offset).clamp(Vec2::ZERO, view_size - size);
+        let shift = crate::frame_rate::readout_shift(Rect::from_corners(min, min + size), readout);
         if shift.y > 0.0 && min.y + shift.y + size.y > view_size.y {
-            visibility.set_if_neq(Visibility::Hidden);
+            label.hide();
             continue;
         }
         min += shift;
@@ -1181,19 +1295,146 @@ fn project_anchors(
             .iter()
             .any(|other| !bounds.intersect(*other).is_empty())
         {
-            visibility.set_if_neq(Visibility::Hidden);
+            label.hide();
             continue;
         }
         occupied.push(bounds.inflate(ANCHOR_GAP_PX));
-        let position = min - offset;
-        let left = Val::Px(position.x);
-        let top = Val::Px(position.y);
-        if node.position_type != PositionType::Absolute || node.left != left || node.top != top {
-            node.position_type = PositionType::Absolute;
+        label.stand_at(min);
+    }
+}
+
+/// Fan the marked labels around everything already on screen.
+fn place_fanned_labels(mut labels: Vec<Projected>, blocked: Vec<Rect>, view_size: Vec2) {
+    let inputs: Vec<FanLabel> = labels
+        .iter()
+        .map(|label| FanLabel {
+            anchor: label.position,
+            size: label.size,
+            last: label.fan.as_ref().and_then(|fan| fan.last),
+        })
+        .collect();
+    let area = FanArea {
+        view: Rect::from_corners(Vec2::ZERO, view_size),
+        blocked,
+    };
+    for (label, spot) in labels
+        .iter_mut()
+        .zip(label_fan::fan(&inputs, &area, ANCHOR_GAP_PX))
+    {
+        match spot {
+            Some(spot) => {
+                label.stand_at(spot.min);
+                if let Some(fan) = label.fan.as_mut() {
+                    fan.last = Some(spot);
+                }
+            }
+            None => label.hide(),
+        }
+    }
+}
+
+fn keep_off_rects(keep_off: &KeepOff) -> Vec<Rect> {
+    keep_off
+        .iter()
+        .filter(|(measured, _, shown)| shown.get() && measured.size().cmpgt(Vec2::ZERO).all())
+        .map(|(measured, transform, _)| ui_rect(measured, transform).inflate(ANCHOR_GAP_PX))
+        .collect()
+}
+
+/// Gives each new fanned label its line and dot, in its text's colour.
+fn spawn_leaders(
+    mut commands: Commands,
+    labels: Query<Entity, Added<Fanned>>,
+    children: Query<&Children>,
+    inks: Query<&TextColor>,
+) {
+    for label in &labels {
+        let ink = children
+            .iter_descendants(label)
+            .find_map(|child| inks.get(child).ok())
+            .map_or(UiTheme::PRIMARY_TEXT, |ink| ink.0)
+            .with_alpha(LEADER_ALPHA);
+        commands.entity(label).with_children(|chip| {
+            chip.spawn((LeaderLine, leader_part(ink)));
+            chip.spawn((LeaderDot, leader_part(ink), dot_node()));
+        });
+    }
+}
+
+fn leader_part(ink: Color) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            height: Val::Px(LEADER_WIDTH_PX),
+            ..default()
+        },
+        BackgroundColor(ink),
+        UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+        Pickable::IGNORE,
+    )
+}
+
+fn dot_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        width: Val::Px(label_fan::DOT_PX),
+        height: Val::Px(label_fan::DOT_PX),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    }
+}
+
+type Leaders<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ChildOf,
+        &'static mut Node,
+        &'static mut UiTransform,
+        Has<LeaderLine>,
+    ),
+    Or<(With<LeaderLine>, With<LeaderDot>)>,
+>;
+
+/// Draws each fanned label's line from its anchor to the nearest edge of its chip, in the chip's
+/// own coordinates. Lines shorter than [`LEADER_MIN_PX`] leave only the dot.
+fn place_leaders(labels: Query<(&FanState, &ComputedNode)>, mut leaders: Leaders) {
+    for (parent, mut node, mut transform, is_line) in &mut leaders {
+        let Ok((fan, measured)) = labels.get(parent.parent()) else {
+            continue;
+        };
+        let Some(spot) = fan.last else {
+            continue;
+        };
+        let size = measured.unrounded_size() * measured.inverse_scale_factor();
+        let border = measured.border.min_inset * measured.inverse_scale_factor();
+        let chip = Rect::from_corners(Vec2::ZERO, size);
+        let anchor = size / 2.0 - spot.offset;
+        let end = label_fan::leader_end(anchor, chip);
+        let (centre, length) = if is_line {
+            ((anchor + end) / 2.0, anchor.distance(end))
+        } else {
+            (anchor, label_fan::DOT_PX)
+        };
+        let shown = !is_line || length >= LEADER_MIN_PX;
+        let display = if shown { Display::Flex } else { Display::None };
+        let (left, top) = (Val::Px(centre.x - border.x), Val::Px(centre.y - border.y));
+        if node.left != left || node.top != top || node.display != display {
             node.left = left;
             node.top = top;
+            node.display = display;
         }
-        visibility.set_if_neq(Visibility::Inherited);
+        if is_line {
+            let width = Val::Px(length);
+            if node.width != width {
+                node.width = width;
+            }
+            let delta = end - anchor;
+            let rotation = Rot2::radians(delta.y.atan2(delta.x));
+            if transform.rotation != rotation {
+                transform.rotation = rotation;
+            }
+        }
     }
 }
 
@@ -2864,6 +3105,151 @@ mod tests {
             };
             assert!((top - expected).abs() < 0.01, "{top} vs {expected}");
         }
+    }
+
+    /// A 160x48 physical chip, 80x24 in the projecting app's UI pixels.
+    fn measured_chip() -> ComputedNode {
+        ComputedNode {
+            size: Vec2::new(160.0, 48.0),
+            unrounded_size: Vec2::new(160.0, 48.0),
+            inverse_scale_factor: 0.5,
+            ..default()
+        }
+    }
+
+    fn spawn_fanned(app: &mut App, anchor: Vec3) -> Entity {
+        app.world_mut()
+            .spawn((WorldAnchor(anchor), Fanned, measured_chip()))
+            .id()
+    }
+
+    /// A shown keep-out rectangle centred at `centre` (UI pixels) of `size` (UI pixels).
+    fn spawn_window_over(app: &mut App, centre: Vec2, size: Vec2) -> Entity {
+        app.world_mut()
+            .spawn((
+                KeepLabelsOff,
+                ComputedNode {
+                    size: size * 2.0,
+                    unrounded_size: size * 2.0,
+                    inverse_scale_factor: 0.5,
+                    ..default()
+                },
+                UiGlobalTransform::from_xy(centre.x * 2.0, centre.y * 2.0),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id()
+    }
+
+    /// The chip's box on screen, in UI pixels.
+    fn chip_rect(app: &App, label: Entity) -> Rect {
+        let node = app.world().get::<Node>(label).unwrap();
+        let (Val::Px(left), Val::Px(top)) = (node.left, node.top) else {
+            panic!("the label has no position")
+        };
+        // `WorldAnchor`'s default translation moves the chip left by half its width.
+        let min = Vec2::new(left - 40.0, top);
+        Rect::from_corners(min, min + Vec2::new(80.0, 24.0))
+    }
+
+    fn leader_parts(app: &mut App, label: Entity) -> (Option<Display>, usize) {
+        let world = app.world_mut();
+        let mut parts = world.query_filtered::<(&ChildOf, &Node, Has<LeaderLine>), Or<(With<LeaderLine>, With<LeaderDot>)>>();
+        let mine: Vec<_> = parts
+            .iter(world)
+            .filter(|(parent, ..)| parent.parent() == label)
+            .map(|(_, node, line)| (node.display, line))
+            .collect();
+        let line = mine
+            .iter()
+            .find(|(_, line)| *line)
+            .map(|(display, _)| *display);
+        (line, mine.len())
+    }
+
+    #[test]
+    fn a_fanned_label_moves_off_a_window_and_keeps_a_line_to_its_anchor() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        // The spot just above the anchor (320, 180) lies under this window.
+        let window = Rect::from_center_size(Vec2::new(320.0, 150.0), Vec2::new(100.0, 30.0));
+        spawn_window_over(&mut app, window.center(), window.size());
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(label),
+            Some(&Visibility::Inherited)
+        );
+        let chip = chip_rect(&app, label);
+        assert!(
+            chip.intersect(window.inflate(ANCHOR_GAP_PX)).is_empty(),
+            "{chip:?}"
+        );
+        assert_eq!(leader_parts(&mut app, label), (Some(Display::Flex), 2));
+    }
+
+    #[test]
+    fn two_fanned_labels_on_one_point_both_show() {
+        let mut app = projecting_app();
+        let first = spawn_fanned(&mut app, Vec3::NEG_Z);
+        let second = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.update();
+        for label in [first, second] {
+            assert_eq!(
+                app.world().get::<Visibility>(label),
+                Some(&Visibility::Inherited)
+            );
+        }
+        let (a, b) = (chip_rect(&app, first), chip_rect(&app, second));
+        assert!(a.intersect(b).is_empty(), "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_fanned_label_moves_off_a_window_that_opens_over_it() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.update();
+        let before = chip_rect(&app, label);
+        spawn_window_over(&mut app, before.center(), before.size() + 10.0);
+        app.update();
+        let after = chip_rect(&app, label);
+        assert!(after.intersect(before.inflate(5.0)).is_empty(), "{after:?}");
+        assert_eq!(
+            app.world().get::<Visibility>(label),
+            Some(&Visibility::Inherited)
+        );
+    }
+
+    #[test]
+    fn a_hidden_window_keeps_no_label_off() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.update();
+        let free = chip_rect(&app, label);
+        let window = spawn_window_over(&mut app, free.center(), free.size());
+        app.world_mut()
+            .entity_mut(window)
+            .insert(InheritedVisibility::HIDDEN);
+        app.update();
+        assert_eq!(chip_rect(&app, label), free);
+    }
+
+    #[test]
+    fn despawning_a_fanned_label_takes_its_line_and_dot() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.update();
+        assert_eq!(leader_parts(&mut app, label).1, 2);
+        app.world_mut().despawn(label);
+        let world = app.world_mut();
+        let mut parts = world.query_filtered::<(), Or<(With<LeaderLine>, With<LeaderDot>)>>();
+        assert_eq!(parts.iter(world).count(), 0);
+    }
+
+    #[test]
+    fn every_window_keeps_fanned_labels_off() {
+        let mut world = World::new();
+        let window = world.spawn(Draggable("box")).id();
+        assert!(world.get::<KeepLabelsOff>(window).is_some());
     }
 
     #[test]

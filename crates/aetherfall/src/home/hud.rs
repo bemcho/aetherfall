@@ -83,6 +83,7 @@ const FLASH_PERIOD_MS: u64 = 500;
 pub struct DateText;
 
 #[derive(Component)]
+#[require(widgets::KeepLabelsOff)]
 pub(super) struct ClockPanel;
 
 #[derive(Component)]

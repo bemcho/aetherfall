@@ -48,6 +48,7 @@ pub(crate) struct Placed {
     pub offset: Vec2,
 }
 
+#[cfg(test)]
 impl Placed {
     pub(crate) fn rect(self, size: Vec2) -> Rect {
         Rect::from_corners(self.min, self.min + size)
