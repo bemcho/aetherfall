@@ -127,6 +127,9 @@ class LibraryDismissal(unittest.TestCase):
         self.assertEqual(run_checker(self.reference, broken).returncode, 2)
 
 
+LIBRARY_CHIP_STEP = r"atlog:Name\schip:\sLibrary\s:15"
+
+
 class WalkScript(unittest.TestCase):
     """The script's order of steps and its handling of a failed walk, read from its text."""
 
@@ -140,7 +143,7 @@ class WalkScript(unittest.TestCase):
     def test_close_captures_come_between_the_close_click_and_the_marker_click(self):
         close = self.script.index("center:roadside sleep:0.3 at:$library_close")
         captures = self.script.index("shot:library-closed-$n")
-        marker = self.script.index("at:$world_library_marker")
+        marker = self.script.index(LIBRARY_CHIP_STEP)
         self.assertLess(close, captures)
         self.assertLess(captures, marker)
 
@@ -150,23 +153,23 @@ class WalkScript(unittest.TestCase):
         closed = self.script.index("shot:library-closed-$n")
         hidden = self.script.index("key:L:0.2 waitlog:City\\snames:\\sHidden\\$:15")
         shown = self.script.index("key:L:0.2 waitlog:City\\snames:\\sShown\\$:15")
-        marker = self.script.index("at:$world_library_marker")
+        marker = self.script.index(LIBRARY_CHIP_STEP)
         self.assertLess(closed, hidden)
         self.assertLess(hidden, shown)
         self.assertLess(shown, marker)
         self.assertIn("shot:library-chip", self.script[shown:marker])
 
-    def test_the_library_chip_click_is_the_fans_spot_not_the_flat_tables_marker(self):
-        pick = re.search(r"^world_library_marker=(\d+):(\d+) ", self.script, re.M)
-        self.assertIsNotNone(pick)
-        x, y = map(int, pick.groups())
-        self.assertNotEqual((x, y), (479, 183), "the flat table's marker")
-        # test_city_label_distribution.py's fan mirror at the opening camera, 1280x720, live Home with the
-        # board shown: the Library chip spans x 522-588, y 183-208 in every Bench and news mode.
-        self.assertTrue(522 + 6 <= x <= 588 - 6 and 183 + 6 <= y <= 208 - 6, f"{x}:{y} is off the chip")
+    def test_the_walk_has_no_fixed_library_pixel_left(self):
+        for pixel in ("world_library_marker", "555:196", "479:183"):
+            self.assertNotIn(pixel, self.script)
+        shot = self.script.index("shot:library-chip")
+        reopened = self.script.index("shot:library-from-marker")
+        clicked = self.script[shot:reopened]
+        self.assertIn(LIBRARY_CHIP_STEP + " drag:1:0:0:0.1", clicked)
+        self.assertNotRegex(clicked, r"\bat:")
 
     def test_reopen_assertion_is_kept_after_the_marker_click(self):
-        marker = self.script.index("at:$world_library_marker")
+        marker = self.script.index(LIBRARY_CHIP_STEP)
         reopen = self.script.index("waitlog:Home\\slibrary:\\sopened\\s:15 sleep:0.5 shot:library-from-marker")
         self.assertLess(marker, reopen)
         self.assertIn('[ "$pages" = "$picked $first_classic" ]', self.script)
