@@ -1,0 +1,1050 @@
+"""Private offline city survey. Pass crowns, optionally --write once after preflight."""
+import argparse
+from collections import Counter, defaultdict, deque
+from io import BytesIO
+import os
+from pathlib import Path
+import stat
+import struct
+from itertools import pairwise
+from math import ceil
+
+import numpy as np
+
+import audit_city_bank_sections as audit
+import rebuild_city_approaches as app
+import rebuild_city_bank as bank
+import rebuild_city_stairs as stairs
+from check_city_full_release import TIERS, decode, require
+from check_city_buildings import accessor
+from classify_city_bank import triangles
+from rebuild_city_bank import checked, dump, position, sha
+from audit_city_bank_sections import R, H, STEP, EPS
+
+OUTPUT = app.OUTPUT.with_name("city-streets-v2-network-2c4e6706")
+PIN = "645b673e01c081b94f292f5db7d42d7d6c4215a5dc1530dac950e9d03b63396d"
+RELEASE = "4bc4bdfe8bbffe3004250ced0d9faca2e0afbf6a4896fc087aaa535e60ed8e58"
+JSON = "1519a5404c677a05137ed84eabfe57bc199f00a0f1b58487429e01c5fa702d67"
+NPZ = "f0480a4d80c6a9fab424a21a13cb54a623aeb299a45326a699932073a010bd95"
+FILES = (*stairs.FILES[:-1], "coverage.json", "SHA256SUMS")
+ROOT = 522545
+W, N = bank.COLUMNS, bank.COLUMNS * bank.ROWS
+STONE = app.FLOORS | {"compass/Limestone", "compass/Teal slate",
+                      "side-stairs/Houses | Paving", "island/Meridian | Compass pavement",
+                      "street-slopes-and-retaining-edges/Meridian | Compass pavement"}
+GAPS = {(447804, 448789), (447805, 448790), (447806, 448791),
+        (448790, 449775), (449776, 450761)}
+
+
+STUDY = "rc09-100e2156-v2"
+INVENTORY = "d6dc4d4cc8e4c892f3b087a335a762b1e4d488e3b71730106c18b0dc18f2baa4"
+PLACEMENT = "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769"
+CHANGED = {"island", "north-works", "grove-5-2", "grove-2-4"}
+QUAY = "rc-70-quays/Canal | Floor"
+LANDING = {bank.index(p) for p in [(152, 201), (150, 202), (151, 202),
+                                  (152, 202), (151, 203), (152, 203)]}
+COMPASS = {"compass/"+m for m in ("Cast brass", "Dark bronze", "Light brass")}
+BRASS = "south-flights/Houses | Brass"
+BACKING = "arcades/Houses | Travertine"
+PAVING = {"compass/Teal slate", "compass/Limestone"}
+ISLAND_BASE = {"detail": 735888, "distance": 256730}
+QUAY_HASHES = {
+    "detail": "c6c3512cabe62dde593d359a5e938c821b4c9ed9e16ace20189eba8c0277398f",
+    "distance": "2a50a8aada2005468f9ca420b3e779ce2238d8f7ffca0cdad026d204a4a4359b",
+}
+
+
+def repin(root, files):
+    study = root/STUDY
+    listing = bank.inventory(study, INVENTORY)
+    for name, digest in listing.items():
+        checked(study/name, digest)
+    manifest = decode(checked(study/"manifest.json", listing["manifest.json"]))
+    placement = checked(study/"placement.json", PLACEMENT)
+    resolution = decode(checked(study/"resolution.json", listing["resolution.json"]))
+    require(manifest["base_checksums"] == stairs.PIN and manifest["base"] == stairs.PLACEMENT
+            and manifest["placement"] == resolution["placement"] == PLACEMENT
+            and manifest["water"] == resolution["water"] == bank.PINS[bank.FLOW], "RC ancestry")
+    release = decode(files["release.json"])
+    resolver = release["resolver"]
+    modules = resolver["modules"]
+    paths, maps = {}, {}
+    controls = decode(checked(study/"verification.json", listing["verification.json"]))["controls"]
+    old = decode(files["placement.json"])["parts"]
+    for part, before in zip(decode(placement)["parts"], old, strict=True):
+        key = part["id"]
+        require(all(part[k] == before[k] for k in ("id", "translation", "bounds")), "part moved")
+        for t in TIERS:
+            entry = part[t]
+            rel = f"modules/{t}/{key}.glb"
+            changed = key in CHANGED
+            require(entry["file"] == "../"+rel and
+                    (entry["sha256"] != before[t]["sha256"] if changed else entry == before[t]),
+                    "replacement set")
+            if key == "rc-70-quays":
+                require(entry["sha256"] == QUAY_HASHES[t], "quay hash")
+            path = rel if changed else "../"+modules[rel]
+            paths[path] = entry["sha256"]
+            source = STUDY+"/"+rel if changed else modules[rel]
+            data = checked(root/source, entry["sha256"])
+            require(len(data) == entry["bytes"] and data[:4] == b"glTF", "GLB")
+            size = struct.unpack_from("<I", data, 12)[0]
+            for image in decode(data[20:20+size]).get("images", []):
+                if "uri" in image:
+                    name = "modules/"+image["uri"].removeprefix("../")
+                    target = path.split("modules/")[0]+name
+                    maps[target] = resolution["maps"][target]
+            if key == "island":
+                for label in ("bank", "side-stairs", "great-stair", "south-flights"):
+                    row = controls[t+"/"+label]
+                    x, u, z, v = row["window"]
+                    box = ([x, z], [u, v])
+                    patch = stairs.bank_patch(root, part, t, source, box)
+                    require(patch.total() == row["triangles"] and patch ==
+                            stairs.bank_patch(root, before, t, modules[rel], box), "protected "+label)
+            modules[rel] = source
+    require(len(paths) == 382 and paths == resolution["resolved_paths"] and
+            len(maps) == 122 and maps == resolution["maps"], "resolution")
+    resolver["maps"] = {}
+    for path, digest in maps.items():
+        target = path[3:] if path.startswith("../") else STUDY+"/"+path
+        checked(root/target, digest)
+        resolver["maps"][target] = digest
+    resolver["lists"][STUDY] = INVENTORY
+    resolver["manifest"] = listing["manifest.json"]
+    files["placement.json"] = placement
+    files["resolver"] = dump(resolver)
+
+
+def obligations(root, old):
+    release = bank.inventory(bank.OUTPUT, stairs.prior.RELEASE)
+    prior = decode(checked(bank.OUTPUT/"street-tree.json", release["street-tree.json"]))
+    listing = bank.inventory(root/bank.BANK, bank.LISTS[bank.BANK])
+    route, edges, points = bank.screened(*[
+        decode(checked(root/bank.BANK/name, listing[name]))
+        for name in ("walk-screened.json", "segments.json")])
+    centres = list(map(bank.index, route))
+    parents = prior["streets"]
+    require(len(parents) == 3603 and len(app.links(parents)) == 3602
+            and centres == old["screened_ids"] == prior["screened_ids"]
+            and {bank.index(p) for p in points} <= set(map(int, parents))
+            and len(old["arcs"]) == 964 and len(app.links(old["streets"])) == 4338,
+            "prior obligations")
+    downstream = []
+    for key in parents:
+        k = int(key)
+        while k is not None and k not in LANDING:
+            k = parents[str(k)][0]
+        if k is not None and int(key) not in LANDING:
+            downstream.append(int(key))
+    chain = [575881]
+    while chain[-1] != ROOT:
+        chain.append(parents[str(chain[-1])][0])
+    require(len(downstream) == 11 and 573913 in chain and chain[:138] == centres[::-1], "bank chain")
+    return dict(bank=sorted(map(int, parents)), centres=centres, chain=chain[::-1],
+                downstream=sorted(downstream), footprint=sorted(map(bank.index, points)),
+                links=dict(bank=sorted(app.links(parents)), parents=sorted(app.links(old["streets"])),
+                           screened=sorted(stairs.edge(bank.index(a), bank.index(b)) for a, b in edges),
+                           centre=list(pairwise(centres)), directed=[a["directed"] for a in old["arcs"]],
+                           physical=old["physical"], **old["approaches"]))
+
+
+def inputs(root):
+    listing = bank.inventory(app.OUTPUT, PIN)
+    require(set(listing) == set(stairs.FILES[:-1]) and listing["release.json"] == RELEASE,
+            "approach inventory")
+    files = {k: checked(app.OUTPUT/k, digest) for k, digest in listing.items()}
+    files["SHA256SUMS"] = checked(app.OUTPUT/"SHA256SUMS", PIN)
+    app.readback(files, *app.inputs(root))
+    path = root/"buildings-2c-portals/candidate/threshold"
+    routes = decode(checked(path/"routes.json", JSON))
+    with np.load(BytesIO(checked(path/"routes.npz", NPZ)), allow_pickle=False) as data:
+        h = data["height"]
+        require(h.shape == (bank.ROWS, W) and not np.isinf(h).any()
+                and np.array_equal(np.isfinite(h), data["direction"] != 0), "mask")
+        mask = set(np.flatnonzero(np.isfinite(h)).tolist())
+    nav = decode(checked(root/bank.NAV/"city"/bank.TREE, bank.PINS[bank.TREE]))
+    geo = root/bank.GEO
+    digest = bank.inventory(geo, bank.LISTS[bank.GEO])["approach-tree.json"]
+    approach = decode(checked(geo/"approach-tree.json", digest))
+    old = decode(files["street-tree.json"])
+    groups = dict(mask=mask, historical=set(map(int, nav["streets"])),
+                  threshold=set(map(int, routes["streets"])), approaches=set(map(int, approach["streets"])),
+                  existing=set(map(int, old["streets"])))
+    require(len(mask) == 171795 and len(groups["historical"]) == 8008 and
+            len(groups["existing"]) == 4346 and routes["main_stair"] == ROOT, "denominators")
+    files["prior"] = obligations(root, old)
+    repin(root, files)
+    return files, groups
+
+
+def geometry(root, files, tier, floors):
+    modules = decode(files["resolver"])["modules"]
+    for part in decode(files["placement.json"])["parts"]:
+        entry = part[tier]
+        raw = checked(root/modules[entry["file"][3:]], entry["sha256"])
+        for primitive, (surface, faces) in enumerate(triangles(raw, part, tier)):
+            if floors and surface.removesuffix(".001") not in STONE | COMPASS | {BRASS, BACKING, QUAY}:
+                continue
+            if floors and surface == QUAY:
+                if primitive != 8:
+                    continue
+                require(np.allclose(faces[530:532, :, 1], 2.2008, atol=1e-6, rtol=0), "landing")
+                yield surface, primitive, 530, faces[530:532]
+                continue
+            if floors and surface == "island/Warm paving":
+                # Skip the appended south works plinth courses, retain original ordinals.
+                base = ISLAND_BASE[tier]
+                require(faces[base:base+72, :, 2].min() > 45, "plinth extent")
+                yield surface, primitive, base+72, faces[base+72:]
+                faces = faces[:base]
+            require(np.isfinite(faces).all(), "nonfinite face")
+            for start in range(0, len(faces), 50000):
+                yield surface, primitive, start, faces[start:start+50000]
+
+
+def raster(faces, east=0., south=0., margin=0., west=0.):
+    """Bounded spatial join of triangle boxes against grid-aligned query boxes."""
+    xz = faces[:, :, ::2] - [bank.WEST, bank.NORTH]
+    low = np.maximum(0, np.ceil(xz.min(1)-[max(east, 0), south]-margin-EPS).astype(int))
+    high = np.minimum([W-1, bank.ROWS-1], np.floor(xz.max(1)-[min(east, -west), 0]+margin+EPS).astype(int))
+    size = np.maximum(0, high-low+1)
+    ends = np.cumsum(size[:, 0]*size[:, 1])
+    for start in range(0, ends[-1], 100000):
+        n = np.arange(start, min(start+100000, ends[-1]))
+        f = np.searchsorted(ends, n, side="right")
+        row, col = np.divmod(ends[f]-1-n, size[f, 0])
+        yield (low[f, 1]+row)*W + low[f, 0]+col, f
+
+
+def weights(tri, ids, dx=0, dz=0):
+    a, b, c = tri.transpose(1, 0, 2)
+    u, v = b-a, c-a
+    det = u[:, 0]*v[:, 2]-u[:, 2]*v[:, 0]
+    x = ids % W + bank.WEST + dx - a[:, 0]
+    z = ids // W + bank.NORTH + dz - a[:, 2]
+    s = (x*v[:, 2]-z*v[:, 0])/det
+    t = (z*u[:, 0]-x*u[:, 2])/det
+    return np.column_stack((1-s-t, s, t))
+
+
+def upward(faces):
+    normal = np.cross(faces[:, 1]-faces[:, 0], faces[:, 2]-faces[:, 0])
+    return np.flatnonzero((normal[:, 1] > 1e-12) &
+                          (np.hypot(normal[:, 0], normal[:, 2]) <= normal[:, 1]))
+
+
+def water_geometry(root, files):
+    path = f"{bank.NAV}/city/{bank.FLOW}"
+    digest = bank.PINS[bank.FLOW]
+    require(decode(files["resolver"])["water"] == {path: digest}, "water resolution")
+    raw = checked(root/path, digest)
+    end = 20 + struct.unpack_from("<I", raw, 12)[0]
+    doc = decode(raw[20:end])
+    data = memoryview(raw)[end+8:]
+    for i, (sheet, node, mesh) in enumerate(zip(("West", "East"), doc["nodes"],
+                                                doc["meshes"], strict=True)):
+        require(node == {"mesh": i, "name": "RC22 | "+sheet}, "water at origin")
+        primitive, = mesh["primitives"]
+        vertices = accessor(doc, data, primitive["attributes"]["POSITION"], True)
+        indices = accessor(doc, data, primitive["indices"], False)
+        yield sheet, 0, 0, vertices[indices.reshape(-1, 3)].astype(float)
+
+
+def projected(faces):
+    # Water has no walkable slope or winding constraint.
+    a, b, c = faces.transpose(1, 0, 2)
+    return np.flatnonzero(np.cross(b-a, c-a)[:, 1] != 0)
+
+
+def centres(source, select=upward):
+    hits = defaultdict(list)
+    for surface, primitive, start, faces in source:
+        keep = select(faces)
+        if not len(keep):
+            continue
+        for ids, f in raster(faces[keep]):
+            tri = faces[keep[f]]
+            w = weights(tri, ids)
+            ok = w.min(1) >= -1e-10
+            y = (w[ok]*tri[ok, :, 1]).sum(1)
+            for k, h, i in zip(ids[ok].tolist(), y.tolist(), keep[f[ok]].tolist()):
+                hits[k].append((h, surface, primitive, i+start))
+    return hits
+
+
+def material(hit):
+    return hit[1].removesuffix(".001")
+
+
+def supports(hits, tier, evidence):
+    # Compass seams need both a stone substrate and surrounding paving.
+    slate = {k: [v[0] for v in row if material(v) in PAVING]
+             for k, row in hits.items() if any(material(v) in PAVING for v in row)}
+    for k in list(hits):
+        row = hits[k]
+        stone = [v for v in row if material(v) in STONE or
+                 (k in LANDING and v[1] == QUAY and v[2:] in ((8, 530), (8, 531)))]
+        for hit in row:
+            m = material(hit)
+            if m not in COMPASS and m != BRASS:
+                continue
+            y = hit[0]
+            if m in COMPASS:
+                datum = [h for j in range(-3, 4) for i in range(-3, 4)
+                         for h in slate.get(k+j*W+i, [])]
+                below = [v[0] for v in row if v[1] == BACKING]
+            else:
+                datum = below = [v[0] for v in row if v[1] == "south-flights/Houses | Sunlit limestone"]
+            ref = min(datum, key=lambda a: abs(a-y), default=None)
+            base = max((a for a in below if a <= y+1e-6), default=None)
+            flush = ref is not None and abs(ref-y) <= .02 and base is not None and y-base <= STEP
+            evidence.setdefault(k, {}).setdefault(tier, []).append(
+                dict(face=hit, paving=ref, backing=base, flush=flush))
+            if flush:
+                stone.append(hit)
+        if stone:
+            hits[k] = stone
+        else:
+            del hits[k]
+
+
+def layer(hits, anchor):
+    if not hits:
+        return "missing stone"
+    if anchor is not None:
+        hits = [v for v in hits if abs(v[0]-anchor) <= 1e-5]
+        if not hits:
+            return "prior layer absent"
+    if max(hits)[0]-min(hits)[0] > 1e-5:
+        return "ambiguous layers"
+    return min(hits)
+
+
+def paired(hits, old, candidates):
+    heights = np.full((2, N), np.nan)
+    refused, bindings = {}, {}
+    for k in sorted(candidates):
+        row = {}
+        for i, t in enumerate(TIERS):
+            anchor = old[str(k)][t]["y"] if str(k) in old else None
+            row_hits = hits[i].get(k, [])
+            # New fitted paving courses supersede the buried island bed.
+            apron = [v for v in row_hits if v[1] == "island/Warm paving"
+                     and v[3] >= ISLAND_BASE[t]]
+            if apron:
+                row_hits, anchor = apron, None
+            value = layer(row_hits, anchor)
+            if isinstance(value, str):
+                refused[k] = t+" "+value
+                break
+            y, name, p, f = value
+            row[t] = dict(y=y, surface=name, primitive=p, triangle=f)
+        else:
+            if abs(row["detail"]["y"]-row["distance"]["y"]) > .05:
+                refused[k] = "tier mismatch"
+            else:
+                heights[:, k] = [row[t]["y"] for t in TIERS]
+                bindings[str(k)] = row
+    return heights, refused, bindings
+
+
+def intervals(tri, ids, dx, dz):
+    """Clip the entire centre line against each upward triangular footprint."""
+    a, b = weights(tri, ids), weights(tri, ids, dx, dz)
+    # Round-off in a collinear barycentric coordinate must not cut a shared edge.
+    a[abs(a) < 1e-12] = 0
+    b[abs(b) < 1e-12] = 0
+    d = b-a
+    cross = -a/np.where(d == 0, 1, d)
+    lo = np.maximum(0, np.where(d > 0, cross, -np.inf).max(1))
+    hi = np.minimum(1, np.where(d < 0, cross, np.inf).min(1))
+    ok = ((d != 0) | (a >= -1e-12)).all(1) & (hi > lo)
+    y = (a*tri[:, :, 1]).sum(1)
+    slope = (d*tri[:, :, 1]).sum(1)
+    return ok, lo, hi, y+slope*lo, y+slope*hi
+
+
+def grade(rows, a, b):
+    """Cover every parameter by measured stone within a single legal rise band."""
+    high = max(a, b, max((max(u, v) for _, _, u, v in rows), default=a))
+    high_cm = round(high*100)
+
+    def within(y):
+        return high-y <= STEP and high_cm-round(y*100) <= 36
+
+    if not within(a) or not within(b):
+        return None
+    end = 0.
+    samples = [a]+[-np.inf]*15+[b]
+    for l, r, u, v in sorted(rows):
+        if not within(min(u, v)):
+            continue
+        if l > end+1e-10:
+            return None
+        end = max(end, r)
+        for j in range(max(1, ceil(l*16-1e-10)), min(16, int(r*16+1e-10)+1)):
+            samples[j] = max(samples[j], u+(v-u)*(j/16-l)/(r-l))
+    if end >= 1-1e-10:
+        return samples
+
+
+def profiles(source, heights, active, dx, dz, watched, diagnostics):
+    step = dx+W*dz
+    spans = defaultdict(list)
+    backing, metal = defaultdict(list), defaultdict(list)
+    limestone, brass = defaultdict(list), defaultdict(list)
+    for surface, primitive, start, faces in source:
+        name = surface.removesuffix(".001")
+        faces = faces[upward(faces)]
+        if not len(faces):
+            continue
+        for ids, f in raster(faces, dx, dz):
+            mask = active[ids]
+            ids = ids[mask]
+            if not len(ids):
+                continue
+            valid, lo, hi, u, v = intervals(faces[f[mask]], ids, dx, dz)
+            a, b = heights[ids], heights[ids+step]
+            valid &= (np.abs(u-(a+(b-a)*lo)) <= STEP) & (np.abs(v-(a+(b-a)*hi)) <= STEP)
+            if name == QUAY:
+                # The landing exception ends at the cell boundary.
+                lo = np.maximum(lo, np.where(np.isin(ids, list(LANDING)), 0., .5))
+                hi = np.minimum(hi, np.where(np.isin(ids+step, list(LANDING)), 1., .5))
+                valid &= hi > lo
+            for k, l, r, y, z in zip(*(x[valid].tolist() for x in (ids, lo, hi, u, v))):
+                if name == BACKING:
+                    backing[k].append((l, r, y, z))
+                elif name in COMPASS:
+                    if abs(y-36) <= .02 and abs(z-36) <= .02:
+                        metal[k].append((l, r, y, z))
+                elif name == BRASS:
+                    brass[k].append((l, r, y, z))
+                else:
+                    spans[k].append((l, r, y, z))
+                    if name == "south-flights/Houses | Sunlit limestone":
+                        limestone[k].append((l, r, y, z))
+    for k, rows in brass.items():
+        for l, r, u, v in rows:
+            for a, b, y, z in limestone[k]:
+                left, right = max(l, a), min(r, b)
+                if left < right and min(u, v) >= max(y, z) and max(u, v)-min(y, z) <= .02:
+                    spans[k].append((left, right, u+(v-u)*(left-l)/(r-l), u+(v-u)*(right-l)/(r-l)))
+    for k, rows in metal.items():
+        for l, r, u, v in rows:
+            for a, b, y, z in backing[k]:
+                left, right = max(l, a), min(r, b)
+                if left < right and min(u, v) >= max(y, z) and max(u, v)-min(y, z) <= STEP:
+                    spans[k].append((left, right, u+(v-u)*(left-l)/(r-l), u+(v-u)*(right-l)/(r-l)))
+    samples = np.full((N, 17), np.nan)
+    for k in np.flatnonzero(active).tolist():
+        rows = spans.get(k, [])
+        result = grade(rows, float(heights[k]), float(heights[k+step]))
+        if result is not None:
+            samples[k] = result
+        elif k in watched:
+            end, gaps = 0., []
+            for l, r, _, _ in sorted(rows):
+                if l > end+1e-10:
+                    gaps.append([end, l])
+                end = max(end, r)
+            if end < 1-1e-10:
+                gaps.append([end, 1.])
+            diagnostics[k, k+step] = dict(kind="support gap" if gaps else "grade span",
+                                          gaps_fraction=gaps, intervals=sorted(rows),
+                                          endpoints=[heights[k], heights[k+step]])
+    return np.column_stack((samples.min(1), samples.max(1))), samples
+
+
+def cylinder(prism):
+    """Clip the relative triangular prism at both heights, then test its convex projection.
+
+    A disk misses exactly when a line strictly separates it from all projected
+    vertices. Intersect the open angular intervals of separating normals,
+    unwrapped around the first vertex. No hull sorting or polygon padding.
+    """
+    x, y, z = prism.transpose(2, 0, 1)
+    bottom = np.nextafter(STEP, np.inf)
+    top = H+EPS
+    a = [0, 1, 2, 3, 4, 5, 0, 1, 2]
+    b = [1, 2, 0, 4, 5, 3, 3, 4, 5]
+    inside = (y >= bottom) & (y <= top)
+    xs, zs, masks = [x], [z], [inside]
+    for plane in (bottom, top):
+        d = y[:, b]-y[:, a]
+        f = (plane-y[:, a])/np.where(d == 0, 1, d)
+        masks.append((d != 0) & (f > 0) & (f < 1))
+        xs.append(x[:, a]+f*(x[:, b]-x[:, a]))
+        zs.append(z[:, a]+f*(z[:, b]-z[:, a]))
+    valid = np.hstack(masks)
+    x, z = np.hstack(xs), np.hstack(zs)
+    r = np.hypot(x, z)
+    theta = np.arctan2(z, x)
+    theta -= theta[np.arange(len(theta)), valid.argmax(1)][:, None]
+    theta = (theta+np.pi) % (2*np.pi)-np.pi
+    half = np.arccos((R+EPS)/np.maximum(r, R+EPS))
+    lo = np.where(valid, theta-half, -np.inf).max(1)
+    hi = np.where(valid, theta+half, np.inf).min(1)
+    return lo >= hi
+
+
+def exact(tri, start, end):
+    result = np.zeros(len(tri), bool)
+    for offset in range(0, len(tri), 4096):
+        sl = slice(offset, offset+4096)
+        result[sl] = cylinder(np.concatenate((tri[sl]-start[sl, None],
+                                              tri[sl]-end[sl, None]), axis=1))
+    return result
+
+
+def blocked(tri, ids, bounds, dx, dz, samples=None, record=None, exhaustive=None):
+    """Check the chord and all sixteen moving-grade segments after box pruning."""
+    x = ids % W + bank.WEST
+    z = ids // W + bank.NORTH
+    low, high = bounds.T
+    ok = ((tri[:, :, 1].max(1)-low > STEP) & (tri[:, :, 1].min(1) <= high+H+EPS)
+          & (tri[:, :, 0].max(1) >= x+min(dx, 0)-R-EPS)
+          & (tri[:, :, 0].min(1) <= x+max(dx, 0)+R+EPS)
+          & (tri[:, :, 2].max(1) >= z-R-EPS) & (tri[:, :, 2].min(1) <= z+dz+R+EPS))
+    idx = np.flatnonzero(ok)
+    if not len(idx):
+        return ok
+    grades = bounds[idx] if samples is None else samples[ids[idx]]
+    start = np.column_stack((x[idx], grades[:, 0], z[idx]))
+    end = np.column_stack((x[idx]+dx, grades[:, -1], z[idx]+dz))
+    ok[idx] = exact(tri[idx], start, end)
+    if record:
+        record(idx, ok[idx], start, end, "chord")
+    if grades.shape[1] == 17:
+        pending = ~ok[idx]
+        if exhaustive is not None:
+            pending |= exhaustive[idx]
+        moving = np.flatnonzero(pending & (np.ptp(grades, axis=1) > 0))
+        for offset in range(0, len(moving), 2048):
+            m = moving[offset:offset+2048]
+            line = np.linspace(start[m], end[m], 17, axis=1)
+            line[:, :, 1] = grades[m]
+            f = tri[idx[m]]
+            use = ((f[:, None, :, 1].max(2)-np.minimum(grades[m, :-1], grades[m, 1:]) > STEP)
+                   & (f[:, None, :, 1].min(2) <= np.maximum(grades[m, :-1], grades[m, 1:])+H+EPS))
+            row, col = np.nonzero(use)
+            a, b = line[row, col], line[row, col+1]
+            hit = exact(f[row], a, b)
+            ok[idx[m[row[hit]]]] = True
+            if record:
+                record(idx[m[row]], hit, a, b, "moving")
+    return ok
+
+
+DIRECTIONS = ((0, 0), (1, 0), (0, 1), (-1, 1), (1, 1))
+STEPS = tuple(x+W*z for x, z in DIRECTIONS[1:])
+
+
+def obstruction(tri, start, end, kind, surface, primitive, triangle):
+    prism = np.vstack((tri-start, tri-end))
+    radial = audit.distance(prism, audit.ABOVE_STEP)
+    require(radial <= R+EPS, "scalar obstruction mismatch")
+    lo, hi = audit.ABOVE_STEP, H+EPS
+    # Raising the bottom of the clipped slab can only remove contacts.
+    for _ in range(24):
+        mid = (lo+hi)/2
+        if audit.distance(prism, mid) <= R+EPS:
+            lo = mid
+        else:
+            hi = mid
+    return dict(kind=kind, surface=surface, primitive=primitive, triangle=triangle,
+                obstruction_radial_m=radial, highest_relative_y_bounds_m=[lo, hi],
+                xyz=tri.tolist(), start=start.tolist(), end=end.tolist())
+
+
+def sweep(source, limits, samples, watched, diagnostics, screened=()):
+    exhaustive = np.zeros(limits.shape[:2], bool)
+    for a, b in screened:
+        exhaustive[0, [a, b]] = True
+        exhaustive[1+STEPS.index(b-a), a] = True
+    extrema = {}
+    collision = np.zeros((len(DIRECTIONS), N), bool)
+    live = np.isfinite(limits[:, :, 0])
+    for surface, primitive, first, faces in source:
+        for ids, f in raster(faces, 1, 1, R, west=1):
+            use = live[:, ids].any(0)
+            if not use.any():
+                continue
+            ids, f = ids[use], f[use]
+            for j, (dx, dz) in enumerate(DIRECTIONS):
+                use = live[j, ids] & (~collision[j, ids] | exhaustive[j, ids])
+                k, face = ids[use], f[use]
+                if not len(k):
+                    continue
+
+                def record(indices, hits, a, b, kind):
+                    for n in np.flatnonzero(hits):
+                        q = indices[n]
+                        key = int(k[q])
+                        if key in watched:
+                            pair = (key, key+dx+W*dz)
+                            if pair in diagnostics and not exhaustive[j, key]:
+                                continue
+                            hit = obstruction(faces[face[q]], a[n], b[n], kind, surface,
+                                              primitive, int(first+face[q]))
+                            diagnostics.setdefault(pair, hit)
+                            if exhaustive[j, key]:
+                                nearest, highest = extrema.get(pair, (hit, hit))
+                                extrema[pair] = (
+                                    min(nearest, hit, key=lambda h: h["obstruction_radial_m"]),
+                                    max(highest, hit, key=lambda h: h["highest_relative_y_bounds_m"]))
+
+                mask = blocked(faces[face], k, limits[j, k], dx, dz, samples[j], record,
+                               exhaustive[j, k])
+                collision[j, k[mask]] = True
+    for pair, (nearest, highest) in extrema.items():
+        diagnostics[pair] = dict(diagnostics[pair], nearest=nearest, highest=highest)
+    return collision
+
+
+def eligible(h, step):
+    a, b = h[:, :-step], h[:, step:]
+    ok = ((abs(a-b) <= STEP) & (abs(np.rint(a*100)-np.rint(b*100)) <= 36)).all(0)
+    if step != W:
+        ok[0 if step == W-1 else W-1::W] = False
+    return np.pad(ok, (0, step))
+
+
+def survey(root, files, groups):
+    original = decode(files["street-tree.json"])
+    def source(t, floors=True):
+        return geometry(root, files, t, floors)
+
+    hits = [centres(source(t)) for t in TIERS]
+    evidence = {}
+    for tier, rows in zip(TIERS, hits):
+        supports(rows, tier, evidence)
+    files["inlays"] = evidence
+    groups["current"] = set(hits[0]) | set(hits[1])
+    candidates = set.union(*groups.values())
+    h, refused, binding = paired(hits, original["bindings"], candidates)
+    # Check every support, keeping ambiguous layers refused even if one is wet.
+    water = centres(water_geometry(root, files), projected)
+    submerged = files["submerged"] = []
+    wet = set()
+    for tier, rows in zip(TIERS, hits):
+        for k in sorted(water.keys() & rows.keys()):
+            for y, surface, primitive, face in rows[k]:
+                for level, sheet, _, triangle in water[k]:
+                    if y >= level:
+                        continue
+                    submerged.append(dict(id=k, ES=position(k), tier=tier, surface=surface,
+                                          primitive=primitive, face=face, paving=y, sheet=sheet,
+                                          triangle=triangle, water=level, depth=level-y))
+                    if str(k) in binding and binding[str(k)][tier]["y"] < level:
+                        wet.add(k)
+    files["sites"] = {}
+    for site, point in dict(rotunda=(77, -304), works=(284, -10), loggia=(-82, 315),
+                            exchange=(368, 32)).items():
+        k = bank.index(point)
+        files["sites"][site] = dict(id=k, ES=point, hits={t: rows.get(k, []) for t, rows in zip(TIERS, hits)},
+                                    paired=binding.get(str(k)))
+    del hits, rows
+    print("centres", len(binding), Counter(refused.values()), flush=True)
+    physical = {tuple(e) for e in original["physical"]}
+    forbidden = {stairs.edge(*r["ids"]) for r in original["retired"]} - physical
+    stair_ids = {k for pair in physical for k in pair}
+    forbidden.update((a, a+d) for a in stair_ids for d in STEPS
+                     if a+d in stair_ids and (a, a+d) not in physical)
+    watched = set(map(int, original["bindings"]))
+    watched.update(k for pair in GAPS for k in pair)
+    screened = set(map(tuple, files.get("prior", {}).get("links", {}).get("screened", [])))
+    diagnostics = {t: {} for t in TIERS}
+    files["profiles"] = {t: {} for t in TIERS}
+    files["diagnostics"] = diagnostics
+    files["observed"] = {k: v for k, v in binding.items() if int(k) in watched}
+    limits = np.full((2, len(DIRECTIONS), N, 2), np.nan)
+    samples = [[None] for t in TIERS]
+    limits[:, 0] = h[:, :, None]
+    reasons = defaultdict(list)
+    for j, (dx, dz) in enumerate(DIRECTIONS[1:], 1):
+        step = dx+W*dz
+        active = eligible(h, step)
+        both = np.isfinite(h[0, :-step]) & np.isfinite(h[0, step:])
+        if step != W:
+            both[0 if step == W-1 else W-1::W] = False
+        reasons["rise"].extend([[k, k+step] for k in np.flatnonzero(both & ~active[:-step]).tolist()])
+        for a, b in forbidden:
+            if b-a == step:
+                active[a] = False
+        for i, t in enumerate(TIERS):
+            limits[i, j], grade_rows = profiles(source(t), h[i], active, dx, dz, watched, diagnostics[t])
+            samples[i].append(grade_rows)
+            for a, b in sorted(GAPS):
+                if b-a == step and np.isfinite(grade_rows[a]).all():
+                    files["profiles"][t][a, b] = grade_rows[a].tolist()
+            missing = active & ~np.isfinite(limits[i, j, :, 0])
+            reasons[t+" support gap or span"].extend([[k, k+step] for k in np.flatnonzero(missing).tolist()])
+        active &= np.isfinite(limits[:, j, :, 0]).all(0)
+        print("continuous", step, active.sum(), flush=True)
+    for i, t in enumerate(TIERS):
+        collisions = sweep(source(t, False), limits[i], samples[i], watched, diagnostics[t], screened | GAPS)
+        for k in np.flatnonzero(collisions[0]).tolist():
+            refused.setdefault(k, t+" obstruction")
+            binding.pop(str(k), None)
+        for j, step in enumerate(STEPS, 1):
+            reasons[t+" obstruction"].extend([[k, k+step] for k in np.flatnonzero(collisions[j]).tolist()])
+        limits[i, collisions] = np.nan
+        samples[i].clear()
+        print("sweep", t, collisions.sum(1), flush=True)
+    # Preserve independent obstruction and link measurements for wet candidates.
+    for k in sorted(wet):
+        refused.setdefault(k, "submerged paving")
+        binding.pop(str(k), None)
+    cells = set(map(int, binding))
+    edges = []
+    for j, step in enumerate(STEPS, 1):
+        for k in np.flatnonzero(np.isfinite(limits[:, j, :, 0]).all(0)).tolist():
+            if k in cells and k+step in cells:
+                edges.append((k, k+step))
+    for k in sorted(cells):
+        for d in STEPS:
+            if k+d in cells and (k, k+d) in forbidden:
+                reasons["retired or off-route stair pair"].append([k, k+d])
+    return binding, refused, sorted(edges), reasons, sorted(forbidden)
+
+
+def components(cells, edges):
+    adj = defaultdict(list)
+    for a, b in edges:
+        adj[a].append(b)
+        adj[b].append(a)
+    parents, roots = {}, {}
+    for start in sorted(cells, key=lambda k: (k != ROOT, k)):
+        if start in parents:
+            continue
+        parents[start] = None
+        queue = deque([start])
+        while queue:
+            k = queue.popleft()
+            roots[k] = start
+            for other in sorted(adj[k]):
+                if other not in parents:
+                    parents[other] = k
+                    queue.append(other)
+    return parents, roots
+
+
+def areas(cells):
+    adjacent = ((k, k+d) for k in cells for d in (1, W)
+                if k+d in cells and (d == W or k%W != W-1))
+    _, roots = components(cells, adjacent)
+    by_root = defaultdict(list)
+    for k, r in roots.items():
+        by_root[r].append(position(k))
+    result = []
+    for key, points in sorted(by_root.items(), key=lambda p: (-len(p[1]), p[0]))[:20]:
+        x, z = zip(*points)
+        result.append(dict(m2=len(points), E=[min(x), max(x)], S=[min(z), max(z)],
+                           example_ES=position(key)))
+    return result
+
+
+def joins(old, roots, parents):
+    _, original = components({k for e in old["physical"] for k in e}, old["physical"])
+    rows = []
+    for comp in old["stair_components"]:
+        start = comp["root"]
+        members = {k for k, r in original.items() if r == start}
+        require(len(members) == comp["nodes"], "stair membership")
+        connected = sorted(k for k in members if roots.get(k) == ROOT)
+        path = []
+        if connected:
+            k = connected[0]
+            while k is not None:
+                path.append(k)
+                k = parents[k]
+        rows.append(dict(original_root=start, total=len(members), bank_cells=len(connected),
+                         supported=len(members & roots.keys()), witness=path,
+                         remaining_roots=sorted({roots[k] for k in members & roots.keys()}-{ROOT}),
+                         status="full" if len(connected) == len(members) else
+                         "partial" if path else "no admitted path"))
+    return rows
+
+
+def coverage(groups, refused, roots):
+    bank_cells = {k for k, r in roots.items() if r == ROOT}
+    disconnected = roots.keys()-bank_cells
+    street = set.union(*(g for name, g in groups.items() if name != "mask"))
+    groups = dict(groups, street=street, survey=street | groups["mask"])
+    rows = {}
+    for name, cells in groups.items():
+        rows[name] = dict(total=len(cells), covered=len(cells & roots.keys()),
+                          connected=len(cells & bank_cells), disconnected=len(cells & disconnected),
+                          uncovered=len(cells-roots.keys()),
+                          reasons=Counter(refused[k] for k in cells-roots.keys()))
+    locations = defaultdict(list)
+    for k in sorted(refused):
+        locations[refused[k]].append(k)
+    return dict(basis="One square metre per grid centre. Street = current upward allowlist in "
+                "either tier or historical, threshold, approach or existing IDs. Mask-only "
+                "cells count in survey, not street. Covered includes isolated supported cells. "
+                "Areas group cardinally adjacent centres in plan only. Reasons are first failure.",
+                denominators=rows, refused_ids=locations, disconnected_ids=sorted(disconnected),
+                largest_uncovered=areas(street-roots.keys()), largest_disconnected=areas(disconnected),
+                component_sizes=Counter(roots.values()))
+
+
+def checksums(files):
+    return "".join(f"{sha(files[k])}  {k}\n" for k in sorted(FILES[:-1])).encode()
+
+
+def regression(files, old, roots, accepted, refused, forbidden):
+    prior = files["prior"]
+    measurements = files["observed"]
+    diagnostics = files["diagnostics"]
+    def evidence(a, b):
+        row = dict(ids=[a, b], ES=[position(a), position(b)], tiers={},
+                   root_connected=[roots.get(k) == ROOT for k in (a, b)])
+        for t in TIERS:
+            ends = [measurements.get(str(k), {}).get(t) for k in (a, b)]
+            contacts = [diagnostics[t][e] for e in ((a, a), (b, b), (a, b)) if e in diagnostics[t]]
+            detail = dict(endpoints=ends, contacts=contacts)
+            if all(ends):
+                u, v = [end["y"] for end in ends]
+                detail.update(raw_m=abs(u-v), rounded_cm=abs(round(u*100)-round(v*100)))
+            hits = [c for c in contacts if "nearest" in c]
+            if hits:
+                detail["nearest"] = min((c["nearest"] for c in hits),
+                                        key=lambda h: h["obstruction_radial_m"])
+                detail["highest"] = max((c["highest"] for c in hits),
+                                        key=lambda h: h["highest_relative_y_bounds_m"])
+                detail["classification"] = ("lateral narrowing" if
+                    detail["nearest"]["obstruction_radial_m"] > EPS else "centre obstruction")
+            if (a, b) in GAPS:
+                detail["continuous_grade_m"] = files.get("profiles", {}).get(t, {}).get((a, b))
+            row["tiers"][t] = detail
+        return row
+
+    screened = {stairs.edge(*pair) for pair in prior["links"]["screened"]}
+    historical = [dict(evidence(*pair), admitted=pair in accepted, screened=pair in screened)
+                  for pair in sorted(GAPS)]
+    failures = {}
+    groups = {}
+    conflicts = []
+    for name, pairs in prior["links"].items():
+        missing = []
+        for ordinal, pair in enumerate(pairs):
+            a, b = stairs.edge(*pair)
+            if (a, b) in accepted:
+                continue
+            missing.append([ordinal, *pair])
+            key = f"{a}-{b}"
+            if key in failures:
+                continue
+            row = evidence(a, b)
+            if (a, b) in forbidden:
+                conflicts.append([a, b])
+                row["policy"] = "retired or off-route"
+            failures[key] = row
+        groups[name] = dict(total=len(pairs), admitted=len(pairs)-len(missing),
+                            failed_ordinal_and_ids=missing)
+    cells = {}
+    for name in ("bank", "centres", "downstream", "footprint"):
+        ids = prior[name]
+        cells[name] = dict(total=len(ids), missing=[k for k in ids if k not in roots],
+                           disconnected=[k for k in ids if k in roots and roots[k] != ROOT])
+    chain = prior["chain"]
+    route = all(stairs.edge(a, b) in accepted for a, b in pairwise(chain))
+    walk = route and not groups["screened"]["failed_ordinal_and_ids"] and all(
+        roots.get(k) == ROOT for k in prior["footprint"])
+    unavailable = {k: refused[int(k)] for k in old["bindings"] if int(k) not in roots}
+    return dict(passed=not failures and not unavailable and walk, links=groups, cells=cells,
+                missing_existing=unavailable, failures=failures, policy_conflicts=conflicts,
+                historical_pairs=historical, gaps=sorted(GAPS-accepted),
+                root_575881=roots.get(575881), centreline_passed=all(
+                    roots.get(k) == ROOT for k in prior["centres"]) and
+                    not any(stairs.edge(*e) not in accepted for e in pairwise(prior["centres"])),
+                landing=sorted(LANDING), chain=chain, chain_passed=route,
+                screened_walk_passed=walk, downstream={k: roots.get(k) for k in prior["downstream"]})
+
+
+def inlay_report(old, files, roots):
+    result = {}
+    for name, metals, count in (("Compass", COMPASS, 195), ("south", {BRASS}, 152)):
+        ids = [int(k) for k, row in old["bindings"].items()
+               if any(f["surface"] in metals for f in row["detail"]["faces"])]
+        require(len(ids) == count, "inlay count")
+        rows = {}
+        for k in ids:
+            probes = files["inlays"].get(k, {})
+            matches = {}
+            for t in TIERS:
+                h = old["bindings"][str(k)][t]["y"]
+                matches[t] = [v for v in probes.get(t, []) if abs(v["face"][0]-h) <= 1e-5]
+            flush = all(any(p["flush"] for p in matches[t])
+                        for t in (TIERS if name == "Compass" else ("detail",)))
+            rows[k] = dict(flush=flush, retained=k in roots, probes=matches,
+                           measured=files["observed"].get(str(k)))
+        result[name] = dict(total=count, flush=sum(r["flush"] for r in rows.values()),
+                            retained=sum(r["retained"] for r in rows.values()), rows=rows)
+    return result
+
+
+def build(files, groups, measured):
+    binding, refused, edges, reasons, forbidden = measured
+    old = decode(files["street-tree.json"])
+    base = decode(files["release.json"])
+    cells = set(map(int, binding))
+    parents, roots = components(cells, edges)
+    points = {position(k): [binding[str(k)][t]["y"] for t in TIERS] for k in cells}
+    floor, streets = bank.encode(points, {position(k): None if v is None else position(v)
+                                          for k, v in parents.items()})
+    report = coverage(groups, refused, roots)
+    report["stairs"] = joins(old, roots, parents)
+    accepted = set(edges)
+    report["regression"] = regression(files, old, roots, accepted, refused, set(forbidden))
+    report["inlays"] = inlay_report(old, files, roots)
+    report["sites"] = files["sites"]
+    report["water"] = dict(sha256=bank.PINS[bank.FLOW], translation=[0, 0, 0],
+                           sheets=["West", "East"], submerged=files["submerged"])
+    require(all(abs(report["sites"]["rotunda"]["paired"][t]["y"]-8.386) < .001 for t in TIERS),
+            "rotunda binding")
+    for row in report["sites"].values():
+        row["status"] = refused.get(row["id"], "supported")
+    report["edge_refusals"] = {name: len(rows) for name, rows in reasons.items()}
+    report["rise"] = {t: bank.measure({int(k): row[t]["y"] for k, row in binding.items()}, edges)
+                      for t in TIERS}
+    report["prior_links"] = {}
+    for name, pairs in dict(physical=old["physical"], **old["approaches"]).items():
+        report["prior_links"][name] = dict(total=len(pairs), admitted=sum(
+            stairs.edge(*pair) in accepted for pair in pairs))
+    tree = dict(**stairs.FLAGS, placement=PLACEMENT, main_stair=ROOT, floor=sha(floor),
+                streets=streets, bindings=binding, neighbours=edges, forbidden=forbidden,
+                prior_evidence={k: v for k, v in old.items() if k not in ("bindings", "streets", "floor")})
+    sections = dict(prior_inventory=PIN, prior_sections=sha(files["sections.json"]),
+                    prior=decode(files["sections.json"]), rejected_edges=reasons,
+                    method="Eight neighbours. Continuous upward paving footprint union plus "
+                    "17 stations on the exposed grade. Exact relative prism clipped to "
+                    "(0.36, 2.20] m for each chord, moving segment and turn, radius 0.35 m. "
+                    "All module triangles included. Both flow sheets exclude submerged paving at grid centres.",
+                    materials=sorted(STONE), exceptions=dict(
+                        compass="Within 2 cm of local slate/limestone and backed by arcades travertine. "
+                                "Line inlays within 2 cm of the 36 m paving over measured travertine.",
+                        south="Within 2 cm of underlying Sunlit limestone.",
+                        landing=dict(ids=sorted(LANDING), surface=QUAY, primitive=8, triangles=[530, 531],
+                                     extent="Half-cell boundary on incident links only.")))
+    result = {"placement.json": files["placement.json"], "floor.i16le": floor,
+              "street-tree.json": dump(tree), "sections.json": dump(sections),
+              "coverage.json": dump(report)}
+    release = dict(**stairs.FLAGS, placement=PLACEMENT, resolver=decode(files["resolver"]),
+                   approaches_inventory=PIN, approaches_release=RELEASE,
+                   threshold_json=JSON, threshold_npz=NPZ, routes=stairs.ROUTES,
+                   bank_proof=base["bank_proof"], bank_release=base["bank_release"],
+                   prior_bank_limitations=base["bank_limitations"],
+                   grid=dict(base["grid"], cells=len(cells), holes=N-len(cells)),
+                   regression_passed=report["regression"]["passed"],
+                   screened_walk_passed=report["regression"]["screened_walk_passed"],
+                   components=len(report["component_sizes"]), neighbours=len(edges),
+                   floor=sha(floor), street_tree=sha(result["street-tree.json"]),
+                   sections=sha(result["sections.json"]), coverage=sha(result["coverage.json"]),
+                   limitations=["Prior evidence is provenance only. Only neighbours authorize links.",
+                                "Single-layer grid and five-centimetre tier tolerance can lose paths.",
+                                "Centre-line support only. No width, runtime or traffic certification."])
+    result["release.json"] = dump(release)
+    result["SHA256SUMS"] = checksums(result)
+    return result
+
+
+def readback(result, files, groups, measured):
+    require(set(result) == set(FILES) and checksums(result) == result["SHA256SUMS"], "inventory")
+    tree = decode(result["street-tree.json"])
+    report = decode(result["coverage.json"])
+    release = decode(result["release.json"])
+    require(result["placement.json"] == files["placement.json"] and
+            all(d[k] is v for d in (tree, release) for k, v in stairs.FLAGS.items()), "identity")
+    binding, refused, edges, _, forbidden = measured
+    require(tree["bindings"] == binding and list(map(tuple, tree["neighbours"])) == edges
+            and not set(edges).intersection(forbidden) and GAPS.isdisjoint(forbidden), "geometry")
+    grid = np.frombuffer(result["floor.i16le"], "<i2")
+    streets = tree["streets"]
+    keys = set(map(int, streets))
+    require(ROOT in keys and grid.size == N and keys == set(np.flatnonzero(grid != bank.MISSING))
+            == set(map(int, binding)) == set.union(*groups.values())-refused.keys(), "floor coverage")
+    roots = app.forest(streets, set(map(int, report["component_sizes"])))
+    require(roots[ROOT] == ROOT and Counter(roots.values()) ==
+            {int(k): v for k, v in report["component_sizes"].items()}, "components")
+    require({stairs.edge(*e) for e in app.links(streets)} <= set(edges), "parent proof")
+    for k in keys:
+        _, x, y, z = streets[str(k)]
+        require((x/10000, z/10000) == position(k) and
+                round(binding[str(k)]["detail"]["y"]*100) == int(grid[k]) == y/100, "cell")
+    for a, b in edges:
+        require(b-a in STEPS and abs(a%W-b%W) <= 1 and roots[a] == roots[b], "edge")
+        for t in TIERS:
+            u, v = (binding[str(k)][t]["y"] for k in (a, b))
+            require(abs(u-v) <= STEP and abs(round(u*100)-round(v*100)) <= 36, "rise")
+    for name, ids in groups.items():
+        row = report["denominators"][name]
+        require(row["total"] == len(ids) and row["covered"] == len(ids & keys)
+                and row["uncovered"] == len(ids-keys)
+                and row["connected"] == sum(roots.get(k) == ROOT for k in ids), "coverage")
+    for row in report["stairs"]:
+        path = row["witness"]
+        require(bool(path) == bool(row["bank_cells"]) and
+                (not path or path[-1] == ROOT and all(streets[str(a)][0] == b
+                 for a, b in zip(path, path[1:]))), "join")
+    require(release["placement"] == tree["placement"] == sha(result["placement.json"]) == PLACEMENT,
+            "placement readback")
+    gate = report["regression"]
+    require({tuple(r["ids"]) for r in gate["historical_pairs"] if r["admitted"]}
+            == GAPS.intersection(edges) and set(map(tuple, gate["gaps"])) == GAPS.difference(edges),
+            "historical decisions")
+    require(release["regression_passed"] == gate["passed"] and
+            release["screened_walk_passed"] == gate["screened_walk_passed"], "gate flags")
+    require({k for k in keys if any(binding[str(k)][t]["surface"] == QUAY for t in TIERS)}
+            <= LANDING, "quay scope")
+    seen = set(edges)
+    for name, pairs in files["prior"]["links"].items():
+        failed = [[i, *e] for i, e in enumerate(pairs) if stairs.edge(*e) not in seen]
+        require(gate["links"][name]["failed_ordinal_and_ids"] == failed, "regression readback")
+    require(result == build(files, groups, measured), "deterministic rebuild")
+
+
+def publish(fd, files):
+    info = os.fstat(fd)
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
+    for name in os.listdir(fd):
+        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        require(name in {".agents", ".aws", ".codex", ".git"} and stat.S_ISDIR(mode)
+                and mode & 0o222 == 0, "nonempty destination")
+    for name in FILES:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=fd), "wb") as stream:
+            require(stream.write(files[name]) == len(files[name]), "short write")
+            stream.flush()
+            os.fsync(stream.fileno())
+    os.fsync(fd)
+    return {name: bank.read_at(fd, name) for name in FILES}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("crowns", type=Path)
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    files, groups = inputs(args.crowns)
+    measured = survey(args.crowns, files, groups)
+    result = build(files, groups, measured)
+    readback(result, files, groups, measured)
+    report = decode(result["coverage.json"])
+    gate = report["regression"]
+    print("regression", gate["passed"], {k: v["admitted"] for k, v in gate["links"].items()})
+    print("chain", gate["chain_passed"], "downstream", gate["downstream"])
+    print("preflight", sha(result["SHA256SUMS"]), flush=True)
+    if args.write:
+        del measured
+        with bank.directory(OUTPUT) as fd:
+            actual = publish(fd, result)
+        require(actual == result, "disk mismatch")
+        readback(actual, files, groups, survey(args.crowns, files, groups))
+        print("verified", sha(actual["SHA256SUMS"]))
+
+
+if __name__ == "__main__":
+    main()
