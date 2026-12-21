@@ -1,0 +1,148 @@
+"""Small synthetic fixtures for the offline continuity proof."""
+from itertools import permutations
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import resolve_city_street_layers as l
+
+
+class Layers(unittest.TestCase):
+    def test_late_disconnected_crossing_and_orphan(self):
+        edges = [((1, 0), (2, 0)), ((2, 0), (3, 0)), ((2, 1), (4, 0)), ((4, 0), (5, 0))]
+        for order in permutations(edges):
+            chosen, conflicts, orphan, links = l.resolve({1, 5}, order)
+            self.assertEqual(chosen, {4: 0})
+            self.assertEqual(conflicts, {2: {0: [(1, 0), (3, 0)], 1: [(4, 0)]}})
+            self.assertEqual(orphan, [3])
+            self.assertEqual(links, [(4, 5)])
+
+    def test_unresolved_arrival_propagates_and_alternate_survives(self):
+        edges = [((1, 0), (2, 0)), ((1, 0), (2, 1)), ((2, 0), (3, 1)),
+                 ((3, 0), (4, 0)), ((3, 1), (5, 0)), ((4, 0), (5, 0))]
+        chosen, conflicts, orphan, links = l.resolve({1, 4}, edges)
+        self.assertEqual(set(conflicts), {2, 3})
+        self.assertEqual((chosen, orphan, links), ({5: 0}, [], [(4, 5)]))
+
+    def test_no_seed_no_evidence_and_no_highest_preference(self):
+        self.assertEqual(l.resolve({1}, [((2, 0), (3, 0))]), ({}, {}, [], []))
+        self.assertEqual(l.resolve({1}, [((1, 0), (2, 0))])[0], {2: 0})
+        hit = (9., "a", 0, 0)
+        self.assertEqual(l.levels([hit, hit, (36., "b", 0, 0)], "detail"),
+                         [hit, (36., "b", 0, 0)])
+
+    def test_both_tiers_raw_rounded_and_exclusions(self):
+        self.assertTrue(l.legal((0., 0.), (.36, -.36)))
+        self.assertFalse(l.legal((0., 0.), (0., np.nextafter(.36, 1))))
+        self.assertLessEqual(abs(-41.035+40.675), .36)
+        self.assertFalse(l.legal((0., -41.035), (0., -40.675)))
+        opts = {k: [(0., 0.)] for k in (0, 1, l.W-1, l.W, l.W+1)}
+        links = [(a, b) for a, b in l.queries(opts, {0}, {(0, 1)}) if a != b]
+        self.assertNotIn(((0, 0), (1, 0)), links)
+        self.assertNotIn(((l.W-1, 0), (l.W, 0)), links)
+        self.assertIn(((0, 0), (l.W+1, 0)), links)
+
+    def test_substation_hole_and_unbacked_inlay(self):
+        rows = [("stone", 0., .521, 0., 0.), ("stone", .522, 1., 0., 0.)]
+        self.assertIsNone(l.support(rows, 0., 0.))
+        rows = [("compass/Cast brass", 0., 1., 36., 36.)]
+        self.assertIsNone(l.support(rows, 36., 36.))
+        self.assertIsNotNone(l.support(rows+[(l.s.BACKING, 0., 1., 35.8, 35.8)], 36., 36.))
+
+    def test_stacked_turns_water_and_missing_tier(self):
+        k = l.bank.index((0, 0))
+        def slab(y):
+            return np.array([[[-.2, y, -.2], [-.2, y, .2], [.2, y, 0.]]])
+
+        def source(root, files, tier, floors):
+            for i, y in enumerate((0., 2., 4.) if tier == "detail" else (0., 2.)):
+                yield "island/Warm paving", 0, i, slab(y)
+
+        for sheet in ("West", "East"):
+            with patch.object(l.s, "geometry", source), patch.object(
+                    l.s, "water_geometry", return_value=[(sheet, 0, 0, slab(1.))]):
+                _, _, options, _ = l.survey(None, {}, {}, {"bindings": {}},
+                    {"refused_ids": {"detail ambiguous layers": [k]}})
+                self.assertEqual(options, {k: [(2., 2.)]})
+
+    def test_swept_tangencies_allowance_and_stacked_slots(self):
+        k = l.bank.index((0, 0))
+        probes = [((k, i), (k+1, i)) for i in range(2)]
+        grades = np.array([[0.]*17, [4.]*17])
+        for y, z, clear in ((.36, 0, True), (np.nextafter(.36, 1), 0, False),
+                            (2.2, .35, False), (2.21, 0, True), (1, .351, True)):
+            tri = np.array([[[.523, y, z], [.524, y, z], [.523, y, z+.01]]])
+            live = l.sweep([("wall", 1, 2, tri)], probes, grades, {}, "detail")
+            self.assertEqual(live.tolist(), [clear, True])
+
+    def test_point_exposure_apron_bridge_and_boundaries(self):
+        k = l.bank.index((0, 0))
+        def cover(y, x=0.):
+            return np.array([[[x-.1, y, -.1], [x+.1, y, 0.], [x-.1, y, .1]]])
+        for y, x, buried in ((.02, 0, False), (np.nextafter(.02, 1), 0, True),
+                             (.36, 0, True), (2.2, 0, True),
+                             (np.nextafter(2.2, 3), 0, False), (.25, .2, False)):
+            def source(root, files, tier, floors):
+                self.assertFalse(floors)
+                if tier == "distance":
+                    yield "nonfloor", 7, 9, cover(y, x)
+            with patch.object(l.s, "geometry", source):
+                hits = l.exposure(None, {}, {k: [(0., 0.)]}, [k])
+                self.assertEqual(bool(hits), buried)
+                if buried:
+                    self.assertEqual(hits[k, 0], {"distance": [(y, y, "nonfloor", 7, 9)]})
+
+    def test_apron_and_true_crossing_keep_pinned_links(self):
+        k = l.bank.index((0, 0))
+        edges = [((k-1, 0), (k, 0)), ((k, 1), (k+1, 0))]
+        for height in (.30, 3.):
+            tri = np.array([[[-1., height, -1.], [1., height, 0.], [-1., height, 1.]]])
+            with patch.object(l.s, "geometry", return_value=[("apron", 0, 0, tri)]):
+                buried = l.exposure(None, {}, {k: [(0., 0.), (height, height)]}, [k])
+            pairs = [[(y, "stone", 0, i)]*2 for i, y in enumerate((0., height))]
+            for order in permutations(edges):
+                clear, _ = l.exposed_edges(order, buried, {k: {"pairs": pairs}})
+                chosen, conflicts, _, _ = l.resolve({k-1, k+1}, clear)
+                self.assertEqual(chosen, {k: 1} if height < 1 else {})
+                self.assertEqual(set(conflicts), {k} if height == 3 else set())
+
+    def test_coincident_no_link_transfer(self):
+        pairs = [[(y, "stone", 0, i)]*2 for i, y in enumerate((0., .02))]
+        edges = [((1, 0), (2, 0)), ((2, 1), (3, 0))]
+        for order in permutations(edges):
+            clear, aliases = l.exposed_edges(order, {}, {2: {"pairs": pairs}})
+            self.assertEqual((clear, aliases), ([edges[0]], {(2, 1): 0}))
+
+    def test_slope_step_and_vertical_tangent(self):
+        k = l.bank.index((0, 0))
+        tri = np.array([[[-1., 0., -1.], [1., .36, 0.], [-1., 0., 1.]],
+                        [[0., 0., -1.], [0., .3, 0.], [0., 0., 1.]]])
+        lo, hi = l.vertical_ranges(tri, np.array([k, k]))
+        np.testing.assert_allclose(lo, [.18, 0.])
+        np.testing.assert_allclose(hi, [.18, .3])
+        self.assertIsNotNone(l.support([("stone", 0., 1., 0., .36)], 0., .36))
+        self.assertIsNotNone(l.support([("stone", 0., .5, 0., 0.),
+                                         ("stone", .5, 1., .36, .36)], 0., .36))
+
+    def test_stale_and_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"floor.i16le"
+            path.write_bytes(b"old")
+            with self.assertRaises(ValueError):
+                l.checked(path, l.sha(b"new"))
+            with l.bank.directory(Path(tmp)) as fd, self.assertRaises(ValueError):
+                l.s.publish(fd, {})
+            self.assertEqual(path.read_bytes(), b"old")
+
+    def test_moving_grade_catches_chord_clear_head_contact(self):
+        k = l.bank.index((0, 0))
+        probes = [((k, 0), (k+1, 0))]
+        grades = np.zeros((1, 17))
+        tri = np.array([[[.5, 2.4, 0.], [.51, 2.4, 0.], [.5, 2.4, .01]]])
+        source = [("beam", 0, 0, tri)]
+        self.assertTrue(l.sweep(source, probes, grades, {}, "detail")[0])
+        grades[0, 8] = .25
+        self.assertFalse(l.sweep(source, probes, grades, {}, "detail")[0])
