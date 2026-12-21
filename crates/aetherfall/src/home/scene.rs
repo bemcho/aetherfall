@@ -215,18 +215,22 @@ pub(crate) fn spawn_table(
                     }
                 });
         }
-        commands.spawn((
-            ChildOf(labels),
-            PlaceLabel(place.place),
-            LiveLabel,
-            Fanned,
-            label_at(
-                map_point(place.centre_m, table.label_alt_m(place)),
-                theme,
-                text.line(&format!("places.{}", place.place.key())),
-                marks.tidewardens,
-            ),
-        ));
+        commands
+            .spawn((
+                ChildOf(labels),
+                PlaceLabel(place.place),
+                LiveLabel,
+                Fanned,
+                label_at(
+                    map_point(place.centre_m, table.label_alt_m(place)),
+                    theme,
+                    text.line(&format!("places.{}", place.place.key())),
+                    marks.tidewardens,
+                ),
+            ))
+            // A label lets the pointer through to the Table; a live place name takes the click.
+            .insert(Pickable::default())
+            .observe(super::input::select_the_place_of_the_chip);
     }
 
     spawn_plot_outlines(commands, geometry, table, &cube, materials);

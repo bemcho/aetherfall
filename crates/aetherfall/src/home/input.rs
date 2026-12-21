@@ -12,7 +12,11 @@ use af_home::{
 use bevy::{
     diagnostic::FrameCount,
     ecs::system::SystemParam,
-    picking::{hover::HoverMap, pointer::PointerId},
+    picking::{
+        events::PointerClick,
+        hover::HoverMap,
+        pointer::{PointerButton, PointerId},
+    },
     prelude::*,
     ui::UiScale,
     window::{PrimaryWindow, WindowEvent},
@@ -33,7 +37,7 @@ use super::{
     hud_alerts::SELECTION_WINDOW,
     layout::Place,
     pick::{HomeSelection, Solid, TableSolids, is_click},
-    scene::{DrawnCase, show_armed_plots, show_selected_halls},
+    scene::{DrawnCase, PlaceLabel, show_armed_plots, show_selected_halls},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
     watch::WatchView,
@@ -635,6 +639,26 @@ fn select_on_release(
     if !gesture.spent && *selection != HomeSelection::default() {
         commands.trigger(OpenInFull(SELECTION_WINDOW));
     }
+}
+
+/// A primary click on a live name chip selects its place, as a click on the building does. The
+/// chip is UI over the scene, so the world gesture under it never starts: where a chip lies over
+/// another building's roof, the chip's place is the one selected.
+pub(super) fn select_the_place_of_the_chip(
+    click: On<PointerClick>,
+    labels: Query<&PlaceLabel>,
+    replay: Option<Res<HomeReplay>>,
+    mut selection: ResMut<HomeSelection>,
+    mut commands: Commands,
+) {
+    if click.button != PointerButton::Primary || replay.is_some() {
+        return;
+    }
+    let Ok(label) = labels.get(click.entity) else {
+        return;
+    };
+    selection.select(Some(label.0));
+    commands.trigger(OpenInFull(SELECTION_WINDOW));
 }
 
 /// B arms the shelf tool. B is not a settings action: Home reads the key itself, as it reads
@@ -1538,6 +1562,91 @@ mod tests {
                 place: Some(Place::BenchHall(BenchId(0))),
             }
         );
+    }
+
+    fn chip_of(app: &mut App, place: Place) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &PlaceLabel)>()
+            .iter(world)
+            .find(|(_, label)| label.0 == place)
+            .map(|(entity, _)| entity)
+            .unwrap_or_else(|| panic!("no chip for {place:?}"))
+    }
+
+    /// A click on `chip` as picking delivers one: the chip under the pointer at press and release.
+    fn click_chip(app: &mut App, window: Entity, chip: Entity, button: PointerButton) {
+        let target = bevy::window::WindowRef::Entity(window)
+            .normalize(None)
+            .unwrap();
+        let location = bevy::picking::pointer::Location {
+            target: bevy::camera::NormalizedRenderTarget::Window(target),
+            position: Vec2::ZERO,
+        };
+        app.world_mut().trigger(PointerClick {
+            entity: chip,
+            pointer: bevy::picking::events::Pointer::new(PointerId::Mouse, location),
+            button,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        app.world_mut().flush();
+    }
+
+    #[test]
+    fn a_click_on_a_live_chip_selects_its_place() {
+        let scratch = Scratch::new("home-click-chip");
+        let (mut app, window) = viewed_live_home(&scratch);
+        for (place, benches) in [
+            (Place::Vault, vec![]),
+            (Place::BenchHall(BenchId(1)), vec![BenchId(1)]),
+        ] {
+            let chip = chip_of(&mut app, place);
+            assert_eq!(
+                app.world().get::<Pickable>(chip),
+                Some(&Pickable::default())
+            );
+            click_chip(&mut app, window, chip, PointerButton::Primary);
+            assert_eq!(
+                *selection(&app),
+                HomeSelection {
+                    benches,
+                    place: Some(place),
+                }
+            );
+        }
+        let chip = chip_of(&mut app, Place::Cradle);
+        click_chip(&mut app, window, chip, PointerButton::Secondary);
+        assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(1))));
+    }
+
+    #[test]
+    fn a_click_on_a_chip_over_another_roof_selects_the_chips_place() {
+        let scratch = Scratch::new("home-click-chip-over-roof");
+        let (mut app, window) = viewed_live_home(&scratch);
+        let hall = hall_screen_point(&mut app, 0);
+        let chip = chip_of(&mut app, Place::Plot(PlotId(0)));
+        // The chip lies over Bench 1's hall: picking finds the chip, not the roof behind it.
+        hover(&mut app, &[chip, window]);
+        left_drag(&mut app, window, hall, hall);
+        assert_eq!(
+            *selection(&app),
+            HomeSelection::default(),
+            "the roof takes no click"
+        );
+        click_chip(&mut app, window, chip, PointerButton::Primary);
+        assert_eq!(selection(&app).place, Some(Place::Plot(PlotId(0))));
+    }
+
+    #[test]
+    fn a_click_on_the_building_still_selects_it() {
+        let scratch = Scratch::new("home-click-building-with-chips");
+        let (mut app, window) = viewed_live_home(&scratch);
+        let hall = hall_screen_point(&mut app, 1);
+        hover(&mut app, &[window]);
+        left_drag(&mut app, window, hall, hall);
+        assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(1))));
     }
 
     #[test]
