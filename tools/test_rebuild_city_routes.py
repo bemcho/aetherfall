@@ -28,17 +28,21 @@ def pair(a, b):
 
 
 class World:
-    """A short east-running street on the real grid: root at x=0, then x=1, 2, 3."""
+    """A short east-running street on the real grid: root at x=0, then x=1, 2, 3 (shifted by
+    the origin)."""
 
-    def __init__(self):
-        self.root, self.a, self.b, self.c = (cell(x, 0) for x in range(4))
+    def __init__(self, origin=(0, 0)):
+        x0, z0 = origin
+        self.root, self.a, self.b, self.c = (cell(x0+x, z0) for x in range(4))
         self.floor = np.full(r.N, r.MISSING, np.int64)
         self.lateral = np.zeros(r.N, bool)
         self.support = set()
         self.stairs = set()
         self.covered = {}
-        self.old = {self.root: street(None, 0, 0, 1.0), self.a: street(self.root, 1, 0, 1.0),
-                    self.b: street(self.a, 2, 0, 1.0), self.c: street(self.b, 3, 0, 1.0)}
+        self.mismatches = {}
+        self.old = {self.root: street(None, x0, z0, 1.0),
+                    self.a: street(self.root, x0+1, z0, 1.0),
+                    self.b: street(self.a, x0+2, z0, 1.0), self.c: street(self.b, x0+3, z0, 1.0)}
         for k in self.old:
             self.floor[k] = 100
         self.support |= {pair(self.root, self.a), pair(self.a, self.b), pair(self.b, self.c)}
@@ -48,8 +52,10 @@ class World:
             self.floor[k] = cm
 
     def world(self):
-        return r.World(self.floor, self.lateral, self.support, self.stairs, self.covered,
-                       r.floored_cells(self.floor))
+        world = r.World(self.floor, self.lateral, self.support, self.stairs, self.covered,
+                        r.floored_cells(self.floor))
+        world.mismatches = self.mismatches
+        return world
 
     def rebuild(self, keep=frozenset(), needs=r.Needs()):
         return r.rebuild(self.old, self.world(), self.root, keep, needs)
@@ -146,6 +152,61 @@ class Rebuild(unittest.TestCase):
         kept = w.rebuild(keep={w.a})
         self.assertEqual((kept.retired, kept.failures[w.a]), ([], "no floor"))
 
+    def test_a_node_on_a_walkable_surface_above_heights_bin_is_never_moved_under_it(self):
+        w = World()
+        w.floored(w.b, cm=137)
+        for k in (w.root, w.a, w.c):
+            w.floored(k, cm=170)
+        w.old = {k: [row[0], row[1], 17000, row[3]] for k, row in w.old.items()}
+        deck = np.array([[[1.5, 1.7, -1], [3.5, 1.7, -1], [1.5, 1.7, 1]]], float)
+        survey = r.probe([("west-stairs/Travertine", 0, 0, deck)], {w.root, w.a, w.b, w.c},
+                         w.floor)
+        self.assertEqual(survey.covered, {}, "a surface 0.33 m above the floor is no cover")
+        self.assertEqual((sorted(survey.surfaces), survey.tops), ([w.b], {w.b: 170}))
+        w.floor, w.mismatches = r.floor_patch(w.floor, survey)
+        self.assertEqual(w.mismatches[w.b] | dict(surface_m=None), dict(
+            key=w.b, east=2, south=0, old_cm=137, new_cm=170, part="west-stairs",
+            material="Travertine", surface_m=None, heights_bin_m=1.37))
+        result = w.rebuild()
+        self.assertEqual(result.streets[w.b], w.old[w.b], "it stays on the walkable surface")
+        self.assertEqual((result.regraded, result.failures), (set(), {}))
+        self.assertEqual(result.kept, {w.a, w.b, w.c})
+        report = r.headroom_report(result, w.world())
+        self.assertEqual((report["failed_cells"], report["floor_mismatch_link_ends"]), ([], [w.b]))
+
+    def test_overhead_cover_is_measured_from_the_walkable_surface(self):
+        w = World()
+        w.floored(w.b, cm=70)
+        deck = np.array([[[1.5, 1.0, -1], [3.5, 1.0, -1], [1.5, 1.0, 1]]], float)
+        survey = r.probe([("deck/Paving", 0, 0, deck), ("roof/Slate", 0, 0, deck + [0, 2.1, 0])],
+                         {w.a, w.b}, w.floor)
+        self.assertEqual(survey.tops, {w.b: 100})
+        self.assertEqual([h[2] for h in survey.covered[w.b]], ["roof/Slate"],
+                         "2.40 m above heights.bin but 2.10 m above the deck")
+        w.floor, w.mismatches = r.floor_patch(w.floor, survey)
+        w.covered = survey.covered
+        result = w.rebuild()
+        rows = r.headroom_report(result, w.world())["covers"][str(w.b)]
+        self.assertEqual([(c["part"], c["material"], c["low_above_floor_m"]) for c in rows],
+                         [("roof", "Slate", 2.1)])
+
+    def test_a_node_is_never_lowered_into_a_sunken_pit(self):
+        w = World()
+        pit = cell(4, 0)
+        w.old[pit] = street(w.c, 4, 0, 1.2)
+        w.floored(pit, cm=-50)
+        w.support.add(pair(w.c, pit))
+        result = w.rebuild(needs=r.Needs(bindings=[pit]))
+        self.assertEqual(result.streets[pit], w.old[pit], "the pit row keeps its legacy height")
+        self.assertNotIn(pit, result.regraded | result.region)
+        self.assertEqual(result.failures[pit], "off floor")
+        self.assertEqual(result.ramps, [], "a garden pit is not a missing join")
+        self.assertIn(pit, result.failing)
+        self.assertEqual(r.regrade_report(result, w.world())["violations"], [])
+        result.regraded.add(pit)
+        result.streets[pit][2] = -5000
+        self.assertEqual(r.regrade_report(result, w.world())["violations"], [pit])
+
 
 class Ramps(unittest.TestCase):
     def steep(self):
@@ -165,6 +226,7 @@ class Ramps(unittest.TestCase):
         self.assertFalse(site["built"])
         self.assertEqual(site["rule"], r.RAMP_RULE)
         self.assertEqual(result.failures[w.b], "rise")
+        self.assertNotIn(w.c, result.failures, "c passes")
         off_path = w.rebuild(needs=r.Needs(bindings=[w.a]))
         self.assertEqual(off_path.ramps, [], "no binding chain or approach needs b")
         self.assertEqual(off_path.off_path_joins, [[w.b, w.a]])
@@ -174,6 +236,18 @@ class Ramps(unittest.TestCase):
         stair = w.rebuild(needs=r.Needs(bindings=[w.c]))
         self.assertEqual(stair.streets[w.b][2], 200*100, "a stair keeps its measured tread")
         self.assertEqual((stair.ramps, stair.stair_joins), ([], [[w.b, w.a]]))
+        self.assertEqual(stair.failures[w.b], "rise")
+
+    def test_a_ramp_an_owner_decision_withdrew_is_recorded_and_never_published(self):
+        w = self.steep()
+        record = dict(decision="RC-17", reason="a garden pit is not a missing join")
+        with patch.object(r, "WITHDRAWN_RAMPS", {(w.b, w.a): record}):
+            result = w.rebuild(needs=r.Needs(bindings=[w.c]))
+            rows = r.withdrawn_report(result, w.world(), r.Needs(bindings=[w.c]))
+        self.assertEqual((result.ramps, result.withdrawn), ([], [[w.b, w.a]]))
+        self.assertEqual(r.ramp_files(result.ramps, w.world()), {})
+        self.assertEqual(rows, [dict(record, link=[w.b, w.a], supported=True, failure="rise",
+                                     found_by_rule_this_run=True, bindings_waiting=[w.c])])
 
     def test_a_ramp_site_gets_a_private_glb_and_a_height_patch_in_city_coordinates(self):
         w = self.steep()
@@ -209,6 +283,13 @@ class Ramps(unittest.TestCase):
         self.assertIn("E3 S0", entry["fix"])
         self.assertEqual(result.streets[w.c], w.old[w.c], "no height is invented")
         self.assertEqual(result.ramps, [])
+
+
+def reissued(files, report):
+    """The published files with a different report and a checksum list that matches it."""
+    files = dict(files, **{"report.json": r.bank.dump(report)})
+    files[r.SUMS] = r.s.checksums_named(files, sorted(k for k in files if k != r.SUMS))
+    return files
 
 
 def release_folder(tmp, name, files):
@@ -301,7 +382,7 @@ class Checks(unittest.TestCase):
         low = np.array([[[1.5, 2.5, -1], [3.5, 2.5, -1], [1.5, 2.5, 1]]], float)
         high = low + [0, 2, 0]
         cells = {w.a, w.b}
-        covered = r.headroom([("arch", 0, 0, low), ("roof", 0, 0, high)], cells, w.floor)
+        covered = r.probe([("arch", 0, 0, low), ("roof", 0, 0, high)], cells, w.floor).covered
         self.assertEqual(sorted(covered), [w.b])
         self.assertEqual([c[2] for c in covered[w.b]], ["arch"])
         w.covered = covered
@@ -337,13 +418,31 @@ class Checks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"input.json"
             path.write_bytes(b"{}\n")
-            self.assertEqual(r.pinned(path, r.bank.sha(b"{}\n")), b"{}\n")
+            self.assertEqual(r.bank.checked(path, r.bank.sha(b"{}\n")), b"{}\n")
             with self.assertRaisesRegex(ValueError, "stale hash"):
-                r.pinned(path, "0"*64)
+                r.bank.checked(path, "0"*64)
             (Path(tmp)/"SHA256SUMS").write_bytes(f"{'0'*64}  input.json\n".encode())
             listing = r.bank.sha((Path(tmp)/"SHA256SUMS").read_bytes())
             with self.assertRaisesRegex(ValueError, "stale hash"):
                 r.listed(Path(tmp), listing, "input.json")
+
+    def test_readback_re_derives_the_changed_rows_and_refuses_wrong_report_sets(self):
+        w = World(origin=r.bank.position(r.s.ROOT))
+        w.old[w.c] = street(w.b, r.bank.position(w.c)[0], r.bank.position(w.c)[1], 1.5)
+        inputs = r.Inputs(w.old, r.Needs(), w.world(), {}, [], dict(placement="p", floor="f"))
+        files, _ = r.build(inputs)
+        r.readback(files, inputs)
+        report = json.loads(files["report.json"])
+        self.assertEqual((report["rebuilt"], report["added"], report["retired"]), ([w.c], [], []))
+        self.assertEqual(report["kept"]["links"], 2)
+        for name, wrong in (("rebuilt", [w.a, w.c]), ("retired", [w.b]), ("added", [w.b])):
+            with self.subTest(name):
+                forged = dict(report, **{name: wrong})
+                with self.assertRaisesRegex(ValueError, f"report {name} differs"):
+                    r.readback(reissued(files, forged), inputs)
+        forged = dict(report, kept=dict(report["kept"], links=3))
+        with self.assertRaisesRegex(ValueError, "kept proof"):
+            r.readback(reissued(files, forged), inputs)
 
 
 class RenderSite(unittest.TestCase):
@@ -403,12 +502,14 @@ class RenderSite(unittest.TestCase):
 
 
 PRIVATE = os.environ.get("RC11_PRIVATE_WITNESS")
-HEADLINE = dict(approaches=5, approaches_passed=5, edges=9424, edges_passed=9224,
+HEADLINE = dict(approaches=5, approaches_passed=5, edges=9424, edges_passed=9235,
                 bindings=72, bindings_landed=45, walks=42, walks_passed=24,
-                walks_checked="endpoints and chains", headroom_failures=23, ramps=1,
-                off_path_joins=0, stair_joins=0, links_kept=7171, links_rebuilt=575,
-                links_retired=70, links_failing_unchanged=191, nodes_added=1487, rejoins=171,
-                geometry_fixes=120)
+                walks_checked="endpoints and chains", headroom_failures=0, ramps=0,
+                off_path_joins=0, stair_joins=0, links_kept=7192, links_rebuilt=556,
+                links_retired=70, links_failing_unchanged=189, nodes_added=1487, rejoins=170,
+                nodes_regraded=489, regrade_violations=0, floor_mismatches=925,
+                floor_mismatch_link_ends=27, withdrawn_ramps=1, geometry_fixes=105)
+PIT = [642728+i for i in range(7)]  # Row S272 E16-E22, the RC-17 garden pit.
 
 
 @unittest.skipUnless(PRIVATE, "set RC11_PRIVATE_WITNESS=crowns:city:continuity:output "
@@ -424,18 +525,37 @@ class PrivateWitness(unittest.TestCase):
         self.assertEqual({k: summary[k] for k in HEADLINE}, HEADLINE)
         self.assertEqual(report["edges"]["legacy"] + report["edges"]["retired"], 8007)
         self.assertEqual(report["kept"]["sha256_before"], report["kept"]["sha256_after"])
-        self.assertEqual([site["link"] for site in report["ramps"]], [[642735, 642734]])
+        self.assertEqual(report["kept"]["links"], 7192+189)
+        headroom = report["headroom"]
+        self.assertEqual((headroom["cells"], headroom["floorless_ends"], headroom["probed"]),
+                         (9318, 107, 225806))
+        self.assertEqual((headroom["covered_cells"], headroom["floor_mismatch_cells"],
+                          len(headroom["floor_mismatch_link_ends"])), (64, 925, 27))
+        self.assertTrue({146071, 146072, 150011, 150012} <= set(
+            headroom["floor_mismatch_link_ends"]), "the four nodes stand on the Travertine")
+        self.assertEqual(report["ramps"], [])
+        withdrawn = report["withdrawn_ramps"]
+        self.assertEqual([(w["link"], w["supported"], w["bindings_waiting"]) for w in withdrawn],
+                         [([642735, 642734], False, [602460, 665495])])
         self.assertEqual(report["bindings"]["distinct"], 52)
+        causes = [c["cause"] for c in r.decode(files["geometry-fixes.json"])["cells"]]
+        self.assertEqual([causes.count(k) for k in ("no floor", "no support", "headroom")],
+                         [67, 38, 0])
         fixes = {c["key"] for c in r.decode(files["geometry-fixes.json"])["cells"]}
         self.assertTrue({642724, 644664} <= fixes, "round 1's inside spots still need geometry")
         tree = r.decode(files["street-tree.json"])
+        self.assertEqual([tree["streets"][str(k)] for k in PIT], [inputs.old[k] for k in PIT],
+                         "the garden pit keeps its legacy rows")
+        patch_file = r.decode(files["floor-patch.json"])
+        self.assertTrue(patch_file["private"] and not patch_file["activation_enabled"])
+        self.assertEqual(len(patch_file["cells"]), 925)
         r.cardinal_tree({int(k): row for k, row in tree["streets"].items()})
         self.assertEqual(r.decode(files["release.json"])["inputs"]["city_sums"],
                          r.bank.sha((city/r.SUMS).read_bytes()))
         listing = r.bank.inventory(output, r.bank.sha(files[r.SUMS]))
         self.assertEqual(sorted(listing), sorted(k for k in files if k != r.SUMS))
         for name, digest in listing.items():
-            self.assertEqual(r.pinned(output/name, digest), files[name])
+            self.assertEqual(r.bank.checked(output/name, digest), files[name])
 
 
 if __name__ == "__main__":
