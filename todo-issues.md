@@ -1,20 +1,5 @@
 # Open issues
 
-## Vigil ring check accepts a ground ring with gaps
-
-Found on 2026-12-17 in the review of `2e04eb0` (BT-07).
-`tools/check_vigil_ring.py` (`missing_deck_sectors`) tests the ground ring of
-the three near views in 16 directions. It excuses the four at the top because
-the capsule can cover them, and one sample is enough for each of the others. A
-ring without its whole top quarter passes, and so does one with a quarter of
-each direction left (64 samples at 200 m). Half rings, wrong widths and
-flattened bright rings are refused. In `tools/test_vigil_ring.py` the cases for
-too few samples, wrong colour, the hole and unrelated pixels use an incomplete
-ring and match only `deck ring must`, so they could pass for a missing
-direction instead. Fix: ask for a share of each direction's visible stroke that
-fits the ring's size in pixels, excuse only what the capsule covers at the
-outer radius too, and let each negative case name its own reason.
-
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
@@ -45,21 +30,6 @@ this checker for acceptance.
 - **Found:** M2 Task 15 visual review, 2026-12-12.
 - **Suggested fix:** The spec fixes the lean at 3 degrees. Add a marker if the
   owner chooses one.
-
-## Home question walk can mistake a missed Library close for a reopen failure
-
-On 2026-12-16, R114 integration verification at `da2412f` failed only
-group 21 in receipt `d0e8f7ef9cf54fae8e5b0539979da89c`. After following
-the source link, `tools/walk_home_question.sh` clicks Close, waits half
-a second and clicks the Library marker without checking for dismissal.
-The retained `home-question-reload-library-closed.png` still shows the
-Library covering the marker. The walk then times out waiting for another
-open event. Group 21 passed in receipts `4a37818d` and `e5dff02c`.
-
-Check focus and pointer readiness after following the link. Require bounded
-evidence of dismissal before the marker click and report the failed step
-with its capture. Keep the reopen assertion. Cover a delayed close and a
-persistent failure with offline tests before running the queued walk.
 
 ## Rock City sky-off shot can miss the Table floor and lamps
 
@@ -98,15 +68,6 @@ persistent failure with offline tests before running the queued walk.
   `crates/aetherfall/src/hud.rs:1018`. They are plain text with nothing behind it.
 - **Suggested fix:** Give the name a dark outline, or put a chip behind it.
   Low priority. Owner lane: agent4.
-
-## Quit can open Settings instead on slow frames
-
-Found 2026-12-18 in review 7 of task/splash-screen. During the 2026-12-20
-city-retire-legacy-effects repair, both Rock City walks now leave 0.5 s
-between menu inputs. In `tools/walk_dialog_motion.sh`, `open_quit` still
-sends Up and Return without a settling interval. A slow frame can process
-both together and activate the wrong choice. Space successive menu inputs
-by at least 0.5 s and check the confirmation sequence too.
 
 ## Verify the wide waterfall samples against current Rock City renders
 

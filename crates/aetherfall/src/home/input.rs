@@ -162,6 +162,7 @@ pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondit
                 .after(follow_left_button)
                 .before(open_tender_card_on_click),
             walk_city.after(select_on_release),
+            inspect_city_buildings.after(walk_city),
         )
             .in_set(HomeSystems::Input)
             .run_if(city_shows)
@@ -317,6 +318,75 @@ fn walk_city(
         return;
     };
     flights.write(CityFlight { key, target });
+}
+
+// Live agent walk only. Look from the gap between the works, then along
+// the streets. The western approaches avoid the Weigh House and outer dome.
+// land_looks sets ground height and report_city_arrival checks the actual view.
+fn inspect_city_buildings(
+    keys: Res<ButtonInput<KeyCode>>,
+    world: Res<WorldInput>,
+    mut cameras: Query<&mut gt_camera::OrbitCamera, With<HomeScene>>,
+    mut looks: MessageWriter<LookAt>,
+    mut flights: MessageWriter<CityFlight>,
+) {
+    if !world.keys {
+        return;
+    }
+    let stops = [
+        (KeyCode::Comma, "south-works", [298., 39.], [180., 35.]),
+        (
+            KeyCode::Period,
+            "site-21-north-rotunda",
+            [80., -306.],
+            [-20., 32.],
+        ),
+        (KeyCode::Slash, "north-works", [292., -5.], [0., 35.]),
+        (
+            KeyCode::Semicolon,
+            "site-18-east-exchange",
+            [368., 31.],
+            [0., 50.],
+        ),
+        (
+            KeyCode::Quote,
+            "garden-04-south-loggia",
+            [-90., 314.],
+            [0., 35.],
+        ),
+        (
+            KeyCode::Backslash,
+            "rc-26-west-terrace-corner",
+            [-92., -173.],
+            [-90., 60.],
+        ),
+        (
+            KeyCode::Backquote,
+            "rc-80-west-edge-lodge",
+            [-431., -172.],
+            [-90., 30.],
+        ),
+    ];
+    let Some((_, id, [x_m, y_m], [yaw, pitch])) =
+        stops.into_iter().find(|s| keys.just_pressed(s.0))
+    else {
+        return;
+    };
+    let Ok(mut camera) = cameras.single_mut() else {
+        return;
+    };
+    camera.0.yaw = f32::to_radians(yaw);
+    camera.0.pitch = f32::to_radians(pitch);
+    let target = LookAt {
+        x_m,
+        y_m,
+        distance_m: 40.0,
+    };
+    looks.write(target);
+    flights.write(CityFlight {
+        key: format!("building id={id} tier=detail yaw={yaw} pitch={pitch}"),
+        target,
+    });
 }
 
 /// Enter presses the start card's Begin, the default button of the topmost card (HA 3.26 Keys).

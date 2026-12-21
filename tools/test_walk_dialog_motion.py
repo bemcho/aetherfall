@@ -17,9 +17,27 @@ OPEN_QUIT = [
     "key:Escape:0.2",
     "sleep:1",
     "key:Up:0.2",
+    "sleep:0.5",
     "key:Return:0.2",
     "sleep:2",
 ]
+
+MIN_MENU_INPUT_GAP = 0.5
+
+
+def shortest_gap_between_menu_inputs(steps):
+    """Return the least sleep time between two successive key or click steps."""
+    gaps = []
+    slept = None
+    for step in steps:
+        if step.startswith(("key:", "click:")):
+            if slept is not None:
+                gaps.append(slept)
+            slept = 0.0
+        elif step.startswith("sleep:") and slept is not None:
+            slept += float(step[len("sleep:"):])
+    return min(gaps)
+
 
 BINARY = r'''#!/usr/bin/env python3
 import json
@@ -229,12 +247,18 @@ class DialogMotionWalkTests(unittest.TestCase):
             "click:1",
             EXIT_WAIT,
         ])
+        for steps in (keyboard_steps, pointer_steps):
+            self.assertGreaterEqual(shortest_gap_between_menu_inputs(steps), MIN_MENU_INPUT_GAP)
         for out in (keyboard, pointer):
             self.assertIn(str(out), result.stdout)
             self.assertEqual(len(list(out.glob("*.png"))), 2)
             self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary), "--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"])
             self.assertFalse((out / "launch-dialog-motion").exists())
         self.assertEqual(self.owner_settings.read_text(), "display.reduce_motion = on\n")
+
+    def test_gap_check_rejects_menu_inputs_sent_together(self):
+        self.assertLess(shortest_gap_between_menu_inputs(["key:Up:0.2", "key:Return:0.2"]), MIN_MENU_INPUT_GAP)
+        self.assertLess(shortest_gap_between_menu_inputs(["key:Up:0.2", "sleep:0.2", "click:1"]), MIN_MENU_INPUT_GAP)
 
     def test_non_bc_fallback_runs_both_quit_routes(self):
         result = self.walk(MOTION_FAULT="no-bc")

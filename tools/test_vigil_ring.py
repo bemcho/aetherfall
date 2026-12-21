@@ -1,12 +1,13 @@
 """Offline regressions for the Vigil screenshot proof."""
 
+from math import atan2, hypot, sqrt, tau
 import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from check_vigil_ring import blank_world, check_deck, check_rings
+from check_vigil_ring import blank_world, check_deck, check_rings, label_box
 
 
 BACKGROUND = (136, 143, 169)
@@ -44,6 +45,32 @@ def frame(pixels):
     return rgb
 
 
+# Exact 10x7 RGB crops at (340, 199) in the 110 m, 720x400 1x captures.
+# Include the complete final glyph so its rendered box can be found independently.
+ARC_BEFORE = """
+dad7ce 777a8b dad7d0 cdcbc8 8a90a9 8b92aa 8c92ab 8b91ab 8c93ac 8d93ab
+767883 7d8295 dedbd3 c6c5c4 8b90aa 8a90a9 8b91a9 8b91aa 8d93ad 8c91aa
+666b7f 8c8f9f e5e1d7 b8b9be 8b91a9 8c92ab 8c92ac 8d93ab 8c92aa 8b92ab
+848899 c4c3c3 e1ddd5 979bae 8a90a8 8c92aa 8c92aa 8c92ab 8c91aa 8a90a9
+dddad3 d3d1cd aaadb7 8c91a9 8b91aa 8b91aa 8c92aa 8c91aa 8c91ab 8b91a9
+8b90a9 8c92aa 8b92ab 8c92ab 8d93ad 8c93ac 8d94ad 8d93ac 8b92ab 8c91aa
+8e94ae 8f95ae 8d94ad 8c93ab 8e94ae 8d94ac 8d94ad 8d94ad 8c93ac 8d93ac
+"""
+ARC_SELECTED = """
+717177 cdcbc5 c8c6c5 d2d0cc c1c0c3 b7c5bd d7ddcf c4d5c3 7cbe9d 85aba4
+787a83 cecbc7 b2b3b9 b2b3ba cccac9 acbfb7 b6d0bb cfdaca 7cbf9d 85a9a4
+7d808a cfcdc9 b4b5bb a9acb7 d0cecc b2bbbb a8cbb3 ccd9c8 7cbf9d 80b4a1
+878a97 d0cecb b5b6bc a9abb7 d0cecc b2bbbb a8cbb3 cdd9c8 7cbe9d 80b5a0
+9093a3 d2cfcc b6b7bd aaacb7 d0cecc b3b4bd a8cbb3 cdd9c8 7dbe9d 7cbf9d
+9699a9 d2d0cd b7b8bf abadb9 d1cfcd b4b5be aac5b5 cdd9c8 7cbf9d 7dbe9d
+989cad d3d1ce b7b9c0 abadb9 d1cfcd b4b6be aeb9ba cdd9c8 7cbf9d 7cbe9d
+"""
+
+
+def arc_pixels(crop):
+    return {(i % 10 - 20, i // 10 - 1): bytes.fromhex(rgb) for i, rgb in enumerate(crop.split())}
+
+
 def annulus(radius_x, radius_y, inner_fraction=0.45):
     return {
         (x, y): MINT
@@ -51,6 +78,19 @@ def annulus(radius_x, radius_y, inner_fraction=0.45):
         for x in range(-radius_x, radius_x)
         if inner_fraction <= ((x + 0.5) / radius_x) ** 2 + ((y + 0.5) / radius_y) ** 2 <= 1
     }
+
+
+def projected_stroke(radius):
+    # Synthetic 60-degree deck projection, indexed by direction and radius.
+    stroke = {}
+    for y in range(-32, 32):
+        for x in range(-32, 32):
+            dx, dy = x + 0.5, (y + 0.5) * 2 / sqrt(3)
+            distance = hypot(dx, dy)
+            if radius * 2.4 / 3.3 <= distance <= radius:
+                sector = int(atan2(dy, dx) % tau * 16 / tau)
+                stroke[x, y] = sector, distance
+    return stroke
 
 
 class VigilReadinessTests(unittest.TestCase):
@@ -66,8 +106,9 @@ class VigilReadinessTests(unittest.TestCase):
                "-draw", "rectangle 450,10 830,40 rectangle 270,360 370,370 rectangle 610,399 670,410"]
         world = hud + ["-fill", "#426b99", "-draw", "rectangle 200,290 1080,670",
                        "-fill", "#888fa9", "-draw", "rectangle 590,315 690,405"]
-        ring = world + ["-fill", "none", "-stroke", "#8af5c2", "-strokewidth", "2",
-                        "-draw", "ellipse 640,360 13,11 0,360"]
+        # At 200 m the projected radii are 10.4 and 14.3 px along the major axis.
+        ring = world + ["-fill", "none", "-stroke", "#8af5c2", "-strokewidth", "3.9",
+                        "-draw", "ellipse 639.5,359.5 12.4,10.7 0,360"]
         for name, args in (("blank", hud), ("world", world), ("ring", ring)):
             subprocess.run([*args, self.root / f"{name}.png"], check=True)
 
@@ -148,6 +189,76 @@ class VigilRingTests(unittest.TestCase):
     def check_far(self, compact, scale=1, zoom=1500):
         return check_rings(frame({}), frame({}), frame(compact), 720, 400, scale, zoom)
 
+    def check_label_arc(self, patch):
+        ring = {(x, y + 1): MINT for x, y in annulus(14, 12)}
+        shot = frame(ring | patch)
+        return check_rings(frame(arc_pixels(ARC_BEFORE)), shot, shot, 720, 400, 1, 110)
+
+    def test_shifted_label_is_excluded_without_adding_mint(self):
+        result = self.check_label_arc(arc_pixels(ARC_SELECTED))
+        self.assertIn("0 recovered", result)
+
+    def test_rendered_label_box_tracks_movement_and_scale(self):
+        for scale in (1, 2):
+            for dx, dy in ((0, 0), (-1, 2), (2, -1)):
+                patch = {((x + dx) * scale + u, (y + dy) * scale + v): rgb
+                         for (x, y), rgb in arc_pixels(ARC_SELECTED).items()
+                         for u in range(scale) for v in range(scale)}
+                expected = {(48 + x, 48 + y)
+                            for x in range((-19 + dx) * scale, (-12 + dx) * scale)
+                            for y in range((-1 + dy) * scale, (6 + dy) * scale)}
+                self.assertEqual(label_box(frame(patch), scale), expected)
+
+    def test_label_stems_survive_fractional_pixel_blending(self):
+        source = arc_pixels(ARC_SELECTED)
+        for shift in (0.25, 0.5, 0.75):
+            patch = {}
+            for (x, y), rgb in source.items():
+                neighbour = source.get((x - 1, y), BACKGROUND)
+                patch[x, y] = tuple(round(a * (1 - shift) + b * shift)
+                                    for a, b in zip(rgb, neighbour))
+            with self.subTest(shift=shift):
+                box = label_box(frame(patch), 1)
+                self.assertIn((48 - 13, 48 + 2), box)
+                self.assertNotIn((48 - 11, 48 + 2), box)
+
+    def test_label_cannot_replace_a_gap_in_the_visible_stroke(self):
+        patch = arc_pixels(ARC_SELECTED)
+        for y in range(4):
+            patch[-12, y] = arc_pixels(ARC_BEFORE)[-12, y]
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
+            self.check_label_arc(patch)
+
+    def test_blended_colour_without_neighbouring_text_is_not_masked(self):
+        patch = arc_pixels(ARC_SELECTED)
+        for y in range(5):
+            patch[-13, y] = arc_pixels(ARC_BEFORE)[-13, y]
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
+            self.check_label_arc(patch)
+
+    def test_gap_in_retained_arc_fails_sector_seven(self):
+        patch = arc_pixels(ARC_SELECTED)
+        for point, rgb in arc_pixels(ARC_BEFORE).items():
+            if point[0] in (-14, -13):
+                patch[point] = rgb
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[7\]"):
+            self.check_label_arc(patch)
+
+    def test_wrong_colour_and_neutral_shadow_cannot_complete_label_arc(self):
+        for ink in ((168, 203, 169), (168, 230, 179), (150, 185, 161), (80, 80, 80)):
+            with self.subTest(ink=ink), self.assertRaisesRegex(
+                ValueError, r"0 recovered.*visible sectors, missing \[7\]"
+            ):
+                patch = arc_pixels(ARC_SELECTED)
+                for y in range(4):
+                    patch[-12, y] = ink
+                self.check_label_arc(patch)
+
+    def test_blended_mint_cannot_establish_deck_width(self):
+        edges = {point: (168, 203, 179) for point in FULL_DECK if point[0] in (-4, 3)}
+        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*0 recovered.*deck ring width must"):
+            self.check_old_deck(deck=FULL_DECK | edges)
+
     def test_pale_label_in_unselected_frame_does_not_hide_deck_samples(self):
         for before, recovered in (({}, 0), (LABEL, 4)):
             with self.subTest(recovered=recovered):
@@ -157,33 +268,42 @@ class VigilRingTests(unittest.TestCase):
 
     def test_wrong_colour_or_obscured_deck_still_fails_coverage(self):
         for ink in ((178, 181, 178), (115, 180, 119)):
-            with self.subTest(ink=ink), self.assertRaisesRegex(ValueError, "deck ring must"):
-                self.check_old_deck(before=LABEL, deck=DECK | dict.fromkeys(LABEL, ink))
+            with self.subTest(ink=ink), self.assertRaisesRegex(
+                ValueError, "0 mint samples, 0 recovered.*at least 8 mint samples"
+            ):
+                self.check_old_deck(before=LABEL, deck=dict.fromkeys(FULL_DECK, ink))
+
+    def test_wrong_colour_over_pale_labels_cannot_recover_missing_sectors(self):
+        for ink in ((178, 181, 178), (115, 180, 119)):
+            with self.subTest(ink=ink), self.assertRaisesRegex(
+                ValueError, "14 mint samples, 0 recovered.*visible sectors"
+            ):
+                self.check_old_deck(before=LABEL, deck=FULL_DECK | dict.fromkeys(LABEL, ink))
 
     def test_missing_deck_still_fails(self):
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
             self.check_old_deck(before=LABEL, deck={})
 
     def test_seven_samples_cannot_pass_even_with_right_span(self):
         scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "7 mint samples.*at least 8 mint samples"):
             self.check_old_deck(before=LABEL, deck=scant)
 
     def test_green_gain_outside_annulus_cannot_replace_the_deck_ring(self):
         unrelated = dict.fromkeys([(x, 18) for x in range(-4, 4)], MINT)
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
             self.check_old_deck(deck=unrelated)
 
     def test_green_gain_in_annulus_hole_cannot_supply_coverage(self):
         scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
         unrelated = dict.fromkeys([(-1, -1), (0, -1)], MINT)
-        with self.assertRaisesRegex(ValueError, "deck ring must"):
+        with self.assertRaisesRegex(ValueError, "7 mint samples.*at least 8 mint samples"):
             self.check_old_deck(deck=scant | unrelated)
 
     def test_green_gain_outside_annulus_cannot_supply_width(self):
         narrow = {pixel: rgb for pixel, rgb in annulus(4, 3).items() if -2 <= pixel[0] <= 1}
         unrelated = {(-4, 18): MINT, (3, 18): MINT}
-        with self.assertRaisesRegex(ValueError, "deck ring 4 px .*deck ring must"):
+        with self.assertRaisesRegex(ValueError, "deck ring 4 px .*deck ring width must"):
             self.check_old_deck(deck=narrow | unrelated)
 
     def test_visible_deck_passes_without_counting_unrelated_mint(self):
@@ -197,18 +317,73 @@ class VigilRingTests(unittest.TestCase):
         for pixels in ([(-1, -1), (0, -1)], [(x, 18) for x in range(-4, 4)]):
             before = dict.fromkeys(pixels, (216, 214, 210))
             unrelated = dict.fromkeys(pixels, DECK[(1, -3)])
-            with self.subTest(pixels=pixels), self.assertRaisesRegex(ValueError, "deck ring must"):
+            with self.subTest(pixels=pixels), self.assertRaisesRegex(
+                ValueError, "7 mint samples, 0 recovered.*at least 8 mint samples"
+            ):
                 self.check_old_deck(before=before, deck=scant | unrelated)
 
     def test_pale_label_samples_cannot_establish_deck_width(self):
-        edges = {pixel: (216, 214, 210) for pixel in DECK if pixel[0] in (-4, 3)}
-        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*deck ring must"):
-            self.check_old_deck(before=edges, deck=DECK)
+        edges = {pixel: (216, 214, 210) for pixel in FULL_DECK if pixel[0] in (-4, 3)}
+        with self.assertRaisesRegex(ValueError, "deck ring 5 px .*deck ring width must"):
+            self.check_old_deck(before=edges, deck=FULL_DECK)
 
     def test_incorrect_deck_width_still_fails_with_enough_samples(self):
-        for deck in (annulus(2, 2), DECK | {(-7, -1): MINT, (6, -1): MINT}):
-            with self.subTest(samples=len(deck)), self.assertRaisesRegex(ValueError, "deck ring must"):
-                self.check_old_deck(deck=deck)
+        with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
+            self.check_old_deck(deck=annulus(2, 2))
+        with self.assertRaisesRegex(ValueError, "full green-gain span 14 px.*exceeds projected width"):
+            self.check_old_deck(deck=FULL_DECK | {(-7, -1): MINT, (6, -1): MINT})
+
+    def test_fragmented_and_isolated_samples_fail_at_both_scales(self):
+        for scale in (1, 2):
+            radius = 14.35 * scale
+            stroke = projected_stroke(radius)
+            for fraction in (0, 0.25):
+                sparse = {}
+                for sector in range(16):
+                    points = [pt for pt in stroke if stroke[pt][0] == sector]
+                    points.sort(key=lambda pt: abs(pt[0] + 0.5), reverse=True)
+                    sparse.update(dict.fromkeys(points[:max(1, round(len(points) * fraction))], MINT))
+                with self.subTest(scale=scale, fraction=fraction), self.assertRaisesRegex(
+                    ValueError, "visible sectors, missing .*0, 1, 2"
+                ):
+                    check_deck(frame({}), frame(sparse), 2 * radius, pixels_per_m=4.35 * scale)
+
+    def test_thin_arc_fails_on_thick_ring_even_with_full_width(self):
+        stroke = projected_stroke(28.7)
+        thin = {pt: MINT for pt, (sector, r) in stroke.items() if sector != 2 or r > 27}
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[2\]"):
+            check_deck(frame({}), frame(thin), 57.4)
+
+    def test_antialiased_edges_can_fade_at_both_scales(self):
+        for radius in (14.35, 28.7):
+            deck = {pt: MINT if radius * 2.4 / 3.3 + 0.5 < r < radius - 0.5 else (137, 154, 172)
+                    for pt, (_, r) in projected_stroke(radius).items()}
+            with self.subTest(radius=radius):
+                check_deck(frame({}), frame(deck), 2 * radius)
+
+    def test_capsule_only_excuses_covered_parts_of_inner_and_outer_edges(self):
+        stroke = projected_stroke(28.7)
+        for ppm, sector in ((8.7, 10), (7, 11)):
+            # At 7 px/m only a sliver at the outer edge of sector 11 is visible.
+            # At 8.7 px/m the capsule clips both edges of sector 10.
+            covered = set()
+            for x, y in stroke:
+                dy = max(0, -y - 0.5 - 2.225 * ppm)
+                if y < 0 and hypot(x + 0.5, dy) <= 1.5 * ppm:
+                    covered.add((x, y))
+            visible = dict.fromkeys(stroke.keys() - covered, MINT)
+            with self.subTest(ppm=ppm):
+                check_deck(frame({}), frame(visible), 57.4, pixels_per_m=ppm)
+                # Even mint under the capsule cannot replace the exposed outer arc.
+                gap = {pt: MINT for pt, (i, r) in stroke.items()
+                       if pt in covered or i != sector or r < 24.7}
+                with self.assertRaisesRegex(ValueError, rf"visible sectors, missing \[{sector}\]"):
+                    check_deck(frame({}), frame(gap), 57.4, pixels_per_m=ppm)
+
+    def test_missing_top_quarter_fails_at_200_m(self):
+        deck = {pt: MINT for pt, (i, _) in projected_stroke(14.35).items() if not 10 <= i <= 13}
+        with self.assertRaisesRegex(ValueError, r"visible sectors, missing \[10, 13\]"):
+            check_rings(frame({}), frame(deck), frame(deck), 1280, 720, 1, 200)
 
     def test_missing_compact_marker_fails(self):
         with self.assertRaisesRegex(ValueError, "compact marker 0 px .*independent display size"):
@@ -219,7 +394,7 @@ class VigilRingTests(unittest.TestCase):
         for compact in (scant, annulus(4, 4), annulus(12, 12)):
             with (
                 self.subTest(samples=len(compact)),
-                self.assertRaisesRegex(ValueError, "compact marker must"),
+                self.assertRaisesRegex(ValueError, "independent display size"),
             ):
                 self.check_far(compact=compact)
 
@@ -269,8 +444,8 @@ class VigilRingTests(unittest.TestCase):
         for zoom in (300, 1500):
             with self.subTest(zoom=zoom):
                 self.assertIn("compact marker 16 px", self.check_far(ring, zoom=zoom))
-                for bad in ({}, half):
-                    with self.assertRaisesRegex(ValueError, "compact marker must"):
+                for bad, reason in (({}, "independent display size"), (half, "centre on the selected squad")):
+                    with self.assertRaisesRegex(ValueError, reason):
                         self.check_far(bad, zoom=zoom)
                 with self.assertRaisesRegex(ValueError, "unselected"):
                     check_rings(frame(ring), frame({}), frame(ring), 720, 400, 1, zoom)
@@ -301,14 +476,17 @@ class VigilRingTests(unittest.TestCase):
                 deck = {(x, y + offset): MINT for x, y in annulus(radius, minor)}
                 result = check_rings(frame({}), frame(deck), frame(deck), *view)
                 self.assertIn("expected hidden", result)
-                with self.assertRaisesRegex(ValueError, "deck ring must"):
+                with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
                     check_rings(frame({}), frame(deck), frame({}), *view)
                 for upper in (True, False):
                     half = {pt: MINT for pt in deck if (pt[1] < offset) == upper}
                     with self.assertRaisesRegex(ValueError, "visible sectors"):
                         check_rings(frame({}), frame(half), frame(half), *view)
-                for bad in ({}, annulus(radius - 2, minor), annulus(radius + 2, minor)):
-                    with self.assertRaisesRegex(ValueError, "deck ring must"):
+                with self.assertRaisesRegex(ValueError, "0 mint samples.*at least 8 mint samples"):
+                    check_rings(frame({}), frame({}), frame({}), *view)
+                for delta, reason in ((-2, "deck ring width must"), (2, "span exceeds projected width")):
+                    bad = {(x, y + offset): MINT for x, y in annulus(radius + delta, minor)}
+                    with self.assertRaisesRegex(ValueError, reason):
                         check_rings(frame({}), frame(bad), frame(bad), *view)
                 with self.assertRaisesRegex(ValueError, "compact marker should be hidden"):
                     combined = frame(deck | annulus(8, 8))
