@@ -3,10 +3,11 @@
 import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import tempfile
 import unittest
+
+from test_home_city_projection import write_synthetic_layout
 
 TOOLS = Path(__file__).resolve().parent
 PICK = TOOLS / "home_world_pick.sh"
@@ -99,27 +100,11 @@ class TreeWallPick(unittest.TestCase):
         self.assertIn('HOME_WALK_TREE_WALL_PICK="$world_tree_wall"', NEWS.read_text())
 
 
-# A layout whose answers are known by hand: a flat street at the city root (1600 m) under the opening focus
-# (0 E, 200 S, 970 m, 60 degrees), so the focus projects to the middle of the 1280x720 picture, and a 20 x 20 m
-# TreeWall roof 20 m up, centred on the focus.
-SYNTHETIC_TABLE = """(
-    camera: (start_focus_m: (0, 200), start_distance_m: 970),
-    tally_wall: (library_marker: (0, 200, 1620)),
-    roofs: [
-        (place: Some(TreeWall), footprint: (min: (-20, 380), max: (20, 420)), foot_alt_m: 1600.0, alt_m: 1620.0), // garden
-        (place: Some(Vault), footprint: (min: (100, 380), max: (140, 420)), foot_alt_m: 1600.0, alt_m: 1700.0), // tall
-    ],
-)
-"""
-
-
 class SyntheticLayout(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
-        cls.layout = Path(cls.directory.name)
-        (cls.layout / "table_city.ron").write_text(SYNTHETIC_TABLE)
-        (cls.layout / "heights.bin").write_bytes(struct.pack("<h", 0) * (985 * 761))
+        cls.layout = write_synthetic_layout(cls.directory.name)
 
     @classmethod
     def tearDownClass(cls):
