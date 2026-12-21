@@ -134,8 +134,9 @@ def draw_opening(frame, name):
     # The hint, news edge and Library rim share the chip fill but aren't chips.
     for box in ((17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
         frame.paste(CHIP_FILL, box)
-    # Fanned: the bottom edges stand 8 px over the anchors (105, 651) and (640, 619).
-    roots = (64, 620, 146, 644)
+    # Fanned: the bottom edges stand 8 px over the anchors (105, 651) and (640, 619). In F3 The
+    # Roots keeps the spot live Home's Docket pushed it to, about 100 px right of its anchor.
+    roots = (161, 640, 245, 664) if is_preview else (64, 620, 146, 644)
     stillworks = (585, 588, 695, 612)
     stray = (290, 600, 370, 624)
     if fault != "no-roots":

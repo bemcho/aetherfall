@@ -61,8 +61,8 @@
 # turns 0.004 rad a pixel (gt_camera), so 280 px passes either limit; three drags make sure of it.
 # They come last, so the earlier pictures keep their framing. tools/check_label_fan.py then reads
 # the game's own count: every name in the picture had a spot and no chip touched another or the HUD.
-# The two district chips in the opening stand 8 px over their anchors (the 4 px gap and the 4 px
-# dot of label_fan.rs), with the names shown and with L pressed.
+# The two district chips in the opening stay within the fan's reach of their anchors, with the
+# names shown and with L pressed.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -186,6 +186,7 @@ visit() {
 check_evidence() {
     python3 -B - "$@" <<'PY'
 import hashlib
+import math
 import re
 import sys
 from pathlib import Path
@@ -217,13 +218,12 @@ CHIP_WIDTH_PX = (44, 130)
 CHIP_HEIGHT_PX = (20, 30)
 # At 970 m only two of the six district tops project into the 1280x720 opening.
 # Focus at (0, 200) on the 7.58 m stair, pitch 60 degrees, vertical FOV 45.
-# A fanned chip with nothing in its way stands centred over its anchor, its bottom edge
-# DISTRICT_LIFT_PX over it (label_fan.rs: the 4 px gap and the 4 px dot). The fan keeps both there
-# with the names shown too (tools/test_city_label_distribution.py's fan_layout). Allow for the
-# border and rounding.
+# Each district's chip is fanned: it stands over its anchor when nothing is in the way, and keeps
+# its last spot while that stays free. In F3 The Roots keeps the spot live Home's Docket pushed
+# it to, about 100 px right. So each anchor needs one chip within the fan's reach of it
+# (TRAVEL_CAP_PX of label_fan.rs); a stray chip in a district's place stands further off.
 DISTRICT_ANCHORS = {"The Roots": (105, 651), "The Stillworks": (640, 619)}
-DISTRICT_LIFT_PX = 8
-ANCHOR_TOLERANCE_PX = 6
+DISTRICT_REACH_PX = 160
 PLACE_NAMES = 13
 RC_CHIPS_WITH_NAMES = PLACE_NAMES + len(DISTRICT_ANCHORS)
 # A view that moved: the mean absolute difference of two pictures, over all pixels and the three
@@ -431,9 +431,8 @@ def check_names_went(directory, tag, frames, opening):
             f"{len(left)} in {hidden} (expected {len(DISTRICT_ANCHORS)})"
         )
     for shot, chips in ((opening, shown), (hidden, left)):
-        for district, (x, anchor_y) in DISTRICT_ANCHORS.items():
-            y = anchor_y - DISTRICT_LIFT_PX
-            matches = sum(max(abs(cx - x), abs(cy - y)) <= ANCHOR_TOLERANCE_PX for cx, cy in chips)
+        for district, (x, y) in DISTRICT_ANCHORS.items():
+            matches = sum(math.dist((cx, cy), (x, y)) <= DISTRICT_REACH_PX for cx, cy in chips)
             if matches != 1:
                 raise ValueError(
                     f"Expected one chip for {district} near {(x, y)} in "
