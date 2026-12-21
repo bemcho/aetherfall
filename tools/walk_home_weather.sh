@@ -111,8 +111,8 @@ weather_steps() {
         tour)
             printf '%s' "$start_card sleep:2 shot:opening sleep:2 shot:opening-later $begin" \
                 ' at:640:360 drag:2:-240:0:0.5 at:640:360 sleep:1 shot:pan' \
-                ' drag:2:240:0:0.5 at:640:360 scroll:7 sleep:1 shot:222m' \
-                ' scroll:9 sleep:1 shot:40m' \
+                ' drag:2:240:0:0.5 at:640:360 scroll:7 sleep:1 shot:at-222m' \
+                ' scroll:9 sleep:1 shot:at-40m' \
                 ' scroll:-16 sleep:1 drag:3:280:0:0.8 sleep:1 shot:orbit' \
                 ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:original' \
                 ' key:F4:0.2 sleep:1 shot:dawn key:F4:0.2 sleep:1 shot:night' \
@@ -218,7 +218,7 @@ BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
 VIEW_PAIRS = (
-    ("opening-later", "pan"), ("pan", "222m"), ("222m", "40m"), ("40m", "orbit"), ("orbit", "original"),
+    ("opening-later", "pan"), ("pan", "at-222m"), ("at-222m", "at-40m"), ("at-40m", "orbit"), ("orbit", "original"),
 )
 LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
 SKY_PAIRS = (("original-again", "weather-off"), ("weather-off", "weather-on"))

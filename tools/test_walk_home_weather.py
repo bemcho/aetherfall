@@ -13,7 +13,7 @@ TOOLS = Path(__file__).resolve().parent
 WALK = TOOLS / "walk_home_weather.sh"
 RUNS = ["tour", "stills", "stills-low", "look-off", "baseline", "gpu-high", "gpu-low", "gpu-off"]
 TOUR_SHOTS = [
-    "opening", "opening-later", "pan", "222m", "40m", "orbit", "original", "dawn", "night",
+    "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "original", "dawn", "night",
     "original-again", "weather-off", "weather-on", "home-again",
 ]
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
@@ -147,10 +147,17 @@ class Plan(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertNotIn("key:Return", sourced("weather_steps", run))
 
+    def test_every_picture_name_is_one_the_walker_takes(self):
+        """The walker refuses a checkpoint that starts with a digit, before the game opens."""
+        for run in RUNS:
+            for shot in sourced("weather_shots", run).split():
+                with self.subTest(run=run, shot=shot):
+                    self.assertRegex(shot, r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
+
     def test_the_tour_reaches_222_m_the_40_m_stop_and_back_to_the_opening(self):
         steps = sourced("weather_steps", "tour")
-        self.assertIn("scroll:7 sleep:1 shot:222m", steps)
-        self.assertIn("scroll:9 sleep:1 shot:40m", steps)
+        self.assertIn("scroll:7 sleep:1 shot:at-222m", steps)
+        self.assertIn("scroll:9 sleep:1 shot:at-40m", steps)
         self.assertIn("scroll:-16", steps)
 
     def test_each_run_picturing_the_clouds_waits_for_their_first_frame_before_its_first_picture(self):
