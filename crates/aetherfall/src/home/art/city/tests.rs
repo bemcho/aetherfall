@@ -32,6 +32,45 @@ const ROOT_HEIGHT_M: f32 = 1_600.0;
 const PLENTY: u64 = 1 << 30;
 
 #[test]
+fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
+    let mut city = NewCity::awaiting();
+    let mut models = StreamedModels::new(PLENTY);
+    let mut images = Assets::<Image>::default();
+    let first = images.add(Image::default());
+    let last = images.add(Image::default());
+    let last_id = last.id();
+    city.shared_maps = vec![first, last];
+    city.phase = Phase::Maps(Vec::new());
+    city.wait_for_maps(&mut models, None, |id| {
+        if id == last_id {
+            LoadState::Loading
+        } else {
+            LoadState::Loaded
+        }
+    });
+    assert!(matches!(city.phase, Phase::Maps(_)));
+    city.wait_for_maps(&mut models, None, |_| LoadState::Loaded);
+    assert!(matches!(city.phase, Phase::Streaming));
+    assert_eq!(city.shared_maps.len(), 2);
+    assert_eq!(city.shared_maps[1].id(), last_id);
+}
+
+#[test]
+fn shared_map_settings_match_the_default_gltf_sampler_and_stream_upload_policy() {
+    for is_srgb in [false, true] {
+        let mut settings = ImageLoaderSettings::default();
+        configure_map(&mut settings, is_srgb, ImageSamplerDescriptor::linear());
+        assert_eq!(settings.is_srgb, is_srgb);
+        assert_eq!(settings.asset_usage, RenderAssetUsages::MAIN_WORLD);
+        let ImageSampler::Descriptor(sampler) = settings.sampler else {
+            panic!("expected glTF texture sampler");
+        };
+        assert_eq!(sampler.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(sampler.address_mode_v, ImageAddressMode::Repeat);
+    }
+}
+
+#[test]
 fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
     use serde_json::json;
     use sha2::{Digest, Sha256};

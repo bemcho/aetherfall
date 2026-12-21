@@ -45,6 +45,22 @@ def write(folder, name, value):
     return {"file": name, "bytes": len(raw), "sha256": digest(raw)}
 
 
+class ExternalImageWarnings(unittest.TestCase):
+    def test_warns_only_for_external_images_without_a_material_binding(self):
+        doc = {
+            "images": [{"uri": "../maps/paving.png"}, {"uri": "../maps/unused.png"},
+                       {"bufferView": 0}, {"uri": "../maps/basalt.png"}],
+            "textures": [{"source": 1}, {"source": 3}, {"source": 0}, {"source": 2}],
+            "materials": [{"normalTexture": {"index": 1},
+                           "pbrMetallicRoughness": {"baseColorTexture": {"index": 2}}}],
+        }
+        with patch("sys.stderr", new_callable=io.StringIO) as errors:
+            release.warn_unbound_images(doc, "modules/detail/test.glb")
+        self.assertEqual(errors.getvalue().splitlines(), [
+            "warning: modules/detail/test.glb image 1 ../maps/unused.png has no material binding"
+        ])
+
+
 class FullRelease(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -641,6 +657,8 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
         "buffers": [{"byteLength": len(blob)}],
         "bufferViews": views,
         "images": images,
+        "textures": [{"source": i} for i in range(len(images))],
+        "materials": [{"normalTexture": {"index": i}} for i in range(len(images))],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": len(vertices),

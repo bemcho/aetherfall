@@ -546,6 +546,41 @@ mod tests {
 
     const PAYLOAD: &[u8] = b"synthetic tower";
 
+    #[test]
+    fn shared_maps_check_pins_paths_and_binding_colour_spaces() {
+        let scratch = Scratch::new("city-shared-maps");
+        let folder = &scratch.0;
+        fs::create_dir_all(folder.join("modules/maps")).unwrap();
+        let mut maps = json!({});
+        for (name, role, space) in [
+            ("colour.png", "baseColorTexture", "sRGB"),
+            ("normal.png", "normalTexture", "linear"),
+        ] {
+            fs::write(folder.join("modules/maps").join(name), PAYLOAD).unwrap();
+            maps[name] = json!({"file": format!("maps/{name}"), "bytes": PAYLOAD.len(),
+                "sha256": digest(PAYLOAD), "bindings": {(role): space}});
+        }
+        let manifest = folder.join("modules/maps.json");
+        let raw = maps.to_string();
+        fs::write(&manifest, &raw).unwrap();
+        let pin = digest(raw.as_bytes());
+        let checked = check_maps(folder, &pin).unwrap();
+        assert_eq!(checked.len(), 2);
+        assert_eq!(checked[0].path, "modules/maps/colour.png");
+        assert!(checked[0].is_srgb);
+        assert!(!checked[1].is_srgb);
+        assert!(check_maps(folder, "wrong").is_err());
+        fs::write(folder.join("modules/maps/normal.png"), b"bad").unwrap();
+        assert!(check_maps(folder, &pin).is_err());
+        maps["colour.png"]["file"] = json!("maps/../elsewhere");
+        let bad = maps.to_string();
+        fs::write(manifest, &bad).unwrap();
+        assert!(matches!(
+            check_maps(folder, &digest(bad.as_bytes())),
+            Err(CityProblem::UnsafePath(_))
+        ));
+    }
+
     fn digest(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
     }
