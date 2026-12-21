@@ -1021,22 +1021,37 @@ MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
              ("normalTexture", BC5_NORMAL))
 
 
+def block_bytes(width, height, level):
+    """One mip level's BC blocks: 16 bytes per 4 x 4 texels, rounded up."""
+    across, down = ((max(1, side >> level) + 3) // 4 for side in (width, height))
+    return 16 * across * down
+
+
 def ktx2(vk_format, width=8, height=4, *, levels=None, depth=0, layers=0, faces=1, scheme=2):
-    """A KTX2 header, level index and one placeholder block per level. Nothing decompresses it."""
+    """A KTX2 header, level index and one placeholder block per level, smallest level first as
+    KTX2 stores them. The index declares each level's uncompressed size. Nothing decompresses
+    it."""
     levels = max(width, height).bit_length() if levels is None else levels
     start = 80 + 24 * levels
     header = struct.pack("<12s9I", KTX2_SIGNATURE, vk_format, 1, width, height, depth, layers,
                          faces, levels, scheme)
-    index = b"".join(struct.pack("<3Q", start + 16 * level, 16, 16) for level in range(levels))
+    index = b"".join(struct.pack("<3Q", start + 16 * (levels - 1 - level), 16,
+                                 block_bytes(width, height, level))
+                     for level in range(levels))
     return header + bytes(32) + index + bytes(16 * levels)
 
 
-def first_level(raw, offset=None, length=None):
-    """`raw` with the offset or length of its first level changed."""
-    old_offset, old_length = struct.unpack_from("<2Q", raw, 80)
-    changed = struct.pack("<2Q", old_offset if offset is None else offset,
-                          old_length if length is None else length)
-    return raw[:80] + changed + raw[96:]
+def level_entry(raw, level):
+    """The offset, length and uncompressed length the index of `raw` gives `level`."""
+    return struct.unpack_from("<3Q", raw, 80 + 24 * level)
+
+
+def with_level(raw, level=0, *, offset=None, length=None, uncompressed=None):
+    """`raw` with parts of one level's index entry changed."""
+    entry = [old if new is None else new
+             for old, new in zip(level_entry(raw, level), (offset, length, uncompressed))]
+    at = 80 + 24 * level
+    return raw[:at] + struct.pack("<3Q", *entry) + raw[at + 24:]
 
 
 def material(slot, index):
@@ -1090,6 +1105,14 @@ class CompressedRelease(SyntheticCity):
             with self.subTest(change=list(change)):
                 self.refuse("non-KTX2 image", self.compressed(**change))
 
+    def test_a_steam_png_is_allowed_only_in_a_colour_slot(self):
+        for slot in ("normalTexture", "metallicRoughnessTexture", "occlusionTexture", None):
+            steam = positioned(1, embedded=PNG,
+                               materials=[material(slot, 0) if slot else {}])
+            with self.subTest(slot=slot):
+                self.refuse("PNG outside a colour slot", self.compressed(
+                    models={f"modules/detail/{STEAM_PARTS[0]}.glb": steam}))
+
     def test_a_steam_image_must_be_a_png_by_mime_and_bytes(self):
         for reason, mime in (("not a PNG", "image/png"), ("non-KTX2 image", "image/jpeg")):
             steam = positioned(1, embedded=JPEG, mime=mime,
@@ -1140,15 +1163,47 @@ class CompressedRelease(SyntheticCity):
     def test_a_level_outside_the_file_is_refused(self):
         whole = ktx2(BC7_COLOUR)
         for case, raw in (("truncated", whole[:-1]),
-                          ("inside the index", first_level(whole, offset=80)),
-                          ("past the end", first_level(whole, offset=len(whole))),
-                          ("too long", first_level(whole, length=len(whole))),
-                          ("empty", first_level(whole, length=0))):
+                          ("inside the index", with_level(whole, offset=80)),
+                          ("past the end", with_level(whole, offset=len(whole))),
+                          ("too long", with_level(whole, length=len(whole))),
+                          ("empty", with_level(whole, length=0))):
             with self.subTest(case=case):
                 self.refuse("level range", self.compressed(
                     rc04=embedded_ktx2(raw, "baseColorTexture")))
         self.refuse("level index", self.compressed(
             rc04=embedded_ktx2(whole[:100], "baseColorTexture")))
+
+    def test_a_size_that_is_not_a_multiple_of_4_is_refused(self):
+        for width, height in ((6, 4), (8, 6), (2, 4), (4, 1)):
+            with self.subTest(width=width, height=height):
+                self.refuse("not a multiple of 4", self.compressed(rc04=embedded_ktx2(
+                    ktx2(BC7_COLOUR, width, height), "baseColorTexture")))
+
+    def test_each_level_declares_the_bytes_of_its_blocks_rounded_up(self):
+        # 12 x 20 shrinks to 6 x 10, 3 x 5, 1 x 2 and 1 x 1 texels.
+        sizes = [3 * 5 * 16, 2 * 3 * 16, 1 * 2 * 16, 16, 16]
+        raw = ktx2(BC7_COLOUR, 12, 20)
+        self.assertEqual([level_entry(raw, level)[2] for level in range(5)], sizes)
+        version = self.compressed(rc04=embedded_ktx2(raw, "baseColorTexture"))
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+
+    def test_a_level_of_another_uncompressed_size_is_refused(self):
+        whole = ktx2(BC7_COLOUR)
+        for case, level, size in (("level 0 too short", 0, 16), ("level 0 empty", 0, 0),
+                                  ("level 0 too long", 0, 48), ("last level too short", 3, 8),
+                                  ("a middle level too long", 1, 32)):
+            with self.subTest(case=case):
+                self.refuse("level size", self.compressed(rc04=embedded_ktx2(
+                    with_level(whole, level, uncompressed=size), "baseColorTexture")))
+
+    def test_levels_that_share_bytes_are_refused(self):
+        whole = ktx2(BC7_COLOUR)
+        shared = level_entry(whole, 1)[0]  # Levels 1 to 3 need 16 bytes each.
+        for case, raw in (("the same range", with_level(whole, 2, offset=shared)),
+                          ("half a range", with_level(whole, 2, offset=shared - 8))):
+            with self.subTest(case=case):
+                self.refuse("overlapping levels", self.compressed(
+                    rc04=embedded_ktx2(raw, "baseColorTexture")))
 
     def test_each_slot_takes_only_the_format_of_its_role(self):
         for slot, right in MAP_SLOTS:
