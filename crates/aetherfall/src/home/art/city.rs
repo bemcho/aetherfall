@@ -834,8 +834,13 @@ fn limit_the_wait(
     mut city: ResMut<NewCity>,
     time: Res<Time<Real>>,
     writer: Option<ResMut<SaveWriter>>,
+    models: Res<StreamedModels>,
+    instances: CityInstances,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
+        if city.waited_s + time.delta_secs() >= WAIT_LIMIT_S {
+            instances.log_wait(&city.parts, &models);
+        }
         city.wait(time.delta_secs(), writer.map(ResMut::into_inner));
     }
 }
@@ -920,7 +925,8 @@ fn ensure_root(mut commands: Commands, look: Res<HomeLook>, roots: Query<(), Wit
 #[derive(SystemParam)]
 struct CityInstances<'w, 's> {
     spawner: Option<Res<'w, WorldInstanceSpawner>>,
-    roots: Query<'w, 's, Option<&'static WorldInstance>, (With<PartNumber>, With<WorldAssetRoot>)>,
+    roots:
+        Query<'w, 's, (&'static PartNumber, Option<&'static WorldInstance>), With<WorldAssetRoot>>,
 }
 
 impl CityInstances<'_, '_> {
@@ -934,7 +940,40 @@ impl CityInstances<'_, '_> {
         };
         self.roots
             .iter()
-            .all(|instance| instance.is_some_and(|id| spawner.instance_is_ready(**id)))
+            .all(|(_, instance)| instance.is_some_and(|id| spawner.instance_is_ready(**id)))
+    }
+
+    fn log_wait(&self, parts: &[Part], models: &StreamedModels) {
+        let mut ready = vec![false; parts.len()];
+        for (number, instance) in &self.roots {
+            if let Some(slot) = ready.get_mut(number.0) {
+                *slot = self.spawner.as_ref().is_some_and(|spawner| {
+                    instance.is_some_and(|id| spawner.instance_is_ready(**id))
+                });
+            }
+        }
+        let mut missing = Vec::new();
+        let mut unready = Vec::new();
+        for (part, ready) in parts.iter().zip(ready) {
+            if models.scene(part.path).is_none() {
+                missing.push(&part.id);
+            } else if !ready {
+                unready.push(&part.id);
+            }
+        }
+        let source = if models.first_reading().is_some() {
+            "driver"
+        } else {
+            "fixed"
+        };
+        warn!(
+            "City stream timeout: settled={} used={} resident={} budget={} source={source} driver_usage={:?} missing={missing:?} unready={unready:?}",
+            models.settled(),
+            models.used(),
+            models.resident_bytes(),
+            models.budget(),
+            models.driver_usage(),
+        );
     }
 }
 

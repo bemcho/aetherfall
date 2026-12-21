@@ -31,6 +31,7 @@ pub(crate) struct Cover {
     assets_clear: bool,
     frames: u32,
     missing: Vec<&'static str>,
+    pending_materials: Vec<(&'static str, UntypedAssetId)>,
     pub(super) uploaded: Option<AssetId<Image>>,
 }
 
@@ -43,6 +44,7 @@ impl Cover {
             assets_clear: false,
             frames: 0,
             missing: Vec::new(),
+            pending_materials: Vec::new(),
             uploaded: None,
         }
     }
@@ -214,6 +216,9 @@ fn expire(
         }
         if cover.has_expired(now) {
             warn!("{}", cover.expiry_message());
+            for (kind, id) in &cover.pending_materials {
+                warn!("Home cover pending {kind} {id:?}");
+            }
             if cover.view == View::Home {
                 cover.view.shown(now - cover.started, *mode);
             }
@@ -254,14 +259,21 @@ fn check_picture(
     };
     let pipelines_ready = pipelines_ready();
     let (view, started, assets_clear) = (cover.view, cover.started, cover.assets_clear);
+    let mut pending_materials =
+        std::mem::take(&mut world.get_mut::<Cover>(entity).unwrap().pending_materials);
     // Only these assets need a confirming frame. GPU work can finish on the release frame.
     let (mut missing, atlas) = pending_assets(world, view);
     let clear_now = missing.is_empty();
     let uploaded_atlas = atlas.filter(|&id| uploaded(id));
     match view {
         View::Home => {
-            for (name, ready) in home::picture_prepared(world, uploaded, mesh_ready, material_ready)
-            {
+            for (name, ready) in home::picture_prepared(
+                world,
+                uploaded,
+                mesh_ready,
+                material_ready,
+                &mut pending_materials,
+            ) {
                 if !ready {
                     missing.push(name);
                 }
@@ -287,6 +299,7 @@ fn check_picture(
         world.despawn(entity);
     } else {
         let mut cover = world.get_mut::<Cover>(entity).unwrap();
+        cover.pending_materials = pending_materials;
         cover.frames += 1;
         cover.missing = missing;
         cover.assets_clear = clear_now;

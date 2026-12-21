@@ -22,6 +22,7 @@ use super::{
         city,
         sky::{self, SkyMaterial},
         surface,
+        water::FlowMaterial,
     },
     toggle_preview,
 };
@@ -116,46 +117,50 @@ pub(crate) fn picture_prepared(
     uploaded: impl Fn(AssetId<Image>) -> bool,
     mesh_ready: impl Fn(AssetId<Mesh>) -> bool,
     material_ready: impl Fn(UntypedAssetId) -> bool,
+    pending: &mut Vec<(&'static str, UntypedAssetId)>,
 ) -> [(&'static str, bool); 4] {
+    pending.clear();
     let mut meshes = world.query::<(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<SkyMaterial>>,
+        Option<&MeshMaterial3d<FlowMaterial>>,
     )>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
-    let mut materials_ready = true;
     let mut textures_ready = true;
-    for (mesh, standard, sky) in meshes {
+    for (mesh, standard, sky, flow) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
-        let (id, textures) = if let Some(handle) = standard {
+        let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
             (
+                "StandardMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| textures_ready && textures_uploaded(m, &uploaded)),
             )
         } else if let Some(handle) = sky {
             let material = world.resource::<Assets<SkyMaterial>>().get(&handle.0);
             (
+                "SkyMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| {
                     textures_ready && m.clouds.as_ref().is_none_or(|image| uploaded(image.id()))
                 }),
             )
+        } else if let Some(handle) = flow {
+            // Report the previously unrecognized material without changing the readiness gate.
+            ("FlowMaterial", handle.0.id().untyped(), None)
         } else {
-            materials_ready = false;
-            continue;
+            ("unknown material on mesh", mesh.0.id().untyped(), None)
         };
-        if let Some(uploaded) = textures {
-            materials_ready = materials_ready && material_ready(id);
-            textures_ready = uploaded;
-        } else {
-            materials_ready = false;
+        if (textures.is_none() || !material_ready(id)) && !pending.contains(&(kind, id)) {
+            pending.push((kind, id));
         }
+        textures_ready = textures.unwrap_or(textures_ready);
     }
     [
         ("meshes", meshes_ready),
-        ("materials", materials_ready),
+        ("materials", pending.is_empty()),
         ("textures", textures_ready),
         ("new city", !city::awaited(world)),
     ]
