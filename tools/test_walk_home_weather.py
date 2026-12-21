@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The Home weather walk's launches and captures, read through a fake walker: no game runs."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,9 +17,11 @@ RUNS = [
 ]
 TOUR_SHOTS = [
     "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "orbit-back",
-    "weather-off", "weather-on", "home-again",
+    "weather-off", "weather-on", "low", "home-again",
 ]
-ROCK_SHOTS = ["original", "dawn", "night", "original-again"]
+ROCK_SHOTS = ["original", "dawn", "night", "original-again", "low"]
+# The runs that picture the low view.
+LOW_VIEW_RUNS = ("tour", "rock")
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
 PICTURE_RUNS = ("tour", "stills", "stills-low")
 VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"
@@ -83,6 +86,9 @@ FAKE_WALKER = textwrap.dedent(
         lights_dead = os.environ.get("FAKE_F4_DEAD") and shot in ("dawn", "night")
         if shot == "original-again" or lights_dead:
             key = "original"
+        stuck = os.environ.get("FAKE_LOW_STUCK")
+        if shot == "low" and stuck and tag == f"home-weather-{stuck}":
+            key = {"tour": "weather-on", "rock": "original"}[stuck]
         if shot == "opening-later" and os.environ.get("FAKE_NO_DRIFT"):
             key = "opening"
         if shot.startswith("still-"):
@@ -111,6 +117,36 @@ def sourced(function, *arguments):
     if result.returncode != 0:
         raise AssertionError(result.stderr)
     return result.stdout
+
+
+def camera_at_each_shot(run):
+    """The Table's orbit at each picture: distance (m), yaw and pitch (degrees), from the run's
+    wheel and right-drag steps. The limits are layout.rs's table_orbit; an F9 trip opens anew."""
+    opening = (970.0, 0.0, 60.0)
+    distance, yaw, pitch = opening
+    poses = {}
+    presses = 0
+    for step in sourced("weather_steps", run).split():
+        kind, _, value = step.partition(":")
+        if kind == "scroll":
+            distance = min(max(distance * 0.9 ** (2 * int(value)), 40.0), 2400.0)
+        elif step.startswith("drag:3:"):
+            dx, dy = (int(part) for part in step.split(":")[2:4])
+            yaw -= math.degrees(0.004 * dx)
+            pitch = min(max(pitch + math.degrees(0.004 * dy), 12.0), 86.0)
+        elif step == "key:F9:0.2":
+            presses += 1
+            if presses == 2:
+                distance, yaw, pitch = opening
+        elif kind == "shot":
+            poses[value] = (distance, yaw, pitch)
+    return poses
+
+
+def eye_from_the_city_root(distance, yaw, pitch):
+    """East and south of the city root (m), for the opening's focus 200 m south of it."""
+    level = distance * math.cos(math.radians(pitch))
+    return level * math.sin(math.radians(yaw)), 200.0 + level * math.cos(math.radians(yaw))
 
 
 def waits(steps):
@@ -192,6 +228,30 @@ class Plan(unittest.TestCase):
         self.assertIn("scroll:7 sleep:1 shot:at-222m", steps)
         self.assertIn("scroll:9 sleep:1 shot:at-40m", steps)
         self.assertIn("scroll:-16", steps)
+
+    def test_the_tour_leaves_the_40_m_stop_for_about_1164_m(self):
+        """The stop clamps the zoom, so the way out does not come back to 970 m."""
+        self.assertAlmostEqual(camera_at_each_shot("tour")["orbit"][0], 1164.9, places=1)
+
+    def test_the_low_view_is_at_the_tilt_limit_outside_the_city_and_inside_the_rim_ring(self):
+        for run in LOW_VIEW_RUNS:
+            with self.subTest(run=run):
+                distance, yaw, pitch = camera_at_each_shot(run)["low"]
+                east, south = eye_from_the_city_root(distance, yaw, pitch)
+                self.assertEqual(pitch, 12.0)
+                self.assertTrue(600.0 < distance < 640.0, distance)
+                self.assertGreater(east, 494.0, "the city's parts reach 494 m east")
+                self.assertLess(math.hypot(east, south), 0.9 * 790.0, "the ring starts to fade")
+
+    def test_the_low_view_keeps_its_tilt_when_a_quarter_of_the_drag_is_lost(self):
+        dy = int(sourced('printf "%s" "$WEATHER_LOW_DRAG"').split(":")[3])
+        self.assertLessEqual(60.0 + math.degrees(0.004 * dy * 0.75), 12.0)
+
+    def test_the_tour_takes_the_low_view_last_before_the_battle(self):
+        """Its clamped tilt does not undo; F9 back opens Home's camera anew."""
+        steps = sourced("weather_steps", "tour").split()
+        self.assertEqual(steps[steps.index("shot:low") + 1], "key:F9:0.2")
+        self.assertEqual(camera_at_each_shot("tour")["home-again"], (970.0, 0.0, 60.0))
 
     def test_each_run_picturing_the_clouds_waits_for_their_first_frame_before_its_first_picture(self):
         for run in PICTURE_RUNS:
@@ -359,6 +419,13 @@ class Launches(unittest.TestCase):
         result, _ = self.walk(FAKE_F4_DEAD="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rock: F4 did not change the light from original to dawn", result.stderr)
+
+    def test_a_low_view_that_did_not_move_fails_the_walk(self):
+        for run, before in (("tour", "weather-on"), ("rock", "original-again")):
+            with self.subTest(run=run):
+                result, _ = self.walk(FAKE_LOW_STUCK=run)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{run}: the view did not move from {before} to low", result.stderr)
 
     def test_low_that_looks_like_high_fails_the_walk(self):
         result, _ = self.walk(FAKE_LOW_LIKE_HIGH="1")

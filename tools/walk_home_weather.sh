@@ -7,14 +7,16 @@
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
-#            close zoom, an orbit and back, F6 off and on, then F9 to the battle and F9 back to
-#            Home (home-again). The two opening pictures must differ in the cloud
-#            regions (something drifts: the sky's own layers move too), and the weather clock in
-#            the second visit's first drawn line must be at least 5 s past the first visit's: the
-#            weather clock itself ran.
+#            close zoom, an orbit and back, F6 off and on, the low view (low), then F9 to the
+#            battle and F9 back to Home (home-again), which opens on the opening view again. The
+#            two opening pictures must differ in the cloud regions (something drifts: the sky's
+#            own layers move too), and the weather clock in the second visit's first drawn line
+#            must be at least 5 s past the first visit's: the weather clock itself ran.
 #  rock      Clouds High under Reduce Motion in the Rock City preview (--rock-city, a sample
 #            Month with no save): F4 works only there, live Home's clock owns the light. Pictures
-#            under Original, Dawn, Night and Original again; each F4 must change the picture.
+#            under Original, Dawn, Night and Original again, then the low view under Original
+#            (low). Each F4 and the low view must change the picture. The city alone passes those
+#            limits, so a march that draws nothing here still passes: open the pictures.
 #  stills    Clouds High under Reduce Motion: two start-card pictures 3 s apart (still-a,
 #            still-b) must be identical in the cloud regions: the weather clock holds.
 #  stills-low
@@ -39,13 +41,23 @@
 # pictures.
 #
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
-# 9 more reach the 40 m stop, 16 out come back to 970 m. A right-drag turns 0.004 rad a pixel.
+# 9 more reach the 40 m stop, where the zoom clamps, so 16 out end at about 1,164 m. A right-drag
+# turns 0.004 rad a pixel; dragging up tilts towards the horizon.
+#
+# The low view looks along the clouds, as the owner's study does: their tops turn warm on view
+# rays less than about 20 degrees down. The tour is 3 notches in from 1,164 m (619 m), rock 2 in
+# from 970 m (636 m). The drag turns the view 76 degrees, so the eye stands about 600 m east and
+# 350 m south of the city root, 140 m over it, looking west towards the weather's sun past the
+# city's south edge. The city's parts reach 494 m east, so the eye is outside it, and within
+# 711 m of the root, where the weather keeps its rim ring whole. The drag's 280 px up is 64
+# degrees, past the 48 from the opening's 60 to the 12-degree limit.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
 
 WEATHER_SIZE=1280x720
 WEATHER_RUNS=(tour rock stills stills-low look-off baseline gpu-high gpu-low gpu-off)
+WEATHER_LOW_DRAG='drag:3:-330:-280:0.8'
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
@@ -93,8 +105,9 @@ weather_traces_frames() {
 # The render world's line for a visit's first drawn frame, as a walker regex.
 WEATHER_FIRST_DRAWN='Home\sweather:\sfirst\sframe\sdrawn'
 
-# The runs that take pictures of Clouds Low or High. The GPU runs take none and keep one camera
-# path with Off.
+# The runs whose start-card pictures show Clouds Low or High. rock pictures the clouds too, but
+# has no start card and waits for their first frame in its own steps; the GPU runs take no
+# pictures and keep one camera path with Off.
 weather_pictures_clouds() {
     case $1 in
         tour | stills | stills-low) return 0 ;;
@@ -131,6 +144,7 @@ weather_steps() {
                 ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:orbit-back' \
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \
                 ' key:F6:0.2 waitlog:Home\ssky\senabled:15 sleep:1 shot:weather-on' \
+                " at:640:360 scroll:3 $WEATHER_LOW_DRAG sleep:1 shot:low" \
                 ' key:F9:0.2 waitlog:Game\sready:60 sleep:1' \
                 " key:F9:0.2 waitlog:Home\\sview:\\s:60 waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:home-again"
             ;;
@@ -139,7 +153,8 @@ weather_steps() {
                 " waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:original" \
                 ' key:F4:0.2 waitlog:Home\slight\sdawn$:15 sleep:1 shot:dawn' \
                 ' key:F4:0.2 waitlog:Home\slight\snight$:15 sleep:1 shot:night' \
-                ' key:F4:0.2 waitlog:Home\slight\soriginal$:15 sleep:1 shot:original-again'
+                ' key:F4:0.2 waitlog:Home\slight\soriginal$:15 sleep:1 shot:original-again' \
+                " at:640:360 scroll:2 $WEATHER_LOW_DRAG sleep:1 shot:low"
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
         stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
@@ -232,14 +247,15 @@ EXPECTED_DRAWN = {
     "tour": ("High", 2), "rock": ("High", 1), "stills": ("High", 1), "stills-low": ("Low", 1),
     "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
 }
-# The weather's own warnings: an unknown Clouds value, or weather that cannot draw.
 BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
 VIEW_PAIRS = (
     ("opening-later", "pan"), ("pan", "at-222m"), ("at-222m", "at-40m"), ("at-40m", "orbit"), ("orbit", "orbit-back"),
+    ("weather-on", "low"),
 )
+ROCK_VIEW_PAIRS = (("original-again", "low"),)
 LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
 SKY_PAIRS = (("orbit-back", "weather-off"), ("weather-off", "weather-on"))
 error_level = re.compile(r"(^|\s)ERROR\s")
@@ -250,6 +266,7 @@ game_error = re.compile(
     r"|billows volume",
     re.IGNORECASE,
 )
+# The weather's own warnings: an unknown Clouds value, or weather that cannot draw.
 weather_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)")
 
 failures = []
@@ -364,6 +381,7 @@ try:
         failures.append("tour: the clouds did not drift in 2 s while the clock ran")
     check_tour_clock(logs["tour"])
     check_pairs("rock", pictures["rock"], LIGHT_PAIRS, LIGHT_CHANGE_MEAN_MIN, "F4 did not change the light")
+    check_pairs("rock", pictures["rock"], ROCK_VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
     views = [line for line in logs["tour"] if re.search(r"Home view: .* at tick \d+", line)]
     if (len(views) != 2 or "Home view: live Home" not in views[0]
             or not any("Game ready" in line for line in logs["tour"])):
@@ -385,7 +403,8 @@ try:
     march = cloud_mean_difference(pictures["stills"]["still-a"], pictures["stills-low"]["still-a"])
     print(f"home-weather: Clouds High against Low in the cloud regions: mean difference {march:.2f}")
     if march < HIGH_LOW_MEAN_MIN:
-        failures.append(f"stills-low: High and Low look alike, so the march drew nothing: {march:.2f} < {HIGH_LOW_MEAN_MIN}")
+        failures.append(f"stills-low: High and Low look alike (a march that draws nothing is one possible cause):"
+                        f" {march:.2f} < {HIGH_LOW_MEAN_MIN}")
 
     medians = {run: median_gpu_ms(run) for run in ("gpu-high", "gpu-low", "gpu-off")}
     if all(value is not None for value in medians.values()):
@@ -416,9 +435,10 @@ main() {
     done
     weather_judge "$tree"
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
-        'home-weather: F4 changed the light over the clouds in the Rock City preview.' \
+        'home-weather: F4 changed the light in the Rock City preview; that does not show the march drew there.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
-        'home-weather: Off matched no Clouds line. Open the tour and rock pictures to judge the look.'
+        'home-weather: Off matched no Clouds line. Open the tour and rock pictures to judge the look: opening and' \
+        'home-weather: the stills are at night light; pan, orbit, orbit-back, low and rock original are in daylight.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
