@@ -356,9 +356,13 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use bevy::{
+        app::SubApp,
+        asset::AssetPath,
         ecs::system::RunSystemOnce,
         picking::Pickable,
         reflect::{TypeInfo, Typed},
+        render::{RenderApp, render_resource::CachedPipelineState},
+        shader::ShaderCacheError,
     };
     use serde_json::Value;
 
@@ -446,6 +450,102 @@ mod tests {
         let elsewhere = app.world().entity(elsewhere);
         assert!(elsewhere.contains::<MeshMaterial3d<StandardMaterial>>());
         assert!(!elsewhere.contains::<MeshMaterial3d<FlowMaterial>>());
+    }
+
+    #[test]
+    fn only_the_flow_shader_asset_is_watched() {
+        assert!(is_flow_shader(Some(&AssetPath::from(SHADER_PATH))));
+        for other in [
+            AssetPath::from("shaders/city_flowing.wesl"),
+            AssetPath::from("shaders/sky.wesl"),
+            AssetPath::from(SHADER_PATH).with_source("city"),
+        ] {
+            assert!(!is_flow_shader(Some(&other)), "{other}");
+        }
+        assert!(
+            !is_flow_shader(None),
+            "an embedded shader has no asset path"
+        );
+    }
+
+    #[test]
+    fn a_flow_pipeline_that_cannot_be_built_is_a_failure_with_the_shader_error() {
+        let process = CachedPipelineState::Err(ShaderCacheError::ProcessShaderError(
+            "expected `;`, found `}`".into(),
+        ));
+        let module = CachedPipelineState::Err(ShaderCacheError::CreateShaderModule(
+            "invalid binding".into(),
+        ));
+        let queued = CachedPipelineState::Queued;
+        let mut unresolved = UnresolvedFlow::default();
+        assert_eq!(
+            unresolved.report([(4, &queued), (7, &process)]),
+            FlowShaderReport::Failed("expected `;`, found `}`".into())
+        );
+        let mut unresolved = UnresolvedFlow::default();
+        assert_eq!(
+            unresolved.report([(2, &module)]),
+            FlowShaderReport::Failed("invalid binding".into())
+        );
+    }
+
+    #[test]
+    fn a_flow_pipeline_waiting_for_its_import_stays_unresolved_while_bevy_queues_it_again() {
+        let waiting = CachedPipelineState::Err(ShaderCacheError::ShaderImportNotYetAvailable);
+        let queued = CachedPipelineState::Queued;
+        let mut unresolved = UnresolvedFlow::default();
+        let retrying = FlowShaderReport::Retrying("Shader import not yet available.".into());
+        assert_eq!(unresolved.report([(3, &waiting)]), retrying);
+        // pipeline_cache.rs turns the error back into Queued and tries again next frame.
+        assert_eq!(unresolved.report([(3, &queued)]), retrying);
+        assert_eq!(unresolved.report([(3, &waiting)]), retrying);
+        assert_eq!(UnresolvedFlow::default().report([(3, &queued)]), FlowShaderReport::Clear);
+        assert_eq!(
+            UnresolvedFlow::default().report(std::iter::empty()),
+            FlowShaderReport::Clear,
+            "no flow pipeline yet is nothing to report"
+        );
+    }
+
+    #[test]
+    fn the_render_world_shares_the_flow_shader_watch() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.insert_sub_app(RenderApp, SubApp::new());
+        AetherfallPlugin::add_city_flow(&mut app);
+        assert_eq!(
+            app.world().resource::<FlowShaderWatch>().report(),
+            FlowShaderReport::Clear
+        );
+        app.sub_app(RenderApp)
+            .world()
+            .resource::<FlowShaderWatch>()
+            .publish(FlowShaderReport::Failed("boom".into()));
+        assert_eq!(
+            app.world().resource::<FlowShaderWatch>().report(),
+            FlowShaderReport::Failed("boom".into())
+        );
+    }
+
+    #[test]
+    fn the_timing_key_hides_and_shows_the_water_and_logs_the_frame() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, toggle_water_for_timing);
+        let water = app.world_mut().spawn((FlowWater, Visibility::Inherited)).id();
+        let mut press = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(WATER_TIMING_KEY);
+            keys.clear();
+            keys.press(WATER_TIMING_KEY);
+            app.update();
+            *app.world().get::<Visibility>(water).unwrap()
+        };
+        assert_eq!(press(&mut app), Visibility::Hidden);
+        assert_eq!(press(&mut app), Visibility::Inherited);
+        assert_eq!(press(&mut app), Visibility::Hidden);
+        assert_eq!(WATER_TIMING_KEY, KeyCode::Numpad0);
     }
 
     #[test]

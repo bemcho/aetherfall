@@ -306,7 +306,7 @@ mod tests {
         home::{
             HomeHint, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
             art::city::{Part, Phase, files::Bounds, hide::LiveLabel},
-            layout::builtin_table,
+            layout::{Place, TableLayout, builtin_table},
             library::LibraryMarker,
             live_home_app,
             scene::{PlaceLabel, SilhouetteLabel, SilhouetteView},
@@ -325,14 +325,14 @@ mod tests {
 
     const ROOT_M: f32 = 1_600.0;
     const THIRTEEN: usize = 13;
-    /// Three of the thirteen names share the Tally Wall's roof.
-    const POINTS: usize = 11;
+    /// Every name has its own point: the Tally Wall, its Library and Ember Shelf no longer share
+    /// the retired west plaza wall's roof.
+    const POINTS: usize = 13;
 
     /// The modules the shipped rows stand over, in the order of the made-up city.
-    const MODULES: [&str; 9] = [
+    const MODULES: [&str; 8] = [
         "weigh-house",
         "south-works",
-        "rc-11-west-plaza-wall",
         "rc-10-compass-vault",
         "rc-39-southwest-house",
         "rc-33-west-long-hall",
@@ -376,7 +376,9 @@ mod tests {
     }
 
     fn places_over_the_made_up_city() -> Vec<NamePlace> {
-        NameRows::builtin().place(&shown_city(""), ROOT_M).unwrap()
+        NameRows::builtin()
+            .place(&shown_city(""), &builtin_table())
+            .unwrap()
     }
 
     fn point_of(places: &[NamePlace], text: &str) -> Vec3 {
@@ -402,9 +404,6 @@ mod tests {
         for (text, module) in [
             ("places.weigh_house", "weigh-house"),
             ("places.cradle", "south-works"),
-            ("places.tally_wall", "rc-11-west-plaza-wall"),
-            ("library.title", "rc-11-west-plaza-wall"),
-            ("nine_falls.8", "rc-11-west-plaza-wall"),
             ("places.vault", "rc-10-compass-vault"),
             ("places.bench_hall_1", "rc-39-southwest-house"),
             ("places.bench_hall_2", "rc-33-west-long-hall"),
@@ -418,6 +417,75 @@ mod tests {
                 "{text} over {module}: without the placement's bounds and the root height it \
                  would stand at the old base's height"
             );
+        }
+    }
+
+    /// The measured west arcade slab, the Library marker over it and the plaque's ninth name, all
+    /// from the table, so the three names follow the release's own layout.
+    #[test]
+    fn the_wall_names_point_at_the_measured_slab_its_library_marker_and_its_plaque() {
+        let table = builtin_table();
+        let places = places_over_the_made_up_city();
+        let slab = table.place_box(Place::TallyWall);
+        let [east, south] = slab.centre_m.map(|metres| metres as f32);
+        assert_eq!(
+            point_of(&places, "places.tally_wall"),
+            Vec3::new(east, table.roof_alt_m(slab), south),
+            "the middle of the slab's top"
+        );
+        let point = |[east, south, altitude]: [i32; 3]| {
+            Vec3::new(east as f32, altitude as f32, south as f32)
+        };
+        assert_eq!(
+            point_of(&places, "library.title"),
+            point(table.tally_wall.library_marker),
+            "the Library marker over the slab, where the live Library button stands"
+        );
+        assert_eq!(
+            point_of(&places, "nine_falls.8"),
+            point(table.tally_wall.name_points[8]),
+            "Ember Shelf's own line on the plaque, where live Home writes it"
+        );
+    }
+
+    #[test]
+    fn the_wall_names_follow_a_moved_slab_marker_and_plaque() {
+        let mut table = builtin_table();
+        let city = shown_city("");
+        let before = NameRows::builtin().place(&city, &table).unwrap();
+        let slab = table
+            .places
+            .iter_mut()
+            .find(|part| part.place == Place::TallyWall)
+            .unwrap();
+        slab.centre_m[0] += 10;
+        slab.foot_cm += 300;
+        table.tally_wall.library_marker[1] -= 4;
+        table.tally_wall.name_points[8][2] += 2;
+        let after = NameRows::builtin().place(&city, &table).unwrap();
+        for (text, moved) in [
+            ("places.tally_wall", Vec3::new(10.0, 3.0, 0.0)),
+            ("library.title", Vec3::new(0.0, 0.0, -4.0)),
+            ("nine_falls.8", Vec3::new(0.0, 2.0, 0.0)),
+        ] {
+            assert_eq!(
+                point_of(&after, text) - point_of(&before, text),
+                moved,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            point_of(&after, "places.vault"),
+            point_of(&before, "places.vault")
+        );
+    }
+
+    #[test]
+    fn no_row_stands_over_the_retired_west_plaza_wall() {
+        for row in &NameRows::builtin().names {
+            if let Anchor::Roof(id) = &row.anchor {
+                assert_ne!(id, "rc-11-west-plaza-wall", "{}", row.text);
+            }
         }
     }
 
@@ -487,7 +555,7 @@ mod tests {
     #[test]
     fn a_row_whose_module_is_not_in_the_city_is_one_clear_message() {
         let problem = NameRows::builtin()
-            .place(&shown_city("weigh-house"), ROOT_M)
+            .place(&shown_city("weigh-house"), &builtin_table())
             .expect_err("the Weigh House has nothing to stand over");
         assert_eq!(
             problem,
@@ -537,8 +605,8 @@ mod tests {
     }
 
     // Install the city before add_game chooses which label systems to register.
-    // Use simple boxes at opening-view scale, in MODULES order. In particular
-    // the wall carries three stacked chips, with the lamp immediately below.
+    // Use simple boxes at opening-view scale, in MODULES order. The wall's three names come
+    // from the table's slab, marker and plaque, not from a module.
     fn opening_app(scratch: &Scratch, mode: HomeMode) -> App {
         let save = scratch.0.join("month.ron");
         let flags: &[&str] = match mode {
@@ -560,7 +628,6 @@ mod tests {
             let boxes = [
                 (10., 115., -110., 115.),
                 (270., 45., 75., 35.),
-                (-70., 65., 170., 22.),
                 (205., 45., -175., 40.),
                 (-140., 25., 280., 20.),
                 (-265., 30., 235., 20.),
@@ -796,8 +863,9 @@ mod tests {
     fn live_place_labels_take_their_anchor_from_the_rows_without_offsets() {
         let scratch = Scratch::new("city-names-live-rows");
         let mut app = opening_app(&scratch, HomeMode::Live);
+        let table: &TableLayout = &app.world().resource::<HomeLook>().table;
         let places = NameRows::builtin()
-            .place(app.world().resource::<NewCity>(), ROOT_M)
+            .place(app.world().resource::<NewCity>(), table)
             .unwrap();
         let world = app.world_mut();
         let mut labels = world.query::<(

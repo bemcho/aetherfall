@@ -642,6 +642,26 @@ mod tests {
     }
 
     #[test]
+    fn a_part_that_names_the_flowing_water_is_refused() {
+        let scratch = Scratch::new("city-flow-as-part");
+        let (mut placed, mut registered) = rows("rc-22");
+        placed["detail"]["file"] = json!("../water/flow.glb");
+        registered["detail"]["file"] = json!("../water/flow.glb");
+        fs::create_dir_all(scratch.0.join("water")).unwrap();
+        fs::write(scratch.0.join(FLOW_FILE), PAYLOAD).unwrap();
+        assert_eq!(
+            check_rows(&scratch.0, &[placed], &[registered]),
+            Err(CityProblem::FlowInParts { id: "rc-22".into() }),
+            "the flowing water stands once, outside the paired parts"
+        );
+        assert!(
+            CityProblem::FlowInParts { id: "rc-22".into() }
+                .to_string()
+                .contains(FLOW_FILE)
+        );
+    }
+
+    #[test]
     fn pinned_lists_cannot_authorize_unsafe_paths() {
         let scratch = Scratch::new("city-pinned-path");
         for path in ["../../outside.glb", "/tower.glb", r"..\tower.glb"] {
@@ -888,7 +908,8 @@ mod tests {
         );
         assert_eq!(
             city_folder(None, data.clone()),
-            Ok(PathBuf::from("/data/aetherfall/city"))
+            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706/city")),
+            "the installed release's own folder, never the retired aetherfall/city"
         );
         assert_eq!(
             city_folder(Some("relative/city".into()), data),

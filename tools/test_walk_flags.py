@@ -1,6 +1,7 @@
 """Check the shared picture settings without starting Aetherfall."""
 
 from pathlib import Path
+import re
 import subprocess
 import unittest
 
@@ -15,8 +16,11 @@ STILL = [
 
 class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
-        default = "/home/bemcho/.local/share/aetherfall/city"
-        scratch = {"XDG_DATA_HOME": "/scratch/data", "XDG_CONFIG_HOME": "/scratch/config"}
+        # The installed release in the player's own data folder, never the retired city folder
+        # and never the walk's scratch XDG root.
+        default = "/player home/.local/share/aetherfall/release-2c4e6706/city"
+        scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
+                   "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
         art = {"AETHERFALL_CITY_WALK_DIR": "/fake city/art"}
         layout = {"AETHERFALL_CITY_WALK_LAYOUT_DIR": "/fake city/layout"}
@@ -31,10 +35,24 @@ class WalkFlagsTests(unittest.TestCase):
             with self.subTest(inputs=inputs):
                 output = subprocess.check_output(
                     ["bash", "-euc", 'source "$1"; printenv AETHERFALL_CITY_DIR '
-                     'AETHERFALL_CITY_LAYOUT_DIR XDG_DATA_HOME XDG_CONFIG_HOME', "bash", FLAGS],
+                     'AETHERFALL_CITY_LAYOUT_DIR HOME XDG_DATA_HOME XDG_CONFIG_HOME', "bash", FLAGS],
                     env=scratch | inputs, text=True,
                 )
                 self.assertEqual(output.splitlines(), [expected_art, expected_layout, *scratch.values()])
+
+    def test_the_default_folder_is_the_release_the_game_installs(self):
+        city = (TOOLS.parent / "crates/aetherfall/src/home/art/city.rs").read_text()
+        folder = re.search(r'^\s*folder_in_data: "([^"]+)",', city, re.MULTILINE)
+        self.assertIsNotNone(folder, "city.rs INSTALLED names no folder_in_data")
+        self.assertIn(f'walk_installed_city="$HOME/.local/share/aetherfall/{folder[1]}"',
+                      FLAGS.read_text())
+
+    def test_no_walk_names_a_machine_path_or_the_retired_city_folder(self):
+        for script in sorted(TOOLS.glob("*.sh")):
+            source = script.read_text()
+            with self.subTest(script=script.name):
+                self.assertNotIn("/home/bemcho", source)
+                self.assertNotRegex(source, r"aetherfall/city\b")
 
     def test_arrays_and_python_launchers_agree(self):
         for name, expected in (("walk_still_flags", STILL), ("walk_live_home_flags", ["--no-sky"])):

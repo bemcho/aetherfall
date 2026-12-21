@@ -1,9 +1,23 @@
 """Small in-memory GLBs, independent of the installed release."""
 import json
+from pathlib import Path
 import struct
+import subprocess
+import sys
 import unittest
 
-from check_city_buildings import geometry, indexed, reconcile
+import numpy as np
+
+import check_city_buildings
+from check_city_buildings import flow_overlaps, geometry, indexed, reconcile
+
+TOOLS = Path(__file__).resolve().parent
+
+
+def sheet(y, x0=0.0, x1=10.0, z0=0.0, z1=10.0):
+    """Two triangles of a level sheet at height `y`."""
+    a, b, c, d = (x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)
+    return np.array([[a, b, c], [a, c, d]], float)
 
 
 def triangle(indices=(0, 1, 2), height=1.0, **changes):
@@ -58,3 +72,63 @@ class BuildingAudit(unittest.TestCase):
             reconcile(p, p | {"detail": dict(p["detail"], file="other")}, row, "detail")
         with self.assertRaises(ValueError):
             indexed([p, p], 2)
+
+
+class CanalOverlap(unittest.TestCase):
+    """Static canal surfaces closer to the flowing water than the depth buffer can keep apart."""
+
+    def test_a_static_surface_on_the_water_is_reported_with_its_part_and_gap(self):
+        flow = sheet(-1.0)
+        found = flow_overlaps(flow, {"quay": sheet(-1.004), "bed": sheet(-1.6)}, 0.02)
+        self.assertEqual([part for part, _, _ in found], ["quay"])
+        part, gap, points = found[0]
+        self.assertAlmostEqual(gap, 0.004, places=6)
+        self.assertEqual(points, 2)
+
+    def test_a_bed_below_the_water_and_a_bank_beside_it_are_clear(self):
+        flow = sheet(-1.0)
+        static = {"bed": sheet(-1.3), "bank": sheet(-1.0, x0=10.5, x1=20.0),
+                  "deck": sheet(-0.9, x0=2.0, x1=4.0, z0=2.0, z1=4.0)}
+        self.assertEqual(flow_overlaps(flow, static, 0.02), [])
+
+    def test_walls_and_falls_are_not_sheets(self):
+        wall = np.array([[[0, -2, 5], [10, -2, 5], [10, 0, 5]]], float)
+        fall = np.array([[[0, -1, 5], [10, -1, 5], [10, -50, 5]]], float)
+        self.assertEqual(flow_overlaps(np.concatenate([sheet(-1.0), fall]), {"wall": wall}, 0.02), [])
+        self.assertEqual(flow_overlaps(sheet(-1.0), {"wall": wall, "fall": fall}, 0.02), [])
+
+    def test_a_small_patch_inside_one_large_water_triangle_is_found(self):
+        # No corner or middle of the water's two triangles lies on the patch; the patch's own points do.
+        found = flow_overlaps(sheet(-1.0), {"slab": sheet(-1.005, x0=6, x1=7, z0=2, z1=3)}, 0.02)
+        self.assertEqual([part for part, _, _ in found], ["slab"])
+
+    def test_large_static_sheets_under_fine_water_are_found(self):
+        fine = np.concatenate([sheet(-1.0, x, x + 1, z, z + 1) for x in range(10) for z in range(10)])
+        found = flow_overlaps(fine, {"floor": sheet(-0.99)}, 0.02)
+        self.assertEqual([part for part, _, _ in found], ["floor"])
+        self.assertAlmostEqual(found[0][1], 0.01, places=6)
+
+
+class Pins(unittest.TestCase):
+    def test_the_audit_is_the_51e4bd78_control_and_names_no_machine_path(self):
+        source = (TOOLS / "check_city_buildings.py").read_text()
+        self.assertNotIn("/home/bemcho", source)
+        self.assertEqual(check_city_buildings.CONTROL.placement,
+                         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32")
+        self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
+        self.assertEqual(check_city_buildings.CONTROL.parts, 190)
+
+    def test_the_canal_check_reads_the_installed_release_and_its_one_flow_file(self):
+        canal = check_city_buildings.CANAL
+        self.assertEqual(canal.placement, "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769")
+        self.assertEqual(canal.register, "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c")
+        self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
+        self.assertEqual(canal.parts, 191)
+        self.assertEqual((canal.flow_bytes, canal.flow),
+                         (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
+
+    def test_the_command_line_takes_the_city_folder_and_refuses_none(self):
+        result = subprocess.run([sys.executable, "-B", str(TOOLS / "check_city_buildings.py")],
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("usage:", result.stderr)

@@ -28,7 +28,7 @@ PREVIEW_SHOTS = (
     "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
     "city-preview-2400m", "city-preview-orbit",
 ) + LABEL_SHOTS
-SHOWN = "New Rock City shown: 190 parts"
+SHOWN = "New Rock City shown: 191 parts"
 
 FAKE_WALK = r"""
 import json
@@ -193,7 +193,7 @@ else:
 rock = "Home view: Rock City at tick 0 hash 0123456789abcdef"
 live = "Home view: live Home at tick 0 hash 0123456789abcdef"
 stopped = "Home: city stopped steps=0 writes=0 renames=0"
-loading = "New Rock City checked: 190 parts, loading"
+loading = "New Rock City checked: 191 parts, loading"
 if missing:
     emit("Home news: no digest")
     if mode == "reversed":
@@ -318,7 +318,7 @@ class NewRockCityWalkTest(unittest.TestCase):
         self.city = self.tree / "city"
         self.layout = self.tree / "layout"
         for path in (self.city / "threshold/placement.json",
-                     self.city / "release-51e4bd78/parts.json",
+                     self.city / "release-2c4e6706/parts.json",
                      self.layout / "table_city.ron", self.layout / "heights.bin"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
@@ -370,7 +370,7 @@ class NewRockCityWalkTest(unittest.TestCase):
         self.assertEqual(
             receipt["steps"],
             [
-                r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
+                r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:300",
                 "at:640:360", "sleep:1", "shot:city-opening",
                 "key:L:0.2", "sleep:1", "shot:city-opening-names-off",
                 "key:L:0.2", "sleep:1",
@@ -646,9 +646,12 @@ class NewRockCityWalkTest(unittest.TestCase):
     def test_art_and_layout_default_to_the_installed_city(self):
         # Check the defaults without depending on the owner's installed files.
         script = (TOOLS / "walk_city_visit.sh").read_text()
-        installed = "/home/bemcho/.local/share/aetherfall/city"
+        # walk_flags.sh's walk_installed_city: the installed release under the player's HOME.
+        installed = "$walk_installed_city"
         self.assertIn("city_dir=${AETHERFALL_CITY_WALK_DIR:-" + installed + "}", script)
         self.assertIn("layout_dir=${AETHERFALL_CITY_WALK_LAYOUT_DIR:-" + installed + "}", script)
+        self.assertIn("$city_dir/release-2c4e6706/parts.json", script)
+        self.assertNotIn("/home/bemcho", script)
 
     def test_refuses_to_run_without_the_city_or_outside_the_queue(self):
         run = self.run_walk(AETHERFALL_CITY_WALK_DIR=str(self.city / "not-there"))
