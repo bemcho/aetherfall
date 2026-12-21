@@ -3,6 +3,8 @@
 //! through a marker, [`plan`] decides what the camera carries from it and the antialiasing choice,
 //! and one system applies the difference.
 //!
+//! TAA's history is its own too: a camera cut empties it, and the log says when TAA has drawn.
+//!
 //! The sky (`sky.rs`) and the weather pass (`weather.rs`) still handle their own depth prepass and
 //! `Hdr`. Until they only state a need, this module touches only the cameras it dressed for the
 //! look, and reads no weather need.
@@ -17,8 +19,10 @@ use bevy::{
     },
     camera::Hdr,
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
+    diagnostic::{DiagnosticPath, DiagnosticsStore},
     ecs::query::QueryData,
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
+    platform::time::Instant,
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
     render::{
@@ -29,10 +33,10 @@ use bevy::{
 use gt_settings::Settings;
 
 use self::{
-    antialiasing::AntialiasingReader,
+    antialiasing::{Antialiasing, AntialiasingReader},
     plan::{CameraPlan, Needs, View, plan},
 };
-use crate::home::HomeScene;
+use crate::{driver::LookAt, home::HomeScene};
 
 /// Bloom adds only light above the threshold, in the added mode, so the dark cloud sea and the
 /// sky stay as painted and only the brightest brass, lamps and cloud glints glow. A lit stone
@@ -53,6 +57,11 @@ const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
 /// The preset of SMAA, the default edge smoothing since SSAO needs MSAA off.
 const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 
+/// The CPU time of the span Bevy's TAA opens inside its own render pass, after it has found its
+/// pipeline and textures. So a measurement comes only from a pass that ran. It needs no timestamp
+/// queries, and `RenderDiagnosticsPlugin` (the GPU governor adds it) brings it to the main world.
+const TAA_PASS_TIME: DiagnosticPath = DiagnosticPath::const_new("render/taa/elapsed_cpu");
+
 /// The look's statement of need: its camera shows Rock City.
 #[derive(Component)]
 pub(crate) struct CityLook;
@@ -69,10 +78,17 @@ pub(crate) struct ApplyCameraPlans;
 /// `SkyNeed` marks a camera whose depth prepass the sky reads. The sky keeps that type to itself,
 /// so the caller names it.
 pub(crate) fn add<SkyNeed: Component>(app: &mut App) {
-    app.add_systems(
-        Update,
-        apply_camera_plans::<SkyNeed>.in_set(ApplyCameraPlans),
-    );
+    app.add_message::<LookAt>()
+        .init_resource::<AwaitedTaaPass>()
+        .add_systems(
+            Update,
+            apply_camera_plans::<SkyNeed>.in_set(ApplyCameraPlans),
+        )
+        // After every look of the frame is sent, and before the renderer takes the camera.
+        .add_systems(
+            PostUpdate,
+            (reset_the_history_at_a_cut, report_the_first_taa_pass),
+        );
 }
 
 #[derive(QueryData)]
@@ -129,7 +145,13 @@ fn apply_camera_plans<SkyNeed: Component>(
     settings: Option<Res<Settings>>,
     mut reader: Local<AntialiasingReader>,
 ) {
-    let antialiasing = reader.read(settings.as_deref());
+    let antialiasing = reader.read(settings.as_deref()).unwrap_or_else(|unknown| {
+        warn!(
+            "Rock City graphics: {unknown}; it falls back to {:?}",
+            Antialiasing::default()
+        );
+        Antialiasing::default()
+    });
     for camera in &cameras {
         let mut entity = commands.entity(camera.entity);
         let wanted = plan(camera.view(), antialiasing, camera.needs());
@@ -231,19 +253,80 @@ fn taa() -> TemporalAntiAliasing {
     TemporalAntiAliasing { reset: true }
 }
 
+/// A look (V, a fly-to) cuts to another view, so what TAA has averaged is not this picture. Pans,
+/// orbits and zooms send none and keep the history.
+fn reset_the_history_at_a_cut(
+    mut looks: MessageReader<LookAt>,
+    mut cameras: Query<&mut TemporalAntiAliasing>,
+) {
+    if looks.read().count() == 0 {
+        return;
+    }
+    for mut taa in &mut cameras {
+        taa.reset = true;
+    }
+}
+
+/// When TAA came on, for as long as no pass of it has been measured.
+#[derive(Resource, Default)]
+struct AwaitedTaaPass(Option<Instant>);
+
+impl AwaitedTaaPass {
+    /// Stops awaiting when `measured` is later than the moment TAA came on, and says whether it
+    /// did.
+    fn take_if_drawn(&mut self, measured: Option<Instant>) -> bool {
+        let drawn = self
+            .0
+            .zip(measured)
+            .is_some_and(|(came_on, measured)| measured > came_on);
+        if drawn {
+            self.0 = None;
+        }
+        drawn
+    }
+}
+
+fn report_the_first_taa_pass(
+    cameras: Query<Ref<TemporalAntiAliasing>>,
+    diagnostics: Option<Res<DiagnosticsStore>>,
+    mut awaited: ResMut<AwaitedTaaPass>,
+) {
+    let Ok(taa) = cameras.single() else {
+        awaited.0 = None;
+        return;
+    };
+    if taa.is_added() {
+        awaited.0 = Some(Instant::now());
+    }
+    let measured = diagnostics
+        .as_deref()
+        .and_then(|store| store.get(&TAA_PASS_TIME)?.measurement())
+        .map(|measurement| measurement.time);
+    if awaited.take_if_drawn(measured) {
+        // `tools/walk_taa.sh` requires this line under TAA and refuses it under SMAA.
+        info!("Rock City TAA pass drawn");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use bevy::{core_pipeline::core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, input::ButtonState};
+    use bevy::{
+        core_pipeline::core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED,
+        diagnostic::{Diagnostic, DiagnosticMeasurement},
+        input::{
+            ButtonState,
+            mouse::{MouseMotion, MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+    };
+    use gt_camera::{Orbit, OrbitCamera};
     use gt_settings::SetGameValue;
 
-    use super::{
-        antialiasing::{ANTIALIASING_SETTING, Antialiasing},
-        *,
-    };
+    use super::{antialiasing::ANTIALIASING_SETTING, *};
     use crate::{
         AppState,
         home::live_home_app,
-        tests::{Scratch, key, launch_app_with, tap},
+        tests::{Scratch, key, launch_app_with, mouse, tap},
     };
 
     /// Stands for the sky's marker in a bare app.
@@ -438,6 +521,135 @@ mod tests {
         apply_antialiasing(&mut app, "smaa");
         apply_antialiasing(&mut app, "taa");
         assert!(history_is_reset(&app, camera));
+    }
+
+    fn orbit_of(app: &App, camera: Entity) -> Orbit {
+        app.world()
+            .get::<OrbitCamera>(camera)
+            .expect("an orbit camera")
+            .0
+    }
+
+    #[test]
+    fn pressing_v_and_releasing_it_each_start_a_new_history() {
+        let scratch = Scratch::new("graphics-taa-cut");
+        set_antialiasing(&scratch, "taa");
+        let (mut app, camera) = rock_city_app(&scratch);
+
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            use_the_history(&mut app, camera);
+            let from = orbit_of(&app, camera);
+
+            key(&mut app, KeyCode::KeyV, state);
+            app.update();
+
+            assert_ne!(orbit_of(&app, camera), from, "{state:?}: V must cut");
+            assert!(history_is_reset(&app, camera), "{state:?}");
+
+            use_the_history(&mut app, camera);
+            app.update();
+            assert!(
+                !history_is_reset(&app, camera),
+                "{state:?}: only the frame of the cut resets"
+            );
+        }
+    }
+
+    fn pan_with_an_arrow_key(app: &mut App) {
+        key(app, KeyCode::ArrowLeft, ButtonState::Pressed);
+        app.update();
+        app.update();
+        key(app, KeyCode::ArrowLeft, ButtonState::Released);
+        app.update();
+    }
+
+    fn orbit_with_a_right_drag(app: &mut App) {
+        mouse(app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::new(40.0, 0.0),
+        });
+        app.update();
+        mouse(app, MouseButton::Right, ButtonState::Released);
+        app.update();
+    }
+
+    fn zoom_with_the_wheel(app: &mut App) {
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: Entity::PLACEHOLDER,
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+    }
+
+    /// A move's name, its input and what of the orbit it changes.
+    type SmoothMove = (&'static str, fn(&mut App), fn(&Orbit) -> f32);
+
+    #[test]
+    fn a_pan_an_orbit_and_a_zoom_keep_the_history() {
+        let moves: [SmoothMove; 3] = [
+            ("pan", pan_with_an_arrow_key, |orbit| orbit.focus[0]),
+            ("orbit", orbit_with_a_right_drag, |orbit| orbit.yaw),
+            ("zoom", zoom_with_the_wheel, |orbit| orbit.distance),
+        ];
+        let scratch = Scratch::new("graphics-taa-smooth");
+        set_antialiasing(&scratch, "taa");
+        let (mut app, camera) = rock_city_app(&scratch);
+
+        for (name, move_the_camera, moved) in moves {
+            use_the_history(&mut app, camera);
+            let from = moved(&orbit_of(&app, camera));
+
+            move_the_camera(&mut app);
+
+            assert_ne!(moved(&orbit_of(&app, camera)), from, "the {name} must move");
+            assert!(!history_is_reset(&app, camera), "{name}");
+        }
+    }
+
+    fn awaits_a_taa_pass(app: &App) -> bool {
+        app.world().resource::<AwaitedTaaPass>().0.is_some()
+    }
+
+    /// What `RenderDiagnosticsPlugin` stores for a frame in which TAA's pass ran.
+    fn measure_a_taa_pass(app: &mut App) {
+        let mut store = app.world_mut().get_resource_or_init::<DiagnosticsStore>();
+        if store.get(&TAA_PASS_TIME).is_none() {
+            store.add(Diagnostic::new(TAA_PASS_TIME));
+        }
+        store
+            .get_mut(&TAA_PASS_TIME)
+            .expect("the diagnostic just added")
+            .add_measurement(DiagnosticMeasurement {
+                time: Instant::now(),
+                value: 0.1,
+            });
+    }
+
+    #[test]
+    fn a_taa_pass_is_awaited_each_time_taa_comes_on_until_one_is_measured() {
+        let scratch = Scratch::new("graphics-taa-drew");
+        set_antialiasing(&scratch, "taa");
+        let (mut app, _) = rock_city_app(&scratch);
+
+        for _ in 0..2 {
+            app.update();
+            assert!(awaits_a_taa_pass(&app), "asked for is not drawn");
+            measure_a_taa_pass(&mut app);
+            app.update();
+            assert!(!awaits_a_taa_pass(&app));
+
+            apply_antialiasing(&mut app, "smaa");
+            assert!(!awaits_a_taa_pass(&app), "SMAA awaits no TAA pass");
+            apply_antialiasing(&mut app, "taa");
+        }
+        assert!(
+            awaits_a_taa_pass(&app),
+            "a pass from before TAA went off does not count"
+        );
     }
 
     #[test]

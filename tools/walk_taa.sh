@@ -4,10 +4,13 @@
 # GFX-01 slice 4: SMAA against TAA in Rock City. Two runs at 2560x1440, first `game.gfx_aa = smaa`,
 # then `taa`, from the same start with the same input, each as video and as stills at the same steps,
 # with frames.csv. It prints the median gpu_ms of both and judges neither: look at the pictures.
+# The input is the same in both runs; the phase of the clouds, water and wind is not: their clocks
+# start before the city is shown, and a screenshot takes a varying time.
 # Run it in grouped DF verify, which the walker needs to start --rock-city.
 #
 # - The setting. Settings has no row for it yet, so each run writes it into its own private
-#   settings.txt. The log must say which antialiasing Rock City drew with.
+#   settings.txt. The log must say which antialiasing Rock City chose, and under taa also that
+#   TAA's render pass ran; under smaa it must not have.
 # - Motion is on: of the walk flags that hold the picture still, --reduce-motion is left out (it
 #   holds the flowing water, the clouds, the falls and the wind). --no-sky-flashes stays, so that a
 #   random lightning flash does not differ between the runs.
@@ -17,8 +20,9 @@
 # - No walking people: home/mod.rs keeps them hidden in Rock City. No steam until FX-07 is in.
 #
 # Stills: the camera has stopped by the time a picture is taken, except *-moving, taken while an
-# arrow key still pans. Only the video shows edges crawling and trails behind a moving camera. The
-# two *-moving pictures need not stand at the same place in both runs.
+# arrow key still pans. Only the video shows edges crawling and trails behind a moving camera. How
+# long the key is then held varies, so those pans come last, and the two *-moving pictures need not
+# stand at the same place in both runs.
 walk_omit_flag --reduce-motion
 set -eu
 export LC_ALL=C
@@ -73,19 +77,24 @@ at:875:608 drag:2:405:112:0.5 at:1280:720 scroll:14 sleep:0.5 drag:3:0:-65:0.5 a
 shot:garden-wind-1 sleep:2 shot:garden-wind-2'
 # The slow camera moves, over the roofs and paving near (about 235 m down to 55 m) and then far.
 # Back to the opening view first. The arrow keys pan one distance a second, so the slow moves are
-# middle drags and a right-drag orbit, and the short key pan is the fast case.
+# middle drags and a right-drag orbit, and the short key pans are the fast case.
 near='scroll:-14 sleep:0.5 drag:3:0:65:0.5 sleep:0.5
 at:1385:841 drag:2:-105:-121:0.5 at:1280:720 scroll:7 sleep:0.5
 at:690:440 drag:2:590:280:0.5 at:1280:720 scroll:7 sleep:4
 shot:move-near-start
 drag:2:-600:0:8 at:1280:720 shot:move-near-panned
-drag:3:250:0:6 at:1280:720 shot:move-near-orbited sleep:2
-down:Left sleep:0.5 shot:move-near-moving up:Left sleep:2'
+drag:3:250:0:6 at:1280:720 shot:move-near-orbited sleep:2'
 far='scroll:-14 sleep:4 shot:move-far-start
 drag:2:-300:0:8 at:1280:720 shot:move-far-panned
-drag:3:250:0:8 at:1280:720 shot:move-far-orbited sleep:2
-down:Left sleep:0.3 shot:move-far-moving up:Left sleep:2'
-steps="$start $sky $water $garden $near $far"
+drag:3:250:0:8 at:1280:720 shot:move-far-orbited sleep:2'
+# The key back brings the near pan roughly to where the far one began.
+key_pans='down:Left sleep:0.3 shot:move-far-moving up:Left sleep:2
+down:Right sleep:0.3 up:Right scroll:14 sleep:4
+down:Left sleep:0.5 shot:move-near-moving up:Left sleep:2'
+steps="$start $sky $water $garden $near $far $key_pans"
+# Each pair of stills, with the part of the picture its subject fills: the cloud sea and the falls
+# lie at the sides, around the city; the canals and the planted block were dragged to the middle.
+still_pairs='cloud-sea:sides weather-clouds:sides water:middle water-near:middle garden-wind:middle'
 
 # A city folder of links to the release, with the gardens where the game looks for them.
 link_the_city() {
@@ -115,9 +124,19 @@ check_log() {
     if grep -F 'Rock City antialiasing: ' "$log" | grep -Fqv "Rock City antialiasing: $antialiasing"; then
         fail "Rock City also drew with another antialiasing in $log"
     fi
+    check_taa_pass "$log" "$antialiasing"
     if grep -Eq 'gardens unavailable|cannot draw|loading cover expired|requires MSAA to be disabled|(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log"; then
         fail "a refusal, an error or a panic in $log"
     fi
+}
+
+# The line above says what was asked for. The game writes this one once TAA's render pass ran.
+check_taa_pass() {
+    local log=$1 antialiasing=$2 line='Rock City TAA pass drawn'
+    case $antialiasing in
+        Taa) grep -Fq "$line" "$log" || fail "TAA never drew in $log" ;;
+        Smaa) ! grep -Fq "$line" "$log" || fail "TAA drew in the SMAA run in $log" ;;
+    esac
 }
 
 check_pictures() {
@@ -128,6 +147,42 @@ check_pictures() {
             shot:*) [ -s "$out/$tag-${step#shot:}.png" ] || fail "missing picture ${step#shot:} in $out" ;;
         esac
     done
+}
+
+# Under SMAA a held scene gives the same pixels twice; TAA's jitter would hide that, so its stills
+# are not compared. Only the subject's part counts: clouds or banners elsewhere on the screen move
+# too, and would vouch for still water.
+check_motion() {
+    local out=$1 tag=$2
+    # shellcheck disable=SC2086 # one argument a pair
+    python3 -B - "$out" "$tag" $still_pairs <<'PY' || fail "a scene stood still in $out"
+import sys
+
+from PIL import Image, ImageChops
+
+# Boxes of left, top, right and bottom, as shares of the picture.
+PARTS = {
+    "sides": [(0, 0, 0.25, 1), (0.75, 0, 1, 1)],
+    "middle": [(0.25, 0.25, 0.75, 0.75)],
+}
+
+
+def subject(path, part):
+    picture = Image.open(path).convert("RGB")
+    width, height = picture.size
+    return [
+        picture.crop((round(left * width), round(top * height), round(right * width), round(bottom * height)))
+        for left, top, right, bottom in PARTS[part]
+    ]
+
+
+out, tag, *pairs = sys.argv[1:]
+for pair in pairs:
+    scene, part = pair.split(":")
+    first, second = (subject(f"{out}/{tag}-{scene}-{number}.png", part) for number in (1, 2))
+    if all(ImageChops.difference(a, b).getbbox() is None for a, b in zip(first, second)):
+        sys.exit(f"walk-taa: {scene} did not move")
+PY
 }
 
 median_gpu_ms() {
@@ -164,6 +219,7 @@ run_walk() {
 
     check_log "$out/game.log" "$settings" "$drawn"
     check_pictures "$out" "$tag"
+    [ "$choice" != smaa ] || check_motion "$out" "$tag"
     measured=$(median_gpu_ms "$out/frames.csv")
 }
 

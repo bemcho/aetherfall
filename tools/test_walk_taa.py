@@ -18,6 +18,8 @@ FAKE_WALKER = textwrap.dedent(
     from pathlib import Path
     import sys
 
+    from PIL import Image
+
     argv = sys.argv[1:]
     value = lambda flag: argv[argv.index(flag) + 1]
     tag, tree, steps = value("-t"), Path(value("-c")), value("-i")
@@ -38,18 +40,37 @@ FAKE_WALKER = textwrap.dedent(
 
     taa = "game.gfx_aa = taa" in text
     drawn = os.environ.get("FAKE_DRAWN") or ("Taa" if taa else "Smaa")
+    passes = os.environ.get("FAKE_TAA_PASS", "as-asked")
+    pass_ran = passes == "always" or (passes == "as-asked" and taa)
     log = [
         f"Display settings: file={settings} mode=windowed size=2560x1440 window=2560x1440",
         f"Rock City antialiasing: {drawn}",
+        "Rock City TAA pass drawn" if pass_ran else "",
         "Home weather: first frame drawn quality=High clock=1.00s",
         os.environ.get("FAKE_LOG_LINE", ""),
     ]
     (out / "game.log").write_text("\\n".join(log) + "\\n")
     (out / f"{tag}.mp4").write_bytes(b"video")
+    # The second still of a pair differs everywhere, unless FAKE_CHANGES names its run and scene:
+    # then only the given pixel differs, or none.
+    changes = json.loads(os.environ.get("FAKE_CHANGES", "{}"))
+    run = "taa" if taa else "smaa"
+
+    def picture(name):
+        scene, _, number = name.rpartition("-")
+        image = Image.new("RGB", (64, 36))
+        if number == "2":
+            key = f"{run} {scene}"
+            if key not in changes:
+                image.paste((255, 255, 255), (0, 0, *image.size))
+            elif changes[key]:
+                image.putpixel(tuple(changes[key]), (255, 255, 255))
+        return image
+
     for step in steps.split():
         name = step.removeprefix("shot:")
         if name != step and name != os.environ.get("FAKE_LOST_PICTURE"):
-            (out / f"{tag}-{name}.png").write_bytes(b"picture")
+            picture(name).save(out / f"{tag}-{name}.png")
     times = ["9.0", "30.0", "6.0"] if taa else ["2.0", "", "4.0", "3.0"]
     rows = "".join(f"{frame},{time}\\n" for frame, time in enumerate(times))
     (out / "frames.csv").write_text("frame,gpu_ms\\n" + rows)
@@ -152,6 +173,60 @@ class TaaWalkTest(unittest.TestCase):
         pictures = {step.removeprefix("shot:") for step in self.runs()[0]["steps"] if step.startswith("shot:")}
         for scene in ("cloud-sea", "weather-clouds", "water", "garden-wind", "move-near", "move-far"):
             self.assertTrue(any(name.startswith(scene + "-") for name in pictures), scene)
+
+    def steps_of_a_walk(self):
+        result = self.walk()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.runs()[0]["steps"]
+
+    def walk_with_changes(self, changes):
+        return self.walk(FAKE_CHANGES=json.dumps(changes))
+
+    def test_a_held_key_moves_nothing_that_is_pictured_later(self):
+        steps = self.steps_of_a_walk()
+        first_held = next(at for at, step in enumerate(steps) if step.startswith("down:"))
+        self.assertEqual(
+            [step for step in steps[first_held:] if step.startswith("shot:")],
+            ["shot:move-far-moving", "shot:move-near-moving"],
+        )
+
+    def test_a_scene_standing_still_under_smaa_fails(self):
+        steps = self.steps_of_a_walk()
+        scenes = [step[len("shot:") : -len("-2")] for step in steps if step.endswith("-2")]
+        self.assertEqual(
+            scenes,
+            ["cloud-sea", "weather-clouds", "water", "water-near", "garden-wind"],
+        )
+        for scene in scenes:
+            result = self.walk_with_changes({f"smaa {scene}": None})
+            self.assert_fails(result, f"{scene} did not move")
+
+    def test_motion_beside_the_subject_does_not_vouch_for_it(self):
+        middle, side = [32, 18], [2, 18]
+        for scene, elsewhere in (("water", side), ("garden-wind", side), ("cloud-sea", middle)):
+            result = self.walk_with_changes({f"smaa {scene}": elsewhere})
+            self.assert_fails(result, f"{scene} did not move")
+
+    def test_one_changed_pixel_of_the_subject_is_motion(self):
+        changes = {
+            "smaa water": [32, 18],
+            "smaa cloud-sea": [2, 18],
+            "smaa weather-clouds": [61, 18],
+        }
+        result = self.walk_with_changes(changes)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_taa_stills_are_not_compared(self):
+        result = self.walk_with_changes({"taa water": None})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_taa_that_was_asked_for_but_never_drew_fails(self):
+        self.assert_fails(self.walk(FAKE_TAA_PASS="never"), "TAA never drew")
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_taa_drawing_in_the_smaa_run_fails(self):
+        self.assert_fails(self.walk(FAKE_TAA_PASS="always"), "TAA drew in the SMAA run")
+        self.assertEqual(len(self.runs()), 1)
 
     def test_both_medians_are_printed_and_neither_is_judged(self):
         result = self.walk()

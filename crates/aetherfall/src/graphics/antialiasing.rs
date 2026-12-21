@@ -4,7 +4,6 @@
 
 use std::fmt;
 
-use bevy::log::warn;
 use gt_settings::Settings;
 
 /// The choice's key: `game.gfx_aa` in the settings file.
@@ -19,7 +18,7 @@ pub(super) enum Antialiasing {
 
 /// A stored `game.gfx_aa` value that names no antialiasing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct UnknownAntialiasing(String);
+pub(super) struct UnknownAntialiasing(String);
 
 impl fmt::Display for UnknownAntialiasing {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
@@ -45,29 +44,31 @@ impl Antialiasing {
     }
 }
 
-/// Reads the choice for as long as the game runs, and warns once of a value it does not know.
+/// Reads the choice for as long as the game runs, and reports a value it does not know only once.
 #[derive(Default)]
 pub(super) struct AntialiasingReader {
     has_warned: bool,
 }
 
 impl AntialiasingReader {
-    /// The choice the settings ask for. An unknown value counts as the default.
-    pub(super) fn read(&mut self, settings: Option<&Settings>) -> Antialiasing {
+    /// The choice the settings ask for. An unknown value is an error the first time, for the
+    /// caller to warn of, and counts as the default from then on.
+    pub(super) fn read(
+        &mut self,
+        settings: Option<&Settings>,
+    ) -> Result<Antialiasing, UnknownAntialiasing> {
         let value = settings.and_then(|settings| settings.game_value(ANTIALIASING_SETTING));
-        Antialiasing::from_setting(value).unwrap_or_else(|unknown| {
-            if self.owes_a_warning() {
-                warn!(
-                    "Rock City graphics: {unknown}; it falls back to {:?}",
-                    Antialiasing::default()
-                );
+        Antialiasing::from_setting(value).or_else(|unknown| {
+            if self.take_the_warning() {
+                Err(unknown)
+            } else {
+                Ok(Antialiasing::default())
             }
-            Antialiasing::default()
         })
     }
 
-    /// True the first time only.
-    fn owes_a_warning(&mut self) -> bool {
+    /// Uses up the one warning: true for the call that gets it.
+    fn take_the_warning(&mut self) -> bool {
         !std::mem::replace(&mut self.has_warned, true)
     }
 }
@@ -75,6 +76,7 @@ impl AntialiasingReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{Scratch, launch_app_with};
 
     #[test]
     fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_smaa() {
@@ -98,10 +100,21 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_value_owes_one_warning() {
+    fn reading_an_unknown_value_reports_it_once_and_gives_smaa_after() {
+        let scratch = Scratch::new("antialiasing-one-warning");
+        let line = format!("game.{ANTIALIASING_SETTING} = fxaa\n");
+        std::fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let settings = app.world().get_resource::<Settings>();
         let mut reader = AntialiasingReader::default();
 
-        assert!(reader.owes_a_warning());
-        assert!(!reader.owes_a_warning());
+        assert_eq!(
+            reader.read(settings),
+            Err(UnknownAntialiasing("fxaa".to_owned()))
+        );
+        for _ in 0..2 {
+            assert_eq!(reader.read(settings), Ok(Antialiasing::Smaa));
+        }
     }
 }
