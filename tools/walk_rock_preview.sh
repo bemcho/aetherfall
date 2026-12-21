@@ -17,11 +17,10 @@ startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 # cursor, then require one of each in the full log below.
 return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
 
-# Every return to Home logs `Home ready` as the picture is held, re-warms the
-# 190-part city under a new cover, then logs `Home ready` once more when that
-# cover clears. Wait for all three in order so input never lands under the cover.
-home_return_wait='waitlog:Home\sready:30
-waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30
+# Every return to Home re-warms the 190-part city under a cover and logs
+# `Home ready` once, when that cover clears. Wait for both in order so input
+# never lands under the cover.
+home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30
 waitlog:Home\sready:30'
 
 # Keep the early startup frames at the old capture times. Allow two more
@@ -118,11 +117,9 @@ Home light night
 Game ready
 Battle shown
 Box selected 4 squads
-Home ready
 $rewarm
 Home ready"
-after_return="Home ready
-$rewarm
+after_return="$rewarm
 Home ready
 Science Bench opened
 Science Bench closed"

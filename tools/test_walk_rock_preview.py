@@ -43,18 +43,17 @@ PREVIEW_MESSAGES = (
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
 REWARM = "New Rock City shown: 190 parts"
-# The game logs Home ready as the picture is held, re-warms the city under a
-# new cover, then logs Home ready again when the cover clears.
+# A return re-warms the city under a cover and logs Home ready once, when
+# the cover clears.
 HOME_RETURN_WAITS = [
-    r"waitlog:Home\sready:30",
     r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30",
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (
     "Agent playtest quit shortcut: F12", REWARM, "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
     "Home light dawn", "Home light night",
-    "Game ready", FIRST_SHOWN, BOX_SELECTED, "Home ready", REWARM, "Home ready",
-    RETURN_SHOWN, "Game ready", "Home ready", REWARM, "Home ready",
+    "Game ready", FIRST_SHOWN, BOX_SELECTED, REWARM, "Home ready",
+    RETURN_SHOWN, "Game ready", REWARM, "Home ready",
     "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
@@ -419,7 +418,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             with self.subTest(shot=shot):
                 end = steps.index(f"shot:{shot}")
                 self.assertEqual(
-                    ["key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1"], steps[end - 5:end],
+                    ["key:F9:0.2", *HOME_RETURN_WAITS, "sleep:1"], steps[end - 4:end],
                 )
         self.assertLess(steps.index("shot:home-return-2"), steps.index("key:F8:0.2", steps.index("shot:home-return-2")))
 
@@ -440,15 +439,15 @@ class RockPreviewWalkTests(unittest.TestCase):
                     "startup shows the city once; each return shows it again",
                 )
 
-    def test_a_return_without_the_rewarm_fails(self):
+    def test_a_return_without_the_rewarm_or_its_ready_fails(self):
         rewarms = [i for i, line in enumerate(MARKERS) if line == REWARM]
         startup, first_return, second_return = rewarms
         cases = {
-            "doubled ready without rewarm, first return": (first_return,),
-            "doubled ready without rewarm, second return": (second_return,),
-            "single ready without rewarm, first return": (first_return, first_return + 1),
-            "single ready without rewarm, second return": (second_return, second_return + 1),
+            "ready without rewarm, first return": (first_return,),
+            "ready without rewarm, second return": (second_return,),
             "no rewarm on either return": (first_return, second_return),
+            "rewarm without ready, first return": (first_return + 1,),
+            "rewarm without ready, second return": (second_return + 1,),
         }
         for name, dropped in cases.items():
             with self.subTest(name=name):
@@ -466,7 +465,18 @@ class RockPreviewWalkTests(unittest.TestCase):
         startup, first_return, second_return = [i for i, line in enumerate(MARKERS) if line == REWARM]
         cases = {
             "no startup rewarm": (*MARKERS[:startup], *MARKERS[startup + 1:]),
-            "third ready on the first return": (*MARKERS[:first_return + 2], "Home ready", *MARKERS[first_return + 2:]),
+            "doubled ready after the rewarm, first return": (
+                *MARKERS[:first_return + 2], "Home ready", *MARKERS[first_return + 2:],
+            ),
+            "doubled ready after the rewarm, second return": (
+                *MARKERS[:second_return + 2], "Home ready", *MARKERS[second_return + 2:],
+            ),
+            "ready before the rewarm, first return": (
+                *MARKERS[:first_return], "Home ready", *MARKERS[first_return:],
+            ),
+            "ready before the rewarm, second return": (
+                *MARKERS[:second_return], "Home ready", *MARKERS[second_return:],
+            ),
             "second rewarm on the second return": (
                 *MARKERS[:second_return + 1], REWARM, *MARKERS[second_return + 1:],
             ),
