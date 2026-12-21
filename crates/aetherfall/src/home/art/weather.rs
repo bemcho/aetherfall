@@ -4,10 +4,11 @@
 //! - **What shows.** The study's layers (`assets/shaders/home_weather.wesl`): the low bank under
 //!   the cliff with its walkway veil, the far-cliff mist, the rim cumulus ring and the upper
 //!   shell, with the study's winds. Positions are the study's metres from the city root.
-//! - **Distances from the scene.** The study measured its fades and march caps from a camera at
-//!   walkway height. The shader measures each layer's from where the ray comes down to that
-//!   layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera at
-//!   walkway height would, and a camera at walkway height sees the study's own distances.
+//! - **Distances from the scene.** The study measured its fades, march caps and colour ramps from
+//!   a camera at walkway height. The shader measures each layer's from where the ray comes down
+//!   to that layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera
+//!   at walkway height would, and a camera at walkway height sees the study's own distances and
+//!   colours.
 //! - **When.** In Home only, on the one active perspective camera, which must carry a depth
 //!   prepass, while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or High.
 //!   Off is the default until the budget walk (`tools/walk_home_weather.sh`) measures the pass;
@@ -1490,10 +1491,10 @@ fn record_upsample(
     pass.draw(0..3, 0..1);
 }
 
-/// The shaders' reach and upsample rules in Rust, for the tests. Each function mirrors the WESL
-/// function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`), and
-/// `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one side belongs
-/// on the other.
+/// The shaders' reach, distance colour and upsample rules in Rust, for the tests. Each function
+/// mirrors the WESL function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`),
+/// and `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one
+/// side belongs on the other.
 #[cfg(test)]
 mod shader_mirror {
     use std::ops::Range;
@@ -1507,9 +1508,15 @@ mod shader_mirror {
 
     pub(super) const NO_SURFACE: f32 = 1.0e7;
     pub(super) const WALKWAY_TOP_M: f32 = 45.0;
-    const BANK_FLOOR_M: f32 = -198.0;
+    pub(super) const BANK_FLOOR_M: f32 = -198.0;
     const BANK_FADE_START_M: f32 = 800.0;
     const BANK_REACH_M: f32 = 1_500.0;
+    const BANK_WARM_LEAST: f32 = 0.055;
+    const BANK_WARM_SPAN: f32 = 0.84;
+    const BANK_WARM_START_M: f32 = 205.0;
+    const BANK_WARM_END_M: f32 = 790.0;
+    const BANK_AERIAL_START_M: f32 = 575.0;
+    const BANK_AERIAL_END_M: f32 = 1_750.0;
     pub(super) const MIST_TOP_M: f32 = 285.0;
     const MIST_FADE_START_M: f32 = 312.0;
     const MIST_FADE_END_M: f32 = 560.0;
@@ -1518,6 +1525,9 @@ mod shader_mirror {
     pub(super) const RING_TOP_M: f32 = 395.0;
     const RING_FADE_START_M: f32 = 2_130.0;
     const RING_REACH_M: f32 = 2_600.0;
+    const RING_AERIAL_MOST: f32 = 0.38;
+    const RING_AERIAL_START_M: f32 = 520.0;
+    const RING_AERIAL_END_M: f32 = 2_480.0;
     const SHELL_OUTER_RADIUS_M: f32 = 2_820.0;
     const SHELL_HORIZON_LOW: f32 = -0.15;
     const SHELL_HORIZON_HIGH: f32 = 0.025;
@@ -1535,13 +1545,19 @@ mod shader_mirror {
     const FRONT_GAP_BOUND: f32 = 0.1;
 
     /// Every `const NAME: f32` of the march shader, with its Rust value.
-    pub(super) const MARCH_CONSTANTS: [(&str, f32); 27] = [
+    pub(super) const MARCH_CONSTANTS: [(&str, f32); 36] = [
         ("NO_SURFACE", NO_SURFACE),
         ("WALKWAY_TOP_M", WALKWAY_TOP_M),
         ("BANK_TOP_M", BANK_TOP_M),
         ("BANK_FLOOR_M", BANK_FLOOR_M),
         ("BANK_FADE_START_M", BANK_FADE_START_M),
         ("BANK_REACH_M", BANK_REACH_M),
+        ("BANK_WARM_LEAST", BANK_WARM_LEAST),
+        ("BANK_WARM_SPAN", BANK_WARM_SPAN),
+        ("BANK_WARM_START_M", BANK_WARM_START_M),
+        ("BANK_WARM_END_M", BANK_WARM_END_M),
+        ("BANK_AERIAL_START_M", BANK_AERIAL_START_M),
+        ("BANK_AERIAL_END_M", BANK_AERIAL_END_M),
         ("MIST_TOP_M", MIST_TOP_M),
         ("MIST_FADE_START_M", MIST_FADE_START_M),
         ("MIST_FADE_END_M", MIST_FADE_END_M),
@@ -1551,6 +1567,9 @@ mod shader_mirror {
         ("RING_TOP_M", RING_TOP_M),
         ("RING_FADE_START_M", RING_FADE_START_M),
         ("RING_REACH_M", RING_REACH_M),
+        ("RING_AERIAL_MOST", RING_AERIAL_MOST),
+        ("RING_AERIAL_START_M", RING_AERIAL_START_M),
+        ("RING_AERIAL_END_M", RING_AERIAL_END_M),
         ("SHELL_CENTRE_Y_M", SHELL_CENTRE_Y_M),
         ("SHELL_INNER_RADIUS_M", SHELL_INNER_RADIUS_M),
         ("SHELL_OUTER_RADIUS_M", SHELL_OUTER_RADIUS_M),
@@ -1601,6 +1620,20 @@ mod shader_mirror {
         let first = ((eye.y - BANK_TOP_M) / fall).max(0.0);
         let last = end.min(((eye.y - BANK_FLOOR_M) / fall).min(entry + BANK_REACH_M));
         span(first, last)
+    }
+
+    /// `bank_colour_by_distance`: the warm factor (x) and the aerial mix (y).
+    pub(super) fn bank_colour_by_distance(t: f32, entry: f32) -> Vec2 {
+        let past = t - entry;
+        Vec2::new(
+            BANK_WARM_LEAST + BANK_WARM_SPAN * smoothstep(BANK_WARM_START_M, BANK_WARM_END_M, past),
+            smoothstep(BANK_AERIAL_START_M, BANK_AERIAL_END_M, past),
+        )
+    }
+
+    /// `ring_aerial_mix`.
+    pub(super) fn ring_aerial_mix(t: f32, entry: f32) -> f32 {
+        RING_AERIAL_MOST * smoothstep(RING_AERIAL_START_M, RING_AERIAL_END_M, t - entry)
     }
 
     /// `mist_reach`.
@@ -1768,6 +1801,9 @@ mod tests {
     const STUDY_CAMERA_HEIGHTS: [f32; 3] = [-65.0, -32.0, 45.0];
     /// The top edge of the opening's frame: 60 degrees down less half the 45-degree view.
     const OPENING_TOP_EDGE_DEG: f32 = 37.5;
+    /// The opening's view centre and the bottom edge of its frame, degrees down.
+    const OPENING_CENTRE_DEG: f32 = 60.0;
+    const OPENING_BOTTOM_EDGE_DEG: f32 = 82.5;
 
     fn asset(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2492,6 +2528,39 @@ mod tests {
             for height in STUDY_CAMERA_HEIGHTS {
                 assert_eq!(scene_entry(height, -0.2, ceiling), Some(0.0));
             }
+        }
+    }
+
+    #[test]
+    fn the_opening_sees_the_bank_without_the_flat_aerial_colour() {
+        for degrees in [
+            OPENING_TOP_EDGE_DEG,
+            OPENING_CENTRE_DEG,
+            OPENING_BOTTOM_EDGE_DEG,
+        ] {
+            let ray = ray_down(degrees);
+            let entry = scene_entry(OPENING_EYE.y, ray.y, WALKWAY_TOP_M).expect("it comes down");
+            for height in [BANK_TOP_M, BANK_FLOOR_M] {
+                let t = (OPENING_EYE.y - height) / -ray.y;
+                let aerial = bank_colour_by_distance(t, entry).y;
+                assert_eq!(aerial, 0.0, "{degrees} degrees down at {height} m");
+            }
+        }
+    }
+
+    #[test]
+    fn a_walkway_camera_keeps_the_study_colours() {
+        let bank_entry = scene_entry(WALKWAY_EYE.y, -0.2, WALKWAY_TOP_M).expect("under it");
+        let ring_entry = scene_entry(WALKWAY_EYE.y, -0.2, RING_TOP_M).expect("under it");
+        // The study's own ramps, over the distance from the eye.
+        for t in [100.0, 400.0, 800.0, 1_200.0, 2_000.0] {
+            let bank = Vec2::new(
+                0.055 + 0.84 * smoothstep(205.0, 790.0, t),
+                smoothstep(575.0, 1_750.0, t),
+            );
+            assert_eq!(bank_colour_by_distance(t, bank_entry), bank, "{t} m");
+            let ring = 0.38 * smoothstep(520.0, 2_480.0, t);
+            assert_eq!(ring_aerial_mix(t, ring_entry), ring, "{t} m");
         }
     }
 

@@ -6,16 +6,17 @@
 // home_weather_upsample.wesl into the HDR target before tonemapping.
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
 //
-// Distances. The study measured its fades and march caps from a camera at walkway height.
-// Here each layer measures them from where the ray comes down to the layer's ceiling
-// (`scene_entry`): the highest point the layer reaches, and never lower than the study's
+// Distances. The study measured its fades, march caps and colour ramps from a camera at walkway
+// height. Here each layer measures all of them from where the ray comes down to the layer's
+// ceiling (`scene_entry`): the highest point the layer reaches, and never lower than the study's
 // highest camera (WALKWAY_TOP_M). A study camera stands under every ceiling and sees the
-// study's own distances; Home's orbit camera, a kilometre up, sees each layer as a camera at
-// walkway height on its own ray would. Aerial colour still grows with the distance from the eye.
+// study's own distances and colours; Home's orbit camera, a kilometre up, sees each layer as a
+// camera at walkway height on its own ray would.
 //
 // This module also holds what the upsample imports: the uniform, the depth prepass,
-// `pixel_ndc`, `view_depth` and `NO_SURFACE`. weather.rs mirrors the reach functions and keeps
-// every `const NAME: f32` here equal to its own (`the_shaders_keep_the_rust_constants`).
+// `pixel_ndc`, `view_depth` and `NO_SURFACE`. weather.rs mirrors the reach and distance colour
+// functions and keeps every `const NAME: f32` here equal to its own
+// (`the_shaders_keep_the_rust_constants`).
 
 // Keep in step with `WeatherUniform` in weather.rs.
 struct Weather {
@@ -53,6 +54,14 @@ const BANK_TOP_M: f32 = -78.0;
 const BANK_FLOOR_M: f32 = -198.0;
 const BANK_FADE_START_M: f32 = 800.0;
 const BANK_REACH_M: f32 = 1500.0;
+// The study's colour ramps of the bank. Its warm light rises from the least share by the span
+// between the warm distances; the flat aerial colour takes over between the aerial ones.
+const BANK_WARM_LEAST: f32 = 0.055;
+const BANK_WARM_SPAN: f32 = 0.84;
+const BANK_WARM_START_M: f32 = 205.0;
+const BANK_WARM_END_M: f32 = 790.0;
+const BANK_AERIAL_START_M: f32 = 575.0;
+const BANK_AERIAL_END_M: f32 = 1750.0;
 // The mist cannot reach its density threshold above MIST_TOP_M (its body at most 1.09 less
 // 0.002 a metre above -20 m). It fades in between the first two distances and stops at the third.
 const MIST_TOP_M: f32 = 285.0;
@@ -65,6 +74,10 @@ const RING_FLOOR_M: f32 = -195.0;
 const RING_TOP_M: f32 = 395.0;
 const RING_FADE_START_M: f32 = 2130.0;
 const RING_REACH_M: f32 = 2600.0;
+// The ring takes on at most this share of its aerial colour, between the two distances.
+const RING_AERIAL_MOST: f32 = 0.38;
+const RING_AERIAL_START_M: f32 = 520.0;
+const RING_AERIAL_END_M: f32 = 2480.0;
 // The upper shell: a spherical layer about a centre under the city, seen above the horizon.
 const SHELL_CENTRE_Y_M: f32 = -1950.0;
 const SHELL_CENTRE: vec3<f32> = vec3<f32>(0.0, SHELL_CENTRE_Y_M, 0.0);
@@ -226,6 +239,14 @@ fn bank_reach(ray: Ray, end: f32) -> vec2<f32> {
     return vec2<f32>(first, last);
 }
 
+// The bank's warm factor (x) and aerial mix (y) at `t` on a ray with scene entry `entry`.
+fn bank_colour_by_distance(t: f32, entry: f32) -> vec2<f32> {
+    let past = t - entry;
+    return vec2<f32>(
+        BANK_WARM_LEAST + BANK_WARM_SPAN * smoothstep(BANK_WARM_START_M, BANK_WARM_END_M, past),
+        smoothstep(BANK_AERIAL_START_M, BANK_AERIAL_END_M, past));
+}
+
 fn cloud_bank(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
     let entry = scene_entry(ray, WALKWAY_TOP_M);
     let steps = weather.steps.x;
@@ -243,10 +264,11 @@ fn cloud_bank(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
             let sun = bank_sunlight(p) * weather.light.x;
             let ambient = (0.64 + 0.58 * sun) * weather.light.y
                 * mix(vec3<f32>(0.005, 0.010, 0.023), vec3<f32>(0.060, 0.085, 0.134), altitude);
+            let by_distance = bank_colour_by_distance(t, entry);
             let warm = vec3<f32>(0.68, 0.313, 0.126) * sun * (0.12 + 0.88 * altitude)
-                * (0.055 + 0.84 * smoothstep(205.0, 790.0, t));
+                * by_distance.x;
             let colour = mix(ambient + warm, vec3<f32>(0.40, 0.223, 0.159) * weather.light.y,
-                smoothstep(575.0, 1750.0, t));
+                by_distance.y);
             let fade = 1.0 - smoothstep(BANK_FADE_START_M, BANK_REACH_M, t - entry);
             let absorb = 1.0 - exp(-ds * rho * fade);
             light += trans * absorb * lit(colour);
@@ -334,6 +356,11 @@ fn ring_reach(ray: Ray, end: f32) -> vec2<f32> {
     return vec2<f32>(max(rim, entry), min(min(end, entry + RING_REACH_M), band_exit));
 }
 
+// The ring's aerial mix at `t` on a ray with scene entry `entry`.
+fn ring_aerial_mix(t: f32, entry: f32) -> f32 {
+    return RING_AERIAL_MOST * smoothstep(RING_AERIAL_START_M, RING_AERIAL_END_M, t - entry);
+}
+
 fn rim_ring(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
     let entry = scene_entry(ray, RING_TOP_M);
     let wind = vec3<f32>(1.05, 0.065, -0.39) * time;
@@ -371,7 +398,7 @@ fn rim_ring(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
         let sun = vec3<f32>(0.91, 0.42, 0.201) * weather.light.x * (0.15 + 1.1 * toward)
             * (edge + 0.24 * indirect * exp(-0.009 * shadow));
         let colour = mix(shade + sun, vec3<f32>(0.22, 0.156, 0.159) * weather.light.y,
-            0.38 * smoothstep(520.0, 2480.0, t));
+            ring_aerial_mix(t, entry));
         let absorb = 1.0 - exp(-ds * rho);
         light += trans * absorb * lit(colour);
         trans *= 1.0 - absorb;
