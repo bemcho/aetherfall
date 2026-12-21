@@ -3,7 +3,8 @@
 //! virtual `constants` module, then validated by naga. A copy of `water.rs`'s check, itself a copy
 //! of gt_terrain's `tests/ground_shader.rs` (the template has no shared harness). It proves that
 //! the shader builds against Bevy's own modules for the forward pass, the prepass and the shadow
-//! pass, not that it looks right or that the GPU accepts it.
+//! pass, and that the depth-only prepass has a fragment stage that dithers, not that it looks
+//! right or that the GPU accepts it.
 
 use std::{borrow::Cow, env, fs, path::PathBuf};
 
@@ -18,8 +19,7 @@ use super::wind::{SHADER_PATH, WindUniform};
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
 const BEVY: &str = "0.20.1";
 
-/// The vertex streams of a species mesh (POSITION, NORMAL, TEXCOORD_0, TEXCOORD_1), instanced
-/// with Bevy's visibility-range dither.
+/// The vertex streams of a species mesh (POSITION, NORMAL, TEXCOORD_0, TEXCOORD_1), instanced.
 const PLANT_MESH: &[&str] = &[
     "VERTEX_POSITIONS",
     "VERTEX_NORMALS",
@@ -27,13 +27,13 @@ const PLANT_MESH: &[&str] = &[
     "VERTEX_UVS_A",
     "VERTEX_UVS_B",
     "VERTEX_OUTPUT_INSTANCE_INDEX",
-    "VISIBILITY_RANGE_DITHER",
 ];
 
 /// The forward main pass of a perspective camera.
 const FORWARD: &[&str] = &[
     "VIEW_PROJECTION_PERSPECTIVE",
     "SHADOW_FILTER_METHOD_GAUSSIAN",
+    "VISIBILITY_RANGE_DITHER",
 ];
 
 /// The Rock City look's prepass (`home/art/look.rs`): depth and normals for the SSAO, with motion
@@ -46,15 +46,35 @@ const PREPASS: &[&str] = &[
     "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
     "MOTION_VECTOR_PREPASS",
     "PREPASS_FRAGMENT",
+    "VISIBILITY_RANGE_DITHER",
+];
+
+/// Live Home's prepass under the sky (`sky.rs` adds the `DepthPrepass` alone): depth and nothing
+/// else.
+const DEPTH_ONLY: &[&str] = &[
+    "PREPASS_PIPELINE",
+    "VIEW_PROJECTION_PERSPECTIVE",
+    "DEPTH_PREPASS",
+    "VISIBILITY_RANGE_DITHER",
+];
+
+/// `DEPTH_ONLY` for a species surface with an alpha mask.
+const MASKED_DEPTH_ONLY: &[&str] = &[
+    "PREPASS_PIPELINE",
+    "VIEW_PROJECTION_PERSPECTIVE",
+    "DEPTH_PREPASS",
+    "VISIBILITY_RANGE_DITHER",
+    "MAY_DISCARD",
 ];
 
 /// A directional light's shadow map: an orthographic depth-only prepass on a device that
-/// emulates unclipped depth.
+/// emulates unclipped depth. Bevy never dithers a shadow map.
 const SHADOW: &[&str] = &[
     "PREPASS_PIPELINE",
     "VIEW_PROJECTION_ORTHOGRAPHIC",
     "DEPTH_CLAMP_ORTHO",
     "UNCLIPPED_DEPTH_ORTHO_EMULATION",
+    "PREPASS_FRAGMENT",
 ];
 
 /// As in `water.rs`: the flags Bevy derives from a desktop device's storage-buffer limit.
@@ -188,10 +208,29 @@ fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, Stri
 /// The compiled vertex stage moves the plant with the study's deformation. Unused declarations
 /// are stripped, so a function that is in the output is called.
 fn assert_swayed(pass: &[&str]) {
-    let wgsl = check(&shader_source(), pass).unwrap_or_else(|error| panic!("{error}"));
-    for function in ["garden_position", "get_visibility_range_dither_level"] {
-        assert!(wgsl.contains(function), "the vertex stage skips {function}");
-    }
+    let wgsl = compiled(pass);
+    assert!(
+        wgsl.contains("garden_position"),
+        "the vertex stage skips the sway"
+    );
+    assert_eq!(
+        wgsl.contains("get_visibility_range_dither_level"),
+        pass.contains(&"VISIBILITY_RANGE_DITHER"),
+        "the vertex stage and the crossfade disagree"
+    );
+}
+
+/// The shipped shader compiled for `pass`.
+fn compiled(pass: &[&str]) -> String {
+    check(&shader_source(), pass).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn has_a_fragment_stage(wgsl: &str) -> bool {
+    naga::front::wgsl::parse_str(wgsl)
+        .expect("checked WGSL")
+        .entry_points
+        .iter()
+        .any(|entry| entry.stage == naga::ShaderStage::Fragment)
 }
 
 /// The field names of `struct name` in `source`, in order.
@@ -268,13 +307,35 @@ fn the_garden_shader_sways_the_shadow_pass() {
 }
 
 #[test]
+fn the_depth_only_prepass_fragment_dithers_the_crossfade() {
+    for pass in [DEPTH_ONLY, MASKED_DEPTH_ONLY] {
+        let wgsl = compiled(pass);
+        assert!(
+            has_a_fragment_stage(&wgsl),
+            "{pass:?}: nothing to discard with"
+        );
+        assert!(
+            wgsl.contains("DITHER_THRESHOLD_MAP"),
+            "{pass:?}: the fragment does not dither"
+        );
+    }
+}
+
+#[test]
+fn no_other_pass_takes_a_fragment_stage_from_the_garden_shader() {
+    for pass in [FORWARD, PREPASS, SHADOW] {
+        assert!(!has_a_fragment_stage(&compiled(pass)), "{pass:?}");
+    }
+}
+
+#[test]
 fn a_mesh_without_wind_weights_still_compiles() {
     let without_weights: Vec<&str> = PLANT_MESH
         .iter()
         .copied()
         .filter(|flag| *flag != "VERTEX_UVS_B")
         .collect();
-    for pass in [FORWARD, PREPASS, SHADOW] {
+    for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
         check_mesh(&shader_source(), &without_weights, pass)
             .unwrap_or_else(|error| panic!("{error}"));
     }

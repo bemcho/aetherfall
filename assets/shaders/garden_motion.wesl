@@ -5,8 +5,8 @@
 //
 // World metres, Y up. The root is the plant's origin, the translation of its world matrix. Its
 // height is the species mesh height (the uniform) times the length of the matrix's Y column. The
-// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The fragment stage is
-// Bevy's standard one.
+// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The fragment stages are
+// Bevy's standard ones, except in a depth-only prepass (the end of this file).
 
 import bevy_pbr::render::{
     mesh_functions,
@@ -14,6 +14,8 @@ import bevy_pbr::render::{
 };
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
+@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
+import bevy_pbr::render::{pbr_functions, pbr_prepass_functions};
 
 // `WindUniform` of wind.rs.
 struct WindUniform {
@@ -151,4 +153,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         vertex_in.instance_index, world_from_local[3]);
 
     return out;
+}
+
+// The depth-only prepass's fragment, which wind.rs gives a crossfading plant: the main pass's
+// dithered discards, and a masked surface's alpha cut as Bevy's own fallback makes it.
+@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+    pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }

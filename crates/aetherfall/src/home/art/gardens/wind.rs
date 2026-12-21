@@ -8,9 +8,16 @@
 //! gain is 0 and the two bodies stand far outside the gardens.
 
 use bevy::{
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MeshPipelineKey,
+    },
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{
+        AsBindGroup, FragmentState, RenderPipelineDescriptor, ShaderType,
+        SpecializedMeshPipelineError,
+    },
     shader::ShaderRef,
 };
 
@@ -77,6 +84,37 @@ impl MaterialExtension for GardenWind {
     fn deferred_vertex_shader() -> ShaderRef {
         SHADER_PATH.into()
     }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        dither_the_depth_prepass(descriptor, key.mesh_key);
+        Ok(())
+    }
+}
+
+/// Gives a crossfading depth-only prepass a fragment stage that discards the main pass's dithered
+/// pixels. Bevy builds none for an opaque surface, and its fallback for a masked one does not
+/// dither, so both tiers would write their whole depth; the main pass, which does dither, would
+/// then fail its depth test wherever it discarded the nearer mesh: holes in the crossfade band.
+/// With the normal or motion prepass Bevy's own fragment dithers (`PREPASS_FRAGMENT`).
+fn dither_the_depth_prepass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
+    let vertex = &descriptor.vertex;
+    let defines = |name: &'static str| vertex.shader_defs.contains(&name.into());
+    if !mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
+        || !defines("PREPASS_PIPELINE")
+        || defines("PREPASS_FRAGMENT")
+    {
+        return;
+    }
+    let fragment = descriptor.fragment.get_or_insert_with(|| FragmentState {
+        shader_defs: vertex.shader_defs.clone(),
+        ..default()
+    });
+    fragment.shader = vertex.shader.clone();
 }
 
 /// A species surface as its file gives it, with the wind on top.
@@ -93,7 +131,81 @@ pub(super) const SWAY_SHARE: f32 = 0.51;
 
 #[cfg(test)]
 mod tests {
+    use bevy::asset::uuid_handle;
+
     use super::*;
+
+    const GARDEN_STAGES: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e01");
+    const BEVY_FALLBACK: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e02");
+
+    /// A pipeline as Bevy hands it to the material: the gardens' vertex stage under `defs`, and
+    /// no fragment stage.
+    fn pipeline(defs: &[&'static str]) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            vertex: VertexState {
+                shader: GARDEN_STAGES,
+                shader_defs: defs.iter().map(|&def| def.into()).collect(),
+                ..default()
+            },
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_crossfading_depth_only_prepass_gets_the_gardens_fragment() {
+        let mut descriptor = pipeline(&["PREPASS_PIPELINE", "VISIBILITY_RANGE_DITHER"]);
+
+        dither_the_depth_prepass(&mut descriptor, MeshPipelineKey::VISIBILITY_RANGE_DITHER);
+
+        let fragment = descriptor
+            .fragment
+            .expect("a fragment stage to discard with");
+        assert_eq!(fragment.shader, GARDEN_STAGES);
+        assert_eq!(fragment.shader_defs, descriptor.vertex.shader_defs);
+        assert!(fragment.targets.is_empty(), "the output is depth alone");
+    }
+
+    #[test]
+    fn a_masked_surfaces_fallback_fragment_is_replaced_and_keeps_its_defs() {
+        let mut descriptor = pipeline(&["PREPASS_PIPELINE"]);
+        let defs: Vec<_> = ["PREPASS_PIPELINE", "MAY_DISCARD"].map(Into::into).to_vec();
+        descriptor.fragment = Some(FragmentState {
+            shader: BEVY_FALLBACK,
+            shader_defs: defs.clone(),
+            ..default()
+        });
+
+        dither_the_depth_prepass(&mut descriptor, MeshPipelineKey::VISIBILITY_RANGE_DITHER);
+
+        let fragment = descriptor.fragment.expect("still a fragment stage");
+        assert_eq!(
+            fragment.shader, GARDEN_STAGES,
+            "Bevy's fallback does not dither"
+        );
+        assert_eq!(fragment.shader_defs, defs);
+    }
+
+    #[test]
+    fn every_other_pipeline_stays_as_bevy_built_it() {
+        let crossfading = MeshPipelineKey::VISIBILITY_RANGE_DITHER;
+        for (name, defs, key) in [
+            ("the main pass", &[][..], crossfading),
+            (
+                "a prepass whose Bevy fragment already dithers",
+                &["PREPASS_PIPELINE", "PREPASS_FRAGMENT"][..],
+                crossfading,
+            ),
+            (
+                "a shadow or a plant outside any crossfade",
+                &["PREPASS_PIPELINE"][..],
+                MeshPipelineKey::NONE,
+            ),
+        ] {
+            let mut descriptor = pipeline(defs);
+            dither_the_depth_prepass(&mut descriptor, key);
+            assert_eq!(descriptor, pipeline(defs), "{name}");
+        }
+    }
 
     #[test]
     fn contact_is_held_with_both_bodies_far_outside() {
