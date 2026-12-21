@@ -15,10 +15,12 @@ use std::path::PathBuf;
 
 use bevy::{
     asset::{
-        AssetPath,
+        AssetPath, LoadState, RenderAssetUsages,
         io::{AssetSourceBuilder, file::FileAssetReader},
     },
     ecs::system::SystemParam,
+    gltf::DefaultGltfImageSampler,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::error_handler::RenderErrorHandler,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
@@ -216,7 +218,9 @@ enum Phase {
     /// Not asked for yet.
     Idle,
     /// Every file is being checked against the register, off the main thread.
-    Checking(Task<Result<Vec<CityPart>, CityProblem>>),
+    Checking(Task<Result<files::CheckedCity, CityProblem>>),
+    /// Keep the checked parts back until every shared image is loaded.
+    Maps(Vec<CityPart>),
     /// The parts are loading and landing on the graphics card.
     Streaming,
     /// Draw under the splash or Home cover until shaders are quiet.
@@ -239,6 +243,7 @@ impl Phase {
         match self {
             Self::Idle => "waiting to start",
             Self::Checking(_) => "checking the files",
+            Self::Maps(_) => "loading the shared maps",
             Self::Streaming => "loading the parts",
             Self::Warming(_) => "warming up the shaders",
             Self::Shown => "shown",
@@ -255,6 +260,9 @@ pub(crate) struct NewCity {
     failure: Option<String>,
     reported_totals: Option<(u64, u64, u64)>,
     parts: Vec<Part>,
+    /// Some GLBs declare maps that no material binds. Their loader drops those temporary
+    /// handles before another GLB necessarily asks for the same path.
+    shared_maps: Vec<Handle<Image>>,
     /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
     waited_s: f32,
     /// Seconds the flow shader has been retried without a break, which
@@ -319,6 +327,7 @@ impl NewCity {
             failure: None,
             reported_totals: None,
             parts: Vec::new(),
+            shared_maps: Vec::new(),
             waited_s: 0.0,
             shader_retry_s: 0.0,
         }
@@ -396,6 +405,35 @@ impl NewCity {
         warn!("{message}");
         self.failure = Some(message);
         self.phase = Phase::Failed;
+    }
+
+    fn wait_for_maps(
+        &mut self,
+        models: &mut StreamedModels,
+        writer: Option<&mut SaveWriter>,
+        state: impl Fn(AssetId<Image>) -> LoadState,
+    ) {
+        let mut waiting = false;
+        for handle in &self.shared_maps {
+            match state(handle.id()) {
+                LoadState::Loaded => {}
+                LoadState::Loading | LoadState::NotLoaded => waiting = true,
+                LoadState::Failed(error) => {
+                    let problem = CityProblem::Unreadable {
+                        file: handle
+                            .path()
+                            .map_or_else(|| "shared map".into(), ToString::to_string),
+                        reason: error.to_string(),
+                    };
+                    self.fail(&problem, writer);
+                    return;
+                }
+            }
+        }
+        if !waiting && let Phase::Maps(parts) = &mut self.phase {
+            let parts = std::mem::take(parts);
+            self.start_streaming(parts, models);
+        }
     }
 
     /// Takes the checked parts, tells `gt_stream` each file's size and pins them all, so the
@@ -911,24 +949,68 @@ fn begin_checking(mut city: ResMut<NewCity>, writer: Option<ResMut<SaveWriter>>)
         Ok(folder) => {
             let art = city.art;
             let check = AsyncComputeTaskPool::get()
-                .spawn(async move { files::check_release(&folder, art) });
+                .spawn(async move { files::check_for_streaming(&folder, art) });
             city.phase = Phase::Checking(check);
         }
         Err(problem) => city.fail(&problem, writer.map(ResMut::into_inner)),
     }
 }
 
+/// The shared maps have no explicit samplers on their material bindings. glTF uses repeat
+/// in U and V over Bevy's defaults. gt_stream holds images back until it schedules the upload.
+fn configure_map(
+    settings: &mut ImageLoaderSettings,
+    is_srgb: bool,
+    mut sampler: ImageSamplerDescriptor,
+) {
+    sampler.address_mode_u = ImageAddressMode::Repeat;
+    sampler.address_mode_v = ImageAddressMode::Repeat;
+    settings.sampler = ImageSampler::Descriptor(sampler);
+    settings.is_srgb = is_srgb;
+    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+}
+
 fn finish_checking(
     mut city: ResMut<NewCity>,
     mut models: ResMut<StreamedModels>,
     writer: Option<ResMut<SaveWriter>>,
+    server: Option<Res<AssetServer>>,
+    sampler: Option<Res<DefaultGltfImageSampler>>,
 ) {
+    if matches!(city.phase, Phase::Maps(_)) {
+        let server = server.expect("the shared maps were requested from this server");
+        city.wait_for_maps(&mut models, writer.map(ResMut::into_inner), |id| {
+            server.load_state(id)
+        });
+        return;
+    }
     let finished = match &mut city.phase {
         Phase::Checking(check) => block_on(poll_once(check)),
         _ => None,
     };
     match finished {
-        Some(Ok(parts)) => city.start_streaming(parts, &mut models),
+        Some(Ok(checked)) if checked.maps.is_empty() => {
+            city.start_streaming(checked.parts, &mut models)
+        }
+        Some(Ok(checked)) => {
+            let server = server.expect("city maps need the asset server");
+            let sampler = sampler.map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
+            city.shared_maps = checked
+                .maps
+                .into_iter()
+                .map(|map| {
+                    let path = AssetPath::from_path_buf(map.path.into()).with_source(SOURCE);
+                    let sampler = sampler.clone();
+                    server
+                        .load_builder()
+                        .with_settings(move |settings| {
+                            configure_map(settings, map.is_srgb, sampler.clone())
+                        })
+                        .load(path)
+                })
+                .collect();
+            city.phase = Phase::Maps(checked.parts);
+        }
         Some(Err(problem)) => city.fail(&problem, writer.map(ResMut::into_inner)),
         None => {}
     }

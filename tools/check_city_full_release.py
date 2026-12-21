@@ -209,6 +209,22 @@ def geometry(doc, entry):
                                            entry["bounds"]["max"])), f"bounds {name}")
 
 
+def warn_unbound_images(doc, name):
+    """Bevy loads every declared texture. Only material bindings keep its handle alive."""
+    textures = doc.get("textures", [])
+    bound = set()
+    for material in doc.get("materials", []):
+        for slots in (material, material.get("pbrMetallicRoughness", {}),
+                      *material.get("extensions", {}).values()):
+            for key, binding in slots.items():
+                if key.endswith("Texture") and isinstance(binding, dict) and "index" in binding:
+                    bound.add(textures[binding["index"]]["source"])
+    for index, image in enumerate(doc.get("images", [])):
+        if "uri" in image and index not in bound:
+            print(f"warning: {name} image {index} {image['uri']} has no material binding",
+                  file=sys.stderr)
+
+
 def glb(raw, entry, used):
     name = entry["file"]
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
@@ -243,6 +259,7 @@ def glb(raw, entry, used):
                 and hashlib.sha256(binary[start:stop]).hexdigest() == ref["sha256"],
                 f"embedded image {name}")
     require(not images, f"unregistered images {name}")
+    warn_unbound_images(doc, name)
 
 
 def policy(assembly, register, review):

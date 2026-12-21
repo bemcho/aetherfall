@@ -205,21 +205,77 @@ pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
     check_release(folder, &INSTALLED.art)
 }
 
-/// Reads the placement and the register, joins them, and checks every file's size and SHA-256,
-/// the flowing water's too when the release has it. It reads about 300 MB, so it runs off the
-/// main thread.
+#[cfg(test)]
 pub(super) fn check_release(
     folder: &Path,
     release: &ArtPins<'_>,
 ) -> Result<Vec<CityPart>, CityProblem> {
+    check_for_streaming(folder, release).map(|city| city.parts)
+}
+
+pub(super) struct CheckedCity {
+    pub parts: Vec<CityPart>,
+    pub maps: Vec<SharedMap>,
+}
+
+pub(super) struct SharedMap {
+    pub path: String,
+    pub is_srgb: bool,
+}
+
+/// Check the pinned register, placement and every detail, map and flow file off the main thread.
+pub(super) fn check_for_streaming(
+    folder: &Path,
+    release: &ArtPins<'_>,
+) -> Result<CheckedCity, CityProblem> {
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, Some(release.placement_pin))?;
-    let register = read_json(folder, release.register, Some(release.register_pin))?;
+    let register: Register = read_json(folder, release.register, Some(release.register_pin))?;
+    let maps = match &register.maps_sha256 {
+        Some(pin) => check_maps(folder, pin)?,
+        None => Vec::new(), // Synthetic releases can have no external maps.
+    };
     let parts = check_parts(folder, placement, register, release.replacements)?;
     if let Some(water) = &release.water {
         check_payload(folder, FLOW_FILE, water.bytes, water.sha256)?;
     }
-    Ok(parts)
+    Ok(CheckedCity { parts, maps })
+}
+
+fn check_maps(folder: &Path, pin: &str) -> Result<Vec<SharedMap>, CityProblem> {
+    const MAPS: &str = "modules/maps.json";
+    #[derive(Deserialize)]
+    struct Map {
+        file: String,
+        bytes: u64,
+        sha256: String,
+        bindings: BTreeMap<String, String>,
+    }
+
+    let manifest: BTreeMap<String, Map> = read_json(folder, MAPS, Some(pin))?;
+    let mut maps = Vec::with_capacity(manifest.len());
+    for (name, map) in manifest {
+        if !name.ends_with(".png")
+            || name.contains(['/', '\\', '#', ':'])
+            || map.file != format!("maps/{name}")
+        {
+            return Err(CityProblem::UnsafePath(map.file));
+        }
+        let is_srgb = match map.bindings.values().next().map(String::as_str) {
+            Some("sRGB") if map.bindings.values().all(|v| v == "sRGB") => true,
+            Some("linear") if map.bindings.values().all(|v| v == "linear") => false,
+            _ => {
+                return Err(CityProblem::Malformed {
+                    file: MAPS,
+                    reason: format!("ambiguous colour space for {name}"),
+                });
+            }
+        };
+        let path = format!("modules/{}", map.file);
+        check_payload(folder, &path, map.bytes, &map.sha256)?;
+        maps.push(SharedMap { path, is_srgb });
+    }
+    Ok(maps)
 }
 
 #[cfg(test)]
@@ -424,6 +480,7 @@ struct FileName {
 #[derive(Deserialize)]
 struct Register {
     parts: Vec<RegisteredPart>,
+    maps_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
