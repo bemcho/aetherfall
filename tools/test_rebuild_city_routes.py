@@ -1,4 +1,5 @@
 """Synthetic fixtures for the private RC-11 route rebuild. No private payloads or machine paths."""
+from dataclasses import replace
 import os
 from pathlib import Path
 import tempfile
@@ -38,9 +39,12 @@ class World:
             self.floor[k] = 100
         self.support |= {pair(self.root, self.a), pair(self.a, self.b), pair(self.b, self.c)}
 
-    def rebuild(self):
-        return r.rebuild(self.old, self.floor, self.impact, self.support, self.stairs,
-                         self.covered, self.root)
+    def world(self):
+        return r.World(self.floor, self.impact, self.support, self.stairs, self.covered,
+                       r.headroom_cells(self.impact, self.floor))
+
+    def rebuild(self, keep=frozenset()):
+        return r.rebuild(self.old, self.world(), self.root, keep)
 
 
 class Rebuild(unittest.TestCase):
@@ -164,8 +168,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(result.retired, [w.a])
         self.assertNotIn(w.a, result.streets)
         self.assertEqual(r.edge_report(result)["failed"], {})
-        kept = r.rebuild(w.old, w.floor, w.impact, w.support, w.stairs, w.covered, w.root,
-                         keep={w.a})
+        kept = w.rebuild(keep={w.a})
         self.assertEqual((kept.retired, kept.failures[w.a]), ([], "no floor"))
 
 
@@ -207,7 +210,7 @@ class Checks(unittest.TestCase):
         w.covered = covered
         result = w.rebuild()
         self.assertEqual(result.failures[w.b], "headroom")
-        self.assertEqual(r.headroom_report(result, covered)["failed_cells"], [w.b])
+        self.assertEqual(r.headroom_report(result, w.world())["failed_cells"], [w.b])
 
     def test_a_rebuilt_link_whose_outer_end_is_covered_fails_headroom(self):
         w = World()
@@ -220,7 +223,7 @@ class Checks(unittest.TestCase):
         result = w.rebuild()
         self.assertIn(w.b, result.rebuilt, "b's parent a is an impact cell")
         self.assertEqual(result.failures[w.b], "headroom")
-        report = r.headroom_report(result, w.covered, cells)
+        report = r.headroom_report(result, w.world())
         self.assertEqual((report["cells"], report["failed_cells"]), (3, [w.b]))
 
     def test_headroom_refuses_a_floored_end_it_never_probed(self):
@@ -228,7 +231,7 @@ class Checks(unittest.TestCase):
         w.impact[w.a] = True
         result = w.rebuild()
         with self.assertRaisesRegex(ValueError, "not probed"):
-            r.headroom_report(result, {}, {w.a})
+            r.headroom_report(result, replace(w.world(), probed={w.a}))
 
     def test_the_distance_tier_is_never_read_for_walking(self):
         part = dict(id="p", translation=[0, 0, 0],
@@ -257,6 +260,11 @@ class Checks(unittest.TestCase):
 
 
 PRIVATE = os.environ.get("RC11_PRIVATE_WITNESS")
+HEADLINE = dict(approaches=5, approaches_passed=5, edges=8706, edges_passed=8458,
+                bindings=72, bindings_landed=10, walks=42, walks_passed=5,
+                walks_checked="endpoints and chains", headroom_failures=0, ramps=1, stair_joins=0,
+                links_rebuilt=1766, links_unchanged=6188, links_retired=53, nodes_added=752,
+                rejoins=154)
 
 
 @unittest.skipUnless(PRIVATE, "set RC11_PRIVATE_WITNESS=crowns:city to run on the private inputs")
@@ -266,8 +274,11 @@ class PrivateWitness(unittest.TestCase):
     def test_preflight_matches_the_published_output(self):
         crowns, city = map(Path, PRIVATE.split(":"))
         inputs = r.load(crowns, city)
-        files, _ = r.build(inputs)
+        files, summary = r.build(inputs)
         report = r.decode(files["report.json"])
+        self.assertEqual({k: summary[k] for k in HEADLINE}, HEADLINE)
+        self.assertEqual((report["headroom"]["cells"], report["headroom"]["floorless_ends"]),
+                         (2513, 8))
         self.assertEqual(report["impact"]["study"], dict(finite_cells=37833, street_nodes=1357,
                                                          incident_links=1367))
         self.assertEqual(report["edges"]["legacy"] + report["edges"]["retired"], 8007)

@@ -1,16 +1,16 @@
 """Private offline RC-11 route rebuild on the RC-09 v2 floor. Pass crowns and city, --write once.
 
 Every legacy street link that touches the lateral impact set takes its heights from the
-2c4e6706 detail floor. A link that no longer joins is rejoined through Agent 4's supported
-neighbours; a ramp is proposed only where no supported join exists, never on a stair. Links
-outside the impact set stay byte-equal. The distance tier is never read. Nothing is activated.
+2c4e6706 detail floor. A link that no longer joins is rejoined by cardinal 1 m steps through
+Agent 4's supported neighbours; a ramp is proposed only where no supported join exists, never
+on a stair. Links outside the impact set stay byte-equal. The distance tier is never read.
+Nothing is activated.
 """
 import argparse
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from itertools import takewhile
-from math import ceil
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +20,7 @@ import rebuild_city_streets as s
 import resolve_city_street_layers as layers
 from audit_city_bank_sections import H, STEP
 from check_city_full_release import PINS as CANAL_PINS, RC_REGISTER, RC_REGISTER_PIN, TREE
-from check_city_full_release import decode, require
+from check_city_full_release import decode, require, safe_step
 from classify_city_bank import triangles
 from rock_city_heights import MISSING
 
@@ -30,6 +30,10 @@ DETAIL = "detail"
 LAND = 2250  # 0.1 mm. The legacy survey's 0.225 m floor tolerance, that failed 475 of 7,754 links.
 COVER_MARGIN = .02  # A face covers a cell in (Y+0.02, Y+H], the resolver's exposure rule.
 IMPACT_PAD = 3  # The lateral study pads every changed box by 3 m.
+# A rebuilt link has an impact end, or is a rejoin hop from a node one step out (its old parent
+# is an impact cell) to a resolved neighbour, so every end lies within two cardinal steps.
+PROBE_REACH = 2
+WALKS_CHECKED = "endpoints and chains"
 RAISED = ["weigh-house", "armillary", "meridian-great-doors",
           "site-41-east-belvedere", "site-43-west-belvedere"]
 STAIR_PARTS = {"great-stair", "side-stairs", "west-stairs", "south-flights"}
@@ -70,6 +74,30 @@ def cell_of(point):
     return bank.index((round(x/METRE), round(z/METRE)))
 
 
+def spot(k):
+    """Cell k's (east, south) in 0.1 mm."""
+    x, z = bank.position(k)
+    return x*METRE, z*METRE
+
+
+def cardinal(a, b):
+    """The project's cardinal 1 m street step (check_city_full_release.safe_step), level ground."""
+    try:
+        safe_step([a[0], 0, a[1]], [b[0], 0, b[1]])
+    except ValueError:
+        return False
+    return True
+
+
+def cardinal_tree(streets):
+    """Refuse any street link that is not a cardinal 1 m step."""
+    for k, row in sorted(streets.items()):
+        if row[0] is not None:
+            parent = streets[row[0]]
+            require(cardinal((row[1], row[3]), (parent[1], parent[3])),
+                    f"street {k}: expected cardinal metre step to {row[0]}")
+
+
 # Geometry, detail tier only.
 
 def model_path(city, part, tier):
@@ -95,6 +123,19 @@ def detail_source(city, parts, box):
         for primitive, (surface, faces) in enumerate(triangles(raw, part, DETAIL)):
             for start in range(0, len(faces), 50000):
                 yield surface, primitive, start, faces[start:start+50000]
+
+
+def headroom_cells(impact, floor):
+    """Floored cells within PROBE_REACH cardinal steps of the impact set: every rebuilt end."""
+    reach = impact.reshape(-1, W)
+    for _ in range(PROBE_REACH):
+        grown = reach.copy()
+        grown[1:] |= reach[:-1]
+        grown[:-1] |= reach[1:]
+        grown[:, 1:] |= reach[:, :-1]
+        grown[:, :-1] |= reach[:, 1:]
+        reach = grown
+    return set(np.flatnonzero(reach.ravel() & (floor != MISSING)).tolist())
 
 
 def headroom(source, cells, floor):
@@ -157,12 +198,17 @@ class Rebuild:
 
 @dataclass
 class World:
+    """The measured city a rebuild runs on: floor, impact set, support, stairs and headroom."""
     floor: np.ndarray
     impact: np.ndarray
     support: set
     stairs: set
     covered: dict
-    graph: dict
+    probed: set
+    graph: dict = field(init=False)
+
+    def __post_init__(self):
+        self.graph = adjacency(self.support)
 
 
 def breadth_first(old, root):
@@ -200,7 +246,7 @@ def step_ok(ha, hb):
 def joins(a, b, ha, hb, world):
     """A walkable join between cells a and b at heights ha and hb, in 0.1 mm."""
     return (on_floor(ha, world.floor[a]) and on_floor(hb, world.floor[b])
-            and step_ok(ha, hb) and pair(a, b) in world.support)
+            and step_ok(ha, hb) and pair(a, b) in world.support and cardinal(spot(a), spot(b)))
 
 
 def link_failure(state, k, world):
@@ -285,13 +331,13 @@ def attach(state, path, world):
 
 
 def ramp(state, k):
+    """Where a ramp is missing and its rise over the link's run. No ramp length rule exists."""
     child, parent = state.streets[k], state.streets[state.streets[k][0]]
     low, high = sorted((child, parent), key=lambda row: row[2])
     rise = (high[2]-low[2])/METRE
     run = (abs(child[1]-parent[1]) + abs(child[3]-parent[3]))//METRE
-    length = ceil(round(rise/STEP, 9))
     return dict(link=[k, child[0]], low=low[1:], high=high[1:], rise_m=round(rise, 4), run_m=run,
-                length_m=length, slope=round(rise/run, 4), built=False, rule=RAMP_RULE)
+                built=False, rule=RAMP_RULE)
 
 
 def status(state, world):
@@ -362,13 +408,12 @@ def retire(state, world, keep):
     state.retired.sort()
 
 
-def rebuild(old, floor, impact, support, stairs, covered, root, keep=frozenset()):
-    world = World(floor, impact, support, stairs, covered, adjacency(support))
+def rebuild(old, world, root, keep=frozenset()):
     state = Rebuild(root)
     order = breadth_first(old, root)
     for k in order:
         parent = old[k][0]
-        touches = bool(impact[k]) or (parent is not None and bool(impact[parent]))
+        touches = bool(world.impact[k]) or (parent is not None and bool(world.impact[parent]))
         state.streets[k] = floor_row(old[k], k, world) if touches else list(old[k])
         (state.rebuilt if touches else state.unchanged).add(k)
     state.failures, state.resolved = status(state, world)
@@ -377,7 +422,6 @@ def rebuild(old, floor, impact, support, stairs, covered, root, keep=frozenset()
     state.failures, state.resolved = status(state, world)
     missing_joins(state, world)
     return state
-
 
 
 # Checks.
@@ -463,6 +507,7 @@ def binding_report(result, bindings, floor):
 
 
 def walk_report(result, routes, floor, impact):
+    """Endpoints and chains only: bindings land and reach main_stair. Path points are not cast."""
     failed = {}
     for route in routes:
         reasons = []
@@ -476,15 +521,21 @@ def walk_report(result, routes, floor, impact):
             reasons.append(f"{inside} path points inside the impact set, not resurveyed")
         if reasons:
             failed[str(route["id"])] = reasons
-    return dict(total=len(routes), passed=len(routes)-len(failed), failed=failed)
+    return dict(checked=WALKS_CHECKED, total=len(routes), passed=len(routes)-len(failed),
+                failed=failed)
 
 
-def headroom_report(result, covered):
-    cells = sorted({c for k in result.rebuilt for c in (k, result.streets[k][0]) if c is not None})
-    failed = [c for c in cells if c in covered]
+def headroom_report(result, world):
+    """Every floored end of every rebuilt link must have been probed; floorless ends are counted."""
+    ends = {c for k in result.rebuilt for c in (k, result.streets[k][0]) if c is not None}
+    cells = sorted(c for c in ends if world.floor[c] != MISSING)
+    unprobed = [c for c in cells if c not in world.probed]
+    require(not unprobed, f"headroom not probed at {unprobed[:5]} ({len(unprobed)} cells)")
+    failed = [c for c in cells if c in world.covered]
     covers = {str(c): [[round(lo, 4), round(hi, 4), name, primitive, triangle]
-                       for lo, hi, name, primitive, triangle in covered[c]] for c in failed}
-    return dict(cells=len(cells), failed_cells=failed, covers=covers)
+                       for lo, hi, name, primitive, triangle in world.covered[c]] for c in failed}
+    return dict(cells=len(cells), floorless_ends=len(ends)-len(cells), probed=len(world.probed),
+                failed_cells=failed, covers=covers)
 
 
 def screened_report(result, screened, world):
@@ -521,11 +572,7 @@ class Inputs:
     old: dict
     nav: dict
     routes: list
-    floor: np.ndarray
-    impact: np.ndarray
-    support: set
-    stairs: set
-    covered: dict
+    world: World
     approaches: dict
     screened: list
     digests: dict
@@ -557,8 +604,8 @@ def route_bindings(routes):
     return [r[end] for r in routes for end in ("entry", "exit") if r[end] is not None]
 
 
-def mask_box(mask):
-    keys = np.flatnonzero(mask)
+def cells_box(cells):
+    keys = np.array(sorted(cells))
     x, z = keys % W + bank.WEST, keys // W + bank.NORTH
     return (int(x.min())-1, int(z.min())-1), (int(x.max())+1, int(z.max())+1)
 
@@ -615,16 +662,16 @@ def load(crowns, city):
     base_parts, threshold, finite, nav = load_legacy(crowns)
     impact = impact_mask(impact_boxes(base_parts, lateral["study.json"]))
     verify_impact(impact, finite, threshold["streets"], lateral["impact.json"])
-    cells = set(np.flatnonzero(impact & (floor != MISSING)).tolist())
-    covered = headroom(detail_source(city, parts, mask_box(impact)), cells, floor)
+    probed = headroom_cells(impact, floor)
+    covered = headroom(detail_source(city, parts, cells_box(probed)), probed, floor)
     old = {int(k): row for k, row in nav["streets"].items()}
     digests = dict(continuity_sums=CONTINUITY_SUMS, continuity_tree=CONTINUITY_TREE, floor=FLOOR,
                    city_sums=CITY_SUMS, placement=s.PLACEMENT, register=RC_REGISTER_PIN,
                    lateral_sums=LATERAL_SUMS, impact=listing["impact.json"], study=STUDY,
                    approaches=listing["approaches.json"], base_placement=BASE_PLACEMENT,
                    source_routes=s.JSON, source_network=s.NPZ, source_tree=CANAL_PINS[TREE])
-    return Inputs(old, nav, threshold["routes"], floor, impact, supported_pairs(tree),
-                  stair_cells(tree), covered, approach_ends(lateral["approaches.json"], nav),
+    world = World(floor, impact, supported_pairs(tree), stair_cells(tree), covered, probed)
+    return Inputs(old, nav, threshold["routes"], world, approach_ends(lateral["approaches.json"], nav),
                   tree["prior_evidence"]["screened_ids"], digests,
                   study_impact(lateral["impact.json"]))
 
@@ -649,45 +696,47 @@ def unchanged_proof(inputs, result):
     return dict(links=len(keys), sha256_before=before, sha256_after=after)
 
 
-def checking_world(inputs):
-    return World(inputs.floor, inputs.impact, inputs.support, inputs.stairs, inputs.covered, {})
-
-
 def checks(inputs, result):
-    world = checking_world(inputs)
+    world = inputs.world
     return dict(edges=edge_report(result),
                 approaches=approach_report(result, inputs.approaches),
-                bindings=binding_report(result, inputs.nav["bindings"], inputs.floor),
-                walks=walk_report(result, inputs.routes, inputs.floor, inputs.impact),
-                headroom=headroom_report(result, inputs.covered),
+                bindings=binding_report(result, inputs.nav["bindings"], world.floor),
+                walks=walk_report(result, inputs.routes, world.floor, world.impact),
+                headroom=headroom_report(result, world),
                 screened=screened_report(result, inputs.screened, world),
                 stairs=stair_report(result, world))
 
 
 def constants():
     return dict(step_m=STEP, step_rule="resolve_city_street_layers.legal in 0.1 mm integers: "
-                "|dY| <= 0.36 m and |dY| <= 36 cm after rounding (audit_city_bank_sections.STEP)",
+                "|dY| <= 0.36 m and |dY| <= 36 cm after rounding (audit_city_bank_sections.STEP); "
+                "cardinal 1 m steps only (check_city_full_release.safe_step)",
                 land_m=LAND/METRE, land_rule="legacy survey centre tolerance (check-city.py, .225)",
                 headroom_m=H, cover_margin_m=COVER_MARGIN,
                 headroom_rule="faces in (Y+0.02, Y+2.20] above each cell centre "
                 "(audit_city_bank_sections.H, resolver exposure)",
-                impact_pad_m=IMPACT_PAD, tier=DETAIL, ramp_rule=RAMP_RULE)
+                headroom_probe_reach_cells=PROBE_REACH,
+                impact_pad_m=IMPACT_PAD, tier=DETAIL, ramp_rule=RAMP_RULE,
+                ramp_record="rise and run only: no ramp length or slope rule is cited",
+                walks_checked=WALKS_CHECKED)
 
 
 def build(inputs):
-    result = rebuild(inputs.old, inputs.floor, inputs.impact, inputs.support, inputs.stairs,
-                     inputs.covered, s.ROOT, keep=keep(inputs))
+    result = rebuild(inputs.old, inputs.world, s.ROOT, keep=keep(inputs))
+    cardinal_tree(result.streets)
     report = checks(inputs, result)
-    routes, changed = rebuilt_routes(inputs.routes, result, inputs.impact)
+    routes, changed = rebuilt_routes(inputs.routes, result, inputs.world.impact)
     streets = {str(k): result.streets[k] for k in sorted(result.streets)}
     tree = dict(FLAGS, placement=s.PLACEMENT, floor=FLOOR, source_tree=CANAL_PINS[TREE],
                 source_routes=s.JSON, impact=inputs.digests["impact"], main_stair=s.ROOT,
                 approaches=inputs.nav["approaches"], bindings=inputs.nav["bindings"],
                 streets=streets)
+    world = inputs.world
     report.update(constants=constants(), impact=dict(
         study=inputs.study_impact,
-        floor_cells=int((inputs.impact & (inputs.floor != MISSING)).sum()),
-        mask_cells=int(inputs.impact.sum()), covered_cells=len(inputs.covered)),
+        floor_cells=int((world.impact & (world.floor != MISSING)).sum()),
+        mask_cells=int(world.impact.sum()), covered_cells=len(world.covered),
+        probed_cells=len(world.probed)),
         rebuilt=sorted(result.rebuilt), unchanged=unchanged_proof(inputs, result),
         added=sorted(result.added), retired=result.retired, rejoins=result.rejoins,
         ramps=result.ramps, stair_joins=result.stair_joins, routes_changed=changed)
@@ -714,6 +763,7 @@ def summarize(report, result):
                 bindings_landed=report["bindings"]["landed"], bindings=report["bindings"]["total"],
                 bindings_broken_inside=report["bindings"]["broken_inside_impact"],
                 bindings_broken_outside=report["bindings"]["broken_outside_impact"],
+                walks_checked=report["walks"]["checked"],
                 walks_passed=report["walks"]["passed"], walks=report["walks"]["total"],
                 headroom_failures=len(report["headroom"]["failed_cells"]))
 
@@ -725,12 +775,13 @@ def readback(files, inputs):
     require(all(tree[k] is v for k, v in FLAGS.items()), "flags")
     published = Rebuild(s.ROOT, streets={int(k): row for k, row in tree["streets"].items()},
                         rebuilt=set(report["rebuilt"]))
+    cardinal_tree(published.streets)
     for k in sorted(set(published.streets) - published.rebuilt):
         require(published.streets[k] == inputs.old[k], f"unchanged link {k} differs")
-    published.failures, published.resolved = status(published, checking_world(inputs))
+    published.failures, published.resolved = status(published, inputs.world)
     published.added, published.retired = set(report["added"]), report["retired"]
     require(edge_report(published) == report["edges"], "edge readback")
-    require(binding_report(published, tree["bindings"], inputs.floor) == report["bindings"]
+    require(binding_report(published, tree["bindings"], inputs.world.floor) == report["bindings"]
             and approach_report(published, inputs.approaches) == report["approaches"],
             "binding and approach readback")
 
