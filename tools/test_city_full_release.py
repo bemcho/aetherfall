@@ -177,6 +177,61 @@ class FullRelease(unittest.TestCase):
             self.assertEqual(output.getvalue().count("reaches main_stair"), 2)
             self.assertIn("No gameplay approval", output.getvalue())
 
+    def test_west_access_in_either_crossing_order(self):
+        for reverse in (False, True):
+            for west, east in ((True, True), (True, False), (False, True), (False, False)):
+                with self.subTest(reverse=reverse, west=west, east=east):
+                    self.stairs()
+                    if not west:
+                        self.streets["2"][0] = 3
+                    if not east:
+                        self.streets["4"][0] = 99
+                    if reverse:
+                        self.joins.reverse()
+                        self.route["stations"].reverse()
+                    self.seal_stairs()
+                    if west or east:
+                        release.check(self.city, require_stair_access=True)
+                    if west:
+                        report = release.check(self.city, require_west_stair_access=True)
+                    else:
+                        with self.assertRaises(ValueError) as failure:
+                            release.check(self.city, require_west_stair_access=True)
+                        report = str(failure.exception)
+                    self.assertIn("street 3 (west): " + ("reaches main_stair" if west else "cycle"),
+                                  report)
+                    self.assertIn("street 5: " + ("reaches main_stair" if east else "orphan"),
+                                  report)
+
+    def test_west_cli_rejects_east_only_even_with_either_bank_flag(self):
+        self.stairs()
+        self.streets["2"][0] = 99
+        self.seal_stairs()
+        for flags in ([], ["--require-stair-access"]):
+            argv = ["check", str(self.city), "--require-west-stair-access", *flags]
+            with patch("sys.argv", argv), patch("sys.stderr", new_callable=io.StringIO) as error:
+                self.assertEqual(release.main(), 1)
+                self.assertIn("street 3 (west): orphan", error.getvalue())
+
+    def test_equal_east_is_ambiguous_only_in_west_mode(self):
+        self.stairs()
+        self.streets["5"] = [3, -10000, 0, 10000]
+        self.joins[1].update(existing_parent=3, existing_xyz_01mm=self.streets["5"][1:])
+        self.route["stations"] = [[-10000, 0, 0, 0], [-10000, 0, 10000, 0]]
+        self.route["grid"]["rows"] = 3
+        self.cells.extend([0, -32768, -32768])
+        self.seal_stairs()
+        release.check(self.city, require_stair_access=True)
+        with self.assertRaisesRegex(ValueError, "ambiguous west"):
+            release.check(self.city, require_west_stair_access=True)
+
+    def test_west_requires_both_ordered_joins(self):
+        self.stairs()
+        self.joins[1]["existing_parent"] = 99
+        self.seal_stairs()
+        with self.assertRaisesRegex(ValueError, "reaches main_stair.*join parent mismatch"):
+            release.check(self.city, require_west_stair_access=True)
+
     def test_stale_tree_is_opt_in(self):
         self.stairs()
         self.tree["placement"] = "older"
@@ -184,9 +239,13 @@ class FullRelease(unittest.TestCase):
         release.check(self.city)
         with self.assertRaisesRegex(ValueError, "stale tree"):
             release.check(self.city, require_stair_access=True)
+        with self.assertRaisesRegex(ValueError, "stale tree"):
+            release.check(self.city, require_west_stair_access=True)
         (self.city / release.SUMS).write_bytes(b"bad")
         with self.assertRaisesRegex(ValueError, "SHA256"):
             release.check(self.city, require_stair_access=True)
+        with self.assertRaisesRegex(ValueError, "SHA256"):
+            release.check(self.city, require_west_stair_access=True)
 
     def test_each_approach_independently(self):
         for reason, row in [
@@ -235,6 +294,8 @@ class FullRelease(unittest.TestCase):
         self.seal_stairs()
         with self.assertRaisesRegex(ValueError, "endpoint mismatch.*endpoint mismatch"):
             release.check(self.city, require_stair_access=True)
+        with self.assertRaisesRegex(ValueError, "endpoint mismatch.*endpoint mismatch"):
+            release.check(self.city, require_west_stair_access=True)
 
     def test_crossing_requires_measured_safe_steps(self):
         for index, value in [(3, -32768), (3, 1), (5, -32768), (5, -1),
@@ -247,6 +308,8 @@ class FullRelease(unittest.TestCase):
                 self.seal_stairs()
                 with self.assertRaisesRegex(ValueError, "36 cm" if value == -37 else "measured"):
                     release.check(self.city, require_stair_access=True)
+                with self.assertRaisesRegex(ValueError, "36 cm" if value == -37 else "measured"):
+                    release.check(self.city, require_west_stair_access=True)
 
     def test_no_diagonal_or_row_wrap_shortcut(self):
         for bridge in (1, 2):

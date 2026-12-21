@@ -202,7 +202,7 @@ def parts(city, assembly, rows, used):
             glb(read(city / path, entry["sha256"], entry["bytes"]), entry, used)
 
 
-def check(city, *, require_stair_access=False):
+def check(city, *, require_stair_access=False, require_west_stair_access=False):
     city = Path(city).absolute()
     require(".." not in city.parts and not any(p.is_symlink() for p in city.parents),
             "unsafe city path")
@@ -227,8 +227,8 @@ def check(city, *, require_stair_access=False):
     navigation(data)
     separate_water(assembly, data)
     render_files(city, files, digests, assembly, data)
-    if require_stair_access:
-        return stair_access(data)
+    if require_stair_access or require_west_stair_access:
+        return stair_access(data, require_west=require_west_stair_access)
 
 
 METRE = 10_000  # Street coordinates are in tenths of a millimetre.
@@ -327,7 +327,7 @@ def measured_stations(crossing, raw):
     raise ValueError("no measured cardinal path with steps <= 36 cm")
 
 
-def stair_access(data):
+def stair_access(data, *, require_west=False):
     tree, crossing = data[TREE], data[CROSSING]
     require(tree["placement"] == PINS[PLACEMENT], "stale tree placement")
     joins = crossing["joins"]
@@ -335,11 +335,18 @@ def stair_access(data):
     endpoints = measured_stations(crossing, data[GRID])
     require(joins[0]["street"] != joins[1]["street"]
             and endpoints[0][::2] != endpoints[1][::2], "banks must be distinct")
+    west = None
+    if require_west:
+        first_east, last_east = endpoints[0][0], endpoints[1][0]
+        require(first_east != last_east, "ambiguous west bank: equal east coordinates")
+        west = 0 if first_east < last_east else 1
     reports = []
     verified = True
     reached = False
     for index, (join, endpoint) in enumerate(zip(joins, endpoints)):
         label = f"bank {index} street {join['street']}"
+        if index == west:
+            label += " (west)"
         try:
             parent, xyz = street(tree, join["street"])
             existing = join["existing_xyz_01mm"]
@@ -356,7 +363,8 @@ def stair_access(data):
         except (ValueError, KeyError) as error:
             reports.append(f"{label}: {error}")
         else:
-            reached = True
+            if not require_west or index == west:
+                reached = True
             reports.append(f"{label}: reaches main_stair")
     report = "; ".join(reports)
     require(verified and reached, report)
@@ -421,9 +429,13 @@ def main():
     parser.add_argument("city", type=Path)
     parser.add_argument("--require-stair-access", action="store_true",
                         help="also require measured crossing and offline access to main_stair")
+    parser.add_argument("--require-west-stair-access", action="store_true",
+                        help="require the measured crossing and offline access to main_stair "
+                             "from the endpoint with the smaller east coordinate")
     args = parser.parse_args()
     try:
-        report = check(args.city, require_stair_access=args.require_stair_access)
+        report = check(args.city, require_stair_access=args.require_stair_access,
+                       require_west_stair_access=args.require_west_stair_access)
     except (OSError, ValueError, LookupError, TypeError, OverflowError,
             RecursionError, struct.error, AttributeError) as error:
         print(f"Offline integrity failed: {error}", file=sys.stderr)
