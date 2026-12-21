@@ -1,4 +1,4 @@
-"""Read-only integrity check for f09a4544 (default), --version 2c4e6706 or --version 2c4e6706-r4a."""
+"""Read-only integrity check for f09a4544 (default), --version 2c4e6706 or --version 2c4e6706-r4c."""
 
 import argparse
 from array import array
@@ -57,19 +57,19 @@ RC09 = {
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
-# R4a: release 2c4e6706 with the RC-12 and RC-14 repair, rc-04's detail images as PNG, one skin on
-# the stair faces, and its own placement, register, floor and canal details (evidence/pins.json).
-# The register names every part file by its own measured bytes. Maps, water, checkpoints, table and
-# README are the original's.
-R4A_PINS = MappingProxyType({
-    "threshold/placement.json": "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8",
+# R4c: release 2c4e6706 with the RC-12 and RC-14 repair, rc-04's detail images as PNG, one skin on
+# the south stair's treads and risers, the R4b and R4c geometry rounds, and its own placement,
+# register, floor and canal details (evidence/pins.json). The register names every part file by its
+# own measured bytes. Maps, water, checkpoints, table and README are the original's.
+R4C_PINS = MappingProxyType({
+    "threshold/placement.json": "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
     "modules/maps.json": "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
     "water/water.json": "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
 })
-R4A_CANAL = MappingProxyType({
+R4C_CANAL = MappingProxyType({
     "island": "79684b32f19005c88ad8b1967f0a8158d75ab874b8cccd6ccf3c1d3d4d254317",
     "rc-70-quays": "c4c79319280cfe76cbfd2704925dd5dd9948924304000f26a8b627add03bde47",
 })
@@ -79,7 +79,7 @@ EXCLUSIONS = [
     "distance/*", "detail/understory", "water/*", "spray", "drifting leaves",
     "decorative planting and moss",
 ]
-R4A_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+R4C_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                   "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -113,7 +113,7 @@ class Version(NamedTuple):
 
 
 def unaudited(*_):
-    """The original release is checked as it was reviewed, without the R4a audits."""
+    """The original release is checked as it was reviewed, without the R4c audits."""
 
 
 def original():
@@ -777,11 +777,11 @@ def check_rc09(city, *, candidate=None, version=None):
     return hashlib.sha256(checksum_bytes(pins)).hexdigest()
 
 
-R4A = Version("2c4e6706-r4a", R4A_PINS,
-              "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
-              158962, RC_README_PIN, RC_TABLE,
-              "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2", R4A_EXCLUSIONS,
-              R4A_CANAL, "925f18b33f6409db710ca9e1e1d05d08fd6c21a8c0451c5d3a8e213d33bf766a",
+R4C = Version("2c4e6706-r4c", R4C_PINS,
+              "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
+              158964, RC_README_PIN, RC_TABLE,
+              "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2", R4C_EXCLUSIONS,
+              R4C_CANAL, "7e13109cc34bcc061067de5f7834a42732a74624793b9e9dcd4a994589ae264e",
               png_model, png_bytes, roofs_on_placement)
 
 
@@ -793,15 +793,15 @@ def main():
     parser.add_argument("--require-west-stair-access", action="store_true",
                         help="require the measured crossing and offline access to main_stair "
                              "from the endpoint with the smaller east coordinate")
-    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r4a"),
+    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r4c"),
                         default="f09a4544")
     args = parser.parse_args()
     try:
-        if args.version == "2c4e6706-r4a":
+        if args.version == "2c4e6706-r4c":
             require(not (args.require_stair_access or args.require_west_stair_access),
                     "no RC-09 crossing evidence")
-            sums = check_rc09(args.city, version=R4A)
-            print(f"Offline integrity OK: 2c4e6706-r4a, SHA256SUMS {sums}. 191 paired rows, each "
+            sums = check_rc09(args.city, version=R4C)
+            print(f"Offline integrity OK: 2c4e6706-r4c, SHA256SUMS {sums}. 191 paired rows, each "
                   "file by its own registered bytes; every embedded, external and map "
                   "image of both tiers a PNG by MIME and bytes; decoded positions on their "
                   "accessors and placement bounds for both tiers and the flow; table roofs on "
