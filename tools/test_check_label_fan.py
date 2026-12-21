@@ -23,6 +23,24 @@ class CheckLabelFanTests(unittest.TestCase):
                    "Labels fanned: shown=13 hidden=0 overlaps=0 far=0")
         self.assertIn("at most 13 shown", check(text, 13))
 
+    def test_after_judges_only_the_lines_after_the_last_marker(self):
+        text = log("Labels fanned: shown=17 hidden=6 overlaps=0 far=15",
+                   "City names: Shown",
+                   "Labels fanned: shown=23 hidden=0 overlaps=0 far=0")
+        self.assertIn("1 counts, at most 23 shown", check(text, 20, "City names: Shown"))
+        with self.assertRaisesRegex(FanCheckFailed, "hidden=6"):
+            check(text, 20)
+
+    def test_after_still_fails_on_a_hidden_label_past_the_marker(self):
+        text = log("City names: Shown",
+                   "Labels fanned: shown=17 hidden=6 overlaps=0 far=15")
+        with self.assertRaisesRegex(FanCheckFailed, "hidden=6"):
+            check(text, 13, "City names: Shown")
+
+    def test_after_fails_without_its_marker(self):
+        with self.assertRaisesRegex(FanCheckFailed, "no line ending in 'City names: Shown'"):
+            check(log("Labels fanned: shown=13 hidden=0 overlaps=0 far=0"), 13, "City names: Shown")
+
     def test_reports_chips_past_the_travel_cap_without_failing(self):
         text = log("Labels fanned: shown=13 hidden=0 overlaps=0 far=2",
                    "Labels fanned: shown=13 hidden=0 overlaps=0 far=0")
