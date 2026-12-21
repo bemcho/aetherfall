@@ -1,7 +1,10 @@
 """Synthetic fixtures for the private RC-11 route rebuild. No private payloads or machine paths."""
 from dataclasses import replace
+import hashlib
+import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 import rebuild_city_routes as r
+import render_city_route_site as render
 
 
 def cell(x, z):
@@ -29,7 +33,7 @@ class World:
     def __init__(self):
         self.root, self.a, self.b, self.c = (cell(x, 0) for x in range(4))
         self.floor = np.full(r.N, r.MISSING, np.int64)
-        self.impact = np.zeros(r.N, bool)
+        self.lateral = np.zeros(r.N, bool)
         self.support = set()
         self.stairs = set()
         self.covered = {}
@@ -39,18 +43,34 @@ class World:
             self.floor[k] = 100
         self.support |= {pair(self.root, self.a), pair(self.a, self.b), pair(self.b, self.c)}
 
-    def world(self):
-        return r.World(self.floor, self.impact, self.support, self.stairs, self.covered,
-                       r.headroom_cells(self.impact, self.floor))
+    def floored(self, *cells, cm=100):
+        for k in cells:
+            self.floor[k] = cm
 
-    def rebuild(self, keep=frozenset()):
-        return r.rebuild(self.old, self.world(), self.root, keep)
+    def world(self):
+        return r.World(self.floor, self.lateral, self.support, self.stairs, self.covered,
+                       r.floored_cells(self.floor))
+
+    def rebuild(self, keep=frozenset(), needs=r.Needs()):
+        return r.rebuild(self.old, self.world(), self.root, keep, needs)
 
 
 class Rebuild(unittest.TestCase):
+    def test_a_passing_link_outside_the_old_impact_set_is_kept_and_a_failing_one_rebuilt(self):
+        w = World()
+        w.old[w.c] = street(w.b, 3, 0, 1.5)
+        result = w.rebuild()
+        self.assertFalse(w.lateral.any(), "no link lies in the old impact set")
+        self.assertEqual(result.kept, {w.a, w.b})
+        self.assertEqual(result.streets[w.b], w.old[w.b])
+        self.assertEqual(result.rebuilt, {w.c})
+        self.assertEqual(result.streets[w.c], street(w.b, 3, 0, 1.0), "taken from the floor")
+        self.assertEqual(r.edge_report(result)["failed"], {})
+        proof = r.kept_proof(w.old, result)
+        self.assertEqual((proof["links"], proof["sha256_before"]), (2, proof["sha256_after"]))
+
     def test_a_link_failing_at_its_old_height_is_rebuilt_from_the_floor(self):
         w = World()
-        w.impact[w.a] = True
         w.old[w.a] = street(w.root, 1, 0, 5.0)
         w.floor[w.a] = 120
         result = w.rebuild()
@@ -59,55 +79,25 @@ class Rebuild(unittest.TestCase):
         self.assertNotIn(w.a, result.failures)
         self.assertEqual(r.edge_report(result)["passed"], 3)
 
-    def test_a_link_outside_the_impact_set_is_left_exactly_as_it_was(self):
-        w = World()
-        w.impact[w.a] = True
-        w.old[w.c] = street(w.b, 3, 0, 1.004)
-        result = w.rebuild()
-        self.assertIn(w.c, result.unchanged)
-        self.assertNotIn(w.c, result.rebuilt)
-        self.assertEqual(result.streets[w.c], w.old[w.c])
-        self.assertIn(w.b, result.rebuilt, "a link to an impact cell is an incident link")
-
-    def test_a_missing_join_gets_a_ramp_and_only_there(self):
-        w = World()
-        w.impact[[w.a, w.b]] = True
-        w.floor[w.b] = w.floor[w.c] = 200
-        w.old[w.c] = street(w.b, 3, 0, 2.0)
-        result = w.rebuild()
-        self.assertEqual([ramp["link"] for ramp in result.ramps], [[w.b, w.a]])
-        ramp = result.ramps[0]
-        self.assertEqual((ramp["rise_m"], ramp["run_m"]), (1.0, 1))
-        self.assertNotIn("length_m", ramp, "no ramp length rule is cited, so none is invented")
-        self.assertNotIn("slope", ramp)
-        self.assertFalse(ramp["built"])
-        self.assertEqual(ramp["rule"], r.RAMP_RULE)
-        self.assertEqual(result.failures[w.b], "rise")
-        self.assertNotIn(w.c, result.failures)
-
     def test_a_join_with_a_supported_detour_is_rejoined_not_ramped(self):
         w = World()
-        w.impact[[w.a, w.b]] = True
         w.support.discard(pair(w.a, w.b))
         detour = [cell(2, 1), cell(1, 1)]
-        for k in detour:
-            w.impact[k] = True
-            w.floor[k] = 100
+        w.floored(*detour)
         w.support |= {pair(w.b, detour[0]), pair(detour[0], detour[1]), pair(detour[1], w.a)}
-        result = w.rebuild()
+        result = w.rebuild(needs=r.Needs(bindings=[w.c]))
         self.assertEqual(result.ramps, [])
         self.assertEqual(result.rejoins, [dict(node=w.b, old_parent=w.a, path=[w.b, *detour, w.a])])
         self.assertEqual(result.streets[w.b][0], detour[0])
         self.assertEqual(result.streets[detour[1]], street(w.a, 1, 1, 1.0))
+        self.assertEqual(result.added, set(detour))
         self.assertEqual(r.edge_report(result)["failed"], {})
 
     def test_a_diagonal_pair_is_never_used_even_as_the_only_supported_path(self):
         w = World()
-        w.impact[[w.a, w.b]] = True
         w.support.discard(pair(w.a, w.b))
         corner = cell(1, 1)
-        w.impact[corner] = True
-        w.floor[corner] = 100
+        w.floored(corner)
         w.support |= {pair(w.b, corner), pair(corner, w.a)}
         result = w.rebuild()
         self.assertEqual(result.rejoins, [], "b to (1, 1) is a diagonal step")
@@ -117,14 +107,15 @@ class Rebuild(unittest.TestCase):
 
     def test_every_link_of_the_output_tree_is_cardinal(self):
         w = World()
-        w.impact[[w.a, w.b]] = True
         w.support.discard(pair(w.a, w.b))
         detour = [cell(2, 1), cell(1, 1)]
-        for k in detour:
-            w.impact[k] = True
-            w.floor[k] = 100
-        w.support |= {pair(w.b, detour[0]), pair(detour[0], detour[1]), pair(detour[1], w.a)}
-        r.cardinal_tree(w.rebuild().streets)
+        w.floored(*detour)
+        w.support |= {pair(w.b, detour[0]), pair(detour[0], detour[1]), pair(detour[1], w.a),
+                      pair(w.b, detour[1])}
+        result = w.rebuild()
+        self.assertEqual(result.rejoins[0]["path"], [w.b, *detour, w.a],
+                         "the shorter diagonal b to (1, 1) is supported but never taken")
+        r.cardinal_tree(result.streets)
         corner = {w.root: street(None, 0, 0, 1.0), cell(1, 1): street(w.root, 1, 1, 1.0)}
         with self.assertRaisesRegex(ValueError, "cardinal"):
             r.cardinal_tree(corner)
@@ -132,36 +123,20 @@ class Rebuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cardinal"):
             r.cardinal_tree(leap)
 
-    def test_a_stair_cell_is_never_reshaped_or_ramped(self):
-        w = World()
-        w.impact[[w.a, w.b]] = True
-        w.stairs.add(w.b)
-        w.floor[w.b] = w.floor[w.c] = 200
-        w.old[w.c] = street(w.b, 3, 0, 2.0)
-        result = w.rebuild()
-        self.assertEqual(result.streets[w.b][2], 200*100, "a stair keeps its measured tread height")
-        self.assertEqual(result.ramps, [])
-        self.assertEqual(result.failures[w.b], "rise")
-        self.assertEqual(result.stair_joins, [[w.b, w.a]])
-
     def test_an_impact_cell_without_floor_keeps_its_row_and_fails(self):
         w = World()
-        w.impact[w.a] = True
         w.floor[w.a] = r.MISSING
-        result = w.rebuild()
+        result = w.rebuild(keep={w.a})
         self.assertEqual(result.streets[w.a], w.old[w.a])
         self.assertEqual(result.failures[w.a], "no floor")
         self.assertEqual(result.failures[w.b], "no floor")
+        self.assertIn(w.a, result.failing)
 
-
-    def test_an_impact_node_left_without_floor_and_children_is_retired_unless_kept(self):
+    def test_a_node_left_without_floor_and_children_is_retired_unless_kept(self):
         w = World()
-        w.impact[[w.a, w.b]] = True
         w.floor[w.a] = r.MISSING
         detour = [cell(2, 1), cell(1, 1), cell(0, 1)]
-        for k in detour:
-            w.impact[k] = True
-            w.floor[k] = 100
+        w.floored(*detour)
         w.support |= {pair(w.b, detour[0]), pair(detour[0], detour[1]),
                       pair(detour[1], detour[2]), pair(detour[2], w.root)}
         result = w.rebuild()
@@ -172,10 +147,134 @@ class Rebuild(unittest.TestCase):
         self.assertEqual((kept.retired, kept.failures[w.a]), ([], "no floor"))
 
 
+class Ramps(unittest.TestCase):
+    def steep(self):
+        w = World()
+        w.floored(w.b, w.c, cm=200)
+        w.old[w.b] = street(w.a, 2, 0, 2.0)
+        w.old[w.c] = street(w.b, 3, 0, 2.0)
+        w.floored(cell(-1, 0))
+        return w
+
+    def test_a_ramp_is_proposed_only_on_a_walking_path_at_a_missing_join_never_at_a_stair(self):
+        w = self.steep()
+        result = w.rebuild(needs=r.Needs(bindings=[w.c]))
+        self.assertEqual([site["link"] for site in result.ramps], [[w.b, w.a]])
+        site = result.ramps[0]
+        self.assertEqual((site["rise_m"], site["run_m"], site["steps"]), (1.0, 1, 3))
+        self.assertFalse(site["built"])
+        self.assertEqual(site["rule"], r.RAMP_RULE)
+        self.assertEqual(result.failures[w.b], "rise")
+        off_path = w.rebuild(needs=r.Needs(bindings=[w.a]))
+        self.assertEqual(off_path.ramps, [], "no binding chain or approach needs b")
+        self.assertEqual(off_path.off_path_joins, [[w.b, w.a]])
+        approach = w.rebuild(needs=r.Needs(approaches=dict(east=(w.c, w.root))))
+        self.assertEqual([site["link"] for site in approach.ramps], [[w.b, w.a]])
+        w.stairs.add(w.b)
+        stair = w.rebuild(needs=r.Needs(bindings=[w.c]))
+        self.assertEqual(stair.streets[w.b][2], 200*100, "a stair keeps its measured tread")
+        self.assertEqual((stair.ramps, stair.stair_joins), ([], [[w.b, w.a]]))
+
+    def test_a_ramp_site_gets_a_private_glb_and_a_height_patch_in_city_coordinates(self):
+        w = self.steep()
+        result = w.rebuild(needs=r.Needs(bindings=[w.c]))
+        files = r.ramp_files(result.ramps, w.world())
+        self.assertEqual(sorted(files), [f"ramp-{w.b}-heights.json", f"ramp-{w.b}.glb"])
+        patch = json.loads(files[f"ramp-{w.b}-heights.json"])
+        self.assertTrue(patch["private"] and not patch["activation_enabled"])
+        self.assertEqual([(c["east"], c["south"], c["new_cm"]) for c in patch["cells"]],
+                         [(2, 0, 200), (1, 0, 167), (0, 0, 133), (-1, 0, 100)])
+        steps = np.diff([c["new_cm"] for c in patch["cells"]])
+        self.assertTrue((abs(steps) <= 36).all(), "each cardinal step passes the step rule")
+        glb = files[f"ramp-{w.b}.glb"]
+        self.assertEqual(glb[:4], b"glTF")
+        size = struct.unpack_from("<I", glb, 12)[0]
+        accessor = json.loads(glb[20:20+size])["accessors"][0]
+        self.assertEqual([round(v, 3) for v in accessor["max"]], [2.0, 2.0, .5])
+        self.assertEqual(round(accessor["min"][0], 3), -1.0)
+
+    def test_a_floorless_binding_cell_lands_in_geometry_fixes_and_is_never_patched(self):
+        w = World()
+        w.floor[w.c] = r.MISSING
+        needs = r.Needs(bindings=[w.c, w.c, w.b], routes=[dict(id=7, entry=w.c, exit=w.b)])
+        result = w.rebuild(keep={w.c}, needs=needs)
+        boxes = dict(near=([2.5, 0, -1], [4, 3, 1]), far=([40, 0, 40], [50, 3, 50]))
+        fixes = r.geometry_fixes(result, w.world(), boxes, needs)
+        self.assertEqual(len(fixes["cells"]), 1)
+        entry = fixes["cells"][0]
+        self.assertEqual((entry["key"], entry["east"], entry["south"], entry["cause"]),
+                         (w.c, 3, 0, "no floor"))
+        self.assertEqual((entry["distinct_binding_keys"], entry["bindings_with_repeats"]), (1, 2))
+        self.assertEqual((entry["walks"], entry["parts_nearby"]), ([7], ["near"]))
+        self.assertIn("E3 S0", entry["fix"])
+        self.assertEqual(result.streets[w.c], w.old[w.c], "no height is invented")
+        self.assertEqual(result.ramps, [])
+
+
+def release_folder(tmp, name, files):
+    """A folder holding the files and a SHA256SUMS that lists them."""
+    folder = Path(tmp)/name
+    for path, raw in files.items():
+        (folder/path).parent.mkdir(parents=True, exist_ok=True)
+        (folder/path).write_bytes(raw)
+    sums = "".join(f"{hashlib.sha256(raw).hexdigest()}  {path}\n"
+                   for path, raw in sorted(files.items()))
+    (folder/r.SUMS).write_text(sums)
+    return folder
+
+
+class Roots(unittest.TestCase):
+
+    def test_a_city_root_is_verified_through_its_own_sha256sums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = release_folder(tmp, "city", {"heights.bin": b"floor", "a/b.json": b"{}"})
+            city = r.release_root(folder)
+            self.assertEqual(city.sums, r.bank.sha((folder/r.SUMS).read_bytes()))
+            self.assertEqual(city.read("a/b.json"), b"{}")
+            (folder/"heights.bin").write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "stale hash"):
+                city.read("heights.bin")
+            with self.assertRaisesRegex(ValueError, "not listed"):
+                city.read("unlisted.bin")
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                r.release_root(Path("relative/city"))
+
+    def test_no_release_digest_is_pinned_in_the_tool(self):
+        source = Path(r.__file__).read_text()
+        for digest in ("2c4e6706d343", "ff129580b7af", "4080c7e7b6ca", "50a1295efed1",
+                       "e4aa571493c1", "bad92f2e04dd"):
+            self.assertNotIn(digest, source)
+        for name in ("s.PLACEMENT", "layers.OUTPUT", "RC_REGISTER", "bank.OUTPUT"):
+            self.assertNotIn(name, source)
+
+    def test_a_floor_that_differs_from_the_continuity_floor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = dict(floor=r.bank.sha(b"floor"), placement=r.bank.sha(b"placement"),
+                        main_stair=r.s.ROOT, **r.FLAGS)
+            files = {"floor.i16le": b"floor", "placement.json": b"placement",
+                     "street-tree.json": r.bank.dump(tree)}
+            continuity = r.release_root(release_folder(tmp, "continuity", files))
+            self.assertEqual(r.continuity_tree(continuity, b"floor", b"placement"), tree)
+            with self.assertRaisesRegex(ValueError, "floor differs"):
+                r.continuity_tree(continuity, b"other floor", b"placement")
+            with self.assertRaisesRegex(ValueError, "placement differs"):
+                r.continuity_tree(continuity, b"floor", b"other placement")
+
+
 class Checks(unittest.TestCase):
+    def test_a_box_is_recomputed_at_the_new_placement(self):
+        old = [dict(id="compass", bounds=dict(min=[0, 0, 0], max=[2, 5, 2]))]
+        new = [dict(id="compass", bounds=dict(min=[40, 0, 40], max=[42, 5, 42]))]
+        before = r.lateral_mask(r.part_boxes(old), ["compass"])
+        after = r.lateral_mask(r.part_boxes(new), ["compass"])
+        self.assertTrue(before[cell(1, 1)] and not after[cell(1, 1)])
+        self.assertTrue(after[cell(41, 41)] and after[cell(41+r.IMPACT_PAD, 41)])
+        self.assertFalse(after[cell(42+r.IMPACT_PAD+1, 41)])
+        with self.assertRaisesRegex(ValueError, "missing from the placement"):
+            r.lateral_mask(r.part_boxes(new), ["compass", "great-stair"])
+
     def test_an_approach_that_does_not_reach_the_hall_fails(self):
         w = World()
-        w.impact[[w.a, w.b]] = True
         w.support.discard(pair(w.a, w.b))
         result = w.rebuild()
         report = r.approach_report(result, dict(good=(w.a, w.root), cut=(w.c, w.root)))
@@ -185,22 +284,20 @@ class Checks(unittest.TestCase):
 
     def test_a_walk_whose_endpoint_binding_no_longer_lands_fails(self):
         w = World()
-        w.impact[w.a] = True
         w.floor[w.c] = r.MISSING
-        result = w.rebuild()
+        result = w.rebuild(keep={w.c})
         routes = [dict(id=1, entry=w.b, exit=None, points=[w.old[w.b][1:]]),
                   dict(id=2, entry=w.b, exit=w.c, points=[w.old[w.b][1:], w.old[w.c][1:]])]
         bindings = r.binding_report(result, [w.b, w.b, w.c], w.floor)
-        self.assertEqual((bindings["total"], bindings["landed"]), (3, 2))
+        self.assertEqual((bindings["total"], bindings["distinct"], bindings["landed"]), (3, 2, 2))
         self.assertEqual(bindings["failed"], {str(w.c): "no floor"})
-        walks = r.walk_report(result, routes, w.floor, w.impact)
+        walks = r.walk_report(result, routes, w.floor)
         self.assertEqual((walks["total"], walks["passed"]), (2, 1))
         self.assertEqual(walks["checked"], "endpoints and chains")
         self.assertIn("2", walks["failed"])
 
-    def test_headroom_under_a_low_overhead_fails(self):
+    def test_headroom_under_a_low_overhead_fails_even_on_a_kept_link(self):
         w = World()
-        w.impact[[w.a, w.b]] = True
         low = np.array([[[1.5, 2.5, -1], [3.5, 2.5, -1], [1.5, 2.5, 1]]], float)
         high = low + [0, 2, 0]
         cells = {w.a, w.b}
@@ -210,25 +307,12 @@ class Checks(unittest.TestCase):
         w.covered = covered
         result = w.rebuild()
         self.assertEqual(result.failures[w.b], "headroom")
-        self.assertEqual(r.headroom_report(result, w.world())["failed_cells"], [w.b])
-
-    def test_a_rebuilt_link_whose_outer_end_is_covered_fails_headroom(self):
-        w = World()
-        w.impact[w.a] = True
-        cells = r.headroom_cells(w.impact, w.floor)
-        self.assertEqual(cells, {w.root, w.a, w.b, w.c}, "floored cells two cardinal steps out")
-        arch = np.array([[[1.5, 2.5, -1], [3.5, 2.5, -1], [1.5, 2.5, 1]]], float)
-        w.covered = r.headroom([("arch", 0, 0, arch)], cells, w.floor)
-        self.assertEqual(sorted(w.covered), [w.b], "b lies outside the impact set")
-        result = w.rebuild()
-        self.assertIn(w.b, result.rebuilt, "b's parent a is an impact cell")
-        self.assertEqual(result.failures[w.b], "headroom")
+        self.assertEqual(result.failing, {w.b, w.c}, "never regraded, so the rows stay")
         report = r.headroom_report(result, w.world())
-        self.assertEqual((report["cells"], report["failed_cells"]), (3, [w.b]))
+        self.assertEqual((report["cells"], report["failed_cells"]), (4, [w.b]))
 
     def test_headroom_refuses_a_floored_end_it_never_probed(self):
         w = World()
-        w.impact[w.a] = True
         result = w.rebuild()
         with self.assertRaisesRegex(ValueError, "not probed"):
             r.headroom_report(result, replace(w.world(), probed={w.a}))
@@ -239,12 +323,14 @@ class Checks(unittest.TestCase):
                     distance=dict(file="../modules/distance/p.glb", sha256="f", bytes=1, triangles=1),
                     bounds=dict(min=[0, 0, 0], max=[1, 1, 1]))
         read = []
-        with patch.object(r, "read_model", side_effect=lambda path, entry: read.append(path) or b""), \
-                patch.object(r, "triangles", return_value=iter(())):
-            list(r.detail_source(Path("/city"), [part], ((-5, -5), (5, 5))))
-        self.assertEqual(read, [Path("/city/modules/detail/p.glb")])
+        with patch.object(r, "read_model", side_effect=lambda city, p: read.append(p) or b""), \
+                patch.object(r, "triangles", return_value=iter(())) as faces:
+            list(r.detail_source("city", [part], ((-5, -5), (5, 5))))
+        self.assertEqual(read, [part])
+        self.assertEqual(faces.call_args.args[2], r.DETAIL)
+        self.assertEqual(r.model_name(part, r.DETAIL), "modules/detail/p.glb")
         with self.assertRaises(ValueError):
-            r.model_path(Path("/city"), part, "distance")
+            r.model_name(part, "distance")
 
     def test_a_digest_mismatch_on_any_input_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -259,37 +345,96 @@ class Checks(unittest.TestCase):
                 r.listed(Path(tmp), listing, "input.json")
 
 
+class RenderSite(unittest.TestCase):
+    """The render tool's checks, run without Blender."""
+
+    def city(self, tmp, model="modules/detail/p.glb", write_model=True, raw=b"glTF model"):
+        folder = Path(tmp)/"city"
+        part = dict(id="p", translation=[1.0, 2.0, 3.0],
+                    bounds=dict(min=[-2, 0, -2], max=[2, 4, 2]),
+                    detail=dict(file="../"+model, sha256=hashlib.sha256(raw).hexdigest(),
+                                bytes=len(raw), triangles=1),
+                    distance=dict(file="../modules/distance/p.glb", sha256="0"*64, bytes=1,
+                                  triangles=1))
+        far = dict(part, id="far", bounds=dict(min=[300, 0, 300], max=[301, 1, 301]))
+        files = {"threshold/placement.json": r.bank.dump(dict(parts=[part, far])),
+                 "heights.bin": np.full(r.N, 150, "<i2").tobytes(), model: raw}
+        root = release_folder(tmp, "city", files)
+        if not write_model:
+            (folder/model).unlink()
+        return root
+
+    def test_the_site_plan_takes_the_touching_detail_parts_with_their_translation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = render.plan_site(self.city(tmp), 0, 0, 5)
+            self.assertEqual([(p["id"], p["translation"]) for p in plan["parts"]],
+                             [("p", [1.0, 2.0, 3.0])])
+            self.assertTrue(plan["parts"][0]["file"].endswith("modules/detail/p.glb"))
+            self.assertEqual((plan["site"], plan["up"], plan["ramp"]), ([0, 0], 1.5, None))
+
+    def test_the_render_tool_refuses_a_missing_glb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "missing GLB"):
+                render.plan_site(self.city(tmp, write_model=False), 0, 0, 5)
+            with self.assertRaisesRegex(ValueError, "missing GLB"):
+                render.plan_site(self.city(tmp), 0, 0, 5, ramp=Path(tmp)/"none/ramp.glb")
+
+    def test_the_render_tool_refuses_a_distance_tier_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "detail model path"):
+                render.plan_site(self.city(tmp, model="modules/distance/p.glb"), 0, 0, 5)
+
+    def test_the_render_tool_refuses_a_digest_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            city = self.city(tmp)
+            (city/"modules/detail/p.glb").write_bytes(b"glTF other")
+            with self.assertRaisesRegex(ValueError, "stale hash"):
+                render.plan_site(city, 0, 0, 5)
+
+    def test_a_ramp_is_verified_through_the_sha256sums_beside_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ramp = release_folder(tmp, "out", {"ramp-1.glb": b"glTF ramp"})/"ramp-1.glb"
+            plan = render.plan_site(self.city(tmp), 0, 0, 5, ramp=ramp)
+            self.assertEqual(plan["ramp"]["sha256"], hashlib.sha256(b"glTF ramp").hexdigest())
+            ramp.write_bytes(b"glTF changed")
+            with self.assertRaisesRegex(ValueError, "stale hash"):
+                render.plan_site(self.city(tmp), 0, 0, 5, ramp=ramp)
+
+
 PRIVATE = os.environ.get("RC11_PRIVATE_WITNESS")
-HEADLINE = dict(approaches=5, approaches_passed=5, edges=8706, edges_passed=8458,
-                bindings=72, bindings_landed=10, walks=42, walks_passed=5,
-                walks_checked="endpoints and chains", headroom_failures=0, ramps=1, stair_joins=0,
-                links_rebuilt=1766, links_unchanged=6188, links_retired=53, nodes_added=752,
-                rejoins=154)
+HEADLINE = dict(approaches=5, approaches_passed=5, edges=9424, edges_passed=9224,
+                bindings=72, bindings_landed=45, walks=42, walks_passed=24,
+                walks_checked="endpoints and chains", headroom_failures=23, ramps=1,
+                off_path_joins=0, stair_joins=0, links_kept=7171, links_rebuilt=575,
+                links_retired=70, links_failing_unchanged=191, nodes_added=1487, rejoins=171,
+                geometry_fixes=120)
 
 
-@unittest.skipUnless(PRIVATE, "set RC11_PRIVATE_WITNESS=crowns:city to run on the private inputs")
+@unittest.skipUnless(PRIVATE, "set RC11_PRIVATE_WITNESS=crowns:city:continuity:output "
+                     "to run on the private inputs")
 class PrivateWitness(unittest.TestCase):
-    """Ignored by default. Runs the preflight on the real pinned inputs and the published output."""
+    """Ignored by default. Runs the preflight on the real inputs and the published output."""
 
     def test_preflight_matches_the_published_output(self):
-        crowns, city = map(Path, PRIVATE.split(":"))
-        inputs = r.load(crowns, city)
+        crowns, city, continuity, output = map(Path, PRIVATE.split(":"))
+        inputs = r.load(crowns, city, continuity)
         files, summary = r.build(inputs)
         report = r.decode(files["report.json"])
         self.assertEqual({k: summary[k] for k in HEADLINE}, HEADLINE)
-        self.assertEqual((report["headroom"]["cells"], report["headroom"]["floorless_ends"]),
-                         (2513, 8))
-        self.assertEqual(report["impact"]["study"], dict(finite_cells=37833, street_nodes=1357,
-                                                         incident_links=1367))
         self.assertEqual(report["edges"]["legacy"] + report["edges"]["retired"], 8007)
-        self.assertEqual(report["bindings"]["total"], 72)
-        self.assertEqual(report["walks"]["total"], 42)
-        self.assertEqual(len(report["approaches"]), 5)
+        self.assertEqual(report["kept"]["sha256_before"], report["kept"]["sha256_after"])
+        self.assertEqual([site["link"] for site in report["ramps"]], [[642735, 642734]])
+        self.assertEqual(report["bindings"]["distinct"], 52)
+        fixes = {c["key"] for c in r.decode(files["geometry-fixes.json"])["cells"]}
+        self.assertTrue({642724, 644664} <= fixes, "round 1's inside spots still need geometry")
         tree = r.decode(files["street-tree.json"])
         r.cardinal_tree({int(k): row for k, row in tree["streets"].items()})
-        listing = r.bank.inventory(r.OUTPUT, r.bank.sha(files["SHA256SUMS"]))
+        self.assertEqual(r.decode(files["release.json"])["inputs"]["city_sums"],
+                         r.bank.sha((city/r.SUMS).read_bytes()))
+        listing = r.bank.inventory(output, r.bank.sha(files[r.SUMS]))
+        self.assertEqual(sorted(listing), sorted(k for k in files if k != r.SUMS))
         for name, digest in listing.items():
-            self.assertEqual(r.pinned(r.OUTPUT/name, digest), files[name])
+            self.assertEqual(r.pinned(output/name, digest), files[name])
 
 
 if __name__ == "__main__":
