@@ -256,13 +256,10 @@ struct HomeWeather {
     guard_logged: bool,
 }
 
+#[cfg(test)]
 impl HomeWeather {
     fn budget(&self) -> MarchBudget {
         self.budget
-    }
-
-    fn time_s(&self) -> f32 {
-        self.clock.as_secs_f32()
     }
 
     fn layers(&self) -> Layers {
@@ -271,6 +268,12 @@ impl HomeWeather {
 
     fn origin(&self) -> Vec3 {
         self.origin
+    }
+}
+
+impl HomeWeather {
+    fn time_s(&self) -> f32 {
+        self.clock.as_secs_f32()
     }
 
     /// The light uniform: the sun's share, the ambient share and how far into the night.
@@ -725,8 +728,8 @@ impl WeatherLayouts {
         let march = BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
-                uniform.clone(),
-                depth.clone(),
+                uniform,
+                depth,
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
             ),
