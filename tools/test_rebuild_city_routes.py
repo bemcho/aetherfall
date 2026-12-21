@@ -679,6 +679,21 @@ class FloorPatchAndRegrade(unittest.TestCase):
 
 
 class IntegerSteps(unittest.TestCase):
+    def test_a_ceiling_220_cm_over_the_walkable_top_is_cover_and_221_cm_is_not(self):
+        deck_y, ceiling_y = 57.6, 59.800001  # The weigh-house ceiling as surveyed: 2.200001 m.
+        self.assertGreater(ceiling_y-deck_y, r.H, "a float test would drop it")
+        for ceiling, covered in ((ceiling_y, True), (59.81, False)):
+            with self.subTest(ceiling=ceiling):
+                w = World()
+                w.floored(w.b, cm=5753)
+                deck = np.array([[[1.5, deck_y, -1], [3.5, deck_y, -1], [1.5, deck_y, 1]]], float)
+                roof = deck + [0, ceiling-deck_y, 0]
+                survey = r.probe([("weigh-house/Meridian | Limestone", 0, 0, deck),
+                                  ("weigh-house/Meridian | Limestone", 0, 1, roof)],
+                                 {w.b}, w.floor)
+                self.assertEqual(survey.tops, {w.b: 5760})
+                self.assertEqual(w.b in survey.covered, covered)
+
     def test_a_36_cm_step_read_through_the_float_path_passes_and_37_cm_fails(self):
         self.assertGreater(HIGH-LOW, r.STEP, "the float difference is 0.36000061 m")
         self.assertFalse(r.layers.legal((LOW,), (HIGH,)), "the continuity's float test refuses")
