@@ -38,22 +38,33 @@ WORDS = dict(re.findall(r'"([^"]+)": \(text: "([^"]*)"', (DATA / 'text.ron').rea
 GAP = plots.game_anchor_gap_px()
 
 
+def check_pin(rust, field, data, path):
+    release = re.search(r"\bconst INSTALLED: CityRelease<'static> = CityRelease \{(.*?)\};",
+                        rust, re.DOTALL)
+    if not release:
+        raise AssertionError('missing INSTALLED city release')
+    pins = re.findall(rf'^\s*{field}:\s*"([0-9a-f]{{64}})",', release[1], re.MULTILINE)
+    if pins != [hashlib.sha256(data).hexdigest()]:
+        raise AssertionError(f'unpinned city input: {path} (INSTALLED.{field})')
+
+
 def installed():
     city = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'aetherfall/city'
     city = Path(os.environ.get('AETHERFALL_CITY_DIR', city))
     layout = Path(os.environ.get('AETHERFALL_CITY_LAYOUT_DIR', city))
 
-    def checked(path, source):
+    rust = source('home/art/city.rs')
+
+    def checked(path, field):
         if not path.is_file():
             raise unittest.SkipTest(f'private city missing: {path}')
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() not in (SRC / 'home' / source).read_text():
-            raise AssertionError(f'unpinned city input: {path}')
+        check_pin(rust, field, data, path)
         return data
 
-    table = checked(layout / 'table_city.ron', 'layout/city.rs').decode()
-    heights = checked(layout / 'heights.bin', 'layout/city.rs')
-    parts = json.loads(checked(city / 'threshold/placement.json', 'art/city/files.rs'))
+    table = checked(layout / 'table_city.ron', 'table_pin').decode()
+    heights = checked(layout / 'heights.bin', 'heights_pin')
+    parts = json.loads(checked(city / 'threshold/placement.json', 'placement_pin'))
     return table, heights, {p['id']: p['bounds'] for p in parts['parts']}
 
 
@@ -318,6 +329,18 @@ def check_walk(rows, observed):
 
 
 class PortableTests(unittest.TestCase):
+    def test_wrong_table_pin_rejected_even_when_digest_appears_elsewhere(self):
+        digest = hashlib.sha256(b'table').hexdigest()
+        rust = f"""const INSTALLED: CityRelease<'static> = CityRelease {{
+            table_pin: "{'0' * 64}",
+            heights_pin: "{digest}",
+        }};
+        const OTHER: CityRelease<'static> = CityRelease {{
+            table_pin: "{digest}",
+        }};"""
+        with self.assertRaisesRegex(AssertionError, 'unpinned city input'):
+            check_pin(rust, 'table_pin', b'table', 'table_city.ron')
+
     def test_source_dimensions_and_modes(self):
         self.assertEqual(number('ui_theme.rs', 'HUD_SMALL_PX'), plots.CHIP_TEXT_PX)
         self.assertEqual(number('ui_theme.rs', 'SURFACE_BORDER_PX'), plots.CHIP_BORDER_PX)
