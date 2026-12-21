@@ -100,13 +100,13 @@ steps+=' sleep:1 shot:compass-vault'
 # the windows and with them the tree wall board the tree_wall stop opened, over most of the
 # Table; a click on its Close (280:146 at 1280x720) shuts it while L still hides the names. L
 # then shows them, and check_label_fan judges the fan from that line on: if the Close missed,
-# the names under the board find no spot and it fails on hidden=. The windows stay for all
-# five poses: F1 hides the Table names with them, and the names must keep off every window.
-# 640:360 and 900:420 stand
-# clear of the windows, so the wheel and the right-drags reach the camera. The right-drags turn
-# 0.004 rad a pixel (gt_camera), so three of 280 px pass the 86 degree limit (labels-topdown)
-# and three back pass the 12 degree one (labels-low); 200 px down then stands at about 58
-# degrees for labels-222m (seven notches in: about 245 m) and labels-2400m.
+# the names under the board find no spot and it fails on hidden= (verify 75b41704 logged
+# hidden=6 at this pose). The windows stay for all five poses: F1 hides the Table names with
+# them, and the names must keep off every window. 640:360 and 900:420 stand clear of the
+# windows, so the wheel and the right-drags reach the camera. The right-drags turn 0.004 rad a
+# pixel (gt_camera), so three of 280 px pass the 86 degree limit (labels-topdown) and three back
+# pass the 12 degree one (labels-low); 200 px down then stands at about 58 degrees for
+# labels-222m (seven notches in: about 245 m) and labels-2400m.
 steps+=' at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2'
 expect_event 'Home picked tally_wall'
 expect_event 'Home fly to tally_wall'

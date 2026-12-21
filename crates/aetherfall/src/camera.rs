@@ -284,7 +284,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     // The orbit controller reads raw mouse input even when a UI target stops propagation.
     .configure_sets(
         PostUpdate,
-        OrbitCameraMouse.run_if(crate::input::pointer_off_ui),
+        OrbitCameraMouse.run_if(crate::input::pointer_reaches_scene),
     )
     .configure_sets(
         PostUpdate,
@@ -306,7 +306,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
                     .or_else(
                         in_state(AppState::Home)
                             .and_then(input_just_pressed(MouseButton::Right))
-                            .and_then(crate::input::pointer_off_ui),
+                            .and_then(crate::input::pointer_reaches_scene),
                     ),
             ),
     )

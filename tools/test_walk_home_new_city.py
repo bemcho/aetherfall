@@ -106,9 +106,14 @@ def city_inputs(steps, out, tag, mode, lines):
     inputs("at:640:360 scroll:-6 sleep:1 at:60:400 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:F1:0.2")
     events.append("Home windows: Shown")
     wait(events[-1])
+    # A count taken while the walk's own setup covers the Table: --after must pass over it.
+    covered = "Labels fanned: shown=17 hidden=6 overlaps=0 far=15"
+    lines.append(covered)
     inputs("at:280:146 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:L:0.2")
     lines.append("City names: Shown")
     wait(lines[-1])
+    if mode == "board-left-open":
+        lines.append(covered)
     shot("labels-opening", 7)
     inputs(" ".join(["at:900:420 drag:3:0:280:0.3"] * 3))
     shot("labels-topdown", 8)
@@ -390,6 +395,7 @@ class LiveCityWalk(unittest.TestCase):
 
     def test_the_label_poses_need_the_games_fan_count_clean(self):
         for case, reason in (("fan-overlap", "overlaps=1"),
+                             ("board-left-open", "hidden=6"),
                              ("no-fan-count", "no 'Labels fanned' line"),
                              ("missing-labels-topdown", "Missing, stale or out-of-order evidence"),
                              ("repeat-labels-low", "Blank or repeated picture")):

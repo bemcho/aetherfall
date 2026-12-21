@@ -184,7 +184,7 @@ pub(crate) fn add_input(app: &mut App) {
                     (
                         select_on_click
                             .run_if(input_just_pressed(MouseButton::Left))
-                            .run_if(pointer_off_ui),
+                            .run_if(pointer_reaches_scene),
                         finish_left_gesture,
                     )
                         .chain()
@@ -281,7 +281,7 @@ pub(crate) type SceneCovers<'w, 's> =
     Query<'w, 's, (), (With<Node>, Without<crate::widgets::WorldAnchor>)>;
 
 /// Whether the mouse is off every UI node that covers the scene.
-pub(crate) fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: SceneCovers) -> bool {
+pub(crate) fn pointer_reaches_scene(hover: Option<Res<HoverMap>>, nodes: SceneCovers) -> bool {
     hover
         .as_deref()
         .and_then(|map| map.get(&PointerId::Mouse))
@@ -773,7 +773,7 @@ fn order_on_click(
     } else {
         return;
     };
-    if !pointer_off_ui(hover, nodes) {
+    if !pointer_reaches_scene(hover, nodes) {
         return;
     }
     let order_mode = *mode;

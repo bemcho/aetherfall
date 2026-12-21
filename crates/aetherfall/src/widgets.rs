@@ -635,9 +635,12 @@ impl FanState {
             None => None,
             Some(now_s) if jumped => self.shown_offset().map(|from| Glide {
                 from,
-                // A new spot during a glide keeps its clock, so spots that change on every frame
-                // still bring the chip home within one ease.
-                started_s: self.glide.map_or(now_s, |glide| glide.started_s),
+                // A new spot during a glide keeps at most half an ease of its clock: spots that
+                // change on every frame still bring the chip home, and a late one is not reached
+                // in a single frame.
+                started_s: self.glide.map_or(now_s, |glide| {
+                    now_s - (now_s - glide.started_s).min(FAN_EASE_S / 2.0)
+                }),
             }),
             Some(_) => self.glide,
         };
@@ -691,7 +694,12 @@ pub(crate) struct FanCount {
 }
 
 impl FanCount {
-    fn of(placed: &[Rect], unplaced: usize, blocked: &[Rect]) -> Self {
+    /// The count of the fan's `spots`, each with its chip's size.
+    fn of(spots: &[(Placed, Vec2)], unplaced: usize, blocked: &[Rect]) -> Self {
+        let placed: Vec<_> = spots
+            .iter()
+            .map(|(spot, size)| Rect::from_corners(spot.min, spot.min + *size))
+            .collect();
         let touching = |a: &Rect, b: &Rect| !a.intersect(*b).is_empty();
         let between_chips = placed
             .iter()
@@ -707,7 +715,10 @@ impl FanCount {
             shown: placed.len(),
             hidden: unplaced,
             overlaps: between_chips + on_blocked,
-            far: 0,
+            far: spots
+                .iter()
+                .filter(|(spot, _)| spot.offset.length() > label_fan::TRAVEL_CAP_PX)
+                .count(),
         }
     }
 }
@@ -1458,7 +1469,6 @@ fn place_fanned_labels(
         blocked,
     };
     let mut placed = Vec::new();
-    let mut far = 0;
     for (label, spot) in labels
         .iter_mut()
         .zip(label_fan::fan(&inputs, &area, ANCHOR_GAP_PX))
@@ -1472,14 +1482,10 @@ fn place_fanned_labels(
             None => label.hide(),
         }
         if let Some(spot) = spot {
-            placed.push(Rect::from_corners(spot.min, spot.min + label.size));
-            far += usize::from(spot.offset.length() > label_fan::TRAVEL_CAP_PX);
+            placed.push((spot, label.size));
         }
     }
-    FanCount {
-        far,
-        ..FanCount::of(&placed, labels.len() - placed.len(), &area.blocked)
-    }
+    FanCount::of(&placed, labels.len() - placed.len(), &area.blocked)
 }
 
 /// A label taken off the scene (L, F3) starts over: its next placement snaps into place.
@@ -1518,29 +1524,32 @@ fn keep_off_rects(keep_off: &KeepOff) -> Vec<Rect> {
         .collect()
 }
 
-/// Gives each new fanned label its line and dot, in its text's colour.
+/// Gives each new fanned label its line and dot, in its text's colour, one layer under the labels
+/// so that no line crosses another label's name.
 fn spawn_leaders(
     mut commands: Commands,
-    labels: Query<Entity, Added<Fanned>>,
+    labels: Query<(Entity, Option<&GlobalZIndex>), Added<Fanned>>,
     children: Query<&Children>,
     inks: Query<&TextColor>,
 ) {
-    for label in &labels {
+    for (label, layer) in &labels {
         let ink = children
             .iter_descendants(label)
             .find_map(|child| inks.get(child).ok())
             .map_or(UiTheme::PRIMARY_TEXT, |ink| ink.0)
             .with_alpha(LEADER_ALPHA);
+        let under = GlobalZIndex(layer.map_or(0, |layer| layer.0) - 1);
         commands.entity(label).with_children(|chip| {
-            chip.spawn((LeaderLine, leader_part(line_node(), ink)));
-            chip.spawn((LeaderDot, leader_part(dot_node(), ink)));
+            chip.spawn((LeaderLine, leader_part(line_node(), ink, under)));
+            chip.spawn((LeaderDot, leader_part(dot_node(), ink, under)));
         });
     }
 }
 
-fn leader_part(node: Node, ink: Color) -> impl Bundle {
+fn leader_part(node: Node, ink: Color, layer: GlobalZIndex) -> impl Bundle {
     (
         node,
+        layer,
         BackgroundColor(ink),
         UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
         Pickable::IGNORE,
@@ -3393,12 +3402,22 @@ mod tests {
     }
 
     #[test]
-    fn the_count_sees_chips_that_touch_and_labels_with_no_spot() {
-        let chip = |x: f32| Rect::new(x, 0.0, x + 80.0, 24.0);
+    fn the_count_sees_chips_that_touch_far_chips_and_labels_with_no_spot() {
+        let chip = |x: f32, travel: f32| {
+            (
+                spot_at(Vec2::new(x, 0.0), Vec2::new(0.0, -travel)),
+                Vec2::new(80.0, 24.0),
+            )
+        };
         let window = Rect::new(300.0, 0.0, 400.0, 50.0);
         assert_eq!(
             FanCount::of(
-                &[chip(0.0), chip(70.0), chip(310.0), chip(500.0)],
+                &[
+                    chip(0.0, 21.0),
+                    chip(70.0, 21.0),
+                    chip(310.0, 21.0),
+                    chip(500.0, label_fan::TRAVEL_CAP_PX + 1.0)
+                ],
                 1,
                 &[window]
             ),
@@ -3406,7 +3425,7 @@ mod tests {
                 shown: 4,
                 hidden: 1,
                 overlaps: 2,
-                far: 0
+                far: 1
             }
         );
     }
@@ -3451,6 +3470,26 @@ mod tests {
         let world = app.world_mut();
         let mut parts = world.query_filtered::<(), Or<(With<LeaderLine>, With<LeaderDot>)>>();
         assert_eq!(parts.iter(world).count(), 0);
+    }
+
+    #[test]
+    fn leader_lines_and_dots_draw_under_every_label_of_their_layer() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.world_mut().entity_mut(label).insert(GlobalZIndex(-1));
+        let unlayered = spawn_fanned(&mut app, Vec3::new(0.1, 0.0, -1.0));
+        app.update();
+        let world = app.world_mut();
+        let mut parts = world
+            .query_filtered::<(&ChildOf, &GlobalZIndex), Or<(With<LeaderLine>, With<LeaderDot>)>>();
+        let mut layers: Vec<_> = parts
+            .iter(world)
+            .map(|(parent, layer)| (parent.parent(), layer.0))
+            .collect();
+        layers.sort();
+        let mut expected = vec![(label, -2), (label, -2), (unlayered, -1), (unlayered, -1)];
+        expected.sort();
+        assert_eq!(layers, expected);
     }
 
     #[test]
@@ -3518,6 +3557,25 @@ mod tests {
             fan.follow(spot(160.0), Some(1.0 + frame_s + FAN_EASE_S + frame_s)),
             spot(160.0).min,
             "one ease after the first jump the chip stands on its spot"
+        );
+    }
+
+    #[test]
+    fn a_new_spot_late_in_a_glide_moves_the_chip_at_most_half_way_at_once() {
+        let mut fan = FanState::default();
+        let anchor = Vec2::new(300.0, 221.0);
+        let spot = |x: f32| spot_at(anchor + Vec2::new(x, -21.0), Vec2::new(x, -21.0));
+        fan.follow(spot(0.0), Some(1.0));
+        fan.follow(spot(40.0), Some(1.0));
+        let before = fan.follow(spot(40.0), Some(1.0 + FAN_EASE_S * 0.9)).x;
+        let after = fan
+            .follow(spot(190.0), Some(1.0 + FAN_EASE_S * 0.9 + 0.001))
+            .x;
+        let target = spot(190.0).min.x;
+        assert!(before < after, "{before} {after}");
+        assert!(
+            after - before <= (target - before) * 0.51,
+            "{before} {after} {target}"
         );
     }
 
