@@ -282,26 +282,49 @@ def measured_stations(crossing, raw):
             and grid["missing"] == -32768, "invalid bank grid")
     stations = crossing["stations"]
     require(isinstance(stations, list) and len(stations) >= 2, "missing crossing stations")
-    previous = None
     for station in stations:
         require(isinstance(station, list) and len(station) == 4
-                and type(station[3]) is int and station[3] >= 0, "invalid station")
-        vector(station[:3])
-        east, height, south, _ = station
-        col, row = east - origin[0], south - origin[1]
+                and all(type(n) is int for n in station) and station[3] >= 0,
+                "invalid station")
+
+    # Dense samples describe the crossing, not the topology of the measured grid.
+    def height_cm(index):
+        return struct.unpack_from("<h", raw, 2 * index)[0]
+
+    def endpoint_cell(xyz):
+        east, height, south = xyz
+        col = east / METRE - origin[0]
+        row = south / METRE - origin[1]
         require(0 <= col < columns and 0 <= row < rows
-                and col == int(col) and row == int(row), "station off grid")
-        offset = 2 * (int(row) * columns + int(col))
-        cell, = struct.unpack_from("<h", raw, offset)
-        xyz = [round(v * METRE) for v in station[:3]]
-        require(cell != grid["missing"] and cell == round(height * 100) == round(xyz[1] / 100),
-                "missing or mismatched measured cell")
-        if previous is None:
-            first = xyz
-        else:
-            safe_step(previous, xyz)
-        previous = xyz
-    return first, previous
+                and col.is_integer() and row.is_integer(), "endpoint off grid")
+        index = int(row) * columns + int(col)
+        cell = height_cm(index)
+        require(cell != grid["missing"] and cell == round(height / 100),
+                "missing or mismatched measured endpoint cell")
+        return index
+
+    first, last = stations[0][:3], stations[-1][:3]
+    start, goal = endpoint_cell(first), endpoint_cell(last)
+    pending = [start]
+    visited = bytearray(rows * columns)
+    visited[start] = 1
+    while pending:
+        index = pending.pop()
+        if index == goal:
+            return first, last
+        row, col = divmod(index, columns)
+        height = height_cm(index)
+        for r, c in ((row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1)):
+            if not (0 <= r < rows and 0 <= c < columns):
+                continue
+            neighbour = r * columns + c
+            if visited[neighbour]:
+                continue
+            cell = height_cm(neighbour)
+            if cell != grid["missing"] and abs(cell - height) <= 36:
+                visited[neighbour] = 1
+                pending.append(neighbour)
+    raise ValueError("no measured cardinal path with steps <= 36 cm")
 
 
 def stair_access(data):

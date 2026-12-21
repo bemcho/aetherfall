@@ -159,14 +159,14 @@ class FullRelease(unittest.TestCase):
         self.tree = dict(main_stair=1, streets=self.streets)
         self.joins = [dict(street=i, existing_parent=self.streets[str(i)][0],
                            existing_xyz_01mm=self.streets[str(i)][1:]) for i in (3, 5)]
-        self.route = dict(joins=self.joins, stations=[[-1, 0, 0, 0], [0, -0.36, 0, 1],
-                                                     [1, 0, 0, 0]],
+        self.route = dict(joins=self.joins, stations=[[-10000, 0, 0, 0], [0, -3600, 0, 1],
+                                                     [10000, 0, 0, 0]],
                           grid=dict(rows=2, columns=3, origin_east_south=[-1, -1],
                                     step_m=1, missing=-32768))
         self.cells = [-32768] * 3 + [0, -36, 0]
 
     def seal_stairs(self):
-        self.seal(self.tree, self.route, struct.pack("<6h", *self.cells))
+        self.seal(self.tree, self.route, struct.pack(f"<{len(self.cells)}h", *self.cells))
 
     def test_stair_cli(self):
         self.stairs()
@@ -237,20 +237,65 @@ class FullRelease(unittest.TestCase):
             release.check(self.city, require_stair_access=True)
 
     def test_crossing_requires_measured_safe_steps(self):
-        for reason, middle in [("measured", -32768), ("measured", 0), ("36 cm", -37)]:
-            with self.subTest(middle=middle):
+        for index, value in [(3, -32768), (3, 1), (5, -32768), (5, -1),
+                             (4, -32768), (4, -37)]:
+            with self.subTest(index=index, value=value):
                 self.stairs()
-                self.cells[4] = middle
-                if middle == -37:
-                    self.route["stations"][1][1] = -0.37
+                self.cells[index] = value
+                if value == -37:
+                    self.route["stations"][1][1] = -3700
                 self.seal_stairs()
-                with self.assertRaisesRegex(ValueError, reason):
+                with self.assertRaisesRegex(ValueError, "36 cm" if value == -37 else "measured"):
                     release.check(self.city, require_stair_access=True)
+
+    def test_no_diagonal_or_row_wrap_shortcut(self):
+        for bridge in (1, 2):
+            with self.subTest(bridge=bridge):
+                self.stairs()
+                self.route["stations"].pop(1)
+                self.cells[4] = -32768
+                self.cells[bridge] = 0
+                self.seal_stairs()
+                with self.assertRaisesRegex(ValueError, "cardinal"):
+                    release.check(self.city, require_stair_access=True)
+
+    def test_dense_stations_require_independent_measured_detour(self):
         self.stairs()
-        self.route["stations"].pop(1)
+        for row in self.streets.values():
+            row[1] += 1500000
+            row[2] += 22015
+            row[3] += 2040000
+        for join in self.joins:
+            join["existing_xyz_01mm"] = self.streets[str(join["street"])][1:]
+        self.route["stations"] = [
+            [1490000, 22015, 2040000, 0], [1491236, 22008, 2039875, 2],
+            [1495000, 22000, 2040150, 1], [1500000, 22000, 2040000, 1],
+            [1508750, 22008, 2039900, 2], [1510000, 22015, 2040000, 0],
+        ]
+        self.route["grid"].update(origin_east_south=[-492, -380], rows=585, columns=644)
+        self.cells = [-32768] * (585 * 644)
+        start = 584 * 644 + 641
+        self.cells[start] = self.cells[start + 2] = 220
+        above = start - 644
+        self.cells[above:above + 3] = [256, 292, 256]
+        self.seal_stairs()
+        release.check(self.city, require_stair_access=True)
+        self.cells[above + 1] = -32768
         self.seal_stairs()
         with self.assertRaisesRegex(ValueError, "cardinal"):
             release.check(self.city, require_stair_access=True)
+
+    def test_station_units_and_exact_endpoint(self):
+        for index, field, value, reason in [(1, 0, 0.5, "invalid station"),
+                                            (1, 3, -1, "invalid station"),
+                                            (0, 1, 1, "endpoint mismatch"),
+                                            (-1, 1, -1, "endpoint mismatch")]:
+            with self.subTest(index=index, field=field):
+                self.stairs()
+                self.route["stations"][index][field] = value
+                self.seal_stairs()
+                with self.assertRaisesRegex(ValueError, reason):
+                    release.check(self.city, require_stair_access=True)
 
     def test_grid_contract(self):
         for change in [dict(step_m=2), dict(missing=0), dict(origin_east_south=[0, -1]),
