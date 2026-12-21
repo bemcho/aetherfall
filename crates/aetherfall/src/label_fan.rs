@@ -108,15 +108,16 @@ impl Spot<'_> {
             .or_else(|| self.nearest_free())
     }
 
-    /// The last offset, the same offset pushed back into the picture, or the last screen spot.
+    /// The last offset, the same offset pushed back into the picture, or the last screen spot,
+    /// while it stays within the travel cap: a chip the fallback took further keeps looking.
     fn where_it_was(&self) -> Option<Vec2> {
         let last = self.label.last?;
         let anchor = self.label.anchor;
         let followed = anchor + last.offset;
         let stayed = last.min + self.label.size / 2.0;
-        [followed, self.clamped(followed)]
+        [followed, self.clamped(followed), stayed]
             .into_iter()
-            .chain((stayed.distance(anchor) <= TRAVEL_CAP_PX).then_some(stayed))
+            .filter(|&centre| centre.distance(anchor) <= TRAVEL_CAP_PX)
             .find(|&centre| self.fits(centre))
     }
 
@@ -536,6 +537,18 @@ mod tests {
     }
 
     #[test]
+    fn a_last_spot_past_the_cap_is_not_kept() {
+        let view = SIZES[0];
+        let mut labels = labels(&NAMES[..1], OPENING, view);
+        let offset = Vec2::new(TRAVEL_CAP_PX + STEP_PX, 0.0);
+        let min = labels[0].anchor + offset - labels[0].size / 2.0;
+        labels[0].last = Some(Placed { min, offset });
+        let placed = fan(&labels, &area(Windows::Preview, view), GAP_PX);
+        let spot = placed[0].expect("a free view has room near the anchor");
+        assert!(spot.offset.length() <= TRAVEL_CAP_PX, "{spot:?}");
+    }
+
+    #[test]
     fn an_anchor_outside_the_view_has_no_chip() {
         let label = FanLabel {
             anchor: Vec2::new(-5.0, 100.0),
@@ -603,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn no_chip_travels_past_the_cap_while_a_spot_is_free_within_it() {
+    fn every_fixture_chip_stays_within_the_cap() {
         for (pose, view, set) in cases() {
             let (_, placed) = laid_out(pose, view, set);
             for spot in placed.iter().flatten() {

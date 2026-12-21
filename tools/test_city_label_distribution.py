@@ -300,11 +300,9 @@ def fan(labels, view, blocked, gap=GAP):
         spots = []
         if last is not None:
             (lmin, loff) = last
-            spots += [(anchor[0]+loff[0], anchor[1]+loff[1]),
-                      clamped((anchor[0]+loff[0], anchor[1]+loff[1]))]
-            stay = (lmin[0]+hx, lmin[1]+hy)
-            if math.dist(stay, anchor) <= cap:
-                spots.append(stay)
+            followed = (anchor[0]+loff[0], anchor[1]+loff[1])
+            kept = [followed, clamped(followed), (lmin[0]+hx, lmin[1]+hy)]
+            spots += [c for c in kept if math.dist(c, anchor) <= cap]
         spots.append(above)
         out = (anchor[0]-middle[0], anchor[1]-middle[1])
         n = math.hypot(*out)

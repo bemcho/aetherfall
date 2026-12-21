@@ -60,7 +60,7 @@
 # labels-222m (back to about 58 degrees, seven notches in: about 236 m) and labels-2400m. A right-drag
 # turns 0.004 rad a pixel (gt_camera), so 280 px passes either limit; three drags make sure of it.
 # They come last, so the earlier pictures keep their framing. tools/check_label_fan.py then reads
-# the game's own count: every name in the picture had a spot and no chip touched another or the HUD.
+# the game's own count: every name in the picture had a spot and no chip overlapped another or the HUD.
 # The two district chips in the opening stay within the fan's reach of their anchors, with the
 # names shown and with L pressed.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
@@ -525,7 +525,7 @@ visit city-missing "$missing_steps" --rock-city
 
 printf '%s\n' 'Rock City opened with 190 parts. F2 hid the district blocks and F4 cycled the light.' \
     'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
-    'Both walked the names at five poses (labels-*) and the fan showed every name in the picture, none touching.' \
+    'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
     'Missing city refused with zero steps, writes and renames through F12.' \
     'Inspect the pictures for name placement, districts and lighting. Check that city-unavailable shows recovery instructions and no city.'

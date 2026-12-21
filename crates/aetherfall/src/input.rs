@@ -275,7 +275,12 @@ fn project_squads(
     projected.0.sort_unstable_by_key(|s| s.squad);
 }
 
-pub(crate) fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
+/// Whether the mouse is off every UI node. A name standing on the Table (a `WorldAnchor` label)
+/// takes its own click but lets the camera's wheel and drags through to the scene.
+pub(crate) fn pointer_off_ui(
+    hover: Option<Res<HoverMap>>,
+    nodes: Query<(), (With<Node>, Without<crate::widgets::WorldAnchor>)>,
+) -> bool {
     hover
         .as_deref()
         .and_then(|map| map.get(&PointerId::Mouse))

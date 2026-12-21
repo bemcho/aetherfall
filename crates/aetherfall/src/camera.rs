@@ -1247,24 +1247,49 @@ mod tests {
 
     #[test]
     fn a_right_press_over_ui_cannot_start_a_home_orbit() {
-        use bevy::picking::{backend::HitData, hover::HoverMap, pointer::PointerId};
+        use bevy::picking::hover::HoverMap;
         let scratch = Scratch::new("rock-orbit-ui");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let start = orbit(&mut app);
         let node = app.world_mut().spawn(Node::default()).id();
-        app.init_resource::<HoverMap>();
-        app.world_mut().resource_mut::<HoverMap>().insert(
-            PointerId::Mouse,
-            [(node, HitData::new(Entity::PLACEHOLDER, 0.0, None, None))]
-                .into_iter()
-                .collect(),
-        );
+        hover_over(&mut app, node);
         mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
         app.update();
         app.world_mut().resource_mut::<HoverMap>().clear();
         drag_frame(&mut app);
         assert_eq!(orbit(&mut app), start);
+    }
+
+    #[test]
+    fn the_wheel_and_a_right_drag_over_a_name_on_the_table_still_move_the_camera() {
+        let scratch = Scratch::new("rock-orbit-name");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let start = orbit(&mut app);
+        let name = app
+            .world_mut()
+            .spawn((Node::default(), crate::widgets::WorldAnchor(Vec3::ZERO)))
+            .id();
+        hover_over(&mut app, name);
+        wheel(&mut app, 1.0);
+        let zoomed = orbit(&mut app);
+        assert!(zoomed.distance < start.distance);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        drag_frame(&mut app);
+        assert_ne!(orbit(&mut app).yaw, zoomed.yaw);
+    }
+
+    fn hover_over(app: &mut App, entity: Entity) {
+        use bevy::picking::{backend::HitData, hover::HoverMap, pointer::PointerId};
+        app.init_resource::<HoverMap>();
+        app.world_mut().resource_mut::<HoverMap>().insert(
+            PointerId::Mouse,
+            [(entity, HitData::new(Entity::PLACEHOLDER, 0.0, None, None))]
+                .into_iter()
+                .collect(),
+        );
     }
 
     #[test]

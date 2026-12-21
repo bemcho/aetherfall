@@ -610,7 +610,8 @@ pub(crate) struct FanState {
     glide: Option<Glide>,
 }
 
-/// A chip moving from where it showed to a new spot, over [`FAN_EASE_S`].
+/// A chip moving to a new spot over [`FAN_EASE_S`]. It glides in its centre's offset from the
+/// anchor, so a camera move during the glide carries the chip along with its building.
 #[derive(Clone, Copy, Debug)]
 struct Glide {
     from: Vec2,
@@ -630,26 +631,36 @@ impl FanState {
         let jumped = self
             .last
             .is_some_and(|last| last.offset.distance(spot.offset) > GLIDE_FROM_PX);
-        self.glide = match (now_s, self.last, jumped) {
-            (Some(now_s), Some(_), true) => Some(Glide {
-                from: self.shown,
-                started_s: now_s,
+        self.glide = match now_s {
+            None => None,
+            Some(now_s) if jumped => self.shown_offset().map(|from| Glide {
+                from,
+                // A new spot during a glide keeps its clock, so spots that change on every frame
+                // still bring the chip home within one ease.
+                started_s: self.glide.map_or(now_s, |glide| glide.started_s),
             }),
-            (Some(_), Some(_), _) => self.glide,
-            _ => None,
+            Some(_) => self.glide,
         };
         self.last = Some(spot);
-        self.shown = match (self.glide, now_s) {
+        let offset = match (self.glide, now_s) {
             (Some(glide), Some(now_s)) => {
                 let done = ((now_s - glide.started_s) / FAN_EASE_S).clamp(0.0, 1.0);
                 if done >= 1.0 {
                     self.glide = None;
+                    spot.offset
+                } else {
+                    glide.from.lerp(spot.offset, done as f32)
                 }
-                glide.from.lerp(spot.min, done as f32)
             }
-            _ => spot.min,
+            _ => spot.offset,
         };
+        self.shown = spot.min + offset - spot.offset;
         self.shown
+    }
+
+    /// Where the chip showed last frame, as its centre's offset from that frame's anchor.
+    fn shown_offset(&self) -> Option<Vec2> {
+        self.last.map(|last| self.shown - last.min + last.offset)
     }
 
     fn forget(&mut self) {
@@ -672,8 +683,11 @@ pub(crate) struct FanCount {
     shown: usize,
     /// Fanned labels whose anchor is in the picture but which found no free spot.
     hidden: usize,
-    /// Shown chips that touch another chip or a blocked rectangle: zero unless the fan is wrong.
+    /// Shown chips that overlap another chip or a kept-off rectangle (grown by its gap): zero
+    /// unless the fan is wrong. Counted at the fan's targets, not where a gliding chip shows.
     overlaps: usize,
+    /// Shown chips the fallback put further than `label_fan::TRAVEL_CAP_PX` from their anchor.
+    far: usize,
 }
 
 impl FanCount {
@@ -693,6 +707,7 @@ impl FanCount {
             shown: placed.len(),
             hidden: unplaced,
             overlaps: between_chips + on_blocked,
+            far: 0,
         }
     }
 }
@@ -1193,6 +1208,7 @@ pub fn add_widgets(app: &mut App) {
 pub(crate) fn add_widget_behaviour(app: &mut App) {
     app.init_resource::<WindowPlaces>()
         .init_resource::<FanCount>()
+        .add_observer(forget_the_spot_of_a_label_off_the_scene)
         .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)
         .add_systems(
@@ -1330,6 +1346,7 @@ fn project_anchors(
                 fan.forget();
             }
         }
+        surroundings.count.set_if_neq(FanCount::default());
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
@@ -1441,6 +1458,7 @@ fn place_fanned_labels(
         blocked,
     };
     let mut placed = Vec::new();
+    let mut far = 0;
     for (label, spot) in labels
         .iter_mut()
         .zip(label_fan::fan(&inputs, &area, ANCHOR_GAP_PX))
@@ -1455,9 +1473,23 @@ fn place_fanned_labels(
         }
         if let Some(spot) = spot {
             placed.push(Rect::from_corners(spot.min, spot.min + label.size));
+            far += usize::from(spot.offset.length() > label_fan::TRAVEL_CAP_PX);
         }
     }
-    FanCount::of(&placed, labels.len() - placed.len(), &area.blocked)
+    FanCount {
+        far,
+        ..FanCount::of(&placed, labels.len() - placed.len(), &area.blocked)
+    }
+}
+
+/// A label taken off the scene (L, F3) starts over: its next placement snaps into place.
+fn forget_the_spot_of_a_label_off_the_scene(
+    removed: On<Remove<WorldAnchor>>,
+    mut fans: Query<&mut FanState>,
+) {
+    if let Ok(mut fan) = fans.get_mut(removed.entity) {
+        fan.forget();
+    }
 }
 
 /// One line for each change of the fan's count, for the playtest's picture check.
@@ -1468,8 +1500,8 @@ fn log_fanned_labels(count: Res<FanCount>, mut logged: Local<FanCount>) {
     *logged = *count;
     if count.shown + count.hidden > 0 {
         info!(
-            "Labels fanned: shown={} hidden={} overlaps={}",
-            count.shown, count.hidden, count.overlaps
+            "Labels fanned: shown={} hidden={} overlaps={} far={}",
+            count.shown, count.hidden, count.overlaps, count.far
         );
     }
 }
@@ -3354,7 +3386,8 @@ mod tests {
             FanCount {
                 shown: 2,
                 hidden: 0,
-                overlaps: 0
+                overlaps: 0,
+                far: 0
             }
         );
     }
@@ -3372,7 +3405,8 @@ mod tests {
             FanCount {
                 shown: 4,
                 hidden: 1,
-                overlaps: 2
+                overlaps: 2,
+                far: 0
             }
         );
     }
@@ -3419,6 +3453,16 @@ mod tests {
         assert_eq!(parts.iter(world).count(), 0);
     }
 
+    #[test]
+    fn a_label_taken_off_the_scene_forgets_its_spot() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        app.update();
+        assert!(app.world().get::<FanState>(label).unwrap().last.is_some());
+        app.world_mut().entity_mut(label).remove::<WorldAnchor>();
+        assert!(app.world().get::<FanState>(label).unwrap().last.is_none());
+    }
+
     fn spot_at(min: Vec2, offset: Vec2) -> Placed {
         Placed { min, offset }
     }
@@ -3448,6 +3492,33 @@ mod tests {
         );
         assert_eq!(fan.follow(new, Some(1.0 + FAN_EASE_S)), new.min);
         assert_eq!(fan.follow(new, Some(2.0)), new.min);
+    }
+
+    #[test]
+    fn spots_that_change_on_every_frame_still_move_the_chip() {
+        let mut fan = FanState::default();
+        let anchor = Vec2::new(300.0, 221.0);
+        let spot = |x: f32| spot_at(anchor + Vec2::new(x, -21.0), Vec2::new(x, -21.0));
+        let frame_s = 0.016;
+        fan.follow(spot(0.0), Some(1.0));
+        fan.follow(spot(40.0), Some(1.0 + frame_s));
+        let shown: Vec<f32> = [80.0, 120.0, 160.0]
+            .into_iter()
+            .zip(2..)
+            .map(|(x, frame)| {
+                fan.follow(spot(x), Some(1.0 + frame_s * f64::from(frame)))
+                    .x
+            })
+            .collect();
+        assert!(
+            anchor.x < shown[0] && shown[0] < shown[1] && shown[1] < shown[2],
+            "{shown:?}"
+        );
+        assert_eq!(
+            fan.follow(spot(160.0), Some(1.0 + frame_s + FAN_EASE_S + frame_s)),
+            spot(160.0).min,
+            "one ease after the first jump the chip stands on its spot"
+        );
     }
 
     #[test]

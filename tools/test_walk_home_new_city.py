@@ -74,6 +74,8 @@ def city_inputs(steps, out, tag, mode, lines):
     lines.append("Home windows: Hidden")
     wait(lines[-1])
     inputs("key:L:0.2")
+    lines.append("City names: Hidden")
+    wait(lines[-1])
     events = []
     for key, pixel, x, y in PLACES:
         inputs(f"at:640:360 sleep:0.3 scroll:-36 sleep:1 at:{pixel} sleep:0.3 drag:1:0:0:0.2")
@@ -101,7 +103,10 @@ def city_inputs(steps, out, tag, mode, lines):
                  "Home arrived tally_wall x=-71 y=172 distance=300"):
         wait(line)
         events.append(line)
-    inputs("at:640:360 scroll:-6 sleep:1 key:L:0.2 key:F1:0.2")
+    inputs("at:640:360 scroll:-6 sleep:1 key:L:0.2")
+    lines.append("City names: Shown")
+    wait(lines[-1])
+    inputs("key:F1:0.2")
     events.append("Home windows: Shown")
     wait(events[-1])
     shot("labels-opening", 7)
@@ -117,7 +122,7 @@ def city_inputs(steps, out, tag, mode, lines):
     inputs("scroll:-36")
     shot("labels-2400m", 11)
     if mode != "no-fan-count":
-        lines.append(f"Labels fanned: shown=24 hidden=0 overlaps={int(mode == 'fan-overlap')}")
+        lines.append(f"Labels fanned: shown=24 hidden=0 overlaps={int(mode == 'fan-overlap')} far=0")
     assert not list(steps)
     if mode == "request-only":
         events.pop(2)

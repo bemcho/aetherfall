@@ -264,7 +264,7 @@ for step in steps:
         shot_count += 1
         capture(step[5:], shot_count)
         if step == "shot:labels-opening" and mode != "no-fan-count":
-            emit(f"Labels fanned: shown=15 hidden=0 overlaps={int(mode == 'fan-overlap')}")
+            emit(f"Labels fanned: shown=15 hidden=0 overlaps={int(mode == 'fan-overlap')} far=0")
 
 # The shared walker sends the advertised quit key only after the last shot.
 if missing:

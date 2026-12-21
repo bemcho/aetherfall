@@ -36,9 +36,14 @@ digest=43696610d6c33818
 # so a skipped, repeated or incorrect stop cannot be hidden by a later match.
 steps=''
 expected=()
+# Wait for a game line. Home events also join the ordered list check_run compares.
+wait_for() {
+    steps+=" waitlog:(?:^|:\s)${1// /\\s}\$:60"
+}
+
 expect_event() {
     expected+=("$1")
-    steps+=" waitlog:(?:^|:\s)${1// /\\s}\$:60"
+    wait_for "$1"
 }
 
 expect_event "Home view: live Home at tick 1800 hash $digest"
@@ -48,6 +53,7 @@ expect_event 'Home windows: Hidden'
 # Live name chips take clicks (the label fan, 2026-12-21): L takes them away while the walk clicks
 # roofs, so a chip fanned over a roof cannot take the click meant for the roof.
 steps+=' key:L:0.2'
+wait_for 'City names: Hidden'
 # Projected roof pixels at the zoom-out stop, then the step 6b centre in metres.
 # The next projection starts at the preceding arrival, with Tree Wall last.
 while read -r place px py x y; do
@@ -99,7 +105,9 @@ steps+=' at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0
 expect_event 'Home picked tally_wall'
 expect_event 'Home fly to tally_wall'
 expect_event 'Home arrived tally_wall x=-71 y=172 distance=300'
-steps+=' at:640:360 scroll:-6 sleep:1 key:L:0.2 key:F1:0.2'
+steps+=' at:640:360 scroll:-6 sleep:1 key:L:0.2'
+wait_for 'City names: Shown'
+steps+=' key:F1:0.2'
 expect_event 'Home windows: Shown'
 steps+=' sleep:1 shot:labels-opening key:F1:0.2'
 expect_event 'Home windows: Hidden'
@@ -245,7 +253,8 @@ for shot in ("opening", "terrace-ne", "terrace-e", "street-ne", "street-e",
         if rgb.getcolors(1) or pixels in pictures:
             sys.exit(f"Blank or repeated picture at {path}")
         pictures.add(pixels)
-print(f"Manual review required in {new}. Check framing and missing art in all twelve shots, "
+print(f"Manual review required in {new}. Check framing and missing art in all twelve shots "
+      "(L hides the names from terrace-ne to compass-vault), "
       "roof clipping at both terraces, clear street sightlines at NE and E, "
       "building visibility at North Row and Compass Vault (40 m), and in the five labels-* "
       "shots that every name points at its own building, clear of the windows and of each other.")
