@@ -1,4 +1,4 @@
-"""Read-only integrity check for f09a4544 (default), --version 2c4e6706 or --version 2c4e6706-r2."""
+"""Read-only integrity check for f09a4544 (default), --version 2c4e6706 or --version 2c4e6706-r4."""
 
 import argparse
 from array import array
@@ -57,25 +57,20 @@ RC09 = {
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
-# R2: release 2c4e6706 with the RC-12 and RC-14 repair (R1) and rc-04's detail images re-encoded as
-# PNG (pins-r2.json). Placement, register, maps, water, heights and table are R1's bytes.
-R2_PINS = MappingProxyType({
-    "threshold/placement.json": "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
+# R4: release 2c4e6706 with the RC-12 and RC-14 repair, rc-04's detail images as PNG, a new
+# placement, register, floor and canal details (evidence/pins.json). The register names every part
+# file by its own measured bytes. Maps, water, checkpoints, table and README are the original's.
+R4_PINS = MappingProxyType({
+    "threshold/placement.json": "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
     "modules/maps.json": "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
     "water/water.json": "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
-    "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+    "heights.bin": "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
 })
-# Both pinned metadata files still name rc-04's original JPEG detail. Only this exact pair stands
-# in for it: (the registered original, the shipped PNG re-encode).
-R2_REPLACED = MappingProxyType({
-    "modules/detail/rc-04-reservoir-towers.glb": (
-        MappingProxyType({"sha256": "051f63db88c9375302ec04742aa073c3edb5981dd32b3700a8cf59401e52c1f7",
-                          "bytes": 17745516}),
-        MappingProxyType({"sha256": "22f74bf746be7fc3d6dcd62cc9a3e0e60245eceb720a86b908aaf28e8c679e1b",
-                          "bytes": 57279112}),
-    ),
+R4_CANAL = MappingProxyType({
+    "island": "79684b32f19005c88ad8b1967f0a8158d75ab874b8cccd6ccf3c1d3d4d254317",
+    "rc-70-quays": "c4c79319280cfe76cbfd2704925dd5dd9948924304000f26a8b627add03bde47",
 })
 TIERS = ("detail", "distance")
 RETIRED = ["rc-22-canal-and-falls", "rc-70-bridge-section"]
@@ -83,7 +78,7 @@ EXCLUSIONS = [
     "distance/*", "detail/understory", "water/*", "spray", "drifting leaves",
     "decorative planting and moss",
 ]
-R2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+R4_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                  "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -111,20 +106,19 @@ class Version(NamedTuple):
     exclusions: tuple
     canal: Mapping           # the detail digests of island and rc-70-quays
     sums: Optional[str]      # the SHA256SUMS digest, or None: derived from the payloads only
-    replaced: Mapping        # path: (registered original, shipped file)
     model_audit: Callable    # (raw GLB, name)
     map_audit: Callable      # (raw map, name)
     table_audit: Callable    # (raw table, placement rows, IDs excluded from picking)
 
 
 def unaudited(*_):
-    """The original release is checked as it was reviewed, without the R2 audits."""
+    """The original release is checked as it was reviewed, without the R4 audits."""
 
 
 def original():
     """Release 2c4e6706 as first reviewed. Read at call time, so tests may pin their own."""
     return Version("2c4e6706", RC09, RC_REGISTER_PIN, RC_REGISTER_SIZE, RC_README_PIN, RC_TABLE,
-                   DISTANCE_BOUNDS, tuple(EXCLUSIONS), RC_CANAL, None, MappingProxyType({}),
+                   DISTANCE_BOUNDS, tuple(EXCLUSIONS), RC_CANAL, None,
                    unaudited, unaudited, unaudited)
 
 
@@ -526,17 +520,6 @@ def render_files(city, files, digests, assembly, data):
     check_manifest(city, payloads)
 
 
-def shipped(replaced, path, spec):
-    """The SHA-256 and size `path` must have: its registered `spec`, or, for a pinned
-    replacement, the shipped file once `spec` names exactly the original it replaces."""
-    if path not in replaced:
-        return spec["sha256"], spec["bytes"]
-    original_file, shipped_file = replaced[path]
-    require(type(spec["bytes"]) is int and spec["sha256"] == original_file["sha256"]
-            and spec["bytes"] == original_file["bytes"], f"mixed replacement {path}")
-    return shipped_file["sha256"], shipped_file["bytes"]
-
-
 def glb_chunks(raw, name):
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), f"GLB header {name}")
@@ -707,8 +690,6 @@ def rc_payloads(paths, version=None):
             "RC-09 paired inventory")
     for name, pin in version.canal.items():
         require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
-    files = {f"modules/{tier}/{name}.glb" for tier in TIERS for name in ids}
-    require(set(version.replaced) <= files, "replacement names no part file")
     pins = dict(version.pins)
     maps = decode(data[MAPS])
     require(len(maps) == 37, "map count")
@@ -726,11 +707,10 @@ def rc_payloads(paths, version=None):
             vector(row["translation"])
             require(re.fullmatch("[a-z0-9_-]+", name) and spec["file"] == "../" + key,
                     f"unsafe tier path {name}")
-            digest, size = shipped(version.replaced, key, spec)
-            raw = read(paths[key], digest, size)
+            raw = read(paths[key], spec["sha256"], spec["bytes"])
             version.model_audit(raw, key)
             bounds[name] = rc_model(raw, row, tier, used)
-            pins[key] = digest
+            pins[key] = spec["sha256"]
         require(used == maps.keys(), f"wrong {tier} maps")
         if tier == "distance":
             require(hashlib.sha256(json.dumps(bounds, sort_keys=True).encode()).hexdigest()
@@ -796,11 +776,11 @@ def check_rc09(city, *, candidate=None, version=None):
     return hashlib.sha256(checksum_bytes(pins)).hexdigest()
 
 
-R2 = Version("2c4e6706-r2", R2_PINS, "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
-             158967, RC_README_PIN, RC_TABLE,
-             "bed8ad16bdb55d2b501de1d4db4c425194a23e99ac53c4e13db1e18dac67407e", R2_EXCLUSIONS,
-             RC_CANAL, "88b13167047d641c70f1739f6eb51d36b8df31d1b720376e8b2e14b682f2e599",
-             R2_REPLACED, png_model, png_bytes, roofs_on_placement)
+R4 = Version("2c4e6706-r4", R4_PINS, "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5",
+             158962, RC_README_PIN, RC_TABLE,
+             "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2", R4_EXCLUSIONS,
+             R4_CANAL, "755cf7dad051e972310c031819792a538c34e48f5fdbd619b58e24f617106763",
+             png_model, png_bytes, roofs_on_placement)
 
 
 def main():
@@ -811,16 +791,16 @@ def main():
     parser.add_argument("--require-west-stair-access", action="store_true",
                         help="require the measured crossing and offline access to main_stair "
                              "from the endpoint with the smaller east coordinate")
-    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r2"),
+    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r4"),
                         default="f09a4544")
     args = parser.parse_args()
     try:
-        if args.version == "2c4e6706-r2":
+        if args.version == "2c4e6706-r4":
             require(not (args.require_stair_access or args.require_west_stair_access),
                     "no RC-09 crossing evidence")
-            sums = check_rc09(args.city, version=R2)
-            print(f"Offline integrity OK: 2c4e6706-r2, SHA256SUMS {sums}. 191 paired rows; "
-                  "rc-04 detail by its pinned PNG replacement; every embedded, external and map "
+            sums = check_rc09(args.city, version=R4)
+            print(f"Offline integrity OK: 2c4e6706-r4, SHA256SUMS {sums}. 191 paired rows, each "
+                  "file by its own registered bytes; every embedded, external and map "
                   "image of both tiers a PNG by MIME and bytes; decoded positions on their "
                   "accessors and placement bounds for both tiers and the flow; table roofs on "
                   "placement bounds. No navigation approval.")

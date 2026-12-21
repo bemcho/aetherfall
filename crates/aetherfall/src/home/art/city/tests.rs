@@ -106,7 +106,6 @@ fn split_roots_accept_a_a_and_reject_a_b_and_b_a() {
             placement_pin: &digest(placed_a.as_bytes()),
             register_pin: &digest(register.as_bytes()),
             water: None,
-            replacements: &[],
         },
         table_pin: &digest(table),
         heights_pin: &digest(&heights),
@@ -962,7 +961,6 @@ fn fixture_release(
         placement_pin: pin(files::fixtures::placement_file()),
         register_pin: pin(files::fixtures::register_file()),
         water,
-        replacements: &[],
     }))
 }
 
@@ -1001,8 +999,7 @@ fn the_installed_release_is_r4_in_its_own_folder_with_one_flow_pin() {
         "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5"
     );
     assert_eq!(
-        INSTALLED.table_pin,
-        "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
+        INSTALLED.table_pin, "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
         "R4 keeps the table"
     );
     assert_eq!(

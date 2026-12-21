@@ -2,7 +2,7 @@
 
   check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
                                               against the archived building map in CROWNS
-  check_city_buildings.py canal CITY          the installed R2 (CANAL): static canal surfaces
+  check_city_buildings.py canal CITY          the installed R4 (CANAL): static canal surfaces
                                               closer to the flowing water than Z_FIGHT_M
 
 Both read only the folders they are given.
@@ -12,12 +12,11 @@ from collections import defaultdict
 import csv
 from pathlib import Path
 import struct
-from types import MappingProxyType
-from typing import Mapping, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 
-from check_city_full_release import R2, TIERS, decode, read, require, shipped, vector
+from check_city_full_release import R4, TIERS, decode, read, require, vector
 
 
 class Release(NamedTuple):
@@ -27,18 +26,15 @@ class Release(NamedTuple):
     parts: int
     flow: str = ""
     flow_bytes: int = 0
-    # Part files the release ships in place of the ones its register names (see shipped()).
-    replaced: Mapping = MappingProxyType({})
 
 
 # The control the building map was reviewed on; the live game no longer reads it.
 CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
                   "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
                   "release-51e4bd78/parts.json", 190)
-# RC-09 v2 R2, the installed release, with its one flow file outside the 191 parts and its
-# pinned rc-04 PNG replacement.
-CANAL = Release(R2.pins["threshold/placement.json"], R2.register, "release-2c4e6706/parts.json",
-                191, R2.pins["water/flow.glb"], 3_572_996, R2.replaced)
+# RC-09 v2 R4, the installed release, with its one flow file outside the 191 parts.
+CANAL = Release(R4.pins["threshold/placement.json"], R4.register, "release-2c4e6706/parts.json",
+                191, R4.pins["water/flow.glb"], 3_572_996)
 PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
 # Two surfaces closer than this flicker against each other at the 40 m canal view.
@@ -305,13 +301,10 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     return np.concatenate(result) if result else np.zeros((0, 3, 3))
 
 
-def read_detail(city, part, replaced):
-    """The detail file of `part` by its registered size and SHA-256, or by its pinned
-    replacement's shipped ones when the register names exactly the replaced original."""
+def read_detail(city, part):
+    """The detail file of `part` by exactly its registered size and SHA-256."""
     detail = part["detail"]
-    path = (city / "threshold" / detail["file"]).resolve()
-    digest, size = shipped(replaced, path.relative_to(city.resolve()).as_posix(), detail)
-    return read(path, digest, size)
+    return read((city / "threshold" / detail["file"]).resolve(), detail["sha256"], detail["bytes"])
 
 
 def canal(city):
@@ -327,7 +320,7 @@ def canal(city):
     for name, part in parts.items():
         box = part["bounds"]
         if all(box["min"][i] <= high[i] and low[i] <= box["max"][i] for i in (0, 2)):
-            raw = read_detail(city, part, CANAL.replaced)
+            raw = read_detail(city, part)
             static[name] = glb_triangles(raw, part["translation"])
     near = flow_overlaps(flow, static, NEAR_M)
     found = [row for row in near if row[1] < Z_FIGHT_M]

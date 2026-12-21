@@ -131,9 +131,10 @@ pub(super) mod paired {
         table_error,
     };
 
-    /// The floor of release 2c4e6706, the RC-09 refit. Its R2 ships the same table and heights.
+    /// The floor of release 2c4e6706's R4, the RC-09 refit: the same main stair as the original
+    /// floor, 279 fewer measured cells, and the original table.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
-        street_cells: 225_806,
+        street_cells: 225_527,
         stair_top_cm: 3_495,
         stair_foot_cm: 79,
     };
@@ -154,7 +155,7 @@ pub(super) mod paired {
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
         table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-        heights_pin: "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+        heights_pin: "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
         floor: &RC09_FLOOR,
     };
 
@@ -1114,7 +1115,7 @@ mod release_tests {
     // or private files belong in a checkout, and this test never writes to the given folders.
     // The live loader on the installed release folder, and its refusal of the control's files.
     #[test]
-    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r2/city folder> and --skip city-dir=<51e4bd78 folder>"]
+    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r4/city folder> and --skip city-dir=<51e4bd78 folder>"]
     fn private_installed_layout_loads_through_the_live_loader_and_the_control_does_not() {
         let rc09_dir = private_dir("rc09-dir");
         let (_, heights) = private_pair(&rc09_dir, &rc09_dir);

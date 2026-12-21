@@ -61,8 +61,6 @@ struct ArtPins<'a> {
     register_pin: &'a str,
     /// The flowing water, for a release that has one. The 51e4bd78 control has none.
     water: Option<FilePin<'a>>,
-    /// Part files the release ships in place of the ones its pinned register names.
-    replacements: &'a [PinnedReplacement<'a>],
 }
 
 /// The size and SHA-256 of one city file, checked like a part's.
@@ -72,44 +70,23 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// One part file a release ships changed while its pinned register still names the original:
-/// the register's entry must be exactly `registered`, and only `shipped` stands in for it.
-#[derive(Clone, Copy)]
-struct PinnedReplacement<'a> {
-    /// The file under the city folder (`modules/detail/rc-04-reservoir-towers.glb`).
-    path: &'a str,
-    registered: FilePin<'a>,
-    shipped: FilePin<'a>,
-}
-
-/// RC-09 v2 R2: release 2c4e6706 with the RC-12 and RC-14 repair (R1), and the rc-04 detail's
-/// three JPEG images re-encoded as PNG, which this build reads without a JPEG decoder. 191 parts,
-/// the measured west arcade and the flowing water. Its placement and register are R1's bytes and
-/// still name the JPEG file, so the PNG file stands in for it by one pinned replacement.
+/// RC-09 v2 R4: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
+/// PNG, which this build reads without a JPEG decoder, and its own placement, register and floor.
+/// 191 parts, the measured west arcade and the flowing water. Its register names every part file,
+/// rc-04's PNG detail included, by the file's own measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r2/city",
+    folder_in_data: "release-2c4e6706-r4/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
-        register_pin: "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
+        placement_pin: "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba",
+        register_pin: "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
-        replacements: &[PinnedReplacement {
-            path: "modules/detail/rc-04-reservoir-towers.glb",
-            registered: FilePin {
-                bytes: 17_745_516,
-                sha256: "051f63db88c9375302ec04742aa073c3edb5981dd32b3700a8cf59401e52c1f7",
-            },
-            shipped: FilePin {
-                bytes: 57_279_112,
-                sha256: "22f74bf746be7fc3d6dcd62cc9a3e0e60245eceb720a86b908aaf28e8c679e1b",
-            },
-        }],
     },
     table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-    heights_pin: "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+    heights_pin: "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
 };
 
 /// The release the game checks and shows.
@@ -289,7 +266,6 @@ const FIXTURE_ART: ArtPins<'static> = ArtPins {
     placement_pin: "",
     register_pin: "",
     water: None,
-    replacements: &[],
 };
 
 #[cfg(test)]
