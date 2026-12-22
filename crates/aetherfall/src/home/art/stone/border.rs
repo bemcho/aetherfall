@@ -135,8 +135,8 @@ pub(super) struct Borders<'w, 's> {
 
 impl Borders<'_, '_> {
     /// The border of a mesh that wears `material` of the handle `source` under the glTF name
-    /// `name`. `None` for every unmarked material, and for a marked one whose other map the city
-    /// does not list.
+    /// `name`. `None` for every unmarked material, and, with a warning, for a marked one in a city
+    /// without its one root or without the other map in its list.
     pub(super) fn of(
         &self,
         source: &Handle<StandardMaterial>,
@@ -145,7 +145,11 @@ impl Borders<'_, '_> {
     ) -> Option<Border> {
         let model = source.path()?;
         let side = mark_of(model, name?)?;
-        let city_root = self.roots.single().ok()?.translation;
+        let Ok(root) = self.roots.single() else {
+            warn_once!("City border: the city has no one root, the seam of {model} stays hard");
+            return None;
+        };
+        let city_root = root.translation;
         let incoming =
             incoming_path(material, side).and_then(|path| self.city.as_ref()?.shared_map(&path));
         if incoming.is_none() {
@@ -595,6 +599,27 @@ mod tests {
             assert_eq!(plain_of(&app, mesh), Some(source.id()));
         }
         assert_eq!(noted(&app), 0);
+        assert_eq!(log.matches("City border:").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn a_marked_mesh_without_a_city_root_keeps_the_hard_seam_with_one_warning() {
+        let scratch = Scratch::new("city-border-no-root");
+        let mut app = stone_app(&[]);
+        log_on_this_thread(&mut app);
+        let map = image(&app, "city://modules/maps/bank-rock-colour.png");
+        app.insert_resource(NewCity::holding(vec![map]));
+        let (first, source) = paving(&mut app);
+        let second = named(&mut app, &source, PAVING);
+
+        let log = logged_by(&scratch, || {
+            app.update();
+            app.update();
+        });
+
+        for mesh in [first, second] {
+            assert_eq!(plain_of(&app, mesh), Some(source.id()));
+        }
         assert_eq!(log.matches("City border:").count(), 1, "{log}");
     }
 
