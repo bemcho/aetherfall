@@ -1372,6 +1372,36 @@ fn every_plant_is_drawn_whole_at_ultra_however_its_close_file_fares() {
     }
 }
 
+/// Writes `release_with_close_models` again without its shares of light.
+fn take_out_the_leaf_light(folder: &Path) {
+    let mut layout = fixtures::close_layout();
+    layout
+        .as_object_mut()
+        .expect("an object")
+        .remove("diffuse_transmission");
+    fixtures::write(folder, "garden-layout.json", layout.to_string().as_bytes());
+    fixtures::seal(folder);
+}
+
+/// With no leaf light the samples drawn at High stand for Ultra too, and with one close species no
+/// other sample is owed: only the return on a loss keeps the plants, still ranged for the lost
+/// mesh, from being fitted and shown in that frame.
+#[test]
+fn a_close_mesh_lost_at_fit_time_shows_no_frame_with_a_hole() {
+    let scratch = Scratch::new("gardens-close-lost-at-fit");
+    let folder = release_with_close_models(&scratch);
+    take_out_the_leaf_light(&folder);
+    let file = close_file();
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Absent.source(&files));
+    fit(&mut app);
+
+    fit_ultra_without_a_hole(&mut app, &[], "lost at fit");
+
+    assert!(!close_mesh_is_usable(&app));
+    assert_every_plant_is_drawn_whole(&mut app, &[], "lost at fit");
+}
+
 #[test]
 fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
     for case in bad_close_files() {
