@@ -273,6 +273,7 @@
     "news.source.world": (text: "World", draft: true, source: "NEWS 4"),
     "news.source.europe": (text: "Europe", draft: true, source: "NEWS 4"),
     "news.source.both": (text: "Both", draft: true, source: "NEWS 4"),
+    "news.sources_need_switch": (text: "Only with science news on", draft: true, source: "lead 2026-12-22"),
     // The Settings row of the render scale, on the Graphics tab (GFX-01, present.rs).
     "render_scale.label": (text: "Render scale", draft: true, source: "GFX-01"),
     "render_scale.choice.1": (text: "1x", draft: true, source: "GFX-01"),

@@ -3,6 +3,7 @@
 //! digest reads back (NEWS 4, 6). Nothing fetches in tests.
 
 use super::browser::{Os, browser_command};
+use super::row_conditions::RowNeed;
 use super::text::HomeText;
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
@@ -13,7 +14,7 @@ use af_news::parse::{NewsItem, checked_link, parse};
 use af_news::select::Digest;
 use af_news::{Feed, FetchRules, NewsConfig, NewsSources, Source, SourceSet, read_tab_items};
 use bevy::prelude::{Res, ResMut};
-use gt_settings::{GameChoice, GameRow, GameRows};
+use gt_settings::{GameChoice, GameRow, GameRows, RowConditions};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,10 +57,23 @@ const SOURCE_CHOICES: [(&str, &str); 3] = [
 /// The web switch's choices, on first (NEWS 6).
 const SWITCH_CHOICES: [(&str, &str); 2] = [("on", "news.switch.on"), ("off", "news.switch.off")];
 
+/// The source set decides only what is fetched and shown from the web, so its row is grey while
+/// the web switch is off.
+const SOURCES_NEED_THE_SWITCH: RowNeed = RowNeed {
+    row: SOURCE_SETTING,
+    other_row: NEWS_SETTING,
+    other_value: "on",
+    reason_key: "news.sources_need_switch",
+};
+
 /// Registers the digest's two rows in the Settings screen's Game tab: the source set, then the
-/// independent web switch (NEWS 4, 6; owner decision 2026-12-11). It runs on startup, after the
-/// Home text is loaded and before any Settings screen can open.
-pub fn register_news_settings(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+/// independent web switch (NEWS 4, 6; owner decision 2026-12-11), and what the source set needs.
+/// It runs on startup, after the Home text is loaded and before any Settings screen can open.
+pub fn register_news_settings(
+    text: Res<HomeText>,
+    mut rows: ResMut<GameRows>,
+    mut conditions: ResMut<RowConditions>,
+) {
     let source_row = game_row(
         &text,
         SOURCE_SETTING,
@@ -78,6 +92,7 @@ pub fn register_news_settings(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         rows.register_game_row(row)
             .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     }
+    SOURCES_NEED_THE_SWITCH.register(&text, &mut conditions);
 }
 
 /// One themed Game-tab row: `key` stores the chosen value, `label_key` names the row, and each of
@@ -694,6 +709,7 @@ mod tests {
     use bevy::ecs::message::MessageCursor;
     use bevy::prelude::*;
     use bevy::text::FontSource;
+    use bevy::ui::InteractionDisabled;
     use gt_settings::{OpenSettings, ScreenStyle, Settings, SettingsChanged};
     use std::collections::BTreeMap;
 
@@ -1133,6 +1149,8 @@ mod tests {
     const SOURCES_LABEL: &str = "Science news sources";
     /// The web switch row's label in the Game tab (NEWS 6).
     const SWITCH_LABEL: &str = "Science news from the web";
+    /// The line the grey source row shows, as the Home text words it.
+    const SOURCES_REASON: &str = "Only with science news on";
     /// The Game tab's two action rows.
     const APPLY_LABEL: &str = "Apply";
     const BACK_LABEL: &str = "Back";
@@ -1316,9 +1334,36 @@ mod tests {
     fn choose_source_and_apply(app: &mut App, label: &str) {
         focus_source_row(app);
         step_source_to(app, label);
+        apply_from_the_keyboard(app);
+    }
+
+    fn apply_from_the_keyboard(app: &mut App) {
         focus_apply(app);
         ui_tap(app, KeyCode::Enter);
         app.update();
+    }
+
+    fn source_row_is_grey(app: &mut App) -> bool {
+        let row = row_holding(app, SOURCES_LABEL);
+        app.world().get::<InteractionDisabled>(row).is_some()
+    }
+
+    fn source_row_shows_the_reason(app: &mut App) -> bool {
+        let row = row_holding(app, SOURCES_LABEL);
+        subtree_has_text(app.world(), row, SOURCES_REASON)
+    }
+
+    /// Walks the keyboard cursor up to the grey source row, which wears the outline itself, not
+    /// on a face as a normal row does.
+    fn rest_on_the_grey_source_row(app: &mut App) {
+        for _ in 0..ARROW_PRESS_LIMIT {
+            let row = row_holding(app, SOURCES_LABEL);
+            if app.world().get::<Outline>(row).is_some() {
+                return;
+            }
+            ui_tap(app, KeyCode::ArrowUp);
+        }
+        panic!("the cursor never rested on the grey source row");
     }
 
     fn focus_source_row(app: &mut App) {
@@ -1612,10 +1657,55 @@ mod tests {
         let mut app = news_settings_app(&scratch);
         open_game_tab(&mut app);
         assert_eq!(source_row_text(&mut app).1, "World");
-        choose_source_and_apply(&mut app, "Europe");
+        apply_from_the_keyboard(&mut app);
         assert!(!live_news_switch(&app));
-        assert_eq!(live_source_set(&app), SourceSet::Europe);
+        assert_eq!(live_source_set(&app), SourceSet::World);
         assert_eq!(save_bytes(&scratch), original_save_fixture_bytes());
+    }
+
+    #[test]
+    fn the_source_row_is_grey_with_the_reason_while_the_switch_is_off() {
+        let scratch =
+            news_settings_scratch_with("game.source_set = both\ngame.news_from_web = off\n");
+        let mut app = news_settings_app(&scratch);
+        open_game_tab(&mut app);
+        assert!(source_row_is_grey(&mut app));
+        assert!(source_row_shows_the_reason(&mut app));
+        assert_eq!(source_row_text(&mut app).1, "Both");
+
+        rest_on_the_grey_source_row(&mut app);
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        ui_tap(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(source_row_text(&mut app).1, "Both");
+
+        apply_from_the_keyboard(&mut app);
+        assert_eq!(live_source_set(&app), SourceSet::Both);
+        assert!(
+            std::fs::read_to_string(scratch.0.join(SETTINGS_FILE))
+                .unwrap()
+                .contains("game.source_set = both\n")
+        );
+    }
+
+    #[test]
+    fn the_source_row_follows_the_staged_switch_at_once() {
+        let scratch = news_settings_scratch_with("game.news_from_web = off\n");
+        let mut app = news_settings_app(&scratch);
+        open_game_tab(&mut app);
+        rest_on_the_grey_source_row(&mut app);
+        // The switch is the next row down; its choices are On, then Off.
+        ui_tap(&mut app, KeyCode::ArrowDown);
+
+        ui_tap(&mut app, KeyCode::ArrowLeft);
+        assert!(!source_row_is_grey(&mut app));
+        assert!(!source_row_shows_the_reason(&mut app));
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        assert!(source_row_is_grey(&mut app));
+        ui_tap(&mut app, KeyCode::ArrowLeft);
+
+        choose_source_and_apply(&mut app, "Europe");
+        assert!(live_news_switch(&app));
+        assert_eq!(live_source_set(&app), SourceSet::Europe);
     }
 
     #[test]
