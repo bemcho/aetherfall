@@ -199,7 +199,8 @@ def survey(root, files, groups, old, report):
             for t, data in zip(TIERS, hits):
                 b = row[t]
                 require((b["y"], b["surface"], b["primitive"], b["triangle"]) in data[k],
-                        "stale binding")
+                        f"stale binding at {cell_name(k)}: {t} {b['surface']} primitive "
+                        f"{b['primitive']} triangle {b['triangle']} is not the face there")
             options[k] = [tuple(row[t]["y"] for t in TIERS)]
         elif refused[k].endswith("ambiguous layers"):
             layers = [levels(data.get(k, []), files["faces"][t]) for data, t in zip(hits, TIERS)]

@@ -295,6 +295,20 @@ class Layers(unittest.TestCase):
                 grades = l.profiles([(passage, 0, 0, slab)], probes, np.zeros((1, 2)), stone)
                 self.assertEqual(bool(np.isfinite(grades).all()), carried)
 
+    def test_a_binding_that_names_another_face_now_is_refused_by_cell_and_face(self):
+        k = l.bank.index((0, 0))
+
+        def source(root, files, tier, floors):
+            yield "island/Warm paving", 0, 4, np.array([[[-.2, 0, -.2], [-.2, 0, .2], [.2, 0, 0.]]])
+
+        row = {t: dict(y=0., surface="island/Warm paving", primitive=0, triangle=3)
+               for t in l.TIERS}
+        with patch.object(l.s, "geometry", source), patch.object(
+                l.s, "water_geometry", return_value=[]), self.assertRaisesRegex(
+                ValueError, "stale binding at E0 S0: detail island/Warm paving primitive 0 "
+                "triangle 3 is not the face there"):
+            l.survey(None, {"faces": FACES}, {}, {"bindings": {str(k): row}}, {"refused_ids": {}})
+
     def test_a_covered_passage_is_no_layer_of_an_ambiguous_cell(self):
         k = l.bank.index((0, 0))
         def slab(y):
