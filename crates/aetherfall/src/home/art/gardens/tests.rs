@@ -15,11 +15,11 @@ use af_home::{
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
-        Hdr,
+        Hdr, RenderTargetInfo,
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
-    ecs::schedule::ScheduleBuildError,
+    ecs::{change_detection::Tick, schedule::ScheduleBuildError},
     input::ButtonState,
     light::TransmittedShadowReceiver,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
@@ -31,13 +31,13 @@ use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
     layout::{self, Refusal, fixtures},
-    planting::GardenDecoration,
+    planting::{GardenDecoration, ULTRA_SHADES_LEAF_BACKS},
     swap::{CloseLoad, GardenBytes},
     swap_tests::{
         REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
         run_until,
     },
-    tiers::{SizeClass, projected_size, tier_ranges},
+    tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
     *,
 };
 use crate::{
@@ -728,31 +728,138 @@ fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
     );
 }
 
+/// Every planted mesh shows over the range `choice` gives its plant's size and tier in a picture
+/// `lines` high, the plants of the species in `close` with a close mesh.
+fn assert_the_plants_are_ranged(
+    app: &mut App,
+    choice: GardenChoice,
+    lines: ViewLines,
+    close: &[&str],
+) {
+    for plant in plants(app) {
+        let ((_, species, _, _, height, radius), tier) = fixture_of(&plant.name);
+        let finest = if close.contains(&species) {
+            Finest::Close
+        } else {
+            Finest::Detail
+        };
+        let class = SizeClass::of(projected_size(radius, height));
+        let (_, expected) = tier_ranges(choice, lines, finest, class)
+            .into_iter()
+            .find(|(known, _)| *known == tier)
+            .unwrap_or_else(|| panic!("{choice:?}: {} draws no {tier:?}", plant.name));
+        assert!(
+            plant.range == expected,
+            "{choice:?} {}: {} is not {}",
+            plant.name,
+            describe(&plant.range),
+            describe(&expected)
+        );
+    }
+}
+
 #[test]
 fn each_plant_shows_over_the_range_its_projected_size_gives_its_tier() {
-    for (quality, choice) in [
-        (GardenQuality::High, "high"),
-        (GardenQuality::High, "ultra"),
-        (GardenQuality::Low, "low"),
+    for (ranged_as, choice) in [
+        (GardenChoice::High, "high"),
+        (GardenChoice::High, "ultra"),
+        (GardenChoice::Low, "low"),
     ] {
         let scratch = Scratch::new(&format!("gardens-ranges-{choice}"));
         let mut app = planted_app(&scratch, choice);
-        for plant in plants(&mut app) {
-            let ((_, _, _, _, height, radius), tier) = fixture_of(&plant.name);
-            let class = SizeClass::of(projected_size(radius, height));
-            let ranges = tier_ranges(quality, class);
-            let (_, expected) = ranges
-                .iter()
-                .find(|(known, _)| *known == tier)
-                .unwrap_or_else(|| panic!("{choice}: {} draws no {tier:?}", plant.name));
-            assert!(
-                plant.range == *expected,
-                "{choice} {}: {} is not {}",
-                plant.name,
-                describe(&plant.range),
-                describe(expected)
-            );
-        }
+        assert_the_plants_are_ranged(&mut app, ranged_as, ViewLines::L720, &[]);
+    }
+}
+
+/// Makes every 3D camera draw into a picture `height_px` high, and runs the frame that sees it.
+fn draw_a_picture(app: &mut App, height_px: u32) {
+    let world = app.world_mut();
+    let mut cameras = world.query_filtered::<&mut Camera, With<Camera3d>>();
+    for mut camera in cameras.iter_mut(world) {
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(height_px * 16 / 9, height_px),
+            scale_factor: 1.0,
+        });
+    }
+    app.update();
+}
+
+/// Each planted mesh, when its range was last written, and the range.
+fn ranges_written(app: &mut App) -> Vec<(Entity, Tick, VisibilityRange)> {
+    let world = app.world_mut();
+    let planted: Vec<Entity> = world
+        .query_filtered::<Entity, With<GardenDecoration>>()
+        .iter(world)
+        .collect();
+    planted
+        .into_iter()
+        .map(|plant| {
+            let entity = world.entity(plant);
+            let ticks = entity
+                .get_change_ticks::<VisibilityRange>()
+                .expect("a range");
+            let range = entity.get::<VisibilityRange>().expect("a range").clone();
+            (plant, ticks.changed, range)
+        })
+        .collect()
+}
+
+/// Each chunk reaches as far from its middle as the farthest of its plants still draws.
+fn assert_the_chunks_reach_their_plants(app: &mut App) {
+    let mut farthest: BTreeMap<Entity, f32> = BTreeMap::new();
+    for plant in plants(app) {
+        let reach = farthest.entry(plant.chunk).or_default();
+        *reach = reach.max(plant.transform.translation.length() + plant.range.end_margin.end);
+    }
+    for (chunk, reach) in farthest {
+        let told = app
+            .world()
+            .get::<GardenChunk>(chunk)
+            .expect("a chunk")
+            .reach_m;
+        assert!((told - reach).abs() < 1e-3, "{told} m, not {reach} m");
+    }
+}
+
+#[test]
+fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
+    let scratch = Scratch::new("gardens-ultra-lines");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    let close = [fixtures::CLOSE_SPECIES];
+    draw_a_picture(&mut app, 720);
+    assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, ViewLines::L720, &close);
+    let small = ranges_written(&mut app);
+
+    draw_a_picture(&mut app, 700);
+    assert!(
+        ranges_written(&mut app) == small,
+        "a step that stays writes nothing"
+    );
+
+    for (height, lines) in [(1440, ViewLines::L1440), (2160, ViewLines::L2160)] {
+        draw_a_picture(&mut app, height);
+        assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, lines, &close);
+        assert_the_chunks_reach_their_plants(&mut app);
+    }
+    let large = ranges_written(&mut app);
+    let planted = |ranges: &[(Entity, Tick, VisibilityRange)]| -> BTreeSet<Entity> {
+        ranges.iter().map(|(plant, ..)| *plant).collect()
+    };
+    assert_eq!(planted(&large), planted(&small), "nothing is planted anew");
+    assert!(large != small, "the ranges follow the lines of the picture");
+}
+
+#[test]
+fn high_and_low_keep_their_ranges_on_a_taller_picture() {
+    for (ranged_as, choice) in [(GardenChoice::High, "high"), (GardenChoice::Low, "low")] {
+        let scratch = Scratch::new(&format!("gardens-taller-{choice}"));
+        let mut app = planted_app(&scratch, choice);
+        let before = ranges_written(&mut app);
+
+        draw_a_picture(&mut app, 2160);
+
+        assert!(ranges_written(&mut app) == before, "{choice}: written anew");
+        assert_the_plants_are_ranged(&mut app, ranged_as, ViewLines::L720, &[]);
     }
 }
 
@@ -801,30 +908,35 @@ fn light_through_the_plants(app: &mut App) -> BTreeSet<(&'static str, String, bo
 }
 
 #[test]
-fn the_close_meshes_are_held_at_ultra_alone_and_let_go_when_it_is_left() {
+fn the_close_meshes_are_planted_at_ultra_alone_and_let_go_when_it_is_left() {
     let scratch = Scratch::new("gardens-ultra-close");
     let mut app = planted_app_on(&scratch, "high", fixtures::write_close_release);
     assert_eq!(close_meshes_held(&app), Vec::<String>::new());
 
     choose_gardens(&mut app, "ultra");
     assert_eq!(close_meshes_held(&app), [fixtures::CLOSE_SPECIES]);
+    let with_close = fixtures::PLANTS
+        .iter()
+        .filter(|plant| plant.1 == fixtures::CLOSE_SPECIES)
+        .count();
     assert_eq!(
         plants(&mut app).len(),
-        2 * fixtures::PLANTS.len(),
-        "the close mesh is held, not planted"
+        2 * fixtures::PLANTS.len() + with_close
     );
 
     choose_gardens(&mut app, "high");
     assert_eq!(close_meshes_held(&app), Vec::<String>::new());
+    assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
 }
 
 #[test]
 fn ultra_lets_each_species_share_of_light_through_and_high_none() {
     let scratch = Scratch::new("gardens-ultra-light");
     let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    let shaded = ULTRA_SHADES_LEAF_BACKS;
     let lit = BTreeSet::from([
-        ("cypress", fixtures::CYPRESS_LIGHT.to_string(), true),
-        ("dandelion", fixtures::DANDELION_LIGHT.to_string(), true),
+        ("cypress", fixtures::CYPRESS_LIGHT.to_string(), shaded),
+        ("dandelion", fixtures::DANDELION_LIGHT.to_string(), shaded),
     ]);
     let unlit = BTreeSet::from([
         ("cypress", "0".to_owned(), false),
@@ -869,6 +981,13 @@ fn a_release_of_two_tiers_is_planted_at_ultra_exactly_as_at_high() {
     choose_gardens(&mut app, "ultra");
 
     assert!(drawn(&mut app) == high, "Ultra plants otherwise than High");
+    for height in [1440, 2160] {
+        draw_a_picture(&mut app, height);
+        assert!(
+            drawn(&mut app) == high,
+            "Ultra plants otherwise than High at {height} lines"
+        );
+    }
 }
 
 #[test]

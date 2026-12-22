@@ -35,6 +35,7 @@ use super::{
     planting::{GardenRoot, GardenSpecies, MeshRequests, SpeciesMeshes},
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
+    tiers::ViewLines,
     warming::SampledSpecies,
     wind::{GardenMaterial, GardenShader, WindClock},
 };
@@ -668,11 +669,13 @@ pub(super) fn fit_the_gardens(
             unfitted.close_limit.0,
         );
     }
+    let lost = !close.failed.is_empty();
     for (species, why) in close.failed {
         sampled.species.drop_close_of(&species);
         give_up_close(release, &species, why);
     }
-    if arrivals.waiting || !close.awaited.is_empty() {
+    // Plants of a lost close mesh are still ranged for it: they are planted anew first.
+    if lost || arrivals.waiting || !close.awaited.is_empty() {
         return;
     }
     if !sampled.species.dressed_for(choice) || !sampled.warmed(&mut commands, choice) {
@@ -696,12 +699,13 @@ pub(super) fn fit_the_gardens(
     commands.entity(root).insert(Fitted);
 }
 
-/// Once for each choice whose gardens are fitted: says what Ultra holds that it does not draw, and
-/// marks the graphics memory's moment.
+/// Once for each choice whose gardens are fitted: says which close meshes Ultra draws, and marks
+/// the graphics memory's moment.
 pub(super) fn tell_the_fit(
     mut state: ResMut<GardenState>,
     files: DrawnFiles,
     species: Res<GardenSpecies>,
+    lines: Res<ViewLines>,
     fitted: Query<&GardenRoot, With<Fitted>>,
     mut moments: MessageWriter<MemoryMoment>,
 ) {
@@ -716,7 +720,7 @@ pub(super) fn tell_the_fit(
     if choice == GardenChoice::Ultra
         && let ReleaseCheck::Ready(release) = &state.release
     {
-        tell_what_ultra_holds(release, species.close_count());
+        tell_what_ultra_draws(release, species.close_count(), *lines);
     }
     moments.write(MemoryMoment::GardensFitted {
         quality: choice.word(),
@@ -724,15 +728,16 @@ pub(super) fn tell_the_fit(
     });
 }
 
-fn tell_what_ultra_holds(release: &GardenRelease, close_meshes: usize) {
+fn tell_what_ultra_draws(release: &GardenRelease, close_meshes: usize, lines: ViewLines) {
     if !release.has_close_tier() {
         info!("Home gardens: Ultra draws as High: this release has no close meshes");
     } else if close_meshes == 0 {
         info!("Home gardens: Ultra holds no close mesh: none of the release's can be used");
     } else {
         info!(
-            "Home gardens: Ultra holds the close meshes of {close_meshes} species, loaded and \
-             not drawn yet"
+            "Home gardens: Ultra draws the close meshes of {close_meshes} species, ranged for {} \
+             lines",
+            lines.count()
         );
     }
 }

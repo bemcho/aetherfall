@@ -7,10 +7,12 @@
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
 //!   and distance tiers with the wind. An unknown value is warned once and is Off.
 //! - **Ultra** is High with more, from a release that has a close tier: the close files are checked
-//!   and loaded when it is chosen, and held until it is left (not drawn yet: `tiers.rs` still
-//!   ranges Ultra as High),
-//!   and light passes through the leaves by the release's shares, with the back of a leaf shaded
-//!   by the sun's shadows. A release without a close tier is planted at Ultra exactly as at High.
+//!   and loaded when it is chosen, and held until it is left. A species whose close mesh can be had
+//!   draws it where its plants stand large on screen, and Ultra's distances follow the lines of the
+//!   picture drawn (`tiers.rs`). The plants are planted anew once every such mesh is asked for, and
+//!   when one is lost. Light passes through the leaves by the release's shares, with the back of a
+//!   leaf shaded by the sun's shadows. A release without a close tier is planted at Ultra exactly
+//!   as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
 //!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
 //!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
@@ -68,7 +70,7 @@ use std::{fmt, path::PathBuf};
 
 use af_home::time::{Day, day_of};
 use bevy::{
-    camera::visibility::VisibilitySystems,
+    camera::{CameraUpdateSystems, visibility::VisibilitySystems},
     ecs::system::SystemParam,
     pbr::{MaterialPlugin, PbrPlugin},
     prelude::*,
@@ -84,6 +86,7 @@ use self::{
     },
     planting::{GardenChunk, GardenRoot, GardenSpecies, MeshRequests},
     swap::{CloseLoad, Fitted, GardenScenes, Superseded},
+    tiers::ViewLines,
     warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, GardenShader, SHADER_PATH, WindClock, add_wind_clock},
 };
@@ -117,14 +120,6 @@ enum GardenChoice {
     Low,
     High,
     Ultra,
-}
-
-/// The meshes and distance ranges a choice plants with (`tiers.rs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GardenQuality {
-    Off,
-    Low,
-    High,
 }
 
 /// A stored `game.gardens` value that names no quality.
@@ -170,15 +165,6 @@ impl GardenChoice {
             .into_iter()
             .find(|choice| choice.word() == value)
             .ok_or_else(|| UnknownGardens(value.to_owned()))
-    }
-
-    /// The quality the plants are placed and ranged at.
-    fn quality(self) -> GardenQuality {
-        match self {
-            Self::Off => GardenQuality::Off,
-            Self::Low => GardenQuality::Low,
-            Self::High | Self::Ultra => GardenQuality::High,
-        }
     }
 
     /// The meshes this choice loads and holds, where a species has them.
@@ -280,7 +266,11 @@ pub(in crate::home) fn add(app: &mut App) {
     );
     app.add_systems(
         PostUpdate,
-        (follow_the_weather_clock, cull_far_chunks)
+        (
+            follow_the_weather_clock,
+            // A range rewritten this frame moves its chunk's reach.
+            cull_far_chunks.after(planting::range_the_plants_anew),
+        )
             .after(TransformSystems::Propagate)
             .before(VisibilitySystems::VisibilityPropagate)
             .run_if(in_state(AppState::Home)),
@@ -311,6 +301,7 @@ fn add_planting(app: &mut App) {
         .init_resource::<GardenSpecies>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
+        .init_resource::<ViewLines>()
         // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
         .init_resource::<PipelineBacklog>()
         .init_resource::<FirstPictureHold>()
@@ -363,6 +354,8 @@ fn add_planting(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                measure_the_picture.after(CameraUpdateSystems),
+                planting::range_the_plants_anew.run_if(resource_changed::<ViewLines>),
                 warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
@@ -686,14 +679,23 @@ fn refused(error: GardenError) -> ReleaseCheck {
     ReleaseCheck::Refused(error)
 }
 
-/// Takes away gardens planted for another choice than the row's, Off included.
+/// Takes away gardens planted for another choice than the row's, Off included, or with other close
+/// meshes than are now to be planted (`planting.rs`): what took them away plants them anew in the
+/// same frame.
 fn uproot_changed_gardens(
     mut commands: Commands,
     row: Res<GardenRow>,
+    state: Res<GardenState>,
+    species: Res<GardenSpecies>,
     gardens: Query<(Entity, &GardenRoot)>,
 ) {
+    let close = match &state.release {
+        ReleaseCheck::Ready(release) => species.close_to_plant(release),
+        ReleaseCheck::NotAsked | ReleaseCheck::Checking(_) | ReleaseCheck::Refused(_) => None,
+    };
     for (entity, garden) in &gardens {
-        if garden.choice != row.0 {
+        let other_close = close.as_ref().is_some_and(|close| *close != garden.close);
+        if garden.choice != row.0 || other_close {
             commands.entity(entity).despawn();
         }
     }
@@ -708,6 +710,7 @@ struct Planting<'w, 's> {
     server: Res<'w, AssetServer>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
+    lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
 }
 
@@ -721,6 +724,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         server,
         mut materials,
         mut species,
+        lines,
         cities,
     } = planting;
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
@@ -735,7 +739,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         species: &mut species,
     }
     .every_species_meshes();
-    planting::plant(&mut commands, city, release, row.0, &species);
+    planting::plant(&mut commands, city, release, row.0, *lines, &species);
 }
 
 fn adopt_the_surfaces(
@@ -744,6 +748,18 @@ fn adopt_the_surfaces(
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
     planting::adopt_surfaces(&mut species, &surfaces, &mut materials);
+}
+
+/// Notes the lines of the picture the active 3D camera draws into: the window's pixels times the
+/// render scale, or a film's frame (`present.rs`). Without a camera or its size the last stay.
+fn measure_the_picture(cameras: Query<&Camera, With<Camera3d>>, mut lines: ResMut<ViewLines>) {
+    let drawn = cameras
+        .iter()
+        .filter(|camera| camera.is_active)
+        .find_map(Camera::physical_viewport_size);
+    if let Some(size) = drawn {
+        lines.set_if_neq(ViewLines::of(size.y));
+    }
 }
 
 /// Hands the weather clock's time to the gardens' shared buffer while their wind blows.

@@ -2,7 +2,7 @@
 //! served from memory, so a test can leave one out or hold one back.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -1268,6 +1268,110 @@ fn close_meshes_asked_for(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// One planted mesh of a plant: its tier, the mesh and where it shows.
+type Level = (Tier, AssetId<Mesh>, VisibilityRange);
+
+/// The planted meshes of each plant, by the plant's id, nearest first.
+fn planted_levels(app: &mut App) -> BTreeMap<String, Vec<Level>> {
+    let world = app.world_mut();
+    let mut levels: BTreeMap<String, Vec<Level>> = BTreeMap::new();
+    let mut planted = world.query::<(&GardenDecoration, &Mesh3d, &VisibilityRange)>();
+    for (decoration, mesh, range) in planted.iter(world) {
+        let (id, tier) = decoration.0.split_once(' ').expect("`<id> <tier>`");
+        let tier = Tier::ALL
+            .into_iter()
+            .find(|known| known.name() == tier)
+            .expect("a tier");
+        levels
+            .entry(id.to_owned())
+            .or_default()
+            .push((tier, mesh.id(), range.clone()));
+    }
+    for of_one_plant in levels.values_mut() {
+        of_one_plant.sort_by(|(.., a), (.., b)| a.end_margin.start.total_cmp(&b.end_margin.start));
+    }
+    levels
+}
+
+/// Every fixture plant draws from the camera to where it vanishes with meshes that were asked for
+/// and are here, each range beginning where the one before ends, and with a close mesh just if its
+/// species is in `close`.
+fn assert_every_plant_is_drawn_whole(app: &mut App, close: &[&str], when: &str) {
+    let levels = planted_levels(app);
+    assert_eq!(levels.len(), fixtures::PLANTS.len(), "{when}");
+    for (id, species, ..) in fixtures::PLANTS {
+        let of_one_plant = &levels[id];
+        assert_eq!(of_one_plant[0].2.start_margin, 0.0..0.0, "{when}: {id}");
+        for pair in of_one_plant.windows(2) {
+            assert_eq!(pair[0].2.end_margin, pair[1].2.start_margin, "{when}: {id}");
+        }
+        assert_eq!(
+            of_one_plant.iter().any(|(tier, ..)| *tier == Tier::Close),
+            close.contains(&species),
+            "{when}: {id}"
+        );
+        for &(tier, mesh, _) in of_one_plant {
+            let asked_for = app
+                .world()
+                .resource::<GardenSpecies>()
+                .0
+                .get(&(tier, species.to_owned()));
+            assert_eq!(
+                asked_for.map(|meshes| meshes.mesh.id()),
+                Some(mesh),
+                "{when}: {id} {tier:?} is not asked for"
+            );
+            assert!(
+                app.world().resource::<Assets<Mesh>>().contains(mesh),
+                "{when}: {id} {tier:?} has no mesh"
+            );
+        }
+    }
+}
+
+/// Chooses Ultra and runs until it is fitted, holding every frame that shows the gardens to
+/// showing them whole.
+fn fit_ultra_without_a_hole(app: &mut App, close: &[&str], when: &str) {
+    choose(app, GardenChoice::Ultra);
+    app.update();
+    run_until(app, "the fit", |app| {
+        if garden_root_shown(app) {
+            assert_every_plant_is_drawn_whole(app, close, when);
+        }
+        count::<Fitted>(app) > 0
+    });
+}
+
+#[test]
+fn every_plant_is_drawn_whole_at_ultra_however_its_close_file_fares() {
+    type Spoil = fn(&Path);
+    let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    let one = [fixtures::CLOSE_SPECIES];
+    let present: (&str, Spoil, Served, &[&str]) = ("present", |_| {}, Served::AsItIs, &both);
+    let bad = bad_close_files().map(|case| (case.name, case.spoil, case.served, &one[..]));
+    for (name, spoil, served, close) in [present].into_iter().chain(bad) {
+        let scratch = Scratch::new(&format!("gardens-whole-{name}"));
+        let folder = release_with_two_close_models(&scratch);
+        spoil(&folder);
+        let file = other_close_file();
+        let files = [file.as_str()];
+        let (mut app, _source) = city_with_gardens(&folder, served.source(&files));
+        fit(&mut app);
+        assert_every_plant_is_drawn_whole(&mut app, &[], name);
+
+        match served {
+            Served::Never => wait_out_the_close_file(&mut app),
+            Served::AsItIs | Served::Absent => fit_ultra_without_a_hole(&mut app, close, name),
+        }
+
+        assert_every_plant_is_drawn_whole(&mut app, close, name);
+        for choice in [GardenChoice::Low, GardenChoice::High] {
+            fit_anew(&mut app, choice);
+            assert_every_plant_is_drawn_whole(&mut app, &[], name);
+        }
+    }
+}
+
 #[test]
 fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
     for case in bad_close_files() {
@@ -1325,6 +1429,7 @@ fn a_bad_close_file_leaves_ultra_chosen_at_start_whole() {
 
     assert_the_gardens_are_whole(&mut app, "at start");
     assert_eq!(close_meshes_asked_for(&app), [fixtures::CLOSE_SPECIES]);
+    assert_every_plant_is_drawn_whole(&mut app, &[fixtures::CLOSE_SPECIES], "at start");
 }
 
 #[test]
@@ -1342,10 +1447,9 @@ fn a_late_close_file_is_used_when_ultra_is_chosen_again() {
     fit_anew(&mut app, GardenChoice::High);
     fit_anew(&mut app, GardenChoice::Ultra);
 
-    assert_eq!(
-        close_meshes_asked_for(&app),
-        [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES]
-    );
+    let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    assert_eq!(close_meshes_asked_for(&app), both);
+    assert_every_plant_is_drawn_whole(&mut app, &both, "tried again");
 }
 
 /// Puts a FIFO where `file` stands: opening it to read waits for a writer that never comes.
@@ -1621,13 +1725,13 @@ fn each_fitted_quality_is_marked_once_with_the_bytes_of_its_plants() {
 }
 
 #[test]
-fn ultra_says_once_what_it_holds_and_does_not_draw() {
+fn ultra_says_once_which_close_meshes_it_draws() {
     type WriteRelease = fn(&Scratch) -> PathBuf;
     let cases: [(&str, WriteRelease, &str); 3] = [
         (
             "close",
             release_with_close_models,
-            "Ultra holds the close meshes of 1 species, loaded and not drawn yet",
+            "Ultra draws the close meshes of 1 species, ranged for 720 lines",
         ),
         (
             "two-tiers",
