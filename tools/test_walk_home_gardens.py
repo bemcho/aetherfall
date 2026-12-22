@@ -15,18 +15,30 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
-from test_check_garden_layout import City, Release  # noqa: E402
+import home_city_projection as city_projection  # noqa: E402
+from test_check_garden_layout import City, Release, layout, plant  # noqa: E402
 
 WALK = TOOLS / "walk_home_gardens.sh"
+INPUT_RS = TOOLS.parent / "crates/aetherfall/src/home/input.rs"
+
+# The two views whose plants the walk looks for: the focus (east, south), the yaw and pitch of the
+# game's building stop and the metres from the focus.
+VIEWS = {
+    "grove": ((-431, -172), -90, 30, 40.0),
+    "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
+}
+# Where the test's plants stand around each focus, in metres east and south.
+AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
 
 # The fake reads what the walk set up (the city folder, the gardens beside it, the stored setting
 # and the keys pressed) and draws each shot the steps ask for. Old plants, new plants and the
-# ground are blocks of colour.
+# ground are blocks of colour; in the grove and orchard views each new plant is a square where the
+# layout puts it, on the flat test city.
 FAKE_WALKER = r'''#!/usr/bin/env python3
 import json
+import math
 import os
 from pathlib import Path
-import re
 import sys
 
 from PIL import Image, ImageDraw
@@ -47,34 +59,61 @@ if fault == f"walker-{run}":
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 quality = stored.get("game.gardens", "off")
+
+
+def walk_the_game_tab():
+    """Moves one selection through the tab's rows as the keys ask; Apply stores what changed."""
+    after = os.environ.get("ROWS_AFTER_GARDENS", "").split()
+    rows = ["news-sources", "news-switch", "clouds", "gardens", *after, "apply", "back"]
+    choices = ["off", "low", "high"]
+    selected, chosen, inside = 0, {}, False
+    for step in steps[:steps.index("shot:settings")]:
+        inside = inside or step == "at:790:48"
+    assert inside, "the walk never opened the Game tab"
+    for step in steps[steps.index("at:790:48"):]:
+        if step.startswith("key:Escape"):
+            break
+        if step == "key:Down:0.1":
+            selected = (selected + 1) % len(rows)
+        elif step == "key:Up:0.1":
+            selected = (selected - 1) % len(rows)
+        elif step == "key:Right:0.1":
+            row = rows[selected]
+            chosen[row] = min(chosen.get(row, 0) + 1, 2)
+        elif step == "key:Return:0.1" and rows[selected] == "apply":
+            return {row: choices[index] for row, index in chosen.items()}
+    return {}
+
+
 if "shot:settings" in steps:
     assert quality == "off", "the walk must turn Gardens on through Settings, not seed it"
-    presses = steps.count("key:Right:0.1")
-    assert steps.count("key:Up:0.1") == 3 and steps.count("key:Return:0.1") == 1
-    quality = ["off", "low", "high"][presses]
+    applied = walk_the_game_tab()
     if fault != "keys-miss":
         with settings.open("a") as file:
-            file.write(f"game.gardens = {quality}\n")
+            file.writelines(f"game.{row} = {choice}\n" for row, choice in applied.items())
+    quality = applied.get("gardens", "off")
 
 gardens = Path(os.environ["AETHERFALL_CITY_DIR"]).parent / "gardens"
 assert Path(os.environ["AETHERFALL_CITY_LAYOUT_DIR"]) == Path(os.environ["EXPECTED_CITY"])
 lines = ["Home: new city ready"]
-scene = "old"
+old, new, plants = True, False, []
 if quality != "off" and not gardens.is_dir():
     lines.append("Home: gardens unavailable reason=missing: no folder")
-    if fault == "absent-differs":
-        scene = "ground"
+    old = fault != "absent-differs"
 elif quality != "off":
-    layout = json.loads((gardens / "garden-layout.json").read_bytes())
-    sunk = all(max(scale) < 0.001 for plant in layout["plants"] for scale in plant["scale"].values())
-    scene = "ground" if sunk else "new"
-    if fault in ("invisible-plants", f"invisible-{quality}") and not sunk:
-        scene = "ground"
+    release = json.loads((gardens / "garden-layout.json").read_bytes())
+    plants = release["plants"]
+    sunk = all(max(scale) < 0.001 for plant in plants for scale in plant["scale"].values())
+    old, new = False, not sunk
+    if fault in ("invisible-plants", f"invisible-{quality}"):
+        new = False
     if fault == "no-swap":
-        scene = "old"
-    plants = len(layout["plants"]) + (fault == "wrong-counts")
+        old, new = True, False
+    if fault == "double":
+        old = True
+    count = len(plants) + (fault == "wrong-counts")
     if fault != "no-fit-line":
-        lines.append(f"Home gardens: fitted plants={plants} replaced=1 omitted=1 "
+        lines.append(f"Home gardens: fitted plants={count} replaced=1 omitted=1 "
                      "mesh_bytes=10 texture_bytes=20")
 elif fault == "off-touched":
     lines.append("Home gardens: fitted plants=2 replaced=1 omitted=1 mesh_bytes=1 texture_bytes=1")
@@ -82,29 +121,78 @@ if fault == f"error-{run}":
     lines.append("x  ERROR bevy: broken")
 (out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in lines))
 
-COLOURS = {"ground": None, "old": (200, 40, 40), "new": (40, 200, 40)}
+VIEWS = json.loads(os.environ["VIEWS"])
+
+
+def pixel(view, plant):
+    """Where the middle of a plant shows from the view, on the flat city without roofs."""
+    (east, south), yaw, pitch, distance = VIEWS[view]
+    yaw, pitch = math.radians(yaw), math.radians(pitch)
+    back = (math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
+    forward = [-axis for axis in back]
+    right = (-forward[2], 0.0, forward[0])
+    length = math.hypot(right[0], right[2])
+    right = (right[0] / length, 0.0, right[2] / length)
+    up = (right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
+          right[0] * forward[1] - right[1] * forward[0])
+    middle = (plant["east"], plant["elevation"]["detail"] + plant["height"] / 2, plant["south"])
+    offset = [m - f - distance * b for m, f, b in zip(middle, (east, 0.0, south), back)]
+    depth = sum(o * a for o, a in zip(offset, forward))
+    scale = 360 / math.tan(math.radians(45) / 2) / depth
+    across = sum(o * a for o, a in zip(offset, right))
+    above = sum(o * a for o, a in zip(offset, up))
+    return (640 + across * scale, 360 - above * scale) if depth > 1 else None
+
+
+def draw_new_plants(draw, shot, shift):
+    view = "grove" if shot in ("grove", "grove-still", "move-a", "move-b") else shot
+    if view not in VIEWS:
+        draw.rectangle((600 + shift, 100, 900 + shift, 500), fill=(40, 200, 40))
+        return
+    misplaced = 170 if fault == "misplaced" else 0
+    for plant in plants:
+        point = pixel(view, plant)
+        if point:
+            x, y = point[0] + shift + misplaced, point[1] + misplaced
+            draw.rectangle((x - 16, y - 16, x + 15, y + 15), fill=(40, 200, 40))
+
+
 for step in steps:
     if not step.startswith("shot:"):
         continue
     shot = step.removeprefix("shot:")
     image = Image.new("RGB", (1280, 720), (90, 90, 90))
     draw = ImageDraw.Draw(image)
-    drawn = COLOURS[scene]
-    shift = 0
-    if shot == "move-b" and not reduced and scene == "new" and fault != "no-wind":
-        shift = 40
-    if drawn:
-        draw.rectangle((100 + shift, 100, 500 + shift, 500), fill=drawn)
+    if old:
+        draw.rectangle((100, 100, 500, 250), fill=(200, 40, 40))
+    if new:
+        moves = shot == "move-b" and not reduced and fault != "no-wind"
+        draw_new_plants(draw, shot, 12 if moves else 0)
     if shot == "grove-still" and fault == "still-moves":
-        draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
+        draw.rectangle((1100, 100, 1250, 300), fill=(255, 255, 255))
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
     image.save(out / f"{tag}-{shot}.png")
 
-gpu = 4.0 + (3.0 if fault == "gpu-over" and scene == "new" else 1.0 if scene == "new" else 0.0)
+gpu = 5.0 if new else 4.0
+gpu = {"gpu-over": 7.0, "gpu-cheap": 1.0}.get(fault, gpu) if run == "gpu-high" else gpu
+if fault == "off-unsteady":
+    gpu = {"gpu-off": 2.0, "gpu-high": 40.0, "gpu-off-again": 30.0}.get(run, gpu)
+if fault == "off-within-noise" and run == "gpu-off-again":
+    gpu = 4.3
 rows = "".join(f"{index},{index / 2},1800,,,{gpu}\n" for index in range(40))
 (out / "frames.csv").write_text("frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms\n" + rows)
 '''
+
+
+def plants_around_the_views():
+    """Twelve plants around each of the two focuses."""
+    plants = []
+    for view, ((east, south), *_) in VIEWS.items():
+        for index, (across, down) in enumerate(AROUND):
+            record = plant(f"{view}-{index}", "cypress", east + across)
+            plants.append(record | {"south": south + down})
+    return plants
 
 
 class WalkHomeGardens(unittest.TestCase):
@@ -115,7 +203,14 @@ class WalkHomeGardens(unittest.TestCase):
         installed = root / "installed"
         installed.mkdir()
         release = Release(installed)
-        self.city = City(installed, release).folder
+        self.plants = plants_around_the_views()
+        release.write_json("garden-layout.json", layout(self.plants))
+        city = City(installed, release)
+        self.city = city.folder
+        release.seal()
+        (self.city / "table_city.ron").write_text("(\n  roofs: [\n  ],\n)\n")
+        cells = city_projection.HEIGHT_COLUMNS * city_projection.HEIGHT_ROWS
+        (self.city / "heights.bin").write_bytes(bytes(2 * cells))
         self.gardens = release.folder
         self.installed = installed
         self.tree = root / "tree"
@@ -131,7 +226,7 @@ class WalkHomeGardens(unittest.TestCase):
         walker.chmod(0o755)
         self.factory = root / "factory"
 
-    def walk(self, fault="", slots="1"):
+    def walk(self, fault="", slots="1", rows_after_gardens=""):
         environment = os.environ | {
             "PWQ_TREE": str(self.tree),
             "PWQ_WALK_SLOTS": slots,
@@ -139,6 +234,8 @@ class WalkHomeGardens(unittest.TestCase):
             "AETHERFALL_CITY_WALK_DIR": str(self.city),
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
+            "VIEWS": json.dumps(VIEWS),
+            "ROWS_AFTER_GARDENS": rows_after_gardens,
             "FAULT": fault,
         }
         return subprocess.run(["bash", str(WALK)], env=environment, capture_output=True,
@@ -151,6 +248,7 @@ class WalkHomeGardens(unittest.TestCase):
         run = self.walk(fault)
         self.assertNotEqual(run.returncode, 0, f"{fault} passed:\n{run.stdout}")
         self.assertIn(message, run.stderr, fault)
+        return run
 
     def release_snapshot(self):
         return sorted((path.relative_to(self.installed).as_posix(), path.read_bytes())
@@ -160,8 +258,14 @@ class WalkHomeGardens(unittest.TestCase):
         before = self.release_snapshot()
         run = self.walk()
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("Home gardens: fitted plants=2 replaced=1 omitted=1", run.stdout)
-        self.assertIn("Off 4.00 ms, High 5.00 ms", run.stdout)
+        self.assertIn(f"Home gardens: fitted plants={len(self.plants)} replaced=1 omitted=1",
+                      run.stdout)
+        for view in VIEWS:
+            self.assertRegex(run.stdout, rf"placement {view}: (\d+) of \1 projected plants show")
+        self.assertIn("gpu medians: Off 4.00 ms (p90 4.00), High 5.00 ms (p90 5.00), "
+                      "Off again 4.00 ms (p90 4.00), Off difference 0.00 ms", run.stdout)
+        self.assertIn("Gardens budget PASS: the gardens cost 1.00 ms of the 1.5 ms budget",
+                      run.stdout)
         self.assertEqual(self.release_snapshot(), before)
         self.assertFalse((self.tree / "target/playtest/walk-home-gardens-releases").exists())
         self.assertEqual(self.runs(), [
@@ -169,8 +273,17 @@ class WalkHomeGardens(unittest.TestCase):
                 ("off", "reduced"), ("off-line", "reduced"), ("low", "reduced"),
                 ("high", "reduced"), ("bare", "reduced"), ("absent", "reduced"),
                 ("off-motion", "moving"), ("high-motion", "moving"),
-                ("gpu-off", "reduced"), ("gpu-high", "reduced"))
+                ("gpu-off", "reduced"), ("gpu-high", "reduced"), ("gpu-off-again", "reduced"))
         ])
+
+    def test_a_row_after_gardens_leaves_the_keyboard_path_alone(self):
+        run = self.walk(rows_after_gardens="workshop-steam")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for quality in ("low", "high"):
+            settings = (self.tree / f"target/playtest/walk-home-gardens-{quality}"
+                        / "data/aetherfall/settings.txt").read_text()
+            self.assertIn(f"game.gardens = {quality}", settings)
+            self.assertNotIn("workshop-steam", settings)
 
     def test_a_second_run_replaces_the_stand_in_releases_and_leaves_the_installed_one(self):
         self.assertEqual(self.walk().returncode, 0)
@@ -185,6 +298,12 @@ class WalkHomeGardens(unittest.TestCase):
         self.assert_fails("invisible-low", "low-ivory and bare-ivory")
         self.assert_fails("invisible-high", "high-ivory and bare-ivory")
 
+    def test_old_plants_that_still_show_beside_the_new_ones_fail(self):
+        self.assert_fails("double", "the old plants still show")
+
+    def test_plants_in_the_wrong_place_fail(self):
+        self.assert_fails("misplaced", "do not stand where the layout puts them")
+
     def test_a_city_that_is_not_taken_over_fails(self):
         self.assert_fails("no-swap", "the opening did not change")
 
@@ -198,12 +317,27 @@ class WalkHomeGardens(unittest.TestCase):
             ("absent-differs", "with no gardens folder the picture is not today's"),
             ("still-moves", "something moves under Reduce Motion"),
             ("no-wind", "the plants do not sway with Clouds Off"),
-            ("gpu-over", "High costs 3.00 ms over Off"),
+            ("gpu-over", "Gardens budget FAIL: the gardens cost 3.00 ms, over the 1.5 ms budget"),
             ("error-high", "an error or a panic"),
             ("walker-bare", "Dark Factory walk bare failed"),
         ):
             with self.subTest(fault=fault):
                 self.assert_fails(fault, message)
+
+    def test_a_disturbed_gpu_timing_is_inconclusive_and_never_over_budget(self):
+        for fault, message in (
+            ("gpu-cheap", "High measured -3.00 ms against Off, below -0.3 ms"),
+            ("off-unsteady", "the two Off medians differ by 28.00 ms, more than 0.3 ms"),
+        ):
+            with self.subTest(fault=fault):
+                run = self.assert_fails(fault, "Gardens budget HOLD: inconclusive")
+                self.assertIn(message, run.stderr)
+                self.assertNotIn("over the 1.5 ms budget", run.stdout + run.stderr)
+
+    def test_off_medians_0_3_ms_apart_are_still_measured(self):
+        run = self.walk("off-within-noise")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("the gardens cost 0.85 ms of the 1.5 ms budget", run.stdout)
 
     def test_the_gpu_is_left_alone_when_other_walks_share_it(self):
         run = self.walk("gpu-over", slots="3")
@@ -217,6 +351,26 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("does not fit the city", run.stderr)
         self.assertFalse((self.tree / "calls").exists())
+
+
+def the_walks_judge():
+    """The walk's judging functions, loaded without judging anything."""
+    source = re.findall(r"<<'PY'\n(.*?)\nPY\n", WALK.read_text(), re.DOTALL)[-1]
+    names = {"__name__": "judge"}
+    exec(compile(source, str(WALK), "exec"), names)
+    return names
+
+
+class TheWalksViews(unittest.TestCase):
+    def test_the_judged_views_are_the_games_stops(self):
+        stops = INPUT_RS.read_text()
+        for stop, view in (("rc-80-west-edge-lodge", "grove"), ("site-21-north-rotunda", "orchard")):
+            found = re.search(rf'"{stop}",\s*\[(-?\d+)\., (-?\d+)\.\],\s*\[(-?\d+)\., (-?\d+)\.\]',
+                              stops)
+            self.assertIsNotNone(found, stop)
+            east, south, yaw, pitch = map(int, found.groups())
+            focus, known_yaw, known_pitch, _ = VIEWS[view]
+            self.assertEqual((focus, known_yaw, known_pitch), ((east, south), yaw, pitch), stop)
 
 
 class TheWalkOnTheInstalledCity(unittest.TestCase):
@@ -234,6 +388,20 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
         for dx, dy in product((-2, 0, 2), repeat=2):
             hit = mirror.first(project.ray(x + dx, y + dy), solids)
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
+
+    def test_the_installed_plants_stand_in_both_judged_views(self):
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r5a-ktx2"
+        if not (release / "gardens/garden-layout.json").is_file():
+            self.skipTest(f"the installed gardens are not at {release}")
+        judge = the_walks_judge()
+        layout_files = city_projection.read_layout(release / "city")
+        roofs = city_projection.roofs(layout_files.table)
+        plants = json.loads((release / "gardens/garden-layout.json").read_bytes())["plants"]
+        for view in VIEWS:
+            with self.subTest(view=view):
+                camera = judge["view_camera"](layout_files, view)
+                windows = judge["windows_of"](camera, roofs, plants)
+                self.assertEqual(len(windows), judge["PLACED_PLANTS"])
 
 
 if __name__ == "__main__":

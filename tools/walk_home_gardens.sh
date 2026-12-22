@@ -7,8 +7,9 @@ export LC_ALL=C
 # It turns Gardens to Low and High through Settings, and looks from one set of cameras at the
 # Table with Gardens Off, Low and High, with a gardens release whose plants are sunk to nothing
 # ("bare": the old plants gone and no new one in sight) and with no gardens folder at all.
-# A picture of Low or High must differ from Off (the city was taken over) and from bare (the
-# plants show). The GPU is measured only when the walk has the queue to itself.
+# Bare must differ from Off (the old plants are gone), Low and High from Off (the city was taken
+# over) and from bare (the new plants show), and High from bare where the release's layout puts
+# the plants. The GPU is measured only when the walk has the queue to itself.
 
 fail() {
     printf 'home-gardens: %s\n' "$*" >&2
@@ -80,18 +81,26 @@ orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotund
 orchard+=' at:640:360 scroll:-6 sleep:2 shot:orchard'
 tour="$overview $ivory $wisteria $grove"
 
+# $2 presses of the key $1.
+press() {
+    local count
+    for ((count = 0; count < $2; count++)); do
+        printf ' key:%s:0.1 sleep:0.2' "$1"
+    done
+}
+
 # Pause, the Settings row and the Game tab, at the places walk_home_news_europe.sh measured. The
-# tab opens on its first row. From there Up wraps to Back, then reaches Apply, then Gardens, the
-# last game row however many rows stand above it. $1 presses of Right move Off to Low or High.
+# tab opens on its first row and Gardens is the fourth. Three presses of Up lead back to the
+# first row, a fourth wraps to Back and a fifth reaches Apply, so rows added after Gardens
+# change nothing. $1 presses of Right move Off to Low or High.
 choose_gardens() {
-    local press
     printf '%s' 'key:Escape:0.1 sleep:0.5 at:640:442 drag:1:0:0:0.1 sleep:0.5'
     printf '%s' ' at:790:48 drag:1:0:0:0.1 sleep:0.5'
-    printf '%s' ' key:Up:0.1 sleep:0.2 key:Up:0.1 sleep:0.2 key:Up:0.1 sleep:0.2'
-    for ((press = 0; press < $1; press++)); do
-        printf '%s' ' key:Right:0.1 sleep:0.2'
-    done
-    printf ' shot:settings key:Down:0.1 sleep:0.2 key:Return:0.1 %s' "$fitted"
+    press Down 3
+    press Right "$1"
+    printf '%s' ' shot:settings'
+    press Up 5
+    printf ' key:Return:0.1 %s' "$fitted"
     printf '%s' ' sleep:0.5 key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5'
 }
 
@@ -140,11 +149,14 @@ moving="$clear_table $grove shot:move-a sleep:1 shot:move-b"
 if [ "${PWQ_WALK_SLOTS:-}" = 1 ]; then
     visit gpu-off "$city" '' 'sleep:20 shot:gpu'
     visit gpu-high "$city" high "$fitted sleep:20 shot:gpu"
+    visit gpu-off-again "$city" '' 'sleep:20 shot:gpu'
 fi
 
-python3 -B - "$base" "$gardens" "${PWQ_WALK_SLOTS:-unset}" <<'PY'
+PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" \
+    "${PWQ_WALK_SLOTS:-unset}" <<'PY'
 import csv
 import json
+import math
 from pathlib import Path
 import re
 from statistics import median
@@ -152,8 +164,7 @@ import sys
 
 from PIL import Image, ImageChops
 
-base, gardens = Path(sys.argv[1]), Path(sys.argv[2])
-slots = sys.argv[3]
+import home_city_projection as projection
 
 # A pixel has changed when one of its channels moved by more than this.
 CHANNEL = 24
@@ -163,10 +174,32 @@ SAME = 0.001
 OTHER = 0.005
 # The share by which High must move more than Off between two pictures of the same camera.
 SWAY = 0.002
-GPU_MARGIN_MS = 1.5
+CLOSE = ("ivory", "wisteria", "grove", "orchard")
+
+# The views whose plants are looked for where the layout puts them: the focus (east, south), the
+# yaw and pitch in degrees and the metres from the focus, as home/input.rs flies there.
+VIEWS = {
+    "grove": ((-431, -172), -90, 30, 40.0),
+    "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
+}
+# camera.rs: the eye clears the roofs by this, and starts to rise this far outside a building.
+ROOF_CLEARANCE_M = 2.0
+ROOF_APPROACH_M = 15.0
+# The plants looked at in a view, the half side in pixels of the square around each (half the
+# plant's radius on screen, within these), and how far the square stays off the frame's edge.
+PLACED_PLANTS = 12
+WINDOW_HALF_PX = (6, 40)
+FRAME_EDGE_PX = 40
+# The share of a square's pixels that a plant changes, and the share of squares that must have one.
+PLANT_SHARE = 0.25
+SHOWING_SHARE = 0.5
+
+# One rule for the GPU budget of all walks: Off is measured before and after High.
+BUDGET_MS = 1.5
+OFF_DIFFERENCE_MAX_MS = 0.3
+COST_MIN_MS = -0.3
 # The GPU times of the last seconds of a run, when the opening view has settled.
 GPU_WINDOW_S = 10.0
-CLOSE = ("ivory", "wisteria", "grove", "orchard")
 
 
 def fail(message):
@@ -185,11 +218,20 @@ def picture(run, shot):
         return image.convert("RGB")
 
 
-def changed(first, second):
-    """The share of pixels that differ between two pictures."""
+def changed_pixels(first, second):
+    """A black picture with the pixels that differ between two pictures in white."""
     red, green, blue = ImageChops.difference(picture(*first), picture(*second)).split()
     largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    return sum(largest.histogram()[CHANNEL + 1:]) / (largest.width * largest.height)
+    return largest.point(lambda value: 255 if value > CHANNEL else 0)
+
+
+def share_of(moved):
+    return moved.histogram()[255] / (moved.width * moved.height)
+
+
+def changed(first, second):
+    """The share of pixels that differ between two pictures."""
+    return share_of(changed_pixels(first, second))
 
 
 def require_same(first, second, meaning):
@@ -251,7 +293,9 @@ def check_pictures():
                  "with no gardens folder the picture is not today's")
     for run in ("low", "high"):
         require_other((run, "opening"), ("off", "opening"), "the opening did not change")
-        for shot in CLOSE:
+    for shot in CLOSE:
+        require_other(("bare", shot), ("off", shot), "the old plants still show")
+        for run in ("low", "high"):
             require_other((run, shot), ("off", shot), "the city was not taken over")
             require_other((run, shot), ("bare", shot), "no plant shows where the old ones stood")
     require_same(("high", "grove-still"), ("high", "grove"), "something moves under Reduce Motion")
@@ -262,33 +306,149 @@ def check_pictures():
              f"{still:.2%} without them")
 
 
-def gpu_ms(run):
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def roof_floor_m(roofs, east, south):
+    """camera.rs roof_floor: the height the eye has to clear there; none away from buildings."""
+    floor = -math.inf
+    for roof in roofs:
+        outside = math.hypot(max(roof.low[0] - east, east - roof.high[0], 0),
+                             max(roof.low[2] - south, south - roof.high[2], 0))
+        nearness = 1 - outside / ROOF_APPROACH_M
+        if nearness > 0:
+            eased = nearness * nearness * (3 - 2 * nearness)
+            floor = max(floor, roof.low[1] + (roof.high[1] - roof.low[1]) * eased)
+    return floor
+
+
+def view_camera(layout, view):
+    """The camera of a view, its eye lifted over the roofs as camera.rs clear_roofs does."""
+    (east, south), yaw, pitch, distance = VIEWS[view]
+    focus = (east, projection.street_height_m(layout, east, south), south)
+    yaw, pitch = math.radians(yaw), math.radians(pitch)
+    back = (math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
+    x, y, z = (f + distance * b for f, b in zip(focus, back))
+    floor = roof_floor_m(projection.roofs(layout.table), x, z)
+    eye = (x, max(y, floor + ROOF_CLEARANCE_M), z)
+    forward = projection.unit(projection.sub(focus, eye))
+    right = projection.unit(cross(forward, (0, 1, 0)))
+    focal = 1 / math.tan(math.radians(projection.FOV_DEGREES) / 2)
+    return projection.Camera(eye, forward, right, cross(right, forward), focal)
+
+
+def middle_of(plant):
+    """Where the middle of a plant stands in the world."""
+    height = projection.CITY_ROOT_M + plant["elevation"]["detail"] + plant["height"] / 2
+    return plant["east"], height, plant["south"]
+
+
+def window_of(camera, plant):
+    """The square around the middle of a plant on screen; None when it does not fit the frame."""
+    middle = middle_of(plant)
+    depth = projection.dot(projection.sub(middle, camera.eye), camera.forward)
+    if depth <= 0:
+        return None
+    width, height = projection.SIZE
+    x, y = projection.project(camera, *middle)
+    radius_px = plant["radius"] * camera.focal * height / 2 / depth
+    half = round(min(max(radius_px / 2, WINDOW_HALF_PX[0]), WINDOW_HALF_PX[1]))
+    left, top, right, bottom = box = (round(x) - half, round(y) - half,
+                                      round(x) + half, round(y) + half)
+    fits = (FRAME_EDGE_PX <= left and right <= width - FRAME_EDGE_PX
+            and FRAME_EDGE_PX <= top and bottom <= height - FRAME_EDGE_PX)
+    return box if fits else None
+
+
+def behind_a_building(camera, roofs, point):
+    towards = projection.sub(point, camera.eye)
+    return any((at := projection.entry(camera, roof.low, roof.high, towards)) is not None and at < 1
+               for roof in roofs)
+
+
+def windows_of(camera, roofs, plants):
+    """The squares of the plants in clear view that are nearest the middle of the picture."""
+    middle = (projection.SIZE[0] / 2, projection.SIZE[1] / 2)
+    framed = [(box, plant) for plant in plants if (box := window_of(camera, plant))]
+    framed.sort(key=lambda seen: math.dist(middle, ((seen[0][0] + seen[0][2]) / 2,
+                                                    (seen[0][1] + seen[0][3]) / 2)))
+    windows = []
+    for box, plant in framed:
+        if len(windows) == PLACED_PLANTS:
+            break
+        if not behind_a_building(camera, roofs, middle_of(plant)):
+            windows.append(box)
+    return windows
+
+
+def check_placement():
+    """High differs from bare where the release's layout puts the plants."""
+    layout = projection.read_layout(city_layout)
+    plants = json.loads((gardens / "garden-layout.json").read_bytes())["plants"]
+    roofs = projection.roofs(layout.table)
+    for view in VIEWS:
+        windows = windows_of(view_camera(layout, view), roofs, plants)
+        if not windows:
+            fail(f"no plant of the layout can be looked for in {view}")
+        moved = changed_pixels(("high", view), ("bare", view))
+        showing = sum(share_of(moved.crop(box)) >= PLANT_SHARE for box in windows)
+        print(f"home-gardens: placement {view}: {showing} of {len(windows)} projected plants show")
+        if showing < len(windows) * SHOWING_SHARE:
+            fail(f"the new plants do not stand where the layout puts them in {view}")
+
+
+def steady_gpu_ms(run):
+    """The median and the 90th percentile of the GPU times at the end of a run."""
     with (run_folder(run) / "frames.csv").open(newline="") as trace:
-        rows = list(csv.DictReader(trace))
+        rows = [(float(row["elapsed_s"]), float(row["gpu_ms"]))
+                for row in csv.DictReader(trace) if row["gpu_ms"]]
     if not rows:
-        fail(f"no frames were traced in run {run}")
-    end = float(rows[-1]["elapsed_s"])
-    times = [float(row["gpu_ms"]) for row in rows
-             if row["gpu_ms"] and float(row["elapsed_s"]) >= end - GPU_WINDOW_S]
-    if not times:
         fail(f"no GPU time was traced in run {run}")
-    return median(times)
+    end = rows[-1][0]
+    steady = sorted(gpu for elapsed, gpu in rows if elapsed >= end - GPU_WINDOW_S)
+    return median(steady), steady[math.ceil(len(steady) * 90 / 100) - 1]
+
+
+def budget_verdict(off, high, off_again):
+    """PASS, FAIL or HOLD with its reason, from the three median gpu_ms."""
+    # Rounded so that a value on a limit is not moved past it by float arithmetic.
+    difference = round(abs(off_again - off), 6)
+    cost = round(high - (off + off_again) / 2, 6)
+    disturbed = []
+    if difference > OFF_DIFFERENCE_MAX_MS:
+        disturbed.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
+    if cost < COST_MIN_MS:
+        disturbed.append(f"High measured {cost:.2f} ms against Off, below {COST_MIN_MS} ms")
+    if disturbed:
+        return f"HOLD: inconclusive, {'; '.join(disturbed)}; the machine was disturbed, repeat this walk alone"
+    if cost > BUDGET_MS:
+        return f"FAIL: the gardens cost {cost:.2f} ms, over the {BUDGET_MS} ms budget"
+    return f"PASS: the gardens cost {cost:.2f} ms of the {BUDGET_MS} ms budget"
 
 
 def check_gpu():
     if slots != "1":
         print(f"home-gardens: GPU not measured, walk slots are {slots}, not 1")
         return
-    off, high = gpu_ms("gpu-off"), gpu_ms("gpu-high")
-    print(f"home-gardens: GPU median at the opening: Off {off:.2f} ms, High {high:.2f} ms")
-    if high - off > GPU_MARGIN_MS:
-        fail(f"High costs {high - off:.2f} ms over Off, more than {GPU_MARGIN_MS} ms")
+    (off, off_p90), (high, high_p90), (again, again_p90) = (
+        steady_gpu_ms(run) for run in ("gpu-off", "gpu-high", "gpu-off-again"))
+    print(f"home-gardens: gpu medians: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms (p90 {high_p90:.2f}),"
+          f" Off again {again:.2f} ms (p90 {again_p90:.2f}), Off difference {abs(again - off):.2f} ms")
+    verdict = f"Gardens budget {budget_verdict(off, high, again)}"
+    if not verdict.startswith("Gardens budget PASS"):
+        fail(verdict)
+    print(f"home-gardens: {verdict}")
 
 
-check_logs()
-check_pictures()
-check_gpu()
-print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
-      "and orchard of off and high from the same camera, and the opening and mid of off, low and "
-      "high.")
+if __name__ == "__main__":
+    base, gardens, city_layout = map(Path, sys.argv[1:4])
+    slots = sys.argv[4]
+    check_logs()
+    check_pictures()
+    check_placement()
+    check_gpu()
+    print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
+          "and orchard of off and high from the same camera, and the opening and mid of off, low and "
+          "high.")
 PY
