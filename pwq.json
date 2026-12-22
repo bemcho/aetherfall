@@ -15,7 +15,7 @@
       "mem_gb": 12,
       "gpu_target": 90,
       "walk_slots": 8,
-      "gpu_exclusive": [59, 60, 61, 63, 64],
+      "gpu_exclusive": [63],
       "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47], [48, 48], [49, 49], [50, 50], [51, 51], [52, 52], [53, 53], [54, 54], [55, 55], [56, 56], [57, 57], [58, 58], [59, 59], [60, 60], [61, 61], [62, 62], [63, 63], [64, 64], [65, 65]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
@@ -31,7 +31,7 @@
         "! grep -Eq 'Sim [0-9]+: Refused' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
         "\"$PWQ_TREE/target/playtest/af-headless\" replay \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" --hashes \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\"",
         "LC_ALL=C awk -F, 'FNR==NR{if($0 !~ /^layout /){split($0,p,\" \");h[p[1]]=p[2]};next} FNR==1{for(i=1;i<=NF;i++)c[$i]=i;next} ($c[\"tick\"] in h){n++; if(\"x\" $c[\"state_hash\"]!=\"x\" h[$c[\"tick\"]])bad++} END{print \"hash rows\", n, \"bad\", bad+0; exit !(n>=5 && bad==0)}' \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\" \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\"",
-        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} {s+=$c[\"sim_ms\"];n++} END{print \"mean sim_ms (information only)\", (n ? s/n : 0)}' \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\"",
+        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} $c[\"tick\"]+0<last{back++} {last=$c[\"tick\"]+0} END{print \"frames whose tick went back\", back+0; exit back>0}' \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\"",
         "python3 tools/check_font_audit.py \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\" --report \"$PWQ_TREE/target/playtest/walk-skeleton/font-audit.txt\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-tide-fall/data/aetherfall/settings.txt\" \"$PWQ_TREE/target/playtest/walk-tide-fall/walk.log\" \"$PWQ_TREE/target/playtest/walk-tide-fall/walk.hashes\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t tide-fall -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -f -i 'sleep:2 shot:start sleep:7.5 shot:gone sleep:6.5 shot:sealed sleep:6 shot:flooded sleep:6.5 shot:drained sleep:5.5 shot:clear sleep:2' \"$@\" -- --no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8 --script '0 look 0 110 1200; 900 look 0 110 700' --record \"$PWQ_TREE/target/playtest/walk-tide-fall/walk.log\"",
@@ -85,6 +85,12 @@
         "bash \"$PWQ_TREE/tools/walk_home_look.sh\"",
         "sh \"$PWQ_TREE/tools/walk_home_weather.sh\""
       ],
+      "keep": ["target/playtest/walk-*/**"]
+    },
+    "speed": {
+      "needs": "build",
+      "mem_gb": 12,
+      "run": ["PWQ_GPU_TARGET=90 PWQ_GPU_EXCLUSIVE=1 bash \"$PWQ_TREE/tools/speed/run_all.sh\" \"$@\""],
       "keep": ["target/playtest/walk-*/**"]
     }
   }

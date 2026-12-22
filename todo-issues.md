@@ -113,22 +113,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   and measure more motion phases before changing the vote. Check a camera
   shift over two rows, where the crop shortens to stay above Pause. Keep
   Pause and Reduce Motion still and check direction separately in video.
-- **Walk 59.** In `tools/walk_city_buildings.sh` the discarded warm-up still
-  needs 30 timed frames. In solo run `75209beb` about 1 GiB was released in
-  the first pair and GPU clocks fell in the second. Pair one cost 0.15 ms versus
-  0.24–0.285 ms for the other five pairs. R4 run `484fed06` held at 1.35 ms
-  spread while sharing the GPU. Solo `f69dc4df` still held at 0.72 ms with
-  one game, P0 and steady clocks. Hidden medians were 3.24–3.25 ms. In
-  shown window six the three full seconds after settling scored 2.80, 3.52
-  and 2.80 ms. Investigate the two timing bands in the frame trace before
-  attributing this to warm-up. Test short warm-up traces and decide whether
-  to separate their sample check from the six measured pairs. Retain the
-  1.00 ms budget, 0.50 ms spread limit and all six measured pairs.
-  On 22/12/2026, during the r5a delivery (1356943), it held twice more: in `73f51f46` beside walks 57 and 58, and in
-  `37f9bffc` as the only walk, while something outside the queue drew and the GPU clock rose. It passed alone in
-  `c39325b0`. The GPU lock covers managed walks only, so it cannot prevent the second case. Log the GPU clock of each
-  window beside its median, so that a hold names its cause, and keep an inconclusive run apart from a budget failure:
-  today both end the walk with the same exit code.
 - **Release references.** `tools/city_layout_rc09.py` expects 225,806 measured
   cells for the original release. R4 has 225,527. Keep the old control and
   select the floor profile by release before using the refit tool on R4.
@@ -1045,18 +1029,6 @@ meets none of these cases.
 - **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
   shows, keep a cover up until the pipelines are quiet, as at the first picture.
 
-## Two walks and a speed script copy the card figures
-
-- **What and how it shows:** The card sampler, its stop and the `card_samples` and card-figure
-  code stand in three scripts, so a fix to one can miss the others. The clouds' copy also
-  samples the used memory and holds the clock rule (`card_clock`, `unlike_clocks`).
-- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`, `tools/speed/clouds.sh` (which
-  takes the sampler from `tools/speed/speed.sh`; its readers and clock rule are still its own).
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
-- **Suggested fix:** Source `speed_record_card` and `speed_stop_card_log` from
-  `tools/speed/speed.sh`, and move the Python into one module under `tools/`. `speed.sh` records
-  the memory clock as well, so the walks' parsing of `card.csv` changes with it.
-
 ## What the TAA walk and tests do not prove
 
 - **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
@@ -1088,13 +1060,16 @@ meets none of these cases.
 - **Found:** 22/12/2026, review of `city-stone-default-strong`.
 - **Fix:** Name both after the stone, for example `stone_pending` and `city stone`.
 
-## The stone walk's header promises too much about still pictures
+## The gardens and clouds measurements have their own card arithmetic
 
-- **What and how it shows:** It says that a standing camera gives the same picture twice without the
-  look. The water and the steam still move, so two pictures can differ in a few pixels.
-- **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
-- **Found:** 22/12/2026, review of `city-stone-default-strong`.
-- **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
+- **What and how it shows:** `tools/speed/gardens.sh` and `tools/speed/clouds.sh` read the card log, check the
+  clocks and convert to 2572 MHz by their own code. The other measurements share `tools/speed/card.py` and
+  `tools/speed/cost.py`, so a fix to one can miss the others.
+- **Where:** `tools/speed/gardens.sh`, from `NOMINAL_BOOST_MHZ` on; `tools/speed/clouds.sh`, `card_clock` and
+  `unlike_clocks`.
+- **Found:** 22/12/2026, task `walks-without-timing`.
+- **Suggested fix:** Let both import `card.py` and `cost.py`, and take over there what theirs do better: every
+  second of a span covered by a clock sample, and a failure for a GPU time that stands still.
 
 ## The film camera's warm-up has no time limit and logs nothing
 
@@ -1135,38 +1110,20 @@ meets none of these cases.
   the part of the cloud that lies before its surface.
 - **Owner:** Agent 2.
 
-## The other timing walks compare GPU times without the card's clock, or by another rule
+## Eleven walks record a frame trace that nobody reads
 
-- **What and how it shows:** On the private display the card clocks down under a light load and
-  then needs more ms for the same work: 870, 1305 and 1762 MHz at Render scale 1x, 1.5x and 2x
-  (job `90e14c94ecfa44038a2ec6eb39ebf7ee`, walks 61 and 63). The lighter side of a comparison
-  reads too slow, so a cost comes out too small. Older verdicts have no clock on record and are not
-  proven until repeated: gardens 1.21 and 0.39 ms, water 0.30 ms, steam 0.12 to 0.27 ms. The walks
-  that judge a budget also still stop a feature over a cost, which the owner's rule of 22/12/2026
-  ended (costs are reported at 2560x1440).
-- **Where, what each compares, and whether it knows the clock:**
-  - `tools/walk_home_steam.sh` (walk 60): Off, High and Off again in three runs, three views,
-    judged against 0.6 ms. No clock.
-  - `tools/walk_city_buildings.sh` (walk 59): water shown and hidden in six adjacent pairs of one
-    run, judged against 1.00 ms. No clock; the load changes with the water, and its own entry
-    above reports falling clocks. It is also the water timing until a step-3 water walk exists,
-    which needs the same.
-  - `tools/walk_city_stone.sh` (by hand): strong stone and off in adjacent pairs of one run, two
-    views, judged against 0.5 ms. Has its own clock rule: samples both clocks once a second and
-    holds a pair whose graphics or memory clocks are more than 3 % apart. It allows that 3 % on the
-    memory clock, and accepts one sample per window.
-  - `tools/walk_render_scale.sh` (walk 61): 1x, 1.5x and 2x. Prints the graphics clock beside each
-    median, not the memory clock. Judges nothing.
-  - `tools/walk_taa.sh` (walk 63): SMAA 1x, TAA 1x and TAA 1.5x. Prints the graphics clock, not
-    the memory clock. Judges nothing.
-  - `tools/walk_home_look.sh` (the light walk): light on and off, median
-    of each whole run. No clock, no limit. `tools/walk_home_frames.sh` prints times the same way.
-- **Found:** 22/12/2026, task `gardens-timing-crossfade`.
-- **Suggested fix:** One shared `tools/gpu_timing.py` for all of them: clock samples that cover
-  every counted span (no second without one), medians, a cost called measured only with graphics
-  clocks within 3 % and one memory step and otherwise an estimate with its reason, conversion to
-  2572 MHz, the card's memory, and a failure for a GPU time that stands still. Two sources to take
-  it from: `tools/speed/gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to `ViewTime`
-  knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. For
-  `record_card` and `stop_card_log`, `tools/speed/speed.sh` has the card log (the entry "Two walks
-  copy the card figures").
+- **What and how it shows:** They pass `-f` to the walker, so the game writes `frames.csv` with GPU times. No
+  check reads it. It judges nothing and costs little.
+- **Where:** `UNREAD_TRACES` in `tools/speed/test_speed_suite.py` names them.
+- **Found:** 22/12/2026, review of `walks-without-timing`.
+- **Suggested fix:** Drop `-f` from each, with the fake walker of `tools/test_walk_home_saves.py`, and the set.
+
+## The thresholds of the speed suite are not measured
+
+- **What and how it shows:** `SAME_CAMERA_MIN`, `SAME_CAMERA_ACROSS_LIGHTS_MIN` and `DRAWN_SHARE_MIN` are
+  estimates. A good run may be refused, for example the steam's closest view, which can fill the screen. The suite
+  has run only against stand-ins. Costs from before 22/12/2026 have no clock on record (gardens 1.21 and 0.39 ms,
+  water 0.30 ms, steam 0.12 to 0.27 ms) and are not proven until repeated.
+- **Where:** `tools/speed/cost.py`.
+- **Found:** 22/12/2026, task `walks-without-timing`.
+- **Suggested fix:** Check them at the first `pwq speed` that the owner asks for.

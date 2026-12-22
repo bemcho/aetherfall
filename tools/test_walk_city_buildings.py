@@ -17,65 +17,16 @@ apostrophe garden-04-south-loggia -90 314 0 35
 backslash rc-26-west-terrace-corner -92 -173 -90 60
 grave rc-80-west-edge-lodge -431 -172 -90 30"""
 CANAL = "Home arrived canal yaw=0 pitch=30 x=185 y=165 distance=40"
-# The fake's frames: 20 a second. The water starts shown and is toggled from frame 200 on: a one second
-# hidden gap, an 8 s shown stretch (warm-up, then shown 1), hidden 1, then 4 s windows, one 8 s hidden
-# stretch (hidden 3, then hidden 4) in the middle, and a last hide that closes shown 6.
-TOGGLES = [("Hidden", 200), ("Shown", 220), ("Hidden", 380), ("Shown", 460), ("Hidden", 540),
-           ("Shown", 620), ("Hidden", 700), ("Shown", 860), ("Hidden", 940), ("Shown", 1020),
-           ("Hidden", 1100), ("Shown", 1180), ("Hidden", 1260)]
-# Seconds the walk waits after each toggle but the last, until the next one.
-HOLDS = [1, 8, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4]
-LAST_FRAME = 1300
-HEADING = "frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms,squads,tide_dm,seen"
-WARM_UP = range(220, 300)
-HIDDEN_3 = range(700, 780)
-SHOWN_6 = range(1180, 1260)
-
-
-def gpu_ms(case, frame):
-    """The fake GPU time of a frame: 3.0 ms with the water hidden, 3.4 ms shown, per case."""
-    if case == "no-gpu":
-        return ""
-    state, since = "Shown", 0
-    for name, at in TOGGLES:
-        if frame >= at:
-            state, since = name, at
-    if case == "short" and frame - since > 26:
-        return ""
-    # One slow shown window. The hidden spread decides whether its cost is reliable.
-    if case in ("stable-limit", "stable-over", "unstable"):
-        if frame in HIDDEN_3:
-            return "3.051" if case == "unstable" else "3.050"
-        if frame in SHOWN_6:
-            return "4.010" if case == "stable-over" else "4.000"
-    base = 0.002 * frame if case == "common-drift" else 0.0
-    if state == "Hidden":
-        return f"{base + 3.0 + (0.8 if case == 'noisy' and frame in HIDDEN_3 else 0.0):.3f}"
-    if case == "warmup-outlier" and frame in WARM_UP:
-        return "9.000"
-    return f"{base + (4.2 if case == 'over-budget' else 3.4):.3f}"
-
-
-def write_frames(path, case):
-    rows = [f"{frame},{frame * 0.05:.3f},1800,,,{gpu_ms(case, frame)},,," for frame in range(LAST_FRAME)]
-    if case == "no-frames":
-        rows = [row for row in rows if int(row.split(",")[0]) not in range(460, 540)]
-    if case in ("malformed", "non-finite"):
-        invalid = "abc" if case == "malformed" else "NaN"
-        rows[450] = f"450,{450 * 0.05:.3f},1800,,,{invalid},,,"
-    if case == "unordered":
-        rows[450], rows[451] = rows[451], rows[450]
-    path.write_text("\n".join([HEADING] + rows) + "\n")
+# What KP_0 makes of the water at the canal, which starts shown.
+TOGGLES = ["Hidden", "Shown", "Hidden"]
 
 
 def water_steps():
-    """The canal stop and the timed windows, as the walk must spell them."""
+    """The canal stop and the water's switch, as the walk must spell them."""
     steps = ["key:KP_5:0.2", r"waitlog:(?:^|:\s)" + CANAL.replace(" ", r"\s") + "$:60", "sleep:2", "shot:canal"]
-    for (name, _), hold in zip(TOGGLES, HOLDS + [None]):
-        steps += ["key:KP_0:0.2", rf"waitlog:(?:^|:\s)City\swater:\s{name}\sat\sframe\s[0-9]+$:15"]
-        if hold:
-            steps.append(f"sleep:{hold}")
-    return steps + ["sleep:1", "shot:canal-hidden"]
+    for name in TOGGLES:
+        steps += ["key:KP_0:0.2", rf"waitlog:(?:^|:\s)City\swater:\s{name}\sat\sframe\s[0-9]+$:15", "sleep:1"]
+    return steps + ["shot:canal-hidden"]
 
 
 def fake(args):
@@ -91,7 +42,7 @@ def fake(args):
     assert save == (out / "scratch/board_day8.ron").resolve()
     assert value("-S") == "1280x720" and value("-r") == "Home shown after"
     assert "--continue" in args and "--home" in args and "--reduce-motion" not in args
-    assert "-f" in args[:args.index("--")], "the walk records frames.csv"
+    assert "-f" not in args[:args.index("--")], "the walk traces no frames"
     steps = value("-i").split()
     digest = "43696610d6c33818"
     lines = ["Agent playtest quit shortcut: F12", f"Home 1800: loaded {save} hash {digest}",
@@ -110,11 +61,10 @@ def fake(args):
     start = steps.index("key:KP_5:0.2")
     assert steps[start:start + len(water)] == water, steps[start:]
     lines.append(CANAL)
-    for name, frame in TOGGLES:
-        if not (case == "no-mark" and name == "Shown" and frame == 860):
-            lines.append(f"City water: {name} at frame {frame}")
+    for index, name in enumerate(TOGGLES):
+        if not (case == "no-mark" and name == "Shown"):
+            lines.append(f"City water: {name} at frame {200 + 20 * index}")
     assert [s[5:] for s in steps if s.startswith("shot:")] == shots + ["canal", "canal-hidden"]
-    write_frames(out / "frames.csv", case)
     if case == "load":
         lines[1] += " wrong"
     if case == "distance":
@@ -187,10 +137,7 @@ class BuildingWalk(unittest.TestCase):
             walker.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
             (tree / fixture).write_bytes((TOOLS.parent / fixture).read_bytes())
             for case in ("good", "load", "distance", "tier", "quit", "order", "extra", "fallback", "blank", "repeat",
-                         "stale", "over-budget", "noisy", "no-gpu", "short", "no-frames",
-                         "malformed", "non-finite", "unordered",
-                         "no-mark", "water-unchanged", "common-drift", "warmup-outlier",
-                         "stable-limit", "stable-over", "unstable", "drift"):
+                         "stale", "no-mark", "water-unchanged", "drift"):
                 if case == "drift":
                     (tree / fixture).write_text("wrong")
                 env = dict(os.environ, PWQ_TREE=tmp, PWQ_OUT=tmp, PWQ_GPU_TARGET="90",
@@ -198,47 +145,11 @@ class BuildingWalk(unittest.TestCase):
                 result = subprocess.run(["bash", TOOLS / "walk_city_buildings.sh"], cwd=tree,
                                         env=env, text=True, capture_output=True)
                 with self.subTest(case=case):
-                    passes = case in ("good", "common-drift", "warmup-outlier", "stable-limit")
-                    self.assertEqual(result.returncode == 0, passes, result.stderr)
-                    output = result.stdout + result.stderr
-                    verdict = {"good": "PASS", "common-drift": "PASS", "warmup-outlier": "PASS",
-                               "over-budget": "FAIL", "noisy": "HOLD", "no-gpu": "HOLD", "short": "HOLD",
-                               "no-frames": "HOLD", "stable-limit": "PASS", "stable-over": "FAIL",
-                               "unstable": "HOLD"}.get(case)
-                    if verdict:
-                        self.assertIn(f"Water budget {verdict}:", output)
-                    if case in ("good", "warmup-outlier"):
-                        self.assertRegex(output, r"water costs 0\.40 ms of the 1\.00 ms budget")
-                        # Every case leaves its own report in the same playtest tree.
-                        retained = re.search(r"^Retained building evidence at (.+)$", result.stdout, re.M)
-                        self.assertIsNotNone(retained, result.stdout)
-                        evidence = (Path(retained[1]) / "water-budget.txt").read_text()
-                        warmup = "9.00" if case == "warmup-outlier" else "3.40"
-                        self.assertIn(f"warm-up shown frames 220-299: 60 timed of 80, median {warmup} ms, discarded",
-                                      evidence)
-                        self.assertIn("shown 2 frames 460-539: 60 timed of 80, median 3.40 ms", evidence)
-                        self.assertIn("hidden 3 frames 700-779", evidence)
-                        self.assertIn("hidden 4 frames 780-859", evidence)
-                        for pair in range(1, 7):
-                            self.assertRegex(
-                                evidence, rf"pair {pair}: shown 3\.40 ms - hidden 3\.00 ms = \+0\.40 ms")
-                        self.assertIn("spread 0.00 ms", evidence)
-                    if case == "common-drift":
-                        # Both states drift 4 ms over the run; only each adjacent pair's own difference counts.
-                        self.assertRegex(output, r"water costs 0\.\d\d ms of the 1\.00 ms budget")
-                        self.assertNotIn("HOLD", output)
-                    if case in ("stable-limit", "stable-over"):
-                        peak = "1.00" if case == "stable-limit" else "1.01"
-                        self.assertIn(f"maximum paired cost {peak} ms", output)
-                        self.assertIn(f"water costs {peak} ms of the 1.00 ms budget", output)
-                    if case in ("noisy", "unstable"):
-                        self.assertIn("paired deltas spread", output)
-                    if case == "no-frames":
-                        self.assertIn("shown 2 has 0 timed frames", output)
-                    if case in ("malformed", "non-finite", "unordered"):
-                        self.assertIn("Malformed frames.csv", result.stderr)
+                    self.assertEqual(result.returncode == 0, case == "good", result.stderr)
+                    if case == "good":
+                        self.assertRegex(result.stdout, r"canal: hiding the water changed 60\d{3} pixels")
                     if case == "no-mark":
-                        self.assertIn("Expected thirteen alternating water toggles", result.stderr)
+                        self.assertIn("Expected the water hidden, shown and hidden again", result.stderr)
                     if case == "water-unchanged":
                         self.assertIn("Hiding the water did not change the canal picture", result.stderr)
 
