@@ -412,7 +412,8 @@ fn keep_the_presenter(
         }
         return;
     };
-    // UI is drawn with the pipelines it has at 1x, so none of it is missing for a frame.
+    // With `Hdr` and under SMAA the UI keeps the pipelines it has at 1x, so none of it is missing
+    // for a frame. Not under TAA alone: at 1x the UI goes into 16 bits, here into 8.
     let hdr = scene_cameras.iter().any(|hdr| hdr);
     match presenters.single_mut() {
         Ok((entity, had_hdr, mut projection)) => {

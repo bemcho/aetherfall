@@ -62,15 +62,17 @@
 # levels off (reports/taa-todays-light/colours, 22/12/2026), which the sky's limit is there to see.
 # Each must log its antialiasing, TAA its pass, and every live run must be in today's light.
 # Every limit needs a first real run: the colour one (in the moving Rock City stills of walk
-# f5193099 water and paving differed by up to 1.3 levels), the sharpness one (taken from those
+# f5193099 water and paving differed by up to 1.3 levels, and on a build of a5af7795, 16 bits
+# without HDR, a city box of another view by up to 1.7), the sharpness one (taken from the f5193099
 # stills, in the golden light: TAA held 1.29 times the blurred still's detail or more), the sky's
-# (set by the lead; no run has measured TAA's 16 bits without HDR), and the moves' and smear's (no
-# run has pictured a move's end). The walk prints so beside each number.
+# (set by the lead; that build's sky differed by 0.3 levels a channel at most, at noon, dusk and
+# night), and the moves' and smear's (no run has pictured a move's end). The walk prints so beside
+# each number.
 # The shimmer limit comes from 24 filmed frames of a held view with drift taken out
 # (reports/taa-todays-light/flicker, 22/12/2026, other views than this one): TAA with 8 bits a
 # colour swung 4.9 to 5.9 % of the pixels, TAA with HDR, and so 16 bits, 0.15 % and SMAA 0.07 % or
-# less. 16 bits without HDR have not been filmed. Four stills give a pixel fewer chances to swing,
-# so passing does not prove a calm picture.
+# less. On a build of a5af7795, 16 bits without HDR swung 0.11 % at 222 m and 0.10 % at 60 m. Four
+# stills give a pixel fewer chances to swing, so passing does not prove a calm picture.
 # Trails, crawl and the orbit itself are for people, in the videos: the walk does not judge them.
 walk_omit_flag --reduce-motion
 set -eu

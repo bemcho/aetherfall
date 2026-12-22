@@ -988,8 +988,9 @@ meets none of these cases.
 - **What and how it shows:** Steam and weather clouds are composited into the picture before TAA
   and take the motion of whatever lies behind them; canal ripples move in the shader, and their
   motion vector is the camera's only. With a standing camera TAA gives a new frame as little as
-  1.5% weight, held only by the clip to the neighbouring pixels, so soft billows and fine ripples
-  should look calmer and a little late. Read from the code, not seen.
+  1.5% weight in 16 bits, which today's light now has too, against about 9% in 8 bits, held only by
+  the clip to the neighbouring pixels, so soft billows and fine ripples should look calmer and a
+  little late. Read from the code, not seen.
 - **Where:** the pass order in `crates/aetherfall/src/home/art/weather.rs` (after `MainPass`,
   before `EarlyPostProcess`), `assets/shaders/city_flow.wesl`.
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`.
@@ -1006,13 +1007,14 @@ meets none of these cases.
 - **Suggested fix:** Compare `taa-1x` and `taa-15x` of `tools/walk_taa.sh`. If it shows, set the
   bias to -1 plus the base-2 logarithm of the render scale.
 
-## Switching the antialiasing in Rock City may blank the city for a moment
+## Switching the antialiasing in Rock City or live Home may blank city and old trees for a moment
 
 - **What and how it shows:** Every mesh needs another pipeline when TAA goes on or off. Bevy makes
   them in the background and skips a mesh until its own is ready, so on a cold shader cache the
-  city may be missing behind the Settings dialog for a moment. The gardens wait for their own
-  pipelines (`gardens/warming.rs`); the city, its stone and its water do not. Read from the code,
-  not seen. F3 itself changes the pipelines in the same way.
+  city may be missing behind the Settings dialog for a moment, in Rock City and in live Home. The
+  gardens wait for their own pipelines (`gardens/warming.rs`) and show the old trees meanwhile; the
+  old trees, the city, its stone and its water do not wait, so they may be missing too. Read from
+  the code, not seen. F3 itself changes the pipelines in the same way.
 - **Where:** `apply_the_difference` in `crates/aetherfall/src/graphics.rs`; `show_the_root` in
   `crates/aetherfall/src/home/art/city.rs`.
 - **Found:** 22/12/2026, review of `gfx-04-taa-r6`.
@@ -1029,10 +1031,13 @@ meets none of these cases.
   Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
   The limit on the held view's flicker was set from 24 filmed frames of other views; the walk
   judges four stills of the opening view, a milder test. The boxes for the sky's and the city's
-  mean colour were placed on one kept picture. TAA's 16 bits a colour without `Hdr`, the steam's
-  reading of it and their Rust tests were written without a compiler: none was built or run, nor
-  seen to fail. That 16 bits cure the still flicker is read from Bevy's `taa.wesl` (it counts a
-  pixel's still frames in the history's alpha); no film was made of such a build.
+  mean colour were placed on one kept picture. The new Rust tests of TAA's 16 bits a colour without
+  `Hdr` and of the steam's reading of it have not run, nor been seen to fail.
+- **Measured outside the walk:** a build of a5af7795, 22/12/2026,
+  `aetherfall.worktrees/reports/taa-todays-light` (`colours/result-16bit*.txt`,
+  `flicker/result-16bit.txt`). In 24 filmed frames of a still view 0.11 % of the pixels swung by
+  more than 8 levels at 222 m and 0.10 % at 60 m. TAA against SMAA, the sky differed by 0.3 levels a
+  channel at most at noon, dusk and night, a steam plume by 0.1 and a city box in the middle by 1.7.
 - **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`,
   `graphics.rs`, `home/art/weather.rs` and `home/art/gardens/tests.rs`;
   `graphics/antialiasing.rs`.
@@ -1144,7 +1149,6 @@ meets none of these cases.
 - **Suggested fix:** Add the walk as a group of its own, or say in its header that it runs by hand.
 - **Owner:** Agent 2.
 
-
 ## The sky's depth prepass has nothing left to add
 
 - **What and how it shows:** The camera plan gives Home's camera a depth prepass under both
@@ -1190,15 +1194,33 @@ meets none of these cases.
 - **Suggested fix:** Cut the cloud colour at 1.0 where the pipeline's key has
   `TONEMAP_IN_SHADER`, that is where the camera has no `Hdr`.
 
-## Above 1x, TAA draws the UI with other pipelines than at 1x
+## A switch under TAA may miss the UI, or above 1x the whole picture, for a few frames
 
-- **What and how it shows:** At 1x the UI is drawn into the camera's 16 bits under TAA; above 1x
-  the presenter draws it in 8 bits. The first switch of the Render scale under TAA may so miss the
-  UI for a few frames while its pipelines compile. Read from the code, not seen.
-- **Where:** `keep_the_presenter` in `crates/aetherfall/src/present.rs` (its comment on the 1x
-  pipelines holds with `Hdr` and under SMAA only).
-- **Found:** 22/12/2026, task `taa-todays-light`, repair 3.
-- **Suggested fix:** Switch the row by hand under TAA with a cold shader cache first.
+- **What and how it shows:** At 1x TAA draws the UI into the camera's 16 bits. Above 1x the
+  presenter, without `Hdr`, draws it in 8 bits, so with other pipelines. The 3D picture is then an
+  `ImageNode` of that presenter and waits for them too, so on a cold shader cache the first switch
+  of the Render scale from 1x under TAA may miss the UI and the whole picture while they compile.
+  Two other switches change the UI's format as well: SMAA to TAA or back at 1x, with the Settings
+  dialog on screen, and the first F9 into battle. Read from the code, not seen.
+- **Where:** `keep_the_presenter` in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 3 and its review 2 (N1).
+- **Suggested fix:** Switch these by hand under TAA with a cold shader cache first. If the Render
+  scale blinks, let `keep_the_presenter` count `Has<TemporalAntiAliasing>` of the scene camera
+  beside `Has<Hdr>`: the presenter does not tonemap, so no colour changes; about 30 MB more at
+  2560x1440. That does not cover the other two switches.
+
+## A TAA history reset is lost while TAA's own pipeline compiles
+
+- **What and how it shows:** A reset lasts one frame. If TAA's pipeline for a picture tonemapped
+  afterwards, or not, is still compiling then, Bevy's pass returns early and the reset does nothing.
+  Clouds on or off under TAA in today's light changes that but not the format, so the old history is
+  used again though its colours were encoded otherwise: on a cold shader cache the brightness may
+  drift for a moment. Read from the code, not seen.
+- **Where:** `reset_the_history_of_another_picture` in `crates/aetherfall/src/graphics.rs`;
+  `extract_taa_settings` and the TAA pass in Bevy 0.20.1's `bevy_anti_alias`, `taa/mod.rs`.
+- **Found:** 22/12/2026, review 2 of `taa-todays-light` (N4).
+- **Suggested fix:** Switch the clouds by hand under TAA with a cold shader cache first. If it
+  shows, keep the reset set until the pass has drawn.
 
 ## Replacement GLBs' uris are not checked
 
