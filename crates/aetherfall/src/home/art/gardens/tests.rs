@@ -180,12 +180,18 @@ fn gardens_app_with(
     app
 }
 
+/// The Settings row that chooses between TAA, the default, and SMAA.
+const ANTIALIASING_KEY: &str = "gfx_aa";
+
 /// Live Home with the gardens on High, to be read from `folder`.
 fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
-    write_settings(
-        scratch,
-        &[(GARDENS_SETTING, "high"), ("gfx_home_look", "off")],
-    );
+    live_app_reading_with(scratch, folder, &[])
+}
+
+/// `live_app_reading` with `choices` made in the settings too.
+fn live_app_reading_with(scratch: &Scratch, folder: PathBuf, choices: &[(&str, &str)]) -> App {
+    let today = [(GARDENS_SETTING, "high"), ("gfx_home_look", "off")];
+    write_settings(scratch, &[&today[..], choices].concat());
     let mut app = live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
@@ -211,7 +217,18 @@ fn live_gardens_app(scratch: &Scratch) -> App {
 
 /// `live_gardens_app` on the release in `folder`.
 fn live_gardens_app_on(scratch: &Scratch, folder: PathBuf) -> App {
-    let mut app = live_app_reading(scratch, folder);
+    swap_the_gardens_in(live_app_reading(scratch, folder))
+}
+
+/// `live_gardens_app` under SMAA, where only the weather brings the camera's `Hdr`.
+fn live_gardens_app_under_smaa(scratch: &Scratch) -> App {
+    let folder = fixture_release(scratch);
+    let smaa = [(ANTIALIASING_KEY, "smaa")];
+    swap_the_gardens_in(live_app_reading_with(scratch, folder, &smaa))
+}
+
+/// Stands the city in `app` and dresses its gardens.
+fn swap_the_gardens_in(mut app: App) -> App {
     stand_the_city(&mut app);
     app.update();
     settle_the_check(&mut app);
@@ -1633,29 +1650,47 @@ fn step_until_the_camera_is_hdr(app: &mut App, wanted: bool) {
     panic!("the Home camera's Hdr never became {wanted}");
 }
 
+/// Chooses `value` in the row `key`, which gives or takes the camera's `Hdr`: the originals show
+/// in that very frame, and the gardens swap in again.
+fn switch_and_see_the_gardens_come_back(app: &mut App, key: &str, value: &str, hdr: bool) {
+    app.world_mut().write_message(SetGameValue {
+        key: key.into(),
+        value: value.into(),
+    });
+    step_until_the_camera_is_hdr(app, hdr);
+    assert_eq!(
+        at_the_places(app),
+        AtThePlaces::Originals,
+        "{key} {value}: no pipeline of the gardens is made for this camera yet"
+    );
+    let back = (0..WARM_FRAMES).any(|_| {
+        app.update();
+        at_the_places(app) == AtThePlaces::Gardens
+    });
+    assert!(back, "{key} {value}: the gardens swap in again");
+}
+
 #[test]
 fn a_clouds_switch_shows_the_originals_in_the_frame_the_camera_changes() {
     let scratch = Scratch::new("gardens-clouds-switch");
-    let mut app = live_gardens_app(&scratch);
+    let mut app = live_gardens_app_under_smaa(&scratch);
     assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
     assert!(!home_camera_is_hdr(&mut app), "Clouds starts Off");
 
     for (clouds, hdr) in [("high", true), ("off", false)] {
-        app.world_mut().write_message(SetGameValue {
-            key: "clouds".into(),
-            value: clouds.into(),
-        });
-        step_until_the_camera_is_hdr(&mut app, hdr);
-        assert_eq!(
-            at_the_places(&mut app),
-            AtThePlaces::Originals,
-            "Clouds {clouds}: no pipeline of the gardens is made for this camera yet"
-        );
-        let back = (0..WARM_FRAMES).any(|_| {
-            app.update();
-            at_the_places(&mut app) == AtThePlaces::Gardens
-        });
-        assert!(back, "Clouds {clouds}: the gardens swap in again");
+        switch_and_see_the_gardens_come_back(&mut app, "clouds", clouds, hdr);
+    }
+}
+
+#[test]
+fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() {
+    let scratch = Scratch::new("gardens-antialiasing-switch");
+    let mut app = live_gardens_app(&scratch);
+    assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
+    assert!(home_camera_is_hdr(&mut app), "TAA is the default");
+
+    for (antialiasing, hdr) in [("smaa", false), ("taa", true)] {
+        switch_and_see_the_gardens_come_back(&mut app, ANTIALIASING_KEY, antialiasing, hdr);
     }
 }
 
