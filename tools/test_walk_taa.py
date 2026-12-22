@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import textwrap
 import unittest
 
 WALK = Path(__file__).resolve().with_name("walk_taa.sh")
+REPO = WALK.parent.parent
 RUNS = ["smaa-1x", "taa-1x", "taa-15x"]
 # Live Home in today's light: the run, its antialiasing, its clouds and what it holds still.
 LIVE_RUNS = {
@@ -172,6 +174,26 @@ FAKE_GAME = textwrap.dedent(
 FAKE_EXIT = 'sys.exit(int(os.environ.get("FAKE_STATUS", "0")))\n'
 
 
+def gt_camera_source():
+    """The rig as the game's pinned template revision has it, from Cargo's checkout."""
+    manifest = (REPO / "Cargo.toml").read_text()
+    revision = re.search(r'^gt_camera = \{[^}]*rev = "([0-9a-f]{40})"', manifest, re.MULTILINE)[1]
+    cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    path = f"git/checkouts/rust-game-template-*/{revision[:7]}/crates/gt_camera/src/plugin.rs"
+    found = next(cargo.glob(path), None)
+    if found is None:
+        raise FileNotFoundError(f"fetch the game's crates first: no {path} under {cargo}")
+    return found.read_text()
+
+
+ROTATE_RAD_PER_COUNT = float(
+    re.search(r"^const ROTATE_SENSITIVITY: f32 = ([0-9.]+);$", gt_camera_source(), re.MULTILINE)[1])
+# What one walk pixel of a right drag comes to in device counts, as kept pictures show (walk
+# bc8760f9's water-near still against the release's canal mesh). A middle drag pans by one.
+RIGHT_DRAG_COUNTS_PER_WALK_PIXEL = 2
+ROTATE_RAD_PER_WALK_PIXEL = ROTATE_RAD_PER_COUNT * RIGHT_DRAG_COUNTS_PER_WALK_PIXEL
+
+
 class Rig:
     """The Table camera as the walk's steps move it: gt_camera's pan, zoom and orbit rules, from
     the opening view that live Home and F3 share (data/home/table.ron)."""
@@ -193,8 +215,9 @@ class Rig:
                 # A share of the distance per pixel, whatever the window's size.
                 self.pan_ground(-0.001 * dx, 0.001 * dy)
             else:
-                self.yaw -= 0.004 * dx
-                self.tilt = min(max(self.tilt + math.degrees(0.004 * dy), 12.0), 86.0)
+                self.yaw -= ROTATE_RAD_PER_WALK_PIXEL * dx
+                tilted = self.tilt + math.degrees(ROTATE_RAD_PER_WALK_PIXEL * dy)
+                self.tilt = min(max(tilted, 12.0), 86.0)
 
     def pan_ground(self, right, forward):
         """Both as shares of the distance."""
@@ -402,10 +425,10 @@ class TheSceneTest(WalkTaaCase):
         front, orbit = rig_at(steps, "owner-front"), rig_at(steps, "owner-orbit")
         stair = rig_at(steps, "owner-stair")
 
-        self.assertTrue(0.1 <= abs(orbit.yaw - front.yaw) <= 0.6, orbit.yaw)
+        self.assertAlmostEqual(math.degrees(abs(orbit.yaw - front.yaw)), 37, delta=1)
         self.assertAlmostEqual(orbit.distance, front.distance)
         self.assertLess(stair.distance, 80)
-        self.assertTrue(45 <= stair.tilt <= 60, stair.tilt)
+        self.assertAlmostEqual(stair.tilt, 78, delta=1)
         self.assertLess(math.dist((stair.east, stair.south), (0, 200)), 25)
 
     def test_no_key_pans_before_the_last_compared_scene(self):
@@ -424,7 +447,7 @@ class TheSceneTest(WalkTaaCase):
         self.assert_focus_within("steam-1", east=(300, 325), south=(-43, 73))
         rig = rig_at(self.runs()[0]["steps"], "steam-1")
         self.assertTrue(250 <= rig.distance <= 450, rig.distance)
-        self.assertTrue(20 <= rig.tilt <= 35, rig.tilt)
+        self.assertAlmostEqual(rig.tilt, 18, delta=1)
 
     # The canal and the planting are where the installed release 2c4e6706 has them.
     def test_the_water_still_looks_at_the_canal(self):
@@ -578,7 +601,8 @@ class TheLiveRunsTest(WalkTaaCase):
                 self.assertTrue(steps[after - 1].startswith("drag:"), steps[after - 1])
                 self.assertGreaterEqual(float(steps[after - 1].split(":")[4]), 3)
                 self.assertEqual(steps[after + 2], f"shot:{move}-settled")
-        self.assertNotAlmostEqual(rig_at(steps, "canal").yaw, rig_at(steps, "orbit-after").yaw)
+        turned = rig_at(steps, "orbit-after").yaw - rig_at(steps, "canal").yaw
+        self.assertAlmostEqual(math.degrees(abs(turned)), 30, delta=1)
 
     def test_the_moving_run_pictures_the_canal_the_plants_and_a_pan_under_way(self):
         steps = self.live_runs()["live-moving"]["steps"]

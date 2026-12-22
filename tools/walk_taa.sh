@@ -70,9 +70,10 @@ fail() {
 
 # Live Home opens, and F3 shows, the view 970 m from the central stair, looking north, tilted 60
 # degrees; a picture is 2560x1440 and its middle is 1280:720. One wheel notch multiplies the
-# distance by 0.81. A right drag turns or tilts by 0.004 rad a pixel (131 px are 30 degrees). A
-# middle drag pans by 0.001 of the camera's distance a pixel, whatever the window's size. The
-# distances below are about right; every run gets the same input.
+# distance by 0.81. A right drag turns or tilts by 0.008 rad a pixel (65 px are 30 degrees): twice
+# gt_camera's rate, as kept pictures show. A middle drag pans by 0.001 of the camera's distance a
+# pixel, whatever the window's size. The distances below are about right; every run gets the same
+# input.
 # Each drag holds still for 0.2 s after the press and before the release (xinput.py), so that at a
 # low frame rate no run loses part of it.
 #
@@ -81,9 +82,9 @@ start='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300 at:1280:720 sleep:1
 key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
 key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
 key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30 sleep:3'
-# The owner's scene. Tilt down to 22 degrees at about 515 m, come in by single notches to about
-# 275 m, orbit 18 degrees and back, tilt to 55 degrees and come down to about 63 m beside the stair,
-# then turn there and back. Camera moves are short drags and notches, never keys.
+# The owner's scene. Tilt down to 12 degrees, the tilt's limit, at about 515 m, come in by single
+# notches to about 275 m, orbit 37 degrees and back, tilt to 78 degrees and come down to about 63 m
+# beside the stair, then turn there and back. Camera moves are short drags and notches, never keys.
 owner='drag:3:0:-166:1:0.2 scroll:3 sleep:2 shot:owner-start
 scroll:1 sleep:1 scroll:1 sleep:1 scroll:1 sleep:2 shot:owner-front
 drag:3:40:0:4:0.2 drag:3:40:0:4:0.2 sleep:0.5 shot:owner-orbit
@@ -91,16 +92,16 @@ drag:3:-80:0:6:0.2 sleep:0.5
 drag:3:0:144:1:0.2 scroll:2 sleep:1 scroll:2 sleep:1 scroll:2 sleep:1 scroll:1 sleep:1
 at:1280:720 drag:2:-250:0:2:0.2 at:1280:720 sleep:2 shot:owner-stair
 drag:3:40:0:4:0.2 drag:3:-40:0:4:0.2 sleep:0.5 shot:owner-end'
-# The four vats of the two workshops in their steam, from about 340 m, tilted to 25 degrees.
+# The four vats of the two workshops in their steam, from about 340 m, tilted to 18 degrees.
 steam='scroll:-13 sleep:0.5 at:1280:720 drag:2:-305:188:0.5:0.2 scroll:5 sleep:0.5
 at:1280:720 drag:3:0:-131:0.5:0.2 sleep:4 shot:steam-1 sleep:3 shot:steam-2'
-# The canal east of the stair from about 120 m, tilted to 45 degrees.
+# The canal east of the stair from about 120 m, tilted to 58 degrees.
 water='at:1280:720 drag:2:362:-538:0.5:0.2 scroll:5 sleep:0.5 at:1280:720 drag:3:0:87:0.5:0.2 sleep:4
 shot:water-near-1 sleep:2 shot:water-near-2'
 # A planted block west and north of the stair, from about 50 m.
 garden='scroll:-5 sleep:0.5 at:1280:720 drag:2:759:271:0.5:0.2 scroll:9 sleep:4
 shot:garden-wind-1 sleep:2 shot:garden-wind-2'
-# The cloud sea and the islands' waterfalls from the 2,400 m limit, tilted to 30 degrees.
+# The cloud sea and the islands' waterfalls from the 2,400 m limit, tilted to 28 degrees.
 sky='scroll:-30 sleep:0.5 at:1280:720 drag:3:0:-65:0.5:0.2 sleep:4
 shot:cloud-sea-1 sleep:3 shot:cloud-sea-2'
 # Last, the fast case: a short key pan, pictured while the key is held.
@@ -114,18 +115,21 @@ still_pairs='steam:middle water-near:middle garden-wind:middle cloud-sea:sides'
 live_clear='key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
 key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30 sleep:3'
 # From the opening view (970 m, 60 degrees) to 222 m, and from there to the canal east of the stair
-# at 118 m, tilted 45 degrees: the Rock City runs' water-near view, from which $garden follows.
+# at 118 m, tilted 45 degrees: the place of the Rock City runs' water-near view, seen flatter. From
+# here $garden follows, which keeps the tilt.
 live_to_222='scroll:7 sleep:3'
 live_to_canal='at:1280:720 drag:2:-851:0:0.5:0.2 scroll:3 sleep:0.5
-at:1280:720 drag:3:0:-65:0.5:0.2 sleep:4'
-# A slow pan and a slow orbit, each pictured as the drag ends and again once the picture settled.
-live_moves='at:1280:720 drag:2:-200:0:3:0.2 shot:pan-after sleep:3 shot:pan-settled
-at:1280:720 drag:3:130:0:3:0.2 shot:orbit-after sleep:3 shot:orbit-settled'
+at:1280:720 drag:3:0:-33:0.5:0.2 sleep:4'
+# A slow pan and a slow orbit of 30 degrees, each pictured as the drag ends and again once the
+# picture settled.
+live_orbit='at:1280:720 drag:3:65:0:3:0.2'
+live_moves="at:1280:720 drag:2:-200:0:3:0.2 shot:pan-after sleep:3 shot:pan-settled
+$live_orbit shot:orbit-after sleep:3 shot:orbit-settled"
 declare -A live_steps=(
     [held]="shot:opening $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
         scroll:9 sleep:3 shot:at-40"
     [moving]="$live_to_222 $live_to_canal shot:water-near-1 sleep:2 shot:water-near-2 $garden $pan
-        at:1280:720 drag:3:130:0:3:0.2 sleep:1"
+        $live_orbit sleep:1"
     [clouds]="shot:opening $live_to_222 shot:at-222"
 )
 # Each as NAME CHOICE DRAWN CLOUDS SCENE: the run's antialiasing, the line its log names it by, its
@@ -324,9 +328,9 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 # An even surface of one still each, as left, top, right and bottom of a 2560x1440 picture.
 EVEN_BOXES = {
     "sky": ("opening", (2260, 1100, 2540, 1400)),
-    "sand": ("at-222", (1880, 1300, 2200, 1420)),
+    "sand": ("at-222", (2340, 1220, 2540, 1340)),
     "stone": ("at-222", (1225, 1000, 1375, 1150)),
-    "water": ("canal", (1650, 950, 1950, 1200)),
+    "water": ("canal", (1700, 1000, 1900, 1200)),
 }
 STILLS = ("opening", "at-222", "canal", "at-40")
 MOVING_PAIRS = ("water-near", "garden-wind")
