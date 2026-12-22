@@ -9,11 +9,11 @@
     // Display.
     (
         row: Mode,
-        about: "How the game sits on your screen. After Apply, choose Keep within 10 seconds or the old display returns.",
+        about: "How the game sits on your screen. After you apply a change here, choose Keep within 10 seconds or the old display returns.",
         choices: [
             ("windowed", "In a window you can move."),
             ("borderless", "Covers the whole screen and leaves the screen's own settings alone."),
-            ("fullscreen", "Takes over the screen at the resolution below."),
+            ("fullscreen", "Takes over the screen at the resolution below. Linux desktops that use Wayland ignore this choice."),
         ],
     ),
     (
@@ -24,8 +24,8 @@
         row: VSync,
         about: "Whether a new picture waits for the screen to be ready for it.",
         choices: [
-            ("on", "No torn pictures, and never more pictures a second than the screen shows."),
-            ("off", "Pictures are shown as soon as they are drawn, so the screen may tear them."),
+            ("on", "No more pictures a second than the screen shows. Only a picture that comes late may tear."),
+            ("off", "The game does not wait for the screen, if the system allows that, so pictures may tear."),
         ],
     ),
     (
@@ -50,19 +50,19 @@
     // Graphics.
     (
         row: Preset,
-        about: "Sets how sharp the sun's shadows can be, and nothing else: the rows below stay as you set them. No effect in Home while Sun shadows and Golden light in Home are both off.",
+        about: "Sets the sharpest the sun's shadows may be, and nothing else. Home draws them that sharp, but a battle may draw them coarser while the graphics card cannot keep up, and sharper, never past your choice, while it has time to spare. No effect in Home while Sun shadows and Golden light in Home are both off.",
         choices: [
-            ("Auto", "The sharpest, like High. In battle the game lowers it while the graphics card cannot keep up."),
+            ("Auto", "Allows the sharpest shadows, the same as High."),
             ("Low", "The coarsest shadows, and the least work for the graphics card."),
-            ("Reduced", "Sharper than Low."),
-            ("Balanced", "The same shadows as Reduced."),
-            ("High", "The sharpest shadows."),
-            ("Extended", "The same shadows as High."),
+            ("Reduced", "Allows sharper shadows than Low."),
+            ("Balanced", "The same limit as Reduced."),
+            ("High", "Allows the sharpest shadows."),
+            ("Extended", "The same limit as High."),
         ],
     ),
     (
         row: Game("gfx_scale"),
-        about: "Draws the 3D picture larger than the window and shrinks it, for finer edges and details. Menus and text stay as they are.",
+        about: "Above 1x, draws the 3D picture larger than the window and shrinks it, for finer edges and details. Menus and text stay as they are.",
         choices: [
             ("1", "Drawn at the window's own size."),
             ("1.5", "Finer, with over twice the pixels to draw."),
@@ -79,15 +79,15 @@
     ),
     (
         row: Game("gfx_home_look"),
-        about: "Another light for Home, with shadows of its own, darker corners, a soft glow and haze. It follows the time of day. While it is on, Sun shadows has no effect.",
+        about: "Another light for Home, with shadows of its own, darker nooks between buildings, a soft glow and haze. It follows the time of day. While it is on, Sun shadows has no effect.",
         choices: [
             ("on", "A pale sun at noon, gold at dawn and dusk, blue at night. More work for the graphics card."),
-            ("off", "The plain daylight."),
+            ("off", "The light without the golden look. It has its dusk and night too."),
         ],
     ),
     (
         row: Game("gfx_city_stone"),
-        about: "Weathers the stone of the city in Home, so that it does not look like one tile repeated: blocks differ in tone, with broad patches and damp hollows.",
+        about: "Weathers the stone of the city in Home, so that it does not look like one tile repeated: blocks differ in tone, with broad patches. With Golden light in Home, hollows also look damp.",
         choices: [
             ("off", "Plain stone, without weathering."),
             ("medium", "Lighter weathering."),
@@ -101,13 +101,13 @@
         about: "Which sites the science news in Home comes from. No effect while Science news from the web is Off.",
         choices: [
             ("world", "Research and news sites such as phys.org, arXiv and NASA."),
-            ("europe", "arXiv and European sources, such as ESO, the European Space Agency's telescopes and EU research sites."),
+            ("europe", "arXiv and European sources, such as ESO, the European Space Agency's Webb and Hubble news and EU research sites."),
             ("both", "The World and the Europe sites together."),
         ],
     ),
     (
         row: Game("news_from_web"),
-        about: "Lets Home go online for public science news, asking each site at most once a day. The game sends nothing about you or your play, though a site sees your internet address.",
+        about: "Lets Home go online for public science news, reading each news feed at most once a day. The game sends nothing about you or your play, though a site sees your internet address.",
         choices: [
             ("on", "News is fetched and shown."),
             ("off", "No news is fetched or shown."),
@@ -115,10 +115,10 @@
     ),
     (
         row: Game("clouds"),
-        about: "Extra clouds and mist below, around and over the city in Home. With them the days are brighter.",
+        about: "Extra clouds and mist below, around and over the city in Home.",
         choices: [
             ("off", "No extra clouds: the sky is as usual."),
-            ("low", "Rougher clouds, less work for the graphics card. While Workshop steam is High they are as sharp as at High."),
+            ("low", "Rougher clouds, less work for the graphics card."),
             ("high", "Finer clouds, more work for the graphics card."),
         ],
     ),
@@ -128,15 +128,15 @@
         choices: [
             ("off", "Only the city's usual trees."),
             ("low", "Simpler plants that stand still and drop out of sight sooner."),
-            ("high", "Detailed plants that sway in the wind."),
-            ("ultra", "Like High, with finer leaves and flowers close up and light through the leaves. It needs more graphics memory."),
+            ("high", "Detailed plants that sway in the wind, unless Reduce motion is on."),
+            ("ultra", "Like High. If the garden files have close-up plants, also finer leaves and flowers up close and light through the leaves, for more graphics memory."),
         ],
     ),
     (
         row: Game("steam"),
-        about: "Tall steam over the vats of the two workshops in Home.",
+        about: "Tall steam rising from the two workshops in Home.",
         choices: [
-            ("off", "Only small, flat wisps."),
+            ("off", "No tall steam."),
             ("low", "Rougher steam, for less work."),
             ("high", "Finer steam."),
         ],
@@ -145,8 +145,8 @@
         row: Game("gfx_sun_shadows"),
         about: "In Home, buildings, trees and lamps cast shadows in the sun. No effect while Golden light in Home is on: that light has its own shadows.",
         choices: [
-            ("on", "Shadows, with a softer light in the shade."),
-            ("off", "Even light without shadows."),
+            ("on", "Shadows, with more light in the shade."),
+            ("off", "No shadows from the sun."),
         ],
     ),
 
@@ -157,7 +157,7 @@
     ),
     (
         row: Action("stop"),
-        about: "In battle, the selected squads drop their orders and stay where they are. In Home, each selected Bench stops its work.",
+        about: "In battle, the selected squads drop their orders, stay where they are and still fight what comes into range. In Home, each selected Bench stops its work.",
     ),
     (
         row: Action("attack_move"),
@@ -165,11 +165,11 @@
     ),
     (
         row: Action("hold"),
-        about: "In battle, the selected squads stay where they are and fight what comes into range. For now it does the same as Stop.",
+        about: "In battle, the selected squads stay where they are and fight what comes into range. Same as Stop.",
     ),
     (
         row: Action("follow"),
-        about: "In battle, moves the view to a selected squad and follows it. Press again or move the view to let go.",
+        about: "In battle, moves the view to a selected squad and follows it. Press again, move to another part of the map or change the selection to let go.",
     ),
     (
         row: Action("group_modifier"),
@@ -213,19 +213,19 @@
     ),
     (
         row: Action("home_alerts"),
-        about: "In Home, flies the view to the next alert. The alert stays in the list.",
+        about: "In Home, jumps the view to the place of the next alert, if it has one. The alert stays in the list.",
     ),
     (
         row: Action("home_pause"),
-        about: "In Home, pauses the clock, or starts it again at the speed it had.",
+        about: "In Home, pauses the clock, or takes the pause off at the speed it had. Some cards hold the clock until you answer them.",
     ),
     (
         row: Action("home_slower"),
-        about: "In Home, runs the clock at 1x.",
+        about: "In Home, sets the clock to 1x and ends a pause.",
     ),
     (
         row: Action("home_faster"),
-        about: "In Home, runs the clock at 3x. This speed unlocks on day 16.",
+        about: "In Home, sets the clock to 3x and ends a pause. This speed unlocks on day 16.",
     ),
     (
         row: Action("watch_stair"),

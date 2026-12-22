@@ -3,6 +3,10 @@
 //! modules know nothing of them; the tests here fail for a setting that has no text.
 //!
 //! `gt_settings` draws the box and checks each description; this module only reads the file.
+//!
+//! The start-up report looks at the rows there are at the first `Update`, and the tests at those
+//! of an app they have just built. Neither sees a row or choice registered later without a
+//! text.
 
 use std::{
     error::Error,
