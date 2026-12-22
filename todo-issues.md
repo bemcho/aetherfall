@@ -714,27 +714,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
-  `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
-  `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
-  (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
-  `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
-  with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
-  pin with the installed city before planting (it is checked for form only); check that each
-  replacement GLB still shows the covers the plan's `keep_covers` names.
-- **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
-  exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
-  Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
-  while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
-- **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
-  documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
-  weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
-  The study's `planting` replacement takes out the Citron, Wisteria and Ivory flower covers; the
-  plan keeps a replaced module's covers listed in `flowering.json`, so the replacement GLB must
-  not carry them twice, or 3d_assets must cut the covers out of the replacement instead.
-- **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
-  walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
-  shadows). Only then flip the Gardens default from Off.
+- **GPU budget:** High at or under 1.5 ms over Off at the opening (the walk holds it, only when
+  it has the GPU to itself); Low at or under 0.8 ms, which no walk checks. 1280x720. Split the
+  cost per pass with GPU-02. Only then flip the Gardens default from Off.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -742,9 +724,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **The prepass dither runs for every plant** (review 2, N3): every range has a faded end, so
   Bevy sets the dither bit at any distance. Measure the prepass in the budget walk, and correct
   the "crossfading" wording in `wind.rs`.
-- **Two gaps in `tools/check_garden_layout.py`** (review 2, N1 and N2): it accepts a lone surrogate
-  escape such as `"\ud800"`, which the game's reader refuses, and a misspelt subtraction module even
-  when the city's placement is beside the release. The game refuses both safely.
 - **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
   resident and dog positions and headings once the walker hold lifts.
 - **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
@@ -755,23 +734,31 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   classes also moves them to 59 to 84 px and 2.8 to 4 px, so High draws more detail triangles
   than the study's `budget.json` estimates. Fix: derive the ranges from the viewport height, or
   state the 720 px rule in the budget (measure first).
-- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness, and
+- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness,
   `gardens/tests.rs` copies `open_the_game_tab`, `screen_texts_around`, `collect_texts` and
-  `has_text` from `weather.rs`. Fix: one shared test module for each.
+  `has_text` from `weather.rs`, and `gardens/swap_tests.rs` `logged_by` repeats the one in
+  `home/driver.rs`. Fix: one shared test module for each.
 - **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
   and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
   over frames if it shows.
+- **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
+  not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
+  Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
+  `flow_problem` does for the city's water. A minimised window may also count quiet time while
+  drawing nothing (untested).
+- **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5) on the first integration walk, then queue it.
+  Its still pictures wait with the walker's `settle:` step, which times out if anything in them
+  still moves under Reduce Motion.
+- **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
+  `subtractions.detail` at every quality.
+- **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
+  `home/art/stone.rs` caches one `StoneMaterial` per plain source and drops it only on the next
+  change of the stone's look, so the replacement modules' textures stay loaded until then. Fix in
+  `stone.rs`: drop a cached material when its source asset goes.
+- **`digest_tests` in `city.rs` repeats `streaming_app`** (22/12/2026): move the test into
+  `city/tests.rs`.
 - **Owner:** Agent 2.
-
-## A gardens test comment says High clouds run the weather clock
-
-- **Found** 22/12/2026 in FX-07. The weather clock now runs whenever Home runs, with or without
-  clouds.
-- **Where:** `crates/aetherfall/src/home/art/gardens/tests.rs`, the doc comment of
-  `gardens_under_a_running_clock`. The tests still hold; the High clouds in that helper are no
-  longer needed.
-- **Suggested fix:** correct the comment, and drop the clouds from the helper if nothing else needs
-  them.
 
 ## Thin things behind the workshop steam still show through while Clouds are on
 
@@ -910,3 +897,104 @@ meets none of these cases.
 - **Where:** `register_scale_row` in `crates/aetherfall/src/present.rs`.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
+
+## Live Home has no TAA
+
+- **What and how it shows:** The Antialiasing row counts in the Rock City view only (F3 and
+  `--rock-city`). The view a launch opens, live Home, keeps 4x MSAA, so shading and texture
+  detail can still crawl there under a moving camera. TAA was scoped to Rock City (`gfx-04-taa`);
+  Bevy's TAA needs MSAA off, and live Home's `Hdr` and depth prepass still belong to `sky.rs` and
+  `weather.rs`.
+- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`, the module note of
+  `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Needed:** Round 2 of GFX slice 2 (live Home states its needs to `graphics.rs`), then a live
+  Home TAA plan: MSAA off, depth and motion prepasses, jitter and mip bias. It replaces the 4x
+  MSAA look of the player's own view, so the owner decides it. The motion gaps below apply.
+
+## TAA softens swaying plants
+
+- **What and how it shows:** The gardens' motion vector leaves the sway out, so TAA averages
+  moving leaves with where they were: swaying plants should look softer under TAA than under SMAA,
+  with a standing camera too. Read from the code, not seen.
+- **Where:** `assets/shaders/garden_motion.wesl`, the `previous_world_position` block (about line
+  138); the wind's clock in `crates/aetherfall/src/home/art/gardens/wind.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge `garden-wind` and its video in `tools/walk_taa.sh` first. If it shows,
+  bind the last frame's wind time too and sway the previous position with it.
+
+## TAA can trail the sky's islands and waterfalls
+
+- **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
+  endlessly far. That is exact for the storm painting, which depends on the view direction only,
+  but not for islands, waterfalls and cloud sheets, which shift by parallax when the camera moves:
+  their edges can trail or soften then. Read from the code, not seen.
+- **Where:** `SkyMaterial::enable_prepass` and `Parallax` in
+  `crates/aetherfall/src/home/art/sky.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge the walk's videos at the sides of the picture. If it shows, give the
+  opaque island cards a prepass; blended falls and sheets cannot write motion that way.
+
+## TAA lags behind steam, weather clouds and canal ripples
+
+- **What and how it shows:** Steam and weather clouds are composited into the picture before TAA
+  and take the motion of whatever lies behind them; canal ripples move in the shader, and their
+  motion vector is the camera's only. With a standing camera TAA gives a new frame as little as
+  1.5% weight, held only by the clip to the neighbouring pixels, so soft billows and fine ripples
+  should look calmer and a little late. Read from the code, not seen.
+- **Where:** the pass order in `crates/aetherfall/src/home/art/weather.rs` (after `MainPass`,
+  before `EarlyPostProcess`), `assets/shaders/city_flow.wesl`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge the `steam` and `water-near` pictures and videos. No cheap fix: drawing
+  the weather after TAA would leave it on the jittered depth with no TAA to steady it.
+
+## TAA's mip bias does not follow the render scale
+
+- **What and how it shows:** TAA sets a mip bias of -1. Above 1x textures are already chosen per
+  picture pixel, so at 1.5x they are about 1.6 levels sharper than at 1x with SMAA, and at 2x two
+  levels. Fine texture may shimmer or look grainy.
+- **Where:** `MipBias::default` in `apply_the_difference`, `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Compare `taa-1x` and `taa-15x` of `tools/walk_taa.sh`. If it shows, set the
+  bias to -1 plus the base-2 logarithm of the render scale.
+
+## Switching the antialiasing in Rock City may blank the city for a moment
+
+- **What and how it shows:** Every mesh needs another pipeline when TAA goes on or off. Bevy makes
+  them in the background and skips a mesh until its own is ready, so on a cold shader cache the
+  city may be missing behind the Settings dialog for a moment. The gardens wait for their own
+  pipelines (`gardens/warming.rs`); the city, its stone and its water do not. Read from the code,
+  not seen. F3 itself changes the pipelines in the same way.
+- **Where:** `apply_the_difference` in `crates/aetherfall/src/graphics.rs`; `show_the_root` in
+  `crates/aetherfall/src/home/art/city.rs`.
+- **Found:** 22/12/2026, review of `gfx-04-taa-r6`.
+- **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
+  shows, keep a cover up until the pipelines are quiet, as at the first picture.
+
+## Two walks copy the card figures
+
+- **What and how it shows:** `record_card`, `stop_card_log` and the `card_samples` and card-figure
+  code stand in both walks, so a fix to one can miss the other.
+- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
+- **Suggested fix:** Move them into one sourced shell file and one Python module under `tools/`.
+
+## What the TAA walk and tests do not prove
+
+- **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
+  computed from the camera's rules, not checked against pictures. It draws far fewer frames a
+  second than the owner's screen, so trails and history weights differ. It does not switch TAA on
+  from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
+  Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
+- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
+  Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
+
+## `look.rs` still says the look brings SMAA
+
+- **What and how it shows:** The module note names SMAA as the look's edge smoothing; it is SMAA
+  or TAA now.
+- **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
+- **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
+- **Fix:** "SMAA or TAA (graphics.rs)".

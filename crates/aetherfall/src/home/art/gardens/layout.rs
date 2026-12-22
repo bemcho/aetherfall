@@ -1,4 +1,4 @@
-//! The gardens release (`<city dir>/gardens/`), read and checked before a single plant spawns.
+//! The gardens release (`<city dir>/../gardens/`), read and checked before a single plant spawns.
 //!
 //! The schema is the `SCHEMA` section of `tools/check_garden_layout.py`, which 3d_assets runs on a
 //! release before shipping it. That tool is stricter on purpose: it also refuses what this reader
@@ -8,7 +8,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
     fmt, fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -17,14 +16,11 @@ use std::{
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use super::subtractions::{FloweringCover, Subtraction};
-use crate::home::art::city::INSTALLED;
+use super::subtractions::{FloweringCover, PlanError, Subtraction};
+use crate::home::art::city::{
+    CityProblem, folder_of_this_launch, gardens_folder, installed_register_digest,
+};
 
-/// The variable that names the city folder when it is not in the player's data folder.
-// TODO(stage 3): share `city::files::FOLDER_VARIABLE` instead of repeating its name here.
-const CITY_FOLDER_VARIABLE: &str = "AETHERFALL_CITY_DIR";
-/// The gardens' folder in the city folder.
-pub(super) const GARDENS_FOLDER: &str = "gardens";
 const SUMS: &str = "SHA256SUMS";
 const LAYOUT: &str = "garden-layout.json";
 const SUBTRACTIONS: &str = "subtractions.json";
@@ -117,21 +113,7 @@ struct FloweringFile {
 pub(super) struct GardenRelease {
     pub(super) species: BTreeMap<String, PerTier<SpeciesBounds>>,
     pub(super) plants: Vec<Plant>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the subtraction plan reads it; stage 3 calls it from city.rs"
-        )
-    )]
     pub(super) subtractions: PerTier<Vec<Subtraction>>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the subtraction plan reads it; stage 3 calls it from city.rs"
-        )
-    )]
     pub(super) flowering: Vec<FloweringCover>,
 }
 
@@ -141,6 +123,8 @@ pub(super) enum Refusal {
     Missing,
     Pin,
     Invalid,
+    /// The release was fitted to another city than the installed one.
+    OtherCity,
 }
 
 impl fmt::Display for Refusal {
@@ -149,6 +133,7 @@ impl fmt::Display for Refusal {
             Self::Missing => "missing",
             Self::Pin => "pin",
             Self::Invalid => "invalid",
+            Self::OtherCity => "other-city",
         })
     }
 }
@@ -156,8 +141,8 @@ impl fmt::Display for Refusal {
 /// Why the gardens cannot be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum GardenError {
-    NoDataFolder,
-    RelativeCityFolder(PathBuf),
+    /// The launch names no city folder to look beside.
+    CityFolder(CityProblem),
     MissingFolder(PathBuf),
     MissingFile(String),
     Unreadable {
@@ -172,16 +157,39 @@ pub(super) enum GardenError {
         file: String,
         reason: String,
     },
+    /// The digests of the register the release was fitted to and of the installed one.
+    OtherCity {
+        fitted: String,
+        installed: &'static str,
+    },
+    /// The loaded city is not the one the subtractions were fitted to.
+    Plan(PlanError),
+    /// Files that pass the pins and then do not load: the first by name, and how many.
+    DoesNotLoad {
+        first: String,
+        count: usize,
+    },
+    /// A replacement arrived without a flowering cover it must keep.
+    LostCover {
+        module: String,
+        cover: String,
+    },
 }
 
 impl GardenError {
     pub(super) fn refusal(&self) -> Refusal {
         match self {
-            Self::NoDataFolder | Self::MissingFolder(_) | Self::MissingFile(_) => Refusal::Missing,
+            Self::CityFolder(CityProblem::NoDataFolder)
+            | Self::MissingFolder(_)
+            | Self::MissingFile(_) => Refusal::Missing,
             Self::PinMismatch { .. } => Refusal::Pin,
-            Self::RelativeCityFolder(_) | Self::Unreadable { .. } | Self::Invalid { .. } => {
-                Refusal::Invalid
-            }
+            Self::OtherCity { .. } => Refusal::OtherCity,
+            Self::CityFolder(_)
+            | Self::Unreadable { .. }
+            | Self::Invalid { .. }
+            | Self::Plan(_)
+            | Self::DoesNotLoad { .. }
+            | Self::LostCover { .. } => Refusal::Invalid,
         }
     }
 
@@ -196,12 +204,7 @@ impl GardenError {
 impl fmt::Display for GardenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoDataFolder => formatter.write_str("the game has no data folder to look in"),
-            Self::RelativeCityFolder(path) => write!(
-                formatter,
-                "{CITY_FOLDER_VARIABLE} must be an absolute path, not {}",
-                path.display()
-            ),
+            Self::CityFolder(problem) => problem.fmt(formatter),
             Self::MissingFolder(path) => {
                 write!(
                     formatter,
@@ -222,38 +225,27 @@ impl fmt::Display for GardenError {
             Self::Invalid { file, reason } => {
                 write!(formatter, "the gardens file {file} is not valid: {reason}")
             }
+            Self::OtherCity { fitted, installed } => write!(
+                formatter,
+                "the gardens fit the city with register {fitted}, not the installed {installed}"
+            ),
+            Self::Plan(error) => error.fmt(formatter),
+            Self::DoesNotLoad { first, count } => {
+                write!(formatter, "{first} does not load (files lost: {count})")
+            }
+            Self::LostCover { module, cover } => write!(
+                formatter,
+                "the replacement of {module} does not show its cover {cover:?}"
+            ),
         }
     }
 }
 
-/// Where the game looks for the gardens: `gardens` in the city folder, which is the folder
-/// `AETHERFALL_CITY_DIR` names or else the installed release's city folder in the player's data
-/// folder.
-pub(super) fn gardens_folder(
-    variable: Option<OsString>,
-    data_folder: Option<PathBuf>,
-) -> Result<PathBuf, GardenError> {
-    let city = match variable {
-        Some(value) => {
-            let path = PathBuf::from(value);
-            if !path.is_absolute() {
-                return Err(GardenError::RelativeCityFolder(path));
-            }
-            path
-        }
-        None => data_folder
-            .map(|folder| folder.join(INSTALLED.folder_in_data))
-            .ok_or(GardenError::NoDataFolder)?,
-    };
-    Ok(city.join(GARDENS_FOLDER))
-}
-
-/// The gardens folder of this launch's environment.
+/// The gardens folder of this launch's environment: beside its city folder.
 pub(super) fn discover_gardens_folder() -> Result<PathBuf, GardenError> {
-    gardens_folder(
-        std::env::var_os(CITY_FOLDER_VARIABLE),
-        gt_settings::data_folder(crate::GAME_ID).ok(),
-    )
+    folder_of_this_launch()
+        .map(|city| gardens_folder(&city))
+        .map_err(GardenError::CityFolder)
 }
 
 /// The species mesh of `tier`, relative to the gardens folder.
@@ -382,9 +374,7 @@ fn check_layout(layout: &LayoutFile, sums: &BTreeMap<String, String>) -> Result<
     if layout.format != FORMAT {
         return refuse(format!("format {} is not {FORMAT}", layout.format));
     }
-    if !is_sha256(&layout.city) {
-        return refuse("city is not a lowercase SHA-256".to_owned());
-    }
+    check_city(&layout.city)?;
     if layout.tiers != Tier::ALL {
         return refuse(format!(
             "tiers are {:?}, not detail and distance",
@@ -399,6 +389,23 @@ fn check_layout(layout: &LayoutFile, sums: &BTreeMap<String, String>) -> Result<
         }
     }
     Ok(())
+}
+
+/// The release must have been fitted to the installed city.
+fn check_city(fitted: &str) -> Result<(), GardenError> {
+    if !is_sha256(fitted) {
+        Err(GardenError::invalid(
+            LAYOUT,
+            "city is not a lowercase SHA-256",
+        ))
+    } else if fitted != installed_register_digest() {
+        Err(GardenError::OtherCity {
+            fitted: fitted.to_owned(),
+            installed: installed_register_digest(),
+        })
+    } else {
+        Ok(())
+    }
 }
 
 fn check_species(
@@ -546,6 +553,8 @@ pub(super) mod fixtures {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
+    use crate::home::art::city::installed_register_digest;
+
     /// The fixture's species, each with both tiers.
     pub(in crate::home) const SPECIES: [&str; 2] = ["cypress", "dandelion"];
     /// The fixture's plants: (id, species, east, south, height, radius). Cells of 64 m: the first
@@ -576,7 +585,7 @@ pub(super) mod fixtures {
         let counts = json!({"cypress": 2, "dandelion": 2});
         json!({
             "format": 1,
-            "city": "a".repeat(64),
+            "city": installed_register_digest(),
             "tiers": ["detail", "distance"],
             "species": {"cypress": {"detail": bounds, "distance": bounds},
                         "dandelion": {"detail": bounds, "distance": bounds}},
@@ -685,7 +694,10 @@ mod tests {
     use serde_json::Value;
 
     use super::{fixtures::*, *};
-    use crate::tests::Scratch;
+    use crate::{
+        home::art::city::{GARDENS_FOLDER, INSTALLED},
+        tests::Scratch,
+    };
 
     fn release_in(name: &str) -> (Scratch, PathBuf) {
         let scratch = Scratch::new(name);
@@ -706,20 +718,40 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_is_gardens_in_the_city_folder() {
+    fn the_gardens_stand_beside_the_city_folder() {
         assert_eq!(
-            gardens_folder(Some("/srv/city".into()), None),
-            Ok(PathBuf::from("/srv/city/gardens"))
+            gardens_folder(Path::new("/srv/release/city")),
+            PathBuf::from("/srv/release/gardens")
         );
-        let data = PathBuf::from("/data/aetherfall");
+        let data = Path::new("/data/aetherfall");
         assert_eq!(
-            gardens_folder(None, Some(data.clone())),
-            Ok(data.join(INSTALLED.folder_in_data).join(GARDENS_FOLDER)),
-            "the folder the city loads from, or the hashed files are not the loaded ones"
+            gardens_folder(&data.join(INSTALLED.folder_in_data)),
+            data.join("release-2c4e6706-r6-look02-ktx2/gardens")
         );
-        assert_eq!(gardens_folder(None, None), Err(GardenError::NoDataFolder));
-        let relative = gardens_folder(Some("city".into()), None).expect_err("relative");
+    }
+
+    #[test]
+    fn a_launch_that_names_no_city_folder_is_refused_with_the_citys_words() {
+        let error = GardenError::CityFolder(CityProblem::NoDataFolder);
+        assert_eq!(error.refusal(), Refusal::Missing);
+        assert_eq!(error.to_string(), CityProblem::NoDataFolder.to_string());
+        let relative = GardenError::CityFolder(CityProblem::RelativeFolder("city".into()));
         assert_eq!(relative.refusal(), Refusal::Invalid);
+    }
+
+    #[test]
+    fn a_release_fitted_to_another_city_is_refused() {
+        let (_scratch, folder) = release_in("gardens-layout-other-city");
+        edit_layout(&folder, |layout| layout["city"] = "a".repeat(64).into());
+        let error = refusal(&folder);
+        assert_eq!(
+            error,
+            GardenError::OtherCity {
+                fitted: "a".repeat(64),
+                installed: installed_register_digest(),
+            }
+        );
+        assert_eq!(error.refusal(), Refusal::OtherCity);
     }
 
     #[test]

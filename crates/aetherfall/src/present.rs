@@ -182,7 +182,8 @@ fn ask_the_device(device: Res<RenderDevice>, mut largest: ResMut<LargestTexture>
     largest.0 = device.limits().max_texture_dimension_2d;
 }
 
-fn register_scale_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+/// Public to the crate only so that the antialiasing row can be ordered after this one.
+pub(crate) fn register_scale_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
     rows.register_graphics_row(scale_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
@@ -452,6 +453,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        graphics::add_antialiasing_row,
         tests::{Scratch, base_app},
         ui_feedback::fixtures::ui_tap,
         ui_theme::add_ui_theme,
@@ -897,5 +899,38 @@ mod tests {
         assert_eq!(pixels_of(&app, scene), UVec2::new(2560, 1440));
         let saved = std::fs::read_to_string(scratch.0.join("settings.txt")).unwrap();
         assert!(saved.lines().any(|line| line == "game.gfx_scale = 2"));
+    }
+
+    /// The antialiasing row is registered by `graphics`; its place on the tab is set against this
+    /// module's row, so it is proven here.
+    #[test]
+    fn the_antialiasing_row_is_under_render_scale_and_apply_stores_taa() {
+        let scratch = Scratch::new("present-antialiasing-row");
+        let mut app = present_app(&scratch, "", 1.0);
+        add_antialiasing_row(&mut app);
+        add_ui_theme(&mut app);
+        app.insert_resource(HomeText::builtin().expect("the home text"));
+        app.update();
+        open_graphics_tab(&mut app);
+        assert!(shows(&mut app, "Antialiasing (Rock City view)"));
+        assert!(shows(&mut app, "SMAA"), "the default is shown");
+
+        // Past Render scale, one step to TAA, down to Apply.
+        for key in [
+            KeyCode::ArrowDown,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowDown,
+            KeyCode::Enter,
+        ] {
+            ui_tap(&mut app, key);
+        }
+
+        let saved = std::fs::read_to_string(scratch.0.join("settings.txt")).unwrap();
+        assert!(saved.lines().any(|line| line == "game.gfx_aa = taa"));
+        assert!(
+            !saved.lines().any(|line| line.starts_with("game.gfx_scale")),
+            "Render scale stays as it was"
+        );
     }
 }

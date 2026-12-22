@@ -61,12 +61,12 @@ pub(super) struct CityPart {
     pub(super) translation: Vec3,
     pub(super) bounds: Bounds,
     pub(super) bytes: u64,
-    sha256: String,
+    pub(super) sha256: String,
 }
 
 /// Why Rock City cannot be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CityProblem {
+pub(in crate::home::art) enum CityProblem {
     Layout {
         missing: bool,
         detail: String,

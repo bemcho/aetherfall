@@ -1,7 +1,9 @@
-//! What a 3D camera carries of the graphics components, decided from its view and from what the
-//! Home modules need of it. No Bevy world: [`plan`] is a table.
+//! What a 3D camera carries of the graphics components, decided from its view, the antialiasing
+//! choice and what the Home modules need of it. No Bevy world: [`plan`] is a table.
 
 use bevy::render::view::Msaa;
+
+use super::antialiasing::Antialiasing;
 
 /// The picture a camera draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,16 +31,20 @@ pub(super) struct CameraPlan {
     pub(super) hdr: bool,
     pub(super) depth_prepass: bool,
     pub(super) normal_prepass: bool,
+    pub(super) motion_prepass: bool,
     pub(super) bloom: bool,
     pub(super) ssao: bool,
     pub(super) smaa: bool,
+    /// Temporal antialiasing, with the jitter and the texture mip bias it needs.
+    pub(super) taa: bool,
 }
 
-pub(super) fn plan(view: View, needs: Needs) -> CameraPlan {
+/// The antialiasing choice counts in Rock City only.
+pub(super) fn plan(view: View, antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
     match view {
         View::Battle => CameraPlan::default(),
         View::LiveHome => live_home(needs),
-        View::RockCity => rock_city(),
+        View::RockCity => rock_city(antialiasing),
     }
 }
 
@@ -52,16 +58,25 @@ fn live_home(needs: Needs) -> CameraPlan {
 }
 
 /// The look's whole frame, which already holds what the sky and the weather pass need. SSAO does
-/// not work with MSAA, so SMAA draws the edges.
-fn rock_city() -> CameraPlan {
-    CameraPlan {
+/// not work with MSAA, so SMAA or TAA draws the edges.
+fn rock_city(antialiasing: Antialiasing) -> CameraPlan {
+    let look = CameraPlan {
         msaa: Msaa::Off,
         hdr: true,
         depth_prepass: true,
         normal_prepass: true,
         bloom: true,
         ssao: true,
-        smaa: true,
+        ..CameraPlan::default()
+    };
+    match antialiasing {
+        Antialiasing::Smaa => CameraPlan { smaa: true, ..look },
+        // TAA finds each pixel's place in the last frame from its motion vector.
+        Antialiasing::Taa => CameraPlan {
+            motion_prepass: true,
+            taa: true,
+            ..look
+        },
     }
 }
 
@@ -87,47 +102,76 @@ mod tests {
     };
 
     #[test]
-    fn every_view_with_every_combination_of_needs_gets_its_row() {
+    fn every_view_and_antialiasing_with_every_combination_of_needs_gets_its_row() {
         let plain = CameraPlan {
             msaa: Msaa::Sample4,
             hdr: false,
             depth_prepass: false,
             normal_prepass: false,
+            motion_prepass: false,
             bloom: false,
             ssao: false,
             smaa: false,
+            taa: false,
         };
         let depth = CameraPlan {
             depth_prepass: true,
             ..plain
         };
         let hdr_and_depth = CameraPlan { hdr: true, ..depth };
-        let city = CameraPlan {
+        let city_with_smaa = CameraPlan {
             msaa: Msaa::Off,
             hdr: true,
             depth_prepass: true,
             normal_prepass: true,
+            motion_prepass: false,
             bloom: true,
             ssao: true,
             smaa: true,
+            taa: false,
+        };
+        let city_with_taa = CameraPlan {
+            motion_prepass: true,
+            smaa: false,
+            taa: true,
+            ..city_with_smaa
         };
         let table = [
-            (View::Battle, NOTHING, plain),
-            (View::Battle, SKY, plain),
-            (View::Battle, WEATHER, plain),
-            (View::Battle, SKY_AND_WEATHER, plain),
-            (View::LiveHome, NOTHING, plain),
-            (View::LiveHome, SKY, depth),
-            (View::LiveHome, WEATHER, hdr_and_depth),
-            (View::LiveHome, SKY_AND_WEATHER, hdr_and_depth),
-            (View::RockCity, NOTHING, city),
-            (View::RockCity, SKY, city),
-            (View::RockCity, WEATHER, city),
-            (View::RockCity, SKY_AND_WEATHER, city),
+            (View::Battle, NOTHING, plain, plain),
+            (View::Battle, SKY, plain, plain),
+            (View::Battle, WEATHER, plain, plain),
+            (View::Battle, SKY_AND_WEATHER, plain, plain),
+            (View::LiveHome, NOTHING, plain, plain),
+            (View::LiveHome, SKY, depth, depth),
+            (View::LiveHome, WEATHER, hdr_and_depth, hdr_and_depth),
+            (
+                View::LiveHome,
+                SKY_AND_WEATHER,
+                hdr_and_depth,
+                hdr_and_depth,
+            ),
+            (View::RockCity, NOTHING, city_with_smaa, city_with_taa),
+            (View::RockCity, SKY, city_with_smaa, city_with_taa),
+            (View::RockCity, WEATHER, city_with_smaa, city_with_taa),
+            (
+                View::RockCity,
+                SKY_AND_WEATHER,
+                city_with_smaa,
+                city_with_taa,
+            ),
         ];
 
-        for (view, needs, expected) in table {
-            assert_eq!(plan(view, needs), expected, "{view:?} with {needs:?}");
+        for (view, needs, under_smaa, under_taa) in table {
+            assert_eq!(
+                plan(view, Antialiasing::Smaa, needs),
+                under_smaa,
+                "{view:?} with SMAA and {needs:?}"
+            );
+            assert_eq!(
+                plan(view, Antialiasing::Taa, needs),
+                under_taa,
+                "{view:?} with TAA and {needs:?}"
+            );
         }
     }
 }
