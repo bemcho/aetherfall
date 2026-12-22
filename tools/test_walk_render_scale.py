@@ -110,24 +110,30 @@ if "-f" in walker:
     rows += [f"{n},{40 + n},0,{gpu}" for n in range(1, 4)]
     card_log = out / "card.csv"
     deadline = time.monotonic() + 30
-    while not (card_log.exists() and card_log.read_text().count("\n") >= 3):
+    while not (card_log.exists() and card_log.read_text().count("\n") >= 4):
         if time.monotonic() > deadline:
             sys.exit("the walk does not record the graphics card")
         time.sleep(0.02)
+    if fault == "walker-dies":
+        sys.exit(3)
     trace.write_text("\n".join(rows) + "\n")
 '''
 
-# One old sample from before the move, then two of the move, and it runs on until it is stopped.
+# Another game while the walker waits for the card, the idle card just before this game starts
+# (43 s before the trace ends), then two samples of the move. It runs on until it is stopped, and
+# holds no pipe of the test, which would otherwise wait for it to end by itself.
 FAKE_NVIDIA_SMI = r'''#!/bin/sh
 echo $$ >> "$FAKE_CARD_PIDS"
 now=$(date -d '1 second ago' '+%Y/%m/%d %H:%M:%S.%3N')
-echo "2020/01/01 08:00:00.000, 210, 800"
+echo "2020/01/01 08:00:00.000, 2900, 11000"
+echo "2020/01/01 08:00:01.000, 210, 800"
 case "${FAKE_CARD:-}" in
-    no-clock) now="2020/01/01 08:00:01.000" ;;
+    no-clock) slow='[N/A]' fast='[N/A]' ;;
+    *) slow=2400 fast=2600 ;;
 esac
-echo "$now, 2400, 5000"
-echo "$now, 2600, 4000"
-exec sleep 60
+echo "$now, $slow, 5000"
+echo "$now, $fast, 4000"
+exec sleep 60 2>/dev/null
 '''
 
 
@@ -196,7 +202,7 @@ class WalkRenderScaleTests(unittest.TestCase):
                           "800 before the game", result.stdout)
 
     def test_no_card_log_outlives_the_walk(self):
-        for fault in (":", "move-1x:no-gpu"):
+        for fault in (":", "move-1x:no-gpu", "move-1x:walker-dies"):
             with self.subTest(fault=fault):
                 self.walk(fault)
                 for pid in (self.tree / "card-pids").read_text().split():

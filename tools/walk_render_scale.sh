@@ -209,11 +209,15 @@ def check_pick(log, text):
         fail(f"{log}: expected only {PICKED!r}, saw {picked}")
 
 
-def move_gpu_times(trace):
+def trace_rows(trace):
     with trace.open(encoding="utf-8", newline="") as rows:
         frames = list(csv.DictReader(rows))
     if not frames:
         fail(f"{trace}: no frames")
+    return frames
+
+
+def move_gpu_times(trace, frames):
     start = float(frames[-1]["elapsed_s"]) - MOVE_SECONDS
     times = [float(row["gpu_ms"]) for row in frames
              if row["gpu_ms"] and float(row["elapsed_s"]) >= start]
@@ -223,27 +227,33 @@ def move_gpu_times(trace):
 
 
 def card_samples(path):
-    """Time, clock in MHz and memory in MiB of each sample. The last line may be cut short."""
+    """Time, clock in MHz and memory in MiB of each sample, without lines that are cut short or
+    hold no numbers."""
     samples = []
     for line in path.read_text().splitlines(keepends=True):
         fields = line.split(",")
-        if len(fields) == 3 and line.endswith("\n"):
+        numbers = all(field.strip().isdigit() for field in fields[1:])
+        if len(fields) == 3 and line.endswith("\n") and numbers:
             taken = datetime.strptime(fields[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
             samples.append((taken, int(fields[1]), int(fields[2])))
     return samples
 
 
-def print_card(name, path, trace):
+def print_card(name, path, trace, game_seconds):
     samples = card_samples(path)
-    # The game writes the trace's last row as it quits.
+    # The game writes the trace's last row as it quits. Before it starts, the walker may wait for
+    # the card while another game runs on it.
     end = trace.stat().st_mtime
+    start = end - game_seconds
     clocks = [clock for taken, clock, _ in samples if end - MOVE_SECONDS <= taken <= end]
     if not clocks:
         fail(f"{path}: no graphics clock in the last {MOVE_SECONDS} s of the trace")
     print(f"render-scale: {name}: graphics clock {min(clocks)} to {max(clocks)} MHz, "
           f"median {median(clocks):.0f}, over {len(clocks)} samples of the move")
-    print(f"render-scale: {name}: memory of the whole card at most "
-          f"{max(memory for _, _, memory in samples)} MiB, {samples[0][2]} before the game")
+    before = [memory for taken, _, memory in samples if taken < start]
+    during = [memory for taken, _, memory in samples if start <= taken <= end]
+    print(f"render-scale: {name}: memory of the whole card at most {max(during)} MiB, "
+          f"{before[-1] if before else 'unknown'} before the game")
 
 
 def check_move(directory, tag, after):
@@ -253,11 +263,12 @@ def check_move(directory, tag, after):
         fail(f"empty video at {video}")
     trace = directory / "frames.csv"
     fresh(trace, after)
-    times = move_gpu_times(trace)
+    frames = trace_rows(trace)
+    times = move_gpu_times(trace, frames)
     name = tag.split(".")[0]
     print(f"render-scale: {name}: median gpu_ms {median(times):.2f} "
           f"over {len(times)} frames of the move")
-    print_card(name, directory / "card.csv", trace)
+    print_card(name, directory / "card.csv", trace, float(frames[-1]["elapsed_s"]))
 
 
 directory, tag, kind, size, steps, scale_line = sys.argv[1:]
