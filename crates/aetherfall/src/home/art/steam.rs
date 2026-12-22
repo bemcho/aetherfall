@@ -218,7 +218,7 @@ impl fmt::Display for UnknownSteam {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "the Steam value {:?} is not off, low or high",
+            "the Workshop steam value {:?} is not off, low or high",
             self.0
         )
     }

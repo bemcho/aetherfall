@@ -6,11 +6,14 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+
+import home_city_projection
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
@@ -39,9 +42,10 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
 # then writes the game log, one picture per shot and a frame trace when asked. A picture is grey,
 # lighter or darker under each light of F4. With Steam Off the vent cards are a bright block below
-# every judged box; steam High takes them away and paints a column over the boxes. Unless Reduce
-# Motion holds them, both are drawn differently in every second picture. A frame trace holds slow
-# frames first and the steady ones in its last 12 s. FAKE_* variables break one part.
+# the judged boxes; steam High takes them away and paints a column over the view's steam box, short
+# of the box east of it. Unless Reduce Motion holds them, both are drawn differently in every second
+# picture. A frame trace holds slow frames first and the steady ones in its last 12 s. FAKE_*
+# variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -49,8 +53,8 @@ FAKE_WALKER = textwrap.dedent(
     from pathlib import Path
     from PIL import Image
 
-    CARDS = (560, 200, 790, 460)
-    STEAM = (540, 0, 960, 190)
+    CARDS = (575, 105, 800, 460)
+    STEAM = {"whole": (590, 0, 785, 200), "at222": (590, 0, 840, 250)}
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -97,7 +101,9 @@ FAKE_WALKER = textwrap.dedent(
         elif not os.environ.get("FAKE_HIGH_ONLY_REMOVES_THE_CARDS"):
             moves = os.environ.get("FAKE_HELD_STEAM_MOVES") if held else not os.environ.get("FAKE_STEAM_STILL")
             level = int(os.environ.get("FAKE_STEAM_LEVEL", "150")) + (20 if second and moves else 0)
-            image.paste((level + light,) * 3, STEAM)
+            left, top, right, bottom = STEAM["whole" if shot.startswith("whole") else "at222"]
+            east = int(os.environ.get("FAKE_STEAM_EAST_PX", "0"))
+            image.paste((level + light,) * 3, (left + east, top, right + east, bottom))
         image.save(out / f"{tag}-{shot}.png")
     if "-f" in options:
         steady = float(os.environ.get("FAKE_HIGH_GPU_MS", "2.4")) if high else 2.0
@@ -151,8 +157,13 @@ OPENING = {"distance": 970.0, "pitch": 60.0, "east": 0.0, "south": 200.0}
 PAN_PER_PIXEL = 0.001
 NOTCH = 0.9**2
 TURN_RAD_PER_PIXEL = 0.004
-# The opening focus over the city root, as the installed city puts it.
-FOCUS_UP_M = 19.95
+# The focus stands on the ground under it (camera.rs, TableGround): its height over the city root at
+# the opening and at the vats, as the installed release's heights.bin gives it.
+OPENING_GROUND_M = 19.95
+VAT_GROUND_M = 5.39
+GROUND_ERROR_MAX_M = 0.5
+# The furthest the ground on the pan's way stands from the ground at its end.
+PAN_GROUND_GAP_M = 16.7
 # The bank's wind (east, south) the shader leans the plumes on.
 BANK_WIND = (1.17, -0.43)
 # Each old vent card's reach over its whole loop, from the installed plume modules: east, up and
@@ -180,6 +191,39 @@ def vents():
     return [(found[1], *map(float, found.groups()[1:])) for found in row.finditer(text)]
 
 
+def installed_city(variable):
+    """The folder the walk's game reads (walk_flags.sh)."""
+    script = '. "$1"; printf %s "${!2}"'
+    return Path(bash(script, "bash", str(TOOLS / "walk_flags.sh"), variable).stdout)
+
+
+def installed_layout():
+    """The installed street grid, as home_city_projection reads it, or None where there is none."""
+    heights = installed_city("AETHERFALL_CITY_LAYOUT_DIR") / "heights.bin"
+    if not heights.is_file():
+        return None
+    return home_city_projection.Layout(None, heights, None, heights.read_bytes())
+
+
+INSTALLED_LAYOUT = installed_layout()
+
+
+def street_m(east, south):
+    """The installed street's height over the city root."""
+    height = home_city_projection.street_height_m(INSTALLED_LAYOUT, round(east), round(south))
+    return height - home_city_projection.CITY_ROOT_M
+
+
+def known_ground_m(pose):
+    opening = math.hypot(pose["east"] - OPENING["east"], pose["south"] - OPENING["south"]) < 1
+    return OPENING_GROUND_M if opening else VAT_GROUND_M
+
+
+def ground_m(pose):
+    """The focus height under a pose: the installed city's where there is one."""
+    return street_m(pose["east"], pose["south"]) if INSTALLED_LAYOUT else known_ground_m(pose)
+
+
 def poses(run):
     """The camera at each picture of a run, from its wheel and drag steps."""
     pose = dict(OPENING)
@@ -197,7 +241,7 @@ def poses(run):
             assert dx == 0, "the walk does not turn"
             pose["pitch"] += math.degrees(TURN_RAD_PER_PIXEL * dy)
         elif kind == "shot":
-            taken[value] = dict(pose)
+            taken[value] = dict(pose, up=ground_m(pose))
     return taken
 
 
@@ -206,33 +250,44 @@ def eye(pose):
     pitch = math.radians(pose["pitch"])
     return (
         pose["east"],
-        FOCUS_UP_M + pose["distance"] * math.sin(pitch),
+        pose["up"] + pose["distance"] * math.sin(pitch),
         pose["south"] + pose["distance"] * math.cos(pitch),
     )
 
 
-def project(pose, east, up, south):
-    """The screen point at 1280x720, 45 degrees of view, looking north and `pitch` down."""
+FOCAL_PX = 360 / math.tan(math.radians(45) / 2)
+
+
+def in_view(pose, east, up, south):
+    """Right of, above and in front of the eye, looking north and `pitch` down."""
     pitch = math.radians(pose["pitch"])
     camera_east, camera_up, camera_south = eye(pose)
-    right = east - camera_east
     rise = up - camera_up
     north = camera_south - south
     depth = north * math.cos(pitch) - rise * math.sin(pitch)
     above = north * math.sin(pitch) + rise * math.cos(pitch)
-    focal = 360 / math.tan(math.radians(45) / 2)
-    return 640 + right * focal / depth, 360 - above * focal / depth
+    return east - camera_east, above, depth
 
 
-def judged_boxes():
-    found = re.search(r"^PLUME_REGION = (\{.*\})$", WALK.read_text(), re.MULTILINE)
+def project(pose, east, up, south):
+    """The screen point at 1280x720, 45 degrees of view."""
+    right, above, depth = in_view(pose, east, up, south)
+    return 640 + right * FOCAL_PX / depth, 360 - above * FOCAL_PX / depth
+
+
+JUDGED_VIEWS = ("whole", "at222")
+
+
+def judged_boxes(name="PLUME_REGION"):
+    """One of the walk's box tables, by view."""
+    found = re.search(rf"^{name} = (\{{.*\}})$", WALK.read_text(), re.MULTILINE)
     return ast.literal_eval(found[1])
 
 
 def view_poses():
     """The camera of each judged view, from the High run's steps."""
     taken = poses("high")
-    return {view: taken[f"{view}-a"] for view in ("whole", "at222", "close")}
+    return {view: taken[f"{view}-a"] for view in JUDGED_VIEWS}
 
 
 def card_rect(pose, bounds):
@@ -245,12 +300,50 @@ def overlap(first, second):
     return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
 
 
-def on_axis(pose, vent, share):
-    """The screen point of a plume's axis at a share of its height."""
+def axis_point(vent, share):
+    """East, up and south of a plume's axis at a share of its height."""
     _, east, south, mouth, _, plume = vent
     above = share * plume
     drift = above / shader_value("STEAM_RISE_MS")
-    return project(pose, east + BANK_WIND[0] * drift, mouth + above, south + BANK_WIND[1] * drift)
+    return east + BANK_WIND[0] * drift, mouth + above, south + BANK_WIND[1] * drift
+
+
+def on_axis(pose, vent, share):
+    """The screen point of a plume's axis at a share of its height."""
+    return project(pose, *axis_point(vent, share))
+
+
+def radii_clear(pose, box, east_m=0.0):
+    """How near any plume, its vent moved `east_m`, comes to the box, in its own radius there."""
+    spread = shader_value("STEAM_SPREAD")
+    nearest = math.inf
+    for name, east, *rest in vents():
+        vent = (name, east + east_m, *rest)
+        radius = vent[4]
+        for step in range(101):
+            share = step / 100
+            x, y = on_axis(pose, vent, share)
+            depth = in_view(pose, *axis_point(vent, share))[2]
+            wide = radius * (1 + spread * share) * FOCAL_PX / depth
+            gap = math.hypot(max(box[0] - x, 0, x - box[2]), max(box[1] - y, 0, y - box[3]))
+            nearest = min(nearest, gap / wide)
+    return nearest
+
+
+def vertices(path):
+    """Every vertex of a glb whose nodes stand where their meshes do."""
+    raw = path.read_bytes()
+    length = struct.unpack_from("<I", raw, 12)[0]
+    document, blob = json.loads(raw[20:20 + length]), raw[28 + length:]
+    moved = [node for node in document["nodes"] if {"translation", "rotation", "scale", "matrix"} & set(node)]
+    assert not moved, f"{path}: a node moves its mesh: {moved}"
+    for mesh in document["meshes"]:
+        for primitive in mesh["primitives"]:
+            accessor = document["accessors"][primitive["attributes"]["POSITION"]]
+            view = document["bufferViews"][accessor["bufferView"]]
+            assert accessor["componentType"] == 5126 and view.get("byteStride", 12) == 12, f"{path}: not packed floats"
+            start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+            yield from struct.iter_unpack("<3f", blob[start:start + 12 * accessor["count"]])
 
 
 class Plan(unittest.TestCase):
@@ -327,7 +420,7 @@ class Plan(unittest.TestCase):
     def test_the_pictures_are_at_338_222_and_146_m_tilted_to_40_degrees_over_the_vats(self):
         taken = poses("high")
         for shot, distance in (("whole-a", 338.2), ("whole-b", 338.2), ("at222-a", 221.9), ("close-a", 145.6),
-                               ("sky-off", 145.6)):
+                               ("sky-off", 221.9)):
             with self.subTest(shot=shot):
                 self.assertAlmostEqual(taken[shot]["distance"], distance, places=1)
                 self.assertAlmostEqual(taken[shot]["pitch"], 40.0, delta=0.5)
@@ -350,12 +443,68 @@ class Plan(unittest.TestCase):
         wheel = [int(step.partition(":")[2]) for step in steps_of("gpu-high") if step.startswith("scroll:")]
         self.assertAlmostEqual(OPENING["distance"] * NOTCH ** sum(wheel), 145.6, places=1)
 
-    def test_no_judged_box_touches_an_old_vent_card(self):
-        boxes = judged_boxes()
+    @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city layout")
+    def test_the_installed_streets_are_where_the_boxes_were_worked_out(self):
+        for pose in (OPENING, *poses("high").values()):
+            with self.subTest(east=pose["east"], south=pose["south"]):
+                self.assertAlmostEqual(street_m(pose["east"], pose["south"]), known_ground_m(pose),
+                                       delta=GROUND_ERROR_MAX_M)
+
+    @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city layout")
+    def test_the_ground_on_the_pans_way_is_no_further_off_than_the_settling_allows_for(self):
+        end = poses("high")["whole-a"]
+        for step in range(101):
+            share = step / 100
+            east = OPENING["east"] + share * (end["east"] - OPENING["east"])
+            south = OPENING["south"] + share * (end["south"] - OPENING["south"])
+            with self.subTest(share=share):
+                self.assertLessEqual(abs(street_m(east, south) - end["up"]), PAN_GROUND_GAP_M)
+
+    def test_the_focus_has_settled_on_the_ground_before_the_first_picture(self):
+        camera = (REPO / "crates/aetherfall/src/camera.rs").read_text()
+        rate, reached = (float(re.search(rf"const {name}: f32 = ([0-9.]+);", camera)[1])
+                         for name in ("FOCUS_HEIGHT_RATE", "FOCUS_HEIGHT_REACHED_M"))
+        settles_s = math.log(PAN_GROUND_GAP_M / reached) / rate
+        for run in LOOK_RUNS:
+            with self.subTest(run=run):
+                steps = steps_of(run)
+                after = steps[steps.index(sourced('printf %s "$STEAM_PAN"')) + 1:]
+                first = next(index for index, step in enumerate(after) if step.startswith("shot:"))
+                waited = sum(float(step.split(":")[-1]) for step in after[:first]
+                             if step.startswith(("sleep:", "drag:")))
+                self.assertGreater(waited, settles_s)
+
+    def test_no_box_touches_an_old_vent_card(self):
+        for name in ("PLUME_REGION", "PLACEMENT_REGION", "CONTROL_REGION"):
+            boxes = judged_boxes(name)
+            for view, pose in view_poses().items():
+                for card, bounds in CARD_BOUNDS.items():
+                    with self.subTest(box=name, view=view, card=card):
+                        self.assertFalse(overlap(boxes[view], card_rect(pose, bounds)), card_rect(pose, bounds))
+
+    def test_the_placement_boxes_are_just_clear_of_the_plumes_and_steam_20_m_east_covers_them(self):
+        """The noise can pull an edge to 1.7 radii, but over the billows it leaves these boxes empty."""
+        boxes = judged_boxes("PLACEMENT_REGION")
         for view, pose in view_poses().items():
-            for card, bounds in CARD_BOUNDS.items():
-                with self.subTest(view=view, card=card):
-                    self.assertFalse(overlap(boxes[view], card_rect(pose, bounds)), card_rect(pose, bounds))
+            with self.subTest(view=view):
+                self.assertGreater(radii_clear(pose, boxes[view]), 0.9)
+                self.assertLess(radii_clear(pose, boxes[view], east_m=20.0), 0.5)
+
+    def test_no_plume_reaches_a_control_box(self):
+        boxes = judged_boxes("CONTROL_REGION")
+        for view, pose in view_poses().items():
+            with self.subTest(view=view):
+                self.assertGreater(radii_clear(pose, boxes[view]), shader_value("STEAM_BOUND_SHARE"))
+
+    @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city")
+    def test_no_box_holds_the_moving_water(self):
+        water = list(vertices(installed_city("AETHERFALL_CITY_DIR") / "water/flow.glb"))
+        for view, pose in view_poses().items():
+            seen = [project(pose, *vertex) for vertex in water if in_view(pose, *vertex)[2] > 1]
+            for name in ("PLUME_REGION", "PLACEMENT_REGION", "CONTROL_REGION"):
+                left, top, right, bottom = judged_boxes(name)[view]
+                with self.subTest(box=name, view=view):
+                    self.assertFalse(any(left <= x < right and top <= y < bottom for x, y in seen))
 
     def test_every_judged_box_has_a_plume_over_its_centre(self):
         boxes = judged_boxes()
@@ -496,6 +645,24 @@ class Launches(unittest.TestCase):
                 self.assertEqual(len(notes), 1, notes)
                 self.assertIn("GPU budget NOT MEASURED", notes[0])
                 self.assertIn("pwq focused-verify --run-indices 60", notes[0])
+
+    def test_every_walk_prints_what_each_box_measured_pass_or_fail(self):
+        failed, _ = self.walk(FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")
+        for result in (self.result, failed):
+            for shot in ("whole-a", "at222-a", "sky-off"):
+                with self.subTest(shot=shot, code=result.returncode):
+                    self.assertRegex(result.stdout, rf"{shot}: High against Off: plume box [0-9.]+, "
+                                                    r"control box [0-9.]+, placement box [0-9.]+")
+            for pair in ("whole-a -> whole-b", "at222-a -> at222-b"):
+                with self.subTest(pair=pair, code=result.returncode):
+                    self.assertRegex(result.stdout, rf"{pair}: moved [0-9.]+, Off [0-9.]+")
+
+    def test_steam_drawn_east_of_its_plumes_fails_the_walk(self):
+        result, _ = self.walk(FAKE_STEAM_EAST_PX="90")
+        self.assertNotEqual(result.returncode, 0)
+        for shot in ("whole-a", "at222-a", "sky-off"):
+            self.assertIn(f"high: the steam is in the wrong place in {shot}", result.stderr)
+        self.assertNotIn("does not show", result.stderr)
 
     def test_high_that_only_removes_the_vent_cards_fails_the_walk(self):
         self.assert_fails("high: the steam does not show in whole-a", FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")

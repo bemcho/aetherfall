@@ -658,8 +658,8 @@ impl Wanted {
     /// The rows that ask for the pass, for a warning.
     fn rows_on(&self) -> &'static str {
         match (self.clouds.is_some(), self.steam.is_some()) {
-            (true, true) => "the Clouds and Steam rows are",
-            (false, true) => "the Steam row is",
+            (true, true) => "the Clouds and Workshop steam rows are",
+            (false, true) => "the Workshop steam row is",
             _ => "the Clouds row is",
         }
     }
@@ -767,7 +767,7 @@ fn report_unknown_values(wanted: &Wanted, visit: &mut WeatherVisit) {
         && visit.first_time(VisitLine::UnknownSteam)
     {
         warn!(
-            "Home weather: {unknown}; Steam falls back to {:?}",
+            "Home weather: {unknown}; Workshop steam falls back to {:?}",
             SteamQuality::DEFAULT
         );
     }
@@ -984,12 +984,14 @@ struct ExtractedWeather {
 }
 
 impl ExtractedWeather {
-    /// What the frame asks for, for the log: "Clouds High and Steam Low".
+    /// What the frame asks for, for the log: "Clouds High and Workshop steam Low".
     fn asked(&self) -> String {
         let clouds = self
             .clouds
             .map(|(quality, _)| format!("Clouds {quality:?}"));
-        let steam = self.steam.map(|march| format!("Steam {:?}", march.quality));
+        let steam = self
+            .steam
+            .map(|march| format!("Workshop steam {:?}", march.quality));
         let asked: Vec<String> = clouds.into_iter().chain(steam).collect();
         asked.join(" and ")
     }
@@ -1555,6 +1557,15 @@ struct WeatherFrame<'a> {
     targets: &'a ViewWeatherTargets,
 }
 
+/// The parts a draw binds. While one is missing, as the pipelines are for the frames that compile
+/// them after a new request or a new MSAA setting, the steam is not on screen: its cards show.
+fn parts_or_blocked<Parts>(parts: Option<Parts>, steam_drawn: &DrawnRequest) -> Option<Parts> {
+    if parts.is_none() {
+        steam_drawn.blocked();
+    }
+    parts
+}
+
 /// The march into the low-resolution pair, then the depth-aware upsample into the HDR target.
 /// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
@@ -1570,13 +1581,18 @@ fn draw_home_weather(
     if target.main_texture_format() != HDR_FORMAT {
         return;
     }
-    let (Some(march), Some(upsample), Some(depth), Some(binding), Some(billows)) = (
-        cache.get_render_pipeline(view_pipelines.march),
-        cache.get_render_pipeline(view_pipelines.upsample),
-        prepass.depth_only_view(),
-        uniforms.binding(),
-        weather.billows.and_then(|id| images.get(id)),
-    ) else {
+    let parts = || {
+        Some((
+            cache.get_render_pipeline(view_pipelines.march)?,
+            cache.get_render_pipeline(view_pipelines.upsample)?,
+            prepass.depth_only_view()?,
+            uniforms.binding()?,
+            weather.billows.and_then(|id| images.get(id))?,
+        ))
+    };
+    let Some((march, upsample, depth, binding, billows)) =
+        parts_or_blocked(parts(), &frames.steam_drawn)
+    else {
         return;
     };
     let frame = WeatherFrame {
@@ -3253,6 +3269,101 @@ mod tests {
 
         choose_steam(&mut app, "off");
         assert_eq!(shown(&app), Some(Visibility::Inherited));
+    }
+
+    #[test]
+    fn the_cards_show_while_the_pass_waits_for_its_pipelines() {
+        let scratch = Scratch::new("steam-cards-pipelines");
+        let (mut app, city) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let card = app
+            .world_mut()
+            .spawn((
+                ChildOf(city),
+                Name::new("south-works-vent-1-wisp-00"),
+                Visibility::Inherited,
+            ))
+            .id();
+        app.update();
+        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let drawn = app.world().resource::<SteamScreen>().drawn_request();
+        let shown = |app: &App| app.world().get::<Visibility>(card).copied();
+        drawn.drew(request);
+        app.update();
+        assert_eq!(shown(&app), Some(Visibility::Hidden));
+
+        // The headless app has no render world: take the draw's early return as it would.
+        assert_eq!(parts_or_blocked(None::<()>, &drawn), None);
+        app.update();
+        assert_eq!(shown(&app), Some(Visibility::Inherited));
+
+        assert_eq!(parts_or_blocked(Some(()), &drawn), Some(()));
+        drawn.drew(request);
+        app.update();
+        assert_eq!(shown(&app), Some(Visibility::Hidden));
+    }
+
+    /// How often a camera lost and gained its `Hdr` and its depth prepass.
+    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Handovers {
+        hdr_removed: u32,
+        hdr_added: u32,
+        prepass_removed: u32,
+        prepass_added: u32,
+    }
+
+    fn count_handovers(app: &mut App) {
+        app.init_resource::<Handovers>()
+            .add_observer(|_: On<Remove<Hdr>>, mut seen: ResMut<Handovers>| seen.hdr_removed += 1)
+            .add_observer(|_: On<Add<Hdr>>, mut seen: ResMut<Handovers>| seen.hdr_added += 1)
+            .add_observer(|_: On<Remove<DepthPrepass>>, mut seen: ResMut<Handovers>| {
+                seen.prepass_removed += 1;
+            })
+            .add_observer(|_: On<Add<DepthPrepass>>, mut seen: ResMut<Handovers>| {
+                seen.prepass_added += 1;
+            });
+    }
+
+    /// The one path on which the prepass changes hands too: the steam came on over the look's
+    /// parts, so F3 back takes both away, and the sky's sync and the weather bring them again.
+    #[test]
+    fn steam_first_switched_on_in_rock_city_takes_over_hdr_and_prepass_once_on_f3_back() {
+        let scratch = Scratch::new("steam-rock-city-first");
+        row_settings(&scratch, &[]);
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        show_a_city(&mut app);
+        tap(&mut app, KeyCode::F6);
+        tap(&mut app, KeyCode::F3);
+        app.update();
+        choose_steam(&mut app, "high");
+        let camera = active_perspective_camera(&mut app);
+        assert_eq!(
+            pass_and_holdings(&app, camera),
+            [true, true, false, true, false],
+            "Rock City: the look's Hdr and prepass"
+        );
+        let request = the_weather(&mut app).steam.expect("the steam").request;
+        count_handovers(&mut app);
+
+        key(&mut app, KeyCode::F3, ButtonState::Pressed);
+        app.update();
+        key(&mut app, KeyCode::F3, ButtonState::Released);
+        for frame in 0..5 {
+            let [weather, hdr, _, prepass, _] = pass_and_holdings(&app, camera);
+            assert!(weather && hdr && prepass, "frame {frame} after F3");
+            app.update();
+        }
+
+        assert_eq!(pass_and_holdings(&app, camera), [true; 5]);
+        let once = Handovers {
+            hdr_removed: 1,
+            hdr_added: 1,
+            prepass_removed: 1,
+            prepass_added: 1,
+        };
+        assert_eq!(*app.world().resource::<Handovers>(), once);
+        let kept = the_weather(&mut app).steam.expect("the steam").request;
+        assert_eq!(kept, request, "the cards do not blink either");
     }
 
     #[test]

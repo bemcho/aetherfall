@@ -10,8 +10,9 @@
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
 #            pictures 8 s apart at 338 m (whole-a, whole-b: both south plumes from mouth to top),
-#            two 4 s apart at 222 m (at222-a, at222-b) and at 146 m (close-a, close-b), then F6
-#            takes the sky away (sky-off). The walker records this run (-V, below).
+#            two 4 s apart at 222 m (at222-a, at222-b) and at 146 m (close-a, close-b: to look
+#            at, not judged), then back at 222 m F6 takes the sky away (sky-off). The walker
+#            records this run (-V, below).
 #  off       the same input with Steam Off: the pictures High is compared with. The whole-a
 #            pictures of off and high are the before and after, from one camera.
 #  still     Steam High under Reduce Motion: the same three pairs, which must hold.
@@ -30,39 +31,49 @@
 # but encoding costs CPU, so no gpu-* run takes it.
 #
 # The camera (gt_camera, home/art). The Table opens at 970 m and 60 degrees down, looking north,
-# its focus 200 m south of the city root and, with the installed city, 19.95 m above it. The vats
-# stand 305 to 320 m east, two 67 to 72 m south and two 38 to 43 m north, their mouths 44 to 48 m
-# over the root.
+# its focus 200 m south of the city root. The focus stands on the ground under it (camera.rs,
+# TableGround): 19.95 m over the root at the opening and 5.39 m at the vats, by the installed
+# heights.bin. It eases there at 4 a second and is within 0.01 m at the latest 1.9 s after the
+# pan ends; the wheel, the tilt and the sleep before whole-a take 3.5 s. The vats stand 305 to
+# 320 m east, two 67 to 72 m south and two 38 to 43 m north, their mouths 44 to 48 m over the root.
 #  - A middle-drag moves the focus 0.001 x the distance a pixel, 0.97 m at 970 m: drag:2:-323:175
 #    puts it 313 m east and 30 m south.
 #  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 2 more 222 m,
 #    2 more 146 m.
 #  - A right-drag turns 0.004 rad a pixel: 87 px up tilts from 60 to 40 degrees.
-#  - The eye is then 313 m east: 289 m south and 238 m up at 338 m, 200 and 163 m at 222 m, 141
-#    and 114 m at 146 m, at least 69 m from the nearest plume's axis, whose bound reaches at most
+#  - The eye is then 313 m east: 289 m south and 223 m up at 338 m, 200 and 148 m at 222 m, 142
+#    and 99 m at 146 m, at least 69 m from the nearest plume's axis, whose bound reaches at most
 #    34 m from it.
-#  - The south mouths project to (622,384) and (661,378) at 338 m, (610,401) and (674,389) at
-#    222 m, (586,432) and (700,411) at 146 m. The steam leans up and to the right, downwind. At
-#    338 m the south plumes end on screen, at (722,79) and (733,175).
+#  - The south mouths project to (620,350) and (660,344) at 338 m, (607,343) and (674,333) at
+#    222 m. The steam leans up and to the right, downwind. At 338 m the south plumes end on
+#    screen, at (724,24) and (735,128).
 # The old vent cards, over their whole loop (the bounds of the installed plume modules), cover on
 # screen, as left,top,right,bottom, south pair then north pair:
-#    338 m  (594,257,716,423) (643,291,728,404)  (600,107,695,234) (638,135,704,224)
-#    222 m  (556,186,779,467) (645,244,793,434)  (579,-12,723,176) (637,32,735,162)
-#    146 m  (456,37,945,558)  (649,151,943,491)  (548,-176,766,95) (636,-107,781,79)
-# Each judged box clears all four, so only the steam can fill it: (640,45,780,100) above them all
-# at 338 m; (745,40,835,170) at 222 m, right of the north cards and above the south ones;
-# (800,0,930,30) at 146 m, above the south cards and right of the north ones.
+#    338 m  (591,218,718,390) (642,253,730,371)  (598,73,695,204) (637,102,705,193)
+#    222 m  (548,113,787,411) (644,177,801,378)  (575,-67,725,128) (636,-20,738,115)
+#    146 m  (420,-121,991,459) (647,16,979,394)  (540,-267,772,21) (634,-191,787,7)
+# No card reaches a box below, so what differs there is not the cards' doing:
+#    steam      338 m (650,15,770,65), above the north cards
+#               222 m (745,20,815,100), right of the north cards and above the south ones
+#    placement  338 m (795,40,835,105), 222 m (875,10,915,110): just east of the plumes, where
+#               the march puts no steam
+#    control    338 m (40,120,300,380), 222 m (40,380,300,640): left of the vats, no steam and
+#               no moving water (which shows in the 222 m box at 338 m)
+# At 146 m the south cards reach over the top of the screen and no box there is judged.
 # The drags move 1 px a motion or so, because the game drops the motion of the frame that presses
 # a button and of the one that releases it. All this is arithmetic: open the pictures to check
 # the framing.
 #
-# Judged, in the view's box: High differs from Off by 4 more than a control region left of the
-# vats does (which shows what the HDR target alone changes), also with F6 off; High changes between
-# the two pictures of a pair by 1.5 more than Off does; under Reduce Motion it holds; F4 changes
-# the preview (the city alone passes that, so it does not prove the steam's light). Logs: High
-# says once that the steam is on with 4 vents and that it hid vent cards; Off says neither; no run
-# draws clouds; no error, panic, shader failure, weather warning or missing card. The thresholds
-# are first guesses.
+# Judged at 338 and 222 m, each box's numbers printed on every walk: in the steam box High differs
+# from Off by 4 more than in the control box (which shows what the HDR target alone changes), at
+# 222 m also with F6 off; High changes there between the two pictures of a pair by 1.5 more than
+# Off does; under Reduce Motion it holds; in the placement box High differs from Off by at most
+# 1.5 more than in the control box, so steam drawn east of its plumes fails (steam drawn well
+# west or high leaves the 222 m steam box empty; a shift south may pass: see the pictures).
+# F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
+# Logs: High says once that the steam is on with 4 vents and that it hid vent cards; Off says
+# neither; no run draws clouds; no error, panic, shader failure, weather warning or missing card.
+# The thresholds are first guesses.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
@@ -163,7 +174,7 @@ steam_steps() {
     case $1 in
         high | off)
             printf '%s' "$start $pairs" \
-                ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:2 shot:sky-off'
+                ' scroll:-2 key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:2 shot:sky-off'
             ;;
         still) printf '%s' "$start $pairs" ;;
         rock)
@@ -236,23 +247,25 @@ from PIL import Image, ImageChops, ImageStat
 
 tree, frames_check, *run_shots = sys.argv[1:]
 SIZE = (1280, 720)
-# Each view's box, which no old vent card reaches (the header's arithmetic), and a part of the city
-# left of the vats that no plume reaches.
-PLUME_REGION = {"whole": (640, 45, 780, 100), "at222": (745, 40, 835, 170), "close": (800, 0, 930, 30)}
-CONTROL_REGION = (40, 380, 300, 640)
+# The judged views' boxes (the header's arithmetic): where the steam is, just east of the plumes
+# where none is, and a part of the city with no steam and no moving water.
+PLUME_REGION = {"whole": (650, 15, 770, 65), "at222": (745, 20, 815, 100)}
+PLACEMENT_REGION = {"whole": (795, 40, 835, 105), "at222": (875, 10, 915, 110)}
+CONTROL_REGION = {"whole": (40, 120, 300, 380), "at222": (40, 380, 300, 640)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
-           "close-a": "close", "close-b": "close", "sky-off": "close", "original": "at222",
-           "dawn": "at222", "night": "at222", "original-again": "at222"}
+           "sky-off": "at222", "original": "at222", "dawn": "at222", "night": "at222",
+           "original-again": "at222"}
 # Mean absolute difference over the three channels. First guesses, to be raised or lowered from
 # the first run's printed values and pictures.
 SHOWS_MEAN_MIN = 4.0
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6
+MISPLACED_OVER_CONTROL_MAX = 1.5
 LIGHT_CHANGE_MEAN_MIN = 4.0
 BUDGET_MS = 0.6
 TRACE_TAIL_S = 12.0
-SHOWN_SHOTS = ("whole-a", "at222-a", "close-a", "sky-off")
-MOVING_PAIRS = (("whole-a", "whole-b"), ("at222-a", "at222-b"), ("close-a", "close-b"))
+SHOWN_SHOTS = ("whole-a", "at222-a", "sky-off")
+MOVING_PAIRS = (("whole-a", "whole-b"), ("at222-a", "at222-b"))
 LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
 HIGH_RUNS = ("high", "still", "rock", "gpu-high")
 STEAM_ON = "Home steam: on quality=High vents=4"
@@ -316,12 +329,17 @@ def check_log(run):
 def check_steam_shows(pictures):
     for shot in SHOWN_SHOTS:
         high, off = pictures["high"][shot], pictures["off"][shot]
-        shows = mean_difference(high, off, region_of(shot))
-        control = mean_difference(high, off, CONTROL_REGION)
-        print(f"home-steam: {shot}: High against Off: plume region {shows:.2f}, control region {control:.2f}")
+        view = VIEW_OF[shot]
+        shows, control, misplaced = (mean_difference(high, off, region[view])
+                                     for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION))
+        print(f"home-steam: {shot}: High against Off: plume box {shows:.2f}, control box {control:.2f},"
+              f" placement box {misplaced:.2f}")
         if shows - control < SHOWS_MEAN_MIN:
             failures.append(f"high: the steam does not show in {shot}: {shows:.2f} (needs {SHOWS_MEAN_MIN}"
                             f" over the control's {control:.2f})")
+        if misplaced - control > MISPLACED_OVER_CONTROL_MAX:
+            failures.append(f"high: the steam is in the wrong place in {shot}: {misplaced:.2f} east of the plumes"
+                            f" (at most {MISPLACED_OVER_CONTROL_MAX} over the control's {control:.2f})")
 
 
 def change_between(pictures, run, before, after):
