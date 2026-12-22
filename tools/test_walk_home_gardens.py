@@ -327,6 +327,9 @@ def crawl_share(shot):
 
 
 def ground(shot):
+    if fault == f"other-camera-{shot}-{run}":
+        # The eye stands higher in this run: nothing is where the other runs show it.
+        return Image.new("RGB", (1280, 720), (130, 130, 130))
     if shot != "nearer" or wheel_missed:
         return Image.new("RGB", (1280, 720), OPENING_GROUND)
     image = Image.new("RGB", (1280, 720), NEARER_GROUND)
@@ -363,6 +366,8 @@ def draw_new_plants(draw, shot, shift):
     misplaced = 170 if fault == "misplaced" else 0
     ultra = view == "exchange" and quality == "ultra" and fault != "ultra-as-high"
     for plant in plants:
+        if fault == "hidden-close" and plant["id"] in ("exchange-4", "exchange-7"):
+            continue
         from_close = ultra and plant["species"] in close
         point = pixel(view, plant)
         if point and not (from_close and fault == "close-hole"):
@@ -620,6 +625,12 @@ class WalkHomeGardens(GardensTree):
     def test_plants_in_the_wrong_place_fail(self):
         self.assert_fails("misplaced", "do not stand where the layout puts them")
 
+    def test_a_run_whose_eye_stands_elsewhere_is_told_from_missing_plants(self):
+        for shot, run in (("grove", "high"), ("ivory", "low"), ("wisteria", "bare"),
+                          ("orchard", "new-player")):
+            with self.subTest(shot=shot, run=run):
+                self.assert_fails(f"other-camera-{shot}-{run}", f"the cameras differ in {shot}")
+
     def test_old_plants_on_a_return_from_battle_fail(self):
         self.assert_fails("old-on-return", "the return shows the old plants")
 
@@ -863,8 +874,8 @@ class WalkHomeGardensAtUltra(GardensTree):
         self.assertEqual(self.stills_of("ultra-copies"), self.stills_of("ultra"))
         for name in ("ultra", "ultra-copies"):
             self.assertIn("game.gardens = ultra", self.settings_of(name), name)
-        for other in ("bare", "ultra-copies"):
-            self.assertIn(f"close plants in exchange: ultra and {other} differ in ", run.stdout)
+        self.assertIn("close plants in exchange: 12 of 12 show in run ultra", run.stdout)
+        self.assertIn("close plants in exchange: ultra and ultra-copies differ in ", run.stdout)
         self.assertEqual(self.release_snapshot(), before)
 
     def test_a_write_protected_release_is_copied_and_the_copies_go(self):
@@ -881,6 +892,15 @@ class WalkHomeGardensAtUltra(GardensTree):
 
     def test_close_meshes_that_are_not_drawn_fail(self):
         self.assert_fails("close-hole", "Ultra shows no plant where its close meshes stand")
+
+    def test_a_close_plant_hidden_in_every_run_is_not_looked_for(self):
+        run = self.run_through("hidden-close")
+        self.assertRegex(run.stdout, r"close plants in exchange: 10 of 12 show")
+
+    def test_an_exchange_seen_by_another_camera_fails(self):
+        for run in ("high", "bare", "ultra", "ultra-copies"):
+            with self.subTest(run=run):
+                self.assert_fails(f"other-camera-exchange-{run}", "the cameras differ in exchange")
 
     def test_ultras_light_on_highs_meshes_fails(self):
         run = self.assert_fails("close-as-detail", "Ultra draws its close plants as detail meshes")

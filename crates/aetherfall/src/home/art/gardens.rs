@@ -89,6 +89,7 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
+pub(in crate::home) use self::planting::bending_tree_bounds;
 use self::{
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,

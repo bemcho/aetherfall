@@ -23,6 +23,7 @@ use bevy::{
     },
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
+    math::Vec3A,
     prelude::*,
     render::storage::ShaderBuffer,
 };
@@ -480,6 +481,21 @@ pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     )
 }
 
+/// The farthest a tree bends in the wind the gardens stand in (`BREEZE`), as a share of its height:
+/// `garden_motion.wesl`'s strongest gust, 2.4, times its 0.022 for trees.
+const TREE_BEND_SHARE: f32 = 0.053;
+
+/// A tree's bounds as far as it bends in that wind, from its `swaying_bounds`, which leave room for
+/// the most the shader can push any plant: right for culling, but about a tree's own height wide.
+pub(in crate::home) fn bending_tree_bounds(swaying: &Aabb, scale: Vec3) -> Aabb {
+    let height = 2.0 * swaying.half_extents.y;
+    let spare = (SWAY_SHARE - TREE_BEND_SHARE) * height * scale.y / scale.x;
+    Aabb {
+        half_extents: swaying.half_extents - Vec3A::new(spare, 0.0, spare),
+        ..*swaying
+    }
+}
+
 /// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
 /// A mesh not requested is left out. A plant whose leaves let light through takes the sun's shadows
 /// on their backs too, where [`ULTRA_SHADES_LEAF_BACKS`].
@@ -738,6 +754,24 @@ mod tests {
         assert!((aabb.half_extents.x - half_width).abs() < 1e-5, "{aabb:?}");
         assert!((aabb.half_extents.z - half_width).abs() < 1e-5);
         assert!((aabb.min().y - 0.002).abs() < 1e-6 && (aabb.max().y - 1.002).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bending_tree_is_its_crown_and_a_twentieth_of_its_height_wide_on_each_side() {
+        let bounds = SpeciesBounds {
+            radius: 0.15,
+            base: 0.002,
+            height: 1.0,
+        };
+        let scale = Vec3::new(20.0, 15.0, 20.0);
+        let swaying = swaying_bounds(&bounds, scale);
+        let bending = bending_tree_bounds(&swaying, scale);
+        let half_width_m = 20.0 * bending.half_extents.x;
+        // 3 m of crown, and 0.053 of 15 m.
+        assert!((half_width_m - 3.795).abs() < 1e-3, "{half_width_m}");
+        assert_eq!(bending.half_extents.x, bending.half_extents.z);
+        assert_eq!(bending.half_extents.y, swaying.half_extents.y);
+        assert_eq!(bending.center, swaying.center);
     }
 
     #[test]

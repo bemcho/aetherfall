@@ -44,6 +44,8 @@ export LC_ALL=C
 # "ultra-large" is a large run in plain light like High's. All three have to plant every close mesh,
 # ranged for the lines of their window. A release without close meshes draws Ultra as High, so these
 # runs are skipped, with a line that says so.
+# The near stills of a view are compared only if they come from one camera: an eye that something
+# lifts in one run only fails the walk with that reason.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -633,6 +635,11 @@ import home_city_projection as projection
 # The share by which High must move more than Off between two pictures of the same camera.
 SWAY = 0.002
 CLOSE = ("ivory", "wisteria", "grove", "orchard")
+# Two pictures of one camera keep at least this share of their pixels, to within STILL a channel,
+# whatever grows in them. In job 2ef2207d (release r8b) one camera kept 29 to 100 %, and the grove
+# seen by an eye that a tree had lifted in one run only 0.6 to 2.4 %.
+ONE_CAMERA_SHARE_MIN = 0.1
+STILL = 2
 # The run whose settings name no Gardens choice.
 NEW_PLAYER = "new-player"
 
@@ -650,8 +657,7 @@ PLACEMENT_VIEWS = ("grove", "orchard")
 CLOSE_PX = 80.0
 SWITCH_MARGIN = 0.03
 # The share of the square around a close plant that its close mesh and its detail mesh differ in.
-# Two pictures of one scene differ in less than SAME; how much the two meshes differ is not measured.
-# Unproven: the first real run must set it, from the shares that the walk prints.
+# Two pictures of one scene differ in less than SAME, the two meshes in 32 to 59 % (job 2ef2207d).
 CLOSE_MESH_SHARE_MIN = 0.05
 # camera.rs: the eye stands over the height map of the city (home/cover_map.rs). Where that lifts
 # the eye of a view off its orbit: the height, in metres over the city root, on release 2c4e6706-r8,
@@ -720,6 +726,20 @@ def check_return():
                  "a stored Off does not come back from battle as it was")
 
 
+def require_one_camera(shot, *runs):
+    """The runs photographed `shot` from one place. An eye that is lifted over something in one run
+    only makes every other comparison of the pictures meaningless."""
+    first = picture(runs[0], shot)
+    for run in runs[1:]:
+        moved = ImageChops.difference(first, picture(run, shot)).split()
+        largest = ImageChops.lighter(ImageChops.lighter(moved[0], moved[1]), moved[2])
+        kept = sum(largest.histogram()[:STILL + 1]) / (first.width * first.height)
+        if kept < ONE_CAMERA_SHARE_MIN:
+            fail(f"the cameras differ in {shot}: {runs[0]}-{shot} and {run}-{shot} have only "
+                 f"{kept:.1%} of their pixels in common, so the eye stood elsewhere in one of them "
+                 "(see home/cover_map.rs) and nothing is said about the plants")
+
+
 def check_pictures():
     for shot in ("opening", "at222"):
         require_same(("off-line", shot), ("off", shot), "a stored Off is not today's picture")
@@ -728,6 +748,7 @@ def check_pictures():
     for run in ("low", "high"):
         require_other((run, "opening"), ("off", "opening"), "the opening did not change")
     for shot in CLOSE:
+        require_one_camera(shot, "bare", "off", "low", "high")
         require_other(("bare", shot), ("off", shot), "the old plants still show")
         for run in ("low", "high"):
             require_other((run, shot), ("off", shot), "the city was not taken over")
@@ -834,6 +855,7 @@ def check_new_player():
         fail(f"run {NEW_PLAYER} did not log that Ultra draws its gardens")
     require_fits_under_the_covers(NEW_PLAYER, first_picture_marks(NEW_PLAYER), 1)
     for shot in CLOSE:
+        require_one_camera(shot, "bare", NEW_PLAYER)
         require_other((NEW_PLAYER, shot), ("off", shot), "a new player sees the old plants")
         require_other((NEW_PLAYER, shot), ("bare", shot), "a new player sees no new plant")
     check_placement(NEW_PLAYER)
@@ -861,23 +883,31 @@ def close_plant_windows():
     return windows
 
 
+def shares_moved(other, windows):
+    """How much of each square of the East Exchange view differs between Ultra and another run."""
+    moved = changed_pixels(("ultra", "exchange"), (other, "exchange"))
+    return [share_of(moved.crop(box)) for box in windows]
+
+
 def check_close_plants():
     """Where the close meshes stand, Ultra shows plants, and not the ones it draws from copies of
-    the detail meshes."""
+    the detail meshes. A plant that something hides shows in no run and is left out."""
     windows = close_plant_windows()
-    for other, share_min, meaning in (
-        ("bare", PLANT_SHARE, "Ultra shows no plant where its close meshes stand"),
-        ("ultra-copies", CLOSE_MESH_SHARE_MIN, "Ultra draws its close plants as detail meshes"),
-    ):
-        moved = changed_pixels(("ultra", "exchange"), (other, "exchange"))
-        shares = [share_of(moved.crop(box)) for box in windows]
-        found = ", ".join(f"{share:.2%}" for share in shares)
-        print(f"home-gardens: close plants in exchange: ultra and {other} differ in {found}; "
-              f"at least {share_min:.0%} is asked for, unproven until a first real run")
-        least, box = min(zip(shares, windows))
-        if least < share_min:
-            fail(f"{meaning}, or another plant or a shadow hides one: in the square {box} "
-                 f"ultra-exchange and {other}-exchange differ in only {least:.2%}")
+    showing = [box for box, share in zip(windows, shares_moved("bare", windows))
+               if share >= PLANT_SHARE]
+    print(f"home-gardens: close plants in exchange: {len(showing)} of {len(windows)} show in run "
+          "ultra")
+    if len(showing) < len(windows) * SHOWING_SHARE:
+        fail("Ultra shows no plant where its close meshes stand: ultra-exchange and bare-exchange "
+             f"differ in {len(showing)} of {len(windows)} places")
+    shares = shares_moved("ultra-copies", showing)
+    print("home-gardens: close plants in exchange: ultra and ultra-copies differ in "
+          f"{', '.join(f'{share:.2%}' for share in shares)}; at least {CLOSE_MESH_SHARE_MIN:.0%} "
+          "is asked for")
+    least, box = min(zip(shares, showing))
+    if least < CLOSE_MESH_SHARE_MIN:
+        fail(f"Ultra draws its close plants as detail meshes: in the square {box} ultra-exchange and "
+             f"ultra-copies-exchange differ in only {least:.2%}")
 
 
 def check_large_pictures():
@@ -923,11 +953,13 @@ def check_ultra_pictures():
     require_same(returned, ("ultra", "before"),
                  "the first picture after the return is not the one from before it")
     for shot in CLOSE:
+        require_one_camera(shot, "bare", "ultra")
         require_other(("ultra", shot), ("off", shot), "the city was not taken over")
         require_other(("ultra", shot), ("bare", shot), "no plant shows where the old ones stood")
     apart = changed(("ultra", "opening"), ("high", "opening"))
     if apart >= OTHER_CAMERA_SHARE:
         fail(f"run ultra did not open on the view of run high: they differ in {apart:.2%}")
+    require_one_camera("exchange", "bare", "high", "ultra", "ultra-copies")
     require_other(("ultra", "exchange"), ("high", "exchange"),
                   "Ultra does not differ from High near the camera")
     check_close_plants()
