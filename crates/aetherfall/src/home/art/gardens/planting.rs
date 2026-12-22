@@ -63,13 +63,20 @@ pub(super) struct SpeciesMeshes {
 pub(super) struct GardenSpecies(pub(super) BTreeMap<(Tier, String), SpeciesMeshes>);
 
 impl GardenSpecies {
-    /// Every species of the tiers `quality` draws wears its file's surface.
-    pub(super) fn dressed_for(&self, quality: GardenQuality) -> bool {
+    /// The species of the tiers `quality` draws.
+    pub(super) fn drawn_at(
+        &self,
+        quality: GardenQuality,
+    ) -> impl Iterator<Item = (&(Tier, String), &SpeciesMeshes)> {
         let tiers = quality.tiers();
         self.0
             .iter()
-            .filter(|((tier, _), _)| tiers.contains(tier))
-            .all(|(_, meshes)| meshes.adopted)
+            .filter(move |((tier, _), _)| tiers.contains(tier))
+    }
+
+    /// Every species of the tiers `quality` draws wears its file's surface.
+    pub(super) fn dressed_for(&self, quality: GardenQuality) -> bool {
+        self.drawn_at(quality).all(|(_, meshes)| meshes.adopted)
     }
 }
 

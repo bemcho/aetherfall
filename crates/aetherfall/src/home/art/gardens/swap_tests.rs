@@ -16,19 +16,30 @@ use bevy::{
             memory::{Dir, MemoryAssetReader},
         },
     },
+    camera::{
+        Hdr,
+        visibility::{NoFrustumCulling, VisibilityRange},
+    },
+    core_pipeline::{
+        prepass::{DepthPrepass, NormalPrepass},
+        tonemapping::Tonemapping,
+    },
     gltf::{
         GltfMaterial, GltfPlugin,
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
         gltf,
     },
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
+    light::{EnvironmentMapLight, NotShadowCaster},
     mesh::MeshPlugin,
-    pbr::gltf::standard_material_from_gltf_material,
-    render::render_resource::TextureFormat,
+    pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
+    render::{render_resource::TextureFormat, view::Msaa},
     state::app::StatesPlugin,
     tasks::futures_lite::future::yield_now,
+    time::TimeUpdateStrategy,
     world_serialization::WorldSerializationPlugin,
 };
+use gt_gpu::{PipelineBacklog, WarmUpRules};
 use serde_json::{Value, json};
 
 use super::{
@@ -36,6 +47,7 @@ use super::{
     planting::GardenDecoration,
     swap::Fitted,
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
+    warming::{PipelineSample, Warmth},
     *,
 };
 use crate::{
@@ -47,6 +59,8 @@ use crate::{
 const DEADLINE: Duration = Duration::from_secs(20);
 /// Frames given to a gardens that must not change, after everything else has arrived.
 const QUIET_FRAMES: usize = 10;
+/// The time one frame of these tests takes.
+const TEST_FRAME: Duration = Duration::from_millis(100);
 /// The map the replaced `infill` binds, in the folder beside its own.
 const INFILL_MAP: &str = "replacements/maps/ashlar.ktx2";
 /// The modules the fixture release supersedes: `planting` stays for its flower.
@@ -295,6 +309,7 @@ fn city_with_gardens(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
         MeshPlugin,
         GltfPlugin::default(),
     ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(TEST_FRAME))
     .init_asset::<Image>()
     .init_asset::<StandardMaterial>()
     .init_asset::<GardenMaterial>()
@@ -599,4 +614,217 @@ fn a_species_with_a_ktx2_map_loads_and_wears_it() {
         image.texture_descriptor.format,
         TextureFormat::Rgba8UnormSrgb
     );
+}
+
+/// Says `waiting` render pipelines are still compiling, as the render world would.
+fn compiling(app: &App, waiting: usize) {
+    app.world().resource::<PipelineBacklog>().publish(waiting);
+}
+
+/// Nothing of the gardens shows and the city stands whole, whatever is planted behind the scenes.
+fn assert_nothing_has_swapped(app: &mut App) {
+    assert!(!garden_root_shown(app));
+    assert_eq!(hidden_modules(app), Vec::<String>::new());
+    assert_eq!(shown_replacements(app), Vec::<String>::new());
+}
+
+fn assert_stays_unswapped(app: &mut App) {
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert_nothing_has_swapped(app);
+    }
+}
+
+fn samples_drawn(app: &mut App) {
+    run_until(app, "the samples", |app| count::<PipelineSample>(app) > 0);
+}
+
+/// The mesh and material of every species and tier the gardens have asked for.
+fn species_draws(app: &App) -> BTreeSet<(AssetId<Mesh>, AssetId<GardenMaterial>)> {
+    app.world()
+        .resource::<GardenSpecies>()
+        .0
+        .values()
+        .map(|meshes| (meshes.mesh.id(), meshes.material.id()))
+        .collect()
+}
+
+#[test]
+fn nothing_swaps_while_a_pipeline_is_compiling() {
+    let scratch = Scratch::new("gardens-warm-wait");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    compiling(&app, 1);
+    samples_drawn(&mut app);
+
+    assert_stays_unswapped(&mut app);
+
+    compiling(&app, 0);
+    fit(&mut app);
+    assert!(garden_root_shown(&mut app));
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    assert_eq!(shown_replacements(&mut app), REPLACED);
+}
+
+#[test]
+fn a_sample_of_every_species_and_tier_is_drawn_unseen_through_the_camera() {
+    let scratch = Scratch::new("gardens-warm-samples");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    compiling(&app, 1);
+    samples_drawn(&mut app);
+    app.update();
+
+    let wanted = species_draws(&app);
+    assert_eq!(wanted.len(), fixtures::SPECIES.len() * Tier::ALL.len());
+    let world = app.world_mut();
+    let mut samples = world.query_filtered::<(
+        &Mesh3d,
+        &MeshMaterial3d<GardenMaterial>,
+        &Visibility,
+        &VisibilityRange,
+        &Transform,
+        Has<NoFrustumCulling>,
+        Has<NotShadowCaster>,
+        Has<ChildOf>,
+    ), With<PipelineSample>>();
+    let mut drawn = BTreeSet::new();
+    for (mesh, material, visibility, range, transform, unculled, shadowless, hung) in
+        samples.iter(world)
+    {
+        drawn.insert((mesh.id(), material.id()));
+        assert_eq!(*visibility, Visibility::Visible, "nothing hides a sample");
+        assert!(unculled && !hung, "every view keeps it");
+        assert!(!shadowless, "it casts, so the shadow pipeline is made too");
+        assert!(
+            !range.is_abrupt(),
+            "a crossfade is part of the pipeline's key"
+        );
+        assert!(range.is_visible_at_all(0.0) && range.is_visible_at_all(100_000.0));
+        assert!(
+            transform.scale.max_element() <= 1e-3,
+            "it covers no pixel: {}",
+            transform.scale
+        );
+    }
+    assert_eq!(drawn, wanted);
+    assert_eq!(samples.iter(world).count(), wanted.len());
+}
+
+#[test]
+fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() {
+    type NewLook = fn(&mut EntityWorldMut);
+    let looks: [(&str, NewLook); 8] = [
+        ("HDR", |camera| {
+            camera.insert(Hdr);
+        }),
+        ("no MSAA", |camera| {
+            camera.insert(Msaa::Off);
+        }),
+        ("a depth prepass", |camera| {
+            camera.insert(DepthPrepass);
+        }),
+        ("a normal prepass", |camera| {
+            camera.insert(NormalPrepass);
+        }),
+        ("SSAO", |camera| {
+            camera.insert(ScreenSpaceAmbientOcclusion::default());
+        }),
+        ("fog", |camera| {
+            camera.insert(DistanceFog::default());
+        }),
+        ("a sky light", |camera| {
+            camera.insert(EnvironmentMapLight::default());
+        }),
+        ("another tonemapper", |camera| {
+            camera.insert(Tonemapping::None);
+        }),
+    ];
+    let scratch = Scratch::new("gardens-warm-looks");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let camera = app.world_mut().spawn(Camera3d::default()).id();
+    fit(&mut app);
+
+    for (name, change) in looks {
+        compiling(&app, 1);
+        change(&mut app.world_mut().entity_mut(camera));
+        app.update();
+        assert!(!garden_root_shown(&mut app), "{name}: the same frame");
+        assert_stays_unswapped(&mut app);
+        compiling(&app, 0);
+        fit(&mut app);
+        assert_eq!(hidden_modules(&mut app), SUPERSEDED, "{name}");
+    }
+}
+
+#[test]
+fn an_unchanged_look_keeps_the_gardens_through_other_compiles() {
+    let scratch = Scratch::new("gardens-warm-other-compiles");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    app.world_mut().spawn(Camera3d::default());
+    fit(&mut app);
+
+    compiling(&app, 3);
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert!(garden_root_shown(&mut app));
+        assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    }
+}
+
+#[test]
+fn low_to_high_keeps_the_city_whole_until_the_detail_pipelines_are_quiet() {
+    let scratch = Scratch::new("gardens-warm-low-to-high");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    choose(&mut app, GardenQuality::Low);
+    fit(&mut app);
+
+    compiling(&app, 1);
+    choose(&mut app, GardenQuality::High);
+    let all_tiers = fixtures::SPECIES.len() * Tier::ALL.len();
+    run_until(&mut app, "the detail samples", |app| {
+        count::<PipelineSample>(app) == all_tiers
+    });
+    assert_stays_unswapped(&mut app);
+
+    compiling(&app, 0);
+    fit(&mut app);
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+}
+
+#[test]
+fn a_backlog_that_never_empties_is_reported_and_leaves_the_city_whole() {
+    let scratch = Scratch::new("gardens-warm-never");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    compiling(&app, 1);
+    samples_drawn(&mut app);
+    app.update();
+    assert!(!app.world().resource::<Warmth>().reported);
+
+    let limit = WarmUpRules::default().max_s;
+    let frames = (limit / TEST_FRAME.as_secs_f32()) as usize + QUIET_FRAMES;
+    for _ in 0..frames {
+        app.update();
+    }
+
+    assert!(app.world().resource::<Warmth>().reported);
+    assert_nothing_has_swapped(&mut app);
+}
+
+#[test]
+fn the_samples_leave_with_the_species_they_draw() {
+    let scratch = Scratch::new("gardens-warm-off");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+
+    choose(&mut app, GardenQuality::Off);
+    app.update();
+    app.update();
+
+    assert_eq!(count::<PipelineSample>(&mut app), 0);
 }

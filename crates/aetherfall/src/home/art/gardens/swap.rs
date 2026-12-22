@@ -3,8 +3,8 @@
 //!
 //! No module is ever unloaded: the city treats a missing part as fatal. The originals are hidden,
 //! and the replacements hang from the city root beside them, hidden until every file the gardens
-//! draw has arrived and every flowering cover is there (`Fitted`). Until then, and whenever the
-//! gardens go, the city stands as it was.
+//! draw has arrived, every flowering cover is there and the plants' render pipelines are made
+//! (`Fitted`; `warming.rs`). Until then, and whenever the gardens go, the city stands as it was.
 
 use std::collections::BTreeSet;
 
@@ -24,6 +24,7 @@ use super::{
     planting::{GardenRoot, GardenSpecies},
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
+    warming::SampledSpecies,
 };
 use crate::home::{
     art::city::{
@@ -41,7 +42,8 @@ pub(super) struct GardenScenes(pub(super) HashMap<String, Handle<WorldAsset>>);
 #[derive(Component)]
 pub(super) struct Superseded;
 
-/// On the garden root once everything it draws has arrived.
+/// On the garden root once everything it draws has arrived and can be drawn with the camera's
+/// present look.
 #[derive(Component)]
 pub(super) struct Fitted;
 
@@ -247,12 +249,7 @@ impl Arrivals {
         species: &GardenSpecies,
         quality: GardenQuality,
     ) {
-        let tiers = quality.tiers();
-        for (_, meshes) in species
-            .0
-            .iter()
-            .filter(|((tier, _), _)| tiers.contains(tier))
-        {
+        for (_, meshes) in species.drawn_at(quality) {
             self.note_mesh(files, meshes.mesh.id());
             self.note_material(files, meshes.surface.id());
         }
@@ -340,13 +337,13 @@ fn lost_cover(replacements: &Replacements) -> Option<GardenError> {
         })
 }
 
-/// Marks the planted gardens `Fitted` once every file they draw has arrived and every flower is
-/// there, or refuses them when one of those cannot be.
+/// Marks the planted gardens `Fitted` once every file they draw has arrived, every flower is there
+/// and the plants' pipelines are made, or refuses them when a file or a flower cannot be.
 pub(super) fn fit_the_gardens(
     mut commands: Commands,
     mut state: ResMut<GardenState>,
     row: Res<GardenRow>,
-    species: Res<GardenSpecies>,
+    mut sampled: SampledSpecies,
     files: DrawnFiles,
     replacements: Replacements,
     unfitted: Query<Entity, (With<GardenRoot>, Without<Fitted>)>,
@@ -356,7 +353,7 @@ pub(super) fn fit_the_gardens(
     };
     let plants = release.plants.len();
     let mut arrivals = Arrivals::default();
-    arrivals.note_species(&files, &species, row.0);
+    arrivals.note_species(&files, &sampled.species, row.0);
     arrivals.note_replacements(&files, &replacements);
     if arrivals.waiting {
         return;
@@ -369,7 +366,7 @@ pub(super) fn fit_the_gardens(
         state.release = refused(error);
         return;
     }
-    if !species.dressed_for(row.0) {
+    if !sampled.species.dressed_for(row.0) || !sampled.warmed(&mut commands, row.0) {
         return;
     }
     if !state.weighed {

@@ -1,0 +1,218 @@
+//! The plants' render pipelines, made before the plants show.
+//!
+//! Bevy asks for a pipeline only when an entity is visible to a camera, compiles it in the
+//! background and draws nothing until it is there. A swap made as soon as the files arrive would
+//! take the old trees away some time before the new plants draw.
+//!
+//! One sample per species and tier stands for its plants: the same mesh and material and a
+//! crossfading visibility range, so the same forward, prepass and shadow pipelines are asked for
+//! through the same camera and light. The player cannot see it: at `SAMPLE_SCALE` it is a tenth of
+//! a millimetre high and covers no pixel. It is still drawn, because Bevy's visibility does not
+//! look at size, `NoFrustumCulling` keeps it in every view and `SAMPLE_END_M` in every camera's
+//! range. The samples stay as long as the species they draw.
+//!
+//! The gardens are fitted (`swap.rs`) only once no pipeline has been compiling for the city's own
+//! quiet time. Later in a visit:
+//! - **Low to High** draws the detail samples. The old trees stand while the detail files load and
+//!   their pipelines are made, then High swaps in in one frame.
+//! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.
+//! - **A new look of the camera** (F3, Clouds, or anything else that changes what a pipeline is
+//!   made for) gives the city back in that very frame, and swaps again once it is quiet. A look
+//!   the launch has seen before is a short return of the old trees.
+
+use std::{collections::BTreeSet, ops::Range};
+
+use bevy::{
+    camera::{
+        Hdr,
+        visibility::{NoFrustumCulling, VisibilityRange},
+    },
+    core_pipeline::{
+        prepass::{DepthPrepass, NormalPrepass},
+        tonemapping::Tonemapping,
+    },
+    ecs::system::SystemParam,
+    light::EnvironmentMapLight,
+    pbr::{DistanceFog, ScreenSpaceAmbientOcclusion},
+    prelude::*,
+    render::view::Msaa,
+};
+use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
+
+use super::{
+    GardenQuality,
+    layout::Tier,
+    planting::{GardenSpecies, SpeciesMeshes},
+    swap::Fitted,
+};
+use crate::AppState;
+
+/// How small a sample stands: a metre of mesh is a tenth of a millimetre.
+const SAMPLE_SCALE: f32 = 1e-4;
+/// Farther than any camera gets, with a band at its end so the range crossfades as the plants' do.
+const SAMPLE_END_M: Range<f32> = 1.0e6..2.0e6;
+/// The most quiet one frame may count. A long frame must not stand in for the frames in which the
+/// render world asks for the samples' pipelines and reports them.
+const MOST_QUIET_PER_FRAME_S: f32 = 0.1;
+
+/// The sample of one species in one tier.
+#[derive(Component)]
+pub(super) struct PipelineSample(pub(super) (Tier, String));
+
+/// Whether the samples have been drawn through the camera's present look until no pipeline was
+/// compiling.
+#[derive(Resource, Default)]
+pub(super) struct Warmth {
+    look: Option<CameraLook>,
+    quiet: WarmUp,
+    warm: bool,
+    /// The log has said that this wait is longer than the city's own would be.
+    pub(super) reported: bool,
+}
+
+impl Warmth {
+    fn start_over(&mut self) {
+        self.quiet = WarmUp::default();
+        self.warm = false;
+        self.reported = false;
+    }
+
+    /// Counts one frame of the wait. A backlog that never empties keeps the city as it is, and
+    /// says so once.
+    fn count(&mut self, delta_s: f32, compiling: bool) {
+        if self.warm {
+            return;
+        }
+        let rules = WarmUpRules::default();
+        self.quiet
+            .step(delta_s.min(MOST_QUIET_PER_FRAME_S), compiling, rules);
+        self.warm = self.quiet.settled() >= rules.settle_s;
+        if !self.warm && !self.reported && self.quiet.shown() >= rules.max_s {
+            self.reported = true;
+            warn!(
+                "Home gardens: shader pipelines are still compiling after {} s; the city stays \
+                 as it is until they are done",
+                rules.max_s
+            );
+        }
+    }
+}
+
+/// The species the gardens have asked for, the samples drawn of them and how warm those are.
+#[derive(SystemParam)]
+pub(super) struct SampledSpecies<'w, 's> {
+    pub(super) species: Res<'w, GardenSpecies>,
+    warmth: ResMut<'w, Warmth>,
+    drawn: Query<'w, 's, &'static PipelineSample>,
+}
+
+impl SampledSpecies<'_, '_> {
+    /// Whether every species `quality` shows has its pipelines for the camera's look. Draws the
+    /// samples that are missing, which starts the quiet time again. The species' files must have
+    /// arrived.
+    pub(super) fn warmed(&mut self, commands: &mut Commands, quality: GardenQuality) -> bool {
+        let drawn: BTreeSet<&(Tier, String)> = self.drawn.iter().map(|sample| &sample.0).collect();
+        let mut missing = self
+            .species
+            .drawn_at(quality)
+            .filter(|(key, _)| !drawn.contains(key))
+            .peekable();
+        if missing.peek().is_none() {
+            return self.warmth.warm;
+        }
+        for (key, meshes) in missing {
+            commands.spawn(sample(key, meshes));
+        }
+        self.warmth.start_over();
+        false
+    }
+}
+
+fn sample(key: &(Tier, String), meshes: &SpeciesMeshes) -> impl Bundle + use<> {
+    let (tier, species) = key;
+    (
+        Name::new(format!("{species} {} sample", tier.name())),
+        PipelineSample(key.clone()),
+        Mesh3d(meshes.mesh.clone()),
+        MeshMaterial3d(meshes.material.clone()),
+        Transform::from_scale(Vec3::splat(SAMPLE_SCALE)),
+        Visibility::Visible,
+        VisibilityRange {
+            start_margin: 0.0..0.0,
+            end_margin: SAMPLE_END_M,
+            use_aabb: false,
+        },
+        NoFrustumCulling,
+        Pickable::IGNORE,
+        DespawnOnExit(AppState::Home),
+    )
+}
+
+/// What of a camera picks the pipelines a mesh is drawn with: the parts of Bevy's view key that
+/// this game's looks and settings change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CameraLook {
+    msaa_samples: u32,
+    hdr: bool,
+    depth_prepass: bool,
+    normal_prepass: bool,
+    ssao: bool,
+    sky_light: bool,
+    fog: bool,
+    tonemapping: Option<Tonemapping>,
+}
+
+#[derive(bevy::ecs::query::QueryData)]
+pub(super) struct LookingCamera {
+    camera: &'static Camera,
+    msaa: Option<&'static Msaa>,
+    hdr: Has<Hdr>,
+    depth_prepass: Has<DepthPrepass>,
+    normal_prepass: Has<NormalPrepass>,
+    ssao: Has<ScreenSpaceAmbientOcclusion>,
+    sky_light: Has<EnvironmentMapLight>,
+    fog: Has<DistanceFog>,
+    tonemapping: Option<&'static Tonemapping>,
+}
+
+impl CameraLook {
+    fn of(camera: &LookingCameraItem<'_, '_>) -> Self {
+        Self {
+            msaa_samples: camera.msaa.copied().unwrap_or_default().samples(),
+            hdr: camera.hdr,
+            depth_prepass: camera.depth_prepass,
+            normal_prepass: camera.normal_prepass,
+            ssao: camera.ssao,
+            sky_light: camera.sky_light,
+            fog: camera.fog,
+            tonemapping: camera.tonemapping.copied(),
+        }
+    }
+}
+
+/// Watches the camera's look and, while it holds, counts the quiet frames of the samples drawn
+/// through it. A new look needs new pipelines: the gardens are unfitted in that very frame, which
+/// gives the city back until those are made.
+pub(super) fn keep_warm(
+    mut commands: Commands,
+    mut warmth: ResMut<Warmth>,
+    time: Res<Time<Real>>,
+    backlog: Res<PipelineBacklog>,
+    cameras: Query<LookingCamera, With<Camera3d>>,
+    samples: Query<(), With<PipelineSample>>,
+    fitted: Query<Entity, With<Fitted>>,
+) {
+    let look = cameras
+        .iter()
+        .find(|camera| camera.camera.is_active)
+        .map(|camera| CameraLook::of(&camera));
+    if warmth.look != look {
+        warmth.look = look;
+        warmth.start_over();
+        for root in &fitted {
+            commands.entity(root).remove::<Fitted>();
+        }
+    } else if !samples.is_empty() {
+        warmth.count(time.delta_secs(), backlog.pending() > 0);
+    }
+}

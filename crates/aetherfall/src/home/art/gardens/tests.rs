@@ -49,6 +49,8 @@ const SETTINGS_TAB_COUNT: usize = 5;
 const CITY_ALTITUDE_M: f32 = 1_600.0;
 /// How long a test waits for the release check or a load, which run off the main thread.
 const CHECK_DEADLINE: Duration = Duration::from_secs(20);
+/// Frames of the game's test clock that outlast the pipelines' quiet time.
+const WARM_FRAMES: usize = 12;
 /// The surface a test hands every species file, so a test can tell it was adopted.
 pub(super) const TEST_SURFACE: Color = Color::srgb(0.2, 0.6, 0.3);
 /// The cover the fixture's replaced `infill` must keep.
@@ -195,7 +197,14 @@ fn dress_the_gardens(app: &mut App) {
             WorldAsset::new(flowers)
         });
     }
-    app.update();
+    warm_the_pipelines(app);
+}
+
+/// Runs the frames in which the samples warm and the gardens are then fitted.
+fn warm_the_pipelines(app: &mut App) {
+    for _ in 0..WARM_FRAMES {
+        app.update();
+    }
 }
 
 /// Stores the asset behind a requested handle, unless it is there already.
@@ -909,10 +918,12 @@ fn leaving_home_takes_the_gardens_and_coming_back_plants_them_again() {
         assert_eq!(count::<GardenRoot>(&mut app), 1, "Home plants them again");
         assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
         assert_eq!(
-            shown_replacements(&mut app),
-            ["grove-0-0", "infill"],
+            count::<GardenReplacement>(&mut app),
+            2,
             "the held scenes stand again at once"
         );
+        warm_the_pipelines(&mut app);
+        assert_eq!(shown_replacements(&mut app), ["grove-0-0", "infill"]);
     }
 }
 

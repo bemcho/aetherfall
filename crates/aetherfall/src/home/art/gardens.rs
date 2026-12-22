@@ -19,7 +19,10 @@
 //!   hold it as they hold the clouds.
 //! - **What the gardens take out of the city** (`subtractions.rs`) is a pure plan. `swap.rs`
 //!   applies it: the modules stay loaded and are hidden, the replacements stand in their places,
-//!   all in the one frame in which everything has arrived, and come back when the gardens go.
+//!   all in one frame, and come back when the gardens go.
+//! - **No hole** (`warming.rs`). That frame waits for the files and for the plants' render
+//!   pipelines, which tiny unseen samples ask for first. A new look of the camera gives the city
+//!   back until the pipelines for it are made.
 //! - **`gt_*`.** `gt_settings` for the row; `gt_stream`'s budgeted scene residency does not fit
 //!   per-species mesh and material handles shared by thousands of instances. Bevy supplies the
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
@@ -43,6 +46,8 @@ mod swap_tests;
 mod tests;
 #[path = "gardens/tiers.rs"]
 mod tiers;
+#[path = "gardens/warming.rs"]
+mod warming;
 #[path = "gardens/wind.rs"]
 mod wind;
 
@@ -56,12 +61,14 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     transform::TransformSystems,
 };
+use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 use self::{
     layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
     planting::{GardenChunk, GardenRoot, GardenSpecies},
     swap::{GardenScenes, Superseded},
+    warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
 };
 use super::weather::WeatherClock;
@@ -201,6 +208,9 @@ fn add_planting(app: &mut App) {
         })
         .init_resource::<GardenSpecies>()
         .init_resource::<GardenScenes>()
+        .init_resource::<Warmth>()
+        // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
+        .init_resource::<PipelineBacklog>()
         // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
             Update,
@@ -233,10 +243,13 @@ fn add_planting(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::show_the_gardens,
             )
                 .chain()
+                // The sky's depth prepass is the last change to the camera's look in a frame.
+                .after(super::sync_depth_prepass)
                 .after(TransformSystems::Propagate)
                 .before(VisibilitySystems::VisibilityPropagate)
                 .run_if(in_state(AppState::Home)),
@@ -308,10 +321,23 @@ fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
     row.0 != GardenQuality::Off && !matches!(state.release, ReleaseCheck::Refused(_))
 }
 
-/// Lets go of every species mesh, material and replacement scene; Low or High loads them again.
-fn drop_the_files(mut species: ResMut<GardenSpecies>, mut scenes: ResMut<GardenScenes>) {
-    species.0.clear();
-    scenes.0.clear();
+/// Lets go of every species mesh, material and replacement scene, and of the samples that draw
+/// them; Low or High loads them again.
+fn drop_the_files(
+    mut commands: Commands,
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
+    samples: Query<Entity, With<PipelineSample>>,
+) {
+    for sample in &samples {
+        commands.entity(sample).despawn();
+    }
+    if !species.0.is_empty() {
+        species.0.clear();
+    }
+    if !scenes.0.is_empty() {
+        scenes.0.clear();
+    }
 }
 
 fn end_the_visit(mut state: ResMut<GardenState>) {
