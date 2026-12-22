@@ -78,6 +78,14 @@
 #            0.3 ms or High or Low costs less than -0.3 ms: repeat the walk alone. A disturbance
 #            inside High or Low alone still reads as a higher cost.
 #
+# The card's clock. It follows the load, so the lighter Off is clocked lower, reads dearer and makes
+# a cost look small. Each gpu-* run samples the graphics and memory clock twice a second (card.csv)
+# and prints, over the seconds of its counted frames, the medians beside its gpu_ms, and that time
+# at one clock (ms * MHz / 2572). A budget is PASS or FAIL only when the graphics clocks of High or
+# Low and of both Offs lie within 3 % and the memory clock is the same step. Else, or with fewer
+# than a sample a second, it is HOLD and the walk fails; the cost at one clock is then printed as
+# an estimate.
+#
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
 # High must log the render world's first drawn frame of that quality, and Off none. A plume run must
@@ -330,6 +338,22 @@ weather_shots() {
     return 0
 }
 
+# The card's graphics and memory clock into FILE, twice a second until stopped, as walk_taa.sh
+# samples it.
+weather_card_log=''
+weather_record_card() {
+    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem --format=csv,noheader,nounits \
+        -lms 500 > "$1" &
+    weather_card_log=$!
+}
+
+weather_stop_card_log() {
+    [ -n "$weather_card_log" ] || return 0
+    kill "$weather_card_log" 2>/dev/null || true
+    wait "$weather_card_log" 2>/dev/null || true
+    weather_card_log=''
+}
+
 weather_out() {
     printf '%s/target/playtest/walk-home-weather-%s\n' "$1" "$2"
 }
@@ -339,8 +363,8 @@ weather_launch() {
     local tree=$1 walk=$2 run=$3 out clouds flags=() view=() records=()
     out=$(weather_out "$tree" "$run")
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
-    rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/home-weather-$run.mp4" \
-        "$out/home-weather-$run"-*.png
+    rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/card.csv" \
+        "$out/home-weather-$run.mp4" "$out/home-weather-$run"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     clouds=$(weather_clouds "$run")
     (umask 077 && weather_settings "$run" > "$settings")
@@ -348,6 +372,7 @@ weather_launch() {
     mapfile -t view < <(weather_view_flags "$run" "$save")
     if weather_traces_frames "$run"; then
         records=(-f)
+        weather_record_card "$out/card.csv"
     elif [[ $run == clip ]]; then
         records=(-V)
     fi
@@ -357,6 +382,7 @@ weather_launch() {
         -r 'Home shown after' "${records[@]}" -i "$(weather_steps "$run")" \
         -- "${flags[@]}" "${view[@]}" ||
         fail "the walker failed for $run in $out"
+    weather_stop_card_log
 }
 
 # The pictures and logs of the launched runs, judged together; with the gpu-* runs, the budget too.
@@ -372,8 +398,10 @@ import math
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from statistics import correlation, fmean, median, pstdev
+from typing import NamedTuple
 
 from PIL import Image, ImageChops, ImageStat
 
@@ -639,8 +667,70 @@ def check_clip():
         failures.append(f"clip: no video at {path}")
 
 
-def steady_gpu_ms(run):
-    """The median and the 90th percentile of a run's GPU times; None when its trace failed."""
+# The card's clock, which follows the load. Nothing from here to the next run of this walk's own
+# names knows the walk: a shared tools/gpu_timing.py can take it as it stands.
+NOMINAL_BOOST_MHZ = 2572  # the card's nominal boost, the one clock times are converted to
+CLOCK_SPREAD_MAX = 0.03
+
+
+class CardClock(NamedTuple):
+    graphics_mhz: float
+    memory_mhz: float
+    samples: int
+
+
+def card_samples(path):
+    """(wall-clock second, graphics MHz, memory MHz) of each whole line that nvidia-smi wrote for
+    timestamp,clocks.gr,clocks.mem as csv,noheader,nounits; none without the file."""
+    if not path.is_file():
+        return []
+    samples = []
+    for line in path.read_text().splitlines(keepends=True):
+        fields = [field.strip() for field in line.split(",")]
+        if len(fields) == 3 and line.endswith("\n") and all(field.isdigit() for field in fields[1:]):
+            taken = datetime.strptime(fields[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
+            samples.append((taken, int(fields[1]), int(fields[2])))
+    return samples
+
+
+def card_clock(samples, first_s, last_s):
+    """The median clocks from first_s to last_s; None with fewer than a sample a second."""
+    during = [(graphics, memory) for taken, graphics, memory in samples if first_s <= taken <= last_s]
+    if len(during) < max(1, math.floor(last_s - first_s)):
+        return None
+    graphics, memory = zip(*during)
+    return CardClock(median(graphics), median(memory), len(during))
+
+
+def at_nominal_clock(ms, clock):
+    return ms * clock.graphics_mhz / NOMINAL_BOOST_MHZ
+
+
+def unlike_clocks(clocks):
+    """Why times taken at these clocks, by run name, cannot be compared; None when they can."""
+    missing = [name for name, clock in clocks.items() if clock is None]
+    if missing:
+        return f"fewer than one clock sample a second in {', '.join(missing)}"
+    graphics = [clock.graphics_mhz for clock in clocks.values()]
+    if round(max(graphics) / min(graphics) - 1, 6) > CLOCK_SPREAD_MAX:
+        listed = ", ".join(f"{name} {clock.graphics_mhz:.0f} MHz" for name, clock in clocks.items())
+        return f"the graphics clocks lie more than {CLOCK_SPREAD_MAX:.0%} apart: {listed}"
+    if len({clock.memory_mhz for clock in clocks.values()}) > 1:
+        listed = ", ".join(f"{name} {clock.memory_mhz:.0f} MHz" for name, clock in clocks.items())
+        return f"the memory clock changed its step: {listed}"
+    return None
+
+
+# This walk's own again.
+class TimedRun(NamedTuple):
+    median_ms: float
+    p90_ms: float
+    clock: CardClock | None
+
+
+def timed_run(run):
+    """A run's GPU times and the card's clocks over the seconds of the frames they are from; None
+    when its trace failed."""
     path = out(run) / "frames.csv"
     report = subprocess.run([sys.executable, "-B", frames_check, str(path)], capture_output=True, text=True)
     print((report.stdout or report.stderr).strip())
@@ -648,8 +738,42 @@ def steady_gpu_ms(run):
         failures.append(f"{run}: the frame trace {path} failed its check")
         return None
     with path.open(encoding="utf-8", newline="") as trace:
-        times = sorted(float(row["gpu_ms"]) for row in csv.DictReader(trace) if row["gpu_ms"])
-    return median(times), times[math.ceil(len(times) * 90 / 100) - 1]
+        rows = list(csv.DictReader(trace))
+    # The game writes the trace's last row as it quits, so the file's time places its seconds.
+    start_s = path.stat().st_mtime - float(rows[-1]["elapsed_s"])
+    counted = [row for row in rows if row["gpu_ms"]]
+    times = sorted(float(row["gpu_ms"]) for row in counted)
+    first_s, last_s = (start_s + float(row["elapsed_s"]) for row in (counted[0], counted[-1]))
+    clock = card_clock(card_samples(out(run) / "card.csv"), first_s, last_s)
+    return TimedRun(median(times), times[math.ceil(len(times) * 90 / 100) - 1], clock)
+
+
+def print_clock(run, timed):
+    if timed.clock is None:
+        print(f"home-weather: {run}: card clock not recorded, {timed.median_ms:.2f} ms")
+        return
+    print(f"home-weather: {run}: card {timed.clock.graphics_mhz:.0f} MHz graphics, {timed.clock.memory_mhz:.0f} MHz"
+          f" memory ({timed.clock.samples} samples), {timed.median_ms:.2f} ms is"
+          f" {at_nominal_clock(timed.median_ms, timed.clock):.2f} ms at {NOMINAL_BOOST_MHZ} MHz")
+
+
+def cost_over_off(ms, off_ms, off_again_ms):
+    # Rounded so that a value on a limit is not moved past it by float arithmetic.
+    return round(ms - (off_ms + off_again_ms) / 2, 6) + 0.0
+
+
+def clock_hold(quality, timed, off, again):
+    """The HOLD for runs whose clocks do not let their times be compared; None when they do."""
+    compared = {"Off": off, quality: timed, "Off again": again}
+    reason = unlike_clocks({name: run.clock for name, run in compared.items()})
+    if reason is None:
+        return None
+    if any(run.clock is None for run in compared.values()):
+        raw = cost_over_off(timed.median_ms, off.median_ms, again.median_ms)
+        return f"HOLD: inconclusive, {reason}; no estimate without the clocks, the raw {raw:.2f} ms is not judged"
+    converted = [at_nominal_clock(run.median_ms, run.clock) for run in (timed, off, again)]
+    return (f"HOLD: inconclusive, {reason}; estimated cost {cost_over_off(*converted):.2f} ms at"
+            f" {NOMINAL_BOOST_MHZ} MHz (an estimate, not judged)")
 
 
 def disturbances(off, off_again, costs):
@@ -678,21 +802,32 @@ def report_verdict(subject, verdict):
 
 
 def check_gpu_budget():
-    measured = [steady_gpu_ms(run) for run in GPU_RUNS]
+    measured = [timed_run(run) for run in GPU_RUNS]
     if None in measured:
         return
-    (off, off_p90), (high, high_p90), (low, low_p90), (again, again_p90) = measured
-    print(f"home-weather: gpu medians: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms (p90 {high_p90:.2f}),"
-          f" Low {low:.2f} ms (p90 {low_p90:.2f}), Off again {again:.2f} ms (p90 {again_p90:.2f}),"
-          f" Off difference {abs(again - off):.2f} ms")
-    costs = {quality: round(time - (off + again) / 2, 6) for quality, time in (("High", high), ("Low", low))}
-    disturbed = disturbances(off, again, costs)
+    off, high, low, again = measured
+    print(f"home-weather: gpu medians: Off {off.median_ms:.2f} ms (p90 {off.p90_ms:.2f}),"
+          f" High {high.median_ms:.2f} ms (p90 {high.p90_ms:.2f}), Low {low.median_ms:.2f} ms (p90 {low.p90_ms:.2f}),"
+          f" Off again {again.median_ms:.2f} ms (p90 {again.p90_ms:.2f}),"
+          f" Off difference {abs(again.median_ms - off.median_ms):.2f} ms")
+    for run, timed in zip(GPU_RUNS, measured):
+        print_clock(run, timed)
+    costs = {}
+    for quality, timed in (("High", high), ("Low", low)):
+        held = clock_hold(quality, timed, off, again)
+        if held:
+            report_verdict(f"Clouds budget, {quality}", held)
+        else:
+            costs[quality] = cost_over_off(timed.median_ms, off.median_ms, again.median_ms)
+    if not costs:
+        return
+    disturbed = disturbances(off.median_ms, again.median_ms, costs)
     if disturbed:
         report_verdict("Clouds budget", f"HOLD: inconclusive, {'; '.join(disturbed)};"
                        " the machine was disturbed, repeat this walk alone")
         return
-    for quality, budget in BUDGET_MS.items():
-        report_verdict(f"Clouds budget, {quality}", budget_verdict(costs[quality], budget))
+    for quality, cost in costs.items():
+        report_verdict(f"Clouds budget, {quality}", budget_verdict(cost, BUDGET_MS[quality]))
 
 
 try:
@@ -771,6 +906,7 @@ main() {
     [ -x "$tree/target/playtest/aetherfall" ] || fail "expected the queued binary at $tree/target/playtest/aetherfall"
     walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
     [ -x "$walk" ] || fail "the DF walker is unavailable at $walk"
+    trap weather_stop_card_log EXIT
     mapfile -t runs < <(weather_selected_runs)
     if ! weather_has_the_gpu_alone; then
         printf 'home-weather: GPU budget NOT MEASURED, other walks may share the GPU (PWQ_WALK_SLOTS=%s); measure it by running this walk alone\n' \

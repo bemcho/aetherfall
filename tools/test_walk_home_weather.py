@@ -24,6 +24,7 @@ LARGE_STILL_RUNS = [f"{run}-1440" for run in STILL_RUNS]
 LOOK_RUNS = ["tour", "rock", "rock-taa", "stills", "stills-low", "look-off", "baseline",
              *STILL_RUNS, *LARGE_STILL_RUNS, "clip"]
 GPU_RUNS = ["gpu-off", "gpu-high", "gpu-low", "gpu-off-again"]
+TIMED_RUNS = GPU_RUNS
 RUNS = LOOK_RUNS + GPU_RUNS
 LARGE_RUNS = [*LARGE_STILL_RUNS, "clip"]
 ROCK_RUNS = ("rock", "rock-taa")
@@ -183,6 +184,40 @@ FAKE_WALKER = textwrap.dedent(
         rows = ["frame_index,elapsed_s,tick,gpu_ms"]
         rows += [f"{i},{i * 0.05:.4f},{2 + i},{gpu + (i >= 100):.2f}" for i in range(120)]
         (out / "frames.csv").write_text("\n".join(rows) + "\n")
+    '''
+).lstrip()
+
+
+# Stands in for nvidia-smi. Its output is the run's card.csv, which names the run. It writes five
+# minutes of samples before and after now, half a second apart: the run's clocks within 30 s of
+# now, 300 MHz outside, so that only a median over the trace's own seconds reads the run's clock.
+# FAKE_<RUN>_MHZ and FAKE_<RUN>_MEM_MHZ set a run's clocks, FAKE_<RUN>_SAMPLE_S their spacing
+# (0: none). With FAKE_SMI_PIDS it then stays, as nvidia-smi does, until it is stopped.
+FAKE_SMI = textwrap.dedent(
+    r'''
+    #!/usr/bin/env python3
+    import json, os, sys, time
+    from datetime import datetime
+    from pathlib import Path
+
+    run = Path(os.readlink("/proc/self/fd/1")).parent.name.removeprefix("walk-home-weather-")
+    key = "FAKE_" + run.upper().replace("-", "_")
+    with open(os.environ["FAKE_RECORD"] + ".smi", "a") as record:
+        record.write(json.dumps({"run": run, "arguments": sys.argv[1:]}) + "\n")
+    graphics, memory = os.environ.get(f"{key}_MHZ", "1305"), os.environ.get(f"{key}_MEM_MHZ", "9501")
+    spacing = float(os.environ.get(f"{key}_SAMPLE_S", "0.5"))
+    now = time.time()
+    for index in range(int(600 / spacing) if spacing else 0):
+        at = now - 300 + index * spacing
+        clock = graphics if abs(at - now) < 30 else "300"
+        print(f"{datetime.fromtimestamp(at):%Y/%m/%d %H:%M:%S.%f}, {clock}, {memory}")
+    sys.stdout.flush()
+    pids = os.environ.get("FAKE_SMI_PIDS")
+    if pids:
+        with open(pids, "a") as record:
+            record.write(f"{os.getpid()}\n")
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+        time.sleep(60)
     '''
 ).lstrip()
 
@@ -466,6 +501,10 @@ class Launches(unittest.TestCase):
         walker.parent.mkdir(parents=True)
         walker.write_text(FAKE_WALKER)
         walker.chmod(0o755)
+        smi = root / "bin/nvidia-smi"
+        smi.parent.mkdir()
+        smi.write_text(FAKE_SMI)
+        smi.chmod(0o755)
         cls.root = root
         cls.result, cls.records = cls.walk()
 
@@ -477,8 +516,10 @@ class Launches(unittest.TestCase):
     def walk(cls, slots="1", exclusive=None, **fake):
         record = cls.root / f"record-{slots}-{exclusive}-{'-'.join(fake)}.jsonl"
         record.unlink(missing_ok=True)
+        Path(f"{record}.smi").unlink(missing_ok=True)
         env = dict(os.environ)
         env.update(
+            PATH=f"{cls.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
             PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
             DF_FACTORY=str(cls.root / "factory"), WALKER_STEPS=str(WALKER_STEPS),
             FAKE_RECORD=str(record), **fake,
@@ -610,6 +651,81 @@ class Launches(unittest.TestCase):
         result, _ = self.walk(FAKE_GPU_OFF_AGAIN_MS="2.2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Clouds budget, High: PASS: the clouds cost 1.00 ms of the 1.5 ms budget", result.stdout)
+
+    def assert_held_on_the_clock(self, quality, reason, estimate, **fake):
+        """The quality's budget is HOLD for the card's clock, never a pass, and the walk fails."""
+        result, _ = self.walk(**fake)
+        self.assertNotEqual(result.returncode, 0)
+        held = [line for line in result.stderr.splitlines() if f"Clouds budget, {quality}: HOLD" in line]
+        self.assertEqual(len(held), 1, result.stderr)
+        self.assertIn(reason, held[0])
+        self.assertIn(estimate, held[0])
+        for verdict in ("PASS:", "FAIL:"):
+            self.assertNotIn(f"Clouds budget, {quality}: {verdict}", result.stdout + result.stderr)
+
+    def test_the_same_work_at_two_clocks_is_held_and_estimated_as_no_cost(self):
+        """6.00 ms at 870 MHz and 4.00 ms at 1305 MHz are the same 5220 kilocycles."""
+        for quality in ("High", "Low"):
+            with self.subTest(quality=quality):
+                self.assert_held_on_the_clock(
+                    quality, "the graphics clocks lie more than 3% apart", "estimated cost 0.00 ms at 2572 MHz",
+                    FAKE_GPU_OFF_MS="6.0", FAKE_GPU_OFF_AGAIN_MS="6.0", FAKE_GPU_OFF_MHZ="870",
+                    FAKE_GPU_OFF_AGAIN_MHZ="870", FAKE_GPU_HIGH_MS="4.0", FAKE_GPU_LOW_MS="4.0")
+
+    def test_a_cost_hidden_by_the_clocks_shows_in_the_estimate(self):
+        """Walk d5c0d48's 1.48 ms passed; with Off clocked lower the cost is over budget."""
+        self.assert_held_on_the_clock(
+            "High", "Off 870 MHz, High 1305 MHz, Off again 870 MHz", "estimated cost 1.72 ms",
+            FAKE_GPU_OFF_MS="5.71", FAKE_GPU_OFF_AGAIN_MS="5.71", FAKE_GPU_OFF_MHZ="870",
+            FAKE_GPU_OFF_AGAIN_MHZ="870", FAKE_GPU_HIGH_MS="7.19")
+
+    def test_clocks_2_percent_apart_are_judged_and_4_percent_are_not(self):
+        result, _ = self.walk(FAKE_GPU_HIGH_MHZ="1331")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Clouds budget, High: PASS:", result.stdout)
+        self.assert_held_on_the_clock("High", "more than 3% apart", "estimate", FAKE_GPU_HIGH_MHZ="1357")
+
+    def test_one_held_quality_leaves_the_other_judged(self):
+        result, _ = self.walk(FAKE_GPU_HIGH_MHZ="1700")
+        self.assertIn("Clouds budget, High: HOLD", result.stderr)
+        self.assertIn("Clouds budget, Low: PASS:", result.stdout)
+
+    def test_another_memory_clock_step_is_held(self):
+        self.assert_held_on_the_clock("Low", "the memory clock changed its step", "estimate",
+                                      FAKE_GPU_LOW_MEM_MHZ="810")
+
+    def test_no_clock_samples_or_fewer_than_one_a_second_are_held(self):
+        for spacing in ("0", "4"):
+            with self.subTest(spacing=spacing):
+                self.assert_held_on_the_clock(
+                    "High", "fewer than one clock sample a second in High",
+                    "no estimate without the clocks, the raw 1.10 ms is not judged",
+                    FAKE_GPU_HIGH_SAMPLE_S=spacing)
+
+    def test_each_timed_run_prints_its_clocks_and_its_time_at_one_clock(self):
+        self.assertRegex(self.result.stdout,
+                         r"gpu-high: card 1305 MHz graphics, 9501 MHz memory \(\d+ samples\),"
+                         r" 3\.10 ms is 1\.57 ms at 2572 MHz")
+
+    def test_only_the_timed_runs_sample_the_card_twice_a_second(self):
+        record = self.root / "record-1-None-.jsonl.smi"
+        sampled = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual(sorted(entry["run"] for entry in sampled), sorted(TIMED_RUNS))
+        for entry in sampled:
+            arguments = entry["arguments"]
+            self.assertIn("--query-gpu=timestamp,clocks.gr,clocks.mem", arguments)
+            self.assertEqual(arguments[arguments.index("-lms") + 1], "500")
+
+    def test_the_card_sampler_is_stopped_after_its_run(self):
+        pids = self.root / "smi-pids"
+        pids.unlink(missing_ok=True)
+        result, _ = self.walk(FAKE_SMI_PIDS=str(pids))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        started = [int(pid) for pid in pids.read_text().split()]
+        self.assertEqual(len(started), len(TIMED_RUNS))
+        for pid in started:
+            with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
 
     def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
         result, _ = self.walk(FAKE_GPU_HIGH_MS="4.0")
