@@ -750,7 +750,6 @@ def main(argv=None):
     folders = (args.bank, args.stairs, args.approaches)
     roots = [path for path in (args.crowns, args.comparison, *folders, args.network,
                                args.city) if path]
-    roots += [path.parent for path in args.garden_cells]
     if args.write:
         bank.require_writable_output(args.write, roots)
     gardens = garden_mask(args.garden_cells)

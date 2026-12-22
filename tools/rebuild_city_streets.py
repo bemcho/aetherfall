@@ -1272,7 +1272,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     folders = (args.bank, args.stairs, args.approaches)
     roots = [path for path in (args.crowns, *folders, args.city) if path]
-    roots += [path.parent for path in args.garden_cells]
     if args.write:
         bank.require_writable_output(args.write, roots)
     gardens = garden_mask(args.garden_cells)

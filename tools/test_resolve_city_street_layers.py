@@ -206,6 +206,17 @@ class CommandLine(unittest.TestCase):
         self.assertIn("absolute path required", self.refused("/crowns", "/c",
                                                              "--garden-cells", "g.json"))
 
+    def test_an_output_beside_a_garden_list_is_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"gardens.json"
+            path.write_text('{"beds": {}, "exclude_keys": []}')
+            argv = ["/crowns", "/c", "--bank", "/b", "--stairs", "/s", "--approaches", "/a",
+                    "--network", "/n", "--garden-cells", str(path), "--write", tmp+"/output"]
+            with patch.object(l, "comparison", side_effect=KeyboardInterrupt), patch.object(
+                    l.bank, "release_root"):
+                with self.assertRaises(KeyboardInterrupt):
+                    l.main(argv)
+
     def test_a_bad_output_is_refused_before_any_input_is_read(self):
         argv = ["/crowns", "/c", "--bank", "/b", "--stairs", "/s", "--approaches", "/a",
                 "--network", "/n", "--write", "/nowhere/deep/out"]

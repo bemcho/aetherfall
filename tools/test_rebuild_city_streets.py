@@ -281,6 +281,7 @@ class CommandLine(unittest.TestCase):
                 paths[-1].write_text(json.dumps(dict(beds=dict(z=[cell]),
                                                      exclude_keys=[s.bank.index(tuple(cell))])))
                 argv += ["--garden-cells", str(paths[-1])]
+            argv += ["--write", str(Path(tmp)/"output")]  # Beside a list is no input folder.
             with patch.object(s.bank, "release_root"), patch.object(
                     s, "inputs", side_effect=KeyboardInterrupt) as inputs:
                 with self.assertRaises(KeyboardInterrupt):
