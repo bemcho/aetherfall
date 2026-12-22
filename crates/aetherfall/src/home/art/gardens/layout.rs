@@ -16,6 +16,11 @@
 //! `swap.rs`). A close mesh without a line, or whose file fails later, does not refuse the release:
 //! that species alone loses its close mesh (`GardenRelease::has_usable_close`). A file there that
 //! no species declares is ignored.
+//!
+//! The close meshes may name their images in `species/close/maps/`, which they share. Ultra reads
+//! those files against their lines before it asks for any close mesh (`check_close_maps`). Which
+//! mesh names which file is not known, so a map that is bad, missing or without a line costs every
+//! species its close mesh.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -161,7 +166,9 @@ pub(super) struct GardenRelease {
     diffuse_transmission: BTreeMap<String, f32>,
     /// The `SHA256SUMS` line of each close mesh that has one, by species.
     close_pins: BTreeMap<String, String>,
-    /// The listed files of the close meshes' folder that no species declares.
+    /// The `SHA256SUMS` line of each listed map of the close meshes, by file.
+    close_map_pins: BTreeMap<String, String>,
+    /// The listed files of the close meshes' folder that no species declares, its maps aside.
     stray_close: Vec<String>,
     /// The species whose close mesh is given up, each with why.
     lost_close: BTreeMap<String, GardenError>,
@@ -186,7 +193,12 @@ impl GardenRelease {
         self.close_pins.get(species).map(String::as_str)
     }
 
-    /// The listed files of the close meshes' folder that no species declares.
+    /// The `SHA256SUMS` line of each listed map of the close meshes, by file.
+    pub(super) fn close_map_pins(&self) -> &BTreeMap<String, String> {
+        &self.close_map_pins
+    }
+
+    /// The listed files of the close meshes' folder that no species declares, its maps aside.
     pub(super) fn stray_close(&self) -> &[String] {
         &self.stray_close
     }
@@ -385,6 +397,7 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     check_layout(&layout, &sums)?;
     let (close_pins, lost_close) = pin_close_meshes(&layout.species, &sums);
     let stray_close = stray_close_files(&layout.species, &sums);
+    let close_map_pins = pin_close_maps(&sums);
     check_subtractions(&subtractions, &sums)?;
     check_flowering(&flowering.keep)?;
     Ok(GardenRelease {
@@ -394,6 +407,7 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
         flowering: flowering.keep,
         diffuse_transmission: layout.diffuse_transmission,
         close_pins,
+        close_map_pins,
         stray_close,
         lost_close,
         retried_close: BTreeSet::new(),
@@ -403,6 +417,42 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
 /// The folder of the close meshes, relative to the gardens folder.
 fn close_folder() -> String {
     format!("species/{}/", Tier::Close.name())
+}
+
+/// The folder of the images that the close meshes name, relative to the gardens folder.
+pub(super) fn close_maps_folder() -> String {
+    format!("{}maps/", close_folder())
+}
+
+/// The lines of `sums` for the close meshes' maps.
+fn pin_close_maps(sums: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let maps = close_maps_folder();
+    sums.iter()
+        .filter(|(file, _)| file.starts_with(&maps))
+        .map(|(file, sha256)| (file.clone(), sha256.clone()))
+        .collect()
+}
+
+/// Reads every map of the close meshes against its line in `pins`, and refuses a file of their
+/// folder that has none: a mesh that names it would draw it unread.
+pub(super) fn check_close_maps(
+    folder: &Path,
+    pins: &BTreeMap<String, String>,
+) -> Result<(), GardenError> {
+    pins.iter()
+        .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))?;
+    let maps = close_maps_folder();
+    let entries = match fs::read_dir(folder.join(&maps)) {
+        Ok(entries) => entries,
+        // A release whose close meshes hold their images has no such folder.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(&maps, &error)),
+    };
+    for entry in entries {
+        let name = entry.map_err(|error| io_error(&maps, &error))?.file_name();
+        listed(pins, &format!("{maps}{}", name.to_string_lossy()))?;
+    }
+    Ok(())
 }
 
 /// Reads every listed file against its line, but for those of the close meshes' folder.
@@ -450,17 +500,18 @@ fn pin_close_meshes(
     (pins, lost)
 }
 
-/// The listed files of the close meshes' folder that are no declared close mesh.
+/// The listed files of the close meshes' folder that are neither a declared close mesh nor a map.
 fn stray_close_files(
     species: &BTreeMap<String, PerTier<SpeciesBounds>>,
     sums: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let close_folder = close_folder();
+    let (close_folder, maps) = (close_folder(), close_maps_folder());
     let meshes: BTreeSet<String> = with_close(species)
         .map(|name| species_file(Tier::Close, name))
         .collect();
     sums.keys()
-        .filter(|file| file.starts_with(&close_folder) && !meshes.contains(*file))
+        .filter(|file| file.starts_with(&close_folder) && !file.starts_with(&maps))
+        .filter(|file| !meshes.contains(*file))
         .cloned()
         .collect()
 }
@@ -1393,6 +1444,69 @@ mod tests {
         assert_eq!(release.stray_close(), [stray]);
         assert!(release.lost_close().is_empty());
         assert!(release.has_usable_close(CLOSE_SPECIES));
+    }
+
+    #[test]
+    fn a_map_of_the_close_meshes_is_pinned_and_no_stray() {
+        let map = format!("{}leaf.ktx2", close_maps_folder());
+        let (_scratch, folder) = close_release_in("gardens-layout-close-map");
+        write(&folder, &map, b"a leaf");
+        seal(&folder);
+        write(&folder, &map, b"changed after sealing");
+
+        let release = read_release(&folder).expect("Low and High read no close map");
+
+        assert_eq!(release.stray_close(), Vec::<String>::new());
+        assert_eq!(release.close_map_pins().keys().collect::<Vec<_>>(), [&map]);
+        let why = check_close_maps(&folder, release.close_map_pins()).expect_err("a bad map");
+        assert_names_the_fault(&why, Refusal::Pin, "differs from");
+    }
+
+    #[test]
+    fn the_close_maps_are_whole_only_when_each_is_there_as_listed_and_no_other() {
+        type Spoil = fn(&Path, &str);
+        let cases: [(&str, Spoil, Refusal, &str); 3] = [
+            (
+                "missing",
+                |folder, map| std::fs::remove_file(folder.join(map)).expect("the map goes"),
+                Refusal::Missing,
+                "is missing",
+            ),
+            (
+                "pin",
+                |folder, map| write(folder, map, b"changed after sealing"),
+                Refusal::Pin,
+                "differs from",
+            ),
+            ("unlisted", unlist, Refusal::Invalid, "not listed"),
+        ];
+        for (name, spoil, reason, words) in cases {
+            let map = format!("{}leaf.ktx2", close_maps_folder());
+            let (_scratch, folder) = close_release_in(&format!("gardens-layout-maps-{name}"));
+            write(&folder, &map, b"a leaf");
+            seal(&folder);
+            let sealed = read_release(&folder).expect("the fixture release");
+            assert_eq!(
+                check_close_maps(&folder, sealed.close_map_pins()),
+                Ok(()),
+                "{name}"
+            );
+            spoil(&folder, &map);
+
+            let release = read_release(&folder).expect("a bad close map refuses nothing");
+
+            let why = check_close_maps(&folder, release.close_map_pins()).expect_err(name);
+            assert_names_the_fault(&why, reason, words);
+        }
+    }
+
+    #[test]
+    fn close_meshes_that_hold_their_images_have_no_maps_to_check() {
+        let (_scratch, folder) = close_release_in("gardens-layout-no-maps");
+        let release = read_release(&folder).expect("the close fixture");
+
+        assert!(release.close_map_pins().is_empty());
+        assert_eq!(check_close_maps(&folder, release.close_map_pins()), Ok(()));
     }
 
     #[test]
