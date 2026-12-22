@@ -172,10 +172,6 @@ visit() {
     started="$out/.capture-start"
     : > "$started"
     printf '%s\n' "Retained new Rock City evidence at $out"
-    # Gardens Off: Ultra, the default, plants over the pictures and chips that are compared and
-    # counted. The walker sets XDG_DATA_HOME to <out>/data.
-    mkdir -p "$out/data/aetherfall"
-    printf 'game.gardens = off\n' > "$out/data/aetherfall/settings.txt"
     AETHERFALL_CITY_DIR="$art" AETHERFALL_CITY_LAYOUT_DIR="$layout" \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
         -S "$size" -T 600 -F 0 -r "$ready" -i "$steps" \
