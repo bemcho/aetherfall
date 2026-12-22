@@ -122,7 +122,7 @@ def under_clouds(picture, run):
     draw = ImageDraw.Draw(cover)
     for _ in range(20):
         left, top = seeded.randrange(320), seeded.randrange(180)
-        draw.ellipse((left, top, left + 60, top + 30), fill=45)
+        draw.ellipse((left, top, left + 60, top + 30), fill=20)
     cover = cover.filter(ImageFilter.GaussianBlur(8)).resize(picture.size)
     paler = picture.point(lambda v: v * 15 // 16 + 10)
     return Image.composite(Image.new("RGB", picture.size, "white"), paler, cover)
@@ -138,7 +138,10 @@ def with_people(picture, run):
 
 def timed_still(run, view, fault):
     """A timed run's still of a view. A fault makes it wrong: zoom90 and zoom81 are a lost wheel
-    line and notch, of-opening a wheel that did nothing, unlit a golden run without its light."""
+    line and notch, of-opening a wheel that did nothing, unlit a golden run without its light, blank
+    a still with nothing on it."""
+    if fault == "blank":
+        return Image.new("RGB", (2560, 1440), (128, 122, 112))
     picture = city_of("opening" if fault == "of-opening" else view)
     if fault.startswith("zoom"):
         picture = zoomed(picture, int(fault.removeprefix("zoom")) / 100)
@@ -960,6 +963,47 @@ class Launches(unittest.TestCase):
         self.assert_fails_for(walk, "gpu-high-golden: low shows no golden light")
         self.assertNotIn("gpu-off-golden:", walk.result.stderr)
         self.assertEqual(self.cost_lines(walk, "High, golden light"), {})
+
+    @walking()
+    def test_one_camera_passes_with_clouds_and_people_elsewhere_and_across_the_two_lights(self, walk):
+        self.assert_passes(walk)
+        for run, partner in (("gpu-low", "gpu-off"), ("gpu-high", "gpu-off"), ("gpu-off-again", "gpu-off"),
+                             ("gpu-off-golden", "gpu-off"), ("gpu-high-golden", "gpu-off-golden")):
+            with self.subTest(run=run):
+                self.assertRegex(walk.result.stdout,
+                                 rf"{run} against {partner}, city detail shared: opening [0-9.]+, at-222m")
+
+    # A lost wheel line (zoom90) or notch (zoom81) in one still of one run: the run, the view, the
+    # partner it is told by, and the cost lines that go unprinted.
+    LOST_WHEEL = {
+        "Low, a line": ("gpu-low", "far", "zoom90", "gpu-off", ["Low"]),
+        "High, a notch": ("gpu-high", "at-222m", "zoom81", "gpu-off", ["High"]),
+        "Off again, a line": ("gpu-off-again", "opening", "zoom90", "gpu-off", ["Low", "High"]),
+        "golden Off, a notch": ("gpu-off-golden", "low", "zoom81", "gpu-off", ["High, golden light"]),
+        "golden High, a notch": ("gpu-high-golden", "at-40m", "zoom81", "gpu-off-golden", ["High, golden light"]),
+        "High, a blank still": ("gpu-high", "far", "blank", "gpu-off", ["High"]),
+    }
+
+    @walking_each({name: {"FAKE_STILL": stills_of(case[:3])} for name, case in LOST_WHEEL.items()})
+    def test_a_still_from_another_camera_fails_the_walk_and_its_costs_are_not_printed(self, name, walk):
+        run, view, _, partner, unprinted = self.LOST_WHEEL[name]
+        self.assert_fails_for(walk, f"{run}: {view} is not from {partner}'s camera")
+        for title, _ in COST_TITLES:
+            self.assertEqual(self.cost_lines(walk, title) == {}, title in unprinted, title)
+
+    @walking(FAKE_STILL=stills_of(("gpu-off", "at-222m", "zoom81")))
+    def test_a_lost_notch_in_off_itself_fails_the_runs_compared_with_it(self, walk):
+        self.assert_fails_for(walk, *(f"{run}: at-222m is not from gpu-off's camera"
+                                      for run in ("gpu-low", "gpu-high", "gpu-off-again", "gpu-off-golden")))
+        for title, _ in COST_TITLES:
+            self.assertEqual(self.cost_lines(walk, title), {})
+
+    @walking(FAKE_STILL=stills_of(*((run, "at-222m", "of-opening") for run in TIMED_RUNS)))
+    def test_a_wheel_that_did_nothing_in_every_run_fails_the_walk(self, walk):
+        self.assert_fails_for(walk, "gpu-off: the camera did not move from opening to at-222m",
+                              "gpu-off-golden: the camera did not move from opening to at-222m")
+        for title, _ in COST_TITLES:
+            self.assertEqual(self.cost_lines(walk, title), {})
 
     @walking(FAKE_GPU_HIGH_MS="40.0", FAKE_GPU_LOW_MS="1.0")
     def test_no_cost_is_judged_however_dear_or_cheap(self, walk):

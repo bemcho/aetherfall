@@ -93,6 +93,9 @@
 # clock step, fewer than a clock sample a second, or the view's two Off runs more than 0.3 ms apart.
 # The golden line has one Off run, so nothing shows whether that one drifted.
 # The card is sampled twice a second (card.csv); the stills' file times place the views in the trace.
+# A wheel notch can be lost, so each view's still proves its camera: see CAMERA_PARTNERS. A golden run
+# proves its light in its log and its stills: see check_golden_light. A run that fails either fails
+# the walk, and no cost that counts on it is printed.
 # One walk slot limits this job only: another lane's job or another program may use the GPU beside
 # these.
 #
@@ -449,7 +452,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from statistics import correlation, fmean, median, pstdev
+from statistics import StatisticsError, correlation, fmean, median, pstdev
 from typing import NamedTuple
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -525,6 +528,25 @@ CITY_BOX = (320, 280, 960, 520)
 # The least mean difference the golden light makes in the city, as walk_home_look.sh holds it. Kept
 # stills at noon differ by 26 to 88 of 255 with it on and off, and by 1 to 7 with High clouds alone.
 GOLDEN_SHOWS_MEAN_MIN = 3.0
+# A still's camera is told by the city's fine detail: the city less its blur, which drops brightness,
+# haze and soft cloud. Kept stills of the game share (correlation) 0.98 to 1.00 of it at one camera,
+# with clouds drifting and between Clouds Off and High, under 0.05 at another distance (zoom 0.9,
+# 0.81 or 1.11), and 0.31 to 0.82 at one camera with the golden light on and off, which turns the
+# shadows. The name chips would move it between runs, so F1 hides them.
+DETAIL_BLUR_PX = 4
+SAME_CAMERA_MIN = 0.6
+SAME_CAMERA_ACROSS_LIGHTS_MIN = 0.15
+# Each timed run's partner, and the least detail their stills of one view may share.
+CAMERA_PARTNERS = {
+    "gpu-low": ("gpu-off", SAME_CAMERA_MIN),
+    "gpu-high": ("gpu-off", SAME_CAMERA_MIN),
+    "gpu-off-again": ("gpu-off", SAME_CAMERA_MIN),
+    "gpu-off-golden": ("gpu-off", SAME_CAMERA_ACROSS_LIGHTS_MIN),
+    "gpu-high-golden": ("gpu-off-golden", SAME_CAMERA_MIN),
+}
+# The runs the others are compared with: their own views must differ, or a wheel that did nothing in
+# every run would pass.
+REFERENCE_RUNS = ("gpu-off", "gpu-off-golden")
 # A timed view's frames are those of the VIEW_WINDOW_S that end VIEW_END_BEFORE_STILL_S before its
 # still was written: after the camera has come to rest, and before the capture can stall the game.
 VIEW_WINDOW_S = 2.5
@@ -669,6 +691,45 @@ def city(image):
 
 def city_difference(first, second):
     return mean_difference(city(first), city(second))
+
+
+def fine_detail(image):
+    grey = city(image).convert("L")
+    return ImageChops.subtract(grey, grey.filter(ImageFilter.BoxBlur(DETAIL_BLUR_PX)), 1.0, 128).tobytes()
+
+
+def shared_detail(first, second):
+    """The correlation of two stills' fine detail in the city; 0 when one of them has none."""
+    try:
+        return correlation(fine_detail(first), fine_detail(second))
+    except StatisticsError:
+        return 0.0
+
+
+def check_views_differ(pictures, run):
+    views = list(pictures[run])
+    for before, after in zip(views, views[1:]):
+        share = shared_detail(pictures[run][before], pictures[run][after])
+        if share >= SAME_CAMERA_MIN:
+            failures.append(f"{run}: the camera did not move from {before} to {after}: their city detail shares"
+                            f" {share:.2f}")
+
+
+def check_same_camera(pictures, run, partner, least):
+    shares = {view: shared_detail(pictures[partner][view], taken) for view, taken in pictures[run].items()}
+    listed = ", ".join(f"{view} {share:.2f}" for view, share in shares.items())
+    print(f"home-weather: {run} against {partner}, city detail shared: {listed}")
+    for view, share in shares.items():
+        if share < least:
+            failures.append(f"{run}: {view} is not from {partner}'s camera: their city detail shares"
+                            f" {share:.2f} < {least}")
+
+
+def check_cameras(pictures):
+    for run in REFERENCE_RUNS:
+        check_views_differ(pictures, run)
+    for run, (partner, least) in CAMERA_PARTNERS.items():
+        check_same_camera(pictures, run, partner, least)
 
 
 def check_golden_light(pictures):
@@ -1000,6 +1061,7 @@ try:
     check_clip()
 
     if "gpu-off" in shots:
+        check_cameras(pictures)
         check_golden_light(pictures)
         print_costs(shots["gpu-off"].split(","))
 except (OSError, ValueError, KeyError) as error:
