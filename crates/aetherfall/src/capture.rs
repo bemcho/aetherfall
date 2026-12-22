@@ -42,7 +42,7 @@ use gt_gpu::{DEFAULT_LADDER, PipelineBacklog, QualityPin};
 use crate::{
     AppState,
     args::{CaptureRequest, Flags},
-    home::{city_ready, driver::check_film_save},
+    home::{CityWait, city_ready, driver::check_film_save},
     present::{self, LargestTexture, Offscreen},
     scene::{Cover, HomeCover},
 };
@@ -95,6 +95,7 @@ pub enum CaptureError {
     LoadTimeout {
         waiting_for: &'static str,
     },
+    CityFailed,
     SceneLost,
     PictureLost,
     Interrupted,
@@ -136,6 +137,9 @@ impl fmt::Display for CaptureError {
                 "the scene did not finish loading in {} s, waiting for {waiting_for}",
                 LOAD_TIMEOUT.as_secs()
             ),
+            Self::CityFailed => {
+                formatter.write_str("the city cannot be shown, for the reason logged above")
+            }
             Self::SceneLost => formatter.write_str("the scene was lost during the film"),
             Self::PictureLost => write!(
                 formatter,
@@ -406,7 +410,13 @@ pub(crate) fn add_capture(app: &mut App) {
     }
     pin_the_quality(app);
     app.add_systems(Startup, open_the_studio.after(present::ask_the_device))
-        .add_systems(First, city_ready.pipe(turn_the_clock).before(TimeSystems))
+        .add_systems(
+            First,
+            city_ready
+                .pipe(read_the_city)
+                .pipe(turn_the_clock)
+                .before(TimeSystems),
+        )
         .add_systems(
             First,
             discard_input
@@ -467,6 +477,23 @@ fn open_the_studio(
 /// The loading cover of the battle or of Home.
 type AnyCover = Or<(With<Cover>, With<HomeCover>)>;
 
+/// What a film has to know of the city.
+#[derive(Clone, Copy, Debug)]
+struct CityState {
+    ready: bool,
+    failed: bool,
+    /// The gardens are wanted and do not stand yet.
+    lacks_gardens: bool,
+}
+
+fn read_the_city(In(ready): In<bool>, city: CityWait) -> CityState {
+    CityState {
+        ready,
+        failed: city.has_failed(),
+        lacks_gardens: city.first_picture_held(),
+    }
+}
+
 /// The scene that is filmed: whether it stands, and what its loading still waits for.
 #[derive(SystemParam)]
 struct Scene<'w, 's> {
@@ -478,19 +505,22 @@ struct Scene<'w, 's> {
 
 impl Scene<'_, '_> {
     /// The camera of a scene that stands, or what is missing.
-    fn standing(&self, city_is_ready: bool) -> Result<&OrbitCamera, &'static str> {
+    fn standing(&self, city: CityState) -> Result<&OrbitCamera, &'static str> {
         if !matches!(self.state.get(), AppState::Home | AppState::Match) {
             return Err("Home or a battle to open");
         }
-        if !city_is_ready {
+        if !city.ready {
             return Err("the city");
         }
         self.cameras.single().map_err(|_| "the scene's one camera")
     }
 
     /// The camera of a scene with nothing left to load, or what it waits for.
-    fn loaded(&self, city_is_ready: bool) -> Result<&OrbitCamera, &'static str> {
-        let camera = self.standing(city_is_ready)?;
+    fn loaded(&self, city: CityState) -> Result<&OrbitCamera, &'static str> {
+        let camera = self.standing(city)?;
+        if city.lacks_gardens {
+            return Err("the gardens");
+        }
         if !self.covers.is_empty() {
             return Err("the loading cover to go");
         }
@@ -526,7 +556,7 @@ impl Start<'_, '_> {
 
 /// Sets the time this update takes, before the time systems read it.
 fn turn_the_clock(
-    In(city_is_ready): In<bool>,
+    In(city): In<CityState>,
     mut film: ResMut<Film>,
     scene: Scene,
     mut start: Start,
@@ -535,8 +565,9 @@ fn turn_the_clock(
 ) {
     let phase = film.phase;
     let stopped = match phase {
+        Phase::Loading { .. } if city.failed => Some(CaptureError::CityFailed),
         Phase::Loading { ready_updates } => {
-            let started = film.wait_for(scene.loaded(city_is_ready), ready_updates);
+            let started = film.wait_for(scene.loaded(city), ready_updates);
             if let Ok(true) = started {
                 start.at_frame_zero();
                 *strategy = TimeUpdateStrategy::ManualDuration(film.shot.clock().step_to(0));
@@ -546,7 +577,7 @@ fn turn_the_clock(
         Phase::Rolling { frame } => {
             let frame = frame.saturating_add(1);
             *strategy = TimeUpdateStrategy::ManualDuration(film.shot.clock().step_to(frame));
-            let stands = scene.standing(city_is_ready).is_ok();
+            let stands = scene.standing(city).is_ok();
             film.roll_to(frame, stands).err()
         }
         Phase::Over => None,
@@ -708,6 +739,7 @@ pub(crate) mod tests {
 
     use bevy::{
         asset::RenderAssetUsages,
+        ecs::system::RunSystemOnce,
         input::{ButtonState, keyboard::Key},
         render::render_resource::{Extent3d, TextureDimension},
     };
@@ -931,6 +963,26 @@ pub(crate) mod tests {
             report.contains("did not finish loading in 300 s, waiting for the loading cover to go"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn a_film_waits_for_the_gardens_after_the_cover_has_gone() {
+        let scratch = Scratch::new("capture-gardens");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        app.update();
+        app.world_mut().despawn(cover);
+        let mut waits_for = |lacks_gardens| {
+            let city = CityState {
+                ready: true,
+                failed: false,
+                lacks_gardens,
+            };
+            let loaded = move |scene: Scene| scene.loaded(city).err();
+            app.world_mut().run_system_once(loaded).unwrap()
+        };
+
+        assert_eq!(waits_for(true), Some("the gardens"));
+        assert_eq!(waits_for(false), None);
     }
 
     #[test]

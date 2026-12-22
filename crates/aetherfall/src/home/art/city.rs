@@ -719,11 +719,25 @@ pub(crate) fn awaited(world: &World) -> bool {
 #[derive(SystemParam)]
 pub(crate) struct CityWait<'w> {
     city: Option<Res<'w, NewCity>>,
+    hold: Option<Res<'w, FirstPictureHold>>,
 }
 
 impl CityWait<'_> {
     pub(crate) fn awaited(&self) -> bool {
         self.city.as_deref().is_some_and(NewCity::awaited)
+    }
+
+    /// The city cannot be shown in this launch.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.city
+            .as_deref()
+            .is_some_and(|city| matches!(city.phase, Phase::Failed))
+    }
+
+    /// Someone still has something to put into the first picture, also after the city gave up
+    /// waiting for it.
+    pub(crate) fn first_picture_held(&self) -> bool {
+        self.hold.as_deref().is_some_and(|hold| hold.0)
     }
 }
 
