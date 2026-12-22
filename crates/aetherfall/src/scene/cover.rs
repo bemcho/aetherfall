@@ -19,6 +19,7 @@ use super::{DeckPlate, deck::PendingAtlas};
 use crate::{
     AppState,
     camera::SKY,
+    capture::Film,
     home::{self, HomeMode},
 };
 
@@ -57,6 +58,11 @@ impl Cover {
         if self.view == View::Home {
             self.limit_from = now;
         }
+    }
+
+    /// What the last look at the renderer still missed.
+    pub(crate) fn missing(&self) -> &[&'static str] {
+        &self.missing
     }
 
     fn has_expired(&self, now: Duration) -> bool {
@@ -151,7 +157,8 @@ pub(super) fn add_cover(app: &mut App) {
     app.init_resource::<PictureReady>()
         .add_systems(OnEnter(AppState::Match), show)
         .add_systems(OnEnter(AppState::Home), show.in_set(HomeCover))
-        .add_systems(Last, expire);
+        // A film starts on a whole scene or not at all, and has its own limit for loading.
+        .add_systems(Last, expire.run_if(not(resource_exists::<Film>)));
 }
 
 fn show(
@@ -339,6 +346,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        capture::tests::png_film,
         home::{
             StartCardPlaceholder,
             driver::{HomeGame, HomeSpeed},
@@ -835,6 +843,21 @@ mod tests {
             "Home loading cover expired after 10s: 2 frames, waiting for first dawn",
         );
         assert!(lines.contains("Home shown after 10000 ms"));
+    }
+
+    #[test]
+    fn a_film_waits_under_the_home_cover_past_its_limit() {
+        let scratch = Scratch::new("cover-film");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        app.insert_resource(png_film(&scratch));
+        let past_the_limit = View::Home.limit() + Duration::from_secs(1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(past_the_limit));
+        // Counted by `Cover`: the splash's root carries the `HomeCover` marker too.
+        let before = entities::<Cover>(app.world_mut());
+        assert_eq!(before.len(), 1);
+        app.update();
+        app.update();
+        assert_eq!(entities::<Cover>(app.world_mut()), before);
     }
 
     #[test]

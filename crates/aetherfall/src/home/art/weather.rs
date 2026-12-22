@@ -3559,7 +3559,7 @@ mod tests {
         );
 
         // The headless app has no render world: say what its draw would.
-        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let request = steam_request(&mut app);
         app.world()
             .resource::<SteamScreen>()
             .drawn_request()
@@ -3584,7 +3584,7 @@ mod tests {
             ))
             .id();
         app.update();
-        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let request = steam_request(&mut app);
         let drawn = app.world().resource::<SteamScreen>().drawn_request();
         let shown = |app: &App| app.world().get::<Visibility>(card).copied();
         drawn.drew(request);
@@ -3642,7 +3642,7 @@ mod tests {
             [true, true, false, true, false],
             "Rock City: the look's Hdr and prepass"
         );
-        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let request = steam_request(&mut app);
         count_handovers(&mut app);
 
         key(&mut app, KeyCode::F3, ButtonState::Pressed);
@@ -3665,7 +3665,7 @@ mod tests {
             prepass_added: 1,
         };
         assert_eq!(*app.world().resource::<Handovers>(), once);
-        let kept = the_weather(&mut app).steam.expect("the steam").request;
+        let kept = steam_request(&mut app);
         assert_eq!(kept, request, "the request stays the same");
     }
 

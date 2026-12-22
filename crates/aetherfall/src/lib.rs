@@ -3,6 +3,7 @@
 mod ambience;
 pub mod args;
 mod camera;
+pub mod capture;
 mod convert;
 pub mod driver;
 mod fog;
@@ -255,6 +256,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         home,
     };
     let no_edge_pan = flags.no_edge_pan;
+    capture::add_capture(app);
     if !home::add_home(app, &flags) {
         // A refused installation has only the recovery screen and quit shortcut.
         return;

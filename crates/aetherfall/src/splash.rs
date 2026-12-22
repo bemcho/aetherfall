@@ -83,7 +83,8 @@ struct Loading;
 struct Caption;
 
 pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
-    if app.get_sub_app(RenderApp).is_none() {
+    // A film starts on the first picture of the scene, and leaves `splash.txt` alone.
+    if flags.capture.is_some() || app.get_sub_app(RenderApp).is_none() {
         return;
     }
     app.add_plugins(SplashPlugin)
@@ -329,6 +330,23 @@ pub(crate) mod tests {
     };
     use bevy::{input::ButtonState, time::TimeUpdateStrategy, ui::UiGlobalTransform};
     use std::fs;
+
+    #[test]
+    fn a_film_shows_no_splash_and_takes_no_turn() {
+        let argv = [
+            "aetherfall",
+            "--rock-city",
+            "--capture",
+            "shot.ron",
+            "--capture-out",
+            "/films/one",
+        ];
+        let flags = crate::args::parse(&argv.map(str::to_owned)).unwrap();
+        let mut app = App::new();
+        app.insert_sub_app(RenderApp, bevy::app::SubApp::new());
+        add_splash(&mut app, &flags);
+        assert!(!app.is_plugin_added::<SplashPlugin>());
+    }
 
     #[test]
     fn the_three_pictures_take_turns() {

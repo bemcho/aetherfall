@@ -23,6 +23,16 @@ const HOME_FLAGS: [&str; 9] = [
     "--home-replay",
     "--home-script",
 ];
+const FILMABLE: &str = "--capture films --rock-city, a battle --replay, or live Home with \
+     --home-save FILE or --home-replay FILE";
+
+/// `--capture SHOT.ron --capture-out FOLDER`: film one shot and quit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureRequest {
+    pub shot: PathBuf,
+    /// The folder of the frames, as an absolute path.
+    pub out: PathBuf,
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Flags {
@@ -59,6 +69,8 @@ pub struct Flags {
     pub age_seed: Option<u64>,
     /// `--pack DIR`: the slice pack read in place of the embedded one.
     pub pack: Option<PathBuf>,
+    /// The film this launch makes. It writes nothing of the player's and plays no sound.
+    pub capture: Option<CaptureRequest>,
     pub(crate) battle_requested: bool,
 }
 
@@ -164,8 +176,11 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         home_script: None,
         age_seed: None,
         pack: None,
+        capture: None,
         battle_requested: false,
     };
+    let mut shot = None;
+    let mut capture_out = None;
     let mut seed_given = false;
     let mut script_has_commands = false;
     let mut home = false;
@@ -235,6 +250,14 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--pack" => {
                 flags.pack = Some(value()?.into());
+                continue;
+            }
+            "--capture" => {
+                shot = Some(PathBuf::from(value()?));
+                continue;
+            }
+            "--capture-out" => {
+                capture_out = Some(PathBuf::from(value()?));
                 continue;
             }
             "--mock-board" => {
@@ -373,7 +396,45 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     if city_alias && flags.scene() != LaunchScene::LiveHome {
         return Err("--new-city requires live Home".into());
     }
+    flags.capture = capture_request(shot, capture_out)?;
+    if flags.capture.is_some() {
+        refuse_unfilmable(&flags)?;
+        flags.no_sound = true;
+    }
     Ok(flags)
+}
+
+fn capture_request(
+    shot: Option<PathBuf>,
+    out: Option<PathBuf>,
+) -> Result<Option<CaptureRequest>, String> {
+    match (shot, out) {
+        (None, None) => Ok(None),
+        (Some(shot), Some(out)) if out.is_absolute() => Ok(Some(CaptureRequest { shot, out })),
+        (Some(_), Some(out)) => Err(format!(
+            "--capture-out: expected an absolute path, got {}",
+            out.display()
+        )),
+        (Some(_), None) => Err("--capture needs --capture-out FOLDER".into()),
+        (None, Some(_)) => Err("--capture-out needs --capture SHOT.ron".into()),
+    }
+}
+
+/// A film must show the same thing on every run and leave the player's things alone.
+fn refuse_unfilmable(flags: &Flags) -> Result<(), String> {
+    let filmable = match flags.scene() {
+        LaunchScene::RockCity => true,
+        LaunchScene::Battle => flags.replay.is_some(),
+        LaunchScene::LiveHome => flags.home_save.is_some() || flags.home_replay.is_some(),
+        LaunchScene::MockBoard => false,
+    };
+    if !filmable {
+        return Err(FILMABLE.into());
+    }
+    if flags.record.is_some() || flags.home_record.is_some() {
+        return Err("--capture writes no recording: drop --record and --home-record".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -383,6 +444,73 @@ mod tests {
 
     fn argv<const N: usize>(args: [&str; N]) -> [String; N] {
         args.map(str::to_owned)
+    }
+
+    const CAPTURE: [&str; 4] = ["--capture", "shot.ron", "--capture-out", "/films/one"];
+
+    fn filming(scene: &[&str]) -> Result<Flags, String> {
+        let argv: Vec<String> = scene
+            .iter()
+            .chain(CAPTURE.iter())
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        parse(&argv)
+    }
+
+    #[test]
+    fn a_film_is_made_of_rock_city_a_replay_or_a_named_home() {
+        for scene in [
+            &["--rock-city"][..],
+            &["--replay", "match.log"],
+            &["--home-save", "month.ron"],
+            &["--home", "--home-save", "month.ron"],
+            &["--home-replay", "month.log"],
+        ] {
+            let flags = filming(scene).unwrap_or_else(|error| panic!("{scene:?}: {error}"));
+            assert_eq!(
+                flags.capture,
+                Some(CaptureRequest {
+                    shot: "shot.ron".into(),
+                    out: "/films/one".into()
+                })
+            );
+            assert!(flags.no_sound, "{scene:?}");
+        }
+    }
+
+    #[test]
+    fn every_other_scene_and_any_recording_is_refused_with_one_line() {
+        for scene in [
+            &[][..],
+            &["--home"],
+            &["--new"],
+            &["--skip-menu"],
+            &["--scenario", "skirmish.ron"],
+            &["--mock-board", "1"],
+            &["--replay", "match.log", "--record", "again.log"],
+            &["--home-save", "month.ron", "--home-record", "month.log"],
+        ] {
+            let error = filming(scene).unwrap_err();
+            assert!(error.contains("--capture"), "{scene:?}: {error}");
+            assert_eq!(error.lines().count(), 1, "{error}");
+        }
+    }
+
+    #[test]
+    fn one_capture_flag_without_the_other_is_refused() {
+        let error = parse(&argv(["--rock-city", "--capture", "shot.ron"])).unwrap_err();
+        assert_eq!(error, "--capture needs --capture-out FOLDER");
+        let error = parse(&argv(["--rock-city", "--capture-out", "/films/one"])).unwrap_err();
+        assert_eq!(error, "--capture-out needs --capture SHOT.ron");
+        let relative = argv(["--rock-city", "--capture", "s.ron", "--capture-out", "one"]);
+        assert!(parse(&relative).unwrap_err().contains("absolute"));
+    }
+
+    #[test]
+    fn without_capture_flags_there_is_no_film_and_sound_stays() {
+        let flags = parse(&argv(["--rock-city"])).unwrap();
+        assert_eq!(flags.capture, None);
+        assert!(!flags.no_sound);
     }
 
     #[test]

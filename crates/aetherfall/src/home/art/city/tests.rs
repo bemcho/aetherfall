@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use bevy::{image::ImageFilterMode, time::TimeUpdateStrategy};
+use bevy::{
+    ecs::schedule::SingleThreadedExecutor, image::ImageFilterMode, time::TimeUpdateStrategy,
+};
 
 use super::hide::LiveLabel;
 use super::{
@@ -436,6 +438,11 @@ fn streaming_app(scratch: &Scratch, mode: HomeMode, budget: u64) -> App {
     );
     app.insert_resource(city);
     add_streaming_systems(&mut app, || true);
+    // All tests share one task pool. As a task there, `stream_city` could write its line about the
+    // given-up hold into the log of a gardens test whose thread happens to run it.
+    app.edit_schedule(Update, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
     app
 }
 

@@ -16,7 +16,7 @@ use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     ledger::Job,
-    save::{default_save_path, save_text, write_save_text},
+    save::{default_save_path, read_save, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
     summary::{format_seed, summary_lines},
     time::{Day, HomeTick, TICKS_PER_DAY, day_of},
@@ -167,11 +167,32 @@ fn reads_the_save(flags: &Flags) -> bool {
     flags.scene() == LaunchScene::LiveHome && !flags.home_new
 }
 
-/// Live Home writes the save at its save points; the `--rock-city` preview and a replay write none
-/// (HA 3.16).
+/// Live Home writes the save at its save points; the `--rock-city` preview, a replay and a film
+/// write none (HA 3.16).
 pub(crate) fn writes_the_save(flags: &Flags) -> bool {
-    flags.scene() == LaunchScene::LiveHome && flags.home_replay.is_none()
+    flags.scene() == LaunchScene::LiveHome && flags.home_replay.is_none() && flags.capture.is_none()
 }
+
+/// Refuses to film a save that opening would not load: it would be renamed aside, or a new Month
+/// would take its place in the film. It changes no file.
+pub(crate) fn check_film_save(flags: &Flags) -> Result<(), String> {
+    if !reads_the_save(flags) {
+        return Ok(());
+    }
+    let path = save_path_in_use(flags);
+    let refused = |reason: String| format!("could not film save {}: {reason}", path.display());
+    let save = read_save(&path).map_err(refused)?;
+    let pack = HomePack::load(flags).installed();
+    let sim = HomeSim::from_save(home_data(flags)?, save, pack)
+        .map_err(|error| refused(error.to_string()))?;
+    if sim.ledger().closed {
+        return Err(refused("its Month is closed".to_owned()));
+    }
+    Ok(())
+}
+
+/// The Age seed of a film's new Month, so that every run films the same one.
+const FILM_AGE_SEED: u64 = 1;
 
 #[cfg(not(test))]
 fn players_save_path(_flags: &Flags) -> PathBuf {
@@ -344,8 +365,10 @@ fn open_month(
     pack: Option<SlicePack>,
     save_path: PathBuf,
 ) -> Result<HomeStart, HomeStartError> {
+    let film_seed = flags.capture.is_some().then_some(FILM_AGE_SEED);
+    let chosen_seed = flags.age_seed.or(film_seed);
     let setup = HomeSetup {
-        age_seed: age_seed_for(flags.age_seed, unix_nanos()?, std::process::id()),
+        age_seed: age_seed_for(chosen_seed, unix_nanos()?, std::process::id()),
         fast_from_start: flags.home_debug,
     };
     let (sim, opened) = open_home(&save_path, reads_the_save(flags), data, &setup, pack)?;
@@ -354,7 +377,8 @@ fn open_month(
     }
     let game = HomeGame {
         steps: default(),
-        new_player_month: flags.home_script.is_none(),
+        // A film's clock stands while it loads, so it must not wait for a first dawn.
+        new_player_month: flags.home_script.is_none() && flags.capture.is_none(),
         log: new_log(&sim),
         rate: HomeRate::new(sim.data().clock.fast_multiplier),
         sim,
@@ -2670,9 +2694,10 @@ mod tests {
         assert!(!scratch.0.join("save.bad.ron").exists());
     }
 
+    const DAMAGED: &str = "(format: 1, game:";
+
     #[test]
     fn a_plain_launch_keeps_a_damaged_save_beside_the_new_one() {
-        const DAMAGED: &str = "(format: 1, game:";
         let scratch = Scratch::new("home-plain-damaged");
         let save = scratch.0.join("save.ron");
         fs::write(&save, DAMAGED).unwrap();
@@ -2702,6 +2727,64 @@ mod tests {
         let app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         assert!(!app.world().contains_resource::<SaveWriter>());
         assert!(!app.world().contains_resource::<OpenedNotice>());
+    }
+
+    /// `args` with a film asked for, its folder in `scratch`.
+    fn filming(scratch: &Scratch, args: &[&str]) -> Vec<String> {
+        let out = scratch.0.join("film").display().to_string();
+        let film = ["--capture", "shot.ron", "--capture-out", &out];
+        args.iter()
+            .chain(film.iter())
+            .map(|arg| (*arg).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_film_of_a_saved_month_leaves_the_save_and_the_settings_as_they_were() {
+        let scratch = Scratch::new("home-film-save");
+        let save = staged_copy(&scratch, "say_people_win");
+        let settings = scratch.0.join("settings.txt");
+        fs::write(&settings, "").unwrap();
+        let saved = fs::read(&save).unwrap();
+        let args = filming(&scratch, &["--home-save", save.to_str().unwrap()]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let start = flags(&args);
+        assert!(reads_the_save(&start) && !writes_the_save(&start));
+        assert_eq!(check_film_save(&start), Ok(()));
+
+        let mut app = launch_app_with(&scratch, &args, |_| {});
+        frames(&mut app, 5);
+        assert!(!app.world().contains_resource::<SaveWriter>());
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+
+        assert_eq!(fs::read(&save).unwrap(), saved);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "");
+    }
+
+    #[test]
+    fn a_film_refuses_a_save_that_cannot_be_loaded_and_does_not_set_it_aside() {
+        let scratch = Scratch::new("home-film-damaged");
+        let save = scratch.0.join("save.ron");
+        let args = filming(&scratch, &["--home-save", save.to_str().unwrap()]);
+        let start = flags(&args.iter().map(String::as_str).collect::<Vec<_>>());
+
+        let missing = check_film_save(&start).unwrap_err();
+        assert!(missing.contains("save.ron"), "{missing}");
+        fs::write(&save, DAMAGED).unwrap();
+        assert!(check_film_save(&start).is_err());
+        assert_eq!(fs::read_to_string(&save).unwrap(), DAMAGED);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_film_of_a_new_month_has_the_same_age_seed_on_every_run() {
+        let scratch = Scratch::new("home-film-seed");
+        let args = filming(&scratch, &[]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let app = home_app(&scratch, &args);
+        assert_eq!(game(&app).sim.ledger().age_seed, FILM_AGE_SEED);
+        assert!(!game(&app).new_player_month);
     }
 
     #[test]
