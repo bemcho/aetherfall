@@ -34,12 +34,9 @@ VIEWS = {
 }
 # Where the test's plants stand around each focus, in metres east and south.
 AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
-# The timed runs in order: Off and High at each size, the geometry-only "bare" at the first.
-TIMED_RUNS = (("gpu-off", "1280x720"), ("gpu-high", "1280x720"), ("gpu-bare", "1280x720"),
-              ("gpu-off-again", "1280x720"), ("gpu-off-1440", "2560x1440"),
-              ("gpu-high-1440", "2560x1440"), ("gpu-off-again-1440", "2560x1440"))
-# The runs under the golden light, after the judged ones.
-GOLDEN_RUNS = (("gpu-off-golden-1440", "2560x1440"), ("gpu-high-golden-1440", "2560x1440"))
+# The timed runs in order, all at 2560x1440: in plain light, then under the golden light.
+TIMED_RUNS = ("gpu-off", "gpu-low", "gpu-high", "gpu-off-again")
+GOLDEN_RUNS = ("gpu-off-golden", "gpu-high-golden")
 # The runs before them, at 1280x720; only the last two let things move.
 UNTIMED_RUNS = ("off", "off-line", "low", "high", "high-return", "off-return", "bare", "absent",
                 "off-motion", "high-motion")
@@ -71,7 +68,7 @@ reduced = "--reduce-motion" in flags
 fault = os.environ.get("FAULT", "")
 with (tree / "calls").open("a") as calls:
     print(run, value("-S"), "reduced" if reduced else "moving", file=calls)
-if fault == f"walker-{run}" or (fault, run) == ("gpu-over-and-broken-1440", "gpu-off-1440"):
+if fault == f"walker-{run}":
     sys.exit(7)
 subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value("-i")],
                stdout=subprocess.DEVNULL, check=True)
@@ -189,52 +186,34 @@ if returns:
             *home_entry(old_on_return or fault == "late-fit-on-return")]
 (out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in log))
 
-wheel_missed = fault == "wheel-missed" and run == "gpu-off" or fault == f"wheel-missed-{run}"
+wheel_missed = (fault == "wheel-missed" and run == "gpu-off" or fault == f"wheel-missed-{run}"
+                or (fault == "wheel-missed-golden" and run.endswith("-golden")))
 
 # A timed run is played step by step against a clock: the game logs what the keys do at their
 # times, and every frame is traced with the GPU time of what it shows.
 timed = run.startswith("gpu-")
-golden = "golden" in run
-big = run.endswith("-1440")
-size = "2560x1440" if big else "1280x720"
+golden = run.endswith("-golden")
+size = "2560x1440" if timed else "1280x720"
 assert value("-S") == size and stored.get("display.size") == size, "the run's size"
 TRACE_START = 1_750_000_000.0  # the wall second at which the trace's elapsed_s was 0
 FIRST_FRAME_S = 4.0
-# What the private display takes for a frame at each size.
-FRAME_S = 0.060 if big else 0.017
-BASE_MS = {"opening": {"off": 4.0, "bare": 4.4, "high": 5.0},
-           "nearer": {"off": 4.5, "bare": 5.0, "high": 5.7}}
-# What the card does in a run unless the test says otherwise: the graphics and memory clock in MHz,
-# a sample every half second, and (with "ms") a frame's GPU time in both views.
-card = {"mhz": 1800, "mem": 7001, "every": 0.5} | json.loads(os.environ["CARD"]).get(run, {})
+FRAME_S = 0.060  # what the private display takes for a 2560x1440 frame
+BASE_MS = {"opening": {"off": 8.0, "low": 8.6, "high": 9.0},
+           "nearer": {"off": 8.5, "low": 9.2, "high": 9.7}}
+kind_of_run = next((kind for kind in ("low", "high") if kind in run), "off")
+# What the card does in a run unless the test says otherwise: the graphics and memory clock in MHz
+# and the memory in use in MiB, a sample every half second. With "ms" a frame's GPU time is that in
+# both views; "more_ms" is added to what the run would cost; with "dip_mhz" every eighth sample has
+# that graphics clock.
+card = ({"mhz": 1800, "mem": 7001, "every": 0.5, "used": {"off": 2000, "low": 2200, "high": 2500}[kind_of_run]}
+        | json.loads(os.environ["CARD"]).get(run, {}))
 MOVING_MS, NAMES_SHOWN_MS = 500.0, 300.0
-kind_of_run = "high" if "high" in run else "bare" if "bare" in run else "off"
 
 
 def gpu_ms(view):
-    """A frame's GPU time in a view at rest; the second size costs 4 ms more in every run."""
-    if "ms" in card:
-        return card["ms"]
-    off = BASE_MS[view]["off"]
-    ms = BASE_MS[view][kind_of_run]
-    if (fault, run) == ("gpu-over", "gpu-high") or (fault, run) == ("gpu-over-1440", "gpu-high-1440"):
-        ms = off + 3
-    if (fault, run, view) == ("gpu-over-nearer", "gpu-high", "nearer"):
-        ms = off + 3
-    if (fault, run) == ("gpu-over-and-broken-1440", "gpu-high"):
-        ms = off + 3
-    if (fault, run) == ("gpu-cheap", "gpu-high"):
-        ms = 1.0
-    if fault == "off-unsteady":
-        ms = {"gpu-off": 2.0, "gpu-high": 40.0, "gpu-off-again": 30.0}.get(run, ms)
-    if (fault, run) == ("off-within-noise", "gpu-off-again"):
-        ms = off + 0.3
-    if (fault, run) == ("off-unsteady-1440", "gpu-off-again-1440"):
-        ms = off + 3
-    if (fault, run) == ("golden-over", "gpu-high-golden-1440"):
-        ms = off + 3
-    # The golden light costs 2 ms in every run that draws it.
-    return (ms + 4 if big else ms) + (2 if golden else 0)
+    """A frame's GPU time in a view at rest; the golden light costs 2 ms in every run."""
+    ms = card.get("ms", BASE_MS[view][kind_of_run] + (2 if golden else 0))
+    return round(ms + card.get("more_ms", 0), 2)
 
 
 def stamp(elapsed):
@@ -254,7 +233,8 @@ def play_timed():
         nonlocal elapsed
         for _ in range(max(1, round(seconds / frame_s))):
             ms = MOVING_MS if elapsed < arrives_at else NAMES_SHOWN_MS if names else gpu_ms(view)
-            rows.append((elapsed, ms))
+            # A real card never takes the same time twice in a row for long.
+            rows.append((elapsed, round(ms + (-0.01, 0.0, 0.01)[len(rows) % 3], 2)))
             elapsed += frame_s
 
     def press(line):
@@ -309,7 +289,8 @@ def write_card_plan(until):
     lines = []
     for index in range(count):
         at = datetime.fromtimestamp(TRACE_START + FIRST_FRAME_S + index * every)
-        lines.append(f"{at:%Y/%m/%d %H:%M:%S.%f}"[:-3] + f", {card['mhz']}, {card['mem']}\n")
+        mhz = card["dip_mhz"] if "dip_mhz" in card and index % 8 == 0 else card["mhz"]
+        lines.append(f"{at:%Y/%m/%d %H:%M:%S.%f}"[:-3] + f", {mhz}, {card['mem']}, {card['used']}\n")
     (tree / "card-plan").write_text("".join(lines) + "2026/12/22 10:00:")
     # A game takes seconds to start, so the walk's sampler is running before there is a frame.
     ready = tree / "card-ready"
@@ -353,7 +334,7 @@ CRAWL = json.loads(os.environ["CRAWL"])
 def crawl_share(shot):
     if shot == "nearer" and run in CRAWL:
         return CRAWL[run]
-    return 0.004 if run == "gpu-high-golden-1440" else 0
+    return 0.004 if run == "gpu-high-golden" else 0
 
 
 def draw_new_plants(draw, shot, shift):
@@ -410,7 +391,7 @@ echo "$$ $*" >> "$PWQ_TREE/card-calls"
 : > "$PWQ_TREE/card-ready"
 wait $!
 '''
-SAMPLER_QUERY = ("-i 0 --query-gpu=timestamp,clocks.gr,clocks.mem "
+SAMPLER_QUERY = ("-i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used "
                  "--format=csv,noheader,nounits -lms 500")
 
 
@@ -461,12 +442,8 @@ class WalkHomeGardens(unittest.TestCase):
         sampler.write_text(FAKE_NVIDIA_SMI)
         sampler.chmod(0o755)
 
-    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None,
-             budget=None):
-        inherited = {key: value for key, value in os.environ.items()
-                     if key != "AETHERFALL_GARDENS_BUDGET"}
-        asked = {} if budget is None else {"AETHERFALL_GARDENS_BUDGET": budget}
-        environment = inherited | asked | {
+    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None):
+        environment = os.environ | {
             "CRAWL": json.dumps(crawl or {}),
             "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}",
             "CARD": json.dumps(card or {}),
@@ -495,20 +472,38 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertIn(message, run.stderr, fault)
         return run
 
+    def walk_through(self, fault="", **options):
+        run = self.walk(fault, **options)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run
+
+    def line_of(self, run, kind, view="opening", quality="High", light="plain light"):
+        start = f"home-gardens: {kind} 2560x1440 {light} {view} {quality}: "
+        found = [line.removeprefix(start) for line in run.stdout.splitlines()
+                 if line.startswith(start)]
+        self.assertEqual(len(found), 1, run.stdout)
+        return found[0]
+
+    def assert_estimate(self, card, reason, **which):
+        """An estimate says why and is no failure."""
+        line = self.line_of(self.walk_through(card=card), "cost", **which)
+        self.assertRegex(line, f"; estimate: .*{reason}")
+        return line
+
+    def assert_measured(self, card, **which):
+        line = self.line_of(self.walk_through(card=card), "cost", **which)
+        self.assertTrue(line.endswith("; measured"), line)
+        return line
+
     def assert_breaks_the_timing(self, name, fault, message):
-        """A broken run of the judged size gives no verdict. One of the reported size fails the walk
-        only after the judged size's numbers and verdicts. The failure names the size."""
+        """A broken run gives no cost in its light. A golden one fails the walk after the plain
+        light's lines."""
         run = self.assert_fails(fault, message)
-        size = dict(TIMED_RUNS)[name]
-        self.assertIn(f"at {size}: ", run.stderr, fault)
-        self.assertNotIn("golden light 2560x1440", run.stdout, fault)
-        if size == "1280x720":
-            self.assertNotIn("Gardens budget", run.stdout, fault)
+        self.assertNotIn("2560x1440 golden light", run.stdout, fault)
+        if name in GOLDEN_RUNS:
+            self.assertIn("cost 2560x1440 plain light nearer High: ", run.stdout, fault)
         else:
-            for view in ("opening", "nearer"):
-                self.assertIn(f"gpu 1280x720 {view} split: ", run.stdout, fault)
-                self.assertIn(f"Gardens budget 1280x720 {view} PASS", run.stdout, fault)
-            self.assertNotIn(f"Gardens budget {size}", run.stdout, fault)
+            self.assertNotIn("cost 2560x1440", run.stdout, fault)
 
     def release_snapshot(self):
         return sorted((path.relative_to(self.installed).as_posix(), path.read_bytes())
@@ -516,34 +511,33 @@ class WalkHomeGardens(unittest.TestCase):
 
     def test_a_working_game_passes_and_the_release_is_only_read(self):
         before = self.release_snapshot()
-        run = self.walk()
-        self.assertEqual(run.returncode, 0, run.stderr)
+        run = self.walk_through()
         self.assertIn(f"Home gardens: fitted plants={len(self.plants)} replaced=1 omitted=1",
                       run.stdout)
         for view in VIEWS:
             self.assertRegex(run.stdout, rf"placement {view}: (\d+) of \1 projected plants show")
-        for line in (
-            "gpu 1280x720 opening: Off 4.00 ms (p90 4.00, ",
-            "gpu 1280x720 nearer: Off 4.50 ms (p90 4.50, ",
-            "gpu 2560x1440 opening: Off 8.00 ms (p90 8.00, ",
-            "gpu 2560x1440 nearer: Off 8.50 ms (p90 8.50, ",
-            "gpu 1280x720 opening split: new geometry less the old plants 0.40 ms (bare less Off), "
-            "drawing the new plants' surfaces 0.60 ms (High less bare)",
-            "gpu 1280x720 nearer split: new geometry less the old plants 0.50 ms (bare less Off), "
-            "drawing the new plants' surfaces 0.70 ms (High less bare)",
-            "Gardens budget 1280x720 opening PASS: the gardens cost 1.00 ms of the 1.5 ms budget",
-            "Gardens budget 1280x720 nearer PASS: the gardens cost 1.20 ms of the 1.5 ms budget",
-            "Gardens budget 2560x1440 opening PASS: the gardens cost 1.00 ms of the 1.5 ms budget "
-            "(reported, not judged)",
-            "Gardens budget 2560x1440 nearer PASS: the gardens cost 1.20 ms of the 1.5 ms budget "
-            "(reported, not judged)",
+        same_clock = "Off 1800/1800/1800, {0} 1800/1800/1800; cost at 2572 MHz {1} ms; measured"
+        for view, quality, off, with_quality, cost, converted in (
+            ("opening", "Low", "8.00", "8.60", "0.60", "0.42"),
+            ("opening", "High", "8.00", "9.00", "1.00", "0.70"),
+            ("nearer", "Low", "8.50", "9.20", "0.70", "0.49"),
+            ("nearer", "High", "8.50", "9.70", "1.20", "0.84"),
         ):
-            self.assertIn(line, run.stdout)
-        self.assertRegex(run.stdout, r"High 5\.00 ms \(p90 5\.00, \d{3} frames, 1800/7001 MHz, "
-                                     r"3\.50 ms at 2572 MHz\)")
-        self.assertRegex(run.stdout, r"bare 4\.40 ms \(p90 4\.40, \d{3} frames, 1800/7001 MHz, "
-                                     r"3\.08 ms at 2572 MHz\)")
-        for name, _ in TIMED_RUNS + GOLDEN_RUNS:
+            self.assertEqual(
+                self.line_of(run, "cost", view, quality),
+                f"Off {off} ms, {quality} {with_quality} ms, cost {cost} ms; graphics MHz "
+                f"lowest/median/highest: {same_clock.format(quality, converted)}")
+        for view in ("opening", "nearer"):
+            self.assertIn("cost 1.00 ms" if view == "opening" else "cost 1.20 ms",
+                          self.line_of(run, "cost", view, light="golden light"))
+        self.assertEqual(self.line_of(run, "memory"),
+                         "graphics memory Off 2000 MiB, High 2500 MiB, difference 500 MiB "
+                         "(whole card, other programs included)")
+        for kind in ("cost", "memory"):
+            # Two views: Low and High in plain light, High under the golden light.
+            self.assertEqual(run.stdout.count(f"home-gardens: {kind} 2560x1440 "), 6)
+        self.assertNotRegex(run.stdout, r"PASS|FAIL|HOLD|budget|BUDGET")
+        for name in TIMED_RUNS + GOLDEN_RUNS:
             stills = sorted(path.name for path in
                             (self.tree / f"target/playtest/walk-home-gardens-{name}").glob("*.png"))
             self.assertEqual(stills, [f"home-gardens-{name}-nearer.png",
@@ -553,11 +547,10 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertEqual(self.runs(), [
             f"{name} 1280x720 {'moving' if name.endswith('-motion') else 'reduced'}"
             for name in UNTIMED_RUNS
-        ] + [f"{name} {size} reduced" for name, size in TIMED_RUNS + GOLDEN_RUNS])
+        ] + [f"{name} 2560x1440 reduced" for name in TIMED_RUNS + GOLDEN_RUNS])
 
     def test_rows_after_gardens_leave_the_keyboard_path_alone(self):
-        run = self.walk(rows_after_steam="another-row")
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.walk_through(rows_after_steam="another-row")
         for quality in ("low", "high"):
             settings = (self.tree / f"target/playtest/walk-home-gardens-{quality}"
                         / "data/aetherfall/settings.txt").read_text()
@@ -566,10 +559,9 @@ class WalkHomeGardens(unittest.TestCase):
             self.assertNotIn("another-row", settings)
 
     def test_a_second_run_replaces_the_stand_in_releases_and_leaves_the_installed_one(self):
-        self.assertEqual(self.walk().returncode, 0)
+        self.walk_through()
         before = self.release_snapshot()
-        run = self.walk()
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.walk_through()
         self.assertEqual(self.release_snapshot(), before)
 
     def test_invisible_plants_fail_whether_or_not_the_old_ones_are_gone(self):
@@ -612,8 +604,6 @@ class WalkHomeGardens(unittest.TestCase):
             ("no-message", "the player was not told"),
             ("still-moves", "something moves under Reduce Motion"),
             ("no-wind", "the plants do not sway with Clouds Off"),
-            ("gpu-over", "Gardens budget 1280x720 opening FAIL: the gardens cost 3.00 ms, "
-                         "over the 1.5 ms budget"),
             ("wheel-missed", "the wheel did not reach the Table"),
             ("error-high", "an error or a panic"),
             ("walker-bare", "Dark Factory walk bare failed"),
@@ -622,10 +612,10 @@ class WalkHomeGardens(unittest.TestCase):
                 self.assert_fails(fault, message)
 
     def test_a_timed_run_without_the_gardens_it_should_have_fails(self):
-        # Refused gardens cost nothing, which must not read as a kept budget.
+        # Refused gardens cost nothing, which must not be reported as their cost.
         faults = [("gpu-high", "unfitted", "run gpu-high did not log exactly once"),
                   ("gpu-off", "refused", "the gardens were touched with Gardens Off in run gpu-off")]
-        for name, _ in TIMED_RUNS:
+        for name in TIMED_RUNS:
             if "off" in name:
                 faults.append((name, "touched",
                                f"the gardens were touched with Gardens Off in run {name}"))
@@ -636,295 +626,135 @@ class WalkHomeGardens(unittest.TestCase):
                 self.assert_breaks_the_timing(name, f"{kind}-{name}", message)
 
     def test_an_error_in_a_timed_run_fails(self):
-        for name, _ in TIMED_RUNS:
+        for name in TIMED_RUNS + GOLDEN_RUNS:
             with self.subTest(run=name):
                 self.assert_breaks_the_timing(name, f"error-{name}", "an error or a panic")
 
-    def test_a_timed_run_that_breaks_off_fails_the_walk_and_names_its_size(self):
+    def test_a_timed_run_that_breaks_off_fails_the_walk(self):
         for name, fault, message in (
-            ("gpu-high", "walker-gpu-high", "Dark Factory walk gpu-high failed"),
-            ("gpu-off-1440", "walker-gpu-off-1440", "Dark Factory walk gpu-off-1440 failed"),
-            ("gpu-off-again-1440", "walker-gpu-off-again-1440",
-             "Dark Factory walk gpu-off-again-1440 failed"),
-            ("gpu-high-1440", "extra-mark-gpu-high-1440", "cannot tell its views apart"),
+            ("gpu-low", "walker-gpu-low", "Dark Factory walk gpu-low failed"),
+            ("gpu-off-again", "walker-gpu-off-again", "Dark Factory walk gpu-off-again failed"),
+            ("gpu-high", "extra-mark-gpu-high", "cannot tell its views apart"),
+            ("gpu-high", "clock-jump", "cannot tie the trace to the log"),
+            ("gpu-high", "no-save-line", "cannot tie the trace to the log"),
         ):
             with self.subTest(fault=fault):
                 self.assert_breaks_the_timing(name, fault, message)
 
     def test_a_timed_run_in_the_wrong_window_or_with_a_still_of_another_size_fails(self):
-        for name, size in (("gpu-off", "1280x720"), ("gpu-high-1440", "2560x1440")):
+        for name in ("gpu-off", "gpu-high", "gpu-high-golden"):
             for fault, message in (
-                ("wrong-window", f"run {name} did not run in a {size} window"),
-                ("wrong-still", f"the nearer still of run {name} is 640x360, not {size}"),
+                ("wrong-window", f"run {name} did not run in a 2560x1440 window"),
+                ("wrong-still", f"the nearer still of run {name} is 640x360, not 2560x1440"),
             ):
                 with self.subTest(run=name, fault=fault):
                     self.assert_breaks_the_timing(name, f"{fault}-{name}", message)
 
     def test_a_wheel_notch_lost_in_an_off_run_fails(self):
         # The picture still differs from the opening: only the other Off run shows the loss.
-        for name in ("gpu-off", "gpu-off-again", "gpu-off-1440", "gpu-off-again-1440"):
+        for name in ("gpu-off", "gpu-off-again"):
             with self.subTest(run=name):
                 self.assert_breaks_the_timing(name, f"lost-notch-{name}",
                                               "the two Off runs did not reach the same nearer view")
 
-    def test_a_broken_2560x1440_run_keeps_the_judged_failure_in_the_message(self):
-        run = self.assert_fails("gpu-over-and-broken-1440", "Dark Factory walk gpu-off-1440 failed")
-        self.assertIn("Gardens budget 1280x720 opening FAIL", run.stderr)
+    def test_a_run_with_too_few_frames_fails(self):
+        for name in ("gpu-high", "gpu-off-golden"):
+            with self.subTest(run=name):
+                self.assert_breaks_the_timing(
+                    name, f"slow-frames-{name}",
+                    f"run {name} has only")
 
-    def test_a_disturbed_gpu_timing_is_inconclusive_and_never_over_budget(self):
-        for fault, message in (
-            ("gpu-cheap", "High measured -3.00 ms against Off, below -0.3 ms"),
-            ("off-unsteady", "the two Off medians differ by 28.00 ms, more than 0.3 ms"),
+    def test_a_cost_is_reported_and_never_judged(self):
+        for card, words in (
+            ({"gpu-high": {"more_ms": 30}}, "High 39.00 ms, cost 31.00 ms"),
+            # Cheaper than Off, as a quality that draws less may be.
+            ({"gpu-high": {"ms": 1.0}}, "High 1.00 ms, cost -7.00 ms"),
         ):
-            with self.subTest(fault=fault):
-                run = self.assert_fails(fault, "Gardens budget 1280x720 opening HOLD: inconclusive")
-                self.assertIn(message, run.stderr)
-                self.assertNotIn("over the 1.5 ms budget", run.stdout + run.stderr)
+            with self.subTest(card=card):
+                self.assertIn(words, self.assert_measured(card))
 
-    def test_off_medians_0_3_ms_apart_are_still_measured(self):
-        run = self.walk("off-within-noise")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("1280x720 opening PASS: the gardens cost 0.85 ms of the 1.5 ms budget",
-                      run.stdout)
+    def test_the_same_work_at_different_clocks_is_an_estimate_of_about_nothing(self):
+        # 2 ms of work at 2572 MHz takes longer on the lightly loaded Off runs' card.
+        slow, fast = ({"mhz": mhz, "ms": 2 * 2572 / mhz} for mhz in (870, 1762))
+        line = self.assert_estimate(
+            {"gpu-off": slow, "gpu-off-again": slow, "gpu-high": fast},
+            "the graphics clocks' medians, 870 to 1762 MHz, are more than 3% apart")
+        self.assertIn("Off 870/870/870, High 1762/1762/1762; cost at 2572 MHz 0.00 ms", line)
 
-    def assert_not_measured(self, run, why):
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(run.stdout.splitlines()[-1],
-                         f"home-gardens: THE GARDENS BUDGET WAS NOT MEASURED ({why}); "
-                         "this is no pass of it.")
+    def test_clocks_2_percent_apart_are_measured_and_4_percent_apart_are_not(self):
+        self.assert_measured({"gpu-high": {"mhz": 1836}})
+        self.assert_estimate({"gpu-high": {"mhz": 1872}}, "1800 to 1872 MHz, are more than 3% apart")
 
-    def test_a_measured_budget_is_passed_in_both_modes_without_a_word_of_doubt(self):
-        for budget in (None, "required"):
-            with self.subTest(budget=budget):
-                run = self.walk(budget=budget)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
-                self.assertNotIn("NOT MEASURED", run.stdout)
+    def test_a_memory_clock_of_another_step_is_an_estimate(self):
+        self.assert_estimate({"gpu-high": {"mem": 810}},
+                             "the memory clocks, 810 and 7001 MHz, differ")
 
-    def test_a_failure_at_matching_clocks_fails_both_modes(self):
-        for budget in (None, "required"):
-            with self.subTest(budget=budget):
-                self.assert_fails("gpu-over", "1280x720 opening FAIL", budget=budget)
+    def test_off_runs_0_3_ms_apart_are_measured_and_further_apart_are_not(self):
+        line = self.assert_measured({"gpu-off-again": {"more_ms": 0.3}})
+        self.assertIn("Off 8.15 ms, High 9.00 ms, cost 0.85 ms", line)
+        self.assert_estimate({"gpu-off-again": {"more_ms": 0.31}},
+                             "the two Off runs are 0.31 ms apart, more than 0.3 ms")
 
-    def test_a_broken_or_disturbed_run_fails_without_the_budget_being_required_too(self):
-        for options, message in (
-            ({"fault": "off-unsteady"}, "the two Off medians differ"),
-            ({"fault": "slow-frames-gpu-high"}, "a run has only"),
-            ({"card": {"gpu-high": {"every": 0}}}, "a run has no clock samples"),
-            # Too few frames are a broken run, whatever the clocks say on top.
-            ({"fault": "slow-frames-gpu-high", "card": {"gpu-high": {"mhz": 870}}},
-             "a run has only"),
+    def test_a_run_without_clock_samples_is_an_estimate(self):
+        # No samples at all, and one every two seconds, as the walker's own log has.
+        for every in (0, 2):
+            with self.subTest(every=every):
+                line = self.assert_estimate({"gpu-high": {"every": every}},
+                                            "a run has too few clock samples")
+                self.assertIn("High 9.00 ms, cost 1.00 ms", line)
+                self.assertIn("cost at 2572 MHz not known", line)
+        self.assert_measured({"gpu-high": {"every": 1}})
+
+    def test_the_graphics_clocks_lowest_median_and_highest_are_printed(self):
+        line = self.assert_measured({"gpu-high": {"dip_mhz": 1200}})
+        self.assertIn("Off 1800/1800/1800, High 1200/1800/1800", line)
+
+    def test_the_graphics_memory_is_the_median_of_both_off_runs_and_of_the_quality(self):
+        card = {"gpu-off-again": {"used": 2100}, "gpu-low": {"used": 1900}}
+        run = self.walk_through(card=card)
+        self.assertEqual(self.line_of(run, "memory", quality="Low"),
+                         "graphics memory Off 2050 MiB, Low 1900 MiB, difference -150 MiB "
+                         "(whole card, other programs included)")
+        run = self.walk_through(card={"gpu-high": {"every": 0}})
+        self.assertEqual(self.line_of(run, "memory"),
+                         "graphics memory not known (whole card, other programs included)")
+
+    def test_the_golden_light_is_reported_like_the_plain_one(self):
+        golden = {"light": "golden light"}
+        line = self.assert_measured({"gpu-high-golden": {"more_ms": 3}}, **golden)
+        self.assertIn("Off 10.00 ms, High 14.00 ms, cost 4.00 ms", line)
+        self.assert_estimate({"gpu-high-golden": {"mhz": 870}}, "870 to 1800 MHz", **golden)
+
+    def test_a_broken_golden_light_run_fails_the_walk_after_the_plain_lines(self):
+        for name, kind, message in (
+            ("gpu-high-golden", "dark", "did not draw the golden light"),
+            ("gpu-off-golden", "lightless", "did not draw the golden light"),
+            ("gpu-high-golden", "walker", "Dark Factory walk gpu-high-golden failed"),
+            ("gpu-high-golden", "refused", "were refused in run gpu-high-golden"),
+            ("gpu-high-golden", "wheel-missed", "the wheel did not reach the Table"),
         ):
-            with self.subTest(options=options):
-                run = self.walk(**options)
-                self.assertNotEqual(run.returncode, 0, run.stdout)
-                self.assertIn(message, run.stderr)
-                self.assertNotIn("NOT MEASURED", run.stdout)
-
-    def test_a_shared_gpu_is_not_measured_and_fails_a_required_budget(self):
-        self.assert_not_measured(self.walk(slots="3"), "the walk does not have the GPU to itself")
-        run = self.walk(slots="3", budget="required")
-        self.assertNotEqual(run.returncode, 0, run.stdout)
-        self.assertIn("the budget is required, and the walk does not have the GPU to itself",
-                      run.stderr)
-
-    def test_an_unknown_budget_mode_is_refused_before_any_game_runs(self):
-        for value in ("", "yes", "Required", "optional"):
-            with self.subTest(value=value):
-                run = self.walk(budget=value)
-                self.assertNotEqual(run.returncode, 0, run.stdout)
-                self.assertIn(f"AETHERFALL_GARDENS_BUDGET is '{value}'", run.stderr)
-                self.assertFalse((self.tree / "calls").exists())
-
-    def test_the_golden_light_is_timed_and_printed_with_its_clocks(self):
-        run = self.walk(card={"gpu-high-golden-1440": {"mhz": 1836}})
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("golden light 2560x1440 opening: Off 10.00 ms (p90 10.00, ", run.stdout)
-        self.assertRegex(run.stdout, r"golden light 2560x1440 opening: Off .*, 1800/7001 MHz, .*"
-                                     r"High 11\.00 ms \(p90 11\.00, \d{3} frames, 1836/7001 MHz, "
-                                     r"7\.85 ms at 2572 MHz\), High less Off 1\.00 ms "
-                                     r"\(reported, not judged\)")
-        self.assertIn("golden light 2560x1440 nearer: Off 10.50 ms", run.stdout)
-
-    def test_neither_a_high_cost_nor_a_hold_under_the_golden_light_fails_a_walk(self):
-        for options, words in (
-            ({"fault": "golden-over"}, "High less Off 3.00 ms (reported"),
-            ({"card": {"gpu-high-golden-1440": {"mhz": 870}}}, "(HOLD: estimate at 2572 MHz)"),
-            ({"card": {"gpu-high-golden-1440": {"every": 0}}},
-             "High less Off HOLD: a run has no clock samples"),
-            ({"fault": "slow-frames-gpu-high-golden-1440"}, "High less Off 1.00 ms (reported"),
-        ):
-            for budget in (None, "required"):
-                with self.subTest(options=options, budget=budget):
-                    run = self.walk(budget=budget, **options)
-                    self.assertEqual(run.returncode, 0, run.stderr)
-                    self.assertIn(words, run.stdout)
-                    self.assertNotIn("NOT MEASURED", run.stdout)
-
-    def test_a_broken_golden_light_run_fails_the_walk_after_the_judged_lines(self):
-        for fault, message in (
-            ("dark-gpu-high-golden-1440", "run gpu-high-golden-1440 did not draw the golden light"),
-            ("lightless-gpu-off-golden-1440",
-             "run gpu-off-golden-1440 did not draw the golden light"),
-            ("walker-gpu-high-golden-1440", "Dark Factory walk gpu-high-golden-1440 failed"),
-            ("refused-gpu-high-golden-1440", "were refused in run gpu-high-golden-1440"),
-            ("wheel-missed-gpu-high-golden-1440", "the wheel did not reach the Table"),
-        ):
-            with self.subTest(fault=fault):
-                run = self.assert_fails(fault, "under the golden light: ")
-                self.assertIn(message, run.stderr)
-                self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
-                self.assertIn("Gardens budget 2560x1440 nearer PASS", run.stdout)
-
-    def test_a_broken_golden_light_run_keeps_the_held_views_in_the_message(self):
-        run = self.walk("walker-gpu-off-golden-1440", card={"gpu-high": {"mhz": 870}})
-        self.assertNotEqual(run.returncode, 0, run.stdout)
-        self.assertIn("Gardens budget 1280x720 opening HOLD", run.stderr)
+            with self.subTest(run=name, fault=kind):
+                self.assert_breaks_the_timing(name, f"{kind}-{name}", message)
 
     def test_the_golden_wheel_has_to_move_more_than_taa_crawls(self):
-        fault = "wheel-missed-gpu-high-golden-1440"
-        self.assert_fails(fault, "the wheel did not reach the Table",
-                          crawl={"gpu-high-golden-1440": 0.09})
-        run = self.walk(fault, crawl={"gpu-high-golden-1440": 0.11})
-        self.assertEqual(run.returncode, 0, run.stderr)
+        def crawling(share):
+            return {"gpu-off-golden": share, "gpu-high-golden": share}
 
-    def test_a_view_over_budget_only_two_notches_nearer_fails_the_walk(self):
-        run = self.assert_fails("gpu-over-nearer",
-                                "Gardens budget 1280x720 nearer FAIL: the gardens cost 3.00 ms")
-        self.assertNotIn("opening FAIL", run.stdout + run.stderr)
-
-    def test_over_budget_at_2560x1440_alone_does_not_fail_the_walk(self):
-        run = self.walk("gpu-over-1440")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        for view in ("opening", "nearer"):
-            self.assertIn(f"Gardens budget 2560x1440 {view} FAIL: the gardens cost 3.00 ms, over "
-                          "the 1.5 ms budget (reported, not judged)", run.stdout)
-
-    def test_disturbed_off_runs_at_2560x1440_are_printed_as_inconclusive(self):
-        run = self.walk("off-unsteady-1440")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertRegex(run.stdout, r"Gardens budget 2560x1440 opening HOLD: inconclusive, the two "
-                                     r"Off medians differ by 3\.00 ms.*\(reported, not judged\)")
-
-    def test_every_number_is_printed_before_a_budget_failure(self):
-        run = self.assert_fails("gpu-over", "1280x720 opening FAIL")
-        for size in ("1280x720", "2560x1440"):
-            for view in ("opening", "nearer"):
-                self.assertIn(f"gpu {size} {view}: Off ", run.stdout)
-                self.assertIn(f"Gardens budget {size} {view} ", run.stdout)
-        for view in ("opening", "nearer"):
-            self.assertIn(f"gpu 1280x720 {view} split: ", run.stdout)
-
-    def test_a_view_with_too_few_frames_is_inconclusive(self):
-        self.assert_fails("slow-frames-gpu-high",
-                          "1280x720 opening HOLD: inconclusive, a run has only")
-        run = self.walk("slow-frames-gpu-high-1440")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("2560x1440 opening HOLD: inconclusive, a run has only", run.stdout)
-
-    def test_a_timed_run_whose_views_cannot_be_told_apart_fails(self):
-        for fault, message in (
-            ("clock-jump", "cannot tie the trace to the log"),
-            ("no-save-line", "cannot tie the trace to the log"),
-            ("extra-mark-gpu-high", "cannot tell its views apart"),
-        ):
-            with self.subTest(fault=fault):
-                run = self.assert_fails(fault, message)
-                self.assertNotIn("Gardens budget", run.stdout)
+        self.assert_fails("wheel-missed-golden", "the wheel did not reach the Table",
+                          crawl=crawling(0.09))
+        self.walk_through("wheel-missed-golden", crawl=crawling(0.11))
 
     def test_the_gpu_is_left_alone_when_other_walks_share_it(self):
-        run = self.walk("gpu-over", slots="3")
-        self.assertEqual(run.returncode, 0, run.stderr)
+        run = self.walk_through(slots="3")
         self.assertIn("GPU not measured, the walk does not have it to itself", run.stdout)
         self.assertFalse([call for call in self.runs() if call.startswith("gpu-")])
 
     def test_a_walk_with_the_gpu_to_itself_is_measured_whatever_the_slots(self):
-        run = self.walk(slots="3", exclusive="1")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
-
-    def assert_held(self, card, *messages):
-        """A HOLD for the card's clock at the judged size is neither a PASS nor a FAIL: it fails a
-        walk that requires the budget, and any other says in its last line that it was not measured."""
-        run = self.walk(card=card)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", run.stdout)
-        self.assertNotRegex(run.stdout, r"Gardens budget 1280x720 opening (PASS|FAIL)")
-        self.assertRegex(run.stdout.splitlines()[-1],
-                         r"BUDGET WAS NOT MEASURED \(HOLD for the card's clock at 1280x720, view "
-                         r"opening and nearer\); this is no pass of it")
-        for message in messages:
-            self.assertIn(message, run.stdout)
-        required = self.walk(card=card, budget="required")
-        self.assertNotEqual(required.returncode, 0, required.stdout)
-        self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", required.stderr)
-        self.assertNotIn("NOT MEASURED", required.stdout)
-
-    def test_the_same_work_at_different_clocks_is_held_and_costs_about_nothing(self):
-        # 2 ms of work at 2572 MHz takes longer on the lightly loaded Off runs' card.
-        slow, fast = ({"mhz": mhz, "ms": 2 * 2572 / mhz} for mhz in (870, 1762))
-        self.assert_held({"gpu-off": slow, "gpu-off-again": slow, "gpu-high": fast},
-                         "the graphics clocks, 870 to 1762 MHz, are more than 3% apart; estimate "
-                         "at 2572 MHz: the gardens cost 0.00 ms of the 1.5 ms budget",
-                         "High less Off 0.00 ms (HOLD: estimate at 2572 MHz)",
-                         "870/7001 MHz, 2.00 ms at 2572 MHz")
-
-    def test_a_cost_hidden_by_a_clock_difference_shows_in_the_estimate(self):
-        off, high = {"mhz": 870, "ms": 4.0}, {"mhz": 1762, "ms": 4.0}
-        self.assert_held({"gpu-off": off, "gpu-off-again": off, "gpu-high": high},
-                         "estimate at 2572 MHz: the gardens cost 1.39 ms",
-                         "Off difference 0.00 ms, High less Off 1.39 ms (HOLD: estimate")
-
-    def test_clocks_2_percent_apart_are_judged_and_4_percent_apart_are_not(self):
-        run = self.walk(card={"gpu-high": {"mhz": 1836}})
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("1280x720 opening PASS: the gardens cost 1.00 ms", run.stdout)
-        self.assertIn("High less Off 1.00 ms\n", run.stdout)
-        self.assert_held({"gpu-high": {"mhz": 1872}}, "1800 to 1872 MHz, are more than 3% apart")
-
-    def test_the_two_off_runs_are_not_compared_across_clocks(self):
-        self.assert_held({"gpu-off-again": {"mhz": 1872, "ms": 4.0}},
-                         "Off difference 0.11 ms (HOLD: estimate at 2572 MHz)")
-
-    def test_a_memory_clock_of_another_step_is_held(self):
-        self.assert_held({"gpu-high": {"mem": 810}}, "the memory clocks, 810 and 7001 MHz, differ")
-
-    def test_a_run_without_clock_samples_is_held_and_fails_the_walk(self):
-        # No samples at all, and one every two seconds, as the walker's own log has.
-        for every in (0, 2):
-            with self.subTest(every=every):
-                run = self.walk(card={"gpu-high": {"every": every}})
-                self.assertNotEqual(run.returncode, 0, run.stdout)
-                self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", run.stderr)
-                self.assertNotIn("the gardens cost", run.stderr)
-                for message in ("a run has no clock samples, or fewer than one a second",
-                                "High 5.00 ms (p90 5.00, ", "clock not recorded",
-                                "High less Off HOLD: a run has no clock samples",
-                                "split: HOLD: a run has no clock samples"):
-                    self.assertIn(message, run.stdout)
-
-    def test_a_sample_a_second_is_enough(self):
-        run = self.walk(card={"gpu-high": {"every": 1}})
-        self.assertEqual(run.returncode, 0, run.stderr)
-
-    def test_a_held_2560x1440_view_is_reported_and_does_not_fail_the_walk(self):
-        run = self.walk(card={"gpu-high-1440": {"every": 0}})
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertRegex(run.stdout, r"Gardens budget 2560x1440 opening HOLD: inconclusive, a run has "
-                                     r"no clock samples.*\(reported, not judged\)")
-
-    def test_the_split_is_an_estimate_when_the_bare_run_ran_at_another_clock(self):
-        run = self.walk(card={"gpu-bare": {"mhz": 1300}})
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("1280x720 opening PASS", run.stdout)
-        # 4.4 ms at 1300 MHz is 2.22 ms at 2572, less than Off's 2.80.
-        self.assertIn("opening split: new geometry less the old plants -0.58 ms (bare less Off), "
-                      "drawing the new plants' surfaces 1.28 ms (High less bare) (HOLD: estimate at "
-                      "2572 MHz)", run.stdout)
+        run = self.walk_through(slots="3", exclusive="1")
+        self.line_of(run, "cost")
 
     def test_each_timed_run_has_the_card_sampled_and_the_sampler_stopped(self):
-        run = self.walk()
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.walk_through()
         calls = (self.tree / "card-calls").read_text().splitlines()
         self.assertEqual([call.split(" ", 1)[1] for call in calls],
                          [SAMPLER_QUERY] * len(TIMED_RUNS + GOLDEN_RUNS))
@@ -932,35 +762,33 @@ class WalkHomeGardens(unittest.TestCase):
             with self.assertRaises(ProcessLookupError, msg=call):
                 os.kill(int(call.split()[0]), 0)
 
-    def test_only_the_golden_runs_store_the_golden_light_on(self):
-        run = self.walk()
-        self.assertEqual(run.returncode, 0, run.stderr)
-        judged = [name for name, _ in TIMED_RUNS]
-        golden = [name for name, _ in GOLDEN_RUNS]
-        for names, value in (((*UNTIMED_RUNS, *judged), "off"), (golden, "on")):
-            for name in names:
-                settings = (self.tree / f"target/playtest/walk-home-gardens-{name}"
-                            / "data/aetherfall/settings.txt").read_text()
-                self.assertIn(f"game.gfx_home_look = {value}\n", settings, name)
-        for size in ("1280x720", "2560x1440"):
-            self.assertIn(f"gpu {size}: plain light, the golden light off in every run\n", run.stdout)
+    def test_only_the_golden_runs_store_the_golden_light_on_with_taa(self):
+        self.walk_through()
 
-    def test_a_judged_run_that_was_not_drawn_in_plain_light_fails(self):
-        for name, fault in (("gpu-off", "lit"), ("gpu-bare", "lit"), ("gpu-high-1440", "lit"),
-                            ("gpu-high", "lightless")):
+        def settings_of(name):
+            return (self.tree / f"target/playtest/walk-home-gardens-{name}"
+                    / "data/aetherfall/settings.txt").read_text().splitlines()
+
+        for name in UNTIMED_RUNS + TIMED_RUNS:
+            self.assertIn("game.gfx_home_look = off", settings_of(name), name)
+            self.assertNotIn("game.gfx_aa = taa", settings_of(name), name)
+        for name in GOLDEN_RUNS:
+            self.assertIn("game.gfx_home_look = on", settings_of(name), name)
+            self.assertIn("game.gfx_aa = taa", settings_of(name), name)
+
+    def test_a_plain_run_that_was_not_drawn_in_plain_light_fails(self):
+        for name, fault in (("gpu-off", "lit"), ("gpu-low", "lit"), ("gpu-high", "lightless")):
             with self.subTest(run=name, fault=fault):
                 self.assert_breaks_the_timing(name, f"{fault}-{name}",
                                               f"run {name} was not drawn in plain light")
 
     def test_the_two_off_runs_stills_are_compared_without_a_tolerance_for_crawl(self):
-        run = self.walk(crawl={"gpu-off-again": 0.0005})
-        self.assertEqual(run.returncode, 0, run.stderr)
-        run = self.walk(crawl={"gpu-off-again": 0.004})
-        self.assertIn("the two Off runs did not reach the same nearer view", run.stderr)
+        self.walk_through(crawl={"gpu-off-again": 0.0005})
+        self.assert_fails("", "the two Off runs did not reach the same nearer view",
+                          crawl={"gpu-off-again": 0.004})
 
     def test_the_cover_times_with_and_without_the_gardens_stand_side_by_side(self):
-        run = self.walk()
-        self.assertEqual(run.returncode, 0, run.stderr)
+        run = self.walk_through()
         for moment in ("launch", "return from battle"):
             self.assertIn(f"cover at {moment}: Off 100 ms, High 150 ms", run.stdout)
 
@@ -1037,19 +865,20 @@ class TheCardsClock(unittest.TestCase):
         self.assertIsNotNone(self.doubt((1000, 7001), (1031, 7001)))
 
     def test_the_clock_of_a_span_is_the_median_of_the_samples_inside_it(self):
-        samples = [(at / 2, 2000 if at % 4 else 1000, 7001) for at in range(40)]
-        outside = [(30.0, 9999, 810)]
+        sample = self.judge["CardSample"]
+        samples = [sample(at / 2, 2000 if at % 4 else 1000, 7001, 900) for at in range(40)]
+        outside = [sample(30.0, 9999, 810, 900)]
         self.assertEqual(self.judge["clock_over"](samples + outside, 2.0, 10.0), (2000, 7001))
         self.assertIsNone(self.judge["clock_over"](samples[::4], 2.0, 10.0))
 
     def test_lines_cut_short_or_without_numbers_are_no_samples(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "card.csv"
-            path.write_text("2026/12/22 10:00:00.000, [N/A], 7001\n"
-                            "2026/12/22 10:00:00.500, 1800, 7001\n"
-                            "2026/12/22 10:00:01.000, 1800, 70")
+            path.write_text("2026/12/22 10:00:00.000, [N/A], 7001, 900\n"
+                            "2026/12/22 10:00:00.500, 1800, 7001, 900\n"
+                            "2026/12/22 10:00:01.000, 1800, 7001, 9")
             samples = self.judge["card_samples"](path)
-        self.assertEqual([sample[1:] for sample in samples], [(1800, 7001)])
+        self.assertEqual([sample[1:] for sample in samples], [(1800, 7001, 900)])
 
 
 class TheWalkOnTheInstalledCity(unittest.TestCase):

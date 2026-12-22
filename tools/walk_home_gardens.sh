@@ -15,33 +15,23 @@ export LC_ALL=C
 # printed side by side. Workshop steam is Off in every run, so no plume moves in a compared
 # picture.
 # The GPU is timed only when the walk has it to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in
-# pwq.json, or PWQ_WALK_SLOTS=1). Each timed run measures the opening view (970 m) and the view two
-# wheel notches nearer (636 m), windows and names hidden. Off, High and Off again run at 1280x720
-# and at 2560x1440, and "bare" at 1280x720: bare less Off is the new geometry less the old plants
-# (the new meshes in every pass, less the old plants' geometry and pixels), High less bare the
-# drawing of the new plants' surfaces (overdraw included, and what only a plant of full size costs
-# to set up and to shadow). A view's frames are those between two marks in the log, made with
-# L while the picture stands still. The budget counts in Home's plain light, today's default: it is
-# judged for each view at 1280x720; 2560x1440 is reported and not judged, but a broken run there
-# still fails the walk, after 1280x720's lines. Off and High run once more at 2560x1440 with the
-# golden light on: their times are printed with their clocks and never judged, but a broken run, or
-# one that did not draw the light, fails the walk.
-# A lightly loaded card clocks down and then needs more ms for the same work. So nvidia-smi records
-# the graphics and memory clock twice a second, and each time is printed with the median clocks of
-# its own counted seconds and converted to one clock. Times are compared, and the budget judged, only
-# where the graphics clocks lie within 3 % and the memory clock is one step; otherwise the line is a
-# HOLD, with an estimate from the converted times where every clock is known.
-# AETHERFALL_GARDENS_BUDGET says what an unmeasured budget does to the walk. Not set, as in an
-# ordinary verify, which cannot fix the clock: after a HOLD for the clock, or on a shared GPU, the
-# walk exits 0 and its last line says that the budget was NOT MEASURED. "required", for a measuring
-# window: both fail the walk. Any other value is refused. In both, a FAIL at matching clocks, a
-# broken or disturbed run and a run without clock samples fail the walk. A queued walk does not
-# receive the variable yet (todo-issues.md).
+# pwq.json, or PWQ_WALK_SLOTS=1). The cost is reported and never judged (owner, 22/12/2026): the
+# walk fails only for a run that is broken or is not what it says. Every timed run has a 2560x1440
+# window and measures the opening view (970 m) and the view two wheel notches nearer (636 m),
+# windows and names hidden: Off, Low, High and Off again in Home's plain light, then Off and High
+# under the golden light with TAA. A view's frames are those between two marks in the log, made with
+# L while the picture stands still.
+# nvidia-smi records the graphics clock, the memory clock and the card's memory in use twice a
+# second. For each view and quality one line gives the Off time (the mean of the Off runs), the
+# quality's time, the cost, the graphics clocks and the cost at one clock, and ends in "measured",
+# or in "estimate" with the reason; a second line gives the graphics memory. A lightly loaded card
+# clocks down and then needs more ms for the same work, so a cost is measured only where the
+# graphics clocks lie within 3 % and the memory clock is one step.
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
 # taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
 # captures are alike, so those two take their stills after fixed waits. The game's window and the
-# stills of a timed run have its size, and the two Off runs of a size reach the same nearer view, so
-# a wheel notch lost in one of them fails.
+# stills of a timed run have its size, and the two plain Off runs reach the same nearer view, so a
+# wheel notch lost in one of them fails.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -51,10 +41,6 @@ fail() {
 }
 
 [ "$#" -eq 0 ] || fail 'the gardens walk takes no arguments'
-if [[ -n ${AETHERFALL_GARDENS_BUDGET+set} && $AETHERFALL_GARDENS_BUDGET != required ]]; then
-    fail "AETHERFALL_GARDENS_BUDGET is '$AETHERFALL_GARDENS_BUDGET': set it to 'required' or not at all"
-fi
-budget=${AETHERFALL_GARDENS_BUDGET:-optional}
 tools=$(cd "$(dirname "$0")" && pwd -P)
 tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
 cd "$tree"
@@ -103,10 +89,10 @@ sums.append(f"{hashlib.sha256(data).hexdigest()}  {layout_name}")
 PY
 }
 
-# The card's graphics and memory clock, twice a second into the file $1 until stopped.
+# The card's clocks and memory in use, twice a second into the file $1 until stopped.
 card_log=''
 record_card() {
-    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem --format=csv,noheader,nounits \
+    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used --format=csv,noheader,nounits \
         -lms 500 > "$1" &
     card_log=$!
 }
@@ -181,6 +167,7 @@ play() {
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         'game.steam = off' "game.gfx_home_look = $light" > "$settings"
+    [ "$light" = off ] || printf 'game.gfx_aa = taa\n' >> "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
 
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
@@ -200,38 +187,38 @@ visit() {
 # A mark in the log, without a lasting change: the names come up and go again.
 mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sHidden:10'
 
-# Seconds each view is timed, by window size. The private display draws a 2560x1440 frame every 54
-# to 72 ms (1280x720: about 17 ms), and a median takes MIN_FRAMES of them.
-declare -A view_seconds=([1280x720]=9 [2560x1440]=18)
+# The window of the timed runs, and the seconds each view is timed there: the private display draws
+# such a frame every 54 to 72 ms, and a median takes MIN_FRAMES of them.
+timed_size=2560x1440
+view_seconds=18
 
-# The steps that time the two views in a window of size $1. $2 and $3 bring the opening and the
-# nearer view to a stand and photograph it; each view is then timed between two marks.
+# The steps that time the two views. $1 and $2 bring the opening and the nearer view to a stand and
+# photograph it; each view is then timed between two marks.
 timed_steps() {
-    local centre="$((${1%x*} / 2)):$((${1#*x} / 2))" timed="sleep:${view_seconds[$1]}"
-    printf '%s' "$clear_table at:$centre $2 $mark $timed $mark scroll:2 $3 $mark $timed $mark"
+    local centre="$((${timed_size%x*} / 2)):$((${timed_size#*x} / 2))" timed="sleep:$view_seconds"
+    printf '%s' "$clear_table at:$centre $1 $mark $timed $mark scroll:2 $2 $mark $timed $mark"
 }
 
-# A timed run: its name, the city folder, the stored Gardens value and golden light, the window's
-# size and the two views' steps.
+# A timed run: its name, the stored Gardens value and golden light, and the two views' steps.
 time_run() {
-    local name=$1 city_dir=$2 stored=$3 light=$4 size=$5
+    local name=$1 stored=$2 light=$3
     local out="$base/walk-home-gardens-$name"
     mkdir -p -- "$out"
     record_card "$out/card.csv"
-    play "$name" "$city_dir" "$stored" "$light" "$(timed_steps "$size" "$6" "$7")" "$size"
+    play "$name" "$city" "$stored" "$light" "$(timed_steps "$4" "$5")" "$timed_size"
     stop_card_log
 }
 
-# A run in plain light: its name, the city folder, the stored Gardens value and the window's size.
-# The game has only just loaded when the opening view stands, so it warms up before it is counted.
-time_views() {
-    time_run "$1" "$2" "$3" off "$4" 'settle:opening sleep:4' 'settle:nearer'
+# A run in plain light: its name and the stored Gardens value. The game has only just loaded when
+# the opening view stands, so it warms up before it is counted.
+time_plain() {
+    time_run "$1" "$2" off 'settle:opening sleep:4' 'settle:nearer'
 }
 
 # The same under the golden light, where nothing settles: the waits let the camera arrive and TAA's
 # history fill, and each still is taken a second before the mark, so that the capture is not timed.
-time_golden_views() {
-    time_run "$1" "$2" "$3" on "$4" 'sleep:4 shot:opening sleep:1' 'sleep:4 shot:nearer sleep:1'
+time_golden() {
+    time_run "$1" "$2" on 'sleep:4 shot:opening sleep:1' 'sleep:4 shot:nearer sleep:1'
 }
 
 gardens_has_the_gpu_alone() {
@@ -264,25 +251,22 @@ moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
 gpu=shared
 if gardens_has_the_gpu_alone; then
     gpu=alone
-    time_views gpu-off "$city" '' 1280x720
-    time_views gpu-high "$city" high 1280x720
-    time_views gpu-bare "$releases/bare/city" high 1280x720
-    time_views gpu-off-again "$city" '' 1280x720
-    time_views gpu-off-1440 "$city" '' 2560x1440
-    time_views gpu-high-1440 "$city" high 2560x1440
-    time_views gpu-off-again-1440 "$city" '' 2560x1440
-    time_golden_views gpu-off-golden-1440 "$city" '' 2560x1440
-    time_golden_views gpu-high-golden-1440 "$city" high 2560x1440
+    time_plain gpu-off ''
+    time_plain gpu-low low
+    time_plain gpu-high high
+    time_plain gpu-off-again ''
+    time_golden gpu-off-golden ''
+    time_golden gpu-high-golden high
 fi
 
-PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" "$budget" <<'PY'
+PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" "$timed_size" <<'PY'
 import csv
 from datetime import datetime
 import json
 import math
 from pathlib import Path
 import re
-from statistics import median
+from statistics import fmean, median
 import sys
 from typing import NamedTuple
 
@@ -318,31 +302,21 @@ FRAME_EDGE_PX = 40
 PLANT_SHARE = 0.25
 SHOWING_SHARE = 0.5
 
-# One rule for the GPU budget of all walks: Off is measured before and after High.
-BUDGET_MS = 1.5
-OFF_DIFFERENCE_MAX_MS = 0.3
-COST_MIN_MS = -0.3
-# The views a timed run measures, and the timed runs of each window size. The budget is judged at
-# the first size; the other is reported.
+# The views a timed run measures, and the timed runs in plain and in golden light. A light's cost is
+# the time of each of its other runs less the mean of its Off runs.
 TIMED_VIEWS = ("opening", "nearer")
-JUDGED_SIZE = "1280x720"
-TIMED_RUNS = {
-    JUDGED_SIZE: {"Off": "gpu-off", "High": "gpu-high", "bare": "gpu-bare",
-                  "Off again": "gpu-off-again"},
-    "2560x1440": {"Off": "gpu-off-1440", "High": "gpu-high-1440",
-                  "Off again": "gpu-off-again-1440"},
-}
-# The runs under the golden light, whose times are printed and never judged.
-GOLDEN_SIZE = "2560x1440"
-GOLDEN_RUNS = {"Off": "gpu-off-golden-1440", "High": "gpu-high-golden-1440"}
+PLAIN_RUNS = {"Off": "gpu-off", "Low": "gpu-low", "High": "gpu-high", "Off again": "gpu-off-again"}
+GOLDEN_RUNS = {"Off": "gpu-off-golden", "High": "gpu-high-golden"}
+# The timed runs with Gardens Off; every other one is played with the gardens.
+OFF_RUNS = ("Off", "Off again")
+# Two Off runs further apart than this make a cost an estimate.
+OFF_DIFFERENCE_MAX_MS = 0.3
 # The share of a golden run's pixels that the wheel has to change. TAA makes its held picture
 # crawl, so OTHER is too little there. Measured with CHANNEL on kept pictures of walk_taa
 # (22/12/2026, 2560x1440, the same TAA, SSAO and bloom): a held view changes 0.4 %, a moving subject
 # up to 1.8 %, one wheel notch 54 to 59 %. The walk's own opening still of 1280x720, zoomed by one
 # notch, changes 67 %.
 GOLDEN_WHEEL_SHARE_MIN = 0.1
-# The timed runs with Gardens Off; every other one is played with the gardens.
-TIMED_WITHOUT_GARDENS = ("Off", "Off again")
 # A timed run's "City names" lines: the table cleared, then a mark (on and off) before and after
 # each view, and where among them each view's opening mark ends.
 MARKS = ("Hidden",) + ("Shown", "Hidden") * 4
@@ -356,15 +330,19 @@ MIN_FRAMES = 200
 CLOCKS_AGREE_S = 0.2
 
 
-# The card's clock beside a GPU time. Nothing from here to the end of converted_ms knows the gardens,
-# so that it can move to tools/gpu_timing.py as it stands (todo-issues.md).
-
 # The card's nominal boost clock: a time is converted to it to estimate across clocks.
 NOMINAL_BOOST_MHZ = 2572
-# Graphics clocks further apart than this give times that are not compared.
+# Graphics clocks further apart than this give times that are only estimates of a cost.
 CLOCK_SPREAD_MAX = 0.03
 # With fewer samples in a counted span its clock is not known.
 SAMPLES_PER_SECOND_MIN = 1
+
+
+class CardSample(NamedTuple):
+    at: float
+    graphics_mhz: int
+    memory_mhz: int
+    used_mib: int
 
 
 class CardClock(NamedTuple):
@@ -373,41 +351,45 @@ class CardClock(NamedTuple):
 
 
 def card_samples(path):
-    """(wall-clock second, graphics MHz, memory MHz) of each line that `nvidia-smi
-    --query-gpu=timestamp,clocks.gr,clocks.mem --format=csv,noheader,nounits` wrote, in the
-    machine's local time; a line cut short or without numbers is left out."""
+    """Each line that `nvidia-smi --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used
+    --format=csv,noheader,nounits` wrote, in the machine's local time; a line cut short or without
+    numbers is left out."""
     if not path.is_file():
         return []
     samples = []
     for line in path.read_text().splitlines(keepends=True):
         cells = [cell.strip() for cell in line.split(",")]
-        if line.endswith("\n") and len(cells) == 3 and cells[1].isdigit() and cells[2].isdigit():
+        if line.endswith("\n") and len(cells) == 4 and all(cell.isdigit() for cell in cells[1:]):
             taken = datetime.strptime(cells[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            samples.append((taken, int(cells[1]), int(cells[2])))
+            samples.append(CardSample(taken, *map(int, cells[1:])))
     return samples
+
+
+def samples_between(samples, first, last):
+    return tuple(sample for sample in samples if first <= sample.at <= last)
 
 
 def clock_over(samples, first, last):
     """The median clocks from first to last; None with fewer than a sample a second."""
-    inside = [(graphics, memory) for at, graphics, memory in samples if first <= at <= last]
+    inside = samples_between(samples, first, last)
     if not inside or len(inside) < math.floor((last - first) * SAMPLES_PER_SECOND_MIN):
         return None
-    graphics, memory = zip(*inside)
-    return CardClock(median(graphics), median(memory))
+    return CardClock(median(sample.graphics_mhz for sample in inside),
+                     median(sample.memory_mhz for sample in inside))
 
 
-def at_nominal_ms(ms, clock):
-    return ms * clock.graphics_mhz / NOMINAL_BOOST_MHZ
+def at_nominal_ms(timed):
+    return timed.median_ms * timed.clock.graphics_mhz / NOMINAL_BOOST_MHZ
 
 
 def clock_doubt(clocks):
-    """Why times taken at these clocks are not compared; None where they can be."""
+    """Why times taken at these clocks give no measured cost; None where they do."""
     if None in clocks:
-        return "a run has no clock samples, or fewer than one a second"
+        return "a run has too few clock samples"
     graphics = [clock.graphics_mhz for clock in clocks]
     if max(graphics) > min(graphics) * (1 + CLOCK_SPREAD_MAX):
-        return (f"the graphics clocks, {min(graphics):.0f} to {max(graphics):.0f} MHz, are more "
-                f"than {CLOCK_SPREAD_MAX:.0%} apart")
+        return (f"the graphics clocks' medians, {min(graphics):.0f} to {max(graphics):.0f} MHz, are "
+                f"more than {CLOCK_SPREAD_MAX:.0%} apart")
     memory = sorted({clock.memory_mhz for clock in clocks})
     if len(memory) > 1:
         return f"the memory clocks, {' and '.join(f'{mhz:.0f}' for mhz in memory)} MHz, differ"
@@ -416,16 +398,8 @@ def clock_doubt(clocks):
 
 class ViewTime(NamedTuple):
     median_ms: float
-    p90_ms: float
-    frames: int
     clock: CardClock | None
-
-
-def converted_ms(timed):
-    """The medians at the one clock, to estimate with; None where a clock is unknown."""
-    if any(time.clock is None for time in timed):
-        return None
-    return [at_nominal_ms(time.median_ms, time.clock) for time in timed]
+    samples: tuple[CardSample, ...]
 
 
 class WalkFailure(Exception):
@@ -666,29 +640,6 @@ def check_placement():
             fail(f"the new plants do not stand where the layout puts them in {view}")
 
 
-def cost_ms(off, high, off_again):
-    """High less the mean of the two Off times."""
-    # Rounded so that a value on a limit is not moved past it by float arithmetic; adding zero
-    # turns a rounded -0.0 into 0.0.
-    return round(high - (off + off_again) / 2, 6) + 0.0
-
-
-def budget_verdict(off, high, off_again):
-    """PASS, FAIL or HOLD with its reason, from the three median gpu_ms."""
-    difference = round(abs(off_again - off), 6)
-    cost = cost_ms(off, high, off_again)
-    disturbed = []
-    if difference > OFF_DIFFERENCE_MAX_MS:
-        disturbed.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
-    if cost < COST_MIN_MS:
-        disturbed.append(f"High measured {cost:.2f} ms against Off, below {COST_MIN_MS} ms")
-    if disturbed:
-        return f"HOLD: inconclusive, {'; '.join(disturbed)}; the machine was disturbed, repeat this walk alone"
-    if cost > BUDGET_MS:
-        return f"FAIL: the gardens cost {cost:.2f} ms, over the {BUDGET_MS} ms budget"
-    return f"PASS: the gardens cost {cost:.2f} ms of the {BUDGET_MS} ms budget"
-
-
 def logged(text, pattern):
     """The wall-clock second and the match of each log line that holds the pattern."""
     return [(datetime.fromisoformat(line["at"]).timestamp(), line)
@@ -736,83 +687,82 @@ def traced_rows(run):
 
 
 def view_times(run):
-    """What each view of a timed run cost."""
+    """The time of each view of a timed run, with the card beside it."""
     text, rows = log_of(run), traced_rows(run)
     start = trace_start_s(run, text, rows)
     spans, samples = view_spans(run, text), card_samples(run_folder(run) / "card.csv")
     times = {}
     for view, gpu in view_frames(spans, start, rows).items():
-        if not gpu:
-            fail(f"no GPU time was traced in the {view} view of run {run}")
-        ordered = sorted(gpu)
-        times[view] = ViewTime(median(ordered), ordered[math.ceil(len(ordered) * 90 / 100) - 1],
-                               len(ordered), clock_over(samples, *spans[view]))
+        if len(gpu) < MIN_FRAMES:
+            fail(f"run {run} has only {len(gpu)} frames in the {view} view, fewer than {MIN_FRAMES}")
+        times[view] = ViewTime(median(gpu), clock_over(samples, *spans[view]),
+                               samples_between(samples, *spans[view]))
     return times
 
 
-def compared_ms(timed):
-    """The times to compare and the mark their result carries: the measured ones where their clocks
-    allow it, else the converted ones, as an estimate; none where a clock is unknown."""
-    doubt = clock_doubt([time.clock for time in timed])
-    if doubt is None:
-        return [time.median_ms for time in timed], ""
-    estimate = converted_ms(timed)
-    if estimate is None:
-        return None, f"HOLD: {doubt}"
-    return estimate, f" (HOLD: estimate at {NOMINAL_BOOST_MHZ} MHz)"
+def cost_ms(off_ms, quality_ms):
+    """The quality's time less the mean of the Off times."""
+    # Adding zero turns a rounded -0.0 into 0.0.
+    return round(quality_ms - fmean(off_ms), 6) + 0.0
 
 
-def difference_words(timed, difference):
-    times, mark = compared_ms(timed)
-    return mark if times is None else f"{difference(*times):.2f} ms{mark}"
+def estimate_reasons(offs, quality):
+    """Why the cost of these times is only an estimate; nothing where it is measured."""
+    doubt = clock_doubt([timed.clock for timed in (*offs, quality)])
+    reasons = [doubt] if doubt else []
+    off_ms = [timed.median_ms for timed in offs]
+    apart = round(max(off_ms) - min(off_ms), 6)
+    if apart > OFF_DIFFERENCE_MAX_MS:
+        reasons.append(f"the two Off runs are {apart:.2f} ms apart, more than "
+                       f"{OFF_DIFFERENCE_MAX_MS} ms")
+    return reasons
 
 
-def split_words(off, bare, high, again):
-    times, mark = compared_ms([off, bare, high, again])
-    if times is None:
-        return mark
-    off_ms, bare_ms, high_ms, again_ms = times
-    return (f"new geometry less the old plants {cost_ms(off_ms, bare_ms, again_ms):.2f} ms "
-            f"(bare less Off), drawing the new plants' surfaces {high_ms - bare_ms:.2f} ms "
-            f"(High less bare){mark}")
+def graphics_words(times):
+    """The graphics clock's lowest, median and highest over all samples of these times."""
+    mhz = [sample.graphics_mhz for timed in times for sample in timed.samples]
+    return f"{min(mhz)}/{median(mhz):.0f}/{max(mhz)}" if mhz else "none"
 
 
-def run_words(name, timed):
-    if timed.clock is None:
-        clock = "clock not recorded"
+def cost_words(name, offs, quality):
+    off_ms = [timed.median_ms for timed in offs]
+    if any(timed.clock is None for timed in (*offs, quality)):
+        at_one_clock = "not known"
     else:
-        clock = (f"{timed.clock.graphics_mhz:.0f}/{timed.clock.memory_mhz:.0f} MHz, "
-                 f"{at_nominal_ms(timed.median_ms, timed.clock):.2f} ms at {NOMINAL_BOOST_MHZ} MHz")
-    return f"{name} {timed.median_ms:.2f} ms (p90 {timed.p90_ms:.2f}, {timed.frames} frames, {clock})"
+        converted = cost_ms([at_nominal_ms(timed) for timed in offs], at_nominal_ms(quality))
+        at_one_clock = f"{converted:.2f} ms"
+    reasons = estimate_reasons(offs, quality)
+    return (f"Off {fmean(off_ms):.2f} ms, {name} {quality.median_ms:.2f} ms, "
+            f"cost {cost_ms(off_ms, quality.median_ms):.2f} ms; graphics MHz lowest/median/highest: "
+            f"Off {graphics_words(offs)}, {name} {graphics_words([quality])}; "
+            f"cost at {NOMINAL_BOOST_MHZ} MHz {at_one_clock}; "
+            + (f"estimate: {'; '.join(reasons)}" if reasons else "measured"))
 
 
-def print_times(size, view, runs):
-    """One view's numbers at one size, and the split where the geometry-only run was timed."""
-    parts = ", ".join(run_words(name, times[view]) for name, times in runs.items())
-    off, high, again = (runs[name][view] for name in ("Off", "High", "Off again"))
-    off_difference = difference_words([off, again], lambda first, second: abs(second - first))
-    cost = difference_words([off, high, again], cost_ms)
-    print(f"home-gardens: gpu {size} {view}: {parts}, Off difference {off_difference}, "
-          f"High less Off {cost}")
-    if "bare" in runs:
-        print(f"home-gardens: gpu {size} {view} split: "
-              f"{split_words(off, runs['bare'][view], high, again)}")
+def used_mib(times):
+    used = [sample.used_mib for timed in times for sample in timed.samples]
+    return median(used) if used else None
 
 
-def view_verdict(off, high, off_again):
-    timed = (off, high, off_again)
-    fewest = min(time.frames for time in timed)
-    if fewest < MIN_FRAMES:
-        return f"HOLD: inconclusive, a run has only {fewest} frames in this view, fewer than {MIN_FRAMES}"
-    doubt = clock_doubt([time.clock for time in timed])
-    if doubt is None:
-        return budget_verdict(*(time.median_ms for time in timed))
-    held = f"HOLD: inconclusive, {doubt}"
-    estimate = converted_ms(timed)
-    if estimate is None:
-        return held
-    return (f"{held}; estimate at {NOMINAL_BOOST_MHZ} MHz: the gardens cost "
-            f"{cost_ms(*estimate):.2f} ms of the {BUDGET_MS} ms budget; fix the card's clock and repeat")
+def memory_words(name, offs, quality):
+    off, with_quality = used_mib(offs), used_mib([quality])
+    if off is None or with_quality is None:
+        used = "not known"
+    else:
+        used = (f"Off {off:.0f} MiB, {name} {with_quality:.0f} MiB, "
+                f"difference {with_quality - off:.0f} MiB")
+    return f"graphics memory {used} (whole card, other programs included)"
+
+
+def print_costs(light, times):
+    """A cost line and a memory line for each view and quality of one light's runs."""
+    for view in TIMED_VIEWS:
+        offs = [views[view] for name, views in times.items() if name in OFF_RUNS]
+        for name, views in times.items():
+            if name not in OFF_RUNS:
+                label = f"{timed_size} {light} light {view} {name}"
+                print(f"home-gardens: cost {label}: {cost_words(name, offs, views[view])}")
+                print(f"home-gardens: memory {label}: {memory_words(name, offs, views[view])}")
 
 
 def golden_light_logged(run):
@@ -825,7 +775,7 @@ def golden_light_logged(run):
 
 def require_plain_light(run):
     if golden_light_logged(run) != ("Off", False):
-        fail(f"run {run} was not drawn in plain light, which the budget counts with")
+        fail(f"run {run} was not drawn in plain light")
 
 
 def require_golden_light(run):
@@ -834,140 +784,73 @@ def require_golden_light(run):
 
 
 def check_timed_run(name, run):
-    """A timed run ran to its end, with the gardens it should have: times are compared."""
+    """A timed run ran to its end, with the gardens it should have."""
     if (run_folder(run) / "walker-failed").exists():
         fail(f"Dark Factory walk {run} failed")
-    if name in TIMED_WITHOUT_GARDENS:
+    if name in OFF_RUNS:
         require_no_gardens(run)
     else:
         require_fitted_gardens(run, 1)
 
 
-def check_window(run, size):
+def check_window(run):
     """The game's own last word on its window."""
     windows = re.findall(r"(?m)Display settings: .* window=(\d+x\d+)$", log_of(run))
-    if windows[-1:] != [size]:
-        fail(f"run {run} did not run in a {size} window: the game logged {', '.join(windows) or 'none'}")
+    if windows[-1:] != [timed_size]:
+        fail(f"run {run} did not run in a {timed_size} window: the game logged "
+             f"{', '.join(windows) or 'none'}")
 
 
-def check_stills(run, size):
+def check_stills(run):
     for view in TIMED_VIEWS:
         width, height = picture(run, view).size
-        if f"{width}x{height}" != size:
-            fail(f"the {view} still of run {run} is {width}x{height}, not {size}")
+        if f"{width}x{height}" != timed_size:
+            fail(f"the {view} still of run {run} is {width}x{height}, not {timed_size}")
 
 
 def require_wheel(run, share_min):
     require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table", share_min)
 
 
-def check_runs(size, runs, require_light):
+def check_runs(runs, require_light):
     for name, run in runs.items():
         check_timed_run(name, run)
         require_light(run)
-        check_window(run, size)
-        check_stills(run, size)
+        check_window(run)
+        check_stills(run)
 
 
 def times_of(runs):
     return {name: view_times(run) for name, run in runs.items()}
 
 
-def measure(size, runs):
-    """What the views of one size's runs in plain light cost, once every run is checked: the wheel
-    reached the Table in every run, and by as much in both Off runs."""
-    check_runs(size, runs, require_plain_light)
-    for run in runs.values():
+def report_plain_light():
+    check_runs(PLAIN_RUNS, require_plain_light)
+    for run in PLAIN_RUNS.values():
         require_wheel(run, OTHER)
-    require_same((runs["Off"], "nearer"), (runs["Off again"], "nearer"),
+    require_same((PLAIN_RUNS["Off"], "nearer"), (PLAIN_RUNS["Off again"], "nearer"),
                  "the two Off runs did not reach the same nearer view")
-    return times_of(runs)
-
-
-def held_by_the_clock(off, high, off_again):
-    """Whether only the card's clock keeps a view from being judged: the runs are whole and their
-    clocks known, but too far apart to compare."""
-    timed = (off, high, off_again)
-    clocks = [time.clock for time in timed]
-    return (min(time.frames for time in timed) >= MIN_FRAMES and None not in clocks
-            and clock_doubt(clocks) is not None)
-
-
-def judge_size(size, runs):
-    """Prints one size's numbers and verdicts. Returns the judged lines that fail any walk, and by
-    view those that only the card's clock holds."""
-    times = measure(size, runs)
-    print(f"home-gardens: gpu {size}: plain light, the golden light off in every run")
-    for view in TIMED_VIEWS:
-        print_times(size, view, times)
-    failed, held = [], {}
-    for view in TIMED_VIEWS:
-        timed = tuple(times[name][view] for name in ("Off", "High", "Off again"))
-        verdict = view_verdict(*timed)
-        line = f"Gardens budget {size} {view} {verdict}"
-        if size != JUDGED_SIZE:
-            print(f"home-gardens: {line} (reported, not judged)")
-            continue
-        print(f"home-gardens: {line}")
-        if held_by_the_clock(*timed):
-            held[view] = line
-        elif not verdict.startswith("PASS"):
-            failed.append(line)
-    return failed, held
+    print_costs("plain", times_of(PLAIN_RUNS))
 
 
 def report_golden_light():
-    """Prints what the gardens cost under the golden light, once both runs are checked."""
-    check_runs(GOLDEN_SIZE, GOLDEN_RUNS, require_golden_light)
+    check_runs(GOLDEN_RUNS, require_golden_light)
     for run in GOLDEN_RUNS.values():
         require_wheel(run, GOLDEN_WHEEL_SHARE_MIN)
-    times = times_of(GOLDEN_RUNS)
-    for view in TIMED_VIEWS:
-        off, high = times["Off"][view], times["High"][view]
-        cost = difference_words([off, high], lambda without, gardens_on: gardens_on - without)
-        print(f"home-gardens: golden light {GOLDEN_SIZE} {view}: {run_words('Off', off)}, "
-              f"{run_words('High', high)}, High less Off {cost} (reported, not judged)")
+    print_costs("golden", times_of(GOLDEN_RUNS))
 
 
-def time_the_gpu():
-    """Times every size, then the golden light. Returns what judge_size does, for all sizes; a
-    broken run fails the walk with the judged lines that came before it."""
-    failed, held = [], {}
-    # The judged size comes first in TIMED_RUNS, so a broken run later on cannot hide it.
-    try:
-        for size, runs in TIMED_RUNS.items():
-            part = f"at {size}"
-            size_failed, size_held = judge_size(size, runs)
-            failed += size_failed
-            held |= size_held
-        part = "under the golden light"
-        report_golden_light()
-    except WalkFailure as broken:
-        fail("; ".join([*failed, *held.values(), f"{part}: {broken}"]))
-    return failed, held
-
-
-def check_gpu():
-    """Why the budget was not measured, where the walk may still pass; None where it was."""
+def report_gpu():
     if gpu_share != "alone":
-        unmeasured = "the walk does not have the GPU to itself"
         print("home-gardens: GPU not measured, the walk does not have it to itself")
-        if budget_mode == "required":
-            fail(f"the budget is required, and {unmeasured}")
-        return unmeasured
-    failed, held = time_the_gpu()
-    if budget_mode == "required":
-        failed += held.values()
-    if failed:
-        fail("; ".join(failed))
-    if held:
-        return f"HOLD for the card's clock at {JUDGED_SIZE}, view {' and '.join(held)}"
-    return None
+        return
+    report_plain_light()
+    report_golden_light()
 
 
 if __name__ == "__main__":
     base, gardens, city_layout = map(Path, sys.argv[1:4])
-    gpu_share, budget_mode = sys.argv[4:6]
+    gpu_share, timed_size = sys.argv[4:6]
     try:
         check_logs()
         check_pictures()
@@ -975,15 +858,13 @@ if __name__ == "__main__":
         check_first_pictures()
         report_cover_times()
         check_placement()
-        unmeasured = check_gpu()
+        report_gpu()
     except WalkFailure as failure:
         # The numbers already printed come before the reason in a shared log.
         sys.stdout.flush()
         sys.exit(f"home-gardens: {failure}")
     print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
           "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
-          "and grove (close) of off, low and high, and the timed opening and nearer of gpu-high, "
-          "gpu-high-1440 and gpu-high-golden-1440.")
-    if unmeasured:
-        print(f"home-gardens: THE GARDENS BUDGET WAS NOT MEASURED ({unmeasured}); this is no pass of it.")
+          "and grove (close) of off, low and high, and the timed opening and nearer of gpu-low, "
+          "gpu-high and gpu-high-golden.")
 PY
