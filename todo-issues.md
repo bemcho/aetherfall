@@ -719,9 +719,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **GPU budget:** High at or under 1.5 ms over Off at the opening (the walk holds it, only when
-  it has the GPU to itself); Low at or under 0.8 ms, which no walk checks. 1280x720. Split the
-  cost per pass with GPU-02. Only then flip the Gardens default from Off.
+- **GPU cost:** reported, not judged (owner, 22/12/2026). `tools/speed/gardens.sh` prints what Low
+  and High cost over Off at 2560x1440 (gpu_ms and graphics memory, High also under the golden
+  light). It runs only when the owner says so. Split the cost per pass with GPU-02. The Gardens
+  default stays Off until the owner has decided from those numbers.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -744,17 +745,24 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `has_text` from `weather.rs`, and `gardens/swap_tests.rs` `logged_by` repeats the one in
   `home/driver.rs`. Fix: one shared test module for each.
 - **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
-  and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
-  over frames if it shows.
+  and on every return from battle. A hitch is a speed figure: no walk traces frames for it, and
+  `tools/speed/gardens.sh` traces no return from battle. Trace one there when the owner asks for
+  speed, and spread the spawn over frames if it shows.
 - **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
   not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
   Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
   `flow_problem` does for the city's water. A minimised window may also count quiet time while
   drawing nothing (untested).
 - **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
-  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5) on the first integration walk, then queue it.
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the 2560x1440 runs `OTHER_CAMERA_SHARE`
+  0.3, `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with
+  the 1280x720 run's and the bare one's) on the first integration walk, then queue it. The same
+  holds for `tools/speed/gardens.sh`, on the owner's word.
   Its still pictures wait with the walker's `settle:` step, which times out if anything in them
-  still moves under Reduce Motion.
+  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`, and on a shared card
+  a camera move may take longer to show than the 0.5 s between two captures of `settle:`, so a
+  wait goes first (1 s, and 2 s at 2560x1440). The waits are unproven with the game: if a still
+  shows the view from before a move, lengthen its wait.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
@@ -902,33 +910,15 @@ meets none of these cases.
 - **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
   off, the prepasses, jitter and mip bias.
 
-## The game crashed in the graphics driver while it quit: repaired, not proven yet
+## A refused replay ends the game without waiting for the driver
 
-- **What and how it shows:** The game exits 139 instead of 0, after the last picture and the save, so nothing is
-  lost. Seen on 22/12/2026 at 11:12:38 (`ea504935`, job `d41611a82bff49eca1ddbaedd943bc13`) and at 11:58:59
-  (`c1a9ec8c`, job `ff4d0050b5f7463989d3685ecf63b694`), both soon after F3 there and back.
-- **Known:** Both times the thread `Async Compute T` reads a table at address 0 in `libnvidia-glcore.so.620.73.04`,
-  offset `0xfe2b31`. On that pool Bevy 0.20.1 builds its pipelines. A build inside the driver cannot be cancelled
-  and nothing waited for it. That the driver had already cleared its tables is very likely, not proven: no core
-  dump was kept.
-- **Repair:** `task/finish-pipelines-at-quit` waits for the pool in `main`, 10 s at most, and logs
-  `Pipeline builds finished N ms after the app`.
-- **Open:** (1) The proof: about 20 launches with F3 and a quit right after it, driver shader cache off, before and
-  after the repair. Take the limit from the times it logs. (2) `refuse_to_start` in `home/driver.rs` ends with
-  `std::process::exit(2)` and skips the wait. It needs `--home-replay` with a refused log. End it with
-  `AppExit::from_code(2)`.
-- **Not the same:** the exit 139 in mid-game under driver 595.112.07, in Dark Factory's `todo-issues.md`.
-
-## TAA softens swaying plants
-
-- **What and how it shows:** The gardens' motion vector leaves the sway out, so TAA averages
-  moving leaves with where they were: swaying plants should look softer under TAA than under SMAA,
-  with a standing camera too. Read from the code, not seen.
-- **Where:** `assets/shaders/garden_motion.wesl`, the `previous_world_position` block (about line
-  138); the wind's clock in `crates/aetherfall/src/home/art/gardens/wind.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Suggested fix:** Judge `garden-wind` and its video in `tools/walk_taa.sh` first. If it shows,
-  bind the last frame's wind time too and sway the previous position with it.
+- **What and how it shows:** `refuse_to_start` ends with `std::process::exit(2)` after the city has loaded, so it
+  skips the wait for running pipeline builds that `main` has since 22/12/2026. A build still inside the driver can
+  then turn exit code 2 into 139. Read from the code, not seen. No save is at risk.
+- **Where:** `crates/aetherfall/src/home/driver.rs`, `refuse_to_start`; only with `--home-replay` and a log whose pack
+  is refused.
+- **Found:** 22/12/2026, review of `finish-pipelines-at-quit`.
+- **Suggested fix:** End it with `AppExit::from_code(2)`, so that it returns through `App::run`.
 
 ## TAA can trail the sky's islands and waterfalls
 
@@ -984,7 +974,9 @@ meets none of these cases.
   code stand in both walks, so a fix to one can miss the other.
 - **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
-- **Suggested fix:** Move them into one sourced shell file and one Python module under `tools/`.
+- **Suggested fix:** Source `speed_record_card` and `speed_stop_card_log` from
+  `tools/speed/speed.sh`, and move the Python into one module under `tools/`. `speed.sh` records
+  the memory clock as well, so the walks' parsing of `card.csv` changes with it.
 
 ## What the TAA walk and tests do not prove
 
@@ -1024,3 +1016,39 @@ meets none of these cases.
 - **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
 - **Found:** 22/12/2026, review of `city-stone-default-strong`.
 - **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
+
+## The other timing walks compare GPU times without the card's clock, or by another rule
+
+- **What and how it shows:** On the private display the card clocks down under a light load and
+  then needs more ms for the same work: 870, 1305 and 1762 MHz at Render scale 1x, 1.5x and 2x
+  (job `90e14c94ecfa44038a2ec6eb39ebf7ee`, walks 61 and 63). The lighter side of a comparison
+  reads too slow, so a cost comes out too small. Older verdicts have no clock on record and are not
+  proven until repeated: gardens 1.21 and 0.39 ms, water 0.30 ms, steam 0.12 to 0.27 ms. The walks
+  that judge a budget also still stop a feature over a cost, which the owner's rule of 22/12/2026
+  ended (costs are reported at 2560x1440).
+- **Where, what each compares, and whether it knows the clock:**
+  - `tools/walk_home_steam.sh` (walk 60): Off, High and Off again in three runs, three views,
+    judged against 0.6 ms. No clock.
+  - `tools/walk_city_buildings.sh` (walk 59): water shown and hidden in six adjacent pairs of one
+    run, judged against 1.00 ms. No clock; the load changes with the water, and its own entry
+    above reports falling clocks. It is also the water timing until a step-3 water walk exists,
+    which needs the same.
+  - `tools/walk_city_stone.sh` (by hand): strong stone and off in adjacent pairs of one run, two
+    views, judged against 0.5 ms. Has its own clock rule: samples both clocks once a second and
+    holds a pair whose graphics or memory clocks are more than 3 % apart. It allows that 3 % on the
+    memory clock, and accepts one sample per window.
+  - `tools/walk_render_scale.sh` (walk 61): 1x, 1.5x and 2x. Prints the graphics clock beside each
+    median, not the memory clock. Judges nothing.
+  - `tools/walk_taa.sh` (walk 63): SMAA 1x, TAA 1x and TAA 1.5x. Prints the graphics clock, not
+    the memory clock. Judges nothing.
+  - `tools/walk_home_look.sh` (the light walk): light on and off, median
+    of each whole run. No clock, no limit. `tools/walk_home_frames.sh` prints times the same way.
+- **Found:** 22/12/2026, task `gardens-timing-crossfade`.
+- **Suggested fix:** One shared `tools/gpu_timing.py` for all of them: clock samples that cover
+  every counted span (no second without one), medians, a cost called measured only with graphics
+  clocks within 3 % and one memory step and otherwise an estimate with its reason, conversion to
+  2572 MHz, the card's memory, and a failure for a GPU time that stands still. Two sources to take
+  it from: `tools/speed/gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to `ViewTime`
+  knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. For
+  `record_card` and `stop_card_log`, `tools/speed/speed.sh` has the card log (the entry "Two walks
+  copy the card figures").

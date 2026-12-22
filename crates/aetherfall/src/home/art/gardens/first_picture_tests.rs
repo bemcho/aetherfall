@@ -299,9 +299,6 @@ fn a_refused_release_does_not_hold_the_city() {
 /// Refuses the gardens for the plants' shader and checks that the city then shows without them,
 /// at launch and on a return from battle, with no sample left to ask for a pipeline.
 fn assert_refused_at_launch_and_on_a_return(scratch: &Scratch, app: &mut App, lost: &str) {
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
     set_frame_time(app, Duration::ZERO);
     let log = logged_by(scratch, || assert_eq!(refusal(app), Refusal::Invalid));
     set_frame_time(app, TEST_FRAME);
