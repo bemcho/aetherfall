@@ -28,15 +28,12 @@ use super::{
     warming::SampledSpecies,
     wind::GardenShader,
 };
-use crate::home::{
-    art::{
-        city::{
-            CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
-            HiddenByGardens, ModuleDigest, map_sampler,
-        },
-        water::StoneMaterial,
+use crate::home::art::{
+    city::{
+        CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
+        HiddenByGardens, ModuleDigest, map_sampler,
     },
-    districts::DistrictBlocks,
+    water::StoneMaterial,
 };
 
 /// The replacement modules' scenes by module name, held while the gardens are wanted.
@@ -288,6 +285,20 @@ impl Arrivals {
         });
     }
 
+    /// The border's second map of a weathered surface: one of the city's shared maps, which the
+    /// city loads and counts, and which leaves the main world once on the card. So it is waited
+    /// for and not weighed.
+    fn note_second_map(&mut self, files: &DrawnFiles, map: &Handle<Image>) {
+        let id = map.id().untyped();
+        match files.server.get_load_state(id) {
+            Some(state) if state.is_failed() => {
+                self.lost.insert(file_of(&files.server, id));
+            }
+            Some(state) if !state.is_loaded() => self.waiting = true,
+            _ => {}
+        }
+    }
+
     fn note_species(
         &mut self,
         files: &DrawnFiles,
@@ -327,6 +338,10 @@ impl Arrivals {
                     && let Some(stones) = files.stones.as_deref()
                 {
                     self.note_surface(files, stones, stone.id(), |stone| &stone.base);
+                    let weathered = stones.get(stone.id());
+                    if let Some(map) = weathered.and_then(|stone| stone.extension.second_map()) {
+                        self.note_second_map(files, map);
+                    }
                 }
             }
         }
@@ -451,15 +466,14 @@ pub(super) fn fit_the_gardens(
 }
 
 /// Shows the fitted gardens and their replacements and hides the modules they supersede, all in
-/// one frame. Before they are fitted, and while F2 hides the districts, the city stands as it was.
+/// one frame. Before they are fitted, the city stands as it was.
 pub(super) fn show_the_gardens(
     mut commands: Commands,
-    blocks: Option<Res<DistrictBlocks>>,
     fitted: Query<(), With<Fitted>>,
     mut additions: Query<&mut Visibility, (Additions, Without<Superseded>)>,
     mut originals: Originals,
 ) {
-    let shown = !fitted.is_empty() && blocks.is_none_or(|blocks| *blocks == DistrictBlocks::Shown);
+    let shown = !fitted.is_empty();
     for mut visibility in &mut additions {
         visibility.set_if_neq(if shown {
             Visibility::Inherited

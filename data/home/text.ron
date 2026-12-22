@@ -278,10 +278,19 @@
     "render_scale.choice.1": (text: "1x", draft: true, source: "GFX-01"),
     "render_scale.choice.1.5": (text: "1.5x", draft: true, source: "GFX-01"),
     "render_scale.choice.2": (text: "2x", draft: true, source: "GFX-01"),
-    // The Settings row of the antialiasing, under Render scale. It counts in Rock City only (graphics.rs).
-    "antialiasing.label": (text: "Antialiasing (Rock City view)", draft: true, source: "GFX-01"),
+    // The Settings row of the antialiasing, under Render scale. It counts where the look is on (graphics.rs).
+    "antialiasing.label": (text: "Antialiasing", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
+    // The Settings row of live Home's look, under Antialiasing (LOOK-02, home/art/look.rs). Off by default.
+    "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
+    "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
+    "home_look.golden_light.off": (text: "Off", draft: true, source: "LOOK-02"),
+    // The Settings row of the weathered city stone, under Golden light in Home (home/art/stone/setting.rs).
+    "city_stone.label": (text: "City stone", draft: true, source: "LOOK-02"),
+    "city_stone.choice.off": (text: "Off", draft: true, source: "LOOK-02"),
+    "city_stone.choice.medium": (text: "Medium", draft: true, source: "LOOK-02"),
+    "city_stone.choice.strong": (text: "Strong", draft: true, source: "LOOK-02"),
     // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off for new players.
     "weather.clouds_label": (text: "Clouds", draft: true, source: "FX-06"),
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),

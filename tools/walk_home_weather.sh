@@ -491,10 +491,10 @@ SKY_SHARED_STRUCTURE_MIN = 0.95
 SKY_STRUCTURE_DEVIATION_MIN = 3.0
 # What each run must log beside its first frames, and what it must not.
 STEAM_DRAWN = "Home steam: on quality=High vents=4"
-TAA_DRAWN = "Rock City TAA pass drawn"
+TAA_DRAWN = "City look TAA pass drawn"
 REQUIRED_LINES = {
-    "rock": ("Rock City antialiasing: Smaa",),
-    "rock-taa": ("Rock City antialiasing: Taa", TAA_DRAWN),
+    "rock": ("City look antialiasing: Smaa",),
+    "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
 }
 FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
 BUDGET_MS = {"High": 1.5, "Low": 0.8}

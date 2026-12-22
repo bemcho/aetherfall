@@ -1,6 +1,9 @@
 //! Render scale: above 1x the 3D picture is drawn into a larger image, which a second camera
 //! shows on the window under the UI. The image keeps the window's logical size, so picking,
 //! labels and the orbit work on it as they do on the window.
+//!
+//! A film ([`Offscreen`]) is drawn the same way at its own size, and a third camera reduces the
+//! picture into the image the frames are read from, which holds no UI.
 
 use bevy::{
     camera::{CameraOutputMode, CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget},
@@ -70,12 +73,21 @@ impl RenderScale {
 
 /// The largest side of a texture the device can make.
 #[derive(Resource, Clone, Copy)]
-struct LargestTexture(u32);
+pub(crate) struct LargestTexture(pub(crate) u32);
 
 impl Default for LargestTexture {
     fn default() -> Self {
         Self(u32::MAX)
     }
+}
+
+/// A film's picture: the scene is drawn at `size` times `render_scale`, whatever the window and
+/// the Render scale row say, and reduced into `output`.
+#[derive(Resource, Clone)]
+pub(crate) struct Offscreen {
+    pub(crate) size: UVec2,
+    pub(crate) render_scale: f32,
+    pub(crate) output: Handle<Image>,
 }
 
 /// The size of the picture for one window and one chosen scale.
@@ -100,6 +112,16 @@ impl PictureSize {
             window: pixels,
             factor,
             scale_factor: window.resolution.scale_factor() * factor,
+        }
+    }
+
+    /// A film's picture, whose logical size is the film's.
+    fn of_film(film: &Offscreen) -> Self {
+        Self {
+            pixels: (film.size.as_vec2() * film.render_scale).round().as_uvec2(),
+            window: film.size,
+            factor: film.render_scale,
+            scale_factor: film.render_scale,
         }
     }
 
@@ -168,17 +190,19 @@ pub(crate) fn add_present(app: &mut App) {
             PostUpdate,
             (
                 read_the_scale_row.run_if(resource_exists_and_changed::<Settings>),
-                measure_the_window,
+                measure_the_window.run_if(not(resource_exists::<Offscreen>)),
+                measure_the_film.run_if(resource_exists_and_changed::<Offscreen>),
                 make_the_picture,
                 aim_the_cameras,
                 keep_the_presenter,
+                keep_the_film_camera.run_if(resource_exists::<Offscreen>),
             )
                 .chain()
                 .before(CameraUpdateSystems),
         );
 }
 
-fn ask_the_device(device: Res<RenderDevice>, mut largest: ResMut<LargestTexture>) {
+pub(crate) fn ask_the_device(device: Res<RenderDevice>, mut largest: ResMut<LargestTexture>) {
     largest.0 = device.limits().max_texture_dimension_2d;
 }
 
@@ -253,12 +277,22 @@ fn measure_the_window(
     }
 }
 
-/// Makes or drops the image. There is one only above 1x and while a 3D camera draws for the
-/// window, and a new one only for a new size in pixels.
+fn measure_the_film(film: Res<Offscreen>, mut wanted: ResMut<WantedSize>) {
+    let size = PictureSize::of_film(&film);
+    info!(
+        "Capture picture: {}x{}, frames {}x{}",
+        size.pixels.x, size.pixels.y, film.size.x, film.size.y
+    );
+    wanted.0 = Some(size);
+}
+
+/// Makes or drops the image. There is one only above 1x or for a film, and while a 3D camera
+/// draws for the window, and a new one only for a new size in pixels.
 fn make_the_picture(
     wanted: Res<WantedSize>,
     primary: Query<Entity, With<PrimaryWindow>>,
     cameras: Query<(&RenderTarget, Has<DrawsScaled>), With<Camera3d>>,
+    film: Option<Res<Offscreen>>,
     mut picture: ResMut<Picture>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -266,9 +300,10 @@ fn make_the_picture(
     let draws_for_the_window = cameras
         .iter()
         .any(|(target, scaled)| scaled || is_window(target, primary));
+    // A film at 1x draws into an image too: the window's size is not the film's.
     let needed = wanted
         .0
-        .filter(|size| !size.is_native() && draws_for_the_window);
+        .filter(|size| (film.is_some() || !size.is_native()) && draws_for_the_window);
     let current = picture.0.as_ref().map(|image| image.size);
     if needed == current {
         return;
@@ -283,7 +318,7 @@ fn make_the_picture(
     });
 }
 
-fn new_image(pixels: UVec2) -> Image {
+pub(crate) fn new_image(pixels: UVec2) -> Image {
     let mut image = Image::new_target_texture(pixels.x, pixels.y, PICTURE_FORMAT, None);
     // At 2x one linear sample is the average of four pixels.
     image.sampler = ImageSampler::linear();
@@ -395,7 +430,7 @@ fn keep_the_presenter(
         Ok((_, mut node)) if node.image != image.handle => node.image = image.handle.clone(),
         Ok(_) => {}
         Err(_) => {
-            commands.spawn(shown_picture(image.handle.clone()));
+            commands.spawn((ShownPicture, whole_picture(image.handle.clone())));
         }
     }
 }
@@ -423,10 +458,9 @@ fn presenter() -> impl Bundle {
     )
 }
 
-/// The picture over the whole window, under all UI, taking no pointer events.
-fn shown_picture(image: Handle<Image>) -> impl Bundle {
+/// The picture over the whole target, under all UI, taking no pointer events.
+fn whole_picture(image: Handle<Image>) -> impl Bundle {
     (
-        ShownPicture,
         // At an odd size the picture's sides are not exactly in the window's proportion.
         ImageNode::new(image).with_mode(NodeImageMode::Stretch),
         Node {
@@ -437,6 +471,54 @@ fn shown_picture(image: Handle<Image>) -> impl Bundle {
         },
         GlobalZIndex(i32::MIN),
         Pickable::IGNORE,
+    )
+}
+
+/// The camera that reduces the scene's picture into the film's.
+#[derive(Component)]
+struct FilmCamera;
+
+/// The one node the film's camera draws.
+#[derive(Component)]
+struct FilmPicture;
+
+/// Keeps the film's camera and its node once there is a picture to reduce.
+fn keep_the_film_camera(
+    mut commands: Commands,
+    film: Res<Offscreen>,
+    picture: Res<Picture>,
+    mut shown: Query<&mut ImageNode, With<FilmPicture>>,
+) {
+    let Some(image) = &picture.0 else {
+        return;
+    };
+    match shown.single_mut() {
+        Ok(mut node) if node.image != image.handle => node.image = image.handle.clone(),
+        Ok(_) => {}
+        Err(_) => {
+            let camera = commands.spawn(film_camera(film.output.clone())).id();
+            commands.spawn((
+                FilmPicture,
+                whole_picture(image.handle.clone()),
+                UiTargetCamera(camera),
+            ));
+        }
+    }
+}
+
+/// Draws after the 3D cameras, into an image of the film's size.
+fn film_camera(output: Handle<Image>) -> impl Bundle {
+    (
+        FilmCamera,
+        Camera2d,
+        Camera {
+            order: 1,
+            ..default()
+        },
+        RenderTarget::from(output),
+        Msaa::Off,
+        Tonemapping::None,
+        DebandDither::Disabled,
     )
 }
 
@@ -585,6 +667,42 @@ mod tests {
                 assert!(scaled_ray.origin.abs_diff_eq(ray.origin, 1e-4));
                 assert!(scaled_ray.direction.abs_diff_eq(*ray.direction, 1e-5));
             }
+        }
+    }
+
+    #[test]
+    fn a_films_picture_keeps_its_own_size_whatever_the_window_and_the_row() {
+        for render_scale in [1.0, 2.0] {
+            let scratch = Scratch::new("present-film");
+            let mut app = present_app(&scratch, "", 1.25);
+            let output = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(new_image(UVec2::new(640, 360)));
+            app.insert_resource(Offscreen {
+                size: UVec2::new(640, 360),
+                render_scale,
+                output: output.clone(),
+            });
+            let scene = scene_camera(&mut app);
+            app.update();
+            choose(&mut app, RenderScale::Double);
+            resize(&mut app, 800, 600);
+
+            let drawn = (Vec2::new(640.0, 360.0) * render_scale).as_uvec2();
+            assert_eq!(pixels_of(&app, scene), drawn);
+            assert_eq!(view(&app, scene).0, Vec2::new(640.0, 360.0));
+            let mut film = app
+                .world_mut()
+                .query_filtered::<(Entity, &RenderTarget), With<FilmCamera>>();
+            let (film, target) = film.single(app.world()).unwrap();
+            assert!(matches!(target, RenderTarget::Image(image) if image.handle == output));
+            let mut shown = app
+                .world_mut()
+                .query_filtered::<(&ImageNode, &UiTargetCamera), With<FilmPicture>>();
+            let (node, camera) = shown.single(app.world()).unwrap();
+            assert_eq!(camera.0, film);
+            assert_eq!(node.image, image_target(&app, scene).unwrap().handle);
         }
     }
 
@@ -912,7 +1030,7 @@ mod tests {
         app.insert_resource(HomeText::builtin().expect("the home text"));
         app.update();
         open_graphics_tab(&mut app);
-        assert!(shows(&mut app, "Antialiasing (Rock City view)"));
+        assert!(shows(&mut app, "Antialiasing"));
         assert!(shows(&mut app, "TAA"), "the default is shown");
 
         // Past Render scale, one step round to SMAA, down to Apply.

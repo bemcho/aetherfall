@@ -43,6 +43,7 @@ use crate::{
         layout::Place,
         live_home_app,
         pick::HomeSelection,
+        tests::add_headless_visibility,
         text::HomeText,
     },
     tests::{Scratch, launch_app_with, tap},
@@ -145,12 +146,23 @@ fn fixture_release(scratch: &Scratch) -> PathBuf {
 /// The Rock City preview with the gardens read from `folder` and the given settings, under a
 /// city root of its own (the tests have no city files).
 fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
+    gardens_app_with(scratch, folder, settings, |_| {})
+}
+
+/// `gardens_app` with more added to the app before the game is.
+fn gardens_app_with(
+    scratch: &Scratch,
+    folder: PathBuf,
+    settings: &[(&str, &str)],
+    prepare: impl FnOnce(&mut App),
+) -> App {
     write_settings(scratch, settings);
     let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .insert_resource(GardenFolder(Ok(folder)));
+        prepare(app);
     });
     app.update();
     stand_the_city(&mut app);
@@ -160,7 +172,10 @@ fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) ->
 
 /// Live Home with the gardens on High, to be read from `folder`.
 fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
-    write_settings(scratch, &[(GARDENS_SETTING, "high")]);
+    write_settings(
+        scratch,
+        &[(GARDENS_SETTING, "high"), ("gfx_home_look", "off")],
+    );
     live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
@@ -183,8 +198,13 @@ fn live_gardens_app(scratch: &Scratch) -> App {
 /// `gardens_app` on the fixture release with the Gardens row set to `quality`, its files handed
 /// over before the loads, which have no source here, can report.
 fn planted_app(scratch: &Scratch, quality: &str) -> App {
+    planted_app_with(scratch, quality, |_| {})
+}
+
+/// `planted_app` with more added to the app before the game is.
+fn planted_app_with(scratch: &Scratch, quality: &str, prepare: impl FnOnce(&mut App)) -> App {
     let folder = fixture_release(scratch);
-    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, quality)]);
+    let mut app = gardens_app_with(scratch, folder, &[(GARDENS_SETTING, quality)], prepare);
     settle_the_check(&mut app);
     dress_the_gardens(&mut app);
     app
@@ -283,6 +303,11 @@ fn set_gardens(app: &mut App, choice: &str) {
 
 fn choose_gardens(app: &mut App, choice: &str) {
     set_gardens(app, choice);
+    dress_the_chosen_gardens(app);
+}
+
+/// Hands over what a choice just made by `set_gardens` asked for, and fits it.
+fn dress_the_chosen_gardens(app: &mut App) {
     // The files have no source here: they are handed over in the frame that asked for them, before
     // a failed load can report and refuse the gardens. That is the frame above by the systems'
     // order; the loop is a margin of one more.
@@ -366,6 +391,11 @@ fn weather_seconds(app: &App) -> f32 {
     app.world().resource::<WeatherClock>().seconds()
 }
 
+/// Whether the last frame was noted as showing swaying plants.
+fn sways(app: &App) -> bool {
+    app.world().resource::<WindClock>().sways
+}
+
 /// Gardens at `choice`, dressed and settled. The weather's clock runs in Home without clouds.
 fn gardens_under_a_running_clock(scratch: &Scratch, choice: &str) -> App {
     let folder = fixture_release(scratch);
@@ -383,6 +413,16 @@ fn root_visibility(app: &mut App) -> Visibility {
         .query_filtered::<&Visibility, With<GardenRoot>>()
         .single(world)
         .expect("one garden root")
+}
+
+fn show_the_city_as(app: &mut App, visibility: Visibility) {
+    let world = app.world_mut();
+    let city = world
+        .query_filtered::<Entity, With<CityRoot>>()
+        .single(world)
+        .expect("one city root");
+    world.entity_mut(city).insert(visibility);
+    app.update();
 }
 
 fn has_text(app: &mut App, line: &str) -> bool {
@@ -786,7 +826,7 @@ fn the_all_near_assemblies_are_never_loaded() {
 }
 
 #[test]
-fn the_gardens_show_once_their_files_are_there_and_f2_gives_the_city_back() {
+fn the_gardens_show_once_their_files_are_there_and_f2_leaves_them_alone() {
     let scratch = Scratch::new("gardens-f2");
     let folder = fixture_release(&scratch);
     let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
@@ -812,18 +852,12 @@ fn the_gardens_show_once_their_files_are_there_and_f2_gives_the_city_back() {
         );
     }
 
-    for _ in 0..2 {
+    for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
         tap(&mut app, KeyCode::F2);
-        assert_eq!(
-            *app.world().resource::<DistrictBlocks>(),
-            DistrictBlocks::Hidden
-        );
-        assert_eq!(root_visibility(&mut app), Visibility::Hidden, "F2 off");
-        assert_eq!(hidden_modules(&mut app), Vec::<String>::new(), "F2 off");
-        assert_eq!(shown_replacements(&mut app), Vec::<String>::new(), "F2 off");
-        tap(&mut app, KeyCode::F2);
-        assert_eq!(root_visibility(&mut app), Visibility::Inherited, "F2 on");
-        assert_eq!(hidden_modules(&mut app), superseded, "F2 on");
+        assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks);
+        assert_eq!(root_visibility(&mut app), Visibility::Inherited);
+        assert_eq!(hidden_modules(&mut app), superseded);
+        assert_eq!(shown_replacements(&mut app), ["grove-0-0", "infill"]);
     }
 }
 
@@ -877,7 +911,7 @@ fn a_clock_tick_changes_no_garden_material() {
     let shared = app.world().resource::<WindClock>().buffer.clone();
     for plant in plants(&mut app) {
         let material = the_garden_material(&app, plant.material);
-        assert_eq!(material.extension.seconds, shared, "{}", plant.name);
+        assert_eq!(material.extension.times, shared, "{}", plant.name);
     }
     let mut events = app
         .world()
@@ -905,6 +939,58 @@ fn the_wind_clock_is_left_alone_while_nothing_sways() {
     let app = gardens_under_a_running_clock(&scratch, "low");
     assert!(weather_seconds(&app) > 0.0, "the weather clock runs");
     assert_eq!(wind_seconds(&app), 0.0, "Low has no wind to time");
+}
+
+#[test]
+fn high_gardens_sway_in_the_frames_that_show_them() {
+    let scratch = Scratch::new("gardens-sway-high");
+    let mut app = planted_app_with(&scratch, "high", add_headless_visibility);
+    assert!(sways(&app), "High and shown");
+
+    tap(&mut app, KeyCode::F2);
+    assert!(sways(&app), "F2 hides only the district blocks");
+
+    show_the_city_as(&mut app, Visibility::Hidden);
+    assert!(!sways(&app), "hidden with the city");
+    show_the_city_as(&mut app, Visibility::Visible);
+    assert!(sways(&app), "shown again");
+}
+
+#[test]
+fn low_gardens_do_not_sway_though_shown() {
+    let scratch = Scratch::new("gardens-sway-low");
+    let mut app = planted_app_with(&scratch, "low", add_headless_visibility);
+    assert_eq!(root_visibility(&mut app), Visibility::Inherited);
+    assert!(!sways(&app));
+}
+
+#[test]
+fn nothing_sways_on_high_without_gardens() {
+    let scratch = Scratch::new("gardens-sway-none");
+    let folder = scratch.0.join("no-gardens");
+    let high = [(GARDENS_SETTING, "high")];
+    let mut app = gardens_app_with(&scratch, folder, &high, add_headless_visibility);
+    settle_the_check(&mut app);
+    app.update();
+    assert_eq!(count::<GardenRoot>(&mut app), 0);
+    assert!(!sways(&app));
+}
+
+#[test]
+fn new_plants_do_not_sway_before_they_are_fitted() {
+    let scratch = Scratch::new("gardens-sway-unfitted");
+    let mut app = planted_app_with(&scratch, "low", add_headless_visibility);
+
+    set_gardens(&mut app, "high");
+    assert_eq!(
+        root_visibility(&mut app),
+        Visibility::Hidden,
+        "planted, not yet fitted"
+    );
+    assert!(!sways(&app));
+
+    dress_the_chosen_gardens(&mut app);
+    assert!(sways(&app), "fitted");
 }
 
 #[test]

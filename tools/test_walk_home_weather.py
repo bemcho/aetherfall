@@ -146,9 +146,9 @@ FAKE_WALKER = textwrap.dedent(
         lines.append("INFO aetherfall::home::art::weather: Home steam: on quality=High vents=4 clock=0.00s")
     if "--rock-city" in game and not os.environ.get("FAKE_NO_ANTIALIASING"):
         antialiasing = {"taa": "Taa"}.get(rows.get("game.gfx_aa"), "Smaa")
-        lines.append(f"INFO aetherfall::graphics: Rock City antialiasing: {antialiasing}")
+        lines.append(f"INFO aetherfall::graphics: City look antialiasing: {antialiasing}")
         if antialiasing == "Taa" or os.environ.get("FAKE_TAA_ALWAYS"):
-            lines.append("INFO aetherfall::graphics: Rock City TAA pass drawn")
+            lines.append("INFO aetherfall::graphics: City look TAA pass drawn")
     (out / "game.log").write_text("\n".join(lines) + "\n")
     if "-V" in options and not os.environ.get("FAKE_NO_VIDEO"):
         (out / f"{tag}.mp4").write_bytes(b"video")
@@ -612,8 +612,8 @@ class Launches(unittest.TestCase):
         result, _ = self.walk(slots="8", FAKE_NO_VIDEO="1", FAKE_NO_ANTIALIASING="1", FAKE_NO_STEAM="1")
         self.assertNotEqual(result.returncode, 0)
         for failure in ("clip: no video",
-                        "rock: no 'Rock City antialiasing: Smaa' line",
-                        "rock-taa: no 'Rock City TAA pass drawn' line",
+                        "rock: no 'City look antialiasing: Smaa' line",
+                        "rock-taa: no 'City look TAA pass drawn' line",
                         "day-off: no 'Home steam: on quality=High vents=4' line"):
             with self.subTest(failure=failure):
                 self.assertIn(failure, result.stderr)
@@ -626,7 +626,7 @@ class Launches(unittest.TestCase):
     def test_taa_in_the_smaa_rock_run_fails_the_walk(self):
         result, _ = self.walk(slots="8", FAKE_TAA_ALWAYS="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("rock: a 'Rock City TAA pass drawn' line", result.stderr)
+        self.assertIn("rock: a 'City look TAA pass drawn' line", result.stderr)
 
     def test_woven_dots_in_a_low_or_high_day_picture_fail_the_walk(self):
         runs = ("day-clouds-low", "day-high", "day-clouds-low-1440", "day-high-1440")

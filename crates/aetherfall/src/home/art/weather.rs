@@ -2323,9 +2323,11 @@ mod tests {
         std::fs::read_to_string(asset(path)).expect("the shader file")
     }
 
-    /// A test's Settings file with the Clouds row set to `choice`, or without the row.
+    /// A test's Settings file with the Clouds row set to `choice`, or without the row, and live
+    /// Home's golden light off, so that its camera has no `Hdr` of its own.
     fn clouds_settings(scratch: &Scratch, choice: Option<&str>) {
-        let lines = choice.map_or_else(String::new, |choice| format!("game.clouds = {choice}\n"));
+        let clouds = choice.map_or_else(String::new, |choice| format!("game.clouds = {choice}\n"));
+        let lines = format!("game.gfx_home_look = off\n{clouds}");
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
 
@@ -2338,7 +2340,7 @@ mod tests {
         app
     }
 
-    /// Live Home (no look, so no `Hdr` of its own) with the Clouds row set.
+    /// Live Home (the look stored off, so no `Hdr` of its own) with the Clouds row set.
     fn live_app(scratch: &Scratch, choice: &str) -> App {
         clouds_settings(scratch, Some(choice));
         let mut app = live_home_app(scratch, |_| {});
@@ -2370,6 +2372,12 @@ mod tests {
             .single(world)
             .expect("one camera carries the weather")
             .clone()
+    }
+
+    /// The steam's open request. A new one brings the still cards back until it is drawn.
+    fn steam_request(app: &mut App) -> u32 {
+        let steam = the_weather(app).steam;
+        steam.expect("the steam is asked for").request
     }
 
     fn active_perspective_camera(app: &mut App) -> Entity {
@@ -3585,8 +3593,9 @@ mod tests {
 
     /// A test's Settings file with the given game rows.
     fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
-        let lines: String = rows
+        let lines: String = [("gfx_home_look", "off")]
             .iter()
+            .chain(rows)
             .map(|(key, value)| format!("game.{key} = {value}\n"))
             .collect();
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
@@ -3916,17 +3925,30 @@ mod tests {
         assert!(weather_cameras(&mut app).is_empty());
         set_visibility(&mut app, city, Visibility::Visible);
         assert_eq!(weather_cameras(&mut app).len(), 1);
+    }
 
-        tap(&mut app, KeyCode::F2);
+    #[test]
+    fn f2_leaves_the_steam_moving_in_live_home_and_in_rock_city() {
+        let scratch = Scratch::new("steam-f2");
+        row_settings(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut app = live_home_app(&scratch, |_| {});
         app.update();
-        assert_eq!(
-            *app.world().resource::<DistrictBlocks>(),
-            DistrictBlocks::Hidden
-        );
-        assert!(weather_cameras(&mut app).is_empty());
-        tap(&mut app, KeyCode::F2);
-        app.update();
-        assert_eq!(weather_cameras(&mut app).len(), 1);
+        show_a_city(&mut app);
+        for view in ["live Home", "Rock City"] {
+            let camera = weather_cameras(&mut app);
+            assert_eq!(camera.len(), 1, "{view}");
+            let request = steam_request(&mut app);
+            for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
+                tap(&mut app, KeyCode::F2);
+                app.update();
+                assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks, "{view}");
+                assert_eq!(weather_cameras(&mut app), camera, "{view}: {blocks:?}");
+                assert_eq!(steam_request(&mut app), request, "{view}: {blocks:?}");
+                assert_the_clock_runs(&mut app, view);
+            }
+            tap(&mut app, KeyCode::F3);
+            app.update();
+        }
     }
 
     #[test]
@@ -4079,7 +4101,7 @@ mod tests {
         );
 
         // The headless app has no render world: say what its draw would.
-        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let request = steam_request(&mut app);
         app.world()
             .resource::<SteamScreen>()
             .drawn_request()
@@ -4104,7 +4126,7 @@ mod tests {
             ))
             .id();
         app.update();
-        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let request = steam_request(&mut app);
         let drawn = app.world().resource::<SteamScreen>().drawn_request();
         let shown = |app: &App| app.world().get::<Visibility>(card).copied();
         drawn.drew(request);
@@ -4162,7 +4184,7 @@ mod tests {
             [true, true, false, true, false],
             "Rock City: the look's Hdr and prepass"
         );
-        let request = the_weather(&mut app).steam.expect("the steam").request;
+        let request = steam_request(&mut app);
         count_handovers(&mut app);
 
         key(&mut app, KeyCode::F3, ButtonState::Pressed);
@@ -4185,7 +4207,7 @@ mod tests {
             prepass_added: 1,
         };
         assert_eq!(*app.world().resource::<Handovers>(), once);
-        let kept = the_weather(&mut app).steam.expect("the steam").request;
+        let kept = steam_request(&mut app);
         assert_eq!(kept, request, "the request stays the same");
     }
 
