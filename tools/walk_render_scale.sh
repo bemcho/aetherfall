@@ -12,7 +12,8 @@
 #     the wheel takes the opening view of the main stair in to 77 m, clear of the roof lift, and
 #     three short right-drags turn it slowly over roofs and stairs. The same start and steps at
 #     each scale, as video and stills, with frames.csv. The median gpu_ms of each is printed for
-#     comparison and is not judged.
+#     comparison and is not judged. A lightly loaded card clocks down and then needs more ms for
+#     the same work, so the clock during the move stands beside it, with the card's peak memory.
 # Each live Home run works on its own copy of a save. The moves run there too, as the game refuses
 # --trace-frames with --rock-city. Live Home smooths edges with 4x MSAA and Rock City with SMAA, so
 # the moves and picks compare the player's own view.
@@ -44,6 +45,7 @@ binary="$base/aetherfall"
     fail "Expected the queued binary at $binary"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
+command -v nvidia-smi >/dev/null || fail 'The render scale walk records clock and memory with nvidia-smi'
 
 # Only the offline fake walker supplies the WALK overrides. The game checks the release pins.
 export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
@@ -113,6 +115,21 @@ new_run() {
     printf 'Retained render scale evidence at %s\n' "$out"
 }
 
+# The card's clock and the memory in use on it, by any program, twice a second until stopped.
+card_log=''
+record_card() {
+    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,memory.used --format=csv,noheader,nounits \
+        -lms 500 > "$out/card.csv" &
+    card_log=$!
+}
+stop_card_log() {
+    [ -n "$card_log" ] || return 0
+    kill "$card_log" 2>/dev/null || true
+    wait "$card_log" 2>/dev/null || true
+    card_log=''
+}
+trap stop_card_log EXIT
+
 # walk_game SIZE STEPS [WALKER OPTION...] -- GAME FLAG...
 walk_game() {
     local size=$1 steps=$2
@@ -128,6 +145,7 @@ check_run() {
 import csv
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from statistics import median
 
@@ -204,6 +222,30 @@ def move_gpu_times(trace):
     return times
 
 
+def card_samples(path):
+    """Time, clock in MHz and memory in MiB of each sample. The last line may be cut short."""
+    samples = []
+    for line in path.read_text().splitlines(keepends=True):
+        fields = line.split(",")
+        if len(fields) == 3 and line.endswith("\n"):
+            taken = datetime.strptime(fields[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
+            samples.append((taken, int(fields[1]), int(fields[2])))
+    return samples
+
+
+def print_card(name, path, trace):
+    samples = card_samples(path)
+    # The game writes the trace's last row as it quits.
+    end = trace.stat().st_mtime
+    clocks = [clock for taken, clock, _ in samples if end - MOVE_SECONDS <= taken <= end]
+    if not clocks:
+        fail(f"{path}: no graphics clock in the last {MOVE_SECONDS} s of the trace")
+    print(f"render-scale: {name}: graphics clock {min(clocks)} to {max(clocks)} MHz, "
+          f"median {median(clocks):.0f}, over {len(clocks)} samples of the move")
+    print(f"render-scale: {name}: memory of the whole card at most "
+          f"{max(memory for _, _, memory in samples)} MiB, {samples[0][2]} before the game")
+
+
 def check_move(directory, tag, after):
     video = directory / f"{tag}.mp4"
     fresh(video, after)
@@ -212,8 +254,10 @@ def check_move(directory, tag, after):
     trace = directory / "frames.csv"
     fresh(trace, after)
     times = move_gpu_times(trace)
-    print(f"render-scale: {tag.split('.')[0]}: median gpu_ms {median(times):.2f} "
+    name = tag.split(".")[0]
+    print(f"render-scale: {name}: median gpu_ms {median(times):.2f} "
           f"over {len(times)} frames of the move")
+    print_card(name, directory / "card.csv", trace)
 
 
 directory, tag, kind, size, steps, scale_line = sys.argv[1:]
@@ -272,7 +316,9 @@ move() {
     fi
     local steps="$wait_for_scale $live_city at:1280:720 sleep:1 $hide_windows_and_names $orbit"
     new_run "$name" 2560x1440 "$scale"
+    record_card
     walk_live_home 2560x1440 "$steps" -f -V
+    stop_card_log
     check_run move 2560x1440 "$steps" "$line"
 }
 

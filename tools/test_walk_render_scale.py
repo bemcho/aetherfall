@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 from PIL import Image
 
@@ -107,8 +108,26 @@ if "-f" in walker:
     # An early slow frame, outside the move, must not count.
     rows = ["frame_index,elapsed_s,tick,gpu_ms", "0,1.0,0,500"]
     rows += [f"{n},{40 + n},0,{gpu}" for n in range(1, 4)]
+    card_log = out / "card.csv"
+    deadline = time.monotonic() + 30
+    while not (card_log.exists() and card_log.read_text().count("\n") >= 3):
+        if time.monotonic() > deadline:
+            sys.exit("the walk does not record the graphics card")
+        time.sleep(0.02)
     trace.write_text("\n".join(rows) + "\n")
-    newer(trace)
+'''
+
+# One old sample from before the move, then two of the move, and it runs on until it is stopped.
+FAKE_NVIDIA_SMI = r'''#!/bin/sh
+echo $$ >> "$FAKE_CARD_PIDS"
+now=$(date -d '1 second ago' '+%Y/%m/%d %H:%M:%S.%3N')
+echo "2020/01/01 08:00:00.000, 210, 800"
+case "${FAKE_CARD:-}" in
+    no-clock) now="2020/01/01 08:00:01.000" ;;
+esac
+echo "$now, 2400, 5000"
+echo "$now, 2600, 4000"
+exec sleep 60
 '''
 
 
@@ -126,6 +145,7 @@ class WalkRenderScaleTests(unittest.TestCase):
         self.write("target/playtest/aetherfall", "", mode=0o755)
         self.write("factory/integrations/roadside/walk/walk.sh",
                    f"#!{sys.executable}\n{FAKE_WALK}", mode=0o755)
+        self.write("bin/nvidia-smi", FAKE_NVIDIA_SMI, mode=0o755)
         (self.tree / "out").mkdir()
 
     def write(self, name, text, mode=0o644):
@@ -141,6 +161,8 @@ class WalkRenderScaleTests(unittest.TestCase):
             "AETHERFALL_CITY_WALK_DIR": str(self.tree / "city"),
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.tree / "layout"),
             "FAKE_FAULT": fault, "FAKE_RECEIPTS": str(self.tree / "receipts.jsonl"),
+            "FAKE_CARD_PIDS": str(self.tree / "card-pids"),
+            "PATH": f"{self.tree / 'bin'}:{os.environ['PATH']}",
         } | overrides
         return subprocess.run(
             ["bash", str(self.tree / "tools/walk_render_scale.sh")], cwd=self.tree, env=env,
@@ -162,6 +184,29 @@ class WalkRenderScaleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for name, median in (("move-1x", "8.00"), ("move-15x", "12.00"), ("move-2x", "20.00")):
             self.assertIn(f"render-scale-{name}: median gpu_ms {median} over 3 frames", result.stdout)
+
+    def test_each_move_prints_the_cards_clock_and_peak_memory(self):
+        result = self.walk()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("move-1x", "move-15x", "move-2x"):
+            self.assertIn(f"render-scale-{name}: graphics clock 2400 to 2600 MHz, median 2500, "
+                          "over 2 samples of the move", result.stdout)
+            self.assertIn(f"render-scale-{name}: memory of the whole card at most 5000 MiB, "
+                          "800 before the game", result.stdout)
+
+    def test_no_card_log_outlives_the_walk(self):
+        for fault in (":", "move-1x:no-gpu"):
+            with self.subTest(fault=fault):
+                self.walk(fault)
+                for pid in (self.tree / "card-pids").read_text().split():
+                    self.assertFalse(Path("/proc", pid).exists(), pid)
+
+    def test_a_move_without_a_clock_sample_fails(self):
+        result = self.walk(FAKE_CARD="no-clock")
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no graphics clock in the last 15 s", result.stderr)
 
     def test_every_run_has_its_size_flags_and_own_settings(self):
         self.assertEqual(self.walk().returncode, 0)
