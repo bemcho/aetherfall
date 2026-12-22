@@ -463,18 +463,24 @@ impl CloseMeshes {
 /// A close file being read against its line.
 type CloseCheck = JoinHandle<Result<(), GardenError>>;
 
-/// The close files of the Ultra chosen now; leaving Ultra starts it over.
+/// The reading of the close files, and the wait for their meshes.
 #[derive(Resource, Default)]
 pub(super) struct CloseLoad {
-    /// The files being read against their lines, by species.
+    /// The reads of the files against their lines whose answers are not taken yet, by species.
+    /// Each is kept across leaving Ultra and across the limit, so that no file has two at once.
     pub(super) checks: BTreeMap<String, CloseCheck>,
     /// How long the close meshes alone have kept the gardens from being fitted.
     waited_s: f32,
 }
 
 impl CloseLoad {
+    /// Gives the close meshes the whole limit again.
+    pub(super) fn restart_the_wait(&mut self) {
+        self.waited_s = 0.0;
+    }
+
     /// What reading the close file of `species` against `sha256` has found; starts the read where
-    /// none runs.
+    /// none is kept.
     fn checked(
         &mut self,
         folder: &Path,
@@ -664,7 +670,6 @@ pub(super) fn fit_the_gardens(
     }
     for (species, why) in close.failed {
         sampled.species.drop_close_of(&species);
-        unfitted.close.checks.remove(&species);
         give_up_close(release, &species, why);
     }
     if arrivals.waiting || !close.awaited.is_empty() {

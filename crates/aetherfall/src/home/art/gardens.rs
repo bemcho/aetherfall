@@ -15,7 +15,8 @@
 //!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
 //!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
 //!   (`GardenRelease::has_usable_close`) for the launch, but a late file is tried once more when
-//!   Ultra is chosen again. A line names the file and the reason,
+//!   Ultra is chosen again, with the read still under way for it if there is one. A line names the
+//!   file and the reason,
 //!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
 //!   and while Ultra is chosen one line on the alerts bar says what it lacks. A file of
 //!   `species/close/` that no species declares is logged once and ignored.
@@ -103,9 +104,10 @@ use crate::{
 /// The Settings row's key: `game.gardens` in the settings file.
 const GARDENS_SETTING: &str = "gardens";
 /// How long checking and loading the close files may keep the gardens waiting once every other file
-/// is in. A frame counts at most 0.1 s of it. It is well under the warm-up's time cap, at which
-/// Home's first picture stops waiting for the gardens, but does not promise them that picture: the
-/// other files and the samples' pipelines take their own time of the cap.
+/// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
+/// under the warm-up's time cap, at which Home's first picture stops waiting for the gardens, but
+/// does not promise them that picture: the other files and the samples' pipelines take their own
+/// time of the cap.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
@@ -320,7 +322,8 @@ fn add_planting(app: &mut App) {
             (
                 swap::uproot_the_gardens.run_if(not(gardens_standing)),
                 drop_the_files.run_if(not(gardens_standing)),
-                drop_the_close_files,
+                restart_the_close_try.run_if(not(ultra_chosen)),
+                drop_the_close_files.run_if(not(ultra_chosen)),
             )
                 .chain(),
         )
@@ -482,23 +485,21 @@ fn drop_the_files(
     }
 }
 
-/// While Ultra is not chosen: lets go of the close meshes and of the samples that draw them, and
-/// owes a close file that was only late another try.
-fn drop_the_close_files(
-    mut commands: Commands,
-    row: Res<GardenRow>,
-    mut state: ResMut<GardenState>,
-    mut load: ResMut<CloseLoad>,
-    mut species: ResMut<GardenSpecies>,
-    samples: Query<(Entity, &PipelineSample)>,
-) {
-    if row.0 == GardenChoice::Ultra {
-        return;
-    }
-    *load = CloseLoad::default();
+/// While Ultra is not chosen: its next choice has the whole limit, and a close file that was only
+/// late is owed another try.
+fn restart_the_close_try(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
+    load.restart_the_wait();
     if let ReleaseCheck::Ready(release) = &mut state.release {
         release.retry_late_close();
     }
+}
+
+/// While Ultra is not chosen: lets go of the close meshes and of the samples that draw them.
+fn drop_the_close_files(
+    mut commands: Commands,
+    mut species: ResMut<GardenSpecies>,
+    samples: Query<(Entity, &PipelineSample)>,
+) {
     if species.close_count() == 0 {
         return;
     }
@@ -511,7 +512,8 @@ fn drop_the_close_files(
     species.drop_close();
 }
 
-fn end_the_visit(mut state: ResMut<GardenState>) {
+fn end_the_visit(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
+    load.restart_the_wait();
     state.told_unavailable = false;
     state.weighed = None;
     state.told_fit = None;

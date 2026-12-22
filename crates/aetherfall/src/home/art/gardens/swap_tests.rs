@@ -1383,6 +1383,94 @@ fn a_close_file_whose_read_never_returns_costs_high_and_low_nothing() {
     assert_eq!(log.matches(&line).count(), 1, "{log}");
 }
 
+fn choose_ultra_for_one_frame(app: &mut App) {
+    choose(app, GardenChoice::Ultra);
+    app.update();
+}
+
+#[test]
+fn a_close_read_that_has_not_answered_is_kept_and_its_answer_used() {
+    type TryUltra = fn(&mut App);
+    let cases: [(&str, TryUltra); 2] = [
+        ("left-early", choose_ultra_for_one_frame),
+        ("given-up", wait_out_the_close_file),
+    ];
+    for (name, try_ultra) in cases {
+        let scratch = Scratch::new(&format!("gardens-close-kept-read-{name}"));
+        let folder = release_with_two_close_models(&scratch);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+        let file = other_close_file();
+        let bytes = std::fs::read(folder.join(&file)).expect("the close file");
+        make_the_read_never_return(&folder, &file);
+        fit(&mut app);
+
+        try_ultra(&mut app);
+        fit_anew(&mut app, GardenChoice::High);
+        let checks = &app.world().resource::<CloseLoad>().checks;
+        assert!(checks.contains_key(fixtures::OTHER_SPECIES), "{name}");
+        // Answers the read that waits on the FIFO: another one, started now, would never end.
+        std::fs::write(folder.join(&file), bytes).expect("the FIFO takes the file");
+        fit_anew(&mut app, GardenChoice::Ultra);
+
+        assert_eq!(
+            close_meshes_asked_for(&app),
+            [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+            "{name}"
+        );
+    }
+}
+
+/// Runs most of the close meshes' limit in game time.
+fn run_most_of_the_close_limit(app: &mut App) {
+    for _ in 0..frames_under_the_close_limit() {
+        app.update();
+    }
+}
+
+fn leave_home_and_come_back(app: &mut App) {
+    for state in [AppState::Menu, AppState::Home] {
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(state);
+        app.update();
+    }
+}
+
+fn close_mesh_is_usable(app: &App) -> bool {
+    match &app.world().resource::<GardenState>().release {
+        ReleaseCheck::Ready(release) => release.has_usable_close(fixtures::CLOSE_SPECIES),
+        _ => panic!("the release is not ready"),
+    }
+}
+
+#[test]
+fn leaving_home_gives_a_close_mesh_the_whole_limit_again() {
+    let scratch = Scratch::new("gardens-close-limit-new-visit");
+    let folder = release_with_close_models(&scratch);
+    let close = close_file();
+    let source = Source {
+        held: &[&close],
+        ..Source::default()
+    };
+    let (mut app, _source) = city_with_gardens(&folder, source);
+    fit(&mut app);
+    app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
+    set_frame_time(&mut app, Duration::ZERO);
+    choose(&mut app, GardenChoice::Ultra);
+    run_until(&mut app, "the close mesh asked for", |app| {
+        !close_meshes_asked_for(app).is_empty()
+    });
+    set_frame_time(&mut app, TEST_FRAME);
+
+    run_most_of_the_close_limit(&mut app);
+    leave_home_and_come_back(&mut app);
+    run_most_of_the_close_limit(&mut app);
+
+    assert!(close_mesh_is_usable(&app), "the limit started over");
+    fit(&mut app);
+    assert!(!close_mesh_is_usable(&app), "the new limit runs out too");
+}
+
 #[test]
 fn a_lost_file_is_refused_while_a_close_file_is_still_waited_for() {
     let scratch = Scratch::new("gardens-close-and-lost-map");
