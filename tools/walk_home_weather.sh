@@ -7,7 +7,8 @@
 # the golden light in Home (game.gfx_home_look). The golden light is Off, the game's default, in
 # every run but the two *-golden ones, which name TAA too. The antialiasing counts only where the
 # city's look is on, in Rock City and in the golden runs (TAA in rock-taa and those, else SMAA);
-# live Home with the golden light off draws with MSAA whatever it says.
+# live Home with the golden light off draws with MSAA whatever it says. City stone and the render
+# scale are left at the game's defaults (Strong, 1x).
 # Eighteen launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
 # in pwq.json, or PWQ_WALK_SLOTS=1), else twelve: the six timed gpu-* runs are skipped, and no cost
 # is reported. 1280x720, except the runs named *-1440, clip and gpu-*, at 2560x1440.
@@ -109,7 +110,7 @@
 #
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
 # 9 more reach the 40 m stop, where the zoom clamps, so 16 out end at about 1,164 m. A right-drag
-# turns 0.004 rad a pixel; dragging up tilts towards the horizon.
+# turns 0.008 rad a walk pixel (below); dragging up tilts towards the horizon.
 #
 # The low view looks along the clouds, as the owner's study does: their tops turn warm on view
 # rays less than about 20 degrees down. The tour is 3 notches in from 1,164 m (619 m), rock 2 in
