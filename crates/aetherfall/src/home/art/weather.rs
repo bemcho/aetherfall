@@ -31,11 +31,12 @@
 //!   Where both are drawn the march writes the steam into a third target of its own
 //!   ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
-//!   carries `Hdr` while they show. [`WeatherHdr`] marks an `Hdr` the weather added; only that one
-//!   comes off again, and not while bloom (the Rock City look) still needs it. The tonemapper is
-//!   never changed. The steam alone adds no `Hdr`, which would have Bevy tonemap the sky's
-//!   materials too: it blends into the view's own sRGB target ([`CompositeTarget`]), where no
-//!   tonemapping follows, so the shader gives it display colour.
+//!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
+//!   then keeps the `Hdr` when the look that shares it leaves. Both come off together, the `Hdr`
+//!   not while bloom (the look) still needs it. The tonemapper is never changed. The steam alone
+//!   adds no `Hdr`, which would have Bevy tonemap the sky's materials too: it blends into the
+//!   view's own sRGB target ([`CompositeTarget`]), where no tonemapping follows, so the shader
+//!   gives it display colour.
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
@@ -117,6 +118,7 @@ use super::{
 };
 use crate::{
     AppState,
+    graphics::WeatherNeedsHdr,
     home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
     pause::pause_closed,
 };
@@ -428,10 +430,6 @@ fn share_by_daylight(night: f32, day: f32, daylight: f32) -> f32 {
     night * (1.0 - daylight) + day * daylight
 }
 
-/// Marks a camera whose `Hdr` the weather added, so leaving takes off only that one.
-#[derive(Component)]
-struct WeatherHdr;
-
 /// The presentation time of Home's moving air. It runs while Home runs, whether or not the pass
 /// is on a camera, and keeps its time across the battle and leaving Home.
 #[derive(Resource, Default)]
@@ -607,7 +605,7 @@ struct HomeCamera {
     depth_prepass: Has<DepthPrepass>,
     carries_weather: Has<HomeWeather>,
     hdr: Has<Hdr>,
-    weather_hdr: Has<WeatherHdr>,
+    needs_hdr: Has<WeatherNeedsHdr>,
     bloom: Has<Bloom>,
 }
 
@@ -645,8 +643,8 @@ fn camera_facts(cameras: &HomeCameras) -> Vec<CameraFacts> {
         .collect()
 }
 
-/// Who holds a camera's `Hdr` besides the weather: the weather's own marker, and the look's
-/// bloom, which needs the HDR target too.
+/// Who holds a camera's `Hdr`: the weather's stated need, and the look's bloom, which needs the
+/// HDR target too.
 #[derive(Clone, Copy)]
 struct HdrHolders {
     weather: bool,
@@ -862,7 +860,7 @@ fn strip_other_cameras(commands: &mut Commands, cameras: &HomeCameras, rider: Op
     for home in cameras.iter() {
         if home.carries_weather && Some(home.entity) != rider {
             let holders = HdrHolders {
-                weather: home.weather_hdr,
+                weather: home.needs_hdr,
                 bloom: home.bloom,
             };
             take_the_weather_off(commands, home.entity, holders);
@@ -871,25 +869,31 @@ fn strip_other_cameras(commands: &mut Commands, cameras: &HomeCameras, rider: Op
 }
 
 /// Brings `Hdr` where `wanted` needs it and the camera has none (the look takes its own off when
-/// it goes), and gives back the weather's own where it no longer does.
+/// it goes), and states that need even where the look's `Hdr` is already there. Takes both back
+/// where it no longer does.
 fn settle_hdr(commands: &mut Commands, cameras: &HomeCameras, camera: Entity, wanted: &Wanted) {
     let Ok(home) = cameras.get(camera) else {
         return;
     };
     if !wanted.needs_hdr() {
-        if home.weather_hdr {
+        if home.needs_hdr {
             give_back_hdr(commands, camera, home.bloom);
         }
-    } else if !home.hdr {
-        commands.entity(camera).insert((Hdr, WeatherHdr));
+        return;
+    }
+    if !home.hdr {
+        commands.entity(camera).insert(Hdr);
+    }
+    if !home.needs_hdr {
+        commands.entity(camera).insert(WeatherNeedsHdr);
     }
 }
 
-/// Takes off the `Hdr` the weather added, unless bloom holds it: it requires the HDR target, so
-/// the look owns it now.
+/// Takes off the weather's need and the `Hdr` with it, unless bloom holds it: it requires the HDR
+/// target, so the look owns it now.
 fn give_back_hdr(commands: &mut Commands, camera: Entity, bloom: bool) {
     let mut entity = commands.entity(camera);
-    entity.remove::<WeatherHdr>();
+    entity.remove::<WeatherNeedsHdr>();
     if !bloom {
         entity.remove::<Hdr>();
     }
@@ -903,8 +907,12 @@ fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHol
     }
 }
 
-type RiddenCameras<'w, 's> =
-    Query<'w, 's, (Entity, Has<WeatherHdr>, Has<Bloom>), Or<(With<HomeWeather>, With<WeatherHdr>)>>;
+type RiddenCameras<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, Has<WeatherNeedsHdr>, Has<Bloom>),
+    Or<(With<HomeWeather>, With<WeatherNeedsHdr>)>,
+>;
 
 fn leave_every_camera(
     mut commands: Commands,
@@ -912,9 +920,9 @@ fn leave_every_camera(
     mut screen: ResMut<SteamScreen>,
 ) {
     screen.ask_for(None);
-    for (camera, owns_hdr, has_bloom) in &cameras {
+    for (camera, needs_hdr, has_bloom) in &cameras {
         let holders = HdrHolders {
-            weather: owns_hdr,
+            weather: needs_hdr,
             bloom: has_bloom,
         };
         take_the_weather_off(&mut commands, camera, holders);
@@ -2525,7 +2533,7 @@ mod tests {
         let mut app = rock_city_app(&scratch, None);
         assert!(weather_cameras(&mut app).is_empty());
         let world = app.world_mut();
-        assert_eq!(world.query::<&WeatherHdr>().iter(world).count(), 0);
+        assert_eq!(world.query::<&WeatherNeedsHdr>().iter(world).count(), 0);
     }
 
     #[test]
@@ -2658,7 +2666,7 @@ mod tests {
                 "the battle has no weather"
             );
             let world = app.world_mut();
-            assert_eq!(world.query::<&WeatherHdr>().iter(world).count(), 0);
+            assert_eq!(world.query::<&WeatherNeedsHdr>().iter(world).count(), 0);
 
             tap(&mut app, KeyCode::F9);
             app.update();
@@ -2797,54 +2805,58 @@ mod tests {
             choose_clouds(&mut app, "high");
             let entity = app.world().entity(camera);
             assert!(entity.contains::<HomeWeather>());
-            assert!(entity.contains::<Hdr>() && entity.contains::<WeatherHdr>());
+            assert!(entity.contains::<Hdr>() && entity.contains::<WeatherNeedsHdr>());
             assert_eq!(entity.get::<Tonemapping>().copied(), tonemapping);
 
             choose_clouds(&mut app, "off");
             let entity = app.world().entity(camera);
             assert!(!entity.contains::<HomeWeather>());
-            assert!(!entity.contains::<Hdr>() && !entity.contains::<WeatherHdr>());
+            assert!(!entity.contains::<Hdr>() && !entity.contains::<WeatherNeedsHdr>());
             assert_eq!(entity.get::<Tonemapping>().copied(), tonemapping);
         }
     }
 
     #[test]
-    fn the_weather_never_removes_the_hdr_the_look_owns() {
+    fn the_weather_never_removes_the_hdr_the_look_holds() {
         let scratch = Scratch::new("weather-hdr-look");
         let mut app = rock_city_app(&scratch, Some("high"));
         let camera = active_perspective_camera(&mut app);
         let entity = app.world().entity(camera);
         assert!(entity.contains::<Hdr>() && entity.contains::<Bloom>());
         assert!(
-            !entity.contains::<WeatherHdr>(),
-            "the look's Hdr is not the weather's"
+            entity.contains::<WeatherNeedsHdr>(),
+            "the clouds need the Hdr the look put on"
         );
 
         choose_clouds(&mut app, "off");
-        assert!(app.world().entity(camera).contains::<Hdr>());
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<Hdr>() && !entity.contains::<WeatherNeedsHdr>());
 
-        // Live Home: the weather's own Hdr, then the look's bloom arrives over it.
+        // Live Home: the weather's Hdr, then the golden light arrives over it.
         let scratch = Scratch::new("weather-hdr-shared");
         let mut app = live_app(&scratch, "high");
         let camera = active_perspective_camera(&mut app);
-        assert!(app.world().entity(camera).contains::<WeatherHdr>());
-        app.world_mut().entity_mut(camera).insert(Bloom::NATURAL);
+        assert!(app.world().entity(camera).contains::<WeatherNeedsHdr>());
+        app.world_mut().write_message(SetGameValue {
+            key: "gfx_home_look".into(),
+            value: "on".into(),
+        });
+        app.update();
         choose_clouds(&mut app, "off");
         let entity = app.world().entity(camera);
         assert!(entity.contains::<Hdr>(), "bloom still needs the HDR target");
-        assert!(!entity.contains::<WeatherHdr>());
+        assert!(!entity.contains::<WeatherNeedsHdr>());
     }
 
     #[test]
-    fn the_weather_takes_hdr_back_when_the_look_leaves_with_it() {
+    fn the_weather_brings_back_an_hdr_that_something_took() {
         let scratch = Scratch::new("weather-hdr-return");
         let mut app = live_app(&scratch, "high");
         let camera = active_perspective_camera(&mut app);
-        // What look.rs does on F3 back to live Home: Hdr goes with the bloom.
         app.world_mut().entity_mut(camera).remove::<Hdr>();
         app.update();
         let entity = app.world().entity(camera);
-        assert!(entity.contains::<Hdr>() && entity.contains::<WeatherHdr>());
+        assert!(entity.contains::<Hdr>() && entity.contains::<WeatherNeedsHdr>());
     }
 
     #[test]
@@ -2879,7 +2891,7 @@ mod tests {
         let scratch = Scratch::new("weather-no-camera");
         let mut app = live_app(&scratch, "high");
         let camera = active_perspective_camera(&mut app);
-        assert!(app.world().entity(camera).contains::<WeatherHdr>());
+        assert!(app.world().entity(camera).contains::<WeatherNeedsHdr>());
 
         let second = app.world_mut().spawn(Camera3d::default()).id();
         for _ in 0..3 {
@@ -3777,7 +3789,10 @@ mod tests {
         let camera = active_perspective_camera(&mut app);
         let carried = |app: &App| {
             let entity = app.world().entity(camera);
-            [entity.contains::<Hdr>(), entity.contains::<WeatherHdr>()]
+            [
+                entity.contains::<Hdr>(),
+                entity.contains::<WeatherNeedsHdr>(),
+            ]
         };
         for _ in 0..2 {
             assert_eq!(carried(&app), [false; 2]);
@@ -3820,7 +3835,7 @@ mod tests {
     }
 
     #[test]
-    fn steam_alone_brings_a_depth_prepass_but_no_hdr_with_f6_off_and_gives_it_back() {
+    fn steam_alone_draws_on_live_homes_depth_prepass_and_brings_no_hdr_with_f6_off() {
         let scratch = Scratch::new("steam-hdr-prepass");
         row_settings(&scratch, STEAM_OFF);
         let mut app = live_home_app(&scratch, |_| {});
@@ -3834,27 +3849,28 @@ mod tests {
             [
                 entity.contains::<HomeWeather>(),
                 entity.contains::<Hdr>(),
-                entity.contains::<WeatherHdr>(),
+                entity.contains::<WeatherNeedsHdr>(),
                 entity.contains::<DepthPrepass>(),
             ]
         };
-        assert_eq!(carried(&app), [false; 4]);
+        let the_plans = [false, false, false, true];
+        assert_eq!(carried(&app), the_plans);
         for _ in 0..2 {
             choose_steam(&mut app, "high");
             assert_eq!(carried(&app), [true, false, false, true]);
             choose_steam(&mut app, "off");
-            assert_eq!(carried(&app), [false; 4]);
+            assert_eq!(carried(&app), the_plans);
         }
     }
 
-    /// Whether the camera carries the weather, its `Hdr`, the weather's mark on that `Hdr`, a
-    /// depth prepass and the sky's mark on that prepass.
+    /// Whether the camera carries the weather, an `Hdr`, the weather's need of it, a depth prepass
+    /// and the sky's mark on that prepass.
     fn pass_and_holdings(app: &App, camera: Entity) -> [bool; 5] {
         let entity = app.world().entity(camera);
         [
             entity.contains::<HomeWeather>(),
             entity.contains::<Hdr>(),
-            entity.contains::<WeatherHdr>(),
+            entity.contains::<WeatherNeedsHdr>(),
             entity.contains::<DepthPrepass>(),
             entity.contains::<SkyDepthPrepass>(),
         ]
@@ -3887,6 +3903,7 @@ mod tests {
     }
 
     /// F3 back takes the look's `Hdr` off (`graphics.rs`), and the steam brings none of its own.
+    /// The depth prepass stays: live Home's camera has its own.
     #[test]
     fn steam_with_f6_off_keeps_its_prepass_and_only_the_looks_hdr_through_f3_and_back() {
         let scratch = Scratch::new("steam-f3-f6");
@@ -3915,7 +3932,10 @@ mod tests {
         }
         choose_steam(&mut app, "off");
         tap(&mut app, KeyCode::F3);
-        assert_eq!(pass_and_holdings(&app, camera), [false; 5]);
+        assert_eq!(
+            pass_and_holdings(&app, camera),
+            [false, false, false, true, false]
+        );
     }
 
     #[test]
@@ -4168,10 +4188,10 @@ mod tests {
             });
     }
 
-    /// The one path on which the prepass changes hands: the steam came on over the look's parts,
-    /// so F3 back takes them away, and the sky's sync brings the prepass again.
+    /// The steam came on over the look's parts: F3 back takes the look's `Hdr` away, and the
+    /// prepass it draws on stays where it is.
     #[test]
-    fn steam_first_switched_on_in_rock_city_takes_over_the_prepass_once_and_drops_hdr() {
+    fn steam_first_switched_on_in_rock_city_keeps_the_prepass_and_drops_hdr() {
         let scratch = Scratch::new("steam-rock-city-first");
         row_settings(&scratch, STEAM_OFF);
         let mut app = live_home_app(&scratch, |_| {});
@@ -4201,13 +4221,13 @@ mod tests {
 
         assert_eq!(
             pass_and_holdings(&app, camera),
-            [true, false, false, true, true]
+            [true, false, false, true, false]
         );
         let once = Handovers {
             hdr_removed: 1,
             hdr_added: 0,
-            prepass_removed: 1,
-            prepass_added: 1,
+            prepass_removed: 0,
+            prepass_added: 0,
         };
         assert_eq!(*app.world().resource::<Handovers>(), once);
         let kept = steam_request(&mut app);

@@ -1,13 +1,15 @@
 //! The owner of the camera's graphics components: `Hdr`, `Msaa`, the depth, normal and motion
 //! prepasses, bloom, SSAO, SMAA, and TAA with its jitter and mip bias. A module states a need
-//! through a marker, [`plan`] decides what the camera carries from it and the antialiasing choice,
-//! and one system applies the difference.
+//! through a marker, [`plan`] decides what the camera carries from it, the view and the
+//! antialiasing choice, and one system applies the difference. Home's camera is planned from its
+//! first frame, in today's light or the look's. The battle camera stays as Bevy makes it.
 //!
-//! TAA's history is its own too: a camera cut empties it, and the log says when TAA has drawn.
+//! TAA's history is its own too: a camera cut, or another size or light of the picture, empties
+//! it, and the log says when TAA has drawn.
 //!
-//! The sky (`sky.rs`) and the weather pass (`weather.rs`) still handle their own depth prepass and
-//! `Hdr`. Until they only state a need, this module touches only the cameras it dressed for the
-//! look, and reads no weather need.
+//! The weather (`weather.rs`) puts its `Hdr` on itself, in the frame it needs it, and states the
+//! need with [`WeatherNeedsHdr`], so the plan never takes that `Hdr` from it. The sky (`sky.rs`)
+//! adds a depth prepass only to a camera without one, and a planned camera always has one.
 
 mod antialiasing;
 mod plan;
@@ -59,7 +61,7 @@ const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
 const SSAO_RADIUS_M: f32 = 5.0;
 const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
 
-/// SMAA's preset. SSAO needs MSAA off, so SMAA or TAA, the default, smooths the edges.
+/// SMAA's preset. Home draws with MSAA off, so SMAA or TAA, the default, smooths the edges.
 const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 
 /// The CPU time of the span Bevy's TAA opens inside its own render pass, after it has found its
@@ -72,25 +74,26 @@ const TAA_PASS_TIME: DiagnosticPath = DiagnosticPath::const_new("render/taa/elap
 #[derive(Component)]
 pub(crate) struct CityLook;
 
-/// Marks a camera that carries what the look brought, so that it comes off when the look goes.
+/// The weather's statement of need: its clouds composite onto an HDR target. The weather puts the
+/// `Hdr` on with this mark and takes both off together, unless the look still holds the `Hdr`.
 #[derive(Component)]
-struct Dressed;
+pub(crate) struct WeatherNeedsHdr;
 
-/// The system that applies the plans. The look states its need before it. The sky still marks its
-/// camera later in the frame.
+/// The system that applies the plans. The look states its need before it. The sky and the weather
+/// run later in the frame.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct ApplyCameraPlans;
 
-/// `SkyNeed` marks a camera whose depth prepass the sky reads. The sky keeps that type to itself,
+/// `SkyMark` is the sky's mark on a depth prepass it added. The sky keeps that type to itself,
 /// so the caller names it.
-pub(crate) fn add<SkyNeed: Component>(app: &mut App) {
+pub(crate) fn add<SkyMark: Component>(app: &mut App) {
     antialiasing::add_antialiasing_row(app);
     app.add_message::<LookAt>()
         .init_resource::<AwaitedTaaPass>()
         .init_resource::<UnshownCut>()
         .add_systems(
             Update,
-            apply_camera_plans::<SkyNeed>.in_set(ApplyCameraPlans),
+            apply_camera_plans::<SkyMark>.in_set(ApplyCameraPlans),
         )
         // After every look of the frame is sent, and before the renderer takes the camera. The
         // reset runs with the rig, so that it waits out whatever holds the view.
@@ -104,16 +107,18 @@ pub(crate) fn add<SkyNeed: Component>(app: &mut App) {
                     .chain(),
                 report_the_first_taa_pass,
             ),
-        );
+        )
+        // Once the cameras have their sizes and the weather's `Hdr` is on.
+        .add_systems(Last, reset_the_history_of_another_picture);
 }
 
 #[derive(QueryData)]
-struct PlannedCamera<SkyNeed: Component> {
+struct PlannedCamera<SkyMark: Component> {
     entity: Entity,
     city_look: Has<CityLook>,
     home: Has<HomeScene>,
-    sky_depth: Has<SkyNeed>,
-    dressed: Has<Dressed>,
+    weather_needs_hdr: Has<WeatherNeedsHdr>,
+    sky_mark: Has<SkyMark>,
     msaa: Option<&'static Msaa>,
     hdr: Has<Hdr>,
     depth_prepass: Has<DepthPrepass>,
@@ -127,7 +132,7 @@ struct PlannedCamera<SkyNeed: Component> {
     taa: Has<TemporalAntiAliasing>,
 }
 
-impl<SkyNeed: Component> PlannedCameraItem<'_, '_, SkyNeed> {
+impl<SkyMark: Component> PlannedCameraItem<'_, '_, SkyMark> {
     fn view(&self) -> View {
         if self.city_look {
             View::RockCity
@@ -140,24 +145,23 @@ impl<SkyNeed: Component> PlannedCameraItem<'_, '_, SkyNeed> {
 
     fn needs(&self) -> Needs {
         Needs {
-            sky_depth: self.sky_depth,
-            // The weather still brings its own `Hdr`.
-            weather_pass: false,
+            weather_hdr: self.weather_needs_hdr,
         }
     }
 
-    /// Whether `wanted` gives the look's edges to another antialiasing than the camera has.
+    /// Whether `wanted` gives the edges to another antialiasing than the camera has.
     fn changes_antialiasing(&self, wanted: CameraPlan) -> bool {
         (wanted.smaa || wanted.taa) && (self.smaa, self.taa) != (wanted.smaa, wanted.taa)
     }
 }
 
-type LookCameras<'w, 's, SkyNeed> =
-    Query<'w, 's, PlannedCamera<SkyNeed>, (With<Camera3d>, Or<(With<CityLook>, With<Dressed>)>)>;
+/// Home's camera, in today's light or the look's. No other camera is planned.
+type PlannedCameras<'w, 's, SkyMark> =
+    Query<'w, 's, PlannedCamera<SkyMark>, (With<Camera3d>, Or<(With<HomeScene>, With<CityLook>)>)>;
 
-fn apply_camera_plans<SkyNeed: Component>(
+fn apply_camera_plans<SkyMark: Component>(
     mut commands: Commands,
-    cameras: LookCameras<SkyNeed>,
+    cameras: PlannedCameras<SkyMark>,
     settings: Option<Res<Settings>>,
     mut reader: Local<AntialiasingReader>,
 ) {
@@ -176,19 +180,14 @@ fn apply_camera_plans<SkyNeed: Component>(
             info!("City look antialiasing: {antialiasing:?}");
         }
         apply_the_difference(&mut entity, &camera, wanted);
-        reconcile(
-            &mut entity,
-            camera.dressed,
-            camera.city_look.then_some(Dressed),
-        );
     }
 }
 
 /// Writes only where the camera and its plan differ: every `Hdr` or `Msaa` change recompiles
 /// pipelines and can blink.
-fn apply_the_difference<SkyNeed: Component>(
+fn apply_the_difference<SkyMark: Component>(
     entity: &mut EntityCommands,
-    camera: &PlannedCameraItem<'_, '_, SkyNeed>,
+    camera: &PlannedCameraItem<'_, '_, SkyMark>,
     wanted: CameraPlan,
 ) {
     if camera.msaa != Some(&wanted.msaa) {
@@ -201,6 +200,8 @@ fn apply_the_difference<SkyNeed: Component>(
         camera.depth_prepass,
         wanted.depth_prepass.then_some(DepthPrepass),
     );
+    // The prepass is the plan's: under the sky's mark, F6 would take it from under TAA.
+    reconcile(entity, camera.sky_mark, None::<SkyMark>);
     reconcile(
         entity,
         camera.normal_prepass,
@@ -295,6 +296,37 @@ fn reset_the_history_at_a_cut(
     }
 }
 
+/// What TAA's history is a history of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Picture {
+    size: Option<UVec2>,
+    hdr: bool,
+    city_look: bool,
+}
+
+/// A window resize, another render scale, the look coming or going and the weather's `Hdr` leave
+/// a history that is not of this picture, though the view may not have moved.
+fn reset_the_history_of_another_picture(
+    mut cameras: Query<(&Camera, Has<Hdr>, Has<CityLook>, &mut TemporalAntiAliasing)>,
+    mut drawn: Local<Option<Picture>>,
+) {
+    let Ok((camera, hdr, city_look, mut taa)) = cameras.single_mut() else {
+        *drawn = None;
+        return;
+    };
+    let picture = Picture {
+        size: camera.physical_target_size(),
+        hdr,
+        city_look,
+    };
+    if drawn
+        .replace(picture)
+        .is_some_and(|before| before != picture)
+    {
+        taa.reset = true;
+    }
+}
+
 /// When TAA came on, for as long as no pass of it has been measured.
 #[derive(Resource, Default, PartialEq)]
 struct AwaitedTaaPass(Option<Instant>);
@@ -334,7 +366,7 @@ fn report_the_first_taa_pass(
 #[cfg(test)]
 mod tests {
     use bevy::{
-        core_pipeline::core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED,
+        camera::RenderTargetInfo,
         diagnostic::{Diagnostic, DiagnosticMeasurement},
         input::{
             ButtonState,
@@ -369,24 +401,21 @@ mod tests {
         plan(View::RockCity, Antialiasing::Taa, Needs::default())
     }
 
-    fn live_home_under_the_sky() -> CameraPlan {
-        let needs = Needs {
-            sky_depth: DEPTH_PREPASS_TEXTURE_SUPPORTED,
-            weather_pass: false,
-        };
-        plan(View::LiveHome, Antialiasing::Smaa, needs)
+    fn live_home_with_smaa() -> CameraPlan {
+        plan(View::LiveHome, Antialiasing::Smaa, Needs::default())
     }
 
-    fn live_home_under_the_weather() -> CameraPlan {
-        let needs = Needs {
-            sky_depth: true,
-            weather_pass: true,
-        };
-        plan(View::LiveHome, Antialiasing::Smaa, needs)
+    fn live_home_with_taa() -> CameraPlan {
+        plan(View::LiveHome, Antialiasing::Taa, Needs::default())
+    }
+
+    fn live_home_under_the_clouds(antialiasing: Antialiasing) -> CameraPlan {
+        let needs = Needs { weather_hdr: true };
+        plan(View::LiveHome, antialiasing, needs)
     }
 
     /// `lines` in the Settings file, under live Home's golden light turned off: the live Home rows
-    /// here are those of a camera without the look.
+    /// here are those of today's light.
     fn store_settings(scratch: &Scratch, lines: &str) {
         let file = format!("game.gfx_home_look = off\n{lines}");
         std::fs::write(scratch.0.join("settings.txt"), file).expect("a settings file");
@@ -407,13 +436,17 @@ mod tests {
         );
     }
 
-    /// What the Settings screen's Apply sends for the row.
-    fn apply_antialiasing(app: &mut App, choice: &str) {
+    /// What the Settings screen's Apply sends for a row, and the frame that takes it.
+    fn choose(app: &mut App, setting: &str, value: &str) {
         app.world_mut().write_message(SetGameValue {
-            key: ANTIALIASING_SETTING.to_owned(),
-            value: choice.to_owned(),
+            key: setting.to_owned(),
+            value: value.to_owned(),
         });
         app.update();
+    }
+
+    fn apply_antialiasing(app: &mut App, choice: &str) {
+        choose(app, ANTIALIASING_SETTING, choice);
     }
 
     fn rock_city_app(scratch: &Scratch) -> (App, Entity) {
@@ -734,24 +767,24 @@ mod tests {
     }
 
     #[test]
-    fn f3_under_taa_leaves_nothing_of_it_in_live_home() {
+    fn f3_under_taa_keeps_it_and_starts_a_new_history_each_way() {
         let scratch = Scratch::new("graphics-taa-f3");
         set_antialiasing(&scratch, "taa");
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
-        assert_eq!(carried(&app, camera), live_home_under_the_sky());
-        assert_nothing_of_taa(&app, camera);
+        assert_eq!(carried(&app, camera), live_home_with_taa());
 
-        for _ in 0..2 {
-            tap(&mut app, KeyCode::F3);
-            assert_eq!(carried(&app, camera), rock_city_with_taa());
-            assert!(history_is_reset(&app, camera));
+        for expected in [
+            rock_city_with_taa(),
+            live_home_with_taa(),
+            rock_city_with_taa(),
+            live_home_with_taa(),
+        ] {
             use_the_history(&mut app, camera);
-
             tap(&mut app, KeyCode::F3);
-            assert_eq!(carried(&app, camera), live_home_under_the_sky());
-            assert_nothing_of_taa(&app, camera);
+            assert_eq!(carried(&app, camera), expected);
+            assert!(history_is_reset(&app, camera));
         }
     }
 
@@ -776,18 +809,41 @@ mod tests {
     }
 
     #[test]
-    fn live_home_carries_the_skys_depth_prepass_and_nothing_else() {
-        let scratch = Scratch::new("graphics-live-home");
-        turn_the_golden_light_off(&scratch);
-        let mut app = live_home_app(&scratch, |_| {});
-        app.update();
-        let camera = the_camera(&mut app);
+    fn live_home_in_todays_light_is_smoothed_by_the_row_from_its_first_frame() {
+        let rows = [
+            ("smaa", live_home_with_smaa()),
+            ("taa", live_home_with_taa()),
+        ];
+        for (choice, expected) in rows {
+            let scratch = Scratch::new(&format!("graphics-live-home-{choice}"));
+            set_antialiasing(&scratch, choice);
+            let mut app = live_home_app(&scratch, |_| {});
+            let camera = the_camera(&mut app);
 
-        assert_eq!(carried(&app, camera), live_home_under_the_sky());
+            assert_eq!(carried(&app, camera), expected, "{choice}");
+        }
     }
 
     #[test]
-    fn live_home_without_a_sky_is_a_plain_camera() {
+    fn apply_switches_live_homes_antialiasing_in_the_same_frame() {
+        let scratch = Scratch::new("graphics-live-home-apply");
+        turn_the_golden_light_off(&scratch);
+        let mut app = live_home_app(&scratch, |_| {});
+        let camera = the_camera(&mut app);
+
+        for _ in 0..2 {
+            apply_antialiasing(&mut app, "smaa");
+            assert_eq!(carried(&app, camera), live_home_with_smaa());
+            assert_nothing_of_taa(&app, camera);
+            apply_antialiasing(&mut app, "taa");
+            assert_eq!(carried(&app, camera), live_home_with_taa());
+            assert!(history_is_reset(&app, camera));
+            use_the_history(&mut app, camera);
+        }
+    }
+
+    #[test]
+    fn live_home_without_a_sky_is_smoothed_just_the_same() {
         let scratch = Scratch::new("graphics-no-sky");
         turn_the_golden_light_off(&scratch);
         let save = scratch.0.join("home-save.ron");
@@ -803,31 +859,28 @@ mod tests {
         app.update();
         let camera = the_camera(&mut app);
 
-        assert_eq!(carried(&app, camera), plain());
+        assert_eq!(carried(&app, camera), live_home_with_taa());
     }
 
     #[test]
-    fn live_home_under_the_weather_has_hdr_and_the_depth_prepass() {
-        if !DEPTH_PREPASS_TEXTURE_SUPPORTED {
-            return;
-        }
+    fn live_home_under_the_clouds_has_hdr_too() {
         let scratch = Scratch::new("graphics-weather");
         set_clouds(&scratch, "high");
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
 
-        assert_eq!(carried(&app, camera), live_home_under_the_weather());
+        assert_eq!(
+            carried(&app, camera),
+            live_home_under_the_clouds(Antialiasing::Taa)
+        );
     }
 
     #[test]
     fn the_look_on_off_and_on_leaves_no_stray_component() {
-        if !DEPTH_PREPASS_TEXTURE_SUPPORTED {
-            return;
-        }
         let rows = [
-            ("off", live_home_under_the_sky()),
-            ("high", live_home_under_the_weather()),
+            ("off", live_home_with_smaa()),
+            ("high", live_home_under_the_clouds(Antialiasing::Smaa)),
         ];
         for (clouds, live_home) in rows {
             let scratch = Scratch::new(&format!("graphics-f3-{clouds}"));
@@ -848,11 +901,6 @@ mod tests {
                 );
                 tap(&mut app, KeyCode::F3);
                 assert_eq!(carried(&app, camera), live_home, "clouds {clouds}");
-                assert_eq!(
-                    app.world().get::<Msaa>(camera),
-                    Some(&Msaa::Sample4),
-                    "clouds {clouds}: the owner writes MSAA back, it does not remove it"
-                );
             }
         }
     }
@@ -865,7 +913,7 @@ mod tests {
         app.update();
         let camera = the_camera(&mut app);
 
-        for expected in [rock_city_with_taa(), live_home_under_the_sky()] {
+        for expected in [rock_city_with_taa(), live_home_with_taa()] {
             key(&mut app, KeyCode::F3, ButtonState::Pressed);
             app.update();
             assert_eq!(carried(&app, camera), expected);
@@ -874,21 +922,150 @@ mod tests {
         }
     }
 
+    /// Every write of a component more than one module could claim, as (camera, component). MSAA
+    /// is left out: a new camera brings Bevy's default, which the plan overwrites.
+    #[derive(Resource, Default)]
+    struct CameraWrites(Vec<(Entity, &'static str)>);
+
+    fn note_writes_of<C: Component>(app: &mut App) {
+        app.add_observer(|put: On<Insert<C>>, mut writes: ResMut<CameraWrites>| {
+            writes.0.push((put.entity, std::any::type_name::<C>()));
+        })
+        .add_observer(|taken: On<Remove<C>>, mut writes: ResMut<CameraWrites>| {
+            writes.0.push((taken.entity, std::any::type_name::<C>()));
+        });
+    }
+
+    fn watch_the_camera_writes(app: &mut App) {
+        app.init_resource::<CameraWrites>();
+        note_writes_of::<Hdr>(app);
+        note_writes_of::<DepthPrepass>(app);
+        note_writes_of::<NormalPrepass>(app);
+        note_writes_of::<MotionVectorPrepass>(app);
+        note_writes_of::<Bloom>(app);
+        note_writes_of::<ScreenSpaceAmbientOcclusion>(app);
+        note_writes_of::<Smaa>(app);
+        note_writes_of::<TemporalJitter>(app);
+        note_writes_of::<MipBias>(app);
+        note_writes_of::<TemporalAntiAliasing>(app);
+    }
+
+    /// Makes `change`, lets two more frames pass, and requires that no component of a camera was
+    /// written twice. Returns Home's camera's row afterwards.
+    fn row_after_single_writes(app: &mut App, change: impl FnOnce(&mut App)) -> CameraPlan {
+        app.world_mut().resource_mut::<CameraWrites>().0.clear();
+        change(app);
+        app.update();
+        app.update();
+        let writes = &app.world().resource::<CameraWrites>().0;
+        for (at, write) in writes.iter().enumerate() {
+            assert!(
+                !writes[..at].contains(write),
+                "{write:?} twice in {writes:?}"
+            );
+        }
+        let camera = the_camera(app);
+        carried(app, camera)
+    }
+
+    fn press_f3(app: &mut App) {
+        tap(app, KeyCode::F3);
+    }
+
+    fn press_f9(app: &mut App) {
+        tap(app, KeyCode::F9);
+    }
+
     #[test]
-    fn a_sky_hidden_during_the_look_leaves_no_depth_prepass_behind() {
-        let scratch = Scratch::new("graphics-f6-in-the-look");
+    fn the_plan_the_sky_and_the_weather_never_write_against_each_other() {
+        let scratch = Scratch::new("graphics-owners");
+        turn_the_golden_light_off(&scratch);
+        let mut app = live_home_app(&scratch, watch_the_camera_writes);
+        app.update();
+        let clouds_alone = live_home_under_the_clouds(Antialiasing::Taa);
+        let golden = rock_city_with_taa();
+        // Each Settings choice, and the row live Home then carries.
+        let choices = [
+            ("clouds", "high", clouds_alone),
+            ("gfx_home_look", "on", golden),
+            ("clouds", "off", golden),
+            ("gfx_home_look", "off", live_home_with_taa()),
+            ("gfx_home_look", "on", golden),
+            ("clouds", "high", golden),
+            ("gfx_home_look", "off", clouds_alone),
+            ("clouds", "off", live_home_with_taa()),
+        ];
+
+        for (setting, value, live_home) in choices {
+            let step = format!("{setting} {value}");
+            let row = row_after_single_writes(&mut app, |app| choose(app, setting, value));
+            assert_eq!(row, live_home, "{step}");
+
+            let row = row_after_single_writes(&mut app, press_f3);
+            assert_eq!(row, rock_city_with_taa(), "{step}, F3");
+            let row = row_after_single_writes(&mut app, press_f3);
+            assert_eq!(row, live_home, "{step}, F3 back");
+
+            let row = row_after_single_writes(&mut app, press_f9);
+            assert_eq!(row, plain(), "{step}, F9");
+            let row = row_after_single_writes(&mut app, press_f9);
+            assert_eq!(row, live_home, "{step}, F9 back");
+        }
+    }
+
+    /// What `camera_system` finds for a window of this size, or for the picture of a render scale.
+    fn draw_at(app: &mut App, camera: Entity, width: u32, height: u32) {
+        app.world_mut()
+            .get_mut::<Camera>(camera)
+            .expect("a camera")
+            .computed
+            .target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(width, height),
+            scale_factor: 1.0,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn another_size_of_the_picture_starts_a_new_history() {
+        let scratch = Scratch::new("graphics-taa-size");
+        turn_the_golden_light_off(&scratch);
+        let mut app = live_home_app(&scratch, |_| {});
+        let camera = the_camera(&mut app);
+        draw_at(&mut app, camera, 2560, 1440);
+
+        // A window resize, then render scales 1.5x and 2x.
+        for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440)] {
+            use_the_history(&mut app, camera);
+            draw_at(&mut app, camera, width, height);
+            assert!(history_is_reset(&app, camera), "{width}x{height}");
+
+            use_the_history(&mut app, camera);
+            app.update();
+            assert!(!history_is_reset(&app, camera), "{width}x{height} stays");
+        }
+    }
+
+    #[test]
+    fn another_light_of_the_picture_starts_a_new_history() {
+        let scratch = Scratch::new("graphics-taa-light");
         turn_the_golden_light_off(&scratch);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
+        let choices = [
+            ("clouds", "high"),
+            ("clouds", "off"),
+            ("gfx_home_look", "on"),
+            ("gfx_home_look", "off"),
+        ];
 
-        tap(&mut app, KeyCode::F3);
-        tap(&mut app, KeyCode::F6);
-        assert_eq!(carried(&app, camera), rock_city_with_taa());
-        tap(&mut app, KeyCode::F3);
-        assert_eq!(carried(&app, camera), plain());
-        tap(&mut app, KeyCode::F6);
-        assert_eq!(carried(&app, camera), live_home_under_the_sky());
+        for (setting, value) in choices {
+            use_the_history(&mut app, camera);
+            choose(&mut app, setting, value);
+            app.update();
+            assert!(history_is_reset(&app, camera), "{setting} {value}");
+        }
     }
 
     #[test]
@@ -1006,31 +1183,35 @@ mod tests {
     }
 
     #[test]
-    fn the_skys_depth_prepass_survives_the_look_going_away() {
-        let row = row_after_the_look((DepthPrepass, SkyAsks));
-
-        let under_the_sky = Needs {
-            sky_depth: true,
-            weather_pass: false,
-        };
-        assert_eq!(row, plan(View::LiveHome, Antialiasing::Smaa, under_the_sky));
+    fn a_home_camera_the_look_leaves_keeps_its_antialiasing() {
+        assert_eq!(row_after_the_look(()), live_home_with_taa());
     }
 
     #[test]
-    fn the_depth_prepass_goes_with_the_look_when_no_sky_reads_it() {
-        assert_eq!(row_after_the_look(()), plain());
-    }
-
-    #[test]
-    fn a_camera_the_look_never_dressed_keeps_what_others_put_on_it() {
+    fn the_plan_takes_the_skys_mark_off_the_prepass_it_keeps() {
         let mut app = owner_app();
         let camera = app
             .world_mut()
-            .spawn((Camera3d::default(), HomeScene, Hdr, DepthPrepass))
+            .spawn((Camera3d::default(), HomeScene, DepthPrepass, SkyAsks))
+            .id();
+        app.update();
+
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<DepthPrepass>());
+        assert!(!entity.contains::<SkyAsks>());
+    }
+
+    #[test]
+    fn a_camera_that_is_not_homes_keeps_what_others_put_on_it() {
+        let mut app = owner_app();
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), Hdr, DepthPrepass))
             .id();
         app.update();
 
         let entity = app.world().entity(camera);
         assert!(entity.contains::<Hdr>() && entity.contains::<DepthPrepass>());
+        assert!(!entity.contains::<TemporalAntiAliasing>() && !entity.contains::<Smaa>());
     }
 }

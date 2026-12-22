@@ -1,6 +1,6 @@
-//! Which antialiasing a camera with the look draws with (Rock City's, and live Home's while its
-//! golden light is on): the stored `game.gfx_aa` choice, made in Settings, Graphics. SMAA works on
-//! one finished picture. TAA, the default, averages several frames: edges crawl much less under a
+//! Which antialiasing Home's camera draws with, in Rock City and in live Home, in either of its
+//! lights: the stored `game.gfx_aa` choice, made in Settings, Graphics. SMAA works on one finished
+//! picture. TAA, the default, averages several frames: edges crawl much less under a
 //! moving camera, but the picture is a little softer and can leave trails.
 
 use std::fmt;

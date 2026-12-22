@@ -157,8 +157,8 @@ struct SkyAssets<'w> {
     images: Option<Res<'w, Assets<Image>>>,
 }
 
-/// Tracks the sky's own prepass so cameras can keep a pre-existing prepass. The Rock City look
-/// reads it to leave a prepass the sky still needs when the look goes.
+/// Tracks the sky's own prepass so cameras can keep a pre-existing prepass. The graphics owner
+/// plans a prepass on Home's camera before the sky looks, and takes this mark off such a camera.
 #[derive(Component)]
 pub(super) struct SkyDepthPrepass;
 

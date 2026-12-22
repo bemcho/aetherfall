@@ -724,24 +724,26 @@ mod tests {
         assert!((elevation(&sun) - daylight.sun_elevation).abs() < 1e-4);
     }
 
-    /// The camera and the sun as live Home had them before it got the look.
-    fn assert_no_trace_of_the_look(app: &mut App, camera: Entity) {
-        let skys_own: &[&str] = if DEPTH_PREPASS_TEXTURE_SUPPORTED {
-            &["depth prepass"]
-        } else {
-            &[]
-        };
-        assert_eq!(camera_effects(app, camera), skys_own);
+    /// The camera and the sun of live Home in today's light: TAA, the default antialiasing, over
+    /// Bevy's colours and the sun Home spawns.
+    fn assert_todays_light(app: &mut App, camera: Entity) {
+        assert_eq!(
+            camera_effects(app, camera),
+            [
+                "TAA",
+                "temporal jitter",
+                "mip bias",
+                "motion vector prepass",
+                "depth prepass",
+            ]
+        );
         let entity = app.world().entity(camera);
-        // A headless camera without these draws with Bevy's defaults.
+        // A headless camera without a tonemapper draws with Bevy's default.
         assert_eq!(
             entity.get::<Tonemapping>().copied().unwrap_or_default(),
             Tonemapping::default()
         );
-        assert_eq!(
-            entity.get::<Msaa>().copied().unwrap_or_default(),
-            Msaa::Sample4
-        );
+        assert_eq!(entity.get::<Msaa>(), Some(&Msaa::Off));
         assert_the_spawned_sun(app);
     }
 
@@ -828,13 +830,13 @@ mod tests {
     }
 
     #[test]
-    fn live_home_with_the_choice_off_draws_as_it_did_before_the_look() {
+    fn live_home_with_the_choice_off_draws_in_todays_light() {
         let scratch = Scratch::new("city-look-stored-off");
         let mut app = live_home_with_the_choice(&scratch, "off");
         let camera = the_home_camera(&mut app);
 
         for _ in 0..3 {
-            assert_no_trace_of_the_look(&mut app, camera);
+            assert_todays_light(&mut app, camera);
             app.update();
         }
     }
@@ -872,7 +874,7 @@ mod tests {
         let warning = "is not on or off; it counts as off";
         assert_eq!(log.matches(warning).count(), 1, "{log}");
         let camera = the_home_camera(&mut app);
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -887,7 +889,7 @@ mod tests {
 
         for _ in 0..2 {
             choose(&mut app, "off");
-            assert_no_trace_of_the_look(&mut app, camera);
+            assert_todays_light(&mut app, camera);
 
             choose(&mut app, "on");
             let daylight = the_clocks_daylight(&app);
@@ -927,7 +929,7 @@ mod tests {
             assert_the_look_and_its_sun(&mut app, camera, rock_city_daylight());
 
             tap(&mut app, KeyCode::F3);
-            assert_no_trace_of_the_look(&mut app, camera);
+            assert_todays_light(&mut app, camera);
         }
     }
 
@@ -942,7 +944,7 @@ mod tests {
         assert_the_look_and_its_sun(&mut app, camera, rock_city_daylight());
 
         tap(&mut app, KeyCode::F3);
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -955,7 +957,7 @@ mod tests {
         app.update();
 
         let camera = the_home_camera(&mut app);
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -1016,7 +1018,7 @@ mod tests {
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
 
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
