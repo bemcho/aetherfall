@@ -188,12 +188,15 @@ fn home_first_shows_the_city() -> impl SystemCondition<()> {
         .and_then(run_once)
 }
 
-/// Models arrive whenever their module has loaded, so parts are tagged as their names appear. A
-/// drawn piece is a child of its node and can carry the same name: only the node turns.
+/// A name that has just appeared on a node. A drawn piece is a child of its node and can carry the
+/// same name: only the node turns.
+type NewNode = (Added<Name>, Without<Mesh3d>);
+
+/// Models arrive whenever their module has loaded, so parts are tagged as their names appear.
 fn tag_turning_parts(
     mut commands: Commands,
     table: Res<TurningParts>,
-    names: Query<(Entity, &Name, &Transform), (Added<Name>, Without<Mesh3d>)>,
+    names: Query<(Entity, &Name, &Transform), NewNode>,
 ) {
     for (entity, name, transform) in &names {
         let Some(turning) = table.of_node(name) else {
