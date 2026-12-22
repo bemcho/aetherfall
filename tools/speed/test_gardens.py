@@ -453,13 +453,12 @@ class SpeedGardens(walk_test.GardensTree):
             with self.assertRaises(ProcessLookupError, msg=call):
                 os.kill(int(call.split()[0]), 0)
 
-    def test_only_the_golden_runs_store_the_golden_light_on_with_taa(self):
+    def test_the_golden_runs_store_the_golden_light_on_with_taa_and_the_others_off_with_smaa(self):
         self.run_through()
         for name in UNTIMED_RUNS + TIMED_RUNS + GOLDEN_RUNS:
-            light = "on" if name in GOLDEN_RUNS else "off"
+            light, row = ("on", "taa") if name in GOLDEN_RUNS else ("off", "smaa")
             self.assertIn(f"game.gfx_home_look = {light}", self.settings_of(name), name)
-            self.assertEqual("game.gfx_aa = taa" in self.settings_of(name), name in GOLDEN_RUNS,
-                             name)
+            self.assertIn(f"game.gfx_aa = {row}", self.settings_of(name), name)
 
     def test_the_cover_times_with_and_without_the_gardens_stand_side_by_side(self):
         run = self.run_through()

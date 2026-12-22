@@ -26,6 +26,10 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-board-window-minimized.png" \
     "$out/home-board-board-window-hidden.png" \
     "$out/home-board-board-window-restored.png"
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike.
+mkdir -p -- "$out/data/aetherfall"
+printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
 
 # board_day8.log has no .hashes beside it, so the replay never pauses: after its last command the
 # clock runs on. At --speed 8 a Home day takes 7.5 s. The shelf placed on day 1 is built at the
@@ -52,7 +56,7 @@ steps="$steps at:$aether_chip $click shot:board-window-restored"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-board -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home ready' -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home-replay "$save" --speed 8
 
 log="$out/game.log"

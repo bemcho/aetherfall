@@ -4,9 +4,10 @@
 # distance) and near (40 m) and the lip with its falls, each also as the Rock City view (F3) shows
 # it from the same camera. The near canal is shot three times about half a second apart, so motion
 # runs: --reduce-motion, which holds the flow, is left out. pwq verify supplies the playtest binary
-# and runs this walk grouped.
-# The walk takes city_flow.wesl as it stands in the tree and names its SHA-256. For pictures of
-# another version of the shader, patch a throwaway tree and walk that.
+# and runs this walk in a group of its own.
+# The walk takes the two water shaders as they stand in the tree and names their SHA-256. For
+# pictures of another version of a shader, patch a throwaway tree and walk that: the prepass shader
+# is compiled into the game, so the binary must be built from that tree.
 # WATER_WALK_HOME_LOOK=both walks twice, with game.gfx_home_look stored on and off. Unset, the walk
 # stores no such setting.
 # The pictures are judged by eye. The walk proves only that each is there, fresh and not blank, that
@@ -36,10 +37,16 @@ walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integration
 fixture="$tree/data/home/saves/board_day8.ron"
 digest=43696610d6c33818
 
-shader="$tree/assets/shaders/city_flow.wesl"
-shader_sha=$(sha256sum "$shader") || fail "no shader at $shader"
-shader_sha=${shader_sha%% *}
-printf 'water-ripples: shader assets/shaders/city_flow.wesl sha256 %s\n' "$shader_sha"
+# One line per water shader, as sha256sum writes it.
+hash_shaders() {
+    (cd "$tree/assets/shaders" && sha256sum city_flow.wesl city_flow_prepass.wesl) ||
+        fail "a water shader is missing from $tree/assets/shaders"
+}
+shader_hashes=$(hash_shaders)
+while read -r sha name; do
+    printf 'water-ripples: shader assets/shaders/%s sha256 %s\n' "$name" "$sha"
+done <<<"$shader_hashes"
+echo 'water-ripples: the hashes are of the files in this tree; the game holds the prepass shader it was built with'
 
 if ! grep -rqw gfx_home_look "$tree/crates"; then
     [ -z "${WATER_WALK_HOME_LOOK:-}" ] || fail 'this tree has no game.gfx_home_look to switch'
@@ -104,8 +111,10 @@ visit() {
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
     rm -f -- "$out/game.log" "$out/shader.sha256" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
-    # TAA, the default, moves the picture a little every frame, so still water would pass as rippling.
-    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' 'game.gfx_aa = smaa' \
+    # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+    # every frame, so still water would pass as rippling.
+    # With vsync off a picture of moving water can hold two frames, split by a line across the window.
+    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = on' 'game.gfx_aa = smaa' \
         >"$out/data/aetherfall/settings.txt"
     if [ "$look" != as-is ]; then
         printf 'game.gfx_home_look = %s\n' "$look" >>"$out/data/aetherfall/settings.txt"
@@ -116,7 +125,7 @@ visit() {
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 -T 600 \
         -r 'Home shown after' -i "$steps" \
         -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || fail 'Dark Factory walk failed'
-    printf '%s  city_flow.wesl\n' "$shader_sha" >"$out/shader.sha256"
+    printf '%s\n' "$shader_hashes" >"$out/shader.sha256"
     check_evidence "$out" "$tag" "$golden_light"
 }
 
@@ -199,7 +208,6 @@ for look in "${looks[@]}"; do
     visit "$look"
 done
 
-shader_now=$(sha256sum "$shader")
-[ "${shader_now%% *}" = "$shader_sha" ] || fail 'the shader changed during the walk'
-printf 'water-ripples: judge the pictures by eye in the walk-water-ripples* folders of %s (shader %s). A lost drag passes unseen: the lip pictures must show the falls.\n' \
-    "$tree/target/playtest" "$shader_sha"
+[ "$(hash_shaders)" = "$shader_hashes" ] || fail 'a water shader changed during the walk'
+printf 'water-ripples: judge the pictures by eye in the walk-water-ripples* folders of %s (shader.sha256 there names the shaders). A lost drag passes unseen: the lip pictures must show the falls.\n' \
+    "$tree/target/playtest"

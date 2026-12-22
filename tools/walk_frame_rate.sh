@@ -21,7 +21,10 @@ settings="$out/data/aetherfall/settings.txt"
 
 rm -f -- "$settings" "$save" "$log" "$out/$tag"-*.png
 mkdir -p -- "$(dirname -- "$settings")"
-printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' > "$settings"
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike.
+printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
+    'game.gfx_aa = smaa' > "$settings"
 
 steps='waitlog:Home\sview:\slive\sHome\sat\stick\s:30'
 steps="$steps waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 key:Return:0.1"
@@ -30,7 +33,7 @@ steps="$steps sleep:2 $reading $reading shot:first sleep:1 shot:second"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --new --age-seed 1 --home-save "$save" || fail 'Dark Factory walk failed'
 
 grep -Fq 'mode=windowed size=1920x1080 window=1920x1080' "$log" || fail "no 1920x1080 window in $log"

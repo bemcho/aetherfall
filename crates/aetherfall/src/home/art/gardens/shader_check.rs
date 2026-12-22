@@ -49,8 +49,8 @@ const PREPASS: &[&str] = &[
     "VISIBILITY_RANGE_DITHER",
 ];
 
-/// Live Home's prepass under the sky with its golden light off (`sky.rs` adds the `DepthPrepass`
-/// alone): depth and nothing else.
+/// Live Home's prepass with its golden light off (`graphics/plan.rs`): depth and no normals. Under
+/// TAA it writes motion vectors too, as `with_and_without_motion` adds them.
 const DEPTH_ONLY: &[&str] = &[
     "PREPASS_PIPELINE",
     "VIEW_PROJECTION_PERSPECTIVE",

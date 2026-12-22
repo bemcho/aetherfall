@@ -1,6 +1,5 @@
-"""Exercise the stone walk with a local fake walker and a fake nvidia-smi only, and compare the
-block grids of stone.rs with the joints the installed stone maps draw."""
-from datetime import datetime, timezone
+"""Exercise the stone walk with a local fake walker only, and compare the block grids of stone.rs
+with the joints the installed stone maps draw."""
 import json
 import os
 from pathlib import Path
@@ -20,6 +19,7 @@ SETTING_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/setting.rs
 LOOK_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/look.rs"
 # What a settings file holds: the stored stone choice, and the large window.
 HOME_LOOK_OFF = "game.gfx_home_look = off"
+SMAA = "game.gfx_aa = smaa"
 STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
@@ -41,7 +41,7 @@ SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
 JOINT_TOLERANCE = 0.02
 DIGEST = "43696610d6c33818"
 # The views in walking order: screenshot name and the arrival the walk waits for (None: no preset
-# logs one). The street view at house level and the canal stop are also timed.
+# logs one).
 VIEWS = [
     ("opening", None),
     ("street-ne", ("key:KP_Divide:0.2", "Home arrived street_ne x=120 y=-223 distance=40")),
@@ -53,29 +53,9 @@ VIEWS = [
                 "Home arrived building id=garden-04-south-loggia tier=detail yaw=0 pitch=35 x=-90 y=314 distance=40")),
     ("canal", ("key:KP_5:0.2", "Home arrived canal yaw=0 pitch=30 x=185 y=165 distance=40")),
 ]
-TIMED = ("street-e", "canal")
 # A city with marked materials is also pictured at a border: the garden stop again, then from
 # further out.
 BORDER_VIEWS = [("border-near", VIEWS[5][1]), ("border-far", None)]
-# The timed switches from a standing camera, the stone off before the first: an 8 s strong stretch
-# (warm-up, then strong 1), off 1, strong 2, ... one 8 s off stretch (off 3, off 4) in the middle,
-# and a last switch off that closes on strong 6. Strong is reached through medium.
-TIMING = ["strong", "off"] * 6
-HOLDS = [8, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4]
-HEADING = "frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms,squads,tide_dm,seen"
-FPS = 20
-# The fake log's and clock samples' time of the trace's second zero, in 2001: the walk's own sampler
-# adds lines of the present beside them, which fall in no window.
-EPOCH = 1_000_000_000
-GRAPHICS_MHZ, MEMORY_MHZ = 1980, 14001
-# A case's clocks while the stone is strong: within 3 percent of off, or past it.
-STRONG_CLOCKS = {
-    "clocks-close": (1940, MEMORY_MHZ),
-    "clocks-differ": (1900, MEMORY_MHZ),
-    "memory-clock-differs": (GRAPHICS_MHZ, 13001),
-}
-
-
 def event_wait(event):
     return r"waitlog:(?:^|:\s)" + event.replace(" ", r"\s") + "$:60"
 
@@ -98,17 +78,6 @@ def capture_steps(view):
     return steps
 
 
-def timing_steps():
-    steps = []
-    for state, hold in zip(TIMING, HOLDS + [None]):
-        if state == "strong":
-            steps += stone_steps("KP_1", "medium")
-        steps += stone_steps("KP_1", state)
-        if hold:
-            steps.append(f"sleep:{hold}")
-    return steps
-
-
 def default_steps():
     """The launch that stores nothing: what it shows, then off, then strong again."""
     steps = ["sleep:3", "shot:opening-first"] + stone_steps("KP_1", "off")
@@ -125,21 +94,10 @@ def views_of(marked):
     return VIEWS + (BORDER_VIEWS if marked else [])
 
 
-def marks(timed_views, views):
-    """The stone switches of a view run as (state, frame), and the frame after the last."""
-    frame, out = 100, []
-    for view, _ in views:
-        out += [("medium", frame), ("strong", frame + 100), ("off", frame + 200)]
-        frame += 300
-        if view in timed_views:
-            for state, hold in zip(TIMING, HOLDS + [1]):
-                if state == "strong":
-                    out.append(("medium", frame))
-                    frame += 30
-                out.append((state, frame))
-                frame += hold * FPS
-            frame += 100
-    return out, frame
+def marks(views):
+    """The stone switches of a view run as (state, frame)."""
+    states = ["medium", "strong", "off"] * len(views)
+    return [(state, 100 + 100 * index) for index, state in enumerate(states)]
 
 
 # The frames from a switch on to the game's ready line.
@@ -148,9 +106,7 @@ READY_AFTER = 10
 
 def mark_lines(switched):
     def line(mark, frame):
-        moment = datetime.fromtimestamp(EPOCH + frame / FPS, timezone.utc)
-        return (f"{moment:%Y-%m-%dT%H:%M:%S.%fZ}  INFO aetherfall::home::art::water::stone: "
-                f"City stone: {mark} at frame {frame}")
+        return f"INFO aetherfall::home::art::water::stone: City stone: {mark} at frame {frame}"
 
     lines = []
     for state, frame in switched:
@@ -158,48 +114,6 @@ def mark_lines(switched):
         if state != "off":
             lines.append(line("ready", frame + READY_AFTER))
     return lines
-
-
-def state_at(frame, switched):
-    """The state the stone is in at a frame, and the frame of the switch to it."""
-    state, since = "off", 0
-    for name, at in switched:
-        if frame >= at:
-            state, since = name, at
-    return state, since
-
-
-def clock_lines(case, switched, frames):
-    """A clock sample every half second of the trace. One case takes none in an off window."""
-    lines = []
-    for frame in range(0, frames, FPS // 2):
-        state, since = state_at(frame, switched)
-        if case == "clock-missing" and since == timing_frame(switched, 3):
-            continue
-        graphics, memory = GRAPHICS_MHZ, MEMORY_MHZ
-        if state == "strong":
-            graphics, memory = STRONG_CLOCKS.get(case, (graphics, memory))
-        lines.append(f"{EPOCH + frame / FPS:.3f},2048, {graphics}, {memory}\n")
-    return lines
-
-
-def gpu_ms(case, frame, switched):
-    """The fake GPU time of a frame: 4.0 ms off, 4.1 ms medium, 4.2 ms strong, per case."""
-    if case == "no-gpu":
-        return ""
-    state, since = state_at(frame, switched)
-    if state == "strong":
-        return "4.700" if case == "over-budget" else "4.200"
-    if state == "medium":
-        return "4.100"
-    # One slow off window: neither a stable baseline nor consistent pairs.
-    return "4.600" if case == "noisy" and since == timing_frame(switched, 3) else "4.000"
-
-
-def timing_frame(switched, index):
-    """The frame of the given strong or off switch of the first timed block, which follows the three
-    switches of each of four views. Every strong switch has a medium one before it."""
-    return switched[3 * 4 + index + index // 2 + 1][1]
 
 
 BASE = (128, 120, 110)
@@ -282,7 +196,7 @@ def stored_choice_line(out, kind, case):
     stored = (out / "data/aetherfall/settings.txt").read_text().splitlines()
     wanted = {"views": [STORED_OFF], "large": LARGE_WINDOW + [STORED_OFF], "orbit": [STORED_OFF],
               "default": LARGE_WINDOW}
-    assert stored == [HOME_LOOK_OFF] + wanted[kind], (kind, stored)
+    assert stored == [HOME_LOOK_OFF, SMAA] + wanted[kind], (kind, stored)
     choice = "off" if STORED_OFF in stored else "strong"
     if case == "stored-ignored" and kind == "views":
         choice = "strong"
@@ -325,7 +239,7 @@ def fake_orbit(args, steps, lines, out, tag, case):
     arrival = "Home arrived terrace_ne x=101 y=-210 distance=40"
     assert contains(steps, ["key:bracketleft:0.2", event_wait(arrival)]), steps
     # Tilted down, then turned to the free side of the stop before the sweeps.
-    turned = ["at:640:360", "drag:3:0:-153:0.5", "at:640:360", "drag:3:-175:0:1"]
+    turned = ["at:640:360", "drag:3:0:-153:0.5:0.2", "at:640:360", "drag:3:-175:0:1:0.2"]
     sweep = ["at:1030:360", "drag:3:-785:0:13", "at:245:360", "drag:3:785:0:13"]
     for part in (turned + stone_steps("KP_1", "medium") + stone_steps("KP_1", "strong") + sweep,
                  stone_steps("KP_2", "strong unfiltered") + sweep):
@@ -337,14 +251,12 @@ def fake_orbit(args, steps, lines, out, tag, case):
 
 
 def fake_views(args, steps, lines, out, tag, case, kind):
-    assert "-V" not in args
-    timed = TIMED if kind == "views" else ()
+    assert "-V" not in args and "-f" not in args[:args.index("--")]
     marked = Path(os.environ["AETHERFALL_CITY_DIR"]).name == "city-marked"
     views = views_of(marked)
-    assert ("-f" in args[:args.index("--")]) == (kind == "views")
     weigh = ["scroll:-11"]
-    drag = ["at:960:540" if kind == "large" else "at:640:360", "drag:2:137:-282:0.5"]
-    weigh += drag + drag + [drag[0], "scroll:9", drag[0], "drag:3:0:-153:0.5"]
+    drag = ["at:960:540" if kind == "large" else "at:640:360", "drag:2:137:-282:0.5:0.2"]
+    weigh += drag + drag + [drag[0], "scroll:9", drag[0], "drag:3:0:-153:0.5:0.2"]
     assert contains(steps, weigh), steps
     if marked:
         # Out from the near picture without turning, to about 175 m.
@@ -357,19 +269,11 @@ def fake_views(args, steps, lines, out, tag, case, kind):
             key, event = arrival
             assert contains(steps, [key, event_wait(event)]), (view, steps)
             lines.append(event)
-        part = capture_steps(view) + (timing_steps() if view in timed else [])
-        assert contains(steps, part), (view, steps)
-    switched, last = marks(timed, views)
-    written = mark_lines(switched)
+        assert contains(steps, capture_steps(view)), (view, steps)
+    written = mark_lines(marks(views))
     if case == "no-mark" and kind == "views":
         del written[20]
     lines += written
-    if kind == "views":
-        rows = [f"{frame},{frame / FPS:.3f},1800,,,{gpu_ms(case, frame, switched)},,,"
-                for frame in range(last + 20)]
-        (out / "frames.csv").write_text("\n".join([HEADING] + rows) + "\n")
-        with (out / "vram.csv").open("a") as samples:
-            samples.writelines(clock_lines(case, switched, last + 20))
     small = kind == "views" or case == "small-large"
     size = (1280, 720) if small else (1920, 1080)
     for view, _ in views:
@@ -419,13 +323,11 @@ class StoneWalk(unittest.TestCase):
             tree = Path(tmp).resolve()
             walker = tree / "integrations/roadside/walk/walk.sh"
             binary = tree / "target/playtest/aetherfall"
-            smi = tree / "bin/nvidia-smi"
             fixture = Path("data/home/saves/board_day8.ron")
-            for path in (walker, binary, smi, tree / fixture):
+            for path in (walker, binary, tree / fixture):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch(mode=0o700)
             walker.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
-            smi.write_text(f"#!/bin/sh\necho '2048, {GRAPHICS_MHZ}, {MEMORY_MHZ}'\n")
             (tree / fixture).write_bytes((TOOLS.parent / fixture).read_bytes())
             write_city(tree / "city-unmarked", UNMARKED_MODELS)
             # The game loads the detail tier only: the other tier's marks are not counted.
@@ -435,15 +337,6 @@ class StoneWalk(unittest.TestCase):
             }, distance_copies=2)
             cases = {
                 "good": None,
-                "over-budget": "Stone budget FAIL:",
-                "noisy": "Stone budget HOLD:",
-                "no-gpu": "Stone budget HOLD:",
-                "clocks-close": None,
-                "clocks-differ": "pair 1 does not compare, strong at graphics 1900 MHz memory 14001 MHz, "
-                                 "off at graphics 1980 MHz memory 14001 MHz",
-                "memory-clock-differs": "strong at graphics 1980 MHz memory 13001 MHz, "
-                                        "off at graphics 1980 MHz memory 14001 MHz",
-                "clock-missing": "off at no clock sample",
                 "no-mark": "Expected the stone switches",
                 "unchanged": "did not change",
                 "one-way": "did not go both ways",
@@ -481,8 +374,7 @@ class StoneWalk(unittest.TestCase):
                     city = "city-absent"
                 env = dict(os.environ, PWQ_TREE=str(tree), PWQ_OUT=str(tree), PWQ_GPU_TARGET="90",
                            DF_FACTORY=str(tree), CASE=case,
-                           AETHERFALL_CITY_WALK_DIR=str(tree / city),
-                           PATH=f"{smi.parent}{os.pathsep}{os.environ['PATH']}")
+                           AETHERFALL_CITY_WALK_DIR=str(tree / city))
                 result = subprocess.run(["bash", WALK], cwd=tree,
                                         env=env, text=True, capture_output=True)
                 with self.subTest(case=case):
@@ -492,14 +384,9 @@ class StoneWalk(unittest.TestCase):
                         self.assertIn(failure, output)
                     else:
                         self.check_the_report(result.stdout)
-                    if case in STRONG_CLOCKS or case == "clock-missing":
-                        verdict = "PASS" if case == "clocks-close" else "HOLD"
-                        self.assertIn(f"Stone budget {verdict}:", result.stdout)
                     if case == "marked":
                         self.check_the_border_pictures(result.stdout)
-                    if case in ("unchanged", "one-way", "left-on"):
-                        self.check_the_verdicts(result.stdout)
-                    if case in ("over-budget", "unchanged"):
+                    if case == "unchanged":
                         self.assertIn("Retained orbit evidence at", result.stdout, "a miss stopped the walk")
                     if case == "unchanged":
                         for miss in ("views run: street-ne", "views run: garden", "large run: opening"):
@@ -508,7 +395,7 @@ class StoneWalk(unittest.TestCase):
     def retained_report(self, stdout):
         retained = re.search(r"^Retained stone evidence at (.+)$", stdout, re.M)
         self.assertIsNotNone(retained, stdout)
-        return (Path(retained[1]) / "stone-budget.txt").read_text()
+        return (Path(retained[1]) / "stone-views.txt").read_text()
 
     def check_the_border_pictures(self, stdout):
         report = self.retained_report(stdout)
@@ -517,20 +404,11 @@ class StoneWalk(unittest.TestCase):
             for state in ("off", "medium", "strong"):
                 self.assertRegex(stdout, rf"{view} {state}: \S+-{view}-{state}\.png")
 
-    def check_the_verdicts(self, stdout):
-        report = self.retained_report(stdout)
-        for view in TIMED:
-            self.assertIn(f"Stone budget PASS: at {view} the strong stone costs 0.20 ms of the 0.50 ms budget", report)
-
     def check_the_report(self, stdout):
-        self.check_the_verdicts(stdout)
+        """The walk's four picture runs, and what it found in the views."""
+        runs = re.findall(r"^Retained ([a-z -]+) evidence at ", stdout, re.M)
+        self.assertEqual(runs, ["stone", "large-window", "orbit", "default-launch"])
         report = self.retained_report(stdout)
-        for view in TIMED:
-            for pair in range(1, 7):
-                self.assertIn(f"{view} pair {pair}: strong 4.20 ms - off 4.00 ms = +0.20 ms", report)
-            self.assertRegex(report, rf"{view} off 1 frames [^\n]*, median 4\.00 ms at "
-                             rf"graphics {GRAPHICS_MHZ} MHz memory {MEMORY_MHZ} MHz")
-        self.assertIn("GPU memory at opening: off 2048 MiB, strong 2048 MiB", report)
         colour = r"\(\d+, \d+, \d+\)"
         counts = r"\d+ pixels darker, \d+ lighter"
         self.assertRegex(report, f"opening: mean colour off {colour}; medium {colour}, {counts}; "

@@ -1,11 +1,27 @@
-//! Which antialiasing a camera with the look draws with (Rock City's, and live Home's while its
-//! golden light is on): the stored `game.gfx_aa` choice, made in Settings, Graphics. SMAA works on
-//! one finished picture. TAA, the default, averages several frames: edges crawl much less under a
-//! moving camera, but the picture is a little softer and can leave trails.
+//! Which antialiasing Home's camera draws with, in Rock City and in live Home, in either of its
+//! lights: the stored `game.gfx_aa` choice, made in Settings, Graphics. SMAA, the default, works on
+//! one finished picture. TAA averages several frames: edges crawl much less under a moving camera,
+//! but the picture is a little softer and can leave trails. It is not the default because the far
+//! stair flights flicker under it and lose their thin dark risers.
+//!
+//! TAA also needs a picture of 16 bits a colour, which it is given in the renderer
+//! ([`add_taa_picture_format`]). That changes the format alone. Whether Bevy tonemaps the picture
+//! stays with the camera's `Hdr`, so a picture without it looks as it does in 8 bits.
 
 use std::fmt;
 
-use bevy::prelude::*;
+use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    prelude::*,
+    render::{
+        Extract, ExtractSchedule, RenderApp,
+        camera::{CameraMainPassTextureFormats, extract_cameras},
+        render_resource::TextureFormat,
+        sync_world::RenderEntity,
+        view::ExtractedView,
+    },
+    ui_render::RenderUiSystems,
+};
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 use crate::{home::text::HomeText, present::register_scale_row};
@@ -13,10 +29,15 @@ use crate::{home::text::HomeText, present::register_scale_row};
 /// The choice's key: `game.gfx_aa` in the settings file.
 pub(super) const ANTIALIASING_SETTING: &str = "gfx_aa";
 
+/// The format of a view under TAA. Bevy keeps TAA's history in the view's own format, and counts
+/// in the history's alpha how long a pixel has been still: in 8 bits that alpha cannot pass 1, so
+/// a still picture never settles.
+const TAA_PICTURE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Antialiasing {
-    Smaa,
     #[default]
+    Smaa,
     Taa,
 }
 
@@ -49,6 +70,164 @@ fn antialiasing_row(text: &HomeText) -> GameRow {
         label: text.line("antialiasing.label").to_owned(),
         choices: Antialiasing::ALL.map(choice).to_vec(),
         default: Antialiasing::default().setting().to_owned(),
+    }
+}
+
+/// Puts the rule of TAA's picture into the renderer's extraction, where there is a renderer.
+pub(super) fn add_taa_picture_format(app: &mut App) {
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        render_app.add_systems(
+            ExtractSchedule,
+            keep_sixteen_bits_for_taa
+                .after(extract_cameras)
+                // The UI's view of a camera takes its format from the camera's entry.
+                .before(RenderUiSystems::ExtractCameraViews),
+        );
+    }
+}
+
+/// Gives the view of every camera with TAA a picture of [`TAA_PICTURE_FORMAT`], and leaves
+/// `ExtractedCamera::hdr` as it is.
+fn keep_sixteen_bits_for_taa(
+    mut commands: Commands,
+    mut formats: ResMut<CameraMainPassTextureFormats>,
+    cameras: Extract<Query<RenderEntity, With<TemporalAntiAliasing>>>,
+) {
+    for camera in &cameras {
+        // `extract_cameras` has made an entry for every camera it took this frame.
+        let Some(format) = formats.get_mut(&camera) else {
+            continue;
+        };
+        *format = TAA_PICTURE_FORMAT;
+        // `extract_cameras` inserts the view by a command, and the commands of the extraction
+        // are applied only after all of it. This one, queued later, changes the view inserted.
+        commands
+            .entity(camera)
+            .entry::<ExtractedView>()
+            .and_modify(|mut view| view.target_format = TAA_PICTURE_FORMAT);
+    }
+}
+
+/// Bevy's extraction of the cameras into a render world, without a GPU: `extract_cameras` and the
+/// UI's view of a camera, their commands applied as Bevy applies them, after the whole
+/// extraction. So what is read here is what the renderer draws with.
+#[cfg(test)]
+pub(crate) mod renderer {
+    use bevy::{
+        camera::RenderTargetInfo,
+        core_pipeline::schedule::Core3d,
+        ecs::schedule::ScheduleLabel,
+        prelude::*,
+        render::{
+            ExtractSchedule, Render, RenderApp, RenderSystems,
+            batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
+            camera::{
+                CameraMainPassTextureFormats, CameraRenderGraph, ExtractedCamera, extract_cameras,
+            },
+            extract_plugin::ExtractPlugin,
+            render_asset::RenderAssets,
+            render_phase::ViewSortedRenderPhases,
+            render_resource::TextureFormat,
+            sync_world::{RenderEntity, SyncToRenderWorld},
+            texture::{GpuImage, ManualTextureViews},
+            view::ExtractedView,
+        },
+        ui_render::{RenderUiSystems, TransparentUi, UiCameraView, extract_ui_camera_view},
+    };
+
+    /// What the renderer holds of one camera.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct DrawnView {
+        /// The format of the camera's picture: its textures, TAA's history and every pipeline.
+        pub(crate) format: TextureFormat,
+        /// Whether Bevy tonemaps the picture after it is drawn.
+        pub(crate) hdr: bool,
+        /// The camera's entry in `CameraMainPassTextureFormats`.
+        pub(crate) entry: TextureFormat,
+        /// The format of the view the UI draws into the picture through.
+        pub(crate) ui: TextureFormat,
+    }
+
+    /// Gives `app`, which has no renderer, a render world that extracts its cameras.
+    pub(crate) fn attach(app: &mut App) {
+        app.add_plugins(ExtractPlugin::<RenderApp>::new(
+            |_, _| {},
+            Render::base_schedule,
+            Render.intern(),
+            RenderSystems::ExtractCommands.intern(),
+            RenderSystems::PostCleanup.intern(),
+        ));
+        let render_app = app.sub_app_mut(RenderApp);
+        // `RenderPlugin` names the schedule the render world runs; `ExtractPlugin` does not.
+        render_app.update_schedule = Some(Render.intern());
+        render_app
+            .init_resource::<ManualTextureViews>()
+            .init_resource::<RenderAssets<GpuImage>>()
+            .init_resource::<CameraMainPassTextureFormats>()
+            .init_resource::<ViewSortedRenderPhases<TransparentUi>>()
+            .insert_resource(GpuPreprocessingSupport {
+                max_supported_mode: GpuPreprocessingMode::None,
+            })
+            .add_systems(
+                ExtractSchedule,
+                (
+                    extract_cameras,
+                    extract_ui_camera_view
+                        .after(extract_cameras)
+                        .in_set(RenderUiSystems::ExtractCameraViews),
+                ),
+            );
+    }
+
+    /// [`attach`] for an app whose plugins are built already: the rule of TAA's picture, which
+    /// they could not add without a render world, is added with it.
+    pub(crate) fn attach_to_built(app: &mut App) {
+        attach(app);
+        super::add_taa_picture_format(app);
+    }
+
+    /// Runs a frame and reads what the renderer then holds of `camera`, which is given the size
+    /// of a window and what a headless camera lacks to be extracted.
+    pub(crate) fn draw_a_frame_of(app: &mut App, camera: Entity) -> DrawnView {
+        let mut entity = app.world_mut().entity_mut(camera);
+        if !entity.contains::<RenderEntity>() {
+            // The new render world is told of a camera only as this is put on it.
+            entity
+                .remove::<SyncToRenderWorld>()
+                .insert((SyncToRenderWorld::default(), CameraRenderGraph::new(Core3d)));
+        }
+        entity
+            .get_mut::<Camera>()
+            .expect("a camera")
+            .computed
+            .target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1280, 720),
+            scale_factor: 1.0,
+        });
+        app.update();
+
+        let render_entity = app
+            .world()
+            .get::<RenderEntity>(camera)
+            .expect("a synced camera")
+            .id();
+        let render = app.sub_app(RenderApp).world();
+        let view = render
+            .get::<ExtractedView>(render_entity)
+            .expect("an extracted view");
+        let ui = render
+            .get::<UiCameraView>(render_entity)
+            .and_then(|ui| render.get::<ExtractedView>(ui.0))
+            .expect("the UI's view");
+        DrawnView {
+            format: view.target_format,
+            hdr: render
+                .get::<ExtractedCamera>(render_entity)
+                .expect("an extracted camera")
+                .hdr,
+            entry: render.resource::<CameraMainPassTextureFormats>()[&render_entity],
+            ui: ui.target_format,
+        }
     }
 }
 
@@ -125,9 +304,9 @@ mod tests {
     use crate::tests::{Scratch, launch_app_with};
 
     #[test]
-    fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_taa() {
+    fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_smaa() {
         let table = [
-            (None, Antialiasing::Taa),
+            (None, Antialiasing::Smaa),
             (Some("smaa"), Antialiasing::Smaa),
             (Some("taa"), Antialiasing::Taa),
         ];
@@ -146,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_an_unknown_value_reports_it_once_and_gives_taa_after() {
+    fn reading_an_unknown_value_reports_it_once_and_gives_smaa_after() {
         let scratch = Scratch::new("antialiasing-one-warning");
         let line = format!("game.{ANTIALIASING_SETTING} = fxaa\n");
         std::fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
@@ -160,7 +339,7 @@ mod tests {
             Err(UnknownAntialiasing("fxaa".to_owned()))
         );
         for _ in 0..2 {
-            assert_eq!(reader.read(settings), Ok(Antialiasing::Taa));
+            assert_eq!(reader.read(settings), Ok(Antialiasing::Smaa));
         }
     }
 }

@@ -9,6 +9,9 @@
 //! the city, and so does a flow shader whose pipeline cannot be built (`FlowShaderWatch`), before
 //! the city shows or after.
 //!
+//! A prepass runs a second shader of the flow (`city_flow_prepass.wesl`), so that the screen-space
+//! occlusion reads the normals the water is lit with.
+//!
 //! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone (`stone`).
 //!
 //! The values come from the release's `water/water.json` contract.
@@ -21,7 +24,7 @@ use std::{
 };
 
 use bevy::{
-    asset::{AssetApp, AssetPath, LoadState, RecursiveDependencyLoadState},
+    asset::{AssetApp, AssetPath, LoadState, RecursiveDependencyLoadState, uuid_handle},
     diagnostic::FrameCount,
     ecs::system::SystemParam,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
@@ -48,6 +51,14 @@ pub(in crate::home) use stone::{StoneMaterial, border_pending};
 pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};
 
 pub(super) const SHADER_PATH: &str = "shaders/city_flow.wesl";
+/// The sheets' prepass shader, compiled into the game: a prepass runs it, and the flow's main
+/// pass imports from it the surface the ripples tilt.
+const PREPASS_SHADER: Handle<Shader> = uuid_handle!("93847172-1e02-48d0-b0fe-6497d6a5e442");
+/// The path that gives the prepass shader the import the main pass names it by.
+const PREPASS_SHADER_PATH: &str = "embedded://aetherfall/city_flow_prepass.wesl";
+const PREPASS_SOURCE: &str = include_str!("../../../../../assets/shaders/city_flow_prepass.wesl");
+#[cfg(test)]
+const PREPASS_IMPORT: &str = "aetherfall::city_flow_prepass";
 /// With `--agent-playtest`, hides and shows the flowing water so a walk can time the frames
 /// with and without it from the same camera.
 pub(in crate::home) const WATER_TIMING_KEY: KeyCode = KeyCode::Numpad0;
@@ -110,6 +121,11 @@ struct FlowUniform {
 impl MaterialExtension for FlowExtension {
     fn fragment_shader() -> ShaderRef {
         SHADER_PATH.into()
+    }
+
+    /// The vertex stage, and with it the depth, stays Bevy's.
+    fn prepass_fragment_shader() -> ShaderRef {
+        PREPASS_SHADER.into()
     }
 
     /// Light passes through water: a sheet's shadow would darken its own canal bed.
@@ -222,11 +238,12 @@ pub(in crate::home) trait WatchedShader: 'static {
     const FURTHER: &'static [Handle<Shader>] = &[];
 }
 
-/// The flow's shader.
+/// The flow's shader, for the watch of its pipelines, and with it the sheets' prepass shader.
 pub(in crate::home) struct Flow;
 
 impl WatchedShader for Flow {
     const PATH: &'static str = SHADER_PATH;
+    const FURTHER: &'static [Handle<Shader>] = &[PREPASS_SHADER];
 }
 
 pub(in crate::home) type FlowShaderWatch = ShaderWatch<Flow>;
@@ -406,9 +423,20 @@ pub(in crate::home) fn toggle_water_for_timing(
     }
 }
 
+/// Registers the compiled-in prepass shader, for an app that renders.
+fn add_prepass_shader(shaders: &mut Assets<Shader>) {
+    shaders
+        .insert(
+            PREPASS_SHADER.id(),
+            Shader::from_wesl(PREPASS_SOURCE, PREPASS_SHADER_PATH),
+        )
+        .expect("a fixed id takes any asset");
+}
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_flow(app: &mut App) {
         if app.is_plugin_added::<PbrPlugin>() {
+            add_prepass_shader(&mut app.world_mut().resource_mut::<Assets<Shader>>());
             app.add_plugins(MaterialPlugin::<FlowMaterial>::default());
         } else {
             app.init_asset::<FlowMaterial>();
@@ -622,13 +650,15 @@ mod shader_build {
         "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
     ];
 
-    /// Live Home's camera without the look: it tonemaps in the shader with TonyMcMapface
-    /// (`look.rs`), dithers and draws with 4x MSAA, as Bevy's mesh pipeline names these.
+    /// Live Home's camera without the look, as Bevy's mesh pipeline names its parts:
+    /// single-sampled, with a depth prepass and no normal prepass, SMAA or TAA smoothing its
+    /// edges. Without the weather's HDR it tonemaps in the shader with TonyMcMapface
+    /// (`look.rs`) and dithers.
     pub(super) const PLAIN_VIEW: &[&str] = &[
         "TONEMAP_IN_SHADER",
         "TONEMAP_METHOD_TONY_MC_MAPFACE",
         "DEBAND_DITHER",
-        "MULTISAMPLED",
+        "DEPTH_PREPASS",
     ];
 
     /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
@@ -913,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_flow_shader_asset_is_watched() {
+    fn a_shader_file_is_known_by_its_exact_asset_path() {
         assert!(is_shader(Some(&AssetPath::from(SHADER_PATH)), SHADER_PATH));
         for other in [
             AssetPath::from("shaders/city_flowing.wesl"),
@@ -1115,6 +1145,65 @@ mod tests {
              speed factors"
         );
         assert!(!FlowExtension::enable_shadows());
+        assert!(
+            base.alpha_mode == AlphaMode::Opaque
+                && !base.double_sided
+                && !base.unlit
+                && base.normal_map_texture.is_none(),
+            "the prepass shader writes the normals of an opaque, single-sided, lit surface without \
+             a normal map"
+        );
+    }
+
+    #[test]
+    fn a_prepass_runs_the_flows_own_fragment_stage_after_bevys_vertex_stage() {
+        assert!(matches!(
+            FlowExtension::prepass_fragment_shader(),
+            ShaderRef::Handle(shader) if shader == PREPASS_SHADER
+        ));
+        assert!(matches!(
+            FlowExtension::prepass_vertex_shader(),
+            ShaderRef::Default
+        ));
+    }
+
+    #[test]
+    fn the_app_compiles_in_the_module_the_main_pass_imports() {
+        let mut shaders = Assets::<Shader>::default();
+
+        add_prepass_shader(&mut shaders);
+
+        let module = shaders.get(&PREPASS_SHADER).expect("registered");
+        let main_pass = Shader::from_wesl(shader_source(), SHADER_PATH);
+        assert!(
+            main_pass.imports.contains(&module.import_path),
+            "{:?} is not among {:?}",
+            module.import_path,
+            main_pass.imports
+        );
+    }
+
+    #[test]
+    fn a_flow_prepass_that_fails_alone_fails_the_flow() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>();
+        let main_pass: Handle<Shader> = app.world().resource::<AssetServer>().load(SHADER_PATH);
+        let queued = CachedPipelineState::Queued;
+        let failed =
+            CachedPipelineState::Err(ShaderCacheError::ProcessShaderError("prepass".into()));
+        let pipelines = [(main_pass, &queued), (PREPASS_SHADER, &failed)];
+
+        let watched = pipelines
+            .iter()
+            .enumerate()
+            .filter(|(_, (shader, _))| is_watched::<Flow>(shader))
+            .map(|(id, (_, state))| (id, *state));
+
+        assert_eq!(
+            UnresolvedPipelines::default().report(watched),
+            FlowShaderReport::Failed("prepass".into())
+        );
     }
 
     fn shader_source() -> String {
@@ -1140,10 +1229,13 @@ mod tests {
         );
     }
 
-    /// The flow shader as Bevy would build it. It proves that the shader builds against Bevy's own
-    /// modules, not that it looks right or that the GPU accepts it.
+    /// The flow's shaders as Bevy would build them. It proves that they build against Bevy's own
+    /// modules, not that they look right or that the GPU accepts them.
     mod shader_check {
-        use super::{super::SHADER_PATH, shader_build, shader_source};
+        use super::{
+            super::{PREPASS_IMPORT, PREPASS_SOURCE, SHADER_PATH},
+            shader_build, shader_source,
+        };
 
         /// The shader defs of Bevy's forward main pass for a flow sheet: positions, normals, UVs
         /// and COLOR_0 without tangents, a perspective camera and the material's clear coat.
@@ -1160,7 +1252,98 @@ mod tests {
         ];
 
         fn check(shader: &str, view: &[&str]) -> Result<String, String> {
-            shader_build::compile(SHADER_PATH, shader, &[SHEET_PASS, view], &[])
+            shader_build::compile(
+                SHADER_PATH,
+                shader,
+                &[SHEET_PASS, view],
+                &[(PREPASS_IMPORT, PREPASS_SOURCE)],
+            )
+        }
+
+        /// The shader defs of every prepass of a flow sheet.
+        const SHEET_PREPASS: &[&str] = &[
+            "PREPASS_PIPELINE",
+            "PREPASS_FRAGMENT",
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS",
+            "VERTEX_UVS_A",
+            "VERTEX_COLORS",
+            "VERTEX_OUTPUT_INSTANCE_INDEX",
+            "VIEW_PROJECTION_PERSPECTIVE",
+        ];
+        /// For the screen-space occlusion.
+        const NORMALS: &[&str] = &["NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"];
+        /// For the temporal antialiasing.
+        const MOTION: &[&str] = &[
+            "MOTION_VECTOR_PREPASS",
+            "MOTION_VECTOR_PREPASS_OR_DEFERRED_PREPASS",
+        ];
+        /// The depth a card without depth clip control has to write itself.
+        const EMULATED_DEPTH: &[&str] = &["UNCLIPPED_DEPTH_ORTHO_EMULATION"];
+
+        fn prepass(outputs: &[&[&str]]) -> String {
+            let flags = [&[SHEET_PREPASS], outputs].concat();
+            shader_build::compile(
+                "shaders/city_flow_prepass.wesl",
+                PREPASS_SOURCE,
+                &flags,
+                &[],
+            )
+            .unwrap_or_else(|error| panic!("{outputs:?}: {error}"))
+        }
+
+        fn writes_depth(wgsl: &str) -> bool {
+            let module = naga::front::wgsl::parse_str(wgsl).expect("checked WGSL");
+            let fragment = module
+                .entry_points
+                .iter()
+                .find(|entry| entry.stage == naga::ShaderStage::Fragment)
+                .expect("a fragment stage");
+            let result = fragment.function.result.as_ref().expect("an output");
+            let naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+                panic!("the outputs are not a struct");
+            };
+            let depth = naga::Binding::BuiltIn(naga::BuiltIn::FragDepth);
+            members
+                .iter()
+                .any(|member| member.binding.as_ref() == Some(&depth))
+        }
+
+        #[test]
+        fn each_prepass_writes_what_its_camera_asks_for() {
+            for (outputs, normals, motion) in [
+                (&[NORMALS][..], true, false),
+                (&[MOTION][..], false, true),
+                (&[NORMALS, MOTION][..], true, true),
+            ] {
+                let wgsl = prepass(outputs);
+                assert_eq!(wgsl.contains("sheet_normal"), normals, "{outputs:?}");
+                assert_eq!(
+                    wgsl.contains("calculate_motion_vector"),
+                    motion,
+                    "{outputs:?}"
+                );
+                assert!(!writes_depth(&wgsl), "{outputs:?}: the depth is the mesh's");
+            }
+        }
+
+        #[test]
+        fn a_prepass_that_emulates_unclipped_depth_writes_it() {
+            assert!(writes_depth(&prepass(&[NORMALS, EMULATED_DEPTH])));
+        }
+
+        #[test]
+        fn the_main_pass_tilts_the_surface_the_prepass_writes() {
+            let main_pass = check(&shader_source(), shader_build::CITY_LOOK)
+                .unwrap_or_else(|error| panic!("{error}"));
+            for wgsl in [main_pass, prepass(&[NORMALS])] {
+                assert!(wgsl.contains("sheet_normal"));
+            }
+            assert!(
+                !shader_source().contains("fn sheet_normal"),
+                "the main pass must not have a surface of its own"
+            );
         }
 
         /// The compiled shader lights the water with Bevy's PBR functions. Unused declarations
@@ -1180,9 +1363,18 @@ mod tests {
             );
         }
 
+        /// Live Home with the HDR the weather asks for: it tonemaps in a pass of its own.
+        const WEATHER_HDR_VIEW: &[&str] = &["DEPTH_PREPASS"];
+        /// The main pass under TAA, which has a motion vector prepass.
+        const MAIN_PASS_MOTION: &[&str] = &["MOTION_VECTOR_PREPASS"];
+
         #[test]
-        fn the_flow_shader_compiles_on_the_lighting_path_for_a_plain_camera() {
-            assert_on_the_lighting_path(shader_build::PLAIN_VIEW);
+        fn the_flow_shader_compiles_on_the_lighting_path_for_live_home() {
+            for picture in [shader_build::PLAIN_VIEW, WEATHER_HDR_VIEW] {
+                for antialiasing in [&[][..], MAIN_PASS_MOTION] {
+                    assert_on_the_lighting_path(&[picture, antialiasing].concat());
+                }
+            }
         }
 
         #[test]
@@ -1206,16 +1398,30 @@ mod tests {
     /// Only the source is read: what the light does with it is judged on the water walk's pictures.
     #[test]
     fn the_level_canal_is_lit_flat_and_the_falls_as_the_sheets_were_made() {
-        let source = shader_source()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        for line in [
-            "let surface_normal = sheet_normal(normalize(pbr_input.world_normal), at.y);",
-            "const LEVEL_WAVE_KEPT: f32 = 0.0;",
-            "if (arrival_s >= 0.0) { return mesh_normal; }",
+        let one_line = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let main_pass = one_line(&shader_source());
+        let surface = one_line(PREPASS_SOURCE);
+        for (source, line) in [
+            (&main_pass, "vec2<f32>(in.uv.x, arrival_seconds(in.uv))"),
+            (
+                &main_pass,
+                "sheet_normal(normalize(pbr_input.world_normal), at.y)",
+            ),
+            (
+                &surface,
+                "sheet_normal(normalize(in.world_normal), arrival_seconds(in.uv))",
+            ),
+            (&surface, "if (arrival_s >= 0.0) { return mesh_normal; }"),
+            (
+                &surface,
+                "let share = smoothstep(-LIP_BLEND_S, 0.0, arrival_s);",
+            ),
+            (
+                &surface,
+                "return normalize(mix(vec3<f32>(0.0, 1.0, 0.0), mesh_normal, share));",
+            ),
         ] {
-            assert!(source.contains(line), "the flow shader lost: {line}");
+            assert!(source.contains(line), "the flow shaders lost: {line}");
         }
     }
 

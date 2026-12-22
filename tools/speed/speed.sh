@@ -8,10 +8,21 @@ speed_fail() {
 }
 
 # With PWQ_GPU_TARGET=90 and PWQ_GPU_EXCLUSIVE=1 Dark Factory's walker starts a game only while no
-# other game of the queue runs, and lets none start beside it. It ignores the second without the first. Without it a figure would tell of the other games too.
+# other game of the queue runs, and lets none start beside it. It ignores PWQ_GPU_EXCLUSIVE without
+# PWQ_GPU_TARGET. Beside another game a figure would tell of that game too.
 speed_require_the_card() {
     [[ -n ${PWQ_TREE:-} && -n ${PWQ_OUT:-} && ${PWQ_GPU_TARGET:-} == 90 && ${PWQ_GPU_EXCLUSIVE:-} == 1 ]] ||
         speed_fail 'a measurement needs the graphics card to itself: run it with pwq speed'
+}
+
+# The settings lines of a timed run at 2560x1440 with vsync off, in the plain or the golden light.
+speed_timed_settings() {
+    printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off'
+    case $1 in
+        plain) printf 'game.gfx_home_look = off\n' ;;
+        golden) printf '%s\n' 'game.gfx_home_look = on' 'game.gfx_aa = taa' ;;
+        *) speed_fail "no light named $1" ;;
+    esac
 }
 
 # The card's clocks and the memory in use on it, by any program, twice a second until stopped:
