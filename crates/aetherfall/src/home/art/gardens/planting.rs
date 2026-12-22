@@ -141,6 +141,8 @@ pub(super) struct SpeciesMeshes {
     pub(super) material: Handle<GardenMaterial>,
     /// The share of light through the leaves the material is to have.
     leaf_light: f32,
+    /// The glow the file's surface gives the plant in full; black until adopted.
+    full_glow: LinearRgba,
     adopted: bool,
 }
 
@@ -148,6 +150,14 @@ impl SpeciesMeshes {
     /// Whether light passes through the leaves, which picks other render pipelines.
     pub(super) fn lets_light_through(&self) -> bool {
         self.leaf_light > 0.0
+    }
+
+    /// The `share` of the file's glow. Its alpha, which is no colour, stays the file's.
+    fn glow_at(&self, share: f32) -> LinearRgba {
+        LinearRgba {
+            alpha: self.full_glow.alpha,
+            ..self.full_glow * share
+        }
     }
 }
 
@@ -294,6 +304,7 @@ fn species_meshes(
         surface: server.load(file.with_label(surface_label())),
         material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
         leaf_light: 0.0,
+        full_glow: LinearRgba::BLACK,
         adopted: false,
     }
 }
@@ -326,7 +337,27 @@ pub(super) fn adopt_surfaces(
             material.base = surface.clone();
             material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
+            meshes.full_glow = surface.emissive;
             meshes.adopted = true;
+        }
+    }
+}
+
+/// Gives every garden material the `share` of its file's glow. A material is asked for mutably only
+/// when that changes it: a modified material marks its every plant.
+pub(super) fn light_the_glow(
+    species: &GardenSpecies,
+    share: f32,
+    materials: &mut Assets<GardenMaterial>,
+) {
+    for meshes in species.0.values() {
+        let glow = meshes.glow_at(share);
+        if materials
+            .get(&meshes.material)
+            .is_some_and(|material| material.base.emissive != glow)
+            && let Some(mut material) = materials.get_mut(&meshes.material)
+        {
+            material.base.emissive = glow;
         }
     }
 }

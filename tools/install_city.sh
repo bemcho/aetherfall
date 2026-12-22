@@ -1,0 +1,77 @@
+#!/bin/sh
+# Install the city files that come as a separate archive into the game's data folder, on macOS and
+# Linux. Windows has tools/install_city.ps1.
+#   sh tools/install_city.sh [ARCHIVE]
+# Without ARCHIVE it takes the one that this version of the game needs from ~/Downloads.
+set -eu
+
+fail() {
+    printf 'install-city: %s\n' "$*" >&2
+    exit 1
+}
+
+data_folder() {
+    case $(uname -s) in
+        Darwin) printf '%s\n' "$HOME/Library/Application Support/aetherfall" ;;
+        *)
+            # The game ignores a relative XDG_DATA_HOME, as the XDG specification says.
+            case ${XDG_DATA_HOME:-} in
+                /*) printf '%s\n' "$XDG_DATA_HOME/aetherfall" ;;
+                *) printf '%s\n' "$HOME/.local/share/aetherfall" ;;
+            esac ;;
+    esac
+}
+
+# The folder that this version of the game reads, such as release-2c4e6706-r8.
+release_of_the_game() {
+    sed -n 's|^ *folder_in_data: "\(release-[A-Za-z0-9._-]*\)/city",$|\1|p' "$root/crates/aetherfall/src/home/art/city.rs"
+}
+
+check_sums() {
+    for part in city gardens; do
+        [ -f "$1/$part/SHA256SUMS" ] || return 1
+        # Every Mac has shasum. The options are the ones that all versions of both programs know.
+        if command -v shasum > /dev/null; then
+            (cd "$1/$part" && shasum -a 256 -c SHA256SUMS > /dev/null) || return 1
+        else
+            (cd "$1/$part" && sha256sum -c SHA256SUMS > /dev/null) || return 1
+        fi
+    done
+}
+
+[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE]'
+root=$(cd "$(dirname "$0")/.." && pwd)
+release=$(release_of_the_game)
+[ -n "$release" ] || fail 'cannot read which city this version of the game needs'
+archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
+data=$(data_folder)
+target="$data/$release"
+
+if [ -e "$target" ]; then
+    check_sums "$target" || fail "$target is incomplete or changed. Move it away and run this again."
+    printf 'install-city: already installed and complete: %s\n' "$target"
+    exit 0
+fi
+
+command -v unzip > /dev/null || fail 'needs unzip. On Debian and Ubuntu: sudo apt install unzip'
+[ -f "$archive" ] || fail "no archive at $archive. Name it: sh tools/install_city.sh ARCHIVE"
+[ "$(unzip -Z1 "$archive" | sed 's|/.*||' | sort -u)" = "$release" ] ||
+    fail "$archive does not hold $release, the city that this version of the game needs"
+
+mkdir -p "$data"
+# Unpacked beside its final place, so that the last step is one rename.
+unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
+cleanup() {
+    chmod -R u+rwX "$unpacked"
+    rm -rf "$unpacked"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf 'install-city: unpacking %s\n' "$archive"
+unzip -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
+chmod -R u+rwX "$unpacked"
+printf 'install-city: checking every file\n'
+check_sums "$unpacked/$release" || fail 'the archive is damaged: download it again'
+mv "$unpacked/$release" "$target"
+printf 'install-city: installed in %s\n' "$target"

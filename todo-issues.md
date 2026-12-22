@@ -1455,3 +1455,29 @@ meets none of these cases.
 - **Where:** `tools/speed/test_clouds.py`.
 - **Found:** 22/12/2026, task `gardens-default`.
 - **Suggested fix:** The cause is not known. Repeat the test under load and read what it compares.
+
+## Small points of the 90 m workshop steam
+
+- **Low draws a smoother column:** its 24 steps (`LOW_STEPS` in `home/art/steam.rs`) fade much of
+  the puffs. Try 32 to 40.
+- **High seen from above is not timed:** it marches 48 steps again. Run `tools/speed/steam.sh` on the
+  steep and closest views when the owner asks for speed.
+- **The walk's motion check has little room:** the least change was calculated as 2.7 at 222 m and
+  3.4 at 338 m, against a bar of 1.5 in `tools/walk_home_steam.sh`. Check it on real pictures.
+- **Found:** 22/12/2026, task `steam-90`.
+
+## City lamps: the Covenant lamp does not follow its covenant, and other open points
+
+- **Covenant lamp:** `rc-50-west-stair-lantern` is the Covenant lamp (`data/home/city_names.ron`),
+  which by the design burns while a covenant runs, day and night. Before `city-lamps` it was lit
+  always; now it follows the hour like every lantern, so by day it is dark during a covenant too.
+  Fix: leave it out of the hour's rule and light it by the running covenant.
+- **Still lit by day:** the lanterns of `great-stair`, `side-stairs`, `arcades` and `upper-court`
+  share a material with windows of the same model. The new lantern models cure it. The house
+  lanterns and the roof crowns of `infill` share theirs too; the crowns stay lit as windows.
+- **Names:** the rule depends on six model file names. A new city release needs a noon picture of
+  the lanterns, or a release check of these names.
+- **Repeated code:** `home/art/glow/city_lamps.rs` and `hall_lights.rs` each keep the glow a model
+  came with. Share one store.
+- **Test gap:** no test for a model that leaves at night and returns.
+- **Found:** 22/12/2026, task `city-lamps`, reviews of 82cf6a7f.

@@ -4490,11 +4490,11 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
         let counts = [4_u32, 48, 0, 0].map(u32::to_le_bytes);
         assert_eq!(four_words(&bytes, counts_at), counts);
         let (_, thinning_at) = member(&module, steam, "thinning");
-        let from_above = [1.0_f32, 0.5, 0.3, 1.15].map(f32::to_le_bytes);
+        let from_above = [1.0_f32, 0.0, 0.3, 1.9].map(f32::to_le_bytes);
         assert_eq!(four_words(&bytes, thinning_at), from_above);
         let shipped: [([f32; 4], [f32; 4]); 2] = [
-            ([300.94, 40.477, 69.43, 1.462], [30.0, 0.0, 0.0, 0.0]),
-            ([306.18, 39.797, 75.16, 1.462], [28.0, 0.0, 0.0, 0.0]),
+            ([300.94, 40.477, 69.43, 1.462], [90.0, 0.0, 0.0, 0.0]),
+            ([306.18, 39.797, 75.16, 1.462], [84.0, 0.0, 0.0, 0.0]),
         ];
         for (index, (mouth, plume)) in shipped.into_iter().enumerate() {
             let at = vents_at + index * stride;
@@ -5241,22 +5241,21 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
     }
 
     #[test]
-    fn the_billows_come_through_git_lfs_byte_for_byte() {
+    fn the_billows_come_through_git_byte_for_byte() {
         let attributes = std::fs::read_to_string(asset("art/home/.gitattributes")).unwrap();
         assert!(
             attributes
                 .lines()
-                .any(|line| line.trim() == "*.rgba8 filter=lfs diff=lfs merge=lfs -text"),
+                .any(|line| line.trim() == "*.rgba8 binary"),
             "{attributes}"
         );
-        assert!(BILLOWS.ends_with(".rgba8"), "the LFS rule covers {BILLOWS}");
+        assert!(
+            BILLOWS.ends_with(".rgba8"),
+            "the binary rule covers {BILLOWS}"
+        );
 
         let bytes = std::fs::read(asset(BILLOWS)).unwrap();
-        assert_eq!(
-            bytes.len(),
-            BILLOWS_BYTES,
-            "an LFS pointer is not the noise"
-        );
+        assert_eq!(bytes.len(), BILLOWS_BYTES);
         assert_eq!(format!("{:x}", Sha256::digest(&bytes)), BILLOWS_SHA256);
 
         let sources = std::fs::read_to_string(asset("art/home/SOURCES.md")).unwrap();
