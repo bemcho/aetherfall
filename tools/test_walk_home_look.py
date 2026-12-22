@@ -20,11 +20,11 @@ VIEW_SHOTS = ("paving", "weigh-house", "roof", "garden", "canal-edge", "house-st
 HOUR_SHOTS = ("noon", "dusk", "night", "rock-city", "night-again")
 # Kept out of RUNS: the speed measurement launches those alone.
 SHADOWS_RUN = "shadows-off"
-SHADOW_SHOTS = ("opening-off", "opening-on", "close-on", "close-off", "close-on-night",
+SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-off", "close-on-night",
                 "close-off-night", "close-off-again-night", "opening-off-night",
                 "opening-on-night", "opening-off-again-night")
 # Where the walk clicks: Pause's Settings row, the Game tab, the Sun shadows row's arrow and Apply.
-SETTINGS_CLICKS = ("1280:800", "1430:138", "1508:447", "1280:532")
+PAUSE_SETTINGS, GAME_TAB, SUN_SHADOWS_NEXT, SETTINGS_APPLY = "1280:800", "1430:138", "1508:447", "1280:532"
 # The walk's shadows visit and its judge alone, without the four golden light visits.
 SHADOWS_ALONE = ('. "$1"; look_setup; prepare_visit home-look-shadows-off off; '
                  'play_visit "$shadows"; shadows_judge home-look')
@@ -68,6 +68,7 @@ class FakeGame:
         size = (1280, 720) if (fault, target) == ("size", name) else (2560, 1440)
         red, blue = self.colours(name, fault, target)
         picture = Image.new("RGB", size, (red, 10, blue))
+        self.shade(picture, name)
         if (fault, target) != ("blank", name):
             repeat = (fault, target) == ("repeat", name)
             mark = 101 if repeat else 100 + self.pictures
@@ -82,6 +83,9 @@ class FakeGame:
         blue = 20 if same or self.golden_light == "on" else 30
         red = 40 if name == "rock-city" and (fault, target) != ("noonlike", name) else 10
         return red, blue
+
+    def shade(self, picture, name):
+        """The golden light visits have no sun shadows to draw."""
 
     def open_the_bare_table(self):
         self.wait(f"Home view: live Home at tick 1800 hash {HASH}")
@@ -198,7 +202,15 @@ class FakeShadowsGame(FakeGame):
         red = 10 if self.view == "opening" else 60
         if (fault, target) == ("unlike", name):
             return red, 22
+        # The fill light of On lightens the whole picture.
         return red, 30 if draws_shadows else 20
+
+    def shade(self, picture, name):
+        """On darkens a twentieth of the picture, unless the game casts no shadow there."""
+        fault, _, target = self.mode.partition("-of-")
+        casts_shadows = self.sun_shadows == "On" and self.mode != "dead-row"
+        if casts_shadows and (fault, target) not in (("dead", name), ("unshaded", name)):
+            picture.paste((0, 0, 0), (0, picture.height - picture.height // 20, *picture.size))
 
     def store(self, choice):
         settings = self.out / "data/aetherfall/settings.txt"
@@ -209,10 +221,20 @@ class FakeShadowsGame(FakeGame):
         self.inputs("at:0:0 sleep:4")
         self.shot(name)
 
-    def switch_the_sun_shadows(self):
+    def click(self, place):
+        self.inputs(f"at:{place} drag:1:0:0:0.1 sleep:0.5")
+
+    def step_the_sun_shadows_row(self):
         self.inputs("key:Escape:0.1 sleep:0.5")
-        for place in SETTINGS_CLICKS:
-            self.inputs(f"at:{place} drag:1:0:0:0.1 sleep:0.5")
+        for place in (PAUSE_SETTINGS, GAME_TAB, SUN_SHADOWS_NEXT):
+            self.click(place)
+
+    def switch_the_sun_shadows(self):
+        self.step_the_sun_shadows_row()
+        self.apply_the_sun_shadows()
+
+    def apply_the_sun_shadows(self):
+        self.click(SETTINGS_APPLY)
         # The arrow steps the row's two choices round.
         self.sun_shadows = "On" if self.sun_shadows == "Off" else "Off"
         self.store(self.sun_shadows)
@@ -232,7 +254,9 @@ class FakeShadowsGame(FakeGame):
         _, night = self.ticks()
         self.open_the_bare_table()
         self.shoot("opening-off")
-        self.switch_the_sun_shadows()
+        self.step_the_sun_shadows_row()
+        self.shot("settings-row")
+        self.apply_the_sun_shadows()
         self.shoot("opening-on")
         self.fly_to_the_house_street()
         self.view = "close"
@@ -430,13 +454,16 @@ class HomeLookWalk(unittest.TestCase):
         for case, reason in (
                 ("shadows-off:walker", "Dark Factory walk failed"),
                 ("shadows-off:missing-of-close-on", "Missing picture"),
+                ("shadows-off:missing-of-settings-row", "Missing picture"),
                 ("shadows-off:missing-of-opening-off-again-night", "Missing picture"),
                 ("shadows-off:dead-of-close-on-night", "row changes nothing in close-on-night"),
+                ("shadows-off:unshaded-of-opening-on", "draws no shadow in opening-on"),
+                ("shadows-off:unshaded-of-close-on-night", "draws no shadow in close-on-night"),
                 ("shadows-off:unlike-of-close-off-again-night",
                  "Off after On is not like Off before in close-off-again-night"),
                 ("shadows-off:unlike-of-opening-off-again-night",
                  "Off after On is not like Off before in opening-off-again-night"),
-                ("shadows-off:stuck-camera", "F9 did not bring back the opening view"),
+                ("shadows-off:stuck-camera", "F9 left the camera at the House street"),
                 ("shadows-off:stored-on", "did not store Sun shadows off"),
                 ("shadows-off:extra-switch", "did not switch as asked"),
                 ("shadows-off:moved-clock", "clock did not stand still"),

@@ -12,8 +12,8 @@
 #
 # A fifth visit, golden light off, proves the Sun shadows row: it shoots the opening view and the
 # House street at noon and at night, switching the row by clicks in Settings between them. The walk
-# proves that the row changes each view, that Off after On is Off as before and that Off is stored.
-# How the shadows look is judged by eye.
+# proves that the row changes each view and darkens part of it, that Off after On is Off as before and
+# that Off is stored. It shows Settings before the first Apply. How the shadows look is judged by eye.
 #
 # The two drags to the Weigh House rest 0.2 s after the press and before the release: the game drops
 # the motion of the frame that presses or releases a button, and beside other games a frame is long.
@@ -105,22 +105,31 @@ click_at() {
 # the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 97 px down
 # (ui_theme/template_surfaces.rs): the tabs are centred at 138, the Game tab 150 px right of the
 # middle, and its rows stand 50 px apart from 197. Sun shadows is the sixth and last, so Apply
-# follows at 532.
+# follows at 532. effects-in-settings will move the row and Apply: change both places with it.
 pause_settings=1280:800
 game_tab=1430:138
 sun_shadows_next=1508:447
 settings_apply=1280:532
 
-# Steps the Sun shadows row once, applies and returns to the game. The row's two choices wrap, so
-# the same arrow switches both ways. $1 is the choice the game must then log, On or Off.
-switch_the_sun_shadows_to() {
+# Opens Pause's Settings and steps the Sun shadows row once. The row's two choices wrap, so the same
+# arrow switches both ways.
+step_the_sun_shadows_row() {
     steps+=' key:Escape:0.1 sleep:0.5'
     click_at "$pause_settings"
     click_at "$game_tab"
     click_at "$sun_shadows_next"
+}
+
+# Applies the stepped row and returns to the game. $1 is the choice the game must then log, On or Off.
+apply_the_sun_shadows() {
     click_at "$settings_apply"
     wait_for "Home sun shadows: $1"
     steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5'
+}
+
+switch_the_sun_shadows_to() {
+    step_the_sun_shadows_row
+    apply_the_sun_shadows "$1"
 }
 
 # A picture with the pointer in a corner, away from anything that could light or explain itself,
@@ -197,7 +206,10 @@ hours=$steps
 # The row is stored Off and each switch is waited for, so every picture's setting is known.
 open_the_bare_table
 shoot_with_the_pointer_away opening-off
-switch_the_sun_shadows_to On
+# A click on a wrong row logs nothing: this picture of Settings, before Apply, shows the row it hit.
+step_the_sun_shadows_row
+steps+=' shot:settings-row'
+apply_the_sun_shadows On
 shoot_with_the_pointer_away opening-on
 fly_to_the_house_street
 shoot_with_the_pointer_away close-on
@@ -225,7 +237,7 @@ shadows=$steps
 
 # A launch's folder with its settings and its own copy of the saved Month. SMAA with the golden
 # light on and off, stored here, so the default does not matter: under TAA no two stills of one
-# view are alike. Gardens Off: Ultra, the default, plants over the stone whose light is compared.
+# view are alike. Gardens Off, whatever the default: plants would cover the stone.
 # Sun shadows Off: the views and hours runs compare golden light with the flat light they were
 # written for, and the shadows run switches the row itself. tools/speed/look.sh launches through
 # here too, so its figures are against that flat light.
@@ -288,9 +300,18 @@ OFF_AND_ON = (("opening-off", "opening-on"), ("close-off", "close-on"),
               ("opening-off-night", "opening-on-night"), ("close-off-night", "close-on-night"))
 OFF_BEFORE_AND_AFTER = (("close-off-night", "close-off-again-night"),
                         ("opening-off-night", "opening-off-again-night"))
-# Mean channel difference, of 255, from which the Sun shadows row shows. A cautious guess, not yet
-# measured: at night the fill rises only from 80 to 128 cd/m2.
+# Mean channel difference, of 255, from which the Sun shadows row shows. It proves no shadow: the row
+# also raises the fill light in the shade, and more fill alone exceeds this.
 SHADOWS_SHOW = 1.0
+# More fill only lightens, so a shadow is what is darker with On: SHADOWED_PERCENT of the pixels, each
+# by DARKER_BY grey levels or more. Measured on 2560x1440 film pictures of reports/sun-shadows,
+# 22/12/2026:
+#   more fill alone, 8 pairs (night 80 to 128 cd/m2, noon 400 to 800): 0.00 % (mean 1.69 to 10.68)
+#   finished shadows, noon, dusk and night at 60, 170 and 970 m:       7.85 to 13.38 %
+#   lowest of any shadow pair (trials, a garden bed at noon, 40 m):    0.90 %
+# The House street at 40 m, which the walk shoots, is not measured.
+DARKER_BY = 4
+SHADOWED_PERCENT = 0.5
 # The most two stills may differ and be the same: one camera, a held clock and Reduce Motion, the
 # bar of walk_home_steam.sh. LIT_DIFFERENTLY would let half a shadow pass.
 SAME_PICTURE = 0.5
@@ -388,6 +409,12 @@ def check_the_setting_shows(run, on, off):
             sys.exit(f"The {run} picture {shot} looks the same with the setting on and off")
 
 
+def darker_percent(off, on):
+    """The share of the pixels, in percent, that On darkens by DARKER_BY grey levels or more."""
+    darkening = ImageChops.subtract(off.convert("L"), on.convert("L")).histogram()
+    return 100 * sum(darkening[DARKER_BY:]) / sum(darkening)
+
+
 def check_shadow_switches(out, text):
     switches = re.findall(r"Home sun shadows: (On|Off)$", text, re.M)
     if switches != SHADOW_SWITCHES:
@@ -406,15 +433,20 @@ def check_the_night_stood(out, text):
 
 def check_the_camera_returned(pictures):
     if difference_of(pictures["opening-off-night"], pictures["close-off-night"]) <= SAME_PICTURE:
-        sys.exit("F9 did not bring back the opening view: opening-off-night looks like close-off-night")
+        sys.exit("F9 left the camera at the House street: opening-off-night looks like close-off-night")
 
 
 def check_the_row_shows(pictures):
     for off, on in OFF_AND_ON:
         difference = difference_of(pictures[off], pictures[on])
-        print(f"home-look shadows: {on} against {off} differs by {difference:.2f}")
+        darker = darker_percent(pictures[off], pictures[on])
+        print(f"home-look shadows: {on} against {off} differs by {difference:.2f}, "
+              f"{darker:.2f} % of the pixels darker")
         if difference < SHADOWS_SHOW:
             sys.exit(f"The Sun shadows row changes nothing in {on}: {difference:.2f} < {SHADOWS_SHOW}")
+        if darker < SHADOWED_PERCENT:
+            sys.exit(f"The Sun shadows row draws no shadow in {on}: {darker:.2f} % of the pixels "
+                     f"darker < {SHADOWED_PERCENT} %")
 
 
 def check_off_is_off_again(pictures):
@@ -439,10 +471,12 @@ def judge_sun_shadows():
     pictures = check_pictures(out, tag, SHADOW_VIEWS)
     # The pictures of Off again repeat the first Off ones, pixel for pixel or nearly.
     pictures.update(check_pictures(out, tag, SHADOW_VIEWS_AGAIN))
+    check_pictures(out, tag, ("settings-row",))
     check_the_camera_returned(pictures)
     check_the_row_shows(pictures)
     check_off_is_off_again(pictures)
-    print(f"home-look: judge the shadows by eye in {out}; no picture may show a window or a tooltip.")
+    print(f"home-look: judge the shadows by eye in {out}. {tag}-settings-row must show the Sun shadows "
+          "row just stepped; no other picture may show a window or a tooltip.")
 
 
 playtest, name = Path(sys.argv[1]), sys.argv[2]
