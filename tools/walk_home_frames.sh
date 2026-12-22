@@ -49,4 +49,4 @@ fi
 for shot in opening close-up far-out; do
     [ -s "$out/$tag-$shot.png" ] || fail "missing $out/$tag-$shot.png"
 done
-python3 tools/check_home_frames.py "$out/frames.csv"
+python3 tools/speed/check_home_frames.py "$out/frames.csv"

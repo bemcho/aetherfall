@@ -156,7 +156,7 @@ visit() {
         -r 'Home shown after' -i "$inputs" \
         -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || fail 'Dark Factory walk failed'
     printf '%s: ' "$tag"
-    python3 -B "$(dirname "$0")/check_home_frames.py" "$out/frames.csv" || fail "no frame times in $out"
+    python3 -B "$(dirname "$0")/speed/check_home_frames.py" "$out/frames.csv" || fail "no frame times in $out"
 }
 
 for golden_light in on off; do

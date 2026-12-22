@@ -324,7 +324,7 @@ steam_judge() {
     for run in "$@"; do
         shots+=("$run=$(steam_shots "$run" | paste -sd, -)")
     done
-    python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" \
+    python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/speed/check_home_frames.py" \
         "$(steam_steps gpu-high)" "${shots[@]}" <<'PY'
 import csv
 import math
