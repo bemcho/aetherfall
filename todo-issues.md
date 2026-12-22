@@ -642,12 +642,12 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   boxes, where nothing has been read.
 - **Where:** `tools/walk_home_weather.sh`.
 - **Found:** 21/12/2026, task `fx06-home-weather`.
-- **`day-low` tolerance:** the game drops the drag motion that shares a frame with the button's
-  press or release. The walk turns in motions of 1 px, so each lost one is 0.46 degrees of yaw,
-  about 7 px at the picture's centre in the far sky. At that job's 21 ms frames two launches
-  end at most 2 motions apart (0.92 degrees, 14 px); longer frames lose more. This is
-  arithmetic, not measured on pictures. The walk's 0.5 bar cannot tell such a shift, or HDR,
-  from clouds: `day-high`'s first drawn frame in its log is what shows the march drew.
+- **`day-low` angle:** the game drops the drag motion that shares a frame with the button's press
+  or release, so every drag of the walk holds 0.2 s at both ends. Without the holds two kept
+  Clouds Off `day-low` pictures shared 0.19 of their city detail; no pair taken with them has been
+  read yet, and a frame longer than 0.2 s can still cost a motion (0.46 degrees). The walk's 0.5
+  bar cannot tell such a shift, or HDR, from clouds: `day-high`'s first drawn frame in its log is
+  what shows the march drew.
 - **Suggested fix:** Raise the bars from a run's printed differences.
 - **Owner:** Agent 2.
 
@@ -700,8 +700,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   the void it lies behind the opaque bank. The ring shows faintly in the top corners (review 2,
   N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the walkway,
   which is not the same as visibility.
-- **Judge the colours in daylight:** `opening`, `opening-later` and `still-*` are taken at night
-  light (the start card holds tick 1, daylight 164 per mille). Use the tour's `pan`, `orbit`,
+- **Judge the colours in daylight:** `opening`, `opening-later`, `held-a` and `held-b` are taken at
+  night light (the start card holds tick 1, daylight 164 per mille). Use the tour's `pan`, `orbit`,
   `orbit-back` and `low`, and rock's `original` and `low`. The warm tops show only on view rays
   less than about 20 degrees down, which is what the `low` pictures look along.
 - **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
@@ -709,8 +709,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** the `low` pictures of the walk (tour and rock) were added after that job and
-  have not been taken. A march that draws nothing in `rock` would still pass the walk (its
+- **The `low` pictures** of tour and rock are kept from jobs `1aee40b5` and `a2d2799c`, taken before
+  the tile filter. A march that draws nothing in `rock` would still pass the walk (its
   first-frame line is logged whatever is drawn, and the city alone passes the F4 and view
   limits), so open its pictures. The 0.5 bar between the day runs is still the stills' first
   guess (walk `d5c0d48` read 20.47 at the opening and 8.92 at the low view).
@@ -756,15 +756,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Suggested fix:** Open the first walk's `gpu-*` stills and read its `city detail shared` and
   `golden light changes` lines; move the box or a bar only on those.
 
-## `weather.rs` still states the clouds' budgets
-
-- **What and how it shows:** The module's doc says High has 1.5 ms and Low 0.8 ms at 1280x720 and
-  that the walk judges them. The owner dropped the judging (22/12/2026): the walk reports the cost
-  at 2560x1440.
-- **Where:** the `Cost` paragraph at the top of `crates/aetherfall/src/home/art/weather.rs`.
-- **Found:** 22/12/2026, task `fx06-clouds-smooth`, whose round held no Rust file.
-- **Suggested fix:** Say that the walk reports the cost, with the next change to the file.
-
 ## Home weather: what the smooth-clouds walk and study do not prove
 
 - **The woven-dots bar** (0.25) has read no smooth picture of the game, only the old clouds, Off
@@ -778,7 +769,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   get 43 % at High and 35 % at Low (2560x1440), 35 % and 23 % at 1280x720 (review 1's arithmetic).
   Look for stripes in the `day-low` pictures.
 - **The plume framing** of the walk's `plume` pictures is arithmetic; no picture was taken. In
-  `day-off` and `day-high` it follows a turn back from the low view, so it may be a few pixels off.
+  `day-off` and `day-high` it follows a turn back from the low view, which lands where the turn
+  began only if no frame outlasts a drag's 0.2 s hold.
 - **A toggle beside the steam blinks:** the march has other pipelines when clouds and steam show
   together, and they compile in the background. Until both are ready the pass draws nothing, so
   the vats show their card wisps for those frames, then the steam returns. In live Home a toggle

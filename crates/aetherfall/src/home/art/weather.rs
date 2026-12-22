@@ -14,10 +14,12 @@
 //!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
 //!   High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
 //!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
-//! - **Cost.** Budgets at 1280x720 over Off: High 1.5 ms, Low 0.8 ms of `gpu_ms`, not proven. The
-//!   walks that read them (High 1.20 to 1.48 ms, Low 0.15 ms) recorded no clock of the card, which
-//!   follows the load, and ran before the clouds' tile filter, which reads more texels in the
-//!   composite. `tools/walk_home_weather.sh` judges them at matching clocks only.
+//! - **Cost.** Not proven, and no walk judges it: `tools/walk_home_weather.sh` only reports the
+//!   `gpu_ms` over Off, at 2560x1440 (owner, 22/12/2026), and calls a line an estimate when it
+//!   cannot vouch for it, as when the card's clock, which follows the load, differs between the
+//!   runs. Earlier walks read High 1.20 to 1.48 ms and Low 0.15 ms over Off at 1280x720, but
+//!   recorded no clock and ran before the clouds' tile filter, which reads more texels in the
+//!   composite.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
@@ -248,7 +250,8 @@ impl CloudQuality {
 
 /// How much one weather frame marches: the target's divisor of the window on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
-/// several hundred steps a layer offline; these counts fit the budget walk's GPU budget.
+/// several hundred steps a layer offline; these counts are far fewer, and their cost in the game
+/// is not proven.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct MarchBudget {
     downscale: u32,
