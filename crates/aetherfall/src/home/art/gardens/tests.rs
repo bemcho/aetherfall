@@ -567,7 +567,7 @@ fn the_gardens_choice_persists_and_replants_at_the_new_quality() {
         file.lines().any(|line| line.trim() == "game.gardens = low"),
         "{file}"
     );
-    assert_eq!(row(&app), GardenQuality::Low);
+    assert_eq!(row(&app), GardenChoice::Low);
     let low = plants(&mut app);
     assert_eq!(
         low.len(),
@@ -593,7 +593,7 @@ fn an_unknown_gardens_value_is_warned_once_and_is_off() {
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(row(&app), GardenQuality::Off);
+    assert_eq!(row(&app), GardenChoice::Off);
     assert!(app.world().resource::<GardenState>().warned_unknown);
     assert!(matches!(
         app.world().resource::<GardenState>().release,
@@ -610,7 +610,7 @@ fn off_reads_loads_and_spawns_nothing() {
     for _ in 0..5 {
         app.update();
     }
-    assert_eq!(row(&app), GardenQuality::Off, "Off is the default");
+    assert_eq!(row(&app), GardenChoice::Off, "Off is the default");
     assert!(matches!(
         app.world().resource::<GardenState>().release,
         ReleaseCheck::NotAsked
@@ -890,6 +890,7 @@ fn the_gardens_hang_from_the_city_root_and_place_each_plant_in_deck_metres() {
         let elevation = match tier {
             Tier::Detail => 1.0,
             Tier::Distance => 1.02,
+            Tier::Close => panic!("{name}: the fixture release has no close mesh"),
         };
         let expected = Vec3::new(east, CITY_ALTITUDE_M + elevation, south);
         let found = transform.translation();
