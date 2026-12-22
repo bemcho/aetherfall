@@ -1,6 +1,7 @@
-//! The Table's daylight curve. In live Home play the Home clock drives the Home sun, the Home
-//! camera's sky and the Table glow with it; the Rock City preview, F3's too, keeps F4's fixed
-//! samples.
+//! The Table's daylight curve. In live Home play the Home clock drives the Home sun's strength,
+//! the Home camera's sky and [`TableLight`], which the Table glow follows; the Rock City preview,
+//! F3's too, keeps F4's fixed samples. With the look, the hour also colours the sun, the sky light
+//! and the haze, by the shares here (`art/look.rs`). It never turns the sun.
 //!
 //! Home spawns its own sun and camera and despawns them on exit, and the battle spawns its own,
 //! so leaving Home needs no restore and the global `ClearColor` is never written.
@@ -20,10 +21,13 @@ pub const DUSK_FADE_TICKS: HomeTick = 20;
 
 const DAY_PM: u32 = 1_000;
 pub(super) const DAWN_TICKS: HomeTick = TICKS_PER_DAY / 4;
+/// How long the sunset's gold takes to clear to noon's light after the dawn, and to come back
+/// before the dusk.
+const GOLDEN_HOUR_TICKS: HomeTick = 30;
 const NIGHT_SKY: Color = Color::srgb(0.025, 0.035, 0.065);
 
 /// The daylight as a share of full daylight, from `NIGHT_PM / DAY_PM` at night up to 1 by day:
-/// what scales the sun, the sky colour, the sky light and the haze.
+/// what scales the sun and the sky colour, and in Rock City the sky light and the haze.
 pub(super) fn daylight_share(daylight_pm: u32) -> f32 {
     daylight_pm.clamp(NIGHT_PM, DAY_PM) as f32 / DAY_PM as f32
 }
@@ -46,12 +50,33 @@ pub fn daylight_pm(tick_of_day: HomeTick) -> u32 {
     }
 }
 
+/// How far the light has gone from the night's to the sunset's gold (0 to 1) at a tick of the
+/// day: the way of the daylight, eased, so that the change neither starts nor stops with a jolt.
+pub(super) fn gold_share(tick_of_day: HomeTick) -> f32 {
+    eased(daylight_fraction(daylight_pm(tick_of_day)))
+}
+
+/// Smoothstep: 0 and 1 stay where they are, and the change is flat at both.
+fn eased(share: f32) -> f32 {
+    share * share * (3.0 - 2.0 * share)
+}
+
+/// How far the gold has cleared to noon's light (0 to 1) at a tick of the day. The morning mirrors
+/// the evening.
+pub(super) fn noon_share(tick_of_day: HomeTick) -> f32 {
+    let after_the_dawn = tick_of_day.saturating_sub(DAWN_TICKS);
+    let before_the_dusk = DUSK_TICK.saturating_sub(tick_of_day);
+    let from_the_low_sun = after_the_dawn.min(before_the_dusk).min(GOLDEN_HOUR_TICKS);
+    from_the_low_sun as f32 / GOLDEN_HOUR_TICKS as f32
+}
+
 pub(super) fn daylight_look(tick_of_day: HomeTick, illuminance: f32, sky: Color) -> (f32, Color) {
     let fraction = daylight_share(daylight_pm(tick_of_day));
     (illuminance * fraction, NIGHT_SKY.mix(&sky, fraction))
 }
 
-/// Live Home play: the clock owns the Home sun, the Home camera's sky and the Table glow.
+/// Live Home play: the clock owns the Home sun's strength, the Home camera's sky and the
+/// daylight.
 pub(crate) fn add_light(app: &mut App) {
     app.add_systems(
         Update,
@@ -102,6 +127,86 @@ fn dim_the_glow(game: Res<HomeGame>, mut table_light: ResMut<TableLight>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        home::{
+            live_home_app,
+            tests::{add_headless_visibility, stand_the_clock_at},
+        },
+        tests::Scratch,
+    };
+
+    const NIGHT_TICK: HomeTick = DUSK_TICK + DUSK_FADE_TICKS;
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= expected * 1e-5,
+            "{actual} is not {expected}"
+        );
+    }
+
+    /// The sun's place and strength.
+    fn the_sun(app: &mut App) -> (Transform, f32) {
+        let world = app.world_mut();
+        let (place, light) = world
+            .query_filtered::<(&Transform, &DirectionalLight), With<PreviewSun>>()
+            .single(world)
+            .unwrap();
+        (*place, light.illuminance)
+    }
+
+    #[test]
+    fn live_homes_sun_weakens_with_the_clock_and_never_turns() {
+        let scratch = Scratch::new("light-follows-the-clock");
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let noon = TICKS_PER_DAY / 2;
+        let dusk = DUSK_TICK + DUSK_FADE_TICKS / 2;
+        let night = DUSK_TICK + DUSK_FADE_TICKS;
+
+        stand_the_clock_at(&mut app, noon);
+        let (place, at_noon) = the_sun(&mut app);
+        assert_close(at_noon, 10_000.0);
+        for (tick, share) in [(dusk, 0.575), (night, 0.15)] {
+            stand_the_clock_at(&mut app, tick);
+            let (moved, strength) = the_sun(&mut app);
+            assert_eq!(moved, place);
+            assert_close(strength, 10_000.0 * share);
+        }
+    }
+
+    #[test]
+    fn the_gold_follows_the_daylight_and_clears_to_noon_between_the_golden_hours() {
+        assert_eq!(gold_share(NIGHT_TICK), 0.0);
+        assert_eq!(gold_share(DAWN_TICKS), 1.0);
+        assert_eq!(gold_share(DUSK_TICK), 1.0);
+        assert!((gold_share(DUSK_TICK + DUSK_FADE_TICKS / 2) - 0.5).abs() < 0.01);
+        assert_eq!(noon_share(DAWN_TICKS), 0.0);
+        assert_eq!(noon_share(DUSK_TICK), 0.0);
+        assert_eq!(noon_share(NIGHT_TICK), 0.0);
+        assert_eq!(noon_share(TICKS_PER_DAY / 2), 1.0);
+        for after_dawn in 0..=GOLDEN_HOUR_TICKS {
+            assert_eq!(
+                noon_share(DAWN_TICKS + after_dawn),
+                noon_share(DUSK_TICK - after_dawn),
+                "the morning mirrors the evening"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dusks_change_ends_as_gently_as_it_begins() {
+        let change_after = |tick| gold_share(tick) - gold_share(tick + 1);
+        let even_tick = 1.0 / DUSK_FADE_TICKS as f32;
+
+        assert!(change_after(DUSK_TICK) < even_tick / 5.0);
+        assert!(change_after(NIGHT_TICK - 1) < even_tick / 5.0);
+        for elapsed in 0..=DUSK_FADE_TICKS {
+            let both = gold_share(DUSK_TICK + elapsed) + gold_share(NIGHT_TICK - elapsed);
+            assert!(
+                (both - 1.0).abs() < 0.005,
+                "{elapsed} ticks from an end: {both}"
+            );
+        }
+    }
 
     #[test]
     fn the_daylight_rises_through_dawn_holds_and_falls_at_dusk() {

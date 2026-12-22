@@ -1,4 +1,5 @@
-//! Fixed lighting samples for the Rock City preview.
+//! The city's sun, for the views that carry the look, and F4's fixed lighting samples for the Rock
+//! City preview.
 
 use af_home::time::DUSK_TICK;
 use bevy::{
@@ -16,7 +17,10 @@ use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_
 
 use super::{
     HomeMode,
-    art::glow::{GlowInsert, TableLight, UpdateGlow},
+    art::{
+        glow::{GlowInsert, TableLight, UpdateGlow},
+        look::{Daylight, HomeLookSetting, ViewDaylight, view_carries_the_look},
+    },
     light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
 };
 
@@ -32,15 +36,6 @@ const MODIFIERS: [KeyCode; 8] = [
 ];
 const DAWN_ELEVATION: f32 = 12.0_f32.to_radians();
 const DAWN_TINT: Color = Color::srgb(1.0, 0.78, 0.55);
-/// The Rock City view's own Original sun, for the master painting's key light (`rock-city.png`): a
-/// low, warm, gold sun, where live Home's spawned sun is high (54 degrees) and white. 30 degrees
-/// keeps the roofs lit (a horizontal roof gets sin 30 = half the sun's light, against 0.81 before)
-/// while the walls that face the sun and the long shadows carry the lit and shaded split. The tint
-/// is a little paler than the dawn's, which stands lower (12 degrees) and stronger in colour.
-/// The bearing stays the one the Home sun spawns with. Live Home's clock owns its own light, so this
-/// is for the Rock City view only (`--rock-city` and F3).
-const ROCK_CITY_SUN_ELEVATION: f32 = 30.0_f32.to_radians();
-const ROCK_CITY_SUN_TINT: Color = Color::srgb(1.0, 0.82, 0.60);
 const NIGHT_TINT: Color = Color::srgb(0.55, 0.70, 1.0);
 // Keep the shaded faces readable with a modest lift over Bevy's 80 cd/m² default.
 const DAWN_SKY_FILL: AmbientLight = AmbientLight {
@@ -54,19 +49,23 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
     affects_lightmapped_meshes: true,
 };
 
-/// Which of Home's two views the sun is set for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Which setting the sun has: as Home spawns it, or the city's under the light of the hour, on the
+/// bearing Home spawns it with.
+#[derive(Clone, Copy, PartialEq)]
 enum SunView {
-    LiveHome,
-    RockCity,
+    Spawned,
+    City { elevation: f32, tint: Color },
 }
 
 impl SunView {
-    fn of(mode: HomeMode) -> Self {
-        if mode == HomeMode::Live {
-            Self::LiveHome
+    fn of(carries_the_look: bool, daylight: Daylight) -> Self {
+        if carries_the_look {
+            Self::City {
+                elevation: daylight.sun_elevation,
+                tint: daylight.sun_tint,
+            }
         } else {
-            Self::RockCity
+            Self::Spawned
         }
     }
 }
@@ -87,7 +86,7 @@ struct SunShadows {
     cascades: CascadeShadowConfig,
 }
 
-/// All of the sun's setting that differs between the two views.
+/// All of the sun's setting that differs between the views.
 struct SunState {
     look: SunLook,
     shadows: SunShadows,
@@ -121,11 +120,11 @@ impl SunState {
     }
 }
 
-/// The sun a view starts on, and the setting live Home spawned it with (captured once, so each
-/// F3 puts it back exactly).
+/// The setting the sun was last given, and the one Home spawned it with (captured once, so each way
+/// back puts it back exactly).
 struct FittedSun {
     view: SunView,
-    live: SunState,
+    spawned: SunState,
 }
 
 /// The Home camera owns the original look for this visit.
@@ -170,7 +169,7 @@ impl PreviewLight {
 #[derive(Component)]
 pub(super) struct PreviewSun;
 
-/// The Table glow's daylight input for each Home visit.
+/// The city's sun and the Table glow's daylight input for each Home visit.
 pub(super) fn add(app: &mut App) {
     app.add_systems(OnEnter(AppState::Home), |mut commands: Commands| {
         commands.insert_resource(TableLight {
@@ -410,19 +409,14 @@ fn city_cascades() -> CascadeShadowConfig {
     .build()
 }
 
-/// The Rock City sun: the live Home sun's bearing lowered to [`ROCK_CITY_SUN_ELEVATION`], in the
-/// gold tint, with shadow maps over the city.
-fn rock_city_sun(live: &SunState) -> SunState {
-    let toward_sun = -*live.look.transform.forward();
-    let heading = Vec3::new(toward_sun.x, 0.0, toward_sun.z).normalize_or(Vec3::X);
-    let (rise, run) = ROCK_CITY_SUN_ELEVATION.sin_cos();
+/// The city's sun: the spawned sun's bearing at `elevation`, in `tint`, with shadow maps over the
+/// city.
+fn city_sun(spawned: &SunState, elevation: f32, tint: Color) -> SunState {
+    let sun = spawned.look.transform;
     SunState {
         look: SunLook {
-            transform: live
-                .look
-                .transform
-                .looking_to(-(heading * run + Vec3::Y * rise), Vec3::Y),
-            color: ROCK_CITY_SUN_TINT,
+            transform: shining_from(sun, -*sun.forward(), elevation),
+            color: tint,
         },
         shadows: SunShadows {
             enabled: true,
@@ -431,10 +425,13 @@ fn rock_city_sun(live: &SunState) -> SunState {
     }
 }
 
-/// Sets the sun for the view Home shows, at the start and on each F3. F4's samples own the sun
-/// until the cycle is back on Original, or F3 resets it.
+/// Sets the sun for the view Home shows: at the start, on each F3, when the player's choice changes
+/// and as live Home's hour changes its tint. F4's samples own the sun until the cycle is back on
+/// Original, or F3 resets it.
 fn fit_the_sun_to_the_view(
+    view_daylight: ViewDaylight,
     mode: Res<HomeMode>,
+    setting: Res<HomeLookSetting>,
     mut cameras: Query<&mut PreviewLight>,
     mut suns: PreviewSuns,
 ) {
@@ -443,34 +440,43 @@ fn fit_the_sun_to_the_view(
     else {
         return;
     };
-    let view = SunView::of(*mode);
-    let fitted = look.fitted.take();
-    if !matches!(look.mode, Mode::Original) || fitted.as_ref().is_some_and(|f| f.view == view) {
-        look.fitted = fitted;
+    let view = SunView::of(view_carries_the_look(*mode, *setting), view_daylight.now());
+    let is_fitted = look
+        .fitted
+        .as_ref()
+        .is_some_and(|fitted| fitted.view == view);
+    if is_fitted || !matches!(look.mode, Mode::Original) {
         return;
     }
-    let live = fitted.map_or_else(|| SunState::of(&sun, &transform, &cascades), |f| f.live);
+    let spawned = look.fitted.take().map_or_else(
+        || SunState::of(&sun, &transform, &cascades),
+        |fitted| fitted.spawned,
+    );
     let parts = (&mut *sun, &mut *transform, &mut *cascades);
     match view {
-        SunView::LiveHome => live.put_on(parts),
-        SunView::RockCity => rock_city_sun(&live).put_on(parts),
+        SunView::Spawned => spawned.put_on(parts),
+        SunView::City { elevation, tint } => city_sun(&spawned, elevation, tint).put_on(parts),
     }
-    look.fitted = Some(FittedSun { view, live });
+    look.fitted = Some(FittedSun { view, spawned });
 }
 
 fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
-    let right = camera.right();
-    let horizontal_right = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
-    let (rise, run) = DAWN_ELEVATION.sin_cos();
-    let toward_sun = horizontal_right * run + Vec3::Y * rise;
+    shining_from(sun, *camera.right(), DAWN_ELEVATION)
+}
+
+/// `sun` turned to shine from `elevation` above the horizontal bearing of `toward`.
+fn shining_from(sun: Transform, toward: Vec3, elevation: f32) -> Transform {
+    let bearing = Vec3::new(toward.x, 0.0, toward.z).normalize_or(Vec3::X);
+    let (rise, run) = elevation.sin_cos();
     // The light's forward vector points from the source toward the Table.
-    sun.looking_to(-toward_sun, Vec3::Y)
+    sun.looking_to(-(bearing * run + Vec3::Y * rise), Vec3::Y)
 }
 
 #[cfg(test)]
 mod tests {
     use std::f32::consts::FRAC_PI_2;
 
+    use af_home::time::tick_of_day;
     use bevy::{
         camera::CameraProjection, ecs::system::RunSystemOnce, input::ButtonState,
         light::DirectionalLightShadowMap, render::MainWorld,
@@ -479,7 +485,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        home::driver::HomeLook,
+        home::{
+            art::look::{HOME_DAYLIGHT, ROCK_CITY_DAYLIGHT, home_daylight_at},
+            driver::{HomeGame, HomeLook, HomeSpeed},
+            live_home_app,
+        },
         tests::{Scratch, key, launch_app_with, tap},
     };
 
@@ -647,10 +657,10 @@ mod tests {
         let sun = preview_sun(app.world_mut());
         let (transform, color, _) = the_sun_setting(app.world(), sun);
 
-        assert_eq!(color, ROCK_CITY_SUN_TINT);
+        assert_eq!(color, ROCK_CITY_DAYLIGHT.sun_tint);
         let gold = color.to_linear();
         assert!(gold.red > gold.green && gold.green > gold.blue);
-        assert!((elevation(&transform) - ROCK_CITY_SUN_ELEVATION).abs() < 1e-4);
+        assert!((elevation(&transform) - ROCK_CITY_DAYLIGHT.sun_elevation).abs() < 1e-4);
         // The Home sun spawns at (-3, 5, 2): its light comes from -x and +z, three to two.
         let toward_sun = -*transform.forward();
         assert!((toward_sun.x / toward_sun.z + 1.5).abs() < 1e-3);
@@ -658,27 +668,78 @@ mod tests {
     }
 
     #[test]
-    fn live_home_keeps_its_sun_and_f3_gives_each_view_its_own() {
-        let scratch = Scratch::new("preview-sun-per-view");
-        let mut app = crate::home::live_home_app(&scratch, |_| {});
-        app.update();
+    fn live_home_stands_under_its_own_sun_and_shadows_from_the_first_frame() {
+        let scratch = Scratch::new("preview-live-home-sun");
+        let mut app = live_home_app(&scratch, |_| {});
         let sun = preview_sun(app.world_mut());
-        let live = the_sun_setting(app.world(), sun);
-        let spawned = DirectionalLight::default();
-        assert_eq!(live.1, spawned.color);
-        assert_eq!(live.2, spawned.shadow_maps_enabled);
-        assert!(elevation(&live.0) > ROCK_CITY_SUN_ELEVATION);
+        let camera = preview_camera(app.world_mut());
+        let (transform, color, _) = the_sun_setting(app.world(), sun);
+        let hour = tick_of_day(app.world().resource::<HomeGame>().sim.tick());
 
-        tap(&mut app, KeyCode::F3);
-        let rock_city = the_sun_setting(app.world(), sun);
-        assert_eq!(rock_city.1, ROCK_CITY_SUN_TINT);
-        assert!(rock_city.2);
-        assert!((elevation(&rock_city.0) - ROCK_CITY_SUN_ELEVATION).abs() < 1e-4);
+        assert_eq!(color, home_daylight_at(hour).sun_tint);
+        assert!((elevation(&transform) - HOME_DAYLIGHT.sun_elevation).abs() < 1e-4);
+        assert_cascades_eq(cascades(app.world(), sun), &city_cascades());
+        assert_the_shadows_reach_the_deck(&mut app, sun, camera);
+    }
 
-        // F3 back from Dawn gives the live sun back whole, shadows included.
+    #[test]
+    fn f9_and_back_brings_the_citys_sun_again() {
+        let scratch = Scratch::new("preview-sun-f9");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
+        let first = preview_sun(app.world_mut());
+        let setting = the_sun_setting(app.world(), first);
+
+        tap(&mut app, KeyCode::F9);
+        tap(&mut app, KeyCode::F9);
+
+        let second = preview_sun(app.world_mut());
+        assert_eq!(the_sun_setting(app.world(), second), setting);
+    }
+
+    /// All of the light F3 and F4 can touch: the sun, its shadows, the sky and the daylight.
+    fn the_whole_light(app: &mut App) -> ((Transform, Color, u32), bool, Color, u32) {
+        let sun = preview_sun(app.world_mut());
+        let camera = preview_camera(app.world_mut());
+        let world = app.world();
+        let ClearColorConfig::Custom(sky) = world.get::<Camera>(camera).unwrap().clear_color else {
+            panic!("expected a custom sky");
+        };
+        assert!(world.get::<AmbientLight>(camera).is_none());
+        (
+            lighting(world, sun),
+            shadow_maps_enabled(world, sun),
+            sky,
+            world.resource::<TableLight>().daylight_pm,
+        )
+    }
+
+    #[test]
+    fn f4_does_nothing_in_live_home() {
+        let scratch = Scratch::new("preview-live-home-f4");
+        let mut app = live_home_app(&scratch, |_| {});
+        let clocks_light = the_whole_light(&mut app);
+
         tap(&mut app, KeyCode::F4);
+
+        assert_eq!(the_whole_light(&mut app), clocks_light);
+    }
+
+    #[test]
+    fn f4s_night_then_f3_back_to_live_home_ends_on_the_clocks_light() {
+        let scratch = Scratch::new("preview-night-then-f3");
+        // A new Month opens in the night, so the clock's light differs from the city's Original.
+        let mut app = live_home_app(&scratch, |_| {});
+        let clocks_light = the_whole_light(&mut app);
+        let sun = preview_sun(app.world_mut());
+
         tap(&mut app, KeyCode::F3);
-        assert_eq!(the_sun_setting(app.world(), sun), live);
+        tap(&mut app, KeyCode::F4);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(app.world(), sun).1, NIGHT_TINT);
+        tap(&mut app, KeyCode::F3);
+
+        assert_eq!(the_whole_light(&mut app), clocks_light);
     }
 
     #[test]
@@ -894,7 +955,7 @@ mod tests {
                 light.shadow_depth_bias = 0.875;
                 light.shadow_normal_bias = 2.25;
             } else {
-                // The Rock City sun casts shadows; this case is a sun that does not.
+                // The city's sun casts shadows; this case is a sun that does not.
                 app.world_mut()
                     .entity_mut(sun)
                     .insert(CascadeShadowConfigBuilder::default().build());

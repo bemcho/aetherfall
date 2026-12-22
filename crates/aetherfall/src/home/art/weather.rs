@@ -2110,9 +2110,11 @@ mod tests {
         std::fs::read_to_string(asset(path)).expect("the shader file")
     }
 
-    /// A test's Settings file with the Clouds row set to `choice`, or without the row.
+    /// A test's Settings file with the Clouds row set to `choice`, or without the row, and live
+    /// Home's golden light off, so that its camera has no `Hdr` of its own.
     fn clouds_settings(scratch: &Scratch, choice: Option<&str>) {
-        let lines = choice.map_or_else(String::new, |choice| format!("game.clouds = {choice}\n"));
+        let clouds = choice.map_or_else(String::new, |choice| format!("game.clouds = {choice}\n"));
+        let lines = format!("game.gfx_home_look = off\n{clouds}");
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
 
@@ -2125,7 +2127,7 @@ mod tests {
         app
     }
 
-    /// Live Home (no look, so no `Hdr` of its own) with the Clouds row set.
+    /// Live Home (the look stored off, so no `Hdr` of its own) with the Clouds row set.
     fn live_app(scratch: &Scratch, choice: &str) -> App {
         clouds_settings(scratch, Some(choice));
         let mut app = live_home_app(scratch, |_| {});
@@ -3082,8 +3084,9 @@ mod tests {
 
     /// A test's Settings file with the given game rows.
     fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
-        let lines: String = rows
+        let lines: String = [("gfx_home_look", "off")]
             .iter()
+            .chain(rows)
             .map(|(key, value)| format!("game.{key} = {value}\n"))
             .collect();
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");

@@ -912,7 +912,7 @@ mod tests {
         app.insert_resource(HomeText::builtin().expect("the home text"));
         app.update();
         open_graphics_tab(&mut app);
-        assert!(shows(&mut app, "Antialiasing (Rock City view)"));
+        assert!(shows(&mut app, "Antialiasing"));
         assert!(shows(&mut app, "TAA"), "the default is shown");
 
         // Past Render scale, one step round to SMAA, down to Apply.

@@ -17,6 +17,7 @@ TOOLS = Path(__file__).resolve().parent
 STONE_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone.rs"
 BORDER_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/border.rs"
 SETTING_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/setting.rs"
+LOOK_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/look.rs"
 # What a settings file holds: the stored stone choice, and the large window.
 HOME_LOOK_OFF = "game.gfx_home_look = off"
 STORED_OFF = "game.gfx_city_stone = off"
@@ -402,6 +403,8 @@ class StoneWalk(unittest.TestCase):
         key = re.search(r'const CITY_STONE_SETTING: &str = "(\w+)";', setting)[1]
         self.assertEqual(STORED_OFF, f"game.{key} = off")
         self.assertIn(f"stored_off='{STORED_OFF}'", WALK.read_text())
+        look_key = re.search(r'const HOME_LOOK_SETTING: &str = "(\w+)";', LOOK_SOURCE.read_text())[1]
+        self.assertEqual(HOME_LOOK_OFF, f"game.{look_key} = off")
         self.assertIn('info!("City stone: stored choice {}", choice.setting())', setting)
 
     def test_the_marks_and_the_blend_line_are_the_games(self):

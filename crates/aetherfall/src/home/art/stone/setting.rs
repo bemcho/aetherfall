@@ -8,7 +8,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 use gt_surface::SurfaceDetail;
 
 use super::StoneStrength;
-use crate::home::text::HomeText;
+use crate::home::{art::look::register_home_look_row, text::HomeText};
 
 /// The choice's key: `game.gfx_city_stone` in the settings file.
 pub(super) const CITY_STONE_SETTING: &str = "gfx_city_stone";
@@ -108,11 +108,11 @@ pub(super) fn add(app: &mut App) {
     app.insert_resource(detail)
         .insert_resource(strength)
         .insert_resource(stored)
-        // Rows show in the order they are registered. The one before this, Antialiasing, is
-        // registered in `Startup`, so registering after that schedule puts this one under it.
+        // Rows show in the order they are registered: this one stands under "Golden light in Home".
         .add_systems(
             PostStartup,
             register_city_stone_row
+                .after(register_home_look_row)
                 .run_if(resource_exists::<GameRows>)
                 .run_if(resource_exists::<HomeText>),
         );
@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_under_antialiasing_with_strong_shown_and_apply_stores_off() {
+    fn the_row_is_under_golden_light_with_strong_shown_and_apply_stores_off() {
         let scratch = Scratch::new("city-stone-row");
         let mut app = launch(&scratch, &["--rock-city"]);
         app.update();
@@ -388,8 +388,9 @@ mod tests {
         assert!(shows(&mut app, "City stone"), "on the Graphics tab");
         assert!(shows(&mut app, "Strong"), "the default is shown");
 
-        // Past Render scale and Antialiasing, one step round to Off, down to Apply.
+        // Past Render scale, Antialiasing and Golden light, one step round to Off, down to Apply.
         for code in [
+            KeyCode::ArrowDown,
             KeyCode::ArrowDown,
             KeyCode::ArrowDown,
             KeyCode::ArrowDown,
@@ -403,6 +404,7 @@ mod tests {
         let saved = std::fs::read_to_string(scratch.0.join("settings.txt")).expect("saved");
         assert!(saved.contains(&stored_line("off")), "{saved}");
         assert!(!saved.contains("game.gfx_aa"), "{saved}");
+        assert!(!saved.contains("game.gfx_home_look"), "{saved}");
         assert_eq!(look_of(&app).0, SurfaceDetail::Classic);
     }
 }

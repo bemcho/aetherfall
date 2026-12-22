@@ -15,8 +15,9 @@
 #     comparison and is not judged. A lightly loaded card clocks down and then needs more ms for
 #     the same work, so the clock during the move stands beside it, with the card's peak memory.
 # Each live Home run works on its own copy of a save. The moves run there too, as the game refuses
-# --trace-frames with --rock-city. Live Home smooths edges with 4x MSAA and Rock City with TAA
-# unless SMAA is chosen, so the moves and picks compare the player's own view.
+# --trace-frames with --rock-city. Live Home, with its golden light on as by default, and Rock City
+# both smooth edges with TAA unless SMAA is chosen, so the moves and picks compare the player's own
+# view.
 # Look at the pictures and videos: edges must crawl less above 1x, colours must stay the same and
 # no UI may be scaled. Drags do not land alike in every run, so compare by eye: a pixel comparison
 # between runs is not possible. The walk does not prove a pick at 1.5x, nor that no single frame is
@@ -66,9 +67,10 @@ city_shown='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:300'
 # before Quit, two steps up from a fresh Pause menu, and Graphics is two tabs after Display.
 open_graphics_tab='at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3
 key:Return:0.2 sleep:0.5 key:Tab:0.2 sleep:0.3 key:Tab:0.2 sleep:0.5'
-# Down to Render scale, two steps to 2x, down past Antialiasing and City stone to Apply.
+# Down to Render scale, two steps to 2x, down past Antialiasing, Golden light and City stone to Apply.
 apply_2x='key:Down:0.2 sleep:0.3 key:Right:0.2 sleep:0.3 key:Right:0.2 sleep:0.3
-key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
+key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3
+key:Down:0.2 sleep:0.3 key:Return:0.2
 waitlog:Render\sscale:\s2x,\spicture\s2560x1440,\swindow\s1280x720$:30 sleep:1'
 close_settings='key:Escape:0.2 sleep:0.5 key:Escape:0.2 sleep:1'
 

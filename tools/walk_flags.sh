@@ -19,7 +19,8 @@ export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_inst
 # Keep pictures stable across frame rates, pointer positions and capture times.
 # Skip the splash hold and mute audio during unattended runs.
 walk_still_flags=(--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound)
-# Preserve the plain background in existing live Home reference pictures.
+# Keep the sky cards out of live Home pictures, for one plain background. A walk calibrated on live
+# Home's plain daylight also stores game.gfx_home_look = off.
 walk_live_home_flags=(--no-sky)
 
 walk_omit_flag() {
