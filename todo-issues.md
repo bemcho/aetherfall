@@ -872,8 +872,8 @@ meets none of these cases.
 - **What and how it shows:** The Home weather marches at a half or a quarter of the 3D picture,
   not of the window, so above 1x its march and composite cost about 2.25 times (1.5x) or 4 times
   (2x) as much. With High at 2x it marches one texel for each window pixel. Read from the code,
-  not measured. The workshop steam (`task/fx07-workshop-steam`) uses the same pass and is High
-  by default, and its 0.6 ms budget is set for 1x and not yet measured.
+  not measured. The workshop steam uses the same pass and is High by default, and its 0.6 ms
+  budget is set for 1x.
 - **Where:** `low_res_size` and the `downscale` budgets in
   `crates/aetherfall/src/home/art/weather.rs`.
 - **Found:** 22/12/2026, task `gfx-05-render-scale-r6`.

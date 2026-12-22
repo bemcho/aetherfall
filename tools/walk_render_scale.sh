@@ -133,7 +133,7 @@ from statistics import median
 
 from PIL import Image, ImageChops, ImageStat
 
-# The three drags, their pauses and the stills between them: the end of each move trace.
+# The end of each move trace: most of the three drags, with their pauses and stills, and the stop.
 MOVE_SECONDS = 15
 PICKED = "Home picked bench_hall_1"
 

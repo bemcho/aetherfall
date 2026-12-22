@@ -44,7 +44,9 @@ saved_at_start = settings.read_text().splitlines()
 # What crates/aetherfall/src/args.rs refuses beside --rock-city. The walker's -f is --trace-frames.
 NOT_WITH_ROCK_CITY = {"--trace-frames", "--mock-board", "--home", "--new-city", "--new",
                       "--continue", "--home-save", "--home-debug", "--home-record",
-                      "--home-replay", "--home-script"}
+                      "--home-replay", "--home-script", "--scenario", "--script", "--replay",
+                      "--record", "--data", "--seat", "--seed", "--speed", "--skip-menu",
+                      "--fade-rock"}
 asked = game + (["--trace-frames"] if "-f" in walker else [])
 refused = [flag for flag in asked if flag in NOT_WITH_ROCK_CITY]
 if "--rock-city" in asked and refused:
