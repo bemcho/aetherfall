@@ -911,18 +911,6 @@ meets none of these cases.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
 
-## `walk_render_scale.sh` no longer reaches Apply
-
-- **What and how it shows:** Settings, Graphics now has Antialiasing between Render scale and
-  Apply. The walk's `apply_2x` keys stop on Antialiasing, where Return does nothing, so the
-  `settings` run should time out waiting for the 2x line (read from the code, not run).
-  `tools/test_walk_render_scale.py` does not catch it.
-- **Where:** `apply_2x` in `tools/walk_render_scale.sh`, lines 69 to 71.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`; the walk was outside the task's files.
-- **Fix:** Line 71, `key:Down:0.2 sleep:0.3 key:Return:0.2`, becomes
-  `key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2`. Line 69's comment ends
-  "past Antialiasing to Apply". Do it before the next verify.
-
 ## Live Home has no TAA
 
 - **What and how it shows:** The Antialiasing row counts in the Rock City view only (F3 and
