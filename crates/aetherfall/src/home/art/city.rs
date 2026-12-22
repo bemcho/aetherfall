@@ -963,6 +963,8 @@ mod graphics_memory {
     /// moment.
     const READING_SETTLES_S: f32 = 1.5;
     const MIB: u64 = 1 << 20;
+    /// Ends a line that quitting writes before a reading taken after its moment is sure to be in.
+    const EARLY_READING: &str = " reading=may-be-before-the-moment";
 
     /// A moment whose graphics memory goes into the log.
     #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1012,13 +1014,25 @@ mod graphics_memory {
             first: Option<VramReading>,
             now_s: f32,
         ) -> Vec<String> {
+            self.take_lines(usage, first, now_s, now_s)
+        }
+
+        /// Writes at `now_s` the lines of the moments whose reading is fresh by `until_s`. One
+        /// whose reading is not yet fresh at `now_s` says so.
+        fn take_lines(
+            &mut self,
+            usage: Option<u64>,
+            first: Option<VramReading>,
+            now_s: f32,
+            until_s: f32,
+        ) -> Vec<String> {
             self.peak = self.peak.max(usage);
-            let fresh = |(from_s, _): &(f32, MemoryMoment)| *from_s <= now_s;
-            if !self.due.iter().any(fresh) {
+            let taken = |(from_s, _): &(f32, MemoryMoment)| *from_s <= until_s;
+            if !self.due.iter().any(taken) {
                 return Vec::new();
             }
             let Some(usage) = usage else {
-                self.due.retain(|due| !fresh(due));
+                self.due.retain(|due| !taken(due));
                 return self.tell_silence();
             };
             // The budget and the card's size come with the first reading `gt_stream` takes in,
@@ -1027,16 +1041,28 @@ mod graphics_memory {
                 return Vec::new();
             };
             let (now, later): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut self.due).into_iter().partition(fresh);
+                std::mem::take(&mut self.due).into_iter().partition(taken);
             self.due = later;
             now.into_iter()
-                .map(|(_, moment)| line(&moment.named(), "use_mib", usage, first))
+                .map(|(from_s, moment)| {
+                    let written = line(&moment.named(), "use_mib", usage, first);
+                    if from_s <= now_s {
+                        written
+                    } else {
+                        written + EARLY_READING
+                    }
+                })
                 .collect()
         }
 
         /// What is left to write when the game quits: the lines still waiting, then the peak.
-        fn closing_lines(&mut self, usage: Option<u64>, first: Option<VramReading>) -> Vec<String> {
-            let mut lines = self.due_lines(usage, first, f32::INFINITY);
+        fn closing_lines(
+            &mut self,
+            usage: Option<u64>,
+            first: Option<VramReading>,
+            now_s: f32,
+        ) -> Vec<String> {
+            let mut lines = self.take_lines(usage, first, now_s, f32::INFINITY);
             match (self.peak, first) {
                 (Some(peak), Some(first)) => lines.push(line("quit", "peak_mib", peak, first)),
                 (None, _) => lines.extend(self.tell_silence()),
@@ -1099,7 +1125,7 @@ mod graphics_memory {
         let usage = models.as_ref().and_then(|models| models.driver_usage());
         let first = models.as_ref().and_then(|models| models.first_reading());
         let lines = if exits.read().next().is_some() {
-            log.closing_lines(usage, first)
+            log.closing_lines(usage, first, now_s)
         } else {
             log.due_lines(usage, first, now_s)
         };
@@ -1179,7 +1205,8 @@ mod graphics_memory {
             assert_eq!(log.due_lines(None, None, 12.0), [SILENCE]);
             log.note(MemoryMoment::HomeShown, 20.0);
             assert!(log.due_lines(None, None, 22.0).is_empty());
-            assert!(log.closing_lines(None, None).is_empty());
+            assert!(log.closing_lines(None, None, 22.0).is_empty());
+            assert_eq!(noted_home().closing_lines(None, None, 10.2), [SILENCE]);
         }
 
         #[test]
@@ -1188,7 +1215,7 @@ mod graphics_memory {
             assert!(log.due_lines(Some(4 * GIB), first(), 1.0).is_empty());
             log.note(MemoryMoment::HomeShown, 2.0);
             assert_eq!(
-                log.closing_lines(Some(2 * GIB), first()),
+                log.closing_lines(Some(2 * GIB), first(), 3.5),
                 [
                     "Home: graphics memory moment=home-shown use_mib=2048 first_budget_mib=5120 \
                      card_mib=6144",
@@ -1196,6 +1223,18 @@ mod graphics_memory {
                      card_mib=6144",
                 ]
             );
+        }
+
+        #[test]
+        fn a_line_written_at_quit_says_when_its_reading_may_be_older_than_its_moment() {
+            for (quit_s, mark) in [(11.4, " reading=may-be-before-the-moment"), (11.5, "")] {
+                let lines = noted_home().closing_lines(Some(2 * GIB), first(), quit_s);
+                let home_shown = format!(
+                    "Home: graphics memory moment=home-shown use_mib=2048 first_budget_mib=5120 \
+                     card_mib=6144{mark}"
+                );
+                assert_eq!(lines.first(), Some(&home_shown), "quit at {quit_s} s");
+            }
         }
 
         /// The city's systems as the game wires them, over a made-up city that is not asked for
