@@ -103,9 +103,10 @@ const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// The stone whose colour map is embedded in its model, by the material's name in the release. The
 /// canal's maps repeat the shared families; the grain, the rock under the trees and the island's
 /// sunwarmed rift have no regular blocks. The compass floor is one stone under two names,
-/// `Limestone` in the detail tier and `Limestone.001` in the distance tier. Left out are the compass pavement, whose one map holds
-/// painted brass with the paving and brass stays as it is, and the release's other embedded maps:
-/// metal, plants, earth, silt, steam and one baked model of mixed materials.
+/// `Limestone` in the detail tier and `Limestone.001` in the distance tier. Left out are the compass
+/// pavement, whose one map holds painted brass with the paving and brass stays as it is, and the
+/// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
+/// materials.
 const EMBEDDED_STONE: [(&str, Laying); 11] = [
     ("Canal | Sunstone", blocks(6, 12)),
     ("Canal | Tide", blocks(6, 12)),

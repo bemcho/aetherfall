@@ -17,9 +17,11 @@
 #    (the shimmer control). This is half an orbit, over the east and north of the stop: to the south
 #    and west the camera would be lifted over the Weigh House terraces. The Table camera comes no
 #    closer than 40 m, so there is no nearer orbit.
-#  - default, 1920x1080, stores no stone value: before any key, the opening has the strong stone. That
-#    first picture differs from the stone off in at least 1% of its pixels and from strong switched on
-#    again in less. At 1280x720 two pictures of the opening differ by as much as the stone changes it.
+#  - default, 1920x1080, stores no stone value: before any stone key, the settled opening has the
+#    strong stone. That picture, opening-first, differs from the stone off in at least 1% of its
+#    pixels and from strong switched on again in less. At 1280x720 two pictures of the opening differ
+#    by as much as the stone changes it. opening-shown is taken as soon as the cover has gone, with
+#    the windows and names still up. No limit reads it: look whether the stone is already there.
 # A picture or a timing that misses its limit does not stop the walk: every picture is taken, the
 # orbit too, and the walk fails at the end with the list. At the opening the 1280x720 run only
 # records how many pixels changed, as the city fills too little of that picture for a limit.
@@ -27,7 +29,8 @@
 # the game's "City stone: ready" line before it takes a picture, times a window or orbits.
 # KP_1 steps off, medium, strong, off; KP_2 drops the fade (home/art/stone.rs). A picture cannot say
 # whether the blocks look like old stone, and the walk does not judge swimming or seams: look.
-# Live Home has no screen-space occlusion, so these pictures show no damp.
+# Every run stores game.gfx_home_look = off, a live Home without screen-space occlusion or TAA: these
+# pictures show no damp, and a standing camera gives the same picture twice.
 # The Weigh House's south front has no preset. The walk reaches it from street_ne by wheel, middle
 # drag and right drag, from the layout's numbers (centre 9,-108, size 209x227 m: the front is near
 # 9,5). Check that picture's framing.
@@ -207,7 +210,7 @@ view_steps() {
 # The opening as a launch that stores nothing shows it, then off, then strong again.
 default_steps() {
     start_steps 960:540
-    steps+=' sleep:3 shot:opening-first'
+    steps="shot:opening-shown $steps sleep:3 shot:opening-first"
     stone KP_1 off
     steps+=' sleep:3 shot:opening-off'
     stone KP_1 medium
@@ -248,7 +251,7 @@ new_run() {
 # reads its settings there.
 store_settings() {
     mkdir -p "$out/data/aetherfall"
-    printf '%s\n' "$@" > "$out/data/aetherfall/settings.txt"
+    printf '%s\n' 'game.gfx_home_look = off' "$@" > "$out/data/aetherfall/settings.txt"
 }
 # What the comparing runs start from: KP_1 steps on from the state the stone is in.
 stored_off='game.gfx_city_stone = off'

@@ -18,6 +18,7 @@ STONE_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone.rs"
 BORDER_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/border.rs"
 SETTING_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/setting.rs"
 # What a settings file holds: the stored stone choice, and the large window.
+HOME_LOOK_OFF = "game.gfx_home_look = off"
 STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
@@ -252,6 +253,8 @@ def fake(args):
     prelude = [event_wait(f"Home view: live Home at tick 1800 hash {DIGEST}"),
                event_wait("Home: new city ready"), centre, "sleep:1", "key:F1:0.2",
                event_wait("Home windows: Hidden"), "key:L:0.2", event_wait("City names: Hidden")]
+    if kind == "default":
+        prelude.insert(0, "shot:opening-shown")
     assert steps[:len(prelude)] == prelude, steps[:len(prelude)]
     lines += [f"Home view: live Home at tick 1800 hash {DIGEST}", "Home: new city ready",
               "Home windows: Hidden", "City names: Hidden"]
@@ -278,7 +281,7 @@ def stored_choice_line(out, kind, case):
     stored = (out / "data/aetherfall/settings.txt").read_text().splitlines()
     wanted = {"views": [STORED_OFF], "large": LARGE_WINDOW + [STORED_OFF], "orbit": [STORED_OFF],
               "default": LARGE_WINDOW}
-    assert stored == wanted[kind], (kind, stored)
+    assert stored == [HOME_LOOK_OFF] + wanted[kind], (kind, stored)
     choice = "off" if STORED_OFF in stored else "strong"
     if case == "stored-ignored" and kind == "views":
         choice = "strong"
