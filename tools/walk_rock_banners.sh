@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# Keep the scheduled name and retained artifact paths. Review the two distant
+# Run by hand: it is not in pwq.json.
+# Keep the retained artifact paths. Review the two distant
 # waterfalls at maximum Table zoom. Preserve PNG mtimes and capture-start.
 #   sh tools/walk_rock_banners.sh --review /absolute/walk-rock-banners.TAG
 # The 720p motion walk uses the same scene checks with private settings.

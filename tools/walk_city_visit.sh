@@ -15,7 +15,8 @@
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
 # and its three lights, 40 m and its Dawn, 2,400 m, the 2,400 m view again with F2 pressed (the six
-# district blocks and their labels off; F2 is pressed again before the next), one orbit and its Dawn.
+# district blocks and their labels, hidden from the start, on; F2 is pressed again before the next),
+# one orbit and its Dawn.
 # Look at them: the new city stands under the same sky, the old slab, boxes, labels and people are
 # gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the same city and layout, without --rock-city. F3 switches
@@ -30,7 +31,7 @@
 # Capture the refusal and require zero Month steps, writes and renames through F12.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
-# Run 1 also fails unless F2 took the district blocks away: the camera stands still between the
+# Run 1 also fails unless F2 brought the district blocks: the camera stands still between the
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
 # district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
 # and does not depend on the colour of the blocks, which the sunset fog changes.
@@ -38,9 +39,8 @@
 # A name is a chip: a rectangle of the Chip surface of the game's theme (a fill from 26303b at
 # the top to 1d252e at the bottom, the district blocks are grey, blue = red), so the walk counts the
 # chip-sized connected blobs of that fill in the whole picture (CHIP_* below) and wants the picture
-# with the names to hold exactly thirteen more of them than the picture with L pressed, and
-# exactly fifteen in all. Only The Roots and The Stillworks should remain at their district
-# anchors with L pressed. A pixel count passed batch 5 with
+# with the names to hold exactly thirteen of them and the picture with L pressed none: the
+# districts start hidden, and their labels with them. A pixel count passed batch 5 with
 # six names missing (seven chips clear 8,000 pixels). The blobs count chips, so one missing name
 # fails it whatever the others cover. It does not see which building a name stands over, nor a
 # name's words: look at the picture.
@@ -61,8 +61,7 @@
 # turns 0.004 rad a pixel (gt_camera), so 280 px passes either limit; three drags make sure of it.
 # They come last, so the earlier pictures keep their framing. tools/check_label_fan.py then reads
 # the game's own count: every name in the picture had a spot and no chip overlapped another or the HUD.
-# The two district chips in the opening stay within the fan's reach of their anchors, with the
-# names shown and with L pressed.
+# The game counts fifteen there: The Roots and The Stillworks keep their room in the fan while hidden.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -128,7 +127,7 @@ key:F4:0.2 sleep:1 shot:city-40m-dawn
 key:F4:0.2 sleep:1
 key:F4:0.2 sleep:1
 scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
-key:F2:0.2 sleep:1 shot:city-2400m-districts-off
+key:F2:0.2 sleep:1 shot:city-2400m-districts-on
 key:F2:0.2 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit
 key:F4:0.2 sleep:1 shot:city-orbit-dawn
@@ -186,7 +185,6 @@ visit() {
 check_evidence() {
     python3 -B - "$@" <<'PY'
 import hashlib
-import math
 import re
 import sys
 from pathlib import Path
@@ -195,8 +193,8 @@ from PIL import Image, ImageChops, ImageStat
 
 directory, tag, started, steps, name = sys.argv[1:]
 SIZE = (1280, 720)
-# F2's pair of pictures (city-2400m and city-2400m-districts-off) is one still view: what F2 took
-# away is the pixels whose largest channel difference exceeds DISTRICT_CHANNEL_CHANGE_MIN, and the
+# F2's pair of pictures (city-2400m and city-2400m-districts-on) is one still view: what F2 brought
+# is the pixels whose largest channel difference exceeds DISTRICT_CHANNEL_CHANGE_MIN, and the
 # rest of the picture must change little. Measured on the batch 5 pair (walk-city-visit.LFHqEW and
 # walk-city-visit.pNMEqT, 1280x720): 107,977 and 107,821 pixels changed by more than 12 (the blocks
 # 86,973 and the labels and sky edge behind them), the rest differed by a mean of 0.021, and outside
@@ -216,16 +214,8 @@ CHIP_BLUE = (44, 60)
 CHIP_BLUE_OVER_RED = (14, 24)
 CHIP_WIDTH_PX = (44, 130)
 CHIP_HEIGHT_PX = (20, 30)
-# At 970 m only two of the six district tops project into the 1280x720 opening.
-# Focus at (0, 200) on the 7.58 m stair, pitch 60 degrees, vertical FOV 45.
-# Each district's chip is fanned: it stands over its anchor when nothing is in the way, and keeps
-# its last spot while that stays free. In F3 The Roots keeps the spot live Home's Docket pushed
-# it to, about 100 px right. So each anchor needs one chip within the fan's reach of it
-# (TRAVEL_CAP_PX of label_fan.rs); a stray chip in a district's place stands further off.
-DISTRICT_ANCHORS = {"The Roots": (105, 651), "The Stillworks": (640, 619)}
-DISTRICT_REACH_PX = 160
+# The place names alone: the districts and their labels start hidden.
 PLACE_NAMES = 13
-RC_CHIPS_WITH_NAMES = PLACE_NAMES + len(DISTRICT_ANCHORS)
 # A view that moved: the mean absolute difference of two pictures, over all pixels and the three
 # channels (0..255). Measured on run 1's pictures at 1280x720 in walk-city-visit.NEuI4s and
 # walk-city-visit.pNMEqT: opening to 222 m 53.2 and 53.1, 2,400 m to orbit 36.2 and 36.3 (222 m to
@@ -361,14 +351,14 @@ def strongly_changed_pixels(before, after):
     return changed, ImageStat.Stat(largest, mask=unchanged).mean[0]
 
 
-def check_districts_went(directory, tag, frames):
+def check_districts_came(directory, tag, frames):
     changed, rest = strongly_changed_pixels(
-        frames["city-2400m"], frames["city-2400m-districts-off"]
+        frames["city-2400m"], frames["city-2400m-districts-on"]
     )
-    path = directory / f"{tag}-city-2400m-districts-off.png"
+    path = directory / f"{tag}-city-2400m-districts-on.png"
     if changed < DISTRICT_PIXELS_CHANGED_MIN:
         raise ValueError(
-            f"F2 did not take the district blocks away in {path}: {changed} pixels changed "
+            f"F2 did not show the district blocks in {path}: {changed} pixels changed "
             f"from the 2,400 m picture, expected at least {DISTRICT_PIXELS_CHANGED_MIN}"
         )
     if changed > DISTRICT_PIXELS_CHANGED_MAX or rest > DISTRICT_REST_CHANGE_MEAN_MAX:
@@ -424,20 +414,12 @@ def check_names_went(directory, tag, frames, opening):
     hidden = opening + "-names-off"
     shown = chip_blobs(frames[opening])
     left = chip_blobs(frames[hidden])
-    if len(shown) != RC_CHIPS_WITH_NAMES or len(shown) - len(left) != PLACE_NAMES:
+    if len(shown) != PLACE_NAMES or left:
         raise ValueError(
             f"Expected L to hide exactly {PLACE_NAMES} place names in {directory}: "
-            f"{len(shown)} chips in {opening} (expected {RC_CHIPS_WITH_NAMES}), "
-            f"{len(left)} in {hidden} (expected {len(DISTRICT_ANCHORS)})"
+            f"{len(shown)} chips in {opening} (expected {PLACE_NAMES}), "
+            f"{len(left)} in {hidden} (expected 0)"
         )
-    for shot, chips in ((opening, shown), (hidden, left)):
-        for district, (x, y) in DISTRICT_ANCHORS.items():
-            matches = sum(math.dist((cx, cy), (x, y)) <= DISTRICT_REACH_PX for cx, cy in chips)
-            if matches != 1:
-                raise ValueError(
-                    f"Expected one chip for {district} near {(x, y)} in "
-                    f"{directory / f'{tag}-{shot}.png'}, found {matches}"
-                )
 
 
 def mean_difference(before, after):
@@ -507,7 +489,7 @@ try:
         seen.setdefault(digest, path)
         frames[step[5:]] = frame
     if name == "city-visit":
-        check_districts_went(directory, tag, frames)
+        check_districts_came(directory, tag, frames)
         check_names_went(directory, tag, frames, "city-opening")
         check_every_light_changed(directory, tag, frames)
         check_every_light_returned(directory, tag, frames)
