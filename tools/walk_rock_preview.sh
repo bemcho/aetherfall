@@ -32,6 +32,11 @@ burst_shots='home-start home-start-later home-pause home-pause-later home-resume
 home-light-original home-light-night home-light-night-before-battle sky-off sky-on
 bench-open bench-progress home-closed home-return-1 home-return-2 bench-return vista-start'
 
+# The Home clock ticks a bench day every minute, and F5 steps one whole day, so it keeps that
+# rhythm. The Bench shots start just after a day of the clock's own, whose last line is Bench 2's,
+# and so have the minute to the next one to themselves.
+clock_day_wait='waitlog:(?:^|:\s)Home\s[0-9]+\x3a\sBenchDay\s\{\sbench\x3a\sBenchId\(1\),:90'
+
 # Keep the early startup frames at the old capture times. Allow two more
 # seconds of warmup, then take two separate samples before sending any keys.
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
@@ -46,6 +51,7 @@ key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30 sleep:1 shot:sky-off
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sopened$:30 sleep:1 shot:home-overview
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sclosed$:30
+'"$clock_day_wait"'
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-open
 key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 sleep:1 shot:bench-progress
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30 sleep:1 shot:home-closed
@@ -206,7 +212,10 @@ from pathlib import Path
 
 tools, output, *shots = sys.argv[1:]
 sys.path.insert(0, tools)
-from check_rock_preview import MAX_RESTORED, TABLE, changed_percent, check_walk, percent_text, settled_frame, table_coverage
+from check_rock_preview import (
+    MAX_RESTORED, TABLE, changed_percent, check_bench_clock, check_walk, percent_text, settled_frame,
+    table_coverage,
+)
 
 directory = Path(output)
 warmup_shots = shots[:-2]
@@ -218,6 +227,13 @@ LOWER_PLATFORM = (220, 630, 1020, 660)
 def load(shot):
     return settled_frame(directory, shot)
 
+
+# The log says why a bar moved, so judge it before the pixels.
+try:
+    for line in check_bench_clock((directory / "game.log").read_text(encoding="utf-8")):
+        print(f"Rock City Bench clock: {line}")
+except ValueError as error:
+    sys.exit(f"Rock City Bench clock: {error}")
 
 try:
     # Require deck coverage across at least half the Table crop. The sky,

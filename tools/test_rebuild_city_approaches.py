@@ -1,4 +1,6 @@
 """Synthetic approach checks without private inputs."""
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,6 +8,7 @@ import unittest
 import numpy as np
 
 import rebuild_city_approaches as app
+from test_rebuild_city_bank import release_folder
 
 
 def slab(y, name="island/Warm paving"):
@@ -65,3 +68,52 @@ class Approaches(unittest.TestCase):
                     app.stairs.publish(fd, files)
             with self.assertRaises(ValueError):
                 app.checked(path/"release.json", app.sha(b"old"))
+
+
+class StairsPairing(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name).resolve()
+        self.bank = self.root("bank", {"release.json": b"{}"})
+
+    def root(self, name, files):
+        return app.bank.release_root(release_folder(self.tmp, name, files))
+
+    def stairs_folder(self, name, bank_release, floor=b"floor"):
+        files = {k: b"{}" for k in app.stairs.FILES[:-1]}
+        files.update({"placement.json": b"placement", "floor.i16le": floor})
+        files["release.json"] = app.dump(dict(
+            placement=app.sha(b"placement"), floor=app.sha(b"floor"), bank_release=bank_release))
+        return self.root(name, files)
+
+    def test_the_matching_stairs_folder_is_accepted(self):
+        files = app.stairs_files(self.stairs_folder("stairs", self.bank.sums), self.bank)
+        self.assertEqual(sorted(files), sorted(app.stairs.FILES))
+
+    def test_stairs_made_from_another_bank_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "bank_release does not match"):
+            app.stairs_files(self.stairs_folder("stairs", "another bank"), self.bank)
+
+    def test_a_mixed_floor_and_a_tampered_file_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "placement and floor"):
+            app.stairs_files(self.stairs_folder("mixed", self.bank.sums, b"other"), self.bank)
+        folder = self.stairs_folder("tampered", self.bank.sums)
+        (folder.path/"sections.json").write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "stale hash .*sections.json"):
+            app.stairs_files(folder, self.bank)
+
+
+class CommandLine(unittest.TestCase):
+    def refused(self, *argv):
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit):
+            app.main(list(argv))
+        return errors.getvalue()
+
+    def test_earlier_stages_are_arguments(self):
+        self.assertIn("--stairs", self.refused("/crowns", "--bank", "/bank"))
+
+    def test_relative_paths_are_refused(self):
+        self.assertIn("absolute path required",
+                      self.refused("/crowns", "--bank", "/bank", "--stairs", "stairs"))

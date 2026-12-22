@@ -7,6 +7,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 
+import check_rock_preview
 from check_rock_preview import (
     MIN_BRASS_GAIN, PAUSE_RESUME_FACE, SIZE, SKY, brass_pixels, changed_percent, check_walk, percent_text,
 )
@@ -501,6 +502,162 @@ class RockPreviewPixelTests(unittest.TestCase):
         self.assertEqual("8.42%", percent_text(8.4213))
         self.assertEqual("0.01%", percent_text(0.01))
         self.assertEqual("0.004000%", percent_text(0.004))
+
+
+def bench_day(tick):
+    """The two lines of a bench day, in the order the game writes them."""
+    return (
+        f"Home {tick}: BenchDay {{ bench: BenchId(0), project: ProjectId(2) }}",
+        f"Home {tick}: BenchDay {{ bench: BenchId(1), project: ProjectId(1) }}",
+    )
+
+
+def walk_messages(*, clocks=bench_day(420), before_f5=(), f5=bench_day(660), during_return=(), after_close=()):
+    """The lines a walk logs around the Bench shots. F5's day follows its report."""
+    return (
+        *clocks, "Science Bench opened", *before_f5, "Science Bench advanced", *f5, "Science Bench closed",
+        "Game ready", "Game ready",
+        "Science Bench opened", *during_return, "Science Bench closed", *after_close,
+    )
+
+
+def info_log(messages):
+    return "".join(f"2026-12-22T00:00:00.000000Z  INFO aetherfall::home: {line}\n" for line in messages)
+
+
+# Excerpts of three walks of one build, which pressed F8 without waiting for the clock's day.
+# In job 328a4ab8 the next day fell after the last close.
+QUICK_RUN_LOG = """\
+2026-12-21T23:17:45.206819Z  INFO aetherfall::home::driver: Home 180: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:17:45.206821Z  INFO aetherfall::home::driver: Home 180: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:18:17.662836Z  INFO aetherfall::home::preview: Science Bench opened
+2026-12-21T23:18:20.215219Z  INFO aetherfall::home::preview: Science Bench advanced
+2026-12-21T23:18:20.215264Z  INFO aetherfall::home::driver: Home 420: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:18:20.215267Z  INFO aetherfall::home::driver: Home 420: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:18:22.784213Z  INFO aetherfall::home::preview: Science Bench closed
+2026-12-21T23:18:37.977780Z  INFO aetherfall::home::preview: Science Bench opened
+2026-12-21T23:18:40.552931Z  INFO aetherfall::home::preview: Science Bench closed
+2026-12-21T23:18:41.952094Z  INFO aetherfall::home::driver: Home 660: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:18:41.952096Z  INFO aetherfall::home::driver: Home 660: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+"""
+# Job cf440218: the clock's day fell while the returned Bench was on screen.
+DAY_DURING_RETURN_LOG = """\
+2026-12-21T23:18:57.717066Z  INFO aetherfall::home::driver: Home 180: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:18:57.717068Z  INFO aetherfall::home::driver: Home 180: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:19:30.498123Z  INFO aetherfall::home::preview: Science Bench opened
+2026-12-21T23:19:33.070944Z  INFO aetherfall::home::preview: Science Bench advanced
+2026-12-21T23:19:33.070984Z  INFO aetherfall::home::driver: Home 420: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:19:33.070986Z  INFO aetherfall::home::driver: Home 420: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:19:36.402016Z  INFO aetherfall::home::preview: Science Bench closed
+2026-12-21T23:19:53.904141Z  INFO aetherfall::home::preview: Science Bench opened
+2026-12-21T23:19:55.315846Z  INFO aetherfall::home::driver: Home 660: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:19:55.315848Z  INFO aetherfall::home::driver: Home 660: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:19:56.456106Z  INFO aetherfall::home::preview: Science Bench closed
+"""
+# Job ce04b966: the clock's day fell between opening the Bench and F5.
+DAY_BEFORE_F5_LOG = """\
+2026-12-21T23:20:21.749966Z  INFO aetherfall::home::driver: Home 180: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:20:21.749967Z  INFO aetherfall::home::driver: Home 180: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:21:13.009341Z  INFO aetherfall::home::preview: Science Bench opened
+2026-12-21T23:21:15.394383Z  INFO aetherfall::home::driver: Home 420: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:21:15.394397Z  INFO aetherfall::home::driver: Home 420: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:21:15.771958Z  INFO aetherfall::home::preview: Science Bench advanced
+2026-12-21T23:21:15.772224Z  INFO aetherfall::home::driver: Home 660: BenchDay { bench: BenchId(0), project: ProjectId(2) }
+2026-12-21T23:21:15.772228Z  INFO aetherfall::home::driver: Home 660: BenchDay { bench: BenchId(1), project: ProjectId(1) }
+2026-12-21T23:21:18.500506Z  INFO aetherfall::home::preview: Science Bench closed
+2026-12-21T23:21:34.975687Z  INFO aetherfall::home::preview: Science Bench opened
+2026-12-21T23:21:37.673285Z  INFO aetherfall::home::preview: Science Bench closed
+"""
+
+
+class RockPreviewBenchClockTests(unittest.TestCase):
+    def check(self, **walk):
+        return check_rock_preview.check_bench_clock(info_log(walk_messages(**walk)))
+
+    def assert_refused(self, expected, **walk):
+        with self.assertRaisesRegex(ValueError, expected):
+            self.check(**walk)
+
+    def test_accepts_f5s_day_one_day_after_the_clocks(self):
+        self.assertEqual(
+            ["F5 gave every Bench its own day at tick 660, one day after the clock's at tick 420"], self.check(),
+        )
+
+    def test_measures_from_the_last_day_before_the_bench_opens(self):
+        self.check(clocks=(*bench_day(180), *bench_day(420)))
+
+    def test_accepts_a_day_after_the_last_close(self):
+        self.check(after_close=bench_day(900))
+
+    def test_refuses_a_day_of_the_clock_between_opening_and_f5_as_too_slow(self):
+        self.assert_refused(
+            "too slow: the clock's own day fell among the Bench shots, between opening and F5, at tick 660$",
+            before_f5=bench_day(660), f5=bench_day(900),
+        )
+
+    def test_refuses_a_day_of_the_clock_after_f5s_as_too_slow(self):
+        # The Bench closes twice among the shots, so these run to the last close.
+        self.assert_refused(
+            "too slow: the clock's own day fell among the Bench shots, after F5's, at tick 900$",
+            during_return=bench_day(900),
+        )
+
+    def test_one_line_of_a_second_day_is_enough_to_be_too_slow(self):
+        self.assert_refused("too slow.*at tick 900$", during_return=bench_day(900)[:1])
+
+    def test_refuses_a_wrong_number_of_bench_days_from_f5(self):
+        first, second = bench_day(660)
+        cases = {
+            "no day": ((), "none"),
+            "Bench 2 without its day": ((first,), "Bench 1"),
+            "Bench 1 without its day": ((second,), "Bench 2"),
+            "Bench 1 twice": ((first, first, second), "Bench 1, Bench 1, Bench 2"),
+        }
+        for name, (f5, benches) in cases.items():
+            with self.subTest(name=name):
+                self.assert_refused(
+                    f"wrong number of bench days from F5: expected one for each of Bench 1, Bench 2; got {benches}$",
+                    f5=f5,
+                )
+
+    def test_refuses_f5s_day_at_a_wrong_tick(self):
+        for tick in (420, 900):
+            with self.subTest(tick=tick):
+                self.assert_refused(
+                    f"F5's bench day is at tick {tick}, expected tick 660, one day after the clock's at tick 420$",
+                    f5=bench_day(tick),
+                )
+
+    def test_refuses_a_bench_opened_before_any_natural_day(self):
+        self.assert_refused("no natural bench day before the Science Bench opened", clocks=())
+
+    def test_refuses_a_bench_that_f5_did_not_advance(self):
+        messages = [line for line in walk_messages() if line != "Science Bench advanced"]
+        with self.assertRaisesRegex(ValueError, "F5 did not advance the Science Bench"):
+            check_rock_preview.check_bench_clock(info_log(messages))
+
+    def test_refuses_a_log_whose_bench_did_not_open_and_close(self):
+        for absent in ("Science Bench opened", "Science Bench closed"):
+            messages = [line for line in walk_messages() if line != absent]
+            with self.subTest(absent=absent):
+                with self.assertRaisesRegex(ValueError, "the Science Bench did not both open and close"):
+                    check_rock_preview.check_bench_clock(info_log(messages))
+
+    def test_counts_only_info_lines(self):
+        log = info_log(walk_messages()).replace(" INFO aetherfall::home: Home 420", " WARN x: Home 420")
+        with self.assertRaisesRegex(ValueError, "no natural bench day"):
+            check_rock_preview.check_bench_clock(log)
+
+    def test_accepts_a_real_walk_that_finished_before_the_next_day(self):
+        self.assertIn("tick 420", check_rock_preview.check_bench_clock(QUICK_RUN_LOG)[0])
+
+    def test_refuses_the_real_walk_with_a_day_during_bench_return(self):
+        with self.assertRaisesRegex(ValueError, "too slow.*after F5's, at tick 660$"):
+            check_rock_preview.check_bench_clock(DAY_DURING_RETURN_LOG)
+
+    def test_refuses_the_real_walk_with_a_day_between_opening_and_f5(self):
+        with self.assertRaisesRegex(ValueError, "too slow.*between opening and F5, at tick 420$"):
+            check_rock_preview.check_bench_clock(DAY_BEFORE_F5_LOG)
 
 
 if __name__ == "__main__":

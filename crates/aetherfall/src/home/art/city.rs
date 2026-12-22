@@ -73,18 +73,18 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// RC-09 v2 R4c: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
-/// PNG, which this build reads without a JPEG decoder, one skin on the south stair's treads and
-/// risers, the R4b round (surfaces that touched, planted garden cells), the R4c round (RC-32
-/// gatehouse bays, dark holes, shrub colour) and its own placement, register and floor. 191
-/// parts, the measured west arcade and the flowing water. Its register names every part file,
-/// rc-04's PNG detail included, by the file's own measured size and digest.
+/// RC-09 v2 R5a, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
+/// south stair's treads and risers, the R4b round (surfaces that touched, planted garden cells),
+/// the R4c round (RC-32 gatehouse bays, dark holes, shrub colour), the R5a repairs of touching
+/// surfaces and its own placement, register and floor. Its maps and images are KTX2 with every
+/// mip level. 191 parts, the measured west arcade and the flowing water. Its register names every
+/// part file by the file's own measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r4c/city",
+    folder_in_data: "release-2c4e6706-r5a-ktx2/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0",
-        register_pin: "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
+        placement_pin: "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2",
+        register_pin: "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
