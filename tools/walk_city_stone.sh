@@ -24,6 +24,12 @@
 # The Weigh House's south front has no preset. The walk reaches it from street_ne by wheel, middle
 # drag and right drag, from the layout's numbers (centre 9,-108, size 209x227 m: the front is near
 # 9,5). Check that picture's framing.
+# A city that marks a border between rock and paving (R7) gets two more views in both picture runs,
+# border-near and border-far. Every run's last "City border: meshes with the border material=N"
+# must count exactly the marked primitives of the detail tier, which is the one the game loads, and
+# there may be no other "City border:" line. The pictures are only recorded: whether the seam looks
+# soft is for the eye. An unmarked city (R6) is walked as before and must log no "City border:" line
+# at all.
 set -eu
 . "$(dirname "$0")/walk_flags.sh"
 # Use the live camera path with motion enabled.
@@ -52,6 +58,43 @@ export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_inst
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
+# The primitives of the detail tier that wear a material marked for city_border.wesl to mix.
+marked_primitives() {
+    python3 -B - "$AETHERFALL_CITY_DIR" <<'PYTHON'
+import json
+from pathlib import Path
+import struct
+import sys
+
+# The marked materials of home/art/stone/border.rs, by module file and exact name.
+MARKS = [
+    ("island.glb", "Warm paving | bank"),
+    ("street-slopes-and-retaining-edges.glb", "Warm paving | bank"),
+    ("island.glb", "Sunwarmed rift | bank"),
+]
+
+
+def primitive_materials(path):
+    """The material name of each primitive of a glTF binary, from its JSON chunk alone."""
+    with path.open("rb") as model:
+        *_, length, _ = struct.unpack("<4sIII4s", model.read(20))
+        doc = json.loads(model.read(length))
+    materials = doc.get("materials", [])
+    return [materials[primitive["material"]].get("name")
+            for mesh in doc.get("meshes", [])
+            for primitive in mesh["primitives"] if "material" in primitive]
+
+
+city = Path(sys.argv[1])
+try:
+    print(sum((file, name) in MARKS
+              for file in {file for file, _ in MARKS}
+              for name in primitive_materials(city / "modules/detail" / file)))
+except (OSError, ValueError, LookupError, struct.error) as error:
+    sys.exit(f"Cannot read the city's models at {city}: {error}")
+PYTHON
+}
+marked=$(marked_primitives)
 umask 077
 cd "$tree"
 fixture="$tree/data/home/saves/board_day8.ron"
@@ -121,6 +164,14 @@ preset() {
 building() {
     preset "$1" "building id=$2 tier=detail yaw=$3 pitch=$4 x=$5 y=$6 distance=40"
 }
+# The border between rock and paving at the south loggia, the camera stop that shows the most of
+# it straight down: near (40 m), then out to about 175 m.
+border_views() {
+    building apostrophe garden-04-south-loggia 0 35 -90 314
+    capture border-near
+    steps+=" at:$centre scroll:-7"
+    capture border-far
+}
 # $1 = the middle of the window, $2 = the views to time (0 for none).
 view_steps() {
     local time_them=$2
@@ -144,6 +195,7 @@ view_steps() {
     preset KP_5 'canal yaw=0 pitch=30 x=185 y=165 distance=40'
     capture canal
     (( time_them == 0 )) || timing
+    (( marked == 0 )) || border_views
 }
 # A slow sweep from yaw 40 to 220 and back, on a right drag across the window: a pixel turns the
 # camera 0.004 radians. At a 25 degree tilt the layout's roofs leave it on its orbit from yaw 28 to
@@ -190,7 +242,7 @@ gpu_memory_sample() {
 # $1 = the kind of run: views, large or orbit.
 check_run() {
     python3 -B - "$1" "$out" "$save" "$digest" "${views[*]}" "${timed[*]}" "$missed_limits" \
-        "${expected[@]}" <<'PYTHON'
+        "$marked" "${expected[@]}" <<'PYTHON'
 import csv
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -221,16 +273,16 @@ WINDOWS = [
 # least 1% of a view changes, and more than with it medium; the 1280x720 opening is only recorded
 # for this. A near view gets both lighter and darker pixels, block by block. At the opening, the
 # whole city, the average brightness moves by at most MEAN_SHIFT levels. The canal's water flows
-# between the pictures, so the canal is only recorded.
+# between the pictures, and a border is judged by eye: these views are only recorded.
 # Off again, the first view is still its first picture: under 1% of it moves.
 LEVELS = 4
 MEAN_SHIFT = 3
-FLOWING_VIEW = "canal"
+RECORDED_VIEWS = {"canal", "border-near", "border-far"}
 OPENING_VIEW = "opening"
 
 kind, out, save, digest = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 views, timed = sys.argv[5].split(), sys.argv[6].split()
-missed_limits, events_wanted = Path(sys.argv[7]), sys.argv[8:]
+missed_limits, marked, events_wanted = Path(sys.argv[7]), int(sys.argv[8]), sys.argv[9:]
 size = (1920, 1080) if kind == "large" else (1280, 720)
 name = out.name.removeprefix("walk-")
 
@@ -266,6 +318,20 @@ if events != events_wanted:
     sys.exit(f"{log}: expected ordered live view and arrivals, saw {events}")
 if kind == "large" and f"window={size[0]}x{size[1]}" not in text:
     sys.exit(f"{log}: no {size[0]}x{size[1]} window")
+# A marked city counts the meshes with the border material and says nothing else of borders; any
+# other says nothing.
+borders = re.findall(r"(?:^|: )City border: (.*)$", text, re.M)
+counts = [line for line in borders
+          if marked and re.fullmatch(r"meshes with the border material=\d+", line)]
+other = [line for line in borders if line not in counts]
+if other:
+    sys.exit(f"{log}: unexpected City border: {other[0]}")
+if marked:
+    wanted = f"meshes with the border material={marked}"
+    seen = f"'{counts[-1]}'" if counts else "no count"
+    if not counts or counts[-1] != wanted:
+        sys.exit(f"{log}: expected '{wanted}', one for each marked primitive, saw {seen}")
+    print(f"City border: {wanted}")
 
 marks = [(m[1], int(m[2]))
          for m in re.finditer(r"(?:^|: )City stone: ([a-z ]+) at frame (\d+)$", text, re.M)]
@@ -406,7 +472,7 @@ def check_change(view, off, pictures):
     }
     darker, lighter = counts["strong"]
     missed = []
-    limited = view != FLOWING_VIEW and not (kind == "views" and view == OPENING_VIEW)
+    limited = view not in RECORDED_VIEWS and not (kind == "views" and view == OPENING_VIEW)
     if limited:
         if darker + lighter < total // 100:
             missed.append(f"{view}: the strong stone did not change the picture ({darker + lighter} pixels)")

@@ -8,6 +8,9 @@
 //    with that occlusion has any.
 //
 // With the detail off (`SURFACE_PROCEDURAL` unset) this is Bevy's own forward fragment.
+//
+// A marked mesh (`BORDER_BLEND`) has rock and paving mixed first (city_border.wesl), and then
+// each side weathered by its own blocks.
 
 import bevy_pbr::{
     decal::clustered::apply_decals,
@@ -28,36 +31,13 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @if(SURFACE_PROCEDURAL)
 import gt_surface::plugin::{filter::shows, noise::{fbm, pcg2d}};
 
-@if(SURFACE_PROCEDURAL && BINDLESS)
-import bevy_pbr::render::mesh_bindings::mesh;
+@if(SURFACE_PROCEDURAL || BORDER_BLEND)
+import aetherfall::city_border::{StoneUniform, stone_values};
 
-// The block grid of the map and the strengths: home/art/stone.rs holds their values. The tones
-// are shares of the stone's brightness (linear colour), the warmths shares moved from blue to red.
-struct StoneUniform {
-    // Blocks along and up one repeat of the colour map; no columns means no regular blocks.
-    columns: f32,
-    rows: f32,
-    block_tone: f32,
-    block_warmth: f32,
-    wide_tone: f32,
-    mottle_tone: f32,
-    dirt_tone: f32,
-    dirt_warmth: f32,
-}
-
-@if(SURFACE_PROCEDURAL && BINDLESS)
-struct StoneIndices {
-    material: u32,
-}
-
-@if(SURFACE_PROCEDURAL && BINDLESS)
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> stone_indices: array<StoneIndices>;
-
-@if(SURFACE_PROCEDURAL && BINDLESS)
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> stone_array: array<StoneUniform>;
-
-@if(SURFACE_PROCEDURAL && !BINDLESS)
-@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> stone_uniform: StoneUniform;
+@if(BORDER_BLEND)
+import aetherfall::city_border::{
+    PAVING_REPEAT_M, border_amount, border_rock, city_metres, face_normal, incoming_colour,
+};
 
 // Each noise has this many octaves: its own width and about half of it.
 const OCTAVES: i32 = 2;
@@ -86,15 +66,12 @@ const DIRT_FULL: f32 = 0.35;
 const SLICE_SHIFT: vec2<f32> = vec2<f32>(317.0, 191.0);
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
-@if(SURFACE_PROCEDURAL && BINDLESS)
-fn stone_values(in: VertexOutput) -> StoneUniform {
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
-    return stone_array[stone_indices[slot].material];
-}
-
-@if(SURFACE_PROCEDURAL && !BINDLESS)
-fn stone_values(in: VertexOutput) -> StoneUniform {
-    return stone_uniform;
+// The mesh's place in the frame's instances. Without it the bind group arrays are not used.
+fn instance_of(in: VertexOutput) -> u32 {
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    return in.instance_index;
+@else
+    return 0u;
 }
 
 // The colour map's coordinates, as Bevy samples it. They count on past one repeat.
@@ -177,30 +154,32 @@ fn warmed(colour: vec3<f32>, warmth: f32) -> vec3<f32> {
     return tinted * (dot(colour, LUMINANCE) / max(dot(tinted, LUMINANCE), 1.0e-5));
 }
 
-// Old limestone: lighter and darker, warmer and cooler around the map's own colour, and darker
-// where it is damp.
+// How much one side's stone differs from its map here, as tone and warmth: by its block, or
+// softly where the map has no regular ones.
 @if(SURFACE_PROCEDURAL)
-fn weathered(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
-    let stone = stone_values(in);
-    let p = in.world_position.xyz;
-    // Derivatives come first, before any branch.
-    let w = max(length(dpdx(p)), length(dpdy(p)));
-    let grid = map_uv(pbr_input, in) * vec2<f32>(stone.columns, stone.rows);
+fn variation(grid: vec2<f32>, columns: f32, p: vec3<f32>, w: f32, stone: StoneUniform) -> vec2<f32> {
     let footprint = fwidth(grid);
-
-    var tone = 0.0;
-    var warmth = 0.0;
-    if stone.columns > 0.0 {
+    if columns > 0.0 {
         // A block finer than the pixel fades to the average of all blocks, which is no change.
         let seen = shows(1.0, max(footprint.x, footprint.y));
         let block = block_values(grid, edge_soft(footprint)) * seen;
-        tone = block.x * stone.block_tone;
-        warmth = block.y * stone.block_warmth;
-    } else {
-        let mottle = world_noise(p, MOTTLE_M, MOTTLE_SLICE_M, w);
-        tone = mottle * stone.mottle_tone;
-        warmth = -mottle * stone.block_warmth * PATCH_WARMTH;
+        return vec2<f32>(block.x * stone.block_tone, block.y * stone.block_warmth);
     }
+    let mottle = world_noise(p, MOTTLE_M, MOTTLE_SLICE_M, w);
+    return vec2<f32>(mottle * stone.mottle_tone, -mottle * stone.block_warmth * PATCH_WARMTH);
+}
+
+// The stone's own variation with the wide patches and the damp over it.
+@if(SURFACE_PROCEDURAL)
+fn toned(
+    pbr_input: PbrInput,
+    own: vec2<f32>,
+    p: vec3<f32>,
+    w: f32,
+    stone: StoneUniform,
+) -> PbrInput {
+    var tone = own.x;
+    var warmth = own.y;
 
     let far = smoothstep(WIDE_NEAR_M, WIDE_FAR_M, length(view.world_position.xyz - p));
     let wide = world_noise(p, WIDE_M, WIDE_SLICE_M, w) * mix(1.0, WIDE_FAR_SHARE, far);
@@ -218,9 +197,85 @@ fn weathered(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
     out.material.base_color = vec4<f32>(warmed(colour.rgb, warmth) * max(1.0 + tone, 0.0), colour.a);
     return out;
 }
+
+// Old limestone: lighter and darker, warmer and cooler around the map's own colour, and darker
+// where it is damp.
+@if(SURFACE_PROCEDURAL)
+fn weathered(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
+    let stone = stone_values(instance_of(in));
+    let p = in.world_position.xyz;
+    // Derivatives come first, before any branch.
+    let w = max(length(dpdx(p)), length(dpdy(p)));
+    let grid = map_uv(pbr_input, in) * vec2<f32>(stone.columns, stone.rows);
+    return toned(pbr_input, variation(grid, stone.columns, p, w, stone), p, w, stone);
+}
 @else
 fn weathered(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
     return pbr_input;
+}
+
+// The same for a marked mesh: each side by its own laying, the other side's seen from above.
+@if(SURFACE_PROCEDURAL && BORDER_BLEND)
+fn weathered_border(
+    pbr_input: PbrInput,
+    in: VertexOutput,
+    stone: StoneUniform,
+    metres: vec3<f32>,
+    amount: f32,
+) -> PbrInput {
+    let p = in.world_position.xyz;
+    let w = max(length(dpdx(p)), length(dpdy(p)));
+    let grid = map_uv(pbr_input, in) * vec2<f32>(stone.columns, stone.rows);
+    let incoming_grid = metres.xz / PAVING_REPEAT_M
+        * vec2<f32>(stone.incoming_columns, stone.incoming_rows);
+    let own = variation(grid, stone.columns, p, w, stone);
+    let incoming = variation(incoming_grid, stone.incoming_columns, p, w, stone);
+    return toned(pbr_input, mix(own, incoming, amount), p, w, stone);
+}
+
+@if(!SURFACE_PROCEDURAL && BORDER_BLEND)
+fn weathered_border(
+    pbr_input: PbrInput,
+    in: VertexOutput,
+    stone: StoneUniform,
+    metres: vec3<f32>,
+    amount: f32,
+) -> PbrInput {
+    return pbr_input;
+}
+
+// The mesh's surface, weathered.
+@if(!BORDER_BLEND)
+fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
+    return weathered(pbr_input_from_standard_material(in, is_front), in);
+}
+
+// The mesh's own surface with the other side of the border mixed over it, then weathered.
+@if(BORDER_BLEND)
+fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
+    // The vertex colour tints the mesh's own surface only; its alpha is the mix, not an opacity.
+    var own = in;
+    own.color = vec4<f32>(in.color.rgb, 1.0);
+    var pbr_input = pbr_input_from_standard_material(own, is_front);
+
+    let instance = instance_of(in);
+    let stone = stone_values(instance);
+    let authored = normalize(in.world_normal);
+    let face = face_normal(authored, pbr_input.flags, pbr_input.material.flags, is_front);
+    let metres = city_metres(in.world_position, stone);
+    // Derivatives come first, before any branch.
+    let ddx = dpdx(metres);
+    let ddy = dpdy(metres);
+    let rock = border_rock(instance, stone, metres, ddx, ddy, authored);
+    let amount = border_amount(stone, rock, authored, in.color.a);
+    let incoming = incoming_colour(instance, stone, rock, metres, ddx, ddy);
+    let colour = pbr_input.material.base_color.rgb;
+    pbr_input.material.base_color = vec4<f32>(mix(colour, incoming, amount), 1.0);
+    // A camera with a normal prepass brings normals that are faded already.
+@if(!LOAD_PREPASS_NORMALS)
+    pbr_input.N = normalize(mix(face, pbr_input.N, 1.0 - amount));
+
+    return weathered_border(pbr_input, in, stone, metres, amount);
 }
 
 @fragment
@@ -231,10 +286,7 @@ fn fragment(
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(vertex_output.position, vertex_output.visibility_range_dither);
 
-    var pbr_input = weathered(
-        pbr_input_from_standard_material(vertex_output, is_front),
-        vertex_output,
-    );
+    var pbr_input = surface(vertex_output, is_front);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

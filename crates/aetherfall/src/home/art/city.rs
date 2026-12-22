@@ -115,7 +115,7 @@ pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for 
 const WAIT_LIMIT_S: f32 = 60.0;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
 /// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
-const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
+pub(super) const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
 /// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
 const MAP_ANISOTROPY: u16 = 16;
 
@@ -315,6 +315,18 @@ impl Progress {
     }
 }
 
+/// The pipelines of a shader given up after its retries: Bevy keeps them queued for good, so the
+/// city does not wait for them.
+#[derive(Resource, Clone, Copy, Default)]
+pub(super) struct StrandedPipelines(pub(super) usize);
+
+impl StrandedPipelines {
+    /// Those of the `waiting` pipelines that may still be built.
+    pub(super) fn still_compiling(self, waiting: usize) -> usize {
+        waiting.saturating_sub(self.0)
+    }
+}
+
 /// Set while someone still has something to put into Home's first picture. The city, drawn under
 /// the loading cover, waits for it, at most for its warm-up's time cap.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
@@ -354,6 +366,14 @@ impl NewCity {
         }
     }
 
+    /// A city that shows and holds `shared_maps`, for the border's tests.
+    pub(super) fn holding(shared_maps: Vec<Handle<Image>>) -> Self {
+        Self {
+            shared_maps,
+            ..Self::showing()
+        }
+    }
+
     /// A city of another release than the installed one, for the flowing water's tests.
     fn with_release(self, art: &'static ArtPins<'static>) -> Self {
         Self { art, ..self }
@@ -375,6 +395,14 @@ impl NewCity {
             shader_retry_s: 0.0,
             held_this_visit: false,
         }
+    }
+
+    /// The shared map at `path`, if the release lists it: those are checked and loaded.
+    pub(super) fn shared_map(&self, path: &AssetPath) -> Option<Handle<Image>> {
+        self.shared_maps
+            .iter()
+            .find(|map| map.path() == Some(path))
+            .cloned()
     }
 
     /// The box of the module `id`, as the checked placement gives it.
@@ -1260,6 +1288,7 @@ fn stream_city(
     let FrameReadings {
         models,
         backlog,
+        stranded,
         time,
         flow: water,
         hold,
@@ -1304,12 +1333,14 @@ fn stream_city(
     }
     let settled = models.settled() && (missing > 0 || instances.complete(city.parts.len()));
     let flow = city.flow_progress(&water);
+    let waiting = backlog.pending();
     city.advance(
         &Progress {
             missing,
             first_missing,
             settled,
-            pipelines_waiting: backlog.pending(),
+            pipelines_waiting: stranded
+                .map_or(waiting, |stranded| stranded.still_compiling(waiting)),
             flow,
             held: hold.0 && !covers.is_empty(),
             delta_s: time.delta_secs(),
@@ -1323,6 +1354,7 @@ fn stream_city(
 struct FrameReadings<'w, 's> {
     models: Res<'w, StreamedModels>,
     backlog: Res<'w, PipelineBacklog>,
+    stranded: Option<Res<'w, StrandedPipelines>>,
     time: Res<'w, Time<Real>>,
     flow: FlowReadings<'w, 's>,
     hold: Res<'w, FirstPictureHold>,
