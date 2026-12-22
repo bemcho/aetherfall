@@ -608,7 +608,7 @@ impl Film {
             let waiting_for = loaded.err().unwrap_or("a few quiet frames".into());
             return Err(CaptureError::LoadTimeout { waiting_for });
         }
-        let ready_updates = loaded.map_or(0, |_| ready_updates + 1);
+        let ready_updates = loaded.as_ref().map_or(0, |_| ready_updates + 1);
         let camera = loaded.ok().filter(|_| ready_updates >= READY_UPDATES);
         let Some((camera, scene_height_m)) = camera.zip(self.scene_height_m) else {
             self.phase = Phase::Loading { ready_updates };
@@ -997,7 +997,7 @@ pub(crate) mod tests {
             app.world_mut().run_system_once(loaded).unwrap()
         };
 
-        assert_eq!(waits_for(&mut app, true), Some("the gardens"));
+        assert_eq!(waits_for(&mut app, true), Some("the gardens".into()));
         assert_eq!(waits_for(&mut app, false), None);
 
         app.world_mut().insert_resource(State::new(AppState::Match));
