@@ -20,7 +20,7 @@ GPU_RUNS = ["gpu-high", "gpu-off"]
 RUNS = LOOK_RUNS + GPU_RUNS
 LIVE_RUNS = ["high", "off", "still", "gpu-high", "gpu-off"]
 STEAM = {"high": "high", "off": "off", "still": "high", "rock": "high", "gpu-high": "high", "gpu-off": "off"}
-PAIR_SHOTS = ["at222-a", "at222-b", "close-a", "close-b"]
+PAIR_SHOTS = ["whole-a", "whole-b", "at222-a", "at222-b", "close-a", "close-b"]
 # The walker's own step parser: it reads the shot names and the log waits before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
 WALKER_STEPS = FACTORY / "integrations/roadside/walk/steps.py"
@@ -38,15 +38,19 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
 # then writes the game log, one picture per shot and a frame trace when asked. A picture is grey,
-# lighter or darker under each light of F4; steam High paints the plume regions and, unless Reduce
-# Motion holds it, paints them differently in every second picture. A frame trace holds slow frames
-# first and the steady ones in its last 12 s. FAKE_* variables break one part.
+# lighter or darker under each light of F4. With Steam Off the vent cards are a bright block below
+# every judged box; steam High takes them away and paints a column over the boxes. Unless Reduce
+# Motion holds them, both are drawn differently in every second picture. A frame trace holds slow
+# frames first and the steady ones in its last 12 s. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
     import json, os, sys
     from pathlib import Path
     from PIL import Image
+
+    CARDS = (560, 200, 790, 460)
+    STEAM = (540, 0, 960, 190)
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -80,17 +84,20 @@ FAKE_WALKER = textwrap.dedent(
         if not step.startswith("shot:"):
             continue
         shot = step[5:]
+        second = shot.endswith("-b")
         light = {"dawn": 40, "night": 80}.get(shot, 0)
         if os.environ.get("FAKE_F4_DEAD"):
             light = 0
-        image = Image.new("RGB", (1280, 720), (60 + light,) * 3)
-        if high and not os.environ.get("FAKE_STEAM_INVISIBLE"):
-            level = 150
-            if shot.endswith("-b"):
-                moves = os.environ.get("FAKE_HELD_STEAM_MOVES") if held else not os.environ.get("FAKE_STEAM_STILL")
-                level += 20 if moves else 0
-            box = (0, 0, 1280, 720) if os.environ.get("FAKE_WHOLE_PICTURE_CHANGES") else (540, 60, 860, 340)
-            image.paste((level + light,) * 3, box)
+        if second and not held and os.environ.get("FAKE_ALL_ELSE_MOVES"):
+            light += 20
+        shift = int(os.environ.get("FAKE_HDR_SHIFT", "0")) if high else 0
+        image = Image.new("RGB", (1280, 720), (60 + light + shift,) * 3)
+        if not high:
+            image.paste((150 + light + (20 if second and not held else 0),) * 3, CARDS)
+        elif not os.environ.get("FAKE_HIGH_ONLY_REMOVES_THE_CARDS"):
+            moves = os.environ.get("FAKE_HELD_STEAM_MOVES") if held else not os.environ.get("FAKE_STEAM_STILL")
+            level = int(os.environ.get("FAKE_STEAM_LEVEL", "150")) + (20 if second and moves else 0)
+            image.paste((level + light,) * 3, STEAM)
         image.save(out / f"{tag}-{shot}.png")
     if "-f" in options:
         steady = float(os.environ.get("FAKE_HIGH_GPU_MS", "2.4")) if high else 2.0
@@ -144,7 +151,18 @@ OPENING = {"distance": 970.0, "pitch": 60.0, "east": 0.0, "south": 200.0}
 PAN_PER_PIXEL = 0.001
 NOTCH = 0.9**2
 TURN_RAD_PER_PIXEL = 0.004
-FOCUS_UP_M = 5.0
+# The opening focus over the city root, as the installed city puts it.
+FOCUS_UP_M = 19.95
+# The bank's wind (east, south) the shader leans the plumes on.
+BANK_WIND = (1.17, -0.43)
+# Each old vent card's reach over its whole loop, from the installed plume modules: east, up and
+# south of the city root, each as low and high.
+CARD_BOUNDS = {
+    "south 1": ((299.47, 335.4), (39.37, 81.34), (51.18, 85.18)),
+    "south 2": ((314.16, 340.31), (39.49, 69.56), (53.19, 76.14)),
+    "north 1": ((297.43, 334.29), (42.36, 84.14), (-58.89, -25.57)),
+    "north 2": ((312.23, 339.14), (41.91, 72.17), (-57.36, -34.83)),
+}
 # The plume's shape and lean, from the shader.
 SHADER = (REPO / "assets/shaders/home_weather.wesl").read_text()
 
@@ -206,9 +224,33 @@ def project(pose, east, up, south):
     return 640 + right * focal / depth, 360 - above * focal / depth
 
 
-def judged_regions():
+def judged_boxes():
     found = re.search(r"^PLUME_REGION = (\{.*\})$", WALK.read_text(), re.MULTILINE)
     return ast.literal_eval(found[1])
+
+
+def view_poses():
+    """The camera of each judged view, from the High run's steps."""
+    taken = poses("high")
+    return {view: taken[f"{view}-a"] for view in ("whole", "at222", "close")}
+
+
+def card_rect(pose, bounds):
+    corners = [project(pose, east, up, south) for east in bounds[0] for up in bounds[1] for south in bounds[2]]
+    across, down = zip(*corners)
+    return min(across), min(down), max(across), max(down)
+
+
+def overlap(first, second):
+    return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
+
+
+def on_axis(pose, vent, share):
+    """The screen point of a plume's axis at a share of its height."""
+    _, east, south, mouth, _, plume = vent
+    above = share * plume
+    drift = above / shader_value("STEAM_RISE_MS")
+    return project(pose, east + BANK_WIND[0] * drift, mouth + above, south + BANK_WIND[1] * drift)
 
 
 class Plan(unittest.TestCase):
@@ -282,9 +324,10 @@ class Plan(unittest.TestCase):
                 pause, hide = steps.index("key:space:0.1"), steps.index("key:F1:0.2")
                 self.assertTrue(begin < day < pause < hide < steps.index("at:640:360"))
 
-    def test_the_pictures_are_at_222_m_and_close_tilted_to_40_degrees_over_the_vats(self):
+    def test_the_pictures_are_at_338_222_and_146_m_tilted_to_40_degrees_over_the_vats(self):
         taken = poses("high")
-        for shot, distance in (("at222-a", 221.9), ("at222-b", 221.9), ("close-a", 145.6), ("sky-off", 145.6)):
+        for shot, distance in (("whole-a", 338.2), ("whole-b", 338.2), ("at222-a", 221.9), ("close-a", 145.6),
+                               ("sky-off", 145.6)):
             with self.subTest(shot=shot):
                 self.assertAlmostEqual(taken[shot]["distance"], distance, places=1)
                 self.assertAlmostEqual(taken[shot]["pitch"], 40.0, delta=0.5)
@@ -302,18 +345,50 @@ class Plan(unittest.TestCase):
                     # The axis leans north (-south), away from the eye: its mouth is the nearest.
                     self.assertGreater(math.hypot(east - vent_east, south - vent_south), widest)
 
-    def test_the_south_vats_mouths_lie_in_the_judged_regions(self):
-        regions = judged_regions()
-        for shot, pose in poses("high").items():
-            region = regions["at222" if shot.startswith("at222") else "close"]
-            for name, east, south, mouth, _, plume in vents():
-                if not name.startswith("south"):
-                    continue
-                with self.subTest(shot=shot, vent=name):
-                    # A tenth of the way up, where the steam is densest.
-                    x, y = project(pose, east, mouth + 0.1 * plume, south)
-                    left, top, right, bottom = region
-                    self.assertTrue(left < x < right and top < y < bottom, (x, y))
+    def test_the_budget_and_the_preview_are_measured_at_their_own_distances(self):
+        self.assertAlmostEqual(poses("rock")["original"]["distance"], 221.9, places=1)
+        wheel = [int(step.partition(":")[2]) for step in steps_of("gpu-high") if step.startswith("scroll:")]
+        self.assertAlmostEqual(OPENING["distance"] * NOTCH ** sum(wheel), 145.6, places=1)
+
+    def test_no_judged_box_touches_an_old_vent_card(self):
+        boxes = judged_boxes()
+        for view, pose in view_poses().items():
+            for card, bounds in CARD_BOUNDS.items():
+                with self.subTest(view=view, card=card):
+                    self.assertFalse(overlap(boxes[view], card_rect(pose, bounds)), card_rect(pose, bounds))
+
+    def test_every_judged_box_has_a_plume_over_its_centre(self):
+        boxes = judged_boxes()
+        spread = shader_value("STEAM_SPREAD")
+        for view, pose in view_poses().items():
+            left, top, right, bottom = boxes[view]
+            centre = ((left + right) / 2, (top + bottom) / 2)
+            reached = []
+            for vent in vents():
+                for step in range(101):
+                    share = step / 100
+                    x, y = on_axis(pose, vent, share)
+                    # The plume's own radius at this height, on screen.
+                    radius = vent[4] * (1 + spread * share)
+                    wide = radius * 360 / math.tan(math.radians(45) / 2) / pose["distance"]
+                    reached.append(math.hypot(x - centre[0], y - centre[1]) < wide)
+            with self.subTest(view=view):
+                self.assertTrue(any(reached))
+
+    def test_the_south_plumes_are_on_screen_from_mouth_to_top_at_the_whole_stop(self):
+        pose = view_poses()["whole"]
+        for vent in vents():
+            if not vent[0].startswith("south"):
+                continue
+            for share in (0.0, 1.0):
+                with self.subTest(vent=vent[0], share=share):
+                    x, y = on_axis(pose, vent, share)
+                    self.assertTrue(0 < x < 1280 and 0 < y < 720, (x, y))
+
+    def test_the_whole_plume_view_is_held_long_enough_for_the_clip_to_show_the_drift(self):
+        steps = steps_of("high")
+        held = steps[steps.index("shot:whole-a"):steps.index("shot:whole-b")]
+        self.assertGreaterEqual(sum(float(step.partition(":")[2]) for step in held if step.startswith("sleep:")), 8)
 
 
 class Launches(unittest.TestCase):
@@ -396,6 +471,11 @@ class Launches(unittest.TestCase):
                 self.assertEqual("--reduce-motion" in entry["game"], run in ("still", "rock"))
                 self.assertEqual("-f" in entry["options"], run in GPU_RUNS)
 
+    def test_only_the_high_run_records_a_clip(self):
+        for run, entry in self.records.items():
+            with self.subTest(run=run):
+                self.assertEqual("-V" in entry["options"], run == "high")
+
     def test_the_budget_is_judged_on_the_steady_frames(self):
         self.assertIn("gpu-high: median gpu 2.40 ms, Off 2.00 ms, steam 0.40 ms, within the 0.6 ms budget",
                       self.result.stdout)
@@ -417,14 +497,19 @@ class Launches(unittest.TestCase):
                 self.assertIn("GPU budget NOT MEASURED", notes[0])
                 self.assertIn("pwq focused-verify --run-indices 60", notes[0])
 
-    def test_steam_that_does_not_show_fails_the_walk(self):
-        self.assert_fails("high: the steam does not show in at222-a", FAKE_STEAM_INVISIBLE="1")
+    def test_high_that_only_removes_the_vent_cards_fails_the_walk(self):
+        self.assert_fails("high: the steam does not show in whole-a", FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")
 
     def test_a_change_of_the_whole_picture_is_not_taken_for_steam(self):
-        self.assert_fails("high: the steam does not show in at222-a", FAKE_WHOLE_PICTURE_CHANGES="1")
+        """The box differs a little more than the control, by less than the margin."""
+        self.assert_fails("high: the steam does not show in whole-a", FAKE_HDR_SHIFT="10", FAKE_STEAM_LEVEL="72")
 
     def test_steam_that_does_not_move_fails_the_walk(self):
-        self.assert_fails("high: the steam did not move from at222-a to at222-b", FAKE_STEAM_STILL="1")
+        self.assert_fails("high: the steam did not move from whole-a to whole-b", FAKE_STEAM_STILL="1")
+
+    def test_a_frozen_steam_clock_is_not_hidden_by_what_else_moves(self):
+        self.assert_fails("high: the steam did not move from at222-a to at222-b",
+                          FAKE_STEAM_STILL="1", FAKE_ALL_ELSE_MOVES="1")
 
     def test_steam_that_moves_under_reduce_motion_fails_the_walk(self):
         self.assert_fails("still: Reduce Motion did not hold the steam", FAKE_HELD_STEAM_MOVES="1")

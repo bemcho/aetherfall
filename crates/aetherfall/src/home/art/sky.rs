@@ -11,8 +11,8 @@
 //! changes, when toggled off and on Home exit.
 //!
 //! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky. The
-//! workshop steam (`steam.rs`, Settings row "Steam") is drawn by the same pass but follows the
-//! city, not the sky.
+//! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
+//! the city, not the sky.
 
 #[path = "archipelago.rs"]
 mod archipelago;

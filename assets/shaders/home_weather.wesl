@@ -474,7 +474,8 @@ fn upper_shell(ray: Ray, time: f32, jitter: f32) -> vec4<f32> {
 
 // The vats' steam: one bounded plume above each vent of `weather.steam` (steam.rs). It climbs at
 // STEAM_RISE_MS while the bank's wind carries it, so its axis leans by the wind times the time it
-// has been rising: about 30 m at the top of a 100 m plume.
+// has been rising: about 30 m at the top of a 100 m plume. It takes no distance fog: from far off
+// it stands clearer than the city around it (todo-issues.md).
 const STEAM_RISE_MS: f32 = 4.2;
 // How much wider than the mouth the plume is at its top, in mouth radii.
 const STEAM_SPREAD: f32 = 2.2;
@@ -490,14 +491,16 @@ const STEAM_FINE_M: f32 = 30.0;
 // The noise level that becomes steam, rising with height, so the plume breaks into puffs; near
 // the mouth, up to STEAM_BREAK_UP of the height, it is still whole.
 const STEAM_PUFF_LOW: f32 = 0.3;
-const STEAM_PUFF_RISE: f32 = 0.14;
-const STEAM_PUFF_HIGH: f32 = 0.66;
+const STEAM_PUFF_RISE: f32 = 0.04;
+const STEAM_PUFF_HIGH: f32 = 0.62;
 const STEAM_BREAK_UP: f32 = 0.2;
-// Extinction per metre at the mouth; it thins as the plume widens.
-const STEAM_EXTINCTION: f32 = 0.22;
+// Extinction per metre at the mouth. It thins as this power of the mouth's share of the radius:
+// below 1, so the wide top stays thick.
+const STEAM_EXTINCTION: f32 = 0.36;
+const STEAM_THINNING: f32 = 0.6;
 // It fades in over the mouth and out from this share of its height, so no bound shows an edge.
 const STEAM_MOUTH_FADE_M: f32 = 1.5;
-const STEAM_TOP_FADE: f32 = 0.55;
+const STEAM_TOP_FADE: f32 = 0.88;
 // The ambient light's share at the mouth, growing to all of it at the top.
 const STEAM_BASE_SHADE: f32 = 0.75;
 // One probe toward the sun shades the steam behind other steam.
@@ -566,7 +569,7 @@ fn steam_density(vent: Vent, p: vec3<f32>, time: f32) -> f32 {
     let broken = mix(1.0, puffs, smoothstep(0.0, STEAM_BREAK_UP, s));
     let ends = smoothstep(0.0, STEAM_MOUTH_FADE_M, above)
         * (1.0 - smoothstep(STEAM_TOP_FADE, 1.0, s));
-    return STEAM_EXTINCTION * (vent.mouth.w / radius) * body * broken * ends;
+    return STEAM_EXTINCTION * pow(vent.mouth.w / radius, STEAM_THINNING) * body * broken * ends;
 }
 
 // The sky's ambient, brighter up the plume, and the low sun where the steam toward it is thin.

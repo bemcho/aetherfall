@@ -3,8 +3,9 @@
 //! `assets/shaders/home_weather.wesl`); this module holds what only the steam needs.
 //!
 //! - **Vents.** `data/home/steam.ron`, in metres from the city root.
-//! - **When.** While the Settings row "Steam" is Low or High and the city shows. It needs neither
-//!   the sky nor the clouds. F2 hides it with the districts. Off is the default.
+//! - **When.** While the Settings row "Workshop steam" (stored as `game.steam`) is Low or High and
+//!   the city shows. It needs neither the sky nor the clouds. F2 hides it with the districts. Off
+//!   is the default.
 //! - **Cards.** The workshop modules carry card wisps, named `<vent>-wisp-NN`. While the render
 //!   world draws the steam they are hidden; when the row is Off, or the pass cannot draw, they
 //!   show again.
@@ -187,6 +188,7 @@ impl SteamVents {
             quality,
             downscale: budget.downscale,
             uniform: self.uniform(budget.steps),
+            request: NO_REQUEST,
         })
     }
 }
@@ -278,11 +280,17 @@ pub(super) struct SteamMarch {
     pub(super) quality: SteamQuality,
     pub(super) downscale: u32,
     pub(super) uniform: SteamUniform,
+    /// The number of the request it is drawn for ([`SteamScreen::ask_for`]).
+    pub(super) request: u32,
 }
 
 impl SteamMarch {
     pub(super) fn vent_count(&self) -> u32 {
         self.uniform.counts.x
+    }
+
+    pub(super) fn for_request(self, request: u32) -> Self {
+        Self { request, ..self }
     }
 }
 
@@ -305,49 +313,75 @@ impl ShownCity<'_, '_> {
 
 // ---- Whether the steam is on screen ------------------------------------------------------------
 
-/// The Home visit the render world last drew the steam in; 0 before any and after a blocked
-/// frame. The main and the render world share it.
-#[derive(Resource, Clone, Default)]
-pub(super) struct DrawnVisit(Arc<AtomicU32>);
+/// The number no request has: what the render world holds before any and after a blocked frame.
+const NO_REQUEST: u32 = 0;
 
-impl DrawnVisit {
-    pub(super) fn drew(&self, visit: u32) {
-        self.0.store(visit, Ordering::Relaxed);
+/// The request the render world last drew the steam for. The main and the render world share it.
+#[derive(Resource, Clone, Default)]
+pub(super) struct DrawnRequest(Arc<AtomicU32>);
+
+impl DrawnRequest {
+    pub(super) fn drew(&self, request: u32) {
+        self.0.store(request, Ordering::Relaxed);
     }
 
     pub(super) fn blocked(&self) {
-        self.0.store(0, Ordering::Relaxed);
+        self.0.store(NO_REQUEST, Ordering::Relaxed);
     }
 
-    fn visit(&self) -> u32 {
+    fn number(&self) -> u32 {
         self.0.load(Ordering::Relaxed)
     }
 }
 
-/// What the main world asked the pass to draw, and what the render world did with it.
+/// An unbroken stretch of frames in which a camera carries the steam.
+#[derive(Clone, Copy)]
+struct Request {
+    number: u32,
+    /// The Home visit it was made in.
+    visit: u32,
+}
+
+/// What the main world asked the pass to draw, and what the render world did with it. The render
+/// world runs a frame behind, so a request that was withdrawn can still be drawn: each one has a
+/// number of its own, and only a frame drawn for the open one counts.
 #[derive(Resource, Default)]
 pub(super) struct SteamScreen {
-    /// The Home visit in which a camera carries the steam.
-    asked: Option<u32>,
-    drawn: DrawnVisit,
+    open: Option<Request>,
+    requests_made: u32,
+    drawn: DrawnRequest,
 }
 
 impl SteamScreen {
     /// The handle the render world reports drawn frames through.
-    pub(super) fn drawn_visit(&self) -> DrawnVisit {
+    pub(super) fn drawn_request(&self) -> DrawnRequest {
         self.drawn.clone()
     }
 
-    /// The visit in which a camera carries the steam this frame, or none.
-    pub(super) fn ask_for(&mut self, visit: Option<u32>) {
-        self.asked = visit;
-        if visit.is_none() {
-            self.drawn.blocked();
-        }
+    /// Keeps the request open for the `visit` in which a camera carries the steam this frame,
+    /// opening a new one when none is, and withdraws it when no camera does. Returns the open
+    /// request's number.
+    pub(super) fn ask_for(&mut self, visit: Option<u32>) -> Option<u32> {
+        self.open = visit.map(|visit| match self.open {
+            Some(request) if request.visit == visit => request,
+            _ => {
+                self.requests_made += 1;
+                Request {
+                    number: self.requests_made,
+                    visit,
+                }
+            }
+        });
+        self.open.map(|request| request.number)
     }
 
     pub(super) fn is_drawn(&self) -> bool {
-        self.asked.is_some_and(|visit| self.drawn.visit() == visit)
+        self.open
+            .is_some_and(|request| self.drawn.number() == request.number)
+    }
+
+    fn visit(&self) -> Option<u32> {
+        self.open.map(|request| request.visit)
     }
 }
 
@@ -414,7 +448,7 @@ fn register_steam_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Steam" row: Off, Low and High, Off by default.
+/// The Game tab's "Workshop steam" row: Off, Low and High, Off by default.
 fn steam_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
@@ -503,7 +537,7 @@ fn report_vent_cards(
     time: Res<Time<Real>>,
     mut report: Local<CardReport>,
 ) {
-    let Some(visit) = screen.asked else {
+    let Some(visit) = screen.visit() else {
         return;
     };
     report.follow(visit);
@@ -543,12 +577,13 @@ pub(super) mod shader_mirror {
     const STEAM_COARSE_M: f32 = 80.0;
     const STEAM_FINE_M: f32 = 30.0;
     const STEAM_PUFF_LOW: f32 = 0.3;
-    const STEAM_PUFF_RISE: f32 = 0.14;
-    const STEAM_PUFF_HIGH: f32 = 0.66;
+    const STEAM_PUFF_RISE: f32 = 0.04;
+    const STEAM_PUFF_HIGH: f32 = 0.62;
     const STEAM_BREAK_UP: f32 = 0.2;
-    const STEAM_EXTINCTION: f32 = 0.22;
+    const STEAM_EXTINCTION: f32 = 0.36;
+    const STEAM_THINNING: f32 = 0.6;
     const STEAM_MOUTH_FADE_M: f32 = 1.5;
-    const STEAM_TOP_FADE: f32 = 0.55;
+    const STEAM_TOP_FADE: f32 = 0.88;
     const STEAM_BASE_SHADE: f32 = 0.75;
     const STEAM_SHADOW_STEP_M: f32 = 6.0;
     const STEAM_OPAQUE: f32 = 0.02;
@@ -558,7 +593,7 @@ pub(super) mod shader_mirror {
     const MIN_SLOPE: f32 = 0.001;
 
     /// Every `const STEAM_...: f32` of the march shader, with its Rust value.
-    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 19] = [
+    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 20] = [
         ("STEAM_RISE_MS", STEAM_RISE_MS),
         ("STEAM_SPREAD", STEAM_SPREAD),
         ("STEAM_CORE", STEAM_CORE),
@@ -572,6 +607,7 @@ pub(super) mod shader_mirror {
         ("STEAM_PUFF_HIGH", STEAM_PUFF_HIGH),
         ("STEAM_BREAK_UP", STEAM_BREAK_UP),
         ("STEAM_EXTINCTION", STEAM_EXTINCTION),
+        ("STEAM_THINNING", STEAM_THINNING),
         ("STEAM_MOUTH_FADE_M", STEAM_MOUTH_FADE_M),
         ("STEAM_TOP_FADE", STEAM_TOP_FADE),
         ("STEAM_BASE_SHADE", STEAM_BASE_SHADE),
@@ -875,10 +911,15 @@ mod tests {
         app
     }
 
+    /// Asks for the steam and reports it drawn, as the pass and its draw would.
+    fn ask_and_draw(screen: &mut SteamScreen) -> u32 {
+        let request = screen.ask_for(Some(VISIT)).expect("a request");
+        screen.drawn_request().drew(request);
+        request
+    }
+
     fn draw_the_steam(app: &mut App) {
-        let mut screen = app.world_mut().resource_mut::<SteamScreen>();
-        screen.ask_for(Some(VISIT));
-        screen.drawn_visit().drew(VISIT);
+        ask_and_draw(&mut app.world_mut().resource_mut::<SteamScreen>());
         app.update();
     }
 
@@ -986,26 +1027,41 @@ mod tests {
 
         app.world()
             .resource::<SteamScreen>()
-            .drawn_visit()
+            .drawn_request()
             .blocked();
         app.update();
         assert_eq!(visibility(&app, card), Visibility::Inherited);
     }
 
     #[test]
+    fn a_request_keeps_its_number_while_it_stays_open() {
+        let mut screen = SteamScreen::default();
+        let request = ask_and_draw(&mut screen);
+        assert_eq!(screen.ask_for(Some(VISIT)), Some(request));
+        assert!(screen.is_drawn());
+    }
+
+    #[test]
+    fn a_frame_in_flight_for_a_withdrawn_request_hides_nothing() {
+        let mut screen = SteamScreen::default();
+        let withdrawn = ask_and_draw(&mut screen);
+        screen.ask_for(None);
+        assert!(!screen.is_drawn(), "no camera carries the steam");
+
+        let open = screen.ask_for(Some(VISIT)).expect("a request");
+        assert_ne!(open, withdrawn);
+        // The pipelined render world finishes the frame it had of the withdrawn request.
+        screen.drawn_request().drew(withdrawn);
+        assert!(!screen.is_drawn());
+        screen.drawn_request().drew(open);
+        assert!(screen.is_drawn());
+    }
+
+    #[test]
     fn a_frame_drawn_in_an_earlier_visit_hides_nothing() {
         let mut screen = SteamScreen::default();
-        screen.drawn_visit().drew(VISIT);
-        assert!(!screen.is_drawn(), "no camera carries the steam");
+        ask_and_draw(&mut screen);
         screen.ask_for(Some(VISIT + 1));
         assert!(!screen.is_drawn());
-        screen.ask_for(Some(VISIT));
-        assert!(screen.is_drawn());
-        screen.ask_for(None);
-        screen.ask_for(Some(VISIT));
-        assert!(
-            !screen.is_drawn(),
-            "steam that was taken off draws again first"
-        );
     }
 }

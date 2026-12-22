@@ -674,9 +674,38 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Found** 22/12/2026 in FX-07, written without a build or a game run.
 - **Where:** `assets/shaders/home_weather.wesl` (the `STEAM_` constants), `tools/walk_home_steam.sh`
   (regions, thresholds, camera steps).
-- **What is open:** open the walk's pictures and tune the constants and thresholds. Measure the
-  budget (Steam High at most 0.6 ms over Off) with `pwq focused-verify --run-indices 60`. Steam stays
-  Off by default until then.
+- **What is open:** open the walk's pictures and clip and tune the constants and thresholds. The
+  opacity was retuned on 22/12/2026 from a port of `steam_density`, not from a render. Measure the
+  budget (Steam High at most 0.6 ms over Off) with `pwq focused-verify --run-indices 60`; the denser
+  steam also takes more shadow probes. Steam stays Off by default until then.
+
+## Thin things behind the workshop steam can show through it
+
+- **Found** 22/12/2026 by the FX-07 review (finding 3), from the code; no picture yet.
+- **Where:** `assets/shaders/home_weather_upsample.wesl`, `pick`.
+- **Case:** `pick` clears a pixel that is over 10% nearer than all four texels, which suits clouds
+  behind the pixel. Steam can be in front of it: a mast or deck-edge rail behind a plume, 1 px wide
+  at High (up to 3 px at Low) and 22 m or more nearer than its background at 222 m, then shows at
+  full contrast through the steam.
+- **Fix:** before clearing, test the pixel's depth against the plume's span, and clear only a pixel
+  nearer than where the steam starts.
+
+## The workshop steam takes no distance fog
+
+- **Found** 22/12/2026 by the FX-07 review (finding 7).
+- **Where:** `assets/shaders/home_weather.wesl`, the steam's march; the fog is in
+  `crates/aetherfall/src/home/art/look.rs`.
+- **Case:** the Rock City look fogs the city from 800 to 5,000 m. At 2,400 m the vats are about 38%
+  fogged and their steam is not, so it stands out from them.
+- **Fix:** fade the steam toward the haze colour by the same law as the look's fog.
+
+## A third copy of the Off, Low, High Settings row
+
+- **Found** 22/12/2026 by the FX-07 review (finding 9).
+- **Where:** `crates/aetherfall/src/home/art/steam.rs` and the Clouds and Gardens rows.
+- **Case:** each repeats the quality enum, the unknown-value error, the parser and the row builder,
+  so a fix to one (say, to how an unknown stored value warns) misses the others.
+- **Fix:** move the four into one shared module that each row names its key and texts to.
 
 ## Name chip lines: limits and test gaps
 
