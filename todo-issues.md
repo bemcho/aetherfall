@@ -782,3 +782,16 @@ meets none of these cases.
 - **The Python copy of the line format is not tied to Rust (N6).** `name_chip_line` in
   `tools/test_city_label_distribution.py` keeps passing if `widgets.rs` changes the format.
   Fix: assert that `widgets.rs` holds `Name chip: {name} at`.
+
+## City stone leaves the far compass plain
+
+- **What and how it shows:** With City stone on (medium or strong) the compass is weathered near
+  and plain far, so its stone changes where the detail model gives way to the distance model.
+  Read from the files, not yet seen in the game. City stone is off by default.
+- **Where:** `EMBEDDED_STONE` in `crates/aetherfall/src/home/art/stone.rs` lists `Limestone`, the
+  material's name in `modules/detail/compass.glb`. `modules/distance/compass.glb` calls it
+  `Limestone.001`. Releases r5a and r6 alike.
+  `every_named_embedded_stone_is_in_the_installed_release` reads the detail tier only.
+- **Found:** 22/12/2026, task `city-stone-r6`, listing the embedded maps of both releases.
+- **Fix:** Add `Limestone.001`, or have 3d_assets give both tiers one name, and let the test
+  look for every listed stone in both tiers. Take it with the stone's default and Settings row.
