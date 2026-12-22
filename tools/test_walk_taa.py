@@ -12,6 +12,13 @@ import unittest
 
 WALK = Path(__file__).resolve().with_name("walk_taa.sh")
 RUNS = ["smaa-1x", "taa-1x", "taa-15x"]
+# Live Home in today's light: the run, its antialiasing, its clouds and what it holds still.
+LIVE_RUNS = {
+    "live-smaa": ("smaa", "off", "held"),
+    "live-taa": ("taa", "off", "held"),
+    "live-moving": ("taa", "off", "moving"),
+    "live-clouds": ("taa", "high", "moving"),
+}
 # The still flags of walk_flags.sh without --reduce-motion.
 MOVING = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
 PAIRS = ["steam", "water-near", "garden-wind", "cloud-sea"]
@@ -23,10 +30,11 @@ FAKE_GAME = textwrap.dedent(
     import json
     import os
     from pathlib import Path
+    import random
     import re
     import sys
 
-    from PIL import Image
+    from PIL import Image, ImageFilter
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -82,7 +90,14 @@ FAKE_GAME = textwrap.dedent(
     if scale != "1" and fault != "no-scale-line":
         picture = f"{int(2560 * float(scale))}x{int(1440 * float(scale))}"
         log.append(f"Render scale: {scale}x, picture {picture}, window 2560x1440")
-    log.append("Home weather: first frame drawn quality=High clock=1.00s")
+    if stored.get("game.clouds") == "high":
+        log.append("Home weather: first frame drawn quality=High clock=1.00s")
+    log.append(f"Home golden light: {'On' if fault == 'golden' else 'Off'}")
+    taa_drawn = passes == "always" or (passes == "as-asked" and taa)
+    if fault != "msaa":
+        log.append(f"City look antialiasing: {drawn}")
+    if taa_drawn and fault not in ("msaa", "no-taa-pass"):
+        log.append("City look TAA pass drawn")
     if fault != "no-steam":
         log.append("Home steam: on quality=High vents=4 clock=1.00s")
     if fault != "no-gardens":
@@ -90,10 +105,7 @@ FAKE_GAME = textwrap.dedent(
     log += ["Home: new city ready", "Home shown after 9000 ms"]
 
     BY_KEY = {
-        "key:F3:0.2": ["Home view: Rock City at tick 1800 hash 43696610d6c33818",
-                       f"City look antialiasing: {drawn}"]
-        + (["City look TAA pass drawn"] if passes == "always" or (passes == "as-asked" and taa)
-           else []),
+        "key:F3:0.2": ["Home view: Rock City at tick 1800 hash 43696610d6c33818"],
         "key:F1:0.2": ["Home windows: Hidden"],
         "key:L:0.2": ["City names: Hidden"],
     }
@@ -130,9 +142,31 @@ FAKE_GAME = textwrap.dedent(
                 image.putpixel(tuple(changes[key]), (255, 255, 255))
         return image
 
+    # A live still is noise seeded by what the camera sees: the same in every run, one picture as a
+    # drag ends and once settled, and another for every other view or moment.
+    def noise(view):
+        pixels = random.Random(view).randbytes(64 * 36)
+        return Image.frombytes("L", (64, 36), pixels).point(lambda value: 60 + value // 2).convert("RGB")
+
+    def live_picture_of(name):
+        view = name.rpartition("-")[0] if name.startswith(("pan-", "orbit-")) else name
+        if fault == "frozen" and view.endswith("-2"):
+            view = view.removesuffix("2") + "1"
+        if fault == "stuck" and view == "pan":
+            view = "canal"
+        image = noise(view)
+        if fault == "soft":
+            image = image.filter(ImageFilter.GaussianBlur(2))
+        if fault == "smear" and name.endswith("-after"):
+            image = image.filter(ImageFilter.GaussianBlur(3))
+        if fault == "tinted":
+            image = image.point(lambda value: value + 3)
+        return image
+
+    taken = live_picture_of if run.startswith("live-") else picture_of
     for name in names:
         if name != os.environ.get("FAKE_LOST_PICTURE"):
-            picture_of(name).save(out / f"{tag}-{name}.png")
+            taken(name).save(out / f"{tag}-{name}.png")
     """
 )
 FAKE_EXIT = 'sys.exit(int(os.environ.get("FAKE_STATUS", "0")))\n'
@@ -278,7 +312,7 @@ class TheRunsTest(WalkTaaCase):
         self.good_walk()
 
         runs = self.runs()
-        self.assertEqual([run["run"] for run in runs], RUNS)
+        self.assertEqual([run["run"] for run in runs], [*RUNS, *LIVE_RUNS])
         for run, (choice, scale) in zip(runs, (("smaa", "1"), ("taa", "1"), ("taa", "1.5"))):
             self.assertEqual(
                 run["settings"],
@@ -306,14 +340,14 @@ class TheRunsTest(WalkTaaCase):
 
         runs = self.runs()
         self.assertEqual({run["saved_month"] for run in runs}, {"month"})
-        self.assertEqual(len({run["save"] for run in runs}), 3)
+        self.assertEqual(len({run["save"] for run in runs}), len(RUNS) + len(LIVE_RUNS))
         for run in runs:
             self.assertTrue(run["save"].startswith(run["out"] + "/"), run["save"])
 
     def test_the_runs_take_the_same_input_after_the_scale_wait(self):
         self.good_walk()
 
-        smaa, taa, scaled = (run["steps"] for run in self.runs())
+        smaa, taa, scaled = (run["steps"] for run in self.runs()[: len(RUNS)])
         self.assertEqual(smaa, taa)
         self.assertEqual(smaa, scaled[1:])
         self.assertIn(r"1.5x,\spicture\s3840x2160", scaled[0])
@@ -484,11 +518,125 @@ class TheRefusalsTest(WalkTaaCase):
                 self.assert_fails(self.walk(FAKE_LOG_LINE=line), "a refusal, an error or a panic")
 
 
+class TheLiveRunsTest(WalkTaaCase):
+    def live_runs(self):
+        self.good_walk()
+        runs = {run["run"]: run for run in self.runs()[len(RUNS):]}
+        self.assertEqual(list(runs), list(LIVE_RUNS))
+        return runs
+
+    def test_each_runs_in_todays_light_at_1440_with_its_antialiasing_and_clouds(self):
+        for name, run in self.live_runs().items():
+            choice, clouds, held = LIVE_RUNS[name]
+            with self.subTest(run=name):
+                self.assertEqual(
+                    run["settings"],
+                    [
+                        "display.mode = windowed",
+                        "display.size = 2560x1440",
+                        "display.vsync = off",
+                        f"game.gfx_aa = {choice}",
+                        "game.gfx_scale = 1",
+                        "game.gfx_home_look = off",
+                        f"game.clouds = {clouds}",
+                        "game.gardens = high",
+                        "game.steam = high",
+                    ],
+                )
+                motion = ["--reduce-motion"] if held == "held" else []
+                self.assertEqual(run["game"][:-1],
+                                 [*MOVING, *motion, "--home", "--continue", "--home-save"])
+
+    def test_each_waits_for_its_antialiasing_and_stays_in_live_home(self):
+        for name, run in self.live_runs().items():
+            steps = run["steps"]
+            with self.subTest(run=name):
+                self.assertNotIn("key:F3:0.2", steps)
+                self.assertIn("antialiasing", steps[0])
+                self.assertEqual("TAA" in steps[1], LIVE_RUNS[name][0] == "taa", steps[1])
+
+    def test_the_held_runs_take_the_same_views_of_the_same_places(self):
+        runs = self.live_runs()
+        steps = runs["live-smaa"]["steps"]
+        self.assertEqual([step for step in runs["live-taa"]["steps"] if "TAA" not in step][1:], steps[1:])
+
+        self.assertEqual(rig_at(steps, "opening").distance, 970.0)
+        self.assertAlmostEqual(rig_at(steps, "at-222").distance, 222, delta=1)
+        self.assertEqual(rig_at(steps, "at-40").distance, 40.0)
+        canal = rig_at(steps, "canal")
+        self.assertAlmostEqual(canal.east, 189, delta=1)
+        self.assertAlmostEqual(canal.south, 200, delta=1)
+        self.assertAlmostEqual(canal.tilt, 45, delta=1)
+        self.assertAlmostEqual(canal.distance, 118, delta=1)
+
+    def test_a_slow_pan_and_orbit_are_pictured_as_they_end_and_settled(self):
+        steps = self.live_runs()["live-taa"]["steps"]
+
+        for move in ("pan", "orbit"):
+            after = steps.index(f"shot:{move}-after")
+            with self.subTest(move=move):
+                self.assertTrue(steps[after - 1].startswith("drag:"), steps[after - 1])
+                self.assertGreaterEqual(float(steps[after - 1].split(":")[4]), 3)
+                self.assertEqual(steps[after + 2], f"shot:{move}-settled")
+        self.assertNotAlmostEqual(rig_at(steps, "canal").yaw, rig_at(steps, "orbit-after").yaw)
+
+    def test_the_moving_run_pictures_the_canal_the_plants_and_a_pan_under_way(self):
+        steps = self.live_runs()["live-moving"]["steps"]
+
+        canal, garden = rig_at(steps, "water-near-1"), rig_at(steps, "garden-wind-1")
+        self.assertAlmostEqual(canal.east, 189, delta=1)
+        self.assertTrue(-74 <= garden.east <= -62 and 89 <= garden.south <= 121, vars(garden))
+        self.assertEqual(steps[steps.index("shot:pan-moving") - 2], "down:Left")
+
+    def test_every_live_run_keeps_a_video_and_stays_short(self):
+        for name, run in self.live_runs().items():
+            with self.subTest(run=name):
+                self.assertIn("-V", run["walker"])
+                self.assertLess(sum(seconds_of(step) for step in run["steps"]), 100)
+
+
+class TheLivePicturesTest(WalkTaaCase):
+    def assert_live_fault_fails(self, fault, reason):
+        self.assert_fails(self.walk(FAKE_FAULT=fault), reason)
+
+    def test_the_numbers_are_printed(self):
+        result = self.good_walk()
+
+        for part in ("sky differs by 0.00", "water differs by 0.00", "opening holds 1.00 of SMAA's",
+                     "pan: as it ends, the TAA picture is 0.00", "orbit: as it ends, the TAA picture is 0.00"):
+            self.assertIn(part, result.stdout)
+
+    def test_live_home_that_draws_with_msaa_fails(self):
+        self.assert_live_fault_fails("live-taa:msaa", "antialiasing")
+        self.assertEqual(self.runs()[-1]["run"], "live-taa")
+
+    def test_live_home_without_its_taa_pass_fails(self):
+        self.assert_live_fault_fails("live-moving:no-taa-pass", "TAA")
+
+    def test_live_home_outside_todays_light_fails(self):
+        self.assert_live_fault_fails("live-smaa:golden", "not in today's light")
+
+    def test_another_colour_under_taa_fails(self):
+        self.assert_live_fault_fails("live-taa:tinted", "sky differs by 3.00 levels")
+
+    def test_a_soft_still_under_taa_fails(self):
+        self.assert_live_fault_fails("live-taa:soft", "opening is softer than SMAA's blurred")
+
+    def test_a_picture_that_smears_behind_a_move_fails(self):
+        self.assert_live_fault_fails("live-taa:smear", "pan smears")
+
+    def test_a_picture_that_stands_still_while_the_scene_moves_fails(self):
+        self.assert_live_fault_fails("live-moving:frozen", "water-near stood still")
+
+    def test_a_picture_that_does_not_follow_the_pan_fails(self):
+        self.assert_live_fault_fails("live-taa:stuck", "the pan left the picture as it was")
+
+
 class TheFilesTest(WalkTaaCase):
     def test_every_run_shows_the_installed_city(self):
         self.good_walk()
 
-        self.assertEqual([run["city"] for run in self.runs()], [str(self.release / "city")] * 3)
+        self.assertEqual({run["city"] for run in self.runs()}, {str(self.release / "city")})
 
     def test_a_failed_walker_fails_and_starts_no_further_run(self):
         self.assert_fails(self.walk(FAKE_STATUS="1"), "the walker failed")

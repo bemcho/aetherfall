@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
-# GFX-01 slice 4: SMAA against TAA in the Rock City view. Three runs at 2560x1440: `smaa` at 1x,
-# `taa` at 1x and `taa` at Render scale 1.5x. Each takes the owner's way there: live Home on its own
-# copy of a saved Month, then F3. Each takes the same input, as video and as stills at the same
-# steps.
+# GFX-01 slice 4: SMAA against TAA, at 2560x1440, in the Rock City view and in live Home. Pictures
+# only: what TAA costs is tools/speed/taa.sh's to measure.
+#
+# The Rock City view: three runs, `smaa` at 1x, `taa` at 1x and `taa` at Render scale 1.5x. Each
+# takes the owner's way there: live Home on its own copy of a saved Month, then F3. Each takes the
+# same input, as video and as stills at the same steps.
 #
 # Look first at the owner-* stills and the video up to owner-end: the scene of the owner's recording,
 # low over the front of the city towards the Weigh House, a slow approach by wheel, a slow orbit and
-# down to the stair. What that part costs is measured by tools/speed/taa.sh.
+# down to the stair.
 #
 # The walk has the card to itself (gpu_exclusive in pwq.json): TAA builds a picture from the frames
 # before it, so beside other games, at fewer frames a second, the trails and the softness in the
 # videos and in the pan-moving still would differ from run to run.
 #
 # - The settings. Each run writes game.gfx_aa and game.gfx_scale into its own private settings.txt.
-#   The log must say which antialiasing the city look chose, and under taa also that TAA's render
-#   pass ran; under smaa it must not have.
-# - Live Home's golden light is off. With it on, live Home draws with the chosen antialiasing
-#   before F3, and neither line would tell of the Rock City view.
+#   The log must say which antialiasing was chosen, and under taa also that TAA's render pass ran;
+#   under smaa it must not have.
+# - Live Home smooths by the Antialiasing row from its first frame and F3 keeps it, so both lines
+#   are logged in live Home: they do not tell that a TAA pass ran in the Rock City view itself.
 # - Motion is on: of the walk flags that hold the picture still, --reduce-motion is left out (it
 #   holds the water, the clouds, the falls, the steam and the wind). --no-sky-flashes stays, so that
 #   a random lightning flash does not differ between the runs. The sky is shown, as to the owner.
@@ -33,11 +35,33 @@
 # Each pair of smaa stills must differ somewhere in its subject's part, and the walk prints how much
 # of the part changed. Other things move there too, so a pair that passes does not show that its
 # subject moved: judge the pairs by eye.
+#
+# Live Home in today's light (golden light off), Gardens and Workshop steam High, four runs:
+#   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Stills at the opening view,
+#       222 m, the canal and 40 m, and a slow pan and orbit at the canal, each pictured as the drag
+#       ends and again once settled. Judged, and each number printed:
+#       - colour: the mean of an even box of sky, sand, stone and water differs by 1 level at most.
+#       - sharpness: every TAA still holds more fine detail than SMAA's still blurred by 1 px.
+#       - smear: under TAA, the picture as a move ends is no further from the settled one than
+#         SMAA's two are apart plus what a 1 px blur changes.
+#       - the pan and the orbit changed the picture: a picture that stands still after a move fails.
+#   live-moving: TAA, motion on: the canal's water and the plants in the wind as pairs, a pan under
+#       way. A pair that is pixel for pixel the same fails. TAA's jitter alone makes two pictures
+#       differ, so a passing pair does not show that water or plants moved: judge them by eye.
+#   live-clouds: TAA with Clouds High, the frame with HDR: the opening view and 222 m, to look at.
+# Each must log its antialiasing, TAA its pass, and every live run must be in today's light.
+# Limits that need a first real run: the colour one (in the moving Rock City stills of walk
+# f5193099 water and paving differed by up to 1.3 levels), the sharpness one (taken from those
+# stills, in the golden light: TAA held 1.29 times the blurred still's detail or more) and the smear
+# one (no run has pictured a move's end). Trails, crawl and the orbit itself are for people, in the
+# videos: the walk does not judge them.
 walk_omit_flag --reduce-motion
 set -eu
 export LC_ALL=C
 
 size=2560x1440
+# What the next run passes to the game before its own flags.
+run_flags=("${walk_still_flags[@]}")
 
 fail() {
     printf 'walk-taa: %s\n' "$*" >&2
@@ -85,6 +109,29 @@ steps="$start $owner $steam $water $garden $sky $pan"
 # Each pair of stills, with the part of the picture its subject fills: the cloud sea and the falls
 # lie at the sides, around the city; the other subjects were dragged to the middle.
 still_pairs='steam:middle water-near:middle garden-wind:middle cloud-sea:sides'
+# Live Home. Its antialiasing and TAA's first pass are logged as Home opens, so the walk waits for
+# them, then hides the windows and the names.
+live_clear='key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
+key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30 sleep:3'
+# From the opening view (970 m, 60 degrees) to 222 m, and from there to the canal east of the stair
+# at 118 m, tilted 45 degrees: the Rock City runs' water-near view, from which $garden follows.
+live_to_222='scroll:7 sleep:3'
+live_to_canal='at:1280:720 drag:2:-851:0:0.5:0.2 scroll:3 sleep:0.5
+at:1280:720 drag:3:0:-65:0.5:0.2 sleep:4'
+# A slow pan and a slow orbit, each pictured as the drag ends and again once the picture settled.
+live_moves='at:1280:720 drag:2:-200:0:3:0.2 shot:pan-after sleep:3 shot:pan-settled
+at:1280:720 drag:3:130:0:3:0.2 shot:orbit-after sleep:3 shot:orbit-settled'
+declare -A live_steps=(
+    [held]="shot:opening $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
+        scroll:9 sleep:3 shot:at-40"
+    [moving]="$live_to_222 $live_to_canal shot:water-near-1 sleep:2 shot:water-near-2 $garden $pan
+        at:1280:720 drag:3:130:0:3:0.2 sleep:1"
+    [clouds]="shot:opening $live_to_222 shot:at-222"
+)
+# Each as NAME CHOICE DRAWN CLOUDS SCENE: the run's antialiasing, the line its log names it by, its
+# Clouds row and the steps it plays. Only the held runs take --reduce-motion.
+live_runs=('live-smaa smaa Smaa off held' 'live-taa taa Taa off held'
+    'live-moving taa Taa off moving' 'live-clouds taa Taa high clouds')
 
 # Checks the grouped verify and sets the checkout, the walker and the save's source.
 taa_setup() {
@@ -110,16 +157,18 @@ check_log() {
     [ -f "$log" ] || fail "no game log at $log"
     grep -Fq "Display settings: file=$settings mode=windowed size=$size window=$size" "$log" ||
         fail "not the private settings at $size in $log"
-    grep -Fq 'Home weather: first frame drawn quality=High' "$log" ||
-        fail "the weather clouds were not drawn in $log"
+    if grep -Fxq 'game.clouds = high' "$settings"; then
+        grep -Fq 'Home weather: first frame drawn quality=High' "$log" ||
+            fail "the weather clouds were not drawn in $log"
+    fi
     grep -Fq 'Home steam: on quality=High vents=4' "$log" ||
         fail "the steam was not drawn in $log"
     grep -Fq 'Home gardens: fitted ' "$log" ||
         fail "the gardens were not drawn in $log"
     grep -Fq "City look antialiasing: $antialiasing" "$log" ||
-        fail "Rock City did not draw with $antialiasing in $log"
+        fail "the view did not draw with $antialiasing in $log"
     if grep -F 'City look antialiasing: ' "$log" | grep -Fqv "City look antialiasing: $antialiasing"; then
-        fail "Rock City also drew with another antialiasing in $log"
+        fail "the view also drew with another antialiasing in $log"
     fi
     check_taa_pass "$log" "$antialiasing"
     if grep -Eq 'city unavailable|gardens unavailable|cannot draw|loading cover expired|still compiling|requires MSAA to be disabled|(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log" ||
@@ -218,8 +267,9 @@ taa_scale_line() {
 }
 
 # A fresh folder with the run's settings and its own copy of the save.
+# prepare_run NAME CHOICE SCALE [CLOUDS]
 prepare_run() {
-    local name=$1 choice=$2 scale=$3
+    local name=$1 choice=$2 scale=$3 clouds=${4:-high}
     out=$(mktemp -d "$tree/target/playtest/walk-taa-$name.XXXXXX")
     tag=${out##*/walk-}
     settings="$out/data/aetherfall/settings.txt"
@@ -227,7 +277,7 @@ prepare_run() {
     mkdir -p -- "${settings%/*}" "${save%/*}"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         "game.gfx_aa = $choice" "game.gfx_scale = $scale" 'game.gfx_home_look = off' \
-        'game.clouds = high' 'game.gardens = high' 'game.steam = high' > "$settings"
+        "game.clouds = $clouds" 'game.gardens = high' 'game.steam = high' > "$settings"
     cp -- "$fixture" "$save"
     printf 'walk-taa: %s evidence at %s\n' "$name" "$out"
 }
@@ -239,7 +289,7 @@ play_run() {
     [ -z "$line" ] || wait_for_scale="waitlog:${line// /\\s}\$:300"
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
         -S "$size" -T 600 -F 0 -r 'Home shown after' "$@" -i "$wait_for_scale $run_steps" \
-        -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || status=$?
+        -- "${run_flags[@]}" --home --continue --home-save "$save" || status=$?
     [ "$status" -eq 0 ] || fail "the walker failed in $out"
 
     check_log "$out/game.log" "$settings" "$drawn"
@@ -247,9 +297,127 @@ play_run() {
     check_stills "$run_steps"
 }
 
+# The steps until Home's camera is drawn with DRAWN: the antialiasing line, and TAA's first pass.
+drawn_steps() {
+    printf '%s' "waitlog:(?:^|:\\s)City\\slook\\santialiasing:\\s$1\$:60"
+    [ "$1" != Taa ] || printf ' %s' 'waitlog:(?:^|:\s)City\slook\sTAA\spass\sdrawn$:60'
+}
+
+# play_live_run NAME CHOICE DRAWN CLOUDS SCENE
+play_live_run() {
+    local name=$1 choice=$2 drawn=$3 clouds=$4 scene=$5
+    prepare_run "$name" "$choice" 1 "$clouds"
+    run_flags=("${walk_still_flags[@]}")
+    [ "$scene" != held ] || run_flags+=(--reduce-motion)
+    play_run "$drawn" '' "$(drawn_steps "$drawn") $live_clear ${live_steps[$scene]}" -V
+    grep -Fq 'Home golden light: Off' "$out/game.log" || fail "live Home was not in today's light in $out"
+    check_video
+}
+
+# judge_live_pictures SMAA TAA MOVING: each the folder and file name prefix of a run's pictures.
+judge_live_pictures() {
+    python3 -B - "$@" <<'PY' || fail 'live Home under TAA did not pass its pictures'
+import sys
+
+from PIL import Image, ImageChops, ImageFilter, ImageStat
+
+# An even surface of one still each, as left, top, right and bottom of a 2560x1440 picture.
+EVEN_BOXES = {
+    "sky": ("opening", (2260, 1100, 2540, 1400)),
+    "sand": ("at-222", (1880, 1300, 2200, 1420)),
+    "stone": ("at-222", (1225, 1000, 1375, 1150)),
+    "water": ("canal", (1650, 950, 1950, 1200)),
+}
+STILLS = ("opening", "at-222", "canal", "at-40")
+MOVING_PAIRS = ("water-near", "garden-wind")
+COLOUR_LEVELS_MAX = 1.0
+SOFT_BLUR_PX = 1.0
+
+smaa, taa, moving = sys.argv[1:]
+failures = []
+
+
+def picture(run, shot):
+    return Image.open(f"{run}-{shot}.png").convert("RGB")
+
+
+def blurred(image):
+    return image.filter(ImageFilter.GaussianBlur(SOFT_BLUR_PX))
+
+
+def difference(first, second):
+    """The mean difference over pixels and channels."""
+    return sum(ImageStat.Stat(ImageChops.difference(first, second)).mean) / 3
+
+
+def detail(image):
+    """The mean difference of neighbouring pixels, across and down."""
+    width, height = image.size
+    across = difference(image.crop((0, 0, width - 1, height)), image.crop((1, 0, width, height)))
+    down = difference(image.crop((0, 0, width, height - 1)), image.crop((0, 1, width, height)))
+    return (across + down) / 2
+
+
+def even_mean(run, shot, box):
+    image = picture(run, shot)
+    across, down = image.width / 2560, image.height / 1440
+    left, top, right, bottom = box
+    crop = image.crop((round(left * across), round(top * down), round(right * across), round(bottom * down)))
+    return ImageStat.Stat(crop).mean
+
+
+def judge_colours():
+    for surface, (shot, box) in EVEN_BOXES.items():
+        apart = max(abs(a - b) for a, b in zip(even_mean(smaa, shot, box), even_mean(taa, shot, box)))
+        print(f"walk-taa: {surface} differs by {apart:.2f} levels between SMAA and TAA")
+        if apart > COLOUR_LEVELS_MAX:
+            failures.append(f"{surface} differs by {apart:.2f} levels")
+
+
+def judge_sharpness():
+    for shot in STILLS:
+        sharp, under_taa = picture(smaa, shot), detail(picture(taa, shot))
+        print(f"walk-taa: {shot} holds {under_taa / detail(sharp):.2f} of SMAA's fine detail under TAA, "
+              f"{detail(blurred(sharp)) / detail(sharp):.2f} when SMAA's is blurred")
+        if under_taa <= detail(blurred(sharp)):
+            failures.append(f"{shot} is softer than SMAA's blurred still")
+
+
+def judge_moves():
+    before = "canal"
+    for move in ("pan", "orbit"):
+        after, settled = (picture(taa, f"{move}-{moment}") for moment in ("after", "settled"))
+        moved = difference(after, settled)
+        allowed = difference(*(picture(smaa, f"{move}-{moment}") for moment in ("after", "settled")))
+        allowed += difference(blurred(settled), settled)
+        print(f"walk-taa: {move}: as it ends, the TAA picture is {moved:.2f} from the settled one, "
+              f"limit {allowed:.2f}")
+        if moved > allowed:
+            failures.append(f"the {move} smears: {moved:.2f} over {allowed:.2f}")
+        if ImageChops.difference(picture(taa, before), settled).getbbox() is None:
+            failures.append(f"the {move} left the picture as it was")
+        before = f"{move}-settled"
+
+
+def judge_life():
+    for scene in MOVING_PAIRS:
+        first, second = (picture(moving, f"{scene}-{number}") for number in (1, 2))
+        if ImageChops.difference(first, second).getbbox() is None:
+            failures.append(f"{scene} stood still")
+
+
+judge_colours()
+judge_sharpness()
+judge_moves()
+judge_life()
+if failures:
+    sys.exit("walk-taa: " + "; ".join(failures))
+PY
+}
+
 main() {
     [ "$#" -eq 0 ] || fail 'the walk takes no arguments'
-    local entry name choice drawn scale picture
+    local entry name choice drawn scale picture clouds scene
     taa_setup
     for entry in "${taa_runs[@]}"; do
         read -r name choice drawn scale picture <<<"$entry"
@@ -258,7 +426,15 @@ main() {
         check_video
         [ "$name" != smaa-1x ] || check_motion "$out" "$tag"
     done
-    printf '%s\n' 'walk-taa: compare the owner-* stills and the videos up to owner-end first, by eye.'
+    local -A pictures
+    for entry in "${live_runs[@]}"; do
+        read -r name choice drawn clouds scene <<<"$entry"
+        play_live_run "$name" "$choice" "$drawn" "$clouds" "$scene"
+        pictures[$name]="$out/$tag"
+    done
+    judge_live_pictures "${pictures[live-smaa]}" "${pictures[live-taa]}" "${pictures[live-moving]}"
+    printf '%s\n' 'walk-taa: compare the owner-* stills and the videos up to owner-end first, by eye.' \
+        'walk-taa: then the live-* videos, for trails behind the moves, water, plants and clouds.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
