@@ -719,9 +719,11 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **GPU budget:** High at or under 1.5 ms over Off at the opening (the walk holds it, only when
-  it has the GPU to itself); Low at or under 0.8 ms, which no walk checks. 1280x720. Split the
-  cost per pass with GPU-02. Only then flip the Gardens default from Off.
+- **GPU budget:** High at or under 1.5 ms over Off at the opening and the nearer view, in plain
+  light; Low at or under 0.8 ms, which no walk checks. 1280x720. The walk judges it only with the
+  GPU to itself and matching card clocks, and an ordinary verify that could not ends exit 0 with
+  `THE GARDENS BUDGET WAS NOT MEASURED` as its last line. Split the cost per pass with GPU-02.
+  Only then flip the Gardens default from Off.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -1027,3 +1029,21 @@ meets none of these cases.
   Take it out of `tools/walk_home_gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to
   `converted_ms` knows nothing about the gardens (only `ViewTime` goes with it), with `record_card` and `stop_card_log` in a sourced
   shell file (the entry "Two walks copy the card figures"; now three walks do).
+
+## A queued gardens walk cannot be told to require the budget
+
+- **What and how it shows:** `tools/walk_home_gardens.sh` fails on a HOLD for the card's clock, or
+  on a shared GPU, only with `AETHERFALL_GARDENS_BUDGET=required`. Exported by whoever submits, it
+  does not reach a queued walk: the job is a systemd user unit that is given only `PATH` and the
+  queue's own variables, and `readonly_data_env` passes existing folders, to a focused or isolated
+  verify only. So `focused-verify` drops it without a word, and the walk ends exit 0 with
+  `THE GARDENS BUDGET WAS NOT MEASURED`. Read from the queue's code, not tried.
+- **Where:** Dark Factory `queue/pwq` (submission and the worker unit), `queue/drivers/commands.py`
+  (`validate_data_names`, `data_directory`, `prepare`); this repository's `pwq.json`.
+- **Found:** 22/12/2026, task `gardens-timing-crossfade`.
+- **Suggested fix:** In Dark Factory, a second `pwq.json` list for the caller's variables that hold
+  a plain value, pinned in the receipt of a focused or isolated verify and refused by an ordinary
+  one, as the folders are. Then list `AETHERFALL_GARDENS_BUDGET` here. Until then a measuring window
+  can only set it for the whole user session (`systemctl --user set-environment
+  AETHERFALL_GARDENS_BUDGET=required`, and `unset-environment` afterwards), where every queued job
+  sees it.
