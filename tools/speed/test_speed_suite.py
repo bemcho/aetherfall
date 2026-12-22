@@ -17,20 +17,16 @@ MEASUREMENTS = sorted(path for path in SPEED.glob("*.sh") if path.name not in FR
 TOOLS = SPEED.parent
 REPO = TOOLS.parent
 SCRIPT_PATH = re.compile(r"tools/[\w./-]+\.(?:sh|py)")
-TIMING = re.compile(r"gpu_ms|sim_ms|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS|--trace-frames")
-# The walker's option that records a frame trace: among its options, never a test or a removal.
-TRACE_OPTION = re.compile(r"-r '[^']*' (?:-\w \S+ )*-f(?=\s|$)")
+TIMING = re.compile(r"gpu_ms|sim_ms|elapsed_s|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS"
+                    r"|--trace-frames")
+# The walker's option that records a frame trace, anywhere after the walker or a walk's own play_*.
+TRACE_OPTION = re.compile(r"(?:\$walk\b|walk\.sh\b|\bplay_\w+).*[\s(]-f(?=[\s)]|$)")
+HELPER = re.compile(r"\b[\w-]+\.py\b")
 # Walks that read the frame trace for what the game did, not for what it cost.
 TRACE_READERS = {
     "walk_firefight.sh",       # the ticks of the frames and what was seen at them
     "walk_home_skeleton.sh",   # the trace switch writes a file
     "walk_vigil.sh",           # keeps the trace with the evidence
-}
-# Walks that record a trace nobody reads. It judges nothing; todo-issues.md holds its removal.
-UNREAD_TRACES = {
-    "walk_frame_rate.sh", "walk_home_board.sh", "walk_home_call.sh", "walk_home_event.sh",
-    "walk_home_free_use.sh", "walk_home_long_count.sh", "walk_home_news.sh",
-    "walk_home_news_europe.sh", "walk_home_question.sh", "walk_home_saves.sh", "walk_home_say.sh",
 }
 
 
@@ -48,15 +44,20 @@ def run(script, *names, folder, claim):
                           capture_output=True, text=True, timeout=30)
 
 
+def commands_of(script):
+    """A script's lines without its comments, each command whole on one line."""
+    return [line for line in script.read_text().replace("\\\n", " ").splitlines()
+            if not line.lstrip().startswith("#")]
+
+
 def timing_terms(script):
     """What a script's commands say about timing, the removal of an old trace aside."""
-    commands = script.read_text().replace("\\\n", " ").splitlines()
-    return {term for command in commands if not command.lstrip().startswith(("rm ", "#"))
+    return {term for command in commands_of(script) if not command.lstrip().startswith("rm ")
             for term in TIMING.findall(command)}
 
 
 def records_a_trace(script):
-    return bool(TRACE_OPTION.search(re.sub(r"\s+", " ", script.read_text().replace("\\\n", " "))))
+    return any(TRACE_OPTION.search(command) for command in commands_of(script))
 
 
 def verify_commands():
@@ -64,7 +65,11 @@ def verify_commands():
 
 
 def verify_scripts():
-    return sorted({name for command in verify_commands() for name in SCRIPT_PATH.findall(command)})
+    """The scripts that the verify phase names, and the Python helpers in tools/ that these name."""
+    named = {name for command in verify_commands() for name in SCRIPT_PATH.findall(command)}
+    helpers = {f"tools/{helper}" for name in named if name.endswith(".sh")
+               for command in commands_of(REPO / name) for helper in HELPER.findall(command)}
+    return sorted(named | {helper for helper in helpers if (REPO / helper).is_file()})
 
 
 class PlaytestTimesNothing(unittest.TestCase):
@@ -83,7 +88,15 @@ class PlaytestTimesNothing(unittest.TestCase):
 
     def test_only_the_named_walks_record_a_trace(self):
         recording = {Path(name).name for name in verify_scripts() if records_a_trace(REPO / name)}
-        self.assertEqual(recording, TRACE_READERS | UNREAD_TRACES)
+        self.assertEqual(recording, TRACE_READERS)
+
+    def test_a_trace_is_found_however_the_walk_asks_for_it(self):
+        for asked in ("\"$walk\" -t tag -f -r 'Game ready'", "\"$walk\" -r \"$ready\" -i 'sleep:2 shot:a' -f",
+                      "walk.sh -t tag \\\n    -f \\\n    -- --home", 'play_visit "${!run}" -f'):
+            with self.subTest(asked), tempfile.TemporaryDirectory() as folder:
+                script = Path(folder, "walk.sh")
+                script.write_text(asked + "\n")
+                self.assertTrue(records_a_trace(script))
 
     def test_every_exception_is_still_needed(self):
         for script in TRACE_READERS:
