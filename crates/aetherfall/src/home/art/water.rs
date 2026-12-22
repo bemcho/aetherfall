@@ -218,6 +218,8 @@ impl FlowReadings<'_, '_> {
 /// are watched: a pipeline that cannot be built leaves its meshes undrawn.
 pub(in crate::home) trait WatchedShader: 'static {
     const PATH: &'static str;
+    /// Shaders without a path in that folder whose pipelines are watched with it.
+    const FURTHER: &'static [Handle<Shader>] = &[];
 }
 
 /// The flow's shader.
@@ -341,6 +343,11 @@ fn is_shader(path: Option<&AssetPath>, wanted: &'static str) -> bool {
     path.is_some_and(|path| *path == AssetPath::from(wanted))
 }
 
+/// Whether a pipeline with this fragment shader is one of `S`'s.
+fn is_watched<S: WatchedShader>(shader: &Handle<Shader>) -> bool {
+    is_shader(shader.path(), S::PATH) || S::FURTHER.contains(shader)
+}
+
 fn fragment_shader(descriptor: &PipelineDescriptor) -> Option<&Handle<Shader>> {
     let fragment = match descriptor {
         PipelineDescriptor::RenderPipelineDescriptor(pipeline) => pipeline.fragment.as_ref(),
@@ -360,8 +367,7 @@ fn watch_shader<S: WatchedShader>(
         .pipelines()
         .enumerate()
         .filter(|(_, pipeline)| {
-            fragment_shader(&pipeline.descriptor)
-                .is_some_and(|shader| is_shader(shader.path(), S::PATH))
+            fragment_shader(&pipeline.descriptor).is_some_and(is_watched::<S>)
         })
         .map(|(id, pipeline)| (id, &pipeline.state));
     watch.publish(unresolved.report(watched));

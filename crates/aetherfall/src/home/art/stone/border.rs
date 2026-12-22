@@ -23,7 +23,7 @@ use crate::home::art::city::{CityRoot, NewCity};
 
 /// The border's shader, compiled into the game: the stone's main pass imports it, and a marked
 /// mesh's normal prepass runs it.
-const SHADER: Handle<Shader> = uuid_handle!("6e0c2a5d-93b4-4f1a-8d27-5c4b9a1e7f30");
+pub(super) const SHADER: Handle<Shader> = uuid_handle!("6e0c2a5d-93b4-4f1a-8d27-5c4b9a1e7f30");
 /// The import the stone's shader names it by.
 #[cfg(test)]
 pub(super) const IMPORT: &str = "aetherfall::city_border";
@@ -221,14 +221,15 @@ mod tests {
         asset::{RenderAssetUsages, uuid::Uuid},
         gltf::GltfMaterialName,
         mesh::{MeshVertexBufferLayouts, PrimitiveTopology},
-        render::render_resource::FragmentState,
-        shader::ShaderImport,
+        render::render_resource::{CachedPipelineState, FragmentState},
+        shader::{ShaderCacheError, ShaderImport},
     };
     use gt_surface::SurfaceDetail;
 
     use super::super::tests::{
         log_on_this_thread, logged_by, noted, plain_of, stone_app, stone_of, switch, weathered,
     };
+    use super::super::super::{Flow, UnresolvedPipelines, is_watched};
     use super::super::{ShaderReport, ShaderWatch, Stone, StoneMaterial, blocks};
     use super::*;
     use crate::tests::Scratch;
@@ -449,6 +450,35 @@ mod tests {
         app.world()
             .resource::<ShaderWatch<Stone>>()
             .publish(ShaderReport::Failed("boom".into()));
+        app.update();
+
+        assert_eq!(plain_of(&app, paved), Some(source.id()));
+        assert_eq!(stone_of(&app, paved), None);
+        assert_eq!(blended(&mut app), 0);
+    }
+
+    #[test]
+    fn a_border_prepass_that_fails_alone_brings_the_marked_meshes_back_to_plain() {
+        let mut app = city_app(&[]);
+        let (paved, source) = paving(&mut app);
+        app.update();
+        let server = app.world().resource::<AssetServer>();
+        let main_pass: Handle<Shader> = server.load(super::super::SHADER_PATH);
+        let (_, prepass) = specialized(&coloured(), &["PREPASS_PIPELINE", "NORMAL_PREPASS"]);
+        assert!(!is_watched::<Flow>(&prepass), "the water's watch is its own");
+
+        let queued = CachedPipelineState::Queued;
+        let failed =
+            CachedPipelineState::Err(ShaderCacheError::ProcessShaderError("prepass".into()));
+        let pipelines = [(main_pass, &queued), (prepass, &failed)];
+        let watched = pipelines
+            .iter()
+            .enumerate()
+            .filter(|(_, (shader, _))| is_watched::<Stone>(shader))
+            .map(|(id, &(_, state))| (id, state));
+        let report = UnresolvedPipelines::default().report(watched);
+        assert_eq!(report, ShaderReport::Failed("prepass".into()));
+        app.world().resource::<ShaderWatch<Stone>>().publish(report);
         app.update();
 
         assert_eq!(plain_of(&app, paved), Some(source.id()));

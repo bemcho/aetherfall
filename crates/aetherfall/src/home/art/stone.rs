@@ -176,11 +176,13 @@ impl StoneStrength {
 /// Bevy's standard surface with the weathering on top.
 pub(in crate::home) type StoneMaterial = ExtendedMaterial<StandardMaterial, StoneVariation>;
 
-/// The stone's shader, for the watch of its pipelines.
+/// The stone's shader, for the watch of its pipelines, and with it the border's, which a marked
+/// mesh's normal prepass runs.
 struct Stone;
 
 impl WatchedShader for Stone {
     const PATH: &'static str = SHADER_PATH;
+    const FURTHER: &'static [Handle<Shader>] = &[border::SHADER];
 }
 
 /// Bindless like `StandardMaterial`, so that stone materials keep sharing draws as the plain ones
