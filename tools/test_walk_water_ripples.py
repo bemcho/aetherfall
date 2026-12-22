@@ -131,8 +131,8 @@ def fake_walk(args):
     if case == "walker":
         sys.exit(7)
 
-    # A game that ignores the setting keeps the golden light on.
-    golden_light = "on" if case == "setting-ignored" else look
+    # A game that ignores the setting keeps the golden light off, the default.
+    golden_light = "off" if case == "setting-ignored" else look
     game = FakeGame(args[13], out, tag, case, golden_light)
     game.play()
     assert not list(game.steps)
@@ -212,7 +212,7 @@ class WaterRippleWalk(unittest.TestCase):
         result = self.walk("setting-ignored", WATER_WALK_HOME_LOOK="both")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("did not read the setting off", result.stderr)
+        self.assertIn("did not read the setting on", result.stderr)
 
     def test_refuses_to_switch_a_light_that_the_tree_does_not_have(self):
         result = self.walk(WATER_WALK_HOME_LOOK="both")
