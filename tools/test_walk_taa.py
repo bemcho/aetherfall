@@ -18,14 +18,13 @@ PAIRS = ["steam", "water-near", "garden-wind", "cloud-sea"]
 
 # It plays the game's log in the order the game writes it, so a wait in the wrong order times out as
 # it would, and writes what the walker would capture.
-FAKE_WALKER = textwrap.dedent(
+FAKE_GAME = textwrap.dedent(
     r"""
     import json
     import os
     from pathlib import Path
     import re
     import sys
-    import time
 
     from PIL import Image
 
@@ -134,49 +133,9 @@ FAKE_WALKER = textwrap.dedent(
     for name in names:
         if name != os.environ.get("FAKE_LOST_PICTURE"):
             picture_of(name).save(out / f"{tag}-{name}.png")
-
-    if "-f" in walker:
-        card = out / "card.csv"
-        deadline = time.monotonic() + 30
-        while not (card.exists() and card.read_text().count("\n") >= 5):
-            if time.monotonic() > deadline:
-                sys.exit("the walk does not record the graphics card")
-            time.sleep(0.02)
-        # The game ends now, after 100 s; the owner scene ran from its 40th to its 80th second.
-        end = time.time()
-        for name, elapsed in (("owner-start", 40), ("owner-end", 80)):
-            shot = out / f"{tag}-{name}.png"
-            if shot.exists():
-                os.utime(shot, (end - 100 + elapsed, end - 100 + elapsed))
-        inside = {"smaa-1x": [2, 4, 3], "taa-1x": [9, 30, 6], "taa-15x": [12, 14, 13]}[run]
-        if fault == "no-gpu":
-            inside = ["", "", ""]
-        frames = [(10, 500), *zip((45, 50, 70), inside), (95, 500), (100, 500)]
-        rows = "".join(f"{at},{elapsed},0,{gpu}\n" for at, (elapsed, gpu) in enumerate(frames))
-        trace = out / "frames.csv"
-        trace.write_text("frame_index,elapsed_s,tick,gpu_ms\n" + rows)
-        os.utime(trace, (end, end))
-    sys.exit(int(os.environ.get("FAKE_STATUS", "0")))
     """
 )
-
-# Another game before this one, the idle card, two samples of the owner scene and one after it. It
-# runs on until it is stopped, and holds no pipe of the test.
-FAKE_NVIDIA_SMI = r"""#!/bin/sh
-echo $$ >> "$FAKE_CARD_PIDS"
-scene=$(date -d '30 seconds ago' '+%Y/%m/%d %H:%M:%S.%3N')
-later=$(date -d '5 seconds ago' '+%Y/%m/%d %H:%M:%S.%3N')
-echo "2020/01/01 08:00:00.000, 2900, 11000"
-echo "2020/01/01 08:00:01.000, 210, 800"
-case "${FAKE_CARD:-}" in
-    no-clock) slow='[N/A]' fast='[N/A]' ;;
-    *) slow=2400 fast=2600 ;;
-esac
-echo "$scene, $slow, 5000"
-echo "$scene, $fast, 4000"
-echo "$later, 3000, 6000"
-exec sleep 60 2>/dev/null
-"""
+FAKE_EXIT = 'sys.exit(int(os.environ.get("FAKE_STATUS", "0")))\n'
 
 
 class Rig:
@@ -234,41 +193,49 @@ def seconds_of(step):
     return float(values[3]) + 2 * float(values[4])
 
 
+def write(path, text, executable=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if executable:
+        path.chmod(0o755)
+
+
+def make_checkout(root, walker):
+    """A checkout with a binary and a save, a factory with `walker` and a city release under
+    `root`; returns the environment a TAA launcher needs."""
+    write(root / "tree/target/playtest/aetherfall", "", executable=True)
+    write(root / "tree/data/home/saves/board_day8.ron", "month")
+    write(root / "factory/integrations/roadside/walk/walk.sh",
+          f"#!{sys.executable}\n{walker}", executable=True)
+    write(root / "release/city/parts.json", "{}")
+    (root / "job").mkdir()
+    return dict(
+        os.environ,
+        PWQ_TREE=str(root / "tree"),
+        PWQ_OUT=str(root / "job"),
+        PWQ_GPU_TARGET="90",
+        DF_FACTORY=str(root / "factory"),
+        AETHERFALL_CITY_WALK_DIR=str(root / "release/city"),
+        AETHERFALL_CITY_WALK_LAYOUT_DIR=str(root / "release/city"),
+        FAKE_CALLS=str(root / "calls.jsonl"),
+    )
+
+
+def calls_under(root):
+    calls = root / "calls.jsonl"
+    if not calls.exists():
+        return []
+    return [json.loads(line) for line in calls.read_text().splitlines()]
+
+
 class WalkTaaCase(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name).resolve()
-        self.root = root
-        self.tree = root / "tree"
-        self.release = root / "release"
-        self.calls = root / "calls.jsonl"
-        self.write(self.tree / "target/playtest/aetherfall", "", executable=True)
-        self.write(self.tree / "data/home/saves/board_day8.ron", "month")
-        factory = root / "factory"
-        self.write(factory / "integrations/roadside/walk/walk.sh",
-                   f"#!{sys.executable}\n{FAKE_WALKER}", executable=True)
-        self.write(root / "bin/nvidia-smi", FAKE_NVIDIA_SMI, executable=True)
-        self.write(self.release / "city/parts.json", "{}")
-        (root / "job").mkdir()
-        self.env = dict(
-            os.environ,
-            PWQ_TREE=str(self.tree),
-            PWQ_OUT=str(root / "job"),
-            PWQ_GPU_TARGET="90",
-            DF_FACTORY=str(factory),
-            AETHERFALL_CITY_WALK_DIR=str(self.release / "city"),
-            AETHERFALL_CITY_WALK_LAYOUT_DIR=str(self.release / "city"),
-            FAKE_CALLS=str(self.calls),
-            FAKE_CARD_PIDS=str(root / "card-pids"),
-            PATH=f"{root / 'bin'}:{os.environ['PATH']}",
-        )
-
-    def write(self, path, text, executable=False):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        if executable:
-            path.chmod(0o755)
+        self.root = Path(scratch.name).resolve()
+        self.tree = self.root / "tree"
+        self.release = self.root / "release"
+        self.env = make_checkout(self.root, FAKE_GAME + FAKE_EXIT)
 
     def walk(self, **changes):
         return subprocess.run(
@@ -281,9 +248,7 @@ class WalkTaaCase(unittest.TestCase):
         )
 
     def runs(self):
-        if not self.calls.exists():
-            return []
-        return [json.loads(line) for line in self.calls.read_text().splitlines()]
+        return calls_under(self.root)
 
     def good_walk(self, **changes):
         result = self.walk(**changes)
@@ -332,7 +297,8 @@ class TheRunsTest(WalkTaaCase):
             walker = run["walker"]
             self.assertEqual(walker[walker.index("-S") + 1], "2560x1440")
             self.assertEqual(walker[walker.index("-r") + 1], "Home shown after")
-            self.assertLessEqual({"-V", "-f"}, set(walker))
+            self.assertIn("-V", walker)
+            self.assertNotIn("-f", walker)
             self.assertEqual(run["game"][:-1], [*MOVING, "--home", "--continue", "--home-save"])
 
     def test_every_run_loads_its_own_copy_of_the_save(self):
@@ -436,37 +402,6 @@ class TheSceneTest(WalkTaaCase):
 
     def test_the_cloud_sea_still_is_taken_from_the_far_limit(self):
         self.assertEqual(rig_at(self.steps_of_a_walk(), "cloud-sea-1").distance, 2400.0)
-
-
-class TheFiguresTest(WalkTaaCase):
-    def test_each_run_prints_the_median_gpu_time_of_the_owners_scene_alone(self):
-        result = self.good_walk()
-
-        for run, median in zip(RUNS, ("3.00", "9.00", "13.00")):
-            self.assertIn(f"walk-taa: {run}: median gpu_ms {median} over 3 frames of the owner's scene",
-                          result.stdout)
-
-    def test_each_run_prints_the_cards_clock_and_peak_memory(self):
-        result = self.good_walk()
-
-        for run in RUNS:
-            self.assertIn(f"walk-taa: {run}: graphics clock 2400 to 2600 MHz, median 2500, "
-                          "over 2 samples of the owner's scene", result.stdout)
-            self.assertIn(f"walk-taa: {run}: memory of the whole card at most 6000 MiB, "
-                          "800 before the game", result.stdout)
-
-    def test_a_scene_without_a_clock_sample_fails(self):
-        self.assert_fails(self.walk(FAKE_CARD="no-clock"), "no graphics clock in the owner's scene")
-
-    def test_a_scene_without_graphics_times_fails(self):
-        self.assert_fails(self.walk(FAKE_FAULT="taa-1x:no-gpu"), "no gpu_ms in the owner's scene")
-
-    def test_no_card_log_outlives_the_walk(self):
-        for changes in ({}, {"FAKE_STATUS": "1"}, {"FAKE_FAULT": "smaa-1x:no-gpu"}):
-            with self.subTest(changes=changes):
-                self.walk(**changes)
-                for pid in (self.root / "card-pids").read_text().split():
-                    self.assertFalse(Path("/proc", pid).exists(), pid)
 
 
 class TheMotionTest(WalkTaaCase):

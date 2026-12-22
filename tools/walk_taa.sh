@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-. "$(dirname "$0")/walk_flags.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 # GFX-01 slice 4: SMAA against TAA in the Rock City view. Three runs at 2560x1440: `smaa` at 1x,
 # `taa` at 1x and `taa` at Render scale 1.5x. Each takes the owner's way there: live Home on its own
-# copy of a saved Month, then F3 (the game refuses --trace-frames with --rock-city). Each takes the
-# same input, as video and as stills at the same steps, with frames.csv.
+# copy of a saved Month, then F3. Each takes the same input, as video and as stills at the same
+# steps.
 #
 # Look first at the owner-* stills and the video up to owner-end: the scene of the owner's recording,
 # low over the front of the city towards the Weigh House, a slow approach by wheel, a slow orbit and
-# down to the stair. For that part alone each run prints its median gpu_ms, the card's clock and the
-# card's peak memory. None of the figures is judged. A lightly loaded card clocks down and then
-# needs more ms for the same work, so read gpu_ms with the clock beside it.
+# down to the stair. What that part costs is measured by tools/speed/taa.sh.
+#
+# The walk has the card to itself (gpu_exclusive in pwq.json): TAA builds a picture from the frames
+# before it, so beside other games, at fewer frames a second, the trails and the softness in the
+# videos and in the pan-moving still would differ from run to run.
 #
 # - The settings. Each run writes game.gfx_aa and game.gfx_scale into its own private settings.txt.
 #   The log must say which antialiasing the city look chose, and under taa also that TAA's render
@@ -41,24 +43,6 @@ fail() {
     printf 'walk-taa: %s\n' "$*" >&2
     exit 1
 }
-
-[ "$#" -eq 0 ] || fail 'the walk takes no arguments'
-tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
-[ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -d "${PWQ_OUT:-}" ] && [ "$(pwd -P)" = "$tree" ] ||
-    fail 'expected grouped DF verify in its pinned checkout'
-binary="$tree/target/playtest/aetherfall"
-[ -x "$binary" ] || fail "expected the queued binary at $binary"
-walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
-[ -x "$walk" ] || fail "DF walker unavailable at $walk"
-command -v nvidia-smi >/dev/null || fail 'the walk records clock and memory with nvidia-smi'
-city=$AETHERFALL_CITY_DIR
-[ -d "$city" ] || fail "no city release at $city"
-fixture="$tree/data/home/saves/board_day8.ron"
-
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
-export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
-export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
-umask 077
 
 # Live Home opens, and F3 shows, the view 970 m from the central stair, looking north, tilted 60
 # degrees; a picture is 2560x1440 and its middle is 1280:720. One wheel notch multiplies the
@@ -102,20 +86,24 @@ steps="$start $owner $steam $water $garden $sky $pan"
 # lie at the sides, around the city; the other subjects were dragged to the middle.
 still_pairs='steam:middle water-near:middle garden-wind:middle cloud-sea:sides'
 
-# The card's clock and the memory in use on it, by any program, twice a second until stopped.
-card_log=''
-record_card() {
-    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,memory.used --format=csv,noheader,nounits \
-        -lms 500 > "$1/card.csv" &
-    card_log=$!
+# Checks the grouped verify and sets the checkout, the walker and the save's source.
+taa_setup() {
+    tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
+    [ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -d "${PWQ_OUT:-}" ] && [ "$(pwd -P)" = "$tree" ] ||
+        fail 'expected grouped DF verify in its pinned checkout'
+    binary="$tree/target/playtest/aetherfall"
+    [ -x "$binary" ] || fail "expected the queued binary at $binary"
+    walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+    [ -x "$walk" ] || fail "DF walker unavailable at $walk"
+    city=$AETHERFALL_CITY_DIR
+    [ -d "$city" ] || fail "no city release at $city"
+    fixture="$tree/data/home/saves/board_day8.ron"
+
+    unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
+    export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
+    export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
+    umask 077
 }
-stop_card_log() {
-    [ -n "$card_log" ] || return 0
-    kill "$card_log" 2>/dev/null || true
-    wait "$card_log" 2>/dev/null || true
-    card_log=''
-}
-trap stop_card_log EXIT
 
 check_log() {
     local log=$1 settings=$2 antialiasing=$3
@@ -156,10 +144,14 @@ check_taa_pass() {
     esac
 }
 
-check_pictures() {
-    local out=$1 tag=$2 step
+check_video() {
     [ -s "$out/$tag.mp4" ] || fail "no video in $out"
-    for step in $steps; do
+}
+
+# check_stills STEPS
+check_stills() {
+    local step
+    for step in $1; do
         case $step in
             shot:*) [ -s "$out/$tag-${step#shot:}.png" ] || fail "missing picture ${step#shot:} in $out" ;;
         esac
@@ -216,80 +208,18 @@ if still:
 PY
 }
 
-# The median gpu_ms, the card's clock and its peak memory for the owner's scene, which lies between
-# the pictures owner-start and owner-end. card_samples and the card figures follow
-# tools/walk_render_scale.sh.
-print_owner_scene_figures() {
-    local out=$1 tag=$2 name=$3
-    python3 -B - "$out" "$tag" "$name" <<'PY' || fail "no figures for the owner's scene in $out"
-import csv
-import sys
-from datetime import datetime
-from pathlib import Path
-from statistics import median
+# Each run as NAME CHOICE DRAWN SCALE PICTURE: one antialiasing at one render scale, the line its
+# log names it by, and at a scale over 1x the scaled picture's size.
+taa_runs=('smaa-1x smaa Smaa 1' 'taa-1x taa Taa 1' 'taa-15x taa Taa 1.5 3840x2160')
 
-
-def fail(message):
-    sys.exit(f"walk-taa: {message}")
-
-
-def card_samples(path):
-    """Time, clock in MHz and memory in MiB of each sample, without lines that are cut short or
-    hold no numbers."""
-    samples = []
-    for line in path.read_text().splitlines(keepends=True):
-        fields = line.split(",")
-        numbers = all(field.strip().isdigit() for field in fields[1:])
-        if len(fields) == 3 and line.endswith("\n") and numbers:
-            taken = datetime.strptime(fields[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            samples.append((taken, int(fields[1]), int(fields[2])))
-    return samples
-
-
-directory, tag, name = sys.argv[1:]
-directory = Path(directory)
-trace = directory / "frames.csv"
-with trace.open(encoding="utf-8", newline="") as rows:
-    frames = list(csv.DictReader(rows))
-if not frames:
-    fail(f"{trace}: no frames")
-# The game writes the trace's last row as it quits. Before it starts, the walker may wait for the
-# card while another game runs on it.
-game_end = trace.stat().st_mtime
-game_start = game_end - float(frames[-1]["elapsed_s"])
-first, last = (
-    (directory / f"{tag}-{shot}.png").stat().st_mtime for shot in ("owner-start", "owner-end")
-)
-
-times = [float(row["gpu_ms"]) for row in frames
-         if row["gpu_ms"] and first <= game_start + float(row["elapsed_s"]) <= last]
-if not times:
-    fail(f"{trace}: no gpu_ms in the owner's scene")
-print(f"walk-taa: {name}: median gpu_ms {median(times):.2f} "
-      f"over {len(times)} frames of the owner's scene")
-
-samples = card_samples(directory / "card.csv")
-clocks = [clock for taken, clock, _ in samples if first <= taken <= last]
-if not clocks:
-    fail(f"{directory / 'card.csv'}: no graphics clock in the owner's scene")
-print(f"walk-taa: {name}: graphics clock {min(clocks)} to {max(clocks)} MHz, "
-      f"median {median(clocks):.0f}, over {len(clocks)} samples of the owner's scene")
-before = [memory for taken, _, memory in samples if taken < game_start]
-during = [memory for taken, _, memory in samples if game_start <= taken <= game_end]
-print(f"walk-taa: {name}: memory of the whole card at most {max(during)} MiB, "
-      f"{before[-1] if before else 'unknown'} before the game")
-PY
+# The line the game logs for a saved SCALE with its PICTURE size; none without one.
+taa_scale_line() {
+    [ -z "${2:-}" ] || printf 'Render scale: %sx, picture %s, window %s' "$1" "$2" "$size"
 }
 
-# run_walk NAME CHOICE DRAWN SCALE PICTURE: one antialiasing at one render scale. PICTURE is the
-# scaled picture's size, empty at 1x.
-run_walk() {
-    local name=$1 choice=$2 drawn=$3 scale=$4 picture=$5
-    local out tag settings save line='' wait_for_scale='' status=0
-    if [ -n "$picture" ]; then
-        line="Render scale: ${scale}x, picture $picture, window $size"
-        wait_for_scale="waitlog:${line// /\\s}\$:300"
-    fi
+# A fresh folder with the run's settings and its own copy of the save.
+prepare_run() {
+    local name=$1 choice=$2 scale=$3
     out=$(mktemp -d "$tree/target/playtest/walk-taa-$name.XXXXXX")
     tag=${out##*/walk-}
     settings="$out/data/aetherfall/settings.txt"
@@ -300,22 +230,37 @@ run_walk() {
         'game.clouds = high' 'game.gardens = high' 'game.steam = high' > "$settings"
     cp -- "$fixture" "$save"
     printf 'walk-taa: %s evidence at %s\n' "$name" "$out"
+}
 
-    record_card "$out"
+# play_run DRAWN SCALE_LINE STEPS WALKER_OPTION...: the prepared run, its log and its stills.
+play_run() {
+    local drawn=$1 line=$2 run_steps=$3 wait_for_scale='' status=0
+    shift 3
+    [ -z "$line" ] || wait_for_scale="waitlog:${line// /\\s}\$:300"
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
-        -S "$size" -T 600 -F 0 -r 'Home shown after' -V -f -i "$wait_for_scale $steps" \
+        -S "$size" -T 600 -F 0 -r 'Home shown after' "$@" -i "$wait_for_scale $run_steps" \
         -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || status=$?
-    stop_card_log
     [ "$status" -eq 0 ] || fail "the walker failed in $out"
 
     check_log "$out/game.log" "$settings" "$drawn"
     check_scale "$out/game.log" "$line"
-    check_pictures "$out" "$tag"
-    [ "$name" != smaa-1x ] || check_motion "$out" "$tag"
-    print_owner_scene_figures "$out" "$tag" "$name"
+    check_stills "$run_steps"
 }
 
-run_walk smaa-1x smaa Smaa 1 ''
-run_walk taa-1x taa Taa 1 ''
-run_walk taa-15x taa Taa 1.5 3840x2160
-printf '%s\n' 'walk-taa: compare the owner-* stills and the videos up to owner-end first, by eye.'
+main() {
+    [ "$#" -eq 0 ] || fail 'the walk takes no arguments'
+    local entry name choice drawn scale picture
+    taa_setup
+    for entry in "${taa_runs[@]}"; do
+        read -r name choice drawn scale picture <<<"$entry"
+        prepare_run "$name" "$choice" "$scale"
+        play_run "$drawn" "$(taa_scale_line "$scale" "$picture")" "$steps" -V
+        check_video
+        [ "$name" != smaa-1x ] || check_motion "$out" "$tag"
+    done
+    printf '%s\n' 'walk-taa: compare the owner-* stills and the videos up to owner-end first, by eye.'
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi
