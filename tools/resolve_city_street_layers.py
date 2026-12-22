@@ -1,24 +1,44 @@
 """Private offline street continuity proof. No runtime inputs are modified.
 
     resolve_city_street_layers.py CROWNS COMPARISON --bank BANK --stairs STAIRS \\
-        --approaches APPROACHES --network NETWORK [--city CITY] [--write OUTPUT]
+        --approaches APPROACHES --network NETWORK [--city CITY] [--garden-cells FILE ...] \\
+        [--write OUTPUT]
 
 All paths are absolute. COMPARISON is the historical pre-exposure output. BANK, STAIRS,
 APPROACHES and NETWORK are the earlier stages' folders. CITY is the release city root the
-network was made from, or absent for the RC-09 study. With CITY the floor must equal its
-heights.bin, which the routes rebuild requires."""
+network was made from, or absent for the RC-09 study. Give the same garden cell lists the
+network was made with. With CITY the reviewed layer choices apply, and the floor must equal
+its heights.bin, which the routes rebuild requires."""
 import argparse
 from collections import Counter, defaultdict, deque
+from dataclasses import asdict, dataclass
 from itertools import pairwise, product
 from math import ceil, dist
 
 import numpy as np
 
 import rebuild_city_streets as s
+from city_gardens import GardenMask, garden_mask
 from rebuild_city_streets import (N, W, ROOT, TIERS, STEP, bank, checked, decode,
                                   dump, position, require, sha)
 
 COMPARISON = "d4493e584002d7e707fe74a91a57a608e40d9d01e36868c3dae099cd1344e57b"
+
+
+@dataclass(frozen=True)
+class LayerChoice:
+    """A cell where a release city has two reachable layers, and the one a review chose."""
+    east_south: tuple
+    height_cm: int
+    reason: str
+
+
+REVIEWED_LAYERS = (
+    LayerChoice((255, 221), 1334, "Independent floor review, 22/12/2026: the city's upper floor "
+                "links to the main stair; the other layer is 12.5 m below."),
+    LayerChoice((255, 222), 1331, "Independent floor review, 22/12/2026: the city's upper floor "
+                "links to the main stair; the other layer is 12.5 m below."),
+)
 
 
 def comparison(path):
@@ -122,16 +142,22 @@ def network_files(network, files, stages):
         approaches_inventory=stages.approaches.sums,
         approaches_release=stages.approaches.listing["release.json"]))
     release = decode(raw["release.json"])
-    require(release.get("city") == files.get("city"), "network was made from another release city")
+    wanted = s.release_records(files)
+    recorded_city, wanted_city = release.get("city") or {}, wanted.get("city") or {}
+    require(recorded_city.get("tool") == wanted_city.get("tool"),
+            "network was made by another version of rebuild_city_streets.py")
+    require(release.get("city") == wanted.get("city"), "network was made from another release city")
+    require(release.get("gardens") == wanted.get("gardens"),
+            "network was made with another garden list")
     for field, name in (("street_tree", "street-tree.json"), ("coverage", "coverage.json"),
                         ("sections", "sections.json")):
         require(release[field] == sha(raw[name]), f"release.json does not match {name}")
     return raw
 
 
-def inputs(root, stages, network, city=None):
+def inputs(root, stages, network, city=None, gardens=GardenMask()):
     require(root.is_absolute(), "absolute crowns path required")
-    files, groups = s.inputs(root, stages, city)
+    files, groups = s.inputs(root, stages, city, gardens)
     raw = network_files(network, files, stages)
     old = decode(raw["street-tree.json"])
     report = decode(raw["coverage.json"])
@@ -158,7 +184,7 @@ def survey(root, files, groups, old, report):
     hits = []
     for t in TIERS:
         rows = s.centres(s.geometry(root, files, t, True))
-        s.supports(rows, t, {}, files["faces"][t])
+        s.supports(rows, t, {}, files["faces"][t], s.walking_stone(files))
         hits.append(rows)
     groups["current"] = set(hits[0]) | set(hits[1])
     fixed = set(map(int, old["bindings"]))
@@ -351,35 +377,76 @@ def links(root, files, options, fixed, old, blocked):
             {probes[i]: value for i, value in failures.items()}, hashes)
 
 
-def resolve(fixed, edges):
+def reviewed_nodes(files, survey_data, buried, aliases):
+    """Each reviewed cell's chosen support number. Only a release city has reviewed choices.
+    A buried or coincident support is no layer of its own."""
+    if "city" not in files:
+        return {}
+    _, refused, options, _ = survey_data
+    chosen = {}
+    for choice in REVIEWED_LAYERS:
+        k = bank.index(choice.east_south)
+        layers = {i: pair for i, pair in enumerate(options.get(k, []))
+                  if (k, i) not in buried and (k, i) not in aliases}
+        matches = [i for i, pair in layers.items()
+                   if all(abs(y*100-choice.height_cm) <= 1+1e-6 for y in pair)]
+        heights = [[round(y*100) for y in pair] for pair in layers.values()]
+        found = (f"(detail, distance cm) {heights}" if heights
+                 else f"no dry layer (network: {refused.get(k, 'no refusal recorded')})")
+        require(len(matches) == 1, f"reviewed layer at {cell_name(k)}: expected one layer at "
+                f"{choice.height_cm} cm in both tiers, found {found}")
+        chosen[k] = matches[0]
+    return chosen
+
+
+def cell_name(k):
+    east, south = position(k)
+    return f"E{east} S{south}"
+
+
+def require_reviewed_layers(reviewed, chosen, roots):
+    """A reviewed layer counts only if it reaches the main stair past no other conflict."""
+    for k, layer in reviewed.items():
+        arrived = roots.get(k)
+        require(chosen.get(k, 0) == layer and arrived == ROOT,
+                f"reviewed layer at {cell_name(k)} does not reach the main stair: "
+                + ("no conflict-free path arrives at it" if arrived is None
+                   else f"its street starts at {cell_name(arrived)}"))
+
+
+def resolve(fixed, edges, reviewed=None):
     """Flood the full layered graph, then remove conflicts and flood again.
 
     Unresolved arrivals propagate as possibilities even through a crossing.
     Only paths with a surviving, uniquely determined chain can authorize a cell.
+    reviewed gives a cell's chosen support number: that cell is no conflict, and the second
+    flood passes through no other support of it. Every other conflict stays one.
     """
+    reviewed = reviewed or {}
     adj = defaultdict(set)
     for a, b in edges:
         adj[a].add(b)
         adj[b].add(a)
 
-    def flood(banned):
+    def flood(banned, chosen_layers):
         reached = {p for p in adj if p[0] in fixed}
         queue = deque(sorted(reached))
         while queue:
             for other in adj[queue.popleft()]:
-                if other not in reached and other[0] not in banned:
+                if (other not in reached and other[0] not in banned
+                        and chosen_layers.get(other[0], other[1]) == other[1]):
                     reached.add(other)
                     queue.append(other)
         return reached
 
-    possible = flood(set())
+    possible = flood(set(), {})
     arrivals = defaultdict(dict)
     for p in sorted(possible):
         k, i = p
         if k not in fixed:
             arrivals[k][i] = sorted(adj[p] & possible)
-    conflicts = {k: row for k, row in arrivals.items() if len(row) > 1}
-    certain = flood(conflicts)
+    conflicts = {k: row for k, row in arrivals.items() if len(row) > 1 and k not in reviewed}
+    certain = flood(conflicts, reviewed)
     chosen = {k: i for k, i in sorted(certain) if k not in fixed}
     links = sorted((a[0], b[0]) for a, b in edges if a in certain and b in certain)
     return chosen, conflicts, sorted(arrivals.keys()-conflicts.keys()-chosen.keys()), links
@@ -408,10 +475,11 @@ def path(points):
     return cells
 
 
-def network(old, fixed, edges):
-    chosen, conflicts, dependent, extra = resolve(fixed, edges)
+def network(old, fixed, edges, reviewed):
+    chosen, conflicts, dependent, extra = resolve(fixed, edges, reviewed)
     accepted = sorted(list(map(tuple, old["neighbours"])) + extra)
     parents, roots = s.components(fixed | chosen.keys(), accepted)
+    require_reviewed_layers(reviewed, chosen, roots)
     joins = s.joins(old["prior_evidence"], roots, parents)
     print("added/conflicts/dependent/links", len(chosen), len(conflicts), len(dependent), len(extra))
     print("joins", [(r["original_root"], r["bank_cells"], r["remaining_roots"]) for r in joins])
@@ -479,6 +547,11 @@ def compare(previous, options, chosen, conflicts, refused, accepted, roots, buri
                 edges=len(current)-len(prior_edges))
 
 
+def surveyed_inventory(files):
+    """What the sections were measured from: the release city's sums, else the RC-09 study."""
+    return files["city"]["sums"] if "city" in files else s.INVENTORY
+
+
 def build(data, survey_data, measured, net, previous):
     files, groups, old, prior, release = data
     fixed, original, options, evidence = survey_data
@@ -525,8 +598,11 @@ def build(data, survey_data, measured, net, previous):
                              root_m2=report["component_sizes"][ROOT]-prior["component_sizes"][str(ROOT)],
                              components=len(report["component_sizes"])-release["components"],
                              edges=len(accepted)-len(old["neighbours"])))
+    if "city" in files:
+        report["reviewed_layers"] = [asdict(choice) for choice in REVIEWED_LAYERS]
     placement = sha(files["placement.json"])
-    sections = dict(network=files["network"], placement=placement, inventory=s.INVENTORY,
+    sections = dict(network=files["network"], placement=placement,
+                    inventory=surveyed_inventory(files),
                     tiers=TIERS, candidates=evidence, profiles_sha256=hashes,
                     blocked_turns=sorted(blocked.items()), failed_links=sorted(bad.items()),
                     compatible=edges, before_exposure=raw_edges,
@@ -571,7 +647,8 @@ def readback(result, data, survey_data, measured):
     for key, name in (("coverage", "coverage.json"), ("street_tree", "street-tree.json"),
                       ("floor", "floor.i16le"), ("sections", "sections.json")):
         require(release[key] == sha(result[name]), "release hash")
-    chosen, conflicts, dependent, extra = resolve(fixed, measured[1][::-1])
+    reviewed = reviewed_nodes(data[0], survey_data, measured[4], measured[5])
+    chosen, conflicts, dependent, extra = resolve(fixed, measured[1][::-1], reviewed)
     require(chosen == {int(k): i for k, i in report["choices"].items()}
             and decode(dump(conflicts)) == report["conflicts"] and dependent == report["dependent"],
             "arrival replay")
@@ -624,7 +701,7 @@ def verify_geometry(root, files, old, result):
         for key, row in tree["bindings"].items():
             h[int(key)] = row[t]["y"]
         hits = s.centres(s.geometry(root, files, t, True))
-        s.supports(hits, t, {}, files["faces"][t])
+        s.supports(hits, t, {}, files["faces"][t], s.walking_stone(files))
         for k in added:
             b = tree["bindings"][str(k)][t]
             require((h[k], b["surface"], b["primitive"], b["triangle"]) in hits[k],
@@ -665,13 +742,21 @@ def main(argv=None):
     for stage in ("bank", "stairs", "approaches", "network"):
         parser.add_argument("--"+stage, type=bank.absolute_path, required=True)
     parser.add_argument("--city", type=bank.absolute_path)
+    parser.add_argument("--garden-cells", type=bank.absolute_path, metavar="FILE",
+                        action="append", default=[])
     parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
     args = parser.parse_args(argv)
     folders = (args.bank, args.stairs, args.approaches)
+    roots = [path for path in (args.crowns, args.comparison, *folders, args.network,
+                               args.city) if path]
+    roots += [path.parent for path in args.garden_cells]
+    if args.write:
+        bank.require_writable_output(args.write, roots)
+    gardens = garden_mask(args.garden_cells)
     city = bank.release_root(args.city) if args.city else None
     previous = comparison(args.comparison)
     stages = s.Stages(*map(bank.release_root, folders))
-    data = inputs(args.crowns, stages, bank.release_root(args.network), city)
+    data = inputs(args.crowns, stages, bank.release_root(args.network), city, gardens)
     files, groups, old, report, _ = data
     surveyed = survey(args.crowns, files, groups, old, report)
     fixed, _, options, evidence = surveyed
@@ -682,7 +767,8 @@ def main(argv=None):
     blocked, raw_edges, bad, hashes = measured
     edges, aliases = exposed_edges(raw_edges, buried, evidence)
     measured = blocked, edges, bad, hashes, buried, aliases, raw_edges
-    net = network(old, fixed, edges)
+    reviewed = reviewed_nodes(files, surveyed, buried, aliases)
+    net = network(old, fixed, edges, reviewed)
     result = build(data, surveyed, measured, net, previous)
     readback(result, data, surveyed, measured)
     require(result == build(data, surveyed, measured, net, previous), "determinism")
@@ -696,8 +782,6 @@ def main(argv=None):
     require(all(j["bank_cells"] == j["total"] for j in net[-1]), "stair regression")
     require_release_floor(files, result["floor.i16le"])
     if args.write:
-        roots = [path for path in (args.crowns, args.comparison, *folders, args.network,
-                                   args.city) if path]
         with bank.output_folder(args.write, roots) as fd:
             actual = s.publish(fd, result)
         require(actual == result, "publication mismatch")

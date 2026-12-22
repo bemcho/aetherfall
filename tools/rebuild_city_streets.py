@@ -1,21 +1,22 @@
 """Private offline city survey:
 
     rebuild_city_streets.py CROWNS --bank BANK --stairs STAIRS --approaches APPROACHES \\
-        [--city CITY] [--write OUTPUT]
+        [--city CITY] [--garden-cells FILE ...] [--write OUTPUT]
 
 All paths are absolute. BANK, STAIRS and APPROACHES are the earlier stages' folders. Without
 --city the survey reads the RC-09 study in the crowns. CITY is an unpacked release city root:
-its models replace the study's, checked against the same protections, and its digests are
-recorded in release.json."""
+its models replace the study's, checked against the same protections, its lift paving is
+walking stone, and its digests are recorded in release.json. FILE is a garden cell list
+(city_gardens): no cell in any given list is floor."""
 import argparse
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from io import BytesIO
 import os
-import stat
-import struct
 from itertools import pairwise
 from math import ceil
+from pathlib import Path
+import struct
 
 import numpy as np
 
@@ -26,6 +27,7 @@ import rebuild_city_stairs as stairs
 from check_city_full_release import PLACEMENT as PLACEMENT_FILE, TIERS, decode, require
 from check_city_full_release import geometry as require_model
 from check_city_buildings import accessor
+from city_gardens import GardenMask, garden_mask
 from classify_city_bank import triangles
 from rebuild_city_bank import checked, dump, position, sha
 from audit_city_bank_sections import R, H, STEP, EPS
@@ -38,6 +40,8 @@ W, N = bank.COLUMNS, bank.COLUMNS * bank.ROWS
 STONE = app.FLOORS | {"compass/Limestone", "compass/Teal slate",
                       "side-stairs/Houses | Paving", "island/Meridian | Compass pavement",
                       "street-slopes-and-retaining-edges/Meridian | Compass pavement"}
+# A release city's lift deck (independent floor review, 22/12/2026); the study's is not stone.
+LIFT_PAVING = "portico-and-approach/Lift | Paving"
 GAPS = {(447804, 448789), (447805, 448790), (447806, 448791),
         (448790, 449775), (449776, 450761)}
 
@@ -87,6 +91,12 @@ class Stages:
     bank: bank.Root
     stairs: bank.Root
     approaches: bank.Root
+
+
+def walking_stone(record):
+    """The stone a survey walks on. record holds "city" for a release city: a survey's files,
+    or a stage's release.json."""
+    return STONE | {LIFT_PAVING} if "city" in record else STONE
 
 
 def require_protected(root, controls, tier, part, path, before, before_path):
@@ -261,7 +271,8 @@ def city_faces(root, city, rows, before, modules):
 
 
 def city_record(city, register, placement, faces):
-    return dict(sums=city.sums, placement=sha(placement), floor=city.listing["heights.bin"],
+    return dict(tool=sha(Path(__file__).read_bytes()),
+                sums=city.sums, placement=sha(placement), floor=city.listing["heights.bin"],
                 register_name=register, register=city.listing[register],
                 faces={t: dict(works=[f.works.start, f.works.stop],
                                landing=[f.quay_primitive, f.quay_first])
@@ -332,7 +343,7 @@ def approaches_files(stages):
     return files
 
 
-def inputs(root, stages, city=None):
+def inputs(root, stages, city=None, gardens=GardenMask()):
     files = approaches_files(stages)
     app.readback(files, *app.inputs(root, stages.bank, stages.stairs))
     path = root/"buildings-2c-portals/candidate/threshold"
@@ -353,6 +364,7 @@ def inputs(root, stages, city=None):
     require(len(mask) == 171795 and len(groups["historical"]) == 8008 and
             len(groups["existing"]) == 4346 and routes["main_stair"] == ROOT, "denominators")
     files["prior"] = obligations(root, old, stages.bank)
+    files["gardens"] = gardens
     if city is None:
         repin(root, files)
     else:
@@ -370,11 +382,12 @@ def geometry(root, files, tier, floors):
     modules = decode(files["resolver"])["modules"]
     base = model_base(root, files)
     pinned = files["faces"][tier]
+    floor_surfaces = walking_stone(files) | COMPASS | {BRASS, BACKING, QUAY}
     for part in decode(files["placement.json"])["parts"]:
         entry = part[tier]
         raw = checked(base/modules[entry["file"][3:]], entry["sha256"])
         for primitive, (surface, faces) in enumerate(triangles(raw, part, tier)):
-            if floors and surface.removesuffix(".001") not in STONE | COMPASS | {BRASS, BACKING, QUAY}:
+            if floors and surface.removesuffix(".001") not in floor_surfaces:
                 continue
             if floors and surface == QUAY:
                 if primitive != pinned.quay_primitive:
@@ -468,13 +481,13 @@ def material(hit):
     return hit[1].removesuffix(".001")
 
 
-def supports(hits, tier, evidence, pinned):
+def supports(hits, tier, evidence, pinned, stone_surfaces):
     # Compass seams need both a stone substrate and surrounding paving.
     slate = {k: [v[0] for v in row if material(v) in PAVING]
              for k, row in hits.items() if any(material(v) in PAVING for v in row)}
     for k in list(hits):
         row = hits[k]
-        stone = [v for v in row if material(v) in STONE or
+        stone = [v for v in row if material(v) in stone_surfaces or
                  (k in LANDING and v[1] == QUAY and v[2:] in pinned.landing)]
         for hit in row:
             m = material(hit)
@@ -809,7 +822,7 @@ def survey(root, files, groups):
     hits = [centres(source(t)) for t in TIERS]
     evidence = {}
     for tier, rows in zip(TIERS, hits):
-        supports(rows, tier, evidence, files["faces"][tier])
+        supports(rows, tier, evidence, files["faces"][tier], walking_stone(files))
     files["inlays"] = evidence
     groups["current"] = set(hits[0]) | set(hits[1])
     candidates = set.union(*groups.values())
@@ -886,6 +899,10 @@ def survey(root, files, groups):
     # Preserve independent obstruction and link measurements for wet candidates.
     for k in sorted(wet):
         refused.setdefault(k, "submerged paving")
+        binding.pop(str(k), None)
+    # The garden reason replaces any other: the layer resolver must never reconsider the cell.
+    for k in sorted(files.get("gardens", GardenMask()).keys & candidates):
+        refused[k] = "garden"
         binding.pop(str(k), None)
     cells = set(map(int, binding))
     edges = []
@@ -1077,6 +1094,17 @@ def inlay_report(old, files, roots):
     return result
 
 
+def release_records(files):
+    """The inputs release.json names beyond the reference study's."""
+    records = {}
+    if "city" in files:
+        records["city"] = files["city"]
+    digests = files.get("gardens", GardenMask()).digests
+    if digests:
+        records["gardens"] = list(digests)
+    return records
+
+
 def build(files, groups, measured):
     binding, refused, edges, reasons, forbidden = measured
     old = decode(files["street-tree.json"])
@@ -1116,7 +1144,7 @@ def build(files, groups, measured):
                     "17 stations on the exposed grade. Exact relative prism clipped to "
                     "(0.36, 2.20] m for each chord, moving segment and turn, radius 0.35 m. "
                     "All module triangles included. Both flow sheets exclude submerged paving at grid centres.",
-                    materials=sorted(STONE), exceptions=dict(
+                    materials=sorted(walking_stone(files)), exceptions=dict(
                         compass="Within 2 cm of local slate/limestone and backed by arcades travertine. "
                                 "Line inlays within 2 cm of the 36 m paving over measured travertine.",
                         south="Within 2 cm of underlying Sunlit limestone.",
@@ -1140,8 +1168,7 @@ def build(files, groups, measured):
                    limitations=["Prior evidence is provenance only. Only neighbours authorize links.",
                                 "Single-layer grid and five-centimetre tier tolerance can lose paths.",
                                 "Centre-line support only. No width, runtime or traffic certification."])
-    if "city" in files:
-        release["city"] = files["city"]
+    release.update(release_records(files))
     result["release.json"] = dump(release)
     result["SHA256SUMS"] = checksums(result)
     return result
@@ -1203,12 +1230,7 @@ def readback(result, files, groups, measured):
 
 
 def publish(fd, files):
-    info = os.fstat(fd)
-    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
-    for name in os.listdir(fd):
-        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-        require(name in {".agents", ".aws", ".codex", ".git"} and stat.S_ISDIR(mode)
-                and mode & 0o222 == 0, "nonempty destination")
+    bank.require_empty_private(fd)
     for name in FILES:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         with os.fdopen(os.open(name, flags, 0o600, dir_fd=fd), "wb") as stream:
@@ -1226,8 +1248,7 @@ def checksums_named(files, names):
 
 def publish_named(fd, files, names):
     """Write the named files once into an empty private directory, the last name last."""
-    info = os.fstat(fd)
-    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
+    bank.require_empty_private(fd)
     require(not os.listdir(fd), "nonempty destination")
     for name in names:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -1245,11 +1266,19 @@ def main(argv=None):
     for stage in ("bank", "stairs", "approaches"):
         parser.add_argument("--"+stage, type=bank.absolute_path, required=True)
     parser.add_argument("--city", type=bank.absolute_path)
+    parser.add_argument("--garden-cells", type=bank.absolute_path, metavar="FILE",
+                        action="append", default=[])
     parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
     args = parser.parse_args(argv)
     folders = (args.bank, args.stairs, args.approaches)
+    roots = [path for path in (args.crowns, *folders, args.city) if path]
+    roots += [path.parent for path in args.garden_cells]
+    if args.write:
+        bank.require_writable_output(args.write, roots)
+    gardens = garden_mask(args.garden_cells)
     city = bank.release_root(args.city) if args.city else None
-    files, groups = inputs(args.crowns, Stages(*map(bank.release_root, folders)), city)
+    stages = Stages(*map(bank.release_root, folders))
+    files, groups = inputs(args.crowns, stages, city, gardens)
     measured = survey(args.crowns, files, groups)
     result = build(files, groups, measured)
     readback(result, files, groups, measured)
@@ -1260,7 +1289,6 @@ def main(argv=None):
     print("preflight", sha(result["SHA256SUMS"]), flush=True)
     if args.write:
         del measured
-        roots = [path for path in (args.crowns, *folders, args.city) if path]
         with bank.output_folder(args.write, roots) as fd:
             actual = publish(fd, result)
         require(actual == result, "disk mismatch")

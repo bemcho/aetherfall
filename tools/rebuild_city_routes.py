@@ -58,6 +58,7 @@ import numpy as np
 import rebuild_city_bank as bank
 import rebuild_city_streets as s
 import resolve_city_street_layers as layers
+from city_gardens import Gardens, load_gardens
 from audit_city_bank_sections import H, STEP
 from check_city_full_release import PINS as CANAL_PINS, PLACEMENT, TIERS, TREE
 from check_city_full_release import decode, require, safe_step
@@ -205,40 +206,6 @@ def continuity_tree(continuity, heights, placement):
     require(tree["main_stair"] == s.ROOT
             and all(tree[k] is v for k, v in FLAGS.items() if k in tree), "continuity tree")
     return tree
-
-
-# Garden cells (owner task RC-17): soil and planting, never walkable.
-
-@dataclass(frozen=True)
-class Gardens:
-    """The garden cells, their beds, the proposal's retire and via cells, and the file record."""
-    keys: frozenset = frozenset()
-    beds: tuple = ()
-    retire: tuple = ()
-    via: tuple = ()
-    record: dict = None
-
-
-def load_gardens(path):
-    """A garden cell file on this floor's grid, origin and pitch, its keys matching its beds."""
-    require(path.is_absolute(), f"absolute garden path required: {path}")
-    raw = path.read_bytes()
-    doc = decode(raw)
-    require(doc["grid"] == [W, bank.ROWS] and doc["origin"] == [bank.WEST, bank.NORTH]
-            and doc["pitch_m"] == 1, "garden grid, origin or pitch differs from the floor")
-    beds = []
-    for bed in doc["beds"]:
-        keys = sorted(bank.index(tuple(c)) for c in bed["cells"])
-        require(sorted(bed["keys"]) == keys, f"garden bed {bed['id']}: keys differ from its cells")
-        beds.append(dict(id=bed["id"], cells=len(keys), bounds=bed["bounds"],
-                         depth_m=bed["depth_m"]))
-    keys = frozenset(doc["exclude_keys"])
-    require(keys == {k for bed in doc["beds"] for k in bed["keys"]},
-            "garden exclude_keys differ from the beds")
-    record = dict(path=str(path), sha256=bank.sha(raw), release=doc["release"],
-                  parent_sums=doc["parent_sums"], rc11_sums=doc["rc11_sums"])
-    return Gardens(keys, tuple(beds), tuple(map(tuple, doc["retire"])),
-                   tuple(map(tuple, doc["via"])), record)
 
 
 # Geometry, detail tier only.
@@ -439,7 +406,12 @@ def near_line(a, b, t, y):
     return abs(height_units(y) - height_units(a+(b-a)*t)) <= round(STEP*METRE)
 
 
-def support_spans(source, endpoints):
+def continuity_stone(continuity):
+    """The walking stone the continuity was surveyed with."""
+    return s.walking_stone(decode(continuity.read("release.json")))
+
+
+def support_spans(source, endpoints, walking_stone):
     """The centre-line spans (rebuild_city_streets.intervals) of upward detail stone faces along
     each probed link, each within a step of the line between the link's ends."""
     starts = {1: {}, W: {}}
@@ -448,7 +420,7 @@ def support_spans(source, endpoints):
     active = {d: np.isin(np.arange(N), list(links)) for d, links in starts.items()}
     spans = defaultdict(list)
     for surface, _, _, faces in source:
-        if surface.removesuffix(".001") not in s.STONE:
+        if surface.removesuffix(".001") not in walking_stone:
             continue
         faces = faces[s.upward(faces)]
         for d, (dx, dz) in ((1, (1, 0)), (W, (0, 1))):
@@ -499,14 +471,14 @@ class Overrides:
     refused: dict = field(default_factory=dict)
 
 
-def support_recheck(sources, candidates, floor):
+def support_recheck(sources, candidates, floor, walking_stone):
     """Each step-limit pair re-derived on the detail tier in whole cm: stone support along the
     link in one legal rise band, then the continuity's obstruction sweep
     (resolve_city_street_layers.sweep) on faces half a cm lower. sources() gives a fresh
     detail source each call. Cover is not judged here: link_failure keeps the headroom rule."""
     probes = sorted(candidates)
     endpoints = {p: (candidates[p][0][0], candidates[p][1][0]) for p in probes}
-    spans = support_spans(sources(), endpoints) if probes else {}
+    spans = support_spans(sources(), endpoints, walking_stone) if probes else {}
     grades = np.full((len(probes), 17), np.nan)
     for i, p in enumerate(probes):
         samples = integer_grade(spans.get(p, []), *endpoints[p])
@@ -1555,7 +1527,7 @@ def load_legacy(crowns):
     return threshold, nav
 
 
-def measured_world(city, parts, tree, sampled, old, gardens, lateral):
+def measured_world(city, parts, tree, sampled, old, gardens, lateral, walking_stone):
     """The world on the detail tier: the probe and floor patch, the step-limit overrides, the
     railing, and the floor-data gaps."""
     probed = floored_cells(sampled, gardens.keys)
@@ -1566,7 +1538,7 @@ def measured_world(city, parts, tree, sampled, old, gardens, lateral):
 
     survey = probe(sources(), probed, sampled)
     floor, mismatches, review = floor_patch(sampled, survey)
-    overrides = support_recheck(sources, limit_pairs(tree, sampled), sampled)
+    overrides = support_recheck(sources, limit_pairs(tree, sampled), sampled, walking_stone)
     rails = railing_faces(sources())
     railed = railed_cells(rails, floor) - gardens.keys
     return World(floor, lateral, supported_pairs(tree) | set(overrides.supported),
@@ -1587,8 +1559,9 @@ def load(crowns, city_path, continuity_path, gardens=Gardens()):
     lateral, listing = load_lateral(crowns)
     threshold, nav = load_legacy(crowns)
     old = {int(k): row for k, row in nav["streets"].items()}
-    world = measured_world(city, parts, tree, sampled, old, gardens, lateral_mask(
-        part_boxes(parts), lateral_ids(lateral["study.json"])))
+    mask = lateral_mask(part_boxes(parts), lateral_ids(lateral["study.json"]))
+    world = measured_world(city, parts, tree, sampled, old, gardens, mask,
+                           continuity_stone(continuity))
     digests = dict(city_sums=city.sums, continuity_sums=continuity.sums,
                    continuity_tree=continuity.listing["street-tree.json"],
                    floor=bank.sha(heights), placement=bank.sha(placement),
