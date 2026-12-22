@@ -130,12 +130,14 @@ use super::{
         self, STEAM_SETTING, ShownCity, SteamMarch, SteamQuality, SteamUniform, SteamVents,
         UnknownSteam,
     },
-    storm::SeaDrawn,
 };
 use crate::{
     AppState,
     graphics::WeatherNeedsHdr,
-    home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
+    home::{
+        TableLight, art::storm::SeaDrawn, light::daylight_fraction, table_light_consumers,
+        text::HomeText,
+    },
     pause::pause_closed,
     scene::HomeCover,
 };

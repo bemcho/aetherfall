@@ -503,7 +503,7 @@ impl CloudSea {
 
 /// What the sea reads of the world each frame.
 #[derive(SystemParam)]
-struct SeaWorld<'w, 's> {
+pub(super) struct SeaWorld<'w, 's> {
     storm: Res<'w, Storm>,
     motion: Res<'w, SeaMotion>,
     clock: Res<'w, WeatherClock>,
