@@ -6,7 +6,8 @@ use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, available_parallelism};
 use std::time::Duration;
 
-/// How long a quit may wait, window closed, for a pipeline that the driver is still building.
+/// How long the end of the game may wait, window closed, for background work: a pipeline inside
+/// the driver, or a release check while loading.
 const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
 fn main() -> AppExit {
