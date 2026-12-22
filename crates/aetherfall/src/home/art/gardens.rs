@@ -17,7 +17,7 @@
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
-//!   city and with F2's district blocks, and leave with Home.
+//!   city and leave with Home.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
 //!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
 //!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.

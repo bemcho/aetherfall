@@ -12,14 +12,15 @@ if [[ -n ${PWQ_TREE:-} && ${BEVY_ASSET_ROOT:-} == "$PWQ_TREE" &&
     walk_city_home=$(getent passwd "$UID" | cut -d: -f6)
     [[ $walk_city_home == /* ]] || { echo "Cannot locate the installed city home" >&2; exit 1; }
 fi
-walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r6-look02-ktx2/city"
+walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r7-map38-ktx2/city"
 export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
 export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 
 # Keep pictures stable across frame rates, pointer positions and capture times.
 # Skip the splash hold and mute audio during unattended runs.
 walk_still_flags=(--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound)
-# Preserve the plain background in existing live Home reference pictures.
+# Keep the sky cards out of live Home pictures, for one plain background. A walk calibrated on live
+# Home's plain daylight also stores game.gfx_home_look = off.
 walk_live_home_flags=(--no-sky)
 
 walk_omit_flag() {

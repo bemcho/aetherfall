@@ -1,7 +1,7 @@
 """Offline witnesses for the Rock City names and clicks, not rendered UI measurements.
 
 Run with python3 -B tools/test_city_label_distribution.py. Only the installed
-suite needs the three private files of the release city.rs INSTALLED names
+suite needs the four private files of the release city.rs INSTALLED names
 (folder_in_data under $XDG_DATA_HOME/aetherfall). Never substitute the 51e4bd78
 control for them: the control suite reads that city, pinned by layout/city.rs
 CONTROL_PINS, only for the witnesses measured on its floor.
@@ -61,16 +61,16 @@ def player_data():
     return Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'aetherfall'
 
 
-def installed_folder(rust):
-    folder = re.search(r'^\s*folder_in_data: "([^"]+)",', rust, re.MULTILINE)
-    if not folder:
-        raise AssertionError('city.rs INSTALLED names no folder_in_data')
-    return player_data() / folder[1]
+def installed_path(rust, field):
+    path = re.search(rf'^\s*{field}: "([^"]+)",', rust, re.MULTILINE)
+    if not path:
+        raise AssertionError(f'city.rs INSTALLED names no {field}')
+    return path[1]
 
 
 def installed():
     rust = source('home/art/city.rs')
-    city = Path(os.environ.get('AETHERFALL_CITY_DIR', installed_folder(rust)))
+    city = Path(os.environ.get('AETHERFALL_CITY_DIR', player_data() / installed_path(rust, 'folder_in_data')))
     layout = Path(os.environ.get('AETHERFALL_CITY_LAYOUT_DIR', city))
 
     def checked(path, field):
@@ -83,6 +83,7 @@ def installed():
     table = checked(layout / 'table_city.ron', 'table_pin').decode()
     heights = checked(layout / 'heights.bin', 'heights_pin')
     parts = json.loads(checked(city / 'threshold/placement.json', 'placement_pin'))
+    checked(city / installed_path(rust, 'register'), 'register_pin')
     return table, heights, {p['id']: p['bounds'] for p in parts['parts']}
 
 

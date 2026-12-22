@@ -92,8 +92,8 @@ FAKE_WALKER = textwrap.dedent(
 
     BY_KEY = {
         "key:F3:0.2": ["Home view: Rock City at tick 1800 hash 43696610d6c33818",
-                       f"Rock City antialiasing: {drawn}"]
-        + (["Rock City TAA pass drawn"] if passes == "always" or (passes == "as-asked" and taa)
+                       f"City look antialiasing: {drawn}"]
+        + (["City look TAA pass drawn"] if passes == "always" or (passes == "as-asked" and taa)
            else []),
         "key:F1:0.2": ["Home windows: Hidden"],
         "key:L:0.2": ["City names: Hidden"],
@@ -323,6 +323,7 @@ class TheRunsTest(WalkTaaCase):
                     "display.vsync = off",
                     f"game.gfx_aa = {choice}",
                     f"game.gfx_scale = {scale}",
+                    "game.gfx_home_look = off",
                     "game.clouds = high",
                     "game.gardens = high",
                     "game.steam = high",
@@ -518,7 +519,7 @@ class TheRefusalsTest(WalkTaaCase):
         self.assert_fails(self.walk(FAKE_DRAWN="Smaa"), "did not draw with Taa")
 
     def test_a_second_antialiasing_in_one_run_fails(self):
-        result = self.walk(FAKE_LOG_LINE="Rock City antialiasing: Taa")
+        result = self.walk(FAKE_LOG_LINE="City look antialiasing: Taa")
 
         self.assert_fails(result, "also drew with another antialiasing")
 

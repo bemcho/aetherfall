@@ -13,8 +13,10 @@
 # needs more ms for the same work, so read gpu_ms with the clock beside it.
 #
 # - The settings. Each run writes game.gfx_aa and game.gfx_scale into its own private settings.txt.
-#   The log must say which antialiasing Rock City chose, and under taa also that TAA's render pass
-#   ran; under smaa it must not have.
+#   The log must say which antialiasing the city look chose, and under taa also that TAA's render
+#   pass ran; under smaa it must not have.
+# - Live Home's golden light is off. With it on, live Home draws with the chosen antialiasing
+#   before F3, and neither line would tell of the Rock City view.
 # - Motion is on: of the walk flags that hold the picture still, --reduce-motion is left out (it
 #   holds the water, the clouds, the falls, the steam and the wind). --no-sky-flashes stays, so that
 #   a random lightning flash does not differ between the runs. The sky is shown, as to the owner.
@@ -126,9 +128,9 @@ check_log() {
         fail "the steam was not drawn in $log"
     grep -Fq 'Home gardens: fitted ' "$log" ||
         fail "the gardens were not drawn in $log"
-    grep -Fq "Rock City antialiasing: $antialiasing" "$log" ||
+    grep -Fq "City look antialiasing: $antialiasing" "$log" ||
         fail "Rock City did not draw with $antialiasing in $log"
-    if grep -F 'Rock City antialiasing: ' "$log" | grep -Fqv "Rock City antialiasing: $antialiasing"; then
+    if grep -F 'City look antialiasing: ' "$log" | grep -Fqv "City look antialiasing: $antialiasing"; then
         fail "Rock City also drew with another antialiasing in $log"
     fi
     check_taa_pass "$log" "$antialiasing"
@@ -147,7 +149,7 @@ check_scale() {
 
 # The antialiasing line says what was asked for. The game writes this one once TAA's pass ran.
 check_taa_pass() {
-    local log=$1 antialiasing=$2 line='Rock City TAA pass drawn'
+    local log=$1 antialiasing=$2 line='City look TAA pass drawn'
     case $antialiasing in
         Taa) grep -Fq "$line" "$log" || fail "TAA never drew in $log" ;;
         Smaa) ! grep -Fq "$line" "$log" || fail "TAA drew in the SMAA run in $log" ;;
@@ -294,7 +296,7 @@ run_walk() {
     save="$out/scratch/board_day8.ron"
     mkdir -p -- "${settings%/*}" "${save%/*}"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
-        "game.gfx_aa = $choice" "game.gfx_scale = $scale" \
+        "game.gfx_aa = $choice" "game.gfx_scale = $scale" 'game.gfx_home_look = off' \
         'game.clouds = high' 'game.gardens = high' 'game.steam = high' > "$settings"
     cp -- "$fixture" "$save"
     printf 'walk-taa: %s evidence at %s\n' "$name" "$out"
