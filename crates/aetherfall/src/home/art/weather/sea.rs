@@ -1181,7 +1181,7 @@ pub(super) mod tests {
             format!("{name}: vec2<f32> = vec2<f32>({east}.0, {south}.0);")
         };
         for place in [
-            vector("SIGHT_MIDDLE_M", |low, high| i32::midpoint(low, high)),
+            vector("SIGHT_MIDDLE_M", i32::midpoint),
             vector("SIGHT_BOX_M", |low, high| (high - low) / 2),
         ] {
             assert!(source.contains(&place), "{place}");
