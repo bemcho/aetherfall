@@ -16,52 +16,19 @@ speed_require_the_card
 # owner-end.
 speed_taa_figures() {
     PYTHONPATH="$speed_dir" python3 -B - "$out" "$tag" "$1" <<'PY'
-import csv
 import sys
 from pathlib import Path
-from statistics import median
 
-from card import between, card_samples
-
-
-def fail(message):
-    sys.exit(f"speed taa: {message}")
-
+from scene_figures import Scene, print_scene, read_trace
 
 directory, tag, name = sys.argv[1:]
-directory = Path(directory)
-trace = directory / "frames.csv"
-if not trace.is_file():
-    fail(f"no frame trace at {trace}")
-with trace.open(encoding="utf-8", newline="") as rows:
-    frames = list(csv.DictReader(rows))
-if not frames:
-    fail(f"{trace}: no frames")
-# The game writes the trace's last row as it quits. Before it starts, the walker may wait for the
-# card.
-game_end = trace.stat().st_mtime
-game_start = game_end - float(frames[-1]["elapsed_s"])
-first, last = (
-    (directory / f"{tag}-{shot}.png").stat().st_mtime for shot in ("owner-start", "owner-end")
+folder = Path(directory)
+label = f"speed taa: {name}"
+trace = read_trace(label, folder)
+first_s, last_s = (
+    (folder / f"{tag}-{shot}.png").stat().st_mtime for shot in ("owner-start", "owner-end")
 )
-
-times = [float(row["gpu_ms"]) for row in frames
-         if row["gpu_ms"] and first <= game_start + float(row["elapsed_s"]) <= last]
-if not times:
-    fail(f"{trace}: no gpu_ms in the owner's scene")
-print(f"speed taa: {name}: median gpu_ms {median(times):.2f} "
-      f"over {len(times)} frames of the owner's scene")
-
-samples = card_samples(directory / "card.csv")
-clocks = [sample.graphics_mhz for sample in between(samples, first, last)]
-if not clocks:
-    fail(f"{directory / 'card.csv'}: no graphics clock in the owner's scene")
-print(f"speed taa: {name}: graphics clock {min(clocks)} to {max(clocks)} MHz, "
-      f"median {median(clocks):.0f}, over {len(clocks)} samples of the owner's scene")
-before = [sample.used_mib for sample in samples if sample.taken_s < game_start]
-during = [sample.used_mib for sample in between(samples, game_start, game_end)]
-print(f"speed taa: {name}: memory of the whole card at most {max(during)} MiB, "
-      f"{before[-1] if before else 'unknown'} before the game (other programs included)")
+print_scene(label, folder, trace, Scene("the owner's scene", first_s, last_s))
 PY
 }
 

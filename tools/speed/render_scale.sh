@@ -14,65 +14,18 @@ speed_require_the_card
 
 speed_render_scale_figures() {
     PYTHONPATH="$speed_dir" python3 -B - "$out" "$tag" <<'PY'
-import csv
 import sys
 from pathlib import Path
-from statistics import median
 
-from card import between, card_samples
+from scene_figures import Scene, print_scene, read_trace
 
 # The end of each move trace: most of the three drags, with their pauses and stills, and the stop.
 MOVE_SECONDS = 15
 
-
-def fail(message):
-    sys.exit(f"speed render-scale: {message}")
-
-
-def trace_rows(trace):
-    if not trace.is_file():
-        fail(f"no frame trace at {trace}")
-    with trace.open(encoding="utf-8", newline="") as rows:
-        frames = list(csv.DictReader(rows))
-    if not frames:
-        fail(f"{trace}: no frames")
-    return frames
-
-
-def move_gpu_times(trace, frames):
-    start = float(frames[-1]["elapsed_s"]) - MOVE_SECONDS
-    times = [float(row["gpu_ms"]) for row in frames
-             if row["gpu_ms"] and float(row["elapsed_s"]) >= start]
-    if not times:
-        fail(f"{trace}: no graphics time in the last {MOVE_SECONDS} s")
-    return times
-
-
-def print_card(name, path, trace, game_seconds):
-    samples = card_samples(path)
-    # The game writes the trace's last row as it quits. Before it starts, the walker may wait for
-    # the card.
-    end = trace.stat().st_mtime
-    start = end - game_seconds
-    clocks = [sample.graphics_mhz for sample in between(samples, end - MOVE_SECONDS, end)]
-    if not clocks:
-        fail(f"{path}: no graphics clock in the last {MOVE_SECONDS} s of the trace")
-    print(f"speed render-scale: {name}: graphics clock {min(clocks)} to {max(clocks)} MHz, "
-          f"median {median(clocks):.0f}, over {len(clocks)} samples of the move")
-    before = [sample.used_mib for sample in samples if sample.taken_s < start]
-    during = [sample.used_mib for sample in between(samples, start, end)]
-    print(f"speed render-scale: {name}: memory of the whole card at most {max(during)} MiB, "
-          f"{before[-1] if before else 'unknown'} before the game (other programs included)")
-
-
-directory, tag = Path(sys.argv[1]), sys.argv[2]
-name = tag.split(".")[0]
-trace = directory / "frames.csv"
-frames = trace_rows(trace)
-times = move_gpu_times(trace, frames)
-print(f"speed render-scale: {name}: median gpu_ms {median(times):.2f} "
-      f"over {len(times)} frames of the move")
-print_card(name, directory / "card.csv", trace, float(frames[-1]["elapsed_s"]))
+folder = Path(sys.argv[1])
+label = f"speed render-scale: {sys.argv[2].split('.')[0]}"
+trace = read_trace(label, folder)
+print_scene(label, folder, trace, Scene("the move", trace.end_s - MOVE_SECONDS, trace.end_s))
 PY
 }
 

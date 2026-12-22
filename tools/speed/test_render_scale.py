@@ -57,7 +57,7 @@ class RenderScaleSpeed(unittest.TestCase):
         self.tree = Path(temporary.name).resolve()
         scale_walk.make_checkout(self.tree, scale_walk.FAKE_WALK + TRACE)
         (self.tree / "tools/speed").mkdir()
-        for name in ("speed.sh", "card.py", "render_scale.sh"):
+        for name in ("speed.sh", "card.py", "scene_figures.py", "render_scale.sh"):
             shutil.copy(SPEED / name, self.tree / "tools/speed" / name)
         scale_walk.write(self.tree, "bin/nvidia-smi", FAKE_NVIDIA_SMI, mode=0o755)
 
@@ -108,10 +108,10 @@ class RenderScaleSpeed(unittest.TestCase):
                     self.assertFalse(Path("/proc", pid).exists(), pid)
 
     def test_a_move_without_a_clock_sample_fails(self):
-        self.assert_fails("no graphics clock in the last 15 s", FAKE_CARD="no-clock")
+        self.assert_fails("no graphics clock in the move", FAKE_CARD="no-clock")
 
     def test_a_move_without_graphics_times_fails(self):
-        self.assert_fails("no graphics time", "move-1x:no-gpu")
+        self.assert_fails("no gpu_ms in the move", "move-1x:no-gpu")
 
     def test_a_scaled_move_without_its_size_line_fails(self):
         self.assert_fails("expected scale line", "move-2x:no-scale-line")
