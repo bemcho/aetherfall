@@ -1349,3 +1349,86 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `taa-todays-light`.
 - **Suggested fix:** Find out whether the view ends there or the panel is drawn over it, then clamp
   TAA's samples to the view.
+
+## The game answers no `--help` and opens on it
+
+- **What and how it shows:** `aetherfall --help` starts the real game with the player's data: an
+  unknown option is passed over.
+- **Where:** `parse` in `crates/aetherfall/src/args.rs`.
+- **Found:** 22/12/2026, film tool proof; checked in the code by task `city-r8-pin`.
+- **Suggested fix:** Print the options and quit. Refuse an unknown option (the template's flags
+  stay known) with one line and a failure code before a window opens.
+
+## The shader watch and give-up helper is copied
+
+- **What and how it shows:** The watch of a shader's pipelines lives in the water, the give-up in
+  the stone, and the metal copies the stone's `load_state` and `not_loaded_yet`.
+- **Where:** `ShaderWatch` in `home/art/water.rs`, `give_up_if_broken` and `ShaderState` in
+  `home/art/stone.rs`, `ShaderFile` in `home/art/metal.rs` (under `crates/aetherfall/src/`).
+- **Found:** 22/12/2026, task `city-r8-pin`.
+- **Suggested fix:** Give the watch, the file's state and the give-up a module of their own.
+
+## The gardens do not know the halls' metals
+
+- **What and how it shows:** `note_replacements` waits for the surfaces of plain and stone
+  materials, not of `MetalMaterial`. No garden replacement of R8 carries a hall's metal, so
+  nothing shows today; one that did would not be waited for or weighed.
+- **Where:** `Replacements` and `note_replacements` in
+  `crates/aetherfall/src/home/art/gardens/swap.rs`.
+- **Found:** 22/12/2026, task `city-r8-pin` (read only).
+- **Suggested fix:** Note the metal surface there as the stone's is noted.
+
+## Home's loading cover waits for stuck pipelines
+
+- **What and how it shows:** The city stops counting the pipelines of a shader that was given up
+  (`StrandedPipelines`), the cover does not: it waits for no pipeline at all, so by the code a
+  later cover stands until it expires. Not reproduced.
+- **Where:** `check_renderer` in `crates/aetherfall/src/scene/cover.rs`.
+- **Found:** 22/12/2026, task `city-r8-pin` (read only).
+- **Suggested fix:** Subtract the stranded pipelines there too.
+
+## `darkness(&HomeGame)` is written twice
+
+- **What and how it shows:** The same function stands in the metals and in the hall windows.
+- **Where:** `crates/aetherfall/src/home/art/metal.rs` and `hall_lights.rs` beside it.
+- **Found:** 22/12/2026, task `city-r8-pin`.
+- **Suggested fix:** One function in `crates/aetherfall/src/home/light.rs`.
+
+## No walk pictures the hall windows by day, dusk and night
+
+- **What and how it shows:** No walk aims at the engine halls' windows at those hours or reads the
+  `City hall windows:` log lines, so a window that stays dark or lit by day passes.
+- **Where:** `tools/walk_home_*.sh`; `crates/aetherfall/src/home/art/hall_lights.rs`.
+- **Found:** 22/12/2026, task `city-r8-pin`.
+- **Suggested fix:** A walk that holds the three hours over one hall and compares the panes.
+
+## The city release still carries the old vats' steam cards
+
+- **What and how it shows:** R8 lists `rc-67-lower-workshop-plume` and
+  `rc-73-upper-workshop-plume` (detail and distance) with cards at the old chimneys. The game
+  hides them as they arrive, so they only cost loading.
+- **Where:** `city/SHA256SUMS` of the release; `hide_vent_cards` in
+  `crates/aetherfall/src/home/art/steam.rs`.
+- **Found:** 22/12/2026, task `city-r8-pin`.
+- **Suggested fix:** Drop both modules from the next release, then the card rule and the walk's
+  card count.
+
+## `test_check_city_buildings` is slow with the installed release
+
+- **What and how it shows:** With R8 installed its 19 tests took 37 s in one run and 53 s in
+  another, a large share of the two minutes of the gate's tool tests.
+- **Where:** `tools/test_check_city_buildings.py`.
+- **Found:** 22/12/2026, task `city-r8-pin`.
+- **Suggested fix:** Read the release once for the whole class, or check a few modules of it.
+
+## The steam walk's chimney boxes have met no picture
+
+- **What and how it shows:** The boxes and bars of `tools/walk_home_steam.sh` for R8's chimneys
+  are calculated. The bars come from the old vats' thicker steam, so a first run may fail on them.
+  The steep and closest views still aim where the south vats stood, and
+  `tools/speed/test_steam.py` pins those positions, so `tools/speed/steam.sh` no longer fills the
+  screen with plumes there.
+- **Where:** `tools/walk_home_steam.sh`, `tools/speed/steam.sh`, `tools/speed/test_steam.py`.
+- **Found:** 22/12/2026, task `city-r8-pin`.
+- **Suggested fix:** Run the walk, open its pictures and set the boxes and bars from them; aim
+  the two close views at the south chimneys in all three files.
