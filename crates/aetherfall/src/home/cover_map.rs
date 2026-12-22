@@ -990,7 +990,7 @@ mod tests {
                 }
                 let (u, v) = (ap.perp_dot(ac) / area, ab.perp_dot(ap) / area);
                 let inside = u >= -1e-3 && v >= -1e-3 && u + v <= 1.0 + 1e-3;
-                inside.then(|| a.y + (b.y - a.y) * u + (c.y - a.y) * v)
+                inside.then_some(a.y + (b.y - a.y) * u + (c.y - a.y) * v)
             })
             .reduce(f32::max)
     }
