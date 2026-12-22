@@ -7,7 +7,8 @@
 //!   the city shows. It needs neither the sky nor the clouds. F2 hides it with the districts. High
 //!   is the default.
 //! - **From above.** A camera that looks far down would see the vats through the whole height of
-//!   their steam, so it thins with the camera's downward angle ([`thinning`]).
+//!   their steam, so past the opening view's angle it thins with the camera's downward angle
+//!   ([`thinning`]).
 //! - **Cards.** The workshop modules carry card wisps, named `<vent>-wisp-NN`. While the render
 //!   world draws the steam they are hidden; when the row is Off, or the pass cannot draw, they
 //!   show again.
@@ -50,11 +51,16 @@ const CARDS_GRACE: Duration = Duration::from_secs(3);
 const LOW_STEPS: u32 = 24;
 const HIGH_STEPS: u32 = 48;
 
-/// The camera's downward angles, in degrees, between which the steam thins, and the share of its
-/// opacity that is left from the second on.
-const THIN_FROM_DEG: f32 = 45.0;
-const THIN_TO_DEG: f32 = 75.0;
-const THIN_OPACITY: f32 = 1.0 / 3.0;
+/// The camera's downward angles, in degrees, between which the steam thins. The first is the
+/// Table's opening view, which keeps the whole steam.
+const THIN_FROM_DEG: f32 = 60.0;
+const THIN_TO_DEG: f32 = 80.0;
+
+/// From [`THIN_TO_DEG`] on: the share of the density that absorbs, so that the march still
+/// measures the optical depth of the thick heart before it stops, and how much brighter the
+/// steam is, so that it does not vanish into paving about as bright as itself.
+const ABOVE_DENSITY: f32 = 0.3;
+const ABOVE_LIGHT: f32 = 1.5;
 
 // ---- The vents -------------------------------------------------------------------------------
 
@@ -200,7 +206,7 @@ impl SteamVents {
         SteamUniform {
             counts: UVec4::new(self.0.len() as u32, steps, 0, 0),
             vents,
-            thinning: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            thinning: WHOLE,
         }
     }
 
@@ -280,19 +286,23 @@ impl SteamQuality {
 
 // ---- From above ------------------------------------------------------------------------------
 
-/// How a camera that looks `down_rad` below level sees a march of `steps`: in x the share of the
-/// composited steam's opacity it keeps, in y the share of the steps it takes. All of both up to
-/// [`THIN_FROM_DEG`]; from [`THIN_TO_DEG`] on [`THIN_OPACITY`], with no more than Low's steps;
-/// smooth between, so a tilting camera sees no jump.
+/// [`thinning`] of a camera that sees the whole steam.
+const WHOLE: Vec4 = Vec4::new(0.0, 1.0, 1.0, 1.0);
+
+/// How a camera that looks `down_rad` below level sees a march of `steps`: in x how far it has
+/// gone over to the view from above, in y the share of the steps it takes, in z the share of the
+/// density that absorbs and in w the brightness of the steam. [`WHOLE`] up to [`THIN_FROM_DEG`];
+/// from [`THIN_TO_DEG`] on all the way over, with no more than Low's steps, [`ABOVE_DENSITY`] and
+/// [`ABOVE_LIGHT`]; smooth between, so a tilting camera sees no jump.
 ///
-/// It weighs the composited layer and leaves the density alone: straight down a ray runs through
-/// up to 100 m of steam, where a third of the density would still hide the vats, and a cap on the
-/// optical depth would flatten the plumes to an even disc.
-fn thinning(down_rad: f32, steps: u32) -> Vec2 {
-    let thinned = smoothstep(THIN_FROM_DEG, THIN_TO_DEG, down_rad.to_degrees());
+/// From above the march's shader also weighs what the steam covers by its optical depth
+/// (`steam_veil`). One weight on the composited layer cannot: straight down the plume is opaque
+/// all over, so a share of it is an even grey veil in which no puff shows.
+fn thinning(down_rad: f32, steps: u32) -> Vec4 {
+    let far = smoothstep(THIN_FROM_DEG, THIN_TO_DEG, down_rad.to_degrees());
     let least_steps = LOW_STEPS as f32 / steps.max(LOW_STEPS) as f32;
-    let whole = Vec2::ONE;
-    whole.lerp(Vec2::new(THIN_OPACITY, least_steps), thinned)
+    let above = Vec4::new(1.0, least_steps, ABOVE_DENSITY, ABOVE_LIGHT);
+    WHOLE.lerp(above, far)
 }
 
 // ---- What the march reads --------------------------------------------------------------------
@@ -313,7 +323,7 @@ pub(super) struct SteamUniform {
     /// last is unused.
     counts: UVec4,
     vents: [VentUniform; MAX_VENTS],
-    /// [`thinning`] in x and y; the rest unused.
+    /// [`thinning`].
     thinning: Vec4,
 }
 
@@ -327,8 +337,7 @@ impl SteamUniform {
     /// The same vents as a camera that looks along the unit vector `forward` sees them.
     pub(super) fn seen_along(mut self, forward: Vec3) -> Self {
         let down_rad = (-forward.y).clamp(-1.0, 1.0).asin();
-        let share = thinning(down_rad, self.counts.y);
-        self.thinning = share.extend(0.0).extend(0.0);
+        self.thinning = thinning(down_rad, self.counts.y);
         self
     }
 }
@@ -624,7 +633,7 @@ fn report_vent_cards(
 pub(super) mod shader_mirror {
     use bevy::prelude::*;
 
-    use super::Vent;
+    use super::{Vent, smoothstep};
 
     pub(crate) const BANK_WIND: Vec3 = Vec3::new(1.17, 0.0, -0.43);
     const STEAM_RISE_MS: f32 = 4.2;
@@ -680,13 +689,18 @@ pub(super) mod shader_mirror {
     const STEAM_SHOWN_SQUARE: f32 = 0.671;
     const STEAM_SHOWN_CUBE: f32 = 0.177;
     const STEAM_SHOWN_MAX: f32 = 1.65;
+    const STEAM_VEIL_FROM: f32 = 0.8;
+    const STEAM_VEIL_KNEE: f32 = 3.0;
+    const STEAM_VEIL_TO: f32 = 9.0;
+    pub(crate) const STEAM_VEIL_BODY: f32 = 0.21;
+    pub(crate) const STEAM_VEIL_CORE: f32 = 0.12;
     /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const TAU: f32 = std::f32::consts::TAU;
     const MIN_FALL: f32 = 0.00001;
     const MIN_SLOPE: f32 = 0.001;
 
     /// Every `const STEAM_...: f32` of the march shader, and its `TAU`, with the Rust value.
-    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 54] = [
+    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 59] = [
         ("STEAM_RISE_MS", STEAM_RISE_MS),
         ("STEAM_SPREAD", STEAM_SPREAD),
         ("STEAM_LEAN_AT_MOUTH", STEAM_LEAN_AT_MOUTH),
@@ -740,6 +754,11 @@ pub(super) mod shader_mirror {
         ("STEAM_SHOWN_SQUARE", STEAM_SHOWN_SQUARE),
         ("STEAM_SHOWN_CUBE", STEAM_SHOWN_CUBE),
         ("STEAM_SHOWN_MAX", STEAM_SHOWN_MAX),
+        ("STEAM_VEIL_FROM", STEAM_VEIL_FROM),
+        ("STEAM_VEIL_KNEE", STEAM_VEIL_KNEE),
+        ("STEAM_VEIL_TO", STEAM_VEIL_TO),
+        ("STEAM_VEIL_BODY", STEAM_VEIL_BODY),
+        ("STEAM_VEIL_CORE", STEAM_VEIL_CORE),
         ("TAU", TAU),
     ];
 
@@ -838,6 +857,19 @@ pub(super) mod shader_mirror {
         if total > 0.0 { covered / total } else { 0.0 }
     }
 
+    /// The composited steam `front` (light and transmittance) as `thinning` shows it.
+    pub(crate) fn steam_veil(front: Vec4, thinning: Vec4) -> Vec4 {
+        let alpha = 1.0 - front.w;
+        if alpha <= 0.0 {
+            return front;
+        }
+        let depth = -front.w.max(STEAM_OPAQUE).ln() / thinning.z;
+        let cover = STEAM_VEIL_BODY * smoothstep(STEAM_VEIL_FROM, STEAM_VEIL_KNEE, depth)
+            + STEAM_VEIL_CORE * smoothstep(STEAM_VEIL_KNEE, STEAM_VEIL_TO, depth);
+        let light = front.truncate() * (cover / alpha);
+        front.lerp(light.extend(1.0 - cover), thinning.x)
+    }
+
     /// Where step `index` of a march of `steps` samples, and how much of a step it covers.
     pub(crate) fn steam_stride(index: u16, steps: f32, jitter: f32) -> Vec2 {
         let covered = (steps - f32::from(index)).min(1.0);
@@ -862,8 +894,8 @@ mod tests {
 
     use super::{
         shader_mirror::{
-            steam_axis, steam_chord, steam_cone, steam_keep, steam_share, steam_shown, steam_span,
-            steam_stride, widest_reach,
+            STEAM_VEIL_BODY, STEAM_VEIL_CORE, steam_axis, steam_chord, steam_cone, steam_keep,
+            steam_share, steam_shown, steam_span, steam_stride, steam_veil, widest_reach,
         },
         *,
     };
@@ -1226,20 +1258,21 @@ mod tests {
         Quat::from_rotation_y(yaw) * Vec3::new(0.0, -down.sin(), -down.cos())
     }
 
-    /// The share of the steam's opacity and the steps of the march at `quality` under a camera
-    /// that looks along `forward`.
-    fn seen(quality: SteamQuality, forward: Vec3) -> (f32, f32) {
+    /// How a camera that looks along `forward` sees the steam at `quality`, and the steps its
+    /// march takes.
+    fn seen(quality: SteamQuality, forward: Vec3) -> (Vec4, f32) {
         let march = shipped().march(quality).expect("a quality that marches");
         let uniform = march.uniform.seen_along(forward);
         let steps = uniform.counts.y as f32 * uniform.thinning.y;
-        (uniform.thinning.x, steps)
+        (uniform.thinning, steps)
     }
 
-    fn assert_seen(quality: SteamQuality, down_deg: f32, opacity: f32, steps: f32) {
-        let (kept, taken) = seen(quality, looking(down_deg, 0.0));
+    fn assert_seen(quality: SteamQuality, down_deg: f32, thinning: Vec3, steps: f32) {
+        let (seen_as, taken) = seen(quality, looking(down_deg, 0.0));
+        let shown = Vec3::new(seen_as.x, seen_as.z, seen_as.w);
         assert!(
-            (kept - opacity).abs() < 1.0e-4,
-            "{quality:?} {down_deg}: {kept}"
+            shown.abs_diff_eq(thinning, 1.0e-4),
+            "{quality:?} {down_deg}: {seen_as}"
         );
         assert!(
             (taken - steps).abs() < 1.0e-3,
@@ -1247,25 +1280,83 @@ mod tests {
         );
     }
 
+    /// Far, density and light of the whole steam and of the view from above.
+    const AS_IT_IS: Vec3 = Vec3::new(0.0, 1.0, 1.0);
+    const FROM_ABOVE: Vec3 = Vec3::new(1.0, ABOVE_DENSITY, ABOVE_LIGHT);
+
     #[test]
-    fn the_steam_is_whole_up_to_45_degrees_down() {
-        for down_deg in [-30.0, 0.0, 20.0, 45.0] {
-            assert_seen(SteamQuality::High, down_deg, 1.0, 48.0);
-            assert_seen(SteamQuality::Low, down_deg, 1.0, 24.0);
+    fn the_steam_is_whole_up_to_the_openings_60_degrees_down() {
+        for down_deg in [-30.0, 0.0, 20.0, 45.0, 60.0] {
+            assert_seen(SteamQuality::High, down_deg, AS_IT_IS, 48.0);
+            assert_seen(SteamQuality::Low, down_deg, AS_IT_IS, 24.0);
         }
     }
 
     #[test]
-    fn from_75_degrees_down_a_third_of_the_opacity_is_left_marched_with_lows_steps() {
-        for down_deg in [75.0, 86.0, 90.0] {
-            assert_seen(SteamQuality::High, down_deg, 1.0 / 3.0, 24.0);
-            assert_seen(SteamQuality::Low, down_deg, 1.0 / 3.0, 24.0);
+    fn from_80_degrees_down_the_view_is_from_above_marched_with_lows_steps() {
+        for down_deg in [80.0, 86.0, 90.0] {
+            assert_seen(SteamQuality::High, down_deg, FROM_ABOVE, 24.0);
+            assert_seen(SteamQuality::Low, down_deg, FROM_ABOVE, 24.0);
         }
     }
 
     #[test]
-    fn the_tables_opening_keeps_two_thirds_of_the_steams_opacity() {
-        assert_seen(SteamQuality::High, 60.0, 2.0 / 3.0, 36.0);
+    fn at_70_degrees_down_the_view_is_half_way_over() {
+        let halfway = AS_IT_IS.lerp(FROM_ABOVE, 0.5);
+        assert_seen(SteamQuality::High, 70.0, halfway, 36.0);
+    }
+
+    /// The steam a ray through `depth` of the whole density composites, seen from above, in a
+    /// colour of 0.5: its cover and light.
+    fn veiled_column(depth: f32) -> Vec4 {
+        let (from_above, _) = seen(SteamQuality::High, looking(90.0, 0.0));
+        let trans = (-depth * from_above.z).exp();
+        let front = Vec3::splat(0.5 * (1.0 - trans)).extend(trans);
+        steam_veil(front, from_above)
+    }
+
+    fn cover(depth: f32) -> f32 {
+        1.0 - veiled_column(depth).w
+    }
+
+    #[test]
+    fn seen_as_it_is_the_composited_steam_is_untouched() {
+        let (whole, _) = seen(SteamQuality::High, looking(30.0, 0.0));
+        for front in [
+            Vec4::new(0.0, 0.0, 0.0, 1.0),
+            Vec4::new(0.41, 0.4, 0.39, 0.13),
+            Vec4::new(0.5, 0.5, 0.5, 0.004),
+        ] {
+            assert_eq!(steam_veil(front, whole), front);
+        }
+    }
+
+    #[test]
+    fn from_above_the_thin_edge_clears_and_the_heart_covers_about_a_third() {
+        let heart = STEAM_VEIL_BODY + STEAM_VEIL_CORE;
+        assert!((0.3..0.4).contains(&heart), "{heart}");
+        assert_eq!(cover(0.5), 0.0);
+        assert!((cover(3.0) - STEAM_VEIL_BODY).abs() < 1.0e-4);
+        // A ray the march stopped on covers as much as any thicker one.
+        for depth in [14.0, 40.0] {
+            assert!((cover(depth) - heart).abs() < 1.0e-4, "{depth}");
+        }
+    }
+
+    #[test]
+    fn from_above_a_thicker_column_covers_more_all_the_way_through_the_plume() {
+        for pair in [1.0_f32, 2.0, 4.0, 6.0, 8.0].windows(2) {
+            assert!(cover(pair[1]) > cover(pair[0]) + 0.01, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn from_above_the_steam_keeps_its_own_colour() {
+        for depth in [2.0, 5.0, 12.0] {
+            let veiled = veiled_column(depth);
+            let own = veiled.x / (1.0 - veiled.w);
+            assert!((own - 0.5).abs() < 1.0e-4, "{depth}: {own}");
+        }
     }
 
     #[test]
@@ -1275,11 +1366,12 @@ mod tests {
             let down_deg = f32::from(quarter) * 0.25;
             let now = seen(SteamQuality::High, looking(down_deg, 0.0));
             assert!(
-                (0.0..0.01).contains(&(before.0 - now.0)),
+                (before.0 - now.0).abs().max_element() < 0.03,
                 "{down_deg}: {now:?}"
             );
+            assert!(now.0.x >= before.0.x, "{down_deg}: {now:?}");
             assert!(
-                (-1.0e-3..0.35).contains(&(before.1 - now.1)),
+                (-1.0e-3..0.5).contains(&(before.1 - now.1)),
                 "{down_deg}: {now:?}"
             );
             before = now;
@@ -1288,10 +1380,10 @@ mod tests {
 
     #[test]
     fn an_orbiting_camera_keeps_what_its_tilt_gives() {
-        let (opacity, steps) = seen(SteamQuality::High, looking(60.0, 0.0));
+        let (thinning, steps) = seen(SteamQuality::High, looking(70.0, 0.0));
         for yaw in [1.0, 2.5, 4.0] {
-            let turned = seen(SteamQuality::High, looking(60.0, yaw));
-            assert!((turned.0 - opacity).abs() < 1.0e-5, "{yaw}: {turned:?}");
+            let turned = seen(SteamQuality::High, looking(70.0, yaw));
+            assert!(turned.0.abs_diff_eq(thinning, 1.0e-4), "{yaw}: {turned:?}");
             assert!((turned.1 - steps).abs() < 1.0e-3, "{yaw}: {turned:?}");
         }
     }

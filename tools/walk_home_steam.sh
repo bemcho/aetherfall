@@ -33,10 +33,10 @@
 #              present  146 m, 20 degrees down, as the close pictures: the plumes take little of the
 #                       screen (2.5 M taps)
 #              steep    146 m, 86 degrees down, the tilt's limit, over the south vats: the plumes
-#                       cover most of the screen (23 M taps; 45 M before the
+#                       cover most of the screen (24 M taps; 45 M before the
 #                       steam thinned from above)
 #              closest  95 m, 86 degrees down, the dearest pose the review found: the plumes fill the
-#                       screen (31 M taps; 60 M before)
+#                       screen (35 M taps; 60 M before)
 #            The taps are offline estimates of the noise taps a frame at High.
 #            Each view is judged on the last 12 s of its own hold, counted back from the trace's end
 #            by the steps' sleeps and drags, with 2 s more for each later picture, its tool starts and

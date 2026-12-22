@@ -32,8 +32,9 @@ struct Steam {
     // screen shows (no HDR, no tonemapping after); the last is unused.
     counts: vec4<u32>,
     vents: array<Vent, 8>,
-    // How a camera that looks down sees the steam (steam.rs). x: the share of the composited
-    // steam's opacity that is kept; y: the share of counts.y the march takes; the rest unused.
+    // How a camera that looks down sees the steam (steam.rs). x: how far it has gone over to
+    // the view from above (0 to 1); y: the share of counts.y the march takes; z: the share of
+    // the density that absorbs; w: how much brighter the steam's light is.
     thinning: vec4<f32>,
 }
 
@@ -566,6 +567,15 @@ const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;
 const STEAM_SHOWN_MAX: f32 = 1.65;
+// From above, what the steam covers goes by the optical depth of the whole density along the ray,
+// not by its opacity, which is flat from about 3 on: nothing up to STEAM_VEIL_FROM, then
+// STEAM_VEIL_BODY of what lies behind by STEAM_VEIL_KNEE (the drifting puffs) and
+// STEAM_VEIL_CORE more by STEAM_VEIL_TO (the thick heart over the mouths).
+const STEAM_VEIL_FROM: f32 = 0.8;
+const STEAM_VEIL_KNEE: f32 = 3.0;
+const STEAM_VEIL_TO: f32 = 9.0;
+const STEAM_VEIL_BODY: f32 = 0.21;
+const STEAM_VEIL_CORE: f32 = 0.12;
 
 // A point of a plume: the extinction per metre, how much of a puff's crown it is (0 crevice, 1
 // crown) and how far it stands toward the sun's side of the axis (-1 to 1).
@@ -751,19 +761,37 @@ fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
         let probe = STEAM_PROBE_RADII * vent.mouth.w;
         let toward_sun = steam_point(vent, p + SUN * probe, time, footprint).rho;
         let sun_seen = exp(-toward_sun * probe) * (1.0 + STEAM_SIDE * here.sunward);
-        var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen);
+        var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
+            * weather.steam.thinning.w;
         if weather.steam.counts.z != 0u {
             colour = steam_shown(colour);
         }
-        let absorb = 1.0 - exp(-ds * stride.y * here.rho);
+        let absorb = 1.0 - exp(-ds * stride.y * here.rho * weather.steam.thinning.z);
         light += trans * absorb * colour;
         trans *= 1.0 - absorb;
     }
     return vec4<f32>(light, trans);
 }
 
-// Every plume the ray runs through, composited from the nearest entry back, and as much of that
-// layer as the camera's tilt keeps.
+// The composited steam `front` as the camera's tilt shows it: itself up to the opening view's
+// angle, and from above its own colour over only as much as its optical depth says, so the
+// thinner parts clear and the puffs stand out. `shader_mirror::steam_veil` mirrors it.
+fn steam_veil(front: vec4<f32>) -> vec4<f32> {
+    let thinning = weather.steam.thinning;
+    let alpha = 1.0 - front.a;
+    if alpha <= 0.0 {
+        return front;
+    }
+    // A march that stopped early knows no depth past STEAM_OPAQUE's; all the way over to the
+    // view from above, that is past STEAM_VEIL_TO.
+    let depth = -log(max(front.a, STEAM_OPAQUE)) / thinning.z;
+    let cover = STEAM_VEIL_BODY * smoothstep(STEAM_VEIL_FROM, STEAM_VEIL_KNEE, depth)
+        + STEAM_VEIL_CORE * smoothstep(STEAM_VEIL_KNEE, STEAM_VEIL_TO, depth);
+    return mix(front, vec4<f32>(front.rgb * (cover / alpha), 1.0 - cover), thinning.x);
+}
+
+// Every plume the ray runs through, composited from the nearest entry back, and shown as the
+// camera's tilt has it.
 fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
     let count = weather.steam.counts.x;
     let widened = 0.5 + (jitter - 0.5) * STEAM_JITTER_WIDTH;
@@ -790,7 +818,7 @@ fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
         front = over(front, plume);
         spans_of_vents[nearest] = vec2<f32>(0.0);
     }
-    return weighed(front, weather.steam.thinning.x);
+    return steam_veil(front);
 }
 
 // What a pixel nearer than every marched texel gets of their steam: the share of its ray's way

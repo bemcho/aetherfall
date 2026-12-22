@@ -3048,7 +3048,7 @@ mod tests {
         let counts = [4_u32, 48, 0, 0].map(u32::to_le_bytes);
         assert_eq!(four_words(&bytes, counts_at), counts);
         let (_, thinning_at) = member(&module, steam, "thinning");
-        let whole = [1.0_f32, 1.0, 0.0, 0.0].map(f32::to_le_bytes);
+        let whole = [0.0_f32, 1.0, 1.0, 1.0].map(f32::to_le_bytes);
         assert_eq!(four_words(&bytes, thinning_at), whole);
         let shipped: [([f32; 4], [f32; 4]); 2] = [
             ([307.0, 45.035, 72.4, 6.072], [100.3, 0.0, 0.0, 0.0]),
