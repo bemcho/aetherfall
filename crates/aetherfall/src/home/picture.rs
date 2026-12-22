@@ -120,13 +120,14 @@ pub(crate) fn picture_prepared(
     pending: &mut Vec<(&'static str, UntypedAssetId)>,
 ) -> [(&'static str, bool); 4] {
     pending.clear();
-    let mut meshes = world.query::<(
+    // Meshes held for the first picture are waited for by the city, not here.
+    let mut meshes = world.query_filtered::<(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<SkyMaterial>>,
         Option<&MeshMaterial3d<FlowMaterial>>,
         Option<&MeshMaterial3d<StoneMaterial>>,
-    )>();
+    ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;

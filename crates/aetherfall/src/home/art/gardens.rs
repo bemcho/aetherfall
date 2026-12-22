@@ -2,50 +2,56 @@
 //! with the study's wind.
 //!
 //! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low or High; with Off
-//!   nothing is read, loaded or spawned, and turning it Off lets go of the species already loaded.
+//!   nothing of the release is read, loaded or spawned (only the plants' shader is held), and
+//!   turning it Off lets go of the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws both tiers
 //!   with the wind. An unknown value is warned once and is Off.
-//! - **The release.** `<city dir>/gardens/` (`layout.rs`, schema in
+//! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
-//!   gardens. A missing folder, a file that differs from `SHA256SUMS` or a malformed file logs one
-//!   line, `Home: gardens unavailable reason=<missing|pin|invalid>: <detail>`, and nothing spawns;
-//!   the city and Home go on as before. Species files that pass the check and then do not load
-//!   log one such line a launch, with the first file and the count.
+//!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
+//!   city's release, a file that then does not load (the plants' shader among them) or a
+//!   replacement without a flower it must keep logs one line,
+//!   `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
+//!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
+//!   player in one plain line, while Low or High is chosen.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
 //!   city and with F2's district blocks, and leave with Home.
+//! - **Home's first picture** has them. They are planted and warmed while the city is made ready
+//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
+//!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
 //!   hold it as they hold the clouds.
-//! - **What the gardens take out of the city** (`subtractions.rs`) is a pure plan; stage 3 calls
-//!   it from the city.
+//! - **What the gardens take out of the city** (`subtractions.rs`) is a pure plan. `swap.rs`
+//!   applies it: the modules stay loaded and are hidden, the replacements stand in their places,
+//!   all in one frame, and come back when the gardens go.
+//! - **No hole** (`warming.rs`). That frame waits for the files and for the plants' render
+//!   pipelines, which tiny unseen samples ask for first. A new look of the camera gives the city
+//!   back until the pipelines for it are made.
 //! - **`gt_*`.** `gt_settings` for the row; `gt_stream`'s budgeted scene residency does not fit
 //!   per-species mesh and material handles shared by thousands of instances. Bevy supplies the
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
-#[path = "gardens/layout.rs"]
+#[cfg(test)]
+mod first_picture_tests;
 mod layout;
-#[path = "gardens/planting.rs"]
 mod planting;
 #[cfg(test)]
-#[path = "gardens/shader_check.rs"]
 mod shader_check;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "stage 3 calls the subtraction plan from city.rs")
-)]
-#[path = "gardens/subtractions.rs"]
 mod subtractions;
+mod swap;
 #[cfg(test)]
-#[path = "gardens/tests.rs"]
+mod swap_tests;
+#[cfg(test)]
 mod tests;
-#[path = "gardens/tiers.rs"]
 mod tiers;
-#[path = "gardens/wind.rs"]
+mod warming;
 mod wind;
 
 use std::{fmt, path::PathBuf};
 
+use af_home::time::{Day, day_of};
 use bevy::{
     camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
@@ -54,17 +60,28 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     transform::TransformSystems,
 };
+use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 use self::{
     layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
-    planting::{GardenChunk, GardenRoot, GardenSpecies, LostSpecies},
-    wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
+    planting::{GardenChunk, GardenRoot, GardenSpecies},
+    swap::{Fitted, GardenScenes, Superseded},
+    warming::{PipelineSample, Warmth},
+    wind::{BREEZE, GardenMaterial, GardenShader, SHADER_PATH, WindClock, add_wind_clock},
 };
-use super::weather::WeatherClock;
 use crate::{
     AppState,
-    home::{art::city::CityRoot, districts::DistrictBlocks, text::HomeText},
+    home::{
+        art::{
+            city::{self, CityRoot, FirstPictureHold},
+            sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
+        },
+        driver::HomeGame,
+        hud_alerts::HomeAlerts,
+        hud_model::{Alert, AlertKind},
+        text::HomeText,
+    },
 };
 
 /// The Settings row's key: `game.gardens` in the settings file.
@@ -141,13 +158,7 @@ enum ReleaseCheck {
     NotAsked,
     Checking(Task<Result<GardenRelease, GardenError>>),
     Ready(GardenRelease),
-    Refused(
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "the refusal is logged; the tests read it back")
-        )]
-        GardenError,
-    ),
+    Refused(GardenError),
 }
 
 #[derive(Resource)]
@@ -155,34 +166,73 @@ struct GardenState {
     release: ReleaseCheck,
     /// An unknown Gardens value has been reported.
     warned_unknown: bool,
-    /// The species files that did not load, kept from the one report a launch.
-    lost_species: Option<LostSpecies>,
+    /// The player has been told, on this visit to Home, why the gardens are not there.
+    told_unavailable: bool,
+    /// The bytes the gardens hold, once logged in this visit to Home.
+    weighed: Option<swap::GardenBytes>,
 }
 
-pub(super) fn add(app: &mut App) {
+/// The gardens' `PostUpdate` chain: it sees the camera's look as this frame will draw it, and
+/// swaps before Bevy decides what is visible.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GardenSwap;
+
+pub(in crate::home) fn add(app: &mut App) {
     add_gardens_setting(app);
     if !app.world().contains_resource::<GardenFolder>() {
         app.insert_resource(GardenFolder(discover_gardens_folder()));
     }
     if app.is_plugin_added::<PbrPlugin>() {
         app.add_plugins(MaterialPlugin::<GardenMaterial>::default());
+        let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
+        app.insert_resource(GardenShader(shader));
     } else {
         app.init_asset::<GardenMaterial>();
     }
     add_wind_clock(app);
+    add_planting(app);
+    app.add_systems(
+        Update,
+        read_the_gardens_row.before(swap::uproot_the_gardens),
+    )
+    .add_systems(
+        Update,
+        tell_why_the_gardens_are_missing
+            .after(read_the_gardens_row)
+            .run_if(resource_exists::<HomeText>)
+            .run_if(in_state(AppState::Home)),
+    );
+    app.add_systems(
+        PostUpdate,
+        (follow_the_weather_clock, cull_far_chunks)
+            .after(TransformSystems::Propagate)
+            .before(VisibilitySystems::VisibilityPropagate)
+            .run_if(in_state(AppState::Home)),
+    );
+}
+
+/// The gardens' resources, and the systems that read the release, plant it, fit it into the city
+/// and take it away again, at the quality `GardenRow` asks for.
+fn add_planting(app: &mut App) {
     app.insert_resource(GardenRow(GardenQuality::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
             warned_unknown: false,
-            lost_species: None,
+            told_unavailable: false,
+            weighed: None,
         })
         .init_resource::<GardenSpecies>()
-        // In every state: Off chosen in battle lets go of the species there.
+        .init_resource::<GardenScenes>()
+        .init_resource::<Warmth>()
+        // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
+        .init_resource::<PipelineBacklog>()
+        .init_resource::<FirstPictureHold>()
+        // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
             Update,
             (
-                read_the_gardens_row,
-                drop_the_species.run_if(not(gardens_wanted)),
+                swap::uproot_the_gardens.run_if(not(gardens_standing)),
+                drop_the_files.run_if(not(gardens_standing)),
             )
                 .chain(),
         )
@@ -193,24 +243,49 @@ pub(super) fn add(app: &mut App) {
                     .chain()
                     .run_if(gardens_wanted),
                 uproot_changed_gardens,
-                plant_the_gardens
-                    .run_if(gardens_wanted)
-                    .run_if(not(any_with_component::<GardenRoot>)),
+                (
+                    swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
+                    plant_the_gardens.run_if(not(any_with_component::<GardenRoot>)),
+                )
+                    .chain()
+                    .run_if(gardens_standing)
+                    .run_if(city::drawn),
                 adopt_the_surfaces,
-                report_lost_species,
             )
                 .chain()
-                .after(drop_the_species)
+                .after(drop_the_files)
                 .run_if(in_state(AppState::Home)),
+        )
+        .configure_sets(
+            PostUpdate,
+            GardenSwap
+                // Both change what pipelines the camera needs: a swap made before them would
+                // draw a frame with a hole.
+                .after(SkyPrepasses)
+                .after(HomeCameraRiding)
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate),
         )
         .add_systems(
             PostUpdate,
-            (follow_the_weather_clock, show_the_gardens, cull_far_chunks)
-                .after(TransformSystems::Propagate)
-                .before(VisibilitySystems::VisibilityPropagate)
+            (
+                warming::keep_warm,
+                swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
+                swap::show_the_gardens,
+            )
+                .chain()
+                .in_set(GardenSwap)
                 .run_if(in_state(AppState::Home)),
         )
-        .add_systems(OnExit(AppState::Home), uproot_the_gardens);
+        .add_systems(
+            OnExit(AppState::Home),
+            (swap::uproot_the_gardens, end_the_visit),
+        )
+        // In every state: Home's entry asks before the first frame there.
+        .add_systems(
+            PostUpdate,
+            hold_the_first_picture.after(swap::show_the_gardens),
+        );
 }
 
 /// Registers the Game tab's Gardens row after every startup row, the Clouds row included, so the
@@ -269,9 +344,87 @@ fn gardens_wanted(row: Res<GardenRow>) -> bool {
     row.0 != GardenQuality::Off
 }
 
-/// Lets go of every species mesh and material; Low or High loads them again.
-fn drop_the_species(mut species: ResMut<GardenSpecies>) {
-    species.0.clear();
+/// The gardens are wanted and nothing has refused them.
+fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
+    row.0 != GardenQuality::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
+fn hold_the_first_picture(
+    row: Res<GardenRow>,
+    state: Res<GardenState>,
+    fitted: Query<(), With<Fitted>>,
+    mut hold: ResMut<FirstPictureHold>,
+) {
+    let missing = gardens_standing(row, state) && fitted.is_empty();
+    hold.set_if_neq(FirstPictureHold(missing));
+}
+
+/// Lets go of every species mesh, material and replacement scene, and of the samples that draw
+/// them; Low or High loads them again.
+fn drop_the_files(
+    mut commands: Commands,
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
+    samples: Query<Entity, With<PipelineSample>>,
+) {
+    for sample in &samples {
+        commands.entity(sample).despawn();
+    }
+    if !species.0.is_empty() {
+        species.0.clear();
+    }
+    if !scenes.0.is_empty() {
+        scenes.0.clear();
+    }
+}
+
+fn end_the_visit(mut state: ResMut<GardenState>) {
+    state.told_unavailable = false;
+    state.weighed = None;
+}
+
+/// While Low or High is asked for and the release is refused, puts one line on Home's alerts bar,
+/// once a visit: the player can click it away like any alert. Off takes it off the bar.
+fn tell_why_the_gardens_are_missing(
+    row: Res<GardenRow>,
+    text: Res<HomeText>,
+    game: Option<Res<HomeGame>>,
+    alerts: Option<ResMut<HomeAlerts>>,
+    mut state: ResMut<GardenState>,
+) {
+    let (Some(game), Some(mut alerts)) = (game, alerts) else {
+        return;
+    };
+    let ReleaseCheck::Refused(error) = &state.release else {
+        return;
+    };
+    let line = text.line(&format!("gardens.unavailable.{}", error.refusal()));
+    let listed = alerts.0.list().iter().position(|alert| alert.text == line);
+    if row.0 == GardenQuality::Off {
+        if let Some(index) = listed {
+            alerts.0.take(index);
+        }
+        state.told_unavailable = false;
+    } else if !state.told_unavailable {
+        state.told_unavailable = true;
+        if listed.is_none() {
+            let day = day_of(game.sim.tick());
+            raise_the_line(&mut alerts, line.to_owned(), day);
+        }
+    }
+}
+
+/// An alert of the HUD's prompt kind with no place to fly to, logged as Home logs its alerts.
+fn raise_the_line(alerts: &mut HomeAlerts, text: String, day: Day) {
+    let alert = Alert {
+        kind: AlertKind::Prompt,
+        text,
+        place: None,
+        day,
+    };
+    info!("Home alert {}: {}", alert.kind.name(), alert.text);
+    alerts.0.push(alert);
 }
 
 /// Starts the release check the first time the gardens are wanted.
@@ -325,12 +478,6 @@ fn uproot_changed_gardens(
     }
 }
 
-fn uproot_the_gardens(mut commands: Commands, gardens: Query<Entity, With<GardenRoot>>) {
-    for entity in &gardens {
-        commands.entity(entity).despawn();
-    }
-}
-
 /// What planting reads and writes besides the commands.
 #[derive(SystemParam)]
 struct Planting<'w, 's> {
@@ -377,21 +524,6 @@ fn adopt_the_surfaces(
     planting::adopt_surfaces(&mut species, &surfaces, &mut materials);
 }
 
-/// Logs the species files that did not load, once a launch.
-fn report_lost_species(
-    species: Res<GardenSpecies>,
-    server: Res<AssetServer>,
-    mut state: ResMut<GardenState>,
-) {
-    if state.lost_species.is_some() {
-        return;
-    }
-    if let Some(lost) = species.lost(&server) {
-        warn!("Home: gardens unavailable reason=invalid: {lost}");
-        state.lost_species = Some(lost);
-    }
-}
-
 /// Hands the weather clock's time to the gardens' shared buffer while their wind blows.
 fn follow_the_weather_clock(
     row: Res<GardenRow>,
@@ -401,23 +533,6 @@ fn follow_the_weather_clock(
     let seconds = weather.seconds();
     if row.0.breeze() > 0.0 && wind.seconds.to_bits() != seconds.to_bits() {
         wind.seconds = seconds;
-    }
-}
-
-/// Shows the gardens once every species wears its own surface, unless F2 hides the districts.
-fn show_the_gardens(
-    species: Res<GardenSpecies>,
-    blocks: Option<Res<DistrictBlocks>>,
-    mut gardens: Query<(&GardenRoot, &mut Visibility)>,
-) {
-    let districts_shown = blocks.is_none_or(|blocks| *blocks == DistrictBlocks::Shown);
-    for (garden, mut visibility) in &mut gardens {
-        let shown = districts_shown && species.dressed_for(garden.quality);
-        visibility.set_if_neq(if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
     }
 }
 

@@ -8,11 +8,9 @@
 //! module the city does not have (a misspelt name) refuses the plan too, or its flowers would be
 //! lost without a word. The release check cannot do this: it does not know the city.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde::Deserialize;
-
-use super::layout::GARDENS_FOLDER;
 
 /// One entry of `subtractions.json` for one tier.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -71,7 +69,7 @@ pub(super) struct FloweringCover {
 
 /// A city module as the launch loaded it: its name in the placement and its file's SHA-256.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct CityModule<'a> {
+pub(super) struct LoadedModule<'a> {
     pub(super) name: &'a str,
     pub(super) sha256: &'a str,
 }
@@ -81,10 +79,9 @@ pub(super) struct CityModule<'a> {
 pub(super) enum ModuleAction {
     Keep,
     Omit,
-    /// Draw this file instead, relative to the city folder (it is in the gardens release).
+    /// Draw this file of the gardens release instead, relative to its folder.
     Replace {
         file: String,
-        sha256: String,
         /// The flowering covers the replacement must still show.
         keep_covers: Vec<String>,
     },
@@ -105,12 +102,36 @@ pub(super) enum PlanError {
     UnknownFlowering(String),
 }
 
+impl fmt::Display for PlanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HashMismatch {
+                module,
+                expected,
+                found,
+            } => write!(
+                formatter,
+                "the city module {module} is not the one the gardens were fitted to \
+                 (SHA-256 {found}, not {expected})"
+            ),
+            Self::UnknownModule(module) => write!(
+                formatter,
+                "the gardens change the module {module}, which the city does not have"
+            ),
+            Self::UnknownFlowering(module) => write!(
+                formatter,
+                "the gardens keep a flower of the module {module}, which the city does not have"
+            ),
+        }
+    }
+}
+
 /// The action for every module in `modules`: keep, unless one of `subtractions` (one tier's)
 /// omits or replaces it.
 pub(super) fn plan_subtractions(
     subtractions: &[Subtraction],
     flowering: &[FloweringCover],
-    modules: &[CityModule<'_>],
+    modules: &[LoadedModule<'_>],
 ) -> Result<BTreeMap<String, ModuleAction>, PlanError> {
     check_flowering_modules(flowering, modules)?;
     let mut plan: BTreeMap<String, ModuleAction> = modules
@@ -127,7 +148,7 @@ pub(super) fn plan_subtractions(
 
 fn check_flowering_modules(
     flowering: &[FloweringCover],
-    modules: &[CityModule<'_>],
+    modules: &[LoadedModule<'_>],
 ) -> Result<(), PlanError> {
     let unknown = flowering
         .iter()
@@ -141,8 +162,8 @@ fn check_flowering_modules(
 /// The loaded module `subtraction` names, if it is the version the subtraction was fitted to.
 fn loaded<'a>(
     subtraction: &Subtraction,
-    modules: &[CityModule<'a>],
-) -> Result<CityModule<'a>, PlanError> {
+    modules: &[LoadedModule<'a>],
+) -> Result<LoadedModule<'a>, PlanError> {
     let name = subtraction.module();
     let module = modules
         .iter()
@@ -172,9 +193,8 @@ fn action(subtraction: &Subtraction, keep_covers: Vec<String>) -> ModuleAction {
     match subtraction.replacement() {
         None if keep_covers.is_empty() => ModuleAction::Omit,
         None => ModuleAction::Keep,
-        Some((file, sha256)) => ModuleAction::Replace {
-            file: format!("{GARDENS_FOLDER}/{file}"),
-            sha256: sha256.to_owned(),
+        Some((file, _)) => ModuleAction::Replace {
+            file: file.to_owned(),
             keep_covers,
         },
     }
@@ -215,7 +235,7 @@ mod tests {
         }
     }
 
-    fn city() -> Vec<CityModule<'static>> {
+    fn city() -> Vec<LoadedModule<'static>> {
         [
             ("garden-09-cypress", GARDEN),
             ("planting", PLANTING),
@@ -223,7 +243,7 @@ mod tests {
             ("infill", INFILL),
             ("island", ISLAND),
         ]
-        .map(|(name, sha256)| CityModule { name, sha256 })
+        .map(|(name, sha256)| LoadedModule { name, sha256 })
         .to_vec()
     }
 
@@ -244,8 +264,7 @@ mod tests {
         assert_eq!(
             plan["grove-0-0"],
             ModuleAction::Replace {
-                file: "gardens/replacements/detail/grove-0-0.glb".to_owned(),
-                sha256: NEW_GROVE.to_owned(),
+                file: "replacements/detail/grove-0-0.glb".to_owned(),
                 keep_covers: Vec::new(),
             }
         );
@@ -306,8 +325,7 @@ mod tests {
         assert_eq!(
             plan["infill"],
             ModuleAction::Replace {
-                file: "gardens/replacements/detail/infill.glb".to_owned(),
-                sha256: NEW_INFILL.to_owned(),
+                file: "replacements/detail/infill.glb".to_owned(),
                 keep_covers: vec![
                     "east gallery hanging flowers".to_owned(),
                     "Houses | Ivory flower".to_owned(),

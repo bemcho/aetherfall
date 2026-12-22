@@ -19,8 +19,6 @@
 #   holds the water, the clouds, the falls, the steam and the wind). --no-sky-flashes stays, so that
 #   a random lightning flash does not differ between the runs. The sky is shown, as to the owner.
 # - Clouds, Gardens and Workshop steam are High.
-# - The gardens. The game reads them from <city>/gardens, and the installed release keeps them
-#   beside its city folder, so each run gets a private city folder of links, removed afterwards.
 #
 # The input is the same in all runs; the phase of the clouds, water, steam and wind is not, and no
 # pixel of one run can be compared with another's. The walk draws far fewer frames a second than the
@@ -52,9 +50,6 @@ walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integration
 command -v nvidia-smi >/dev/null || fail 'the walk records clock and memory with nvidia-smi'
 city=$AETHERFALL_CITY_DIR
 [ -d "$city" ] || fail "no city release at $city"
-gardens="$city/gardens"
-[ -d "$gardens" ] || gardens="${city%/*}/gardens"
-[ -f "$gardens/garden-layout.json" ] || fail "no gardens release at $gardens"
 fixture="$tree/data/home/saves/board_day8.ron"
 
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
@@ -119,22 +114,6 @@ stop_card_log() {
 }
 trap stop_card_log EXIT
 
-# A city folder of links to the release, with the gardens where the game looks for them.
-link_the_city() {
-    local folder=$1 entry
-    mkdir -- "$folder"
-    for entry in "$city"/*; do
-        ln -s -- "$entry" "$folder/"
-    done
-    [ -e "$folder/gardens" ] || ln -s -- "$gardens" "$folder/gardens"
-}
-
-# Removes the links alone, so that nothing keeping the evidence follows them into the release.
-unlink_the_city() {
-    find "$1" -maxdepth 1 -type l -delete
-    rmdir -- "$1"
-}
-
 check_log() {
     local log=$1 settings=$2 antialiasing=$3
     [ -f "$log" ] || fail "no game log at $log"
@@ -144,6 +123,8 @@ check_log() {
         fail "the weather clouds were not drawn in $log"
     grep -Fq 'Home steam: on quality=High vents=4' "$log" ||
         fail "the steam was not drawn in $log"
+    grep -Fq 'Home gardens: fitted ' "$log" ||
+        fail "the gardens were not drawn in $log"
     grep -Fq "Rock City antialiasing: $antialiasing" "$log" ||
         fail "Rock City did not draw with $antialiasing in $log"
     if grep -F 'Rock City antialiasing: ' "$log" | grep -Fqv "Rock City antialiasing: $antialiasing"; then
@@ -315,15 +296,13 @@ run_walk() {
         "game.gfx_aa = $choice" "game.gfx_scale = $scale" \
         'game.clouds = high' 'game.gardens = high' 'game.steam = high' > "$settings"
     cp -- "$fixture" "$save"
-    link_the_city "$out/city"
     printf 'walk-taa: %s evidence at %s\n' "$name" "$out"
 
     record_card "$out"
-    AETHERFALL_CITY_DIR="$out/city" "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
+    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
         -S "$size" -T 600 -F 0 -r 'Home shown after' -V -f -i "$wait_for_scale $steps" \
         -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || status=$?
     stop_card_log
-    unlink_the_city "$out/city"
     [ "$status" -eq 0 ] || fail "the walker failed in $out"
 
     check_log "$out/game.log" "$settings" "$drawn"

@@ -69,8 +69,6 @@ FAKE_WALKER = textwrap.dedent(
             "save": save and str(save),
             "saved_month": save and save.read_text(),
             "city": str(city),
-            "city_entries": sorted(entry.name for entry in city.iterdir()),
-            "gardens_found": (city / "gardens/garden-layout.json").is_file(),
         }), file=calls)
 
     faulty, _, fault = os.environ.get("FAKE_FAULT", ":").partition(":")
@@ -88,6 +86,8 @@ FAKE_WALKER = textwrap.dedent(
     log.append("Home weather: first frame drawn quality=High clock=1.00s")
     if fault != "no-steam":
         log.append("Home steam: on quality=High vents=4 clock=1.00s")
+    if fault != "no-gardens":
+        log.append("Home gardens: fitted plants=9 replaced=9 omitted=0")
     log += ["Home: new city ready", "Home shown after 9000 ms"]
 
     BY_KEY = {
@@ -250,7 +250,6 @@ class WalkTaaCase(unittest.TestCase):
                    f"#!{sys.executable}\n{FAKE_WALKER}", executable=True)
         self.write(root / "bin/nvidia-smi", FAKE_NVIDIA_SMI, executable=True)
         self.write(self.release / "city/parts.json", "{}")
-        self.write(self.release / "gardens/garden-layout.json", "{}")
         (root / "job").mkdir()
         self.env = dict(
             os.environ,
@@ -534,6 +533,9 @@ class TheRefusalsTest(WalkTaaCase):
     def test_steam_that_was_never_drawn_fails(self):
         self.assert_fails(self.walk(FAKE_FAULT="smaa-1x:no-steam"), "the steam was not drawn")
 
+    def test_a_run_without_the_gardens_fails(self):
+        self.assert_fails(self.walk(FAKE_FAULT="taa-1x:no-gardens"), "the gardens were not drawn")
+
     def test_a_lost_picture_fails(self):
         self.assert_fails(self.walk(FAKE_LOST_PICTURE="water-near-2"),
                           "missing picture water-near-2")
@@ -546,31 +548,14 @@ class TheRefusalsTest(WalkTaaCase):
 
 
 class TheFilesTest(WalkTaaCase):
-    def assert_the_links_are_gone(self):
-        for run in self.runs():
-            self.assertFalse(Path(run["city"]).exists(), run["city"])
-        self.assertTrue((self.release / "city/parts.json").is_file())
-        self.assertTrue((self.release / "gardens/garden-layout.json").is_file())
-
-    def test_the_game_finds_the_gardens_that_lie_beside_the_city(self):
+    def test_every_run_shows_the_installed_city(self):
         self.good_walk()
 
-        for run in self.runs():
-            self.assertTrue(run["gardens_found"])
-            self.assertEqual(run["city_entries"], ["gardens", "parts.json"])
-        self.assert_the_links_are_gone()
+        self.assertEqual([run["city"] for run in self.runs()], [str(self.release / "city")] * 3)
 
-    def test_gardens_inside_the_city_are_used_as_they_are(self):
-        (self.release / "gardens").rename(self.release / "city/gardens")
-
-        self.good_walk()
-
-        self.assertEqual(self.runs()[0]["city_entries"], ["gardens", "parts.json"])
-
-    def test_a_failed_walker_fails_and_leaves_no_links(self):
+    def test_a_failed_walker_fails_and_starts_no_further_run(self):
         self.assert_fails(self.walk(FAKE_STATUS="1"), "the walker failed")
         self.assertEqual(len(self.runs()), 1)
-        self.assert_the_links_are_gone()
 
     def test_nothing_starts_outside_grouped_verify(self):
         self.assert_fails(self.walk(PWQ_GPU_TARGET=""), "expected grouped DF verify")

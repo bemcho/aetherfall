@@ -9,7 +9,7 @@
 //! decoration: not pickable, without colliders, and marked [`GardenDecoration`] so the city's
 //! routes and label occlusion can leave them out.
 
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
 
 use bevy::{
     asset::AssetPath,
@@ -24,17 +24,14 @@ use bevy::{
 
 use super::{
     GardenQuality,
-    layout::{GARDENS_FOLDER, GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
+    layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
     tiers::{SizeClass, projected_size, tier_ranges},
     wind::{GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
 };
+use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
 /// The side of a chunk's square cell, in metres.
 const CELL_M: f32 = 64.0;
-/// The asset source rooted at the city folder (`city.rs` registers it before the plugins build).
-// TODO(stage 3): share `city.rs`'s `SOURCE` instead of repeating its name here.
-const CITY_SOURCE: &str = "city";
-
 /// The gardens under the city root, planted at one quality.
 #[derive(Component, Debug)]
 pub(super) struct GardenRoot {
@@ -49,8 +46,19 @@ pub(super) struct GardenChunk {
 }
 
 /// Every garden plant carries this: decoration that routes, picking and label occlusion ignore.
+/// It holds the plant's id and tier (`<id> <tier>`) in place of a `Name`, which every query for
+/// newly named entities would have to look at, plant by plant.
 #[derive(Component, Debug)]
-pub(in crate::home) struct GardenDecoration;
+pub(in crate::home) struct GardenDecoration(
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests and a debugger tell one plant from another"
+        )
+    )]
+    pub(super) String,
+);
 
 /// The shared handles of one species in one tier.
 pub(super) struct SpeciesMeshes {
@@ -66,45 +74,20 @@ pub(super) struct SpeciesMeshes {
 pub(super) struct GardenSpecies(pub(super) BTreeMap<(Tier, String), SpeciesMeshes>);
 
 impl GardenSpecies {
-    /// Every species of the tiers `quality` draws wears its file's surface.
-    pub(super) fn dressed_for(&self, quality: GardenQuality) -> bool {
+    /// The species of the tiers `quality` draws.
+    pub(super) fn drawn_at(
+        &self,
+        quality: GardenQuality,
+    ) -> impl Iterator<Item = (&(Tier, String), &SpeciesMeshes)> {
         let tiers = quality.tiers();
         self.0
             .iter()
-            .filter(|((tier, _), _)| tiers.contains(tier))
-            .all(|(_, meshes)| meshes.adopted)
+            .filter(move |((tier, _), _)| tiers.contains(tier))
     }
 
-    /// The species files that did not load, once no load is still under way: `None` while one
-    /// is, and when none failed.
-    pub(super) fn lost(&self, server: &AssetServer) -> Option<LostSpecies> {
-        let mut lost = Vec::new();
-        for ((tier, name), meshes) in self.0.iter().filter(|(_, meshes)| !meshes.adopted) {
-            if !failed(server, &meshes.mesh, &meshes.surface) {
-                return None;
-            }
-            lost.push(species_file(*tier, name));
-        }
-        let count = lost.len();
-        let first = lost.into_iter().next()?;
-        Some(LostSpecies { first, count })
-    }
-}
-
-/// The species files that did not load: the first by tier and name, and how many.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LostSpecies {
-    pub(super) first: String,
-    pub(super) count: usize,
-}
-
-impl fmt::Display for LostSpecies {
-    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            formatter,
-            "{} does not load (species files lost: {})",
-            self.first, self.count
-        )
+    /// Every species of the tiers `quality` draws wears its file's surface.
+    pub(super) fn dressed_for(&self, quality: GardenQuality) -> bool {
+        self.drawn_at(quality).all(|(_, meshes)| meshes.adopted)
     }
 }
 
@@ -154,12 +137,9 @@ fn species_meshes(
     }
 }
 
-/// A species file as the city's asset source names it.
+/// A species file as the gardens' asset source names it.
 pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
-    AssetPath::from(format!(
-        "{CITY_SOURCE}://{GARDENS_FOLDER}/{}",
-        species_file(tier, species)
-    ))
+    AssetPath::from(species_file(tier, species)).with_source(GARDENS_SOURCE)
 }
 
 /// The label Bevy's glTF loader gives a file's first material as a `StandardMaterial`.
@@ -186,15 +166,6 @@ pub(super) fn adopt_surfaces(
             meshes.adopted = true;
         }
     }
-}
-
-fn failed(server: &AssetServer, mesh: &Handle<Mesh>, surface: &Handle<StandardMaterial>) -> bool {
-    let failed = |id| {
-        server
-            .get_load_state(id)
-            .is_some_and(|state| state.is_failed())
-    };
-    failed(mesh.id().untyped()) || failed(surface.id().untyped())
 }
 
 /// One mesh of one plant, ready to spawn in its chunk.
@@ -316,7 +287,7 @@ pub(super) fn plant(
             GardenRoot { quality },
             ChildOf(city),
             Transform::IDENTITY,
-            // Shown once every species wears its own surface (`show_the_gardens`).
+            // Shown once the gardens are fitted into the city (`swap.rs`).
             Visibility::Hidden,
         ))
         .id();
@@ -342,8 +313,8 @@ pub(super) fn plant(
 
 /// What one plant mesh spawns with.
 type PlantBundle = (
-    Name,
     GardenDecoration,
+    HeldForFirstPicture,
     ChildOf,
     Mesh3d,
     MeshMaterial3d<GardenMaterial>,
@@ -361,8 +332,8 @@ fn plant_bundle(
 ) -> Option<PlantBundle> {
     let meshes = species.0.get(&(planted.tier, planted.species.to_owned()))?;
     Some((
-        Name::new(planted.name),
-        GardenDecoration,
+        GardenDecoration(planted.name),
+        HeldForFirstPicture,
         ChildOf(chunk),
         Mesh3d(meshes.mesh.clone()),
         MeshMaterial3d(meshes.material.clone()),
@@ -465,10 +436,10 @@ mod tests {
     }
 
     #[test]
-    fn the_species_file_loads_from_the_city_source() {
+    fn the_species_file_loads_from_the_gardens_source() {
         assert_eq!(
             species_asset(Tier::Detail, "holm-oak").to_string(),
-            "city://gardens/species/detail/holm-oak.glb"
+            "gardens://species/detail/holm-oak.glb"
         );
         assert_eq!(surface_label(), "Material0/std");
     }
