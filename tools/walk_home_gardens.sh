@@ -635,10 +635,12 @@ import home_city_projection as projection
 # The share by which High must move more than Off between two pictures of the same camera.
 SWAY = 0.002
 CLOSE = ("ivory", "wisteria", "grove", "orchard")
-# Two pictures of one camera keep at least this share of their pixels, to within STILL a channel,
-# whatever grows in them. In job 2ef2207d (release r8b) one camera kept 29 to 100 %, and the grove
-# seen by an eye that a tree had lifted in one run only 0.6 to 2.4 %.
-ONE_CAMERA_SHARE_MIN = 0.1
+# Two pictures of a view from one camera keep at least this share of their pixels, to within STILL a
+# channel, whatever grows in them: half the least that a run kept of bare's picture in job 2ef2207d
+# (release r8b). An eye 11.5 m higher in one run only left 2 % of the grove, and would leave about
+# 26 % of the orchard; there and at the East Exchange a lift of 3 m or less can pass.
+ONE_CAMERA_SHARE_MIN = {"ivory": 0.43, "wisteria": 0.4, "grove": 0.14, "orchard": 0.44,
+                        "exchange": 0.4}
 STILL = 2
 # The run whose settings name no Gardens choice.
 NEW_PLAYER = "new-player"
@@ -734,7 +736,7 @@ def require_one_camera(shot, *runs):
         moved = ImageChops.difference(first, picture(run, shot)).split()
         largest = ImageChops.lighter(ImageChops.lighter(moved[0], moved[1]), moved[2])
         kept = sum(largest.histogram()[:STILL + 1]) / (first.width * first.height)
-        if kept < ONE_CAMERA_SHARE_MIN:
+        if kept < ONE_CAMERA_SHARE_MIN[shot]:
             fail(f"the cameras differ in {shot}: {runs[0]}-{shot} and {run}-{shot} have only "
                  f"{kept:.1%} of their pixels in common, so the eye stood elsewhere in one of them "
                  "(see home/cover_map.rs) and nothing is said about the plants")
@@ -883,24 +885,30 @@ def close_plant_windows():
     return windows
 
 
-def shares_moved(other, windows):
-    """How much of each square of the East Exchange view differs between Ultra and another run."""
-    moved = changed_pixels(("ultra", "exchange"), (other, "exchange"))
+def shares_moved(first, second, windows):
+    """How much of each square of the East Exchange view differs between two runs."""
+    moved = changed_pixels((first, "exchange"), (second, "exchange"))
     return [share_of(moved.crop(box)) for box in windows]
 
 
 def check_close_plants():
     """Where the close meshes stand, Ultra shows plants, and not the ones it draws from copies of
-    the detail meshes. A plant that something hides shows in no run and is left out."""
+    the detail meshes. A plant that something hides shows in no run and is left out; one
+    that shows from its detail mesh alone has a close mesh that draws nothing."""
     windows = close_plant_windows()
-    showing = [box for box, share in zip(windows, shares_moved("bare", windows))
-               if share >= PLANT_SHARE]
+    in_ultra, in_copies = (shares_moved(run, "bare", windows) for run in ("ultra", "ultra-copies"))
+    for box, close, detail in zip(windows, in_ultra, in_copies):
+        if close < PLANT_SHARE <= detail:
+            fail(f"Ultra shows no plant where its close meshes stand: in the square {box} "
+                 f"ultra-exchange differs from bare-exchange in only {close:.2%}, "
+                 f"ultra-copies-exchange in {detail:.2%}")
+    showing = [box for box, share in zip(windows, in_ultra) if share >= PLANT_SHARE]
     print(f"home-gardens: close plants in exchange: {len(showing)} of {len(windows)} show in run "
           "ultra")
     if len(showing) < len(windows) * SHOWING_SHARE:
         fail("Ultra shows no plant where its close meshes stand: ultra-exchange and bare-exchange "
              f"differ in {len(showing)} of {len(windows)} places")
-    shares = shares_moved("ultra-copies", showing)
+    shares = shares_moved("ultra", "ultra-copies", showing)
     print("home-gardens: close plants in exchange: ultra and ultra-copies differ in "
           f"{', '.join(f'{share:.2%}' for share in shares)}; at least {CLOSE_MESH_SHARE_MIN:.0%} "
           "is asked for")

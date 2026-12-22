@@ -90,6 +90,8 @@ use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 pub(in crate::home) use self::planting::bending_tree_bounds;
+#[cfg(test)]
+pub(in crate::home) use self::planting::swaying_tree_box;
 use self::{
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,

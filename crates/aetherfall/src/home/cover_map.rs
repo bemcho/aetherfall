@@ -919,6 +919,7 @@ mod made {
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
 
+    use super::super::art::gardens::swaying_tree_box;
     use super::*;
 
     fn height_at(map: &CoverMap, x: f32, z: f32) -> f32 {
@@ -1056,7 +1057,7 @@ mod tests {
     }
 
     /// The map of one cypress 15 m tall with a crown 6 m wide, its foot at the origin, in the
-    /// bounds the gardens give it: 0.51 of its height wider on each side for the wind.
+    /// bounds the gardens give it.
     fn map_of_a_cypress() -> HeightMap {
         let mut app = reading_app();
         app.init_asset::<Mesh>();
@@ -1067,15 +1068,12 @@ mod tests {
         let world = app.world_mut();
         let root = world.spawn(Visibility::Inherited).id();
         let cell = world.spawn((ChildOf(root), Visibility::Inherited)).id();
-        let half_width = 0.15 + 0.51 * 15.0 / 20.0;
+        let scale = Vec3::new(20.0, 15.0, 20.0);
         world.spawn((
             ChildOf(cell),
             Mesh3d(mesh),
-            Aabb::from_min_max(
-                Vec3::new(-half_width, 0.0, -half_width),
-                Vec3::new(half_width, 1.0, half_width),
-            ),
-            GlobalTransform::from(Transform::from_scale(Vec3::new(20.0, 15.0, 20.0))),
+            swaying_tree_box(0.15, scale),
+            GlobalTransform::from(Transform::from_scale(scale)),
         ));
         let (trees, _) = world
             .run_system_once(|plants: Plants| plants.trees())

@@ -328,8 +328,11 @@ def crawl_share(shot):
 
 def ground(shot):
     if fault == f"other-camera-{shot}-{run}":
-        # The eye stands higher in this run: nothing is where the other runs show it.
-        return Image.new("RGB", (1280, 720), (130, 130, 130))
+        # The eye stands higher in this run: some of the picture happens to look as before, less than
+        # half of what one camera keeps of this view.
+        image = Image.new("RGB", (1280, 720), (130, 130, 130))
+        image.paste(OPENING_GROUND, (0, 660 if shot == "grove" else 480, 1280, 720))
+        return image
     if shot != "nearer" or wheel_missed:
         return Image.new("RGB", (1280, 720), OPENING_GROUND)
     image = Image.new("RGB", (1280, 720), NEARER_GROUND)
@@ -366,7 +369,8 @@ def draw_new_plants(draw, shot, shift):
     misplaced = 170 if fault == "misplaced" else 0
     ultra = view == "exchange" and quality == "ultra" and fault != "ultra-as-high"
     for plant in plants:
-        if fault == "hidden-close" and plant["id"] in ("exchange-4", "exchange-7"):
+        if plant["id"] in ("exchange-4", "exchange-7") and (
+                fault == "hidden-close" or fault == "two-close-holes" and run == "ultra"):
             continue
         from_close = ultra and plant["species"] in close
         point = pixel(view, plant)
@@ -896,6 +900,10 @@ class WalkHomeGardensAtUltra(GardensTree):
     def test_a_close_plant_hidden_in_every_run_is_not_looked_for(self):
         run = self.run_through("hidden-close")
         self.assertRegex(run.stdout, r"close plants in exchange: 10 of 12 show")
+
+    def test_a_close_plant_that_ultra_alone_does_not_show_fails(self):
+        run = self.assert_fails("two-close-holes", "Ultra shows no plant where its close meshes stand")
+        self.assertIn("ultra-copies-exchange in ", run.stderr)
 
     def test_an_exchange_seen_by_another_camera_fails(self):
         for run in ("high", "bare", "ultra", "ultra-copies"):
