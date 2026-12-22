@@ -867,6 +867,18 @@ class WalkHomeGardensAtUltra(GardensTree):
             self.assertIn(f"close plants in exchange: ultra and {other} differ in ", run.stdout)
         self.assertEqual(self.release_snapshot(), before)
 
+    def test_a_write_protected_release_is_copied_and_the_copies_go(self):
+        folders = [self.gardens, *(path for path in self.gardens.rglob("*") if path.is_dir())]
+        for folder in folders:
+            self.addCleanup(folder.chmod, 0o755)
+            folder.chmod(0o555)
+        # What a run that broke off leaves behind.
+        shutil.copytree(self.gardens, self.tree / "target/playtest/walk-home-gardens-releases/copies/gardens",
+                        copy_function=os.symlink)
+        self.run_through()
+        self.assertEqual({folder.stat().st_mode & 0o777 for folder in folders}, {0o555})
+        self.assertFalse((self.tree / "target/playtest/walk-home-gardens-releases").exists())
+
     def test_close_meshes_that_are_not_drawn_fail(self):
         self.assert_fails("close-hole", "Ultra shows no plant where its close meshes stand")
 
