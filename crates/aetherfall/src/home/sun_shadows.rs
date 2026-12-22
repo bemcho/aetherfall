@@ -472,16 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn on_takes_four_cascades_to_the_far_rim() {
+    fn on_takes_four_cascades_with_a_near_first_one() {
         let scratch = Scratch::new("sun-shadows-cascades");
         let mut app = live_home(&scratch, "off", "on");
 
         let bounds = the_light(&mut app).cascade_bounds;
 
         assert_eq!(bounds.len(), 4);
-        // The first bound follows the eye (`preview_light.rs`), no longer a fixed 90 m. In its first
-        // frame Home stands at 970 m, where 1.6 times the distance is past the 1,300 m cap.
-        assert_eq!(bounds[0], 1_300.0);
+        assert_eq!(bounds[0], 90.0);
         assert!((bounds[3] - 3_900.0).abs() < 0.5, "{bounds:?}");
     }
 
