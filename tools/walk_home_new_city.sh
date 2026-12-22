@@ -170,7 +170,8 @@ visit() {
     fi
     check_run "$out" "$kind" "$save" "$digest" "${expected[@]}"
     if [[ $kind == live ]]; then
-        # Districts in view, the place names, the Library and the nine names on the Tally Wall.
+        # The districts in view (hidden, but they keep their room in the fan), the place names, the
+        # Library and the nine names on the Tally Wall.
         python3 -B "$(dirname "$0")/check_label_fan.py" "$out/game.log" --expect-shown 20 \
             --after 'City names: Shown' ||
             fail "The label fan failed its own count in $out"

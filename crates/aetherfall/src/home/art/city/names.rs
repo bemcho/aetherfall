@@ -785,7 +785,7 @@ mod tests {
             app.world().get::<Pickable>(library),
             Some(&Pickable::IGNORE)
         );
-        for expected in [0, 6] {
+        for expected in [6, 0] {
             tap(&mut app, KeyCode::F2);
             let world = app.world_mut();
             assert_no_legacy_effects(world);

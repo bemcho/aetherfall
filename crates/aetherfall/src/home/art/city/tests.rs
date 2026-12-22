@@ -745,11 +745,11 @@ fn good_boot_preserves_live_controls_and_all_six_districts() {
     );
     lift_the_cover(&mut app);
     assert!(activity(&app).0 > 0);
-    assert_districts(&mut app, true);
-    tap(&mut app, KeyCode::F2);
     assert_districts(&mut app, false);
     tap(&mut app, KeyCode::F2);
     assert_districts(&mut app, true);
+    tap(&mut app, KeyCode::F2);
+    assert_districts(&mut app, false);
     app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
     assert!(!live_label_anchors(&mut app).is_empty());
     tap(&mut app, KeyCode::KeyL);
