@@ -144,8 +144,6 @@ steam_settings() {
     printf 'game.steam = %s\n' "$quality"
     printf 'game.gfx_home_look = off\n'
     printf 'game.gfx_aa = smaa\n'
-    # Gardens Off: Ultra, the default, plants swaying leaves, so a still picture would not be still.
-    printf 'game.gardens = off\n'
     if [[ $1 == clouds ]]; then
         printf 'game.clouds = high\n'
     fi
