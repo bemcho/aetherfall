@@ -55,6 +55,7 @@ PAVED = "island/Warm paving"
 ROCK = ("island/Sunwarmed rift", "island/Bank earth")
 CLEARANCE = .85  # Metres per axis: half a floor cell and the walker's 0.35 m radius.
 NO_FACE = "no face"
+TIER_TOLERANCE = .05  # Metres the two tiers' floor may differ.
 GAPS = {(447804, 448789), (447805, 448790), (447806, 448791),
         (448790, 449775), (449776, 450761)}
 
@@ -729,7 +730,7 @@ def paired(hits, old, candidates, pinned):
             y, name, p, f = value
             row[t] = dict(y=y, surface=name, primitive=p, triangle=f)
         else:
-            if abs(row["detail"]["y"]-row["distance"]["y"]) > .05:
+            if abs(row["detail"]["y"]-row["distance"]["y"]) > TIER_TOLERANCE:
                 refused[k] = "tier mismatch"
             else:
                 heights[:, k] = [row[t]["y"] for t in TIERS]

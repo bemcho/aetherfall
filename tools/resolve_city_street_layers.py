@@ -2,15 +2,17 @@
 
     resolve_city_street_layers.py CROWNS COMPARISON --bank BANK --stairs STAIRS \\
         --approaches APPROACHES --network NETWORK [--city CITY] [--garden-cells FILE ...] \\
-        [--write OUTPUT]
+        [--write OUTPUT] [--floor-differences FILE]
 
 All paths are absolute. COMPARISON is the historical pre-exposure output. BANK, STAIRS,
 APPROACHES and NETWORK are the earlier stages' folders. CITY is the release city root the
 network was made from, or absent for the RC-09 study. Give the same garden cell lists the
 network was made with. With CITY the reviewed layer choices apply, and the floor must equal
-its heights.bin, which the routes rebuild requires."""
+its heights.bin, which the routes rebuild requires. A refusal counts the cells that differ and
+the surfaces now at the lost floor; FILE takes the full list as CSV, only when the floor differs."""
 import argparse
 from collections import Counter, defaultdict, deque
+import csv
 from dataclasses import asdict, dataclass
 from itertools import pairwise, product
 from math import ceil, dist
@@ -23,6 +25,7 @@ from rebuild_city_streets import (N, W, ROOT, TIERS, STEP, bank, checked, decode
                                   dump, position, require, sha)
 
 COMPARISON = "d4493e584002d7e707fe74a91a57a608e40d9d01e36868c3dae099cd1344e57b"
+HALF_CM = .005  # Metres: heights.bin holds whole cm.
 
 
 @dataclass(frozen=True)
@@ -730,15 +733,92 @@ def verify_geometry(root, files, old, result):
         print("geometry", t, active.sum(1), flush=True)
 
 
-def require_release_floor(files, floor):
-    """A release's routes rebuild refuses a continuity floor that differs from its heights.bin."""
+def surfaces_at(source, floors):
+    """By cell, the surfaces facing up at its centre within the tiers' tolerance of its floor, given
+    in cm by cell."""
+    height = np.full(N, np.nan)
+    height[list(floors)] = [cm/100 for cm in floors.values()]
+    found = {k: set() for k in floors}
+    for surface, _, _, faces in source:
+        faces = faces[np.cross(faces[:, 1]-faces[:, 0], faces[:, 2]-faces[:, 0])[:, 1] > 1e-12]
+        if not len(faces):
+            continue
+        for ids, f in s.raster(faces):
+            use = np.isfinite(height[ids])
+            ids, f = ids[use], f[use]
+            w = s.weights(faces[f], ids)
+            y = (w*faces[f, :, 1]).sum(1)
+            near = (w.min(1) >= -1e-10) & (abs(y-height[ids]) <= s.TIER_TOLERANCE+HALF_CM)
+            for k in ids[near].tolist():
+                found[k].add(surface.removesuffix(".001"))
+    return found
+
+
+@dataclass(frozen=True)
+class FloorDifference:
+    """A cell whose surveyed floor is not the city's. A height is None where there is no floor.
+    surfaces holds, per tier, what lies at the city's floor, or at the surveyed one of a new cell."""
+    cell: int
+    city_cm: int | None
+    surveyed_cm: int | None
+    surfaces: tuple
+
+
+def floor_differences(root, files, surveyed, heights):
+    def floored(floor, k):
+        return None if floor[k] == bank.MISSING else int(floor[k])
+
+    cells = np.flatnonzero(surveyed != heights).tolist()
+    at = {k: int(heights[k] if heights[k] != bank.MISSING else surveyed[k]) for k in cells}
+    found = [surfaces_at(s.geometry(root, files, t, False), at) for t in TIERS]
+    return [FloorDifference(k, floored(heights, k), floored(surveyed, k),
+                            tuple(sorted(rows[k]) for rows in found)) for k in cells]
+
+
+def difference_counts(differences):
+    lost = [d for d in differences if d.surveyed_cm is None]
+    new = sum(d.city_cm is None for d in differences)
+    words = f"{len(lost)} lost, {new} new, {len(differences)-len(lost)-new} at another height"
+    if not lost:
+        return words
+    tiers = []
+    for n, tier in enumerate(TIERS):
+        counts = Counter(name for d in lost for name in d.surfaces[n] or ["no surface"])
+        tiers.append(f"{tier}: " + ", ".join(
+            f"{name} {count}" for name, count in sorted(counts.items(), key=lambda c: (-c[1], c[0]))))
+    return f"{words}. At the lost cells' floor height now, " + "; ".join(tiers)
+
+
+def write_differences(path, differences):
+    with path.open("x", newline="") as stream:
+        table = csv.writer(stream, lineterminator="\n")
+        table.writerow(["east", "south", "expected_cm", "surveyed_cm", *TIERS])
+        table.writerows((*position(d.cell), d.city_cm, d.surveyed_cm,
+                         *("|".join(names) for names in d.surfaces)) for d in differences)
+
+
+def require_release_floor(root, files, floor, report=None):
+    """A release's routes rebuild refuses a continuity floor that differs from its heights.bin. The
+    refusal says what differs; report is a CSV file that takes every differing cell."""
     if "heights" not in files:
         return
     surveyed, heights = (np.frombuffer(raw, "<i2") for raw in (floor, files["heights"]))
     cells = np.flatnonzero(surveyed != heights)
+    if not cells.size:
+        return
+    differences = floor_differences(root, files, surveyed, heights)
+    if report:
+        write_differences(report, differences)
     first = [(position(int(k)), int(surveyed[k]), int(heights[k])) for k in cells[:8]]
-    require(not cells.size, f"floor differs from the city heights.bin in {cells.size} cells "
-            f"(ES, surveyed cm, city cm): {first}")
+    raise ValueError(f"floor differs from the city heights.bin in {cells.size} cells: "
+                     f"{difference_counts(differences)}. First (ES, surveyed cm, city cm): {first}")
+
+
+def require_new_report(path, inputs):
+    """Refuse, before a long computation, a report that would overwrite or enter a folder."""
+    bank.require_outside(path, inputs)
+    require(path.parent.is_dir(), f"missing parent folder of {path}")
+    require(not (path.exists() or path.is_symlink()), f"{path} already exists")
 
 
 def main(argv=None):
@@ -751,12 +831,15 @@ def main(argv=None):
     parser.add_argument("--garden-cells", type=bank.absolute_path, metavar="FILE",
                         action="append", default=[])
     parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
+    parser.add_argument("--floor-differences", type=bank.absolute_path, metavar="FILE")
     args = parser.parse_args(argv)
     folders = (args.bank, args.stairs, args.approaches)
     roots = [path for path in (args.crowns, args.comparison, *folders, args.network,
                                args.city) if path]
     if args.write:
         bank.require_writable_output(args.write, roots)
+    if args.floor_differences:
+        require_new_report(args.floor_differences, [*roots, *filter(None, [args.write])])
     gardens = garden_mask(args.garden_cells)
     city = bank.release_root(args.city) if args.city else None
     previous = comparison(args.comparison)
@@ -785,7 +868,7 @@ def main(argv=None):
     print("prior conflicts", {k: {r: len(ids) for r, ids in rows.items()}
                               for k, rows in delta["prior_conflicts"].items()}, flush=True)
     require(all(j["bank_cells"] == j["total"] for j in net[-1]), "stair regression")
-    require_release_floor(files, result["floor.i16le"])
+    require_release_floor(args.crowns, files, result["floor.i16le"], args.floor_differences)
     if args.write:
         with bank.output_folder(args.write, roots) as fd:
             actual = s.publish(fd, result)

@@ -81,15 +81,75 @@ class Pairing(unittest.TestCase):
         self.refused(network, "stale hash .*coverage.json")
 
 
+PAVED, ROCK = "island/Warm paving", "island/Sunwarmed rift"
+
+
+def over(k, y):
+    """A small upward face over one cell centre."""
+    x, z = l.position(k)
+    return np.array([[[-.1, y, -.1], [-.1, y, .1], [.1, y, 0]]]) + [x, 0, z]
+
+
 class ReleaseFloor(unittest.TestCase):
-    def test_a_floor_that_differs_from_the_city_heights_is_refused_with_its_cells(self):
-        heights = np.full(l.N, 12, "<i2")
-        floor = heights.copy()
-        floor[[0, l.W+1]] = -32768, 48
-        l.require_release_floor(dict(heights=heights.tobytes()), heights.tobytes())
-        l.require_release_floor({}, floor.tobytes())
-        with self.assertRaisesRegex(ValueError, "heights.bin in 2 cells.*-32768.*48"):
-            l.require_release_floor(dict(heights=heights.tobytes()), floor.tobytes())
+    """The survey's floor must equal the city's heights.bin, and a refusal says what was lost."""
+
+    LOST, BARE, NEW, MOVED = (l.bank.index((east, 0)) for east in range(4))
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.report = Path(temporary.name)/"differences.csv"
+        self.heights = np.full(l.N, l.bank.MISSING, "<i2")
+        self.floor = self.heights.copy()
+        self.heights[[self.LOST, self.BARE, self.MOVED]] = 100
+        self.floor[[self.NEW, self.MOVED]] = 48, 160
+        # The rock lies within 5 cm of the lost floor, as detail only; the rest does not count.
+        self.faces = {
+            "detail": [(ROCK+".001", over(self.LOST, 1.05)), (PAVED, over(self.LOST, .95)),
+                       (PAVED, over(self.BARE, 1.07)), (PAVED, over(self.BARE, 1.)[:, ::-1]),
+                       ("trim/Bronze", over(self.NEW, .48)), (PAVED, over(self.MOVED, 1.))],
+            "distance": [(PAVED, over(self.LOST, 1.))]}
+
+    def check(self, floor=None, report=None):
+        def geometry(root, files, tier, floors):
+            self.assertFalse(floors, "every surface, not only stone")
+            for i, (name, face) in enumerate(self.faces[tier]):
+                yield name, 0, i, face
+
+        files = dict(heights=self.heights.tobytes())
+        with patch.object(l.s, "geometry", geometry):
+            l.require_release_floor(None, files, (self.floor if floor is None else floor).tobytes(),
+                                    report)
+
+    def test_the_city_floor_and_the_study_are_accepted_without_a_report(self):
+        self.check(self.heights, self.report)
+        l.require_release_floor(None, {}, self.floor.tobytes(), self.report)
+        self.assertFalse(self.report.exists())
+
+    def test_the_refusal_counts_the_cells_and_what_lies_at_the_lost_floor(self):
+        with self.assertRaisesRegex(ValueError, "heights.bin in 4 cells: 2 lost, 1 new, 1 at "
+                                    "another height. At the lost cells' floor height now, detail: "
+                                    "island/Sunwarmed rift 1, island/Warm paving 1, no surface 1; "
+                                    "distance: island/Warm paving 1, no surface 1. First "
+                                    r"\(ES, surveyed cm, city cm\): \[\(\(0, 0\), -32768, 100\)"):
+            self.check()
+        self.assertFalse(self.report.exists())
+
+    def test_the_full_list_is_written_only_where_asked(self):
+        with self.assertRaisesRegex(ValueError, "4 cells"):
+            self.check(report=self.report)
+        self.assertEqual(self.report.read_text().splitlines(), [
+            "east,south,expected_cm,surveyed_cm,detail,distance",
+            "0,0,100,,island/Sunwarmed rift|island/Warm paving,island/Warm paving",
+            "1,0,100,,,",
+            "2,0,,48,trim/Bronze,",
+            "3,0,100,160,island/Warm paving,"])
+
+    def test_a_list_is_never_overwritten(self):
+        self.report.write_text("kept")
+        with self.assertRaises(FileExistsError):
+            self.check(report=self.report)
+        self.assertEqual(self.report.read_text(), "kept")
 
 
 class PriorConflicts(unittest.TestCase):
@@ -216,6 +276,21 @@ class CommandLine(unittest.TestCase):
                     l.bank, "release_root"):
                 with self.assertRaises(KeyboardInterrupt):
                     l.main(argv)
+
+    def test_a_bad_difference_list_is_refused_before_any_input_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["/crowns", "/comparison", "--bank", tmp, "--stairs", "/s", "--approaches", "/a",
+                    "--network", "/n", "--write", tmp+"-output", "--floor-differences"]
+            (Path(tmp)/"used.csv").write_bytes(b"")
+            for report, message in ((tmp+"/inside.csv", "lies in an input folder"),
+                                    (tmp+"-output/list.csv", "lies in an input folder"),
+                                    ("/nowhere/deep/list.csv", "missing parent folder"),
+                                    (tmp, "lies in an input folder"),
+                                    ("/etc/hostname", "already exists")):
+                with self.subTest(report), patch.object(l.bank, "release_root") as read:
+                    with self.assertRaisesRegex(ValueError, message):
+                        l.main([*argv, report])
+                    read.assert_not_called()
 
     def test_a_bad_output_is_refused_before_any_input_is_read(self):
         argv = ["/crowns", "/c", "--bank", "/b", "--stairs", "/s", "--approaches", "/a",
