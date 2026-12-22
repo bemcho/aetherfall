@@ -763,6 +763,49 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   over frames if it shows.
 - **Owner:** Agent 2.
 
+## A gardens test comment says High clouds run the weather clock
+
+- **Found** 22/12/2026 in FX-07. The weather clock now runs whenever Home runs, with or without
+  clouds.
+- **Where:** `crates/aetherfall/src/home/art/gardens/tests.rs`, the doc comment of
+  `gardens_under_a_running_clock`. The tests still hold; the High clouds in that helper are no
+  longer needed.
+- **Suggested fix:** correct the comment, and drop the clouds from the helper if nothing else needs
+  them.
+
+## Thin things behind the workshop steam still show through while Clouds are on
+
+- **Found** 22/12/2026 in FX-07, from the walk's pictures (specks in the plume) and the fix for them.
+- **Where:** `steam_share` in `assets/shaders/home_weather.wesl`, which `pick` in
+  `assets/shaders/home_weather_upsample.wesl` reads for a pixel nearer than every marched texel.
+- **Case:** a rail or twig too thin for the low-resolution march, with a plume and then sky or far
+  cliffs behind it. With Clouds Off it gets the steam in front of it. With Clouds Low or High it
+  stays clear and shows as a dark speck or line in the plume.
+- **Why the gate:** the texels around it then hold clouds from behind the thin thing together with
+  the steam, in one value. A share of that value would draw far clouds over a near rail.
+- **Fix (the cloud follow-up):** have the march keep the steam apart from the cloud layers, so that
+  the upsample can give such a pixel the steam alone. Also to check there: with Clouds Off, a thing
+  inside a vent's bound but in front of any visible steam still gets a faint share, and a thing
+  deep inside a dense plume too little: `steam_share` goes by the way through the bound, not by
+  the steam's opacity along it.
+
+## The workshop steam takes no distance fog
+
+- **Found** 22/12/2026 by the FX-07 review (finding 7).
+- **Where:** `assets/shaders/home_weather.wesl`, the steam's march; the fog is in
+  `crates/aetherfall/src/home/art/look.rs`.
+- **Case:** the Rock City look fogs the city from 800 to 5,000 m. At 2,400 m the vats are about 38%
+  fogged and their steam is not, so it stands out from them.
+- **Fix:** fade the steam toward the haze colour by the same law as the look's fog.
+
+## A third copy of the Off, Low, High Settings row
+
+- **Found** 22/12/2026 by the FX-07 review (finding 9).
+- **Where:** `crates/aetherfall/src/home/art/steam.rs` and the Clouds and Gardens rows.
+- **Case:** each repeats the quality enum, the unknown-value error, the parser and the row builder,
+  so a fix to one (say, to how an unknown stored value warns) misses the others.
+- **Fix:** move the four into one shared module that each row names its key and texts to.
+
 ## Name chip lines: limits and test gaps
 
 Found on 2026-12-22 by the review of `task/name-chip-rects` at `5f8898b`. The log lines
