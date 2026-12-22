@@ -71,6 +71,7 @@ class Game:
         lines = ["gt_playtest: Agent playtest quit shortcut: F12",
                  f"gt_settings: Display settings: file=settings.txt mode=windowed size={size} window={window}",
                  f"aetherfall::home::art::look: Home golden light: {'On' if self.golden else 'Off'}"]
+        lines.append(f"aetherfall::home::art::stone::setting: City stone: stored choice {self.stone}")
         if self.golden:
             lines += ["aetherfall::graphics: City look antialiasing: Taa",
                       "aetherfall::graphics: City look TAA pass drawn"]
@@ -87,7 +88,7 @@ class Game:
             return [f"aetherfall::home::art::water: City water: {'Shown' if self.water else 'Hidden'} at frame {frame}"]
         if key == "KP_1":
             self.stone = {"off": "medium", "medium": "strong", "strong": "off"}[self.stone]
-            return [f"aetherfall::home::art::stone: City stone: {self.stone.title()} at frame {frame}",
+            return [f"aetherfall::home::art::stone: City stone: {self.stone} at frame {frame}",
                     f"aetherfall::home::art::stone: City stone: ready at frame {frame + 1}"]
         return []
 
