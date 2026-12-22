@@ -8,25 +8,34 @@
 # grouped. The pictures are judged by eye: the walk proves only where, when and with which setting
 # each was taken, that the setting clearly changes every live Home picture and leaves Rock City the
 # same with it on and off (not the same as in an earlier build), and that Rock City is not live
-# Home's noon. It prints the median gpu_ms of each whole run, pauses and F3 included, with no limit.
+# Home's noon. What the look costs is measured by tools/speed/look.sh.
+#
+# The walk has the card to itself (gpu_exclusive in pwq.json): the two drags to the Weigh House hold
+# nothing at their ends, and the game drops the motion of the frame that presses or releases a
+# drag's button. Beside other games, at fewer frames a second, more would be lost, and the pictures
+# with the setting on and off would not share a camera.
 set -eu
 export LC_ALL=C
-. "$(dirname "$0")/walk_flags.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 
 fail() {
     printf 'home-look: %s\n' "$*" >&2
     exit 1
 }
 
-[ "$#" -eq 0 ] || fail 'the look walk takes no arguments'
-tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
-# An ungrouped walker would add a --continue and a save of its own.
-[ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -n "${PWQ_OUT:-}" ] || fail 'run this walk grouped, through pwq verify'
-cd "$tree"
-walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
-# Noon of day 8 (tick 1800) with no prompt open. It loads paused.
-fixture="$tree/data/home/saves/board_day8.ron"
+# The hash of the saved Month the walk loads.
 digest=43696610d6c33818
+
+# Checks the grouped verify and sets the checkout, the walker and the saved Month.
+look_setup() {
+    tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
+    # An ungrouped walker would add a --continue and a save of its own.
+    [ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -n "${PWQ_OUT:-}" ] || fail 'run this walk grouped, through pwq verify'
+    cd "$tree"
+    walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+    # Noon of day 8 (tick 1800) with no prompt open. It loads paused.
+    fixture="$tree/data/home/saves/board_day8.ron"
+}
 
 # Waits for a whole game line. A step cannot hold a space.
 wait_for() {
@@ -141,30 +150,32 @@ to_live_home
 steps+=' sleep:1 shot:night-again'
 hours=$steps
 
-# One launch on its own copy of the saved Month, with the frame trace.
-visit() {
-    local tag=$1 golden_light=$2 inputs=$3 out save
+# A launch's folder with its setting and its own copy of the saved Month.
+prepare_visit() {
+    local golden_light=$2
+    tag=$1
     out="$tree/target/playtest/walk-$tag"
     save="$out/scratch/board_day8.ron"
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
-    rm -f -- "$out/game.log" "$out/frames.csv" "$out/$tag"-*.png
+    rm -f -- "$out/game.log" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off' \
         "game.gfx_home_look = $golden_light" >"$out/data/aetherfall/settings.txt"
-    ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-        "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 2560x1440 -T 600 -f \
-        -r 'Home shown after' -i "$inputs" \
-        -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || fail 'Dark Factory walk failed'
-    printf '%s: ' "$tag"
-    python3 -B "$(dirname "$0")/speed/check_home_frames.py" "$out/frames.csv" || fail "no frame times in $out"
 }
 
-for golden_light in on off; do
-    visit "home-look-views-$golden_light" "$golden_light" "$views"
-    visit "home-look-hours-$golden_light" "$golden_light" "$hours"
-done
+# play_visit INPUTS [WALKER OPTION...]: the prepared launch.
+play_visit() {
+    local inputs=$1
+    shift
+    ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+        "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 2560x1440 -T 600 "$@" \
+        -r 'Home shown after' -i "$inputs" \
+        -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || fail 'Dark Factory walk failed'
+}
 
-python3 -B - "$tree/target/playtest" <<'PY' || fail 'unexpected evidence'
+# The logs and the pictures of the four launches.
+look_judge() {
+    python3 -B - "$tree/target/playtest" <<'PY' || fail 'unexpected evidence'
 from pathlib import Path
 import re
 from statistics import mean
@@ -278,3 +289,23 @@ for run, check in (("views", check_views), ("hours", check_hours)):
 print(f"home-look: judge the pictures by eye in the walk-home-look-* folders of {playtest}. "
       "Compare each on picture with its off picture; night-again must look like night.")
 PY
+}
+
+# The launches, each as RUN SETTING: RUN names its inputs, views or hours.
+look_visits=('views on' 'hours on' 'views off' 'hours off')
+
+main() {
+    [ "$#" -eq 0 ] || fail 'the look walk takes no arguments'
+    local visit run golden_light
+    look_setup
+    for visit in "${look_visits[@]}"; do
+        read -r run golden_light <<<"$visit"
+        prepare_visit "home-look-$run-$golden_light" "$golden_light"
+        play_visit "${!run}"
+    done
+    look_judge
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

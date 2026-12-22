@@ -1,8 +1,11 @@
 """The log of the card's clocks and memory that speed.sh records: one line a sample, without a
-header, as timestamp, graphics clock, memory clock, memory used."""
+header, as timestamp, graphics clock, memory clock, memory used. Run with a log's path, it
+prints what the log says of the whole run."""
 
 from datetime import datetime
+from pathlib import Path
 from statistics import median
+import sys
 from typing import NamedTuple
 
 
@@ -45,3 +48,7 @@ def describe(samples):
         return "card not sampled"
     return (f"graphics clock MHz lowest/median/highest {clock_range(samples)}, card memory median"
             f" {median(sample.used_mib for sample in samples):.0f} MiB (whole card, other programs included)")
+
+
+if __name__ == "__main__":
+    print(describe(card_samples(Path(sys.argv[1]))))
