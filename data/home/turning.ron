@@ -1,5 +1,5 @@
 // The parts of the city that turn (home/art/turning.rs): the wheels of the two engine halls and the
-// rings of the sphere on the Weigh House.
+// rings and the cage of the sphere on the Weigh House.
 //
 // A part is an own node of its module's model, in both tiers, with its origin on its axis; the
 // other nodes of that model stand still. The node has no rotation of its own in the model, because
@@ -44,6 +44,7 @@
             (node: "orbit-21", axis: (0.0, 1.0, 0.0), turn_s: 173.0, way: Forward, start_deg: 0.0),
             (node: "orbit-16", axis: (0.0, 1.0, 0.0), turn_s: 121.0, way: Back, start_deg: 0.0),
             (node: "orbit-11", axis: (0.0, 1.0, 0.0), turn_s: 77.0, way: Forward, start_deg: 0.0),
+            (node: "solar-cage", axis: (0.0, 1.0, 0.0), turn_s: 60.0, way: Forward, start_deg: 0.0),
         ]),
     ],
 )

@@ -1,16 +1,16 @@
-// The workshop vats' steam vents (FX-07, home/art/steam.rs).
+// The workshop chimneys' steam vents (FX-07, home/art/steam.rs).
 //
-// Positions are metres from the city root, +X east, +Z south, +Y up, read from the placed
-// modules rc-67-lower-workshop-plume and rc-73-upper-workshop-plume of Rock City R4.
-//   mouth_m  height of the vat's mouth
+// Positions are metres from the city root, +X east, +Z south, +Y up, measured on the chimneys of
+// the engine halls, north-works and south-works, of Rock City R8.
+//   mouth_m  height of the chimney's mouth
 //   radius_m inner radius of the mouth
-//   plume_m  height of the steam above the mouth: three times the old card height there
+//   plume_m  height of the steam above the mouth: about three times the chimney's own height
 // The names start the card nodes' names (`<name>-wisp-NN`), which the steam hides.
 (
     vents: [
-        (name: "south-works-vent-1", east_m: 307.0, south_m: 72.4, mouth_m: 45.035, radius_m: 6.072, plume_m: 100.3),
-        (name: "south-works-vent-2", east_m: 320.0, south_m: 67.4, mouth_m: 43.535, radius_m: 3.661, plume_m: 72.1),
-        (name: "north-works-vent-1", east_m: 305.0, south_m: -38.0, mouth_m: 47.935, radius_m: 6.072, plume_m: 100.6),
-        (name: "north-works-vent-2", east_m: 318.0, south_m: -43.0, mouth_m: 46.035, radius_m: 3.661, plume_m: 70.7),
+        (name: "south-works-vent-1", east_m: 300.94, south_m: 69.43, mouth_m: 40.477, radius_m: 1.462, plume_m: 30.0),
+        (name: "south-works-vent-2", east_m: 306.18, south_m: 75.16, mouth_m: 39.797, radius_m: 1.462, plume_m: 28.0),
+        (name: "north-works-vent-1", east_m: 298.94, south_m: -40.97, mouth_m: 40.477, radius_m: 1.462, plume_m: 30.0),
+        (name: "north-works-vent-2", east_m: 304.18, south_m: -35.24, mouth_m: 39.797, radius_m: 1.462, plume_m: 28.0),
     ],
 )
