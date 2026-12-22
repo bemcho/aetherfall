@@ -52,6 +52,7 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
+pub(in crate::home) use self::weather::LandMaterial;
 use self::weather::{ClearSkyUniform, PassRequest};
 pub(super) use self::weather::{HomeCameraRiding, WeatherClock};
 use crate::{

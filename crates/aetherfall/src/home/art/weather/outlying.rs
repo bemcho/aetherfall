@@ -94,7 +94,7 @@ fn change_by_hand(keys: Res<ButtonInput<KeyCode>>, mut islands: ResMut<OutlyingI
 
 /// Rock painted by its vertex colours, in the light and air of a [`ClearSkyUniform`].
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
-pub(super) struct LandMaterial {
+pub(in crate::home) struct LandMaterial {
     #[uniform(3)]
     pub(super) sky: ClearSkyUniform,
 }

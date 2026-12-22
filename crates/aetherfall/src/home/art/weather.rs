@@ -123,6 +123,7 @@ mod outlying;
 mod sea;
 
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
+pub(in crate::home) use self::outlying::LandMaterial;
 use self::sea::{CloudSea, SEA_SHADER, SeaBindGroup, SeaResolution};
 use super::{
     SkyDeckAltitude, SkyRoot,
