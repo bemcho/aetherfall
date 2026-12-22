@@ -635,6 +635,7 @@ fn spawn_sky(
             parallax,
             CloudPlane,
             Drift::new(cloud.speed),
+            Visibility::Inherited,
             ChildOf(root),
             Pickable::IGNORE,
         ));
