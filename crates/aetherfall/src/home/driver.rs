@@ -2708,9 +2708,10 @@ mod tests {
         assert!(!scratch.0.join("save.bad.ron").exists());
     }
 
+    const DAMAGED: &str = "(format: 1, game:";
+
     #[test]
     fn a_plain_launch_keeps_a_damaged_save_beside_the_new_one() {
-        const DAMAGED: &str = "(format: 1, game:";
         let scratch = Scratch::new("home-plain-damaged");
         let save = scratch.0.join("save.ron");
         fs::write(&save, DAMAGED).unwrap();

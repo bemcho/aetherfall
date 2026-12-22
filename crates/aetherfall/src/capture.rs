@@ -42,7 +42,7 @@ use gt_gpu::{DEFAULT_START, PipelineBacklog, QualityPin};
 use crate::{
     AppState,
     args::{CaptureRequest, Flags},
-    home::{NewCity, city_ready, driver::check_film_save},
+    home::{city_ready, driver::check_film_save},
     present::{self, LargestTexture, Offscreen},
     scene::{Cover, HomeCover},
 };
@@ -395,7 +395,7 @@ pub(crate) fn add_capture(app: &mut App) {
     }
     pin_the_quality(app);
     app.add_systems(Startup, open_the_studio.after(present::ask_the_device))
-        .add_systems(First, turn_the_clock.before(TimeSystems))
+        .add_systems(First, city_ready.pipe(turn_the_clock).before(TimeSystems))
         .add_systems(
             First,
             discard_input
@@ -450,12 +450,11 @@ fn open_the_studio(
     });
 }
 
-/// What the loading of a scene still waits for.
+/// What the loading of a scene still waits for, beside the city.
 #[derive(SystemParam)]
 struct Loading<'w, 's> {
     state: Res<'w, State<AppState>>,
     covers: Query<'w, 's, (), Or<(With<Cover>, With<HomeCover>)>>,
-    city: Option<Res<'w, NewCity>>,
     backlog: Option<Res<'w, PipelineBacklog>>,
 }
 
@@ -464,7 +463,6 @@ impl Loading<'_, '_> {
         matches!(self.state.get(), AppState::Home | AppState::Match)
             && self.covers.is_empty()
             && self.backlog.is_none_or(|backlog| backlog.pending() == 0)
-            && city_ready(self.city)
     }
 }
 
@@ -489,6 +487,7 @@ impl Start<'_, '_> {
 
 /// Sets the time this update takes, before the time systems read it.
 fn turn_the_clock(
+    In(city_is_ready): In<bool>,
     mut film: ResMut<Film>,
     loading: Loading,
     cameras: Query<&OrbitCamera>,
@@ -499,7 +498,10 @@ fn turn_the_clock(
     let phase = film.phase;
     let stopped = match phase {
         Phase::Loading { ready_updates } => {
-            let camera = cameras.single().ok().filter(|_| loading.done());
+            let camera = cameras
+                .single()
+                .ok()
+                .filter(|_| city_is_ready && loading.done());
             let started = film.wait_for(camera, ready_updates);
             if let Ok(true) = started {
                 start.at_frame_zero();
