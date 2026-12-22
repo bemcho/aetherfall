@@ -852,9 +852,12 @@ mod tests {
         app.insert_resource(png_film(&scratch));
         let past_the_limit = View::Home.limit() + Duration::from_secs(1);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(past_the_limit));
+        // Counted by `Cover`: the splash's root carries the `HomeCover` marker too.
+        let before = entities::<Cover>(app.world_mut());
+        assert_eq!(before.len(), 1);
         app.update();
         app.update();
-        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+        assert_eq!(entities::<Cover>(app.world_mut()), before);
     }
 
     #[test]
