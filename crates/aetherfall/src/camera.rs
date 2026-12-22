@@ -2708,7 +2708,7 @@ mod tests {
                         let speed = orbit(app).distance;
                         pan(app, toward * speed);
                     }
-                    Self::Wheel if frame % 12 == 0 && frame < 240 => write_wheel(app, 1.0),
+                    Self::Wheel if frame.is_multiple_of(12) && frame < 240 => write_wheel(app, 1.0),
                     Self::Turn if frame < 60 => {
                         let mut view = orbit(app);
                         view.yaw += FRAC_PI_2 / FRAMES_PER_SECOND;
