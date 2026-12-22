@@ -47,13 +47,8 @@ pub(super) fn plan(view: View, antialiasing: Antialiasing, needs: Needs) -> Came
     }
 }
 
-/// Whether the picture needs HDR without the weather, which then leaves it on.
-pub(super) fn needs_hdr_without_weather(view: View, antialiasing: Antialiasing) -> bool {
-    plan(view, antialiasing, Needs::default()).hdr
-}
-
 /// Live Home without the look keeps today's light: no bloom, SSAO or normal prepass, and HDR only
-/// where the weather or the antialiasing needs it.
+/// where the weather needs it.
 fn live_home(antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
     let todays = CameraPlan {
         hdr: needs.weather_hdr,
@@ -87,11 +82,8 @@ fn smoothed(picture: CameraPlan, antialiasing: Antialiasing) -> CameraPlan {
             smaa: true,
             ..picture
         },
-        // TAA finds each pixel's place in the last frame from its motion vector. It keeps its
-        // history in the picture's format: without HDR that has 8 bits, its confidence in alpha
-        // is clamped, and a still picture never settles.
+        // TAA finds each pixel's place in the last frame from its motion vector.
         Antialiasing::Taa => CameraPlan {
-            hdr: true,
             motion_prepass: true,
             taa: true,
             ..picture
@@ -126,7 +118,6 @@ mod tests {
             ..plain
         };
         let home_with_taa = CameraPlan {
-            hdr: true,
             motion_prepass: true,
             smaa: false,
             taa: true,
@@ -135,6 +126,10 @@ mod tests {
         let clouds_with_smaa = CameraPlan {
             hdr: true,
             ..home_with_smaa
+        };
+        let clouds_with_taa = CameraPlan {
+            hdr: true,
+            ..home_with_taa
         };
         let city_with_smaa = CameraPlan {
             msaa: Msaa::Off,
@@ -157,7 +152,7 @@ mod tests {
             (View::Battle, NOTHING, plain, plain),
             (View::Battle, CLOUDS, plain, plain),
             (View::LiveHome, NOTHING, home_with_smaa, home_with_taa),
-            (View::LiveHome, CLOUDS, clouds_with_smaa, home_with_taa),
+            (View::LiveHome, CLOUDS, clouds_with_smaa, clouds_with_taa),
             (View::RockCity, NOTHING, city_with_smaa, city_with_taa),
             (View::RockCity, CLOUDS, city_with_smaa, city_with_taa),
         ];
