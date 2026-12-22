@@ -8,10 +8,8 @@ use bevy::{
     image::ImageSampler,
     prelude::*,
     render::{
-        error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy},
         render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState, TextureFormat},
         renderer::RenderDevice,
-        texture::TextureCache,
         view::Msaa,
     },
     window::{PrimaryWindow, WindowRef},
@@ -79,28 +77,6 @@ impl Default for LargestTexture {
         Self(u32::MAX)
     }
 }
-
-/// Seconds after the scale was given up in which more errors are the echo of the same shortage: the
-/// frame already on its way to the renderer still draws above 1x.
-const ECHO_SECONDS: f32 = 2.0;
-
-/// When the graphics card ran out of memory above 1x, in seconds of real time. The rest of the
-/// session stays at 1x.
-#[derive(Resource, Default)]
-struct GivenUp(Option<f32>);
-
-impl GivenUp {
-    fn is_echoed_by(&self, ty: ErrorType, now: f32) -> bool {
-        matches!(ty, ErrorType::OutOfMemory | ErrorType::Validation)
-            && self.0.is_some_and(|at| now - at < ECHO_SECONDS)
-    }
-}
-
-type ErrorHandler = for<'a> fn(&'a RenderError, &'a mut World, &'a mut World) -> RenderErrorPolicy;
-
-/// The game's own handler, for every error that [`give_up_the_scale`] does not settle.
-#[derive(Resource)]
-struct NextErrorHandler(ErrorHandler);
 
 /// The size of the picture for one window and one chosen scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,14 +153,12 @@ struct ShownPicture;
 pub(crate) fn add_present(app: &mut App) {
     app.init_resource::<RenderScale>()
         .init_resource::<LargestTexture>()
-        .init_resource::<GivenUp>()
         .init_resource::<WantedSize>()
         .init_resource::<Picture>()
         .add_systems(
             Startup,
             (
                 ask_the_device.run_if(resource_exists::<RenderDevice>),
-                handle_errors_first.run_if(resource_exists::<RenderErrorHandler>),
                 register_scale_row
                     .run_if(resource_exists::<GameRows>)
                     .run_if(resource_exists::<HomeText>),
@@ -206,35 +180,6 @@ pub(crate) fn add_present(app: &mut App) {
 
 fn ask_the_device(device: Res<RenderDevice>, mut largest: ResMut<LargestTexture>) {
     largest.0 = device.limits().max_texture_dimension_2d;
-}
-
-fn handle_errors_first(mut commands: Commands, mut handler: ResMut<RenderErrorHandler>) {
-    commands.insert_resource(NextErrorHandler(handler.0));
-    handler.0 = give_up_the_scale;
-}
-
-/// Goes back to 1x when the graphics card runs out of memory above it, and keeps that error from
-/// the game's own handler: that one drops the city's parts, which ends a shown city. Every other
-/// error is the game's to handle. The saved choice stays, so the next start tries it again.
-fn give_up_the_scale(
-    error: &RenderError,
-    main_world: &mut World,
-    render_world: &mut World,
-) -> RenderErrorPolicy {
-    let now = main_world.resource::<Time<Real>>().elapsed_secs();
-    let scaled = main_world.resource::<Picture>().0.is_some();
-    let mut given_up = main_world.resource_mut::<GivenUp>();
-    if scaled && given_up.0.is_none() && matches!(error.ty, ErrorType::OutOfMemory) {
-        warn!("Render scale: the graphics card ran out of memory, using 1x until the next start");
-        given_up.0 = Some(now);
-    }
-    if given_up.is_echoed_by(error.ty, now) {
-        // It holds the frame's textures, the failed one too, and would give them out again.
-        render_world.insert_resource(TextureCache::default());
-        return RenderErrorPolicy::Ignore;
-    }
-    let next = main_world.resource::<NextErrorHandler>().0;
-    next(error, main_world, render_world)
 }
 
 fn register_scale_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
@@ -276,8 +221,7 @@ fn read_the_scale_row(
 }
 
 fn measure_the_window(
-    chosen: Res<RenderScale>,
-    given_up: Res<GivenUp>,
+    scale: Res<RenderScale>,
     largest: Res<LargestTexture>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut wanted: ResMut<WantedSize>,
@@ -290,12 +234,7 @@ fn measure_the_window(
     if window.resolution.physical_size().min_element() == 0 {
         return;
     }
-    let scale = if given_up.0.is_some() {
-        RenderScale::Native
-    } else {
-        *chosen
-    };
-    let size = PictureSize::of(window, scale, largest.0);
+    let size = PictureSize::of(window, *scale, largest.0);
     if size.factor < scale.factor() && !std::mem::replace(&mut *warned, true) {
         warn!(
             "Render scale: {}x does not fit a {} pixel texture, using {}x",
@@ -874,94 +813,6 @@ mod tests {
 
         assert!(image_target(&app, scene).is_none());
         assert_eq!(count::<Presenter>(&mut app), 0);
-    }
-
-    fn error(ty: ErrorType) -> RenderError {
-        RenderError {
-            ty,
-            description: String::new(),
-            source: None,
-        }
-    }
-
-    /// The errors that reached the game's own handler.
-    #[derive(Resource, Default)]
-    struct Passed(Vec<ErrorType>);
-
-    fn record(error: &RenderError, main_world: &mut World, _: &mut World) -> RenderErrorPolicy {
-        main_world.resource_mut::<Passed>().0.push(error.ty);
-        RenderErrorPolicy::StopRendering
-    }
-
-    /// An app whose game handler is [`record`], after its first frame.
-    fn app_with_a_handler(scratch: &Scratch, settings_file: &str) -> (App, Entity) {
-        let mut app = present_app(scratch, settings_file, 1.0);
-        app.init_resource::<Passed>()
-            .insert_resource(RenderErrorHandler(record));
-        let scene = scene_camera(&mut app);
-        app.update();
-        (app, scene)
-    }
-
-    /// Reports an error as Bevy does, and says whether it reached the game's handler.
-    fn reaches_the_game(app: &mut App, ty: ErrorType) -> bool {
-        let handler = app.world().resource::<RenderErrorHandler>().0;
-        let before = app.world().resource::<Passed>().0.len();
-        let mut render_world = World::new();
-        let policy = handler(&error(ty), app.world_mut(), &mut render_world);
-        let reached = app.world().resource::<Passed>().0.len() > before;
-        assert_eq!(
-            matches!(policy, RenderErrorPolicy::Ignore),
-            !reached,
-            "the one that settles the error decides what follows"
-        );
-        assert_eq!(render_world.contains_resource::<TextureCache>(), !reached);
-        reached
-    }
-
-    #[test]
-    fn running_out_of_memory_above_native_goes_back_to_it_and_spares_the_city() {
-        let scratch = Scratch::new("present-memory");
-        let (mut app, scene) = app_with_a_handler(&scratch, "game.gfx_scale = 2\n");
-        let picture = image_target(&app, scene).unwrap().handle.id();
-
-        assert!(reaches_the_game(&mut app, ErrorType::Validation));
-        app.update();
-        assert!(image_target(&app, scene).is_some(), "not a lack of memory");
-
-        assert!(!reaches_the_game(&mut app, ErrorType::OutOfMemory));
-        assert!(!reaches_the_game(&mut app, ErrorType::OutOfMemory));
-        assert!(!reaches_the_game(&mut app, ErrorType::Validation));
-        app.update();
-        app.update();
-        assert!(image_target(&app, scene).is_none());
-        assert!(!app.world().resource::<Assets<Image>>().contains(picture));
-        assert_eq!(
-            app.world().resource::<Settings>().game_value(SCALE_SETTING),
-            Some("2"),
-            "the choice stays saved"
-        );
-    }
-
-    #[test]
-    fn errors_after_the_echo_are_the_game_s() {
-        let scratch = Scratch::new("present-memory-later");
-        let (mut app, _) = app_with_a_handler(&scratch, "game.gfx_scale = 2\n");
-        assert!(!reaches_the_game(&mut app, ErrorType::OutOfMemory));
-        app.update();
-
-        app.world_mut().resource_mut::<GivenUp>().0 = Some(-ECHO_SECONDS);
-
-        assert!(reaches_the_game(&mut app, ErrorType::OutOfMemory));
-        assert!(reaches_the_game(&mut app, ErrorType::Validation));
-    }
-
-    #[test]
-    fn running_out_of_memory_at_native_is_the_game_s() {
-        let scratch = Scratch::new("present-memory-native");
-        let (mut app, _) = app_with_a_handler(&scratch, "");
-
-        assert!(reaches_the_game(&mut app, ErrorType::OutOfMemory));
     }
 
     #[test]
