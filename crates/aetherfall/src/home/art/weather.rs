@@ -38,7 +38,7 @@
 //!   which runs while Home runs and keeps its time across F6, Clouds Off and On, the battle and
 //!   leaving Home. Pause, Settings and Reduce Motion hold it. The daylight (the Home clock's, or
 //!   F4's) takes the sun and the ambient light from their night shares to their day shares, and
-//!   night tints them blue.
+//!   night tints them blue. The workshop steam keeps the study's day.
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
 //!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
@@ -147,6 +147,8 @@ const NIGHT_AMBIENT_SHARE: f32 = 0.35;
 /// both shares, so in full sun it is 4.4 times the study's.
 const DAY_SUN_SHARE: f32 = 2.0;
 const DAY_AMBIENT_SHARE: f32 = 3.0;
+/// Both shares by day as the study has them.
+const STUDY_DAY_SHARE: f32 = 1.0;
 
 /// How long, in real time, the render world lets a blocked pass wait before it warns. Loading the
 /// billows (an 8 MB read and a 3D upload) and the frame after the look takes its `Hdr` away hold
@@ -367,11 +369,22 @@ impl HomeWeather {
         self.clock.as_secs_f32()
     }
 
-    /// The light uniform: the sun's share, the ambient share and how far into the night.
+    /// The clouds' light uniform: the sun's share, the ambient share and how far into the night.
     fn light(&self) -> Vec4 {
+        self.light_to(DAY_SUN_SHARE, DAY_AMBIENT_SHARE)
+    }
+
+    /// The workshop steam's light: its day stays the study's, so the clouds' brighter days leave
+    /// the approved steam as it was.
+    fn steam_light(&self) -> Vec4 {
+        self.light_to(STUDY_DAY_SHARE, STUDY_DAY_SHARE)
+    }
+
+    /// The light whose sun and ambient shares rise from the night's to the given day's.
+    fn light_to(&self, day_sun: f32, day_ambient: f32) -> Vec4 {
         Vec4::new(
-            share_by_daylight(NIGHT_SUN_SHARE, DAY_SUN_SHARE, self.daylight),
-            share_by_daylight(NIGHT_AMBIENT_SHARE, DAY_AMBIENT_SHARE, self.daylight),
+            share_by_daylight(NIGHT_SUN_SHARE, day_sun, self.daylight),
+            share_by_daylight(NIGHT_AMBIENT_SHARE, day_ambient, self.daylight),
             1.0 - self.daylight,
             0.0,
         )
@@ -391,6 +404,7 @@ impl HomeWeather {
             downscale: self.downscale(),
             time_s: self.time_s(),
             light: self.light(),
+            steam_light: self.steam_light(),
             weights: self.weights,
             origin: self.origin,
             billows: self.billows.as_ref().map(Handle::id),
@@ -1018,6 +1032,7 @@ struct ExtractedWeather {
     downscale: u32,
     time_s: f32,
     light: Vec4,
+    steam_light: Vec4,
     weights: LayerWeights,
     origin: Vec3,
     billows: Option<AssetId<Image>>,
@@ -1115,6 +1130,8 @@ struct WeatherUniform {
     origin_time: Vec4,
     /// Sun share, ambient share, night share, unused.
     light: Vec4,
+    /// As `light`, for the workshop steam.
+    steam_light: Vec4,
     /// Low-resolution width and height, the downscale, and 1 for an orthographic camera.
     low_res: Vec4,
     /// Primary steps of the bank, the mist, the ring and the shell.
@@ -1129,11 +1146,12 @@ struct WeatherUniform {
 
 impl WeatherUniform {
     #[cfg(test)]
-    const FIELDS: [&'static str; 9] = [
+    const FIELDS: [&'static str; 10] = [
         "view_from_clip",
         "world_from_view",
         "origin_time",
         "light",
+        "steam_light",
         "low_res",
         "steps",
         "sun_steps",
@@ -1150,6 +1168,7 @@ impl WeatherUniform {
             world_from_view: view.world_from_view.to_matrix(),
             origin_time: weather.origin.extend(weather.time_s),
             light: weather.light,
+            steam_light: weather.steam_light,
             low_res: Vec4::new(
                 low_res.x as f32,
                 low_res.y as f32,
@@ -3606,11 +3625,36 @@ mod tests {
     fn f4_changes_the_light_of_steam_with_no_clouds() {
         let scratch = Scratch::new("steam-f4");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
-        let original = the_weather(&mut app).light();
+        let original = the_weather(&mut app).steam_light();
         key(&mut app, KeyCode::F4, ButtonState::Pressed);
         app.update();
-        let dawn = the_weather(&mut app).light();
+        let dawn = the_weather(&mut app).steam_light();
         assert!(dawn.x < original.x, "{original} then {dawn}");
+    }
+
+    #[test]
+    fn the_brighter_days_leave_the_steam_the_studys_light() {
+        let scratch = Scratch::new("steam-light");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut weather = the_weather(&mut app);
+        for (daylight, sun, ambient) in [
+            (1.0, 1.0, 1.0),
+            (0.5, 0.54, 0.675),
+            (0.0, NIGHT_SUN_SHARE, NIGHT_AMBIENT_SHARE),
+        ] {
+            weather.daylight = daylight;
+            let expected = Vec4::new(sun, ambient, 1.0 - daylight, 0.0);
+            let found = weather.steam_light();
+            assert!(found.abs_diff_eq(expected, 1.0e-6), "{daylight}: {found}");
+        }
+
+        let march = shader_source(MARCH_SHADER);
+        for read in [
+            "STEAM_AMBIENT * weather.steam_light.y",
+            "STEAM_SUNLIGHT * weather.steam_light.x",
+        ] {
+            assert!(march.contains(read), "{read}");
+        }
     }
 
     #[test]

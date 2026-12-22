@@ -45,6 +45,8 @@ struct Weather {
     world_from_view: mat4x4<f32>,
     origin_time: vec4<f32>,
     light: vec4<f32>,
+    // `light` without the clouds' brighter days: the workshop steam keeps the look it has.
+    steam_light: vec4<f32>,
     low_res: vec4<f32>,
     steps: vec4<u32>,
     sun_steps: vec4<u32>,
@@ -751,8 +753,8 @@ fn steam_point(vent: Vent, p: vec3<f32>, time: f32, footprint: f32) -> SteamPoin
 fn steam_colour(s: f32, crown: f32, sun_seen: f32) -> vec3<f32> {
     let white = mix(STEAM_WHITE, 1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
     let shade = mix(STEAM_CREVICE, STEAM_CROWN, crown);
-    let ambient = STEAM_AMBIENT * weather.light.y;
-    let sun = STEAM_SUNLIGHT * weather.light.x * sun_seen;
+    let ambient = STEAM_AMBIENT * weather.steam_light.y;
+    let sun = STEAM_SUNLIGHT * weather.steam_light.x * sun_seen;
     return lit((ambient + sun) * shade * white);
 }
 
