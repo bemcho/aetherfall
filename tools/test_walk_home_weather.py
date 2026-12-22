@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -13,6 +14,9 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 WALK = TOOLS / "walk_home_weather.sh"
+# The real walker's own step parser, which refuses a run before the game opens.
+FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
+WALKER_STEPS = FACTORY / "integrations/roadside/walk/steps.py"
 LOOK_RUNS = ["tour", "rock", "stills", "stills-low", "look-off", "baseline", "day-off", "day-high"]
 GPU_RUNS = ["gpu-off", "gpu-high", "gpu-low", "gpu-off-again"]
 RUNS = LOOK_RUNS + GPU_RUNS
@@ -48,8 +52,8 @@ CLOUDS = {
     "baseline": None, "day-off": "off", "day-high": "high",
 }
 
-# Stands in for the DF walker: records its arguments and the settings file the game would read,
-# then writes the game log (with the render world's first drawn frame for each Home visit when
+# Stands in for the DF walker: parses the steps as the walker does, records its arguments and the
+# settings file the game would read, then writes the game log (with the render world's first drawn frame for each Home visit when
 # Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per
 # shot name, except that F4 back to Original gives Original's colour again, and the still pictures
 # take one colour per Clouds value, so Off and no line look alike, High and Low differ and the
@@ -59,7 +63,7 @@ CLOUDS = {
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
-    import json, hashlib, os, re, sys
+    import json, hashlib, os, re, subprocess, sys
     from pathlib import Path
     from PIL import Image
 
@@ -68,7 +72,10 @@ FAKE_WALKER = textwrap.dedent(
     options, game = argv[:split], argv[split + 1:]
     tag = options[options.index("-t") + 1]
     checkout = options[options.index("-c") + 1]
-    steps = options[options.index("-i") + 1].split()
+    script = options[options.index("-i") + 1]
+    subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", script],
+                   stdout=subprocess.DEVNULL, check=True)
+    steps = script.split()
     out = Path(checkout) / "target/playtest" / f"walk-{tag}"
     settings = (out / "data/aetherfall/settings.txt").read_text()
     clouds = dict(line.split(" = ") for line in settings.splitlines()).get("game.clouds")
@@ -277,13 +284,6 @@ class Plan(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertNotIn("key:Return", sourced("weather_steps", run))
 
-    def test_every_picture_name_is_one_the_walker_takes(self):
-        """The walker refuses a checkpoint that starts with a digit, before the game opens."""
-        for run in RUNS:
-            for shot in sourced("weather_shots", run).split():
-                with self.subTest(run=run, shot=shot):
-                    self.assertRegex(shot, r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
-
     def test_the_tour_reaches_222_m_the_40_m_stop_and_back_to_the_opening(self):
         steps = sourced("weather_steps", "tour")
         self.assertIn("scroll:7 sleep:1 shot:at-222m", steps)
@@ -389,7 +389,8 @@ class Launches(unittest.TestCase):
         env = dict(os.environ)
         env.update(
             PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
-            DF_FACTORY=str(cls.root / "factory"), FAKE_RECORD=str(record), **fake,
+            DF_FACTORY=str(cls.root / "factory"), WALKER_STEPS=str(WALKER_STEPS),
+            FAKE_RECORD=str(record), **fake,
         )
         for name, value in (("PWQ_WALK_SLOTS", slots), ("PWQ_GPU_EXCLUSIVE", exclusive)):
             env.pop(name, None)
