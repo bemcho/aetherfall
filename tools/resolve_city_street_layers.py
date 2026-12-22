@@ -1,19 +1,22 @@
-"""Private offline RC-09 v2 street continuity proof. No runtime inputs are modified."""
+"""Private offline street continuity proof. No runtime inputs are modified.
+
+    resolve_city_street_layers.py CROWNS COMPARISON --bank BANK --stairs STAIRS \\
+        --approaches APPROACHES --network NETWORK [--city CITY] [--write OUTPUT]
+
+All paths are absolute. COMPARISON is the historical pre-exposure output. BANK, STAIRS,
+APPROACHES and NETWORK are the earlier stages' folders. CITY is the release city root the
+network was made from, or absent for the RC-09 study. With CITY the floor must equal its
+heights.bin, which the routes rebuild requires."""
 import argparse
 from collections import Counter, defaultdict, deque
 from itertools import pairwise, product
 from math import ceil, dist
-from pathlib import Path
 
 import numpy as np
 
 import rebuild_city_streets as s
 from rebuild_city_streets import (N, W, ROOT, TIERS, STEP, bank, checked, decode,
                                   dump, position, require, sha)
-
-PIN = "d3b4439c25554f9ca5adf1d2a12595bcf0fcd43bb4200d6af203cd9cfcf3639d"
-OUTPUT = s.OUTPUT.with_name("city-streets-layer-continuity-2c4e6706")
-
 
 COMPARISON = "d4493e584002d7e707fe74a91a57a608e40d9d01e36868c3dae099cd1344e57b"
 
@@ -110,25 +113,39 @@ def exposed_edges(edges, buried, evidence):
     return [(a, b) for a, b in clear if a not in aliases and b not in aliases], aliases
 
 
-def inputs(root):
+def network_files(network, files, stages):
+    """The network stage's files, refused unless made from these stages and this release."""
+    raw = bank.stage_files(network, s.FILES)
+    require(raw["placement.json"] == files["placement.json"],
+            "network was made for another placement")
+    bank.require_recorded(raw, dict(
+        approaches_inventory=stages.approaches.sums,
+        approaches_release=stages.approaches.listing["release.json"]))
+    release = decode(raw["release.json"])
+    require(release.get("city") == files.get("city"), "network was made from another release city")
+    for field, name in (("street_tree", "street-tree.json"), ("coverage", "coverage.json"),
+                        ("sections", "sections.json")):
+        require(release[field] == sha(raw[name]), f"release.json does not match {name}")
+    return raw
+
+
+def inputs(root, stages, network, city=None):
     require(root.is_absolute(), "absolute crowns path required")
-    listing = bank.inventory(s.OUTPUT, PIN)
-    require(set(listing) == set(s.FILES[:-1]), "network files")
-    raw = {name: checked(s.OUTPUT/name, h) for name, h in listing.items()}
-    files, groups = s.inputs(root)
-    require(raw["placement.json"] == files["placement.json"], "placement")
+    files, groups = s.inputs(root, stages, city)
+    raw = network_files(network, files, stages)
     old = decode(raw["street-tree.json"])
     report = decode(raw["coverage.json"])
     release = decode(raw["release.json"])
-    require(old["placement"] == release["placement"] == s.PLACEMENT and
+    require(old["placement"] == release["placement"] == sha(files["placement.json"]) and
             release["floor"] == old["floor"] == sha(raw["floor.i16le"]) and
             all(d[k] is v for d in (old, release) for k, v in s.stairs.FLAGS.items()),
             "network identity")
+    files["network"] = network.sums
     return files, groups, old, report, release
 
 
-def levels(row, tier):
-    apron = [v for v in row if v[1] == "island/Warm paving" and v[3] >= s.ISLAND_BASE[tier]]
+def levels(row, pinned):
+    apron = [v for v in row if v[1] == "island/Warm paving" and v[3] in pinned.apron]
     result = []
     for hit in sorted(apron or row):
         if not result or hit[0]-result[-1][0] > 1e-5:
@@ -141,7 +158,7 @@ def survey(root, files, groups, old, report):
     hits = []
     for t in TIERS:
         rows = s.centres(s.geometry(root, files, t, True))
-        s.supports(rows, t, {})
+        s.supports(rows, t, {}, files["faces"][t])
         hits.append(rows)
     groups["current"] = set(hits[0]) | set(hits[1])
     fixed = set(map(int, old["bindings"]))
@@ -158,7 +175,7 @@ def survey(root, files, groups, old, report):
                         "stale binding")
             options[k] = [tuple(row[t]["y"] for t in TIERS)]
         elif refused[k].endswith("ambiguous layers"):
-            layers = [levels(data.get(k, []), t) for data, t in zip(hits, TIERS)]
+            layers = [levels(data.get(k, []), files["faces"][t]) for data, t in zip(hits, TIERS)]
             level = max((v[0] for v in water.get(k, [])), default=-np.inf)
             pairs = [p for p in product(*layers) if abs(p[0][0]-p[1][0]) <= .05
                      and min(v[0] for v in p) >= level]
@@ -426,15 +443,21 @@ def binding(pair):
             for t, (y, name, p, f) in zip(TIERS, pair, strict=True)}
 
 
+def prior_kind(supports, arrivals):
+    """A historical conflict's arrivals number the supports of the geometry that recorded them."""
+    if any(int(i) >= len(supports) for i in arrivals):
+        return "supports_changed"
+    layers = [supports[int(i)] for i in arrivals]
+    return "within_step" if all(max(v)-min(v) <= STEP for v in zip(*layers)) else "separated"
+
+
 def compare(previous, options, chosen, conflicts, refused, accepted, roots, buried, aliases):
     prior, tree = previous
     groups = defaultdict(lambda: defaultdict(list))
     for key, arrivals in prior["conflicts"].items():
         k = int(key)
-        layers = [options[k][int(i)] for i in arrivals]
-        kind = "within_step" if all(max(v)-min(v) <= STEP for v in zip(*layers)) else "separated"
-        status = "resolved" if k in chosen else refused[k]
-        groups[kind][status].append(k)
+        status = "resolved" if k in chosen else refused.get(k, "bound")
+        groups[prior_kind(options.get(k, []), arrivals)][status].append(k)
     prior_edges = set(map(tuple, tree["neighbours"]))
     current = set(accepted)
     prior_cells = set(map(int, tree["bindings"]))
@@ -445,7 +468,7 @@ def compare(previous, options, chosen, conflicts, refused, accepted, roots, buri
                    if any(max(v)-min(v) > STEP for v in zip(*(options[k][i] for i in row))))
     return dict(inventory=COMPARISON, prior_conflicts=groups,
                 exposed_prior={kind: Counter(sum((k, i) not in buried and (k, i) not in aliases
-                    for i in range(len(options[k]))) for ids in rows.values() for k in ids)
+                    for i in range(len(options.get(k, [])))) for ids in rows.values() for k in ids)
                     for kind, rows in groups.items()},
                 separated_crossings=multi, close_ambiguities=sorted(conflicts.keys()-set(multi)),
                 lost_cells=removed, changed_pairs=changed, lost_links=sorted(prior_edges-current),
@@ -502,7 +525,8 @@ def build(data, survey_data, measured, net, previous):
                              root_m2=report["component_sizes"][ROOT]-prior["component_sizes"][str(ROOT)],
                              components=len(report["component_sizes"])-release["components"],
                              edges=len(accepted)-len(old["neighbours"])))
-    sections = dict(network=PIN, placement=s.PLACEMENT, inventory=s.INVENTORY,
+    placement = sha(files["placement.json"])
+    sections = dict(network=files["network"], placement=placement, inventory=s.INVENTORY,
                     tiers=TIERS, candidates=evidence, profiles_sha256=hashes,
                     blocked_turns=sorted(blocked.items()), failed_links=sorted(bad.items()),
                     compatible=edges, before_exposure=raw_edges,
@@ -523,7 +547,8 @@ def build(data, survey_data, measured, net, previous):
     result = {"placement.json": files["placement.json"], "floor.i16le": floor,
               "street-tree.json": dump(tree), "coverage.json": dump(report),
               "sections.json": dump(sections)}
-    result["release.json"] = dump(dict(release, network=PIN, components=len(report["component_sizes"]),
+    result["release.json"] = dump(dict(
+        release, network=files["network"], components=len(report["component_sizes"]),
         neighbours=len(accepted), grid=dict(release["grid"], cells=len(roots), holes=N-len(roots)),
         floor=sha(floor), street_tree=sha(result["street-tree.json"]),
         coverage=sha(result["coverage.json"]), sections=sha(result["sections.json"]),
@@ -540,8 +565,9 @@ def readback(result, data, survey_data, measured):
     old = data[2]
     fixed, _, options, evidence = survey_data
     require(all(d[k] is v for d in (tree, release) for k, v in s.stairs.FLAGS.items())
-            and release["network"] == PIN and tree["placement"] == release["placement"]
-            == sha(result["placement.json"]) == s.PLACEMENT, "identity")
+            and release["network"] == data[0]["network"]
+            and tree["placement"] == release["placement"] == sha(result["placement.json"])
+            == sha(data[0]["placement.json"]), "identity")
     for key, name in (("coverage", "coverage.json"), ("street_tree", "street-tree.json"),
                       ("floor", "floor.i16le"), ("sections", "sections.json")):
         require(release[key] == sha(result[name]), "release hash")
@@ -598,7 +624,7 @@ def verify_geometry(root, files, old, result):
         for key, row in tree["bindings"].items():
             h[int(key)] = row[t]["y"]
         hits = s.centres(s.geometry(root, files, t, True))
-        s.supports(hits, t, {})
+        s.supports(hits, t, {}, files["faces"][t])
         for k in added:
             b = tree["bindings"][str(k)][t]
             require((h[k], b["surface"], b["primitive"], b["triangle"]) in hits[k],
@@ -621,14 +647,31 @@ def verify_geometry(root, files, old, result):
         print("geometry", t, active.sum(1), flush=True)
 
 
-def main():
+def require_release_floor(files, floor):
+    """A release's routes rebuild refuses a continuity floor that differs from its heights.bin."""
+    if "heights" not in files:
+        return
+    surveyed, heights = (np.frombuffer(raw, "<i2") for raw in (floor, files["heights"]))
+    cells = np.flatnonzero(surveyed != heights)
+    first = [(position(int(k)), int(surveyed[k]), int(heights[k])) for k in cells[:8]]
+    require(not cells.size, f"floor differs from the city heights.bin in {cells.size} cells "
+            f"(ES, surveyed cm, city cm): {first}")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("crowns", type=Path)
-    parser.add_argument("comparison", type=Path)
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("crowns", type=bank.absolute_path)
+    parser.add_argument("comparison", type=bank.absolute_path)
+    for stage in ("bank", "stairs", "approaches", "network"):
+        parser.add_argument("--"+stage, type=bank.absolute_path, required=True)
+    parser.add_argument("--city", type=bank.absolute_path)
+    parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
+    args = parser.parse_args(argv)
+    folders = (args.bank, args.stairs, args.approaches)
+    city = bank.release_root(args.city) if args.city else None
     previous = comparison(args.comparison)
-    data = inputs(args.crowns)
+    stages = s.Stages(*map(bank.release_root, folders))
+    data = inputs(args.crowns, stages, bank.release_root(args.network), city)
     files, groups, old, report, _ = data
     surveyed = survey(args.crowns, files, groups, old, report)
     fixed, _, options, evidence = surveyed
@@ -651,8 +694,11 @@ def main():
     print("prior conflicts", {k: {r: len(ids) for r, ids in rows.items()}
                               for k, rows in delta["prior_conflicts"].items()}, flush=True)
     require(all(j["bank_cells"] == j["total"] for j in net[-1]), "stair regression")
+    require_release_floor(files, result["floor.i16le"])
     if args.write:
-        with bank.directory(OUTPUT) as fd:
+        roots = [path for path in (args.crowns, args.comparison, *folders, args.network,
+                                   args.city) if path]
+        with bank.output_folder(args.write, roots) as fd:
             actual = s.publish(fd, result)
         require(actual == result, "publication mismatch")
         readback(actual, data, surveyed, measured)

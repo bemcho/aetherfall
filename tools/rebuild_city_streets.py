@@ -1,9 +1,17 @@
-"""Private offline city survey. Pass crowns, optionally --write once after preflight."""
+"""Private offline city survey:
+
+    rebuild_city_streets.py CROWNS --bank BANK --stairs STAIRS --approaches APPROACHES \\
+        [--city CITY] [--write OUTPUT]
+
+All paths are absolute. BANK, STAIRS and APPROACHES are the earlier stages' folders. Without
+--city the survey reads the RC-09 study in the crowns. CITY is an unpacked release city root:
+its models replace the study's, checked against the same protections, and its digests are
+recorded in release.json."""
 import argparse
 from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
 from io import BytesIO
 import os
-from pathlib import Path
 import stat
 import struct
 from itertools import pairwise
@@ -15,15 +23,13 @@ import audit_city_bank_sections as audit
 import rebuild_city_approaches as app
 import rebuild_city_bank as bank
 import rebuild_city_stairs as stairs
-from check_city_full_release import TIERS, decode, require
+from check_city_full_release import PLACEMENT as PLACEMENT_FILE, TIERS, decode, require
+from check_city_full_release import geometry as require_model
 from check_city_buildings import accessor
 from classify_city_bank import triangles
 from rebuild_city_bank import checked, dump, position, sha
 from audit_city_bank_sections import R, H, STEP, EPS
 
-OUTPUT = app.OUTPUT.with_name("city-streets-v2-network-2c4e6706")
-PIN = "645b673e01c081b94f292f5db7d42d7d6c4215a5dc1530dac950e9d03b63396d"
-RELEASE = "4bc4bdfe8bbffe3004250ced0d9faca2e0afbf6a4896fc087aaa535e60ed8e58"
 JSON = "1519a5404c677a05137ed84eabfe57bc199f00a0f1b58487429e01c5fa702d67"
 NPZ = "f0480a4d80c6a9fab424a21a13cb54a623aeb299a45326a699932073a010bd95"
 FILES = (*stairs.FILES[:-1], "coverage.json", "SHA256SUMS")
@@ -47,11 +53,51 @@ COMPASS = {"compass/"+m for m in ("Cast brass", "Dark bronze", "Light brass")}
 BRASS = "south-flights/Houses | Brass"
 BACKING = "arcades/Houses | Travertine"
 PAVING = {"compass/Teal slate", "compass/Limestone"}
+# The study appended plinth courses and then an apron to the island paving, from these ordinals.
 ISLAND_BASE = {"detail": 735888, "distance": 256730}
+WORKS_FACES, PLINTH_FACES = 348, 72
 QUAY_HASHES = {
     "detail": "c6c3512cabe62dde593d359a5e938c821b4c9ed9e16ace20189eba8c0277398f",
     "distance": "2a50a8aada2005468f9ca420b3e779ce2238d8f7ffca0cdad026d204a4a4359b",
 }
+
+
+@dataclass(frozen=True)
+class Faces:
+    """Where one tier's meshes hold the faces the rules name by ordinal."""
+    works: range  # The plinth courses and apron appended to the island paving.
+    quay_primitive: int
+    quay_first: int  # The first of the quay floor's two landing faces.
+
+    @property
+    def apron(self):
+        return range(self.works.start+PLINTH_FACES, self.works.stop)
+
+    @property
+    def landing(self):
+        return tuple((self.quay_primitive, self.quay_first+i) for i in range(2))
+
+
+STUDY_FACES = {t: Faces(range(base, base+WORKS_FACES), 8, 530) for t, base in ISLAND_BASE.items()}
+
+
+@dataclass(frozen=True)
+class Stages:
+    """The earlier stages' folders."""
+    bank: bank.Root
+    stairs: bank.Root
+    approaches: bank.Root
+
+
+def require_protected(root, controls, tier, part, path, before, before_path):
+    """The island keeps every face of the four protected windows the study measured."""
+    for label in ("bank", "side-stairs", "great-stair", "south-flights"):
+        row = controls[tier+"/"+label]
+        x, u, z, v = row["window"]
+        box = ([x, z], [u, v])
+        patch = stairs.bank_patch(root, part, tier, path, box)
+        require(patch.total() == row["triangles"] and patch ==
+                stairs.bank_patch(root, before, tier, before_path, box), "protected "+label)
 
 
 def repin(root, files):
@@ -95,13 +141,7 @@ def repin(root, files):
                     target = path.split("modules/")[0]+name
                     maps[target] = resolution["maps"][target]
             if key == "island":
-                for label in ("bank", "side-stairs", "great-stair", "south-flights"):
-                    row = controls[t+"/"+label]
-                    x, u, z, v = row["window"]
-                    box = ([x, z], [u, v])
-                    patch = stairs.bank_patch(root, part, t, source, box)
-                    require(patch.total() == row["triangles"] and patch ==
-                            stairs.bank_patch(root, before, t, modules[rel], box), "protected "+label)
+                require_protected(root, controls, t, part, source, before, modules[rel])
             modules[rel] = source
     require(len(paths) == 382 and paths == resolution["resolved_paths"] and
             len(maps) == 122 and maps == resolution["maps"], "resolution")
@@ -114,11 +154,146 @@ def repin(root, files):
     resolver["manifest"] = listing["manifest.json"]
     files["placement.json"] = placement
     files["resolver"] = dump(resolver)
+    files["faces"] = STUDY_FACES
 
 
-def obligations(root, old):
-    release = bank.inventory(bank.OUTPUT, stairs.prior.RELEASE)
-    prior = decode(checked(bank.OUTPUT/"street-tree.json", release["street-tree.json"]))
+# A release city in place of the study.
+
+def require_unmoved(rows, before):
+    def placed(parts):
+        return sorted((p["id"], p["translation"]) for p in parts)
+
+    require(placed(rows) == placed(before), "part moved, added or removed")
+
+
+def city_models(city, rows):
+    """Every part's two models and their maps, as the placement and the city sums name them."""
+    modules, maps = {}, {}
+    for part in rows:
+        for t in TIERS:
+            entry = part[t]
+            name = f"modules/{t}/{part['id']}.glb"
+            require(entry["file"] == "../"+name, "model path "+name)
+            raw = city.read(name)
+            require(sha(raw) == entry["sha256"] and len(raw) == entry["bytes"]
+                    and raw[:4] == b"glTF", f"placement entry {part['id']}")
+            doc = decode(raw[20:20+struct.unpack_from("<I", raw, 12)[0]])
+            if t == "detail":  # Only the detail model's bounds are registered.
+                require_model(doc, dict(entry, bounds=part["bounds"],
+                                        translation=part["translation"]))
+            for image in doc.get("images", []):
+                if "uri" in image:
+                    target = "modules/"+image["uri"].removeprefix("../")
+                    if target not in maps:
+                        city.read(target)
+                        maps[target] = city.listing[target]
+            modules[name] = name
+    return modules, maps
+
+
+def city_water(city):
+    require(city.listing.get(bank.FLOW) == bank.PINS[bank.FLOW],
+            "city water differs from the pinned canal flow")
+    city.read(bank.FLOW)
+    return city.listing[bank.FLOW]
+
+
+def block_starts(faces, block):
+    """Where the block's faces appear together and in order, exactly."""
+    heads = np.flatnonzero((faces[:len(faces)-len(block)+1] == block[0]).all((1, 2)))
+    return [int(i) for i in heads if np.array_equal(faces[i:i+len(block)], block)]
+
+
+def find_block(faces, block, name):
+    starts = block_starts(faces, block) if len(faces) >= len(block) else []
+    require(len(starts) == 1,
+            f"{name}: expected the study's {len(block)} faces once, found {len(starts)}")
+    return starts[0]
+
+
+def surface_faces(raw, part, tier, surface):
+    return [(i, faces) for i, (name, faces) in enumerate(triangles(raw, part, tier))
+            if name == surface]
+
+
+def locate_faces(city, rows, tier, works, landing):
+    """The study's appended paving and quay landing, wherever this release's meshes hold them."""
+    parts = {p["id"]: p for p in rows}
+
+    def primitives(key, surface):
+        return surface_faces(city.read(f"modules/{tier}/{key}.glb"), parts[key], tier, surface)
+
+    (_, paving), = primitives("island", "island/Warm paving")
+    start = find_block(paving, works, tier+" island paving")
+    found = [(i, at) for i, faces in primitives("rc-70-quays", QUAY)
+             for at in block_starts(faces, landing)]
+    require(len(found) == 1, f"{tier} quay: expected the study's landing once, found {found}")
+    return Faces(range(start, start+len(works)), *found[0])
+
+
+def studied_blocks(root, listing, before, modules, tier):
+    """The faces the study's pinned ordinals name, read from its own history."""
+    study, pinned = root/STUDY, STUDY_FACES[tier]
+    parts = {p["id"]: p for p in decode(checked(study/"placement.json", PLACEMENT))["parts"]}
+    rel = f"modules/{tier}/island.glb"
+    (_, paving), = surface_faces(checked(study/rel, listing[rel]), parts["island"], tier,
+                                 "island/Warm paving")
+    works = paving[pinned.works.start:]
+    require(len(works) == len(pinned.works), "study works")
+    quay = root/modules[f"modules/{tier}/rc-70-quays.glb"]
+    floor = dict(surface_faces(checked(quay, QUAY_HASHES[tier]), before["rc-70-quays"], tier, QUAY))
+    landing = floor[pinned.quay_primitive][pinned.quay_first:pinned.quay_first+len(pinned.landing)]
+    return works, landing
+
+
+def city_faces(root, city, rows, before, modules):
+    """Where each tier of the release holds the named faces, its protected island unchanged."""
+    study = root/STUDY
+    listing = bank.inventory(study, INVENTORY)
+    controls = decode(checked(study/"verification.json", listing["verification.json"]))["controls"]
+    island = next(p for p in rows if p["id"] == "island")
+    faces = {}
+    for t in TIERS:
+        rel = f"modules/{t}/island.glb"
+        require_protected(root, controls, t, island, city.path/rel, before["island"], modules[rel])
+        faces[t] = locate_faces(city, rows, t, *studied_blocks(root, listing, before, modules, t))
+    return faces
+
+
+def city_record(city, register, placement, faces):
+    return dict(sums=city.sums, placement=sha(placement), floor=city.listing["heights.bin"],
+                register_name=register, register=city.listing[register],
+                faces={t: dict(works=[f.works.start, f.works.stop],
+                               landing=[f.quay_primitive, f.quay_first])
+                       for t, f in faces.items()})
+
+
+def adopt_city(root, files, city):
+    """Put a release city's placement, models, maps and water where the RC study's were."""
+    placement = city.read(PLACEMENT_FILE)
+    register, _ = bank.city_register(city, sha(placement))
+    rows = decode(placement)["parts"]
+    before = {p["id"]: p for p in decode(files["placement.json"])["parts"]}
+    require_unmoved(rows, before.values())
+    modules, maps = city_models(city, rows)
+    water = city_water(city)
+    resolver = decode(files["release.json"])["resolver"]
+    faces = city_faces(root, city, rows, before, resolver["modules"])
+    resolver.update(modules=modules, maps=maps, water={bank.FLOW: water}, manifest=city.sums)
+    resolver["lists"][STUDY] = INVENTORY
+    files.update({"placement.json": placement, "resolver": dump(resolver), "faces": faces,
+                  "city_path": city.path, "heights": city.read("heights.bin"),
+                  "city": city_record(city, register, placement, faces)})
+
+
+def model_base(root, files):
+    """The folder the resolver's paths are relative to: a release city, else the crowns."""
+    return files.get("city_path", root)
+
+
+def obligations(root, old, bank_folder):
+    require(bank_folder.sums == stairs.prior.RELEASE, "bank pin")
+    prior = decode(bank_folder.read("street-tree.json"))
     listing = bank.inventory(root/bank.BANK, bank.LISTS[bank.BANK])
     route, edges, points = bank.screened(*[
         decode(checked(root/bank.BANK/name, listing[name]))
@@ -149,13 +324,17 @@ def obligations(root, old):
                            physical=old["physical"], **old["approaches"]))
 
 
-def inputs(root):
-    listing = bank.inventory(app.OUTPUT, PIN)
-    require(set(listing) == set(stairs.FILES[:-1]) and listing["release.json"] == RELEASE,
-            "approach inventory")
-    files = {k: checked(app.OUTPUT/k, digest) for k, digest in listing.items()}
-    files["SHA256SUMS"] = checked(app.OUTPUT/"SHA256SUMS", PIN)
-    app.readback(files, *app.inputs(root))
+def approaches_files(stages):
+    """The approaches stage's files, refused unless made from the given stairs folder."""
+    files = bank.stage_files(stages.approaches, stairs.FILES)
+    bank.require_recorded(files, dict(stairs_inventory=stages.stairs.sums,
+                                      stairs_release=stages.stairs.listing["release.json"]))
+    return files
+
+
+def inputs(root, stages, city=None):
+    files = approaches_files(stages)
+    app.readback(files, *app.inputs(root, stages.bank, stages.stairs))
     path = root/"buildings-2c-portals/candidate/threshold"
     routes = decode(checked(path/"routes.json", JSON))
     with np.load(BytesIO(checked(path/"routes.npz", NPZ)), allow_pickle=False) as data:
@@ -173,34 +352,47 @@ def inputs(root):
                   existing=set(map(int, old["streets"])))
     require(len(mask) == 171795 and len(groups["historical"]) == 8008 and
             len(groups["existing"]) == 4346 and routes["main_stair"] == ROOT, "denominators")
-    files["prior"] = obligations(root, old)
-    repin(root, files)
+    files["prior"] = obligations(root, old, stages.bank)
+    if city is None:
+        repin(root, files)
+    else:
+        adopt_city(root, files, city)
     return files, groups
+
+
+def chunks(surface, primitive, first, faces):
+    require(np.isfinite(faces).all(), "nonfinite face")
+    for start in range(0, len(faces), 50000):
+        yield surface, primitive, first+start, faces[start:start+50000]
 
 
 def geometry(root, files, tier, floors):
     modules = decode(files["resolver"])["modules"]
+    base = model_base(root, files)
+    pinned = files["faces"][tier]
     for part in decode(files["placement.json"])["parts"]:
         entry = part[tier]
-        raw = checked(root/modules[entry["file"][3:]], entry["sha256"])
+        raw = checked(base/modules[entry["file"][3:]], entry["sha256"])
         for primitive, (surface, faces) in enumerate(triangles(raw, part, tier)):
             if floors and surface.removesuffix(".001") not in STONE | COMPASS | {BRASS, BACKING, QUAY}:
                 continue
             if floors and surface == QUAY:
-                if primitive != 8:
+                if primitive != pinned.quay_primitive:
                     continue
-                require(np.allclose(faces[530:532, :, 1], 2.2008, atol=1e-6, rtol=0), "landing")
-                yield surface, primitive, 530, faces[530:532]
+                first = pinned.quay_first
+                landing = faces[first:first+2]
+                require(np.allclose(landing[:, :, 1], 2.2008, atol=1e-6, rtol=0), "landing")
+                yield surface, primitive, first, landing
                 continue
             if floors and surface == "island/Warm paving":
                 # Skip the appended south works plinth courses, retain original ordinals.
-                base = ISLAND_BASE[tier]
-                require(faces[base:base+72, :, 2].min() > 45, "plinth extent")
-                yield surface, primitive, base+72, faces[base+72:]
-                faces = faces[:base]
-            require(np.isfinite(faces).all(), "nonfinite face")
-            for start in range(0, len(faces), 50000):
-                yield surface, primitive, start, faces[start:start+50000]
+                works, apron = pinned.works, pinned.apron
+                require(faces[works.start:apron.start, :, 2].min() > 45, "plinth extent")
+                yield surface, primitive, apron.start, faces[apron.start:apron.stop]
+                yield from chunks(surface, primitive, 0, faces[:works.start])
+                yield from chunks(surface, primitive, works.stop, faces[works.stop:])
+                continue
+            yield from chunks(surface, primitive, 0, faces)
 
 
 def raster(faces, east=0., south=0., margin=0., west=0.):
@@ -235,10 +427,9 @@ def upward(faces):
 
 
 def water_geometry(root, files):
-    path = f"{bank.NAV}/city/{bank.FLOW}"
-    digest = bank.PINS[bank.FLOW]
-    require(decode(files["resolver"])["water"] == {path: digest}, "water resolution")
-    raw = checked(root/path, digest)
+    (path, digest), = decode(files["resolver"])["water"].items()
+    require(digest == bank.PINS[bank.FLOW], "water resolution")
+    raw = checked(model_base(root, files)/path, digest)
     end = 20 + struct.unpack_from("<I", raw, 12)[0]
     doc = decode(raw[20:end])
     data = memoryview(raw)[end+8:]
@@ -277,14 +468,14 @@ def material(hit):
     return hit[1].removesuffix(".001")
 
 
-def supports(hits, tier, evidence):
+def supports(hits, tier, evidence, pinned):
     # Compass seams need both a stone substrate and surrounding paving.
     slate = {k: [v[0] for v in row if material(v) in PAVING]
              for k, row in hits.items() if any(material(v) in PAVING for v in row)}
     for k in list(hits):
         row = hits[k]
         stone = [v for v in row if material(v) in STONE or
-                 (k in LANDING and v[1] == QUAY and v[2:] in ((8, 530), (8, 531)))]
+                 (k in LANDING and v[1] == QUAY and v[2:] in pinned.landing)]
         for hit in row:
             m = material(hit)
             if m not in COMPASS and m != BRASS:
@@ -321,7 +512,7 @@ def layer(hits, anchor):
     return min(hits)
 
 
-def paired(hits, old, candidates):
+def paired(hits, old, candidates, pinned):
     heights = np.full((2, N), np.nan)
     refused, bindings = {}, {}
     for k in sorted(candidates):
@@ -331,7 +522,7 @@ def paired(hits, old, candidates):
             row_hits = hits[i].get(k, [])
             # New fitted paving courses supersede the buried island bed.
             apron = [v for v in row_hits if v[1] == "island/Warm paving"
-                     and v[3] >= ISLAND_BASE[t]]
+                     and v[3] in pinned[t].apron]
             if apron:
                 row_hits, anchor = apron, None
             value = layer(row_hits, anchor)
@@ -618,11 +809,11 @@ def survey(root, files, groups):
     hits = [centres(source(t)) for t in TIERS]
     evidence = {}
     for tier, rows in zip(TIERS, hits):
-        supports(rows, tier, evidence)
+        supports(rows, tier, evidence, files["faces"][tier])
     files["inlays"] = evidence
     groups["current"] = set(hits[0]) | set(hits[1])
     candidates = set.union(*groups.values())
-    h, refused, binding = paired(hits, original["bindings"], candidates)
+    h, refused, binding = paired(hits, original["bindings"], candidates, files["faces"])
     # Check every support, keeping ambiguous layers refused even if one is wet.
     water = centres(water_geometry(root, files), projected)
     submerged = files["submerged"] = []
@@ -914,10 +1105,12 @@ def build(files, groups, measured):
     for name, pairs in dict(physical=old["physical"], **old["approaches"]).items():
         report["prior_links"][name] = dict(total=len(pairs), admitted=sum(
             stairs.edge(*pair) in accepted for pair in pairs))
-    tree = dict(**stairs.FLAGS, placement=PLACEMENT, main_stair=ROOT, floor=sha(floor),
+    placement, approaches = sha(files["placement.json"]), sha(files["SHA256SUMS"])
+    quay = files["faces"]["detail"]
+    tree = dict(**stairs.FLAGS, placement=placement, main_stair=ROOT, floor=sha(floor),
                 streets=streets, bindings=binding, neighbours=edges, forbidden=forbidden,
                 prior_evidence={k: v for k, v in old.items() if k not in ("bindings", "streets", "floor")})
-    sections = dict(prior_inventory=PIN, prior_sections=sha(files["sections.json"]),
+    sections = dict(prior_inventory=approaches, prior_sections=sha(files["sections.json"]),
                     prior=decode(files["sections.json"]), rejected_edges=reasons,
                     method="Eight neighbours. Continuous upward paving footprint union plus "
                     "17 stations on the exposed grade. Exact relative prism clipped to "
@@ -927,13 +1120,14 @@ def build(files, groups, measured):
                         compass="Within 2 cm of local slate/limestone and backed by arcades travertine. "
                                 "Line inlays within 2 cm of the 36 m paving over measured travertine.",
                         south="Within 2 cm of underlying Sunlit limestone.",
-                        landing=dict(ids=sorted(LANDING), surface=QUAY, primitive=8, triangles=[530, 531],
+                        landing=dict(ids=sorted(LANDING), surface=QUAY, primitive=quay.quay_primitive,
+                                     triangles=[face for _, face in quay.landing],
                                      extent="Half-cell boundary on incident links only.")))
     result = {"placement.json": files["placement.json"], "floor.i16le": floor,
               "street-tree.json": dump(tree), "sections.json": dump(sections),
               "coverage.json": dump(report)}
-    release = dict(**stairs.FLAGS, placement=PLACEMENT, resolver=decode(files["resolver"]),
-                   approaches_inventory=PIN, approaches_release=RELEASE,
+    release = dict(**stairs.FLAGS, placement=placement, resolver=decode(files["resolver"]),
+                   approaches_inventory=approaches, approaches_release=sha(files["release.json"]),
                    threshold_json=JSON, threshold_npz=NPZ, routes=stairs.ROUTES,
                    bank_proof=base["bank_proof"], bank_release=base["bank_release"],
                    prior_bank_limitations=base["bank_limitations"],
@@ -946,6 +1140,8 @@ def build(files, groups, measured):
                    limitations=["Prior evidence is provenance only. Only neighbours authorize links.",
                                 "Single-layer grid and five-centimetre tier tolerance can lose paths.",
                                 "Centre-line support only. No width, runtime or traffic certification."])
+    if "city" in files:
+        release["city"] = files["city"]
     result["release.json"] = dump(release)
     result["SHA256SUMS"] = checksums(result)
     return result
@@ -989,8 +1185,8 @@ def readback(result, files, groups, measured):
         require(bool(path) == bool(row["bank_cells"]) and
                 (not path or path[-1] == ROOT and all(streets[str(a)][0] == b
                  for a, b in zip(path, path[1:]))), "join")
-    require(release["placement"] == tree["placement"] == sha(result["placement.json"]) == PLACEMENT,
-            "placement readback")
+    require(release["placement"] == tree["placement"] == sha(result["placement.json"])
+            == sha(files["placement.json"]), "placement readback")
     gate = report["regression"]
     require({tuple(r["ids"]) for r in gate["historical_pairs"] if r["admitted"]}
             == GAPS.intersection(edges) and set(map(tuple, gate["gaps"])) == GAPS.difference(edges),
@@ -1043,12 +1239,17 @@ def publish_named(fd, files, names):
     return {name: bank.read_at(fd, name) for name in names}
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("crowns", type=Path)
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
-    files, groups = inputs(args.crowns)
+    parser.add_argument("crowns", type=bank.absolute_path)
+    for stage in ("bank", "stairs", "approaches"):
+        parser.add_argument("--"+stage, type=bank.absolute_path, required=True)
+    parser.add_argument("--city", type=bank.absolute_path)
+    parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
+    args = parser.parse_args(argv)
+    folders = (args.bank, args.stairs, args.approaches)
+    city = bank.release_root(args.city) if args.city else None
+    files, groups = inputs(args.crowns, Stages(*map(bank.release_root, folders)), city)
     measured = survey(args.crowns, files, groups)
     result = build(files, groups, measured)
     readback(result, files, groups, measured)
@@ -1059,7 +1260,8 @@ def main():
     print("preflight", sha(result["SHA256SUMS"]), flush=True)
     if args.write:
         del measured
-        with bank.directory(OUTPUT) as fd:
+        roots = [path for path in (args.crowns, *folders, args.city) if path]
+        with bank.output_folder(args.write, roots) as fd:
             actual = publish(fd, result)
         require(actual == result, "disk mismatch")
         readback(actual, files, groups, survey(args.crowns, files, groups))
