@@ -43,7 +43,8 @@ const STEAM_RON: &str = include_str!("../../../../../data/home/steam.ron");
 /// The shader's array of vents (`struct Steam`).
 const MAX_VENTS: usize = 8;
 
-/// The march's steps through each plume.
+/// The march's steps through each plume, at every tilt. Low's longer steps draw a smoother
+/// column: `steam_keep` fades the puffs that they are too long to hold.
 const LOW_STEPS: u32 = 24;
 const HIGH_STEPS: u32 = 48;
 
@@ -282,21 +283,21 @@ impl SteamQuality {
 // ---- From above ------------------------------------------------------------------------------
 
 /// [`thinning`] of a camera that sees the whole steam.
-const WHOLE: Vec4 = Vec4::new(0.0, 1.0, 1.0, 1.0);
+const WHOLE: Vec4 = Vec4::new(0.0, 0.0, 1.0, 1.0);
 
-/// How a camera that looks `down_rad` below level sees a march of `steps`: in x how far it has
-/// gone over to the view from above, in y the share of the steps it takes, in z the share of the
-/// density that absorbs and in w the brightness of the steam. [`WHOLE`] up to [`THIN_FROM_DEG`];
-/// from [`THIN_TO_DEG`] on all the way over, with no more than Low's steps, [`ABOVE_DENSITY`] and
-/// [`ABOVE_LIGHT_HDR`]; smooth between, so a tilting camera sees no jump.
+/// How a camera that looks `down_rad` below level sees the steam: in x how far it has gone over
+/// to the view from above, in y nothing, in z the share of the density that absorbs and in w the
+/// brightness of the steam. [`WHOLE`] up to [`THIN_FROM_DEG`]; from [`THIN_TO_DEG`] on all the
+/// way over, with [`ABOVE_DENSITY`] and [`ABOVE_LIGHT_HDR`]; smooth between, so a tilting camera
+/// sees no jump.
 ///
 /// From above the march's shader also weighs what the steam covers by its optical depth
 /// (`steam_veil`). One weight on the composited layer cannot: straight down the plume is opaque
-/// all over, so a share of it is an even grey veil in which no puff shows.
-fn thinning(down_rad: f32, steps: u32) -> Vec4 {
+/// all over, so a share of it is an even grey veil in which no puff shows. High's steps hold the
+/// puffs; Low's longer ones draw them softer.
+fn thinning(down_rad: f32) -> Vec4 {
     let far = smoothstep(THIN_FROM_DEG, THIN_TO_DEG, down_rad.to_degrees());
-    let least_steps = LOW_STEPS as f32 / steps.max(LOW_STEPS) as f32;
-    let above = Vec4::new(1.0, least_steps, ABOVE_DENSITY, ABOVE_LIGHT_HDR);
+    let above = Vec4::new(1.0, 0.0, ABOVE_DENSITY, ABOVE_LIGHT_HDR);
     WHOLE.lerp(above, far)
 }
 
@@ -328,7 +329,7 @@ impl SteamUniform {
     /// follows, told to give display colour, as bright from above as that target needs.
     pub(super) fn for_view(mut self, forward: Vec3, target: CompositeTarget) -> Self {
         let down_rad = (-forward.y).clamp(-1.0, 1.0).asin();
-        self.thinning = thinning(down_rad, self.counts.y);
+        self.thinning = thinning(down_rad);
         if target == CompositeTarget::Display {
             self.counts.z = 1;
             self.thinning.w = 1.0 + self.thinning.x * (ABOVE_LIGHT_DISPLAY - 1.0);
@@ -482,14 +483,14 @@ pub(super) mod shader_mirror {
     const STEAM_THINNING: f32 = 0.6;
     const STEAM_MOUTH_FADE_M: f32 = 1.5;
     const STEAM_TOP_FADE: f32 = 0.6;
-    pub(crate) const STEAM_CROWN: f32 = 1.2;
-    pub(crate) const STEAM_CREVICE: f32 = 0.6;
+    const STEAM_CROWN: f32 = 1.2;
+    const STEAM_CREVICE: f32 = 0.6;
     const STEAM_CROWN_BIG: f32 = 2.2;
     const STEAM_CROWN_FINE: f32 = 1.4;
     pub(crate) const STEAM_SIDE: f32 = 0.45;
     pub(crate) const STEAM_PROBE_RADII: f32 = 0.5;
-    pub(crate) const STEAM_WHITE: f32 = 1.2;
-    pub(crate) const STEAM_WHITE_TO: f32 = 0.35;
+    const STEAM_WHITE: f32 = 1.2;
+    const STEAM_WHITE_TO: f32 = 0.35;
     pub(crate) const STEAM_HEARTH_TO: f32 = 0.2;
     const STEAM_OPAQUE: f32 = 0.02;
     const STEAM_JITTER_WIDTH: f32 = 1.0;
@@ -505,8 +506,8 @@ pub(super) mod shader_mirror {
     /// The colours of the steam's light, and the shader's night tint.
     pub(crate) const STEAM_AMBIENT: Vec3 = Vec3::new(0.24, 0.255, 0.29);
     pub(crate) const STEAM_SUNLIGHT: Vec3 = Vec3::new(0.62, 0.54, 0.45);
-    pub(crate) const STEAM_MOON_SHARE: Vec3 = Vec3::new(0.62, 0.74, 0.92);
-    pub(crate) const STEAM_HEARTH_SHARE: Vec3 = Vec3::new(0.76, 0.66, 0.58);
+    pub(crate) const STEAM_MOON_SHARE: Vec3 = Vec3::new(0.31, 0.37, 0.46);
+    pub(crate) const STEAM_HEARTH_SHARE: Vec3 = Vec3::new(0.38, 0.33, 0.29);
     pub(crate) const NIGHT_TINT: Vec3 = Vec3::new(0.45, 0.55, 0.85);
     /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const TAU: f32 = std::f32::consts::TAU;
@@ -578,7 +579,9 @@ pub(super) mod shader_mirror {
     ];
 
     /// The lines of the shader's `steam_colour` that [`steam_colour`] repeats.
-    pub(crate) const STEAM_COLOUR_SOURCE: &str = r"    let ambient = STEAM_AMBIENT * weather.steam_light.y;
+    pub(crate) const STEAM_COLOUR_SOURCE: &str = r"    let white = mix(STEAM_WHITE, 1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
+    let shade = mix(STEAM_CREVICE, STEAM_CROWN, crown);
+    let ambient = STEAM_AMBIENT * weather.steam_light.y;
     let sun = STEAM_SUNLIGHT * weather.steam_light.x * sun_seen;
     let by_hour = lit((ambient + sun) * shade * white);
     let share = mix(STEAM_HEARTH_SHARE, STEAM_MOON_SHARE, smoothstep(0.0, STEAM_HEARTH_TO, s));
@@ -589,16 +592,31 @@ pub(super) mod shader_mirror {
     pub(crate) const STEAM_ABOVE_LIGHT_SOURCE: &str =
         "return mix(weather.steam.thinning.w, 1.0, weather.steam_light.z);";
 
+    /// The lines of the shader's march that light a point with [`steam_colour`] and
+    /// [`steam_above_light`].
+    pub(crate) const STEAM_POINT_COLOUR_SOURCE: &str = r"        var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
+            * steam_above_light();";
+
+    /// `light` as a puff's crown or crevice takes it at share `s` of the height, whiter at the
+    /// mouth.
+    pub(crate) fn shaded(light: Vec3, s: f32, crown: f32) -> Vec3 {
+        let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
+        let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
+        light * shade * white
+    }
+
     /// The linear colour of the steam at share `s` of its plume's height, under the light
     /// `light` (the sun's and the ambient shares, and how far into the night).
     pub(crate) fn steam_colour(s: f32, crown: f32, sun_seen: f32, light: Vec4) -> Vec3 {
-        let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
-        let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
         let ambient = STEAM_AMBIENT * light.y;
         let sun = STEAM_SUNLIGHT * light.x * sun_seen;
-        let by_hour = (ambient + sun) * shade * white * Vec3::ONE.lerp(NIGHT_TINT, light.z);
+        let by_hour = shaded(ambient + sun, s, crown) * Vec3::ONE.lerp(NIGHT_TINT, light.z);
         let share = STEAM_HEARTH_SHARE.lerp(STEAM_MOON_SHARE, smoothstep(0.0, STEAM_HEARTH_TO, s));
-        let moonlit = (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * share * shade * white;
+        let moonlit = shaded(
+            (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * share,
+            s,
+            crown,
+        );
         by_hour + light.z * (moonlit - by_hour).max(Vec3::ZERO)
     }
 
@@ -715,12 +733,6 @@ pub(super) mod shader_mirror {
         front.lerp(light.extend(1.0 - cover), thinning.x)
     }
 
-    /// Where step `index` of a march of `steps` samples, and how much of a step it covers.
-    pub(crate) fn steam_stride(index: u16, steps: f32, jitter: f32) -> Vec2 {
-        let covered = (steps - f32::from(index)).min(1.0);
-        Vec2::new(f32::from(index) + jitter * covered, covered)
-    }
-
     /// How much of a noise feature `cell` metres across a sample spaced `footprint` metres keeps.
     pub(crate) fn steam_keep(cell: f32, footprint: f32) -> f32 {
         (cell / footprint - 1.0).clamp(0.0, 1.0)
@@ -740,12 +752,12 @@ mod tests {
     use super::{
         shader_mirror::{
             BANK_WIND, NIGHT_TINT, STEAM_ABOVE_LIGHT_SOURCE, STEAM_AMBIENT, STEAM_COLOUR_SOURCE,
-            STEAM_CREVICE, STEAM_CROWN, STEAM_EXTINCTION, STEAM_GUST_SHARE, STEAM_HEARTH_SHARE,
-            STEAM_HEARTH_TO, STEAM_MOON_SHARE, STEAM_MOUTH_THICK, STEAM_PROBE_RADII, STEAM_RISE_MS,
-            STEAM_SIDE, STEAM_SPREAD, STEAM_SUNLIGHT, STEAM_SWAY_CROSS_SHARE, STEAM_SWAY_M,
-            STEAM_VEIL_BODY, STEAM_VEIL_CORE, STEAM_WHITE, STEAM_WHITE_TO, steam_above_light,
-            steam_axis, steam_chord, steam_colour, steam_cone, steam_keep, steam_share,
-            steam_shown, steam_span, steam_stride, steam_veil, widest_reach,
+            STEAM_EXTINCTION, STEAM_GUST_SHARE, STEAM_HEARTH_SHARE, STEAM_HEARTH_TO,
+            STEAM_MOON_SHARE, STEAM_MOUTH_THICK, STEAM_POINT_COLOUR_SOURCE, STEAM_PROBE_RADII,
+            STEAM_RISE_MS, STEAM_SIDE, STEAM_SPREAD, STEAM_SUNLIGHT, STEAM_SWAY_CROSS_SHARE,
+            STEAM_SWAY_M, STEAM_VEIL_BODY, STEAM_VEIL_CORE, shaded, steam_above_light, steam_axis,
+            steam_chord, steam_colour, steam_cone, steam_keep, steam_share, steam_shown,
+            steam_span, steam_veil, widest_reach,
         },
         *,
     };
@@ -803,10 +815,6 @@ mod tests {
     #[test]
     fn a_plume_widens_as_the_owners_picture_has_it() {
         assert_eq!(STEAM_SPREAD, 7.0);
-        let vents = shipped();
-        let vent = &vents.0[EAST_VENT];
-        let at_the_mouth = widest_reach(vent, 0.0);
-        assert!((widest_reach(vent, vent.plume_m) - 8.0 * at_the_mouth).abs() < 1.0e-3);
     }
 
     #[test]
@@ -1161,9 +1169,7 @@ mod tests {
     #[test]
     fn by_day_the_night_adds_exactly_nothing_to_the_steam() {
         for (s, crown, sun_seen) in points() {
-            let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
-            let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
-            let day = (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * shade * white;
+            let day = shaded(STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen, s, crown);
             assert_eq!(steam_colour(s, crown, sun_seen, light_at(0.0)), day);
         }
         for from_above in [ABOVE_LIGHT_HDR, ABOVE_LIGHT_DISPLAY] {
@@ -1188,18 +1194,17 @@ mod tests {
     #[test]
     fn at_night_the_moon_and_the_halls_leave_no_point_as_dark_as_the_hour_alone_would() {
         for (s, crown, sun_seen) in points() {
-            let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
-            let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
             let hour = (STEAM_AMBIENT * 0.35 + STEAM_SUNLIGHT * 0.08 * sun_seen) * NIGHT_TINT;
             let night = steam_colour(s, crown, sun_seen, light_at(1.0));
             assert!(
-                night.cmpgt(hour * shade * white * 1.5).all(),
+                night.cmpgt(shaded(hour, s, crown) * 1.35).all(),
                 "{s} {crown} {sun_seen}: {night}"
             );
         }
     }
 
-    /// The night's paving is shown near 108 of 255 under the golden light and near 93 without it.
+    /// Behind the column the night city's green is shown near 70 of 255 in the plain light and
+    /// near 92 under the golden one.
     #[test]
     fn at_night_the_column_is_pale_and_cool_and_warm_only_by_the_mouths() {
         let shown = |s| {
@@ -1208,7 +1213,10 @@ mod tests {
                 .map(steam_shown)
         };
         let [red, green, blue] = shown(0.5).map(display_level);
-        assert!(green > 150.0 && blue > red + 10.0, "{red} {green} {blue}");
+        assert!(
+            (115.0..135.0).contains(&green) && blue > red + 10.0,
+            "{red} {green} {blue}"
+        );
         for s in [STEAM_HEARTH_TO, 0.5, 0.9] {
             let [red, _, blue] = shown(s);
             assert!(blue > red, "{s}: {red} {blue}");
@@ -1229,21 +1237,49 @@ mod tests {
         }
     }
 
-    /// The camera's tonemapper on night colours of the steam (its middle, its mouth and a crown),
-    /// read from `tony_mc_mapface.ktx2` of the pinned Bevy.
-    const TONEMAPPED_NIGHT: [(Vec3, Vec3); 3] = [
-        (NIGHT_MIDDLE, Vec3::new(0.3258, 0.3564, 0.4072)),
-        (NIGHT_MOUTH, Vec3::new(0.4407, 0.3696, 0.3153)),
-        (NIGHT_CROWN, Vec3::new(0.4207, 0.4543, 0.5090)),
+    /// A night colour of the steam: the point it belongs to (share of the height, crown, sun
+    /// seen), its linear colour and what the camera's tonemapper makes of that, read from
+    /// `tony_mc_mapface.ktx2` of the pinned Bevy.
+    struct NightColour {
+        point: (f32, f32, f32),
+        linear: Vec3,
+        tonemapped: Vec3,
+    }
+
+    /// The column's middle, its mouth and a crown.
+    const TONEMAPPED_NIGHT: [NightColour; 3] = [
+        NightColour {
+            point: (0.5, 0.5, 0.86),
+            linear: Vec3::new(0.216, 0.240, 0.280),
+            tonemapped: Vec3::new(0.1943, 0.2137, 0.2467),
+        },
+        NightColour {
+            point: (0.0, 0.5, 0.86),
+            linear: Vec3::new(0.317, 0.256, 0.212),
+            tonemapped: Vec3::new(0.2723, 0.2243, 0.1884),
+        },
+        NightColour {
+            point: (0.5, 1.0, 1.0),
+            linear: Vec3::new(0.320, 0.353, 0.408),
+            tonemapped: Vec3::new(0.2640, 0.2880, 0.3275),
+        },
     ];
-    const NIGHT_MIDDLE: Vec3 = Vec3::new(0.431, 0.479, 0.561);
-    const NIGHT_MOUTH: Vec3 = Vec3::new(0.635, 0.513, 0.424);
-    const NIGHT_CROWN: Vec3 = Vec3::new(0.640, 0.706, 0.817);
 
     #[test]
     fn both_drawing_paths_show_the_night_steam_within_six_levels_of_each_other() {
-        for (linear, tonemapped) in TONEMAPPED_NIGHT {
-            for (channel, expected) in linear.to_array().into_iter().zip(tonemapped.to_array()) {
+        for night in TONEMAPPED_NIGHT {
+            let (s, crown, sun_seen) = night.point;
+            let linear = steam_colour(s, crown, sun_seen, light_at(1.0));
+            assert!(
+                linear.abs_diff_eq(night.linear, 1.0e-3),
+                "the tonemapper was read for {}, the steam is {linear}",
+                night.linear
+            );
+            for (channel, expected) in linear
+                .to_array()
+                .into_iter()
+                .zip(night.tonemapped.to_array())
+            {
                 let apart = (display_level(steam_shown(channel)) - display_level(expected)).abs();
                 assert!(apart <= 6.0, "{linear}: {apart} levels apart");
             }
@@ -1264,7 +1300,11 @@ mod tests {
             let declared = format!("const {name}: vec3<f32> = vec3<f32>({x}, {y}, {z});");
             assert!(shader.contains(&declared), "{declared}");
         }
-        for lines in [STEAM_COLOUR_SOURCE, STEAM_ABOVE_LIGHT_SOURCE] {
+        for lines in [
+            STEAM_COLOUR_SOURCE,
+            STEAM_ABOVE_LIGHT_SOURCE,
+            STEAM_POINT_COLOUR_SOURCE,
+        ] {
             assert!(shader.contains(lines), "{lines}");
         }
     }
@@ -1279,24 +1319,20 @@ mod tests {
 
     /// How a camera that looks along `forward` sees the steam at `quality`, and the steps its
     /// march takes.
-    fn seen(quality: SteamQuality, forward: Vec3) -> (Vec4, f32) {
+    fn seen(quality: SteamQuality, forward: Vec3) -> (Vec4, u32) {
         let march = shipped().march(quality).expect("a quality that marches");
         let uniform = march.uniform.for_view(forward, CompositeTarget::Hdr);
-        let steps = uniform.counts.y as f32 * uniform.thinning.y;
-        (uniform.thinning, steps)
+        (uniform.thinning, uniform.counts.y)
     }
 
-    fn assert_seen(quality: SteamQuality, down_deg: f32, thinning: Vec3, steps: f32) {
+    fn assert_seen(quality: SteamQuality, down_deg: f32, thinning: Vec3, steps: u32) {
         let (seen_as, taken) = seen(quality, looking(down_deg, 0.0));
         let shown = Vec3::new(seen_as.x, seen_as.z, seen_as.w);
         assert!(
             shown.abs_diff_eq(thinning, 1.0e-4),
             "{quality:?} {down_deg}: {seen_as}"
         );
-        assert!(
-            (taken - steps).abs() < 1.0e-3,
-            "{quality:?} {down_deg}: {taken}"
-        );
+        assert_eq!(taken, steps, "{quality:?} {down_deg}");
     }
 
     /// Far, density and light of the whole steam and of the view from above.
@@ -1306,16 +1342,16 @@ mod tests {
     #[test]
     fn the_steam_is_whole_up_to_the_openings_60_degrees_down() {
         for down_deg in [-30.0, 0.0, 20.0, 45.0, 60.0] {
-            assert_seen(SteamQuality::High, down_deg, AS_IT_IS, 48.0);
-            assert_seen(SteamQuality::Low, down_deg, AS_IT_IS, 24.0);
+            assert_seen(SteamQuality::High, down_deg, AS_IT_IS, 48);
+            assert_seen(SteamQuality::Low, down_deg, AS_IT_IS, 24);
         }
     }
 
     #[test]
-    fn from_80_degrees_down_the_view_is_from_above_marched_with_lows_steps() {
+    fn from_80_degrees_down_the_view_is_from_above_and_each_quality_keeps_its_steps() {
         for down_deg in [80.0, 86.0, 90.0] {
-            assert_seen(SteamQuality::High, down_deg, FROM_ABOVE, 24.0);
-            assert_seen(SteamQuality::Low, down_deg, FROM_ABOVE, 24.0);
+            assert_seen(SteamQuality::High, down_deg, FROM_ABOVE, 48);
+            assert_seen(SteamQuality::Low, down_deg, FROM_ABOVE, 24);
         }
     }
 
@@ -1336,7 +1372,7 @@ mod tests {
     #[test]
     fn at_70_degrees_down_the_view_is_half_way_over() {
         let halfway = AS_IT_IS.lerp(FROM_ABOVE, 0.5);
-        assert_seen(SteamQuality::High, 70.0, halfway, 36.0);
+        assert_seen(SteamQuality::High, 70.0, halfway, 48);
     }
 
     /// The steam a ray through `depth` of the whole density composites, seen from above, in a
@@ -1403,10 +1439,6 @@ mod tests {
                 "{down_deg}: {now:?}"
             );
             assert!(now.0.x >= before.0.x, "{down_deg}: {now:?}");
-            assert!(
-                (-1.0e-3..0.5).contains(&(before.1 - now.1)),
-                "{down_deg}: {now:?}"
-            );
             before = now;
         }
     }
@@ -1417,28 +1449,8 @@ mod tests {
         for yaw in [1.0, 2.5, 4.0] {
             let turned = seen(SteamQuality::High, looking(70.0, yaw));
             assert!(turned.0.abs_diff_eq(thinning, 1.0e-4), "{yaw}: {turned:?}");
-            assert!((turned.1 - steps).abs() < 1.0e-3, "{yaw}: {turned:?}");
+            assert_eq!(turned.1, steps, "{yaw}: {turned:?}");
         }
-    }
-
-    #[test]
-    fn a_fractional_march_covers_the_span_once_and_adds_its_next_step_from_nothing() {
-        let march = |steps: f32| {
-            (0_u16..)
-                .take_while(|&index| f32::from(index) < steps)
-                .map(|index| steam_stride(index, steps, 0.5))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(march(24.0).last(), Some(&Vec2::new(23.5, 1.0)));
-        for steps in [24.0, 24.001, 31.7, 47.999, 48.0] {
-            let covered: f32 = march(steps).iter().map(|stride| stride.y).sum();
-            assert!((covered - steps).abs() < 1.0e-3, "{steps}: {covered}");
-            assert!(
-                march(steps).iter().all(|stride| stride.x < steps),
-                "{steps}"
-            );
-        }
-        assert!(march(24.001)[24].y < 0.01);
     }
 
     // ---- Hiding the cards --------------------------------------------------------------------

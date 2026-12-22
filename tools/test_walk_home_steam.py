@@ -48,8 +48,8 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 # then writes the game log and one picture per shot. A picture is grey
 # with a few city marks in the control boxes, lighter or darker under each light of F4. Steam High
 # paints a column over the view's steam and colour boxes, and above it the upper part over the
-# tall box, short of the sky box west of it and the placement box east of it. Unless Reduce Motion holds it, it is drawn differently in every
-# second picture. FAKE_* variables break one part.
+# tall box, short of the sky box west of it and the placement box east of it. Unless Reduce Motion
+# holds it, it is drawn differently in every second picture. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -102,9 +102,12 @@ FAKE_WALKER = textwrap.dedent(
             continue
         shot = step[5:]
         second = shot.endswith("-b")
-        light = {"dawn": 40, "night": 80}.get(shot, 0)
+        light = {"dawn": int(os.environ.get("FAKE_DAWN_LIGHT", "40")), "night": 80}.get(shot, 0)
         if os.environ.get("FAKE_F4_DEAD"):
             light = 0
+        steam_light = light
+        if shot == "night":
+            steam_light = int(os.environ.get("FAKE_NIGHT_STEAM_LIGHT", str(light)))
         if second and not held and os.environ.get("FAKE_ALL_ELSE_MOVES"):
             light += 20
         shift = int(os.environ.get("FAKE_HDR_SHIFT", "0")) if high else 0
@@ -131,7 +134,7 @@ FAKE_WALKER = textwrap.dedent(
             if not os.environ.get("FAKE_STEAM_SHORT"):
                 parts.append(TALL[drawn_view])
             for left, top, right, bottom in parts:
-                image.paste((level + light,) * 3, (left + east, top, right + east, bottom))
+                image.paste((level + steam_light,) * 3, (left + east, top, right + east, bottom))
         if shot == "back" and os.environ.get("FAKE_CHANGED_AFTER_F3"):
             image.paste((210,) * 3, BESIDE_THE_CHIMNEYS)
         image.save(out / f"{tag}-{shot}.png")
@@ -960,6 +963,18 @@ class Launches(unittest.TestCase):
 
     def test_f4_that_does_not_change_the_preview_fails_the_walk(self):
         self.assert_fails("rock: F4 did not change the light from original to dawn", FAKE_F4_DEAD="1")
+
+    def test_steam_that_keeps_nearly_its_day_light_into_the_night_fails_the_walk(self):
+        """The city changes under Night all the same: only the steam box is judged, against 20."""
+        for steam_light in ("0", "19"):
+            with self.subTest(steam_light=steam_light):
+                self.assert_fails("rock: F4 did not change the light from original to night",
+                                  FAKE_NIGHT_STEAM_LIGHT=steam_light)
+        self.assert_judged(True, FAKE_NIGHT_STEAM_LIGHT="21")
+
+    def test_a_dawn_as_bright_as_the_night_passes(self):
+        """Dawn is half way into the night, where the steam is about as bright as at its end."""
+        self.assert_judged(True, FAKE_DAWN_LIGHT="80")
 
     def test_cards_that_were_not_hidden_fail_the_walk_with_the_steam_on_or_off(self):
         for run in ("high", "off"):

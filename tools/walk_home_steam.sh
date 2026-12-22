@@ -104,7 +104,11 @@
 #  - after F3 there and back the chimneys box is as before;
 #  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
 #    differs there from Off by 30 or more.
-# F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
+#  - F4 in the preview changes the steam box: by 4 from Original to Dawn, and by 20 from Original
+#    to Night and back. Dawn is not compared with Night: the log says each light was reached.
+#    What the 20 proves: steam that keeps its day light into the night fails (calculated for High:
+#    the box changes by 48 at least, and by 4.1 at most with such steam). It does not prove that
+#    the preview draws steam: the city alone changes by 70 there. The log and the pictures do.
 # Logs: a High run says once that the steam is on with 4 vents, Off does not; only `clouds` draws
 # clouds; no error, panic, shader failure or weather warning. Every run, Off too, hides 46 vent
 # cards, the installed modules' count (23 in each of the two workshop plume modules); the game logs
@@ -114,7 +118,7 @@
 # 7, 31 and 27 with the camera 2 px off. The 90 m steam has not been measured, and the tall boxes
 # never were: they take the bar of 4. The 338 m view only tells whether steam is there; 222 m
 # judges how thick it is.
-# The other thresholds are first guesses. Only the clip shows that the outline
+# Night's 20 is from that calculation; the other thresholds are first guesses. Only the clip shows that the outline
 # moves: a box changes between two pictures when its inside alone does. No picture judges that no
 # card of the old vats shows: the logged count of hidden cards does, and the off pictures to look at.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
@@ -417,9 +421,9 @@ CHIMNEYS_REGION = {"at222": (555, 0, 792, 294)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
            "sky-off": "at222", "back": "at222", "original": "at222", "dawn": "at222",
            "night": "at222", "original-again": "at222"}
-# Mean absolute difference over the three channels. The header says what SHOWS_MEAN_MIN and
-# PATHS_TELL_MIN stand between; the others are first guesses, to be raised or lowered from the walk's
-# printed values and pictures.
+# Mean absolute difference over the three channels. The header says what SHOWS_MEAN_MIN,
+# PATHS_TELL_MIN and NIGHT_CHANGE_MEAN_MIN stand between; the others are first guesses, to be raised
+# or lowered from the walk's printed values and pictures.
 CAMERA_CONTROL_MAX = 0.5
 CAMERA_ACROSS_PATHS_MAX = 3.0
 SHOWS_MEAN_MIN = {"whole": 4.0, "at222": 20.0}
@@ -431,7 +435,8 @@ HELD_MEAN_MAX = 0.6
 MISPLACED_OVER_FAR_MAX = 1.5
 PATHS_MEAN_MAX = 6.0
 PATHS_TELL_MIN = 30.0
-LIGHT_CHANGE_MEAN_MIN = 4.0
+DAWN_CHANGE_MEAN_MIN = 4.0
+NIGHT_CHANGE_MEAN_MIN = 20.0
 # Every two pictures the walk compares across a run or an F3: (run, shot, run, shot, control max).
 CAMERA_PAIRS = (
     ("high", "whole-a", "off", "whole-a", CAMERA_CONTROL_MAX),
@@ -447,7 +452,9 @@ SHOWN_SHOTS = (("high", "whole-a", "whole-a"), ("high", "at222-a", "at222-a"),
                ("high", "sky-off", "sky-off"), ("still", "back", "at222-a"))
 SKY_SHOTS = ("whole-a", "at222-a")
 MOVING_PAIRS = (("whole-a", "whole-b"), ("at222-a", "at222-b"))
-LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
+# (before, after, the least the steam box changes)
+LIGHT_PAIRS = (("original", "dawn", DAWN_CHANGE_MEAN_MIN), ("original", "night", NIGHT_CHANGE_MEAN_MIN),
+               ("night", "original-again", NIGHT_CHANGE_MEAN_MIN))
 failures = []
 
 
@@ -550,12 +557,12 @@ def check_paths(pictures):
 
 
 def check_light(pictures):
-    for before, after in LIGHT_PAIRS:
+    for before, after, needed in LIGHT_PAIRS:
         change = difference_in(pictures, PLUME_REGION, ("rock", before), ("rock", after))
         print(f"home-steam: rock: {before} -> {after} mean difference {change:.2f}")
-        if change < LIGHT_CHANGE_MEAN_MIN:
+        if change < needed:
             failures.append(f"rock: F4 did not change the light from {before} to {after}:"
-                            f" {change:.2f} < {LIGHT_CHANGE_MEAN_MIN}")
+                            f" {change:.2f} < {needed}")
 
 
 try:
