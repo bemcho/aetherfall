@@ -5,7 +5,8 @@
 // and the result stays linear: radiance in rgb and transmittance in alpha, composited by
 // home_weather_upsample.wesl into the view's picture. Where the clouds or the Rock City look put
 // `Hdr` on the camera, that is before tonemapping. Else nothing tonemaps the picture, the sRGB one
-// or TAA's of 16 bits a colour: the steam alone is drawn and tonemaps its own colour here.
+// or TAA's of 16 bits a colour: the steam alone is drawn, and the march hands the blend what such
+// a picture needs to show it as the tonemapped one does (`steam_for_display`).
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
 //
 // Distances. The study measured its fades, march caps and colour ramps from a camera at walkway
@@ -602,15 +603,17 @@ const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
 const STEAM_MOON_SHARE: vec3<f32> = vec3<f32>(0.31, 0.37, 0.46);
 const STEAM_HEARTH_SHARE: vec3<f32> = vec3<f32>(0.38, 0.33, 0.29);
 const STEAM_HEARTH_TO: f32 = 0.2;
-// The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, up to
-// the brightest of them. It stands in where no tonemapping pass follows, so the steam looks the
-// same with and without HDR: within 4 display levels of the tonemapper's table by day and within
-// 5 at dawn, dusk and night. The brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX,
-// where the curve stays flat: up to 17 levels off, on steam that covers less than half.
+// The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, and flat
+// past STEAM_SHOWN_MAX. It stands in where no tonemapping pass follows. On the steam's own colours
+// it is within 5 display levels of the tonemapper's table at every hour and tilt, and within 4 by
+// day up to the opening view's angle.
 const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;
 const STEAM_SHOWN_MAX: f32 = 1.65;
+// The linear brightness behind the steam at which `steam_for_display` is exact, besides black.
+// Most of the city lies under it: in 7 of 10 pixels of the walk's 222 m view no channel is above it.
+const STEAM_BRIGHT_BEHIND: f32 = 0.5;
 // From above, what the steam covers goes by the optical depth of the whole density along the ray,
 // not by its opacity, which is flat from about 3 on: nothing up to STEAM_VEIL_FROM, then
 // STEAM_VEIL_BODY of what lies behind by STEAM_VEIL_KNEE (the drifting puffs) and
@@ -806,11 +809,8 @@ fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
         let probe = STEAM_PROBE_RADII * vent.mouth.w;
         let toward_sun = steam_point(vent, p + SUN * probe, time, footprint).rho;
         let sun_seen = exp(-toward_sun * probe) * (1.0 + STEAM_SIDE * here.sunward);
-        var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
+        let colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
             * steam_above_light();
-        if weather.steam.counts.z != 0u {
-            colour = steam_shown(colour);
-        }
         let absorb = 1.0 - exp(-ds * here.rho * weather.steam.thinning.z);
         light += trans * absorb * colour;
         trans *= 1.0 - absorb;
@@ -836,8 +836,28 @@ fn steam_veil(front: vec4<f32>) -> vec4<f32> {
     return mix(front, vec4<f32>(front.rgb * (cover / alpha), 1.0 - cover), thinning.x);
 }
 
-// Every plume the ray runs through, composited from the nearest entry back, and shown as the
-// camera's tilt has it.
+// The finished steam as a picture that nothing tonemaps has to blend it. With HDR the camera
+// shows T(light + trans * behind), T its tonemapper. Here what is behind is tonemapped already, so
+// the light becomes T(light), and the transmittance the one that gives the same over
+// STEAM_BRIGHT_BEHIND too: one for the three channels, from their mean.
+// With the curve for T, the colours of a column's middle, mouth and crown are within 3 display
+// levels of the HDR path over greys from black to there, and up to 7 by day and 11 by night over
+// stone as bright as 1.0. Against the tonemapper's table over the city's own colours: within 8
+// where no channel is above STEAM_BRIGHT_BEHIND and within 12 up to 1.0; over glowing windows and
+// highlights, far further.
+// `shader_mirror::steam_for_display` mirrors it.
+fn steam_for_display(front: vec4<f32>) -> vec4<f32> {
+    if front.a >= 1.0 {
+        return front;
+    }
+    let mean = dot(front.rgb, vec3<f32>(1.0 / 3.0));
+    let greys = steam_shown(vec3<f32>(mean, mean + front.a * STEAM_BRIGHT_BEHIND,
+        STEAM_BRIGHT_BEHIND));
+    return vec4<f32>(steam_shown(front.rgb), (greys.y - greys.x) / greys.z);
+}
+
+// Every plume the ray runs through, composited in linear light from the nearest entry back, shown
+// as the camera's tilt has it, and as the picture it goes into needs it.
 fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
     let count = weather.steam.counts.x;
     let widened = 0.5 + (jitter - 0.5) * STEAM_JITTER_WIDTH;
@@ -864,7 +884,11 @@ fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
         front = over(front, plume);
         spans_of_vents[nearest] = vec2<f32>(0.0);
     }
-    return steam_veil(front);
+    let seen = steam_veil(front);
+    if weather.steam.counts.z != 0u {
+        return steam_for_display(seen);
+    }
+    return seen;
 }
 
 // What a pixel nearer than every marched texel gets of their steam: the share of its ray's way

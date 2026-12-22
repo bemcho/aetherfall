@@ -103,7 +103,10 @@
 #    empty; a shift north or south may pass: see the pictures);
 #  - after F3 there and back the chimneys box is as before;
 #  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
-#    differs there from Off by 30 or more.
+#    differs there from Off by 30 or more. Without HDR the march hands the blend what shows the
+#    steam as HDR does (`steam_for_display`): over the box's dark roofs the two should differ by
+#    about 2 to 3, calculated from pictures of the 30 m steam. Those differed by 10.5 when each
+#    sample was tonemapped alone.
 #  - F4 in the preview changes the steam box: by 4 from Original to Dawn, and by 20 from Original
 #    to Night and back. Dawn is not compared with Night: the log says each light was reached.
 #    What the 20 proves: steam that keeps its day light into the night fails (calculated for High:
