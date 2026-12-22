@@ -53,12 +53,12 @@ class FakeGame:
         from PIL import Image
 
         size = (1280, 720) if (fault, target) == ("size", name) else (1920, 1080)
-        picture = Image.new("RGB", size, "grey")
+        # The Rock City view looks the same with either setting.
+        same = (name == "rock-city") != ((fault, target) == ("wrong", name))
+        blue = 20 if same or self.golden_light == "on" else 30
+        picture = Image.new("RGB", size, (10, 10, blue))
         if (fault, target) != ("blank", name):
             repeat = (fault, target) == ("repeat", name)
-            # The Rock City view looks the same with either setting.
-            same = name == "rock-city" or (fault, target) == ("same", name)
-            blue = 20 if same or self.golden_light == "on" else 30
             picture.putpixel((0, 0), (1 if repeat else self.pictures, 10, blue))
         picture.save(self.out / f"{self.tag}-{name}.png")
 
@@ -242,8 +242,9 @@ class HomeLookWalk(unittest.TestCase):
                 ("hours-off:night-at-1920", "outside the night"),
                 ("views-off:setting-ignored", "did not read the setting off"),
                 ("hours-off:setting-ignored", "did not read the setting off"),
-                ("views-off:same-of-paving", "same with the setting on and off"),
-                ("hours-off:same-of-night-again", "same with the setting on and off")):
+                ("views-off:wrong-of-paving", "same with the setting on and off"),
+                ("hours-off:wrong-of-night-again", "same with the setting on and off"),
+                ("hours-off:wrong-of-rock-city", "setting changes the hours picture rock-city")):
             with self.subTest(case=case):
                 result = self.walk(case)
 

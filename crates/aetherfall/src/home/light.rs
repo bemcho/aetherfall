@@ -102,7 +102,7 @@ fn dim_the_glow(game: Res<HomeGame>, mut table_light: ResMut<TableLight>) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use af_home::testkit;
     use bevy::light::GeneratedEnvironmentMapLight;
 
@@ -113,7 +113,7 @@ pub(super) mod tests {
     };
 
     /// Stands the Home clock, paused, at `tick` of a Month begun on day 1, and draws the frame.
-    pub(in crate::home) fn stand_the_clock_at(app: &mut App, tick: HomeTick) {
+    fn stand_the_clock_at(app: &mut App, tick: HomeTick) {
         let mut sim = testkit::home();
         testkit::start_day1(&mut sim);
         testkit::run_to_tick(&mut sim, tick);

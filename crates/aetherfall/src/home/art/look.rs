@@ -631,7 +631,6 @@ mod tests {
         let scratch = Scratch::new("city-look-switch");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
-        let daylight = the_clocks_daylight(&app);
         let effects_with_the_look = camera_effects(&app, camera);
         let sun_with_the_look = the_sun(&mut app);
 
@@ -640,6 +639,7 @@ mod tests {
             assert_no_trace_of_the_look(&mut app, camera);
 
             choose(&mut app, "on");
+            let daylight = the_clocks_daylight(&app);
             assert_the_look_and_its_sun(&mut app, camera, daylight);
             assert_eq!(camera_effects(&app, camera), effects_with_the_look);
             assert_eq!(the_sun(&mut app), sun_with_the_look);

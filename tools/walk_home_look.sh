@@ -6,8 +6,8 @@
 # run shoots the opening view at noon, runs the clock to dusk and to night, shooting each, and goes
 # to Rock City with F3 and back. pwq verify supplies the playtest binary and runs this walk grouped.
 # The pictures are judged by eye: the walk proves only where, when and with which setting each was
-# taken and that the setting changes every live Home picture, and prints the median gpu_ms of each
-# run with no limit.
+# taken, that the setting clearly changes every live Home picture and leaves Rock City as it was, and
+# prints the median gpu_ms of each run with no limit.
 set -eu
 export LC_ALL=C
 . "$(dirname "$0")/walk_flags.sh"
@@ -131,13 +131,16 @@ done
 python3 -B - "$tree/target/playtest" <<'PY' || fail 'unexpected evidence'
 from pathlib import Path
 import re
+from statistics import mean
 import sys
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 
 TICKS_PER_DAY = 240
 DUSK_FADING = range(181, 200)
 NIGHT = range(200, TICKS_PER_DAY)
+# Mean channel difference, of 255, from which two pictures count as differently lit.
+LIT_DIFFERENTLY = 3.0
 VIEWS = ("paving", "weigh-house", "house-street", "roof", "garden", "canal-edge")
 
 
@@ -163,10 +166,9 @@ def check_pictures(out, tag, shots):
             if image.size != (1920, 1080):
                 sys.exit(f"Wrong picture size at {path}")
             rgb = image.convert("RGB")
-        pixels = rgb.tobytes()
-        if rgb.getcolors(1) or pixels in pictures.values():
+        if rgb.getcolors(1) or rgb in pictures.values():
             sys.exit(f"Blank or repeated picture at {path}")
-        pictures[shot] = pixels
+        pictures[shot] = rgb
     return pictures
 
 
@@ -202,10 +204,15 @@ def check_hours(playtest, setting):
 
 
 def check_the_setting_shows(run, on, off):
-    # The Rock City view carries the look with either setting.
-    for shot in on.keys() - {"rock-city"}:
-        if on[shot] == off[shot]:
-            sys.exit(f"The {run} picture {shot} is the same with the setting on and off")
+    for shot in on:
+        difference = mean(ImageStat.Stat(ImageChops.difference(on[shot], off[shot])).mean)
+        print(f"home-look {run} {shot}: on and off differ by {difference:.2f}")
+        is_lit_differently = difference >= LIT_DIFFERENTLY
+        # The Rock City view carries the look with either setting.
+        if shot == "rock-city" and is_lit_differently:
+            sys.exit(f"The setting changes the {run} picture {shot}")
+        if shot != "rock-city" and not is_lit_differently:
+            sys.exit(f"The {run} picture {shot} looks the same with the setting on and off")
 
 
 playtest = Path(sys.argv[1])
