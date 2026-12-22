@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// The choice's key: `game.gfx_home_look` in the settings file.
-const HOME_LOOK_SETTING: &str = "gfx_home_look";
+pub(in crate::home) const HOME_LOOK_SETTING: &str = "gfx_home_look";
 
 /// The tonemapper of the whole frame. Flip this one constant to compare on the walk pictures.
 /// TonyMcMapface, Bevy's default, is neutral: it adds neither contrast nor saturation, so it
@@ -284,6 +284,14 @@ impl fmt::Display for UnknownHomeLook {
 impl std::error::Error for UnknownHomeLook {}
 
 impl HomeLookSetting {
+    /// The value the settings file stores.
+    fn stored(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
     /// The setting a stored value names; a missing one is the default.
     fn from_stored(value: Option<&str>) -> Result<Self, UnknownHomeLook> {
         match value {
@@ -353,17 +361,19 @@ pub(super) fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameR
 
 /// The Graphics tab's "Golden light in Home" row: On and Off, Off by default.
 fn home_look_row(text: &HomeText) -> GameRow {
-    let choice = |value: &str| GameChoice {
-        value: value.to_owned(),
+    let choice = |setting: HomeLookSetting| GameChoice {
+        value: setting.stored().to_owned(),
         label: text
-            .line(&format!("home_look.golden_light.{value}"))
+            .line(&format!("home_look.golden_light.{}", setting.stored()))
             .to_owned(),
     };
     GameRow {
         key: HOME_LOOK_SETTING.to_owned(),
         label: text.line("home_look.golden_light_label").to_owned(),
-        choices: ["on", "off"].map(choice).to_vec(),
-        default: "off".to_owned(),
+        choices: [HomeLookSetting::On, HomeLookSetting::Off]
+            .map(choice)
+            .to_vec(),
+        default: HomeLookSetting::default().stored().to_owned(),
     }
 }
 
@@ -458,10 +468,11 @@ fn read_the_home_look_setting(
         .as_deref()
         .and_then(|settings| settings.game_value(HOME_LOOK_SETTING));
     let chosen = HomeLookSetting::from_stored(stored).unwrap_or_else(|unknown| {
+        let default = HomeLookSetting::default();
         if !std::mem::replace(&mut *has_warned, true) {
-            warn!("{unknown}; it counts as off");
+            warn!("{unknown}; it counts as {}", default.stored());
         }
-        HomeLookSetting::default()
+        default
     });
     let first_read = setting.is_added();
     if setting.set_if_neq(chosen) || first_read {
@@ -546,7 +557,7 @@ mod tests {
             light::{DUSK_FADE_TICKS, NIGHT_PM},
             live_home_app,
             preview_light::PreviewSun,
-            tests::{add_headless_visibility, stand_the_clock_at},
+            tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
         tests::{Scratch, key, launch_app_with, tap},
     };
@@ -623,11 +634,6 @@ mod tests {
         ));
     }
 
-    fn store_the_choice(scratch: &Scratch, value: &str) {
-        let line = format!("game.{HOME_LOOK_SETTING} = {value}\n");
-        fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
-    }
-
     /// Changes the choice in the running game, as the Settings screen does.
     fn choose(app: &mut App, value: &str) {
         app.world_mut().write_message(SetGameValue {
@@ -638,7 +644,7 @@ mod tests {
     }
 
     fn live_home_with_the_choice(scratch: &Scratch, value: &str) -> App {
-        store_the_choice(scratch, value);
+        store_the_golden_light(scratch, value);
         live_home_app(scratch, add_headless_visibility)
     }
 
@@ -836,7 +842,7 @@ mod tests {
     #[test]
     fn rock_city_carries_the_look_with_the_choice_off() {
         let scratch = Scratch::new("city-look-rock-city-off");
-        store_the_choice(&scratch, "off");
+        store_the_golden_light(&scratch, "off");
         let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         app.update();
         app.update();
@@ -848,7 +854,7 @@ mod tests {
     #[test]
     fn an_unknown_choice_counts_as_off_and_is_warned_of_once() {
         let scratch = Scratch::new("city-look-unknown-choice");
-        store_the_choice(&scratch, "dim");
+        store_the_golden_light(&scratch, "dim");
         let save = scratch.0.join("home-save.ron");
         let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
         let mut app = launch_app_with(&scratch, &flags, add_headless_visibility);
@@ -863,7 +869,8 @@ mod tests {
             }
         });
 
-        assert_eq!(log.matches("is not on or off").count(), 1, "{log}");
+        let warning = "is not on or off; it counts as off";
+        assert_eq!(log.matches(warning).count(), 1, "{log}");
         let camera = the_home_camera(&mut app);
         assert_no_trace_of_the_look(&mut app, camera);
     }

@@ -130,7 +130,7 @@ mod tests {
     use crate::{
         home::{
             live_home_app,
-            tests::{add_headless_visibility, stand_the_clock_at, turn_the_golden_light_on},
+            tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
         tests::Scratch,
     };
@@ -154,10 +154,9 @@ mod tests {
         (*place, light.illuminance)
     }
 
-    #[test]
-    fn live_homes_golden_sun_weakens_with_the_clock_and_never_turns() {
-        let scratch = Scratch::new("light-follows-the-clock");
-        turn_the_golden_light_on(&scratch);
+    fn assert_the_sun_weakens_and_never_turns(golden_light: &str) {
+        let scratch = Scratch::new(&format!("light-follows-the-clock-{golden_light}"));
+        store_the_golden_light(&scratch, golden_light);
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let noon = TICKS_PER_DAY / 2;
         let dusk = DUSK_TICK + DUSK_FADE_TICKS / 2;
@@ -171,6 +170,13 @@ mod tests {
             let (moved, strength) = the_sun(&mut app);
             assert_eq!(moved, place);
             assert_close(strength, 10_000.0 * share);
+        }
+    }
+
+    #[test]
+    fn live_homes_sun_weakens_with_the_clock_and_never_turns() {
+        for golden_light in ["on", "off"] {
+            assert_the_sun_weakens_and_never_turns(golden_light);
         }
     }
 
