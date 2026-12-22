@@ -760,13 +760,13 @@ def declared_space(slot):
     return "sRGB" if slot in COLOUR_SLOTS else "linear"
 
 
-def compressed_maps():
-    return {f"map-{i}.ktx2": ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i in range(37)}
+def compressed_maps(count=37):
+    return {f"map-{i}.ktx2": ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i in range(count)}
 
 
-def map_materials():
-    """Binds each of the 37 maps, in order, in the slot its format suits."""
-    return [material(map_slot(i), i) for i in range(37)]
+def map_materials(count=37):
+    """Binds each of the `count` maps, in order, in the slot its format suits."""
+    return [material(map_slot(i), i) for i in range(count)]
 
 
 def embedded_ktx2(raw, *slots, materials=None):
@@ -789,7 +789,7 @@ class SyntheticCity(unittest.TestCase):
               models=None, roofs=None, exclusions=None, sums=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
-        defaults to those same bytes. `maps` names the 37 shared maps and their bytes,
+        defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
         `bindings` replaces what maps.json declares for a map, `first` replaces the tiers of the
         part that binds every map, and `models` replaces part files by path."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
@@ -814,7 +814,7 @@ class SyntheticCity(unittest.TestCase):
         put(release.MAPS, manifest)
         ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
                *(f"part-{i}" for i in range(186)), *STEAM_PARTS]
-        bound = [*map_materials(), material("baseColorTexture", len(maps))]
+        bound = [*map_materials(len(maps)), material("baseColorTexture", len(maps))]
         whole = {tier: positioned(extent, maps, embedded=ktx2(BC7_COLOUR), mime="image/ktx2",
                                   materials=bound) for tier, extent in TIER_EXTENTS}
         steam = {f"modules/{tier}/{part}.glb": positioned(
@@ -1097,6 +1097,37 @@ class R6Ktx2Release(SyntheticCity):
                     self.assertRaises(SystemExit) as refused:
                 release.main()
             self.assertEqual(refused.exception.code, 2)
+
+
+class SharedMapCount(SyntheticCity):
+    """Each release pins how many shared maps it has, and with that how many files."""
+
+    def version_of(self, demanded, written):
+        return self.build(maps=compressed_maps(written))._replace(map_count=demanded)
+
+    def test_the_known_releases_demand_37(self):
+        self.assertEqual((release.R6_KTX2.map_count, release.original().map_count), (37, 37))
+        self.assertEqual((release.R6_KTX2.file_count, release.original().file_count), (429, 429))
+
+    def test_r6_refuses_a_38th_map(self):
+        self.refuse("unexpected", self.build(maps=compressed_maps(38)))
+
+    def test_a_release_of_38_maps_passes_with_38(self):
+        version = self.version_of(38, 38)
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+        self.assertEqual(version.file_count, 430)
+
+    def test_a_release_of_38_maps_is_refused_with_37_or_39(self):
+        self.refuse("map count", self.version_of(38, 37))
+        self.refuse("unexpected", self.version_of(38, 39))
+
+    def test_the_map_list_is_counted_whatever_the_folder_holds(self):
+        for written in (37, 39):
+            with self.subTest(written=written):
+                version = self.version_of(38, written)
+                paths = release.rc_files(self.city, version._replace(map_count=39))
+                with self.assertRaisesRegex(ValueError, "map count"):
+                    release.rc_payloads(paths, version)
 
 
 class ColourSpaces(SyntheticCity):

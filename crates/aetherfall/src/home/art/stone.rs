@@ -8,6 +8,10 @@
 //! that shared a material still share one. While the detail is off (`SurfaceDetail::Classic`) no
 //! mesh wears it and none is made, so the city is drawn as it is without this module.
 //!
+//! The meshes a release marks at a seam of rock and paving are the exception (`border`): they wear
+//! `StoneMaterial` from the start and always, and `SurfaceDetail::Classic` means for them that the
+//! border is soft and the stone does not vary.
+//!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
 //! warning: unlike the water, the stone is not worth failing the city for.
 
@@ -34,7 +38,16 @@ use gt_settings::settings_closed;
 use gt_surface::{SurfaceDetail, SurfaceKey, SurfacePlugin};
 
 use super::{ShaderReport, ShaderWatch, WatchedShader, add_shader_watch};
-use crate::{AetherfallPlugin, AppState, args::Flags, pause::pause_closed};
+use crate::{
+    AetherfallPlugin, AppState,
+    args::Flags,
+    home::art::city::{self, StrandedPipelines},
+    pause::pause_closed,
+};
+use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
+
+#[path = "stone/border.rs"]
+mod border;
 
 const SHADER_PATH: &str = "shaders/city_stone.wesl";
 
@@ -71,7 +84,7 @@ const fn blocks(columns: u8, rows: u8) -> Laying {
 
 /// The map families that are stone or paving, with their blocks as the maps draw them. The `roof`
 /// family is copper.
-const STONE_FAMILIES: [(&str, Laying); 7] = [
+const STONE_FAMILIES: [(&str, Laying); 8] = [
     ("ashlar", blocks(6, 12)),
     ("worn-ashlar", blocks(4, 8)),
     ("flags", blocks(7, 8)),
@@ -79,6 +92,7 @@ const STONE_FAMILIES: [(&str, Laying); 7] = [
     ("worn-coping", blocks(3, 4)),
     ("rift", Laying::Unbroken),
     ("basalt", Laying::Unbroken),
+    ("bank-rock", Laying::Unbroken),
 ];
 
 /// The folders of the models whose own maps are looked at.
@@ -100,6 +114,8 @@ const EMBEDDED_STONE: [(&str, Laying); 10] = [
     ("RC17 | coping", Laying::Unbroken),
     ("Sunwarmed rift", Laying::Unbroken),
 ];
+/// Materials that are a variant of an embedded stone and are laid as it is.
+const ALIASES: [(&str, &str); 1] = [("Sunwarmed rift | bank", "Sunwarmed rift")];
 /// The one model whose canal materials wear an irregular quarry sheet instead of the families.
 const QUARRY_MODEL: &str = "cliff.glb";
 
@@ -165,23 +181,46 @@ impl StoneStrength {
 /// Bevy's standard surface with the weathering on top.
 pub(in crate::home) type StoneMaterial = ExtendedMaterial<StandardMaterial, StoneVariation>;
 
-/// The stone's shader, for the watch of its pipelines.
+/// The stone's shader, for the watch of its pipelines, and with it the border's, which a marked
+/// mesh's normal prepass runs.
 struct Stone;
 
 impl WatchedShader for Stone {
     const PATH: &'static str = SHADER_PATH;
+    const FURTHER: &'static [Handle<Shader>] = &[border::SHADER];
 }
 
 /// Bindless like `StandardMaterial`, so that stone materials keep sharing draws as the plain ones
 /// did.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[data(50, StoneUniform, binding_array(101))]
-#[bindless(index_table(range(50..51), binding(100)))]
-#[bind_group_data(SurfaceKey)]
+#[bindless(index_table(range(50..53), binding(100)))]
+#[bind_group_data(StoneKey)]
 pub(in crate::home) struct StoneVariation {
     detail: SurfaceDetail,
     strength: StoneStrength,
     laying: Laying,
+    /// Set on a marked mesh's material, together with `incoming`.
+    seam: Option<Seam>,
+    /// The other side's colour map.
+    #[texture(51)]
+    #[sampler(52)]
+    incoming: Option<Handle<Image>>,
+}
+
+impl StoneVariation {
+    /// The map a marked mesh's material binds beside its own: whoever waits for a material's
+    /// textures waits for this one too.
+    pub(in crate::home) fn second_map(&self) -> Option<&Handle<Image>> {
+        self.incoming.as_ref()
+    }
+}
+
+/// What tells one stone pipeline from another: the detail, and whether its material has a border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::home) struct StoneKey {
+    surface: SurfaceKey,
+    bordered: bool,
 }
 
 /// What `city_stone.wesl` reads, in its field order.
@@ -195,31 +234,52 @@ struct StoneUniform {
     mottle_tone: f32,
     dirt_tone: f32,
     dirt_warmth: f32,
+    rock_side: u32,
+    incoming_columns: f32,
+    incoming_rows: f32,
+    city_root: Vec3,
+}
+
+impl Laying {
+    /// The blocks along and up one repeat: none of either for stone without regular blocks.
+    fn grid(self) -> (f32, f32) {
+        match self {
+            Self::Blocks(grid) => (f32::from(grid.columns), f32::from(grid.rows)),
+            Self::Unbroken => (0.0, 0.0),
+        }
+    }
 }
 
 impl From<&StoneVariation> for StoneUniform {
     fn from(variation: &StoneVariation) -> Self {
-        let (columns, rows) = match variation.laying {
-            Laying::Blocks(grid) => (grid.columns, grid.rows),
-            Laying::Unbroken => (0, 0),
-        };
+        let (columns, rows) = variation.laying.grid();
         let weathering = variation.strength.weathering();
+        let seam = variation.seam;
+        let (incoming_columns, incoming_rows) =
+            seam.map_or((0.0, 0.0), |seam| seam.side.incoming_laying().grid());
         Self {
-            columns: f32::from(columns),
-            rows: f32::from(rows),
+            columns,
+            rows,
             block_tone: weathering.block_tone,
             block_warmth: weathering.block_warmth,
             wide_tone: weathering.wide_tone,
             mottle_tone: weathering.mottle_tone,
             dirt_tone: weathering.dirt_tone,
             dirt_warmth: weathering.dirt_warmth,
+            rock_side: u32::from(seam.is_some_and(|seam| seam.side == Side::Rock)),
+            incoming_columns,
+            incoming_rows,
+            city_root: seam.map_or(Vec3::ZERO, |seam| seam.city_root),
         }
     }
 }
 
-impl From<&StoneVariation> for SurfaceKey {
+impl From<&StoneVariation> for StoneKey {
     fn from(variation: &StoneVariation) -> Self {
-        variation.detail.into()
+        Self {
+            surface: variation.detail.into(),
+            bordered: variation.seam.is_some(),
+        }
     }
 }
 
@@ -231,10 +291,14 @@ impl MaterialExtension for StoneVariation {
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        key.bind_group_data.define(descriptor);
+        let StoneKey { surface, bordered } = key.bind_group_data;
+        surface.define(descriptor);
+        if bordered {
+            border::specialize(descriptor, layout);
+        }
         Ok(())
     }
 }
@@ -243,7 +307,7 @@ impl MaterialExtension for StoneVariation {
 /// may not have been counted yet, does not end the warm-up by itself.
 const QUIET_STEP_S: f32 = 0.1;
 
-/// Meshes that took a plain material while the stone is on and have not been looked at yet.
+/// Meshes that took a plain material and may have to wear stone, not looked at yet.
 #[derive(Resource, Default)]
 struct Arrivals(Vec<Entity>);
 
@@ -264,6 +328,7 @@ type Weathered<'w, 's> = Query<
         Entity,
         &'static PlainMaterial,
         Has<MeshMaterial3d<StandardMaterial>>,
+        Has<WearsBorderMaterial>,
     ),
 >;
 
@@ -278,10 +343,15 @@ struct StoneShader(Handle<Shader>);
 #[derive(Resource)]
 struct StoneUnavailable;
 
+/// Seconds Bevy has retried the stone's pipelines without a break.
+#[derive(Resource, Default)]
+struct ShaderRetry(f32);
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_stone(app: &mut App, flags: &Flags) {
         if app.is_plugin_added::<PbrPlugin>() {
             app.add_plugins((SurfacePlugin, MaterialPlugin::<StoneMaterial>::default()));
+            border::add_shader(&mut app.world_mut().resource_mut::<Assets<Shader>>());
             let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
             app.insert_resource(StoneShader(shader));
         } else {
@@ -292,14 +362,19 @@ impl AetherfallPlugin {
             .init_resource::<StoneStrength>()
             .init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
+            .init_resource::<IncomingMaps>()
+            .init_resource::<ShaderRetry>()
             .add_observer(note_arrival);
         let available = || not(resource_exists::<StoneUnavailable>);
         app.add_systems(
             PostUpdate,
             (
+                time_the_retry.run_if(available()),
                 give_up_on_a_broken_shader.run_if(available()),
                 follow_look.run_if(available()).run_if(look_changed),
                 swap_in_stone.run_if(available()),
+                border::release_incoming_maps.run_if(city::drawn),
+                border::report_border_meshes.run_if(city::ready),
                 announce_ready_stone
                     .run_if(available())
                     .run_if(resource_exists::<StoneWarmUp>),
@@ -321,15 +396,23 @@ impl AetherfallPlugin {
     }
 }
 
-/// While the stone is on, every mesh that takes a plain material, whenever it arrives, so that no
-/// frame has to scan them.
+/// Every mesh that takes a plain material and may have to wear stone, whenever it arrives, so
+/// that no frame has to scan them: all of them while the stone is on, and while it is off those of
+/// a model with marked materials and those that wear stone already.
 fn note_arrival(
     inserted: On<Insert<MeshMaterial3d<StandardMaterial>>>,
+    meshes: Query<(&MeshMaterial3d<StandardMaterial>, Has<PlainMaterial>)>,
     detail: Res<SurfaceDetail>,
     unavailable: Option<Res<StoneUnavailable>>,
     mut arrivals: ResMut<Arrivals>,
 ) {
-    if unavailable.is_none() && *detail != SurfaceDetail::Classic {
+    let may_wear_stone = |(material, weathered): (&MeshMaterial3d<StandardMaterial>, bool)| {
+        weathered || material.0.path().is_some_and(border::in_marked_model)
+    };
+    if unavailable.is_none()
+        && (*detail != SurfaceDetail::Classic
+            || meshes.get(inserted.entity).is_ok_and(may_wear_stone))
+    {
         arrivals.0.push(inserted.entity);
     }
 }
@@ -340,6 +423,7 @@ struct ShaderState<'w> {
     shader: Option<Res<'w, StoneShader>>,
     server: Option<Res<'w, AssetServer>>,
     watch: Res<'w, ShaderWatch<Stone>>,
+    retry: Res<'w, ShaderRetry>,
 }
 
 impl ShaderState<'_> {
@@ -352,19 +436,62 @@ impl ShaderState<'_> {
         self.load_state().is_some_and(|state| !state.is_loaded())
     }
 
-    fn broken(&self) -> Option<String> {
-        broken_shader(self.watch.report(), self.load_state())
+    fn broken(&self) -> Option<Breakage> {
+        broken_shader(self.watch.report(), self.load_state(), self.retry.0)
     }
 }
 
-/// Why the stone shader can never be built, if it cannot. A pipeline that Bevy still retries is not
-/// a reason, so an import that never arrives leaves the stone undrawn; only a playtest turns it on.
-fn broken_shader(report: ShaderReport, load: Option<LoadState>) -> Option<String> {
+/// Why the stone shader can never be built.
+#[derive(Debug, PartialEq, Eq)]
+enum Breakage {
+    /// Its file or a pipeline of it failed. Bevy lets a failed pipeline go.
+    Failed(String),
+    /// Bevy has retried a pipeline of it past the limit, and keeps that one queued for good.
+    Stuck(String),
+}
+
+/// Whether the stone shader can never be built, having been retried for `retried_s` without a
+/// break. Marked meshes wear it on every launch, so a retry is given the flow shader's limit.
+fn broken_shader(
+    report: ShaderReport,
+    load: Option<LoadState>,
+    retried_s: f32,
+) -> Option<Breakage> {
     match (report, load) {
-        (ShaderReport::Failed(reason), _) => Some(reason),
-        (_, Some(LoadState::Failed(error))) => Some(error.to_string()),
+        (ShaderReport::Failed(reason), _) => Some(Breakage::Failed(reason)),
+        (_, Some(LoadState::Failed(error))) => Some(Breakage::Failed(error.to_string())),
+        (ShaderReport::Retrying(reason), _) if retried_s >= city::FLOW_SHADER_RETRY_LIMIT_S => {
+            Some(Breakage::Stuck(reason))
+        }
         _ => None,
     }
+}
+
+/// Each retry is timed from its own start.
+fn time_the_retry(
+    watch: Res<ShaderWatch<Stone>>,
+    time: Res<Time<Real>>,
+    mut retry: ResMut<ShaderRetry>,
+) {
+    retry.0 = match watch.report() {
+        ShaderReport::Retrying(_) => retry.0 + time.delta_secs(),
+        ShaderReport::Clear | ShaderReport::Failed(_) => 0.0,
+    };
+}
+
+/// Whether a noted mesh still wears a marked material plain, so that Home's cover waits for its
+/// border. A shader given up on notes no mesh.
+pub(in crate::home) fn border_pending(world: &World) -> bool {
+    let waits = |&mesh: &Entity| {
+        let name = world.get::<GltfMaterialName>(mesh);
+        let name = name.map(|name| name.0.as_str());
+        world
+            .get::<MeshMaterial3d<StandardMaterial>>(mesh)
+            .is_some_and(|material| border::is_marked(&material.0, name))
+    };
+    world
+        .get_resource::<Arrivals>()
+        .is_some_and(|arrivals| arrivals.0.iter().any(waits))
 }
 
 /// The stone materials in use and the assets that hold them.
@@ -372,6 +499,7 @@ fn broken_shader(report: ShaderReport, load: Option<LoadState>) -> Option<String
 struct Stones<'w> {
     by_source: ResMut<'w, StoneMaterials>,
     assets: ResMut<'w, Assets<StoneMaterial>>,
+    incoming: ResMut<'w, IncomingMaps>,
 }
 
 impl Stones<'_> {
@@ -385,8 +513,17 @@ impl Stones<'_> {
         self.by_source
             .0
             .entry(source.id())
-            .or_insert_with(|| self.assets.add(weathered_copy(material, variation)))
+            .or_insert_with(|| {
+                self.incoming.0.extend(variation.second_map().cloned());
+                self.assets.add(weathered_copy(material, variation))
+            })
             .clone()
+    }
+
+    fn is_bordered(&self, stone: &Handle<StoneMaterial>) -> bool {
+        self.assets
+            .get(stone)
+            .is_some_and(|material| material.extension.seam.is_some())
     }
 
     fn set_look(&mut self, detail: SurfaceDetail, strength: StoneStrength) {
@@ -405,27 +542,41 @@ fn give_up_on_a_broken_shader(
     weathered: Weathered,
     mut stones: ResMut<StoneMaterials>,
     mut arrivals: ResMut<Arrivals>,
+    backlog: Option<Res<PipelineBacklog>>,
 ) {
-    let Some(reason) = shader.broken() else {
+    let Some(breakage) = shader.broken() else {
         return;
+    };
+    let reason = match breakage {
+        Breakage::Failed(reason) => reason,
+        Breakage::Stuck(reason) => {
+            // All else has had the limit's time to build, so what still waits is stuck.
+            let stranded = backlog.map_or(0, |backlog| backlog.pending());
+            commands.insert_resource(StrandedPipelines(stranded));
+            reason
+        }
     };
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(StoneUnavailable);
-    restore_plain(&mut commands, &weathered);
+    for (mesh, plain, replaced, _) in &weathered {
+        restore_plain(&mut commands, mesh, plain, replaced);
+    }
     stones.0.clear();
     arrivals.0.clear();
 }
 
-/// Gives every weathered mesh its own material back. A plain material that other code put on a mesh
+/// Gives a weathered mesh its own material back. A plain material that other code put on the mesh
 /// meanwhile wins.
-fn restore_plain(commands: &mut Commands, weathered: &Weathered) {
-    for (mesh, plain, replaced) in weathered {
-        let mut mesh = commands.entity(mesh);
-        mesh.remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial)>();
-        if !replaced {
-            mesh.insert(MeshMaterial3d(plain.0.clone()));
-        }
+fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, replaced: bool) {
+    let mut mesh = commands.entity(mesh);
+    mesh.remove::<(
+        MeshMaterial3d<StoneMaterial>,
+        PlainMaterial,
+        WearsBorderMaterial,
+    )>();
+    if !replaced {
+        mesh.insert(MeshMaterial3d(plain.0.clone()));
     }
 }
 
@@ -437,12 +588,19 @@ struct Look<'w> {
 }
 
 impl Look<'_> {
-    fn variation(&self, laying: Laying) -> StoneVariation {
-        StoneVariation {
+    /// The variation of the material of a mesh with this stone and border, if it wears the stone
+    /// material at all: with the detail off only a marked mesh does.
+    fn variation(&self, laying: Option<Laying>, border: Option<Border>) -> Option<StoneVariation> {
+        let plain = border.is_none() && *self.detail == SurfaceDetail::Classic;
+        let stone = laying.or(border.as_ref().map(|_| Laying::Unbroken));
+        let (seam, incoming) = border.map(|border| (border.seam, border.incoming)).unzip();
+        stone.filter(|_| !plain).map(|laying| StoneVariation {
             detail: *self.detail,
             strength: *self.strength,
             laying,
-        }
+            seam,
+            incoming,
+        })
     }
 }
 
@@ -450,9 +608,9 @@ fn look_changed(look: Look) -> bool {
     look.detail.is_changed() || look.strength.is_changed()
 }
 
-/// Switching on notes every mesh there is, switching off gives each its own material back, and a
-/// change between two kinds of on reaches the stone materials alone. The stone materials stay for
-/// the next switch on, but for those whose source is gone.
+/// Switching on notes every mesh there is, switching off gives each unmarked one its own material
+/// back, and a change of look reaches the stone materials. The stone materials stay for the next
+/// switch on, but for those whose source is gone.
 fn follow_look(
     mut commands: Commands,
     look: Look,
@@ -466,16 +624,19 @@ fn follow_look(
         .by_source
         .0
         .retain(|source, _| plain.contains(*source));
+    stones.set_look(*look.detail, *look.strength);
     if *look.detail == SurfaceDetail::Classic {
-        restore_plain(&mut commands, &weathered);
-        arrivals.0.clear();
+        for (mesh, plain, replaced, bordered) in &weathered {
+            if !bordered {
+                restore_plain(&mut commands, mesh, plain, replaced);
+            }
+        }
         commands.remove_resource::<StoneWarmUp>();
         return;
     }
-    if weathered.is_empty() {
+    if weathered.iter().all(|(.., bordered)| bordered) {
         arrivals.0 = meshes.iter().collect();
     }
-    stones.set_look(*look.detail, *look.strength);
     commands.insert_resource(StoneWarmUp::default());
 }
 
@@ -510,6 +671,13 @@ type PlainMeshes<'w, 's> = Query<
     With<Mesh3d>,
 >;
 
+/// The noted meshes and the materials they arrived with.
+#[derive(SystemParam)]
+struct Arrived<'w, 's> {
+    meshes: PlainMeshes<'w, 's>,
+    materials: Res<'w, Assets<StandardMaterial>>,
+}
+
 /// Gives each noted mesh of a stone map its source's stone material. Until the shader has loaded the
 /// meshes stay noted: a stone pipeline would only wait for it, and the city's warm-up with it.
 fn swap_in_stone(
@@ -517,33 +685,40 @@ fn swap_in_stone(
     mut arrivals: ResMut<Arrivals>,
     mut stones: Stones,
     look: Look,
+    borders: Borders,
     shader: ShaderState,
-    meshes: PlainMeshes,
-    plain: Res<Assets<StandardMaterial>>,
+    arrived: Arrived,
 ) {
     if shader.not_loaded_yet() {
         return;
     }
     for mesh in std::mem::take(&mut arrivals.0) {
-        let Ok((MeshMaterial3d(source), name)) = meshes.get(mesh) else {
+        let Ok((MeshMaterial3d(source), name)) = arrived.meshes.get(mesh) else {
             continue;
         };
-        let Some(material) = plain.get(source) else {
+        let Some(material) = arrived.materials.get(source) else {
             arrivals.0.push(mesh);
             continue;
         };
-        let Some(laying) = laying_of(material, name.map(|name| name.0.as_str())) else {
+        let name = name.map(|name| name.0.as_str());
+        let border = borders.of(source, material, name);
+        let Some(variation) = look.variation(laying_of(material, name), border) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
-            commands
-                .entity(mesh)
-                .remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial)>();
+            commands.entity(mesh).remove::<(
+                MeshMaterial3d<StoneMaterial>,
+                PlainMaterial,
+                WearsBorderMaterial,
+            )>();
             continue;
         };
-        let stone = stones.of_source(source, material, look.variation(laying));
-        commands
-            .entity(mesh)
-            .remove::<MeshMaterial3d<StandardMaterial>>()
+        let stone = stones.of_source(source, material, variation);
+        let bordered = stones.is_bordered(&stone);
+        let mut mesh = commands.entity(mesh);
+        mesh.remove::<(MeshMaterial3d<StandardMaterial>, WearsBorderMaterial)>()
             .insert((MeshMaterial3d(stone), PlainMaterial(source.clone())));
+        if bordered {
+            mesh.insert(WearsBorderMaterial);
+        }
     }
 }
 
@@ -583,6 +758,11 @@ fn shared_map_laying(map: &Path) -> Option<Laying> {
     let family = COLOUR_MAP_ENDS
         .iter()
         .find_map(|end| name.strip_suffix(end))?;
+    family_laying(family)
+}
+
+/// How the maps of `family` are laid, if it is a stone family.
+fn family_laying(family: &str) -> Option<Laying> {
     STONE_FAMILIES
         .iter()
         .find(|(stone, _)| *stone == family)
@@ -593,6 +773,10 @@ fn embedded_map_laying(model: &Path, name: &str) -> Option<Laying> {
     if !is_in(model, MODEL_FOLDERS) {
         return None;
     }
+    let name = ALIASES
+        .iter()
+        .find_map(|&(alias, stone)| (alias == name).then_some(stone))
+        .unwrap_or(name);
     let &(_, laying) = EMBEDDED_STONE.iter().find(|(stone, _)| *stone == name)?;
     let quarried = model.file_name().is_some_and(|file| file == QUARRY_MODEL);
     Some(if quarried { Laying::Unbroken } else { laying })
@@ -653,8 +837,22 @@ pub(in crate::home) fn test_stone_material() -> StoneMaterial {
         detail: SurfaceDetail::Classic,
         strength: StoneStrength::Medium,
         laying: Laying::Unbroken,
+        seam: None,
+        incoming: None,
     };
     weathered_copy(&StandardMaterial::default(), variation)
+}
+
+/// A marked mesh's material, which binds `incoming` as its second map.
+#[cfg(test)]
+pub(in crate::home) fn test_bordered_stone_material(incoming: Handle<Image>) -> StoneMaterial {
+    let mut material = test_stone_material();
+    material.extension.seam = Some(Seam {
+        side: Side::Paving,
+        city_root: Vec3::ZERO,
+    });
+    material.extension.incoming = Some(incoming);
+    material
 }
 
 #[cfg(test)]
@@ -677,7 +875,7 @@ mod tests {
     const ASHLAR: &str = "modules/maps/ashlar-colour.ktx2";
 
     /// The pieces the stone needs, wired by the plugin's own `add_city_stone`.
-    fn stone_app(args: &[&str]) -> App {
+    pub(super) fn stone_app(args: &[&str]) -> App {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let flags = crate::args::parse(&args).expect("flags");
         let mut app = App::new();
@@ -708,19 +906,19 @@ mod tests {
             .id()
     }
 
-    fn stone_of(app: &App, mesh: Entity) -> Option<AssetId<StoneMaterial>> {
+    pub(super) fn stone_of(app: &App, mesh: Entity) -> Option<AssetId<StoneMaterial>> {
         app.world()
             .get::<MeshMaterial3d<StoneMaterial>>(mesh)
             .map(|material| material.0.id())
     }
 
-    fn plain_of(app: &App, mesh: Entity) -> Option<AssetId<StandardMaterial>> {
+    pub(super) fn plain_of(app: &App, mesh: Entity) -> Option<AssetId<StandardMaterial>> {
         app.world()
             .get::<MeshMaterial3d<StandardMaterial>>(mesh)
             .map(|material| material.0.id())
     }
 
-    fn switch(app: &mut App, detail: SurfaceDetail) {
+    pub(super) fn switch(app: &mut App, detail: SurfaceDetail) {
         app.insert_resource(detail);
         app.update();
     }
@@ -730,11 +928,11 @@ mod tests {
         wearing.iter(app.world()).count()
     }
 
-    fn noted(app: &App) -> usize {
+    pub(super) fn noted(app: &App) -> usize {
         app.world().resource::<Arrivals>().0.len()
     }
 
-    fn weathered(app: &App, mesh: Entity) -> &StoneMaterial {
+    pub(super) fn weathered(app: &App, mesh: Entity) -> &StoneMaterial {
         let id = stone_of(app, mesh).expect("a stone material");
         app.world()
             .resource::<Assets<StoneMaterial>>()
@@ -814,6 +1012,7 @@ mod tests {
                 ("worn-coping", 3, 4),
                 ("rift", 0, 0),
                 ("basalt", 0, 0),
+                ("bank-rock", 0, 0),
             ]
         );
         // Every second row is shifted, so an odd number would break the courses between repeats.
@@ -1081,6 +1280,8 @@ mod tests {
             detail: SurfaceDetail::Procedural,
             strength,
             laying,
+            seam: None,
+            incoming: None,
         })
     }
 
@@ -1168,7 +1369,7 @@ mod tests {
     }
 
     /// What `run` logs on the calling thread.
-    fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
+    pub(super) fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
         let path = scratch.0.join("captured.txt");
         // A second subscriber makes tracing ask all of them, so a parallel test cannot turn a line
         // off for this one.
@@ -1188,7 +1389,7 @@ mod tests {
     }
 
     /// Runs the schedules that log on the test's thread, where `logged_by` listens.
-    fn log_on_this_thread(app: &mut App) {
+    pub(super) fn log_on_this_thread(app: &mut App) {
         for schedule in [Update.intern(), PostUpdate.intern()] {
             app.edit_schedule(schedule, |schedule| {
                 schedule.set_executor(SingleThreadedExecutor::new());
@@ -1269,6 +1470,10 @@ mod tests {
         }
         assert_eq!(warnings(&log), 1, "{log}");
         assert!(log.contains("expected `;`"), "{log}");
+        assert!(
+            !app.world().contains_resource::<StrandedPipelines>(),
+            "Bevy lets a failed pipeline go"
+        );
         assert_eq!(
             log.matches("City stone:").count(),
             1,
@@ -1305,13 +1510,58 @@ mod tests {
     }
 
     #[test]
-    fn a_retried_pipeline_or_a_shader_still_loading_is_no_reason_to_give_up() {
+    fn a_retry_within_the_limit_or_a_shader_still_loading_is_no_reason_to_give_up() {
         let retrying = ShaderReport::Retrying("import".into());
-        assert_eq!(broken_shader(retrying, None), None);
+        let limit = city::FLOW_SHADER_RETRY_LIMIT_S;
+        assert_eq!(broken_shader(retrying.clone(), None, limit - 0.1), None);
         assert_eq!(
-            broken_shader(ShaderReport::Clear, Some(LoadState::Loading)),
+            broken_shader(retrying, None, limit),
+            Some(Breakage::Stuck("import".into()))
+        );
+        assert_eq!(
+            broken_shader(ShaderReport::Clear, Some(LoadState::Loading), limit),
             None
         );
+    }
+
+    #[test]
+    fn a_shader_retried_past_the_limit_leaves_the_plain_city_and_strands_its_pipelines() {
+        let scratch = Scratch::new("city-stone-stuck-shader");
+        let mut app = stone_app(&[]);
+        log_on_this_thread(&mut app);
+        let second = Duration::from_secs(1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(second));
+        let backlog = PipelineBacklog::default();
+        backlog.publish(2);
+        app.insert_resource(backlog.clone());
+        let ashlar = source(&mut app, ASHLAR);
+        let wall = mesh(&mut app, &ashlar);
+        switch(&mut app, SurfaceDetail::Procedural);
+        let watch = app.world().resource::<ShaderWatch<Stone>>().clone();
+        let seen = |app: &mut App, report: ShaderReport, frames: u32| {
+            watch.publish(report);
+            (0..frames).for_each(|_| app.update());
+        };
+        let retrying = ShaderReport::Retrying("Shader import not yet available.".into());
+        let short = city::FLOW_SHADER_RETRY_LIMIT_S as u32 - 1;
+
+        let log = logged_by(&scratch, || {
+            seen(&mut app, retrying.clone(), short);
+            seen(&mut app, ShaderReport::Clear, 1);
+            seen(&mut app, retrying.clone(), short);
+        });
+        assert!(
+            stone_of(&app, wall).is_some(),
+            "each retry has its own time"
+        );
+        assert_eq!(warnings(&log), 0, "{log}");
+        let log = logged_by(&scratch, || seen(&mut app, retrying, 2));
+
+        assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
+        assert_eq!(warnings(&log), 1, "{log}");
+        let stranded = *app.world().resource::<StrandedPipelines>();
+        assert_eq!(stranded.still_compiling(backlog.pending()), 0);
+        assert_eq!(stranded.still_compiling(3), 1, "later ones are waited for");
     }
 
     #[test]
@@ -1530,7 +1780,7 @@ mod tests {
         use gt_surface::SHADER_LIBRARY;
 
         use super::super::super::shader_build;
-        use super::super::{SHADER_PATH, StoneUniform};
+        use super::super::{SHADER_PATH, StoneUniform, border};
         use bevy::reflect::{TypeInfo, Typed};
 
         /// The forward pass of a city mesh: positions, normals, UVs, tangents, vertex colours and
@@ -1557,7 +1807,11 @@ mod tests {
             view: &[&str],
             binding: &[&str],
         ) -> Result<String, String> {
-            let libraries = SHADER_LIBRARY.map(|module| (module.import, module.source));
+            let libraries: Vec<_> = SHADER_LIBRARY
+                .into_iter()
+                .map(|module| (module.import, module.source))
+                .chain([(border::IMPORT, border::SOURCE)])
+                .collect();
             shader_build::compile(
                 SHADER_PATH,
                 shader,
@@ -1587,7 +1841,63 @@ mod tests {
                 assert!(!wgsl.contains("fbm"), "off runs no extra work");
                 assert!(!wgsl.contains("pcg2d"), "off runs no extra work");
                 assert!(!wgsl.contains("stone_array") && !wgsl.contains("stone_uniform"));
+                assert!(!wgsl.contains("border_"), "no blend on an unmarked mesh");
             }
+        }
+
+        const DETAILS: [&[&str]; 3] = [
+            &[],
+            &[gt_surface::PROCEDURAL],
+            &[gt_surface::PROCEDURAL, gt_surface::UNFILTERED],
+        ];
+
+        #[test]
+        fn a_marked_mesh_blends_with_the_stone_off_on_and_unfiltered() {
+            for detail in DETAILS {
+                let marked = [detail, &[border::BLEND_DEF]].concat();
+                for wgsl in each_build(&marked) {
+                    assert!(wgsl.contains("apply_pbr_lighting"));
+                    assert!(wgsl.contains("border_rock") && wgsl.contains("border_amount"));
+                    assert!(wgsl.contains("textureSampleGrad"));
+                    let weathered = !detail.is_empty();
+                    assert_eq!(wgsl.contains("fbm"), weathered, "{detail:?}");
+                }
+            }
+        }
+
+        /// The normal prepass of a marked city mesh.
+        const PREPASS: &[&str] = &[
+            "PREPASS_PIPELINE",
+            "PREPASS_FRAGMENT",
+            "NORMAL_PREPASS",
+            "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
+            border::BLEND_DEF,
+        ];
+        /// With motion vectors, for TAA, and the depth emulation of cards without depth clip.
+        const PREPASS_EXTRAS: [&[&str]; 3] = [
+            &[],
+            &["MOTION_VECTOR_PREPASS"],
+            &["UNCLIPPED_DEPTH_ORTHO_EMULATION", "VISIBILITY_RANGE_DITHER"],
+        ];
+
+        #[test]
+        fn a_marked_meshs_normal_prepass_compiles_and_fades_its_normal_map() {
+            let source = border::SOURCE;
+            for extra in PREPASS_EXTRAS {
+                for binding in BINDINGS {
+                    let wgsl = shader_build::compile(
+                        "shaders/city_border.wesl",
+                        source,
+                        &[CITY_MESH, PREPASS, extra, binding],
+                        &[],
+                    )
+                    .unwrap_or_else(|error| panic!("{extra:?} {binding:?}: {error}"));
+                    assert!(wgsl.contains("@fragment"));
+                    assert!(wgsl.contains("apply_normal_mapping"));
+                    assert!(wgsl.contains("border_amount"));
+                }
+            }
+            assert!(source.contains("normalize(mix(face, normalize(normal), 1.0 - amount))"));
         }
 
         #[test]
@@ -1624,7 +1934,7 @@ mod tests {
             };
 
             assert_eq!(
-                shader_build::wgsl_fields(&source, "StoneUniform"),
+                shader_build::wgsl_fields(border::SOURCE, "StoneUniform"),
                 uniform.field_names()
             );
             assert!(source.contains("const OCTAVES: i32 = 2;"));
