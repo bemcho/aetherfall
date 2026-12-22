@@ -751,13 +751,16 @@ fn adopt_the_surfaces(
 }
 
 /// Notes the lines of the picture the active 3D camera draws into: the window's pixels times the
-/// render scale, or a film's frame (`present.rs`). Without a camera or its size the last stay.
+/// render scale, or a film's frame (`present.rs`). Without a camera or its size, or with a picture
+/// of no height (a minimized window), the last stay.
 fn measure_the_picture(cameras: Query<&Camera, With<Camera3d>>, mut lines: ResMut<ViewLines>) {
     let drawn = cameras
         .iter()
         .filter(|camera| camera.is_active)
         .find_map(Camera::physical_viewport_size);
-    if let Some(size) = drawn {
+    if let Some(size) = drawn
+        && size.y > 0
+    {
         lines.set_if_neq(ViewLines::of(size.y));
     }
 }

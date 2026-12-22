@@ -849,6 +849,19 @@ fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
     assert!(large != small, "the ranges follow the lines of the picture");
 }
 
+/// A minimized window can report a picture of no size.
+#[test]
+fn a_picture_of_no_height_writes_no_range() {
+    let scratch = Scratch::new("gardens-ultra-no-height");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    draw_a_picture(&mut app, 2160);
+    let large = ranges_written(&mut app);
+
+    draw_a_picture(&mut app, 0);
+
+    assert!(ranges_written(&mut app) == large, "written anew");
+}
+
 #[test]
 fn high_and_low_keep_their_ranges_on_a_taller_picture() {
     for (ranged_as, choice) in [(GardenChoice::High, "high"), (GardenChoice::Low, "low")] {
