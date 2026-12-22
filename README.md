@@ -32,7 +32,7 @@ commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive, `aetherfall-city-r8.zip` (about 1 GB, 1.8 GB unpacked), which the
+one archive, `aetherfall-city-r8b.zip` (about 1.9 GB, 3.5 GB unpacked), which the
 author shares separately. Leave it in your Downloads folder and run the install
 script from the repository root. On macOS and Linux:
 
@@ -59,7 +59,7 @@ installed city.
 
 To install by hand, unpack the archive into that folder and keep the name of its
 single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8/city` and `aetherfall/release-2c4e6706-r8/gardens`.
+`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
 
 The game checks the files at the start. "Rock City unavailable" means that they
 are missing, incomplete or from another version of the game. Their licence is in
@@ -89,7 +89,7 @@ The current version has not been tried on a Mac yet. Set it up once, in Terminal
    cd aetherfall
    ```
 
-4. Put the city in place, with `aetherfall-city-r8.zip` in Downloads:
+4. Put the city in place, with `aetherfall-city-r8b.zip` in Downloads:
 
    ```sh
    sh tools/install_city.sh

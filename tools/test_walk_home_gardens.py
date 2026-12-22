@@ -889,7 +889,7 @@ class WalkHomeGardensAtUltra(GardensTree):
     def test_no_plant_near_enough_for_a_close_mesh_fails(self):
         def lower(value):
             for record in value["plants"]:
-                record["height"] = 3.0
+                record["height"] = 1.0
 
         self.gardens_release.edit_json("garden-layout.json", lower)
         self.assert_fails("", "no plant of the layout stands near enough in exchange")
@@ -1044,7 +1044,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r8"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r8b"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()
