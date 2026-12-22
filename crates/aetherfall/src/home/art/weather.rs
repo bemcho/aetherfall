@@ -463,6 +463,11 @@ impl fmt::Display for NoDraw {
     }
 }
 
+/// What puts the weather's needs on the Home camera, `Hdr` among them. A `PostUpdate` system
+/// that needs to see it in the same frame runs after this set.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::home::art) struct HomeCameraRiding;
+
 pub(super) fn add(app: &mut App) {
     add_clouds_setting(app);
     steam::add(app);
@@ -478,11 +483,14 @@ pub(super) fn add(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (ride_the_home_camera, follow_the_camera)
+            (
+                ride_the_home_camera.in_set(HomeCameraRiding),
+                follow_the_camera,
+            )
                 .chain()
                 .after(TransformSystems::Propagate)
                 // The sky puts its depth prepass on the camera first: the rider needs to see it.
-                .after(super::sync_depth_prepass)
+                .after(super::SkyPrepasses)
                 // The steam's cards follow what the rider asked for in the same frame.
                 .before(SteamCards)
                 .run_if(in_state(AppState::Home)),

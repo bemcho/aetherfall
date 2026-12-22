@@ -26,10 +26,15 @@ use bevy::{
         renderer::RenderQueue,
         storage::{GpuShaderBuffer, ShaderBuffer},
     },
-    shader::ShaderRef,
+    shader::{Shader, ShaderRef},
 };
 
 pub(super) const SHADER_PATH: &str = "shaders/garden_motion.wesl";
+
+/// The material's shader, kept so that `swap.rs` can see whether it has loaded, is still on its way
+/// or is lost. An app without a renderer has none.
+#[derive(Resource)]
+pub(super) struct GardenShader(pub(super) Handle<Shader>);
 
 /// The study's default wind strength (its preview's slider, 0 to 2).
 pub(super) const BREEZE: f32 = 1.0;

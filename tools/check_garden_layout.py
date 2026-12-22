@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a Home gardens release folder before the game reads it (veg-01).
 
-Run: python3 -B tools/check_garden_layout.py <city dir>/gardens
+Run: python3 -B tools/check_garden_layout.py <gardens folder> [<city folder>]
 
 This tool lets 3d_assets prove a release before it ships: it prints one summary line and exits 0,
 or prints every problem it found and exits 1. The game reads the folder again
@@ -10,9 +10,18 @@ refuses what the game never looks at, such as an unlisted file, the inside of a 
 of no species, an inspection assembly, an omit that names a replacement, an extra tier or a
 flowering module that nothing names.
 
+With the city folder the release is also held against that city, and then refused when its
+`city` is not the digest of the city's `release-2c4e6706/parts.json`, when a subtraction names a
+module the city does not have or an `original_sha256` that is not the registered file's of that
+tier, when a flowering module or cover is not in the city (a cover is a node or material name
+that scene 0 of the module's detail file shows, the file the game draws), and when any symlink
+stands in the folder.
+Without the city folder none of this is known: run it with both before a release ships.
+
 SCHEMA
 ------
-The folder is `<city dir>/gardens/`, beside the city release the plants were fitted to. Metres,
+The folder is `gardens/`, beside the city folder of the release the plants were fitted to
+(`<city folder>/../gardens`). Metres,
 Y up, X east, Z south, relative to the city deck; the game applies the city altitude once, at the
 city root. Tiers are `detail` and `distance`.
 
@@ -61,14 +70,16 @@ city root. Tiers are `detail` and `distance`.
     ]}
     Per tier, the city modules the gardens supersede. `original_sha256` is the city file the
     action was fitted to; the game refuses the plan when the installed module differs.
-    A replacement is a file of this folder, listed in SHA256SUMS with the same hash.
+    A replacement is a file of this folder, listed in SHA256SUMS with the same hash. The game
+    draws the detail tier only, so each detail replacement must be a GLB.
 
 `flowering.json`
     {"keep": [{"module": "infill", "cover": "east gallery hanging flowers"}]}
     Covers that must stay. A module with a listed cover is never omitted; when the release
-    replaces it, the replacement must keep the cover. Each `module` is one that
-    `subtractions.json` names, or one of the city the folder lies in
-    (`<city dir>/threshold/placement.json`): a misspelt name would protect nothing.
+    replaces it, the detail replacement must keep the cover, as the name of a node that its
+    scene 0 reaches or of a material that such a node's mesh draws. Each `module` is one that
+    `subtractions.json` names, or one of the city's register when the city folder is given: a
+    misspelt name would protect nothing.
 
 The study's all-near inspection assemblies (`gardens-detail.glb`, `gardens-distance.glb`) are
 never part of a release.
@@ -84,13 +95,15 @@ import re
 import struct
 import sys
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 TIERS = ("detail", "distance")
 SUMS = "SHA256SUMS"
 LAYOUT = "garden-layout.json"
 SUBTRACTIONS = "subtractions.json"
 FLOWERING = "flowering.json"
-CITY_PLACEMENT = "threshold/placement.json"
+REGISTER = "release-2c4e6706/parts.json"
+DRAWN_TIER = "detail"
 FORMAT = 1
 FORBIDDEN = ("gardens-detail.glb", "gardens-distance.glb")
 GLB_ATTRIBUTES = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")
@@ -107,11 +120,24 @@ class GardenReleaseInvalid(Exception):
         self.problems = problems
 
 
-def check(folder: Path) -> str:
-    """The summary line of a valid release, or GardenReleaseInvalid with every problem."""
+class CityRegister(NamedTuple):
+    """The city a release is held against: its folder, its register's digest and its modules."""
+
+    folder: Path
+    sha256: str
+    modules: dict[str, dict]
+
+
+def check(folder: Path, city: Path | None = None) -> str:
+    """The summary line of a valid release, or GardenReleaseInvalid with every problem. Given the
+    city folder, the release is held against that city too."""
     problems: list[str] = []
     if not folder.is_dir():
         raise GardenReleaseInvalid([f"{folder}: no gardens folder"])
+    register = None
+    if city is not None:
+        refuse_symlinks(folder, problems)
+        register = read_register(Path(os.path.abspath(city)), problems)
     sums = read_sums(folder, problems)
     check_listed_files(folder, sums, problems)
     layout = read_json(folder, LAYOUT, problems)
@@ -123,8 +149,11 @@ def check(folder: Path) -> str:
     if subtractions is not None:
         summary += check_subtractions(subtractions, sums, problems)
     if flowering is not None:
-        known = subtracted_modules(subtractions) | city_modules(folder, problems)
-        summary += check_flowering(flowering, known, problems)
+        summary += check_flowering(flowering, subtracted_modules(subtractions), register, problems)
+    check_superseded(folder, subtractions, flowering, problems)
+    if register is not None:
+        check_against_city(register, layout, subtractions, flowering, problems)
+        summary += f", fitted to city {register.sha256[:8]}"
     if problems:
         raise GardenReleaseInvalid(problems)
     return f"garden release ok: {summary}"
@@ -200,7 +229,8 @@ def read_json(folder: Path, name: str, problems: list[str]):
 
 
 def strict_json(text: str):
-    """`text` as the game's JSON reader takes it: no `NaN` or `Infinity` and no key twice."""
+    """`text` as the game's JSON reader takes it: no `NaN` or `Infinity`, no key twice and no
+    lone surrogate escape."""
 
     def refuse_constant(constant: str):
         raise ValueError(f"{constant} is not JSON")
@@ -211,7 +241,9 @@ def strict_json(text: str):
             raise ValueError("a key repeats")
         return value
 
-    return json.loads(text, parse_constant=refuse_constant, object_pairs_hook=unique_keys)
+    value = json.loads(text, parse_constant=refuse_constant, object_pairs_hook=unique_keys)
+    json.dumps(value, ensure_ascii=False).encode("utf-8")  # A lone surrogate does not encode.
+    return value
 
 
 def whole(value) -> bool:
@@ -287,15 +319,18 @@ def check_glb(folder: Path, name: str, problems: list[str]) -> None:
         return
     try:
         gltf = glb_json(path.read_bytes())
+        meshes = objects(gltf, "meshes")
+        primitives = objects(meshes[0], "primitives") if len(meshes) == 1 else []
+        materials = objects(gltf, "materials")
     except ValueError as error:
         problems.append(f"{name}: {error}")
         return
-    meshes = gltf.get("meshes", [])
-    primitives = meshes[0].get("primitives", []) if len(meshes) == 1 else []
-    if len(meshes) != 1 or len(primitives) != 1 or len(gltf.get("materials", [])) != 1:
+    if len(meshes) != 1 or len(primitives) != 1 or len(materials) != 1:
         problems.append(f"{name}: needs exactly one mesh, one primitive and one material")
         return
-    missing = [key for key in GLB_ATTRIBUTES if key not in primitives[0].get("attributes", {})]
+    attributes = primitives[0].get("attributes")
+    missing = [key for key in GLB_ATTRIBUTES
+               if not isinstance(attributes, dict) or key not in attributes]
     if missing:
         problems.append(f"{name}: lacks {', '.join(missing)}")
 
@@ -307,9 +342,57 @@ def glb_json(data: bytes) -> dict:
     if kind != b"JSON" or 20 + length > len(data):
         raise ValueError("GLB without a JSON chunk")
     try:
-        return json.loads(data[20 : 20 + length])
-    except json.JSONDecodeError as error:
+        document = json.loads(data[20 : 20 + length])
+    except ValueError as error:
         raise ValueError(f"GLB JSON: {error}") from error
+    if not isinstance(document, dict):
+        raise ValueError("GLB JSON: not an object")
+    return document
+
+
+def listed(owner: dict, key: str) -> list:
+    """The list at `key` of a glTF object; empty when the key is absent."""
+    items = owner.get(key, [])
+    if not isinstance(items, list):
+        raise ValueError(f"{key} is not a list")
+    return items
+
+
+def objects(owner: dict, key: str) -> list[dict]:
+    """The list of objects at `key` of a glTF object; empty when the key is absent."""
+    items = owner.get(key, [])
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError(f"{key} is not a list of objects")
+    return items
+
+
+def named_by(items: list[dict], index, what: str) -> dict:
+    """The item of `items` that a glTF index names."""
+    if not (whole(index) and 0 <= index < len(items)):
+        raise ValueError(f"{what} {index!r} names nothing")
+    return items[index]
+
+
+def scene_names(gltf: dict) -> set[str]:
+    """The names of the nodes scene 0 reaches and of the materials their meshes draw: what the
+    game spawns of the GLB. A GLB of a wrong shape raises ValueError."""
+    nodes, meshes, materials = (objects(gltf, key) for key in ("nodes", "meshes", "materials"))
+    pending = list(listed(named_by(objects(gltf, "scenes"), 0, "scene"), "nodes"))
+    reached: set[int] = set()
+    shown: list[dict] = []
+    while pending:
+        index = pending.pop()
+        node = named_by(nodes, index, "node")
+        if index in reached:
+            raise ValueError(f"node {index} is reached twice")
+        reached.add(index)
+        shown.append(node)
+        pending += listed(node, "children")
+        if "mesh" in node:
+            primitives = objects(named_by(meshes, node["mesh"], "mesh"), "primitives")
+            shown += [named_by(materials, primitive["material"], "material")
+                      for primitive in primitives if "material" in primitive]
+    return names_of(shown)
 
 
 def check_plants(plants, species: set[str], problems: list[str]) -> dict[str, dict[str, int]]:
@@ -423,62 +506,179 @@ def check_subtraction(entry, label: str, modules: set[str], sums: dict[str, str]
         problems.append(f"{label}: action {action!r} is not omit or replace")
 
 
-def subtracted_modules(subtractions) -> set[str]:
-    """The modules `subtractions.json` names, as far as it can be read."""
+def subtraction_entries(subtractions):
+    """Each entry of `subtractions.json` with its tier and place, as far as it can be read."""
     if not isinstance(subtractions, dict):
-        return set()
+        return
+    for tier in TIERS:
+        entries = subtractions.get(tier)
+        for index, entry in enumerate(entries if isinstance(entries, list) else ()):
+            if isinstance(entry, dict):
+                yield tier, index, entry
+
+
+def subtracted_modules(subtractions) -> set[str]:
+    """The modules `subtractions.json` names."""
     return {
         entry["module"]
-        for entries in subtractions.values()
-        if isinstance(entries, list)
-        for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("module"), str)
+        for _, _, entry in subtraction_entries(subtractions)
+        if isinstance(entry.get("module"), str)
     }
 
 
-def city_modules(folder: Path, problems: list[str]) -> set[str]:
-    """The modules of the city release the gardens folder lies in; none when it lies in no city."""
-    city = Path(os.path.abspath(folder)).parent
-    if not (city / CITY_PLACEMENT).is_file():
-        return set()
-    placement = read_json(city, CITY_PLACEMENT, problems)
-    if placement is None:
-        return set()
-    parts = placement.get("parts") if isinstance(placement, dict) else None
-    if not isinstance(parts, list):
-        problems.append(f"{CITY_PLACEMENT}: needs a parts list")
-        return set()
-    return {part["id"] for part in parts if isinstance(part, dict) and isinstance(part.get("id"), str)}
-
-
-def check_flowering(flowering, known_modules: set[str], problems: list[str]) -> str:
+def flowering_covers(flowering):
+    """Each well-formed cover of `flowering.json` with its place."""
     keep = flowering.get("keep") if isinstance(flowering, dict) else None
-    if not isinstance(keep, list):
-        problems.append(f"{FLOWERING}: needs a keep list")
-        return ""
-    for index, cover in enumerate(keep):
-        if not (
+    for index, cover in enumerate(keep if isinstance(keep, list) else ()):
+        if (
             isinstance(cover, dict)
             and isinstance(cover.get("module"), str)
             and cover["module"]
             and isinstance(cover.get("cover"), str)
             and cover["cover"]
         ):
+            yield index, cover["module"], cover["cover"]
+
+
+def check_flowering(flowering, subtracted: set[str], register: CityRegister | None, problems: list[str]) -> str:
+    keep = flowering.get("keep") if isinstance(flowering, dict) else None
+    if not isinstance(keep, list):
+        problems.append(f"{FLOWERING}: needs a keep list")
+        return ""
+    known = subtracted | set(register.modules if register else ())
+    unknown = "is named by no subtraction" + (" and is no module of the city" if register else "")
+    well_formed = {index: module for index, module, _ in flowering_covers(flowering)}
+    for index in range(len(keep)):
+        if index not in well_formed:
             problems.append(f"{FLOWERING}: keep[{index}] needs a module and a cover")
-        elif cover["module"] not in known_modules:
-            problems.append(
-                f"{FLOWERING}: keep[{index}]: module {cover['module']!r} is named by no subtraction "
-                "and is no module of the city"
-            )
+        elif well_formed[index] not in known:
+            problems.append(f"{FLOWERING}: keep[{index}]: module {well_formed[index]!r} {unknown}")
     return f"{len(keep)} flowering covers kept"
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: check_garden_layout.py <city dir>/gardens", file=sys.stderr)
-        return 2
+def check_superseded(folder: Path, subtractions, flowering, problems: list[str]) -> None:
+    """What the game would refuse, or keep standing whole beside the plants: an omit of a module
+    with a cover, and a drawn replacement that is no GLB or lacks a cover."""
+    covers: dict[str, list[str]] = {}
+    for _, module, cover in flowering_covers(flowering):
+        covers.setdefault(module, []).append(cover)
+    for tier, index, entry in subtraction_entries(subtractions):
+        label = f"{SUBTRACTIONS}: {tier}[{index}]"
+        module = entry.get("module")
+        kept = covers.get(module, []) if isinstance(module, str) else []
+        if entry.get("action") == "omit" and kept:
+            problems.append(f"{label}: {module} has a cover to keep, so it cannot be omitted")
+        elif entry.get("action") == "replace" and tier == DRAWN_TIER:
+            check_replacement(folder, entry.get("replacement"), kept, label, problems)
+
+
+def check_replacement(folder: Path, replacement, covers: list[str], label: str, problems: list[str]) -> None:
+    name = inside(replacement) if isinstance(replacement, str) else None
+    if name is None or not (folder / name).is_file():
+        return  # Reported where the replacement is named.
     try:
-        print(check(Path(argv[1])))
+        shown = scene_names(glb_json((folder / name).read_bytes()))
+    except ValueError as error:
+        problems.append(f"{name}: {error}")
+        return
+    for cover in covers:
+        if cover not in shown:
+            problems.append(f"{label}: replacement {name} shows no cover {cover!r}")
+
+
+def names_of(items: list[dict]) -> set[str]:
+    return {item["name"] for item in items if isinstance(item.get("name"), str)}
+
+
+def refuse_symlinks(folder: Path, problems: list[str]) -> None:
+    """The folder and everything in it are real files and folders."""
+    if folder.is_symlink():
+        problems.append(f"{folder}: a symlink")
+    for root, folders, files in os.walk(folder):
+        for name in folders + files:
+            path = Path(root, name)
+            if path.is_symlink():
+                problems.append(f"{path.relative_to(folder).as_posix()}: a symlink")
+
+
+def read_register(city: Path, problems: list[str]) -> CityRegister | None:
+    path = city / REGISTER
+    if not path.is_file():
+        problems.append(f"{city}: no city register {REGISTER}")
+        return None
+    data = path.read_bytes()
+    try:
+        modules = {row["id"]: row for row in strict_json(data.decode("utf-8"))["parts"]}
+    except (ValueError, KeyError, TypeError) as error:
+        problems.append(f"{REGISTER}: not a parts register: {error!r}")
+        return None
+    return CityRegister(city, hashlib.sha256(data).hexdigest(), modules)
+
+
+def registered(row: dict, tier: str, key: str):
+    """What the register says of a module's file of `tier`; None when it says nothing."""
+    file = row.get(tier)
+    return file.get(key) if isinstance(file, dict) else None
+
+
+def check_against_city(register: CityRegister, layout, subtractions, flowering, problems: list[str]) -> None:
+    """What only the city can tell: whether it is the city the plants were fitted to, with these
+    module files and these covers."""
+    if isinstance(layout, dict) and layout.get("city") != register.sha256:
+        problems.append(f"{LAYOUT}: city is not the digest of the city's {REGISTER}")
+    check_originals(register, subtractions, problems)
+    check_covers(register, flowering, problems)
+
+
+def check_originals(register: CityRegister, subtractions, problems: list[str]) -> None:
+    for tier, index, entry in subtraction_entries(subtractions):
+        module = entry.get("module")
+        if not isinstance(module, str) or not module:
+            continue
+        label = f"{SUBTRACTIONS}: {tier}[{index}]"
+        if module not in register.modules:
+            problems.append(f"{label}: the city has no module {module!r}")
+        elif entry.get("original_sha256") != registered(register.modules[module], tier, "sha256"):
+            problems.append(f"{label}: original_sha256 is not that of the city's {tier} {module}")
+
+
+def check_covers(register: CityRegister, flowering, problems: list[str]) -> None:
+    """Every cover of a city module is there to be kept. A module the city does not have is
+    reported where it is named."""
+    shown: dict[str, set[str] | None] = {}
+    for index, module, cover in flowering_covers(flowering):
+        if module not in register.modules:
+            continue
+        if module not in shown:
+            shown[module] = drawn_names(register, module, problems)
+        if shown[module] is not None and cover not in shown[module]:
+            problems.append(f"{FLOWERING}: keep[{index}]: the city's {module} shows no cover {cover!r}")
+
+
+def drawn_names(register: CityRegister, module: str, problems: list[str]) -> set[str] | None:
+    """The names that the module's file the game draws shows; None when that file cannot be
+    read."""
+    file = registered(register.modules[module], DRAWN_TIER, "file")
+    path = None
+    if isinstance(file, str):
+        path = Path(os.path.normpath((register.folder / REGISTER).parent / file))
+    if path is None or not path.is_relative_to(register.folder) or not path.is_file():
+        problems.append(f"{REGISTER}: {module} has no {DRAWN_TIER} file in the city")
+        return None
+    try:
+        return scene_names(glb_json(path.read_bytes()))
+    except ValueError as error:
+        problems.append(f"{path.relative_to(register.folder).as_posix()}: {error}")
+        return None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) not in (2, 3):
+        print("usage: check_garden_layout.py <gardens folder> [<city folder>]", file=sys.stderr)
+        return 2
+    city = Path(argv[2]) if len(argv) == 3 else None
+    try:
+        print(check(Path(argv[1]), city))
     except GardenReleaseInvalid as invalid:
         for problem in invalid.problems:
             print(f"check_garden_layout: {problem}", file=sys.stderr)

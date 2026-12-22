@@ -10,6 +10,7 @@ mod art {
     )]
     mod assets;
     pub(super) mod city;
+    pub(super) mod gardens;
     pub(super) mod glow;
     #[cfg_attr(
         not(test),
@@ -337,6 +338,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::surface::add(app);
     art::city::add(app);
     art::city::add_names(app);
+    art::gardens::add(app);
     art::look::add(app);
 }
 
