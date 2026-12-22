@@ -78,8 +78,11 @@ def read_at(fd, name):
 
 
 def checked(path, digest):
-    with directory(path.parent) as fd:
-        raw = read_at(fd, path.name)
+    try:
+        with directory(path.parent) as fd:
+            raw = read_at(fd, path.name)
+    except FileNotFoundError as error:  # The read names only the last component.
+        raise FileNotFoundError(error.errno, error.strerror, str(path)) from error
     require(sha(raw) == digest, f"stale hash {path}")
     return raw
 
@@ -161,12 +164,37 @@ def absolute_path(text):
     return Path(text)
 
 
-@contextmanager
-def output_folder(path, inputs):
-    """Open the output folder, creating it private. It never lies in an input folder."""
+def require_outside(path, inputs):
     require(path.is_absolute(), f"absolute path required: {path}")
     require(not any(path.resolve().is_relative_to(root.resolve()) for root in inputs),
             f"output {path} lies in an input folder")
+
+
+def require_empty_private(fd):
+    info = os.fstat(fd)
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
+    # Sandbox mount guards can appear as empty read-only directories.
+    for name in os.listdir(fd):
+        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        require(name in {".agents", ".aws", ".codex", ".git"} and stat.S_ISDIR(mode)
+                and mode & 0o222 == 0, "nonempty destination")
+
+
+def require_writable_output(path, inputs):
+    """Refuse, before a long computation, an output it could not publish to. Creates nothing."""
+    require_outside(path, inputs)
+    if not (path.exists() or path.is_symlink()):
+        require(path.parent.is_dir(), f"missing parent folder of output {path}")
+        return
+    require(path.is_dir() and not path.is_symlink(), f"output {path} is not a folder")
+    with directory(path) as fd:
+        require_empty_private(fd)
+
+
+@contextmanager
+def output_folder(path, inputs):
+    """Open the output folder, creating it private. It never lies in an input folder."""
+    require_outside(path, inputs)
     path.mkdir(mode=0o700, exist_ok=True)
     with directory(path) as fd:
         yield fd
@@ -504,13 +532,7 @@ def readback(files, points):
 
 
 def publish(fd, files):
-    info = os.fstat(fd)
-    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
-    # Sandbox mount guards can appear as empty read-only directories.
-    for name in os.listdir(fd):
-        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-        require(name in {".agents", ".aws", ".codex", ".git"} and stat.S_ISDIR(mode)
-                and mode & 0o222 == 0, "nonempty destination")
+    require_empty_private(fd)
     # Write the checksum list last. A short bundle must never be reused.
     for name in FILES:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW

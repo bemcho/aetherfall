@@ -301,6 +301,23 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   Report the line upstream if no fix has landed by the next Bevy upgrade.
 - **Owner:** Agent 2 (the revisit).
 
+## Bevy 0.20.1: `MULTI_DRAW_INDIRECT_COUNT` is off to keep still pictures still
+
+- **What:** With the feature, GPU threads race for each batch's place in the draw list
+  (`atomicAdd`), so at equal depth another surface can win although nothing moved. The game
+  disables it, which keeps empty draws in the list and makes wgpu validate every indirect draw.
+  Instances within one draw still take their places by `atomicAdd`
+  (`mesh_preprocess.wesl:364-377`), so a tie between two instances of one mesh can still flip.
+- **Where:** `render_settings` in `crates/aetherfall/src/main.rs`;
+  `bevy_pbr-0.20.1/src/render/build_indirect_params.wesl:98-118`.
+- **Found:** 22/12/2026, walk 34, task `walk34-draw-order`.
+- **Suggested fix:** Try the feature again after a Bevy upgrade. First repeat the probe of
+  commit `c41e68d` (`draw_order_probe.rs`, 1,024 pairs of coplanar quads in different meshes,
+  200 still frames): with the feature 199 of 199 later frames differed from the first, without
+  it none (job `34e0949a`). Keep the feature on only if no pair changes. The paused
+  `home-pause` view of walk 34 is a regression check, not a proof: it flips only in some runs.
+- **Owner:** Agent 4.
+
 ## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
 
 - **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
@@ -402,24 +419,92 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   become ordinary support and the list empties.
 - **Owner:** Agent 4.
 
-## RC-11 street tools: a forged network link passes, and the release loader has no unit test
+## RC-11 street tools: the stairs and approaches products are not pinned
 
-- **What:** Since the street tools take any release, the network folder is checked by its own
-  `SHA256SUMS`, its parents and its city, no longer by one fixed digest. With one link added that
-  the survey had refused for obstruction (E131 S130 to E132 S130) and every digest redone, the
-  continuity preflight still ended with exit 0. The likely real case is a network left over from
-  an older tool version. `locate_faces`, `studied_blocks`, `city_faces`, `adopt_city` and
-  `require_protected` have no unit test; only runs on real releases cover them.
-- **Where:** `tools/resolve_city_street_layers.py` `network_files`; `tools/rebuild_city_streets.py`.
-- **Found:** 22/12/2026, independent review of task `city-streets-chain-agnostic`.
-- **Fix:** Record the SHA-256 of `rebuild_city_streets.py` in the city record of `release.json` and
-  compare it in `network_files`. Add one synthetic release test with an absent and a repeated
-  quay landing.
-- **Small, same tools:** with `--city`, `sections.json` still carries the RC-09 study inventory
-  digest; the stairs and approaches products are equal for every release but not pinned; a
-  listed but missing file raises `FileNotFoundError` without naming the release folder; a bad
-  `--write` path is refused only after the whole computation (about 3 minutes for the network).
+- **What:** The stairs and approaches products are equal for every release, but no digest pins
+  them. Each later stage accepts any folder that agrees with its own `SHA256SUMS` and parents.
+- **Where:** `tools/rebuild_city_stairs.py`, `tools/rebuild_city_approaches.py` and the stages
+  that read them.
+- **Found:** 22/12/2026, independent review of task `city-streets-chain-agnostic`; left over by
+  task `city-street-floor-decisions`.
+- **Fix:** Pin the two reference digests, or record each tool's SHA-256 as the network stage does.
 - **Owner:** Agent 4.
+
+## RC-11 routes: the rebuild reads one garden bed list, not the R4c zone list
+
+- **What:** The street survey takes several garden lists and both forms (`tools/city_gardens.py`).
+  `tools/rebuild_city_routes.py` takes one `--garden-cells` file through `load_gardens`, which
+  refuses the zone list of `release-2c4e6706-r4c/evidence/garden-cells.json` with a bare
+  `KeyError: 'grid'`. With a release from R4c on, its 6,594 bed cells are only floorless to the
+  routes rebuild, so it can list them as missing floor.
+- **Where:** `tools/rebuild_city_routes.py` `main`, `floored_cells`, `geometry_fixes`;
+  `tools/city_gardens.py` `garden_mask`.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Let the routes tool take `garden_mask` of every list for its excluded cells, keeping the
+  bed list for `retire` and `via`; or have 3d_assets issue one bed list of all garden cells.
+- **Owner:** Agent 2.
+
+## RC-11 street survey: the lift passage needs a second floor layer before anyone can walk it
+
+- **What:** `concourse-and-lower-passage/Lift | Paving` has 280 cells in two slabs: 58 at -25 cm
+  (S 292 to S 301, running into the hill) and 222 at -69.8 m (S 308 to S 341). `heights.bin` holds one height per cell, so
+  the survey takes the paving only where no `island/` face lies above it: 17 cells at the mouth,
+  9 of them floor. Under the hill and under upper streets the passage has no floor, so no street
+  or route goes into it.
+- **Where:** `tools/rebuild_city_streets.py` `covered_passage`; the `heights.bin` format and
+  every tool that reads it.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Give the floor a second layer (or a separate passage grid) with its own links to the
+  mouth, then drop the rule that keeps the paving out under the island. Route 42 ("Concourse and
+  lower passage") runs into the hill from S 296, where there is no floor: it must not start before.
+- **Also:** 7 links between the mouth and the lift deck are refused, because the two pavings meet
+  with a hairline of up to 0.02 mm. No cell is cut off. When the model is next edited there, let the
+  slab overlap the deck by a millimetre. Do not loosen the tool.
+- **Owner:** DF-orc-1, with 3d_assets for the floor.
+
+## City street tools: a hand-edited network still passes
+
+- **What:** A network edited by hand passes the layers tool when its tool digest is kept and its sums
+  are redone; a continuity edited the same way passes the routes tool (for example an emptied covered
+  list). Only stale bindings, candidate coverage and added cells are derived again.
+- **Found:** 22/12/2026, review of `b69792b`; left open by task `city-protected-windows-r6`.
+- **Fix:** Derive the network's links again in the layers tool (a second survey, about 3 minutes), or
+  state that the output folders are trusted.
+- **Owner:** Agent 4; the routes tool with Agent 2.
+
+## City street tools: open points of the protected windows review
+
+- **What:** Review of `89cd053`, 22/12/2026, passed with these left:
+  1. A city that repaints paving and also drops those cells from its own `heights.bin` passes every
+     tool. r6 does not: its floor is the reviewed `2f2b9d76`. Until fixed, compare that digest by hand.
+  2. `tool_digest` covers `check_city_full_release.py` and `check_city_buildings.py`, so every new
+     release pin makes finished networks and continuities "old" although the survey is the same.
+  3. The routes tool accepts a continuity made by an older `resolve_city_street_layers.py`: the record
+     holds only the network's digest.
+  4. No test fails when only the first protected window is checked, when the calls of
+     `require_survey_record` or of the floor check in the layers tool's `main` are removed, or when
+     `covered_passage` takes the paving's lowest corner.
+  5. A failed write of the `--floor-differences` file hides the refusal and its counts, and the option
+     is ignored without `--city`.
+  6. `resolve_city_street_layers.py:213` repeats `TIER_TOLERANCE` as `.05`; the `near_floor` docstring
+     says "first such cell" and means any.
+- **Found:** 22/12/2026, task `city-protected-windows-r6`; details in the review report of that task.
+- **Fix:** Take the reviewed floor's digest as an input, move the release pins out of the modules the
+  survey imports, record the layers tool's digest, add the tests, raise the refusal in any case.
+- **Owner:** Agent 4.
+
+## Walk timings cannot show a frame cost below about 1 ms
+
+- **What:** In a walk a frame takes about 30 ms, of which Bevy's GPU passes are 1 to 5 ms. The mean
+  frame differs by up to 1 ms between equal runs, so `frame` and CPU numbers cannot prove a small
+  cost. The GPU times of equal runs differ by 0.01 to 0.12 ms. The likely cause is the copy of each
+  picture to the walk's private display; that was not measured.
+- **Where:** `--trace-frames` and every walk that times frames.
+- **Found:** 22/12/2026, task `draw-order-probe`, job `e88394315cac43119f9381d157bd89d3`: the stable
+  draw order costs 0.105 ms GPU in the battle; its frame cost stayed inconclusive.
+- **Suggested fix:** Let the trace also write the time from the start of the main loop to the end of
+  the render work before presenting, for the main and the render thread, and judge costs by that.
+- **Owner:** Agent 4. Low priority.
 
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 
