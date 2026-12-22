@@ -1,5 +1,5 @@
-//! The parts of the city that turn: the wheels of the engine halls and the rings of the sphere on
-//! the Weigh House (`data/home/turning.ron`).
+//! The parts of the city that turn: the wheels of the engine halls, and the rings and the cage of
+//! the sphere on the Weigh House (`data/home/turning.ron`).
 //!
 //! - **What turns.** An own node of a city module's model, known by its name. Its origin lies on
 //!   its axis, so only its rotation changes and nothing is spawned or moved for it.
@@ -311,10 +311,13 @@ mod tests {
             part("north-flywheel").angle(Duration::ZERO),
             part("south-flywheel").angle(Duration::ZERO)
         );
-        for (node, turning) in &shipped.parts {
-            let is_ring = node.starts_with("orbit-");
-            let expected_s = if is_ring { 60.0..=180.0 } else { 1.0..=12.0 };
-            assert!(expected_s.contains(&turning.turn.as_secs_f32()), "{node}");
+        let file: TurningFile = ron::from_str(TURNING_RON).unwrap();
+        for module in &file.modules {
+            let is_sphere = module.name == "armillary";
+            let expected_s = if is_sphere { 60.0..=180.0 } else { 1.0..=12.0 };
+            for part in &module.parts {
+                assert!(expected_s.contains(&part.turn_s), "{}", part.node);
+            }
         }
     }
 
