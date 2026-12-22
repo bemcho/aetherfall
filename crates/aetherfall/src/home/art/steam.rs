@@ -55,10 +55,11 @@ const THIN_TO_DEG: f32 = 80.0;
 
 /// From [`THIN_TO_DEG`] on: the share of the density that absorbs, so that the march still
 /// measures the optical depth of the thick heart before it stops, and how much brighter the
-/// steam is, so that it does not vanish into paving about as bright as itself. By night the
-/// paving is dark and the shader fades the brightening out (`steam_above_light`).
+/// steam is, so that it does not vanish into paving about as bright as itself: in the game's
+/// pictures from 80 degrees at noon it did with 1.15, and was faint with 1.5. By night the paving
+/// is dark and the shader fades the brightening out (`steam_above_light`).
 const ABOVE_DENSITY: f32 = 0.3;
-const ABOVE_LIGHT: f32 = 1.15;
+const ABOVE_LIGHT: f32 = 1.9;
 
 // ---- The vents -------------------------------------------------------------------------------
 

@@ -605,8 +605,9 @@ const STEAM_HEARTH_SHARE: vec3<f32> = vec3<f32>(0.38, 0.33, 0.29);
 const STEAM_HEARTH_TO: f32 = 0.2;
 // The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, and flat
 // past STEAM_SHOWN_MAX. It stands in where no tonemapping pass follows. On the steam's own colours
-// it is within 5 display levels of the tonemapper's table at every hour and tilt, and within 4 by
-// day up to the opening view's angle.
+// it is within 4 display levels of the tonemapper's table by day and within 5 at dawn, dusk and
+// night. The brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX: up to 17 levels off,
+// on steam that covers less than half.
 const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;
