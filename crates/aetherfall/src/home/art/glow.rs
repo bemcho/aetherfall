@@ -42,13 +42,6 @@ pub(crate) fn glow_strength(daylight_pm: u32) -> f32 {
 
 /// How far a light that is out by day is lit, by the daylight of [`TableLight`]: 0 all day, rising
 /// softly from the first of the dusk to 1 before full night, and back to 0 as the dawn ends.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the glowing plants and the city's lanterns come in branches of their own"
-    )
-)]
 pub(in crate::home) fn lamp_share(daylight_pm: u32) -> f32 {
     let darkness = 1.0 - daylight_fraction(daylight_pm);
     let way = (darkness / LAMPS_FULL_AT_DARKNESS).min(1.0);
