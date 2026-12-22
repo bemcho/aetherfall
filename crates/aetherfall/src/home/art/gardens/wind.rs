@@ -5,8 +5,10 @@
 //! normals and the shadow maps, so a swaying plant's depth and shadow sway with it. The wind's time
 //! is the weather's (`WeatherClock`): Pause, Settings and Reduce Motion hold it under the clock's
 //! own rules. It reaches the shader through one buffer every garden material binds (`WindClock`).
-//! Low draws without wind. Contact with walkers is held until live walkers come: the gain is 0 and
-//! the two bodies stand far outside the gardens.
+//! The buffer holds two times (`WindTimes`): this frame's, which places the plants, and the one of
+//! the frame drawn before, which places them as that frame saw them for the motion vectors the
+//! temporal antialiasing reads. Low draws without wind. Contact with walkers is held until live
+//! walkers come: the gain is 0 and the two bodies stand far outside the gardens.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -44,6 +46,11 @@ const CONTACT_GAIN: f32 = 0.0;
 const NO_BODY: Vec3 = Vec3::new(0.0, -100_000.0, 0.0);
 /// The held bodies' heading; any unit vector does.
 const NO_HEADING: Vec2 = Vec2::X;
+/// The longest step of the clock that still counts as one frame's motion, in seconds.
+/// By default `Time<Virtual>` counts at most 250 ms of a frame (its `max_delta`), so even a long
+/// hitch stays well under this. A longer step, like a backward one, is a leap of the clock: it is
+/// not one frame's motion, so the vectors report none.
+const LEAP_S: f32 = 0.5;
 
 /// A species surface with the wind.
 pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
@@ -146,12 +153,80 @@ pub(super) fn garden_material(
     }
 }
 
+/// The two times the sway is drawn with, as the buffer holds them: `WindTimes` of the shader.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WindTimes {
+    /// The seconds of this frame: where the plants stand.
+    pub(super) now: f32,
+    /// The seconds of the frame drawn before: where they stood then.
+    pub(super) before: f32,
+}
+
+impl WindTimes {
+    /// Both times alike: no sway between the two frames.
+    pub(super) fn still(seconds: f32) -> Self {
+        Self {
+            now: seconds,
+            before: seconds,
+        }
+    }
+
+    /// The buffer's words, in the shader struct's field order.
+    pub(super) fn words(self) -> [f32; 2] {
+        [self.now, self.before]
+    }
+}
+
+/// The wind as one frame draws it.
+#[derive(Clone, Copy, Debug)]
+struct WindFrame {
+    seconds: f32,
+    /// Whether the frame shows plants that the wind moves.
+    sways: bool,
+}
+
+/// What the frames drawn so far leave to the next one.
+#[derive(Debug, Default)]
+struct DrawnWind {
+    /// The seconds of the frame drawn last, if it showed swaying plants.
+    swayed_at: Option<f32>,
+    /// The times the buffer was last given.
+    held: Option<WindTimes>,
+}
+
+impl DrawnWind {
+    /// Takes the frame about to be drawn and returns the times to write, if the buffer holds
+    /// others. The frame before is honest only when it showed swaying plants and the clock has
+    /// not leapt since: not on the first frame, nor when the gardens appear, come back from
+    /// battle or into Home, or change their quality, as each follows a frame without them.
+    fn next_frame(&mut self, frame: WindFrame) -> Option<WindTimes> {
+        let before = self
+            .swayed_at
+            .filter(|then| frame.sways && (0.0..=LEAP_S).contains(&(frame.seconds - then)))
+            .unwrap_or(frame.seconds);
+        self.swayed_at = frame.sways.then_some(frame.seconds);
+        let times = WindTimes {
+            now: frame.seconds,
+            before,
+        };
+        (self.held.replace(times) != Some(times)).then_some(times)
+    }
+
+    /// A frame drawn while the buffer was not on the GPU: no material that binds it could draw,
+    /// so the next frame has none before it.
+    fn miss_a_frame(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// The wind's time and the small buffer every garden material binds it from. A clock tick writes
 /// that buffer in the render world and changes no material asset, which would mark every plant
 /// as changed.
 #[derive(Resource)]
 pub(super) struct WindClock {
     pub(super) seconds: f32,
+    /// Whether the frame about to be drawn shows plants that the wind moves.
+    pub(super) sways: bool,
     pub(super) buffer: Handle<ShaderBuffer>,
 }
 
@@ -161,16 +236,20 @@ impl FromWorld for WindClock {
         let buffer = world
             .resource_mut::<Assets<ShaderBuffer>>()
             .add(ShaderBuffer::new(
-                vec![seconds],
+                WindTimes::still(seconds).words().to_vec(),
                 RenderAssetUsages::default(),
             ));
-        Self { seconds, buffer }
+        Self {
+            seconds,
+            sways: false,
+            buffer,
+        }
     }
 }
 
-/// The seconds the GPU buffer has yet to be given.
+/// The frame the render world draws next, as the main world left the clock.
 #[derive(Resource, Default)]
-struct UnwrittenSeconds(Option<(AssetId<ShaderBuffer>, f32)>);
+struct ExtractedWind(Option<(AssetId<ShaderBuffer>, WindFrame)>);
 
 /// The shared clock and, with a renderer, the systems that write it to the GPU.
 pub(super) fn add_wind_clock(app: &mut App) {
@@ -180,34 +259,43 @@ pub(super) fn add_wind_clock(app: &mut App) {
     app.init_resource::<WindClock>();
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app
-            .init_resource::<UnwrittenSeconds>()
-            .add_systems(ExtractSchedule, extract_the_seconds)
+            .init_resource::<ExtractedWind>()
+            .add_systems(ExtractSchedule, extract_the_wind)
             .add_systems(
                 Render,
-                write_the_seconds.in_set(RenderSystems::PrepareResources),
+                write_the_times.in_set(RenderSystems::PrepareResources),
             );
     }
 }
 
-fn extract_the_seconds(clock: Extract<Res<WindClock>>, mut unwritten: ResMut<UnwrittenSeconds>) {
-    if clock.is_changed() {
-        unwritten.0 = Some((clock.buffer.id(), clock.seconds));
-    }
+/// Runs for every rendered frame, ticked or not: the frame after the last tick must be told.
+fn extract_the_wind(clock: Extract<Res<WindClock>>, mut wind: ResMut<ExtractedWind>) {
+    let frame = WindFrame {
+        seconds: clock.seconds,
+        sways: clock.sways,
+    };
+    wind.0 = Some((clock.buffer.id(), frame));
 }
 
-/// Writes the seconds into the uploaded buffer in place, so the materials' bind groups stay valid;
-/// until the buffer is uploaded they wait.
-fn write_the_seconds(
-    mut unwritten: ResMut<UnwrittenSeconds>,
+/// Writes the frame's two times into the uploaded buffer in place, so the materials' bind groups
+/// stay valid. One extraction comes before each render, also with pipelined rendering, so the
+/// frame this system saw last is the frame drawn before this one.
+fn write_the_times(
+    wind: Res<ExtractedWind>,
+    mut drawn: Local<DrawnWind>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     queue: Res<RenderQueue>,
 ) {
-    let Some((id, seconds)) = unwritten.0 else {
+    let Some((id, frame)) = wind.0 else {
         return;
     };
-    if let Some(gpu) = buffers.get(id) {
-        queue.write_buffer(&gpu.buffer, 0, &seconds.to_le_bytes());
-        unwritten.0 = None;
+    let Some(gpu) = buffers.get(id) else {
+        drawn.miss_a_frame();
+        return;
+    };
+    if let Some(times) = drawn.next_frame(frame) {
+        let words = times.words().map(f32::to_le_bytes);
+        queue.write_buffer(&gpu.buffer, 0, words.as_flattened());
     }
 }
 
@@ -291,6 +379,149 @@ mod tests {
             dither_the_depth_prepass(&mut descriptor, key);
             assert_eq!(descriptor, pipeline(defs), "{name}");
         }
+    }
+
+    /// One frame's worth of the clock, in seconds.
+    const TICK: f32 = 0.016;
+
+    fn swaying(seconds: f32) -> WindFrame {
+        WindFrame {
+            seconds,
+            sways: true,
+        }
+    }
+
+    fn times(now: f32, before: f32) -> WindTimes {
+        WindTimes { now, before }
+    }
+
+    /// Frames of a running clock: the last one stands at `10.0 + TICK`.
+    fn running_wind() -> DrawnWind {
+        let mut drawn = DrawnWind::default();
+        drawn.next_frame(swaying(10.0));
+        drawn.next_frame(swaying(10.0 + TICK));
+        drawn
+    }
+
+    #[test]
+    fn a_running_clock_gives_each_frame_the_time_of_the_one_before() {
+        let mut drawn = running_wind();
+        let (second, third) = (10.0 + TICK, 10.0 + 2.0 * TICK);
+
+        assert_eq!(drawn.next_frame(swaying(third)), Some(times(third, second)));
+    }
+
+    #[test]
+    fn the_first_frame_has_no_sway_behind_it() {
+        let mut drawn = DrawnWind::default();
+
+        assert_eq!(
+            drawn.next_frame(swaying(10.0)),
+            Some(WindTimes::still(10.0))
+        );
+    }
+
+    #[test]
+    fn a_stopped_clock_writes_both_times_alike_once_and_then_nothing() {
+        let mut drawn = running_wind();
+        let last = 10.0 + TICK;
+
+        assert_eq!(
+            drawn.next_frame(swaying(last)),
+            Some(WindTimes::still(last))
+        );
+        for _ in 0..3 {
+            assert_eq!(drawn.next_frame(swaying(last)), None);
+        }
+    }
+
+    #[test]
+    fn a_clock_that_starts_again_sways_from_where_it_stood() {
+        let mut drawn = running_wind();
+        let (stood, next) = (10.0 + TICK, 10.0 + 2.0 * TICK);
+        drawn.next_frame(swaying(stood));
+
+        assert_eq!(drawn.next_frame(swaying(next)), Some(times(next, stood)));
+    }
+
+    #[test]
+    fn a_step_is_a_frames_motion_up_to_the_leap_and_no_further() {
+        for (now, before) in [
+            (10.0 + LEAP_S, 10.0),
+            (10.0 + 2.0 * LEAP_S, 10.0 + 2.0 * LEAP_S),
+        ] {
+            let mut drawn = DrawnWind::default();
+            drawn.next_frame(swaying(10.0));
+
+            assert_eq!(drawn.next_frame(swaying(now)), Some(times(now, before)));
+        }
+    }
+
+    #[test]
+    fn a_clock_that_goes_backwards_reports_no_sway() {
+        let mut drawn = running_wind();
+
+        assert_eq!(drawn.next_frame(swaying(9.9)), Some(WindTimes::still(9.9)));
+    }
+
+    #[test]
+    fn a_buffer_uploaded_late_starts_with_both_times_alike() {
+        let mut drawn = DrawnWind::default();
+        drawn.miss_a_frame();
+        drawn.miss_a_frame();
+
+        assert_eq!(
+            drawn.next_frame(swaying(10.0)),
+            Some(WindTimes::still(10.0))
+        );
+    }
+
+    #[test]
+    fn a_lost_buffer_is_written_again_without_a_frame_before() {
+        let mut drawn = running_wind();
+        drawn.miss_a_frame();
+
+        assert_eq!(
+            drawn.next_frame(swaying(10.0 + 2.0 * TICK)),
+            Some(WindTimes::still(10.0 + 2.0 * TICK))
+        );
+    }
+
+    /// The gardens appearing, a return from battle or into Home and a changed quality all follow
+    /// a frame without swaying plants.
+    #[test]
+    fn plants_that_were_not_swaying_in_the_frame_before_do_not_jump() {
+        let mut drawn = running_wind();
+        let (gone, back, on) = (10.0 + 2.0 * TICK, 10.0 + 3.0 * TICK, 10.0 + 4.0 * TICK);
+        let without_plants = WindFrame {
+            seconds: gone,
+            sways: false,
+        };
+
+        assert_eq!(
+            drawn.next_frame(without_plants),
+            Some(WindTimes::still(gone))
+        );
+        assert_eq!(
+            drawn.next_frame(swaying(back)),
+            Some(WindTimes::still(back))
+        );
+        assert_eq!(drawn.next_frame(swaying(on)), Some(times(on, back)));
+    }
+
+    #[test]
+    fn the_clocks_buffer_is_made_with_two_equal_times() {
+        let mut world = World::new();
+        world.init_resource::<Assets<ShaderBuffer>>();
+
+        let clock = WindClock::from_world(&mut world);
+
+        let buffer = world
+            .resource::<Assets<ShaderBuffer>>()
+            .get(&clock.buffer)
+            .expect("the clock's buffer");
+        let words = WindTimes::still(clock.seconds).words();
+        assert_eq!(buffer.buffer_size(), size_of_val(&words) as u64);
     }
 
     #[test]
