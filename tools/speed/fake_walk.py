@@ -70,6 +70,7 @@ class Game:
         window = os.environ.get("FAKE_WINDOW", size)
         lines = ["gt_playtest: Agent playtest quit shortcut: F12",
                  f"gt_settings: Display settings: file=settings.txt mode=windowed size={size} window={window}",
+                 "aetherfall::home: Home view: live Home at tick 1 hash 0000000000000000",
                  f"aetherfall::home::art::look: Home golden light: {'On' if self.golden else 'Off'}"]
         lines.append(f"aetherfall::home::art::stone::setting: City stone: stored choice {self.stone}")
         if self.golden:
