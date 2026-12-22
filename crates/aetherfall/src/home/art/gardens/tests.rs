@@ -7,7 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use af_home::ids::BenchId;
+use af_home::{
+    data::HomeData,
+    ids::BenchId,
+    sim::{HomeSetup, HomeSim},
+};
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
@@ -28,8 +32,11 @@ use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 use super::{
     layout::{self, Refusal, fixtures},
     planting::GardenDecoration,
-    swap::GardenBytes,
-    swap_tests::{REPLACED, SUPERSEDED, garden_root_shown, run_post_update_on_its_own_thread},
+    swap::{CloseLoad, GardenBytes},
+    swap_tests::{
+        REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
+        run_until,
+    },
     tiers::{SizeClass, projected_size, tier_ranges},
     *,
 };
@@ -38,7 +45,7 @@ use crate::{
         HomeScene,
         art::city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
         districts::DistrictBlocks,
-        driver::HomeLook,
+        driver::{ChosenMonth, HomeGame, HomeLook},
         hud_alerts::HomeAlerts,
         input::test_view,
         layout::Place,
@@ -163,9 +170,10 @@ fn gardens_app_with(
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .insert_resource(GardenFolder(Ok(folder)));
-        run_post_update_on_its_own_thread(app);
+        run_the_logging_schedules_on_this_thread(app);
         prepare(app);
     });
+    give_the_close_files_all_the_time(&mut app);
     app.update();
     stand_the_city(&mut app);
     app.update();
@@ -178,19 +186,32 @@ fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
         scratch,
         &[(GARDENS_SETTING, "high"), ("gfx_home_look", "off")],
     );
-    live_home_app(scratch, |app| {
+    let mut app = live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_resource::<HoverMap>()
             .insert_resource(GardenFolder(Ok(folder)));
-        run_post_update_on_its_own_thread(app);
-    })
+        run_the_logging_schedules_on_this_thread(app);
+    });
+    give_the_close_files_all_the_time(&mut app);
+    app
+}
+
+/// A close file is checked on another thread in real time, while the test's frames pass in none:
+/// no limit may run out meanwhile.
+fn give_the_close_files_all_the_time(app: &mut App) {
+    app.insert_resource(CloseWaitLimit(f32::INFINITY));
 }
 
 /// Live Home with the gardens on High, fitted into a made-up city.
 fn live_gardens_app(scratch: &Scratch) -> App {
-    let mut app = live_app_reading(scratch, fixture_release(scratch));
+    live_gardens_app_on(scratch, fixture_release(scratch))
+}
+
+/// `live_gardens_app` on the release in `folder`.
+fn live_gardens_app_on(scratch: &Scratch, folder: PathBuf) -> App {
+    let mut app = live_app_reading(scratch, folder);
     stand_the_city(&mut app);
     app.update();
     settle_the_check(&mut app);
@@ -230,8 +251,20 @@ fn settle_the_check(app: &mut App) {
 
 /// Hands every requested file over and warms the pipelines of what they draw.
 fn dress_the_gardens(app: &mut App) {
+    settle_the_close_checks(app);
     hand_over_the_files(app);
     warm_the_pipelines(app);
+}
+
+/// Runs frames until every close file being checked has answered, handing the files over as they
+/// are asked for, before a failed load can report.
+fn settle_the_close_checks(app: &mut App) {
+    let deadline = Instant::now() + CHECK_DEADLINE;
+    while !app.world().resource::<CloseLoad>().checks.is_empty() {
+        assert!(Instant::now() < deadline, "a close check never answered");
+        app.update();
+        hand_over_the_files(app);
+    }
 }
 
 /// Hands every requested file over, as the glTF loader would: each species its mesh and
@@ -1503,29 +1536,43 @@ fn on_the_bar(app: &App, line: &str) -> Vec<usize> {
         .collect()
 }
 
-#[test]
-fn ultra_names_once_the_close_file_it_cannot_use_until_ultra_is_left() {
-    let scratch = Scratch::new("gardens-close-notice");
+/// The alerts bar's line about `files` that Ultra lacks.
+fn close_line_naming(app: &App, files: &str) -> String {
+    app.world()
+        .resource::<HomeText>()
+        .line("gardens.close_unavailable")
+        .replace("{file}", files)
+}
+
+fn run_until_on_the_bar(app: &mut App, line: &str) {
+    run_until(app, "the alert", |app| !on_the_bar(app, line).is_empty());
+    app.update();
+}
+
+/// Live Home at High on the close fixture without its close file.
+fn live_app_without_the_close_file(scratch: &Scratch) -> App {
     let folder = scratch.0.join(GARDENS_FOLDER);
     fixtures::write_close_release(&folder);
     let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
-    std::fs::remove_file(folder.join(&file)).expect("the close file goes");
-    let mut app = live_app_reading(&scratch, folder);
+    std::fs::remove_file(folder.join(file)).expect("the close file goes");
+    let mut app = live_app_reading(scratch, folder);
     settle_the_check(&mut app);
     app.update();
-    let line = app
-        .world()
-        .resource::<HomeText>()
-        .line("gardens.close_unavailable")
-        .replace("{file}", &file);
+    app
+}
+
+#[test]
+fn ultra_names_once_the_close_file_it_cannot_use_until_ultra_is_left() {
+    let scratch = Scratch::new("gardens-close-notice");
+    let mut app = live_app_without_the_close_file(&scratch);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    let line = close_line_naming(&app, &file);
     assert_eq!(on_the_bar(&app, &line).len(), 0, "High is told nothing");
     assert_eq!(refusal_of(&app), None);
 
     for visit in ["first", "again"] {
         set_gardens(&mut app, "ultra");
-        for _ in 0..3 {
-            app.update();
-        }
+        run_until_on_the_bar(&mut app, &line);
         assert_eq!(on_the_bar(&app, &line).len(), 1, "{visit}: Ultra");
 
         set_gardens(&mut app, "high");
@@ -1534,12 +1581,133 @@ fn ultra_names_once_the_close_file_it_cannot_use_until_ultra_is_left() {
     }
 
     set_gardens(&mut app, "ultra");
-    app.update();
+    run_until_on_the_bar(&mut app, &line);
     let clicked = on_the_bar(&app, &line)[0];
     app.world_mut().resource_mut::<HomeAlerts>().0.take(clicked);
     app.update();
     app.update();
     assert_eq!(on_the_bar(&app, &line).len(), 0, "clicked away");
+}
+
+fn go_to_battle_and_back(app: &mut App, _scratch: &Scratch) {
+    tap(app, KeyCode::F9);
+    tap(app, KeyCode::F9);
+    app.update();
+}
+
+fn enter_home(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Home);
+    app.update();
+    app.update();
+}
+
+/// Chooses a Month to load, as Pause's Load game does.
+fn load_a_month(app: &mut App, scratch: &Scratch) {
+    let setup = HomeSetup {
+        age_seed: 0,
+        fast_from_start: false,
+    };
+    let data = HomeData::builtin().expect("the built-in data");
+    let sim = HomeSim::new(data, &setup, None).expect("a Month");
+    let path = scratch.0.join("loaded-save.ron");
+    app.world_mut().insert_resource(ChosenMonth { sim, path });
+    enter_home(app);
+}
+
+/// Home entered from the menu without a Month starts a new one.
+fn start_a_new_month(app: &mut App, _scratch: &Scratch) {
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Menu);
+    app.update();
+    app.world_mut().remove_resource::<HomeGame>();
+    enter_home(app);
+}
+
+#[test]
+fn ultras_line_outlives_a_battle_a_loaded_month_and_a_new_one_without_doubling() {
+    type Leave = fn(&mut App, &Scratch);
+    let scratch = Scratch::new("gardens-close-notice-visits");
+    let mut app = live_app_without_the_close_file(&scratch);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    let line = close_line_naming(&app, &file);
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+    let ways: [(&str, Leave); 3] = [
+        ("a battle", go_to_battle_and_back),
+        ("a loaded Month", load_a_month),
+        ("a new Month", start_a_new_month),
+    ];
+
+    for (way, leave) in ways {
+        leave(&mut app, &scratch);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home,
+            "{way}"
+        );
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{way}");
+    }
+
+    tap(&mut app, KeyCode::F9);
+    set_gardens(&mut app, "high");
+    tap(&mut app, KeyCode::F9);
+    app.update();
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "Ultra left in battle");
+}
+
+#[test]
+fn several_bad_close_files_share_one_line() {
+    let scratch = Scratch::new("gardens-close-notice-several");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_two_close_release(&folder);
+    let species = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    let files = species.map(|species| layout::species_file(Tier::Close, species));
+    for file in &files {
+        std::fs::remove_file(folder.join(file)).expect("the close file goes");
+    }
+    let mut app = live_app_reading(&scratch, folder);
+    settle_the_check(&mut app);
+    let both = app
+        .world()
+        .resource::<HomeText>()
+        .line("gardens.close_more_files")
+        .replace("{file}", &files[0])
+        .replace("{more}", "1");
+    let line = close_line_naming(&app, &both);
+
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+    app.update();
+
+    let alerts = app.world().resource::<HomeAlerts>().0.list();
+    let about_close = alerts
+        .iter()
+        .filter(|alert| alert.text.contains("species/close/"))
+        .count();
+    assert_eq!(about_close, 1, "{alerts:?}");
+}
+
+#[test]
+fn a_close_mesh_lost_while_fitting_is_named_too() {
+    let scratch = Scratch::new("gardens-close-notice-fitting");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let mut app = live_gardens_app_on(&scratch, folder);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    let line = close_line_naming(&app, &file);
+
+    // The file matches its line, and no test hands its mesh over: the load fails.
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+
+    let ReleaseCheck::Ready(release) = &app.world().resource::<GardenState>().release else {
+        panic!("the gardens are refused");
+    };
+    let why = &release.lost_close()[fixtures::CLOSE_SPECIES];
+    assert!(why.to_string().contains("does not load"), "{why}");
 }
 
 #[test]

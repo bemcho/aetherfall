@@ -37,8 +37,6 @@ const CELL_M: f32 = 64.0;
 #[derive(Component, Debug)]
 pub(super) struct GardenRoot {
     pub(super) choice: GardenChoice,
-    /// How long their close meshes alone have kept them from being fitted.
-    pub(super) close_waited_s: f32,
 }
 
 /// The plants of one cell, under an entity at the cell's middle, and how far from that middle its
@@ -114,6 +112,11 @@ impl GardenSpecies {
         self.0.retain(|(tier, _), _| *tier != Tier::Close);
     }
 
+    /// The close mesh of `species`, if it has been asked for.
+    pub(super) fn close_of(&self, species: &str) -> Option<&SpeciesMeshes> {
+        self.0.get(&(Tier::Close, species.to_owned()))
+    }
+
     pub(super) fn drop_close_of(&mut self, species: &str) {
         self.0.remove(&(Tier::Close, species.to_owned()));
     }
@@ -124,33 +127,56 @@ impl GardenSpecies {
     }
 }
 
-/// Asks for the species meshes `choice` holds and sets their wind, timed by `clock`, and the
-/// light through their leaves.
-pub(super) fn request_species(
-    release: &GardenRelease,
-    choice: GardenChoice,
-    clock: &Handle<ShaderBuffer>,
-    server: &AssetServer,
-    materials: &mut Assets<GardenMaterial>,
-    species: &mut GardenSpecies,
-) {
-    for &tier in choice.held_tiers() {
-        for (name, bounds) in &release.species {
-            if tier == Tier::Close && !release.has_usable_close(name) {
+/// What asking for species meshes takes: the release, the choice that holds them, and the wind's
+/// clock.
+pub(super) struct MeshRequests<'a> {
+    pub(super) release: &'a GardenRelease,
+    pub(super) choice: GardenChoice,
+    pub(super) clock: &'a Handle<ShaderBuffer>,
+    pub(super) server: &'a AssetServer,
+    pub(super) materials: &'a mut Assets<GardenMaterial>,
+    pub(super) species: &'a mut GardenSpecies,
+}
+
+impl MeshRequests<'_> {
+    /// Asks for the meshes every species has, in the tiers the choice holds. The close meshes are
+    /// asked for one by one, as their files pass (`swap.rs`).
+    pub(super) fn every_species_meshes(&mut self) {
+        let release = self.release;
+        for &tier in self.choice.held_tiers() {
+            if tier == Tier::Close {
                 continue;
             }
-            let Some(bounds) = bounds.of(tier) else {
-                continue;
-            };
-            let wind = WindUniform::new(bounds.height, choice.breeze());
-            let meshes = species.0.entry((tier, name.clone())).or_insert_with(|| {
-                species_meshes(tier, name, wind, clock.clone(), server, materials)
+            for name in release.species.keys() {
+                self.mesh(tier, name);
+            }
+        }
+    }
+
+    /// Asks for the mesh of one species in one tier, if it has that tier, and sets its wind and
+    /// the light through its leaves.
+    pub(super) fn mesh(&mut self, tier: Tier, name: &str) {
+        let Some(bounds) = self
+            .release
+            .species
+            .get(name)
+            .and_then(|bounds| bounds.of(tier))
+        else {
+            return;
+        };
+        let wind = WindUniform::new(bounds.height, self.choice.breeze());
+        let meshes = self
+            .species
+            .0
+            .entry((tier, name.to_owned()))
+            .or_insert_with(|| {
+                let clock = self.clock.clone();
+                species_meshes(tier, name, wind, clock, self.server, self.materials)
             });
-            meshes.leaf_light = choice.leaf_light(release, name);
-            if let Some(mut material) = materials.get_mut(&meshes.material) {
-                material.extension.wind = wind;
-                material.base.diffuse_transmission = meshes.leaf_light;
-            }
+        meshes.leaf_light = self.choice.leaf_light(self.release, name);
+        if let Some(mut material) = self.materials.get_mut(&meshes.material) {
+            material.extension.wind = wind;
+            material.base.diffuse_transmission = meshes.leaf_light;
         }
     }
 }
@@ -333,10 +359,7 @@ pub(super) fn plant(
     let root = commands
         .spawn((
             Name::new("Gardens"),
-            GardenRoot {
-                choice,
-                close_waited_s: 0.0,
-            },
+            GardenRoot { choice },
             ChildOf(city),
             Transform::IDENTITY,
             // Shown once the gardens are fitted into the city (`swap.rs`).

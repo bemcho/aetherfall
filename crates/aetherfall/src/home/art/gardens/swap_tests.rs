@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 use super::{
     layout::{Refusal, fixtures},
     planting::{GardenDecoration, SpeciesMeshes},
-    swap::{Fitted, GardenBytes},
+    swap::{CloseLoad, Fitted, GardenBytes},
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
     warming::PipelineSample,
     *,
@@ -372,7 +372,7 @@ pub(super) fn city_with_gardens_in(
     // Files load on other threads in real time, so the close meshes get all the game time that
     // passes meanwhile; the tests of the limit set it.
     app.insert_resource(CloseWaitLimit(f32::INFINITY));
-    run_post_update_on_its_own_thread(&mut app);
+    run_the_logging_schedules_on_this_thread(&mut app);
     app.world()
         .resource::<GltfExtensionHandlers>()
         .0
@@ -387,8 +387,12 @@ pub(super) fn city_with_gardens_in(
 
 /// All tests share one task pool, and a thread that waits there runs systems of other apps: their
 /// lines would land in the log that `logged_by` takes on that thread. So every app whose gardens
-/// can write a counted line runs `PostUpdate`, where they log, on its own thread.
-pub(super) fn run_post_update_on_its_own_thread(app: &mut App) {
+/// can write a counted line runs `Update` and `PostUpdate`, where they log, on the thread that
+/// runs the app.
+pub(super) fn run_the_logging_schedules_on_this_thread(app: &mut App) {
+    app.edit_schedule(Update, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
     app.edit_schedule(PostUpdate, |schedule| {
         schedule.set_executor(SingleThreadedExecutor::new());
     });
@@ -1216,21 +1220,36 @@ fn frames_under_the_close_limit() -> usize {
 }
 
 /// Chooses Ultra under the game's own limit, with a close file of `OTHER_SPECIES` that never
-/// arrives, and checks that the gardens wait for it up to the limit.
+/// arrives, and checks that the gardens wait for it up to the limit while the city stands whole.
+/// Leaves no limit behind.
 fn wait_out_the_close_file(app: &mut App) {
     app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
     set_frame_time(app, Duration::ZERO);
     choose(app, GardenChoice::Ultra);
     app.update();
     run_until(app, "the close mesh that does arrive", |app| {
-        is_loaded(app, close_species(app))
+        app.world()
+            .resource::<GardenSpecies>()
+            .close_of(fixtures::CLOSE_SPECIES)
+            .is_some_and(|meshes| is_loaded(app, meshes))
     });
     set_frame_time(app, TEST_FRAME);
     for _ in 0..frames_under_the_close_limit() {
         app.update();
         assert_eq!(count::<Fitted>(app), 0, "still waited for");
+        assert_nothing_has_swapped(app);
     }
     fit(app);
+    app.insert_resource(CloseWaitLimit(f32::INFINITY));
+}
+
+/// Chooses Ultra and runs until its gardens are fitted, waiting out a close file that is never
+/// served.
+fn fit_ultra(app: &mut App, served: Served) {
+    match served {
+        Served::Never => wait_out_the_close_file(app),
+        Served::AsItIs | Served::Absent => fit_anew(app, GardenChoice::Ultra),
+    }
 }
 
 fn assert_the_gardens_are_whole(app: &mut App, when: &str) {
@@ -1263,14 +1282,17 @@ fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
         let log = logged_by(&scratch, || {
             fit(&mut app);
             assert_the_gardens_are_whole(&mut app, name);
-            if case.served == Served::Never {
-                wait_out_the_close_file(&mut app);
-            } else {
-                fit_anew(&mut app, GardenChoice::Ultra);
-            }
+            fit_ultra(&mut app, case.served);
             assert_the_gardens_are_whole(&mut app, name);
             assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA, "{name}");
-            for choice in [GardenChoice::High, GardenChoice::Low, GardenChoice::Ultra] {
+            for choice in [GardenChoice::High, GardenChoice::Low] {
+                fit_anew(&mut app, choice);
+                assert_the_gardens_are_whole(&mut app, name);
+            }
+            // A late file has its second and last try here.
+            fit_ultra(&mut app, case.served);
+            assert_the_gardens_are_whole(&mut app, name);
+            for choice in [GardenChoice::High, GardenChoice::Ultra] {
                 fit_anew(&mut app, choice);
                 assert_the_gardens_are_whole(&mut app, name);
             }
@@ -1280,7 +1302,8 @@ fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
             "Home: garden close mesh unavailable file={file} reason={}",
             case.reason
         );
-        assert_eq!(log.matches(&line).count(), 1, "{name}: {log}");
+        let tries = if case.served == Served::Never { 2 } else { 1 };
+        assert_eq!(log.matches(&line).count(), tries, "{name}: {log}");
         assert_eq!(
             close_meshes_asked_for(&app),
             [fixtures::CLOSE_SPECIES],
@@ -1304,6 +1327,86 @@ fn a_bad_close_file_leaves_ultra_chosen_at_start_whole() {
     assert_eq!(close_meshes_asked_for(&app), [fixtures::CLOSE_SPECIES]);
 }
 
+#[test]
+fn a_late_close_file_is_used_when_ultra_is_chosen_again() {
+    let scratch = Scratch::new("gardens-close-second-try");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+    assert_eq!(close_meshes_asked_for(&app), [fixtures::CLOSE_SPECIES]);
+    source.let_go(&file);
+
+    fit_anew(&mut app, GardenChoice::High);
+    fit_anew(&mut app, GardenChoice::Ultra);
+
+    assert_eq!(
+        close_meshes_asked_for(&app),
+        [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES]
+    );
+}
+
+/// Puts a FIFO where `file` stands: opening it to read waits for a writer that never comes.
+fn make_the_read_never_return(folder: &Path, file: &str) {
+    let path = folder.join(file);
+    std::fs::remove_file(&path).expect("the file goes");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo: {made}");
+}
+
+#[test]
+fn a_close_file_whose_read_never_returns_costs_high_and_low_nothing() {
+    let scratch = Scratch::new("gardens-close-hung-read");
+    let folder = release_with_two_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let file = other_close_file();
+    make_the_read_never_return(&folder, &file);
+
+    let log = logged_by(&scratch, || {
+        fit(&mut app);
+        for choice in [GardenChoice::Low, GardenChoice::High] {
+            fit_anew(&mut app, choice);
+            assert_the_gardens_are_whole(&mut app, "a hung close file");
+        }
+        assert!(app.world().resource::<CloseLoad>().checks.is_empty());
+        wait_out_the_close_file(&mut app);
+    });
+
+    assert_the_gardens_are_whole(&mut app, "given up");
+    assert_eq!(close_meshes_asked_for(&app), [fixtures::CLOSE_SPECIES]);
+    let line = format!("Home: garden close mesh unavailable file={file} reason=invalid");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+}
+
+#[test]
+fn a_lost_file_is_refused_while_a_close_file_is_still_waited_for() {
+    let scratch = Scratch::new("gardens-close-and-lost-map");
+    let folder = release_with_close_models(&scratch);
+    let close = close_file();
+    let source = Source {
+        absent: &[INFILL_MAP],
+        held: &[&close],
+    };
+    // No limit on the close file: only a refusal that does not wait for it ever comes.
+    let (mut app, _source) = city_with_gardens(&folder, source);
+    choose(&mut app, GardenChoice::Ultra);
+
+    assert_eq!(refusal(&mut app), Refusal::Invalid);
+
+    assert_eq!(
+        refused_error(&app),
+        GardenError::DoesNotLoad {
+            first: format!("{GARDENS_SOURCE}://{INFILL_MAP}"),
+            count: 1,
+        }
+    );
+}
+
 /// The close species' handles, while the gardens hold them.
 fn close_species(app: &App) -> &SpeciesMeshes {
     let key = (Tier::Close, fixtures::CLOSE_SPECIES.to_owned());
@@ -1322,6 +1425,9 @@ fn a_close_file_that_arrives_after_ultra_is_left_changes_nothing() {
     let (mut app, reader) = city_with_gardens(&folder, source);
     fit(&mut app);
     choose(&mut app, GardenChoice::Ultra);
+    run_until(&mut app, "the close mesh asked for", |app| {
+        !close_meshes_asked_for(app).is_empty()
+    });
     assert_stays_unswapped(&mut app);
     // Kept so that the load still ends once the gardens have let go.
     let late = close_species(&app).mesh.clone();

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use bevy::{
     asset::io::{AssetSourceBuilder, AssetSourceId},
-    ecs::schedule::SingleThreadedExecutor,
     shader::{Shader, ShaderLoader},
 };
 use gt_gpu::WarmUpRules;
@@ -146,10 +145,6 @@ fn run_into_the_hold(app: &mut App) {
 
 /// How often the city says that it gave up its hold while `run` plays.
 fn give_ups_logged_by(scratch: &Scratch, app: &mut App, run: impl FnOnce(&mut App)) -> usize {
-    // The line must come on this thread, where `logged_by` listens.
-    app.edit_schedule(Update, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
     let log = logged_by(scratch, || run(app));
     log.matches(city::HOLD_GIVEN_UP_LINE).count()
 }
@@ -241,7 +236,7 @@ fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
 }
 
 #[test]
-fn a_close_file_that_never_arrives_leaves_the_gardens_in_the_first_picture() {
+fn a_late_close_file_is_given_up_before_the_citys_hold_when_all_else_is_quick() {
     let scratch = Scratch::new("gardens-first-close-late");
     let folder = release_with_close_models(&scratch);
     let close = close_file();

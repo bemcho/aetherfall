@@ -6,10 +6,16 @@
 //! draw has arrived, every flowering cover is there and the plants' render pipelines are made
 //! (`Fitted`; `warming.rs`). Until then, and whenever the gardens go, the city stands as it was.
 //!
-//! A close mesh is the one file that is given up instead: when it fails, or has not arrived long
-//! enough after every other file, its species loses it and the gardens are fitted without it.
+//! A close mesh is the one file that is given up instead. While Ultra is chosen each is read against
+//! its line and then loaded; when either fails, or both have not ended long enough after every
+//! other file, its species loses it and the gardens are fitted without it.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    task::Poll,
+    thread::{self, JoinHandle},
+};
 
 use bevy::{
     asset::{AssetPath, UntypedAssetId, VisitAssetDependencies},
@@ -23,13 +29,14 @@ use bevy::{
 };
 
 use super::{
-    CloseWaitLimit, GardenChoice, GardenRow, GardenState, ReleaseCheck,
-    layout::{GardenError, GardenRelease, Tier, species_file},
-    planting::{GardenRoot, GardenSpecies, SpeciesMeshes},
+    CloseWaitLimit, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
+    give_up_close,
+    layout::{GardenError, GardenRelease, Tier, check_close_file, species_file},
+    planting::{GardenRoot, GardenSpecies, MeshRequests, SpeciesMeshes},
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
     warming::SampledSpecies,
-    wind::GardenShader,
+    wind::{GardenMaterial, GardenShader, WindClock},
 };
 use crate::home::art::{
     city::{
@@ -325,19 +332,28 @@ impl Arrivals {
         }
     }
 
-    /// Notes the close mesh of each species `choice` holds one of. One that is here counts with
-    /// the other files; the failed and the awaited are returned.
+    /// Notes the usable close mesh of each species, where `choice` holds them. One that is here
+    /// counts with the other files; the failed and the awaited are returned. One that is not asked
+    /// for yet, its file still being read, is awaited.
     fn note_close(
         &mut self,
         files: &DrawnFiles,
+        release: &GardenRelease,
         species: &GardenSpecies,
         choice: GardenChoice,
     ) -> CloseMeshes {
         let mut close = CloseMeshes::default();
-        for ((tier, name), meshes) in species.held_at(choice) {
-            if *tier != Tier::Close {
+        if !choice.held_tiers().contains(&Tier::Close) {
+            return close;
+        }
+        for name in release.species.keys() {
+            if !release.has_usable_close(name) {
                 continue;
             }
+            let Some(meshes) = species.close_of(name) else {
+                close.awaited.push(name.clone());
+                continue;
+            };
             let mut one = Self::default();
             one.note_species(files, meshes);
             if let Some(why) = one.loss() {
@@ -444,6 +460,115 @@ impl CloseMeshes {
     }
 }
 
+/// A close file being read against its line.
+type CloseCheck = JoinHandle<Result<(), GardenError>>;
+
+/// The close files of the Ultra chosen now; leaving Ultra starts it over.
+#[derive(Resource, Default)]
+pub(super) struct CloseLoad {
+    /// The files being read against their lines, by species.
+    pub(super) checks: BTreeMap<String, CloseCheck>,
+    /// How long the close meshes alone have kept the gardens from being fitted.
+    waited_s: f32,
+}
+
+impl CloseLoad {
+    /// What reading the close file of `species` against `sha256` has found; starts the read where
+    /// none runs.
+    fn checked(
+        &mut self,
+        folder: &Path,
+        species: &str,
+        sha256: &str,
+    ) -> Poll<Result<(), GardenError>> {
+        let Some(running) = self.checks.remove(species) else {
+            return match start_check(folder, species, sha256) {
+                Ok(check) => {
+                    self.checks.insert(species.to_owned(), check);
+                    Poll::Pending
+                }
+                Err(why) => Poll::Ready(Err(why)),
+            };
+        };
+        if !running.is_finished() {
+            self.checks.insert(species.to_owned(), running);
+            return Poll::Pending;
+        }
+        Poll::Ready(
+            running
+                .join()
+                .unwrap_or_else(|_| Err(unchecked(species, "its check stopped"))),
+        )
+    }
+}
+
+/// Reads a close file on a thread of its own: a read that never returns then holds no thread of a
+/// pool that other work waits for. A dropped handle leaves the read to end by itself.
+fn start_check(folder: &Path, species: &str, sha256: &str) -> Result<CloseCheck, GardenError> {
+    let (folder, name, sha256) = (folder.to_owned(), species.to_owned(), sha256.to_owned());
+    thread::Builder::new()
+        .name("garden-close-check".to_owned())
+        .spawn(move || check_close_file(&folder, &name, &sha256))
+        .map_err(|error| unchecked(species, &error.to_string()))
+}
+
+fn unchecked(species: &str, reason: &str) -> GardenError {
+    GardenError::Unreadable {
+        file: species_file(Tier::Close, species),
+        reason: reason.to_owned(),
+    }
+}
+
+/// What loading the close files reads and writes.
+#[derive(SystemParam)]
+pub(super) struct CloseFiles<'w> {
+    folder: Res<'w, GardenFolder>,
+    row: Res<'w, GardenRow>,
+    wind: Res<'w, WindClock>,
+    server: Res<'w, AssetServer>,
+    materials: ResMut<'w, Assets<GardenMaterial>>,
+    species: ResMut<'w, GardenSpecies>,
+    load: ResMut<'w, CloseLoad>,
+}
+
+/// Reads each usable close file not asked for yet against its line, and asks for the mesh of each
+/// that matches; one that does not is given up. It runs while Ultra is chosen.
+pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseFiles) {
+    let CloseFiles {
+        folder,
+        row,
+        wind,
+        server,
+        mut materials,
+        mut species,
+        mut load,
+    } = files;
+    let (ReleaseCheck::Ready(release), Ok(folder)) = (&mut state.release, &folder.0) else {
+        return;
+    };
+    let unasked: Vec<(String, String)> = release
+        .species
+        .keys()
+        .filter(|name| release.has_usable_close(name) && species.close_of(name).is_none())
+        .filter_map(|name| Some((name.clone(), release.close_pin(name)?.to_owned())))
+        .collect();
+    for (name, sha256) in unasked {
+        match load.checked(folder, &name, &sha256) {
+            Poll::Pending => {}
+            Poll::Ready(Ok(())) => MeshRequests {
+                release,
+                choice: row.0,
+                clock: &wind.buffer,
+                server: &server,
+                materials: &mut materials,
+                species: &mut species,
+            }
+            .mesh(Tier::Close, &name),
+            Poll::Ready(Err(why)) => give_up_close(release, &name, why),
+        }
+    }
+}
+
 /// A texture's bytes with every mip, from its description: its pixels may have left main memory
 /// with the upload.
 fn texture_bytes(image: &Image) -> u64 {
@@ -491,13 +616,14 @@ fn lost_cover(replacements: &Replacements) -> Option<GardenError> {
 }
 
 /// The planted gardens that are not fitted yet, what the row asks of them, and how long their
-/// close meshes may be waited for.
+/// close meshes may be and have been waited for.
 #[derive(SystemParam)]
 pub(super) struct Unfitted<'w, 's> {
     row: Res<'w, GardenRow>,
-    roots: Query<'w, 's, (Entity, &'static mut GardenRoot), Without<Fitted>>,
+    roots: Query<'w, 's, Entity, (With<GardenRoot>, Without<Fitted>)>,
     time: Res<'w, Time<Real>>,
     close_limit: Res<'w, CloseWaitLimit>,
+    close: ResMut<'w, CloseLoad>,
 }
 
 /// Marks the planted gardens `Fitted` once every file they draw has arrived, every flower is there
@@ -511,8 +637,7 @@ pub(super) fn fit_the_gardens(
     replacements: Replacements,
     mut unfitted: Unfitted,
 ) {
-    let (ReleaseCheck::Ready(release), Ok((root, mut garden))) =
-        (&mut state.release, unfitted.roots.single_mut())
+    let (ReleaseCheck::Ready(release), Ok(root)) = (&mut state.release, unfitted.roots.single())
     else {
         return;
     };
@@ -522,23 +647,27 @@ pub(super) fn fit_the_gardens(
     arrivals.note_shader(&files);
     arrivals.note_every_plants_meshes(&files, &sampled.species, choice);
     arrivals.note_replacements(&files, &replacements);
-    let mut close = arrivals.note_close(&files, &sampled.species, choice);
+    // Before the close meshes: none is worth waiting for when the gardens are refused.
+    if !arrivals.waiting
+        && let Some(error) = arrivals.loss().or_else(|| lost_cover(&replacements))
+    {
+        state.release = refused(error);
+        return;
+    }
+    let mut close = arrivals.note_close(&files, release, &sampled.species, choice);
     if !arrivals.waiting {
         close.count_the_wait(
-            &mut garden.close_waited_s,
+            &mut unfitted.close.waited_s,
             unfitted.time.delta_secs(),
             unfitted.close_limit.0,
         );
     }
     for (species, why) in close.failed {
         sampled.species.drop_close_of(&species);
-        release.lose_close(&species, why);
+        unfitted.close.checks.remove(&species);
+        give_up_close(release, &species, why);
     }
     if arrivals.waiting || !close.awaited.is_empty() {
-        return;
-    }
-    if let Some(error) = arrivals.loss().or_else(|| lost_cover(&replacements)) {
-        state.release = refused(error);
         return;
     }
     if !sampled.species.dressed_for(choice) || !sampled.warmed(&mut commands, choice) {
