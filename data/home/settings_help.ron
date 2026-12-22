@@ -13,7 +13,7 @@
         choices: [
             ("windowed", "In a window you can move."),
             ("borderless", "Covers the whole screen and leaves the screen's own settings alone."),
-            ("fullscreen", "Takes over the screen at the resolution below. Linux desktops that use Wayland ignore this choice."),
+            ("fullscreen", "Takes over the screen at the resolution below. On Linux with Wayland, choose Borderless instead."),
         ],
     ),
     (
@@ -25,7 +25,7 @@
         about: "Whether a new picture waits for the screen to be ready for it.",
         choices: [
             ("on", "No more pictures a second than the screen shows. Only a picture that comes late may tear."),
-            ("off", "The game does not wait for the screen, if the system allows that, so pictures may tear."),
+            ("off", "The game does not wait for the screen where the system allows it, so pictures may tear."),
         ],
     ),
     (
@@ -50,7 +50,7 @@
     // Graphics.
     (
         row: Preset,
-        about: "Sets the sharpest the sun's shadows may be, and nothing else. Home draws them that sharp, but a battle may draw them coarser while the graphics card cannot keep up, and sharper, never past your choice, while it has time to spare. No effect in Home while Sun shadows and Golden light in Home are both off.",
+        about: "Sets how sharp the sun's shadows may be, and nothing else. Home always draws them that sharp; a battle may draw them coarser to run smoothly. No effect in Home while Sun shadows and Golden light in Home are both off.",
         choices: [
             ("Auto", "Allows the sharpest shadows, the same as High."),
             ("Low", "The coarsest shadows, and the least work for the graphics card."),
@@ -82,12 +82,12 @@
         about: "Another light for Home, with shadows of its own, darker nooks between buildings, a soft glow and haze. It follows the time of day. While it is on, Sun shadows has no effect.",
         choices: [
             ("on", "A pale sun at noon, gold at dawn and dusk, blue at night. More work for the graphics card."),
-            ("off", "The light without the golden look. It has its dusk and night too."),
+            ("off", "Home's usual light, with its own dusk and night."),
         ],
     ),
     (
         row: Game("gfx_city_stone"),
-        about: "Weathers the stone of the city in Home, so that it does not look like one tile repeated: blocks differ in tone, with broad patches. With Golden light in Home, hollows also look damp.",
+        about: "Weathers the city's stone in Home, so that it does not look like one repeated tile. With Golden light in Home, hollows also look damp.",
         choices: [
             ("off", "Plain stone, without weathering."),
             ("medium", "Lighter weathering."),
@@ -129,14 +129,14 @@
             ("off", "Only the city's usual trees."),
             ("low", "Simpler plants that stand still and drop out of sight sooner."),
             ("high", "Detailed plants that sway in the wind, unless Reduce motion is on."),
-            ("ultra", "Like High. If the garden files have close-up plants, also finer leaves and flowers up close and light through the leaves, for more graphics memory."),
+            ("ultra", "Like High, with finer plants up close and light through the leaves, if the garden files have them. Needs more graphics memory."),
         ],
     ),
     (
         row: Game("steam"),
         about: "Tall steam rising from the two workshops in Home.",
         choices: [
-            ("off", "No tall steam."),
+            ("off", "No steam."),
             ("low", "Rougher steam, for less work."),
             ("high", "Finer steam."),
         ],
