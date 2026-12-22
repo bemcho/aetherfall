@@ -570,7 +570,11 @@ fn give_up_on_a_broken_shader(
 /// meanwhile wins.
 fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, replaced: bool) {
     let mut mesh = commands.entity(mesh);
-    mesh.remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial, WearsBorderMaterial)>();
+    mesh.remove::<(
+        MeshMaterial3d<StoneMaterial>,
+        PlainMaterial,
+        WearsBorderMaterial,
+    )>();
     if !replaced {
         mesh.insert(MeshMaterial3d(plain.0.clone()));
     }
@@ -700,9 +704,11 @@ fn swap_in_stone(
         let border = borders.of(source, material, name);
         let Some(variation) = look.variation(laying_of(material, name), border) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
-            commands
-                .entity(mesh)
-                .remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial, WearsBorderMaterial)>();
+            commands.entity(mesh).remove::<(
+                MeshMaterial3d<StoneMaterial>,
+                PlainMaterial,
+                WearsBorderMaterial,
+            )>();
             continue;
         };
         let stone = stones.of_source(source, material, variation);
@@ -1544,7 +1550,10 @@ mod tests {
             seen(&mut app, ShaderReport::Clear, 1);
             seen(&mut app, retrying.clone(), short);
         });
-        assert!(stone_of(&app, wall).is_some(), "each retry has its own time");
+        assert!(
+            stone_of(&app, wall).is_some(),
+            "each retry has its own time"
+        );
         assert_eq!(warnings(&log), 0, "{log}");
         let log = logged_by(&scratch, || seen(&mut app, retrying, 2));
 

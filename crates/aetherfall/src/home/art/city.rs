@@ -1339,7 +1339,8 @@ fn stream_city(
             missing,
             first_missing,
             settled,
-            pipelines_waiting: stranded.map_or(waiting, |stranded| stranded.still_compiling(waiting)),
+            pipelines_waiting: stranded
+                .map_or(waiting, |stranded| stranded.still_compiling(waiting)),
             flow,
             held: hold.0 && !covers.is_empty(),
             delta_s: time.delta_secs(),

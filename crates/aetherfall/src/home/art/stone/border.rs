@@ -244,10 +244,10 @@ mod tests {
     };
     use gt_surface::SurfaceDetail;
 
+    use super::super::super::{Flow, UnresolvedPipelines, is_watched};
     use super::super::tests::{
         log_on_this_thread, logged_by, noted, plain_of, stone_app, stone_of, switch, weathered,
     };
-    use super::super::super::{Flow, UnresolvedPipelines, is_watched};
     use super::super::{
         ShaderReport, ShaderWatch, Stone, StoneMaterial, StoneShader, blocks, border_pending,
     };
@@ -487,7 +487,10 @@ mod tests {
         let server = app.world().resource::<AssetServer>();
         let main_pass: Handle<Shader> = server.load(super::super::SHADER_PATH);
         let (_, prepass) = specialized(&coloured(), &["PREPASS_PIPELINE", "NORMAL_PREPASS"]);
-        assert!(!is_watched::<Flow>(&prepass), "the water's watch is its own");
+        assert!(
+            !is_watched::<Flow>(&prepass),
+            "the water's watch is its own"
+        );
 
         let queued = CachedPipelineState::Queued;
         let failed =
@@ -516,7 +519,10 @@ mod tests {
         let unmarked = material_of(&mut app, ISLAND, 0, colour);
         named(&mut app, &unmarked, "Warm paving");
         app.update();
-        assert!(!border_pending(app.world()), "an unmarked one is not waited for");
+        assert!(
+            !border_pending(app.world()),
+            "an unmarked one is not waited for"
+        );
 
         let (paved, _) = paving(&mut app);
         app.update();

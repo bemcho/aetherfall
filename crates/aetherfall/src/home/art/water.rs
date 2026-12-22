@@ -366,9 +366,7 @@ fn watch_shader<S: WatchedShader>(
     let watched = cache
         .pipelines()
         .enumerate()
-        .filter(|(_, pipeline)| {
-            fragment_shader(&pipeline.descriptor).is_some_and(is_watched::<S>)
-        })
+        .filter(|(_, pipeline)| fragment_shader(&pipeline.descriptor).is_some_and(is_watched::<S>))
         .map(|(id, pipeline)| (id, &pipeline.state));
     watch.publish(unresolved.report(watched));
 }
