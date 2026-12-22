@@ -21,7 +21,7 @@
 const EDGE_M_PER_THROW_M: f32 = 0.0093;
 /// The edge is as wide as the sun makes it up to this width, reached 130 m behind the thrower.
 const WIDEST_EDGE_M: f32 = 1.2;
-/// Up to NEAR_THROW_M Bevy's filter draws the shadow. From FAR_THROW_M on an edge is at least as
+/// Up to NEAR_THROW_M a thrower is near. From FAR_THROW_M on an edge is at least as
 /// wide as with a first cascade of 90 m.
 const NEAR_THROW_M: f32 = 3.0;
 const FAR_THROW_M: f32 = 10.0;
@@ -60,7 +60,8 @@ struct SunMap {
     /// How far the surface rises toward the sun for each metre across.
     slope: vec2<f32>,
     cos_to_sun: f32,
-    /// How far over the surface a tap looks, so that the surface's own texels do not shade it.
+    /// How far over the surface a tap looks, so that the surface's own texels do not shade it. Never
+    /// past the near throwers, or more light would pass all throwers than passes the far ones.
     clearance_m: f32,
     holds_the_point: bool,
 }
@@ -98,7 +99,8 @@ fn sun_map(
     map.cos_to_sun = sunward_normal.z;
     let followed_cos = max(sunward_normal.z, GRAZING_COS);
     map.slope = -sunward_normal.xy / followed_cos;
-    map.clearance_m = (*light).shadow_normal_bias * (*cascade).texel_size / followed_cos;
+    map.clearance_m =
+        min((*light).shadow_normal_bias * (*cascade).texel_size / followed_cos, NEAR_THROW_M);
     map.holds_the_point = local.w != 0.0;
     return map;
 }
@@ -229,8 +231,8 @@ fn light_over_disc(map: SunMap, width_m: f32) -> DiscLight {
     );
 }
 
-/// The light through an edge `width_m` wide. Both cascades filter at that same width, so going from
-/// one to the other changes nothing but the texels.
+/// The light through an edge `width_m` wide. Both cascades filter at that same width. The coarser
+/// texels of the next one miss near throwers that hardly stand out of the surface.
 fn light_through_far_edge(
     light_id: u32,
     cascade_index: u32,

@@ -72,7 +72,7 @@ impl fmt::Display for EngineShaderError {
 
 impl std::error::Error for EngineShaderError {}
 
-/// Bevy's shadow shader, until its text is changed or refused.
+/// Bevy's shadow shader, until its text is changed or given up.
 #[derive(Resource)]
 struct EngineShadows(Handle<Shader>);
 
