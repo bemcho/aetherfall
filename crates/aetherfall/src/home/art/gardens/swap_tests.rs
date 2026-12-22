@@ -1792,3 +1792,156 @@ fn ultra_says_once_which_close_meshes_it_draws() {
         assert_eq!(log.matches(line).count(), 1, "{log}");
     }
 }
+
+/// The map that both close meshes name, in the folder beside them.
+fn close_map() -> String {
+    format!("{}leaf.ktx2", layout::close_maps_folder())
+}
+
+/// `release_with_two_close_models` whose close meshes name one map beside them.
+fn release_with_a_shared_close_map(scratch: &Scratch) -> PathBuf {
+    let folder = release_with_two_close_models(scratch);
+    for (species, file) in [
+        (fixtures::CLOSE_SPECIES, close_file()),
+        (fixtures::OTHER_SPECIES, other_close_file()),
+    ] {
+        let model = glb(&[species], ColourMap::Beside("maps/leaf.ktx2"));
+        fixtures::write(&folder, &file, &model);
+    }
+    fixtures::write(&folder, &close_map(), &ktx2());
+    fixtures::seal(&folder);
+    folder
+}
+
+/// The colour map that the close mesh of `species` wears.
+fn close_colour_map(app: &App, species: &str) -> AssetId<Image> {
+    let meshes = app
+        .world()
+        .resource::<GardenSpecies>()
+        .close_of(species)
+        .expect("a close mesh");
+    let material = app
+        .world()
+        .resource::<Assets<GardenMaterial>>()
+        .get(&meshes.material)
+        .expect("its material");
+    material
+        .base
+        .base_color_texture
+        .as_ref()
+        .expect("a map")
+        .id()
+}
+
+#[test]
+fn two_species_that_name_one_close_map_hold_one_image() {
+    let scratch = Scratch::new("gardens-close-shared-map");
+    let folder = release_with_a_shared_close_map(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+
+    fit_anew(&mut app, GardenChoice::Ultra);
+
+    let [one, other] = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES]
+        .map(|species| close_colour_map(&app, species));
+    assert_eq!(one, other);
+    let path = app.world().resource::<AssetServer>().get_path(one);
+    assert_eq!(
+        path.map(|path| path.to_string()),
+        Some(format!("{GARDENS_SOURCE}://{}", close_map()))
+    );
+}
+
+#[test]
+fn a_bad_missing_or_unlisted_close_map_costs_the_close_meshes_and_nothing_else() {
+    type Spoil = fn(&Path);
+    let cases: [(&str, Spoil, Refusal); 3] = [
+        (
+            "pin",
+            |folder| fixtures::write(folder, &close_map(), b"changed after sealing"),
+            Refusal::Pin,
+        ),
+        (
+            "missing",
+            |folder| std::fs::remove_file(folder.join(close_map())).expect("the map goes"),
+            Refusal::Missing,
+        ),
+        (
+            "unlisted",
+            |folder| fixtures::unlist(folder, &close_map()),
+            Refusal::Invalid,
+        ),
+    ];
+    for (name, spoil, reason) in cases {
+        let scratch = Scratch::new(&format!("gardens-close-map-{name}"));
+        let folder = release_with_a_shared_close_map(&scratch);
+        spoil(&folder);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+
+        let log = logged_by(&scratch, || {
+            fit(&mut app);
+            fit_anew(&mut app, GardenChoice::Ultra);
+        });
+
+        assert_the_gardens_are_whole(&mut app, name);
+        assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new(), "{name}");
+        assert_every_plant_is_drawn_whole(&mut app, &[], name);
+        for file in [close_file(), other_close_file()] {
+            let line = format!(
+                "Home: garden close mesh unavailable file={file} reason={reason}: \
+                 the gardens file {} ",
+                close_map()
+            );
+            assert_eq!(log.matches(&line).count(), 1, "{name}: {log}");
+        }
+    }
+}
+
+#[test]
+fn no_close_mesh_is_asked_for_before_the_close_maps_are_read() {
+    let scratch = Scratch::new("gardens-close-map-hung-read");
+    let folder = release_with_a_shared_close_map(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    make_the_read_never_return(&folder, &close_map());
+    fit(&mut app);
+    choose(&mut app, GardenChoice::Ultra);
+    run_until(&mut app, "the close files read", |app| {
+        let checks = &app.world().resource::<CloseLoad>().checks;
+        !checks.is_empty() && checks.values().all(|check| check.is_finished())
+    });
+
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+    }
+
+    // The limit on the close meshes covers their maps too, and the maps are named as late.
+    app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
+    let log = logged_by(&scratch, || fit(&mut app));
+    assert_the_gardens_are_whole(&mut app, "given up");
+    assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+    for file in [close_file(), other_close_file()] {
+        let line = format!(
+            "Home: garden close mesh unavailable file={file} reason=invalid: \
+             the gardens file {} did not load in time",
+            layout::close_maps_folder()
+        );
+        assert_eq!(log.matches(&line).count(), 1, "{log}");
+    }
+}
+
+#[test]
+fn the_close_maps_are_read_anew_when_ultra_is_chosen_again() {
+    let scratch = Scratch::new("gardens-close-map-anew");
+    let folder = release_with_a_shared_close_map(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    fit_anew(&mut app, GardenChoice::Ultra);
+    assert!(!close_meshes_asked_for(&app).is_empty());
+    fit_anew(&mut app, GardenChoice::High);
+    fixtures::write(&folder, &close_map(), b"changed since");
+
+    fit_anew(&mut app, GardenChoice::Ultra);
+
+    assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+}

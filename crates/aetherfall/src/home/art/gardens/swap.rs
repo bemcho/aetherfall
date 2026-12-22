@@ -8,10 +8,13 @@
 //!
 //! A close mesh is the one file that is given up instead. While Ultra is chosen each is read against
 //! its line and then loaded; when either fails, or both have not ended long enough after every
-//! other file, its species loses it and the gardens are fitted without it.
+//! other file, its species loses it and the gardens are fitted without it. The maps the close
+//! meshes share are read against their lines too, all of them before any close mesh is asked for;
+//! when one fails, every species loses its close mesh.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     path::Path,
     task::Poll,
     thread::{self, JoinHandle},
@@ -31,7 +34,10 @@ use bevy::{
 use super::{
     CloseWaitLimit, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
     give_up_close,
-    layout::{GardenError, GardenRelease, Tier, check_close_file, species_file},
+    layout::{
+        GardenError, GardenRelease, Tier, check_close_file, check_close_maps, close_maps_folder,
+        species_file,
+    },
     planting::{GardenRoot, GardenSpecies, MeshRequests, SpeciesMeshes},
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
@@ -445,24 +451,33 @@ struct CloseMeshes {
 
 impl CloseMeshes {
     /// Counts a frame in which only close meshes are waited for, and fails the awaited ones once
-    /// `waited_s` has reached `limit_s`.
-    fn count_the_wait(&mut self, waited_s: &mut f32, frame_s: f32, limit_s: f32) {
+    /// the wait that `load` holds has reached `limit_s`.
+    fn count_the_wait(&mut self, load: &mut CloseLoad, frame_s: f32, limit_s: f32) {
         if self.awaited.is_empty() {
             return;
         }
-        *waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
-        if *waited_s < limit_s {
+        load.waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
+        if load.waited_s < limit_s {
             return;
         }
         self.failed.extend(self.awaited.drain(..).map(|species| {
-            let file = species_file(Tier::Close, &species);
+            let file = load.late_file(&species);
             (species, GardenError::NotInTime { file })
         }));
     }
 }
 
-/// A close file being read against its line.
+/// A close file, or the close meshes' maps, being read against the lines.
 type CloseCheck = JoinHandle<Result<(), GardenError>>;
+
+/// How far the reading of the close meshes' maps has come.
+#[derive(Default)]
+enum MapsRead {
+    #[default]
+    Unread,
+    Reading(CloseCheck),
+    Passed,
+}
 
 /// The reading of the close files, and the wait for their meshes.
 #[derive(Resource, Default)]
@@ -470,58 +485,126 @@ pub(super) struct CloseLoad {
     /// The reads of the files against their lines whose answers are not taken yet, by species.
     /// Each is kept across leaving Ultra and across the limit, so that no file has two at once.
     pub(super) checks: BTreeMap<String, CloseCheck>,
+    /// The maps the close meshes share, read once for all of them.
+    maps: MapsRead,
     /// How long the close meshes alone have kept the gardens from being fitted.
     waited_s: f32,
 }
 
 impl CloseLoad {
-    /// Gives the close meshes the whole limit again.
+    /// Gives the close meshes the whole limit again, and has maps that passed read again before
+    /// another close mesh is asked for.
     pub(super) fn restart_the_wait(&mut self) {
         self.waited_s = 0.0;
+        if matches!(self.maps, MapsRead::Passed) {
+            self.maps = MapsRead::Unread;
+        }
     }
 
-    /// What reading the close file of `species` against `sha256` has found; starts the read where
-    /// none is kept.
-    fn checked(
+    /// What is named when the close mesh of `species` is not here in time: the maps while they
+    /// are being read, since no mesh is asked for before them, and else the mesh's own file.
+    fn late_file(&self, species: &str) -> String {
+        match self.maps {
+            MapsRead::Reading(_) => close_maps_folder(),
+            MapsRead::Unread | MapsRead::Passed => species_file(Tier::Close, species),
+        }
+    }
+
+    /// Starts reading the close file of `species` against `sha256`, unless a read of it is kept.
+    fn start(&mut self, folder: &Path, species: &str, sha256: &str) -> Result<(), GardenError> {
+        if !self.checks.contains_key(species) {
+            let check = start_file_check(folder, species, sha256)?;
+            self.checks.insert(species.to_owned(), check);
+        }
+        Ok(())
+    }
+
+    /// What the kept read of the close file of `species` has found.
+    fn answer(&mut self, species: &str) -> Poll<Result<(), GardenError>> {
+        match self.checks.remove(species) {
+            Some(running) if running.is_finished() => {
+                Poll::Ready(found_by(running, || species_file(Tier::Close, species)))
+            }
+            Some(running) => {
+                self.checks.insert(species.to_owned(), running);
+                Poll::Pending
+            }
+            None => Poll::Pending,
+        }
+    }
+
+    /// What reading the close meshes' maps against `pins` has found; starts the read where none
+    /// is kept and none has passed.
+    fn maps_checked(
         &mut self,
         folder: &Path,
-        species: &str,
-        sha256: &str,
+        pins: &BTreeMap<String, String>,
     ) -> Poll<Result<(), GardenError>> {
-        let Some(running) = self.checks.remove(species) else {
-            return match start_check(folder, species, sha256) {
+        match mem::take(&mut self.maps) {
+            MapsRead::Unread => match start_maps_check(folder, pins) {
                 Ok(check) => {
-                    self.checks.insert(species.to_owned(), check);
+                    self.maps = MapsRead::Reading(check);
                     Poll::Pending
                 }
                 Err(why) => Poll::Ready(Err(why)),
-            };
-        };
-        if !running.is_finished() {
-            self.checks.insert(species.to_owned(), running);
-            return Poll::Pending;
+            },
+            MapsRead::Reading(running) if running.is_finished() => {
+                let found = found_by(running, close_maps_folder);
+                if found.is_ok() {
+                    self.maps = MapsRead::Passed;
+                }
+                Poll::Ready(found)
+            }
+            running @ MapsRead::Reading(_) => {
+                self.maps = running;
+                Poll::Pending
+            }
+            MapsRead::Passed => {
+                self.maps = MapsRead::Passed;
+                Poll::Ready(Ok(()))
+            }
         }
-        Poll::Ready(
-            running
-                .join()
-                .unwrap_or_else(|_| Err(unchecked(species, "its check stopped"))),
-        )
     }
 }
 
-/// Reads a close file on a thread of its own: a read that never returns then holds no thread of a
-/// pool that other work waits for. A dropped handle leaves the read to end by itself.
-fn start_check(folder: &Path, species: &str, sha256: &str) -> Result<CloseCheck, GardenError> {
+fn start_file_check(folder: &Path, species: &str, sha256: &str) -> Result<CloseCheck, GardenError> {
     let (folder, name, sha256) = (folder.to_owned(), species.to_owned(), sha256.to_owned());
-    thread::Builder::new()
-        .name("garden-close-check".to_owned())
-        .spawn(move || check_close_file(&folder, &name, &sha256))
-        .map_err(|error| unchecked(species, &error.to_string()))
+    start_check(
+        move || check_close_file(&folder, &name, &sha256),
+        || species_file(Tier::Close, species),
+    )
 }
 
-fn unchecked(species: &str, reason: &str) -> GardenError {
+fn start_maps_check(
+    folder: &Path,
+    pins: &BTreeMap<String, String>,
+) -> Result<CloseCheck, GardenError> {
+    let (folder, pins) = (folder.to_owned(), pins.clone());
+    start_check(move || check_close_maps(&folder, &pins), close_maps_folder)
+}
+
+/// Reads on a thread of its own: a read that never returns then holds no thread of a pool that
+/// other work waits for. A dropped handle leaves the read to end by itself.
+fn start_check(
+    read: impl FnOnce() -> Result<(), GardenError> + Send + 'static,
+    file: impl FnOnce() -> String,
+) -> Result<CloseCheck, GardenError> {
+    thread::Builder::new()
+        .name("garden-close-check".to_owned())
+        .spawn(read)
+        .map_err(|error| unchecked(file(), &error.to_string()))
+}
+
+/// The answer of a read that has ended.
+fn found_by(check: CloseCheck, file: impl FnOnce() -> String) -> Result<(), GardenError> {
+    check
+        .join()
+        .unwrap_or_else(|_| Err(unchecked(file(), "its check stopped")))
+}
+
+fn unchecked(file: String, reason: &str) -> GardenError {
     GardenError::Unreadable {
-        file: species_file(Tier::Close, species),
+        file,
         reason: reason.to_owned(),
     }
 }
@@ -538,8 +621,9 @@ pub(super) struct CloseFiles<'w> {
     load: ResMut<'w, CloseLoad>,
 }
 
-/// Reads each usable close file not asked for yet against its line, and asks for the mesh of each
-/// that matches; one that does not is given up. It runs while Ultra is chosen.
+/// Reads each usable close file not asked for yet, and the maps they share, against the lines. Once
+/// the maps pass, asks for the mesh of each file that matches; one that does not is given up, and
+/// so is every one when a map fails. It runs while Ultra is chosen.
 pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseFiles) {
     let CloseFiles {
         folder,
@@ -559,8 +643,27 @@ pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseF
         .filter(|name| release.has_usable_close(name) && species.close_of(name).is_none())
         .filter_map(|name| Some((name.clone(), release.close_pin(name)?.to_owned())))
         .collect();
-    for (name, sha256) in unasked {
-        match load.checked(folder, &name, &sha256) {
+    if unasked.is_empty() {
+        return;
+    }
+    // The files are read side by side with the maps.
+    for (name, sha256) in &unasked {
+        if let Err(why) = load.start(folder, name, sha256) {
+            give_up_close(release, name, why);
+        }
+    }
+    match load.maps_checked(folder, release.close_map_pins()) {
+        Poll::Pending => return,
+        Poll::Ready(Err(why)) => {
+            for (name, _) in &unasked {
+                give_up_close(release, name, why.clone());
+            }
+            return;
+        }
+        Poll::Ready(Ok(())) => {}
+    }
+    for (name, _) in unasked {
+        match load.answer(&name) {
             Poll::Pending => {}
             Poll::Ready(Ok(())) => MeshRequests {
                 release,
@@ -664,7 +767,7 @@ pub(super) fn fit_the_gardens(
     let mut close = arrivals.note_close(&files, release, &sampled.species, choice);
     if !arrivals.waiting {
         close.count_the_wait(
-            &mut unfitted.close.waited_s,
+            &mut unfitted.close,
             unfitted.time.delta_secs(),
             unfitted.close_limit.0,
         );
