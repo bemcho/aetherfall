@@ -1186,7 +1186,8 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `cloud-sea-stage-1`.
 - **Suggested fix:** Model islands of the city's rock for the ten shelves (`SHELVES` in
   `archipelago.rs`) and the four cards, lit by the scene's sun and standing in the clouds. Then
-  remove the painted ones, `LandMaterial` and the key.
+  remove `LandMaterial`, `fragment_in_weather` and the key. The painted ones stay for Off, Low and
+  High unless the owner decides otherwise.
 - **Owner:** Agent 2.
 
 ## A storm of Clouds Ultra does not dim the steam
@@ -1198,8 +1199,9 @@ meets none of these cases.
 - **Where:** `aetherfall.worktrees/reports/cloud-sea-stage-1/real/pictures/sky-noon-low-storm.png`;
   `steam_light` in `home/art/weather.rs` and `home/art/steam.rs`, `metal.rs`.
 - **Found:** 22/12/2026, task `cloud-sea-stage-1`, review 3.
-- **Suggested fix:** Put what the storm takes into the unused `steam_light.w` and multiply the
-  finished steam colour by the rest. Dimming only the sun's share fails at night. Change
+- **Suggested fix:** Put what the storm takes into the unused `steam_light.w` (0 while `SeaDrawn` is
+  false: the storm's value stays set when Ultra is left) and multiply the finished steam colour by
+  the rest. Dimming only the sun's share fails at night. Change
   `STEAM_POINT_COLOUR_SOURCE` with it.
 - **Owner:** Agent 2.
 
