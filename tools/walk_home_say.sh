@@ -25,11 +25,11 @@ fi
 
 # The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
 # would be renamed to home-say-save.bad*.ron, so old ones go too.
-rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" \
+rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-say-say-card.png" "$out/home-say-bench-panel.png" \
     "$out/home-say-ui-hidden.png" "$out/home-say-ui-shown.png" \
     "$out/home-say-lamp-and-board.png" "$save" "$out"/home-say-save.bad*.ron \
-    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" \
+    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-say-reload-reloaded.png"
 mkdir -p -- "$out"
 cp -- "$staged" "$save"

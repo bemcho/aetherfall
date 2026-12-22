@@ -49,7 +49,7 @@ play() {
     settings="$out/data/aetherfall/settings.txt"
     save="$out/$tag.ron" # this copy is played; the committed save is never written
     # A save the game could not load would be renamed to <tag>.bad*.ron, so old ones go too.
-    rm -f -- "$settings" "$log" "$save" "$out/$tag".bad*.ron "$out/$tag"-*.png
+    rm -f -- "$settings" "$log" "$out/frames.csv" "$save" "$out/$tag".bad*.ron "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$staged" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"

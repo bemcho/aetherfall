@@ -104,7 +104,7 @@ read_panel() {
 
 [ -x "$af_news" ] || fail "missing executable $af_news"
 rm -rf -- "$out/data"
-rm -f -- "$log" "$out"/home-news-europe-*.png
+rm -f -- "$log" "$out/frames.csv" "$out"/home-news-europe-*.png
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the World panel as it is entered, and logs it before the start card. Escape closes it,

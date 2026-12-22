@@ -141,9 +141,9 @@ require_file "$staged_log"
 
 # The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
 # would be renamed to home-question-save.bad*.ron, so old ones go too.
-rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" \
+rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out"/home-question-fund-*.png "$save" "$out"/home-question-save.bad*.ron \
-    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" \
+    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out"/home-question-reload-*.png
 mkdir -p -- "$out"
 cp -- "$staged" "$save"

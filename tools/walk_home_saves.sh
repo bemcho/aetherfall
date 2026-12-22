@@ -444,7 +444,7 @@ play() {
     after_load="$out/after-load.log"
     started="$out/started"
     # A save the game could not load would be renamed to <tag>.bad*.ron, so old ones go too.
-    rm -f -- "$settings" "$log" "$save" "$out/$tag".bad*.ron "$slots"/save-* \
+    rm -f -- "$settings" "$log" "$out/frames.csv" "$save" "$out/$tag".bad*.ron "$slots"/save-* \
         "$out"/slot-*-saved.txt "$slot_loaded" "$autosave_kept" "$after_load" "$started" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")" "$slots"
     cp -- "$staged" "$save"

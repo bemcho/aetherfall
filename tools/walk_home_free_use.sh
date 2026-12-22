@@ -35,13 +35,13 @@ done
 
 # The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
 # would be renamed to home-free-use.bad*.ron, so old ones go too.
-rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" \
+rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" "$ready_out/frames.csv" \
     "$ready_out"/home-free-use-ready-*.png "$ready_save" "$ready_out"/home-free-use-ready.bad*.ron \
-    "$out/data/aetherfall/settings.txt" "$out/game.log" \
+    "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-free-use-close_open.png" "$out/home-free-use-board_free.png" \
     "$out/home-free-use-trim_paid.png" "$out/home-free-use-summary.png" \
     "$save" "$out"/home-free-use.bad*.ron \
-    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" \
+    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-free-use-reload-new-month.png"
 mkdir -p -- "$ready_out" "$out"
 cp -- "$ready_staged" "$ready_save"

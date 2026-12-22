@@ -30,7 +30,7 @@ if [ ! -s "$fixture" ]; then
 fi
 
 # The walker gives the game a private XDG_DATA_HOME at $out/data.
-rm -f -- "$out/data/aetherfall/settings.txt" "$log" \
+rm -f -- "$out/data/aetherfall/settings.txt" "$log" "$out/frames.csv" \
     "$out/home-call-proved.png" "$out/home-call-nadia.png" "$out/home-call-banner.png" \
     "$out/home-call-gate.png" "$save" "$fixture_report" "$fixture_run"
 

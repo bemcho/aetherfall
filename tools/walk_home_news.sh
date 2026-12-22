@@ -132,7 +132,7 @@ logged() {
 
 [ -x "$af_news" ] || fail "missing executable $af_news"
 rm -rf -- "$out/data"
-rm -f -- "$log" "$out"/home-news-*.png
+rm -f -- "$log" "$out/frames.csv" "$out"/home-news-*.png
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the panel as it is entered, behind the start card, and logs it before the card. The

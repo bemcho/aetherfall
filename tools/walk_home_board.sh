@@ -19,7 +19,7 @@ if [ ! -s "$save" ]; then
 fi
 
 # The walker gives the game a private XDG_DATA_HOME at $out/data.
-rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" \
+rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-hud_day8.png" "$out/home-board-tab_alert.png" \
     "$out/home-board-watch_stair.png" "$out/home-board-back_on_table.png" \
     "$out/home-board-board-window-dragged.png" \
