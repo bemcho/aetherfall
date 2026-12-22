@@ -29,9 +29,12 @@ export LC_ALL=C
 # graphics clocks lie within 3 % and the memory clock is one step.
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
 # taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
-# captures are alike, so those two take their stills after fixed waits. The game's window and the
-# stills of a timed run have its size, and the two plain Off runs reach the same nearer view, so a
-# wheel notch lost in one of them fails.
+# captures are alike, so those two take their stills after fixed waits.
+# Every timed run proves its camera and its plants by its stills, which have the window's size. The
+# two plain Off runs reach the same nearer view. A quality's nearer still differs from Off's enough
+# to have other plants and too little to be another camera, so a lost wheel notch fails. A plain
+# run's opening, brought down to the untimed runs' size, is nearer the untimed run of its quality
+# than the city without new plants. The golden Off run differs from the plain one, by its light.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -311,6 +314,16 @@ GOLDEN_RUNS = {"Off": "gpu-off-golden", "High": "gpu-high-golden"}
 OFF_RUNS = ("Off", "Off again")
 # Two Off runs further apart than this make a cost an estimate.
 OFF_DIFFERENCE_MAX_MS = 0.3
+# Two nearer stills of one camera, one with a quality's plants and one with Off's, differ in less
+# than this. Calculated, and unproven until a first real run: the 1280x720 openings of job 96bdcc0a
+# zoomed to 636 m differ in 7 %, and in 65 % with one notch lost. An opening that far from its
+# untimed run's is another camera too.
+OTHER_CAMERA_SHARE = 0.3
+# The share of pixels by which the golden light has to show, and a quality's plants under it: more
+# than TAA's crawl (below), which OTHER is not. Unproven until a first real run.
+GOLDEN_OTHER = 0.02
+# The untimed run that shows the plants each plain timed run should have.
+UNTIMED_TWINS = {"Off": "off", "Low": "low", "High": "high", "Off again": "off"}
 # The share of a golden run's pixels that the wheel has to change. TAA makes its held picture
 # crawl, so OTHER is too little there. Measured with CHANNEL on kept pictures of walk_taa
 # (22/12/2026, 2560x1440, the same TAA, SSAO and bloom): a held view changes 0.4 %, a moving subject
@@ -422,11 +435,15 @@ def picture(run, shot):
         return image.convert("RGB")
 
 
-def changed_pixels(first, second):
-    """A black picture with the pixels that differ between two pictures in white."""
-    red, green, blue = ImageChops.difference(picture(*first), picture(*second)).split()
+def differing(first, second):
+    """A black picture with the pixels that differ between two images in white."""
+    red, green, blue = ImageChops.difference(first, second).split()
     largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     return largest.point(lambda value: 255 if value > CHANNEL else 0)
+
+
+def changed_pixels(first, second):
+    return differing(picture(*first), picture(*second))
 
 
 def share_of(moved):
@@ -812,6 +829,31 @@ def require_wheel(run, share_min):
     require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table", share_min)
 
 
+def require_the_view_of(untimed, run):
+    """The timed run opened where the untimed run did, and with its plants. The two differ in size
+    and antialiasing, so the question is which the timed picture is nearer: that run's opening, or
+    the one with no new plant in sight."""
+    twin = picture(untimed, "opening")
+    shown = picture(run, "opening").resize(twin.size, Image.BOX)
+    apart = share_of(differing(shown, twin))
+    if apart >= OTHER_CAMERA_SHARE:
+        fail(f"run {run} did not open on the view of run {untimed}: they differ in {apart:.2%}")
+    bare = share_of(differing(shown, picture("bare", "opening")))
+    if apart >= bare:
+        fail(f"the opening of run {run} is nearer the city without new plants ({bare:.2%} apart) "
+             f"than run {untimed}'s ({apart:.2%})")
+
+
+def require_other_plants_nearer(off, run, share_min):
+    """The quality's nearer still shows the camera of Off's, with other plants."""
+    share = changed((run, "nearer"), (off, "nearer"))
+    stills = f"{run}-nearer and {off}-nearer differ in {share:.2%}"
+    if share < share_min:
+        fail(f"{stills}, too little for new plants")
+    if share >= OTHER_CAMERA_SHARE:
+        fail(f"{stills}, too much for one camera: a lost wheel notch or another view")
+
+
 def check_runs(runs, require_light):
     for name, run in runs.items():
         check_timed_run(name, run)
@@ -826,10 +868,14 @@ def times_of(runs):
 
 def report_plain_light():
     check_runs(PLAIN_RUNS, require_plain_light)
-    for run in PLAIN_RUNS.values():
+    for name, run in PLAIN_RUNS.items():
         require_wheel(run, OTHER)
+        require_the_view_of(UNTIMED_TWINS[name], run)
     require_same((PLAIN_RUNS["Off"], "nearer"), (PLAIN_RUNS["Off again"], "nearer"),
                  "the two Off runs did not reach the same nearer view")
+    for name, run in PLAIN_RUNS.items():
+        if name not in OFF_RUNS:
+            require_other_plants_nearer(PLAIN_RUNS["Off"], run, OTHER)
     print_costs("plain", times_of(PLAIN_RUNS))
 
 
@@ -837,6 +883,11 @@ def report_golden_light():
     check_runs(GOLDEN_RUNS, require_golden_light)
     for run in GOLDEN_RUNS.values():
         require_wheel(run, GOLDEN_WHEEL_SHARE_MIN)
+    off = GOLDEN_RUNS["Off"]
+    for view in TIMED_VIEWS:
+        require_other((off, view), (PLAIN_RUNS["Off"], view),
+                      "the golden light is not in the picture", GOLDEN_OTHER)
+    require_other_plants_nearer(off, GOLDEN_RUNS["High"], GOLDEN_OTHER)
     print_costs("golden", times_of(GOLDEN_RUNS))
 
 

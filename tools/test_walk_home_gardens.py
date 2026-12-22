@@ -326,21 +326,55 @@ def pixel(view, plant):
     return (640 + across * scale, 360 - above * scale) if depth > 1 else None
 
 
-# The share of a run's nearer still that differs from other runs': what TAA's crawl leaves under the
-# golden light, unless the test says otherwise for a run.
+# What the camera sees under the plants: at the opening, and two wheel notches nearer.
+OPENING_GROUND, NEARER_GROUND = (90, 90, 90), (40, 40, 200)
+# The share of a still of a run ("run" for its nearer still, "run/opening") that differs from other
+# runs': what TAA's crawl leaves under the golden light, unless the test says otherwise.
 CRAWL = json.loads(os.environ["CRAWL"])
+# The share of a golden still that the golden light changes.
+TINT = float(os.environ["TINT"])
+# The share of the new plants that a run's opening still shows.
+DRAWN = json.loads(os.environ["DRAWN"])
 
 
 def crawl_share(shot):
-    if shot == "nearer" and run in CRAWL:
-        return CRAWL[run]
-    return 0.004 if run == "gpu-high-golden" else 0
+    still = run if shot == "nearer" else f"{run}/{shot}"
+    return CRAWL.get(still, 0.004 if run == "gpu-high-golden" and shot == "nearer" else 0)
+
+
+def ground(shot):
+    if shot != "nearer" or wheel_missed:
+        return Image.new("RGB", (1280, 720), OPENING_GROUND)
+    image = Image.new("RGB", (1280, 720), NEARER_GROUND)
+    if fault == f"lost-notch-{run}":
+        # With one notch lost the camera stays farther, and more than half the picture shows it.
+        ImageDraw.Draw(image).rectangle((576, 0, 1279, 719), fill=OPENING_GROUND)
+    return image
+
+
+def shown_plants(shot):
+    """Whether the still shows the old plants and the new ones."""
+    if shot == "return" and old_on_return:
+        return True, False
+    if fault == f"old-city-{run}" or (shot == "nearer" and fault == f"old-nearer-{run}"):
+        return True, False
+    if fault == f"no-plants-{run}":
+        return False, False
+    return old, new
+
+
+def lit_by_the_golden_light(image):
+    rows = round(720 * TINT)
+    if rows:
+        box = (0, 720 - rows, 1280, 720)
+        image.paste(image.crop(box).point(lambda v: v + 60 if v <= 195 else v - 60), box)
 
 
 def draw_new_plants(draw, shot, shift):
     view = "grove" if shot in ("grove", "grove-still", "move-a", "move-b") else shot
     if view not in VIEWS:
-        draw.rectangle((600 + shift, 100, 900 + shift, 500), fill=(40, 200, 40))
+        bottom = 100 + round(400 * (DRAWN.get(run, 1) if shot == "opening" else 1))
+        draw.rectangle((600 + shift, 100, 900 + shift, bottom), fill=(40, 200, 40))
         return
     misplaced = 170 if fault == "misplaced" else 0
     for plant in plants:
@@ -355,13 +389,12 @@ for step in steps:
     if kind not in ("shot", "settle"):
         continue
     shot = rest.split(":")[0]
-    if shot == "return" and old_on_return:
-        old, new = True, False
-    image = Image.new("RGB", (1280, 720), (90, 90, 90))
+    old_shown, new_shown = shown_plants(shot)
+    image = ground(shot)
     draw = ImageDraw.Draw(image)
-    if old:
+    if old_shown:
         draw.rectangle((100, 100, 500, 250), fill=(200, 40, 40))
-    if new:
+    if new_shown:
         moves = shot == "move-b" and not reduced and fault != "no-wind"
         draw_new_plants(draw, shot, 12 if moves else 0)
     if shot == "grove-still" and fault == "still-moves":
@@ -370,12 +403,10 @@ for step in steps:
         draw.rectangle((1100, 400, 1250, 600), fill=(255, 255, 255))
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
-    if shot == "nearer" and not wheel_missed:
-        # With one notch lost the camera stays farther, and more than half the picture shows it.
-        across = 576 if fault == f"lost-notch-{run}" else 1280
-        draw.rectangle((0, 0, across - 1, 719), fill=(40, 40, 200))
     if (rows_crawling := round(720 * crawl_share(shot))):
-        draw.rectangle((0, 0, 1279, rows_crawling - 1), fill=(255, 255, 255))
+        draw.rectangle((0, 720 - rows_crawling, 1279, 719), fill=(255, 255, 255))
+    if golden:
+        lit_by_the_golden_light(image)
     # Everything is drawn as on 1280x720 and fills the run's window.
     size = "640x360" if fault == f"wrong-still-{run}" and shot == "nearer" else value("-S")
     image = image.resize(tuple(map(int, size.split("x"))), Image.NEAREST)
@@ -442,8 +473,11 @@ class WalkHomeGardens(unittest.TestCase):
         sampler.write_text(FAKE_NVIDIA_SMI)
         sampler.chmod(0o755)
 
-    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None):
+    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None,
+             tint=1.0, drawn=None):
         environment = os.environ | {
+            "TINT": str(tint),
+            "DRAWN": json.dumps(drawn or {}),
             "CRAWL": json.dumps(crawl or {}),
             "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}",
             "CARD": json.dumps(card or {}),
@@ -496,9 +530,12 @@ class WalkHomeGardens(unittest.TestCase):
         return line
 
     def assert_breaks_the_timing(self, name, fault, message):
+        self.assert_breaks_the_timing_with(name, fault, message)
+
+    def assert_breaks_the_timing_with(self, name, fault, message, **options):
         """A broken run gives no cost in its light. A golden one fails the walk after the plain
         light's lines."""
-        run = self.assert_fails(fault, message)
+        run = self.assert_fails(fault, message, **options)
         self.assertNotIn("2560x1440 golden light", run.stdout, fault)
         if name in GOLDEN_RUNS:
             self.assertIn("cost 2560x1440 plain light nearer High: ", run.stdout, fault)
@@ -656,6 +693,57 @@ class WalkHomeGardens(unittest.TestCase):
             with self.subTest(run=name):
                 self.assert_breaks_the_timing(name, f"lost-notch-{name}",
                                               "the two Off runs did not reach the same nearer view")
+
+    def test_a_wheel_notch_lost_in_a_run_with_the_gardens_fails(self):
+        for name in ("gpu-low", "gpu-high", "gpu-off-golden", "gpu-high-golden"):
+            with self.subTest(run=name):
+                self.assert_breaks_the_timing(name, f"lost-notch-{name}",
+                                              "too much for one camera")
+
+    def test_a_nearer_view_30_percent_away_from_offs_is_another_camera(self):
+        # The fake's plants change 19.7 % of the picture.
+        for name in ("gpu-low", "gpu-high", "gpu-high-golden"):
+            with self.subTest(run=name):
+                self.walk_through(crawl={name: 0.10})
+                run = self.assert_fails("", f"{name}-nearer and gpu-off", crawl={name: 0.11})
+                self.assertIn("too much for one camera", run.stderr)
+
+    def test_a_nearer_view_like_offs_shows_no_new_plants(self):
+        # Half a percent in plain light; more than TAA's crawl under the golden light.
+        for name, too_little, enough in (("gpu-high", 0.004, 0.006),
+                                         ("gpu-high-golden", 0.018, 0.022)):
+            with self.subTest(run=name):
+                self.assert_breaks_the_timing_with(name, f"old-nearer-{name}",
+                                                   "too little for new plants",
+                                                   crawl={name: too_little})
+                self.walk_through(f"old-nearer-{name}", crawl={name: enough})
+
+    def test_an_opening_without_the_plants_of_the_untimed_run_fails(self):
+        for name, fault in (("gpu-high", "no-plants"), ("gpu-high", "old-city"),
+                            ("gpu-low", "no-plants"), ("gpu-off", "no-plants")):
+            with self.subTest(run=name, fault=fault):
+                self.assert_breaks_the_timing(name, f"{fault}-{name}",
+                                              f"the opening of run {name} is nearer the city "
+                                              "without new plants")
+
+    def test_an_opening_is_compared_by_which_of_the_two_cities_it_is_nearer(self):
+        for name in ("gpu-low", "gpu-high"):
+            with self.subTest(run=name):
+                self.walk_through(drawn={name: 0.6})
+                self.assert_fails("", f"the opening of run {name} is nearer the city without",
+                                  drawn={name: 0.4})
+
+    def test_an_opening_30_percent_away_from_the_untimed_runs_is_another_camera(self):
+        for name in ("gpu-off", "gpu-high"):
+            with self.subTest(run=name):
+                self.walk_through(crawl={f"{name}/opening": 0.29})
+                self.assert_fails("", f"run {name} did not open on the view of run",
+                                  crawl={f"{name}/opening": 0.31})
+
+    def test_the_golden_light_has_to_be_in_the_picture(self):
+        run = self.assert_fails("", "the golden light is not in the picture", tint=0.018)
+        self.assertIn("gpu-off-golden-opening and gpu-off-opening", run.stderr)
+        self.walk_through(tint=0.022)
 
     def test_a_run_with_too_few_frames_fails(self):
         for name in ("gpu-high", "gpu-off-golden"):
