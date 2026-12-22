@@ -43,7 +43,7 @@ use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 // Moves to `home/mod.rs` once that file is free.
 #[path = "stone.rs"]
 mod stone;
-pub(in crate::home) use stone::StoneMaterial;
+pub(in crate::home) use stone::{StoneMaterial, border_pending};
 #[cfg(test)]
 pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};
 

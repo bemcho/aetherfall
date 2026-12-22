@@ -22,7 +22,7 @@ use super::{
         city,
         sky::{self, SkyMaterial},
         surface,
-        water::{FlowMaterial, StoneMaterial},
+        water::{self, FlowMaterial, StoneMaterial},
     },
     toggle_preview,
 };
@@ -83,6 +83,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     }
     if sky::painting_pending(world) {
         pending.push("sky");
+    }
+    if water::border_pending(world) {
+        pending.push("city border");
     }
     if fonts_pending(world) {
         pending.push("fonts");

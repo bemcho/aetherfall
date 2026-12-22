@@ -479,6 +479,21 @@ fn time_the_retry(
     };
 }
 
+/// Whether a noted mesh still wears a marked material plain, so that Home's cover waits for its
+/// border. A shader given up on notes no mesh.
+pub(in crate::home) fn border_pending(world: &World) -> bool {
+    let waits = |&mesh: &Entity| {
+        let name = world.get::<GltfMaterialName>(mesh);
+        let name = name.map(|name| name.0.as_str());
+        world
+            .get::<MeshMaterial3d<StandardMaterial>>(mesh)
+            .is_some_and(|material| border::is_marked(&material.0, name))
+    };
+    world
+        .get_resource::<Arrivals>()
+        .is_some_and(|arrivals| arrivals.0.iter().any(waits))
+}
+
 /// The stone materials in use and the assets that hold them.
 #[derive(SystemParam)]
 struct Stones<'w> {

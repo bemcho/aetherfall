@@ -118,6 +118,14 @@ pub(super) struct Border {
     pub(super) incoming: Handle<Image>,
 }
 
+/// Whether the release marks the material `name` of the model that `source` was loaded from.
+pub(super) fn is_marked(source: &Handle<StandardMaterial>, name: Option<&str>) -> bool {
+    source
+        .path()
+        .zip(name)
+        .is_some_and(|(model, name)| mark_of(model, name).is_some())
+}
+
 /// The city's checked maps and where its root stands.
 #[derive(SystemParam)]
 pub(super) struct Borders<'w, 's> {
@@ -230,7 +238,9 @@ mod tests {
         log_on_this_thread, logged_by, noted, plain_of, stone_app, stone_of, switch, weathered,
     };
     use super::super::super::{Flow, UnresolvedPipelines, is_watched};
-    use super::super::{ShaderReport, ShaderWatch, Stone, StoneMaterial, blocks};
+    use super::super::{
+        ShaderReport, ShaderWatch, Stone, StoneMaterial, StoneShader, blocks, border_pending,
+    };
     use super::*;
     use crate::tests::Scratch;
 
@@ -484,6 +494,42 @@ mod tests {
         assert_eq!(plain_of(&app, paved), Some(source.id()));
         assert_eq!(stone_of(&app, paved), None);
         assert_eq!(blended(&mut app), 0);
+    }
+
+    #[test]
+    fn the_cover_waits_while_a_noted_marked_mesh_still_wears_plain() {
+        let mut app = city_app(&[]);
+        app.insert_resource(StoneShader(Handle::default()));
+        let colour = "city://modules/maps/flags-colour.png";
+        let unmarked = material_of(&mut app, ISLAND, 0, colour);
+        named(&mut app, &unmarked, "Warm paving");
+        app.update();
+        assert!(!border_pending(app.world()), "an unmarked one is not waited for");
+
+        let (paved, _) = paving(&mut app);
+        app.update();
+        assert!(border_pending(app.world()), "while the shader loads");
+
+        app.world_mut().remove_resource::<StoneShader>();
+        app.update();
+        assert!(stone_of(&app, paved).is_some());
+        assert!(!border_pending(app.world()));
+    }
+
+    #[test]
+    fn a_broken_shader_ends_the_wait_for_the_marked_meshes() {
+        let mut app = city_app(&[]);
+        app.insert_resource(StoneShader(Handle::default()));
+        paving(&mut app);
+        app.update();
+        assert!(border_pending(app.world()));
+
+        app.world()
+            .resource::<ShaderWatch<Stone>>()
+            .publish(ShaderReport::Failed("boom".into()));
+        app.update();
+
+        assert!(!border_pending(app.world()));
     }
 
     #[test]
