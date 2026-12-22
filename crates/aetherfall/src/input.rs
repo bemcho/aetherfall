@@ -210,7 +210,7 @@ pub(crate) fn add_input(app: &mut App) {
 
 fn log_battle_presentation(
     windows: Query<(&MainEntity, &ExtractedWindow), With<PrimaryWindow>>,
-    cameras: Query<(&ExtractedCamera, &ViewTarget), With<Camera3d>>,
+    cameras: Query<(&ExtractedCamera, &ViewTarget, Has<Camera3d>)>,
     pipelines: Res<PipelineCache>,
     mut last_size: Local<Option<UVec2>>,
 ) {
@@ -218,14 +218,21 @@ fn log_battle_presentation(
         return;
     };
     let size = UVec2::new(window.physical_width, window.physical_height);
+    // Above Render scale 1x the 3D view draws into an image and another camera shows it.
+    let scene_in_an_image = cameras.iter().any(|(camera, view, scene)| {
+        scene
+            && matches!(camera.target, Some(NormalizedRenderTarget::Image(_)))
+            && view.needs_present()
+    });
     // The renderer takes the acquired surface texture when it queues a present.
-    // Check that the 3D view drew to it and its pipelines have finished compiling.
+    // Check that the 3D view's picture drew to it and its pipelines have finished compiling.
     if *last_size != Some(size)
         && window.swap_chain_texture_view.is_some()
         && window.swap_chain_texture.is_none()
         && pipelines.waiting_pipelines().next().is_none()
-        && cameras.iter().any(|(camera, view)| {
+        && cameras.iter().any(|(camera, view, scene)| {
             matches!(&camera.target, Some(NormalizedRenderTarget::Window(w)) if w.entity() == entity.id())
+                && (scene || scene_in_an_image)
                 && camera.physical_target_size == Some(size)
                 && view.needs_present()
         })

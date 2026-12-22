@@ -273,6 +273,11 @@
     "news.source.world": (text: "World", draft: true, source: "NEWS 4"),
     "news.source.europe": (text: "Europe", draft: true, source: "NEWS 4"),
     "news.source.both": (text: "Both", draft: true, source: "NEWS 4"),
+    // The Settings row of the render scale, on the Graphics tab (GFX-01, present.rs).
+    "render_scale.label": (text: "Render scale", draft: true, source: "GFX-01"),
+    "render_scale.choice.1": (text: "1x", draft: true, source: "GFX-01"),
+    "render_scale.choice.1.5": (text: "1.5x", draft: true, source: "GFX-01"),
+    "render_scale.choice.2": (text: "2x", draft: true, source: "GFX-01"),
     // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off until measured.
     "weather.clouds_label": (text: "Clouds", draft: true, source: "FX-06"),
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
