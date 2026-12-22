@@ -19,10 +19,13 @@ TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 WALK = TOOLS / "walk_home_steam.sh"
 LOOK_RUNS = ["high", "off", "still", "rock"]
-GPU_RUNS = ["gpu-high", "gpu-off"]
+GPU_RUNS = ["gpu-off", "gpu-high", "gpu-off-again"]
 RUNS = LOOK_RUNS + GPU_RUNS
-LIVE_RUNS = ["high", "off", "still", "gpu-high", "gpu-off"]
-STEAM = {"high": "high", "off": "off", "still": "high", "rock": "high", "gpu-high": "high", "gpu-off": "off"}
+LIVE_RUNS = ["high", "off", "still", *GPU_RUNS]
+STEAM = {"high": "high", "off": "off", "still": "high", "rock": "high",
+         "gpu-off": "off", "gpu-high": "high", "gpu-off-again": "off"}
+# What only a steam that costs too much may say.
+OVER_BUDGET_WORDS = ("FAIL", "OVER", "over the", "the steam costs")
 PAIR_SHOTS = ["whole-a", "whole-b", "at222-a", "at222-b", "close-a", "close-b"]
 # The walker's own step parser: it reads the shot names and the log waits before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
@@ -44,8 +47,8 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 # lighter or darker under each light of F4. With Steam Off the vent cards are a bright block below
 # the judged boxes; steam High takes them away and paints a column over the view's steam box, short
 # of the box east of it. Unless Reduce Motion holds them, both are drawn differently in every second
-# picture. A frame trace holds slow frames first and the steady ones in its last 12 s. FAKE_*
-# variables break one part.
+# picture. A frame trace holds slow frames first and, in its last 12 s, the steady ones with every
+# fifth 0.5 ms slower. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -105,10 +108,14 @@ FAKE_WALKER = textwrap.dedent(
             east = int(os.environ.get("FAKE_STEAM_EAST_PX", "0"))
             image.paste((level + light,) * 3, (left + east, top, right + east, bottom))
         image.save(out / f"{tag}-{shot}.png")
-    if "-f" in options:
-        steady = float(os.environ.get("FAKE_HIGH_GPU_MS", "2.4")) if high else 2.0
+    run = tag.removeprefix("home-steam-")
+    if "-f" in options and run != os.environ.get("FAKE_NO_TRACE"):
+        cost_name = "FAKE_" + run.removeprefix("gpu-").replace("-", "_").upper() + "_GPU_MS"
+        steady = float(os.environ.get(cost_name, "2.4" if high else "2.0"))
         rows = ["frame_index,elapsed_s,tick,gpu_ms"]
-        rows += [f"{i},{i * 0.05:.4f},{2 + i},{9.0 if i < 360 else steady:.2f}" for i in range(601)]
+        for i in range(601):
+            gpu = 9.0 if i < 360 else steady + (0.5 if i % 5 == 0 else 0.0)
+            rows.append(f"{i},{i * 0.05:.4f},{2 + i},{gpu:.2f}")
         (out / "frames.csv").write_text("\n".join(rows) + "\n")
     '''
 ).lstrip()
@@ -350,7 +357,7 @@ class Plan(unittest.TestCase):
     def test_the_script_parses(self):
         self.assertEqual(bash('bash -n "$1"', "bash", str(WALK)).returncode, 0)
 
-    def test_the_runs_are_high_off_still_rock_and_the_gpu_pair(self):
+    def test_the_runs_are_high_off_still_rock_then_off_high_off_on_the_gpu(self):
         self.assertEqual(sourced('printf "%s\\n" "${STEAM_RUNS[@]}"').split(), RUNS)
 
     def test_the_walkers_parser_takes_every_runs_steps(self):
@@ -370,7 +377,7 @@ class Plan(unittest.TestCase):
     def test_each_run_takes_its_pictures(self):
         expected = {
             "high": [*PAIR_SHOTS, "sky-off"], "off": [*PAIR_SHOTS, "sky-off"], "still": PAIR_SHOTS,
-            "rock": ["original", "dawn", "night", "original-again"], "gpu-high": [], "gpu-off": [],
+            "rock": ["original", "dawn", "night", "original-again"], **{run: [] for run in GPU_RUNS},
         }
         for run, shots in expected.items():
             with self.subTest(run=run):
@@ -380,6 +387,7 @@ class Plan(unittest.TestCase):
         """Only Steam High has a first drawn frame to wait for; a wait moves nothing."""
         self.assertEqual(inputs_of("high"), inputs_of("off"))
         self.assertEqual(inputs_of("gpu-high"), inputs_of("gpu-off"))
+        self.assertEqual(steps_of("gpu-off"), steps_of("gpu-off-again"))
 
     def test_the_budget_note_and_the_walk_group_name_this_walks_run_index(self):
         verify = json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]
@@ -625,12 +633,57 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertEqual("-V" in entry["options"], run == "high")
 
-    def test_the_budget_is_judged_on_the_steady_frames(self):
-        self.assertIn("gpu-high: median gpu 2.40 ms, Off 2.00 ms, steam 0.40 ms, within the 0.6 ms budget",
-                      self.result.stdout)
+    def assert_passes_the_budget(self, cost, **fake):
+        result, _ = self.walk(**fake)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Steam budget PASS: the steam costs {cost} ms of the 0.6 ms budget", result.stdout)
+
+    def assert_inconclusive(self, reason, **fake):
+        result, _ = self.walk(**fake)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Steam budget HOLD: inconclusive, {reason}", result.stderr)
+        self.assertIn("the machine was disturbed, repeat this walk alone", result.stderr)
+        for words in OVER_BUDGET_WORDS:
+            self.assertNotIn(words, result.stdout + result.stderr)
+
+    def test_the_budget_is_judged_on_the_steady_frames_and_prints_what_it_measured(self):
+        self.assertIn("gpu medians: Off 2.00 ms (p90 2.50), High 2.40 ms (p90 2.90), Off again 2.00 ms (p90 2.50),"
+                      " Off difference 0.00 ms", self.result.stdout)
+        self.assertIn("Steam budget PASS: the steam costs 0.40 ms of the 0.6 ms budget", self.result.stdout)
+
+    def test_the_cost_is_taken_over_the_mean_of_the_two_off_runs(self):
+        """Against the first Off alone High would cost 0.65 ms and fail."""
+        self.assert_passes_the_budget("0.55", FAKE_OFF_AGAIN_GPU_MS="2.2", FAKE_HIGH_GPU_MS="2.65")
 
     def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
-        self.assert_fails("gpu-high: the steam costs 1.00 ms, over the 0.6 ms budget", FAKE_HIGH_GPU_MS="3.0")
+        self.assert_fails("Steam budget FAIL: the steam costs 1.00 ms, over the 0.6 ms budget",
+                          FAKE_HIGH_GPU_MS="3.0")
+
+    def test_the_limits_themselves_are_still_judged(self):
+        self.assert_passes_the_budget("0.60", FAKE_HIGH_GPU_MS="2.6")
+        self.assert_passes_the_budget("-0.30", FAKE_HIGH_GPU_MS="1.7")
+        self.assert_passes_the_budget("0.00", FAKE_OFF_GPU_MS="2.05", FAKE_OFF_AGAIN_GPU_MS="2.35",
+                                      FAKE_HIGH_GPU_MS="2.2")
+
+    def test_a_disturbed_first_off_run_is_inconclusive_not_over_budget(self):
+        self.assert_inconclusive("the two Off medians differ by 0.60 ms, more than 0.3 ms",
+                                 FAKE_OFF_GPU_MS="2.6", FAKE_HIGH_GPU_MS="3.0")
+
+    def test_a_disturbed_second_off_run_is_inconclusive_not_over_budget(self):
+        self.assert_inconclusive("the two Off medians differ by 0.60 ms, more than 0.3 ms",
+                                 FAKE_OFF_AGAIN_GPU_MS="2.6", FAKE_HIGH_GPU_MS="3.0")
+
+    def test_high_well_below_off_is_inconclusive(self):
+        """Job 02e049fc passed "within budget" at -2.60 ms: another program slowed its Off run."""
+        self.assert_inconclusive("High measured -0.50 ms against Off, below -0.3 ms", FAKE_HIGH_GPU_MS="1.5")
+
+    def test_a_missing_frame_trace_fails_the_walk_with_no_budget_verdict(self):
+        for run in GPU_RUNS:
+            with self.subTest(run=run):
+                result, _ = self.walk(FAKE_NO_TRACE=run)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{run}: the frame trace", result.stderr)
+                self.assertNotIn("Steam budget", result.stdout + result.stderr)
 
     def test_a_walk_that_shares_the_gpu_skips_the_budget_and_never_reports_it_passed(self):
         """The full walk in setUpClass left frame traces behind: none may be judged here."""
@@ -639,7 +692,7 @@ class Launches(unittest.TestCase):
                 result, records = self.walk(slots=slots, FAKE_HIGH_GPU_MS="4.0")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(list(records), LOOK_RUNS)
-                for verdict in ("within the", "OVER the", "median gpu"):
+                for verdict in ("Steam budget", "gpu medians"):
                     self.assertNotIn(verdict, result.stdout)
                 notes = [line for line in result.stdout.splitlines() if "budget" in line]
                 self.assertEqual(len(notes), 1, notes)

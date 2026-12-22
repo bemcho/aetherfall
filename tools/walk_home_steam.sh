@@ -3,8 +3,8 @@
 # FX-07: the workshop vats' steam (the Settings row "Workshop steam": Off, Low, High).
 # Launches at 1280x720, each with its own settings file and walk directory (the walker gives each
 # its own XDG data): live Home with its own save, and one of the Rock City preview. Clouds stay
-# Off in every run (no line), and the sky stays on. Six launches when the walk has the GPU to
-# itself (PWQ_WALK_SLOTS=1, a focused run), else four: the two gpu-* runs and the budget are
+# Off in every run (no line), and the sky stays on. Seven launches when the walk has the GPU to
+# itself (PWQ_WALK_SLOTS=1, a focused run), else four: the three gpu-* runs and the budget are
 # skipped and reported as NOT MEASURED.
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
@@ -18,12 +18,15 @@
 #  still     Steam High under Reduce Motion: the same three pairs, which must hold.
 #  rock      Steam High under Reduce Motion in the Rock City preview (--rock-city): F4 works
 #            only there, live Home's clock owns the light. Original, Dawn, Night, Original.
-#  gpu-high, gpu-off
+#  gpu-off, gpu-high, gpu-off-again
 #            the close view, the costly one, held for 20 s with --trace-frames (-f): the median
-#            gpu_ms of the last 12 s of each, and High's share over Off held to 0.6 ms. It holds
-#            the HDR target and its tonemapping pass too. Only when the walk has the GPU to
-#            itself. One walk slot limits this job only: another lane's job may start a walk
-#            beside these, so rerun a surprising number before you believe it.
+#            and p90 gpu_ms of the last 12 s of each. High's cost is its median over the mean of
+#            the two Off medians, held to 0.6 ms. It holds the HDR target and its tonemapping
+#            pass too. Only when the walk has the GPU to itself. One walk slot limits this job
+#            only: another lane's job or another program may use the GPU beside these. So the
+#            budget is HOLD: inconclusive, and the walk fails, when the two Off medians differ by
+#            more than 0.3 ms or High costs less than -0.3 ms: repeat the walk alone. A
+#            disturbance inside High alone still reads as a higher cost.
 #
 # -V (high only) records the game's window at 30 frames a second, from its first frame to the last
 # step, into walk-home-steam-high/home-steam-high.mp4; the 8 s at 338 m show the drift. It needs
@@ -80,7 +83,7 @@ export LC_ALL=C
 
 STEAM_SIZE=1280x720
 STEAM_LOOK_RUNS=(high off still rock)
-STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-high gpu-off)
+STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-off gpu-high gpu-off-again)
 # This walk's command in pwq.json's verify phase, counted from zero.
 STEAM_RUN_INDEX=60
 STEAM_PAN='drag:2:-323:175:6.0'
@@ -108,7 +111,7 @@ steam_selected_runs() {
 steam_quality() {
     case $1 in
         high | still | rock | gpu-high) printf 'high\n' ;;
-        off | gpu-off) printf 'off\n' ;;
+        off | gpu-off | gpu-off-again) printf 'off\n' ;;
         *) fail "no run named $1" ;;
     esac
 }
@@ -237,6 +240,7 @@ steam_judge() {
     done
     python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
 import csv
+import math
 import re
 import subprocess
 import sys
@@ -263,6 +267,10 @@ HELD_MEAN_MAX = 0.6
 MISPLACED_OVER_CONTROL_MAX = 1.5
 LIGHT_CHANGE_MEAN_MIN = 4.0
 BUDGET_MS = 0.6
+# The two Off runs bracket High. Medians further apart than this, or High this far below them,
+# mean something else used the machine: the numbers then say nothing about the steam.
+OFF_DIFFERENCE_MAX_MS = 0.3
+COST_MIN_MS = -0.3
 TRACE_TAIL_S = 12.0
 SHOWN_SHOTS = ("whole-a", "at222-a", "sky-off")
 MOVING_PAIRS = (("whole-a", "whole-b"), ("at222-a", "at222-b"))
@@ -369,7 +377,8 @@ def check_light(frames):
                             f" {change:.2f} < {LIGHT_CHANGE_MEAN_MIN}")
 
 
-def median_gpu_ms(run):
+def steady_gpu_ms(run):
+    """The median and p90 gpu_ms of a trace's last seconds, or None where the trace fails its check."""
     path = out(run) / "frames.csv"
     report = subprocess.run([sys.executable, "-B", frames_check, str(path)], capture_output=True, text=True)
     print((report.stdout or report.stderr).strip())
@@ -379,19 +388,38 @@ def median_gpu_ms(run):
     with path.open(encoding="utf-8", newline="") as trace:
         rows = [(float(row["elapsed_s"]), float(row["gpu_ms"])) for row in csv.DictReader(trace) if row["gpu_ms"]]
     end = rows[-1][0]
-    return median(gpu for elapsed, gpu in rows if elapsed >= end - TRACE_TAIL_S)
+    steady = sorted(gpu for elapsed, gpu in rows if elapsed >= end - TRACE_TAIL_S)
+    return median(steady), steady[math.ceil(len(steady) * 90 / 100) - 1]
+
+
+def budget_verdict(off, high, off_again):
+    """PASS, FAIL or HOLD with its reason, from the three median gpu_ms."""
+    # Rounded so that a value on a limit is not moved past it by float arithmetic.
+    difference = round(abs(off_again - off), 6)
+    cost = round(high - (off + off_again) / 2, 6)
+    disturbed = []
+    if difference > OFF_DIFFERENCE_MAX_MS:
+        disturbed.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
+    if cost < COST_MIN_MS:
+        disturbed.append(f"High measured {cost:.2f} ms against Off, below {COST_MIN_MS} ms")
+    if disturbed:
+        return f"HOLD: inconclusive, {'; '.join(disturbed)}; the machine was disturbed, repeat this walk alone"
+    if cost > BUDGET_MS:
+        return f"FAIL: the steam costs {cost:.2f} ms, over the {BUDGET_MS} ms budget"
+    return f"PASS: the steam costs {cost:.2f} ms of the {BUDGET_MS} ms budget"
 
 
 def check_gpu_budget():
-    high, off = median_gpu_ms("gpu-high"), median_gpu_ms("gpu-off")
-    if high is None or off is None:
+    measured = [steady_gpu_ms(run) for run in ("gpu-off", "gpu-high", "gpu-off-again")]
+    if None in measured:
         return
-    share = high - off
-    verdict = "within" if share <= BUDGET_MS else "OVER"
-    print(f"home-steam: gpu-high: median gpu {high:.2f} ms, Off {off:.2f} ms, steam {share:.2f} ms,"
-          f" {verdict} the {BUDGET_MS} ms budget")
-    if share > BUDGET_MS:
-        failures.append(f"gpu-high: the steam costs {share:.2f} ms, over the {BUDGET_MS} ms budget")
+    (off, off_p90), (high, high_p90), (again, again_p90) = measured
+    print(f"home-steam: gpu medians: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms (p90 {high_p90:.2f}),"
+          f" Off again {again:.2f} ms (p90 {again_p90:.2f}), Off difference {abs(again - off):.2f} ms")
+    verdict = f"Steam budget {budget_verdict(off, high, again)}"
+    print(f"home-steam: {verdict}")
+    if not verdict.startswith("Steam budget PASS"):
+        failures.append(verdict)
 
 
 try:
