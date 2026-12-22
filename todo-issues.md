@@ -719,11 +719,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **GPU budget:** High at or under 1.5 ms over Off at the opening and the nearer view, in plain
-  light; Low at or under 0.8 ms, which no walk checks. 1280x720. The walk judges it only with the
-  GPU to itself and matching card clocks, and an ordinary verify that could not ends exit 0 with
-  `THE GARDENS BUDGET WAS NOT MEASURED` as its last line. Split the cost per pass with GPU-02.
-  Only then flip the Gardens default from Off.
+- **GPU cost:** reported, not judged (owner, 22/12/2026). The gardens walk prints what Low and High
+  cost over Off at 2560x1440 (gpu_ms and graphics memory, High also under the golden light), when it
+  has the GPU to itself. Split the cost per pass with GPU-02. The Gardens default stays Off until the
+  owner has decided from those numbers.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -754,7 +753,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `flow_problem` does for the city's water. A minimised window may also count quiet time while
   drawing nothing (untested).
 - **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
-  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5) on the first integration walk, then queue it.
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the timed runs `OTHER_CAMERA_SHARE` 0.3,
+  `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with the
+  untimed run's and the bare one's) on the first integration walk, then queue it.
   Its still pictures wait with the walker's `settle:` step, which times out if anything in them
   still moves under Reduce Motion.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
@@ -999,14 +1000,15 @@ meets none of these cases.
 - **Found:** 22/12/2026, review of `city-stone-default-strong`.
 - **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
 
-## The other timing walks compare GPU times without the card's clock
+## The other timing walks compare GPU times without the card's clock, or by another rule
 
 - **What and how it shows:** On the private display the card clocks down under a light load and
   then needs more ms for the same work: 870, 1305 and 1762 MHz at Render scale 1x, 1.5x and 2x
   (job `90e14c94ecfa44038a2ec6eb39ebf7ee`, walks 61 and 63). The lighter side of a comparison
-  reads too slow, so a cost comes out too small, and it can pass a budget it breaks. Older verdicts
-  have no clock on record and are not proven until repeated: gardens 1.21 and 0.39 ms, water
-  0.30 ms, steam 0.12 to 0.27 ms.
+  reads too slow, so a cost comes out too small. Older verdicts have no clock on record and are not
+  proven until repeated: gardens 1.21 and 0.39 ms, water 0.30 ms, steam 0.12 to 0.27 ms. The walks
+  that judge a budget also still stop a feature over a cost, which the owner's rule of 22/12/2026
+  ended (costs are reported at 2560x1440).
 - **Where, what each compares, and whether it knows the clock:**
   - `tools/walk_home_steam.sh` (walk 60): Off, High and Off again in three runs, three views,
     judged against 0.6 ms. No clock.
@@ -1015,7 +1017,9 @@ meets none of these cases.
     above reports falling clocks. It is also the water timing until a step-3 water walk exists,
     which needs the same.
   - `tools/walk_city_stone.sh` (by hand): strong stone and off in adjacent pairs of one run, two
-    views, judged against 0.5 ms. `nvidia-smi` samples only memory there. No clock.
+    views, judged against 0.5 ms. Has its own clock rule: samples both clocks once a second and
+    holds a pair whose graphics or memory clocks are more than 3 % apart. It allows that 3 % on the
+    memory clock, and accepts one sample per window.
   - `tools/walk_render_scale.sh` (walk 61): 1x, 1.5x and 2x. Prints the graphics clock beside each
     median, not the memory clock. Judges nothing.
   - `tools/walk_taa.sh` (walk 63): SMAA 1x, TAA 1x and TAA 1.5x. Prints the graphics clock, not
@@ -1023,27 +1027,11 @@ meets none of these cases.
   - `tools/walk_home_look.sh` (the light walk): light on and off, median
     of each whole run. No clock, no limit. `tools/walk_home_frames.sh` prints times the same way.
 - **Found:** 22/12/2026, task `gardens-timing-crossfade`.
-- **Suggested fix:** One helper, `tools/gpu_timing.py`, used by all of them: clock samples per
-  counted span (at least one a second), medians, times judged only with graphics clocks within 3 %
-  and one memory step, conversion to 2572 MHz for estimates, and the words PASS, FAIL and HOLD.
-  Take it out of `tools/walk_home_gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to
-  `converted_ms` knows nothing about the gardens (only `ViewTime` goes with it), with `record_card` and `stop_card_log` in a sourced
-  shell file (the entry "Two walks copy the card figures"; now three walks do).
-
-## A queued gardens walk cannot be told to require the budget
-
-- **What and how it shows:** `tools/walk_home_gardens.sh` fails on a HOLD for the card's clock, or
-  on a shared GPU, only with `AETHERFALL_GARDENS_BUDGET=required`. Exported by whoever submits, it
-  does not reach a queued walk: the job is a systemd user unit that is given only `PATH` and the
-  queue's own variables, and `readonly_data_env` passes existing folders, to a focused or isolated
-  verify only. So `focused-verify` drops it without a word, and the walk ends exit 0 with
-  `THE GARDENS BUDGET WAS NOT MEASURED`. Read from the queue's code, not tried.
-- **Where:** Dark Factory `queue/pwq` (submission and the worker unit), `queue/drivers/commands.py`
-  (`validate_data_names`, `data_directory`, `prepare`); this repository's `pwq.json`.
-- **Found:** 22/12/2026, task `gardens-timing-crossfade`.
-- **Suggested fix:** In Dark Factory, a second `pwq.json` list for the caller's variables that hold
-  a plain value, pinned in the receipt of a focused or isolated verify and refused by an ordinary
-  one, as the folders are. Then list `AETHERFALL_GARDENS_BUDGET` here. Until then a measuring window
-  can only set it for the whole user session (`systemctl --user set-environment
-  AETHERFALL_GARDENS_BUDGET=required`, and `unset-environment` afterwards), where every queued job
-  sees it.
+- **Suggested fix:** One shared `tools/gpu_timing.py` for all of them: clock samples that cover
+  every counted span (no second without one), medians, a cost called measured only with graphics
+  clocks within 3 % and one memory step and otherwise an estimate with its reason, conversion to
+  2572 MHz, the card's memory, and a failure for a GPU time that stands still. Two sources to take
+  it from: `tools/walk_home_gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to `ViewTime`
+  knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. `record_card`
+  and `stop_card_log` go into a sourced shell file (the entry "Two walks copy the card figures";
+  now three walks do).
