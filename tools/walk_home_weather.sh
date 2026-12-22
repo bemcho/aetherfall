@@ -5,6 +5,9 @@
 # XDG data): live Home with its own save, and two of the Rock City preview. The sky stays on: no
 # --no-sky. Every settings file names Workshop steam, Gardens (Off: they move) and the antialiasing
 # (SMAA; TAA in rock-taa only), which counts in Rock City; live Home draws with MSAA whatever it says.
+# It also names the coming Home light (game.gfx_home_look, not in this build, which keeps an unknown
+# key): off for the pictures, which are compared with one another, and on for the timed runs, since
+# the budget counts with it.
 # Nineteen launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
 # in pwq.json, or PWQ_WALK_SLOTS=1), else twelve: the seven gpu-* runs and the budget are skipped and
 # reported as NOT MEASURED. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
@@ -206,14 +209,22 @@ weather_antialiasing() {
     esac
 }
 
+# The new Home light: the pictures go without it, the timed runs with it.
+weather_home_light() {
+    case $1 in
+        gpu-*) printf 'on\n' ;;
+        *) printf 'off\n' ;;
+    esac
+}
+
 # A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
 # only where a run pictures or times it. The day-off runs have no Clouds line.
 weather_settings() {
     local clouds size
     clouds=$(weather_clouds "$1")
     size=$(weather_size "$1")
-    printf 'game.steam = %s\ngame.gardens = off\ngame.gfx_aa = %s\n' \
-        "$(weather_steam "$1")" "$(weather_antialiasing "$1")"
+    printf 'game.steam = %s\ngame.gardens = off\ngame.gfx_aa = %s\ngame.gfx_home_look = %s\n' \
+        "$(weather_steam "$1")" "$(weather_antialiasing "$1")" "$(weather_home_light "$1")"
     [[ -z $clouds ]] || printf 'game.clouds = %s\n' "$clouds"
     [[ $size == "$WEATHER_SIZE" ]] || printf 'display.mode = windowed\ndisplay.size = %s\n' "$size"
 }

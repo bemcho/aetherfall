@@ -546,13 +546,15 @@ class Launches(unittest.TestCase):
     def test_every_run_launches_once_in_order(self):
         self.assertEqual(list(self.records), RUNS)
 
-    def test_each_run_sets_its_own_clouds_steam_gardens_antialiasing_and_size(self):
+    def test_each_run_sets_its_own_clouds_steam_gardens_antialiasing_light_and_size(self):
         self.assertEqual(sorted(CLOUDS), sorted(RUNS))
         for run, clouds in CLOUDS.items():
             with self.subTest(run=run):
                 steam = "high" if run in STEAM_RUNS else "off"
                 antialiasing = "taa" if run == "rock-taa" else "smaa"
-                expected = [f"game.steam = {steam}", "game.gardens = off", f"game.gfx_aa = {antialiasing}"]
+                light = "on" if run in TIMED_RUNS else "off"
+                expected = [f"game.steam = {steam}", "game.gardens = off", f"game.gfx_aa = {antialiasing}",
+                            f"game.gfx_home_look = {light}"]
                 expected += [] if clouds is None else [f"game.clouds = {clouds}"]
                 if run in LARGE_RUNS:
                     expected += ["display.mode = windowed", "display.size = 2560x1440"]
