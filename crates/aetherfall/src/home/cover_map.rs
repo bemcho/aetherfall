@@ -68,8 +68,15 @@ const PASSED_THROUGH: [&str; 19] = [
     "buttercup",
     "henna",
 ];
-/// The planting module's flower beds. Its cypresses are `Houses | Gardens | ..`.
-const FLOWER_BEDS: [&str; 2] = ["Houses | Myrtle", "Houses | Citron"];
+/// Low plants named as trees or colours are: the planting module's flower beds (its cypresses are
+/// `Houses | Gardens | ..`), the myrtle bushes of the promenade's flower troughs and the ivory
+/// bushes of the rim.
+const LOW_PLANTS: [&str; 4] = [
+    "Houses | Myrtle",
+    "Houses | Citron",
+    "Promenade | Myrtle",
+    "Rim | Ivory",
+];
 const GARDEN_TREES: [&str; 4] = ["cypress", "holm-oak", "tree_big", "tree_small"];
 /// The neighbours a sweep row by row has already passed, the knight's moves among them so that the
 /// slope runs round.
@@ -270,7 +277,7 @@ fn is_mapped_module(path: &AssetPath) -> bool {
 fn holds_the_eye(material: &str) -> bool {
     let named = material.split('.').next().unwrap_or(material);
     let kind = named.rsplit(" | ").next().unwrap_or(named).to_lowercase();
-    !FLOWER_BEDS.contains(&named) && !PASSED_THROUGH.iter().any(|word| kind.contains(word))
+    !LOW_PLANTS.contains(&named) && !PASSED_THROUGH.iter().any(|word| kind.contains(word))
 }
 
 fn is_garden_tree(path: &AssetPath) -> bool {
@@ -955,6 +962,8 @@ mod tests {
             "Canal | Sedge",
             "RC17 | vine",
             "R8 | Rooted ivy",
+            "Promenade | Myrtle",
+            "Rim | Ivory",
             "Water",
         ] {
             assert!(!holds_the_eye(material), "{material}");
