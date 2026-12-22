@@ -824,6 +824,20 @@ pub(super) mod shader_mirror {
         span
     }
 
+    /// The share of a ray's way through the vents' bounds that lies before `distance`: the
+    /// shader's `steam_share`, less its gate.
+    pub(crate) fn steam_share(vents: &[Vent], eye: Vec3, direction: Vec3, distance: f32) -> f32 {
+        let (mut covered, mut total) = (0.0, 0.0);
+        for vent in vents {
+            let span = steam_span(vent, eye, direction, f32::MAX);
+            if span.x < span.y {
+                covered += (distance - span.x).clamp(0.0, span.y - span.x);
+                total += span.y - span.x;
+            }
+        }
+        if total > 0.0 { covered / total } else { 0.0 }
+    }
+
     /// Where step `index` of a march of `steps` samples, and how much of a step it covers.
     pub(crate) fn steam_stride(index: u16, steps: f32, jitter: f32) -> Vec2 {
         let covered = (steps - f32::from(index)).min(1.0);
@@ -848,8 +862,8 @@ mod tests {
 
     use super::{
         shader_mirror::{
-            steam_axis, steam_chord, steam_cone, steam_keep, steam_shown, steam_span, steam_stride,
-            widest_reach,
+            steam_axis, steam_chord, steam_cone, steam_keep, steam_share, steam_shown, steam_span,
+            steam_stride, widest_reach,
         },
         *,
     };
@@ -1173,6 +1187,26 @@ mod tests {
         let eye = chord_at(vent, vent.plume_m * 0.5) + Vec3::Z * 400.0;
         let span = steam_span(vent, eye, Vec3::NEG_Z, 100.0);
         assert!(span.x >= span.y, "{span}");
+    }
+
+    #[test]
+    fn a_surface_gets_the_share_of_the_steam_that_lies_before_it() {
+        let vents = shipped();
+        let vent = &vents.0[EAST_VENT];
+        let eye = chord_at(vent, vent.plume_m * 0.5) + Vec3::Z * 400.0;
+        let span = steam_span(vent, eye, Vec3::NEG_Z, END);
+        let share = |distance| steam_share(std::slice::from_ref(vent), eye, Vec3::NEG_Z, distance);
+        assert_eq!(share(span.x - 1.0), 0.0, "a rail in front of the plume");
+        assert_eq!(share(span.y + 1.0), 1.0, "a rail behind it");
+        assert!((share(f32::midpoint(span.x, span.y)) - 0.5).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn a_ray_that_misses_every_bound_gets_no_share() {
+        let vents = shipped();
+        let eye = mouth_of(&vents.0[EAST_VENT]) + Vec3::new(0.0, -1.0, 400.0);
+        assert_eq!(steam_share(&vents.0, eye, Vec3::NEG_Y, 1.0e4), 0.0);
+        assert_eq!(steam_share(&[], eye, Vec3::NEG_Z, 1.0e4), 0.0);
     }
 
     #[test]

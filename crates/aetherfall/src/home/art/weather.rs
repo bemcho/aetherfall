@@ -2001,21 +2001,27 @@ mod shader_mirror {
         Nearest(usize),
         /// No weather: radiance 0, transmittance 1.
         Clear,
+        /// The nearest tap, weighed by the share of its steam that lies before the pixel.
+        BehindSteam { tap: usize, share: f32 },
     }
 
-    /// `upsample` and its `pick`, for a pixel at view depth `depth`.
-    pub(super) fn upsample_pick(depth: f32, taps: [Tap; 4]) -> UpsamplePick {
+    /// The gate of the shader's `steam_share`: steam stands in for a pixel in front of every tap
+    /// only where no cloud layer is drawn.
+    pub(super) fn share_beside(weights: LayerWeights, share: f32) -> f32 {
+        if weights == LayerWeights::NONE {
+            share
+        } else {
+            0.0
+        }
+    }
+
+    /// `upsample` and its `pick`, for a pixel at view depth `depth` with `steam_share` of the
+    /// steam before it.
+    pub(super) fn upsample_pick(depth: f32, taps: [Tap; 4], steam_share: f32) -> UpsamplePick {
         let scale = depth.max(1.0);
         let gaps = taps.map(|tap| (tap.depth - depth) / scale);
         let shares: [f32; 4] =
             std::array::from_fn(|i| taps[i].share * (-DEPTH_SHARPNESS * gaps[i].abs()).exp());
-        if gaps.iter().copied().fold(f32::INFINITY, f32::min) > FRONT_GAP_BOUND {
-            return UpsamplePick::Clear;
-        }
-        let weight: f32 = shares.iter().sum();
-        if weight >= LEAST_WEIGHT {
-            return UpsamplePick::Blend(shares.map(|share| share / weight));
-        }
         let nearest = (1..taps.len()).fold(0, |best, i| {
             if gaps[i].abs() < gaps[best].abs() {
                 i
@@ -2023,6 +2029,20 @@ mod shader_mirror {
                 best
             }
         });
+        if gaps.iter().copied().fold(f32::INFINITY, f32::min) > FRONT_GAP_BOUND {
+            return if steam_share > 0.0 {
+                UpsamplePick::BehindSteam {
+                    tap: nearest,
+                    share: steam_share,
+                }
+            } else {
+                UpsamplePick::Clear
+            };
+        }
+        let weight: f32 = shares.iter().sum();
+        if weight >= LEAST_WEIGHT {
+            return UpsamplePick::Blend(shares.map(|share| share / weight));
+        }
         UpsamplePick::Nearest(nearest)
     }
 }
@@ -2822,7 +2842,7 @@ mod tests {
     #[test]
     fn a_thin_rail_in_front_of_far_march_taps_gets_no_weather() {
         // A one-pixel rail 40 m away; every texel around it marched past it into the bank.
-        let pick = upsample_pick(40.0, taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]));
+        let pick = upsample_pick(40.0, taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]), 0.0);
         assert_eq!(pick, UpsamplePick::Clear);
     }
 
@@ -2832,18 +2852,35 @@ mod tests {
         // keep bilateral weight, but their weather lies behind the rail.
         for far in [1.11, 1.2, 1.3] {
             let tap_depths = [0.0, 5.0, 2.0, 0.0].map(|beyond| 100.0 * far + beyond);
-            let pick = upsample_pick(100.0, taps(tap_depths, [0.25; 4]));
+            let pick = upsample_pick(100.0, taps(tap_depths, [0.25; 4]), 0.0);
             assert_eq!(pick, UpsamplePick::Clear, "{far} times farther");
         }
         // Within the bound the surface still blends.
-        let pick = upsample_pick(100.0, taps([105.0; 4], [0.25; 4]));
+        let pick = upsample_pick(100.0, taps([105.0; 4], [0.25; 4]), 0.0);
         assert!(matches!(pick, UpsamplePick::Blend(_)), "{pick:?}");
+    }
+
+    #[test]
+    fn a_thin_thing_behind_a_plume_gets_the_nearest_taps_steam() {
+        let far = taps([320.0, 410.0, 300.0, 500.0], [0.25; 4]);
+        let behind = upsample_pick(222.0, far, share_beside(LayerWeights::NONE, 1.0));
+        assert_eq!(behind, UpsamplePick::BehindSteam { tap: 2, share: 1.0 });
+        let inside = upsample_pick(222.0, far, share_beside(LayerWeights::NONE, 0.4));
+        assert_eq!(inside, UpsamplePick::BehindSteam { tap: 2, share: 0.4 });
+    }
+
+    #[test]
+    fn a_thin_thing_beside_drawn_clouds_gets_no_weather() {
+        let far = taps([320.0, 410.0, 300.0, 500.0], [0.25; 4]);
+        let pick = upsample_pick(222.0, far, share_beside(LayerWeights::FULL, 1.0));
+        assert_eq!(pick, UpsamplePick::Clear);
     }
 
     #[test]
     fn a_surface_at_the_taps_depth_keeps_the_bilinear_blend() {
         let shares = [0.1, 0.2, 0.3, 0.4];
-        let UpsamplePick::Blend(weights) = upsample_pick(250.0, taps([250.0; 4], shares)) else {
+        let UpsamplePick::Blend(weights) = upsample_pick(250.0, taps([250.0; 4], shares), 0.0)
+        else {
             panic!("an equal-depth surface blends");
         };
         for (weight, share) in weights.iter().zip(shares) {
@@ -2857,10 +2894,11 @@ mod tests {
         let pick = upsample_pick(
             100.0,
             taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
+            0.0,
         );
         assert_eq!(pick, UpsamplePick::Nearest(1));
         // Sky through a railing: the texels marched to the rails, which lie in front of it.
-        let pick = upsample_pick(NO_SURFACE, taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]));
+        let pick = upsample_pick(NO_SURFACE, taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]), 0.0);
         assert_eq!(pick, UpsamplePick::Nearest(1));
     }
 

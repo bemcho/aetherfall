@@ -793,6 +793,32 @@ fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
     return weighed(front, weather.steam.thinning.x);
 }
 
+// What a pixel nearer than every marched texel gets of their steam: the share of its ray's way
+// through the vents' bounds that lies before its own surface, so a rail in front of a plume stays
+// clear and one behind it is covered. None without steam, and none while a cloud layer is drawn:
+// the texels then hold clouds from behind the surface too, which no share takes out.
+// `shader_mirror::steam_share` mirrors the share.
+fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
+    if weather.steam.counts.x == 0u || any(weather.layer_weights > vec4<f32>(0.0)) {
+        return 0.0;
+    }
+    let ray = camera_ray(ndc);
+    let distance = surface_distance(ray, ndc, surface);
+    var covered = 0.0;
+    var total = 0.0;
+    for (var i = 0u; i < weather.steam.counts.x; i++) {
+        let span = steam_span(weather.steam.vents[i], ray.eye, ray.direction, NO_SURFACE);
+        if spans(span) {
+            covered += clamp(distance - span.x, 0.0, span.y - span.x);
+            total += span.y - span.x;
+        }
+    }
+    if total > 0.0 {
+        return covered / total;
+    }
+    return 0.0;
+}
+
 // ---- The march ------------------------------------------------------------------------------
 
 // The study's fixed per-pixel jitter: no temporal noise, so Reduce Motion stills stay still.

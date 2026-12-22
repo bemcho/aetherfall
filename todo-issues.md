@@ -698,17 +698,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   budget (Steam High at most 0.6 ms over Off) with `pwq focused-verify --run-indices 60`; the denser
   steam also takes more shadow probes. Steam stays Off by default until then.
 
-## Thin things behind the workshop steam can show through it
-
-- **Found** 22/12/2026 by the FX-07 review (finding 3), from the code; no picture yet.
-- **Where:** `assets/shaders/home_weather_upsample.wesl`, `pick`.
-- **Case:** `pick` clears a pixel that is over 10% nearer than all four texels, which suits clouds
-  behind the pixel. Steam can be in front of it: a mast or deck-edge rail behind a plume, 1 px wide
-  at High (up to 3 px at Low) and 22 m or more nearer than its background at 222 m, then shows at
-  full contrast through the steam.
-- **Fix:** before clearing, test the pixel's depth against the plume's span, and clear only a pixel
-  nearer than where the steam starts.
-
 ## The workshop steam takes no distance fog
 
 - **Found** 22/12/2026 by the FX-07 review (finding 7).
