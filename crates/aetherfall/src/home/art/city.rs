@@ -11,6 +11,8 @@ mod names;
 #[cfg(test)]
 mod tests;
 
+pub(super) use self::graphics_memory::MemoryMoment;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -765,6 +767,7 @@ pub(in crate::home) fn add(app: &mut App) {
             .run_if(in_state(AppState::Loading)),
     )
     .add_systems(Last, report_ready.run_if(in_state(AppState::Home)));
+    graphics_memory::add(app);
     add_visit_systems(app);
     if !app.world().contains_resource::<StreamedModels>() {
         install_streaming(app);
@@ -945,6 +948,287 @@ fn report_ready(
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct CityUpdate;
+
+/// The game's graphics memory in the log, from the readings `gt_stream` takes: when Home comes
+/// into view, when the gardens are fitted, and the most of them at quit. The driver's budget is the
+/// one of its first reading, as `gt_stream` shows no later one. Nothing else reads the driver.
+mod graphics_memory {
+    use bevy::prelude::*;
+    use gt_stream::{StreamedModels, VramReading};
+
+    use super::{CityUpdate, NewCity};
+    use crate::{AppState, scene::HomeCover};
+
+    /// `gt_stream` reads the driver once a second: a line waits for a reading taken after its
+    /// moment.
+    const READING_SETTLES_S: f32 = 1.5;
+    const MIB: u64 = 1 << 20;
+
+    /// A moment whose graphics memory goes into the log.
+    #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in crate::home::art) enum MemoryMoment {
+        HomeShown,
+        /// The gardens of the row's `quality` stand, their own meshes and textures taking
+        /// `plant_bytes`.
+        GardensFitted {
+            quality: &'static str,
+            plant_bytes: u64,
+        },
+    }
+
+    impl MemoryMoment {
+        fn named(self) -> String {
+            match self {
+                Self::HomeShown => "home-shown".to_owned(),
+                Self::GardensFitted {
+                    quality,
+                    plant_bytes,
+                } => format!(
+                    "gardens-fitted quality={quality} plants_mib={}",
+                    plant_bytes / MIB
+                ),
+            }
+        }
+    }
+
+    /// The lines still to write, and the most memory the driver has reported in use.
+    #[derive(Resource, Default)]
+    pub(super) struct MemoryLog {
+        /// Each with the time from which its reading is fresh.
+        due: Vec<(f32, MemoryMoment)>,
+        peak: Option<u64>,
+        told_silent: bool,
+    }
+
+    impl MemoryLog {
+        fn note(&mut self, moment: MemoryMoment, now_s: f32) {
+            self.due.push((now_s + READING_SETTLES_S, moment));
+        }
+
+        /// The lines of the moments whose reading is fresh by `now_s`.
+        fn due_lines(
+            &mut self,
+            usage: Option<u64>,
+            first: Option<VramReading>,
+            now_s: f32,
+        ) -> Vec<String> {
+            self.peak = self.peak.max(usage);
+            let fresh = |(from_s, _): &(f32, MemoryMoment)| *from_s <= now_s;
+            if !self.due.iter().any(fresh) {
+                return Vec::new();
+            }
+            let Some(usage) = usage else {
+                self.due.retain(|due| !fresh(due));
+                return self.tell_silence();
+            };
+            // The budget and the card's size come with the first reading `gt_stream` takes in,
+            // which waits until nothing is uploading.
+            let Some(first) = first else {
+                return Vec::new();
+            };
+            let (now, later): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.due).into_iter().partition(fresh);
+            self.due = later;
+            now.into_iter()
+                .map(|(_, moment)| line(&moment.named(), "use_mib", usage, first))
+                .collect()
+        }
+
+        /// What is left to write when the game quits: the lines still waiting, then the peak.
+        fn closing_lines(&mut self, usage: Option<u64>, first: Option<VramReading>) -> Vec<String> {
+            let mut lines = self.due_lines(usage, first, f32::INFINITY);
+            match (self.peak, first) {
+                (Some(peak), Some(first)) => lines.push(line("quit", "peak_mib", peak, first)),
+                (None, _) => lines.extend(self.tell_silence()),
+                (Some(_), None) => {}
+            }
+            lines
+        }
+
+        fn tell_silence(&mut self) -> Vec<String> {
+            if std::mem::replace(&mut self.told_silent, true) {
+                return Vec::new();
+            }
+            vec!["Home: graphics memory is not reported by the driver".to_owned()]
+        }
+    }
+
+    fn line(moment: &str, amount: &str, bytes: u64, first: VramReading) -> String {
+        format!(
+            "Home: graphics memory moment={moment} {amount}={} first_budget_mib={} card_mib={}",
+            bytes / MIB,
+            first.budget / MIB,
+            first.card / MIB
+        )
+    }
+
+    pub(super) fn add(app: &mut App) {
+        app.add_message::<MemoryMoment>()
+            .init_resource::<MemoryLog>()
+            .add_systems(Update, tell_that_home_shows.after(CityUpdate))
+            .add_systems(Last, write_memory_lines);
+    }
+
+    /// Notes each time Home comes into view: the city shows and no loading cover is up.
+    fn tell_that_home_shows(
+        state: Res<State<AppState>>,
+        city: Res<NewCity>,
+        covers: Query<(), With<HomeCover>>,
+        mut told: Local<bool>,
+        mut moments: MessageWriter<MemoryMoment>,
+    ) {
+        let shows = *state.get() == AppState::Home && city.shows() && covers.is_empty();
+        if shows && !*told {
+            moments.write(MemoryMoment::HomeShown);
+        }
+        *told = shows;
+    }
+
+    fn write_memory_lines(
+        mut moments: MessageReader<MemoryMoment>,
+        mut exits: MessageReader<AppExit>,
+        models: Option<Res<StreamedModels>>,
+        time: Res<Time<Real>>,
+        mut log: ResMut<MemoryLog>,
+    ) {
+        let now_s = time.elapsed_secs();
+        for &moment in moments.read() {
+            log.note(moment, now_s);
+        }
+        let usage = models.as_ref().and_then(|models| models.driver_usage());
+        let first = models.as_ref().and_then(|models| models.first_reading());
+        let lines = if exits.read().next().is_some() {
+            log.closing_lines(usage, first)
+        } else {
+            log.due_lines(usage, first, now_s)
+        };
+        for line in lines {
+            info!("{line}");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const GIB: u64 = 1 << 30;
+        const SILENCE: &str = "Home: graphics memory is not reported by the driver";
+
+        fn first() -> Option<VramReading> {
+            Some(VramReading {
+                budget: 5 * GIB,
+                usage: GIB,
+                card: 6 * GIB,
+            })
+        }
+
+        fn noted_home() -> MemoryLog {
+            let mut log = MemoryLog::default();
+            log.note(MemoryMoment::HomeShown, 10.0);
+            log
+        }
+
+        #[test]
+        fn a_line_waits_for_a_fresh_reading_and_names_use_budget_and_card() {
+            let mut log = noted_home();
+            assert!(log.due_lines(Some(2 * GIB), first(), 11.0).is_empty());
+            assert_eq!(
+                log.due_lines(Some(2 * GIB), first(), 11.5),
+                [
+                    "Home: graphics memory moment=home-shown use_mib=2048 first_budget_mib=5120 \
+                     card_mib=6144"
+                ]
+            );
+            assert!(log.due_lines(Some(2 * GIB), first(), 12.0).is_empty());
+        }
+
+        #[test]
+        fn a_fitted_quality_is_named_with_the_bytes_of_its_plants() {
+            let mut log = MemoryLog::default();
+            let fitted = MemoryMoment::GardensFitted {
+                quality: "ultra",
+                plant_bytes: 300 * MIB,
+            };
+            log.note(fitted, 0.0);
+            assert_eq!(
+                log.due_lines(Some(3 * GIB), first(), 2.0),
+                [
+                    "Home: graphics memory moment=gardens-fitted quality=ultra plants_mib=300 \
+                     use_mib=3072 first_budget_mib=5120 card_mib=6144"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_line_waits_for_the_reading_that_has_the_budget() {
+            let mut log = noted_home();
+            assert!(log.due_lines(Some(GIB), None, 12.0).is_empty());
+            assert_eq!(log.due_lines(Some(GIB), first(), 13.0).len(), 1);
+        }
+
+        #[test]
+        fn a_driver_that_reports_nothing_is_told_once() {
+            let mut log = noted_home();
+            assert_eq!(log.due_lines(None, None, 12.0), [SILENCE]);
+            log.note(MemoryMoment::HomeShown, 20.0);
+            assert!(log.due_lines(None, None, 22.0).is_empty());
+            assert!(log.closing_lines(None, None).is_empty());
+        }
+
+        #[test]
+        fn the_quit_line_has_the_most_use_seen_after_the_lines_still_waiting() {
+            let mut log = MemoryLog::default();
+            assert!(log.due_lines(Some(4 * GIB), first(), 1.0).is_empty());
+            log.note(MemoryMoment::HomeShown, 2.0);
+            assert_eq!(
+                log.closing_lines(Some(2 * GIB), first()),
+                [
+                    "Home: graphics memory moment=home-shown use_mib=2048 first_budget_mib=5120 \
+                     card_mib=6144",
+                    "Home: graphics memory moment=quit peak_mib=4096 first_budget_mib=5120 \
+                     card_mib=6144",
+                ]
+            );
+        }
+
+        fn noted(app: &mut App) -> usize {
+            app.world_mut()
+                .resource_mut::<Messages<MemoryMoment>>()
+                .drain()
+                .count()
+        }
+
+        fn enter(app: &mut App, state: AppState) {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(state);
+            app.update();
+        }
+
+        #[test]
+        fn home_is_noted_each_time_it_comes_into_view() {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+                .insert_state(AppState::Home)
+                .insert_resource(NewCity::showing())
+                .add_message::<MemoryMoment>()
+                .add_systems(Update, tell_that_home_shows);
+            let cover = app.world_mut().spawn(HomeCover).id();
+            app.update();
+            assert_eq!(noted(&mut app), 0, "under the loading cover");
+
+            app.world_mut().despawn(cover);
+            app.update();
+            assert_eq!(noted(&mut app), 1);
+            app.update();
+            assert_eq!(noted(&mut app), 0, "it stays in view");
+
+            enter(&mut app, AppState::Menu);
+            enter(&mut app, AppState::Home);
+            assert_eq!(noted(&mut app), 1, "a new visit");
+        }
+    }
+}
 
 /// `gt_stream`, the shaders' backlog and the render error handler that drops streamed parts when
 /// the graphics card runs out of memory and goes on: the smallest card is 4 GB, and a load must
