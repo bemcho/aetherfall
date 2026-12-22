@@ -296,7 +296,8 @@
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
     "weather.clouds.low": (text: "Low", draft: true, source: "FX-06"),
     "weather.clouds.high": (text: "High", draft: true, source: "FX-06"),
-    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Off until measured.
+    "weather.clouds.ultra": (text: "Ultra", draft: true, source: "FX-06"),
+    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Ultra by default.
     "gardens.quality_label": (text: "Gardens", draft: true, source: "veg-01"),
     "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
     "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
