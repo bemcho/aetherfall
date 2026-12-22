@@ -14,8 +14,8 @@
 #     each scale, as video and stills. What each scale costs is measured by
 #     tools/speed/render_scale.sh, which plays these moves.
 # Each live Home run works on its own copy of a save. Live Home, with its golden light off as by
-# default, smooths edges with 4x MSAA and Rock City with TAA unless SMAA is chosen, so the moves and
-# picks compare the player's own view.
+# default, and Rock City smooth edges with TAA unless SMAA is chosen, and no run here chooses, so the
+# moves and picks compare the player's own view.
 # Look at the pictures and videos: edges must crawl less above 1x, colours must stay the same and
 # no UI may be scaled. The move's stills are not taken at the same frame in every run, so compare by
 # eye: a pixel comparison between runs is not possible. The walk does not prove a pick at 1.5x, nor

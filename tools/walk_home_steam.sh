@@ -5,7 +5,9 @@
 # (the walker gives each its own XDG data): live Home with its own save, and one of the Rock City
 # preview. The sky stays on. Clouds stay Off (no line) in every run but `clouds`. The walk pictures
 # the steam and times nothing: what it costs is measured by tools/speed/steam.sh.
-# Live Home's golden light is off in every run, so nothing here tells of the steam under it.
+# Every run stores Live Home's golden light off and SMAA antialiasing itself, so the default does
+# not matter: TAA keeps two captures from being alike. So nothing here tells of the steam under the
+# golden light or TAA.
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
@@ -133,14 +135,15 @@ steam_quality() {
     esac
 }
 
-# A run's settings file: its Steam row, live Home's golden light off, and for `clouds` the Clouds
-# row. The boxes and limits were calibrated on live Home's plain daylight, and `still` is the path
-# without HDR: the golden light would tint the one and add HDR to the other.
+# A run's settings file: its Steam row, live Home's golden light off, SMAA, and for `clouds` the
+# Clouds row. The boxes and limits were calibrated on live Home's plain daylight, and `still` is the
+# path without HDR: the golden light would tint the one and add HDR to the other.
 steam_settings() {
     local quality
     quality=$(steam_quality "$1")
     printf 'game.steam = %s\n' "$quality"
     printf 'game.gfx_home_look = off\n'
+    printf 'game.gfx_aa = smaa\n'
     if [[ $1 == clouds ]]; then
         printf 'game.clouds = high\n'
     fi

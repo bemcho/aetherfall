@@ -7,10 +7,9 @@
 # XDG data): live Home with its own save, and two of the Rock City preview. The sky stays on: no
 # --no-sky. Every settings file names Workshop steam, Gardens (Off: they move), the antialiasing and
 # the golden light in Home (game.gfx_home_look). The golden light is Off, the game's default, in
-# every run but the two views-*-golden ones, which name TAA too. The antialiasing counts only where
-# the city's look is on, in Rock City and in the golden runs (TAA in rock-taa and those, else SMAA);
-# live Home with the golden light off draws with MSAA whatever it says. City stone and the render
-# scale are left at the game's defaults (Strong, 1x).
+# every run but the two views-*-golden ones. The antialiasing is SMAA, which lets two captures of a
+# still view be alike, in every run but those two and rock-taa, which name TAA. City stone and the
+# render scale are left at the game's defaults (Strong, 1x).
 # Seventeen launches. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
@@ -485,6 +484,8 @@ HOME_VISITS = {}
 # What each run must log beside its first frames, and what it must not.
 STEAM_DRAWN = "Home steam: on quality=High vents=4"
 TAA_DRAWN = "City look TAA pass drawn"
+SMAA_CHOSEN = "City look antialiasing: Smaa"
+TAA_CHOSEN = "City look antialiasing: Taa"
 REQUIRED_LINES = {}
 FORBIDDEN_LINES = {}
 # Where the city is in every view, in a picture BOX_WIDTH wide.
@@ -517,14 +518,14 @@ shots, sizes, clouds, steam = {}, {}, {}, {}
 
 
 def expect_golden_light(plain_runs, golden_runs):
-    """A run says which light it was in: live Home has the city's look, with its TAA, only under
-    the golden light."""
+    """A run says which light it was in, and that it was smoothed as its Antialiasing row says:
+    SMAA in the plain light, TAA under the golden light."""
     for run in plain_runs:
-        REQUIRED_LINES[run] = ("Home golden light: Off",)
-        FORBIDDEN_LINES[run] = ("Home golden light: On", "City look antialiasing:", TAA_DRAWN)
+        REQUIRED_LINES[run] = ("Home golden light: Off", SMAA_CHOSEN)
+        FORBIDDEN_LINES[run] = ("Home golden light: On", TAA_CHOSEN, TAA_DRAWN)
     for run in golden_runs:
-        REQUIRED_LINES[run] = ("Home golden light: On", "City look antialiasing: Taa", TAA_DRAWN)
-        FORBIDDEN_LINES[run] = ("Home golden light: Off",)
+        REQUIRED_LINES[run] = ("Home golden light: On", TAA_CHOSEN, TAA_DRAWN)
+        FORBIDDEN_LINES[run] = ("Home golden light: Off", SMAA_CHOSEN)
 
 
 def read_runs(entries):
@@ -727,8 +728,8 @@ SKY_BLOCK = 16
 SKY_SHARED_STRUCTURE_MIN = 0.95
 SKY_STRUCTURE_DEVIATION_MIN = 3.0
 REQUIRED_LINES = {
-    "rock": ("City look antialiasing: Smaa",),
-    "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
+    "rock": (SMAA_CHOSEN,),
+    "rock-taa": (TAA_CHOSEN, TAA_DRAWN),
 }
 FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
 PLAIN_VIEW_RUNS = ("views-off-1440", "views-low-1440", "views-high-1440")

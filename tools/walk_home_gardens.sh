@@ -19,11 +19,12 @@ export LC_ALL=C
 # Five runs have a 2560x1440 window and look at the opening view (970 m) and the view two wheel
 # notches nearer (636 m), windows and names hidden: Off, Low and High in Home's plain light, then
 # Off and High under the golden light with TAA.
-# Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
-# taken by the walker's settle step, once two captures are alike. Its captures are less than a second
-# apart, and on a card shared with other games a camera move can take longer to show, so a wait goes
-# first. Under the golden light's TAA no two captures are alike, so those two take their stills after
-# fixed waits.
+# Every run but the two golden ones stores the golden light off (game.gfx_home_look) and SMAA
+# (game.gfx_aa, stored by the walk itself, so the default does not matter: under TAA no two
+# captures are alike), so a still is taken by the
+# walker's settle step, once two captures are alike. Its captures are less than a second apart, and
+# on a card shared with other games a camera move can take longer to show, so a wait goes first. The
+# two golden runs store TAA and take their stills after fixed waits.
 # Every large run proves its camera and its plants by its stills, which have the window's size, and
 # fits what the 1280x720 run of its quality fitted. A quality's nearer still differs from Off's
 # enough not to have Off's plants (which new ones it has is not looked at) and too little to be
@@ -217,7 +218,7 @@ play() {
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         'game.steam = off' "game.gfx_home_look = $light" > "$settings"
-    [ "$light" = off ] || printf 'game.gfx_aa = taa\n' >> "$settings"
+    if [ "$light" = off ]; then echo 'game.gfx_aa = smaa'; else echo 'game.gfx_aa = taa'; fi >> "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
 
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
@@ -448,20 +449,27 @@ def require_fitted_gardens(run, visits):
 
 def golden_light_logged(run):
     """The golden light choice the game logged last ("On" or "Off", None without one), and whether
-    it was drawn: TAA's first pass is logged only under it."""
+    TAA's first pass was drawn: only the golden runs store TAA."""
     text = log_of(run)
     chosen = re.findall(r"(?m)Home golden light: (On|Off)$", text)
     return (chosen[-1] if chosen else None), "City look TAA pass drawn" in text
 
 
+def require_smoothing(run, row):
+    if set(re.findall(r"(?m)City look antialiasing: (\w+)$", log_of(run))) != {row}:
+        fail(f"run {run} was not smoothed by {row.upper()} alone")
+
+
 def require_plain_light(run):
     if golden_light_logged(run) != ("Off", False):
         fail(f"run {run} was not drawn in plain light")
+    require_smoothing(run, "Smaa")
 
 
 def require_golden_light(run):
     if golden_light_logged(run) != ("On", True):
         fail(f"run {run} did not draw the golden light")
+    require_smoothing(run, "Taa")
 
 
 def check_window(run):

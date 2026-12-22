@@ -3,9 +3,9 @@
 // far-cliff mist, the rim cumulus ring and the upper shell, with the study's winds.
 // Live camera rays replace its fixed camera, Bevy's depth prepass replaces its distance pass,
 // and the result stays linear: radiance in rgb and transmittance in alpha, composited by
-// home_weather_upsample.wesl into the view's target: the HDR one, before tonemapping, where the
-// clouds or the Rock City look bring it, else the sRGB one, where the steam alone is drawn and
-// tonemaps its own colour here.
+// home_weather_upsample.wesl into the view's picture. Where the clouds or the Rock City look put
+// `Hdr` on the camera, that is before tonemapping. Else nothing tonemaps the picture, the sRGB one
+// or TAA's of 16 bits a colour: the steam alone is drawn and tonemaps its own colour here.
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
 //
 // Distances. The study measured its fades, march caps and colour ramps from a camera at walkway

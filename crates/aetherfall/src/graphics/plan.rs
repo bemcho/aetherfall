@@ -9,7 +9,7 @@ use super::antialiasing::Antialiasing;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum View {
     Battle,
-    /// Live Home without the look.
+    /// Live Home without the look, in today's light.
     LiveHome,
     /// The look's own statement: the Home camera that carries it, in Rock City and in live Home.
     RockCity,
@@ -18,10 +18,8 @@ pub(super) enum View {
 /// What the Home modules need of their camera, besides the look.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Needs {
-    /// The sky's soft cloud contact reads the depth prepass.
-    pub(super) sky_depth: bool,
-    /// The weather pass composites onto an HDR target and marches against the depth prepass.
-    pub(super) weather_pass: bool,
+    /// The weather's clouds composite onto an HDR target.
+    pub(super) weather_hdr: bool,
 }
 
 /// Which graphics components a camera carries. The default is a camera as Bevy makes it: MSAA 4x
@@ -40,43 +38,55 @@ pub(super) struct CameraPlan {
     pub(super) taa: bool,
 }
 
-/// The antialiasing choice counts only for a camera with the look.
+/// The antialiasing choice counts for Home's camera. The battle draws as Bevy does.
 pub(super) fn plan(view: View, antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
     match view {
         View::Battle => CameraPlan::default(),
-        View::LiveHome => live_home(needs),
+        View::LiveHome => live_home(antialiasing, needs),
         View::RockCity => rock_city(antialiasing),
     }
 }
 
-/// Live Home without the look draws as Bevy does, plus what the sky and the weather pass read.
-fn live_home(needs: Needs) -> CameraPlan {
-    CameraPlan {
-        hdr: needs.weather_pass,
-        depth_prepass: needs.sky_depth || needs.weather_pass,
+/// Live Home without the look keeps today's light: no bloom, SSAO or normal prepass, and HDR only
+/// where the weather needs it.
+fn live_home(antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
+    let todays = CameraPlan {
+        hdr: needs.weather_hdr,
         ..CameraPlan::default()
-    }
+    };
+    smoothed(todays, antialiasing)
 }
 
-/// The look's whole frame, which already holds what the sky and the weather pass need. SSAO does
-/// not work with MSAA, so SMAA or TAA draws the edges.
+/// The look's whole frame, which already holds what the weather needs.
 fn rock_city(antialiasing: Antialiasing) -> CameraPlan {
     let look = CameraPlan {
-        msaa: Msaa::Off,
         hdr: true,
-        depth_prepass: true,
         normal_prepass: true,
         bloom: true,
         ssao: true,
         ..CameraPlan::default()
     };
+    smoothed(look, antialiasing)
+}
+
+/// `picture` with its edges smoothed by the player's choice instead of MSAA, which SSAO does not
+/// work with. The depth prepass is there under both choices, so a switch leaves it in place.
+fn smoothed(picture: CameraPlan, antialiasing: Antialiasing) -> CameraPlan {
+    let picture = CameraPlan {
+        msaa: Msaa::Off,
+        depth_prepass: true,
+        ..picture
+    };
     match antialiasing {
-        Antialiasing::Smaa => CameraPlan { smaa: true, ..look },
+        Antialiasing::Smaa => CameraPlan {
+            smaa: true,
+            ..picture
+        },
         // TAA finds each pixel's place in the last frame from its motion vector.
         Antialiasing::Taa => CameraPlan {
             motion_prepass: true,
             taa: true,
-            ..look
+            ..picture
         },
     }
 }
@@ -85,25 +95,11 @@ fn rock_city(antialiasing: Antialiasing) -> CameraPlan {
 mod tests {
     use super::*;
 
-    const NOTHING: Needs = Needs {
-        sky_depth: false,
-        weather_pass: false,
-    };
-    const SKY: Needs = Needs {
-        sky_depth: true,
-        weather_pass: false,
-    };
-    const WEATHER: Needs = Needs {
-        sky_depth: false,
-        weather_pass: true,
-    };
-    const SKY_AND_WEATHER: Needs = Needs {
-        sky_depth: true,
-        weather_pass: true,
-    };
+    const NOTHING: Needs = Needs { weather_hdr: false };
+    const CLOUDS: Needs = Needs { weather_hdr: true };
 
     #[test]
-    fn every_view_and_antialiasing_with_every_combination_of_needs_gets_its_row() {
+    fn every_view_and_antialiasing_with_every_need_gets_its_row() {
         let plain = CameraPlan {
             msaa: Msaa::Sample4,
             hdr: false,
@@ -115,11 +111,26 @@ mod tests {
             smaa: false,
             taa: false,
         };
-        let depth = CameraPlan {
+        let home_with_smaa = CameraPlan {
+            msaa: Msaa::Off,
             depth_prepass: true,
+            smaa: true,
             ..plain
         };
-        let hdr_and_depth = CameraPlan { hdr: true, ..depth };
+        let home_with_taa = CameraPlan {
+            motion_prepass: true,
+            smaa: false,
+            taa: true,
+            ..home_with_smaa
+        };
+        let clouds_with_smaa = CameraPlan {
+            hdr: true,
+            ..home_with_smaa
+        };
+        let clouds_with_taa = CameraPlan {
+            hdr: true,
+            ..home_with_taa
+        };
         let city_with_smaa = CameraPlan {
             msaa: Msaa::Off,
             hdr: true,
@@ -139,27 +150,11 @@ mod tests {
         };
         let table = [
             (View::Battle, NOTHING, plain, plain),
-            (View::Battle, SKY, plain, plain),
-            (View::Battle, WEATHER, plain, plain),
-            (View::Battle, SKY_AND_WEATHER, plain, plain),
-            (View::LiveHome, NOTHING, plain, plain),
-            (View::LiveHome, SKY, depth, depth),
-            (View::LiveHome, WEATHER, hdr_and_depth, hdr_and_depth),
-            (
-                View::LiveHome,
-                SKY_AND_WEATHER,
-                hdr_and_depth,
-                hdr_and_depth,
-            ),
+            (View::Battle, CLOUDS, plain, plain),
+            (View::LiveHome, NOTHING, home_with_smaa, home_with_taa),
+            (View::LiveHome, CLOUDS, clouds_with_smaa, clouds_with_taa),
             (View::RockCity, NOTHING, city_with_smaa, city_with_taa),
-            (View::RockCity, SKY, city_with_smaa, city_with_taa),
-            (View::RockCity, WEATHER, city_with_smaa, city_with_taa),
-            (
-                View::RockCity,
-                SKY_AND_WEATHER,
-                city_with_smaa,
-                city_with_taa,
-            ),
+            (View::RockCity, CLOUDS, city_with_smaa, city_with_taa),
         ];
 
         for (view, needs, under_smaa, under_taa) in table {

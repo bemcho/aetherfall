@@ -12,6 +12,7 @@ mod art {
     pub(super) mod city;
     pub(super) mod gardens;
     pub(super) mod glow;
+    pub(super) mod hall_lights;
     #[cfg_attr(
         not(test),
         expect(
@@ -343,6 +344,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::gardens::add(app);
     art::look::add(app);
     art::metal::add(app);
+    art::hall_lights::add(app);
     art::turning::add(app);
 }
 
