@@ -31,11 +31,15 @@ export LC_ALL=C
 # nearer the opening of its quality there than the city without new plants. The golden Off run
 # differs from the plain one, by its light. Golden High's opening differs from golden Off's where
 # High has new plants on ground that Off shows bare.
-# A release with close meshes has two runs of Ultra more. "ultra" turns it on through Settings, goes
-# to battle and back and looks at the views of High, and both look at the East Exchange stop, where
-# the two have to differ near the camera. "ultra-large" is a large run in plain light like High's.
-# Both have to draw every close mesh, ranged for the lines of their window. A release without close
-# meshes draws Ultra as High, so these two runs are skipped, with a line that says so.
+# A release with close meshes has three runs of Ultra more. "ultra" turns it on through Settings,
+# goes to battle and back and looks at the views of High. It, High and bare look at the East Exchange
+# stop, where Ultra has to differ from High near the camera and from bare where its close meshes
+# stand.
+# "ultra-copies" is the same run on a release whose close files are copies of the detail files, so it
+# has Ultra's light and ranges without its close meshes: Ultra has to differ from it in those places.
+# "ultra-large" is a large run in plain light like High's. All three have to plant every close mesh,
+# ranged for the lines of their window. A release without close meshes draws Ultra as High, so these
+# runs are skipped, with a line that says so.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -62,36 +66,63 @@ enter_tree() {
         "$(sha256sum "$gardens/SHA256SUMS" | cut -d' ' -f1)"
 }
 
-# The two stand-in releases lie in the walk's own folder; the installed one is only read.
-# "bare" is the installed release with every plant scaled to a tenth of a millimetre.
+# The stand-in releases lie in the walk's own folder; the installed one is only read.
+# "bare" is the installed release with every plant scaled to a tenth of a millimetre. "copies", made
+# from a release with close meshes, has copies of its detail meshes for them.
 # They link to the installed city, so they go when the walk ends: whoever keeps the walk's folder
 # must not follow the links and copy the city.
 stage_stand_ins() {
     rm -rf -- "$releases"
     trap remove_stand_ins EXIT
-    mkdir -p -- "$releases/bare/gardens" "$releases/absent"
+    mkdir -p -- "$releases/bare/gardens" "$releases/copies" "$releases/absent"
     ln -s -- "$city" "$releases/bare/city"
+    ln -s -- "$city" "$releases/copies/city"
     ln -s -- "$city" "$releases/absent/city"
-    python3 -B - "$gardens" "$releases/bare/gardens" <<'PY'
+    python3 -B - "$gardens" "$releases/bare/gardens" "$releases/copies/gardens" <<'PY'
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 
-installed, bare = map(Path, sys.argv[1:])
+installed, bare, copies = (Path(name).resolve() for name in sys.argv[1:])
 layout_name, sums_name = "garden-layout.json", "SHA256SUMS"
+layout = json.loads((installed / layout_name).read_bytes())
+
+
+def seal(folder, changed, own_files=()):
+    """Writes the layout `changed` and the installed SHA256SUMS with the lines of the folder's own
+    files."""
+    (folder / layout_name).write_bytes(json.dumps(changed).encode())
+    own = (layout_name, *own_files)
+    sums = [line for line in (installed / sums_name).read_text().splitlines()
+            if not line.rstrip().endswith(own)]
+    sums += [f"{hashlib.sha256((folder / name).read_bytes()).hexdigest()}  {name}" for name in own]
+    (folder / sums_name).write_text("\n".join(sums) + "\n")
+
+
 for entry in installed.iterdir():
     if entry.name not in (layout_name, sums_name):
         (bare / entry.name).symlink_to(entry.resolve())
-layout = json.loads((installed / layout_name).read_bytes())
-for plant in layout["plants"]:
-    plant["scale"] = {tier: [0.0001, 0.0001] for tier in plant["scale"]}
-data = json.dumps(layout).encode()
-(bare / layout_name).write_bytes(data)
-sums = [line for line in (installed / sums_name).read_text().splitlines()
-        if not line.rstrip().endswith(layout_name)]
-sums.append(f"{hashlib.sha256(data).hexdigest()}  {layout_name}")
-(bare / sums_name).write_text("\n".join(sums) + "\n")
+sunk = [plant | {"scale": {tier: [0.0001, 0.0001] for tier in plant["scale"]}}
+        for plant in layout["plants"]]
+seal(bare, layout | {"plants": sunk})
+
+close = [name for name, meshes in layout["species"].items() if "close" in meshes]
+if close:
+    shutil.copytree(installed, copies, copy_function=os.symlink,
+                    ignore=shutil.ignore_patterns(layout_name, sums_name))
+    for name in close:
+        (copies / f"species/close/{name}.glb").unlink()
+        shutil.copyfile(installed / f"species/detail/{name}.glb",
+                        copies / f"species/close/{name}.glb")
+        layout["species"][name]["close"] = layout["species"][name]["detail"]
+    for plant in layout["plants"]:
+        if plant["species"] in close:
+            plant["elevation"]["close"] = plant["elevation"]["detail"]
+            plant["scale"]["close"] = plant["scale"]["detail"]
+    seal(copies, layout, [f"species/close/{name}.glb" for name in close])
 PY
 }
 
@@ -239,7 +270,10 @@ sys.exit("close" not in json.load(open(sys.argv[1]))["tiers"])' "$gardens/garden
 }
 
 run_ultra_pictures() {
-    visit ultra "$city" '' "$(choose_gardens 3) $clear_table $round_trip $tour $orchard $exchange"
+    local steps
+    steps="$(choose_gardens 3) $clear_table $round_trip $tour $orchard $exchange"
+    visit ultra "$city" '' "$steps"
+    visit ultra-copies "$releases/copies/city" '' "$steps"
     visit_large ultra-large ultra
 }
 
@@ -252,7 +286,7 @@ run_pictures() {
     visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard$near_view"
     visit high-return "$city" high "$clear_table $round_trip"
     # A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
-    visit bare "$releases/bare/city" high "$clear_table $tour $orchard"
+    visit bare "$releases/bare/city" high "$clear_table $tour $orchard$near_view"
     # The message the player gets, then the city without the windows that carry it.
     visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
 
@@ -578,7 +612,18 @@ CLOSE = ("ivory", "wisteria", "grove", "orchard")
 VIEWS = {
     "grove": ((-431, -172), -90, 30, 40.0),
     "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
+    "exchange": ((368, 31), 0, 50, 40.0),
 }
+# The views in which High's plants are looked for.
+PLACEMENT_VIEWS = ("grove", "orchard")
+# tiers.rs: Ultra draws the close mesh of a plant at least as far as its size, rounded up to a step
+# of the square root of two, projects CLOSE_PX; the switch there fades from SWITCH_MARGIN nearer.
+CLOSE_PX = 350.0
+SWITCH_MARGIN = 0.03
+# The share of the square around a close plant that its close mesh and its detail mesh differ in.
+# Two pictures of one scene differ in less than SAME; how much the two meshes differ is not measured.
+# Unproven: the first real run must set it, from the shares that the walk prints.
+CLOSE_MESH_SHARE_MIN = 0.05
 # camera.rs: the eye clears the roofs by this, and starts to rise this far outside a building.
 ROOF_CLEARANCE_M = 2.0
 ROOF_APPROACH_M = 15.0
@@ -746,7 +791,7 @@ def check_placement():
     layout = projection.read_layout(city_layout)
     plants = json.loads((gardens / "garden-layout.json").read_bytes())["plants"]
     roofs = projection.roofs(layout.table)
-    for view in VIEWS:
+    for view in PLACEMENT_VIEWS:
         windows = windows_of(view_camera(layout, view), roofs, plants)
         if not windows:
             fail(f"no plant of the layout can be looked for in {view}")
@@ -757,6 +802,45 @@ def check_placement():
             fail(f"the new plants do not stand where the layout puts them in {view}")
 
 
+def drawn_from_close(camera, plant):
+    """Whether Ultra surely draws a plant of a close species from its close mesh in this view."""
+    size_class = 2 ** (math.ceil(2 * math.log2(max(2 * plant["radius"], plant["height"]))) / 2)
+    focal_px = camera.focal * projection.SIZE[1] / 2
+    root = plant["east"], projection.CITY_ROOT_M + plant["elevation"]["close"], plant["south"]
+    return math.dist(root, camera.eye) <= size_class * focal_px / CLOSE_PX * (1 - SWITCH_MARGIN)
+
+
+def close_plant_windows():
+    """The squares in the East Exchange view of the plants in clear view that Ultra draws from a
+    close mesh."""
+    layout = projection.read_layout(city_layout)
+    plants = json.loads((gardens / "garden-layout.json").read_bytes())["plants"]
+    camera, species = view_camera(layout, "exchange"), close_species()
+    near = [plant for plant in plants
+            if plant["species"] in species and drawn_from_close(camera, plant)]
+    windows = windows_of(camera, projection.roofs(layout.table), near)
+    if not windows:
+        fail("no plant of the layout stands near enough in exchange to be drawn from its close mesh")
+    return windows
+
+
+def check_close_plants():
+    """Where the close meshes stand, Ultra shows plants, and not the ones it draws from copies of
+    the detail meshes."""
+    windows = close_plant_windows()
+    for other, share_min, meaning in (
+        ("bare", PLANT_SHARE, "Ultra shows no plant where its close meshes stand"),
+        ("ultra-copies", CLOSE_MESH_SHARE_MIN, "Ultra draws its close plants as detail meshes"),
+    ):
+        moved = changed_pixels(("ultra", "exchange"), (other, "exchange"))
+        shares = [share_of(moved.crop(box)) for box in windows]
+        found = ", ".join(f"{share:.2%}" for share in shares)
+        print(f"home-gardens: close plants in exchange: ultra and {other} differ in {found}")
+        if min(shares) < share_min:
+            fail(f"{meaning}: around one of them ultra-exchange and {other}-exchange differ in only "
+                 f"{min(shares):.2%}")
+
+
 def check_large_pictures():
     check_plain_runs(LARGE_PLAIN_RUNS)
     require_new_plants_nearer("off-large", LARGE_PLAIN_RUNS)
@@ -764,7 +848,7 @@ def check_large_pictures():
 
 
 def require_close_meshes_drawn(run, lines):
-    """Ultra had every close mesh of the release and ranged its plants for a picture `lines` high."""
+    """Ultra planted every close mesh of the release, ranged for a picture `lines` high."""
     text = log_of(run)
     if "Home: garden close mesh unavailable" in text:
         fail(f"run {run} lost a close mesh")
@@ -777,6 +861,8 @@ def require_close_meshes_drawn(run, lines):
 def check_ultra_logs():
     require_fitted_gardens("ultra", 2)
     require_close_meshes_drawn("ultra", projection.SIZE[1])
+    require_fitted_gardens("ultra-copies", 2)
+    require_close_meshes_drawn("ultra-copies", projection.SIZE[1])
     require_close_meshes_drawn("ultra-large", int(large_size.split("x")[1]))
     settings = (run_folder("ultra") / "data/aetherfall/settings.txt").read_text()
     if "game.gardens = ultra" not in settings.splitlines():
@@ -805,6 +891,7 @@ def check_ultra_pictures():
         fail(f"run ultra did not open on the view of run high: they differ in {apart:.2%}")
     require_other(("ultra", "exchange"), ("high", "exchange"),
                   "Ultra does not differ from High near the camera")
+    check_close_plants()
 
 
 def check_ultra():
@@ -827,8 +914,8 @@ def judge_the_walk():
     print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
           "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
           "and grove (close) of off, low and high, and the opening and nearer of low-large, "
-          "high-large and high-golden. From a release with close meshes also exchange of high and "
-          "ultra, and the opening and nearer of ultra-large.")
+          "high-large and high-golden. From a release with close meshes also exchange of high, "
+          "ultra and ultra-copies, and the opening and nearer of ultra-large.")
 
 
 if __name__ == "__main__":

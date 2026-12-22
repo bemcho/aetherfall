@@ -23,6 +23,8 @@ from test_check_garden_layout import City, Release, glb, layout, plant  # noqa: 
 
 WALK = TOOLS / "walk_home_gardens.sh"
 INPUT_RS = TOOLS.parent / "crates/aetherfall/src/home/input.rs"
+TIERS_RS = TOOLS.parent / "crates/aetherfall/src/home/art/gardens/tiers.rs"
+CHECK_LAYOUT = TOOLS / "check_garden_layout.py"
 PWQ_JSON = TOOLS.parent / "pwq.json"
 # The real walker's own step parser, which refuses a run before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
@@ -34,6 +36,10 @@ VIEWS = {
     "grove": ((-431, -172), -90, 30, 40.0),
     "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
 }
+# The East Exchange stop, where close meshes are looked for, and the height of the test's plants
+# there: tall enough for Ultra to draw every one from its close mesh.
+EXCHANGE = ((368, 31), 0, 50, 40.0)
+EXCHANGE_PLANT_HEIGHT = 20.0
 # Where the test's plants stand around each focus, in metres east and south.
 AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
 # Every picture run of the walk, in order, with its window and whether things move in it.
@@ -56,6 +62,7 @@ PICTURE_RUNS = (
 # The runs that a release with close meshes adds.
 ULTRA_RUNS = (
     "ultra 1280x720 reduced",
+    "ultra-copies 1280x720 reduced",
     "ultra-large 2560x1440 reduced",
 )
 LARGE_RUNS = ("off-large", "low-large", "high-large")
@@ -63,8 +70,9 @@ GOLDEN_RUNS = ("off-golden", "high-golden")
 
 # The fake reads what the walk set up (the city folder, the gardens beside it, the stored setting
 # and the keys pressed) and draws each shot the steps ask for. Old plants, new plants and the
-# ground are blocks of colour; in the grove and orchard views each new plant is a square where the
-# layout puts it, on the flat test city.
+# ground are blocks of colour; in the grove, orchard and East Exchange views each new plant is a
+# square where the layout puts it, on the flat test city. At the East Exchange Ultra's plants are lit
+# otherwise, and one drawn from a close mesh that is not its detail mesh shows another half.
 FAKE_GAME = r'''#!/usr/bin/env python3
 import json
 import math
@@ -137,6 +145,7 @@ gardens = Path(os.environ["AETHERFALL_CITY_DIR"]).parent / "gardens"
 assert Path(os.environ["AETHERFALL_CITY_LAYOUT_DIR"]) == Path(os.environ["EXPECTED_CITY"])
 lines = []
 old, new, plants = True, False, []
+close, own_close_meshes = set(), False
 if quality != "off" and not gardens.is_dir():
     lines.append("Home: gardens unavailable reason=missing: no folder")
     if fault != "no-message":
@@ -145,6 +154,13 @@ if quality != "off" and not gardens.is_dir():
 elif quality != "off":
     release = json.loads((gardens / "garden-layout.json").read_bytes())
     plants = release["plants"]
+    if run == "ultra-copies":
+        # The game takes a stand-in only if it is a release.
+        subprocess.run([sys.executable, "-B", os.environ["CHECK_LAYOUT"], str(gardens)],
+                       stdout=subprocess.DEVNULL, check=True)
+    close = {name for name, meshes in release["species"].items() if "close" in meshes}
+    mesh = lambda tier, name: (gardens / f"species/{tier}/{name}.glb").read_bytes()
+    own_close_meshes = any(mesh("close", name) != mesh("detail", name) for name in close)
     sunk = all(max(scale) < 0.001 for plant in plants for scale in plant["scale"].values())
     if sunk:
         # A plant's visibility range comes from its radius and height (tiers.rs): the stand-in
@@ -167,8 +183,7 @@ elif quality != "off":
                      f"mesh_bytes={ {'low': 41, 'high': 71, 'ultra': 91}[drawn_as]} "
                      f"texture_bytes={20 + (fault == f'other-textures-{run}')}")
     if quality == "ultra":
-        with_close = sum("close" in meshes for meshes in release["species"].values())
-        drawn = with_close - (fault == f"fewer-close-{run}")
+        drawn = len(close) - (fault == f"fewer-close-{run}")
         rows = 720 if fault == f"wrong-lines-{run}" else int(value("-S").split("x")[1])
         if fault == f"wrong-lines-{run}" and value("-S") == "1280x720":
             rows = 1080
@@ -287,6 +302,8 @@ CRAWL = json.loads(os.environ["CRAWL"])
 TINT = float(os.environ["TINT"])
 # The share of the new plants that a run's opening still shows.
 DRAWN = json.loads(os.environ["DRAWN"])
+# A plant as every quality draws it, as Ultra lights it, and what a close mesh shows otherwise.
+PLANT, LIT_PLANT, CLOSE_PART = (40, 200, 40), (110, 250, 110), (20, 110, 20)
 
 
 def crawl_share(shot):
@@ -326,14 +343,18 @@ def draw_new_plants(draw, shot, shift):
     view = "grove" if shot in ("grove", "grove-still", "move-a", "move-b") else shot
     if view not in VIEWS:
         bottom = 100 + round(400 * (DRAWN.get(run, 1) if shot == "opening" else 1))
-        draw.rectangle((600 + shift, 100, 900 + shift, bottom), fill=(40, 200, 40))
+        draw.rectangle((600 + shift, 100, 900 + shift, bottom), fill=PLANT)
         return
     misplaced = 170 if fault == "misplaced" else 0
+    ultra = view == "exchange" and quality == "ultra" and fault != "ultra-as-high"
     for plant in plants:
+        from_close = ultra and plant["species"] in close
         point = pixel(view, plant)
-        if point:
+        if point and not (from_close and fault == "close-hole"):
             x, y = point[0] + shift + misplaced, point[1] + misplaced
-            draw.rectangle((x - 16, y - 16, x + 15, y + 15), fill=(40, 200, 40))
+            draw.rectangle((x - 16, y - 16, x + 15, y + 15), fill=LIT_PLANT if ultra else PLANT)
+            if from_close and own_close_meshes and fault != "close-as-detail":
+                draw.rectangle((x - 16, y - 16, x - 1, y + 15), fill=CLOSE_PART)
 
 
 for step in steps:
@@ -351,8 +372,6 @@ for step in steps:
     if new_shown:
         moves = shot == "move-b" and not reduced and fault != "no-wind"
         draw_new_plants(draw, shot, 12 if moves else 0)
-    if shot == "exchange" and quality == "ultra" and fault != "ultra-as-high":
-        draw.rectangle((950, 100, 1050, 300), fill=(40, 200, 40))
     if shot == "opening" and fault == f"other-opening-{run}":
         draw.rectangle((0, 0, 639, 719), fill=(255, 255, 255))
     if shot == "grove-still" and fault == "still-moves":
@@ -378,12 +397,13 @@ echo "$$ $*" >> "$PWQ_TREE/card-calls"
 
 
 def plants_around_the_views():
-    """Twelve plants around each of the two focuses."""
+    """Twelve plants around each of the three focuses, the East Exchange's tall."""
     plants = []
-    for view, ((east, south), *_) in VIEWS.items():
+    for view, ((east, south), *_) in (VIEWS | {"exchange": EXCHANGE}).items():
         for index, (across, down) in enumerate(AROUND):
             record = plant(f"{view}-{index}", "cypress", east + across)
-            plants.append(record | {"south": south + down})
+            tall = {"height": EXCHANGE_PLANT_HEIGHT} if view == "exchange" else {}
+            plants.append(record | {"south": south + down} | tall)
     return plants
 
 
@@ -446,7 +466,8 @@ class GardensTree(unittest.TestCase):
             "AETHERFALL_CITY_WALK_DIR": str(self.city),
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
-            "VIEWS": json.dumps(VIEWS),
+            "VIEWS": json.dumps(VIEWS | {"exchange": EXCHANGE}),
+            "CHECK_LAYOUT": str(CHECK_LAYOUT),
             "ROWS_AFTER_STEAM": rows_after_steam,
             "INSTALLED_LAYOUT": str(self.layout),
             "FAULT": fault,
@@ -747,7 +768,8 @@ class WalkHomeGardens(GardensTree):
 
 def add_close_meshes(release):
     """Gives every cypress of the release a close mesh, as a release of three tiers has them."""
-    release.write("species/close/cypress.glb", glb())
+    release.write("species/close/cypress.glb",
+                  glb(("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0")))
 
     def change(value):
         value["tiers"] = ["close", "detail", "distance"]
@@ -769,14 +791,35 @@ class WalkHomeGardensAtUltra(GardensTree):
         super().setUp()
         add_close_meshes(self.gardens_release)
 
-    def test_a_working_game_passes_with_the_two_ultra_runs_after_the_others(self):
+    def test_a_working_game_passes_with_the_ultra_runs_after_the_others(self):
+        before = self.release_snapshot()
         run = self.run_through()
         self.assertEqual(tuple(self.runs()), PICTURE_RUNS + ULTRA_RUNS)
         self.assertNotIn("skipped", run.stdout)
         self.assertEqual(self.stills_of("ultra-large"), ["nearer", "opening"])
-        for name in ("high", "ultra"):
+        for name in ("high", "bare", "ultra", "ultra-copies"):
             self.assertIn("exchange", self.stills_of(name), name)
-        self.assertIn("game.gardens = ultra", self.settings_of("ultra"))
+        self.assertEqual(self.stills_of("ultra-copies"), self.stills_of("ultra"))
+        for name in ("ultra", "ultra-copies"):
+            self.assertIn("game.gardens = ultra", self.settings_of(name), name)
+        for other in ("bare", "ultra-copies"):
+            self.assertIn(f"close plants in exchange: ultra and {other} differ in ", run.stdout)
+        self.assertEqual(self.release_snapshot(), before)
+
+    def test_close_meshes_that_are_not_drawn_fail(self):
+        self.assert_fails("close-hole", "Ultra shows no plant where its close meshes stand")
+
+    def test_ultras_light_on_highs_meshes_fails(self):
+        run = self.assert_fails("close-as-detail", "Ultra draws its close plants as detail meshes")
+        self.assertIn("ultra-exchange and ultra-copies-exchange", run.stderr)
+
+    def test_no_plant_near_enough_for_a_close_mesh_fails(self):
+        def lower(value):
+            for record in value["plants"]:
+                record["height"] = 3.0
+
+        self.gardens_release.edit_json("garden-layout.json", lower)
+        self.assert_fails("", "no plant of the layout stands near enough in exchange")
 
     def assert_each_fails(self, faults):
         for fault, message in faults:
@@ -787,6 +830,9 @@ class WalkHomeGardensAtUltra(GardensTree):
         drew = "did not log: Home gardens: Ultra draws the close meshes of 1 species, ranged for"
         self.assert_each_fails((
             ("unfitted-ultra", "run ultra did not log exactly once"),
+            ("unfitted-ultra-copies", "run ultra-copies did not log exactly once"),
+            ("lost-close-ultra-copies", "run ultra-copies lost a close mesh"),
+            ("fewer-close-ultra-copies", f"run ultra-copies {drew} 720 lines"),
             ("keys-miss-ultra", "Settings did not store Gardens ultra"),
             ("lost-close-ultra", "run ultra lost a close mesh"),
             ("lost-close-ultra-large", "run ultra-large lost a close mesh"),
@@ -857,14 +903,23 @@ class TheWalksViews(unittest.TestCase):
         self.assertRegex(INPUT_RS.read_text(), r'KeyCode::Semicolon,\s*"site-18-east-exchange"')
         self.assertRegex(WALK.read_text(), r"key:semicolon:\S+ .*site-18-east-exchange")
 
+    def test_close_plants_are_looked_for_as_the_game_ranges_them(self):
+        judge = the_walks_judge()
+        ranging = TIERS_RS.read_text()
+        for name in ("CLOSE_PX", "SWITCH_MARGIN"):
+            found = re.search(rf"const {name}: f32 = ([\d.]+);", ranging)
+            self.assertEqual(float(found[1]), judge[name], name)
+        self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
+
     def test_the_judged_views_are_the_games_stops(self):
         stops = INPUT_RS.read_text()
-        for stop, view in (("rc-80-west-edge-lodge", "grove"), ("site-21-north-rotunda", "orchard")):
+        for stop, view in (("rc-80-west-edge-lodge", "grove"), ("site-21-north-rotunda", "orchard"),
+                           ("site-18-east-exchange", "exchange")):
             found = re.search(rf'"{stop}",\s*\[(-?\d+)\., (-?\d+)\.\],\s*\[(-?\d+)\., (-?\d+)\.\]',
                               stops)
             self.assertIsNotNone(found, stop)
             east, south, yaw, pitch = map(int, found.groups())
-            focus, known_yaw, known_pitch, _ = VIEWS[view]
+            focus, known_yaw, known_pitch, _ = (VIEWS | {"exchange": EXCHANGE})[view]
             self.assertEqual((focus, known_yaw, known_pitch), ((east, south), yaw, pitch), stop)
 
 
