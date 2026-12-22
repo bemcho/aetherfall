@@ -10,9 +10,9 @@
 //!   walkway height would, and a camera at walkway height sees the study's own distances.
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or
-//!   High, for the workshop steam while its own row is on and the city shows. Both rows are Off by
-//!   default, the clouds until the budget walk (`tools/walk_home_weather.sh`) measures the pass.
-//!   Leaving Home takes the pass off.
+//!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
+//!   High by default. Clouds is Off by default, until the budget walk
+//!   (`tools/walk_home_weather.sh`) measures the pass. Leaving Home takes the pass off.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
@@ -306,7 +306,7 @@ fn inside_by(room: f32, limit: f32) -> f32 {
 }
 
 /// WGSL's `smoothstep`: 0 at `low`, 1 at `high`, a smooth cubic between.
-fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+pub(super) fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -1144,15 +1144,22 @@ impl WeatherUniform {
             ),
             sun_steps: UVec4::new(budget.sun_steps, 0, 0, 0),
             layer_weights: weather.weights.as_vec4(),
-            steam: steam_for(weather.steam, view.target_format),
+            steam: steam_for(
+                weather.steam,
+                view.target_format,
+                *view.world_from_view.forward(),
+            ),
         }
     }
 }
 
-/// The vents the march reads for a view of `format`: none while the steam is not wanted, and
-/// told to give display colour where the composite's result is what the screen shows.
-fn steam_for(march: Option<SteamMarch>, format: TextureFormat) -> SteamUniform {
-    let steam = march.map(|march| march.uniform).unwrap_or_default();
+/// The vents the march reads for a view of `format` that looks along `forward`: none while the
+/// steam is not wanted; else thinned as that camera sees them, and told to give display colour
+/// where the composite's result is what the screen shows.
+fn steam_for(march: Option<SteamMarch>, format: TextureFormat, forward: Vec3) -> SteamUniform {
+    let steam = march
+        .map(|march| march.uniform.seen_along(forward))
+        .unwrap_or_default();
     match CompositeTarget::of(format) {
         Some(CompositeTarget::Display) => steam.in_display_colour(),
         Some(CompositeTarget::Hdr) | None => steam,
@@ -3002,6 +3009,9 @@ mod tests {
 
         let counts = [4_u32, 48, 0, 0].map(u32::to_le_bytes);
         assert_eq!(four_words(&bytes, counts_at), counts);
+        let (_, thinning_at) = member(&module, steam, "thinning");
+        let whole = [1.0_f32, 1.0, 0.0, 0.0].map(f32::to_le_bytes);
+        assert_eq!(four_words(&bytes, thinning_at), whole);
         let shipped: [([f32; 4], [f32; 4]); 2] = [
             ([307.0, 45.035, 72.4, 6.072], [100.3, 0.0, 0.0, 0.0]),
             ([320.0, 43.535, 67.4, 3.661], [72.1, 0.0, 0.0, 0.0]),
@@ -3031,6 +3041,9 @@ mod tests {
             .collect();
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
+
+    /// The rows of a player who switched the steam off; with no row it is High.
+    const STEAM_OFF: &[(&str, &str)] = &[(STEAM_SETTING, "off")];
 
     /// A shown city root: the tests have no city files.
     fn show_a_city(app: &mut App) -> Entity {
@@ -3163,7 +3176,7 @@ mod tests {
     #[test]
     fn only_the_clouds_and_the_look_bring_hdr_and_the_composite_takes_the_views_format() {
         let steam: &[(&str, &str)] = &[(STEAM_SETTING, "high")];
-        let clouds: &[(&str, &str)] = &[(CLOUDS_SETTING, "high")];
+        let clouds: &[(&str, &str)] = &[(CLOUDS_SETTING, "high"), (STEAM_SETTING, "off")];
         let both = [(CLOUDS_SETTING, "high"), (STEAM_SETTING, "high")];
         let display = TextureFormat::Rgba8UnormSrgb;
         let scratches = ["steam", "clouds", "both", "rock"]
@@ -3210,18 +3223,30 @@ mod tests {
     #[test]
     fn steam_gives_display_colour_only_off_the_hdr_target() {
         let march = SteamVents::builtin_march(SteamQuality::High);
-        let linear = steam_for(Some(march), HDR_FORMAT);
-        let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb);
+        let level = Vec3::NEG_Z;
+        let linear = steam_for(Some(march), HDR_FORMAT, level);
+        let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, level);
         assert_eq!(linear, march.uniform);
         assert_eq!(display, march.uniform.in_display_colour());
         assert_ne!(display, linear);
-        assert_eq!(steam_for(None, HDR_FORMAT), SteamUniform::default());
+        assert_eq!(steam_for(None, HDR_FORMAT, level), SteamUniform::default());
+    }
+
+    #[test]
+    fn both_drawing_paths_thin_the_steam_alike_under_a_camera_that_looks_down() {
+        let march = SteamVents::builtin_march(SteamQuality::High);
+        let down = Vec3::NEG_Y;
+        let linear = steam_for(Some(march), HDR_FORMAT, down);
+        let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, down);
+        assert_eq!(linear, march.uniform.seen_along(down));
+        assert_eq!(display, linear.in_display_colour());
+        assert_ne!(linear, march.uniform);
     }
 
     #[test]
     fn steam_alone_brings_a_depth_prepass_but_no_hdr_with_f6_off_and_gives_it_back() {
         let scratch = Scratch::new("steam-hdr-prepass");
-        row_settings(&scratch, &[]);
+        row_settings(&scratch, STEAM_OFF);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         show_a_city(&mut app);
@@ -3267,7 +3292,7 @@ mod tests {
     #[test]
     fn in_rock_city_with_f6_off_the_steam_uses_the_looks_hdr_and_prepass_and_leaves_them() {
         let scratch = Scratch::new("steam-rock-city-f6");
-        let (mut app, _) = city_app(&scratch, &[]);
+        let (mut app, _) = city_app(&scratch, STEAM_OFF);
         tap(&mut app, KeyCode::F6);
         app.update();
         assert_eq!(skies(&mut app), 0, "F6 takes the sky away");
@@ -3289,7 +3314,7 @@ mod tests {
     #[test]
     fn steam_with_f6_off_keeps_its_prepass_and_only_the_looks_hdr_through_f3_and_back() {
         let scratch = Scratch::new("steam-f3-f6");
-        row_settings(&scratch, &[]);
+        row_settings(&scratch, STEAM_OFF);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         show_a_city(&mut app);
@@ -3343,7 +3368,7 @@ mod tests {
     #[test]
     fn no_pass_rides_the_camera_while_nothing_is_wanted() {
         let scratch = Scratch::new("steam-nothing");
-        let (mut app, _) = city_app(&scratch, &[]);
+        let (mut app, _) = city_app(&scratch, STEAM_OFF);
         assert!(weather_cameras(&mut app).is_empty(), "both rows are off");
 
         let scratch = Scratch::new("steam-no-city");
@@ -3353,11 +3378,34 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_steam_value_is_off_and_reported_once_a_visit() {
+    fn an_unknown_steam_value_is_the_default_and_reported_once_a_visit() {
         let scratch = Scratch::new("steam-unknown");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "thick")]);
-        assert!(weather_cameras(&mut app).is_empty());
+        assert_eq!(steam_quality(&mut app), Some(SteamQuality::DEFAULT));
         assert_eq!(logged(&app, VisitLine::UnknownSteam), 1);
+    }
+
+    /// The quality of the steam the pass is asked to march, if any.
+    fn steam_quality(app: &mut App) -> Option<SteamQuality> {
+        let world = app.world_mut();
+        let mut weathers = world.query::<&HomeWeather>();
+        weathers
+            .iter(world)
+            .find_map(|weather| weather.steam.map(|march| march.quality))
+    }
+
+    fn assert_steam_at_entry(case: &str, rows: &[(&str, &str)], expected: Option<SteamQuality>) {
+        let scratch = Scratch::new(&format!("steam-default-{case}"));
+        let (mut app, _) = city_app(&scratch, rows);
+        assert_eq!(steam_quality(&mut app), expected, "{case}");
+    }
+
+    #[test]
+    fn a_player_with_no_stored_value_gets_high_steam_and_a_stored_off_or_low_stays() {
+        assert_steam_at_entry("none", &[], Some(SteamQuality::High));
+        assert_steam_at_entry("off", STEAM_OFF, None);
+        let low = [(STEAM_SETTING, "low")];
+        assert_steam_at_entry("low", &low, Some(SteamQuality::Low));
     }
 
     fn clock_seconds(app: &App) -> f32 {
@@ -3387,7 +3435,7 @@ mod tests {
     #[test]
     fn the_clock_runs_with_no_pass_and_pause_settings_and_reduce_motion_hold_it() {
         let scratch = Scratch::new("steam-clock");
-        let (mut app, _) = city_app(&scratch, &[]);
+        let (mut app, _) = city_app(&scratch, STEAM_OFF);
         assert!(weather_cameras(&mut app).is_empty(), "no clouds, no steam");
         assert_the_clock_runs(&mut app, "Clouds and Steam off, nothing on the camera");
 
@@ -3511,7 +3559,7 @@ mod tests {
     #[test]
     fn steam_first_switched_on_in_rock_city_takes_over_the_prepass_once_and_drops_hdr() {
         let scratch = Scratch::new("steam-rock-city-first");
-        row_settings(&scratch, &[]);
+        row_settings(&scratch, STEAM_OFF);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         show_a_city(&mut app);

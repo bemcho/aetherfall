@@ -4,8 +4,10 @@
 //!
 //! - **Vents.** `data/home/steam.ron`, in metres from the city root.
 //! - **When.** While the Settings row "Workshop steam" (stored as `game.steam`) is Low or High and
-//!   the city shows. It needs neither the sky nor the clouds. F2 hides it with the districts. Off
+//!   the city shows. It needs neither the sky nor the clouds. F2 hides it with the districts. High
 //!   is the default.
+//! - **From above.** A camera that looks far down would see the vats through the whole height of
+//!   their steam, so it thins with the camera's downward angle ([`thinning`]).
 //! - **Cards.** The workshop modules carry card wisps, named `<vent>-wisp-NN`. While the render
 //!   world draws the steam they are hidden; when the row is Off, or the pass cannot draw, they
 //!   show again.
@@ -30,6 +32,7 @@ use bevy::{
 use gt_settings::{GameChoice, GameRow, GameRows};
 use serde::Deserialize;
 
+use super::weather::smoothstep;
 use crate::home::{art::city::CityRoot, districts::DistrictBlocks, text::HomeText};
 
 /// The Settings row's key: `game.steam` in the settings file.
@@ -42,6 +45,16 @@ const MAX_VENTS: usize = 8;
 
 /// How long, in real time, the steam may be on screen with no card found before it says so.
 const CARDS_GRACE: Duration = Duration::from_secs(3);
+
+/// The march's steps through each plume.
+const LOW_STEPS: u32 = 24;
+const HIGH_STEPS: u32 = 48;
+
+/// The camera's downward angles, in degrees, between which the steam thins, and the share of its
+/// opacity that is left from the second on.
+const THIN_FROM_DEG: f32 = 45.0;
+const THIN_TO_DEG: f32 = 75.0;
+const THIN_OPACITY: f32 = 1.0 / 3.0;
 
 // ---- The vents -------------------------------------------------------------------------------
 
@@ -187,6 +200,7 @@ impl SteamVents {
         SteamUniform {
             counts: UVec4::new(self.0.len() as u32, steps, 0, 0),
             vents,
+            thinning: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
     }
 
@@ -236,7 +250,7 @@ impl fmt::Display for UnknownSteam {
 impl std::error::Error for UnknownSteam {}
 
 impl SteamQuality {
-    pub(super) const DEFAULT: Self = Self::Off;
+    pub(super) const DEFAULT: Self = Self::High;
 
     /// The quality a stored `game.steam` value names; a missing one is the default.
     pub(super) fn from_setting(value: Option<&str>) -> Result<Self, UnknownSteam> {
@@ -254,14 +268,31 @@ impl SteamQuality {
             Self::Off => None,
             Self::Low => Some(SteamBudget {
                 downscale: 4,
-                steps: 24,
+                steps: LOW_STEPS,
             }),
             Self::High => Some(SteamBudget {
                 downscale: 2,
-                steps: 48,
+                steps: HIGH_STEPS,
             }),
         }
     }
+}
+
+// ---- From above ------------------------------------------------------------------------------
+
+/// How a camera that looks `down_rad` below level sees a march of `steps`: in x the share of the
+/// composited steam's opacity it keeps, in y the share of the steps it takes. All of both up to
+/// [`THIN_FROM_DEG`]; from [`THIN_TO_DEG`] on [`THIN_OPACITY`], with no more than Low's steps;
+/// smooth between, so a tilting camera sees no jump.
+///
+/// It weighs the composited layer and leaves the density alone: straight down a ray runs through
+/// up to 100 m of steam, where a third of the density would still hide the vats, and a cap on the
+/// optical depth would flatten the plumes to an even disc.
+fn thinning(down_rad: f32, steps: u32) -> Vec2 {
+    let thinned = smoothstep(THIN_FROM_DEG, THIN_TO_DEG, down_rad.to_degrees());
+    let least_steps = LOW_STEPS as f32 / steps.max(LOW_STEPS) as f32;
+    let whole = Vec2::ONE;
+    whole.lerp(Vec2::new(THIN_OPACITY, least_steps), thinned)
 }
 
 // ---- What the march reads --------------------------------------------------------------------
@@ -282,12 +313,22 @@ pub(super) struct SteamUniform {
     /// last is unused.
     counts: UVec4,
     vents: [VentUniform; MAX_VENTS],
+    /// [`thinning`] in x and y; the rest unused.
+    thinning: Vec4,
 }
 
 impl SteamUniform {
     /// The same vents for a composite no tonemapping follows: the march gives display colour.
     pub(super) fn in_display_colour(mut self) -> Self {
         self.counts.z = 1;
+        self
+    }
+
+    /// The same vents as a camera that looks along the unit vector `forward` sees them.
+    pub(super) fn seen_along(mut self, forward: Vec3) -> Self {
+        let down_rad = (-forward.y).clamp(-1.0, 1.0).asin();
+        let share = thinning(down_rad, self.counts.y);
+        self.thinning = share.extend(0.0).extend(0.0);
         self
     }
 }
@@ -466,7 +507,7 @@ fn register_steam_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Workshop steam" row: Off, Low and High, Off by default.
+/// The Game tab's "Workshop steam" row: Off, Low and High, High by default.
 fn steam_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
@@ -476,7 +517,7 @@ fn steam_row(text: &HomeText) -> GameRow {
         key: STEAM_SETTING.to_owned(),
         label: text.line("steam.quality_label").to_owned(),
         choices: ["off", "low", "high"].map(choice).to_vec(),
-        default: "off".to_owned(),
+        default: "high".to_owned(),
     }
 }
 
@@ -783,6 +824,12 @@ pub(super) mod shader_mirror {
         span
     }
 
+    /// Where step `index` of a march of `steps` samples, and how much of a step it covers.
+    pub(crate) fn steam_stride(index: u16, steps: f32, jitter: f32) -> Vec2 {
+        let covered = (steps - f32::from(index)).min(1.0);
+        Vec2::new(f32::from(index) + jitter * covered, covered)
+    }
+
     /// How much of a noise feature `cell` metres across a sample spaced `footprint` metres keeps.
     pub(crate) fn steam_keep(cell: f32, footprint: f32) -> f32 {
         (cell / footprint - 1.0).clamp(0.0, 1.0)
@@ -801,7 +848,8 @@ mod tests {
 
     use super::{
         shader_mirror::{
-            steam_axis, steam_chord, steam_cone, steam_keep, steam_shown, steam_span, widest_reach,
+            steam_axis, steam_chord, steam_cone, steam_keep, steam_shown, steam_span, steam_stride,
+            widest_reach,
         },
         *,
     };
@@ -899,8 +947,8 @@ mod tests {
 
     #[test]
     fn the_quality_row_maps_off_low_and_high_to_their_budgets() {
-        assert_eq!(SteamQuality::DEFAULT, SteamQuality::Off);
-        assert_eq!(SteamQuality::from_setting(None), Ok(SteamQuality::Off));
+        assert_eq!(SteamQuality::DEFAULT, SteamQuality::High);
+        assert_eq!(SteamQuality::from_setting(None), Ok(SteamQuality::High));
         assert_eq!(
             SteamQuality::from_setting(Some("off")),
             Ok(SteamQuality::Off)
@@ -1134,6 +1182,104 @@ mod tests {
         assert!((steam_keep(4.0, 3.0) - 1.0 / 3.0).abs() < 1.0e-6);
         assert_eq!(steam_keep(4.0, 4.0), 0.0);
         assert_eq!(steam_keep(4.0, 40.0), 0.0);
+    }
+
+    // ---- From above --------------------------------------------------------------------------
+
+    /// A camera's forward, `down_deg` below level and turned `yaw` radians about the vertical.
+    fn looking(down_deg: f32, yaw: f32) -> Vec3 {
+        let down = down_deg.to_radians();
+        Quat::from_rotation_y(yaw) * Vec3::new(0.0, -down.sin(), -down.cos())
+    }
+
+    /// The share of the steam's opacity and the steps of the march at `quality` under a camera
+    /// that looks along `forward`.
+    fn seen(quality: SteamQuality, forward: Vec3) -> (f32, f32) {
+        let march = shipped().march(quality).expect("a quality that marches");
+        let uniform = march.uniform.seen_along(forward);
+        let steps = uniform.counts.y as f32 * uniform.thinning.y;
+        (uniform.thinning.x, steps)
+    }
+
+    fn assert_seen(quality: SteamQuality, down_deg: f32, opacity: f32, steps: f32) {
+        let (kept, taken) = seen(quality, looking(down_deg, 0.0));
+        assert!(
+            (kept - opacity).abs() < 1.0e-4,
+            "{quality:?} {down_deg}: {kept}"
+        );
+        assert!(
+            (taken - steps).abs() < 1.0e-3,
+            "{quality:?} {down_deg}: {taken}"
+        );
+    }
+
+    #[test]
+    fn the_steam_is_whole_up_to_45_degrees_down() {
+        for down_deg in [-30.0, 0.0, 20.0, 45.0] {
+            assert_seen(SteamQuality::High, down_deg, 1.0, 48.0);
+            assert_seen(SteamQuality::Low, down_deg, 1.0, 24.0);
+        }
+    }
+
+    #[test]
+    fn from_75_degrees_down_a_third_of_the_opacity_is_left_marched_with_lows_steps() {
+        for down_deg in [75.0, 86.0, 90.0] {
+            assert_seen(SteamQuality::High, down_deg, 1.0 / 3.0, 24.0);
+            assert_seen(SteamQuality::Low, down_deg, 1.0 / 3.0, 24.0);
+        }
+    }
+
+    #[test]
+    fn the_tables_opening_keeps_two_thirds_of_the_steams_opacity() {
+        assert_seen(SteamQuality::High, 60.0, 2.0 / 3.0, 36.0);
+    }
+
+    #[test]
+    fn a_tilting_camera_sees_the_steam_thin_without_a_jump() {
+        let mut before = seen(SteamQuality::High, looking(0.0, 0.0));
+        for quarter in 1..=360_u16 {
+            let down_deg = f32::from(quarter) * 0.25;
+            let now = seen(SteamQuality::High, looking(down_deg, 0.0));
+            assert!(
+                (0.0..0.01).contains(&(before.0 - now.0)),
+                "{down_deg}: {now:?}"
+            );
+            assert!(
+                (-1.0e-3..0.35).contains(&(before.1 - now.1)),
+                "{down_deg}: {now:?}"
+            );
+            before = now;
+        }
+    }
+
+    #[test]
+    fn an_orbiting_camera_keeps_what_its_tilt_gives() {
+        let (opacity, steps) = seen(SteamQuality::High, looking(60.0, 0.0));
+        for yaw in [1.0, 2.5, 4.0] {
+            let turned = seen(SteamQuality::High, looking(60.0, yaw));
+            assert!((turned.0 - opacity).abs() < 1.0e-5, "{yaw}: {turned:?}");
+            assert!((turned.1 - steps).abs() < 1.0e-3, "{yaw}: {turned:?}");
+        }
+    }
+
+    #[test]
+    fn a_fractional_march_covers_the_span_once_and_adds_its_next_step_from_nothing() {
+        let march = |steps: f32| {
+            (0_u16..)
+                .take_while(|&index| f32::from(index) < steps)
+                .map(|index| steam_stride(index, steps, 0.5))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(march(24.0).last(), Some(&Vec2::new(23.5, 1.0)));
+        for steps in [24.0, 24.001, 31.7, 47.999, 48.0] {
+            let covered: f32 = march(steps).iter().map(|stride| stride.y).sum();
+            assert!((covered - steps).abs() < 1.0e-3, "{steps}: {covered}");
+            assert!(
+                march(steps).iter().all(|stride| stride.x < steps),
+                "{steps}"
+            );
+        }
+        assert!(march(24.001)[24].y < 0.01);
     }
 
     // ---- Hiding the cards --------------------------------------------------------------------

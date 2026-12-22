@@ -283,7 +283,7 @@
     "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
     "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
     "gardens.quality.high": (text: "High", draft: true, source: "veg-01"),
-    // The Settings row of the workshop steam (FX-07, home/art/steam.rs). Off until measured.
+    // The Settings row of the workshop steam (FX-07, home/art/steam.rs). High by default.
     "steam.quality_label": (text: "Workshop steam", draft: true, source: "FX-07"),
     "steam.quality.off": (text: "Off", draft: true, source: "FX-07"),
     "steam.quality.low": (text: "Low", draft: true, source: "FX-07"),

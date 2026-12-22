@@ -32,6 +32,9 @@ struct Steam {
     // screen shows (no HDR, no tonemapping after); the last is unused.
     counts: vec4<u32>,
     vents: array<Vent, 8>,
+    // How a camera that looks down sees the steam (steam.rs). x: the share of the composited
+    // steam's opacity that is kept; y: the share of counts.y the march takes; the rest unused.
+    thinning: vec4<f32>,
 }
 
 // Keep in step with `WeatherUniform` in weather.rs.
@@ -720,15 +723,25 @@ fn steam_shown(colour: vec3<f32>) -> vec3<f32> {
     return x * (STEAM_SHOWN_LINEAR - x * (STEAM_SHOWN_SQUARE - x * STEAM_SHOWN_CUBE));
 }
 
+// Step `i` of a march of `steps` steps: where it samples and how much of a step it covers, both
+// in steps. A thinned march's count has a fraction, which is its last step: every sample moves
+// smoothly while the count does, and a whole count samples one step apart.
+// `shader_mirror::steam_stride` mirrors it.
+fn steam_stride(i: u32, steps: f32, jitter: f32) -> vec2<f32> {
+    let covered = min(1.0, steps - f32(i));
+    return vec2<f32>(f32(i) + jitter * covered, covered);
+}
+
 // The march through one plume's span. `pixel_angle` is what a texel spans a metre away.
 fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
     pixel_angle: f32) -> vec4<f32> {
-    let steps = weather.steam.counts.y;
-    let ds = (span.y - span.x) / f32(steps);
+    let steps = f32(weather.steam.counts.y) * weather.steam.thinning.y;
+    let ds = (span.y - span.x) / steps;
     var trans = 1.0;
     var light = vec3<f32>(0.0);
-    for (var i = 0u; i < steps && trans > STEAM_OPAQUE; i++) {
-        let t = span.x + (f32(i) + jitter) * ds;
+    for (var i = 0u; f32(i) < steps && trans > STEAM_OPAQUE; i++) {
+        let stride = steam_stride(i, steps, jitter);
+        let t = span.x + stride.x * ds;
         let p = ray.eye + ray.direction * t;
         let footprint = max(ds, t * pixel_angle);
         let here = steam_point(vent, p, time, footprint);
@@ -742,14 +755,15 @@ fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
         if weather.steam.counts.z != 0u {
             colour = steam_shown(colour);
         }
-        let absorb = 1.0 - exp(-ds * here.rho);
+        let absorb = 1.0 - exp(-ds * stride.y * here.rho);
         light += trans * absorb * colour;
         trans *= 1.0 - absorb;
     }
     return vec4<f32>(light, trans);
 }
 
-// Every plume the ray runs through, composited from the nearest entry back.
+// Every plume the ray runs through, composited from the nearest entry back, and as much of that
+// layer as the camera's tilt keeps.
 fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
     let count = weather.steam.counts.x;
     let widened = 0.5 + (jitter - 0.5) * STEAM_JITTER_WIDTH;
@@ -776,7 +790,7 @@ fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
         front = over(front, plume);
         spans_of_vents[nearest] = vec2<f32>(0.0);
     }
-    return front;
+    return weighed(front, weather.steam.thinning.x);
 }
 
 // ---- The march ------------------------------------------------------------------------------
