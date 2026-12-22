@@ -284,6 +284,34 @@ class Layers(unittest.TestCase):
                     {"refused_ids": {"detail ambiguous layers": [k]}})
                 self.assertEqual(options, {k: [(2., 2.)]})
 
+    def test_the_lift_passage_carries_only_the_open_half_of_a_link(self):
+        k = l.bank.index((0, 0))
+        passage = "concourse-and-lower-passage/Lift | Paving"
+        slab = np.array([[[-.1, 0, -.2], [-.1, 0, .2], [1.2, 0, 0]]])
+        probes = [((k, 0), (k+1, 0))]
+        for covered, carried in (([], True), ([k+1], False), ([k], False)):
+            with self.subTest(covered):
+                stone = l.s.walking_stone(dict(city=dict(lift_passage_covered=covered)))
+                grades = l.profiles([(passage, 0, 0, slab)], probes, np.zeros((1, 2)), stone)
+                self.assertEqual(bool(np.isfinite(grades).all()), carried)
+
+    def test_a_covered_passage_is_no_layer_of_an_ambiguous_cell(self):
+        k = l.bank.index((0, 0))
+        def slab(y):
+            return np.array([[[-.2, y, -.2], [-.2, y, .2], [.2, y, 0.]]])
+
+        def source(root, files, tier, floors):
+            yield "concourse-and-lower-passage/Lift | Paving", 0, 0, slab(0.)
+            yield "island/Warm paving", 0, 1, slab(9.)
+
+        for covered, layers in (([], [(0., 0.), (9., 9.)]), ([k], [(9., 9.)])):
+            files = {"faces": FACES, "city": dict(lift_passage_covered=covered)}
+            with self.subTest(covered), patch.object(l.s, "geometry", source), patch.object(
+                    l.s, "water_geometry", return_value=[]):
+                _, _, options, _ = l.survey(None, files, {}, {"bindings": {}},
+                                            {"refused_ids": {"detail ambiguous layers": [k]}})
+                self.assertEqual(sorted(options[k]), layers)
+
     def test_swept_tangencies_allowance_and_stacked_slots(self):
         k = l.bank.index((0, 0))
         probes = [((k, i), (k+1, i)) for i in range(2)]

@@ -353,7 +353,8 @@ class SurveyStone(unittest.TestCase):
 
     def test_the_lift_paving_supports_a_release_city_continuity_only(self):
         lift = flat(-.5, 1.5, 0, 1.0, "portico-and-approach/Lift | Paving")
-        for record, supported in ((dict(city={}), True), ({}, False)):
+        city = dict(city=dict(lift_passage_covered=[]))
+        for record, supported in ((city, True), ({}, False)):
             with self.subTest(record), tempfile.TemporaryDirectory() as tmp:
                 folder = release_folder(tmp, "continuity",
                                         {"release.json": r.bank.dump(record)})
@@ -361,6 +362,44 @@ class SurveyStone(unittest.TestCase):
                 link = cell(0, 0), cell(1, 0)
                 self.assertEqual(link in r.support_spans([lift], {link: (1.0, 1.0)}, stone),
                                  supported)
+
+
+class CoveredPassage(unittest.TestCase):
+    """The routes rebuild reads from the continuity where the lift passage is under the island."""
+
+    PASSAGE = "concourse-and-lower-passage/Lift | Paving"
+
+    def stone(self, *covered):
+        record = dict(city=dict(lift_passage_covered=list(covered)))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = release_folder(tmp, "continuity", {"release.json": r.bank.dump(record)})
+            return r.continuity_stone(r.release_root(folder))
+
+    def test_a_covered_passage_carries_no_half_of_a_link(self):
+        passage = flat(-.5, 1.5, 0, 1.0, self.PASSAGE)
+        link = cell(0, 0), cell(1, 0)
+        for covered, carried in (((), [(0., 1.)]), ((link[1],), [(0., .5)]),
+                                 ((link[0],), [(.5, 1.)])):
+            with self.subTest(covered):
+                spans = r.support_spans([passage], {link: (1.0, 1.0)}, self.stone(*covered))
+                rows = sorted((round(a, 6), round(b, 6)) for a, b, *_ in spans[link])
+                self.assertEqual((rows[0][0], rows[-1][1]), (carried[0][0], carried[0][1]))
+
+    def test_a_covered_passage_never_raises_the_floor(self):
+        w = World()
+        passage = flat(.5, 2.5, 0, 1.2, self.PASSAGE)
+        survey = r.probe([passage], {w.a, w.b}, w.floor, self.stone(w.b))
+        floor, rows, review = r.floor_patch(w.floor, survey)
+        self.assertEqual((sorted(rows), int(floor[w.a]), int(floor[w.b])), ([w.a], 120, 100))
+        self.assertEqual(sorted(review), [w.b])
+        self.assertIsNone(review[w.b]["patched_cm"])
+
+    def test_a_covered_passage_is_no_floor_data_gap(self):
+        w = World()
+        w.floor[w.c] = r.MISSING
+        passage = flat(2.5, 3.5, 0, 1.0, self.PASSAGE)
+        self.assertEqual(list(r.floor_data_gaps([passage], w.old, w.floor, self.stone())), [w.c])
+        self.assertEqual(r.floor_data_gaps([passage], w.old, w.floor, self.stone(w.c)), {})
 
 
 class Checks(unittest.TestCase):
@@ -741,7 +780,8 @@ class IntegerSteps(unittest.TestCase):
         candidates = r.limit_pairs(tree, floor)
         self.assertEqual(sorted(candidates), [(cell(0, z), cell(1, z)) for z in (0, 3, 6)],
                          "a 37 cm step and a forbidden pair are no candidates")
-        overrides = r.support_recheck(lambda: iter(faces), candidates, floor, r.s.STONE)
+        overrides = r.support_recheck(lambda: iter(faces), candidates, floor,
+                                      r.s.walking_stone({}))
         self.assertEqual(sorted(overrides.supported), [(cell(0, 0), cell(1, 0))])
         row = overrides.supported[(cell(0, 0), cell(1, 0))]
         self.assertIn("0.36000061", row["continuity_reason"])
