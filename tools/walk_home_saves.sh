@@ -444,7 +444,7 @@ play() {
     after_load="$out/after-load.log"
     started="$out/started"
     # A save the game could not load would be renamed to <tag>.bad*.ron, so old ones go too.
-    rm -f -- "$settings" "$log" "$out/frames.csv" "$save" "$out/$tag".bad*.ron "$slots"/save-* \
+    rm -f -- "$settings" "$log" "$save" "$out/$tag".bad*.ron "$slots"/save-* \
         "$out"/slot-*-saved.txt "$slot_loaded" "$autosave_kept" "$after_load" "$started" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")" "$slots"
     cp -- "$staged" "$save"
@@ -458,7 +458,7 @@ play() {
     copier=$!
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
         --home --continue --home-save "$save" --speed 4 ||
         fail "expected the walk to reach its end; the walker's last line names the step, the game log is $log"
     stop_copier

@@ -132,7 +132,7 @@ play() {
     steps=$2
     ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
         --home --continue --home-save "$save" --pack "$pack" --agent-playtest --speed 16
 }
 
@@ -141,9 +141,9 @@ require_file "$staged_log"
 
 # The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
 # would be renamed to home-question-save.bad*.ron, so old ones go too.
-rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
+rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" \
     "$out"/home-question-fund-*.png "$save" "$out"/home-question-save.bad*.ron \
-    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
+    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" \
     "$reload_out"/home-question-reload-*.png
 mkdir -p -- "$out"
 cp -- "$staged" "$save"

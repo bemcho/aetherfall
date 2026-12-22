@@ -49,7 +49,7 @@ play() {
     settings="$out/data/aetherfall/settings.txt"
     save="$out/$tag.ron" # this copy is played; the committed save is never written
     # A save the game could not load would be renamed to <tag>.bad*.ron, so old ones go too.
-    rm -f -- "$settings" "$log" "$out/frames.csv" "$save" "$out/$tag".bad*.ron "$out/$tag"-*.png
+    rm -f -- "$settings" "$log" "$save" "$out/$tag".bad*.ron "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$staged" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
@@ -72,7 +72,7 @@ play() {
 
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
         --home --continue --home-save "$save" --speed 4
 
     require_text "$log" "Home 3601: loaded $save hash "

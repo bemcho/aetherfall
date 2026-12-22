@@ -35,13 +35,13 @@ done
 
 # The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
 # would be renamed to home-free-use.bad*.ron, so old ones go too.
-rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" "$ready_out/frames.csv" \
+rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" \
     "$ready_out"/home-free-use-ready-*.png "$ready_save" "$ready_out"/home-free-use-ready.bad*.ron \
-    "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
+    "$out/data/aetherfall/settings.txt" "$out/game.log" \
     "$out/home-free-use-close_open.png" "$out/home-free-use-board_free.png" \
     "$out/home-free-use-trim_paid.png" "$out/home-free-use-summary.png" \
     "$save" "$out"/home-free-use.bad*.ron \
-    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
+    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" \
     "$reload_out/home-free-use-reload-new-month.png"
 mkdir -p -- "$ready_out" "$out"
 cp -- "$ready_staged" "$ready_save"
@@ -102,7 +102,7 @@ ready_steps="$ready_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-free-use-ready -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$ready_steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$ready_steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$ready_save" --speed 4
 
 ready_log="$ready_out/game.log"
@@ -135,7 +135,7 @@ steps="$steps waitlog:Home\s10801:\sMonthClosed:15 sleep:0.5 shot:summary"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-free-use -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$save"
 
 log="$out/game.log"
@@ -156,7 +156,7 @@ printf 'home-free-use: close dialog, Season Board free, Fallow Trim 100, the Mon
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-free-use-reload -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f \
+    -r 'Home shown after' \
     -i 'waitlog:Home:\sthe\ssaved\sMonth\swas\sclosed:60 sleep:2 shot:new-month' "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$save"
 

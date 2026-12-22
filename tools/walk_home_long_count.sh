@@ -18,7 +18,7 @@ for file in "$fixture.log" "$fixture.hashes"; do
 done
 
 # The walker gives the game a private XDG_DATA_HOME at $out/data.
-rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
+rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" \
     "$out/home-long-count-tender_open.png" "$out/home-long-count-day10_dusk.png"
 
 # The replay pauses at tick 2400, dawn of day 11, where the Tender card opens over the Table.
@@ -29,7 +29,7 @@ steps="$steps key:Escape:0.1 sleep:1 shot:day10_dusk"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-long-count -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home ready' -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home-replay "$fixture.log" --speed 16
 
 exec python3 tools/check_home_long_count.py "$out/game.log" "$tree/$fixture.hashes"
