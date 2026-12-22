@@ -2161,6 +2161,12 @@ mod tests {
             .clone()
     }
 
+    /// The steam's open request. A new one brings the still cards back until it is drawn.
+    fn steam_request(app: &mut App) -> u32 {
+        let steam = the_weather(app).steam;
+        steam.expect("the steam is asked for").request
+    }
+
     fn active_perspective_camera(app: &mut App) -> Entity {
         let world = app.world_mut();
         let cameras: Vec<Entity> = world
@@ -3414,11 +3420,13 @@ mod tests {
         for view in ["live Home", "Rock City"] {
             let camera = weather_cameras(&mut app);
             assert_eq!(camera.len(), 1, "{view}");
+            let request = steam_request(&mut app);
             for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
                 tap(&mut app, KeyCode::F2);
                 app.update();
                 assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks, "{view}");
                 assert_eq!(weather_cameras(&mut app), camera, "{view}: {blocks:?}");
+                assert_eq!(steam_request(&mut app), request, "{view}: {blocks:?}");
                 assert_the_clock_runs(&mut app, view);
             }
             tap(&mut app, KeyCode::F3);

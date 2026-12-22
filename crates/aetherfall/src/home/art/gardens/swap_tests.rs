@@ -335,6 +335,12 @@ pub(super) fn city_with_gardens_in(
     .insert_resource(GardenFolder(Ok(folder.to_owned())));
     add_wind_clock(&mut app);
     add_planting(&mut app);
+    // All tests share one task pool, and a thread that waits there runs systems of other apps:
+    // their lines would land in the log that `logged_by` takes on that thread. So each of these
+    // apps runs `PostUpdate`, where the gardens log, on its own thread.
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
     app.world()
         .resource::<GltfExtensionHandlers>()
         .0
@@ -976,10 +982,6 @@ fn each_wait_past_the_limit_is_warned_of_once() {
     let scratch = Scratch::new("gardens-warm-warnings");
     let folder = release_with_models(&scratch, &[INFILL_COVER]);
     let (mut app, _source) = city_with_gardens(&folder, Source::default());
-    // The warning must come on this thread, where `logged_by` listens.
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
     let camera = app.world_mut().spawn(Camera3d::default()).id();
     compiling(&app, 1);
     samples_drawn(&mut app);
