@@ -4153,7 +4153,9 @@ mod tests {
         }
         // Its steam is that texel's own, and its clouds blend the tile about it.
         let at = Vec2::new(place(9, 1), place(10, 1));
-        assert_eq!(four_texels(at)[0], (IVec2::new(9, 10), 1.0));
+        let steam = four_texels(at);
+        assert_eq!(steam[0], (IVec2::new(9, 10), 1.0));
+        assert!(steam[1..].iter().all(|(_, share)| *share == 0.0));
         let clouds = one_tile(at, size);
         assert_eq!(clouds.len(), 9);
         assert_eq!(clouds[4], (IVec2::new(9, 10), 0.25));
@@ -4295,11 +4297,37 @@ mod tests {
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
-    const TEXEL_PLACE_SOURCE: &str = r"    let scale = weather.low_res.z;
-    let texel = (position.xy - vec2<f32>(floor(0.5 * scale) + 0.5)) / scale;";
+    const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
+fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    let clouds = cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
+    return over(steam, clouds);
+}
+@else
+fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if any(weather.layer_weights > vec4<f32>(0.0)) {
+        return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    }
+    return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
+}";
+
+    /// Whole, so that no resolution can leave it before the filters.
+    const UPSAMPLE_SOURCE: &str = r"fn upsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let full = vec2<u32>(position.xy);
+    let full_size = textureDimensions(depth_texture);
+    let ndc = pixel_ndc(full, full_size);
+    let surface = textureLoad(depth_texture, vec2<i32>(full), 0);
+    let depth = view_depth(ndc, surface);
+
+    // The march sampled full pixel `low * scale + scale / 2` in whole numbers, whose centre is half
+    // a pixel on.
+    let scale = weather.low_res.z;
+    let texel = (position.xy - vec2<f32>(floor(0.5 * scale) + 0.5)) / scale;
+    return composite(texel, ndc, surface, depth);
+}";
 
     /// The shaders' lines that the mirrors repeat with their literals: the clouds' tile of starts,
-    /// the two windows, a tap's weight and a pixel's place among the texels.
+    /// the two windows, a tap's weight, and which filter every pixel takes at which place.
     #[test]
     fn the_shaders_keep_the_filters_numbers() {
         let march = shader_source(MARCH_SHADER);
@@ -4310,7 +4338,8 @@ mod tests {
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
-            TEXEL_PLACE_SOURCE,
+            COMPOSITE_SOURCE,
+            UPSAMPLE_SOURCE,
         ] {
             assert!(upsample.contains(lines), "{lines}");
         }
