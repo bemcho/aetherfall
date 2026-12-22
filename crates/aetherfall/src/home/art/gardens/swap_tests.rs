@@ -1887,7 +1887,11 @@ fn a_bad_missing_or_unlisted_close_map_costs_the_close_meshes_and_nothing_else()
         assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new(), "{name}");
         assert_every_plant_is_drawn_whole(&mut app, &[], name);
         for file in [close_file(), other_close_file()] {
-            let line = format!("Home: garden close mesh unavailable file={file} reason={reason}");
+            let line = format!(
+                "Home: garden close mesh unavailable file={file} reason={reason}: \
+                 the gardens file {} ",
+                close_map()
+            );
             assert_eq!(log.matches(&line).count(), 1, "{name}: {log}");
         }
     }
@@ -1911,11 +1915,19 @@ fn no_close_mesh_is_asked_for_before_the_close_maps_are_read() {
         assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
     }
 
-    // The limit on the close meshes covers their maps too.
+    // The limit on the close meshes covers their maps too, and the maps are named as late.
     app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
-    fit(&mut app);
+    let log = logged_by(&scratch, || fit(&mut app));
     assert_the_gardens_are_whole(&mut app, "given up");
     assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+    for file in [close_file(), other_close_file()] {
+        let line = format!(
+            "Home: garden close mesh unavailable file={file} reason=invalid: \
+             the gardens file {} did not load in time",
+            layout::close_maps_folder()
+        );
+        assert_eq!(log.matches(&line).count(), 1, "{log}");
+    }
 }
 
 #[test]

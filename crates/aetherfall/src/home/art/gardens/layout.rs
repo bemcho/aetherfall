@@ -293,7 +293,8 @@ pub(super) enum GardenError {
         module: String,
         cover: String,
     },
-    /// A close mesh's file that kept the gardens waiting for too long.
+    /// A close mesh's file, or the folder of the close meshes' maps, that kept the gardens
+    /// waiting for too long.
     NotInTime {
         file: String,
     },

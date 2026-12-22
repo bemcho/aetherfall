@@ -451,17 +451,17 @@ struct CloseMeshes {
 
 impl CloseMeshes {
     /// Counts a frame in which only close meshes are waited for, and fails the awaited ones once
-    /// `waited_s` has reached `limit_s`.
-    fn count_the_wait(&mut self, waited_s: &mut f32, frame_s: f32, limit_s: f32) {
+    /// the wait that `load` holds has reached `limit_s`.
+    fn count_the_wait(&mut self, load: &mut CloseLoad, frame_s: f32, limit_s: f32) {
         if self.awaited.is_empty() {
             return;
         }
-        *waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
-        if *waited_s < limit_s {
+        load.waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
+        if load.waited_s < limit_s {
             return;
         }
         self.failed.extend(self.awaited.drain(..).map(|species| {
-            let file = species_file(Tier::Close, &species);
+            let file = load.late_file(&species);
             (species, GardenError::NotInTime { file })
         }));
     }
@@ -498,6 +498,15 @@ impl CloseLoad {
         self.waited_s = 0.0;
         if matches!(self.maps, MapsRead::Passed) {
             self.maps = MapsRead::Unread;
+        }
+    }
+
+    /// What is named when the close mesh of `species` is not here in time: the maps while they
+    /// are being read, since no mesh is asked for before them, and else the mesh's own file.
+    fn late_file(&self, species: &str) -> String {
+        match self.maps {
+            MapsRead::Reading(_) => close_maps_folder(),
+            MapsRead::Unread | MapsRead::Passed => species_file(Tier::Close, species),
         }
     }
 
@@ -758,7 +767,7 @@ pub(super) fn fit_the_gardens(
     let mut close = arrivals.note_close(&files, release, &sampled.species, choice);
     if !arrivals.waiting {
         close.count_the_wait(
-            &mut unfitted.close.waited_s,
+            &mut unfitted.close,
             unfitted.time.delta_secs(),
             unfitted.close_limit.0,
         );
