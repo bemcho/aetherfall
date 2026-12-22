@@ -1,7 +1,11 @@
-"""Check decoded screenshots from one 1280x720 ordinary Rock City walk."""
+"""Check decoded screenshots from one 1280x720 ordinary Rock City walk.
+
+The walk also judges its log with `check_bench_clock`. The command line reads screenshots only.
+"""
 
 import argparse
 from pathlib import Path
+import re
 
 from PIL import Image, ImageChops
 
@@ -42,6 +46,16 @@ MIN_VISTA_CHANGE = 15.0
 MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
 MIN_BRASS_GREEN_OVER_BLUE = 60  # See `brass_pixels`.
+
+# A bench day falls every 240 ticks of clock time, and F5 steps as far, so its bench day keeps
+# the clock's rhythm. The walk starts the Bench shots just after a day of the clock's own.
+TICKS_PER_DAY = 240
+BENCH_IDS = range(len(BENCH_BARS))  # `BenchId(0)` fills the Bench 1 track.
+BENCH_OPENED = "Science Bench opened"
+BENCH_ADVANCED = "Science Bench advanced"
+BENCH_CLOSED = "Science Bench closed"
+INFO_MESSAGE = re.compile(r"^\S+\s+INFO\s+\S+: (.*)$")
+BENCH_DAY_MESSAGE = re.compile(r"Home (\d+): BenchDay \{ bench: BenchId\((\d+)\), .+")
 
 
 def decode_png(path):
@@ -119,6 +133,84 @@ def brass_pixels(image, region):
         red >= 120 and red - green >= 20 and green - blue >= MIN_BRASS_GREEN_OVER_BLUE
         for red, green, blue in zip(*channels, strict=True)
     )
+
+
+def info_messages(log_text):
+    return [match[1] for line in log_text.splitlines() if (match := INFO_MESSAGE.match(line))]
+
+
+def bench_days(messages):
+    """The (tick, bench) of each bench day in `messages`, in log order."""
+    return [
+        (int(match[1]), int(match[2])) for message in messages
+        if (match := BENCH_DAY_MESSAGE.fullmatch(message))
+    ]
+
+
+def split_at_the_bench_shots(messages):
+    """The lines before the Bench first opened, and those from then to its last close."""
+    try:
+        opened = messages.index(BENCH_OPENED)
+        closed = len(messages) - 1 - messages[::-1].index(BENCH_CLOSED)
+    except ValueError:
+        raise ValueError("the Science Bench did not both open and close") from None
+    return messages[:opened], messages[opened + 1:closed]
+
+
+def last_clock_day_tick(before_the_bench):
+    days = bench_days(before_the_bench)
+    if not days:
+        raise ValueError("no natural bench day before the Science Bench opened")
+    tick, _ = days[-1]
+    return tick
+
+
+def too_slow(when, tick):
+    return ValueError(
+        f"the walk was too slow: the clock's own day fell among the Bench shots, {when}, at tick {tick}"
+    )
+
+
+def only_day_after_f5(shots):
+    """The bench days among the Bench shots, once none of them can be the clock's own."""
+    if BENCH_ADVANCED not in shots:
+        raise ValueError("F5 did not advance the Science Bench")
+    advanced = shots.index(BENCH_ADVANCED)
+    if early := bench_days(shots[:advanced]):
+        raise too_slow("between opening and F5", early[0][0])
+    days = bench_days(shots[advanced + 1:])
+    ticks = list(dict.fromkeys(tick for tick, _ in days))
+    if len(ticks) > 1:
+        raise too_slow("after F5's", ticks[1])
+    return days
+
+
+def bench_names(benches):
+    return ", ".join(f"Bench {bench + 1}" for bench in benches) or "none"
+
+
+def f5_day_tick(days):
+    benches = sorted(bench for _, bench in days)
+    if benches != list(BENCH_IDS):
+        raise ValueError(
+            f"wrong number of bench days from F5: expected one for each of {bench_names(BENCH_IDS)}; "
+            f"got {bench_names(benches)}"
+        )
+    tick, _ = days[0]
+    return tick
+
+
+def check_bench_clock(log_text):
+    """Check that F5 alone moved the Bench: its day is the only one from opening to the last close."""
+    before_the_bench, shots = split_at_the_bench_shots(info_messages(log_text))
+    clock_tick = last_clock_day_tick(before_the_bench)
+    tick = f5_day_tick(only_day_after_f5(shots))
+    if tick != clock_tick + TICKS_PER_DAY:
+        raise ValueError(
+            f"F5's bench day is at tick {tick}, expected tick {clock_tick + TICKS_PER_DAY}, "
+            f"one day after the clock's at tick {clock_tick}"
+        )
+    return [f"F5 gave every Bench its own day at tick {tick}, one day after the clock's at tick {clock_tick}"]
 
 
 def check_walk(directory):

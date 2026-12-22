@@ -273,6 +273,15 @@
     "news.source.world": (text: "World", draft: true, source: "NEWS 4"),
     "news.source.europe": (text: "Europe", draft: true, source: "NEWS 4"),
     "news.source.both": (text: "Both", draft: true, source: "NEWS 4"),
+    // The Settings row of the render scale, on the Graphics tab (GFX-01, present.rs).
+    "render_scale.label": (text: "Render scale", draft: true, source: "GFX-01"),
+    "render_scale.choice.1": (text: "1x", draft: true, source: "GFX-01"),
+    "render_scale.choice.1.5": (text: "1.5x", draft: true, source: "GFX-01"),
+    "render_scale.choice.2": (text: "2x", draft: true, source: "GFX-01"),
+    // The Settings row of the antialiasing, under Render scale. It counts in Rock City only (graphics.rs).
+    "antialiasing.label": (text: "Antialiasing (Rock City view)", draft: true, source: "GFX-01"),
+    "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
+    "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
     // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off until measured.
     "weather.clouds_label": (text: "Clouds", draft: true, source: "FX-06"),
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
@@ -283,6 +292,16 @@
     "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
     "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
     "gardens.quality.high": (text: "High", draft: true, source: "veg-01"),
+    // Told on Home's alerts bar while Low or High is chosen and the garden files are refused.
+    "gardens.unavailable.missing": (text: "Garden files are missing: the city shows its usual trees.", draft: true, source: "veg-01"),
+    "gardens.unavailable.pin": (text: "Garden files are damaged: the city shows its usual trees.", draft: true, source: "veg-01"),
+    "gardens.unavailable.invalid": (text: "Garden files cannot be used: the city shows its usual trees.", draft: true, source: "veg-01"),
+    "gardens.unavailable.other-city": (text: "These gardens fit another city: the city shows its usual trees.", draft: true, source: "veg-01"),
+    // The Settings row of the workshop steam (FX-07, home/art/steam.rs). High by default.
+    "steam.quality_label": (text: "Workshop steam", draft: true, source: "FX-07"),
+    "steam.quality.off": (text: "Off", draft: true, source: "FX-07"),
+    "steam.quality.low": (text: "Low", draft: true, source: "FX-07"),
+    "steam.quality.high": (text: "High", draft: true, source: "FX-07"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),

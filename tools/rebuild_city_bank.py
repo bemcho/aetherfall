@@ -1,11 +1,16 @@
-"""Private offline bank study. Run with python3 -B, crowns directory, and optional
---write for one exclusive publication in the task's private report directory.
+"""Private offline bank study, and the folder rules every stage of the street chain shares.
+Run with python3 -B:
+
+    rebuild_city_bank.py CROWNS [--write OUTPUT]
+
+All paths are absolute. OUTPUT is a new or empty private folder outside every input folder.
 No archive code, installation, or runtime assets are used.
 """
 import argparse
 from collections import Counter, deque
 from contextlib import contextmanager
 import csv
+from dataclasses import dataclass
 import hashlib
 from io import BytesIO, StringIO
 import json
@@ -25,6 +30,8 @@ BANK = "bank-regrade-4f018c1a-v4"
 GEO = "geometry-f09a4544-v2"
 NAV = "navigation-0a1bc7ae5992-v2"
 STAIRS = "west-stairs-f09a4544-v1"
+# Where the classification and section studies read this stage's product. This tool writes
+# only where --write says.
 OUTPUT = Path(__file__).resolve().parents[2] / "reports/city-bank-v4-rebuild-a21ec0bb"
 LISTS = {
     BANK: "7684040edb0c14c6ff9f3f42850e370f0ea33287322aeca6717785b984781df2",
@@ -36,7 +43,9 @@ PLACEMENT = "a21ec0bb756d7793a88f449663207cba6c7a61938819c7900b85a21052d5ea67"
 MANIFEST = "24a08fdb492ec2a96a91a9fea86d8a8e6592bbbcd938b00abbbc39ff508f0e88"
 CHANGED = {"island", "street-slopes-and-retaining-edges", "infill"}
 DIRECTIONS = ((1, 0), (0, 1), (1, 1), (-1, 1))
-FILES = ("placement.json", "street-tree.json", "floor.i16le", "release.json", "SHA256SUMS")
+SUMS = "SHA256SUMS"
+REGISTER = "parts.json"  # The one release-*/parts.json a city lists.
+FILES = ("placement.json", "street-tree.json", "floor.i16le", "release.json", SUMS)
 
 
 def sha(raw):
@@ -69,9 +78,12 @@ def read_at(fd, name):
 
 
 def checked(path, digest):
-    with directory(path.parent) as fd:
-        raw = read_at(fd, path.name)
-    require(sha(raw) == digest, f"stale hash {path.name}")
+    try:
+        with directory(path.parent) as fd:
+            raw = read_at(fd, path.name)
+    except FileNotFoundError as error:  # The read names only the last component.
+        raise FileNotFoundError(error.errno, error.strerror, str(path)) from error
+    require(sha(raw) == digest, f"stale hash {path}")
     return raw
 
 
@@ -84,6 +96,108 @@ def inventory(root, pin):
                 "unsafe or duplicate inventory entry")
         entries[name] = digest
     return entries
+
+
+# Input folders, each verified through its own SHA256SUMS.
+
+@dataclass(frozen=True)
+class Root:
+    """A release or stage folder and the listing its own SHA256SUMS gives."""
+    path: Path
+    sums: str
+    listing: dict
+
+    def read(self, name):
+        require(name in self.listing, f"{name} not listed in {self.path/SUMS}")
+        return checked(self.path/name, self.listing[name])
+
+
+def release_root(path):
+    require(path.is_absolute(), f"absolute path required: {path}")
+    require(path.is_dir(), f"missing input folder: {path}")
+    require((path/SUMS).is_file(), f"missing {path/SUMS}")
+    with directory(path) as fd:
+        sums = sha(read_at(fd, SUMS))
+    return Root(path, sums, inventory(path, sums))
+
+
+def city_register(city, placement):
+    """The one release register listed in the city whose placement digest matches."""
+    names = [k for k in city.listing if k.startswith("release-") and k.endswith("/"+REGISTER)]
+    require(len(names) == 1, f"expected one release register, found {names}")
+    register = decode(city.read(names[0]))
+    require(register["placement_sha256"] == placement, "register placement differs")
+    return names[0], register
+
+
+def stage_files(folder, names):
+    """A stage folder's files, its release.json agreeing with its placement and floor."""
+    require(set(folder.listing) == set(names)-{SUMS}, f"{folder.path}: stage files")
+    files = {name: folder.read(name) for name in folder.listing}
+    files[SUMS] = checked(folder.path/SUMS, folder.sums)
+    release = decode(files["release.json"])
+    require(release["placement"] == sha(files["placement.json"])
+            and release["floor"] == sha(files["floor.i16le"]),
+            f"{folder.path}: release.json does not match its placement and floor")
+    return files
+
+
+def require_recorded(files, parents):
+    """Refuse a stage whose recorded parent digests are not those of the given folders."""
+    release = decode(files["release.json"])
+    for field, digest in parents.items():
+        require(release.get(field) == digest, f"{field} does not match the given folder")
+
+
+def require_rebuilt(folder, files):
+    """The folder holds exactly the files a rebuild gives, byte for byte."""
+    require(folder.sums == sha(files[SUMS]), f"{folder.path} differs from the rebuilt release")
+    for name in folder.listing:
+        folder.read(name)
+
+
+# Command line and output folders.
+
+def absolute_path(text):
+    if not Path(text).is_absolute():
+        raise argparse.ArgumentTypeError(f"absolute path required: {text}")
+    return Path(text)
+
+
+def require_outside(path, inputs):
+    require(path.is_absolute(), f"absolute path required: {path}")
+    require(not any(path.resolve().is_relative_to(root.resolve()) for root in inputs),
+            f"output {path} lies in an input folder")
+
+
+def require_empty_private(fd):
+    info = os.fstat(fd)
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
+    # Sandbox mount guards can appear as empty read-only directories.
+    for name in os.listdir(fd):
+        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        require(name in {".agents", ".aws", ".codex", ".git"} and stat.S_ISDIR(mode)
+                and mode & 0o222 == 0, "nonempty destination")
+
+
+def require_writable_output(path, inputs):
+    """Refuse, before a long computation, an output it could not publish to. Creates nothing."""
+    require_outside(path, inputs)
+    if not (path.exists() or path.is_symlink()):
+        require(path.parent.is_dir(), f"missing parent folder of output {path}")
+        return
+    require(path.is_dir() and not path.is_symlink(), f"output {path} is not a folder")
+    with directory(path) as fd:
+        require_empty_private(fd)
+
+
+@contextmanager
+def output_folder(path, inputs):
+    """Open the output folder, creating it private. It never lies in an input folder."""
+    require_outside(path, inputs)
+    path.mkdir(mode=0o700, exist_ok=True)
+    with directory(path) as fd:
+        yield fd
 
 
 def inputs(root):
@@ -418,13 +532,7 @@ def readback(files, points):
 
 
 def publish(fd, files):
-    info = os.fstat(fd)
-    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private directory")
-    # Sandbox mount guards can appear as empty read-only directories.
-    for name in os.listdir(fd):
-        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-        require(name in {".agents", ".aws", ".codex", ".git"} and stat.S_ISDIR(mode)
-                and mode & 0o222 == 0, "nonempty destination")
+    require_empty_private(fd)
     # Write the checksum list last. A short bundle must never be reused.
     for name in FILES:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -436,18 +544,18 @@ def publish(fd, files):
     return {name: read_at(fd, name) for name in FILES}
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("crowns", type=Path)
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("crowns", type=absolute_path)
+    parser.add_argument("--write", type=absolute_path, metavar="OUTPUT")
+    args = parser.parse_args(argv)
     verified = inputs(args.crowns)
     files, points = build(args.crowns, verified)
     require(files == build(args.crowns, verified)[0], "nondeterministic rebuild")
     summary = readback(files, points)
     if args.write:
         try:
-            with directory(OUTPUT) as fd:
+            with output_folder(args.write, [args.crowns]) as fd:
                 actual = publish(fd, files)
         except (OSError, ValueError) as error:
             raise RuntimeError("Publication failed. Output may be partial. Do not retry.") from error

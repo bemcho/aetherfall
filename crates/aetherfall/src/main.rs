@@ -2,6 +2,7 @@ use aetherfall::{AetherfallPlugin, GAME_ID, home, mock_ui};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
+use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, available_parallelism};
 
 fn main() -> AppExit {
@@ -21,10 +22,21 @@ fn task_pool_options(cores: usize) -> TaskPoolOptions {
     options
 }
 
+/// With `MULTI_DRAW_INDIRECT_COUNT`, Bevy 0.20.1 lets GPU threads race for each batch's place in
+/// the draw list, so a depth tie can change a pixel of a still picture.
+fn render_settings() -> WgpuSettings {
+    let template = gt_gpu::recommended_wgpu_settings();
+    let disabled = template.disabled_features.unwrap_or_default();
+    WgpuSettings {
+        disabled_features: Some(disabled | WgpuFeatures::MULTI_DRAW_INDIRECT_COUNT),
+        ..template
+    }
+}
+
 fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     let flags = plugin.launch_flags()?;
     let render = RenderPlugin {
-        render_creation: gt_gpu::recommended_wgpu_settings().into(),
+        render_creation: render_settings().into(),
         ..default()
     };
     let primary_window = if let Some(board) = flags.mock_board {
@@ -91,6 +103,20 @@ mod tests {
                 "{cores} cores"
             );
         }
+    }
+
+    #[test]
+    fn render_settings_disable_counted_draws_and_keep_the_templates_settings() {
+        let template = gt_gpu::recommended_wgpu_settings();
+        let settings = render_settings();
+        let disabled = settings.disabled_features.unwrap_or_default();
+        assert!(disabled.contains(WgpuFeatures::MULTI_DRAW_INDIRECT_COUNT));
+        assert!(disabled.contains(template.disabled_features.unwrap_or_default()));
+        // `MemoryHints` has no `PartialEq`.
+        assert_eq!(
+            format!("{:?}", settings.memory_hints),
+            format!("{:?}", template.memory_hints)
+        );
     }
 
     #[test]

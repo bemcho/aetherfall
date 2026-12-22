@@ -1,11 +1,14 @@
-"""Private offline stairs study. Pass the crowns directory, optionally --write once."""
+"""Private offline stairs study:
+
+    rebuild_city_stairs.py CROWNS --bank BANK [--write OUTPUT]
+
+All paths are absolute. BANK is the bank stage's folder."""
 import argparse
 import csv
 import re
 from collections import Counter, defaultdict, deque
 from itertools import pairwise
 import os
-from pathlib import Path
 import stat
 import struct
 
@@ -23,21 +26,27 @@ PLACEMENT = "100e215624b7b05841383c82a83ce65e604a7e6ca8e3c8d11c7d8d158fcb96b1"
 ROUTES = "308a95514a8d7403545b5704e5f409c7cac00c6a48e5f3aa7d264bb2f2515f14"
 SECTIONS = "d576c3be384837d7dff33e94e84fde8a4ed7988d5b08dd4bc5256c859426e5e6"
 SUMS = "6f8531eab963fb608530975d7731f5d2571c8d06777790e08ce25a1eda415683"
-OUTPUT = bank.OUTPUT.with_name("city-stairs-v2-rebuild-100e2156")
 CHANGED = {"great-stair", "side-stairs", "island"}
 FILES = (*bank.FILES[:3], "sections.json", "release.json", "SHA256SUMS")
 FLAGS = dict(private=True, complete=False, walkers_enabled=False, activation_enabled=False)
 
 
-def inputs(root):
+def rebuilt_bank(root, bank_folder):
+    """The bank release rebuilt from the crowns, which the given folder must hold."""
+    base, points = bank.build(root, bank.inputs(root))
+    bank.readback(base, points)
+    require(sha(base["SHA256SUMS"]) == prior.RELEASE, "bank pin")
+    bank.require_rebuilt(bank_folder, base)
+    return base, points
+
+
+def inputs(root, bank_folder):
+    base, points = rebuilt_bank(root, bank_folder)
     rows, old, modules = audit.load(root)
     require(bank.inventory(audit.OUTPUT, SUMS) == {"sections.json": SECTIONS}, "section pin")
     raw = checked(audit.OUTPUT / "sections.json", SECTIONS)
     audit.readback(raw, rows)
     records = decode(raw)["records"]
-    base, points = bank.build(root, bank.inputs(root))
-    bank.readback(base, points)
-    require(sha(base["SHA256SUMS"]) == prior.RELEASE, "bank pin")
     study = root / STUDY
     listing = bank.inventory(study, PIN)
     for name, digest in listing.items():
@@ -421,8 +430,8 @@ def checksums(files):
     return "".join(f"{sha(files[k])}  {k}\n" for k in sorted(FILES[:-1])).encode()
 
 
-def build(root):
-    placement, parts, resolver, base, points, routes, source, records = inputs(root)
+def build(root, bank_folder):
+    placement, parts, resolver, base, points, routes, source, records = inputs(root, bank_folder)
     tree = decode(base["street-tree.json"])
     verify_bank(root, base, parts, resolver, tree)
     refs, edges, arcs, mapped = network(routes, source)
@@ -553,15 +562,16 @@ def publish(fd, files):
     return {name: bank.read_at(fd, name) for name in FILES}
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("crowns", type=Path)
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
-    files, context = build(args.crowns)
+    parser.add_argument("crowns", type=bank.absolute_path)
+    parser.add_argument("--bank", type=bank.absolute_path, required=True)
+    parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
+    args = parser.parse_args(argv)
+    files, context = build(args.crowns, bank.release_root(args.bank))
     readback(files, context)
     if args.write:
-        with bank.directory(OUTPUT) as fd:
+        with bank.output_folder(args.write, [args.crowns, args.bank]) as fd:
             actual = publish(fd, files)
         require(files == actual, "disk mismatch")
         readback(actual, context)

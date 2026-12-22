@@ -28,7 +28,7 @@ tree_wall_pick_steps() {
 
 # The projection of the Table's opening camera at 1280x720, from the committed data and the installed city layout
 # (AETHERFALL_CITY_LAYOUT_DIR, default the installed release in the player's data,
-# $HOME/.local/share/aetherfall/release-2c4e6706-r4c/city), so a pick can be checked without a screenshot. The notes and the code are in home_city_projection.py. Exit 3 with "city layout missing: ..." when
+# $HOME/.local/share/aetherfall/release-2c4e6706-r6-look02-ktx2/city), so a pick can be checked without a screenshot. The notes and the code are in home_city_projection.py. Exit 3 with "city layout missing: ..." when
 # the layout is not installed.
 #   world_city_query project EAST UP SOUTH   the screen point as X:Y
 #   world_city_query library                 the screen point of the Library marker's anchor
@@ -38,5 +38,5 @@ world_city_query() {
     local here
     here=$(dirname "${BASH_SOURCE[0]}")
     python3 -B "$here/home_city_projection.py" "$here/.." \
-        "${AETHERFALL_CITY_LAYOUT_DIR:-$HOME/.local/share/aetherfall/release-2c4e6706-r4c/city}" "$@"
+        "${AETHERFALL_CITY_LAYOUT_DIR:-$HOME/.local/share/aetherfall/release-2c4e6706-r6-look02-ktx2/city}" "$@"
 }

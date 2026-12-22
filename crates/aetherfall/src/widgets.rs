@@ -1759,10 +1759,15 @@ fn place_leaders(labels: Query<(&FanState, &ComputedNode)>, mut leaders: Leaders
 /// Real pointer input over Bevy's own UI layout and picking, for tests that drag windows.
 #[cfg(test)]
 pub(crate) mod ui_fixtures {
-    use std::{fs, path::Path};
+    use std::{
+        fs,
+        path::Path,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use bevy::{
-        asset::AssetEventSystems,
+        asset::{AssetEventSystems, handle_internal_asset_events},
         camera::{CameraPlugin, visibility::update_frusta},
         image::{ImagePlugin, TextureAtlasPlugin},
         input::{ButtonState, mouse::MouseButtonInput},
@@ -2081,26 +2086,75 @@ pub(crate) mod ui_fixtures {
         world.spawn((window, PrimaryWindow)).id()
     }
 
-    /// Reads the theme's fonts at once, so the layout does not wait for asset I/O.
+    /// How long the asset server may take over one of the theme's fonts.
+    const FONT_LOAD_LIMIT: Duration = Duration::from_secs(10);
+
+    /// Reads the theme's fonts at once, so the layout does not wait for asset I/O. It first waits
+    /// for the server's own loads of them: one that ended later would replace the font under the
+    /// same id, and `bevy_text` gives a replacement no family alias, so text would lose its font.
     pub(crate) fn load_theme_fonts(app: &mut App) {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        load_theme_fonts_waiting(app, nap);
+    }
+
+    /// `load_theme_fonts`, calling `wait` between two looks at a font the server is still loading.
+    fn load_theme_fonts_waiting(app: &mut App, mut wait: impl FnMut()) {
         let world = app.world_mut();
-        for role in [
+        let fonts = theme_fonts(world);
+        for font in &fonts {
+            finish_server_load(world, font, &mut wait);
+        }
+        for font in &fonts {
+            insert_if_missing(world, font);
+        }
+    }
+
+    fn nap() {
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    fn theme_fonts(world: &World) -> [Handle<Font>; 4] {
+        let theme = world.resource::<UiTheme>();
+        [
             UiFont::Heading,
             UiFont::Body,
             UiFont::BodyMedium,
             UiFont::Mono,
-        ] {
-            let font = world.resource::<UiTheme>().font(role, TEXT_PX);
-            let FontSource::Handle(font) = font.font else {
-                panic!("expected a bundled font for {role:?}");
-            };
-            let path = assets.join(font.path().unwrap().path());
-            world
-                .resource_mut::<Assets<Font>>()
-                .get_or_insert_with(font.id(), || Font::from_bytes(fs::read(&path).unwrap()))
-                .unwrap();
+        ]
+        .map(|role| match theme.font(role, TEXT_PX).font {
+            FontSource::Handle(font) => font,
+            _ => panic!("expected a bundled font for {role:?}"),
+        })
+    }
+
+    /// Applies the server's finished loads until it is no longer loading `font`. No frame of the
+    /// app passes, because tests count them.
+    fn finish_server_load(world: &mut World, font: &Handle<Font>, wait: &mut impl FnMut()) {
+        let deadline = Instant::now() + FONT_LOAD_LIMIT;
+        loop {
+            handle_internal_asset_events(world);
+            if !world
+                .resource::<AssetServer>()
+                .load_state(font)
+                .is_loading()
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the asset server is still loading the font {:?}",
+                font.path()
+            );
+            wait();
         }
+    }
+
+    fn insert_if_missing(world: &mut World, font: &Handle<Font>) {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let path = assets.join(font.path().unwrap().path());
+        world
+            .resource_mut::<Assets<Font>>()
+            .get_or_insert_with(font.id(), || Font::from_bytes(fs::read(&path).unwrap()))
+            .unwrap();
     }
 
     pub(crate) fn queue_motion(app: &mut App, screen: Entity, position: Vec2) {
@@ -2195,6 +2249,134 @@ pub(crate) mod ui_fixtures {
         let window = app.world_mut().spawn((Draggable("held"), Dragged)).id();
         app.world_mut().resource_mut::<WindowPlaces>().grab =
             Some((window, Vec2::ZERO, Vec2::ZERO));
+    }
+
+    mod tests {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        use bevy::{
+            asset::io::{
+                AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, PathStream,
+                Reader, file::FileAssetReader,
+            },
+            tasks::futures_lite::future::yield_now,
+        };
+
+        use super::*;
+        use crate::{
+            tests::{Scratch, base_app_on},
+            ui_theme::add_ui_theme,
+        };
+
+        const GATE_LIMIT: Duration = Duration::from_secs(10);
+
+        /// The game's asset files, none of which is read before `open` is set.
+        struct GatedFiles {
+            files: FileAssetReader,
+            open: Arc<AtomicBool>,
+        }
+
+        impl GatedFiles {
+            async fn pass_the_gate(&self) {
+                let deadline = Instant::now() + GATE_LIMIT;
+                while !self.open.load(Ordering::Acquire) && Instant::now() < deadline {
+                    // Waits without holding the pool thread that other loads run on.
+                    yield_now().await;
+                }
+            }
+        }
+
+        impl AssetReader for GatedFiles {
+            async fn read<'a>(
+                &'a self,
+                path: &'a Path,
+            ) -> Result<impl Reader + 'a, AssetReaderError> {
+                self.pass_the_gate().await;
+                self.files.read(path).await
+            }
+
+            async fn read_meta<'a>(
+                &'a self,
+                path: &'a Path,
+            ) -> Result<impl Reader + 'a, AssetReaderError> {
+                self.pass_the_gate().await;
+                self.files.read_meta(path).await
+            }
+
+            async fn read_directory<'a>(
+                &'a self,
+                path: &'a Path,
+            ) -> Result<Box<PathStream>, AssetReaderError> {
+                self.files.read_directory(path).await
+            }
+
+            async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+                self.files.is_directory(path).await
+            }
+        }
+
+        /// The themed UI one frame in: its server has been asked for the fonts and reads them
+        /// once `open` is set.
+        fn themed_app(scratch: &Scratch, open: &Arc<AtomicBool>) -> App {
+            let open = open.clone();
+            let mut app = App::new();
+            app.register_asset_source(
+                AssetSourceId::Default,
+                AssetSourceBuilder::new(move || {
+                    Box::new(GatedFiles {
+                        files: FileAssetReader::new(AssetPlugin::default().file_path),
+                        open: open.clone(),
+                    })
+                }),
+            );
+            let mut app = base_app_on(app, scratch, &[]);
+            add_ui_layout(&mut app);
+            add_ui_theme(&mut app);
+            open_the_screen(&mut app);
+            app.update();
+            app
+        }
+
+        /// The size of a line in a theme font that is written after the server's loads have ended.
+        fn size_of_a_new_line(app: &mut App) -> Vec2 {
+            for font in theme_fonts(app.world()) {
+                finish_server_load(app.world_mut(), &font, &mut nap);
+            }
+            app.update();
+            let font = app.world().resource::<UiTheme>().font(UiFont::Body, 24.);
+            let line = app
+                .world_mut()
+                .spawn((Text::new("Say your piece at the Weighing"), font))
+                .id();
+            app.update();
+            app.update();
+            app.world().get::<ComputedNode>(line).unwrap().size()
+        }
+
+        #[test]
+        fn fonts_the_asset_server_delivers_late_do_not_change_the_layout() {
+            let scratch = Scratch::new("fonts-on-time");
+            let mut on_time = themed_app(&scratch, &Arc::new(AtomicBool::new(true)));
+            let expected = size_of_a_new_line(&mut on_time);
+            assert!(expected.x > 0., "{expected}");
+
+            let scratch = Scratch::new("fonts-late");
+            let open = Arc::new(AtomicBool::new(false));
+            let mut late = themed_app(&scratch, &open);
+            load_theme_fonts_waiting(&mut late, || {
+                open.store(true, Ordering::Release);
+                nap();
+            });
+            // A helper that did not wait comes here with the gate shut: its fonts are registered
+            // now, and the server's replace them later.
+            late.update();
+            open.store(true, Ordering::Release);
+
+            assert_eq!(size_of_a_new_line(&mut late), expected);
+        }
     }
 }
 

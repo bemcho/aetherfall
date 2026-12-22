@@ -10,12 +10,14 @@
 //! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
 //! changes, when toggled off and on Home exit.
 //!
-//! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky.
+//! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky. The
+//! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
+//! the city, not the sky.
 
 #[path = "archipelago.rs"]
 mod archipelago;
-#[path = "gardens.rs"]
-mod gardens;
+#[path = "steam.rs"]
+mod steam;
 #[path = "weather.rs"]
 mod weather;
 
@@ -42,12 +44,19 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
+use self::weather::PassRequest;
+pub(super) use self::weather::{HomeCameraRiding, WeatherClock};
 use crate::{
     Action, AetherfallPlugin, AppState,
     home::{TableLight, driver::HomeLook, light::daylight_fraction, table_light_consumers},
     pause::{MatchPhase, pause_closed},
     ui_feedback::{FrameModal, settings_closed_at_frame_start},
 };
+
+/// What puts the sky's depth prepass on the Home camera. A `PostUpdate` system that needs to see
+/// it in the same frame runs after this set.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SkyPrepasses;
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
 const CLOUD_ART: &str = "art/home/cistern-clouds.png";
@@ -315,7 +324,9 @@ impl AetherfallPlugin {
         if DEPTH_PREPASS_TEXTURE_SUPPORTED {
             app.add_systems(
                 PostUpdate,
-                sync_depth_prepass.run_if(in_state(AppState::Home)),
+                sync_depth_prepass
+                    .in_set(SkyPrepasses)
+                    .run_if(in_state(AppState::Home)),
             )
             .add_systems(OnExit(AppState::Home), release_depth_prepass);
         }
@@ -364,8 +375,6 @@ impl AetherfallPlugin {
             );
         // The weather shows with the sky and reads its deck altitude.
         weather::add(app);
-        // The gardens are city decoration, not sky: they sit here until stage 3 moves them.
-        gardens::add(app);
     }
 }
 
@@ -679,15 +688,18 @@ type PrepassCameras<'w, 's> = Query<
 type SkyOwnedPrepasses<'w, 's> =
     Query<'w, 's, Entity, (With<SkyDepthPrepass>, Without<ScreenSpaceAmbientOcclusion>)>;
 
+/// The sky's cards read the depth prepass, and so does the weather pass, which the workshop
+/// steam asks for with or without the sky.
 fn sync_depth_prepass(
     mut commands: Commands,
-    roots: Query<(), With<SkyRoot>>,
+    request: PassRequest,
     cameras: PrepassCameras,
     owned: SkyOwnedPrepasses,
 ) {
+    let needed = request.sky_shows() || request.needs_the_pass();
     let mut active = cameras.iter().filter(|(_, camera, _, _)| camera.is_active);
-    let target = match (roots.is_empty(), active.next(), active.next()) {
-        (false, Some((entity, _, Projection::Perspective(_), has_prepass)), None) => {
+    let target = match (needed, active.next(), active.next()) {
+        (true, Some((entity, _, Projection::Perspective(_), has_prepass)), None) => {
             if !has_prepass {
                 commands
                     .entity(entity)

@@ -3,7 +3,9 @@
 // far-cliff mist, the rim cumulus ring and the upper shell, with the study's winds.
 // Live camera rays replace its fixed camera, Bevy's depth prepass replaces its distance pass,
 // and the result stays linear: radiance in rgb and transmittance in alpha, composited by
-// home_weather_upsample.wesl into the HDR target before tonemapping.
+// home_weather_upsample.wesl into the view's target: the HDR one, before tonemapping, where the
+// clouds or the Rock City look bring it, else the sRGB one, where the steam alone is drawn and
+// tonemaps its own colour here.
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
 //
 // Distances. The study measured its fades and march caps from a camera at walkway height.
@@ -17,6 +19,25 @@
 // `pixel_ndc`, `view_depth` and `NO_SURFACE`. weather.rs mirrors the reach functions and keeps
 // every `const NAME: f32` here equal to its own (`the_shaders_keep_the_rust_constants`).
 
+// Keep in step with `VentUniform` and `SteamUniform` in steam.rs.
+struct Vent {
+    // East, up and south of the mouth from the city root, and the mouth's radius.
+    mouth: vec4<f32>,
+    // The plume's height above the mouth; the rest unused.
+    plume: vec4<f32>,
+}
+
+struct Steam {
+    // Vents in use, march steps through each, and 1 where the composite's result is what the
+    // screen shows (no HDR, no tonemapping after); the last is unused.
+    counts: vec4<u32>,
+    vents: array<Vent, 8>,
+    // How a camera that looks down sees the steam (steam.rs). x: how far it has gone over to
+    // the view from above (0 to 1); y: the share of counts.y the march takes; z: the share of
+    // the density that absorbs; w: how much brighter the steam's light is.
+    thinning: vec4<f32>,
+}
+
 // Keep in step with `WeatherUniform` in weather.rs.
 struct Weather {
     view_from_clip: mat4x4<f32>,
@@ -27,6 +48,7 @@ struct Weather {
     steps: vec4<u32>,
     sun_steps: vec4<u32>,
     layer_weights: vec4<f32>,
+    steam: Steam,
 }
 
 @group(0) @binding(0) var<uniform> weather: Weather;
@@ -45,6 +67,8 @@ const SUN: vec3<f32> = vec3<f32>(-0.92570, 0.18112, -0.33205);
 const DUSK_SKY: vec3<f32> = vec3<f32>(0.30, 0.20, 0.21);
 // What the night does to every layer's colour: dimmer and bluer.
 const NIGHT_TINT: vec3<f32> = vec3<f32>(0.45, 0.55, 0.85);
+// The low bank's wind, in metres a second. The workshop steam leans and drifts on it too.
+const BANK_WIND: vec3<f32> = vec3<f32>(1.17, 0.0, -0.43);
 
 // The study's highest camera: the bank's distances count from here (its own top is lower).
 const WALKWAY_TOP_M: f32 = 45.0;
@@ -72,6 +96,7 @@ const SHELL_INNER_RADIUS_M: f32 = 2400.0;
 const SHELL_OUTER_RADIUS_M: f32 = 2820.0;
 const SHELL_HORIZON_LOW: f32 = -0.15;
 const SHELL_HORIZON_HIGH: f32 = 0.025;
+const TAU: f32 = 6.2831853;
 // The smallest fall and slope a ray's divisions use, so level rays stay finite.
 const MIN_FALL: f32 = 0.00001;
 const MIN_SLOPE: f32 = 0.001;
@@ -230,7 +255,7 @@ fn cloud_bank(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
     let entry = scene_entry(ray, WALKWAY_TOP_M);
     let steps = weather.steps.x;
     let ds = (reach.y - reach.x) / f32(steps);
-    let wind = vec3<f32>(1.17, 0.0, -0.43) * time;
+    let wind = BANK_WIND * time;
     var trans = 1.0;
     var light = vec3<f32>(0.0);
     for (var i = 0u; i < steps && trans > 0.003; i++) {
@@ -453,6 +478,377 @@ fn upper_shell(ray: Ray, time: f32, jitter: f32) -> vec4<f32> {
     return vec4<f32>(light * fade, 1.0 - fade + fade * trans);
 }
 
+// ---- The workshop steam ---------------------------------------------------------------------
+
+// The vats' steam: one bounded plume above each vent of `weather.steam` (steam.rs). It climbs at
+// STEAM_RISE_MS while the bank's wind carries it, so its axis bends downwind, more the higher it
+// gets: about 30 m on average at the top of a 100 m plume. Gusts and two slow swings ride up it
+// with the puffs, so the outline itself waves. Everything moves on the weather clock alone. It
+// takes no distance fog: from far off it stands clearer than the city around it (todo-issues.md).
+const STEAM_RISE_MS: f32 = 4.2;
+// The radius grows from the mouth's by this much of it over the plume's height.
+const STEAM_SPREAD: f32 = 2.2;
+// The wind takes hold of the steam as it climbs: at the mouth it carries this share of its drift.
+const STEAM_LEAN_AT_MOUTH: f32 = 0.55;
+// A gust bends the plume this much further, or less, every STEAM_GUST_S seconds.
+const STEAM_GUST_SHARE: f32 = 0.14;
+const STEAM_GUST_S: f32 = 13.0;
+// The swings, in metres at the top, along x and across it, and their periods in seconds.
+const STEAM_SWAY_M: f32 = 5.0;
+const STEAM_SWAY_S: f32 = 7.0;
+const STEAM_SWAY_CROSS_S: f32 = 11.0;
+const STEAM_SWAY_CROSS_SHARE: f32 = 0.6;
+// The density is whole inside STEAM_CORE of the radius and gone at the radius, which the puffs
+// push out and in. Nothing reaches beyond STEAM_BOUND_SHARE of it.
+const STEAM_CORE: f32 = 0.55;
+const STEAM_BOUND_SHARE: f32 = 1.6;
+// The billows' noise: its rounded puffs (g, with r for a slow wander) repeat every STEAM_TILE
+// mouth radii, the finer wisps (a) every STEAM_FINE_TILE of that and climb STEAM_FINE_RISE_MS
+// faster. STEAM_ROUND_CELLS and STEAM_WISP_CELLS are their cells across one repeat, and the
+// means are the channels' own. Each vent reads them from a place of its own.
+const STEAM_TILE: f32 = 10.5;
+const STEAM_FINE_TILE: f32 = 0.4;
+const STEAM_FINE_RISE_MS: f32 = 1.3;
+const STEAM_ROUND_CELLS: f32 = 8.0;
+const STEAM_WISP_CELLS: f32 = 11.0;
+const STEAM_ROUND_MEAN: f32 = 0.481;
+const STEAM_WISP_MEAN: f32 = 0.478;
+const STEAM_WANDER_MEAN: f32 = 0.5;
+const STEAM_OWN_SHIFT: f32 = 0.013;
+// How far each pushes the outline, in radii. At the mouth they push STEAM_MOUTH_PUFF as far.
+const STEAM_PUFF_BIG: f32 = 1.7;
+const STEAM_PUFF_FINE: f32 = 1.1;
+const STEAM_WANDER: f32 = 0.5;
+const STEAM_MOUTH_PUFF: f32 = 0.7;
+// From STEAM_BROKEN_FROM to STEAM_BROKEN_TO of the height the plume breaks into its puffs: the
+// noise level that stays steam rises with the height, from STEAM_BROKEN_LOW by
+// STEAM_BROKEN_RISE, and is whole steam at STEAM_BROKEN_HIGH.
+const STEAM_BROKEN_FROM: f32 = 0.15;
+const STEAM_BROKEN_TO: f32 = 0.85;
+const STEAM_BROKEN_LOW: f32 = 0.3;
+const STEAM_BROKEN_RISE: f32 = 0.14;
+const STEAM_BROKEN_HIGH: f32 = 0.66;
+const STEAM_LEVEL_MEAN: f32 = 0.5;
+const STEAM_BREAKS_BIG: f32 = 0.9;
+const STEAM_BREAKS_FINE: f32 = 0.5;
+const STEAM_BREAKS_WANDER: f32 = 0.4;
+// Extinction per metre at the mouth, where it is STEAM_MOUTH_THICK times as dense, down to the
+// plain density at STEAM_MOUTH_THICK_TO of the height. It thins as this power of the mouth's
+// share of the radius: below 1, so the wide top stays thick.
+const STEAM_EXTINCTION: f32 = 0.34;
+const STEAM_MOUTH_THICK: f32 = 1.6;
+const STEAM_MOUTH_THICK_TO: f32 = 0.3;
+const STEAM_THINNING: f32 = 0.6;
+// It fades in over the mouth and out from this share of its height, so no bound shows an edge.
+const STEAM_MOUTH_FADE_M: f32 = 1.5;
+const STEAM_TOP_FADE: f32 = 0.6;
+// Light: a puff's crown is STEAM_CROWN as bright and a crevice STEAM_CREVICE (the noise says
+// which), the side toward the sun gains STEAM_SIDE of its light and the far side loses it, one
+// probe STEAM_PROBE_RADII mouth radii toward the sun shades the steam behind other steam, and
+// the mouth is STEAM_WHITE as white, down to plain at STEAM_WHITE_TO of the height.
+const STEAM_CROWN: f32 = 1.2;
+const STEAM_CREVICE: f32 = 0.6;
+const STEAM_CROWN_BIG: f32 = 2.2;
+const STEAM_CROWN_FINE: f32 = 1.4;
+const STEAM_SIDE: f32 = 0.45;
+const STEAM_PROBE_RADII: f32 = 0.5;
+const STEAM_WHITE: f32 = 1.2;
+const STEAM_WHITE_TO: f32 = 0.35;
+// Below this transmittance nothing behind shows: the march stops.
+const STEAM_OPAQUE: f32 = 0.02;
+// The bank's jitter: each step starts where its pixel's jitter says.
+const STEAM_JITTER_WIDTH: f32 = 1.0;
+const STEAM_AMBIENT: vec3<f32> = vec3<f32>(0.24, 0.255, 0.29);
+const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
+// The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, up to
+// the brightest of them. It stands in where no tonemapping pass follows, so the steam looks the
+// same with and without HDR: within 4 display levels of the tonemapper's table at any hour. The
+// brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX, where the curve stays flat:
+// up to 17 levels off, on steam that covers less than half.
+const STEAM_SHOWN_LINEAR: f32 = 1.047;
+const STEAM_SHOWN_SQUARE: f32 = 0.671;
+const STEAM_SHOWN_CUBE: f32 = 0.177;
+const STEAM_SHOWN_MAX: f32 = 1.65;
+// From above, what the steam covers goes by the optical depth of the whole density along the ray,
+// not by its opacity, which is flat from about 3 on: nothing up to STEAM_VEIL_FROM, then
+// STEAM_VEIL_BODY of what lies behind by STEAM_VEIL_KNEE (the drifting puffs) and
+// STEAM_VEIL_CORE more by STEAM_VEIL_TO (the thick heart over the mouths).
+const STEAM_VEIL_FROM: f32 = 0.8;
+const STEAM_VEIL_KNEE: f32 = 3.0;
+const STEAM_VEIL_TO: f32 = 9.0;
+const STEAM_VEIL_BODY: f32 = 0.4;
+const STEAM_VEIL_CORE: f32 = 0.08;
+
+// A point of a plume: the extinction per metre, how much of a puff's crown it is (0 crevice, 1
+// crown) and how far it stands toward the sun's side of the axis (-1 to 1).
+struct SteamPoint {
+    rho: f32,
+    crown: f32,
+    sunward: f32,
+}
+
+const NO_STEAM: SteamPoint = SteamPoint(0.0, 0.0, 0.0);
+
+// Where the axis stands `above` metres over the mouth, in metres east and south of it (x, z):
+// the wind's lean and its gust, and the two swings, which climb with the puffs.
+// `shader_mirror::steam_axis` mirrors it.
+fn steam_axis(vent: Vent, above: f32, time: f32) -> vec2<f32> {
+    let s = saturate(above / vent.plume.x);
+    let phase = vent.mouth.x * 0.37 + vent.mouth.z * 0.19;
+    let gust = 1.0 + STEAM_GUST_SHARE * sin(TAU * time / STEAM_GUST_S + phase);
+    let lean = above / STEAM_RISE_MS * mix(STEAM_LEAN_AT_MOUTH, 1.0, s) * gust;
+    let carried = above / STEAM_RISE_MS - time;
+    let sway = STEAM_SWAY_M * s * sin(TAU * carried / STEAM_SWAY_S + phase);
+    let cross_sway = STEAM_SWAY_M * STEAM_SWAY_CROSS_SHARE * s
+        * sin(TAU * carried / STEAM_SWAY_CROSS_S + 2.0 * phase);
+    return BANK_WIND.xz * lean + vec2<f32>(sway, cross_sway);
+}
+
+// The straight line the bound stands about: metres of drift a metre of height.
+fn steam_chord() -> vec2<f32> {
+    return BANK_WIND.xz * (0.5 * (1.0 + STEAM_LEAN_AT_MOUTH) / STEAM_RISE_MS);
+}
+
+// The bound's radius at the mouth and its growth a metre of height: the widest puff, and as far
+// as the bend, the gusts and the swings take the axis from the chord.
+fn steam_cone(vent: Vent) -> vec2<f32> {
+    let off_chord = length(BANK_WIND.xz) / STEAM_RISE_MS
+        * (0.5 * (1.0 - STEAM_LEAN_AT_MOUTH) + STEAM_GUST_SHARE);
+    let swing = STEAM_SWAY_M * length(vec2<f32>(1.0, STEAM_SWAY_CROSS_SHARE)) / vent.plume.x;
+    let base = vent.mouth.w * STEAM_BOUND_SHARE;
+    return vec2<f32>(base, base * STEAM_SPREAD / vent.plume.x + off_chord + swing);
+}
+
+// The ray's stretch inside a vent's bound: a cone about the chord, from the mouth to the
+// plume's height, clipped to the first surface. It is found on the ray sheared by the chord,
+// so the cone stands upright. Empty when the ray misses. `shader_mirror::steam_span` mirrors it.
+fn steam_span(vent: Vent, eye: vec3<f32>, direction: vec3<f32>, end: f32) -> vec2<f32> {
+    let from_mouth = eye - vent.mouth.xyz;
+    var span = vec2<f32>(0.0, end);
+    if abs(direction.y) > MIN_FALL {
+        let mouth = -from_mouth.y / direction.y;
+        let top = (vent.plume.x - from_mouth.y) / direction.y;
+        span = vec2<f32>(max(span.x, min(mouth, top)), min(span.y, max(mouth, top)));
+    } else if from_mouth.y < 0.0 || from_mouth.y > vent.plume.x {
+        return vec2<f32>(0.0);
+    }
+    let chord = steam_chord();
+    let cone = steam_cone(vent);
+    let origin = from_mouth.xz - chord * from_mouth.y;
+    let slope = direction.xz - chord * direction.y;
+    let radius = cone.x + cone.y * from_mouth.y;
+    let widening = cone.y * direction.y;
+    // Inside the cone where a t^2 + 2 b t + c < 0.
+    let a = dot(slope, slope) - widening * widening;
+    let b = dot(origin, slope) - radius * widening;
+    let c = dot(origin, origin) - radius * radius;
+    if abs(a) > MIN_SLOPE * MIN_SLOPE {
+        let disc = b * b - a * c;
+        if a > 0.0 && disc <= 0.0 {
+            return vec2<f32>(0.0);
+        }
+        let half_chord = sqrt(max(disc, 0.0));
+        let near = (-b - half_chord) / a;
+        let far = (-b + half_chord) / a;
+        if a > 0.0 {
+            span = vec2<f32>(max(span.x, near), min(span.y, far));
+        } else if widening > 0.0 {
+            // A ray steeper than the cone's side is inside beyond one root only.
+            span.x = max(span.x, near);
+        } else {
+            span.y = min(span.y, far);
+        }
+    } else if b > 0.0 {
+        span.y = min(span.y, -0.5 * c / b);
+    } else if b < 0.0 {
+        span.x = max(span.x, -0.5 * c / b);
+    } else if c > 0.0 {
+        return vec2<f32>(0.0);
+    }
+    return span;
+}
+
+// How much of a noise feature `cell` metres across a sample spaced `footprint` metres keeps:
+// all of it from two samples a feature, none at one, so finer detail fades to its mean.
+fn steam_keep(cell: f32, footprint: f32) -> f32 {
+    return saturate(cell / footprint - 1.0);
+}
+
+// The plume at `p`: a cone about the bent axis that thins as it widens, its outline pushed out
+// and in by puffs that climb and drift with it.
+fn steam_point(vent: Vent, p: vec3<f32>, time: f32, footprint: f32) -> SteamPoint {
+    let above = p.y - vent.mouth.y;
+    let s = above / vent.plume.x;
+    if s <= 0.0 || s >= 1.0 {
+        return NO_STEAM;
+    }
+    let off_axis = p.xz - vent.mouth.xz - steam_axis(vent, above, time);
+    let radius = vent.mouth.w * (1.0 + STEAM_SPREAD * s);
+    let across = length(off_axis) / radius;
+    if across >= STEAM_BOUND_SHARE {
+        return NO_STEAM;
+    }
+    let rel = vec3<f32>(off_axis.x, above, off_axis.y);
+    let own = vec3<f32>(vent.mouth.x, 0.0, vent.mouth.z) * STEAM_OWN_SHIFT;
+    let tile = STEAM_TILE * vent.mouth.w;
+    let fine_tile = tile * STEAM_FINE_TILE;
+    let big = noise((rel - vec3<f32>(0.0, STEAM_RISE_MS * time, 0.0)) / tile + own);
+    let fine = noise((rel - vec3<f32>(0.0, (STEAM_RISE_MS + STEAM_FINE_RISE_MS) * time, 0.0))
+        / fine_tile + own.zyx);
+    let keep = steam_keep(tile / STEAM_ROUND_CELLS, footprint);
+    let lobe = (big.g - STEAM_ROUND_MEAN) * keep;
+    let wander = (big.r - STEAM_WANDER_MEAN) * keep;
+    let curl = (fine.a - STEAM_WISP_MEAN) * steam_keep(fine_tile / STEAM_WISP_CELLS, footprint);
+
+    let grown = mix(STEAM_MOUTH_PUFF, 1.0, smoothstep(0.0, 2.0 * vent.mouth.w, above));
+    let reach = STEAM_BOUND_SHARE - 1.0;
+    let push = clamp(grown * (STEAM_PUFF_BIG * lobe + STEAM_PUFF_FINE * curl
+        + STEAM_WANDER * wander), -reach, reach);
+    let body = 1.0 - smoothstep(STEAM_CORE, 1.0, across - push);
+    let level = STEAM_LEVEL_MEAN + STEAM_BREAKS_BIG * lobe + STEAM_BREAKS_FINE * curl
+        + STEAM_BREAKS_WANDER * wander;
+    let puffs = smoothstep(STEAM_BROKEN_LOW + STEAM_BROKEN_RISE * s, STEAM_BROKEN_HIGH, level);
+    let broken = mix(1.0, puffs, smoothstep(STEAM_BROKEN_FROM, STEAM_BROKEN_TO, s));
+    let ends = smoothstep(0.0, STEAM_MOUTH_FADE_M, above)
+        * (1.0 - smoothstep(STEAM_TOP_FADE, 1.0, s));
+    let thick = mix(STEAM_MOUTH_THICK, 1.0, smoothstep(0.0, STEAM_MOUTH_THICK_TO, s));
+    let rho = STEAM_EXTINCTION * thick * pow(vent.mouth.w / radius, STEAM_THINNING) * body
+        * broken * ends;
+    let crown = saturate(0.5 + STEAM_CROWN_BIG * lobe + STEAM_CROWN_FINE * curl);
+    let sunward = clamp(dot(off_axis, SUN.xz) / (radius * length(SUN.xz)), -1.0, 1.0);
+    return SteamPoint(rho, crown, sunward);
+}
+
+// The sky's ambient and the low sun where the steam toward it is thin, on a puff's crown or
+// crevice, whiter at the mouth.
+fn steam_colour(s: f32, crown: f32, sun_seen: f32) -> vec3<f32> {
+    let white = mix(STEAM_WHITE, 1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
+    let shade = mix(STEAM_CREVICE, STEAM_CROWN, crown);
+    let ambient = STEAM_AMBIENT * weather.light.y;
+    let sun = STEAM_SUNLIGHT * weather.light.x * sun_seen;
+    return lit((ambient + sun) * shade * white);
+}
+
+// The display colour of the steam's linear `colour`.
+fn steam_shown(colour: vec3<f32>) -> vec3<f32> {
+    let x = min(colour, vec3<f32>(STEAM_SHOWN_MAX));
+    return x * (STEAM_SHOWN_LINEAR - x * (STEAM_SHOWN_SQUARE - x * STEAM_SHOWN_CUBE));
+}
+
+// Step `i` of a march of `steps` steps: where it samples and how much of a step it covers, both
+// in steps. A thinned march's count has a fraction, which is its last step: every sample moves
+// smoothly while the count does, and a whole count samples one step apart.
+// `shader_mirror::steam_stride` mirrors it.
+fn steam_stride(i: u32, steps: f32, jitter: f32) -> vec2<f32> {
+    let covered = min(1.0, steps - f32(i));
+    return vec2<f32>(f32(i) + jitter * covered, covered);
+}
+
+// The march through one plume's span. `pixel_angle` is what a texel spans a metre away.
+fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
+    pixel_angle: f32) -> vec4<f32> {
+    let steps = f32(weather.steam.counts.y) * weather.steam.thinning.y;
+    let ds = (span.y - span.x) / steps;
+    var trans = 1.0;
+    var light = vec3<f32>(0.0);
+    for (var i = 0u; f32(i) < steps && trans > STEAM_OPAQUE; i++) {
+        let stride = steam_stride(i, steps, jitter);
+        let t = span.x + stride.x * ds;
+        let p = ray.eye + ray.direction * t;
+        let footprint = max(ds, t * pixel_angle);
+        let here = steam_point(vent, p, time, footprint);
+        if here.rho < 0.00001 {
+            continue;
+        }
+        let probe = STEAM_PROBE_RADII * vent.mouth.w;
+        let toward_sun = steam_point(vent, p + SUN * probe, time, footprint).rho;
+        let sun_seen = exp(-toward_sun * probe) * (1.0 + STEAM_SIDE * here.sunward);
+        var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
+            * weather.steam.thinning.w;
+        if weather.steam.counts.z != 0u {
+            colour = steam_shown(colour);
+        }
+        let absorb = 1.0 - exp(-ds * stride.y * here.rho * weather.steam.thinning.z);
+        light += trans * absorb * colour;
+        trans *= 1.0 - absorb;
+    }
+    return vec4<f32>(light, trans);
+}
+
+// The composited steam `front` as the camera's tilt shows it: itself up to the opening view's
+// angle, and from above its own colour over only as much as its optical depth says, so the
+// thinner parts clear and the puffs stand out. `shader_mirror::steam_veil` mirrors it.
+fn steam_veil(front: vec4<f32>) -> vec4<f32> {
+    let thinning = weather.steam.thinning;
+    let alpha = 1.0 - front.a;
+    if alpha <= 0.0 {
+        return front;
+    }
+    // A march that stopped early knows no depth past STEAM_OPAQUE's; all the way over to the
+    // view from above, that is past STEAM_VEIL_TO.
+    let depth = -log(max(front.a, STEAM_OPAQUE)) / thinning.z;
+    let cover = STEAM_VEIL_BODY * smoothstep(STEAM_VEIL_FROM, STEAM_VEIL_KNEE, depth)
+        + STEAM_VEIL_CORE * smoothstep(STEAM_VEIL_KNEE, STEAM_VEIL_TO, depth);
+    return mix(front, vec4<f32>(front.rgb * (cover / alpha), 1.0 - cover), thinning.x);
+}
+
+// Every plume the ray runs through, composited from the nearest entry back, and shown as the
+// camera's tilt has it.
+fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
+    let count = weather.steam.counts.x;
+    let widened = 0.5 + (jitter - 0.5) * STEAM_JITTER_WIDTH;
+    let pixel_angle = 2.0 * weather.view_from_clip[1][1] / weather.low_res.y;
+    var spans_of_vents: array<vec2<f32>, 8>;
+    for (var i = 0u; i < count; i++) {
+        spans_of_vents[i] = steam_span(weather.steam.vents[i], ray.eye, ray.direction, end);
+    }
+    var front = CLEAR;
+    for (var done = 0u; done < count && front.a > STEAM_OPAQUE; done++) {
+        var nearest = count;
+        var entry = NO_SURFACE;
+        for (var i = 0u; i < count; i++) {
+            if spans(spans_of_vents[i]) && spans_of_vents[i].x <= entry {
+                nearest = i;
+                entry = spans_of_vents[i].x;
+            }
+        }
+        if nearest == count {
+            break;
+        }
+        let plume = steam_plume(weather.steam.vents[nearest], ray, spans_of_vents[nearest], time,
+            widened, pixel_angle);
+        front = over(front, plume);
+        spans_of_vents[nearest] = vec2<f32>(0.0);
+    }
+    return steam_veil(front);
+}
+
+// What a pixel nearer than every marched texel gets of their steam: the share of its ray's way
+// through the vents' bounds that lies before its own surface, so a rail in front of a plume stays
+// clear and one behind it is covered. None without steam, and none while a cloud layer is drawn:
+// the texels then hold clouds from behind the surface too, which no share takes out.
+// `shader_mirror::steam_share` mirrors the share.
+fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
+    if weather.steam.counts.x == 0u || any(weather.layer_weights > vec4<f32>(0.0)) {
+        return 0.0;
+    }
+    let ray = camera_ray(ndc);
+    let distance = surface_distance(ray, ndc, surface);
+    var covered = 0.0;
+    var total = 0.0;
+    for (var i = 0u; i < weather.steam.counts.x; i++) {
+        let span = steam_span(weather.steam.vents[i], ray.eye, ray.direction, NO_SURFACE);
+        if spans(span) {
+            covered += clamp(distance - span.x, 0.0, span.y - span.x);
+            total += span.y - span.x;
+        }
+    }
+    if total > 0.0 {
+        return covered / total;
+    }
+    return 0.0;
+}
+
 // ---- The march ------------------------------------------------------------------------------
 
 // The study's fixed per-pixel jitter: no temporal noise, so Reduce Motion stills stay still.
@@ -462,7 +858,10 @@ fn pixel_jitter(pixel: vec2<u32>) -> f32 {
 }
 
 // The layers back to front. A layer the guard dropped (weight 0), or one the ray never enters,
-// is not marched at all, so a view where nothing can draw costs little more than the rays.
+// is not marched at all, so a view where nothing can draw costs little more than the rays. The
+// workshop steam stands in the city, nearer than the layers beyond and below it, so it goes over
+// them all, and the guard, which is theirs, does not fade it. From far and low, mist that lies in
+// front of the vats composites behind the steam.
 fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
     let time = weather.origin_time.w;
     let weights = weather.layer_weights;
@@ -487,6 +886,9 @@ fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
         if spans(reach) {
             behind = over(weighed(cloud_bank(ray, reach, time, jitter), weights.x), behind);
         }
+    }
+    if weather.steam.counts.x > 0u {
+        behind = over(steam_along(ray, end, time, jitter), behind);
     }
     return behind;
 }

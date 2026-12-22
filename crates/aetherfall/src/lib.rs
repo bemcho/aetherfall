@@ -15,6 +15,7 @@ mod label_fan;
 pub mod mock_ui;
 mod pause;
 mod pick;
+mod present;
 mod readout;
 mod scene;
 pub mod script;
@@ -264,6 +265,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         home::add_preview(app, &flags);
         AetherfallPlugin::add_home_sky(app, &flags);
         AetherfallPlugin::add_city_flow(app);
+        AetherfallPlugin::add_city_stone(app, &flags);
     }
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
@@ -275,6 +277,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     widgets::add_widgets(app);
     pause::add_pause(app);
     camera::add_camera(app, no_edge_pan);
+    present::add_present(app);
     scene::add_scene(app);
     input::add_input(app);
     sync::add_sync(app);
@@ -452,6 +455,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn base_app(scratch: &Scratch, args: &[&str]) -> App {
+        base_app_on(App::new(), scratch, args)
+    }
+
+    /// `base_app` built on `app`, which may bring asset sources of its own: those have to be
+    /// registered before `AssetPlugin`.
+    pub(crate) fn base_app_on(mut app: App, scratch: &Scratch, args: &[&str]) -> App {
         let settings = scratch.0.join("settings.txt");
         let mut argv = vec![
             GAME_ID.to_owned(),
@@ -460,7 +469,6 @@ pub(crate) mod tests {
         ];
         argv.extend(args.iter().map(|arg| (*arg).to_owned()));
 
-        let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, TransformPlugin))
             .add_message::<bevy::window::WindowEvent>()
             .add_plugins(AssetPlugin::default())

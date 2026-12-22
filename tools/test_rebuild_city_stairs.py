@@ -1,11 +1,15 @@
 """Synthetic regressions. No archived data or project output required."""
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 import rebuild_city_stairs as stairs
+from test_rebuild_city_bank import release_folder
 
 
 def slab(y):
@@ -103,6 +107,43 @@ class Mapping(unittest.TestCase):
         self.assertEqual(sum(v is not None for v in parents.values()), 4)
         self.assertIsNone(parents[5])
         self.assertEqual(len(edges), 5)
+
+
+class BankPairing(unittest.TestCase):
+    def rebuilt(self, folder_files):
+        files = {"floor.i16le": b"floor"}
+        files["SHA256SUMS"] = f"{stairs.sha(b'floor')}  floor.i16le\n".encode()
+        with tempfile.TemporaryDirectory() as name:
+            folder = stairs.bank.release_root(
+                release_folder(Path(name).resolve(), "bank", folder_files))
+            with patch.object(stairs.bank, "inputs"), patch.object(
+                    stairs.bank, "build", return_value=(files, {})), patch.object(
+                    stairs.bank, "readback"), patch.object(
+                    stairs.prior, "RELEASE", stairs.sha(files["SHA256SUMS"])):
+                return stairs.rebuilt_bank(Path(name), folder)
+
+    def test_the_given_bank_folder_is_accepted(self):
+        files, _ = self.rebuilt({"floor.i16le": b"floor"})
+        self.assertEqual(files["floor.i16le"], b"floor")
+
+    def test_a_bank_folder_from_another_release_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "differs from the rebuilt"):
+            self.rebuilt({"floor.i16le": b"another floor"})
+
+
+class CommandLine(unittest.TestCase):
+    def refused(self, *argv):
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit):
+            stairs.main(list(argv))
+        return errors.getvalue()
+
+    def test_the_bank_folder_is_an_argument(self):
+        self.assertIn("--bank", self.refused("/crowns"))
+
+    def test_relative_paths_are_refused(self):
+        for argv in (["/crowns", "--bank", "bank"], ["/crowns", "--bank", "/b", "--write", "out"]):
+            self.assertIn("absolute path required", self.refused(*argv))
 
 
 class Publication(unittest.TestCase):

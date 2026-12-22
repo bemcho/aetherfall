@@ -306,6 +306,23 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   Report the line upstream if no fix has landed by the next Bevy upgrade.
 - **Owner:** Agent 2 (the revisit).
 
+## Bevy 0.20.1: `MULTI_DRAW_INDIRECT_COUNT` is off to keep still pictures still
+
+- **What:** With the feature, GPU threads race for each batch's place in the draw list
+  (`atomicAdd`), so at equal depth another surface can win although nothing moved. The game
+  disables it, which keeps empty draws in the list and makes wgpu validate every indirect draw.
+  Instances within one draw still take their places by `atomicAdd`
+  (`mesh_preprocess.wesl:364-377`), so a tie between two instances of one mesh can still flip.
+- **Where:** `render_settings` in `crates/aetherfall/src/main.rs`;
+  `bevy_pbr-0.20.1/src/render/build_indirect_params.wesl:98-118`.
+- **Found:** 22/12/2026, walk 34, task `walk34-draw-order`.
+- **Suggested fix:** Try the feature again after a Bevy upgrade. First repeat the probe of
+  commit `c41e68d` (`draw_order_probe.rs`, 1,024 pairs of coplanar quads in different meshes,
+  200 still frames): with the feature 199 of 199 later frames differed from the first, without
+  it none (job `34e0949a`). Keep the feature on only if no pair changes. The paused
+  `home-pause` view of walk 34 is a regression check, not a proof: it flips only in some runs.
+- **Owner:** Agent 4.
+
 ## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
 
 - **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
@@ -406,6 +423,93 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Fix:** Agent 4 compares steps in whole cm in the continuity tools; the overrides then
   become ordinary support and the list empties.
 - **Owner:** Agent 4.
+
+## RC-11 street tools: the stairs and approaches products are not pinned
+
+- **What:** The stairs and approaches products are equal for every release, but no digest pins
+  them. Each later stage accepts any folder that agrees with its own `SHA256SUMS` and parents.
+- **Where:** `tools/rebuild_city_stairs.py`, `tools/rebuild_city_approaches.py` and the stages
+  that read them.
+- **Found:** 22/12/2026, independent review of task `city-streets-chain-agnostic`; left over by
+  task `city-street-floor-decisions`.
+- **Fix:** Pin the two reference digests, or record each tool's SHA-256 as the network stage does.
+- **Owner:** Agent 4.
+
+## RC-11 routes: the rebuild reads one garden bed list, not the R4c zone list
+
+- **What:** The street survey takes several garden lists and both forms (`tools/city_gardens.py`).
+  `tools/rebuild_city_routes.py` takes one `--garden-cells` file through `load_gardens`, which
+  refuses the zone list of `release-2c4e6706-r4c/evidence/garden-cells.json` with a bare
+  `KeyError: 'grid'`. With a release from R4c on, its 6,594 bed cells are only floorless to the
+  routes rebuild, so it can list them as missing floor.
+- **Where:** `tools/rebuild_city_routes.py` `main`, `floored_cells`, `geometry_fixes`;
+  `tools/city_gardens.py` `garden_mask`.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Let the routes tool take `garden_mask` of every list for its excluded cells, keeping the
+  bed list for `retire` and `via`; or have 3d_assets issue one bed list of all garden cells.
+- **Owner:** Agent 2.
+
+## RC-11 street survey: the lift passage needs a second floor layer before anyone can walk it
+
+- **What:** `concourse-and-lower-passage/Lift | Paving` has 280 cells in two slabs: 58 at -25 cm
+  (S 292 to S 301, running into the hill) and 222 at -69.8 m (S 308 to S 341). `heights.bin` holds one height per cell, so
+  the survey takes the paving only where no `island/` face lies above it: 17 cells at the mouth,
+  9 of them floor. Under the hill and under upper streets the passage has no floor, so no street
+  or route goes into it.
+- **Where:** `tools/rebuild_city_streets.py` `covered_passage`; the `heights.bin` format and
+  every tool that reads it.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Give the floor a second layer (or a separate passage grid) with its own links to the
+  mouth, then drop the rule that keeps the paving out under the island. Route 42 ("Concourse and
+  lower passage") runs into the hill from S 296, where there is no floor: it must not start before.
+- **Also:** 7 links between the mouth and the lift deck are refused, because the two pavings meet
+  with a hairline of up to 0.02 mm. No cell is cut off. When the model is next edited there, let the
+  slab overlap the deck by a millimetre. Do not loosen the tool.
+- **Owner:** DF-orc-1, with 3d_assets for the floor.
+
+## City street tools: a hand-edited network still passes
+
+- **What:** A network edited by hand passes the layers tool when its tool digest is kept and its sums
+  are redone; a continuity edited the same way passes the routes tool (for example an emptied covered
+  list). Only stale bindings, candidate coverage and added cells are derived again.
+- **Found:** 22/12/2026, review of `b69792b`; left open by task `city-protected-windows-r6`.
+- **Fix:** Derive the network's links again in the layers tool (a second survey, about 3 minutes), or
+  state that the output folders are trusted.
+- **Owner:** Agent 4; the routes tool with Agent 2.
+
+## City street tools: open points of the protected windows review
+
+- **What:** Review of `89cd053`, 22/12/2026, passed with these left:
+  1. A city that repaints paving and also drops those cells from its own `heights.bin` passes every
+     tool. r6 does not: its floor is the reviewed `2f2b9d76`. Until fixed, compare that digest by hand.
+  2. `tool_digest` covers `check_city_full_release.py` and `check_city_buildings.py`, so every new
+     release pin makes finished networks and continuities "old" although the survey is the same.
+  3. The routes tool accepts a continuity made by an older `resolve_city_street_layers.py`: the record
+     holds only the network's digest.
+  4. No test fails when only the first protected window is checked, when the calls of
+     `require_survey_record` or of the floor check in the layers tool's `main` are removed, or when
+     `covered_passage` takes the paving's lowest corner.
+  5. A failed write of the `--floor-differences` file hides the refusal and its counts, and the option
+     is ignored without `--city`.
+  6. `resolve_city_street_layers.py:213` repeats `TIER_TOLERANCE` as `.05`; the `near_floor` docstring
+     says "first such cell" and means any.
+- **Found:** 22/12/2026, task `city-protected-windows-r6`; details in the review report of that task.
+- **Fix:** Take the reviewed floor's digest as an input, move the release pins out of the modules the
+  survey imports, record the layers tool's digest, add the tests, raise the refusal in any case.
+- **Owner:** Agent 4.
+
+## Walk timings cannot show a frame cost below about 1 ms
+
+- **What:** In a walk a frame takes about 30 ms, of which Bevy's GPU passes are 1 to 5 ms. The mean
+  frame differs by up to 1 ms between equal runs, so `frame` and CPU numbers cannot prove a small
+  cost. The GPU times of equal runs differ by 0.01 to 0.12 ms. The likely cause is the copy of each
+  picture to the walk's private display; that was not measured.
+- **Where:** `--trace-frames` and every walk that times frames.
+- **Found:** 22/12/2026, task `draw-order-probe`, job `e88394315cac43119f9381d157bd89d3`: the stable
+  draw order costs 0.105 ms GPU in the battle; its frame cost stayed inconclusive.
+- **Suggested fix:** Let the trace also write the time from the start of the main loop to the end of
+  the render work before presenting, for the main and the render thread, and judge costs by that.
+- **Owner:** Agent 4. Low priority.
 
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 
@@ -615,27 +719,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
-  `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
-  `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
-  (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
-  `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
-  with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
-  pin with the installed city before planting (it is checked for form only); check that each
-  replacement GLB still shows the covers the plan's `keep_covers` names.
-- **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
-  exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
-  Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
-  while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
-- **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
-  documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
-  weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
-  The study's `planting` replacement takes out the Citron, Wisteria and Ivory flower covers; the
-  plan keeps a replaced module's covers listed in `flowering.json`, so the replacement GLB must
-  not carry them twice, or 3d_assets must cut the covers out of the replacement instead.
-- **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
-  walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
-  shadows). Only then flip the Gardens default from Off.
+- **GPU budget:** High at or under 1.5 ms over Off at the opening (the walk holds it, only when
+  it has the GPU to itself); Low at or under 0.8 ms, which no walk checks. 1280x720. Split the
+  cost per pass with GPU-02. Only then flip the Gardens default from Off.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -643,9 +729,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **The prepass dither runs for every plant** (review 2, N3): every range has a faded end, so
   Bevy sets the dither bit at any distance. Measure the prepass in the budget walk, and correct
   the "crossfading" wording in `wind.rs`.
-- **Two gaps in `tools/check_garden_layout.py`** (review 2, N1 and N2): it accepts a lone surrogate
-  escape such as `"\ud800"`, which the game's reader refuses, and a misspelt subtraction module even
-  when the city's placement is beside the release. The game refuses both safely.
 - **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
   resident and dog positions and headings once the walker hold lifts.
 - **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
@@ -656,13 +739,64 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   classes also moves them to 59 to 84 px and 2.8 to 4 px, so High draws more detail triangles
   than the study's `budget.json` estimates. Fix: derive the ranges from the viewport height, or
   state the 720 px rule in the budget (measure first).
-- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness, and
+- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness,
   `gardens/tests.rs` copies `open_the_game_tab`, `screen_texts_around`, `collect_texts` and
-  `has_text` from `weather.rs`. Fix: one shared test module for each.
+  `has_text` from `weather.rs`, and `gardens/swap_tests.rs` `logged_by` repeats the one in
+  `home/driver.rs`. Fix: one shared test module for each.
 - **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
   and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
   over frames if it shows.
+- **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
+  not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
+  Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
+  `flow_problem` does for the city's water. A minimised window may also count quiet time while
+  drawing nothing (untested).
+- **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5) on the first integration walk, then queue it.
+  Its still pictures wait with the walker's `settle:` step, which times out if anything in them
+  still moves under Reduce Motion.
+- **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
+  `subtractions.detail` at every quality.
+- **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
+  `home/art/stone.rs` caches one `StoneMaterial` per plain source and drops it only on the next
+  change of the stone's look, so the replacement modules' textures stay loaded until then. Fix in
+  `stone.rs`: drop a cached material when its source asset goes.
+- **`digest_tests` in `city.rs` repeats `streaming_app`** (22/12/2026): move the test into
+  `city/tests.rs`.
 - **Owner:** Agent 2.
+
+## Thin things behind the workshop steam still show through while Clouds are on
+
+- **Found** 22/12/2026 in FX-07, from the walk's pictures (specks in the plume) and the fix for them.
+- **Where:** `steam_share` in `assets/shaders/home_weather.wesl`, which `pick` in
+  `assets/shaders/home_weather_upsample.wesl` reads for a pixel nearer than every marched texel.
+- **Case:** a rail or twig too thin for the low-resolution march, with a plume and then sky or far
+  cliffs behind it. With Clouds Off it gets the steam in front of it. With Clouds Low or High it
+  stays clear and shows as a dark speck or line in the plume.
+- **Why the gate:** the texels around it then hold clouds from behind the thin thing together with
+  the steam, in one value. A share of that value would draw far clouds over a near rail.
+- **Fix (the cloud follow-up):** have the march keep the steam apart from the cloud layers, so that
+  the upsample can give such a pixel the steam alone. Also to check there: with Clouds Off, a thing
+  inside a vent's bound but in front of any visible steam still gets a faint share, and a thing
+  deep inside a dense plume too little: `steam_share` goes by the way through the bound, not by
+  the steam's opacity along it.
+
+## The workshop steam takes no distance fog
+
+- **Found** 22/12/2026 by the FX-07 review (finding 7).
+- **Where:** `assets/shaders/home_weather.wesl`, the steam's march; the fog is in
+  `crates/aetherfall/src/home/art/look.rs`.
+- **Case:** the Rock City look fogs the city from 800 to 5,000 m. At 2,400 m the vats are about 38%
+  fogged and their steam is not, so it stands out from them.
+- **Fix:** fade the steam toward the haze colour by the same law as the look's fog.
+
+## A third copy of the Off, Low, High Settings row
+
+- **Found** 22/12/2026 by the FX-07 review (finding 9).
+- **Where:** `crates/aetherfall/src/home/art/steam.rs` and the Clouds and Gardens rows.
+- **Case:** each repeats the quality enum, the unknown-value error, the parser and the row builder,
+  so a fix to one (say, to how an unknown stored value warns) misses the others.
+- **Fix:** move the four into one shared module that each row names its key and texts to.
 
 ## Name chip lines: limits and test gaps
 
@@ -683,3 +817,189 @@ meets none of these cases.
 - **The Python copy of the line format is not tied to Rust (N6).** `name_chip_line` in
   `tools/test_city_label_distribution.py` keeps passing if `widgets.rs` changes the format.
   Fix: assert that `widgets.rs` holds `Name chip: {name} at`.
+
+## City stone leaves the far compass plain
+
+- **What and how it shows:** With City stone on (medium or strong) the compass is weathered near
+  and plain far, so its stone changes where the detail model gives way to the distance model.
+  Read from the files, not yet seen in the game. City stone is off by default.
+- **Where:** `EMBEDDED_STONE` in `crates/aetherfall/src/home/art/stone.rs` lists `Limestone`, the
+  material's name in `modules/detail/compass.glb`. `modules/distance/compass.glb` calls it
+  `Limestone.001`. Releases r5a and r6 alike.
+  `every_named_embedded_stone_is_in_the_installed_release` reads the detail tier only.
+- **Found:** 22/12/2026, task `city-stone-r6`, listing the embedded maps of both releases.
+- **Fix:** Add `Limestone.001`, or have 3d_assets give both tiers one name, and let the test
+  look for every listed stone in both tiers. Take it with the stone's default and Settings row.
+
+## Render scale does not go back to 1x when graphics memory runs out
+
+- **What and how it shows:** The saved 1.5x or 2x stays, with no Keep or Revert question, so the
+  next start can fail the same way before the player reaches Settings. 2x at 2560x1440 adds about
+  0.5 to 1.0 GiB of screen textures (1.3 GiB in all in live Home with Clouds High, calculated,
+  not measured).
+- **Where:** `crates/aetherfall/src/present.rs`. A fallback was tried in `96c9403c` and taken out
+  in `2e45a02a`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`, reviews 1 to 3.
+- **Suggested fix:** Its own slice (GFX slice 3). Do not restore `96c9403c` as it was: it
+  swallowed an out-of-memory error raised while the city was still loading. The failed buffer
+  stayed, `gt_stream` counted the part as loaded, and the game quit later on a wgpu validation
+  error (review 3, finding 1). Pass the error on while the city is `Idle`, `Checking`, `Maps` or
+  `Streaming`, and settle it in the fallback only when it is `Warming`, `Shown` or `Failed`, or
+  there is no city. Test with `NewCity::awaiting()` at 2x.
+
+## The Home camera is pressed against the Weigh House roof
+
+- **What and how it shows:** At the Weigh House (east 15, focus from south -215 to -175, 40 m)
+  the eye is so close to the roof that stone fills the picture, in city r5a and r6 alike. A 40 m
+  orbit near roofs is also lifted in the middle of a sweep.
+- **Where:** `clear_roofs` and `roof_floor` in `crates/aetherfall/src/camera.rs` keep the eye
+  `ROOF_CLEARANCE_M` (2 m) over a roof box. Pictures: `cmp-weigh-house-from-south-*.jpg` in
+  `aetherfall.worktrees/reports/r6-pictures/same-camera-1280`.
+- **Found:** 22/12/2026, comparing city r5a and r6.
+- **Suggested fix:** A greater clearance, or a shorter distance along the view, whichever a small
+  trial shows calmer.
+
+## The weather pass grows with the render scale
+
+- **What and how it shows:** The Home weather marches at a half or a quarter of the 3D picture,
+  not of the window, so above 1x its march and composite cost about 2.25 times (1.5x) or 4 times
+  (2x) as much. With High at 2x it marches one texel for each window pixel. Read from the code,
+  not measured. The workshop steam uses the same pass and is High by default, and its 0.6 ms
+  budget is set for 1x.
+- **Where:** `low_res_size` and the `downscale` budgets in
+  `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 22/12/2026, task `gfx-05-render-scale-r6`.
+- **Suggested fix:** Measure `gpu_ms` in live Home at 1x and 2x first. If it is too dear, have
+  the divisor follow the window: multiply it by the render scale and round up.
+
+## Render scale 1.5x does not average the picture exactly
+
+- **What and how it shows:** 2x is an exact average of four picture pixels. At 1.5x one linear
+  sample weighs four picture pixels 9/16, 3/16, 3/16 and 1/16 where an area average would use
+  4/9, 2/9, 2/9 and 1/9, so thin edges can still vary a little as the camera moves.
+- **Where:** `new_image` and `shown_picture` in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`.
+- **Suggested fix:** Judge the `move-15x` video of `tools/walk_render_scale.sh`. Only if the
+  crawl matters, draw the shown picture with a filter of its own.
+
+## Render scale: what the walk and the tests do not prove
+
+- **What and how it shows:** `tools/walk_render_scale.sh` picks no building at 1.5x, cannot see a
+  single wrong frame when the scale changes, and prints the colour difference of 1x and 2x
+  without judging it. Its moves run in live Home (4x MSAA) and are compared by eye only, since
+  drags do not land alike in every run. No move runs in Rock City, so edge crawl and GPU time
+  above 1x with its SMAA look are not seen. No test asserts that an unknown value or the texture
+  limit warns once, or that nothing is marked changed at 1x.
+- **Where:** `tools/walk_render_scale.sh`, the tests in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`, review 1.
+- **Suggested fix:** Judge the walk's stills and videos by eye at each run. Add the two tests
+  with the next change to `present.rs`.
+
+## The Render scale row is missing in battle-only launches
+
+- **What and how it shows:** `--skip-menu` and scenario starts load no Home texts, so Settings
+  has no Render scale row there, as it has no Clouds row. A saved scale still applies.
+- **Where:** `register_scale_row` in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`.
+- **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
+
+## Live Home has no TAA
+
+- **What and how it shows:** The Antialiasing row counts in the Rock City view only (F3 and
+  `--rock-city`). The view a launch opens, live Home, keeps 4x MSAA, so shading and texture
+  detail can still crawl there under a moving camera. TAA was scoped to Rock City (`gfx-04-taa`);
+  Bevy's TAA needs MSAA off, and live Home's `Hdr` and depth prepass still belong to `sky.rs` and
+  `weather.rs`.
+- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`, the module note of
+  `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Needed:** Round 2 of GFX slice 2 (live Home states its needs to `graphics.rs`), then a live
+  Home TAA plan: MSAA off, depth and motion prepasses, jitter and mip bias. It replaces the 4x
+  MSAA look of the player's own view, so the owner decides it. The motion gaps below apply.
+
+## TAA softens swaying plants
+
+- **What and how it shows:** The gardens' motion vector leaves the sway out, so TAA averages
+  moving leaves with where they were: swaying plants should look softer under TAA than under SMAA,
+  with a standing camera too. Read from the code, not seen.
+- **Where:** `assets/shaders/garden_motion.wesl`, the `previous_world_position` block (about line
+  138); the wind's clock in `crates/aetherfall/src/home/art/gardens/wind.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge `garden-wind` and its video in `tools/walk_taa.sh` first. If it shows,
+  bind the last frame's wind time too and sway the previous position with it.
+
+## TAA can trail the sky's islands and waterfalls
+
+- **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
+  endlessly far. That is exact for the storm painting, which depends on the view direction only,
+  but not for islands, waterfalls and cloud sheets, which shift by parallax when the camera moves:
+  their edges can trail or soften then. Read from the code, not seen.
+- **Where:** `SkyMaterial::enable_prepass` and `Parallax` in
+  `crates/aetherfall/src/home/art/sky.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge the walk's videos at the sides of the picture. If it shows, give the
+  opaque island cards a prepass; blended falls and sheets cannot write motion that way.
+
+## TAA lags behind steam, weather clouds and canal ripples
+
+- **What and how it shows:** Steam and weather clouds are composited into the picture before TAA
+  and take the motion of whatever lies behind them; canal ripples move in the shader, and their
+  motion vector is the camera's only. With a standing camera TAA gives a new frame as little as
+  1.5% weight, held only by the clip to the neighbouring pixels, so soft billows and fine ripples
+  should look calmer and a little late. Read from the code, not seen.
+- **Where:** the pass order in `crates/aetherfall/src/home/art/weather.rs` (after `MainPass`,
+  before `EarlyPostProcess`), `assets/shaders/city_flow.wesl`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge the `steam` and `water-near` pictures and videos. No cheap fix: drawing
+  the weather after TAA would leave it on the jittered depth with no TAA to steady it.
+
+## TAA's mip bias does not follow the render scale
+
+- **What and how it shows:** TAA sets a mip bias of -1. Above 1x textures are already chosen per
+  picture pixel, so at 1.5x they are about 1.6 levels sharper than at 1x with SMAA, and at 2x two
+  levels. Fine texture may shimmer or look grainy.
+- **Where:** `MipBias::default` in `apply_the_difference`, `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Compare `taa-1x` and `taa-15x` of `tools/walk_taa.sh`. If it shows, set the
+  bias to -1 plus the base-2 logarithm of the render scale.
+
+## Switching the antialiasing in Rock City may blank the city for a moment
+
+- **What and how it shows:** Every mesh needs another pipeline when TAA goes on or off. Bevy makes
+  them in the background and skips a mesh until its own is ready, so on a cold shader cache the
+  city may be missing behind the Settings dialog for a moment. The gardens wait for their own
+  pipelines (`gardens/warming.rs`); the city, its stone and its water do not. Read from the code,
+  not seen. F3 itself changes the pipelines in the same way.
+- **Where:** `apply_the_difference` in `crates/aetherfall/src/graphics.rs`; `show_the_root` in
+  `crates/aetherfall/src/home/art/city.rs`.
+- **Found:** 22/12/2026, review of `gfx-04-taa-r6`.
+- **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
+  shows, keep a cover up until the pipelines are quiet, as at the first picture.
+
+## Two walks copy the card figures
+
+- **What and how it shows:** `record_card`, `stop_card_log` and the `card_samples` and card-figure
+  code stand in both walks, so a fix to one can miss the other.
+- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
+- **Suggested fix:** Move them into one sourced shell file and one Python module under `tools/`.
+
+## What the TAA walk and tests do not prove
+
+- **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
+  computed from the camera's rules, not checked against pictures. It draws far fewer frames a
+  second than the owner's screen, so trails and history weights differ. It does not switch TAA on
+  from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
+  Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
+- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
+  Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
+
+## `look.rs` still says the look brings SMAA
+
+- **What and how it shows:** The module note names SMAA as the look's edge smoothing; it is SMAA
+  or TAA now.
+- **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
+- **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
+- **Fix:** "SMAA or TAA (graphics.rs)".

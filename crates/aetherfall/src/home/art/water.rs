@@ -9,10 +9,13 @@
 //! the city, and so does a flow shader whose pipeline cannot be built (`FlowShaderWatch`), before
 //! the city shows or after.
 //!
+//! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone (`stone`).
+//!
 //! The values come from the release's `water/water.json` contract.
 
 use std::{
     collections::BTreeMap,
+    marker::PhantomData,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -36,6 +39,13 @@ use gt_settings::{ReduceMotion, settings_closed};
 
 use super::city::{CityRoot, NewCity};
 use crate::{AetherfallPlugin, AppState, pause::pause_closed};
+
+// Moves to `home/mod.rs` once that file is free.
+#[path = "stone.rs"]
+mod stone;
+pub(in crate::home) use stone::StoneMaterial;
+#[cfg(test)]
+pub(in crate::home) use stone::test_stone_material;
 
 pub(super) const SHADER_PATH: &str = "shaders/city_flow.wesl";
 /// With `--agent-playtest`, hides and shows the flowing water so a walk can time the frames
@@ -204,9 +214,25 @@ impl FlowReadings<'_, '_> {
     }
 }
 
-/// What the render world saw of the flow shader's pipelines in its last frame.
+/// A material's fragment shader of Home, loaded from the default assets folder, whose pipelines
+/// are watched: a pipeline that cannot be built leaves its meshes undrawn.
+pub(in crate::home) trait WatchedShader: 'static {
+    const PATH: &'static str;
+}
+
+/// The flow's shader.
+pub(in crate::home) struct Flow;
+
+impl WatchedShader for Flow {
+    const PATH: &'static str = SHADER_PATH;
+}
+
+pub(in crate::home) type FlowShaderWatch = ShaderWatch<Flow>;
+pub(in crate::home) type FlowShaderReport = ShaderReport;
+
+/// What the render world saw of a watched shader's pipelines in its last frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::home) enum FlowShaderReport {
+pub(in crate::home) enum ShaderReport {
     #[default]
     Clear,
     /// Bevy queues a pipeline again each frame because an import or the shader is not there yet.
@@ -216,45 +242,67 @@ pub(in crate::home) enum FlowShaderReport {
 }
 
 /// One report shared by the main and the render world: the render world publishes it after its
-/// pipeline queue ran, the city reads it.
-#[derive(Resource, Clone, Default)]
-pub(in crate::home) struct FlowShaderWatch(Arc<Mutex<FlowShaderReport>>);
+/// pipeline queue ran, the main world reads it.
+#[derive(Resource)]
+pub(in crate::home) struct ShaderWatch<S: WatchedShader> {
+    report: Arc<Mutex<ShaderReport>>,
+    shader: PhantomData<fn() -> S>,
+}
 
-impl FlowShaderWatch {
-    pub(in crate::home) fn publish(&self, report: FlowShaderReport) {
+// Written out, as a derive would ask the shader's marker type to be `Clone` and `Default` too.
+impl<S: WatchedShader> Clone for ShaderWatch<S> {
+    fn clone(&self) -> Self {
+        Self {
+            report: Arc::clone(&self.report),
+            shader: PhantomData,
+        }
+    }
+}
+
+impl<S: WatchedShader> Default for ShaderWatch<S> {
+    fn default() -> Self {
+        Self {
+            report: Arc::default(),
+            shader: PhantomData,
+        }
+    }
+}
+
+impl<S: WatchedShader> ShaderWatch<S> {
+    pub(in crate::home) fn publish(&self, report: ShaderReport) {
         *self.lock() = report;
     }
 
-    pub(in crate::home) fn report(&self) -> FlowShaderReport {
+    pub(in crate::home) fn report(&self) -> ShaderReport {
         self.lock().clone()
     }
 
     /// A panic while the report was written leaves a whole report behind, so it stays readable.
-    fn lock(&self) -> MutexGuard<'_, FlowShaderReport> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, ShaderReport> {
+        self.report.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The flow pipelines Bevy is retrying, by pipeline id, with the reason of each. Bevy turns a
+/// The watched pipelines Bevy is retrying, by pipeline id, with the reason of each. Bevy turns a
 /// retryable error back into `Queued` the next frame, so a pipeline stays unresolved until it is
 /// built or gone.
 #[derive(Default)]
-struct UnresolvedFlow {
+struct UnresolvedPipelines {
     retrying: BTreeMap<usize, String>,
 }
 
-impl UnresolvedFlow {
+impl UnresolvedPipelines {
     fn report<'a>(
         &mut self,
         pipelines: impl IntoIterator<Item = (usize, &'a CachedPipelineState)>,
-    ) -> FlowShaderReport {
+    ) -> ShaderReport {
         let mut failed = None;
         let mut present = Vec::new();
         for (id, state) in pipelines {
             present.push(id);
             match state {
                 CachedPipelineState::Err(error) => match shader_error(error) {
-                    FlowShaderReport::Retrying(reason) => {
+                    ShaderReport::Retrying(reason) => {
                         self.retrying.insert(id, reason);
                     }
                     report => {
@@ -270,27 +318,27 @@ impl UnresolvedFlow {
         self.retrying.retain(|id, _| present.contains(id));
         match (failed, self.retrying.values().next()) {
             (Some(failed), _) => failed,
-            (None, Some(reason)) => FlowShaderReport::Retrying(reason.clone()),
-            (None, None) => FlowShaderReport::Clear,
+            (None, Some(reason)) => ShaderReport::Retrying(reason.clone()),
+            (None, None) => ShaderReport::Clear,
         }
     }
 }
 
 /// Bevy retries a pipeline whose shader or import has not loaded (pipeline_cache.rs); any other
 /// error is final.
-fn shader_error(error: &ShaderCacheError) -> FlowShaderReport {
+fn shader_error(error: &ShaderCacheError) -> ShaderReport {
     match error {
         ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable => {
-            FlowShaderReport::Retrying(error.to_string())
+            ShaderReport::Retrying(error.to_string())
         }
         ShaderCacheError::ProcessShaderError(reason)
-        | ShaderCacheError::CreateShaderModule(reason) => FlowShaderReport::Failed(reason.clone()),
+        | ShaderCacheError::CreateShaderModule(reason) => ShaderReport::Failed(reason.clone()),
     }
 }
 
-/// The flow material's fragment shader, loaded from the default assets folder.
-fn is_flow_shader(path: Option<&AssetPath>) -> bool {
-    path.is_some_and(|path| *path == AssetPath::from(SHADER_PATH))
+/// The shader at `wanted` in the default assets folder.
+fn is_shader(path: Option<&AssetPath>, wanted: &'static str) -> bool {
+    path.is_some_and(|path| *path == AssetPath::from(wanted))
 }
 
 fn fragment_shader(descriptor: &PipelineDescriptor) -> Option<&Handle<Shader>> {
@@ -302,21 +350,35 @@ fn fragment_shader(descriptor: &PipelineDescriptor) -> Option<&Handle<Shader>> {
     fragment.map(|fragment| &fragment.shader)
 }
 
-/// Runs in the render world after its pipeline queue, over every pipeline of the flow shader.
-fn watch_flow_shader(
+/// Runs in the render world after its pipeline queue, over every pipeline of the shader.
+fn watch_shader<S: WatchedShader>(
     cache: Res<PipelineCache>,
-    watch: Res<FlowShaderWatch>,
-    mut unresolved: Local<UnresolvedFlow>,
+    watch: Res<ShaderWatch<S>>,
+    mut unresolved: Local<UnresolvedPipelines>,
 ) {
-    let flow = cache
+    let watched = cache
         .pipelines()
         .enumerate()
         .filter(|(_, pipeline)| {
             fragment_shader(&pipeline.descriptor)
-                .is_some_and(|shader| is_flow_shader(shader.path()))
+                .is_some_and(|shader| is_shader(shader.path(), S::PATH))
         })
         .map(|(id, pipeline)| (id, &pipeline.state));
-    watch.publish(unresolved.report(flow));
+    watch.publish(unresolved.report(watched));
+}
+
+/// Shares one watch of the shader between the main and the render world.
+fn add_shader_watch<S: WatchedShader>(app: &mut App) {
+    let watch = ShaderWatch::<S>::default();
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render.insert_resource(watch.clone()).add_systems(
+            Render,
+            watch_shader::<S>
+                .in_set(RenderSystems::Cleanup)
+                .run_if(resource_exists::<PipelineCache>),
+        );
+    }
+    app.insert_resource(watch);
 }
 
 /// Hides or shows the flowing water and logs the frame, for the walk's matched GPU windows.
@@ -347,16 +409,7 @@ impl AetherfallPlugin {
         } else {
             app.init_asset::<FlowMaterial>();
         }
-        let watch = FlowShaderWatch::default();
-        if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.insert_resource(watch.clone()).add_systems(
-                Render,
-                watch_flow_shader
-                    .in_set(RenderSystems::Cleanup)
-                    .run_if(resource_exists::<PipelineCache>),
-            );
-        }
-        app.insert_resource(watch);
+        add_shader_watch::<Flow>(app);
         app.add_systems(
             Update,
             (
@@ -533,9 +586,233 @@ impl CityFlow {
     }
 }
 
+/// Home's shaders compiled offline the way Bevy's shader cache compiles a `.wesl` asset: WESL
+/// imports and conditional translation, the pipeline's shader defs as feature flags and a virtual
+/// `constants` module, then validated by naga. After gt_terrain's `tests/ground_shader.rs` (the
+/// template has no shared harness).
+#[cfg(test)]
+mod shader_build {
+    use std::{borrow::Cow, env, fs, path::PathBuf};
+
+    use wesl::{
+        CompileOptions, Resolver,
+        error::ResolveError,
+        syntax::{ModulePath, PathOrigin},
+    };
+
+    /// The Bevy whose shaders are imported: the workspace's, as
+    /// `the_imported_bevy_is_the_locked_one` holds it to be.
+    const BEVY: &str = "0.20.1";
+
+    /// The flags Bevy's pipeline cache derives from a desktop device's storage-buffer limit
+    /// (`AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3` and `__GE_6`, with the limit itself in
+    /// [`VALUES`]). A device with storage buffers has no `PER_OBJECT_BUFFER_BATCH_SIZE`.
+    ///
+    /// The WebGL path (no `__GE_3`) is not validated: Bevy 0.20.1's fallback
+    /// `light_probe_iterator_next` in `bevy_pbr/src/light_probe.wesl` reads a bare
+    /// `is_irradiance_volume` (line 213) where its sibling reads
+    /// `(*iterator).is_irradiance_volume`, so any build with an environment map fails there.
+    /// That is Bevy's bug, not the shaders'.
+    const DESKTOP_DEVICE: &[&str] = &[
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
+    ];
+
+    /// Live Home's camera without the look: it tonemaps in the shader with TonyMcMapface
+    /// (`look.rs`), dithers and draws with 4x MSAA, as Bevy's mesh pipeline names these.
+    pub(super) const PLAIN_VIEW: &[&str] = &[
+        "TONEMAP_IN_SHADER",
+        "TONEMAP_METHOD_TONY_MC_MAPFACE",
+        "DEBAND_DITHER",
+        "MULTISAMPLED",
+    ];
+
+    /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
+    /// prepasses for the SSAO without MSAA, the generated environment light and the fog.
+    pub(super) const CITY_LOOK: &[&str] = &[
+        "DEPTH_PREPASS",
+        "NORMAL_PREPASS",
+        "LOAD_PREPASS_NORMALS",
+        "SCREEN_SPACE_AMBIENT_OCCLUSION",
+        "ENVIRONMENT_MAP",
+        "MULTIPLE_LIGHT_PROBES_IN_ARRAY",
+        "DISTANCE_FOG",
+    ];
+
+    /// The shader defs that have a value. `AVAILABLE_STORAGE_BUFFER_BINDINGS` is what the
+    /// pipeline cache passes from `max_storage_buffers_per_shader_stage`: 8, wgpu's default
+    /// limit and typical for a desktop device (only `>= 6` matters to the shaders).
+    const VALUES: &[(&str, u32)] = &[
+        ("AVAILABLE_STORAGE_BUFFER_BINDINGS", 8),
+        ("MATERIAL_BIND_GROUP", 3),
+        ("VIEW_BIND_GROUP", 0),
+        ("MAX_DIRECTIONAL_LIGHTS", 10),
+        ("MAX_CASCADES_PER_LIGHT", 4),
+        ("MAX_RECT_LIGHTS", 4),
+        ("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18),
+        ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
+    ];
+
+    /// The source of the shader asset at `asset_path`.
+    pub(super) fn source(asset_path: &str) -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets")
+            .join(asset_path);
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    /// The field names of `struct NAME { .. }` in the shader source, in order.
+    pub(super) fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+        let (_, rest) = source
+            .split_once(&format!("struct {name} {{"))
+            .unwrap_or_else(|| panic!("no struct {name}"));
+        let (body, _) = rest.split_once('}').expect("the struct closes");
+        body.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .map(|line| line.split_once(':').expect("a typed field").0.trim())
+            .collect()
+    }
+
+    /// Finds the shader, Bevy's modules, a library's modules and the `constants` module.
+    struct Modules<'a> {
+        root: ModulePath,
+        shader: &'a str,
+        constants: String,
+        /// Each library module's import path and source.
+        libraries: &'a [(&'a str, &'a str)],
+    }
+
+    impl Resolver for Modules<'_> {
+        /// Bevy's rule: the package `bevy_pbr/bevy_render` is `bevy_render`.
+        fn canonical_path(&self, path: &ModulePath) -> ModulePath {
+            match &path.origin {
+                PathOrigin::Package(name) if name.contains('/') => ModulePath {
+                    origin: PathOrigin::Package(name.rsplit('/').next().unwrap_or(name).into()),
+                    components: path.components.clone(),
+                },
+                _ => path.clone(),
+            }
+        }
+
+        fn resolve_source(&self, path: &ModulePath) -> Result<Cow<'_, str>, ResolveError> {
+            let path = &self.canonical_path(path);
+            let missing = |why: String| ResolveError::ModuleNotFound(path.clone(), why);
+            if *path == self.root {
+                return Ok(Cow::Borrowed(self.shader));
+            }
+            let PathOrigin::Package(package) = &path.origin else {
+                return Err(missing("not the shader nor a package".into()));
+            };
+            if package == "constants" {
+                return Ok(Cow::Borrowed(&self.constants));
+            }
+            let import = format!("{package}::{}", path.components.join("::"));
+            if let Some((_, source)) = self.libraries.iter().find(|(name, _)| *name == import) {
+                return Ok(Cow::Borrowed(source));
+            }
+            // `bevy_pbr::render::forward_io` is `src/render/forward_io.wesl`.
+            let mut file = registry_source(package).map_err(missing)?;
+            file.extend(&path.components);
+            file.set_extension("wesl");
+            fs::read_to_string(&file)
+                .map(Cow::Owned)
+                .map_err(|error| missing(format!("{}: {error}", file.display())))
+        }
+    }
+
+    /// The `src` folder of a Bevy crate in the cargo registry.
+    fn registry_source(package: &str) -> Result<PathBuf, String> {
+        let cargo_home = env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+            .ok_or("no cargo home")?;
+        let registries = cargo_home.join("registry/src");
+        fs::read_dir(&registries)
+            .map_err(|error| format!("{}: {error}", registries.display()))?
+            .flatten()
+            .map(|registry| registry.path().join(format!("{package}-{BEVY}/src")))
+            .find(|source| source.is_dir())
+            .ok_or_else(|| format!("{package} {BEVY} is not in {}", registries.display()))
+    }
+
+    /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.
+    fn asset_module(asset_path: &str) -> ModulePath {
+        let (stem, _) = asset_path.rsplit_once('.').expect("an extension");
+        ModulePath {
+            origin: PathOrigin::Absolute,
+            components: stem.split('/').map(str::to_owned).collect(),
+        }
+    }
+
+    /// Compiles the shader at `asset_path` with the source `shader` under the shader defs `flags`,
+    /// validates it and returns the WGSL.
+    pub(super) fn compile(
+        asset_path: &str,
+        shader: &str,
+        flags: &[&[&str]],
+        libraries: &[(&str, &str)],
+    ) -> Result<String, String> {
+        let mut options = CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        };
+        let names = VALUES.iter().map(|(name, _)| name);
+        for flag in flags
+            .iter()
+            .copied()
+            .flatten()
+            .chain(DESKTOP_DEVICE)
+            .chain(names)
+        {
+            options.features.flags.insert((*flag).into(), true.into());
+        }
+        let modules = Modules {
+            root: asset_module(asset_path),
+            shader,
+            constants: VALUES
+                .iter()
+                .map(|(name, value)| format!("const {name} = {value};\n"))
+                .collect(),
+            libraries,
+        };
+
+        let wgsl = wesl::compile(&modules.root, &options, &modules)
+            .map_err(|error| format!("WESL: {}", error.diagnostic().render_plain()))?
+            .to_string();
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .map_err(|error| format!("WGSL: {}", error.emit_to_string(&wgsl)))?;
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
+        Ok(wgsl)
+    }
+
+    /// The registry keeps old versions, so after an upgrade a stale [`BEVY`] would go on
+    /// checking the shaders against the old modules.
+    #[test]
+    fn the_imported_bevy_is_the_locked_one() {
+        let lock = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+        let lock = fs::read_to_string(lock).expect("the workspace's Cargo.lock");
+        let mut lines = lock.lines();
+        let mut locked = Vec::new();
+        while let Some(line) = lines.next() {
+            if line == r#"name = "bevy_pbr""# {
+                locked.extend(lines.next());
+            }
+        }
+        assert_eq!(locked, [format!(r#"version = "{BEVY}""#)]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use bevy::{
         app::SubApp,
@@ -633,16 +910,16 @@ mod tests {
 
     #[test]
     fn only_the_flow_shader_asset_is_watched() {
-        assert!(is_flow_shader(Some(&AssetPath::from(SHADER_PATH))));
+        assert!(is_shader(Some(&AssetPath::from(SHADER_PATH)), SHADER_PATH));
         for other in [
             AssetPath::from("shaders/city_flowing.wesl"),
             AssetPath::from("shaders/sky.wesl"),
             AssetPath::from(SHADER_PATH).with_source("city"),
         ] {
-            assert!(!is_flow_shader(Some(&other)), "{other}");
+            assert!(!is_shader(Some(&other), SHADER_PATH), "{other}");
         }
         assert!(
-            !is_flow_shader(None),
+            !is_shader(None, SHADER_PATH),
             "an embedded shader has no asset path"
         );
     }
@@ -656,12 +933,12 @@ mod tests {
             "invalid binding".into(),
         ));
         let queued = CachedPipelineState::Queued;
-        let mut unresolved = UnresolvedFlow::default();
+        let mut unresolved = UnresolvedPipelines::default();
         assert_eq!(
             unresolved.report([(4, &queued), (7, &process)]),
             FlowShaderReport::Failed("expected `;`, found `}`".into())
         );
-        let mut unresolved = UnresolvedFlow::default();
+        let mut unresolved = UnresolvedPipelines::default();
         assert_eq!(
             unresolved.report([(2, &module)]),
             FlowShaderReport::Failed("invalid binding".into())
@@ -672,18 +949,18 @@ mod tests {
     fn a_flow_pipeline_waiting_for_its_import_stays_unresolved_while_bevy_queues_it_again() {
         let waiting = CachedPipelineState::Err(ShaderCacheError::ShaderImportNotYetAvailable);
         let queued = CachedPipelineState::Queued;
-        let mut unresolved = UnresolvedFlow::default();
+        let mut unresolved = UnresolvedPipelines::default();
         let retrying = FlowShaderReport::Retrying("Shader import not yet available.".into());
         assert_eq!(unresolved.report([(3, &waiting)]), retrying);
         // pipeline_cache.rs turns the error back into Queued and tries again next frame.
         assert_eq!(unresolved.report([(3, &queued)]), retrying);
         assert_eq!(unresolved.report([(3, &waiting)]), retrying);
         assert_eq!(
-            UnresolvedFlow::default().report([(3, &queued)]),
+            UnresolvedPipelines::default().report([(3, &queued)]),
             FlowShaderReport::Clear
         );
         assert_eq!(
-            UnresolvedFlow::default().report(std::iter::empty()),
+            UnresolvedPipelines::default().report(std::iter::empty()),
             FlowShaderReport::Clear,
             "no flow pipeline yet is nothing to report"
         );
@@ -837,23 +1114,7 @@ mod tests {
     }
 
     fn shader_source() -> String {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets")
-            .join(SHADER_PATH);
-        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-    }
-
-    /// The field names of `struct NAME { .. }` in the shader source, in order.
-    fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
-        let (_, rest) = source
-            .split_once(&format!("struct {name} {{"))
-            .unwrap_or_else(|| panic!("no struct {name}"));
-        let (body, _) = rest.split_once('}').expect("the struct closes");
-        body.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .map(|line| line.split_once(':').expect("a typed field").0.trim())
-            .collect()
+        shader_build::source(SHADER_PATH)
     }
 
     #[test]
@@ -862,7 +1123,10 @@ mod tests {
         let TypeInfo::Struct(uniform) = FlowUniform::type_info() else {
             panic!("FlowUniform is a struct");
         };
-        assert_eq!(wgsl_fields(&source, "FlowUniform"), uniform.field_names());
+        assert_eq!(
+            shader_build::wgsl_fields(&source, "FlowUniform"),
+            uniform.field_names()
+        );
         assert!(source.contains(
             "@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> flow: FlowUniform;"
         ));
@@ -872,25 +1136,10 @@ mod tests {
         );
     }
 
-    /// The flow shader compiled offline the way Bevy's shader cache compiles a `.wesl` asset:
-    /// WESL imports and conditional translation, the pipeline's shader defs as feature flags and
-    /// a virtual `constants` module, then validated by naga. A copy of gt_terrain's
-    /// `tests/ground_shader.rs` (the template has no shared harness). It proves that the shader
-    /// builds against Bevy's own modules, not that it looks right or that the GPU accepts it.
+    /// The flow shader as Bevy would build it. It proves that the shader builds against Bevy's own
+    /// modules, not that it looks right or that the GPU accepts it.
     mod shader_check {
-        use std::{borrow::Cow, env, fs, path::PathBuf};
-
-        use wesl::{
-            CompileOptions, Resolver,
-            error::ResolveError,
-            syntax::{ModulePath, PathOrigin},
-        };
-
-        use super::{super::SHADER_PATH, shader_source};
-
-        /// The Bevy whose shaders are imported: the workspace's, as
-        /// `the_imported_bevy_is_the_locked_one` holds it to be.
-        const BEVY: &str = "0.20.1";
+        use super::{super::SHADER_PATH, shader_build, shader_source};
 
         /// The shader defs of Bevy's forward main pass for a flow sheet: positions, normals, UVs
         /// and COLOR_0 without tangents, a perspective camera and the material's clear coat.
@@ -906,158 +1155,8 @@ mod tests {
             "STANDARD_MATERIAL_CLEARCOAT",
         ];
 
-        /// The flags Bevy's pipeline cache derives from a desktop device's storage-buffer limit
-        /// (`AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3` and `__GE_6`, with the limit itself in
-        /// [`VALUES`]). A device with storage buffers has no `PER_OBJECT_BUFFER_BATCH_SIZE`.
-        ///
-        /// The WebGL path (no `__GE_3`) is not validated: Bevy 0.20.1's fallback
-        /// `light_probe_iterator_next` in `bevy_pbr/src/light_probe.wesl` reads a bare
-        /// `is_irradiance_volume` (line 213) where its sibling reads
-        /// `(*iterator).is_irradiance_volume`, so any build with an environment map fails there.
-        /// That is Bevy's bug, not the shader's.
-        const DESKTOP_DEVICE: &[&str] = &[
-            "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
-            "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
-        ];
-
-        /// Live Home's camera without the look: it tonemaps in the shader with TonyMcMapface
-        /// (`look.rs`), dithers and draws with 4x MSAA, as Bevy's mesh pipeline names these.
-        const PLAIN_VIEW: &[&str] = &[
-            "TONEMAP_IN_SHADER",
-            "TONEMAP_METHOD_TONY_MC_MAPFACE",
-            "DEBAND_DITHER",
-            "MULTISAMPLED",
-        ];
-
-        /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
-        /// prepasses for the SSAO without MSAA, the generated environment light and the fog.
-        const CITY_LOOK: &[&str] = &[
-            "DEPTH_PREPASS",
-            "NORMAL_PREPASS",
-            "LOAD_PREPASS_NORMALS",
-            "SCREEN_SPACE_AMBIENT_OCCLUSION",
-            "ENVIRONMENT_MAP",
-            "MULTIPLE_LIGHT_PROBES_IN_ARRAY",
-            "DISTANCE_FOG",
-        ];
-
-        /// The shader defs that have a value. `AVAILABLE_STORAGE_BUFFER_BINDINGS` is what the
-        /// pipeline cache passes from `max_storage_buffers_per_shader_stage`: 8, wgpu's default
-        /// limit and typical for a desktop device (only `>= 6` matters to the shaders).
-        const VALUES: &[(&str, u32)] = &[
-            ("AVAILABLE_STORAGE_BUFFER_BINDINGS", 8),
-            ("MATERIAL_BIND_GROUP", 3),
-            ("VIEW_BIND_GROUP", 0),
-            ("MAX_DIRECTIONAL_LIGHTS", 10),
-            ("MAX_CASCADES_PER_LIGHT", 4),
-            ("MAX_RECT_LIGHTS", 4),
-            ("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18),
-            ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
-        ];
-
-        /// Finds the flow shader, Bevy's modules and the `constants` module.
-        struct Modules<'a> {
-            root: ModulePath,
-            shader: &'a str,
-            constants: String,
-        }
-
-        impl Resolver for Modules<'_> {
-            /// Bevy's rule: the package `bevy_pbr/bevy_render` is `bevy_render`.
-            fn canonical_path(&self, path: &ModulePath) -> ModulePath {
-                match &path.origin {
-                    PathOrigin::Package(name) if name.contains('/') => ModulePath {
-                        origin: PathOrigin::Package(name.rsplit('/').next().unwrap_or(name).into()),
-                        components: path.components.clone(),
-                    },
-                    _ => path.clone(),
-                }
-            }
-
-            fn resolve_source(&self, path: &ModulePath) -> Result<Cow<'_, str>, ResolveError> {
-                let path = &self.canonical_path(path);
-                let missing = |why: String| ResolveError::ModuleNotFound(path.clone(), why);
-                if *path == self.root {
-                    return Ok(Cow::Borrowed(self.shader));
-                }
-                let PathOrigin::Package(package) = &path.origin else {
-                    return Err(missing("not the flow shader nor a package".into()));
-                };
-                if package == "constants" {
-                    return Ok(Cow::Borrowed(&self.constants));
-                }
-                // `bevy_pbr::render::forward_io` is `src/render/forward_io.wesl`.
-                let mut file = registry_source(package).map_err(missing)?;
-                file.extend(&path.components);
-                file.set_extension("wesl");
-                fs::read_to_string(&file)
-                    .map(Cow::Owned)
-                    .map_err(|error| missing(format!("{}: {error}", file.display())))
-            }
-        }
-
-        /// The `src` folder of a Bevy crate in the cargo registry.
-        fn registry_source(package: &str) -> Result<PathBuf, String> {
-            let cargo_home = env::var_os("CARGO_HOME")
-                .map(PathBuf::from)
-                .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
-                .ok_or("no cargo home")?;
-            let registries = cargo_home.join("registry/src");
-            fs::read_dir(&registries)
-                .map_err(|error| format!("{}: {error}", registries.display()))?
-                .flatten()
-                .map(|registry| registry.path().join(format!("{package}-{BEVY}/src")))
-                .find(|source| source.is_dir())
-                .ok_or_else(|| format!("{package} {BEVY} is not in {}", registries.display()))
-        }
-
-        /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.
-        fn asset_module() -> ModulePath {
-            let (stem, _) = SHADER_PATH.rsplit_once('.').expect("an extension");
-            ModulePath {
-                origin: PathOrigin::Absolute,
-                components: stem.split('/').map(str::to_owned).collect(),
-            }
-        }
-
-        /// Compiles `shader` for the sheet pass under `view`, validates it and returns the WGSL.
         fn check(shader: &str, view: &[&str]) -> Result<String, String> {
-            let mut options = CompileOptions {
-                imports: true,
-                condcomp: true,
-                visibility: false,
-                ..Default::default()
-            };
-            let names = VALUES.iter().map(|(name, _)| name);
-            for flag in SHEET_PASS
-                .iter()
-                .chain(DESKTOP_DEVICE)
-                .chain(view)
-                .chain(names)
-            {
-                options.features.flags.insert((*flag).into(), true.into());
-            }
-            let modules = Modules {
-                root: asset_module(),
-                shader,
-                constants: VALUES
-                    .iter()
-                    .map(|(name, value)| format!("const {name} = {value};\n"))
-                    .collect(),
-            };
-
-            let wgsl = wesl::compile(&modules.root, &options, &modules)
-                .map_err(|error| format!("WESL: {}", error.diagnostic().render_plain()))?
-                .to_string();
-            let module = naga::front::wgsl::parse_str(&wgsl)
-                .map_err(|error| format!("WGSL: {}", error.emit_to_string(&wgsl)))?;
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
-            Ok(wgsl)
+            shader_build::compile(SHADER_PATH, shader, &[SHEET_PASS, view], &[])
         }
 
         /// The compiled shader lights the water with Bevy's PBR functions. Unused declarations
@@ -1067,22 +1166,6 @@ mod tests {
             for function in ["apply_pbr_lighting", "main_pass_post_lighting_processing"] {
                 assert!(wgsl.contains(function), "the water skips {function}");
             }
-        }
-
-        /// The registry keeps old versions, so after an upgrade a stale [`BEVY`] would go on
-        /// checking the shader against the old modules.
-        #[test]
-        fn the_imported_bevy_is_the_locked_one() {
-            let lock = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
-            let lock = fs::read_to_string(lock).expect("the workspace's Cargo.lock");
-            let mut lines = lock.lines();
-            let mut locked = Vec::new();
-            while let Some(line) = lines.next() {
-                if line == r#"name = "bevy_pbr""# {
-                    locked.extend(lines.next());
-                }
-            }
-            assert_eq!(locked, [format!(r#"version = "{BEVY}""#)]);
         }
 
         #[test]
@@ -1095,12 +1178,12 @@ mod tests {
 
         #[test]
         fn the_flow_shader_compiles_on_the_lighting_path_for_a_plain_camera() {
-            assert_on_the_lighting_path(PLAIN_VIEW);
+            assert_on_the_lighting_path(shader_build::PLAIN_VIEW);
         }
 
         #[test]
         fn the_flow_shader_compiles_on_the_lighting_path_under_the_city_look() {
-            assert_on_the_lighting_path(CITY_LOOK);
+            assert_on_the_lighting_path(shader_build::CITY_LOOK);
         }
 
         #[test]
@@ -1110,9 +1193,25 @@ mod tests {
             let broken = shader.replace("apply_pbr_lighting", "apply_no_lighting");
             assert_ne!(broken, shader, "the import to rename is gone");
 
-            let error = check(&broken, CITY_LOOK).expect_err("a renamed import");
+            let error = check(&broken, shader_build::CITY_LOOK).expect_err("a renamed import");
 
             assert!(error.contains("apply_no_lighting"), "{error}");
+        }
+    }
+
+    /// Only the source is read: what the light does with it is judged on the water walk's pictures.
+    #[test]
+    fn the_level_canal_is_lit_flat_and_the_falls_as_the_sheets_were_made() {
+        let source = shader_source()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for line in [
+            "let surface_normal = sheet_normal(normalize(pbr_input.world_normal), at.y);",
+            "const LEVEL_WAVE_KEPT: f32 = 0.0;",
+            "if (arrival_s >= 0.0) { return mesh_normal; }",
+        ] {
+            assert!(source.contains(line), "the flow shader lost: {line}");
         }
     }
 
@@ -1126,14 +1225,73 @@ mod tests {
         serde_json::from_slice(&glb[20..20 + length]).unwrap()
     }
 
-    #[test]
-    #[ignore = "requires --skip flow-glb=<private RC-09 v2 water/flow.glb>"]
-    fn private_rc09_flow_sheets_carry_the_shader_inputs() {
+    fn private_flow_glb() -> Vec<u8> {
         let path = std::env::args()
             .find_map(|arg| arg.strip_prefix("flow-glb=").map(PathBuf::from))
             .expect("pass --skip flow-glb=<private RC-09 v2 water/flow.glb>");
         let glb = std::fs::read(path).unwrap();
         assert_eq!(glb.len() as u64, RC09_V2_FLOW_BYTES);
+        glb
+    }
+
+    /// The float vectors of the accessor numbered `accessor`, read from the GLB's binary chunk.
+    fn glb_vectors<const N: usize>(glb: &[u8], json: &Value, accessor: &Value) -> Vec<[f32; N]> {
+        let number = |value: &Value| value.as_u64().expect("a whole number") as usize;
+        // glTF leaves these two out when they are 0.
+        let offset = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+        let accessor = &json["accessors"][number(accessor)];
+        assert_eq!(accessor["componentType"], 5126, "32-bit floats");
+        let view = &json["bufferViews"][number(&accessor["bufferView"])];
+        let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        // The binary chunk's data follows the JSON and the chunk's own 8-byte header.
+        let start =
+            28 + json_length + offset(&view["byteOffset"]) + offset(&accessor["byteOffset"]);
+        let stride = match offset(&view["byteStride"]) {
+            0 => 4 * N,
+            stride => stride,
+        };
+        (0..number(&accessor["count"]))
+            .map(|row| {
+                std::array::from_fn(|component| {
+                    let from = start + row * stride + 4 * component;
+                    f32::from_le_bytes(glb[from..from + 4].try_into().unwrap())
+                })
+            })
+            .collect()
+    }
+
+    /// The shader flattens what arrives before the lip (arrival below 0) and nothing after it, so
+    /// all of that has to be level water.
+    #[test]
+    #[ignore = "requires --skip flow-glb=<private RC-09 v2 water/flow.glb>"]
+    fn private_rc09_flow_sheets_run_level_until_the_lip() {
+        let glb = private_flow_glb();
+        let json = glb_json(&glb);
+        let level_up = 5.0_f32.to_radians().cos();
+        for mesh in json["meshes"].as_array().expect("meshes") {
+            let attributes = &mesh["primitives"][0]["attributes"];
+            let positions = glb_vectors::<3>(&glb, &json, &attributes["POSITION"]);
+            let normals = glb_vectors::<3>(&glb, &json, &attributes["NORMAL"]);
+            let uvs = glb_vectors::<2>(&glb, &json, &attributes["TEXCOORD_0"]);
+            let (mut level, mut falling) = (0, 0);
+            for ((position, normal), uv) in positions.iter().zip(&normals).zip(&uvs) {
+                let arrival_s = 1.0 - uv[1];
+                if arrival_s < 0.0 {
+                    level += 1;
+                    assert!((-2.0..0.0).contains(&position[1]), "a drop at {position:?}");
+                    assert!(normal[1] >= level_up, "steep water at {position:?}");
+                } else if normal[1] < 0.5 {
+                    falling += 1;
+                }
+            }
+            assert!(level > 0 && falling > 0, "{}", mesh["name"]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires --skip flow-glb=<private RC-09 v2 water/flow.glb>"]
+    fn private_rc09_flow_sheets_carry_the_shader_inputs() {
+        let glb = private_flow_glb();
         let json = glb_json(&glb);
         let meshes = json["meshes"].as_array().expect("meshes");
         let names: Vec<_> = meshes.iter().map(|mesh| mesh["name"].as_str()).collect();
