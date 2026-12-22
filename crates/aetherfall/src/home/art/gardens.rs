@@ -17,7 +17,7 @@
 //!   replacement without a flower it must keep logs one line,
 //!   `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
 //!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
-//!   player in one plain line, while Low or High is chosen.
+//!   player in one plain line, while Low, High or Ultra is chosen.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the

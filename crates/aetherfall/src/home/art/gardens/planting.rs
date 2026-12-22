@@ -112,10 +112,9 @@ impl GardenSpecies {
         self.0.retain(|(tier, _), _| *tier != Tier::Close);
     }
 
-    fn lets_light_through(&self, tier: Tier, species: &str) -> bool {
-        self.0
-            .get(&(tier, species.to_owned()))
-            .is_some_and(SpeciesMeshes::lets_light_through)
+    /// The meshes `planted` is drawn from, if they have been asked for.
+    fn drawing(&self, planted: &PlantedMesh<'_>) -> Option<&SpeciesMeshes> {
+        self.0.get(&(planted.tier, planted.species.to_owned()))
     }
 }
 
@@ -346,11 +345,12 @@ pub(super) fn plant(
         let (lit_through, opaque): (Vec<_>, Vec<_>) = chunk
             .meshes
             .into_iter()
-            .partition(|planted| species.lets_light_through(planted.tier, planted.species));
-        let bundles = |meshes: Vec<PlantedMesh<'_>>| -> Vec<PlantBundle> {
-            meshes
+            .filter_map(|planted| species.drawing(&planted).map(|meshes| (planted, meshes)))
+            .partition(|(_, meshes)| meshes.lets_light_through());
+        let bundles = |drawn: Vec<(PlantedMesh<'_>, &SpeciesMeshes)>| -> Vec<PlantBundle> {
+            drawn
                 .into_iter()
-                .filter_map(|planted| plant_bundle(chunk_entity, planted, species))
+                .map(|(planted, meshes)| plant_bundle(chunk_entity, planted, meshes))
                 .collect()
         };
         commands.spawn_batch(bundles(opaque));
@@ -376,13 +376,8 @@ type PlantBundle = (
     Pickable,
 );
 
-fn plant_bundle(
-    chunk: Entity,
-    planted: PlantedMesh<'_>,
-    species: &GardenSpecies,
-) -> Option<PlantBundle> {
-    let meshes = species.0.get(&(planted.tier, planted.species.to_owned()))?;
-    Some((
+fn plant_bundle(chunk: Entity, planted: PlantedMesh<'_>, meshes: &SpeciesMeshes) -> PlantBundle {
+    (
         GardenDecoration(planted.name),
         HeldForFirstPicture,
         ChildOf(chunk),
@@ -393,7 +388,7 @@ fn plant_bundle(
         planted.aabb,
         NoAutoAabb,
         Pickable::IGNORE,
-    ))
+    )
 }
 
 /// Whether a chunk whose middle stands at `middle` and whose plants draw to `reach_m` from it is
@@ -406,7 +401,9 @@ pub(super) fn chunk_in_reach(middle: Vec3, reach_m: f32, cameras: &[Vec3]) -> bo
 
 #[cfg(test)]
 mod tests {
+    use super::super::layout::{fixtures, read_release};
     use super::*;
+    use crate::tests::Scratch;
 
     fn plant_at(east: f32, south: f32) -> Plant {
         Plant {
@@ -435,6 +432,32 @@ mod tests {
         assert_eq!(cell_of(&plant_at(0.0, 0.0)), IVec2::new(0, 0));
         assert_eq!(cell_of(&plant_at(63.9, 64.0)), IVec2::new(0, 1));
         assert_eq!(cell_of(&plant_at(-0.1, -64.1)), IVec2::new(-1, -2));
+    }
+
+    /// A tier that is ranged and not planted leaves a hole at its distances.
+    #[test]
+    fn every_tier_a_choice_ranges_is_held_and_planted_for_every_plant() {
+        let scratch = Scratch::new("gardens-plan-every-tier");
+        fixtures::write_close_release(&scratch.0);
+        let release = read_release(&scratch.0).expect("the close fixture");
+        for choice in GardenChoice::ALL {
+            let mut ranged = Vec::new();
+            for plant in &release.plants {
+                let class = SizeClass::of(projected_size(plant.radius, plant.height));
+                for (tier, _) in tier_ranges(choice.quality(), class) {
+                    assert!(choice.held_tiers().contains(&tier), "{choice:?}: {tier:?}");
+                    ranged.push(format!("{} {}", plant.id, tier.name()));
+                }
+            }
+            let mut planted: Vec<String> = chunk_plans(&release, choice.quality())
+                .into_iter()
+                .flat_map(|chunk| chunk.meshes)
+                .map(|mesh| mesh.name)
+                .collect();
+            ranged.sort();
+            planted.sort();
+            assert_eq!(planted, ranged, "{choice:?}");
+        }
     }
 
     #[test]
