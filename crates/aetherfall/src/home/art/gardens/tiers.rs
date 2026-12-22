@@ -10,21 +10,25 @@
 //!
 //! Each switch and cull fades over a band around its distance, Bevy's dithered crossfade, so a
 //! camera resting on a threshold sees a steady blend instead of a mesh popping in and out. A cull
-//! fades over a tenth of its distance either way. The switch between the two meshes fades over
-//! less ([`SWITCH_MARGIN`]). A plant's size is rounded up to a step of the square root of two, so
-//! the ranges are few (Bevy uploads each distinct range once) and a plant is never culled before
-//! its own 4 px.
+//! fades over a tenth of its distance either way. A switch between two meshes fades over less
+//! ([`SWITCH_MARGIN`]). A plant's size is rounded up to a step of the square root of two, so the
+//! ranges are few (Bevy uploads each distinct range once) and a plant is never culled before its
+//! own cull size.
+//!
+//! Low and High count these pixels in a picture of 720 lines, whatever the screen. Ultra counts them
+//! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`] and places no
+//! switch near a distance the close views look from ([`CLOSE_VIEWS_M`]).
 
 use std::{f32::consts::FRAC_PI_4, ops::Range};
 
-use bevy::camera::visibility::VisibilityRange;
+use bevy::{camera::visibility::VisibilityRange, prelude::Resource};
 
-use super::{GardenQuality, layout::Tier};
+use super::{GardenChoice, layout::Tier};
 
-/// The view height the study's thresholds belong to (1280x720).
-const VIEW_HEIGHT_PX: f32 = 720.0;
 /// Home's vertical field of view: Bevy's default perspective, which `camera.rs` keeps.
 const VERTICAL_FOV: f32 = FRAC_PI_4;
+/// The picture the study's thresholds belong to (1280x720), which Low and High keep.
+const STUDY_LINES: ViewLines = ViewLines::L720;
 /// A plant projecting less is not drawn (`budget.json`).
 const CULL_PX: f32 = 4.0;
 /// A plant projecting more draws its detail mesh. The study's estimate was 84 px, which switches
@@ -33,15 +37,66 @@ const CULL_PX: f32 = 4.0;
 const DETAIL_PX: f32 = 72.0;
 /// Low's nearer cull: twice the study's, for half the distance.
 const LOW_CULL_PX: f32 = 8.0;
+/// Ultra draws the close mesh of a plant projecting more.
+const CLOSE_PX: f32 = 350.0;
+/// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
+/// High still draws. The owner chooses this size from pictures.
+const ULTRA_CULL_PX: f32 = 8.0;
+/// Home's nearest zoom and the views the owner judges plants from, in metres, nearest first.
+const CLOSE_VIEWS_M: [f32; 4] = [5.0, 15.0, 25.0, 40.0];
+/// The share of a close view's distance that Ultra's switch bands keep clear on either side.
+const CLEAR_OF_A_VIEW: f32 = 0.1;
 /// The share of the switch distance its crossfade spans on either side. The two meshes put their
 /// leaves in different places, so a plant resting in the dithered band looks full of holes: the
 /// band is narrow.
 const SWITCH_MARGIN: f32 = 0.03;
+/// How many switch margins the detail switch stays beyond the close switch, so that their two bands
+/// cannot overlap.
+const MARGINS_BETWEEN_SWITCHES: f32 = 3.0;
 /// The share of a cull distance its crossfade spans on either side: wide, as a plant of a few
 /// pixels shows no holes and should not pop.
 const CULL_MARGIN: f32 = 0.1;
 /// Size classes per doubling of size: steps of the square root of two.
 const CLASSES_PER_DOUBLING: f32 = 2.0;
+
+/// The lines of the picture Home really draws, rounded up to a common screen's, so that a window
+/// dragged by a few pixels rewrites no plant's range.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ViewLines {
+    #[default]
+    L720,
+    L1080,
+    L1440,
+    L2160,
+}
+
+impl ViewLines {
+    const ALL: [Self; 4] = [Self::L720, Self::L1080, Self::L1440, Self::L2160];
+
+    /// The step for a picture `height_px` high: the next one up, and 2160 for anything higher.
+    pub(super) fn of(height_px: u32) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|step| height_px <= step.count())
+            .unwrap_or(Self::L2160)
+    }
+
+    pub(super) fn count(self) -> u32 {
+        match self {
+            Self::L720 => 720,
+            Self::L1080 => 1080,
+            Self::L1440 => 1440,
+            Self::L2160 => 2160,
+        }
+    }
+}
+
+/// The finest mesh a plant has at Ultra.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Finest {
+    Close,
+    Detail,
+}
 
 /// The focal length in pixels of a view `view_height_px` high with the vertical field of view
 /// `vertical_fov` (radians).
@@ -72,38 +127,89 @@ impl SizeClass {
         (self.0 as f32 / CLASSES_PER_DOUBLING).exp2()
     }
 
-    /// Where a plant of this class projects `pixels` in Home's view at 1280x720.
-    fn distance_at(self, pixels: f32) -> f32 {
+    /// Where a plant of this class projects `pixels` in Home's view, `lines` high.
+    fn distance_at(self, lines: ViewLines, pixels: f32) -> f32 {
         distance_for_pixels(
             self.size_m(),
             pixels,
-            focal_px(VIEW_HEIGHT_PX, VERTICAL_FOV),
+            focal_px(lines.count() as f32, VERTICAL_FOV),
         )
     }
 }
 
-/// The meshes `quality` draws for a plant of `class`, each with the range it shows in: Low the
-/// distance mesh alone, culled nearer; High the detail mesh up close and the distance mesh beyond,
-/// crossfading at the [`DETAIL_PX`] switch.
+/// The meshes `choice` draws for a plant of `class`, each with the range it shows in, nearest
+/// first: Low the distance mesh alone, culled nearer; High the detail mesh up close and the distance
+/// mesh beyond, crossfading at the [`DETAIL_PX`] switch; Ultra as [`ultra_ranges`] says. `lines`
+/// and `finest` are Ultra's alone.
 pub(super) fn tier_ranges(
-    quality: GardenQuality,
+    choice: GardenChoice,
+    lines: ViewLines,
+    finest: Finest,
     class: SizeClass,
 ) -> Vec<(Tier, VisibilityRange)> {
-    match quality {
-        GardenQuality::Off => Vec::new(),
-        GardenQuality::Low => vec![(
+    match choice {
+        GardenChoice::Off => Vec::new(),
+        GardenChoice::Low => vec![(
             Tier::Distance,
-            from_the_camera_to(cull_band(class.distance_at(LOW_CULL_PX))),
+            from_the_camera_to(cull_band(class.distance_at(STUDY_LINES, LOW_CULL_PX))),
         )],
-        GardenQuality::High => {
-            let switch = band(class.distance_at(DETAIL_PX), SWITCH_MARGIN);
-            let cull = cull_band(class.distance_at(CULL_PX));
+        GardenChoice::High => two_levels(
+            class.distance_at(STUDY_LINES, DETAIL_PX),
+            class.distance_at(STUDY_LINES, CULL_PX),
+        ),
+        GardenChoice::Ultra => ultra_ranges(lines, finest, class),
+    }
+}
+
+/// The detail mesh from the camera to the `switch` distance and the distance mesh from there to the
+/// `cull` distance.
+fn two_levels(switch: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
+    let switch = band(switch, SWITCH_MARGIN);
+    vec![
+        (Tier::Detail, from_the_camera_to(switch.clone())),
+        (Tier::Distance, between(switch, cull_band(cull))),
+    ]
+}
+
+/// Ultra's levels in a picture `lines` high: the close mesh of a plant that has one, then the detail
+/// and the distance mesh. A switch is moved outward off the close views, so that a view keeps the
+/// richer mesh, and the close mesh shows at the nearest zoom however small its plant is.
+fn ultra_ranges(
+    lines: ViewLines,
+    finest: Finest,
+    class: SizeClass,
+) -> Vec<(Tier, VisibilityRange)> {
+    let at = |pixels| class.distance_at(lines, pixels);
+    let cull = at(ULTRA_CULL_PX).max(class.distance_at(STUDY_LINES, CULL_PX));
+    match finest {
+        Finest::Detail => two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
+        Finest::Close => {
+            let close = clear_of_the_close_views(at(CLOSE_PX).max(CLOSE_VIEWS_M[0]));
+            let beyond_close = close * (1.0 + MARGINS_BETWEEN_SWITCHES * SWITCH_MARGIN);
+            let detail = clear_of_the_close_views(at(DETAIL_PX).max(beyond_close));
+            let nearer = band(close, SWITCH_MARGIN);
+            let farther = band(detail, SWITCH_MARGIN);
             vec![
-                (Tier::Detail, from_the_camera_to(switch.clone())),
-                (Tier::Distance, between(switch, cull)),
+                (Tier::Close, from_the_camera_to(nearer.clone())),
+                (Tier::Detail, between(nearer, farther.clone())),
+                (Tier::Distance, between(farther, cull_band(cull))),
             ]
         }
     }
+}
+
+/// `distance`, or, if a switch band around it would reach within [`CLEAR_OF_A_VIEW`] of a close
+/// view, the first distance beyond that view where it does not.
+fn clear_of_the_close_views(distance: f32) -> f32 {
+    CLOSE_VIEWS_M.into_iter().fold(distance, |distance, view| {
+        let nearest = view * (1.0 - CLEAR_OF_A_VIEW) / (1.0 + SWITCH_MARGIN);
+        let farthest = view * (1.0 + CLEAR_OF_A_VIEW) / (1.0 - SWITCH_MARGIN);
+        if distance > nearest && distance < farthest {
+            farthest
+        } else {
+            distance
+        }
+    })
 }
 
 /// The crossfade band around `distance`, `margin` of it either way.
@@ -133,7 +239,7 @@ mod tests {
 
     /// The study's detail switch (`budget.json`), which Home's own switch leaves.
     const STUDY_DETAIL_PX: f32 = 84.0;
-    /// How far from their focus the close views look (`camera.rs`, the nearest zoom).
+    /// The nearest zoom at which High's switch was judged.
     const CLOSE_VIEW_M: f32 = 40.0;
     /// The width of the study's frame (`budget.py`): a 36 mm sensor 1280 px wide.
     const STUDY_SENSOR_MM: f32 = 36.0;
@@ -155,7 +261,45 @@ mod tests {
     }
 
     fn home_focal() -> f32 {
-        focal_px(VIEW_HEIGHT_PX, VERTICAL_FOV)
+        focal_px(720.0, VERTICAL_FOV)
+    }
+
+    /// Plant sizes from below the smallest dandelion to the tallest cypress.
+    fn sizes() -> impl Iterator<Item = f32> {
+        (0..=310).map(|step| 0.3 + 0.1 * step as f32)
+    }
+
+    /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
+    struct UltraRanging {
+        of: String,
+        class: SizeClass,
+        ranges: Vec<(Tier, VisibilityRange)>,
+    }
+
+    /// Every way Ultra ranges a plant of every size.
+    fn every_ultra_ranging() -> impl Iterator<Item = UltraRanging> {
+        ViewLines::ALL.into_iter().flat_map(|lines| {
+            [Finest::Close, Finest::Detail]
+                .into_iter()
+                .flat_map(move |finest| {
+                    sizes().map(move |size| {
+                        let class = SizeClass::of(size);
+                        UltraRanging {
+                            of: format!("{size} m, {lines:?}, {finest:?}"),
+                            class,
+                            ranges: tier_ranges(GardenChoice::Ultra, lines, finest, class),
+                        }
+                    })
+                })
+        })
+    }
+
+    fn high_or_low(choice: GardenChoice, class: SizeClass) -> Vec<(Tier, VisibilityRange)> {
+        tier_ranges(choice, ViewLines::L720, Finest::Detail, class)
+    }
+
+    fn vanishes_at(ranges: &[(Tier, VisibilityRange)]) -> Range<f32> {
+        ranges.last().expect("a drawn plant").1.end_margin.clone()
     }
 
     #[test]
@@ -221,8 +365,7 @@ mod tests {
 
     #[test]
     fn high_draws_the_detail_mesh_to_72_px_and_the_distance_mesh_to_4_px() {
-        let class = SizeClass::of(4.0);
-        let ranges = tier_ranges(GardenQuality::High, class);
+        let ranges = high_or_low(GardenChoice::High, SizeClass::of(4.0));
         let [(Tier::Detail, detail), (Tier::Distance, distance)] = ranges.as_slice() else {
             panic!("High draws detail then distance: {:?}", ranges.len());
         };
@@ -246,7 +389,7 @@ mod tests {
     #[test]
     fn no_size_class_crossfades_its_meshes_within_a_tenth_of_40_m() {
         for size in [0.38, 0.9, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.3, 16.0, 30.6] {
-            let ranges = tier_ranges(GardenQuality::High, SizeClass::of(size));
+            let ranges = high_or_low(GardenChoice::High, SizeClass::of(size));
             let band = &ranges[0].1.end_margin;
             assert!(
                 band.end < 0.9 * CLOSE_VIEW_M || band.start > 1.1 * CLOSE_VIEW_M,
@@ -257,7 +400,7 @@ mod tests {
 
     #[test]
     fn low_draws_the_distance_mesh_alone_and_culls_at_8_px() {
-        let ranges = tier_ranges(GardenQuality::Low, SizeClass::of(4.0));
+        let ranges = high_or_low(GardenChoice::Low, SizeClass::of(4.0));
         let [(Tier::Distance, distance)] = ranges.as_slice() else {
             panic!("Low draws the distance mesh alone");
         };
@@ -265,7 +408,138 @@ mod tests {
         assert_eq!(distance.start_margin, 0.0..0.0);
         assert!(close(distance.end_margin.start, cull * 0.9));
         assert!(close(distance.end_margin.end, cull * 1.1));
-        assert!(tier_ranges(GardenQuality::Off, SizeClass::of(4.0)).is_empty());
+        assert!(high_or_low(GardenChoice::Off, SizeClass::of(4.0)).is_empty());
+    }
+
+    #[test]
+    fn high_and_low_keep_720_lines_on_any_screen() {
+        let class = SizeClass::of(4.0);
+        for choice in [GardenChoice::Low, GardenChoice::High] {
+            for lines in ViewLines::ALL {
+                for finest in [Finest::Close, Finest::Detail] {
+                    assert!(
+                        tier_ranges(choice, lines, finest, class) == high_or_low(choice, class),
+                        "{choice:?} {lines:?} {finest:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_counts_as_the_next_common_screen_up() {
+        let steps = [0, 700, 720, 721, 1080, 1440, 1441, 4320].map(|height| {
+            let step = ViewLines::of(height);
+            (height, step.count())
+        });
+        assert_eq!(
+            steps,
+            [
+                (0, 720),
+                (700, 720),
+                (720, 720),
+                (721, 1080),
+                (1080, 1080),
+                (1440, 1440),
+                (1441, 2160),
+                (4320, 2160)
+            ]
+        );
+    }
+
+    #[test]
+    fn ultra_ranges_the_close_detail_and_distance_meshes() {
+        let class = SizeClass::of(4.0);
+        let tiers = |finest| {
+            tier_ranges(GardenChoice::Ultra, ViewLines::L720, finest, class)
+                .into_iter()
+                .map(|(tier, _)| tier)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tiers(Finest::Close), Tier::ALL);
+        assert_eq!(tiers(Finest::Detail), Tier::EVERY_PLANT);
+    }
+
+    #[test]
+    fn ultras_ranges_meet_without_a_gap_from_the_camera_to_the_cull() {
+        for UltraRanging { of, ranges, .. } in every_ultra_ranging() {
+            assert_eq!(ranges[0].1.start_margin, 0.0..0.0, "{of}");
+            for pair in ranges.windows(2) {
+                assert_eq!(pair[0].1.end_margin, pair[1].1.start_margin, "{of}");
+            }
+            for (tier, range) in &ranges {
+                assert!(
+                    range.start_margin.end <= range.end_margin.start,
+                    "{of}: the {tier:?} mesh fades out, over {:?} m, before it is in",
+                    range.end_margin
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ultra_switches_no_mesh_within_a_tenth_of_a_close_view() {
+        for UltraRanging { of, ranges, .. } in every_ultra_ranging() {
+            for (_, range) in &ranges[..ranges.len() - 1] {
+                let band = &range.end_margin;
+                for view in CLOSE_VIEWS_M {
+                    assert!(
+                        band.end <= 0.9 * view * 1.0001 || band.start >= 1.1 * view * 0.9999,
+                        "{of}: a switch over {band:?} m shows at {view} m"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_close_mesh_of_the_smallest_plant_shows_whole_at_the_nearest_zoom() {
+        for UltraRanging { of, ranges, .. } in every_ultra_ranging() {
+            let (tier, range) = &ranges[0];
+            if *tier == Tier::Close {
+                assert!(
+                    range.end_margin.start >= 1.1 * CLOSE_VIEWS_M[0] * 0.9999,
+                    "{of}: the close mesh fades over {:?} m",
+                    range.end_margin
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ultra_switches_by_the_pixels_of_the_picture_really_drawn() {
+        // 32 m plants switch far beyond the close views.
+        let class = SizeClass::of(32.0);
+        for lines in ViewLines::ALL {
+            let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
+            let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::Close, class);
+            for (pixels, (_, range)) in [CLOSE_PX, DETAIL_PX].into_iter().zip(&ranges) {
+                let switch = distance_for_pixels(32.0, pixels, focal);
+                assert!(
+                    close(range.end_margin.start, switch * 0.97),
+                    "{lines:?}: {pixels} px at {switch} m, not {:?}",
+                    range.end_margin
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ultra_never_lets_a_plant_vanish_nearer_than_high() {
+        for UltraRanging { of, class, ranges } in every_ultra_ranging() {
+            let cull = vanishes_at(&ranges);
+            let high = vanishes_at(&high_or_low(GardenChoice::High, class));
+            assert!(cull.start >= high.start * 0.9999, "{of}: {cull:?} m");
+        }
+    }
+
+    #[test]
+    fn ultras_vanishing_size_is_counted_in_the_real_lines() {
+        let class = SizeClass::of(4.0);
+        let ranges = tier_ranges(GardenChoice::Ultra, ViewLines::L2160, Finest::Detail, class);
+        let cull = distance_for_pixels(4.0, ULTRA_CULL_PX, focal_px(2160.0, VERTICAL_FOV));
+        let fades = vanishes_at(&ranges);
+        assert!(close(fades.start, cull * 0.9), "{fades:?}");
     }
 
     #[test]
@@ -274,8 +548,8 @@ mod tests {
         let mut distinct: Vec<VisibilityRange> = Vec::new();
         for step in 0..=300 {
             let size = 0.9 + 0.1 * step as f32;
-            for quality in [GardenQuality::Low, GardenQuality::High] {
-                for (_, range) in tier_ranges(quality, SizeClass::of(size)) {
+            for choice in [GardenChoice::Low, GardenChoice::High] {
+                for (_, range) in high_or_low(choice, SizeClass::of(size)) {
                     if !distinct.contains(&range) {
                         distinct.push(range);
                     }

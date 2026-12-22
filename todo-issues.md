@@ -960,17 +960,6 @@ meets none of these cases.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
 
-## Live Home has no TAA with its golden light off
-
-- **What and how it shows:** With "Golden light in Home" on, live Home draws with the
-  chosen antialiasing as the Rock City view does. With it off, the default, live Home keeps 4x
-  MSAA, so shading and texture detail can still crawl there under a moving camera, and the
-  Antialiasing row counts in the Rock City view only.
-- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`; narrowed by `look-live-home`.
-- **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
-  off, the prepasses, jitter and mip bias.
-
 ## A refused replay ends the game without waiting for the driver
 
 - **What and how it shows:** `refuse_to_start` ends with `std::process::exit(2)` after the city has loaded, so it
@@ -1110,14 +1099,6 @@ meets none of these cases.
   the part of the cloud that lies before its surface.
 - **Owner:** Agent 2.
 
-## Eleven walks record a frame trace that nobody reads
-
-- **What and how it shows:** They pass `-f` to the walker, so the game writes `frames.csv` with GPU times. No
-  check reads it. It judges nothing and costs little.
-- **Where:** `UNREAD_TRACES` in `tools/speed/test_speed_suite.py` names them.
-- **Found:** 22/12/2026, review of `walks-without-timing`.
-- **Suggested fix:** Drop `-f` from each, with the fake walker of `tools/test_walk_home_saves.py`, and the set.
-
 ## The thresholds of the speed suite are not measured
 
 - **What and how it shows:** `SAME_CAMERA_MIN`, `SAME_CAMERA_ACROSS_LIGHTS_MIN` and `DRAWN_SHARE_MIN` are
@@ -1142,3 +1123,12 @@ meets none of these cases.
 - **Suggested fix:** in plain light require the line the run's Antialiasing row asks for and forbid
   the other, with `City look TAA pass drawn` under TAA alone. Say which row a plain timed run
   stores.
+
+## The water ripple walk is not in the playtest
+
+- **What and how it shows:** The header of `tools/walk_water_ripples.sh` says that pwq verify runs it. No command
+  in `pwq.json` names it, so the full playtest `bc8760f9` passed without it.
+- **Where:** `tools/walk_water_ripples.sh`; the `verify` list, `walk_groups` and the README's walk list.
+- **Found:** 22/12/2026, reading the pictures of the full playtest of integration `408e4dd8`.
+- **Suggested fix:** Add the walk as a group of its own, or say in its header that it runs by hand.
+- **Owner:** Agent 2.

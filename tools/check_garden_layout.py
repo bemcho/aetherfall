@@ -23,18 +23,26 @@ SCHEMA
 The folder is `gardens/`, beside the city folder of the release the plants were fitted to
 (`<city folder>/../gardens`). Metres,
 Y up, X east, Z south, relative to the city deck; the game applies the city altitude once, at the
-city root. Tiers are `detail` and `distance`.
+city root. Every species and plant has the tiers `detail` and `distance`. A release may also have
+the tier `close`, for the species that have a close mesh: then `tiers` lists all three, at least
+one species has `close` bounds, each plant of such a species has its `close` elevation and scale,
+no other plant has them, and `counts.close` counts those species alone. A release without it has
+none of the four.
 
 `SHA256SUMS`
     One `<64 lowercase hex>  <relative path>` line (sha256sum format; `*` before the path and a
     leading `./` are accepted) for every other file in the folder. Every listed file must exist
     and match; no file may be left out. Paths stay inside the folder.
+    The game refuses the release for a file that fails this, but for those of `species/close/`.
+    It reads a close mesh's file when Ultra is chosen, and a bad one costs its species the close
+    mesh alone; a file there that no species declares it ignores. This tool refuses either like
+    any other file, and a GLB of no species.
 
 `garden-layout.json`
     {
       "format": 1,
       "city": "<sha256 of the city release's register the plants were fitted to>",
-      "tiers": ["detail", "distance"],
+      "tiers": ["detail", "distance"],      or ["close", "detail", "distance"]
       "species": {"<species>": {"<tier>": {"radius": r, "base": b, "height": h}}},
       "counts": {"<tier>": {"<species>": n}},
       "plants": [{
@@ -43,18 +51,22 @@ city root. Tiers are `detail` and `distance`.
         "height": 15.694, "radius": 2.308,
         "elevation": {"detail": 3.29, "distance": 3.28},
         "scale": {"detail": [16.41, 15.87], "distance": [18.07, 16.50]}
-      }]
+      }],
+      "diffuse_transmission": {"<species>": share}
     }
     - `species`: every species of the release, with the bounds of its mesh in each tier as the
       study's assemblies.json gives them: `radius` the largest horizontal distance from the
       mesh's Y axis, `base` its lowest Y and `height` its Y extent, all in mesh units.
-    - `counts`: per tier, how many plants use each species. Every plant carries both tiers, so
-      the counts of the tiers are equal; the check catches a truncated or mixed file.
+    - `counts`: per tier, how many plants use each species. Every plant carries detail and
+      distance, so those counts are equal; the check catches a truncated or mixed file.
     - Per plant: `id` unique; `species` a key of `species`; `east` and `south` the root's place;
       `yaw` radians about +Y (glTF rotation [0, sin(yaw/2), 0, cos(yaw/2)]); `height` and
       `radius` the drawn plant in metres, which set its projected size; `elevation` per tier the
       Y of the mesh origin (the support height less the base and the sink, as fitted);
       `scale` per tier [horizontal, vertical], applied to the tier's mesh as (h, v, h).
+    - `diffuse_transmission` (optional): species to the share of light, 0 to 1, that passes
+      through its leaves. Each key is a species of `species`. The game uses the shares only in
+      a release with a close tier.
 
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
@@ -97,7 +109,8 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-TIERS = ("detail", "distance")
+TIERS = ("detail", "distance")  # Every species and plant has these; the city has no others.
+CLOSE = "close"
 SUMS = "SHA256SUMS"
 LAYOUT = "garden-layout.json"
 SUBTRACTIONS = "subtractions.json"
@@ -276,40 +289,70 @@ def check_layout(folder: Path, layout, problems: list[str]) -> str:
         problems.append(f"{where}: format is {layout.get('format')!r}, not {FORMAT}")
     if not (isinstance(layout.get("city"), str) and SHA256.fullmatch(layout["city"])):
         problems.append(f"{where}: city is not a lowercase SHA-256")
-    if layout.get("tiers") != list(TIERS):
-        problems.append(f"{where}: tiers are {layout.get('tiers')!r}, not {list(TIERS)}")
-    species = check_species(folder, layout.get("species"), problems)
-    tally = check_plants(layout.get("plants"), species, problems)
-    check_counts(layout.get("counts"), tally, problems)
+    close_tier = layout.get("tiers") == [CLOSE, *TIERS]
+    if not close_tier and layout.get("tiers") != list(TIERS):
+        problems.append(f"{where}: tiers are {layout.get('tiers')!r}, "
+                        f"not {list(TIERS)} or {[CLOSE, *TIERS]}")
+    species, with_close = check_species(folder, layout.get("species"), close_tier, problems)
+    tally = check_plants(layout.get("plants"), species, with_close, problems)
+    check_counts(layout.get("counts"), tally, close_tier, problems)
+    if "diffuse_transmission" in layout:
+        check_leaf_light(layout["diffuse_transmission"], species, problems)
     plants = sum(tally[TIERS[0]].values()) if tally else 0
-    return f"{plants} plants, {len(species)} species, "
+    close = f"{len(with_close)} with a close mesh, " if close_tier else ""
+    return f"{plants} plants, {len(species)} species, {close}"
 
 
-def check_species(folder: Path, species, problems: list[str]) -> set[str]:
+def check_species(folder: Path, species, close_tier: bool,
+                  problems: list[str]) -> tuple[set[str], set[str]]:
+    """The species names, and those of them that have a close mesh."""
     where = f"{LAYOUT}: species"
     if not isinstance(species, dict) or not species:
         problems.append(f"{where}: not a non-empty object")
-        return set()
-    names = set()
+        return set(), set()
+    names, with_close = set(), set()
     for name, tiers in species.items():
         if not SPECIES_NAME.fullmatch(name) or name.startswith("gardens-"):
             problems.append(f"{where}: {name!r} is not a species name")
             continue
         names.add(name)
-        for tier in TIERS:
-            bounds = tiers.get(tier) if isinstance(tiers, dict) else None
-            if not isinstance(bounds, dict) or not (
-                positive(bounds.get("radius"))
-                and finite(bounds.get("base"))
-                and positive(bounds.get("height"))
-            ):
-                problems.append(f"{where}: {name}.{tier} needs a positive radius and height and a base")
-            check_glb(folder, f"species/{tier}/{name}.glb", problems)
+        if isinstance(tiers, dict) and tiers.get(CLOSE) is not None:
+            with_close.add(name)
+            if not close_tier:
+                problems.append(f"{where}: {name} has close bounds and tiers lists no close")
+        for tier in (CLOSE, *TIERS) if name in with_close else TIERS:
+            check_species_tier(folder, name, tier, tiers, problems)
+    if close_tier and not with_close:
+        problems.append(f"{LAYOUT}: tiers lists close and no species has a close mesh")
+    meshes = {(tier, name) for tier in TIERS for name in names} | {(CLOSE, name) for name in with_close}
     for path in (folder / "species").rglob("*.glb") if (folder / "species").is_dir() else ():
         relative = path.relative_to(folder / "species")
-        if len(relative.parts) != 2 or relative.parts[0] not in TIERS or relative.stem not in names:
+        if len(relative.parts) != 2 or (relative.parts[0], relative.stem) not in meshes:
             problems.append(f"species/{relative.as_posix()}: no species of the layout")
-    return names
+    return names, with_close
+
+
+def check_species_tier(folder: Path, name: str, tier: str, tiers, problems: list[str]) -> None:
+    bounds = tiers.get(tier) if isinstance(tiers, dict) else None
+    if not isinstance(bounds, dict) or not (
+        positive(bounds.get("radius"))
+        and finite(bounds.get("base"))
+        and positive(bounds.get("height"))
+    ):
+        problems.append(f"{LAYOUT}: species: {name}.{tier} needs a positive radius and height and a base")
+    check_glb(folder, f"species/{tier}/{name}.glb", problems)
+
+
+def check_leaf_light(shares, species: set[str], problems: list[str]) -> None:
+    where = f"{LAYOUT}: diffuse_transmission"
+    if not isinstance(shares, dict):
+        problems.append(f"{where}: not an object")
+        return
+    for name, share in shares.items():
+        if name not in species:
+            problems.append(f"{where}: {name!r} is not in the species list")
+        if not (finite(share) and 0 <= as_f32(share) <= 1):
+            problems.append(f"{where}: {name!r} has a share that is not within 0 to 1")
 
 
 def check_glb(folder: Path, name: str, problems: list[str]) -> None:
@@ -395,12 +438,13 @@ def scene_names(gltf: dict) -> set[str]:
     return names_of(shown)
 
 
-def check_plants(plants, species: set[str], problems: list[str]) -> dict[str, dict[str, int]]:
+def check_plants(plants, species: set[str], with_close: set[str],
+                 problems: list[str]) -> dict[str, dict[str, int]]:
     where = f"{LAYOUT}: plants"
     if not isinstance(plants, list) or not plants:
         problems.append(f"{where}: not a non-empty list")
         return {}
-    tally: dict[str, dict[str, int]] = {tier: {} for tier in TIERS}
+    tally: dict[str, dict[str, int]] = {tier: {} for tier in (CLOSE, *TIERS)}
     seen: set[str] = set()
     for index, plant in enumerate(plants):
         label = f"{where}[{index}]"
@@ -422,16 +466,24 @@ def check_plants(plants, species: set[str], problems: list[str]) -> dict[str, di
             problems.append(f"{label}: east, south and yaw must be numbers")
         if not (positive(plant.get("height")) and positive(plant.get("radius"))):
             problems.append(f"{label}: height and radius must be positive")
-        if check_plant_tiers(plant, label, problems):
-            for tier in TIERS:
+        tiers = (CLOSE, *TIERS) if name in with_close else TIERS
+        if name not in with_close and has_close_entry(plant):
+            problems.append(f"{label}: a close elevation or scale, and {name} has no close mesh")
+        if check_plant_tiers(plant, tiers, label, problems):
+            for tier in tiers:
                 tally[tier][name] = tally[tier].get(name, 0) + 1
     return tally
 
 
-def check_plant_tiers(plant: dict, label: str, problems: list[str]) -> bool:
+def has_close_entry(plant: dict) -> bool:
+    return any(isinstance(plant.get(key), dict) and plant[key].get(CLOSE) is not None
+               for key in ("elevation", "scale"))
+
+
+def check_plant_tiers(plant: dict, tiers: tuple[str, ...], label: str, problems: list[str]) -> bool:
     elevation, scale = plant.get("elevation"), plant.get("scale")
     valid = isinstance(elevation, dict) and isinstance(scale, dict)
-    for tier in TIERS:
+    for tier in tiers:
         pair = scale.get(tier) if isinstance(scale, dict) else None
         if not (
             valid
@@ -445,13 +497,16 @@ def check_plant_tiers(plant: dict, label: str, problems: list[str]) -> bool:
     return valid
 
 
-def check_counts(counts, tally: dict[str, dict[str, int]], problems: list[str]) -> None:
+def check_counts(counts, tally: dict[str, dict[str, int]], close_tier: bool,
+                 problems: list[str]) -> None:
     if not tally:
         return
     if not isinstance(counts, dict):
         problems.append(f"{LAYOUT}: counts is not an object")
         return
-    for tier in TIERS:
+    if not close_tier and counts.get(CLOSE) is not None:
+        problems.append(f"{LAYOUT}: counts.{CLOSE} without a close tier")
+    for tier in (CLOSE, *TIERS) if close_tier else TIERS:
         given = counts.get(tier)
         if given != tally[tier] or not all(map(whole, given.values())):
             problems.append(f"{LAYOUT}: counts.{tier} is {counts.get(tier)!r}, the plants give {tally[tier]}")
