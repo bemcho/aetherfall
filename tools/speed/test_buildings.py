@@ -13,7 +13,7 @@ from fake_walk import Bench  # noqa: E402
 
 SCRIPT = SPEED / "buildings.sh"
 FIXTURE = Path("data/home/saves/board_day8.ron")
-SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\n"
+SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\ngame.gardens = off\n"
 
 
 def water_bench(test):

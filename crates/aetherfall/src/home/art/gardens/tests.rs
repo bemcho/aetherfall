@@ -32,7 +32,7 @@ use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
     layout::{self, Refusal, fixtures},
-    planting::{GardenDecoration, ULTRA_SHADES_LEAF_BACKS},
+    planting::{GardenDecoration, PLANT_REFLECTANCE, ULTRA_SHADES_LEAF_BACKS},
     swap::{CloseLoad, GardenBytes},
     swap_tests::{
         REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
@@ -44,7 +44,10 @@ use super::{
 use crate::{
     home::{
         HomeScene,
-        art::city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
+        art::{
+            city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
+            water::ShaderReport,
+        },
         districts::DistrictBlocks,
         driver::{ChosenMonth, HomeGame, HomeLook},
         hud_alerts::HomeAlerts,
@@ -55,7 +58,7 @@ use crate::{
         tests::add_headless_visibility,
         text::HomeText,
     },
-    tests::{Scratch, launch_app_with, tap},
+    tests::{Scratch, launch_app_with, logged_by, tap},
     ui_feedback::fixtures::ui_tap,
     widgets::ui_fixtures::queue_button,
 };
@@ -181,12 +184,18 @@ fn gardens_app_with(
     app
 }
 
+/// The settings of a player who never chose a Gardens quality.
+const NO_GARDENS_ROW: &[(&str, &str)] = &[("gfx_home_look", "off")];
+
 /// Live Home with the gardens on High, to be read from `folder`.
 fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
-    write_settings(
-        scratch,
-        &[(GARDENS_SETTING, "high"), ("gfx_home_look", "off")],
-    );
+    let settings = [(GARDENS_SETTING, "high"), ("gfx_home_look", "off")];
+    live_app_storing(scratch, folder, &settings)
+}
+
+/// Live Home with the given `game.*` lines stored, its gardens to be read from `folder`.
+fn live_app_storing(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
+    write_settings(scratch, settings);
     let mut app = live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
@@ -520,12 +529,12 @@ fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
 }
 
 #[test]
-fn the_gardens_row_offers_off_low_high_and_ultra_and_defaults_to_off() {
+fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
     let text = HomeText::builtin().expect("the home text");
     let row = gardens_row(&text);
     assert_eq!(row.key, "gardens");
     assert_eq!(row.label, "Gardens");
-    assert_eq!(row.default, "off");
+    assert_eq!(row.default, GardenChoice::DEFAULT.word());
     let choices: Vec<(&str, &str)> = row
         .choices
         .iter()
@@ -542,7 +551,7 @@ fn the_gardens_row_offers_off_low_high_and_ultra_and_defaults_to_off() {
     );
 
     for (value, choice) in [
-        (None, GardenChoice::Off),
+        (None, GardenChoice::DEFAULT),
         (Some("off"), GardenChoice::Off),
         (Some("low"), GardenChoice::Low),
         (Some("high"), GardenChoice::High),
@@ -571,7 +580,7 @@ fn the_gardens_row_offers_off_low_high_and_ultra_and_defaults_to_off() {
 fn the_gardens_row_sits_after_clouds_and_before_apply() {
     let scratch = Scratch::new("gardens-row-order");
     let folder = scratch.0.join("no-gardens");
-    let mut app = gardens_app(&scratch, folder, &[]);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "off")]);
     let text = HomeText::builtin().expect("the home text");
     let gardens = text.line("gardens.quality_label").to_owned();
     let expected = [
@@ -622,31 +631,28 @@ fn the_gardens_choice_persists_and_replants_at_the_new_quality() {
 }
 
 #[test]
-fn an_unknown_gardens_value_is_warned_once_and_is_off() {
+fn an_unknown_gardens_value_is_warned_once_and_is_the_default() {
     let scratch = Scratch::new("gardens-unknown");
-    let folder = fixture_release(&scratch);
-    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "lush")]);
-    for _ in 0..3 {
-        app.update();
-    }
-    assert_eq!(row(&app), GardenChoice::Off);
-    assert!(app.world().resource::<GardenState>().warned_unknown);
-    assert!(matches!(
-        app.world().resource::<GardenState>().release,
-        ReleaseCheck::NotAsked
-    ));
-    assert_eq!(count::<GardenRoot>(&mut app), 0);
+    let folder = scratch.0.join("no-gardens");
+    let log = logged_by(&scratch, || {
+        let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "lush")]);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(row(&app), GardenChoice::DEFAULT);
+    });
+    assert_eq!(log.matches("Gardens falls back to").count(), 1, "{log}");
 }
 
 #[test]
 fn off_reads_loads_and_spawns_nothing() {
     let scratch = Scratch::new("gardens-off");
     let folder = fixture_release(&scratch);
-    let mut app = gardens_app(&scratch, folder, &[]);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "off")]);
     for _ in 0..5 {
         app.update();
     }
-    assert_eq!(row(&app), GardenChoice::Off, "Off is the default");
+    assert_eq!(row(&app), GardenChoice::Off);
     assert!(matches!(
         app.world().resource::<GardenState>().release,
         ReleaseCheck::NotAsked
@@ -1691,6 +1697,7 @@ fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() 
 fn the_gardens_swap_is_ordered_after_what_changes_the_cameras_look() {
     fn assert_the_swap_follows(set: impl SystemSet + Clone) {
         let scratch = Scratch::new("gardens-order");
+        write_settings(&scratch, &[(GARDENS_SETTING, "off")]);
         let mut app = live_home_app(&scratch, |_| {});
         app.configure_sets(PostUpdate, GardenSwap.before(set.clone()));
         let built = app
@@ -1947,4 +1954,209 @@ fn a_refused_release_tells_the_player_why_while_gardens_are_chosen() {
         app.update();
         assert_eq!(on_the_bar(&app, &line).len(), 0, "{name}: clicked away");
     }
+}
+
+/// The alerts bar's line for a release refused for `reason`.
+fn unavailable_line(app: &App, reason: &str) -> String {
+    app.world()
+        .resource::<HomeText>()
+        .line(&format!("gardens.unavailable.{reason}"))
+        .to_owned()
+}
+
+/// Live Home storing `settings` on the release in `folder`, once its check has answered, and what
+/// was logged on the way.
+fn live_app_checked(
+    scratch: &Scratch,
+    folder: PathBuf,
+    settings: &[(&str, &str)],
+) -> (App, String) {
+    let mut app = None;
+    let log = logged_by(scratch, || {
+        let mut home = live_app_storing(scratch, folder, settings);
+        settle_the_check(&mut home);
+        home.update();
+        app = Some(home);
+    });
+    (app.expect("Home ran"), log)
+}
+
+#[test]
+fn a_city_with_no_gardens_is_only_logged_while_no_quality_is_stored() {
+    let cases: [(&str, &[(&str, &str)]); 2] = [
+        ("unstored", NO_GARDENS_ROW),
+        ("unknown", &[(GARDENS_SETTING, "lush")]),
+    ];
+    for (name, settings) in cases {
+        let scratch = Scratch::new(&format!("gardens-quiet-{name}"));
+        let folder = scratch.0.join("no-gardens");
+        let (app, log) = live_app_checked(&scratch, folder, settings);
+
+        assert_eq!(row(&app), GardenChoice::DEFAULT, "{name}");
+        assert_eq!(refusal_of(&app), Some(Refusal::Missing), "{name}");
+        let said = log
+            .matches("Home: gardens unavailable reason=missing")
+            .count();
+        assert_eq!(said, 1, "{name}: {log}");
+        let line = unavailable_line(&app, "missing");
+        assert_eq!(on_the_bar(&app, &line).len(), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_city_with_no_gardens_is_told_of_to_a_player_who_stores_a_quality() {
+    for quality in ["low", "high", "ultra"] {
+        let scratch = Scratch::new(&format!("gardens-told-{quality}"));
+        let folder = scratch.0.join("no-gardens");
+        let (app, _) = live_app_checked(&scratch, folder, &[(GARDENS_SETTING, quality)]);
+
+        let line = unavailable_line(&app, "missing");
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{quality}");
+    }
+}
+
+#[test]
+fn a_quality_stored_during_the_visit_brings_the_notice_of_no_gardens() {
+    let scratch = Scratch::new("gardens-told-later");
+    let folder = scratch.0.join("no-gardens");
+    let (mut app, _) = live_app_checked(&scratch, folder, NO_GARDENS_ROW);
+    let line = unavailable_line(&app, "missing");
+    assert_eq!(on_the_bar(&app, &line).len(), 0);
+
+    set_gardens(&mut app, "low");
+    app.update();
+
+    assert_eq!(on_the_bar(&app, &line).len(), 1);
+}
+
+#[test]
+fn a_damaged_release_is_told_of_while_no_quality_is_stored() {
+    type Spoil = fn(&Path);
+    let cases: [(&str, Spoil, &str); 4] = [
+        (
+            "file-gone",
+            |folder| std::fs::remove_file(folder.join("flowering.json")).expect("the file goes"),
+            "missing",
+        ),
+        (
+            "pin",
+            |folder| fixtures::write(folder, "flowering.json", b"{\"keep\": []}"),
+            "pin",
+        ),
+        (
+            "invalid",
+            |folder| {
+                fixtures::write(folder, "garden-layout.json", b"{ not json");
+                fixtures::seal(folder);
+            },
+            "invalid",
+        ),
+        ("other-city", fit_to_another_city, "other-city"),
+    ];
+    for (name, spoil, reason) in cases {
+        let scratch = Scratch::new(&format!("gardens-damaged-{name}"));
+        let folder = fixture_release(&scratch);
+        spoil(&folder);
+        let (app, _) = live_app_checked(&scratch, folder, NO_GARDENS_ROW);
+
+        let line = unavailable_line(&app, reason);
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn the_default_plants_a_release_without_a_close_tier_without_a_word() {
+    let scratch = Scratch::new("gardens-default-two-tiers");
+    let folder = fixture_release(&scratch);
+    let mut app = None;
+    let log = logged_by(&scratch, || {
+        let mut home = live_app_storing(&scratch, folder, NO_GARDENS_ROW);
+        stand_the_city(&mut home);
+        home.update();
+        settle_the_check(&mut home);
+        dress_the_gardens(&mut home);
+        app = Some(home);
+    });
+    let mut app = app.expect("Home ran");
+
+    assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
+    assert_eq!(refusal_of(&app), None);
+    let alerts = app.world().resource::<HomeAlerts>().0.list();
+    assert!(
+        alerts
+            .iter()
+            .all(|alert| !alert.text.contains("close-up detail")),
+        "{alerts:?}"
+    );
+    assert!(log.matches("close mesh").count() <= 1, "{log}");
+    let complaint = log
+        .lines()
+        .find(|line| line.contains("WARN") && line.contains("Home: garden"));
+    assert_eq!(complaint, None, "{log}");
+}
+
+#[test]
+fn the_default_is_told_of_a_close_mesh_it_cannot_use() {
+    assert!(
+        GardenChoice::DEFAULT.held_tiers().contains(&Tier::Close),
+        "only a default with close meshes has one to miss"
+    );
+    let scratch = Scratch::new("gardens-default-close-lost");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    std::fs::remove_file(folder.join(&file)).expect("the close file goes");
+    let (mut app, _) = live_app_checked(&scratch, folder, NO_GARDENS_ROW);
+
+    let line = close_line_naming(&app, &file);
+    run_until_on_the_bar(&mut app, &line);
+    assert_eq!(on_the_bar(&app, &line).len(), 1);
+}
+
+#[test]
+fn every_garden_plant_wears_its_surface_matte() {
+    let scratch = Scratch::new("gardens-matte");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    for plant in plants(&mut app) {
+        let material = the_garden_material(&app, plant.material);
+        assert_eq!(material.base.base_color, TEST_SURFACE, "{}", plant.name);
+        assert_eq!(
+            material.base.reflectance, PLANT_REFLECTANCE,
+            "{}",
+            plant.name
+        );
+    }
+}
+
+#[test]
+fn a_broken_plant_shader_is_told_of_once_like_files_that_cannot_be_used() {
+    let scratch = Scratch::new("gardens-shader-notice");
+    let folder = fixture_release(&scratch);
+    let (mut app, _) = live_app_checked(&scratch, folder, NO_GARDENS_ROW);
+    let reason = "told of on the bar".to_owned();
+
+    app.world()
+        .resource::<ShaderWatch<Plants>>()
+        .publish(ShaderReport::Failed(reason.clone()));
+    let log = logged_by(&scratch, || (0..3).for_each(|_| app.update()));
+
+    assert_eq!(refusal_of(&app), Some(Refusal::Invalid));
+    let error = GardenError::BrokenShader { reason };
+    let refused_for_this = format!("gardens unavailable reason=invalid: {error}\n");
+    assert_eq!(log.matches(&refused_for_this).count(), 1, "{log}");
+    let line = unavailable_line(&app, "invalid");
+    assert_eq!(on_the_bar(&app, &line).len(), 1);
+}
+
+#[test]
+fn a_test_build_reads_no_installed_gardens() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+
+    add(&mut app);
+
+    assert!(matches!(
+        app.world().resource::<GardenFolder>().0,
+        Err(GardenError::MissingFolder(_))
+    ));
 }

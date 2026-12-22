@@ -82,6 +82,11 @@ key:Right:1.2 key:Up:1.2 scroll:12 sleep:1
 shot:zoom-200-sky-off $sky_on shot:zoom-200-sky-on
 key:Left:0.6 sleep:1 shot:zoom-200-sky-on-panned $sky_off"
 
+# Gardens Off: the timed pair is compared for motion, and Ultra, the default, plants leaves that
+# sway. The walker sets XDG_DATA_HOME to <out>/data.
+mkdir -p -- "$out/data/aetherfall"
+printf 'game.gardens = off\n' > "$out/data/aetherfall/settings.txt"
+
 # The shared walker sends the advertised F12 after these steps and waits for
 # a successful process exit. Leave it in charge of the private display.
 : > "$started"

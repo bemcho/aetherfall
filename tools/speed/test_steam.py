@@ -53,7 +53,7 @@ class Steam(unittest.TestCase):
             light = "game.gfx_home_look = on\ngame.gfx_aa = taa\n" if golden else "game.gfx_home_look = off\n"
             with self.subTest(launch["run"]):
                 self.assertEqual(launch["settings"], f"game.steam = {quality}\ndisplay.mode = windowed\n"
-                                 f"display.size = 2560x1440\ndisplay.vsync = off\n{light}")
+                                 f"display.size = 2560x1440\ndisplay.vsync = off\ngame.gardens = off\n{light}")
 
     def test_every_run_looks_at_the_vats_then_steeply_down_and_then_closest(self):
         for launch in self.launches:

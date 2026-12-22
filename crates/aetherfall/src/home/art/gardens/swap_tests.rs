@@ -55,7 +55,7 @@ use crate::{
     AetherfallPlugin,
     home::art::{
         city::{GARDENS_FOLDER, GARDENS_SOURCE, GardenReplacement, MemoryMoment, ModuleDigest},
-        water::StoneMaterial,
+        water::{ShaderReport, StoneMaterial},
     },
     tests::Scratch,
 };
@@ -1944,4 +1944,95 @@ fn the_close_maps_are_read_anew_when_ultra_is_chosen_again() {
     fit_anew(&mut app, GardenChoice::Ultra);
 
     assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+}
+
+/// Says what the render world saw of the plants' shader, as its watch would.
+fn plant_shader_reads(app: &App, report: ShaderReport) {
+    app.world()
+        .resource::<ShaderWatch<Plants>>()
+        .publish(report);
+}
+
+/// How many quiet frames pass after the samples are drawn before the next one swaps.
+fn quiet_frames_before_the_swap() -> usize {
+    let scratch = Scratch::new("gardens-shader-control");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    samples_drawn(&mut app);
+    let mut frames = 0;
+    run_until(&mut app, "the fit", |app| {
+        frames += 1;
+        count::<Fitted>(app) > 0
+    });
+    // The first count is made before any frame, and the last frame swaps.
+    frames - 2
+}
+
+#[test]
+fn a_plant_shader_that_fails_before_the_swap_keeps_the_old_trees() {
+    let quiet = quiet_frames_before_the_swap();
+    let scratch = Scratch::new("gardens-shader-before");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    samples_drawn(&mut app);
+    for _ in 0..quiet {
+        app.update();
+    }
+    assert_nothing_has_swapped(&mut app);
+
+    // The next frame would swap.
+    let reason = "failed before the swap".to_owned();
+    plant_shader_reads(&app, ShaderReport::Failed(reason.clone()));
+    let log = logged_by(&scratch, || assert_stays_unswapped(&mut app));
+
+    let error = refused_error(&app);
+    assert_eq!(error, GardenError::BrokenShader { reason });
+    // Only this app's refusal names this error: another test's lines can land in the log.
+    let refused_for_this = format!("gardens unavailable reason=invalid: {error}\n");
+    assert_eq!(log.matches(&refused_for_this).count(), 1, "{log}");
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_plant_shader_that_fails_after_the_swap_gives_the_old_trees_back() {
+    let scratch = Scratch::new("gardens-shader-after");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    assert!(garden_root_shown(&mut app));
+
+    let reason = "failed after the swap".to_owned();
+    plant_shader_reads(&app, ShaderReport::Failed(reason.clone()));
+    // One frame refuses, the next takes the gardens away.
+    app.update();
+    app.update();
+
+    assert_eq!(refused_error(&app), GardenError::BrokenShader { reason });
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_plant_shader_that_is_retried_and_then_built_swaps_as_ever() {
+    let scratch = Scratch::new("gardens-shader-retried");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    compiling(&app, 1);
+    let retrying = ShaderReport::Retrying("an import is not there yet".to_owned());
+    plant_shader_reads(&app, retrying);
+    samples_drawn(&mut app);
+
+    // Longer than the retry after which the city's other shaders are given up.
+    run_past_the_limit(&mut app);
+    assert_nothing_has_swapped(&mut app);
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::Ready(_)
+    ));
+
+    plant_shader_reads(&app, ShaderReport::Clear);
+    compiling(&app, 0);
+    fit(&mut app);
+    assert!(garden_root_shown(&mut app));
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    assert_eq!(shown_replacements(&mut app), REPLACED);
 }

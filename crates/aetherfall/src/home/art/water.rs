@@ -12,7 +12,7 @@
 //! A prepass runs a second shader of the flow (`city_flow_prepass.wesl`), so that the screen-space
 //! occlusion reads the normals the water is lit with.
 //!
-//! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone (`stone`).
+//! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone, the metal and the plants.
 //!
 //! The values come from the release's `water/water.json` contract.
 
@@ -230,7 +230,7 @@ impl FlowReadings<'_, '_> {
     }
 }
 
-/// A material's fragment shader of Home, loaded from the default assets folder, whose pipelines
+/// A material's own shader of Home, loaded from the default assets folder, whose pipelines
 /// are watched: a pipeline that cannot be built leaves its meshes undrawn.
 pub(in crate::home) trait WatchedShader: 'static {
     const PATH: &'static str;
@@ -360,18 +360,25 @@ fn is_shader(path: Option<&AssetPath>, wanted: &'static str) -> bool {
     path.is_some_and(|path| *path == AssetPath::from(wanted))
 }
 
-/// Whether a pipeline with this fragment shader is one of `S`'s.
+/// Whether a pipeline with this shader is one of `S`'s.
 fn is_watched<S: WatchedShader>(shader: &Handle<Shader>) -> bool {
     is_shader(shader.path(), S::PATH) || S::FURTHER.contains(shader)
 }
 
-fn fragment_shader(descriptor: &PipelineDescriptor) -> Option<&Handle<Shader>> {
-    let fragment = match descriptor {
-        PipelineDescriptor::RenderPipelineDescriptor(pipeline) => pipeline.fragment.as_ref(),
-        PipelineDescriptor::MeshPipelineDescriptor(pipeline) => pipeline.fragment.as_ref(),
-        PipelineDescriptor::ComputePipelineDescriptor(_) => None,
+/// Whether a pipeline draws with one of `S`'s shaders, as its vertex or its fragment stage. A
+/// depth or shadow pipeline can have the vertex stage alone.
+fn draws_with<S: WatchedShader>(descriptor: &PipelineDescriptor) -> bool {
+    let (vertex, fragment) = match descriptor {
+        PipelineDescriptor::RenderPipelineDescriptor(pipeline) => {
+            (Some(&pipeline.vertex.shader), pipeline.fragment.as_ref())
+        }
+        PipelineDescriptor::MeshPipelineDescriptor(pipeline) => (None, pipeline.fragment.as_ref()),
+        PipelineDescriptor::ComputePipelineDescriptor(_) => (None, None),
     };
-    fragment.map(|fragment| &fragment.shader)
+    vertex
+        .into_iter()
+        .chain(fragment.map(|fragment| &fragment.shader))
+        .any(is_watched::<S>)
 }
 
 /// Runs in the render world after its pipeline queue, over every pipeline of the shader.
@@ -383,7 +390,7 @@ fn watch_shader<S: WatchedShader>(
     let watched = cache
         .pipelines()
         .enumerate()
-        .filter(|(_, pipeline)| fragment_shader(&pipeline.descriptor).is_some_and(is_watched::<S>))
+        .filter(|(_, pipeline)| draws_with::<S>(&pipeline.descriptor))
         .map(|(id, pipeline)| (id, &pipeline.state));
     watch.publish(unresolved.report(watched));
 }
@@ -853,6 +860,7 @@ mod tests {
         ecs::system::RunSystemOnce,
         picking::Pickable,
         reflect::{TypeInfo, Typed},
+        render::render_resource::{FragmentState, RenderPipelineDescriptor, VertexState},
     };
     use serde_json::Value;
 
@@ -1181,6 +1189,38 @@ mod tests {
             module.import_path,
             main_pass.imports
         );
+    }
+
+    #[test]
+    fn a_pipeline_is_watched_by_its_vertex_and_by_its_fragment_shader() {
+        let bevys: Handle<Shader> = uuid_handle!("5b1f6c0a-6c0e-4c55-9a3e-2f0f3f1f7d11");
+        let pipeline = |vertex: Handle<Shader>, fragment: Option<Handle<Shader>>| {
+            PipelineDescriptor::RenderPipelineDescriptor(Box::new(RenderPipelineDescriptor {
+                vertex: VertexState {
+                    shader: vertex,
+                    ..default()
+                },
+                fragment: fragment.map(|shader| FragmentState {
+                    shader,
+                    ..default()
+                }),
+                ..default()
+            }))
+        };
+
+        for watched in [
+            pipeline(PREPASS_SHADER, Some(bevys.clone())),
+            pipeline(PREPASS_SHADER, None),
+            pipeline(bevys.clone(), Some(PREPASS_SHADER)),
+        ] {
+            assert!(draws_with::<Flow>(&watched), "{watched:?}");
+        }
+        for other in [
+            pipeline(bevys.clone(), Some(bevys.clone())),
+            pipeline(bevys.clone(), None),
+        ] {
+            assert!(!draws_with::<Flow>(&other), "{other:?}");
+        }
     }
 
     #[test]

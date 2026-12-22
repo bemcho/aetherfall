@@ -30,7 +30,7 @@ speed_require_the_card
 # The 1280x720 runs that show what a timed run of each quality has to show, with the opening alone.
 reference_runs() {
     local opening="$clear_table settle:opening"
-    visit off "$city" '' "$opening"
+    visit off "$city" off "$opening"
     visit low "$city" low "$opening"
     visit high "$city" high "$opening"
     visit bare "$releases/bare/city" high "$opening"
@@ -83,11 +83,11 @@ time_golden() {
 }
 
 timed_runs() {
-    time_plain gpu-off ''
+    time_plain gpu-off off
     time_plain gpu-low low
     time_plain gpu-high high
-    time_plain gpu-off-again ''
-    time_golden gpu-off-golden ''
+    time_plain gpu-off-again off
+    time_golden gpu-off-golden off
     time_golden gpu-high-golden high
 }
 
