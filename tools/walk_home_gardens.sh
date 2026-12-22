@@ -22,9 +22,11 @@ export LC_ALL=C
 # under the golden light with TAA. A view's frames are those between two marks in the log, made with
 # L while the picture stands still.
 # nvidia-smi records the graphics clock, the memory clock and the card's memory in use twice a
-# second. For each view and quality one line gives the Off time (the mean of the Off runs), the
-# quality's time, the cost, the graphics clocks and the cost at one clock, and ends in "measured",
-# or in "estimate" with the reason; a second line gives the graphics memory. A lightly loaded card
+# second. For each view and quality one line gives the Off time (the mean of the Off runs' medians),
+# the quality's median, the cost, the graphics clocks and the cost at one clock, and ends in
+# "measured", or in "estimate" with the reason; a second line gives the graphics memory. Beside each
+# median stand the p10 and p90 of its run's frames, which show a second group of frames that a median
+# hides. Under the golden light there is one Off run, and the line says so. A lightly loaded card
 # clocks down and then needs more ms for the same work, so a cost is measured only where the
 # graphics clocks lie within 3 % and the memory clock is one step.
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
@@ -295,7 +297,7 @@ import json
 import math
 from pathlib import Path
 import re
-from statistics import fmean, median
+from statistics import fmean, median, quantiles
 import sys
 from typing import NamedTuple
 
@@ -456,6 +458,8 @@ def clock_doubt(clocks):
 
 class ViewTime(NamedTuple):
     median_ms: float
+    p10_ms: float
+    p90_ms: float
     clock: CardClock | None
     samples: tuple[CardSample, ...]
 
@@ -772,7 +776,9 @@ def view_times(run):
         if len(gpu) < MIN_FRAMES:
             fail(f"run {run} has only {len(gpu)} frames in the {view} view, fewer than {MIN_FRAMES}")
         require_new_gpu_times(run, view, gpu)
-        times[view] = ViewTime(median(gpu), clock_over(samples, *spans[view]),
+        deciles = quantiles(gpu, n=10, method="inclusive")
+        times[view] = ViewTime(median(gpu), deciles[0], deciles[-1],
+                               clock_over(samples, *spans[view]),
                                samples_between(samples, *spans[view]))
     return times
 
@@ -801,6 +807,11 @@ def graphics_words(times):
     return f"{min(mhz)}/{median(mhz):.0f}/{max(mhz)}" if mhz else "none"
 
 
+def spread_words(times):
+    """The p10 and p90 of each of these times' frames."""
+    return "p10/p90 " + " and ".join(f"{timed.p10_ms:.2f}/{timed.p90_ms:.2f}" for timed in times)
+
+
 def cost_words(name, offs, quality):
     off_ms = [timed.median_ms for timed in offs]
     if any(timed.clock is None for timed in (*offs, quality)):
@@ -809,7 +820,9 @@ def cost_words(name, offs, quality):
         converted = cost_ms([at_nominal_ms(timed) for timed in offs], at_nominal_ms(quality))
         at_one_clock = f"{converted:.2f} ms"
     reasons = estimate_reasons(offs, quality)
-    return (f"Off {fmean(off_ms):.2f} ms, {name} {quality.median_ms:.2f} ms, "
+    off_runs = "one Off run, " if len(offs) == 1 else ""
+    return (f"Off {fmean(off_ms):.2f} ms ({off_runs}{spread_words(offs)}), "
+            f"{name} {quality.median_ms:.2f} ms ({spread_words([quality])}), "
             f"cost {cost_ms(off_ms, quality.median_ms):.2f} ms; graphics MHz lowest/median/highest: "
             f"Off {graphics_words(offs)}, {name} {graphics_words([quality])}; "
             f"cost at {NOMINAL_BOOST_MHZ} MHz {at_one_clock}; "

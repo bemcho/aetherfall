@@ -245,6 +245,10 @@ def play_timed():
             ms = MOVING_MS if elapsed < arrives_at else NAMES_SHOWN_MS if names else gpu_ms(view)
             # A real card never takes the same time twice in a row for long.
             ms = round(ms + (-0.01, 0.0, 0.01)[len(rows) % 3], 2)
+            # With "groups", of each 20 frames one is 3 ms quicker, one 9 ms slower and four,
+            # a second group, 2 ms slower.
+            if "groups" in card:
+                ms = round(ms + {0: -3, 1: 9, 2: 2, 7: 2, 12: 2, 17: 2}.get(len(rows) % 20, 0), 2)
             rows.append((elapsed, 7.77 if 100 <= index < 100 + held else ms))
             elapsed += frame_s
 
@@ -573,15 +577,16 @@ class WalkHomeGardens(unittest.TestCase):
         for view in VIEWS:
             self.assertRegex(run.stdout, rf"placement {view}: (\d+) of \1 projected plants show")
         same_clock = "Off 1800/1800/1800, {0} 1800/1800/1800; cost at 2572 MHz {1} ms; measured"
-        for view, quality, off, with_quality, cost, converted in (
-            ("opening", "Low", "8.00", "8.60", "0.60", "0.42"),
-            ("opening", "High", "8.00", "9.00", "1.00", "0.70"),
-            ("nearer", "Low", "8.50", "9.20", "0.70", "0.49"),
-            ("nearer", "High", "8.50", "9.70", "1.20", "0.84"),
+        for view, quality, off, off_spread, with_quality, spread, cost, converted in (
+            ("opening", "Low", "8.00", "7.99/8.01", "8.60", "8.59/8.61", "0.60", "0.42"),
+            ("opening", "High", "8.00", "7.99/8.01", "9.00", "8.99/9.01", "1.00", "0.70"),
+            ("nearer", "Low", "8.50", "8.49/8.51", "9.20", "9.19/9.21", "0.70", "0.49"),
+            ("nearer", "High", "8.50", "8.49/8.51", "9.70", "9.69/9.71", "1.20", "0.84"),
         ):
             self.assertEqual(
                 self.line_of(run, "cost", view, quality),
-                f"Off {off} ms, {quality} {with_quality} ms, cost {cost} ms; graphics MHz "
+                f"Off {off} ms (p10/p90 {off_spread} and {off_spread}), "
+                f"{quality} {with_quality} ms (p10/p90 {spread}), cost {cost} ms; graphics MHz "
                 f"lowest/median/highest: {same_clock.format(quality, converted)}")
         for view in ("opening", "nearer"):
             self.assertIn("cost 1.00 ms" if view == "opening" else "cost 1.20 ms",
@@ -818,12 +823,16 @@ class WalkHomeGardens(unittest.TestCase):
 
     def test_a_cost_is_reported_and_never_judged(self):
         for card, words in (
-            ({"gpu-high": {"more_ms": 30}}, "High 39.00 ms, cost 31.00 ms"),
+            ({"gpu-high": {"more_ms": 30}}, r"High 39\.00 ms \([^)]*\), cost 31\.00 ms"),
             # Cheaper than Off, as a quality that draws less may be.
-            ({"gpu-high": {"ms": 1.0}}, "High 1.00 ms, cost -7.00 ms"),
+            ({"gpu-high": {"ms": 1.0}}, r"High 1\.00 ms \([^)]*\), cost -7\.00 ms"),
         ):
             with self.subTest(card=card):
-                self.assertIn(words, self.assert_measured(card))
+                self.assertRegex(self.assert_measured(card), words)
+
+    def test_a_second_group_of_frames_shows_beside_the_median(self):
+        line = self.assert_measured({"gpu-high": {"groups": True}})
+        self.assertIn("High 9.00 ms (p10/p90 8.99/11.01), cost 1.00 ms", line)
 
     def test_the_same_work_at_different_clocks_is_an_estimate_of_about_nothing(self):
         # 2 ms of work at 2572 MHz takes longer on the lightly loaded Off runs' card.
@@ -843,7 +852,8 @@ class WalkHomeGardens(unittest.TestCase):
 
     def test_off_runs_0_3_ms_apart_are_measured_and_further_apart_are_not(self):
         line = self.assert_measured({"gpu-off-again": {"more_ms": 0.3}})
-        self.assertIn("Off 8.15 ms, High 9.00 ms, cost 0.85 ms", line)
+        self.assertIn("Off 8.15 ms (p10/p90 7.99/8.01 and 8.29/8.31), High 9.00 ms", line)
+        self.assertIn("cost 0.85 ms", line)
         self.assert_estimate({"gpu-off-again": {"more_ms": 0.31}},
                              "the two Off runs are 0.31 ms apart, more than 0.3 ms")
 
@@ -853,7 +863,7 @@ class WalkHomeGardens(unittest.TestCase):
             with self.subTest(every=every):
                 line = self.assert_estimate({"gpu-high": {"every": every}},
                                             "a run has too few clock samples")
-                self.assertIn("High 9.00 ms, cost 1.00 ms", line)
+                self.assertIn("High 9.00 ms (p10/p90 8.99/9.01), cost 1.00 ms", line)
                 self.assertIn("cost at 2572 MHz not known", line)
         self.assert_measured({"gpu-high": {"every": 1}})
 
@@ -891,8 +901,10 @@ class WalkHomeGardens(unittest.TestCase):
     def test_the_golden_light_is_reported_like_the_plain_one(self):
         golden = {"light": "golden light"}
         line = self.assert_measured({"gpu-high-golden": {"more_ms": 3}}, **golden)
-        self.assertIn("Off 10.00 ms, High 14.00 ms, cost 4.00 ms", line)
-        self.assert_estimate({"gpu-high-golden": {"mhz": 870}}, "870 to 1800 MHz", **golden)
+        self.assertIn("Off 10.00 ms (one Off run, p10/p90 9.99/10.01), "
+                      "High 14.00 ms (p10/p90 13.99/14.01), cost 4.00 ms", line)
+        line = self.assert_estimate({"gpu-high-golden": {"mhz": 870}}, "870 to 1800 MHz", **golden)
+        self.assertIn("one Off run", line)
 
     def test_a_broken_golden_light_run_fails_the_walk_after_the_plain_lines(self):
         for name, kind, message in (
