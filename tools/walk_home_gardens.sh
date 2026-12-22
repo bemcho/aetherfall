@@ -2,8 +2,10 @@
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -eu
 export LC_ALL=C
-. "$(dirname "$0")/walk_flags.sh"
-# Home gardens walk (veg-01). pwq verify supplies the playtest binary.
+. "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
+# Home gardens walk (veg-01). pwq verify supplies the playtest binary. It judges pictures,
+# behaviour and faults only. tools/speed/gardens.sh, which is no part of the playtest, sources
+# this file for its steps, its runs and the judging code that both need.
 # It turns Gardens to Low and High through Settings, and looks from one set of cameras at the
 # Table with Gardens Off, Low and High, with a gardens release whose plants are sunk to nothing
 # ("bare": the old plants gone and no new one in sight) and with no gardens folder at all.
@@ -11,35 +13,22 @@ export LC_ALL=C
 # over) and from bare (the new plants show), and High from bare where the release's layout puts
 # the plants. With High stored the gardens are in Home's first picture, at launch and on a return
 # from battle: the log fits them before the loading cover lifts, and the first picture after the
-# return is the one taken before leaving. The loading cover's times with High and with Off are
-# printed side by side. Workshop steam is Off in every run, so no plume moves in a compared
+# return is the one taken before leaving. A stored Off goes to battle and back as well, and its
+# gardens stay untouched. Workshop steam is Off in every run, so no plume moves in a compared
 # picture.
-# The GPU is timed only when the walk has it to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in
-# pwq.json, or PWQ_WALK_SLOTS=1). The cost is reported and never judged (owner, 22/12/2026): the
-# walk fails only for a run that is broken or is not what it says. Every timed run has a 2560x1440
-# window and measures the opening view (970 m) and the view two wheel notches nearer (636 m),
-# windows and names hidden: Off, Low, High and Off again in Home's plain light, then Off and High
-# under the golden light with TAA. A view's frames are those between two marks in the log, made with
-# L while the picture stands still.
-# nvidia-smi records the graphics clock, the memory clock and the card's memory in use twice a
-# second. For each view and quality one line gives the Off time (the mean of the Off runs' medians),
-# the quality's median, the cost, the graphics clocks and the cost at one clock, and ends in
-# "measured", or in "estimate" with the reason; a second line gives the graphics memory. Beside each
-# median stand the p10 and p90 of its run's frames, which show a second group of frames that a median
-# hides. Under the golden light there is one Off run, and the line says so. A lightly loaded card
-# clocks down and then needs more ms for the same work, so a cost is measured only where the
-# graphics clocks lie within 3 % and the memory clock is one step.
+# Five runs have a 2560x1440 window and look at the opening view (970 m) and the view two wheel
+# notches nearer (636 m), windows and names hidden: Off, Low and High in Home's plain light, then
+# Off and High under the golden light with TAA.
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
 # taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
 # captures are alike, so those two take their stills after fixed waits.
-# Every timed run proves its camera and its plants by its stills, which have the window's size, and
-# fits what the untimed run of its quality fitted. The two plain Off runs reach the same nearer
-# view. A quality's nearer still differs from Off's enough not to have Off's plants (which new ones
-# it has is not looked at) and too little to be another camera, so a lost wheel notch fails. A plain
-# run's opening, brought down to the untimed runs' size, is nearer the untimed run of its quality
-# than the city without new plants. The golden Off run differs from the plain one, by its light.
-# Golden High's opening differs from golden Off's where High has new plants on ground that Off
-# shows bare.
+# Every large run proves its camera and its plants by its stills, which have the window's size, and
+# fits what the 1280x720 run of its quality fitted. A quality's nearer still differs from Off's
+# enough not to have Off's plants (which new ones it has is not looked at) and too little to be
+# another camera, so a lost wheel notch fails. A plain run's opening, brought down to 1280x720, is
+# nearer the opening of its quality there than the city without new plants. The golden Off run
+# differs from the plain one, by its light. Golden High's opening differs from golden Off's where
+# High has new plants on ground that Off shows bare.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -48,21 +37,23 @@ fail() {
     exit 1
 }
 
-[ "$#" -eq 0 ] || fail 'the gardens walk takes no arguments'
-tools=$(cd "$(dirname "$0")" && pwd -P)
-tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
-cd "$tree"
-walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
-base="$tree/target/playtest"
-releases="$base/walk-home-gardens-releases"
-fixture="$tree/data/home/saves/board_day8.ron"
-city=$AETHERFALL_CITY_DIR
-gardens="$(dirname -- "$city")/gardens"
+# The walk's folders and inputs, in the tree that pwq runs it in.
+enter_tree() {
+    tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+    tree=$(cd "${PWQ_TREE:?run this through pwq}" && pwd -P)
+    cd "$tree"
+    walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+    base="$tree/target/playtest"
+    releases="$base/walk-home-gardens-releases"
+    fixture="$tree/data/home/saves/board_day8.ron"
+    city=$AETHERFALL_CITY_DIR
+    gardens="$(dirname -- "$city")/gardens"
 
-python3 -B "$tools/check_garden_layout.py" "$gardens" "$city" ||
-    fail "the gardens release at $gardens does not fit the city at $city"
-printf 'home-gardens: release %s, SHA256SUMS %s\n' "$gardens" \
-    "$(sha256sum "$gardens/SHA256SUMS" | cut -d' ' -f1)"
+    python3 -B "$tools/check_garden_layout.py" "$gardens" "$city" ||
+        fail "the gardens release at $gardens does not fit the city at $city"
+    printf 'home-gardens: release %s, SHA256SUMS %s\n' "$gardens" \
+        "$(sha256sum "$gardens/SHA256SUMS" | cut -d' ' -f1)"
+}
 
 # The two stand-in releases lie in the walk's own folder; the installed one is only read.
 # "bare" is the installed release with every plant scaled to a tenth of a millimetre.
@@ -70,7 +61,7 @@ printf 'home-gardens: release %s, SHA256SUMS %s\n' "$gardens" \
 # must not follow the links and copy the city.
 stage_stand_ins() {
     rm -rf -- "$releases"
-    trap clean_up EXIT
+    trap remove_stand_ins EXIT
     mkdir -p -- "$releases/bare/gardens" "$releases/absent"
     ln -s -- "$city" "$releases/bare/city"
     ln -s -- "$city" "$releases/absent/city"
@@ -97,21 +88,7 @@ sums.append(f"{hashlib.sha256(data).hexdigest()}  {layout_name}")
 PY
 }
 
-# The card's clocks and memory in use, twice a second into the file $1 until stopped.
-card_log=''
-record_card() {
-    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used --format=csv,noheader,nounits \
-        -lms 500 > "$1" &
-    card_log=$!
-}
-stop_card_log() {
-    [ -n "$card_log" ] || return 0
-    kill "$card_log" 2>/dev/null || true
-    wait "$card_log" 2>/dev/null || true
-    card_log=''
-}
-clean_up() {
-    stop_card_log
+remove_stand_ins() {
     rm -rf -- "$releases"
 }
 
@@ -179,6 +156,9 @@ walker_failure() {
     printf 'Dark Factory walk %s failed after its last still\n' "$name"
 }
 
+# What a run asks of the walker beside its steps.
+walker_options=()
+
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
 # all), the stored Home light (on or off), the steps after the city is ready and the window's size.
 # A walker that fails leaves the file walker-failed in the run's folder, saying where it stopped, for
@@ -190,7 +170,7 @@ play() {
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
 
     rm -rf -- "$out/data"
-    rm -f -- "$out/game.log" "$out/frames.csv" "$out/walker-failed" "$out/$tag"-*.png
+    rm -f -- "$out/game.log" "$out/walker-failed" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
@@ -201,109 +181,80 @@ play() {
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
         RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" -T 600 \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" \
+        -r 'Home shown after' "${walker_options[@]}" -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
         walker_failure "$name" "$out" "$tag" "$steps" > "$out/walker-failed"
 }
 
-# An untimed run, at the default size: its failure ends the walk at once.
-visit() {
-    play "$1" "$2" "$3" off "$4" 1280x720
+# A run whose failure ends the walk at once. It takes what play takes.
+play_or_fail() {
+    play "$@"
     local failed="$base/walk-home-gardens-$1/walker-failed"
     [ ! -e "$failed" ] || fail "$(cat -- "$failed")"
 }
 
-# A mark in the log, without a lasting change: the names come up and go again.
-mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sHidden:10'
-
-# The window of the timed runs, and the seconds each view is timed there. Kept runs of this size
-# take 54 to 88 ms a frame (median per run) on the private display, and a view needs MIN_FRAMES
-# frames: about 24 of the 25 s are counted, which is enough up to 120 ms a frame.
-timed_size=2560x1440
-view_seconds=25
-
-# The steps that time the two views. $1 and $2 bring the opening and the nearer view to a stand and
-# photograph it; each view is then timed between two marks.
-timed_steps() {
-    local centre="$((${timed_size%x*} / 2)):$((${timed_size#*x} / 2))" timed="sleep:$view_seconds"
-    printf '%s' "$clear_table at:$centre $1 $mark $timed $mark scroll:2 $2 $mark $timed $mark"
+# A run in plain light at the default size: its name, the city folder, the stored Gardens value and
+# the steps.
+visit() {
+    play_or_fail "$1" "$2" "$3" off "$4" 1280x720
 }
 
-# A timed run: its name, the stored Gardens value and golden light, and the two views' steps.
-time_run() {
-    local name=$1 stored=$2 light=$3
-    local out="$base/walk-home-gardens-$name"
-    mkdir -p -- "$out"
-    record_card "$out/card.csv"
-    play "$name" "$city" "$stored" "$light" "$(timed_steps "$4" "$5")" "$timed_size"
-    stop_card_log
+large_size=2560x1440
+large_centre="$((${large_size%x*} / 2)):$((${large_size#*x} / 2))"
+
+# The steps of a large run: $1 and $2 bring the opening and the nearer view to a stand and
+# photograph it.
+large_steps() {
+    printf '%s' "$clear_table at:$large_centre $1 scroll:2 $2"
 }
 
-# A run in plain light: its name and the stored Gardens value. The game has only just loaded when
-# the opening view stands, so it warms up before it is counted.
-time_plain() {
-    time_run "$1" "$2" off 'settle:opening sleep:4' 'settle:nearer'
+# A large run in plain light: its name and the stored Gardens value.
+visit_large() {
+    play_or_fail "$1" "$city" "$2" off "$(large_steps settle:opening settle:nearer)" "$large_size"
 }
 
 # The same under the golden light, where nothing settles: the waits let the camera arrive and TAA's
-# history fill, and each still is taken a second before the mark, so that the capture is not timed.
-time_golden() {
-    time_run "$1" "$2" on 'sleep:4 shot:opening sleep:1' 'sleep:4 shot:nearer sleep:1'
+# history fill.
+visit_large_golden() {
+    play_or_fail "$1" "$city" "$2" on \
+        "$(large_steps 'sleep:4 shot:opening' 'sleep:4 shot:nearer')" "$large_size"
 }
 
-gardens_has_the_gpu_alone() {
-    [[ ${PWQ_GPU_EXCLUSIVE:-} == 1 || ${PWQ_WALK_SLOTS:-} == 1 ]]
+run_pictures() {
+    visit off "$city" '' "$clear_table $tour $orchard"
+    visit off-line "$city" off "$clear_table $overview $round_trip"
+    visit low "$city" '' "$(choose_gardens 1) $clear_table $tour $orchard"
+    visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard"
+    visit high-return "$city" high "$clear_table $round_trip"
+    # A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
+    visit bare "$releases/bare/city" high "$clear_table $tour $orchard"
+    # The message the player gets, then the city without the windows that carry it.
+    visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
+
+    # Motion, with Clouds Off as they are by default. Only these two runs let things move.
+    local moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
+    (
+        walk_omit_flag --reduce-motion
+        visit off-motion "$city" '' "$moving"
+        visit high-motion "$city" high "$moving"
+    )
+
+    visit_large off-large ''
+    visit_large low-large low
+    visit_large high-large high
+    visit_large_golden off-golden ''
+    visit_large_golden high-golden high
 }
 
-stage_stand_ins
-
-visit off "$city" '' "$clear_table $tour $orchard"
-visit off-line "$city" off "$clear_table $overview"
-visit low "$city" '' "$(choose_gardens 1) $clear_table $tour $orchard"
-visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard"
-visit high-return "$city" high "$clear_table $round_trip"
-# The same trip without the gardens, for the cover's time beside High's.
-visit off-return "$city" off "$clear_table $round_trip"
-# A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
-visit bare "$releases/bare/city" high "$clear_table $tour $orchard"
-# The message the player gets, then the city without the windows that carry it.
-visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
-
-# Motion, with Clouds Off as they are by default. Only these two runs let things move.
-moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
-(
-    walk_omit_flag --reduce-motion
-    visit off-motion "$city" '' "$moving"
-    visit high-motion "$city" high "$moving"
-)
-
-# GPU times are comparable only when no other walk draws at the same time.
-gpu=shared
-if gardens_has_the_gpu_alone; then
-    gpu=alone
-    time_plain gpu-off ''
-    time_plain gpu-low low
-    time_plain gpu-high high
-    time_plain gpu-off-again ''
-    time_golden gpu-off-golden ''
-    time_golden gpu-high-golden high
-fi
-
-PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" "$timed_size" <<'PY'
-import csv
-from datetime import datetime
-from itertools import groupby
+# The judging code that the walk and the speed measurement share. It only defines.
+gardens_judge_source() {
+    cat <<'PY'
 import json
-import math
 from pathlib import Path
 import re
-from statistics import fmean, median, quantiles
 import sys
-from typing import NamedTuple
 
 from PIL import Image, ImageChops
-
-import home_city_projection as projection
 
 # A pixel has changed when one of its channels moved by more than this.
 CHANNEL = 24
@@ -311,46 +262,17 @@ CHANNEL = 24
 # other plants passes.
 SAME = 0.001
 OTHER = 0.005
-# The share by which High must move more than Off between two pictures of the same camera.
-SWAY = 0.002
-CLOSE = ("ivory", "wisteria", "grove", "orchard")
-
-# The views whose plants are looked for where the layout puts them: the focus (east, south), the
-# yaw and pitch in degrees and the metres from the focus, as home/input.rs flies there.
-VIEWS = {
-    "grove": ((-431, -172), -90, 30, 40.0),
-    "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
-}
-# camera.rs: the eye clears the roofs by this, and starts to rise this far outside a building.
-ROOF_CLEARANCE_M = 2.0
-ROOF_APPROACH_M = 15.0
-# The plants looked at in a view, the half side in pixels of the square around each (half the
-# plant's radius on screen, within these), and how far the square stays off the frame's edge.
-PLACED_PLANTS = 12
-WINDOW_HALF_PX = (6, 40)
-FRAME_EDGE_PX = 40
-# The share of a square's pixels that a plant changes, and the share of squares that must have one.
-PLANT_SHARE = 0.25
-SHOWING_SHARE = 0.5
-
-# The views a timed run measures, and the timed runs in plain and in golden light. A light's cost is
-# the time of each of its other runs less the mean of its Off runs.
-TIMED_VIEWS = ("opening", "nearer")
-PLAIN_RUNS = {"Off": "gpu-off", "Low": "gpu-low", "High": "gpu-high", "Off again": "gpu-off-again"}
-GOLDEN_RUNS = {"Off": "gpu-off-golden", "High": "gpu-high-golden"}
-# The timed runs with Gardens Off; every other one is played with the gardens.
-OFF_RUNS = ("Off", "Off again")
-# Two Off runs further apart than this make a cost an estimate.
-OFF_DIFFERENCE_MAX_MS = 0.3
+# The stills of a large run.
+LARGE_VIEWS = ("opening", "nearer")
 # Two nearer stills of one camera, one with a quality's plants and one with Off's, differ in less
 # than this. Calculated, and unproven until a first real run: the 1280x720 openings of job 96bdcc0a
-# zoomed to 636 m differ in 7 %, and in 65 % with one notch lost. An opening that far from its
-# untimed run's is another camera too.
+# zoomed to 636 m differ in 7 %, and in 65 % with one notch lost. A large run's opening that far
+# from its 1280x720 run's is another camera too.
 OTHER_CAMERA_SHARE = 0.3
 # The share of pixels by which the golden light has to show, and a quality's plants under it: more
 # than TAA's crawl (below), which OTHER is not. Unproven until a first real run.
 GOLDEN_OTHER = 0.02
-# Where the untimed High opening has new plants on ground that Off shows bare, the share of pixels
+# Where the 1280x720 High opening has new plants on ground that Off shows bare, the share of pixels
 # by which golden High's opening differs from golden Off's. Unproven until a first real run: of the
 # half-size pictures of four kept jobs at 100, 70 and 50 % contrast, 28 to 63 % of these pixels
 # changed with the plants and 4 to 22 % without them.
@@ -358,110 +280,12 @@ GOLDEN_PLANTS_SHARE_MIN = 0.25
 # Fewer such pixels, as a share of the picture, are too few to judge. The four jobs' openings have
 # 0.37 to 0.92 %.
 NEW_PLANT_GROUND_MIN = 0.001
-# The untimed run that shows the plants each timed run should have.
-UNTIMED_TWINS = {"Off": "off", "Low": "low", "High": "high", "Off again": "off"}
 # The share of a golden run's pixels that the wheel has to change. TAA makes its held picture
 # crawl, so OTHER is too little there. Measured with CHANNEL on kept pictures of walk_taa
 # (22/12/2026, 2560x1440, the same TAA, SSAO and bloom): a held view changes 0.4 %, a moving subject
 # up to 1.8 %, one wheel notch 54 to 59 %. The walk's own opening still of 1280x720, zoomed by one
 # notch, changes 67 %.
 GOLDEN_WHEEL_SHARE_MIN = 0.1
-# A timed run's "City names" lines: the table cleared, then a mark (on and off) before and after
-# each view, and where among them each view's opening mark ends.
-MARKS = ("Hidden",) + ("Shown", "Hidden") * 4
-VIEW_OPENS_AT = {"opening": 2, "nearer": 6}
-# Frames left out after the mark that opens a view and before the one that closes it.
-AFTER_MARK_S = 0.5
-BEFORE_MARK_S = 0.25
-# A median of fewer frames is not trusted.
-MIN_FRAMES = 200
-# The game traces the last GPU time again while no new one comes, so one value in more frames than
-# this in a row means that the timing stopped. The 1097 traces of all walks kept on 22/12/2026 hold a
-# value for 31 frames at most (the gardens' timed ones for 11); 60 is under a third of MIN_FRAMES.
-HELD_FRAMES_MAX = 60
-# The trace's clock is tied to the log's by its first and its last frame; both have to agree.
-CLOCKS_AGREE_S = 0.2
-
-
-# The card's nominal boost clock: a time is converted to it to estimate across clocks.
-NOMINAL_BOOST_MHZ = 2572
-# Graphics clocks further apart than this give times that are only estimates of a cost.
-CLOCK_SPREAD_MAX = 0.03
-# A counted span with a longer stretch without a sample, at its ends too, has no known clock.
-SAMPLE_GAP_MAX_S = 1.0
-
-
-class CardSample(NamedTuple):
-    at: float
-    graphics_mhz: int
-    memory_mhz: int
-    used_mib: int
-
-
-class CardClock(NamedTuple):
-    graphics_mhz: float
-    memory_mhz: float
-
-
-def card_samples(path):
-    """Each line that `nvidia-smi --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used
-    --format=csv,noheader,nounits` wrote, in the machine's local time; a line cut short or without
-    numbers is left out."""
-    if not path.is_file():
-        return []
-    samples = []
-    for line in path.read_text().splitlines(keepends=True):
-        cells = [cell.strip() for cell in line.split(",")]
-        if line.endswith("\n") and len(cells) == 4 and all(cell.isdigit() for cell in cells[1:]):
-            taken = datetime.strptime(cells[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            samples.append(CardSample(taken, *map(int, cells[1:])))
-    return samples
-
-
-def samples_between(samples, first, last):
-    return tuple(sample for sample in samples if first <= sample.at <= last)
-
-
-def covers(samples, first, last):
-    """Whether these samples of the span from first to last stand all over it."""
-    times = [first, *(sample.at for sample in samples), last]
-    return all(round(later - earlier, 3) <= SAMPLE_GAP_MAX_S
-               for earlier, later in zip(times, times[1:]))
-
-
-def clock_over(samples, first, last):
-    """The median clocks from first to last; None where the samples do not cover that span."""
-    inside = samples_between(samples, first, last)
-    if not covers(inside, first, last):
-        return None
-    return CardClock(median(sample.graphics_mhz for sample in inside),
-                     median(sample.memory_mhz for sample in inside))
-
-
-def at_nominal_ms(timed):
-    return timed.median_ms * timed.clock.graphics_mhz / NOMINAL_BOOST_MHZ
-
-
-def clock_doubt(clocks):
-    """Why times taken at these clocks give no measured cost; None where they do."""
-    if None in clocks:
-        return "a run has too few clock samples"
-    graphics = [clock.graphics_mhz for clock in clocks]
-    if max(graphics) > min(graphics) * (1 + CLOCK_SPREAD_MAX):
-        return (f"the graphics clocks' medians, {min(graphics):.0f} to {max(graphics):.0f} MHz, are "
-                f"more than {CLOCK_SPREAD_MAX:.0%} apart")
-    memory = sorted({clock.memory_mhz for clock in clocks})
-    if len(memory) > 1:
-        return f"the memory clocks, {' and '.join(f'{mhz:.0f}' for mhz in memory)} MHz, differ"
-    return None
-
-
-class ViewTime(NamedTuple):
-    median_ms: float
-    p10_ms: float
-    p90_ms: float
-    clock: CardClock | None
-    samples: tuple[CardSample, ...]
 
 
 class WalkFailure(Exception):
@@ -534,11 +358,12 @@ def fit_line():
             f"replaced={len(detail) - omitted} omitted={omitted} mesh_bytes=")
 
 
-def require_the_fit_of(untimed, run):
-    """The timed run fitted the untimed run's quality: the whole lines are equal."""
-    fits = [re.findall(re.escape(fit_line()) + r".*", log_of(name)) for name in (untimed, run)]
+def require_the_fit_of(small, run):
+    """The large run fitted what the 1280x720 run of its quality fitted: the whole lines are
+    equal."""
+    fits = [re.findall(re.escape(fit_line()) + r".*", log_of(name)) for name in (small, run)]
     if fits[0] != fits[1]:
-        fail(f"run {run} did not fit what run {untimed} fitted: {fits[1][0]} instead of {fits[0][0]}")
+        fail(f"run {run} did not fit what run {small} fitted: {fits[1][0]} instead of {fits[0][0]}")
 
 
 def require_no_gardens(run):
@@ -555,8 +380,191 @@ def require_fitted_gardens(run, visits):
         fail(f"run {run} did not log exactly once a visit to Home: {fit_line()}")
 
 
+def golden_light_logged(run):
+    """The golden light choice the game logged last ("On" or "Off", None without one), and whether
+    it was drawn: TAA's first pass is logged only under it."""
+    text = log_of(run)
+    chosen = re.findall(r"(?m)Home golden light: (On|Off)$", text)
+    return (chosen[-1] if chosen else None), "City look TAA pass drawn" in text
+
+
+def require_plain_light(run):
+    if golden_light_logged(run) != ("Off", False):
+        fail(f"run {run} was not drawn in plain light")
+
+
+def require_golden_light(run):
+    if golden_light_logged(run) != ("On", True):
+        fail(f"run {run} did not draw the golden light")
+
+
+def check_window(run):
+    """The game's own last word on its window."""
+    windows = re.findall(r"(?m)Display settings: .* window=(\d+x\d+)$", log_of(run))
+    if windows[-1:] != [large_size]:
+        fail(f"run {run} did not run in a {large_size} window: the game logged "
+             f"{', '.join(windows) or 'none'}")
+
+
+def check_stills(run):
+    for view in LARGE_VIEWS:
+        width, height = picture(run, view).size
+        if f"{width}x{height}" != large_size:
+            fail(f"the {view} still of run {run} is {width}x{height}, not {large_size}")
+
+
+def require_wheel(run, share_min):
+    require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table", share_min)
+
+
+def shrunk_opening(run, size):
+    return picture(run, "opening").resize(size, Image.BOX)
+
+
+def require_the_view_of(small, run):
+    """The large run opened where the 1280x720 run did, and with its plants. The two differ in size
+    and antialiasing, so the question is which the large picture is nearer: that run's opening, or
+    the one with no new plant in sight."""
+    twin = picture(small, "opening")
+    shown = shrunk_opening(run, twin.size)
+    apart = share_of(differing(shown, twin))
+    if apart >= OTHER_CAMERA_SHARE:
+        fail(f"run {run} did not open on the view of run {small}: they differ in {apart:.2%}")
+    bare = share_of(differing(shown, picture("bare", "opening")))
+    if apart >= bare:
+        fail(f"the opening of run {run} is nearer the city without new plants ({bare:.2%} apart) "
+             f"than run {small}'s ({apart:.2%})")
+
+
+def require_other_plants_nearer(off, run, share_min):
+    """The quality's nearer still shows the camera of Off's, and not Off's plants."""
+    share = changed((run, "nearer"), (off, "nearer"))
+    stills = f"{run}-nearer and {off}-nearer differ in {share:.2%}"
+    if share < share_min:
+        fail(f"{stills}, too little for new plants")
+    if share >= OTHER_CAMERA_SHARE:
+        fail(f"{stills}, too much for one camera: a lost wheel notch or another view")
+
+
+def new_plant_ground():
+    """In white, where the 1280x720 High opening differs from the city without new plants and Off's
+    does not: new plants on ground that Off shows bare."""
+    bare = ("bare", "opening")
+    planted = changed_pixels(("high", "opening"), bare)
+    return ImageChops.subtract(planted, changed_pixels(("off", "opening"), bare))
+
+
+def require_golden_plants(off, run):
+    ground = new_plant_ground()
+    pixels = ground.histogram()[255]
+    if pixels < NEW_PLANT_GROUND_MIN * ground.width * ground.height:
+        fail(f"too few pixels to judge the plants of run {run}: in {pixels} of them the 1280x720 High "
+             "opening has new plants on ground that Off shows bare")
+    moved = differing(shrunk_opening(run, ground.size), shrunk_opening(off, ground.size))
+    share = ImageChops.darker(moved, ground).histogram()[255] / pixels
+    if share < GOLDEN_PLANTS_SHARE_MIN:
+        fail(f"the plants of run {run} are missing: where High's new plants stand, its opening "
+             f"differs from {off}'s in only {share:.2%} of the pixels, less than "
+             f"{GOLDEN_PLANTS_SHARE_MIN:.0%}")
+
+
+def check_large_run(run, quality, require_light):
+    """A large run has the gardens, the light and the window that it is meant to have."""
+    if quality == "off":
+        require_no_gardens(run)
+    else:
+        require_fitted_gardens(run, 1)
+        require_the_fit_of(quality, run)
+    require_light(run)
+    check_window(run)
+    check_stills(run)
+
+
+def check_plain_runs(runs):
+    """Large runs in plain light, each with the Gardens value it stored, which also names the
+    1280x720 run of that quality."""
+    for run, quality in runs.items():
+        check_large_run(run, quality, require_plain_light)
+        require_wheel(run, OTHER)
+        require_the_view_of(quality, run)
+
+
+def require_new_plants_nearer(off_run, runs):
+    for run, quality in runs.items():
+        if quality != "off":
+            require_other_plants_nearer(off_run, run, OTHER)
+
+
+def check_golden_runs(off_run, high_run, plain_off_run):
+    """The two large runs under the golden light."""
+    for run, quality in ((off_run, "off"), (high_run, "high")):
+        check_large_run(run, quality, require_golden_light)
+        require_wheel(run, GOLDEN_WHEEL_SHARE_MIN)
+    for view in LARGE_VIEWS:
+        require_other((off_run, view), (plain_off_run, view),
+                      "the golden light is not in the picture", GOLDEN_OTHER)
+    require_other_plants_nearer(off_run, high_run, GOLDEN_OTHER)
+    require_golden_plants(off_run, high_run)
+
+
+def judge(judgement):
+    """Runs a judgement of the runs named by the arguments; its WalkFailure fails the script."""
+    global base, gardens, city_layout, large_size
+    base, gardens, city_layout = map(Path, sys.argv[1:4])
+    large_size = sys.argv[4]
+    try:
+        judgement()
+    except WalkFailure as failure:
+        # The lines already printed come before the reason in a shared log.
+        sys.stdout.flush()
+        sys.exit(f"home-gardens: {failure}")
+PY
+}
+
+# Runs the shared judging code with the Python on stdin after it.
+judge_gardens() {
+    { gardens_judge_source; cat; } | PYTHONPATH="$tools" python3 -B - \
+        "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$large_size"
+}
+
+main() {
+    [ "$#" -eq 0 ] || fail 'the gardens walk takes no arguments'
+    enter_tree
+    stage_stand_ins
+    run_pictures
+    judge_gardens <<'PY'
+import math
+
+import home_city_projection as projection
+
+# The share by which High must move more than Off between two pictures of the same camera.
+SWAY = 0.002
+CLOSE = ("ivory", "wisteria", "grove", "orchard")
+
+# The views whose plants are looked for where the layout puts them: the focus (east, south), the
+# yaw and pitch in degrees and the metres from the focus, as home/input.rs flies there.
+VIEWS = {
+    "grove": ((-431, -172), -90, 30, 40.0),
+    "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
+}
+# camera.rs: the eye clears the roofs by this, and starts to rise this far outside a building.
+ROOF_CLEARANCE_M = 2.0
+ROOF_APPROACH_M = 15.0
+# The plants looked at in a view, the half side in pixels of the square around each (half the
+# plant's radius on screen, within these), and how far the square stays off the frame's edge.
+PLACED_PLANTS = 12
+WINDOW_HALF_PX = (6, 40)
+FRAME_EDGE_PX = 40
+# The share of a square's pixels that a plant changes, and the share of squares that must have one.
+PLANT_SHARE = 0.25
+SHOWING_SHARE = 0.5
+
+# The large runs in plain light and the Gardens value of each.
+LARGE_PLAIN_RUNS = {"off-large": "off", "low-large": "low", "high-large": "high"}
+
+
 def check_logs():
-    for run in ("off", "off-line", "off-return", "off-motion"):
+    for run in ("off", "off-line", "off-motion"):
         require_no_gardens(run)
     for run, visits in (("low", 1), ("high", 1), ("high-return", 2), ("bare", 1), ("high-motion", 1)):
         require_fitted_gardens(run, visits)
@@ -585,20 +593,6 @@ def check_return():
     require_other(returned, ("off", "opening"), "the return shows the old plants")
     require_same(returned, ("high-return", "before"),
                  "the first picture after the return is not the one from before it")
-
-
-def cover_times_ms(run):
-    """How long each loading cover of Home stood: at launch, then on the return from battle."""
-    times = [int(ms) for ms in re.findall(r"Home shown after (\d+) ms", log_of(run))]
-    if len(times) != 2:
-        fail(f"run {run} did not log the cover of its launch and of its return")
-    return times
-
-
-def report_cover_times():
-    off, high = cover_times_ms("off-return"), cover_times_ms("high-return")
-    for moment, without, with_gardens in zip(("launch", "return from battle"), off, high):
-        print(f"home-gardens: cover at {moment}: Off {without} ms, High {with_gardens} ms")
 
 
 def check_pictures():
@@ -713,311 +707,30 @@ def check_placement():
             fail(f"the new plants do not stand where the layout puts them in {view}")
 
 
-def logged(text, pattern):
-    """The wall-clock second and the match of each log line that holds the pattern."""
-    return [(datetime.fromisoformat(line["at"]).timestamp(), line)
-            for line in re.finditer(rf"(?m)^(?P<at>\S+Z) .*?{pattern}", text)]
+def check_large_pictures():
+    check_plain_runs(LARGE_PLAIN_RUNS)
+    require_new_plants_nearer("off-large", LARGE_PLAIN_RUNS)
+    check_golden_runs("off-golden", "high-golden", "off-large")
 
 
-def trace_start_s(run, text, rows):
-    """The wall-clock second at which the trace's elapsed_s was 0.
-
-    The first traced frame is the one Home opened in, which the log names, and the last is the one
-    the game saved and quit in."""
-    opened = logged(text, r"Home view: ")
-    saved = logged(text, r"Home \d+: saved ")
-    if not (opened and saved and rows):
-        fail(f"cannot tie the trace to the log in run {run}: a line or every frame is missing")
-    start, end = opened[0][0] - rows[0][0], saved[-1][0] - rows[-1][0]
-    if abs(end - start) > CLOCKS_AGREE_S:
-        fail(f"cannot tie the trace to the log in run {run}: its first and last frame disagree "
-             f"by {end - start:.2f} s")
-    return start
-
-
-def view_spans(run, text):
-    """The wall-clock seconds between which each view stood still."""
-    marks = logged(text, r"City names: (?P<names>Shown|Hidden)")
-    seen = tuple(line["names"] for _, line in marks)
-    if seen != MARKS:
-        fail(f"run {run} cannot tell its views apart: its City names lines are {', '.join(seen)}")
-    return {view: (marks[at][0] + AFTER_MARK_S, marks[at + 1][0] - BEFORE_MARK_S)
-            for view, at in VIEW_OPENS_AT.items()}
-
-
-def view_frames(spans, start_s, rows):
-    """The GPU times of each view's own frames, from rows of (elapsed_s, gpu_ms or None) of a
-    trace that started at start_s."""
-    return {view: [gpu for elapsed, gpu in rows
-                   if gpu is not None and first <= start_s + elapsed <= last]
-            for view, (first, last) in spans.items()}
-
-
-def traced_rows(run):
-    with (run_folder(run) / "frames.csv").open(newline="") as trace:
-        return [(float(row["elapsed_s"]), float(row["gpu_ms"]) if row["gpu_ms"] else None)
-                for row in csv.DictReader(trace)]
-
-
-def require_new_gpu_times(run, view, gpu):
-    held = max(sum(1 for _ in equal) for _, equal in groupby(gpu))
-    if held > HELD_FRAMES_MAX:
-        fail(f"run {run} held one gpu_ms for {held} frames in the {view} view, more than "
-             f"{HELD_FRAMES_MAX}: no new GPU time came")
-
-
-def view_times(run):
-    """The time of each view of a timed run, with the card beside it."""
-    text, rows = log_of(run), traced_rows(run)
-    start = trace_start_s(run, text, rows)
-    spans, samples = view_spans(run, text), card_samples(run_folder(run) / "card.csv")
-    times = {}
-    for view, gpu in view_frames(spans, start, rows).items():
-        if len(gpu) < MIN_FRAMES:
-            fail(f"run {run} has only {len(gpu)} frames in the {view} view, fewer than {MIN_FRAMES}")
-        require_new_gpu_times(run, view, gpu)
-        deciles = quantiles(gpu, n=10, method="inclusive")
-        times[view] = ViewTime(median(gpu), deciles[0], deciles[-1],
-                               clock_over(samples, *spans[view]),
-                               samples_between(samples, *spans[view]))
-    return times
-
-
-def cost_ms(off_ms, quality_ms):
-    """The quality's time less the mean of the Off times."""
-    # Adding zero turns a rounded -0.0 into 0.0.
-    return round(quality_ms - fmean(off_ms), 6) + 0.0
-
-
-def estimate_reasons(offs, quality):
-    """Why the cost of these times is only an estimate; nothing where it is measured."""
-    doubt = clock_doubt([timed.clock for timed in (*offs, quality)])
-    reasons = [doubt] if doubt else []
-    off_ms = [timed.median_ms for timed in offs]
-    apart = round(max(off_ms) - min(off_ms), 6)
-    if apart > OFF_DIFFERENCE_MAX_MS:
-        reasons.append(f"the two Off runs are {apart:.2f} ms apart, more than "
-                       f"{OFF_DIFFERENCE_MAX_MS} ms")
-    return reasons
-
-
-def graphics_words(times):
-    """The graphics clock's lowest, median and highest over all samples of these times."""
-    mhz = [sample.graphics_mhz for timed in times for sample in timed.samples]
-    return f"{min(mhz)}/{median(mhz):.0f}/{max(mhz)}" if mhz else "none"
-
-
-def spread_words(times):
-    """The p10 and p90 of each of these times' frames."""
-    return "p10/p90 " + " and ".join(f"{timed.p10_ms:.2f}/{timed.p90_ms:.2f}" for timed in times)
-
-
-def cost_words(name, offs, quality):
-    off_ms = [timed.median_ms for timed in offs]
-    if any(timed.clock is None for timed in (*offs, quality)):
-        at_one_clock = "not known"
-    else:
-        converted = cost_ms([at_nominal_ms(timed) for timed in offs], at_nominal_ms(quality))
-        at_one_clock = f"{converted:.2f} ms"
-    reasons = estimate_reasons(offs, quality)
-    off_runs = "one Off run, " if len(offs) == 1 else ""
-    return (f"Off {fmean(off_ms):.2f} ms ({off_runs}{spread_words(offs)}), "
-            f"{name} {quality.median_ms:.2f} ms ({spread_words([quality])}), "
-            f"cost {cost_ms(off_ms, quality.median_ms):.2f} ms; graphics MHz lowest/median/highest: "
-            f"Off {graphics_words(offs)}, {name} {graphics_words([quality])}; "
-            f"cost at {NOMINAL_BOOST_MHZ} MHz {at_one_clock}; "
-            + (f"estimate: {'; '.join(reasons)}" if reasons else "measured"))
-
-
-def used_mib(times):
-    used = [sample.used_mib for timed in times for sample in timed.samples]
-    return median(used) if used else None
-
-
-def memory_words(name, offs, quality):
-    off, with_quality = used_mib(offs), used_mib([quality])
-    if off is None or with_quality is None:
-        used = "not known"
-    else:
-        used = (f"Off {off:.0f} MiB, {name} {with_quality:.0f} MiB, "
-                f"difference {with_quality - off:.0f} MiB")
-    return f"graphics memory {used} (whole card, other programs included)"
-
-
-def print_costs(light, times):
-    """A cost line and a memory line for each view and quality of one light's runs."""
-    for view in TIMED_VIEWS:
-        offs = [views[view] for name, views in times.items() if name in OFF_RUNS]
-        for name, views in times.items():
-            if name not in OFF_RUNS:
-                label = f"{timed_size} {light} light {view} {name}"
-                print(f"home-gardens: cost {label}: {cost_words(name, offs, views[view])}")
-                print(f"home-gardens: memory {label}: {memory_words(name, offs, views[view])}")
-
-
-def golden_light_logged(run):
-    """The golden light choice the game logged last ("On" or "Off", None without one), and whether
-    it was drawn: TAA's first pass is logged only under it."""
-    text = log_of(run)
-    chosen = re.findall(r"(?m)Home golden light: (On|Off)$", text)
-    return (chosen[-1] if chosen else None), "City look TAA pass drawn" in text
-
-
-def require_plain_light(run):
-    if golden_light_logged(run) != ("Off", False):
-        fail(f"run {run} was not drawn in plain light")
-
-
-def require_golden_light(run):
-    if golden_light_logged(run) != ("On", True):
-        fail(f"run {run} did not draw the golden light")
-
-
-def check_timed_run(name, run):
-    """A timed run ran to its end, with the gardens it should have."""
-    failed = run_folder(run) / "walker-failed"
-    if failed.exists():
-        fail(failed.read_text().strip())
-    if name in OFF_RUNS:
-        require_no_gardens(run)
-    else:
-        require_fitted_gardens(run, 1)
-        require_the_fit_of(UNTIMED_TWINS[name], run)
-
-
-def check_window(run):
-    """The game's own last word on its window."""
-    windows = re.findall(r"(?m)Display settings: .* window=(\d+x\d+)$", log_of(run))
-    if windows[-1:] != [timed_size]:
-        fail(f"run {run} did not run in a {timed_size} window: the game logged "
-             f"{', '.join(windows) or 'none'}")
-
-
-def check_stills(run):
-    for view in TIMED_VIEWS:
-        width, height = picture(run, view).size
-        if f"{width}x{height}" != timed_size:
-            fail(f"the {view} still of run {run} is {width}x{height}, not {timed_size}")
-
-
-def require_wheel(run, share_min):
-    require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table", share_min)
-
-
-def shrunk_opening(run, size):
-    return picture(run, "opening").resize(size, Image.BOX)
-
-
-def require_the_view_of(untimed, run):
-    """The timed run opened where the untimed run did, and with its plants. The two differ in size
-    and antialiasing, so the question is which the timed picture is nearer: that run's opening, or
-    the one with no new plant in sight."""
-    twin = picture(untimed, "opening")
-    shown = shrunk_opening(run, twin.size)
-    apart = share_of(differing(shown, twin))
-    if apart >= OTHER_CAMERA_SHARE:
-        fail(f"run {run} did not open on the view of run {untimed}: they differ in {apart:.2%}")
-    bare = share_of(differing(shown, picture("bare", "opening")))
-    if apart >= bare:
-        fail(f"the opening of run {run} is nearer the city without new plants ({bare:.2%} apart) "
-             f"than run {untimed}'s ({apart:.2%})")
-
-
-def require_other_plants_nearer(off, run, share_min):
-    """The quality's nearer still shows the camera of Off's, and not Off's plants."""
-    share = changed((run, "nearer"), (off, "nearer"))
-    stills = f"{run}-nearer and {off}-nearer differ in {share:.2%}"
-    if share < share_min:
-        fail(f"{stills}, too little for new plants")
-    if share >= OTHER_CAMERA_SHARE:
-        fail(f"{stills}, too much for one camera: a lost wheel notch or another view")
-
-
-def new_plant_ground():
-    """In white, where the untimed High opening differs from the city without new plants and Off's
-    does not: new plants on ground that Off shows bare."""
-    bare = ("bare", "opening")
-    planted = changed_pixels(("high", "opening"), bare)
-    return ImageChops.subtract(planted, changed_pixels(("off", "opening"), bare))
-
-
-def require_golden_plants(off, run):
-    ground = new_plant_ground()
-    pixels = ground.histogram()[255]
-    if pixels < NEW_PLANT_GROUND_MIN * ground.width * ground.height:
-        fail(f"too few pixels to judge the plants of run {run}: in {pixels} of them the untimed High "
-             "opening has new plants on ground that Off shows bare")
-    moved = differing(shrunk_opening(run, ground.size), shrunk_opening(off, ground.size))
-    share = ImageChops.darker(moved, ground).histogram()[255] / pixels
-    if share < GOLDEN_PLANTS_SHARE_MIN:
-        fail(f"the plants of run {run} are missing: where High's new plants stand, its opening "
-             f"differs from {off}'s in only {share:.2%} of the pixels, less than "
-             f"{GOLDEN_PLANTS_SHARE_MIN:.0%}")
-
-
-def check_runs(runs, require_light):
-    for name, run in runs.items():
-        check_timed_run(name, run)
-        require_light(run)
-        check_window(run)
-        check_stills(run)
-
-
-def times_of(runs):
-    return {name: view_times(run) for name, run in runs.items()}
-
-
-def report_plain_light():
-    check_runs(PLAIN_RUNS, require_plain_light)
-    for name, run in PLAIN_RUNS.items():
-        require_wheel(run, OTHER)
-        require_the_view_of(UNTIMED_TWINS[name], run)
-    require_same((PLAIN_RUNS["Off"], "nearer"), (PLAIN_RUNS["Off again"], "nearer"),
-                 "the two Off runs did not reach the same nearer view")
-    for name, run in PLAIN_RUNS.items():
-        if name not in OFF_RUNS:
-            require_other_plants_nearer(PLAIN_RUNS["Off"], run, OTHER)
-    print_costs("plain", times_of(PLAIN_RUNS))
-
-
-def report_golden_light():
-    check_runs(GOLDEN_RUNS, require_golden_light)
-    for run in GOLDEN_RUNS.values():
-        require_wheel(run, GOLDEN_WHEEL_SHARE_MIN)
-    off = GOLDEN_RUNS["Off"]
-    for view in TIMED_VIEWS:
-        require_other((off, view), (PLAIN_RUNS["Off"], view),
-                      "the golden light is not in the picture", GOLDEN_OTHER)
-    require_other_plants_nearer(off, GOLDEN_RUNS["High"], GOLDEN_OTHER)
-    require_golden_plants(off, GOLDEN_RUNS["High"])
-    print_costs("golden", times_of(GOLDEN_RUNS))
-
-
-def report_gpu():
-    if gpu_share != "alone":
-        print("home-gardens: GPU not measured, the walk does not have it to itself")
-        return
-    report_plain_light()
-    report_golden_light()
+def judge_the_walk():
+    check_logs()
+    check_pictures()
+    check_return()
+    check_first_pictures()
+    check_placement()
+    check_large_pictures()
+    print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
+          "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
+          "and grove (close) of off, low and high, and the opening and nearer of low-large, "
+          "high-large and high-golden.")
 
 
 if __name__ == "__main__":
-    base, gardens, city_layout = map(Path, sys.argv[1:4])
-    gpu_share, timed_size = sys.argv[4:6]
-    try:
-        check_logs()
-        check_pictures()
-        check_return()
-        check_first_pictures()
-        report_cover_times()
-        check_placement()
-        report_gpu()
-    except WalkFailure as failure:
-        # The numbers already printed come before the reason in a shared log.
-        sys.stdout.flush()
-        sys.exit(f"home-gardens: {failure}")
-    print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
-          "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
-          "and grove (close) of off, low and high, and the timed opening and nearer of gpu-low, "
-          "gpu-high and gpu-high-golden.")
+    judge(judge_the_walk)
 PY
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

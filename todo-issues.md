@@ -719,10 +719,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **GPU cost:** reported, not judged (owner, 22/12/2026). The gardens walk prints what Low and High
-  cost over Off at 2560x1440 (gpu_ms and graphics memory, High also under the golden light), when it
-  has the GPU to itself. Split the cost per pass with GPU-02. The Gardens default stays Off until the
-  owner has decided from those numbers.
+- **GPU cost:** reported, not judged (owner, 22/12/2026). `tools/speed/gardens.sh` prints what Low
+  and High cost over Off at 2560x1440 (gpu_ms and graphics memory, High also under the golden
+  light). It runs only when the owner says so. Split the cost per pass with GPU-02. The Gardens
+  default stays Off until the owner has decided from those numbers.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -745,19 +745,24 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `has_text` from `weather.rs`, and `gardens/swap_tests.rs` `logged_by` repeats the one in
   `home/driver.rs`. Fix: one shared test module for each.
 - **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
-  and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
-  over frames if it shows.
+  and on every return from battle. A hitch is a speed figure: no walk traces frames for it, and
+  `tools/speed/gardens.sh` traces no return from battle. Trace one there when the owner asks for
+  speed, and spread the spawn over frames if it shows.
 - **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
   not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
   Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
   `flow_problem` does for the city's water. A minimised window may also count quiet time while
   drawing nothing (untested).
 - **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
-  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the timed runs `OTHER_CAMERA_SHARE` 0.3,
-  `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with the
-  untimed run's and the bare one's) on the first integration walk, then queue it.
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the 2560x1440 runs `OTHER_CAMERA_SHARE`
+  0.3, `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with
+  the 1280x720 run's and the bare one's) on the first integration walk, then queue it. The same
+  holds for `tools/speed/gardens.sh`, on the owner's word.
   Its still pictures wait with the walker's `settle:` step, which times out if anything in them
-  still moves under Reduce Motion.
+  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`: on a shared card a
+  2560x1440 frame may take longer than the 0.5 s between the two captures of `settle:`, which would
+  keep a still from before the camera moved. If a still shows that, give those steps a longer
+  interval.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
@@ -1031,7 +1036,6 @@ meets none of these cases.
   every counted span (no second without one), medians, a cost called measured only with graphics
   clocks within 3 % and one memory step and otherwise an estimate with its reason, conversion to
   2572 MHz, the card's memory, and a failure for a GPU time that stands still. Two sources to take
-  it from: `tools/walk_home_gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to `ViewTime`
+  it from: `tools/speed/gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to `ViewTime`
   knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. `record_card`
-  and `stop_card_log` go into a sourced shell file (the entry "Two walks copy the card figures";
-  now three walks do).
+  and `stop_card_log` go into a sourced shell file (the entry "Two walks copy the card figures").
