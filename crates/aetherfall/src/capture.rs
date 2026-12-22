@@ -450,11 +450,14 @@ fn open_the_studio(
     });
 }
 
+/// The loading cover of the battle or of Home.
+type AnyCover = Or<(With<Cover>, With<HomeCover>)>;
+
 /// What the loading of a scene still waits for, beside the city.
 #[derive(SystemParam)]
 struct Loading<'w, 's> {
     state: Res<'w, State<AppState>>,
-    covers: Query<'w, 's, (), Or<(With<Cover>, With<HomeCover>)>>,
+    covers: Query<'w, 's, (), AnyCover>,
     backlog: Option<Res<'w, PipelineBacklog>>,
 }
 
@@ -659,7 +662,7 @@ fn end_on_exit(mut film: ResMut<Film>, mut exits: ResMut<Messages<AppExit>>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::mpsc::channel;
 
     use bevy::{
@@ -768,7 +771,7 @@ mod tests {
         (app, cover)
     }
 
-    fn png_film(scratch: &Scratch) -> Film {
+    pub(crate) fn png_film(scratch: &Scratch) -> Film {
         prepared(&film_flags(scratch), u64::MAX).unwrap()
     }
 
@@ -865,6 +868,22 @@ mod tests {
             assert!(scratch.0.join("film").join(name).is_file(), "{name}");
         }
         assert!(report(&scratch).contains("result = finished, 2 frames"));
+    }
+
+    #[test]
+    fn a_scene_that_never_finishes_loading_ends_the_run_at_the_limit() {
+        let scratch = Scratch::new("capture-load-limit");
+        let (mut app, _) = studio(&scratch, png_film(&scratch));
+        app.update();
+        assert_eq!(app.should_exit(), None);
+
+        let past_the_limit = LOAD_TIMEOUT + Duration::from_secs(1);
+        app.world_mut().resource_mut::<Film>().since =
+            Instant::now().checked_sub(past_the_limit).unwrap();
+        app.update();
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("did not finish loading in 300 s; no frame is whole"));
     }
 
     #[test]
