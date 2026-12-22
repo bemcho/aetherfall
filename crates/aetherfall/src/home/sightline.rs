@@ -871,6 +871,18 @@ mod tests {
         jumps: Vec<String>,
     }
 
+    impl Faults {
+        fn assert_none(&self, place: &str) {
+            for (name, found) in [("indoor eyes", &self.indoors), ("jumps", &self.jumps)] {
+                println!("{place}, {name}: {}", found.len());
+                for line in found.iter().take(20) {
+                    println!("  {line}");
+                }
+            }
+            assert_eq!((self.indoors.len(), self.jumps.len()), (0, 0), "{place}");
+        }
+    }
+
     impl Tour {
         fn of_the_installed_city(scratch: &Scratch) -> Self {
             let city = installed_city();
@@ -949,6 +961,41 @@ mod tests {
             }
         }
 
+        /// Settles at `at_m` from every side, tilt and distance.
+        fn settle_around(&mut self, at_m: Vec2, faults: &mut Faults) {
+            for yaw in YAWS {
+                for pitch_deg in PITCHES_DEG {
+                    for distance_m in DISTANCES_M {
+                        let view = View {
+                            at_m,
+                            distance_m,
+                            yaw,
+                            pitch_deg,
+                        };
+                        let eye = self.cut_to(view);
+                        self.check_indoors(eye, view, faults);
+                    }
+                }
+            }
+        }
+
+        /// Pans over `at_m` in every direction, seen from every side and tilt.
+        fn pan_across(&mut self, at_m: Vec2, faults: &mut Faults) {
+            for along in WAYS {
+                for yaw in YAWS {
+                    for pitch_deg in PITCHES_DEG {
+                        let start = View {
+                            at_m: at_m - along * RUN_UP_M,
+                            distance_m: 5.0,
+                            yaw,
+                            pitch_deg,
+                        };
+                        self.pan(start, along, faults);
+                    }
+                }
+            }
+        }
+
         /// Pans 15 m at 5 m/s along `along`, checking every frame.
         fn pan(&mut self, start: View, along: Vec2, faults: &mut Faults) {
             let mut last = self.cut_to(start);
@@ -995,6 +1042,27 @@ mod tests {
 
     const YAWS: [f32; 4] = [0.0, FRAC_PI_2, PI, -FRAC_PI_2];
     const PITCHES_DEG: [f32; 2] = [35.0, 60.0];
+    const DISTANCES_M: [f32; 7] = [41.1, 36.0, 33.3, 31.0, 27.0, 10.0, 5.0];
+    const WAYS: [Vec2; 4] = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y];
+    /// How far before its place a listed pan starts.
+    const RUN_UP_M: f32 = 5.0;
+
+    /// Where the first review of the 5 m zoom found a settled eye indoors or far off its view.
+    const LISTED_VIEWS_M: [(&str, Vec2); 4] = [
+        ("northwest arcade", Vec2::new(-277.5, -321.5)),
+        ("Weigh House", Vec2::new(30.5, -222.5)),
+        ("lifted by a far street", Vec2::new(29.5, 30.5)),
+        (
+            "east edge house, through its opening",
+            Vec2::new(410.5, -1.5),
+        ),
+    ];
+    /// Where it found the eye jumping during a pan.
+    const LISTED_PANS_M: [(&str, Vec2); 3] = [
+        ("street under a high street", Vec2::new(-56.5, -219.6)),
+        ("into a roof box from its side", Vec2::new(-153.5, -257.6)),
+        ("up a terrace edge", Vec2::new(-164.5, 218.5)),
+    ];
 
     /// The reviewer's samples on an installed release: settled views from random street cells,
     /// and street pans. No eye may be indoors, and no frame may move it past the step limit.
@@ -1009,20 +1077,7 @@ mod tests {
         let mut faults = Faults::default();
         for _ in 0..300 {
             let at_m = tour.street(&mut random);
-            for yaw in YAWS {
-                for pitch_deg in PITCHES_DEG {
-                    for distance_m in [41.1, 36.0, 33.3, 31.0, 27.0, 10.0, 5.0] {
-                        let view = View {
-                            at_m,
-                            distance_m,
-                            yaw,
-                            pitch_deg,
-                        };
-                        let eye = tour.cut_to(view);
-                        tour.check_indoors(eye, view, &mut faults);
-                    }
-                }
-            }
+            tour.settle_around(at_m, &mut faults);
         }
         for _ in 0..600 {
             let start = View {
@@ -1031,15 +1086,28 @@ mod tests {
                 yaw: random.one_of(YAWS),
                 pitch_deg: random.one_of(PITCHES_DEG),
             };
-            let along = random.one_of([Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]);
+            let along = random.one_of(WAYS);
             tour.pan(start, along, &mut faults);
         }
-        for (name, found) in [("indoor eyes", &faults.indoors), ("jumps", &faults.jumps)] {
-            println!("{}: {}", name, found.len());
-            for line in found.iter().take(20) {
-                println!("  {line}");
-            }
+        faults.assert_none("random streets");
+    }
+
+    /// The places the first review named, on an installed release. Run it like the samples above,
+    /// with the filter `listed_places`.
+    #[test]
+    #[ignore = "reads an installed city release"]
+    fn listed_places_on_the_installed_city() {
+        let scratch = Scratch::new("camera-listed-places");
+        let mut tour = Tour::of_the_installed_city(&scratch);
+        for (name, at_m) in LISTED_VIEWS_M {
+            let mut faults = Faults::default();
+            tour.settle_around(at_m, &mut faults);
+            faults.assert_none(name);
         }
-        assert_eq!((faults.indoors.len(), faults.jumps.len()), (0, 0));
+        for (name, at_m) in LISTED_PANS_M {
+            let mut faults = Faults::default();
+            tour.pan_across(at_m, &mut faults);
+            faults.assert_none(name);
+        }
     }
 }

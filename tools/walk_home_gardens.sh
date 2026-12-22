@@ -81,10 +81,10 @@ fitted='waitlog:Home\sgardens:\sfitted\s:180'
 clear_table='key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
 overview='settle:opening scroll:7 settle:at222 scroll:-7 sleep:1'
 # Ivory and Wisteria flower over the Tally Wall (a pick from 2,400 m, at the pixel that
-# test_walk_home_gardens.py projects, then 41.1 m), Grove Wisteria at the North Row stop, a grove
-# by the west edge lodge and an orchard from the north rotunda, six notches out (about 141 m).
+# test_walk_home_gardens.py projects, then 40 m), Grove Wisteria at the North Row stop, a grove by the west edge lodge and an orchard from the north rotunda,
+# six notches out (about 141 m).
 ivory='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:618:341 sleep:0.3 drag:1:0:0:0.2'
-ivory+=' waitlog:Home\sarrived\stally_wall\s:30 at:640:360 scroll:20 sleep:0.5 scroll:-10 settle:ivory'
+ivory+=' waitlog:Home\sarrived\stally_wall\s:30 at:640:360 scroll:10 settle:ivory'
 wisteria='key:KP_Add:0.2 waitlog:Home\sarrived\snorth_row\s:30 settle:wisteria'
 grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s:30'
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
