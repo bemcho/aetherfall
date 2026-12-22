@@ -176,7 +176,8 @@ def main(arguments):
     tag, size, steps = value("-t"), value("-S"), value("-i").split()
     out = Path(value("-c")) / "target/playtest" / f"walk-{tag}"
     settings = (out / "data/aetherfall/settings.txt").read_text()
-    run = tag.split("-", 2)[-1]
+    # "home-steam-gpu-off" is the run "gpu-off", "city-buildings.Ab12Cd" the run "buildings".
+    run = tag.split("-", 2)[-1].split(".")[0]
     with open(os.environ["FAKE_RECORD"], "a") as record:
         record.write(json.dumps({"run": run, "options": options, "game": game_options,
                                  "settings": settings, "steps": steps}) + "\n")
@@ -195,6 +196,7 @@ class Bench:
         self.root = Path(root)
         self.tree = self.root / "tree"
         self.samplers = self.root / "samplers"
+        (self.root / "out").mkdir()
         self._executable(self.tree / "target/playtest/aetherfall", "#!/bin/sh\nexit 0\n")
         walker = self.root / "factory/integrations/roadside/walk/walk.sh"
         walker.parent.mkdir(parents=True)
@@ -210,7 +212,8 @@ class Bench:
         path.chmod(0o755)
 
     def run(self, script, **broken):
-        """Runs a measurement that has the card to itself; returns it and its launches."""
+        """Runs a measurement that has the card to itself, from the checkout as the queue does;
+        returns it and its launches."""
         record = self.root / "record.jsonl"
         record.unlink(missing_ok=True)
         self.samplers.unlink(missing_ok=True)
@@ -220,8 +223,8 @@ class Bench:
                    PWQ_OUT=str(self.root / "out"), PWQ_GPU_TARGET="90", PWQ_GPU_EXCLUSIVE="1",
                    DF_FACTORY=str(self.root / "factory"), FAKE_RECORD=str(record),
                    FAKE_SAMPLERS=str(self.samplers), **broken)
-        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
-                                timeout=300, check=False)
+        result = subprocess.run(["bash", str(script)], cwd=self.tree, env=env, capture_output=True,
+                                text=True, timeout=300, check=False)
         lines = record.read_text().splitlines() if record.exists() else []
         return result, [json.loads(line) for line in lines]
 

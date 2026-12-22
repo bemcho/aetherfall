@@ -205,11 +205,15 @@ class CostReport:
 
     def checking(self, run, check, *arguments):
         """Runs one check of `run`; a failed one spoils every cost that the run is part of."""
+        self.checking_all((run,), check, *arguments)
+
+    def checking_all(self, runs, check, *arguments):
+        """Runs one check of what all of `runs` rest on, such as their one launch's log."""
         try:
             check(*arguments)
         except (BrokenRun, OSError, ValueError, KeyError) as error:
-            self.broken.add(run)
-            self.failures.append(f"{run}: {error}")
+            self.broken.update(runs)
+            self.failures.append(f"{', '.join(runs)}: {error}")
 
     def time(self, run, folder, stills):
         """Times `run`: `stills` holds the still of each view, by view."""
