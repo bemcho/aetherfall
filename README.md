@@ -59,7 +59,7 @@ installed city.
 
 To install by hand, unpack the archive into that folder and keep the name of its
 single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8/city` and `aetherfall/release-2c4e6706-r8/gardens`.
+`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
 
 The game checks the files at the start. "Rock City unavailable" means that they
 are missing, incomplete or from another version of the game. Their licence is in

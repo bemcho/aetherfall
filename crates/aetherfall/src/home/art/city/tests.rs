@@ -1182,7 +1182,7 @@ const R7_HEIGHTS_PIN: &str = "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd
 
 #[test]
 fn the_installed_release_is_compressed_r8_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r8/city");
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r8b/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,

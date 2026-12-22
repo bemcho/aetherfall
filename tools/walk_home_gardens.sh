@@ -648,7 +648,7 @@ VIEWS = {
 PLACEMENT_VIEWS = ("grove", "orchard")
 # tiers.rs: Ultra draws the close mesh of a plant at least as far as its size, rounded up to a step
 # of the square root of two, projects CLOSE_PX; the switch there fades from SWITCH_MARGIN nearer.
-CLOSE_PX = 350.0
+CLOSE_PX = 80.0
 SWITCH_MARGIN = 0.03
 # The share of the square around a close plant that its close mesh and its detail mesh differ in.
 # Two pictures of one scene differ in less than SAME; how much the two meshes differ is not measured.

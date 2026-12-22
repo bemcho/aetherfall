@@ -37,8 +37,10 @@ const CULL_PX: f32 = 4.0;
 const DETAIL_PX: f32 = 72.0;
 /// Low's nearer cull: twice the study's, for half the distance.
 const LOW_CULL_PX: f32 = 8.0;
-/// Ultra draws the close mesh of a plant projecting more.
-const CLOSE_PX: f32 = 350.0;
+/// Ultra draws the close mesh of a plant projecting more. Just above [`DETAIL_PX`]: the owner wants
+/// the finest plants as far as they can be told apart, so the detail mesh is only a short step on
+/// the way to the distance mesh.
+const CLOSE_PX: f32 = 80.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
 /// High still draws. The owner chooses this size from pictures.
 const ULTRA_CULL_PX: f32 = 8.0;
