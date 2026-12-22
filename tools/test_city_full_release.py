@@ -653,7 +653,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + bytes(17)
 JPEG = b"\xff\xd8\xff\xe0" + bytes(29)
 RC04 = "modules/detail/rc-04-reservoir-towers.glb"
 R6_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
-                  "detail/rc-73-upper-workshop-plume"]
+                 "detail/rc-73-upper-workshop-plume"]
 STEAM_PARTS = ("rc-67-lower-workshop-plume", "rc-73-upper-workshop-plume")
 TIER_EXTENTS = (("detail", 1), ("distance", 2))
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"

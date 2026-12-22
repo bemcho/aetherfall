@@ -131,10 +131,10 @@ pub(super) mod paired {
         table_error,
     };
 
-    /// The floor of release 2c4e6706's R5a, the RC-09 refit: the same main stair as the original
-    /// floor, 279 fewer measured cells, and the original table.
+    /// The floor of release 2c4e6706's R6, the RC-09 refit: the same main stair as the original
+    /// floor, 356 fewer measured cells, and the original table.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
-        street_cells: 225_527,
+        street_cells: 225_450,
         stair_top_cm: 3_495,
         stair_foot_cm: 79,
     };
@@ -155,7 +155,7 @@ pub(super) mod paired {
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
         table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-        heights_pin: "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+        heights_pin: "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e",
         floor: &RC09_FLOOR,
     };
 
