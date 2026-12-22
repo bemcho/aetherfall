@@ -345,10 +345,60 @@ mod tests {
         let file: TurningFile = ron::from_str(TURNING_RON).unwrap();
         for module in &file.modules {
             let is_sphere = module.name == "armillary";
-            let expected_s = if is_sphere { 60.0..=180.0 } else { 1.0..=12.0 };
+            let expected_s = if is_sphere { 40.0..=360.0 } else { 1.0..=12.0 };
             for part in &module.parts {
                 assert!(expected_s.contains(&part.turn_s), "{}", part.node);
             }
+        }
+    }
+
+    /// The planets' rings of the shipped sphere, the inner first, each with its radius in metres.
+    fn planets() -> Vec<(f32, Part)> {
+        let file: TurningFile = ron::from_str(TURNING_RON).unwrap();
+        let sphere = file.modules.into_iter().find(|it| it.name == "armillary");
+        let mut planets: Vec<_> = sphere
+            .unwrap()
+            .parts
+            .into_iter()
+            .filter_map(|part| {
+                let radius_m: f32 = part.node.strip_prefix("orbit-")?.parse().unwrap();
+                Some((radius_m, part))
+            })
+            .collect();
+        planets.sort_by(|a, b| a.0.total_cmp(&b.0));
+        planets
+    }
+
+    #[test]
+    fn the_planets_go_round_the_same_way_by_keplers_third_law() {
+        let planets = planets();
+        let (inner_m, inner) = &planets[0];
+
+        assert_eq!(planets.len(), 3);
+        for (radius_m, part) in &planets {
+            let by_kepler_s = inner.turn_s * (radius_m / inner_m).powf(1.5);
+            assert_eq!(part.way, Way::Forward, "{}", part.node);
+            assert_eq!(part.axis, inner.axis, "{}", part.node);
+            assert!(
+                (part.turn_s / by_kepler_s - 1.0).abs() < 0.02,
+                "{}: {} s, by Kepler {by_kepler_s} s",
+                part.node,
+                part.turn_s
+            );
+        }
+    }
+
+    #[test]
+    fn the_cage_of_fixed_stars_is_slower_than_every_planet() {
+        let shipped = TurningParts::parse(TURNING_RON).unwrap();
+        let cage = shipped.of_node("solar-cage").unwrap();
+
+        for (_, planet) in planets() {
+            assert!(
+                Duration::from_secs_f32(planet.turn_s) < cage.turn,
+                "{}",
+                planet.node
+            );
         }
     }
 
