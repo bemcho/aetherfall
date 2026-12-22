@@ -130,16 +130,13 @@ choose_gardens() {
 }
 
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
-# all), the steps after the city is ready and the window's size. A walker that fails leaves the
-# file walker-failed in the run's folder, for whoever judges the run.
+# all), the steps after the city is ready, the window's size and any further options of the walker.
+# A walker that fails leaves the file walker-failed in the run's folder, for whoever judges the run.
 play() {
     local name=$1 city_dir=$2 stored=$3 steps="$city_ready $4" size=$5
     local tag="home-gardens-$name"
     local out="$base/walk-$tag"
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
-    local -a card_clock=()
-    # -g records the card's clock in gpu.csv, for the timed runs.
-    [[ $name != gpu-* ]] || card_clock=(-g)
 
     rm -rf -- "$out/data"
     rm -f -- "$out/game.log" "$out/frames.csv" "$out/gpu.csv" "$out/walker-failed" "$out/$tag"-*.png
@@ -149,10 +146,11 @@ play() {
         'game.steam = off' > "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
 
+    shift 5
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
         RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" -T 600 \
-        -r 'Home shown after' -f "${card_clock[@]}" -i "$steps" -- "${walk_still_flags[@]}" \
+        -r 'Home shown after' -f "$@" -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
         : > "$out/walker-failed"
 }
@@ -178,7 +176,8 @@ time_views() {
     local centre="$((${size%x*} / 2)):$((${size#*x} / 2))" timed="sleep:${view_seconds[$size]}"
     local steps="$clear_table at:$centre settle:opening sleep:4 $mark $timed $mark"
     steps+=" scroll:2 settle:nearer sleep:3 $mark $timed $mark"
-    play "$name" "$city_dir" "$stored" "$steps" "$size"
+    # -g records the card's clock in gpu.csv.
+    play "$name" "$city_dir" "$stored" "$steps" "$size" -g
 }
 
 gardens_has_the_gpu_alone() {
@@ -586,12 +585,12 @@ def view_spans(run, text):
             for view, at in VIEW_OPENS_AT.items()}
 
 
-def view_frames(run, text, rows):
-    """The GPU times of each view's own frames, from rows of (elapsed_s, gpu_ms or None)."""
-    start = trace_start_s(run, text, rows)
+def view_frames(spans, start_s, rows):
+    """The GPU times of each view's own frames, from rows of (elapsed_s, gpu_ms or None) of a
+    trace that started at start_s."""
     return {view: [gpu for elapsed, gpu in rows
-                   if gpu is not None and first <= start + elapsed <= last]
-            for view, (first, last) in view_spans(run, text).items()}
+                   if gpu is not None and first <= start_s + elapsed <= last]
+            for view, (first, last) in spans.items()}
 
 
 def traced_rows(run):
@@ -616,11 +615,11 @@ def card_clocks(run):
 
 def view_times(run):
     """What each view of a timed run cost."""
-    text = log_of(run)
-    frames = view_frames(run, text, traced_rows(run))
+    text, rows = log_of(run), traced_rows(run)
+    start = trace_start_s(run, text, rows)
     spans, clocks = view_spans(run, text), card_clocks(run)
     times = {}
-    for view, gpu in frames.items():
+    for view, gpu in view_frames(spans, start, rows).items():
         if not gpu:
             fail(f"no GPU time was traced in the {view} view of run {run}")
         first, last = spans[view]

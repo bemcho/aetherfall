@@ -719,7 +719,9 @@ class TheTimedViewsFrames(unittest.TestCase):
             return 1.0 if 11.5 <= at <= 19.75 else 2.0 if 26.5 <= at <= 34.75 else 900.0
 
         rows = [(quarter / 4, shown(quarter / 4)) for quarter in range(16, 161)]
-        frames = the_walks_judge()["view_frames"]("gpu-high", self.log(), rows)
+        judge, log = the_walks_judge(), self.log()
+        frames = judge["view_frames"](judge["view_spans"]("gpu-high", log),
+                                      judge["trace_start_s"]("gpu-high", log, rows), rows)
         self.assertEqual(frames, {"opening": [1.0] * 34, "nearer": [2.0] * 34})
 
 
