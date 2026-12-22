@@ -84,16 +84,16 @@ const STONE_FAMILIES: [(&str, Laying); 7] = [
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// The stone whose colour map is embedded in its model, by the material's name in the release. The
-/// canal's maps repeat the shared families; the pavement, the grain and the rock under the trees
-/// have no regular blocks. The release's other embedded maps are metal, plants, earth, silt, steam
+/// canal's maps repeat the shared families; the grain and the rock under the trees have no regular
+/// blocks. Left out are the compass pavement, whose one map holds painted brass with the paving and
+/// brass stays as it is, and the release's other embedded maps: metal, plants, earth, silt, steam
 /// and one baked model of mixed materials.
-const EMBEDDED_STONE: [(&str, Laying); 10] = [
+const EMBEDDED_STONE: [(&str, Laying); 9] = [
     ("Canal | Sunstone", blocks(6, 12)),
     ("Canal | Tide", blocks(6, 12)),
     ("Canal | Crown", blocks(4, 4)),
     ("Canal | Ochre", blocks(4, 4)),
     ("Canal | Floor", blocks(7, 8)),
-    ("Meridian | Compass pavement", Laying::Unbroken),
     ("Limestone", Laying::Unbroken),
     ("RC17 | stone", Laying::Unbroken),
     ("RC17 | basalt", Laying::Unbroken),
@@ -1105,7 +1105,8 @@ mod tests {
             medium.iter().zip(&strong).all(|(less, more)| less < more),
             "{medium:?} {strong:?}"
         );
-        // The darkest a pixel can get keeps half the stone's own brightness.
+        // The darkest a pixel can get, a damp one of a dark block in a dark patch, keeps 38% of
+        // the stone's own brightness.
         let darkest = STRONG.block_tone + STRONG.wide_tone + STRONG.dirt_tone;
         assert!(darkest < 0.65, "{darkest}");
     }

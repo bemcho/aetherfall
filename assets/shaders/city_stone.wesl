@@ -73,7 +73,7 @@ const WIDE_FAR_SHARE: f32 = 0.4;
 // The soft variation of stone without regular blocks, about a block wide and high.
 const MOTTLE_M: f32 = 2.5;
 const MOTTLE_SLICE_M: f32 = 2.5;
-// The noise value that takes a full strength; about one pixel in eight lies beyond it.
+// The noise value that takes a full strength; about one pixel in twelve (8%) lies beyond it.
 const NOISE_SPAN: f32 = 0.35;
 // How far a block's edge is softened, as a share of the block: inside the drawn joint.
 const JOINT_SOFT: f32 = 0.02;
