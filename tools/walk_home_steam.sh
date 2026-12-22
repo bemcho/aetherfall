@@ -4,7 +4,7 @@
 # Launches at 1280x720, each with its own settings file and walk directory (the walker gives each
 # its own XDG data): live Home with its own save, and one of the Rock City preview. The sky stays
 # on. Clouds stay Off (no line) in every run but `clouds`. Nine launches when the walk has the GPU
-# to itself (PWQ_WALK_SLOTS=1, a focused run), about 7 to 8 minutes; else six, about 5 minutes: the
+# to itself (PWQ_WALK_SLOTS=1, a focused run), about 8 to 9 minutes; else six, about 5 minutes: the
 # three gpu-* runs and the budget are skipped and reported as NOT MEASURED. (Walk b51507f4 took
 # 341 s for seven launches.)
 #
@@ -27,13 +27,21 @@
 #            empty file. A run of its own: in walk b51507f4 only the recording run stood 5 to 10
 #            px off the others, a drag motion lost.
 #  gpu-off, gpu-high, gpu-off-again
-#            the close view, the costly one, held for 20 s with --trace-frames (-f): the median
-#            and p90 gpu_ms of the last 12 s of each. High's cost is its median over the mean of
-#            the two Off medians, held to 0.6 ms. Only when the walk has the GPU to itself. One
-#            walk slot limits this job only: another lane's job or another program may use the GPU
-#            beside these. So the budget is HOLD: inconclusive, and the walk fails, when the two
-#            Off medians differ by more than 0.3 ms or High costs less than -0.3 ms: repeat the
-#            walk alone. A disturbance inside High alone still reads as a higher cost.
+#            two views in turn with --trace-frames (-f), each pictured (present, steep: to see the
+#            framing) and then held for 16 s:
+#              present  146 m, 20 degrees down, as the close pictures: the plumes take little of the
+#                       screen (2.4 million noise taps a frame at High, offline)
+#              steep    146 m, 86 degrees down, the tilt's limit, over the south vats: the plumes
+#                       cover most of the screen (44.8 million, more than any pose the review tried)
+#            Each view is judged on the last 12 s of its own hold, counted back from the trace's end
+#            by the steps' sleeps and drags, with 3 s more for the pictures and the input tools; a
+#            trace too short for both fails. Printed per view: the median and p90 gpu_ms, and High's
+#            cost, its median over the mean of the two Off medians, held to 0.6 ms, as PASS, FAIL or
+#            HOLD. The walk fails unless both views pass. Only when the walk has the GPU to itself.
+#            One walk slot limits this job only: another lane's job or another program may use the
+#            GPU beside these. So a view is HOLD: inconclusive, when its two Off medians differ by
+#            more than 0.3 ms or High costs less than -0.3 ms: repeat the walk alone. A disturbance
+#            inside High alone still reads as a higher cost.
 #
 # The camera (gt_camera, home/art). The Table opens at 970 m and 60 degrees down, looking north,
 # its focus 200 m south of the city root. The focus stands on the ground under it (camera.rs,
@@ -49,6 +57,9 @@
 #    b51507f4's pictures show): 87 px up tilts from 60 to 20 degrees.
 #  - The eye is then 313 m east: 348 m south and 121 m up at 338 m, 239 and 81 m at 222 m, 167
 #    and 55 m at 146 m, at least 95 m from the nearest mouth.
+#  - The steep view tilts on to 86 degrees with a drag of 170 px down (144 px reach the limit), then
+#    drag:2:-46:-201 moves the focus 7 m east and 29 m south, to 320 m east and 60 m south. The eye
+#    is then 152 m up, over the south plumes' tops (145 m).
 #  - The south mouths project to (620,292) and (661,292) at 338 m, (608,245) and (673,246) at
 #    222 m. The steam bends up and to the right, downwind; its tops are over the screen's top at
 #    338 m and on screen at 418 m.
@@ -76,8 +87,8 @@
 # on one drawing path and to 3 across the two (HDR tonemaps the city after its edges are smoothed).
 # Else the walk ends in "HOLD: the two cameras differ" and judges no picture. Then, every number
 # printed on every walk:
-#  - the steam box of High differs from Off by 4 more than the control box, at 222 m also with F6
-#    off, and so does `still` after F3 back;
+#  - the steam box of High differs from Off by 28 (338 m) or 14 (222 m) more than the control box,
+#    at 222 m also with F6 off, and so does `still` after F3 back;
 #  - the sky box of High differs from Off by at most 1.5;
 #  - High changes its steam box between the two pictures of a pair by 1.5 more than Off does; under
 #    Reduce Motion it holds;
@@ -86,11 +97,15 @@
 #    empty; a shift north or south may pass: see the pictures);
 #  - after F3 there and back the cards box is as before: the cards do not show beside the steam;
 #  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
-#    differs there from Off by 15 or more.
+#    differs there from Off by 30 or more.
 # F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
 # Logs: a High run says once that the steam is on with 4 vents and that it hid vent cards; Off
 # says neither; only `clouds` draws clouds; no error, panic, shader failure, weather warning or
-# missing card. The thresholds are first guesses.
+# missing card. A High run hides 46 vent cards, the installed modules' count (23 in each of the two
+# workshop plume modules, as walk b51507f4 logged).
+# The bars of 28, 14 and 30 stand between the rejected steam (walk b51507f4: 20, 8 and 25) and this
+# one (offline, at the least: 34, 20 and 37); the other thresholds are first guesses. Only the clip
+# shows that the outline moves: a box changes between two pictures when its inside alone does.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
@@ -102,6 +117,11 @@ STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-off gpu-high gpu-off-again)
 STEAM_RUN_INDEX=60
 STEAM_PAN='drag:2:-323:175:6.0'
 STEAM_TILT='drag:3:0:-87:1.5'
+# From the present view to the steep one: on to the tilt's limit, then over the south vats.
+STEAM_STEEP_TILT='drag:3:0:170:2.0'
+STEAM_STEEP_PAN='drag:2:-46:-201:3.0'
+# How long a gpu run holds each of its views.
+STEAM_VIEW_HOLD_S=16
 
 fail() {
     printf 'home-steam: %s\n' "$*" >&2
@@ -218,7 +238,11 @@ steam_steps() {
             ;;
         clouds) printf '%s' "$start scroll:2 sleep:2 shot:at222-a" ;;
         clip) printf '%s' "$start sleep:10" ;;
-        gpu-*) printf '%s' "$start scroll:4 sleep:20" ;;
+        gpu-*)
+            printf '%s' "$start scroll:4 sleep:2 shot:present sleep:$STEAM_VIEW_HOLD_S" \
+                " at:640:360 $STEAM_STEEP_TILT at:640:360 $STEAM_STEEP_PAN at:640:360" \
+                " sleep:2 shot:steep sleep:$STEAM_VIEW_HOLD_S"
+            ;;
         *) fail "no run named $1" ;;
     esac
 }
@@ -270,7 +294,8 @@ steam_judge() {
     for run in "$@"; do
         shots+=("$run=$(steam_shots "$run" | paste -sd, -)")
     done
-    python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
+    python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" \
+        "$(steam_steps gpu-high)" "${shots[@]}" <<'PY'
 import csv
 import math
 import re
@@ -281,7 +306,7 @@ from statistics import median
 
 from PIL import Image, ImageChops, ImageStat
 
-tree, frames_check, *run_shots = sys.argv[1:]
+tree, frames_check, gpu_steps, *run_shots = sys.argv[1:]
 SIZE = (1280, 720)
 # The boxes of the two judged views (the header's arithmetic).
 PLUME_REGION = {"whole": (650, 30, 700, 110), "at222": (660, 2, 740, 30)}
@@ -293,17 +318,18 @@ CARDS_REGION = {"at222": (557, 33, 790, 290)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
            "sky-off": "at222", "back": "at222", "original": "at222", "dawn": "at222",
            "night": "at222", "original-again": "at222"}
-# Mean absolute difference over the three channels. First guesses, to be raised or lowered from
-# the walk's printed values and pictures.
+# Mean absolute difference over the three channels. The header says what SHOWS_MEAN_MIN and
+# PATHS_TELL_MIN stand between; the others are first guesses, to be raised or lowered from the walk's
+# printed values and pictures.
 CAMERA_CONTROL_MAX = 0.5
 CAMERA_ACROSS_PATHS_MAX = 3.0
-SHOWS_MEAN_MIN = 4.0
+SHOWS_MEAN_MIN = {"whole": 28.0, "at222": 14.0}
 SKY_MEAN_MAX = 1.5
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6
 MISPLACED_OVER_CONTROL_MAX = 1.5
 PATHS_MEAN_MAX = 6.0
-PATHS_TELL_MIN = 15.0
+PATHS_TELL_MIN = 30.0
 LIGHT_CHANGE_MEAN_MIN = 4.0
 BUDGET_MS = 0.6
 # The two Off runs bracket High. Medians further apart than this, or High this far below them,
@@ -311,6 +337,11 @@ BUDGET_MS = 0.6
 OFF_DIFFERENCE_MAX_MS = 0.3
 COST_MIN_MS = -0.3
 TRACE_TAIL_S = 12.0
+# Between the two holds pass the drags and sleeps of the steps, and also two pictures' worth of tool
+# starts, pointer settles and the quit, which have no known length.
+GAP_MARGIN_S = 3.0
+VIEWS = ("present", "steep")
+GPU_RUNS = ("gpu-off", "gpu-high", "gpu-off-again")
 # Every two pictures the walk compares across a run or an F3: (run, shot, run, shot, control max).
 CAMERA_PAIRS = (
     ("high", "whole-a", "off", "whole-a", CAMERA_CONTROL_MAX),
@@ -330,6 +361,8 @@ LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-agai
 HIGH_RUNS = ("high", "still", "rock", "clouds", "clip", "gpu-high")
 CLOUD_RUNS = ("clouds",)
 STEAM_ON = "Home steam: on quality=High vents=4"
+# The installed modules' card wisps: 23 in each of the two workshop plume modules.
+INSTALLED_VENT_CARDS = 46
 CLOUDS_ON = "Home weather: first frame drawn"
 CARDS_HID = re.compile(r"Home steam: hid ([0-9]+) vent cards")
 error_level = re.compile(r"(^|\s)ERROR\s")
@@ -381,8 +414,9 @@ def check_log(run):
     if run in HIGH_RUNS:
         if on != 1:
             failures.append(f"{run}: expected one '{STEAM_ON}' line, saw {on}")
-        if len(hidden) != 1 or hidden[0] <= 0:
-            failures.append(f"{run}: expected one line hiding vent cards, saw {hidden}")
+        if hidden != [INSTALLED_VENT_CARDS]:
+            failures.append(f"{run}: expected one line hiding the installed modules' {INSTALLED_VENT_CARDS}"
+                            f" vent cards, saw {hidden}")
     elif any("Home steam:" in line for line in lines):
         failures.append(f"{run}: Steam Off logged steam")
 
@@ -413,8 +447,9 @@ def check_steam_shows(pictures):
                                      for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION))
         print(f"home-steam: {shot}: {run} against Off: plume box {shows:.2f}, control box {control:.2f},"
               f" placement box {misplaced:.2f}")
-        if shows - control < SHOWS_MEAN_MIN:
-            failures.append(f"{run}: the steam does not show in {shot}: {shows:.2f} (needs {SHOWS_MEAN_MIN}"
+        needed = SHOWS_MEAN_MIN[VIEW_OF[shot]]
+        if shows - control < needed:
+            failures.append(f"{run}: the steam does not show in {shot}: {shows:.2f} (needs {needed}"
                             f" over the control's {control:.2f})")
         if misplaced - control > MISPLACED_OVER_CONTROL_MAX:
             failures.append(f"{run}: the steam is in the wrong place in {shot}: {misplaced:.2f} east of the"
@@ -472,8 +507,26 @@ def check_light(pictures):
                             f" {change:.2f} < {LIGHT_CHANGE_MEAN_MIN}")
 
 
+def seconds(step):
+    """How long a sleep or a drag takes; the other steps have no known length."""
+    return float(step.rsplit(":", 1)[1]) if step.startswith(("sleep:", "drag:")) else 0.0
+
+
+def window_ends_s():
+    """How long before the trace's end each view's judged window ends, from the gpu runs' steps."""
+    steps = gpu_steps.split()
+    present, steep = (steps.index(f"shot:{view}") + 1 for view in VIEWS)
+    between = sum(map(seconds, steps[present + 1:steep]))
+    return {"present": seconds(steps[steep]) + between + GAP_MARGIN_S, "steep": 0.0}
+
+
+def median_and_p90(times):
+    ordered = sorted(times)
+    return median(ordered), ordered[math.ceil(len(ordered) * 90 / 100) - 1]
+
+
 def steady_gpu_ms(run):
-    """The median and p90 gpu_ms of a trace's last seconds, or None where the trace fails its check."""
+    """Each view's median and p90 gpu_ms over its own last seconds, or None where the trace fails."""
     path = out(run) / "frames.csv"
     report = subprocess.run([sys.executable, "-B", frames_check, str(path)], capture_output=True, text=True)
     print((report.stdout or report.stderr).strip())
@@ -481,10 +534,17 @@ def steady_gpu_ms(run):
         failures.append(f"{run}: the frame trace {path} failed its check")
         return None
     with path.open(encoding="utf-8", newline="") as trace:
-        rows = [(float(row["elapsed_s"]), float(row["gpu_ms"])) for row in csv.DictReader(trace) if row["gpu_ms"]]
+        rows = [(float(row["elapsed_s"]), row["gpu_ms"]) for row in csv.DictReader(trace)]
     end = rows[-1][0]
-    steady = sorted(gpu for elapsed, gpu in rows if elapsed >= end - TRACE_TAIL_S)
-    return median(steady), steady[math.ceil(len(steady) * 90 / 100) - 1]
+    ends = window_ends_s()
+    needed = max(ends.values()) + TRACE_TAIL_S
+    if end - rows[0][0] < needed:
+        failures.append(f"{run}: the frame trace is too short for both views: {end - rows[0][0]:.1f} s,"
+                        f" needs {needed:.1f} s")
+        return None
+    return {view: median_and_p90([float(gpu) for at, gpu in rows
+                                  if gpu and end - before - TRACE_TAIL_S <= at <= end - before])
+            for view, before in ends.items()}
 
 
 def budget_verdict(off, high, off_again):
@@ -504,17 +564,24 @@ def budget_verdict(off, high, off_again):
     return f"PASS: the steam costs {cost:.2f} ms of the {BUDGET_MS} ms budget"
 
 
+def check_view_budget(view, off_run, high_run, again_run):
+    (off, off_p90), (high, high_p90), (again, again_p90) = off_run, high_run, again_run
+    print(f"home-steam: gpu medians, {view} view: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms"
+          f" (p90 {high_p90:.2f}), Off again {again:.2f} ms (p90 {again_p90:.2f}),"
+          f" Off difference {abs(again - off):.2f} ms")
+    verdict = budget_verdict(off, high, again)
+    line = f"Steam budget, {view} view: {verdict}"
+    print(f"home-steam: {line}")
+    if not verdict.startswith("PASS"):
+        failures.append(line)
+
+
 def check_gpu_budget():
-    measured = [steady_gpu_ms(run) for run in ("gpu-off", "gpu-high", "gpu-off-again")]
+    measured = [steady_gpu_ms(run) for run in GPU_RUNS]
     if None in measured:
         return
-    (off, off_p90), (high, high_p90), (again, again_p90) = measured
-    print(f"home-steam: gpu medians: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms (p90 {high_p90:.2f}),"
-          f" Off again {again:.2f} ms (p90 {again_p90:.2f}), Off difference {abs(again - off):.2f} ms")
-    verdict = f"Steam budget {budget_verdict(off, high, again)}"
-    print(f"home-steam: {verdict}")
-    if not verdict.startswith("Steam budget PASS"):
-        failures.append(verdict)
+    for view in VIEWS:
+        check_view_budget(view, *(views[view] for views in measured))
 
 
 try:
@@ -553,9 +620,9 @@ main() {
         steam_launch "$tree" "$walk" "$run"
     done
     steam_judge "$tree" "${runs[@]}"
-    printf '%s\n' 'home-steam: the steam shows with and without HDR and leaves the sky alone, moves, and holds under Reduce Motion.' \
+    printf '%s\n' 'home-steam: the steam shows with and without HDR, leaves the sky alone, changes in its box and holds under Reduce Motion. Only the clip shows that the outline moves.' \
         'home-steam: before and after: whole-a of off and of high. The drift: walk-home-steam-clip/home-steam-clip.mp4.' \
-        'home-steam: open the whole, tops, at222, close, sky-off, back and rock pictures to judge the look and the framing.'
+        'home-steam: open the whole, tops, at222, close, sky-off, back and rock pictures to judge the look; a walk alone on the GPU adds the present and steep pictures of its timed views.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

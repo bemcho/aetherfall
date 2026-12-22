@@ -26,6 +26,8 @@ STEAM = {"high": "high", "off": "off", "still": "high", "rock": "high", "clouds"
          "gpu-off": "off", "gpu-high": "high", "gpu-off-again": "off"}
 # What only a steam that costs too much may say.
 OVER_BUDGET_WORDS = ("FAIL", "OVER", "over the", "the steam costs")
+# The two views every gpu run holds, in order.
+VIEWS = ("present", "steep")
 PAIR_SHOTS = ["whole-a", "whole-b", "tops", "at222-a", "at222-b", "close-a", "close-b"]
 # The walker's own step parser: it reads the shot names and the log waits before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
@@ -48,8 +50,9 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 # Off the vent cards are a bright block below the judged boxes; steam High takes them away and
 # paints a column over the view's steam and colour boxes, short of the sky box west of it and the
 # placement box east of it. Unless Reduce Motion holds them, both are drawn differently in every
-# second picture. A frame trace holds slow frames first and, in its last 12 s, the steady ones with
-# every fifth 0.5 ms slower. FAKE_* variables break one part.
+# second picture. A frame trace follows the steps in wall time, a screenshot taking FAKE_SHOT_S:
+# the sleep after a view's picture holds that view's steady frames, every fifth 0.5 ms slower, and
+# every other frame is a slow one. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -85,7 +88,8 @@ FAKE_WALKER = textwrap.dedent(
         if os.environ.get("FAKE_NO_CARDS"):
             lines.append("WARN aetherfall::home::art::steam: Home steam: no vent card found below the city")
         else:
-            lines.append("INFO aetherfall::home::art::steam: Home steam: hid 46 vent cards")
+            cards = os.environ.get("FAKE_CARDS_HIDDEN", "46")
+            lines.append(f"INFO aetherfall::home::art::steam: Home steam: hid {cards} vent cards")
     if (clouds and not os.environ.get("FAKE_NO_CLOUDS")) or os.environ.get("FAKE_CLOUDS_DRAWN"):
         lines.append("INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s")
     if os.environ.get("FAKE_CANNOT_DRAW"):
@@ -118,7 +122,9 @@ FAKE_WALKER = textwrap.dedent(
         elif not os.environ.get("FAKE_HIGH_ONLY_REMOVES_THE_CARDS") and not (
                 clouds and os.environ.get("FAKE_CLOUDS_LOSE_THE_STEAM")):
             moves = os.environ.get("FAKE_HELD_STEAM_MOVES") if held else not os.environ.get("FAKE_STEAM_STILL")
-            level = int(os.environ.get("FAKE_STEAM_LEVEL", "150")) + (20 if second and moves else 0)
+            view_name = "WHOLE" if shot.startswith("whole") else "AT222"
+            level = int(os.environ.get(f"FAKE_{view_name}_LEVEL", os.environ.get("FAKE_STEAM_LEVEL", "150")))
+            level += 20 if second and moves else 0
             if clouds:
                 level += int(os.environ.get("FAKE_CLOUDS_STEAM_SHIFT", "0"))
             left, top, right, bottom = STEAM["whole" if shot.startswith("whole") else "at222"]
@@ -128,13 +134,36 @@ FAKE_WALKER = textwrap.dedent(
             image.paste((210,) * 3, CARDS)
         image.save(out / f"{tag}-{shot}.png")
     if "-f" in options and run != os.environ.get("FAKE_NO_TRACE"):
-        cost_name = "FAKE_" + run.removeprefix("gpu-").replace("-", "_").upper() + "_GPU_MS"
-        steady = float(os.environ.get(cost_name, "2.4" if high else "2.0"))
-        rows = ["frame_index,elapsed_s,tick,gpu_ms"]
-        for i in range(601):
-            gpu = 9.0 if i < 360 else steady + (0.5 if i % 5 == 0 else 0.0)
-            rows.append(f"{i},{i * 0.05:.4f},{2 + i},{gpu:.2f}")
-        (out / "frames.csv").write_text("\n".join(rows) + "\n")
+        kind = run.removeprefix("gpu-").replace("-", "_").upper()
+
+        def steady(view):
+            both = os.environ.get(f"FAKE_{kind}_GPU_MS", "2.4" if high else "2.0")
+            return float(os.environ.get(f"FAKE_{kind}_{view.upper()}_GPU_MS", both))
+
+        # (seconds, the view held or None): loading first, the quit after the last step.
+        spans, pictured = [(10.0, None)], None
+        for step in steps:
+            name, _, value = step.partition(":")
+            if name == "sleep":
+                spans.append((float(value), pictured))
+            elif name in ("drag", "key"):
+                spans.append((float(value.split(":")[-1]), None))
+            elif name == "shot":
+                spans.append((float(os.environ.get("FAKE_SHOT_S", "0.5")), None))
+                pictured = value
+                continue
+            pictured = None
+        spans.append((0.5, spans[-1][1]))
+        frames, end = [], 0.0
+        for seconds, view in spans:
+            end += seconds
+            while len(frames) * 0.05 < end:
+                i = len(frames)
+                gpu = 9.0 if view is None else steady(view) + (0.5 if i % 5 == 0 else 0.0)
+                frames.append((i * 0.05, f"{i},{i * 0.05:.4f},{2 + i},{gpu:.2f}"))
+        kept = float(os.environ.get("FAKE_TRACE_KEEPS_S", "inf"))
+        rows = [row for elapsed, row in frames if elapsed >= end - kept]
+        (out / "frames.csv").write_text("\n".join(["frame_index,elapsed_s,tick,gpu_ms", *rows]) + "\n")
     '''
 ).lstrip()
 
@@ -263,6 +292,12 @@ def ground_m(pose):
     return street_m(pose["east"], pose["south"]) if INSTALLED_LAYOUT else known_ground_m(pose)
 
 
+def pitch_limit(name):
+    """Home's tilt limit, from the camera's setup."""
+    layout = (REPO / "crates/aetherfall/src/home/layout.rs").read_text()
+    return float(re.search(rf"orbit\.{name} = ([0-9.]+)_f32\.to_radians\(\);", layout)[1])
+
+
 def poses(run):
     """The camera at each picture of a run, from its wheel and drag steps."""
     pose = dict(OPENING)
@@ -278,7 +313,8 @@ def poses(run):
         elif step.startswith("drag:3:"):
             dx, dy = (int(part) for part in step.split(":")[2:4])
             assert dx == 0, "the walk does not turn"
-            pose["pitch"] += math.degrees(TURN_RAD_PER_PIXEL * dy)
+            tilted = pose["pitch"] + math.degrees(TURN_RAD_PER_PIXEL * dy)
+            pose["pitch"] = min(max(tilted, pitch_limit("min_pitch")), pitch_limit("max_pitch"))
         elif kind == "shot":
             taken[value] = dict(pose, up=ground_m(pose))
     return taken
@@ -424,7 +460,7 @@ class Plan(unittest.TestCase):
         expected = {
             "high": [*PAIR_SHOTS, "sky-off"], "off": [*PAIR_SHOTS, "sky-off"],
             "still": [*PAIR_SHOTS, "back"], "rock": ["original", "dawn", "night", "original-again"],
-            "clouds": ["at222-a"], "clip": [], **{run: [] for run in GPU_RUNS},
+            "clouds": ["at222-a"], "clip": [], **{run: list(VIEWS) for run in GPU_RUNS},
         }
         for run, shots in expected.items():
             with self.subTest(run=run):
@@ -511,11 +547,35 @@ class Plan(unittest.TestCase):
                     # The axis bends north (-south), away from the eye: its mouth is the nearest.
                     self.assertGreater(math.hypot(east - vent_east, south - vent_south), widest + swing)
 
-    def test_the_budget_and_the_preview_are_measured_at_their_own_distances(self):
+    def test_the_preview_and_the_clouds_are_seen_from_222_m(self):
         self.assertAlmostEqual(poses("rock")["original"]["distance"], 221.9, places=1)
         self.assertAlmostEqual(poses("clouds")["at222-a"]["distance"], 221.9, places=1)
-        wheel = [int(step.partition(":")[2]) for step in steps_of("gpu-high") if step.startswith("scroll:")]
-        self.assertAlmostEqual(OPENING["distance"] * NOTCH ** sum(wheel), 145.6, places=1)
+
+    def test_every_gpu_run_looks_at_the_vats_as_before_and_then_steeply_down_on_the_plumes(self):
+        for run in GPU_RUNS:
+            taken = poses(run)
+            for view, pitch, east, south in (("present", 20.0, 313.0, 30.0), ("steep", 86.0, 320.0, 60.0)):
+                with self.subTest(run=run, view=view):
+                    self.assertAlmostEqual(taken[view]["distance"], 145.6, places=1)
+                    self.assertAlmostEqual(taken[view]["pitch"], pitch, delta=0.5)
+                    self.assertAlmostEqual(taken[view]["east"], east, delta=1.0)
+                    self.assertAlmostEqual(taken[view]["south"], south, delta=1.0)
+
+    def test_the_steep_tilt_drags_well_past_the_limit_so_that_a_lost_motion_cannot_matter(self):
+        tilts = [step for step in steps_of("gpu-high") if step.startswith("drag:3:")]
+        turned = sum(math.degrees(TURN_RAD_PER_PIXEL * int(step.split(":")[3])) for step in tilts)
+        self.assertGreater(OPENING["pitch"] + turned, pitch_limit("max_pitch") + 5.0)
+
+    def test_each_gpu_view_is_pictured_before_a_hold_long_enough_to_judge(self):
+        tail, margin = (float(re.search(rf"^{name} = ([0-9.]+)$", WALK.read_text(), re.MULTILINE)[1])
+                        for name in ("TRACE_TAIL_S", "GAP_MARGIN_S"))
+        steps = steps_of("gpu-high")
+        for view in VIEWS:
+            with self.subTest(view=view):
+                kind, _, seconds = steps[steps.index(f"shot:{view}") + 1].partition(":")
+                self.assertEqual(kind, "sleep")
+                self.assertGreaterEqual(float(seconds), max(14.0, tail + margin))
+        self.assertEqual(steps[-2], "shot:steep")
 
     @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city layout")
     def test_the_installed_streets_are_where_the_boxes_were_worked_out(self):
@@ -700,28 +760,81 @@ class Launches(unittest.TestCase):
     def assert_passes_the_budget(self, cost, **fake):
         result, _ = self.walk(**fake)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Steam budget PASS: the steam costs {cost} ms of the 0.6 ms budget", result.stdout)
+        for view in VIEWS:
+            self.assertIn(f"Steam budget, {view} view: PASS: the steam costs {cost} ms of the 0.6 ms budget",
+                          result.stdout)
 
     def assert_inconclusive(self, reason, **fake):
         result, _ = self.walk(**fake)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"Steam budget HOLD: inconclusive, {reason}", result.stderr)
+        for view in VIEWS:
+            self.assertIn(f"Steam budget, {view} view: HOLD: inconclusive, {reason}", result.stderr)
         self.assertIn("the machine was disturbed, repeat this walk alone", result.stderr)
         for words in OVER_BUDGET_WORDS:
             self.assertNotIn(words, result.stdout + result.stderr)
 
-    def test_the_budget_is_judged_on_the_steady_frames_and_prints_what_it_measured(self):
-        self.assertIn("gpu medians: Off 2.00 ms (p90 2.50), High 2.40 ms (p90 2.90), Off again 2.00 ms (p90 2.50),"
-                      " Off difference 0.00 ms", self.result.stdout)
-        self.assertIn("Steam budget PASS: the steam costs 0.40 ms of the 0.6 ms budget", self.result.stdout)
+    def assert_judges_each_view_on_its_own(self, view, verdict, **fake):
+        """`view` alone gets `verdict` and fails the walk; the other view still passes."""
+        other = VIEWS[1 - VIEWS.index(view)]
+        result, _ = self.walk(**fake)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Steam budget, {view} view: {verdict}", result.stderr)
+        self.assertIn(f"Steam budget, {other} view: PASS: the steam costs 0.40 ms", result.stdout)
+        self.assertNotIn(f"{other} view", result.stderr)
+
+    def test_the_budget_is_judged_on_each_views_steady_frames_and_prints_what_it_measured(self):
+        for view in VIEWS:
+            with self.subTest(view=view):
+                self.assertIn(f"gpu medians, {view} view: Off 2.00 ms (p90 2.50), High 2.40 ms (p90 2.90),"
+                              " Off again 2.00 ms (p90 2.50), Off difference 0.00 ms", self.result.stdout)
+                self.assertIn(f"Steam budget, {view} view: PASS: the steam costs 0.40 ms of the 0.6 ms budget",
+                              self.result.stdout)
 
     def test_the_cost_is_taken_over_the_mean_of_the_two_off_runs(self):
         """Against the first Off alone High would cost 0.65 ms and fail."""
         self.assert_passes_the_budget("0.55", FAKE_OFF_AGAIN_GPU_MS="2.2", FAKE_HIGH_GPU_MS="2.65")
 
     def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
-        self.assert_fails("Steam budget FAIL: the steam costs 1.00 ms, over the 0.6 ms budget",
-                          FAKE_HIGH_GPU_MS="3.0")
+        result, _ = self.walk(FAKE_HIGH_GPU_MS="3.0")
+        self.assertNotEqual(result.returncode, 0)
+        for view in VIEWS:
+            self.assertIn(f"Steam budget, {view} view: FAIL: the steam costs 1.00 ms, over the 0.6 ms budget",
+                          result.stderr)
+
+    def test_a_steep_view_alone_over_budget_fails_the_walk(self):
+        self.assert_judges_each_view_on_its_own(
+            "steep", "FAIL: the steam costs 1.00 ms, over the 0.6 ms budget", FAKE_HIGH_STEEP_GPU_MS="3.0")
+
+    def test_a_present_view_alone_over_budget_fails_the_walk(self):
+        self.assert_judges_each_view_on_its_own(
+            "present", "FAIL: the steam costs 1.00 ms, over the 0.6 ms budget", FAKE_HIGH_PRESENT_GPU_MS="3.0")
+
+    def test_a_steep_view_alone_disturbed_is_a_hold(self):
+        self.assert_judges_each_view_on_its_own(
+            "steep", "HOLD: inconclusive, the two Off medians differ by 0.60 ms",
+            FAKE_OFF_STEEP_GPU_MS="2.6", FAKE_HIGH_STEEP_GPU_MS="3.0")
+
+    def test_a_present_view_alone_disturbed_is_a_hold(self):
+        self.assert_judges_each_view_on_its_own(
+            "present", "HOLD: inconclusive, the two Off medians differ by 0.60 ms",
+            FAKE_OFF_AGAIN_PRESENT_GPU_MS="2.6", FAKE_HIGH_PRESENT_GPU_MS="3.0")
+
+    def test_the_windows_stay_in_their_holds_when_the_screenshots_are_slow_or_instant(self):
+        """A window that strays into a drag or a picture reads the slow frames in its p90."""
+        for seconds in ("0", "2"):
+            with self.subTest(shot_s=seconds):
+                result, _ = self.walk(FAKE_SHOT_S=seconds)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for view in VIEWS:
+                    self.assertIn(f"gpu medians, {view} view: Off 2.00 ms (p90 2.50), High 2.40 ms (p90 2.90),",
+                                  result.stdout)
+
+    def test_a_trace_too_short_for_both_views_fails_the_walk_with_no_budget_verdict(self):
+        result, _ = self.walk(FAKE_TRACE_KEEPS_S="30")
+        self.assertNotEqual(result.returncode, 0)
+        for run in GPU_RUNS:
+            self.assertIn(f"{run}: the frame trace is too short for both views", result.stderr)
+        self.assertNotIn("Steam budget", result.stdout + result.stderr)
 
     def test_the_limits_themselves_are_still_judged(self):
         self.assert_passes_the_budget("0.60", FAKE_HIGH_GPU_MS="2.6")
@@ -808,6 +921,27 @@ class Launches(unittest.TestCase):
     def test_steam_too_faint_to_see_fails_the_walk(self):
         self.assert_fails("high: the steam does not show in whole-a", FAKE_STEAM_LEVEL="63")
 
+    def assert_judged(self, passes, failing=(), **fake):
+        result, _ = self.walk(**fake)
+        self.assertEqual(result.returncode == 0, passes, result.stderr)
+        for message in ("does not show in whole-a", "does not show in at222-a", "colour box does not tell"):
+            self.assertEqual(message in result.stderr, message in failing, result.stderr)
+
+    def test_steam_as_thin_as_the_rejected_one_fails_the_walk(self):
+        """Walk b51507f4's steam over Off: 20 at 338 m, 8 at 222 m, 25 in the colour box."""
+        self.assert_judged(False, ("does not show in whole-a", "does not show in at222-a", "colour box does not tell"),
+                           FAKE_WHOLE_LEVEL="80", FAKE_AT222_LEVEL="68")
+
+    def test_each_thickness_bar_is_judged_on_its_own(self):
+        """The fake's city is 60: the bars are 28 at 338 m, 14 at 222 m and 30 in the colour box."""
+        self.assert_judged(False, ("does not show in whole-a",), FAKE_WHOLE_LEVEL="86")
+        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"), FAKE_AT222_LEVEL="72")
+        self.assert_judged(False, ("colour box does not tell",), FAKE_AT222_LEVEL="88")
+        self.assert_judged(True, FAKE_WHOLE_LEVEL="90", FAKE_AT222_LEVEL="92")
+
+    def test_the_closing_lines_say_that_only_the_clip_shows_the_outline_move(self):
+        self.assertIn("Only the clip shows that the outline moves", self.result.stdout)
+
     def test_steam_that_changes_the_sky_fails_the_walk(self):
         self.assert_fails("high: the sky is not as with Steam Off in whole-a", FAKE_SKY_TINT="1")
 
@@ -833,7 +967,14 @@ class Launches(unittest.TestCase):
         self.assert_fails("rock: F4 did not change the light from original to dawn", FAKE_F4_DEAD="1")
 
     def test_cards_that_were_not_hidden_fail_the_walk(self):
-        self.assert_fails("high: expected one line hiding vent cards", FAKE_NO_CARDS="1")
+        self.assert_fails("high: expected one line hiding the installed modules' 46 vent cards, saw []",
+                          FAKE_NO_CARDS="1")
+
+    def test_any_other_count_of_hidden_cards_than_the_installed_modules_hold_fails_the_walk(self):
+        for cards in ("45", "47", "0"):
+            with self.subTest(cards=cards):
+                self.assert_fails(f"high: expected one line hiding the installed modules' 46 vent cards, saw [{cards}]",
+                                  FAKE_CARDS_HIDDEN=cards)
 
     def test_steam_off_that_logs_steam_fails_the_walk(self):
         self.assert_fails("off: Steam Off logged steam", FAKE_OFF_LOGS_STEAM="1")
