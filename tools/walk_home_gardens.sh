@@ -16,6 +16,9 @@ export LC_ALL=C
 # return is the one taken before leaving. A stored Off goes to battle and back as well: its
 # gardens stay untouched, and it comes back to the same picture. Workshop steam is Off in every
 # run, so no plume moves in a compared picture.
+# Ultra is the default, so every run stores its Gardens value, Off too, except "new-player". That
+# run's settings name no choice: its log has to show Ultra, and its pictures, the first one on, the
+# new plants where the layout puts them.
 # Five runs have a 2560x1440 window and look at the opening view (970 m) and the view two wheel
 # notches nearer (636 m), windows and names hidden: Off, Low and High in Home's plain light, then
 # Off and High under the golden light with TAA.
@@ -203,7 +206,8 @@ walker_failure() {
 walker_options=()
 
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
-# all), the stored Home light (on or off), the steps after the city is ready and the window's size.
+# all, a new player's, which is the default), the stored Home light (on or off), the steps after
+# the city is ready and the window's size.
 # A walker that fails leaves the file walker-failed in the run's folder, saying where it stopped, for
 # whoever judges the run.
 play() {
@@ -273,18 +277,19 @@ sys.exit("close" not in json.load(open(sys.argv[1]))["tiers"])' "$gardens/garden
 run_ultra_pictures() {
     local steps
     steps="$(choose_gardens 3) $clear_table $round_trip $tour $orchard $exchange"
-    visit ultra "$city" '' "$steps"
-    visit ultra-copies "$releases/copies/city" '' "$steps"
+    visit ultra "$city" off "$steps"
+    visit ultra-copies "$releases/copies/city" off "$steps"
     visit_large ultra-large ultra
 }
 
 run_pictures() {
     local near_view=''
     ! has_close_meshes || near_view=" $exchange"
-    visit off "$city" '' "$clear_table $tour $orchard"
+    visit off "$city" off "$clear_table $tour $orchard"
     visit off-line "$city" off "$clear_table $overview $round_trip"
-    visit low "$city" '' "$(choose_gardens 1) $clear_table $tour $orchard"
-    visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard$near_view"
+    visit low "$city" off "$(choose_gardens 1) $clear_table $tour $orchard"
+    visit high "$city" off "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard$near_view"
+    visit new-player "$city" '' "$clear_table $tour $orchard"
     visit high-return "$city" high "$clear_table $round_trip"
     # A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
     visit bare "$releases/bare/city" high "$clear_table $tour $orchard$near_view"
@@ -295,14 +300,14 @@ run_pictures() {
     local moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
     (
         walk_omit_flag --reduce-motion
-        visit off-motion "$city" '' "$moving"
+        visit off-motion "$city" off "$moving"
         visit high-motion "$city" high "$moving"
     )
 
-    visit_large off-large ''
+    visit_large off-large off
     visit_large low-large low
     visit_large high-large high
-    visit_large_golden off-golden ''
+    visit_large_golden off-golden off
     visit_large_golden high-golden high
 
     if [ -n "$near_view" ]; then
@@ -614,6 +619,8 @@ import home_city_projection as projection
 # The share by which High must move more than Off between two pictures of the same camera.
 SWAY = 0.002
 CLOSE = ("ivory", "wisteria", "grove", "orchard")
+# The run whose settings name no Gardens choice.
+NEW_PLAYER = "new-player"
 
 # The views whose plants are looked for where the layout puts them: the focus (east, south), the
 # yaw and pitch in degrees and the metres from the focus, as home/input.rs flies there.
@@ -794,8 +801,8 @@ def windows_of(camera, roofs, plants):
     return windows
 
 
-def check_placement():
-    """High differs from bare where the release's layout puts the plants."""
+def check_placement(run):
+    """The run differs from bare where the release's layout puts the plants."""
     layout = projection.read_layout(city_layout)
     plants = json.loads((gardens / "garden-layout.json").read_bytes())["plants"]
     roofs = projection.roofs(layout.table)
@@ -803,11 +810,32 @@ def check_placement():
         windows = windows_of(view_camera(layout, view), roofs, plants)
         if not windows:
             fail(f"no plant of the layout can be looked for in {view}")
-        moved = changed_pixels(("high", view), ("bare", view))
+        moved = changed_pixels((run, view), ("bare", view))
         showing = sum(share_of(moved.crop(box)) >= PLANT_SHARE for box in windows)
-        print(f"home-gardens: placement {view}: {showing} of {len(windows)} projected plants show")
+        print(f"home-gardens: placement {view}: {showing} of {len(windows)} projected plants show "
+              f"in run {run}")
         if showing < len(windows) * SHOWING_SHARE:
-            fail(f"the new plants do not stand where the layout puts them in {view}")
+            fail(f"the new plants do not stand where the layout puts them in {view} of run {run}")
+
+
+def require_unstored_gardens(run):
+    settings = (run_folder(run) / "data/aetherfall/settings.txt").read_text()
+    if any(line.startswith("game.gardens") for line in settings.splitlines()):
+        fail(f"the settings of run {run} name a Gardens choice, so it does not show the default")
+
+
+def check_new_player():
+    """A player who never chose sees the Ultra gardens: no stored choice, Ultra in the log, and the
+    new plants in the pictures, from the first one on."""
+    require_unstored_gardens(NEW_PLAYER)
+    require_fitted_gardens(NEW_PLAYER, 1)
+    if "Home gardens: Ultra draws " not in log_of(NEW_PLAYER):
+        fail(f"run {NEW_PLAYER} did not log that Ultra draws its gardens")
+    require_fits_under_the_covers(NEW_PLAYER, first_picture_marks(NEW_PLAYER), 1)
+    for shot in CLOSE:
+        require_other((NEW_PLAYER, shot), ("off", shot), "a new player sees the old plants")
+        require_other((NEW_PLAYER, shot), ("bare", shot), "a new player sees no new plant")
+    check_placement(NEW_PLAYER)
 
 
 def drawn_from_close(camera, plant):
@@ -917,15 +945,16 @@ def judge_the_walk():
     check_pictures()
     check_return()
     check_first_pictures()
-    check_placement()
+    check_placement("high")
+    check_new_player()
     check_large_pictures()
     if close_species():
         check_ultra()
     print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
-          "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
-          "and grove (close) of off, low and high, and the opening and nearer of low-large, "
-          "high-large and high-golden. From a release with close meshes also exchange of high, "
-          "ultra and ultra-copies, and the opening and nearer of ultra-large.")
+          "ivory, wisteria, grove and orchard of off, high and new-player from the same camera, the "
+          "opening, at222 and grove (close) of off, low and high, and the opening and nearer of "
+          "low-large, high-large and high-golden. From a release with close meshes also exchange of "
+          "high, ultra and ultra-copies, and the opening and nearer of ultra-large.")
 
 
 if __name__ == "__main__":

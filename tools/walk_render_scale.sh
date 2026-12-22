@@ -71,14 +71,15 @@ at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-1
 at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-2
 at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-3'
 
-# A fresh output folder with its own settings file, so no run sees another's Render scale.
+# A fresh output folder with its own settings file, so no run sees another's Render scale. Gardens
+# Off: Ultra, the default, plants over the roof that is clicked and the pictures that are compared.
 new_run() {
     local name=$1 size=$2 scale=$3
     out=$(mktemp -d "$base/walk-render-scale-$name.XXXXXX")
     tag=${out##*/walk-}
     mkdir -p -- "$out/data/aetherfall" "$out/scratch"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
-        "game.gfx_scale = $scale" > "$out/data/aetherfall/settings.txt"
+        "game.gfx_scale = $scale" 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
     : > "$out/.capture-start"
     printf 'Retained render scale evidence at %s\n' "$out"
 }

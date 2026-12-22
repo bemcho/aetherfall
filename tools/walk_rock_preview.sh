@@ -92,9 +92,10 @@ steps=$(printf '%s\n' "$steps" | awk -v bursts="$burst_shots" -v gap="$burst_gap
 settings="$out/data/aetherfall/settings.txt"
 rm -f -- "$font_report" "$log" "$settings"
 # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
-# every frame, and this walk judges stillness.
+# every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants over the
+# pictures whose brass is counted and whose change is measured.
 mkdir -p -- "${settings%/*}"
-printf '%s\n' 'game.gfx_aa = smaa' > "$settings"
+printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.

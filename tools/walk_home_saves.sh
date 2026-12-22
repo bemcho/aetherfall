@@ -449,8 +449,10 @@ play() {
     mkdir -p -- "$(dirname -- "$settings")" "$slots"
     cp -- "$staged" "$save"
     # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
-    # one view are alike.
-    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" 'game.gfx_aa = smaa' >"$settings"
+    # one view are alike. Gardens Off: brass is counted over live Home, where Ultra, the default,
+    # plants leaves.
+    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" 'game.gfx_aa = smaa' \
+        'game.gardens = off' >"$settings"
     : >"$started"
 
     place_the_windows

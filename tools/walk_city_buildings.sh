@@ -104,13 +104,13 @@ STOPS
 
 # prepare_launch NAME: a fresh output folder walk-NAME.* with its own copy of the pinned save, and
 # SMAA antialiasing, stored here, so the default does not matter: under TAA no two pictures of
-# one view are alike.
+# one view are alike. Gardens Off: Ultra, the default, plants over what these pictures compare.
 prepare_launch() {
     out=$(mktemp -d "$base/walk-$1.XXXXXX")
     tag=${out##*/walk-}
     mkdir "$out/scratch"
     mkdir -p "$out/data/aetherfall"
-    printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
+    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
     save="$out/scratch/board_day8.ron"
     cp "$fixture" "$save"
     printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||

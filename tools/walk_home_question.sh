@@ -148,10 +148,11 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
 mkdir -p -- "$out"
 cp -- "$staged" "$save"
 # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
-# one view are alike.
+# one view are alike. Gardens Off: Ultra, the default, plants over the Table, where the walk clicks
+# the Tree wall and compares captures.
 for settings_dir in "$out/data/aetherfall" "$reload_out/data/aetherfall"; do
     mkdir -p -- "$settings_dir"
-    printf 'game.gfx_aa = smaa\n' > "$settings_dir/settings.txt"
+    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings_dir/settings.txt"
 done
 write_test_pack
 

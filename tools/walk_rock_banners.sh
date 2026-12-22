@@ -456,8 +456,10 @@ started="$out/capture-start"
 trap 'rm -f -- "$launcher"' 0
 mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/state"
 # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
-# every frame, and this walk judges stillness.
-printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' "$motion_setting" > "$settings"
+# every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants swaying
+# leaves.
+printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
+    'game.gardens = off' "$motion_setting" > "$settings"
 : > "$out/xauthority"
 install -m 700 -- "$script" "$launcher"
 export AF_ROCK_BANNERS_OUT="$out" XAUTHORITY="$out/xauthority"
