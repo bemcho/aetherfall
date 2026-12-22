@@ -759,8 +759,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
   `home/art/stone.rs` caches one `StoneMaterial` per plain source and drops it only on the next
-  change of the stone's look, so the replacement modules' textures stay loaded until then. Fix in
-  `stone.rs`: drop a cached material when its source asset goes.
+  change of the stone's look, so the replacement modules' textures stay loaded until then. City
+  stone is on by default since `ea504935`, so this meets every player who switches Gardens off.
+  Fix in `stone.rs`: drop a cached material when its source asset goes.
 - **`digest_tests` in `city.rs` repeats `streaming_app`** (22/12/2026): move the test into
   `city/tests.rs`.
 - **Owner:** Agent 2.
@@ -817,19 +818,6 @@ meets none of these cases.
 - **The Python copy of the line format is not tied to Rust (N6).** `name_chip_line` in
   `tools/test_city_label_distribution.py` keeps passing if `widgets.rs` changes the format.
   Fix: assert that `widgets.rs` holds `Name chip: {name} at`.
-
-## City stone leaves the far compass plain
-
-- **What and how it shows:** With City stone on (medium or strong) the compass is weathered near
-  and plain far, so its stone changes where the detail model gives way to the distance model.
-  Read from the files, not yet seen in the game. City stone is off by default.
-- **Where:** `EMBEDDED_STONE` in `crates/aetherfall/src/home/art/stone.rs` lists `Limestone`, the
-  material's name in `modules/detail/compass.glb`. `modules/distance/compass.glb` calls it
-  `Limestone.001`. Releases r5a and r6 alike.
-  `every_named_embedded_stone_is_in_the_installed_release` reads the detail tier only.
-- **Found:** 22/12/2026, task `city-stone-r6`, listing the embedded maps of both releases.
-- **Fix:** Add `Limestone.001`, or have 3d_assets give both tiers one name, and let the test
-  look for every listed stone in both tiers. Take it with the stone's default and Settings row.
 
 ## Render scale does not go back to 1x when graphics memory runs out
 
@@ -993,10 +981,29 @@ meets none of these cases.
 - **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
   Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
 
-## `look.rs` still says the look brings SMAA
+## The render scale walk's test does not count the Down steps
 
-- **What and how it shows:** The module note names SMAA as the look's edge smoothing; it is SMAA
-  or TAA now.
-- **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
-- **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
-- **Fix:** "SMAA or TAA (graphics.rs)".
+- **What and how it shows:** `apply_2x` steps down a fixed number of Settings rows to Apply. A new
+  Graphics row moves Apply, the walk then presses Return on another row, and the test still passes.
+- **Where:** `tools/walk_render_scale.sh` (`apply_2x`), `tools/test_walk_render_scale.py`.
+- **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
+- **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
+  compare them with the walk's Down keys.
+
+## Home's cover says "city border" also when it waits for the stone
+
+- **What and how it shows:** The cover's list of missing things says `city border` while the stone's
+  shader loads or its pipelines wait, also in a city without a border. The log then points at the
+  wrong part.
+- **Where:** `border_pending` in `crates/aetherfall/src/home/art/stone.rs`, its label in
+  `crates/aetherfall/src/home/picture.rs`.
+- **Found:** 22/12/2026, review of `city-stone-default-strong`.
+- **Fix:** Name both after the stone, for example `stone_pending` and `city stone`.
+
+## The stone walk's header promises too much about still pictures
+
+- **What and how it shows:** It says that a standing camera gives the same picture twice without the
+  look. The water and the steam still move, so two pictures can differ in a few pixels.
+- **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
+- **Found:** 22/12/2026, review of `city-stone-default-strong`.
+- **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
