@@ -132,7 +132,7 @@ pub(super) fn add_render(app: &mut App) {
     }
 }
 
-fn is_agent_playtest(flags: Option<Res<GameFlags>>) -> bool {
+pub(super) fn is_agent_playtest(flags: Option<Res<GameFlags>>) -> bool {
     flags.is_some_and(|flags| flags.0.agent_playtest)
 }
 
@@ -290,6 +290,13 @@ impl SeaLight {
     }
 }
 
+/// The light on the land far out as a share of a fair noon's, for which it is painted: that of the
+/// sea's own tops.
+fn land_light(daylight: f32, storm: Storm) -> Vec3 {
+    let on_a_top = |light: SeaLight| light.sun + light.sky;
+    on_a_top(SeaLight::at(daylight, storm)) / on_a_top(SeaLight::at(1.0, Storm::default()))
+}
+
 /// What the storm `s` leaves of the sun's light on the clouds: 9.5 percent at last, and greyer.
 fn storm_sun(fair: Vec3, s: f32) -> Vec3 {
     let grey = fair.element_sum() / 3.0 * Vec3::new(0.98, 1.0, 1.06);
@@ -331,7 +338,12 @@ struct SeaFrame {
 impl SeaFrame {
     /// The sky behind the clouds of this frame.
     fn clear_sky(&self) -> ClearSkyUniform {
-        ClearSkyUniform::at(self.to_sun, self.daylight, self.storm)
+        let weather = Weather::at(self.storm);
+        ClearSkyUniform::at(self.to_sun, self.daylight, self.storm).over_land(
+            land_light(self.daylight, self.storm),
+            weather.haze_m,
+            weather.closed,
+        )
     }
 
     fn uniform(&self) -> SeaUniform {
@@ -872,6 +884,23 @@ pub(super) mod tests {
         assert!(moved.iter().all(|share| (0.0..1.0).contains(share)));
         for pair in moved.windows(2) {
             assert!(pair[1] - pair[0] > 0.04, "two frames look at one place");
+        }
+    }
+
+    #[test]
+    fn the_land_far_out_is_painted_for_a_fair_noon_and_darkens_from_there() {
+        let light = |daylight, storm| land_light(daylight, Storm::at(storm));
+        assert_eq!(light(NOON, 0.0), Vec3::ONE);
+        let [dusk, night] = [0.5, 0.0].map(|daylight| light(daylight, 0.0));
+        assert!(dusk.x > dusk.z, "the dusk is warm: {dusk}");
+        assert!(night.x < night.z, "the night is cool: {night}");
+        for daylight in [0.0, 0.5, NOON] {
+            let fair = light(daylight, 0.0).element_sum();
+            let storm = light(daylight, 1.0).element_sum();
+            assert!(
+                storm > 0.0 && storm < fair,
+                "{storm} at daylight {daylight}"
+            );
         }
     }
 

@@ -17,7 +17,7 @@ import super::home_weather::{
     weather, depth_texture, Ray, Marched, NO_SURFACE, pixel_ndc, camera_ray, surface_distance, view_depth,
     tile_jitter, pixel_jitter, steam_along, march_output,
 };
-import super::home_clear_sky::{PlainSky, plain_sky, falling};
+import super::home_clear_sky::{PlainSky, plain_sky, air_share, falling};
 
 // Keep in step with `SeaUniform` in sea.rs.
 struct Sea {
@@ -626,13 +626,6 @@ fn sun_share(p: vec3<f32>, ray: vec3<f32>, toward: vec2<f32>, body: Body, fold: 
 
 // ---- Distance -------------------------------------------------------------------------------------------
 
-// The share of a colour that the air takes on `t` metres. It is thinner higher up: the upper cloud and the towers'
-// tops stay clear longer.
-fn air_share(t: f32, y: f32) -> f32 {
-    let reach = sea.air.x * (1.0 + mix(0.00055, 0.0015, closed()) * max(y, 0.0));
-    return 1.0 - exp(-max(0.0, t - 1100.0) / reach);
-}
-
 // ---- The march ------------------------------------------------------------------------------------------
 
 // Where the ray runs between the lowest and the highest cloud, up to its surface or the end of the world.
@@ -742,7 +735,7 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
                 colour /= total;
                 coloured = true;
             }
-            let air = air_share(t, p.y);
+            let air = air_share(t, p.y, sea.air.x, closed());
             let shown = weight * falling(SEA_FADE_M, SEA_REACH_M, t);
             seen.light += colour * (shown * (1.0 - air));
             seen.haze += shown * air;

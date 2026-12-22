@@ -219,10 +219,15 @@ pub(in super::super) struct ClearSkyUniform {
     veil_rgb: Vec4,
     deep_rgb: Vec4,
     night: Vec4,
+    land_rgb: Vec4,
+    air: Vec4,
 }
 
+/// Metres of air too clear to take anything of a colour.
+const CLEAR_AIR_M: f32 = 1.0e30;
+
 impl ClearSkyUniform {
-    /// The sky of an hour in a storm, with its one light toward `to_sun`.
+    /// The sky of an hour in a storm, with its one light toward `to_sun`, over land as it is painted.
     pub(super) fn at(to_sun: Vec3, daylight: f32, storm: Storm) -> Self {
         let up = sun_or_moon_share(daylight) * smoothstep(SUNK, RISEN, to_sun.y);
         let deep = DEEP
@@ -238,7 +243,24 @@ impl ClearSkyUniform {
             veil_rgb: VEIL.at(daylight).extend(0.0),
             deep_rgb: deep.extend(0.0),
             night: Vec4::new(stars, scar, 0.0, 0.0),
+            ..Self::default()
         }
+        .over_painted_land()
+    }
+
+    /// This sky over land that gets `light` times a fair noon's, seen through air that takes 63
+    /// percent of a colour in `haze_m` metres. `closed` is how closed the upper cloud is.
+    pub(super) fn over_land(self, light: Vec3, haze_m: f32, closed: f32) -> Self {
+        Self {
+            land_rgb: light.extend(0.0),
+            air: Vec4::new(haze_m, closed, 0.0, 0.0),
+            ..self
+        }
+    }
+
+    /// This sky over land that stays as it is painted.
+    pub(super) fn over_painted_land(self) -> Self {
+        self.over_land(Vec3::ONE, CLEAR_AIR_M, 0.0)
     }
 }
 
@@ -331,7 +353,7 @@ fn hang_the_clear_sky(
 
 /// Brings the clear sky before the painted one while the sea is drawn, and hides the painted cloud
 /// planes for as long.
-fn show_the_clear_sky(
+pub(super) fn show_the_clear_sky(
     drawn: Res<SeaDrawn>,
     mut cards: Query<(&mut ClearSkyCard, &mut Transform)>,
     mut planes: Query<&mut Visibility, With<CloudPlane>>,

@@ -158,6 +158,10 @@ struct SkyRoot;
 #[derive(Component)]
 struct CloudPlane;
 
+/// A card of [`ISLANDS`] with its fall.
+#[derive(Component)]
+struct PaintedIsland;
+
 #[derive(Resource)]
 struct SkyDeckAltitude(f32);
 
@@ -228,6 +232,7 @@ pub(in crate::home) struct SkyKey {
     kind: LayerKind,
     /// The shader that takes the place of `table_clouds.wgsl`; only for [`LayerKind::Clear`].
     shader: Option<Handle<Shader>>,
+    in_weather: bool,
 }
 
 #[derive(Clone, Copy, ShaderType, Debug)]
@@ -255,10 +260,13 @@ pub(in crate::home) struct SkyMaterial {
     #[texture(1)]
     #[sampler(2)]
     pub(in crate::home) clouds: Option<Handle<Image>>,
-    /// Read by [`LayerKind::Clear`] alone.
+    /// Read by [`LayerKind::Clear`], and by the islands `in_weather`.
     #[uniform(3)]
     clear_sky: ClearSkyUniform,
     clear_sky_shader: Option<Handle<Shader>>,
+    /// Whether an island or its fall stands in the light and air of Clouds Ultra
+    /// (`weather/outlying.rs`).
+    in_weather: bool,
     kind: LayerKind,
 }
 
@@ -281,6 +289,7 @@ impl SkyMaterial {
             clouds: None,
             clear_sky: ClearSkyUniform::default(),
             clear_sky_shader: None,
+            in_weather: false,
             kind,
         }
     }
@@ -291,6 +300,7 @@ impl From<&SkyMaterial> for SkyKey {
         Self {
             kind: material.kind,
             shader: material.clear_sky_shader.clone(),
+            in_weather: material.in_weather,
         }
     }
 }
@@ -325,14 +335,20 @@ impl Material for SkyMaterial {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let SkyKey { kind, shader } = key.bind_group_data;
+        let SkyKey {
+            kind,
+            shader,
+            in_weather,
+        } = key.bind_group_data;
         if let Some(fragment) = &mut descriptor.fragment {
             if let Some(shader) = shader {
                 fragment.shader = shader;
                 fragment.entry_point = Some("clear_sky".into());
                 return Ok(());
             }
-            let entry = if DEPTH_PREPASS_TEXTURE_SUPPORTED
+            let entry = if in_weather {
+                "fragment_in_weather"
+            } else if DEPTH_PREPASS_TEXTURE_SUPPORTED
                 && kind == LayerKind::Cloud
                 && key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
             {
@@ -555,6 +571,7 @@ fn spawn_sky(
         let island_root = commands
             .spawn((
                 Name::new("Distant island"),
+                PaintedIsland,
                 parallax.pose(Vec3::ZERO, Vec3::ONE),
                 parallax,
                 Visibility::Inherited,

@@ -6,6 +6,10 @@
 // show a seam. The sun or the moon, the stars, the Scar and a breath of the highest cloud stand in it, and
 // below the horizon lies the dark that shows through the gaps of the sea.
 //
+// The islands far out stand in this sky's light and air (`in_weather`): with OUTLYING_LAND this is the shader of the
+// shelves of rock (home/art/weather/outlying.rs). The painted islands' own shader is plain WGSL, which cannot import,
+// so table_clouds.wgsl repeats everything from `PlainSky` to `in_weather`, letter for letter.
+//
 // Colours are linear light before tonemapping.
 
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -36,6 +40,10 @@ struct ClearSky {
     deep_rgb: vec4<f32>,
     // How bright the stars and the Scar are; the rest unused.
     night: vec4<f32>,
+    // The light on the islands far out, as a share of a fair noon's.
+    land_rgb: vec4<f32>,
+    // Metres in which the air takes 63 percent of a colour; how closed the upper cloud is; the rest unused.
+    air: vec4<f32>,
 }
 
 @group(3) @binding(3) var<uniform> clear: ClearSky;
@@ -73,6 +81,22 @@ fn plain_storm(ray: vec3<f32>, sun: vec4<f32>, sky: PlainSky) -> vec3<f32> {
 // The sky without anything in it: what distance turns a cloud into. `sun` as in `ClearSky`.
 fn plain_sky(ray: vec3<f32>, sun: vec4<f32>, sky: PlainSky) -> vec3<f32> {
     return mix(plain_fair(ray, sun, sky), plain_storm(ray, sun, sky), sun.w);
+}
+
+// ---- The air --------------------------------------------------------------------------------------------
+
+// The share of a colour that the air takes on `t` metres, where it takes 63 percent in `reach_m`. It is thinner
+// higher up, `y` metres over the city: the upper cloud and the towers' tops stay clear longer.
+fn air_share(t: f32, y: f32, reach_m: f32, closed: f32) -> f32 {
+    let reach = reach_m * (1.0 + mix(0.00055, 0.0015, closed) * max(y, 0.0));
+    return 1.0 - exp(-max(0.0, t - 1100.0) / reach);
+}
+
+// An island below the city, `from_eye` away and painted in a fair noon's light, as the hour and the weather show it.
+fn in_weather(painted: vec3<f32>, from_eye: vec3<f32>) -> vec3<f32> {
+    let t = length(from_eye);
+    let air = air_share(t, 0.0, clear.air.x, clear.air.y);
+    return mix(painted * clear.land_rgb.rgb, plain_sky(from_eye / t, clear.sun, clear.plain), air);
 }
 
 // ---- Noise ----------------------------------------------------------------------------------------------
@@ -208,9 +232,21 @@ struct Surface {
     @location(0) world_position: vec4<f32>,
 }
 
+@if(!OUTLYING_LAND)
 @fragment
 fn clear_sky(surface: Surface) -> @location(0) vec4<f32> {
     let ray = normalize(surface.world_position.xyz - view.world_position);
     let pixel = max(length(dpdx(ray)), length(dpdy(ray)));
     return vec4<f32>(sky_along(ray, pixel), 1.0);
+}
+
+struct Land {
+    @location(0) world_position: vec4<f32>,
+    @location(5) color: vec4<f32>,
+}
+
+@if(OUTLYING_LAND)
+@fragment
+fn outlying_land(land: Land) -> @location(0) vec4<f32> {
+    return vec4<f32>(in_weather(land.color.rgb, land.world_position.xyz - view.world_position), 1.0);
 }

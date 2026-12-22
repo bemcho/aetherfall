@@ -115,6 +115,8 @@ use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, setting
 
 #[path = "weather/clear_sky.rs"]
 mod clear_sky;
+#[path = "weather/outlying.rs"]
+mod outlying;
 #[path = "weather/sea.rs"]
 mod sea;
 
@@ -530,6 +532,7 @@ pub(super) fn add(app: &mut App) {
     steam::add(app);
     sea::add(app);
     clear_sky::add(app);
+    outlying::add(app);
     app.init_resource::<WeatherClock>()
         .init_resource::<WeatherVisit>()
         .add_systems(OnEnter(AppState::Home), begin_a_visit)
@@ -2435,16 +2438,22 @@ mod tests {
 
     use super::{
         super::{
-            CloudPlane, LayerKind, SkyDepthPrepass, SkyMaterial,
+            CloudPlane, LayerKind, PaintedIsland, SkyDepthPrepass, SkyMaterial,
             steam::shader_mirror::{BANK_WIND, STEAM_CONSTANTS},
         },
         clear_sky::{CLEAR_SKY_SHADER, ClearSkyCard},
+        outlying::{LandMaterial, ShelvesInWeather},
         shader_mirror::*,
         *,
     };
     use crate::{
         graphics::renderer,
-        home::{add_news_settings, art::city::CityRoot, districts::DistrictBlocks, live_home_app},
+        home::{
+            add_news_settings,
+            art::{city::CityRoot, storm::Storm},
+            districts::DistrictBlocks,
+            live_home_app,
+        },
         tests::{Scratch, base_app, key, launch_app_with, tap},
         ui_feedback::fixtures::ui_tap,
         ui_theme::add_ui_theme,
@@ -2994,6 +3003,137 @@ mod tests {
         };
         assert!(place(false) < 0.0);
         assert!(place(true) > 0.0);
+    }
+
+    /// How the islands far out look.
+    #[derive(Debug, PartialEq)]
+    struct Islands {
+        painted_shelves: Visibility,
+        /// The shelves in the weather, and whether they look as they are painted.
+        shelves_in_weather: Option<(Visibility, bool)>,
+        cards: Vec<Visibility>,
+        /// Of each card and each fall, whether it stands in the weather.
+        cards_in_weather: Vec<bool>,
+    }
+
+    impl Islands {
+        fn painted(shelves_in_weather: Option<(Visibility, bool)>) -> Self {
+            Self {
+                painted_shelves: Visibility::Inherited,
+                shelves_in_weather,
+                cards: vec![Visibility::Inherited; 4],
+                cards_in_weather: vec![false; 6],
+            }
+        }
+
+        fn in_weather(visibility: Visibility) -> Self {
+            Self {
+                painted_shelves: Visibility::Hidden,
+                shelves_in_weather: Some((visibility, false)),
+                cards: vec![visibility; 4],
+                cards_in_weather: vec![true; 6],
+            }
+        }
+    }
+
+    fn islands(app: &mut App) -> Islands {
+        let world = app.world_mut();
+        let painted_shelves = world
+            .query_filtered::<(&Name, &Visibility), With<MeshMaterial3d<StandardMaterial>>>()
+            .iter(world)
+            .find(|(name, _)| name.as_str() == "Outlying basalt shelves")
+            .map(|(_, visibility)| *visibility)
+            .expect("the painted shelves");
+        let mut shelves = world
+            .query_filtered::<(&Visibility, &MeshMaterial3d<LandMaterial>), With<ShelvesInWeather>>(
+            );
+        let lands = world.resource::<Assets<LandMaterial>>();
+        let shelves_in_weather = shelves.iter(world).next().map(|(visibility, handle)| {
+            let sky = lands.get(&handle.0).expect("the shelves' material").sky;
+            (*visibility, sky == sky.over_painted_land())
+        });
+        let cards = world
+            .query_filtered::<&Visibility, With<PaintedIsland>>()
+            .iter(world)
+            .copied()
+            .collect();
+        let mut handles = world.query::<&MeshMaterial3d<SkyMaterial>>();
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let cards_in_weather = handles
+            .iter(world)
+            .filter_map(|handle| materials.get(&handle.0))
+            .filter(|card| matches!(card.kind, LayerKind::Island | LayerKind::Waterfall))
+            .map(|card| card.in_weather)
+            .collect();
+        Islands {
+            painted_shelves,
+            shelves_in_weather,
+            cards,
+            cards_in_weather,
+        }
+    }
+
+    #[test]
+    fn the_islands_far_out_stand_in_the_weather_while_the_sea_is_drawn() {
+        let scratch = Scratch::new("islands-in-the-weather");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        let waiting = Islands::painted(Some((Visibility::Inherited, true)));
+        assert_eq!(islands(&mut app), waiting);
+
+        // The weather of the storm: by day the fair light is the painted one.
+        app.insert_resource(Storm::at(1.0));
+        app.update();
+        report_the_sea(&mut app, true);
+        assert_eq!(
+            islands(&mut app),
+            Islands::in_weather(Visibility::Inherited)
+        );
+
+        report_the_sea(&mut app, false);
+        assert_eq!(islands(&mut app), waiting, "the sea is gone");
+    }
+
+    #[test]
+    fn the_islands_far_out_stay_as_painted_at_the_other_settings() {
+        let scratch = Scratch::new("islands-as-painted");
+        clouds_settings(&scratch, Some("ultra"));
+        let flags = ["--rock-city", "--agent-playtest"];
+        let mut app = launch_app_with(&scratch, &flags, |_| {});
+        app.update();
+        app.update();
+        report_the_sea(&mut app, true);
+        for choice in ["off", "low", "high"] {
+            choose_clouds(&mut app, choice);
+            for _ in 0..2 {
+                app.update();
+                assert_eq!(islands(&mut app), Islands::painted(None), "{choice}");
+                tap(&mut app, KeyCode::Numpad6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_key_takes_the_islands_away_and_brings_them_back() {
+        let scratch = Scratch::new("islands-by-hand");
+        clouds_settings(&scratch, Some("ultra"));
+        for (flags, after_one_press) in [
+            (&["--rock-city"][..], Visibility::Inherited),
+            (&["--rock-city", "--agent-playtest"], Visibility::Hidden),
+        ] {
+            let mut app = launch_app_with(&scratch, flags, |_| {});
+            app.insert_resource(Storm::at(1.0));
+            app.update();
+            app.update();
+            report_the_sea(&mut app, true);
+            tap(&mut app, KeyCode::Numpad6);
+            assert_eq!(islands(&mut app), Islands::in_weather(after_one_press));
+            tap(&mut app, KeyCode::Numpad6);
+            assert_eq!(
+                islands(&mut app),
+                Islands::in_weather(Visibility::Inherited)
+            );
+        }
     }
 
     #[test]
@@ -4725,6 +4865,22 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
                 }
             }
         }
+    }
+
+    /// The game sets the name for the shelves alone. Here both of the file's entries stand.
+    #[test]
+    fn the_shelves_shader_validates() {
+        let source = shader_source(CLEAR_SKY_SHADER);
+        let with_shelves = source.replace("@if(OUTLYING_LAND)", "");
+        assert_ne!(with_shelves, source, "the shelves' entry is gone");
+        shader_check::validate(
+            CLEAR_SKY_SHADER,
+            &with_shelves,
+            DepthSamples::Single,
+            SteamTexels::Shared,
+            CloudWorld::Sea,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
     }
 
     #[test]

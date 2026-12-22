@@ -162,6 +162,9 @@ void sky_and_haze(long n, const float* rays, float pixel, float* sky, float* haz
   for (long i = 0; i < n; i++) { vec3<f32> ray(rays[3*i], rays[3*i+1], rays[3*i+2]);
     vec3<f32> behind = sky_along(ray, pixel), far = plain_sky(ray, sea.sun, sea.plain);
     for (int k = 0; k < 3; k++) { sky[3*i+k] = behind[k]; haze[3*i+k] = far[k]; } } }
+void island_at(const float* painted, const float* from_eye, float* shown) {
+  vec3<f32> colour = in_weather({painted[0], painted[1], painted[2]}, {from_eye[0], from_eye[1], from_eye[2]});
+  for (int k = 0; k < 3; k++) shown[k] = colour[k]; }
 }
 """
 # The densities of the older clouds, marched and counted, `past` metres beyond the scene entry.
@@ -327,12 +330,14 @@ class CloudsOnTheCpu:
         return found
 
 
-    def set_sky(self, sun, plain, halo=(0, 0, 0), stars=0.0, deep=(0, 0, 0)):
+    def set_sky(self, sun, plain, halo=(0, 0, 0), stars=0.0, deep=(0, 0, 0), land=(1, 1, 1), haze_m=1e30):
         """The sky and the haze under one `sun` (its direction and the overcast's share) with the nine colours `plain`;
-        in the sky no disc, no Scar and no high cloud."""
+        in the sky no disc, no Scar and no high cloud. Islands get `land` times the light they are painted in, and air
+        that takes 63 percent of a colour in `haze_m`."""
         plain = np.pad(plain, ((0, 0), (0, 1)))
         blank = np.zeros((2, 4))
-        sky = np.concatenate([[sun], plain, [[*halo, 0]], blank, [[*deep, 0]], [[stars, 0, 0, 0]]]).astype(np.float32)
+        sky = np.concatenate([[sun], plain, [[*halo, 0]], blank, [[*deep, 0]], [[stars, 0, 0, 0]],
+                              [[*land, 0]], [[haze_m, 0, 0, 0]]]).astype(np.float32)
         assert sky.nbytes == self.code.sky_size(), "`ClearSky` has other fields"
         self.code.set_sky(floats(np.ascontiguousarray(sky)))
         sea = np.zeros(self.code.sea_size() // 4, np.float32)
@@ -347,6 +352,13 @@ class CloudsOnTheCpu:
         sky, haze = np.empty_like(flat), np.empty_like(flat)
         self.code.sky_and_haze(ctypes.c_long(len(flat)), floats(flat), ctypes.c_float(pixel), floats(sky), floats(haze))
         return sky.reshape(rays.shape), haze.reshape(rays.shape)
+
+
+    def island_at(self, painted, from_eye):
+        """The colour of an island painted `painted` that stands `from_eye` metres from the eye."""
+        shown = np.empty(3, np.float32)
+        self.code.island_at(*(floats(np.asarray(a, np.float32)) for a in (painted, from_eye)), floats(shown))
+        return shown
 
 
 class OlderCloudsOnTheCpu:
@@ -562,6 +574,47 @@ class SkyBehindTest(unittest.TestCase):
         self.assertGreater(brightest, 0.2, "no star in view")
         step = max(np.abs(np.diff(stars, axis=axis)).max() for axis in (0, 1))
         self.assertLess(step, 0.2 * brightest)
+
+
+class OutlyingIslandsTest(unittest.TestCase):
+    """The light and the air of the islands far out, in colours of no hour."""
+    PAINTED = np.array([0.12, 0.15, 0.09])
+    LAND = np.array([0.5, 0.25, 0.1])
+
+    def setUp(self):
+        require_compiler(self)
+        self.clouds = sea_on_the_cpu()
+        self.plain = np.random.default_rng(17).uniform(0.1, 2.0, (9, 3))
+
+    def set_sky(self, **land):
+        self.clouds.set_sky((0.6, 0.6, 0.529, 0.4), self.plain, **land)
+
+    def island_at(self, distance, toward=(0.6, -0.36, -0.714)):
+        return self.clouds.island_at(self.PAINTED, distance * np.array(toward) / np.linalg.norm(toward))
+
+    def test_near_by_an_island_only_takes_the_light(self):
+        self.set_sky(land=self.LAND, haze_m=7600.0)
+        np.testing.assert_allclose(self.island_at(900.0), self.PAINTED * self.LAND, rtol=1e-5)
+
+    def test_as_painted_nothing_changes_at_any_distance(self):
+        self.set_sky()
+        for distance in (500.0, 2500.0, 8000.0):
+            np.testing.assert_allclose(self.island_at(distance), self.PAINTED, rtol=1e-5)
+
+    def test_distance_turns_an_island_into_what_it_turns_a_cloud_into(self):
+        self.set_sky(land=self.LAND, haze_m=7600.0)
+        for toward in ((0.6, -0.36, -0.714), (-0.9, -0.1, 0.42), (0.0, -0.2, 0.98)):
+            ray = np.array([toward], np.float32)
+            ray /= np.linalg.norm(ray)
+            _, haze = self.clouds.sky_and_haze(ray)
+            lit = self.PAINTED * self.LAND
+            before = 0.0
+            for distance in (1500.0, 2500.0, 5000.0, 2.0e5):
+                share = (self.island_at(distance, toward) - lit) / (haze[0] - lit)
+                self.assertLess(np.ptp(share), 1e-3, "another colour than the haze's")
+                self.assertGreater(share.mean(), before)
+                before = share.mean()
+            self.assertGreater(before, 0.999)
 
 
 class MeanCoverTest(unittest.TestCase):
