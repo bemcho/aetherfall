@@ -15,6 +15,7 @@ mod label_fan;
 pub mod mock_ui;
 mod pause;
 mod pick;
+mod present;
 mod readout;
 mod scene;
 pub mod script;
@@ -276,6 +277,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     widgets::add_widgets(app);
     pause::add_pause(app);
     camera::add_camera(app, no_edge_pan);
+    present::add_present(app);
     scene::add_scene(app);
     input::add_input(app);
     sync::add_sync(app);
