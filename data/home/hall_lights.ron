@@ -1,6 +1,6 @@
 // The lights before the south windows of the two engine halls (home/art/hall_lights.rs).
 //
-// Measured on R8 draft 7: they are measured again on the sealed release.
+// Measured on R8 draft 7; it holds for the sealed release-2c4e6706-r8, whose halls are the same files.
 //
 //   halls    the own node of each hall's model; both halls are alike here
 //   windows  where each window's light stands, in metres in the hall's own axes (+X east, +Y up,
