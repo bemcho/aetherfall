@@ -41,6 +41,7 @@ pub mod covenant_scene;
 mod crowd;
 mod districts;
 pub mod ground;
+pub(crate) mod held_eye;
 pub mod layout;
 mod light;
 mod picture;
@@ -342,6 +343,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::gardens::add(app);
     art::look::add(app);
     sightline::add(app);
+    held_eye::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
@@ -392,6 +394,7 @@ fn spawn_home(
         OrbitCamera(layout::table_orbit(&look.table)),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
+        held_eye::HeldEye::default(),
         HomeScene,
     ));
     commands.spawn((

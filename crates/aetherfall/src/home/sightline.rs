@@ -7,25 +7,22 @@
 //! on a task, from the very files the standing parts were loaded from, the first time the camera
 //! comes near enough to need them, and kept in a grid over the ground.
 
-use std::{collections::BTreeMap, fmt, time::Instant};
+use std::{fmt, time::Instant};
 
 use bevy::{
     asset::AssetPath,
+    gltf::gltf,
     math::Affine3A,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 use gt_camera::OrbitCamera;
-use gt_settings::ReduceMotion;
-use serde::Deserialize;
 
 use super::city_ready;
 use crate::AppState;
 
 /// The camera coming this near its focus has the walls read, before it needs them at 40 m.
 const READ_WITHIN_M: f32 = 60.0;
-/// How fast walls just read take over from the roof boxes, per second.
-const TAKE_OVER_RATE: f32 = 3.0;
 /// The side of a cell over the ground, by which triangles are found.
 const CELL_M: f32 = 2.0;
 /// No face of the city stands higher than this over another.
@@ -39,8 +36,6 @@ const MARGIN_M: f32 = 0.5;
 const NEAREST_M: f32 = 1.0;
 /// A face crossed more on the slant than this holds the eye no further back.
 const LEAST_SQUARENESS: f32 = 0.1;
-/// A line is logged when it takes this much longer than the worst before it.
-const WORSE_BY: f32 = 1.25;
 /// Words in the names of materials a view passes through, whatever their family.
 const SEE_THROUGH: [&str; 4] = ["glass", "water", "spray", "steam"];
 /// Plants by the last part of a material's name, as the release names them.
@@ -80,8 +75,6 @@ const PLANTS: &[&str] = &[
 #[derive(Resource, Default)]
 pub(crate) struct Sightline {
     walls: WallsState,
-    in_force: f32,
-    worst_ms: f32,
 }
 
 #[derive(Default)]
@@ -98,36 +91,35 @@ enum WallsState {
 }
 
 impl Sightline {
-    /// How much the walls count: 0 until they are read, then rising to 1.
-    pub(crate) fn in_force(&self) -> f32 {
-        self.in_force
+    pub(crate) fn is_read(&self) -> bool {
+        matches!(self.walls, WallsState::Standing(_))
+    }
+
+    fn standing(&self) -> Option<&Walls> {
+        match &self.walls {
+            WallsState::Standing(walls) => Some(walls),
+            _ => None,
+        }
     }
 
     /// How much of the way from `from` to `eye` the eye may stand at, 1 being the whole way.
-    pub(crate) fn clear_share(&mut self, from: Vec3, eye: Vec3) -> f32 {
-        let WallsState::Standing(walls) = &self.walls else {
-            return 1.0;
-        };
-        let started = Instant::now();
-        let share = walls.clear_share(from, eye);
-        let spent_ms = started.elapsed().as_secs_f32() * 1_000.0;
-        if spent_ms > self.worst_ms * WORSE_BY {
-            self.worst_ms = spent_ms;
-            info!("Home camera sight: worst line so far {spent_ms:.3} ms, eye at {eye}");
-        }
-        share
+    pub(crate) fn clear_share(&self, from: Vec3, eye: Vec3) -> f32 {
+        self.standing()
+            .map_or(1.0, |walls| walls.clear_share(from, eye))
     }
 
     /// The height of the highest face over `at`, none where the sky is open or the walls are not
     /// read.
     pub(crate) fn top_above(&self, at: Vec3) -> Option<f32> {
-        match &self.walls {
-            WallsState::Standing(walls) => walls.top_above(at),
-            _ => None,
-        }
+        self.standing()?.top_above(at)
     }
 
-    /// Walls already in force: boxes from their low to their high corner.
+    /// The height of the highest face at or under `at`, the ground under an eye there.
+    pub(crate) fn ground_under(&self, at: Vec3) -> Option<f32> {
+        self.standing()?.ground_under(at)
+    }
+
+    /// Walls already read: boxes from their low to their high corner.
     #[cfg(test)]
     pub(crate) fn of_boxes(boxes: &[([f32; 3], [f32; 3])]) -> Self {
         let corners = boxes
@@ -136,8 +128,6 @@ impl Sightline {
             .collect();
         Self {
             walls: WallsState::Standing(Walls::new(corners).expect("test boxes make walls")),
-            in_force: 1.0,
-            worst_ms: 0.0,
         }
     }
 }
@@ -273,6 +263,15 @@ impl Walls {
             .max_by(f32::total_cmp)
     }
 
+    fn ground_under(&self, at: Vec3) -> Option<f32> {
+        let down = Vec3::NEG_Y * HIGHEST_M;
+        self.in_cell(cell_of(at))
+            .iter()
+            .filter_map(|&number| crossing(at, down, self.corners[number as usize]))
+            .map(|face| at.y - face.share * HIGHEST_M)
+            .max_by(f32::total_cmp)
+    }
+
     /// In front of the first face crossed, or passing just behind the eye, and `MARGIN_M` from it.
     fn clear_share(&self, from: Vec3, eye: Vec3) -> f32 {
         let reach_m = from.distance(eye);
@@ -370,212 +369,44 @@ fn is_solid_module(path: &AssetPath) -> bool {
         })
 }
 
-/// What a GLB's JSON chunk says of its triangles.
-#[derive(Deserialize)]
-struct Document {
-    #[serde(default)]
-    scene: usize,
-    scenes: Vec<SceneNodes>,
-    nodes: Vec<Node>,
-    meshes: Vec<GlbMesh>,
-    #[serde(default)]
-    materials: Vec<Material>,
-    accessors: Vec<Accessor>,
-    #[serde(rename = "bufferViews")]
-    views: Vec<View>,
-}
-
-#[derive(Deserialize)]
-struct SceneNodes {
-    nodes: Vec<usize>,
-}
-
-#[derive(Deserialize)]
-struct Node {
-    mesh: Option<usize>,
-    #[serde(default)]
-    children: Vec<usize>,
-    matrix: Option<[f32; 16]>,
-    translation: Option<[f32; 3]>,
-    rotation: Option<[f32; 4]>,
-    scale: Option<[f32; 3]>,
-}
-
-impl Node {
-    fn transform(&self) -> Affine3A {
-        self.matrix.map_or_else(
-            || {
-                Affine3A::from_scale_rotation_translation(
-                    self.scale.map_or(Vec3::ONE, Vec3::from),
-                    self.rotation.map_or(Quat::IDENTITY, Quat::from_array),
-                    self.translation.map_or(Vec3::ZERO, Vec3::from),
-                )
-            },
-            |matrix| Affine3A::from_mat4(Mat4::from_cols_array(&matrix)),
-        )
-    }
-}
-
-#[derive(Deserialize)]
-struct GlbMesh {
-    primitives: Vec<Primitive>,
-}
-
-#[derive(Deserialize)]
-struct Primitive {
-    attributes: BTreeMap<String, usize>,
-    indices: Option<usize>,
-    material: Option<usize>,
-    mode: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct Material {
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Accessor {
-    #[serde(rename = "bufferView")]
-    view: usize,
-    #[serde(default, rename = "byteOffset")]
-    offset: usize,
-    #[serde(rename = "componentType")]
-    component: u32,
-    count: usize,
-}
-
-#[derive(Deserialize)]
-struct View {
-    #[serde(default, rename = "byteOffset")]
-    offset: usize,
-    #[serde(rename = "byteStride")]
-    stride: Option<usize>,
-}
-
-const TRIANGLE_LIST: u32 = 4;
-const FLOAT: u32 = 5126;
-const UNSIGNED_BYTE: u32 = 5121;
-const UNSIGNED_SHORT: u32 = 5123;
-const UNSIGNED_INT: u32 = 5125;
-
-/// A GLB's two chunks, read.
-struct Glb<'a> {
-    document: Document,
-    binary: &'a [u8],
-}
-
-impl<'a> Glb<'a> {
-    fn parse(bytes: &'a [u8]) -> Option<Self> {
-        if bytes.get(..4)? != b"glTF" || bytes.get(16..20)? != b"JSON" {
-            return None;
+/// Adds the solid triangles of a part's GLB, standing as `placed`; none where it cannot be read.
+fn add_solid(bytes: &[u8], placed: Affine3A, corners: &mut Vec<[Vec3; 3]>) -> Option<()> {
+    let glb = gltf::Gltf::from_slice(bytes).ok()?;
+    let binary = glb.blob.as_deref()?;
+    let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
+    let mut waiting: Vec<_> = scene.nodes().map(|node| (node, placed)).collect();
+    while let Some((node, parent)) = waiting.pop() {
+        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+        let standing = parent * Affine3A::from_mat4(local);
+        waiting.extend(node.children().map(|child| (child, standing)));
+        for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
+            add_primitive(&primitive, binary, standing, corners)?;
         }
-        let length = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
-        let end = 20_usize.checked_add(length)?;
-        let document = serde_json::from_slice(bytes.get(20..end)?).ok()?;
-        let binary = bytes.get(end.checked_add(8)?..)?;
-        Some(Self { document, binary })
     }
+    Some(())
+}
 
-    /// Adds the solid triangles of the shown scene, standing as `placed`.
-    fn add_solid(&self, placed: Affine3A, corners: &mut Vec<[Vec3; 3]>) -> Option<()> {
-        let scene = self.document.scenes.get(self.document.scene)?;
-        let mut waiting: Vec<(usize, Affine3A)> =
-            scene.nodes.iter().map(|&node| (node, placed)).collect();
-        let mut visits = 0;
-        while let Some((number, parent)) = waiting.pop() {
-            visits += 1;
-            if visits > self.document.nodes.len() {
-                return None;
-            }
-            let node = self.document.nodes.get(number)?;
-            let standing = parent * node.transform();
-            waiting.extend(node.children.iter().map(|&child| (child, standing)));
-            if let Some(mesh) = node.mesh {
-                for primitive in &self.document.meshes.get(mesh)?.primitives {
-                    self.add_primitive(primitive, standing, corners)?;
-                }
-            }
-        }
-        Some(())
+fn add_primitive(
+    primitive: &gltf::Primitive,
+    binary: &[u8],
+    placed: Affine3A,
+    corners: &mut Vec<[Vec3; 3]>,
+) -> Option<()> {
+    let material = primitive.material().name();
+    if primitive.mode() != gltf::mesh::Mode::Triangles || material.is_some_and(is_passed_through) {
+        return Some(());
     }
-
-    fn add_primitive(
-        &self,
-        primitive: &Primitive,
-        placed: Affine3A,
-        corners: &mut Vec<[Vec3; 3]>,
-    ) -> Option<()> {
-        let material = match primitive.material {
-            Some(number) => self.document.materials.get(number)?.name.as_deref(),
-            None => None,
-        };
-        if primitive.mode.unwrap_or(TRIANGLE_LIST) != TRIANGLE_LIST
-            || material.is_some_and(is_passed_through)
-        {
-            return Some(());
-        }
-        let points = self.positions(*primitive.attributes.get("POSITION")?)?;
-        let order = match primitive.indices {
-            Some(number) => self.indices(number)?,
-            None => (0..points.len()).collect(),
-        };
-        for triangle in order.as_chunks::<3>().0 {
-            let [a, b, c] = triangle.map(|index| points.get(index).copied());
-            corners.push([a?, b?, c?].map(|point| placed.transform_point3(point)));
-        }
-        Some(())
+    let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(binary));
+    let points: Vec<Vec3> = reader.read_positions()?.map(Vec3::from).collect();
+    let order: Vec<u32> = match primitive.indices() {
+        Some(_) => reader.read_indices()?.into_u32().collect(),
+        None => (0..u32::try_from(points.len()).ok()?).collect(),
+    };
+    for triangle in order.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|index| points.get(index as usize).copied());
+        corners.push([a?, b?, c?].map(|point| placed.transform_point3(point)));
     }
-
-    /// The `N` bytes of each of an accessor's elements.
-    fn elements<const N: usize>(&self, accessor: &Accessor) -> Option<Vec<[u8; N]>> {
-        let view = self.document.views.get(accessor.view)?;
-        let stride = view.stride.unwrap_or(N);
-        let first = view.offset.checked_add(accessor.offset)?;
-        (0..accessor.count)
-            .map(|index| {
-                let start = first.checked_add(index.checked_mul(stride)?)?;
-                let bytes = self.binary.get(start..start.checked_add(N)?)?;
-                bytes.try_into().ok()
-            })
-            .collect()
-    }
-
-    fn positions(&self, number: usize) -> Option<Vec<Vec3>> {
-        let accessor = self.document.accessors.get(number)?;
-        if accessor.component != FLOAT {
-            return None;
-        }
-        let point = |bytes: [u8; 12]| {
-            let [x, y, z] = [0, 4, 8].map(|at| {
-                f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-            });
-            Vec3::new(x, y, z)
-        };
-        Some(self.elements(accessor)?.into_iter().map(point).collect())
-    }
-
-    fn indices(&self, number: usize) -> Option<Vec<usize>> {
-        let accessor = self.document.accessors.get(number)?;
-        Some(match accessor.component {
-            UNSIGNED_BYTE => self
-                .elements::<1>(accessor)?
-                .into_iter()
-                .map(|bytes| usize::from(bytes[0]))
-                .collect(),
-            UNSIGNED_SHORT => self
-                .elements(accessor)?
-                .into_iter()
-                .map(|bytes| usize::from(u16::from_le_bytes(bytes)))
-                .collect(),
-            UNSIGNED_INT => self
-                .elements(accessor)?
-                .into_iter()
-                .map(|bytes| u32::from_le_bytes(bytes) as usize)
-                .collect(),
-            _ => return None,
-        })
-    }
+    Some(())
 }
 
 /// A standing part of the city: the file it was loaded from and where it stands.
@@ -609,11 +440,9 @@ async fn read_walls(server: AssetServer, parts: Vec<PartFile>) -> Result<Walls, 
     let mut corners = Vec::new();
     for part in parts {
         let bytes = read_file(&server, &part.path).await?;
-        Glb::parse(&bytes)
-            .and_then(|glb| glb.add_solid(part.placed, &mut corners))
-            .ok_or_else(|| SightError::Malformed {
-                file: part.path.to_string(),
-            })?;
+        add_solid(&bytes, part.placed, &mut corners).ok_or_else(|| SightError::Malformed {
+            file: part.path.to_string(),
+        })?;
     }
     Walls::new(corners)
 }
@@ -644,6 +473,8 @@ fn start_reading(
         })
         .collect();
     if parts.is_empty() {
+        warn!("Home camera sight: the roof boxes stay, no standing part of the city is solid");
+        sight.walls = WallsState::Unreadable;
         return;
     }
     let server = server.clone();
@@ -677,22 +508,10 @@ fn finish_reading(mut sight: ResMut<Sightline>) {
     };
 }
 
-fn take_over(mut sight: ResMut<Sightline>, time: Res<Time>, reduced: Option<Res<ReduceMotion>>) {
-    if !matches!(sight.walls, WallsState::Standing(_)) || sight.in_force >= 1.0 {
-        return;
-    }
-    let snap = reduced.is_some_and(|reduced| reduced.on());
-    sight.in_force = if snap {
-        1.0
-    } else {
-        (sight.in_force + TAKE_OVER_RATE * time.delta_secs()).min(1.0)
-    };
-}
-
 pub(super) fn add(app: &mut App) {
     app.init_resource::<Sightline>().add_systems(
         Update,
-        (start_reading.run_if(city_ready), finish_reading, take_over)
+        (start_reading.run_if(city_ready), finish_reading)
             .chain()
             .run_if(in_state(AppState::Home)),
     );
@@ -700,7 +519,29 @@ pub(super) fn add(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        f32::consts::{FRAC_PI_2, PI},
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+
+    use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+    use gt_camera::{Orbit, OrbitView};
+    use serde::Deserialize;
+
     use super::*;
+    use crate::{
+        camera::{
+            CameraBounds,
+            tests::{home_app, placed_eye},
+        },
+        home::{
+            driver::HomeLook,
+            held_eye::{HeldEye, is_indoors, step_limit_m},
+            layout::{TableLayout, parse_city_table},
+        },
+        tests::Scratch,
+    };
 
     /// The share of the line from `from` to `eye` that is clear of these boxes.
     fn clear_of(boxes: &[([f32; 3], [f32; 3])], from: [f32; 3], eye: [f32; 3]) -> f32 {
@@ -844,23 +685,35 @@ mod tests {
     }
 
     #[test]
-    fn walls_just_read_take_over_by_degrees() {
+    fn the_ground_under_a_point_is_the_highest_face_at_or_below_it() {
+        let floor = ([0.0, 0.0, 0.0], [10.0, 1.0, 10.0]);
+        let awning = ([0.0, 8.0, 0.0], [10.0, 9.0, 10.0]);
+        let sight = Sightline::of_boxes(&[floor, awning]);
+        for (height, ground) in [(5.0, Some(1.0)), (12.0, Some(9.0)), (-1.0, None)] {
+            let found = sight.ground_under(Vec3::new(3.0, height, 4.0));
+            assert_eq!(found.map(f32::round), ground, "under {height}");
+        }
+        assert_eq!(Sightline::default().ground_under(Vec3::ZERO), None);
+    }
+
+    #[test]
+    fn a_city_with_no_solid_part_is_given_up_once_instead_of_waited_for() {
         let mut app = App::new();
-        app.insert_resource(Sightline {
-            in_force: 0.0,
-            ..Sightline::of_boxes(&[])
-        })
-        .init_resource::<Time>()
-        .add_systems(Update, take_over);
-        let frame = std::time::Duration::from_millis(100);
-        app.world_mut().resource_mut::<Time>().advance_by(frame);
-        app.update();
-        assert_share(app.world().resource::<Sightline>().in_force(), 0.3);
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_resource::<Sightline>();
+        app.world_mut().spawn(OrbitCamera(Orbit {
+            distance: 5.0,
+            ..default()
+        }));
+        app.world_mut().run_system_once(start_reading).unwrap();
+        let sight = app.world().resource::<Sightline>();
+        assert!(matches!(sight.walls, WallsState::Unreadable));
     }
 
     /// One triangle drawn twice, as masonry and as a tree, 10 m east of its root node.
     fn small_glb() -> Vec<u8> {
         let mut json = r#"{
+            "asset": {"version": "2.0"},
             "scene": 0, "scenes": [{"nodes": [0]}],
             "nodes": [{"translation": [10, 0, 0], "children": [1]}, {"mesh": 0}],
             "meshes": [{"primitives": [
@@ -869,10 +722,15 @@ mod tests {
             ]}],
             "materials": [{"name": "Basalt"}, {"name": "Grove | Olive"}],
             "accessors": [
-                {"bufferView": 0, "componentType": 5126, "count": 3},
-                {"bufferView": 1, "componentType": 5123, "count": 3}
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                 "min": [0, 0, 0], "max": [1, 1, 0]},
+                {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
             ],
-            "bufferViews": [{"byteOffset": 0}, {"byteOffset": 36}]
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 6}
+            ],
+            "buffers": [{"byteLength": 44}]
         }"#
         .as_bytes()
         .to_vec();
@@ -880,14 +738,14 @@ mod tests {
         let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let mut binary: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
         binary.extend([0_u16, 1, 2, 0].into_iter().flat_map(u16::to_le_bytes));
-        let length = |bytes: &[u8]| u32::try_from(bytes.len()).unwrap().to_le_bytes();
+        let length = |bytes: usize| u32::try_from(bytes).unwrap().to_le_bytes();
         let mut glb = b"glTF".to_vec();
         glb.extend(2_u32.to_le_bytes());
-        glb.extend(0_u32.to_le_bytes());
-        glb.extend(length(&json));
+        glb.extend(length(12 + 8 + json.len() + 8 + binary.len()));
+        glb.extend(length(json.len()));
         glb.extend(b"JSON");
         glb.extend(&json);
-        glb.extend(length(&binary));
+        glb.extend(length(binary.len()));
         glb.extend(b"BIN\0");
         glb.extend(&binary);
         glb
@@ -895,13 +753,9 @@ mod tests {
 
     #[test]
     fn a_parts_file_gives_its_masonry_where_the_part_stands() {
-        let bytes = small_glb();
         let mut corners = Vec::new();
         let placed = Affine3A::from_translation(Vec3::new(0.0, 1_600.0, 0.0));
-        Glb::parse(&bytes)
-            .unwrap()
-            .add_solid(placed, &mut corners)
-            .unwrap();
+        add_solid(&small_glb(), placed, &mut corners).unwrap();
         let expected = [
             [10.0, 1_600.0, 0.0],
             [11.0, 1_600.0, 0.0],
@@ -913,10 +767,10 @@ mod tests {
     #[test]
     fn a_file_cut_short_is_refused_rather_than_read_in_part() {
         let bytes = small_glb();
-        let mut corners = Vec::new();
-        let cut = Glb::parse(&bytes[..bytes.len() - 8]).unwrap();
-        assert!(cut.add_solid(Affine3A::IDENTITY, &mut corners).is_none());
-        assert!(Glb::parse(b"glTF").is_none());
+        for cut in [&bytes[..bytes.len() - 8], b"glTF".as_slice()] {
+            let mut corners = Vec::new();
+            assert!(add_solid(cut, Affine3A::IDENTITY, &mut corners).is_none());
+        }
     }
 
     #[derive(Deserialize)]
@@ -935,15 +789,9 @@ mod tests {
         file: String,
     }
 
-    /// The time the walls of an installed release take to read and the worst line takes to try.
-    /// Run it optimised: `AETHERFALL_CITY_DIR=.. cargo test --release -p aetherfall
-    /// sight_times -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "reads an installed city release"]
-    fn sight_times_on_the_installed_city() {
-        let city = std::env::var("AETHERFALL_CITY_DIR").expect("AETHERFALL_CITY_DIR");
-        let placement = std::path::Path::new(&city).join("threshold");
-        let started = Instant::now();
+    /// The walls of the release installed at `city`, read as the game reads them.
+    fn read_installed(city: &Path) -> Walls {
+        let placement = city.join("threshold");
         let listed = std::fs::read(placement.join("placement.json")).unwrap();
         let listed: Placement = serde_json::from_slice(&listed).unwrap();
         let mut corners = Vec::new();
@@ -954,12 +802,25 @@ mod tests {
             }
             let bytes = std::fs::read(placement.join(&part.detail.file)).unwrap();
             let placed = Affine3A::from_translation(Vec3::from(part.translation));
-            Glb::parse(&bytes)
-                .unwrap()
-                .add_solid(placed, &mut corners)
-                .unwrap();
+            add_solid(&bytes, placed, &mut corners).unwrap();
         }
-        let walls = Walls::new(corners).unwrap();
+        Walls::new(corners).unwrap()
+    }
+
+    fn installed_city() -> PathBuf {
+        std::env::var_os("AETHERFALL_CITY_DIR")
+            .expect("AETHERFALL_CITY_DIR")
+            .into()
+    }
+
+    /// The time the walls of an installed release take to read and the worst line takes to try.
+    /// Run it optimised: `AETHERFALL_CITY_DIR=.. cargo test --release -p aetherfall
+    /// sight_times -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads an installed city release"]
+    fn sight_times_on_the_installed_city() {
+        let started = Instant::now();
+        let walls = read_installed(&installed_city());
         println!(
             "{} triangles, {} cell entries, {:.2} s",
             walls.corners.len(),
@@ -985,5 +846,200 @@ mod tests {
             }
         }
         println!("worst line {worst_ms:.3} ms");
+    }
+
+    const FRAME_S: f32 = 1.0 / 60.0;
+
+    /// The live camera systems over an installed city, at 60 frames a second.
+    struct Tour {
+        app: App,
+    }
+
+    /// Where a view of the tour looks, and how it orbits it.
+    #[derive(Clone, Copy)]
+    struct View {
+        at_m: Vec2,
+        distance_m: f32,
+        yaw: f32,
+        pitch_deg: f32,
+    }
+
+    /// What went wrong on the tour.
+    #[derive(Default)]
+    struct Faults {
+        indoors: Vec<String>,
+        jumps: Vec<String>,
+    }
+
+    impl Tour {
+        fn of_the_installed_city(scratch: &Scratch) -> Self {
+            let city = installed_city();
+            let layout =
+                std::env::var_os("AETHERFALL_CITY_LAYOUT_DIR").map_or(city.clone(), PathBuf::from);
+            let text = std::fs::read_to_string(layout.join("table_city.ron")).unwrap();
+            let heights = std::fs::read(layout.join("heights.bin")).unwrap();
+            let table = parse_city_table(&text, &heights).unwrap();
+            let mut app = home_app(scratch);
+            app.insert_resource(CameraBounds::table(&table))
+                .insert_resource(Sightline {
+                    walls: WallsState::Standing(read_installed(&city)),
+                })
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                    FRAME_S,
+                )));
+            app.world_mut().resource_mut::<HomeLook>().table = table;
+            Self { app }
+        }
+
+        fn table(&self) -> &TableLayout {
+            &self.app.world().resource::<HomeLook>().table
+        }
+
+        /// The middle of a street cell picked at random within the focus bounds.
+        fn street(&self, random: &mut Random) -> Vec2 {
+            let table = self.table();
+            let [low, high] = table.camera.focus_corners().map(Vec2::from);
+            let streets = table.street_grid.as_ref().expect("a city has streets");
+            loop {
+                let share = Vec2::new(random.share(), random.share());
+                let at = (low + (high - low) * share).floor() + Vec2::splat(0.5);
+                if streets.street_height_m(at.to_array()).is_some() {
+                    return at;
+                }
+            }
+        }
+
+        fn orbit_eye(&mut self) -> Vec3 {
+            let world = self.app.world_mut();
+            let view = world.query::<&OrbitView>().single(world).unwrap();
+            Vec3::from_array(view.eye())
+        }
+
+        /// Orbits to `view`, the focus keeping its height, and gives the eye a frame later.
+        fn look(&mut self, view: View) -> Vec3 {
+            let world = self.app.world_mut();
+            let mut cameras = world.query::<&mut OrbitCamera>();
+            let mut camera = cameras.single_mut(world).unwrap();
+            camera.0.focus = [view.at_m.x, camera.0.focus[1], view.at_m.y];
+            camera.0.distance = view.distance_m;
+            camera.0.yaw = view.yaw;
+            camera.0.pitch = view.pitch_deg.to_radians();
+            self.app.update();
+            placed_eye(&mut self.app)
+        }
+
+        /// Cuts to `view`, the focus on the ground, and gives the settled eye.
+        fn cut_to(&mut self, view: View) -> Vec3 {
+            let ground_m = self.table().ground_height_m(view.at_m.to_array());
+            let world = self.app.world_mut();
+            let mut cameras = world.query::<(&mut OrbitCamera, &mut HeldEye)>();
+            let (mut camera, mut held) = cameras.single_mut(world).unwrap();
+            camera.0.focus[1] = ground_m;
+            *held = HeldEye::default();
+            self.look(view)
+        }
+
+        fn check_indoors(&self, eye: Vec3, view: View, faults: &mut Faults) {
+            let sight = self.app.world().resource::<Sightline>();
+            if is_indoors(self.table(), sight, eye) {
+                faults.indoors.push(format!(
+                    "{eye} at {}, {} m, yaw {}, pitch {}",
+                    view.at_m, view.distance_m, view.yaw, view.pitch_deg
+                ));
+            }
+        }
+
+        /// Pans 15 m at 5 m/s along `along`, checking every frame.
+        fn pan(&mut self, start: View, along: Vec2, faults: &mut Faults) {
+            let mut last = self.cut_to(start);
+            let mut view = start;
+            for _ in 0..180 {
+                view.at_m += along * 5.0 * FRAME_S;
+                let asked = self.orbit_eye();
+                let eye = self.look(view);
+                let asked_m = self.orbit_eye().distance(asked);
+                let limit_m = step_limit_m(asked_m, view.distance_m, FRAME_S) + 0.002;
+                if eye.distance(last) > limit_m {
+                    let moved_m = eye.distance(last);
+                    faults.jumps.push(format!(
+                        "{moved_m} m over {limit_m} m: {last} to {eye} at {}, yaw {}",
+                        view.at_m, view.yaw
+                    ));
+                }
+                self.check_indoors(eye, view, faults);
+                last = eye;
+            }
+        }
+    }
+
+    /// The same numbers on every run (xorshift).
+    struct Random(u32);
+
+    impl Random {
+        fn word(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            self.0
+        }
+
+        /// From 0 up to 1.
+        fn share(&mut self) -> f32 {
+            (self.word() >> 8) as f32 / (1_u32 << 24) as f32
+        }
+
+        fn one_of<T: Copy, const N: usize>(&mut self, choices: [T; N]) -> T {
+            choices[self.word() as usize % N]
+        }
+    }
+
+    const YAWS: [f32; 4] = [0.0, FRAC_PI_2, PI, -FRAC_PI_2];
+    const PITCHES_DEG: [f32; 2] = [35.0, 60.0];
+
+    /// The reviewer's samples on an installed release: settled views from random street cells,
+    /// and street pans. No eye may be indoors, and no frame may move it past the step limit.
+    /// Run it optimised: `AETHERFALL_CITY_DIR=.. cargo test --release -p aetherfall
+    /// eye_samples -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads an installed city release"]
+    fn eye_samples_on_the_installed_city() {
+        let scratch = Scratch::new("camera-installed-city");
+        let mut tour = Tour::of_the_installed_city(&scratch);
+        let mut random = Random(0x9E37_79B9);
+        let mut faults = Faults::default();
+        for _ in 0..300 {
+            let at_m = tour.street(&mut random);
+            for yaw in YAWS {
+                for pitch_deg in PITCHES_DEG {
+                    for distance_m in [41.1, 36.0, 33.3, 31.0, 27.0, 10.0, 5.0] {
+                        let view = View {
+                            at_m,
+                            distance_m,
+                            yaw,
+                            pitch_deg,
+                        };
+                        let eye = tour.cut_to(view);
+                        tour.check_indoors(eye, view, &mut faults);
+                    }
+                }
+            }
+        }
+        for _ in 0..600 {
+            let start = View {
+                at_m: tour.street(&mut random),
+                distance_m: 5.0,
+                yaw: random.one_of(YAWS),
+                pitch_deg: random.one_of(PITCHES_DEG),
+            };
+            let along = random.one_of([Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y]);
+            tour.pan(start, along, &mut faults);
+        }
+        for (name, found) in [("indoor eyes", &faults.indoors), ("jumps", &faults.jumps)] {
+            println!("{}: {}", name, found.len());
+            for line in found.iter().take(20) {
+                println!("  {line}");
+            }
+        }
+        assert_eq!((faults.indoors.len(), faults.jumps.len()), (0, 0));
     }
 }
