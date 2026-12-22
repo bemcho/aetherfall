@@ -19,3 +19,28 @@
 
 To regenerate it, run `python3 -B noise.py` in the study folder; the output must match the
 sha256 above.
+
+## `cloud_sea/*.ktx2`: the maps of the Ultra cloud sea
+
+- **Origin.** Made by `tools/bake_cloud_sea.py` in this repository.
+- **What they are.** `heads`, `cloud_map`, `tops`, `deck` and `extra` are procedural: random numbers with fixed
+  seeds, and no image, scan, photograph or service output. `outline` is measured from the meshes of the project's own
+  Rock City release `release-2c4e6706-r8`. All are project-authored content under
+  [LICENSE-ASSETS.md](../../../LICENSE-ASSETS.md).
+- **Format.** Uncompressed KTX2, linear. The head of the tool says what each channel holds. `heads` is a seamless
+  128 × 128 × 128 volume of RGBA8, `extra` 1024 × 1024 of RGBA8, the others 1024 × 1024 of RGBA half floats. All
+  but `outline` carry every mip level.
+- **sha256.**
+  - `cloud_map.ktx2` `5b4a763e72b8136ca0d9881ae588e8d2759c7e067e70d43fab0976f23b67cb66`
+  - `deck.ktx2` `728ec335d2cd102fabb7d28a619c595cbbcb79e3013d3bc20cccf5c5d0c4e317`
+  - `extra.ktx2` `3c7a7ef15e016f12541ba05dec948a31ccad2e2255c08adf37dced7be75ef714`
+  - `heads.ktx2` `ad5ba4fb6603677aef5c7b70aa265ce78631976f84fcd735262576491f9c042b`
+  - `outline.ktx2` `d65a1e308e6448992d9a852abace56e3823d2b756b12519128da173181bfbbff`
+  - `tops.ktx2` `c1d0320b5b1eafc800019147133b907c969880bac52084bf5815500cfbb43f4e`
+- **Storage.** Git LFS (`.gitattributes` in this folder tracks `*.ktx2`).
+- **Used by.** `crates/aetherfall/src/home/art/weather/sea.rs` and `assets/shaders/home_cloud_sea.wesl`.
+
+To make the clouds again, run `python3 -B tools/bake_cloud_sea.py`; `tools/test_bake_cloud_sea.py` holds the files to
+it byte for byte. NumPy 2.3.5 and SciPy 1.16.3 made them. A new city release needs its own outline:
+`python3 -B tools/bake_cloud_sea.py --city CITY_FOLDER` writes it and prints the `OUTLINE_CITY_PIN` that `sea.rs`
+must name.
