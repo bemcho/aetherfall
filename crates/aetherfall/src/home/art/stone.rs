@@ -1207,6 +1207,8 @@ mod tests {
             detail: SurfaceDetail::Procedural,
             strength,
             laying,
+            seam: None,
+            incoming: None,
         })
     }
 

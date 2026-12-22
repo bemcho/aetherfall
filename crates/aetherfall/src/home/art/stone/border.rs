@@ -167,7 +167,7 @@ pub(super) fn specialize(
         return;
     };
     fragment.shader_defs.push(BLEND_DEF.into());
-    let has = |name: &str| fragment.shader_defs.contains(&ShaderDefVal::from(name));
+    let has = |name: &'static str| fragment.shader_defs.contains(&ShaderDefVal::from(name));
     // The prepass writes the normals the main pass and the occlusion read.
     if has("PREPASS_PIPELINE") && has("NORMAL_PREPASS") {
         fragment.shader = SHADER;
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(usage, Some(RenderAssetUsages::RENDER_WORLD));
     }
 
-    fn specialized(mesh: &Mesh, defs: &[&str]) -> (Vec<ShaderDefVal>, Handle<Shader>) {
+    fn specialized(mesh: &Mesh, defs: &[&'static str]) -> (Vec<ShaderDefVal>, Handle<Shader>) {
         let layout = mesh.get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
         let mut descriptor = RenderPipelineDescriptor {
             fragment: Some(FragmentState {
