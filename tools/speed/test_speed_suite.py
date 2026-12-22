@@ -75,6 +75,31 @@ class PlaytestTimesNothing(unittest.TestCase):
                               "reads no trace any more: take it out of TRACE_READERS")
 
 
+class SpeedPhase(unittest.TestCase):
+    def setUp(self):
+        self.phases = json.loads((REPO / "pwq.json").read_text())["phases"]
+
+    def test_only_the_speed_phase_runs_the_suite(self):
+        starters = [name for name, phase in self.phases.items()
+                    if any("tools/speed/run_all.sh" in command for command in phase["run"])]
+        self.assertEqual(starters, ["speed"])
+        self.assertNotIn("speed", [phase.get("needs") for phase in self.phases.values()])
+
+    def test_its_command_claims_the_card_and_passes_the_names_on(self):
+        [command] = self.phases["speed"]["run"]
+        with tempfile.TemporaryDirectory() as tree:
+            suite = Path(tree) / "tools" / "speed"
+            suite.mkdir(parents=True)
+            shutil.copy(SPEED / "speed.sh", suite)
+            shutil.copy(SPEED / "run_all.sh", suite)
+            for name in ("steam", "taa", "look"):
+                (suite / f"{name}.sh").write_text("exit 0\n")
+            result = subprocess.run(["sh", "-c", command, "pwq", "steam", "taa"], cwd=tree,
+                                    env=environment(Path(tree), {}), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("done: steam taa\n", result.stdout)
+
+
 class SpeedSuite(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
