@@ -27,9 +27,12 @@ use super::{
     warming::SampledSpecies,
 };
 use crate::home::{
-    art::city::{
-        CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
-        HiddenByGardens, ModuleDigest, map_sampler,
+    art::{
+        city::{
+            CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
+            HiddenByGardens, ModuleDigest, map_sampler,
+        },
+        water::StoneMaterial,
     },
     districts::DistrictBlocks,
 };
@@ -188,6 +191,7 @@ pub(super) struct DrawnFiles<'w> {
     server: Res<'w, AssetServer>,
     meshes: Res<'w, Assets<Mesh>>,
     materials: Res<'w, Assets<StandardMaterial>>,
+    stones: Option<Res<'w, Assets<StoneMaterial>>>,
     images: Res<'w, Assets<Image>>,
     scenes: Res<'w, Assets<WorldAsset>>,
     spawner: Option<Res<'w, WorldInstanceSpawner>>,
@@ -209,6 +213,8 @@ pub(super) struct Replacements<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     meshes: Query<'w, 's, &'static Mesh3d>,
     materials: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
+    /// What the weathered stone puts on a mesh in the place of its file's surface.
+    stones: Query<'w, 's, &'static MeshMaterial3d<StoneMaterial>>,
     names: Query<'w, 's, &'static Name>,
     material_names: Query<'w, 's, &'static GltfMaterialName>,
     superseded: Query<'w, 's, (), With<Superseded>>,
@@ -248,11 +254,11 @@ impl Arrivals {
     }
 
     /// A surface and every texture it binds.
-    fn note_material(&mut self, files: &DrawnFiles, id: AssetId<StandardMaterial>) {
-        if !self.note(&files.materials, &files.server, id) {
+    fn note_surface<M: Asset>(&mut self, files: &DrawnFiles, surfaces: &Assets<M>, id: AssetId<M>) {
+        if !self.note(surfaces, &files.server, id) {
             return;
         }
-        let Some(material) = files.materials.get(id) else {
+        let Some(material) = surfaces.get(id) else {
             return;
         };
         material.visit_dependencies(&mut |dependency| {
@@ -272,7 +278,7 @@ impl Arrivals {
     ) {
         for (_, meshes) in species.drawn_at(quality) {
             self.note_mesh(files, meshes.mesh.id());
-            self.note_material(files, meshes.surface.id());
+            self.note_surface(files, &files.materials, meshes.surface.id());
         }
     }
 
@@ -297,7 +303,12 @@ impl Arrivals {
                     self.note_mesh(files, mesh.id());
                 }
                 if let Ok(material) = replacements.materials.get(part) {
-                    self.note_material(files, material.id());
+                    self.note_surface(files, &files.materials, material.id());
+                }
+                if let Ok(stone) = replacements.stones.get(part)
+                    && let Some(stones) = files.stones.as_deref()
+                {
+                    self.note_surface(files, stones, stone.id());
                 }
             }
         }

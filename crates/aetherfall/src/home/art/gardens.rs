@@ -10,7 +10,8 @@
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
 //!   city's release, a file that then does not load or a replacement without a flower it must keep
 //!   logs one line, `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
-//!   and the city stands whole for the rest of the launch.
+//!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
+//!   player in one plain line, while Low or High is chosen.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
@@ -31,34 +32,24 @@
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
 #[cfg(test)]
-#[path = "gardens/first_picture_tests.rs"]
 mod first_picture_tests;
-#[path = "gardens/layout.rs"]
 mod layout;
-#[path = "gardens/planting.rs"]
 mod planting;
 #[cfg(test)]
-#[path = "gardens/shader_check.rs"]
 mod shader_check;
-#[path = "gardens/subtractions.rs"]
 mod subtractions;
-#[path = "gardens/swap.rs"]
 mod swap;
 #[cfg(test)]
-#[path = "gardens/swap_tests.rs"]
 mod swap_tests;
 #[cfg(test)]
-#[path = "gardens/tests.rs"]
 mod tests;
-#[path = "gardens/tiers.rs"]
 mod tiers;
-#[path = "gardens/warming.rs"]
 mod warming;
-#[path = "gardens/wind.rs"]
 mod wind;
 
 use std::{fmt, path::PathBuf};
 
+use af_home::time::{Day, day_of};
 use bevy::{
     camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
@@ -77,11 +68,16 @@ use self::{
     warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
 };
-use super::weather::WeatherClock;
 use crate::{
     AppState,
     home::{
-        art::city::{self, CityRoot, FirstPictureHold},
+        art::{
+            city::{self, CityRoot, FirstPictureHold},
+            sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
+        },
+        driver::HomeGame,
+        hud_alerts::HomeAlerts,
+        hud_model::{Alert, AlertKind},
         text::HomeText,
     },
 };
@@ -160,13 +156,7 @@ enum ReleaseCheck {
     NotAsked,
     Checking(Task<Result<GardenRelease, GardenError>>),
     Ready(GardenRelease),
-    Refused(
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "the refusal is logged; the tests read it back")
-        )]
-        GardenError,
-    ),
+    Refused(GardenError),
 }
 
 #[derive(Resource)]
@@ -174,11 +164,18 @@ struct GardenState {
     release: ReleaseCheck,
     /// An unknown Gardens value has been reported.
     warned_unknown: bool,
+    /// The player has been told, on this visit to Home, why the gardens are not there.
+    told_unavailable: bool,
     /// The bytes the gardens hold, once logged in this visit to Home.
     weighed: Option<swap::GardenBytes>,
 }
 
-pub(super) fn add(app: &mut App) {
+/// The gardens' `PostUpdate` chain: it sees the camera's look as this frame will draw it, and
+/// swaps before Bevy decides what is visible.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GardenSwap;
+
+pub(in crate::home) fn add(app: &mut App) {
     add_gardens_setting(app);
     if !app.world().contains_resource::<GardenFolder>() {
         app.insert_resource(GardenFolder(discover_gardens_folder()));
@@ -193,6 +190,13 @@ pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
         read_the_gardens_row.before(swap::uproot_the_gardens),
+    )
+    .add_systems(
+        Update,
+        tell_why_the_gardens_are_missing
+            .after(read_the_gardens_row)
+            .run_if(resource_exists::<HomeText>)
+            .run_if(in_state(AppState::Home)),
     );
     app.add_systems(
         PostUpdate,
@@ -210,6 +214,7 @@ fn add_planting(app: &mut App) {
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
             warned_unknown: false,
+            told_unavailable: false,
             weighed: None,
         })
         .init_resource::<GardenSpecies>()
@@ -247,6 +252,16 @@ fn add_planting(app: &mut App) {
                 .after(drop_the_files)
                 .run_if(in_state(AppState::Home)),
         )
+        .configure_sets(
+            PostUpdate,
+            GardenSwap
+                // Both change what pipelines the camera needs: a swap made before them would
+                // draw a frame with a hole.
+                .after(SkyPrepasses)
+                .after(HomeCameraRiding)
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate),
+        )
         .add_systems(
             PostUpdate,
             (
@@ -255,11 +270,7 @@ fn add_planting(app: &mut App) {
                 swap::show_the_gardens,
             )
                 .chain()
-                // After the sky's depth prepass. The weather's `Hdr` change comes later in
-                // `PostUpdate` and is seen a frame late until part B orders the two.
-                .after(super::sync_depth_prepass)
-                .after(TransformSystems::Propagate)
-                .before(VisibilitySystems::VisibilityPropagate)
+                .in_set(GardenSwap)
                 .run_if(in_state(AppState::Home)),
         )
         .add_systems(
@@ -365,7 +376,51 @@ fn drop_the_files(
 }
 
 fn end_the_visit(mut state: ResMut<GardenState>) {
+    state.told_unavailable = false;
     state.weighed = None;
+}
+
+/// While Low or High is asked for and the release is refused, puts one line on Home's alerts bar,
+/// once a visit: the player can click it away like any alert. Off takes it off the bar.
+fn tell_why_the_gardens_are_missing(
+    row: Res<GardenRow>,
+    text: Res<HomeText>,
+    game: Option<Res<HomeGame>>,
+    alerts: Option<ResMut<HomeAlerts>>,
+    mut state: ResMut<GardenState>,
+) {
+    let (Some(game), Some(mut alerts)) = (game, alerts) else {
+        return;
+    };
+    let ReleaseCheck::Refused(error) = &state.release else {
+        return;
+    };
+    let line = text.line(&format!("gardens.unavailable.{}", error.refusal()));
+    let listed = alerts.0.list().iter().position(|alert| alert.text == line);
+    if row.0 == GardenQuality::Off {
+        if let Some(index) = listed {
+            alerts.0.take(index);
+        }
+        state.told_unavailable = false;
+    } else if !state.told_unavailable {
+        state.told_unavailable = true;
+        if listed.is_none() {
+            let day = day_of(game.sim.tick());
+            raise_the_line(&mut alerts, line.to_owned(), day);
+        }
+    }
+}
+
+/// An alert of the HUD's prompt kind with no place to fly to, logged as Home logs its alerts.
+fn raise_the_line(alerts: &mut HomeAlerts, text: String, day: Day) {
+    let alert = Alert {
+        kind: AlertKind::Prompt,
+        text,
+        place: None,
+        day,
+    };
+    info!("Home alert {}: {}", alert.kind.name(), alert.text);
+    alerts.0.push(alert);
 }
 
 /// Starts the release check the first time the gardens are wanted.

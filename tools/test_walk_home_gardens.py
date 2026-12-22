@@ -58,13 +58,14 @@ if fault == f"walker-{run}":
 
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
+assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
 quality = stored.get("game.gardens", "off")
 
 
 def walk_the_game_tab():
     """Moves one selection through the tab's rows as the keys ask; Apply stores what changed."""
-    after = os.environ.get("ROWS_AFTER_GARDENS", "").split()
-    rows = ["news-sources", "news-switch", "clouds", "gardens", *after, "apply", "back"]
+    after = os.environ.get("ROWS_AFTER_STEAM", "").split()
+    rows = ["news-sources", "news-switch", "clouds", "gardens", "steam", *after, "apply", "back"]
     choices = ["off", "low", "high"]
     selected, chosen, inside = 0, {}, False
     for step in steps[:steps.index("shot:settings")]:
@@ -100,6 +101,8 @@ lines = []
 old, new, plants = True, False, []
 if quality != "off" and not gardens.is_dir():
     lines.append("Home: gardens unavailable reason=missing: no folder")
+    if fault != "no-message":
+        lines.append("Home alert prompt: Garden files are missing: the city shows its usual trees.")
     old = fault != "absent-differs"
 elif quality != "off":
     release = json.loads((gardens / "garden-layout.json").read_bytes())
@@ -122,7 +125,8 @@ if fault == f"error-{run}":
     lines.append("x  ERROR bevy: broken")
 fits = [line for line in lines if line.startswith("Home gardens: fitted")]
 others = [line for line in lines if line not in fits]
-shown, ready = "Home shown after 100 ms", "Home: new city ready"
+shown = f"Home shown after {100 if quality == 'off' else 150} ms"
+ready = "Home: new city ready"
 
 
 def home_entry(late):
@@ -178,9 +182,10 @@ def draw_new_plants(draw, shot, shift):
 
 
 for step in steps:
-    if not step.startswith("shot:"):
+    kind, _, rest = step.partition(":")
+    if kind not in ("shot", "settle"):
         continue
-    shot = step.removeprefix("shot:")
+    shot = rest.split(":")[0]
     if shot == "return" and old_on_return:
         old, new = True, False
     image = Image.new("RGB", (1280, 720), (90, 90, 90))
@@ -250,16 +255,17 @@ class WalkHomeGardens(unittest.TestCase):
         walker.chmod(0o755)
         self.factory = root / "factory"
 
-    def walk(self, fault="", slots="1", rows_after_gardens=""):
+    def walk(self, fault="", slots="1", exclusive="", rows_after_steam=""):
         environment = os.environ | {
             "PWQ_TREE": str(self.tree),
             "PWQ_WALK_SLOTS": slots,
+            "PWQ_GPU_EXCLUSIVE": exclusive,
             "DF_FACTORY": str(self.factory),
             "AETHERFALL_CITY_WALK_DIR": str(self.city),
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
             "VIEWS": json.dumps(VIEWS),
-            "ROWS_AFTER_GARDENS": rows_after_gardens,
+            "ROWS_AFTER_STEAM": rows_after_steam,
             "FAULT": fault,
         }
         return subprocess.run(["bash", str(WALK)], env=environment, capture_output=True,
@@ -295,20 +301,21 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertEqual(self.runs(), [
             f"{name} 1280x720 {motion}" for name, motion in (
                 ("off", "reduced"), ("off-line", "reduced"), ("low", "reduced"),
-                ("high", "reduced"), ("high-return", "reduced"), ("bare", "reduced"),
-                ("absent", "reduced"),
+                ("high", "reduced"), ("high-return", "reduced"), ("off-return", "reduced"),
+                ("bare", "reduced"), ("absent", "reduced"),
                 ("off-motion", "moving"), ("high-motion", "moving"),
                 ("gpu-off", "reduced"), ("gpu-high", "reduced"), ("gpu-off-again", "reduced"))
         ])
 
-    def test_a_row_after_gardens_leaves_the_keyboard_path_alone(self):
-        run = self.walk(rows_after_gardens="workshop-steam")
+    def test_rows_after_gardens_leave_the_keyboard_path_alone(self):
+        run = self.walk(rows_after_steam="another-row")
         self.assertEqual(run.returncode, 0, run.stderr)
         for quality in ("low", "high"):
             settings = (self.tree / f"target/playtest/walk-home-gardens-{quality}"
                         / "data/aetherfall/settings.txt").read_text()
             self.assertIn(f"game.gardens = {quality}", settings)
-            self.assertNotIn("workshop-steam", settings)
+            self.assertIn("game.steam = off", settings)
+            self.assertNotIn("another-row", settings)
 
     def test_a_second_run_replaces_the_stand_in_releases_and_leaves_the_installed_one(self):
         self.assertEqual(self.walk().returncode, 0)
@@ -354,6 +361,7 @@ class WalkHomeGardens(unittest.TestCase):
             ("off-touched", "the gardens were touched with Gardens Off"),
             ("off-differs", "a stored Off is not today's picture"),
             ("absent-differs", "with no gardens folder the picture is not today's"),
+            ("no-message", "the player was not told"),
             ("still-moves", "something moves under Reduce Motion"),
             ("no-wind", "the plants do not sway with Clouds Off"),
             ("gpu-over", "Gardens budget FAIL: the gardens cost 3.00 ms, over the 1.5 ms budget"),
@@ -381,8 +389,19 @@ class WalkHomeGardens(unittest.TestCase):
     def test_the_gpu_is_left_alone_when_other_walks_share_it(self):
         run = self.walk("gpu-over", slots="3")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("GPU not measured, walk slots are 3, not 1", run.stdout)
+        self.assertIn("GPU not measured, the walk does not have it to itself", run.stdout)
         self.assertNotIn("gpu-off 1280x720 reduced", self.runs())
+
+    def test_a_walk_with_the_gpu_to_itself_is_measured_whatever_the_slots(self):
+        run = self.walk(slots="3", exclusive="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Gardens budget PASS", run.stdout)
+
+    def test_the_cover_times_with_and_without_the_gardens_stand_side_by_side(self):
+        run = self.walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for moment in ("launch", "return from battle"):
+            self.assertIn(f"cover at {moment}: Off 100 ms, High 150 ms", run.stdout)
 
     def test_a_release_that_does_not_fit_the_city_stops_before_any_game_runs(self):
         shutil.copy(self.gardens / "flowering.json", self.gardens / "notes.json")
@@ -429,7 +448,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r5a-ktx2"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r6-look02-ktx2"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

@@ -11,8 +11,11 @@ export LC_ALL=C
 # over) and from bare (the new plants show), and High from bare where the release's layout puts
 # the plants. With High stored the gardens are in Home's first picture, at launch and on a return
 # from battle: the log fits them before the loading cover lifts, and the first picture after the
-# return is the one taken before leaving. The GPU is measured only when the walk has the queue to
-# itself.
+# return is the one taken before leaving. The loading cover's times with High and with Off are
+# printed side by side. Workshop steam is Off in every run, so no plume moves in a compared
+# picture. The GPU is measured only when the walk has it to itself (PWQ_GPU_EXCLUSIVE=1, from
+# gpu_exclusive in pwq.json, or PWQ_WALK_SLOTS=1).
+# A still picture is taken by the walker's settle step, once two captures are alike.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -34,6 +37,8 @@ gardens="$(dirname -- "$city")/gardens"
 
 python3 -B "$tools/check_garden_layout.py" "$gardens" "$city" ||
     fail "the gardens release at $gardens does not fit the city at $city"
+printf 'home-gardens: release %s, SHA256SUMS %s\n' "$gardens" \
+    "$(sha256sum "$gardens/SHA256SUMS" | cut -d' ' -f1)"
 
 # The two stand-in releases lie in the walk's own folder; the installed one is only read.
 # "bare" is the installed release with every plant scaled to a tenth of a millimetre.
@@ -73,21 +78,21 @@ PY
 city_ready='waitlog:Home:\snew\scity\sready:180'
 fitted='waitlog:Home\sgardens:\sfitted\s:180'
 # The windows and the name chips would cover the plants.
-clear_table='key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10 sleep:3'
-overview='shot:opening scroll:7 sleep:2 shot:mid scroll:-7 sleep:1'
+clear_table='key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
+overview='settle:opening scroll:7 settle:222m scroll:-7 sleep:1'
 # Ivory and Wisteria flower over the Tally Wall (a pick from 2,400 m, at the pixel that
 # test_walk_home_gardens.py projects, then 40 m), Grove Wisteria at the North Row stop, a grove by the west edge lodge and an orchard from the north rotunda,
 # six notches out (about 141 m).
 ivory='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:618:341 sleep:0.3 drag:1:0:0:0.2'
-ivory+=' waitlog:Home\sarrived\stally_wall\s:30 at:640:360 scroll:10 sleep:2 shot:ivory'
-wisteria='key:KP_Add:0.2 waitlog:Home\sarrived\snorth_row\s:30 sleep:2 shot:wisteria'
-grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s:30 sleep:2 shot:grove'
+ivory+=' waitlog:Home\sarrived\stally_wall\s:30 at:640:360 scroll:10 settle:ivory'
+wisteria='key:KP_Add:0.2 waitlog:Home\sarrived\snorth_row\s:30 settle:wisteria'
+grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s:30'
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
-orchard+=' at:640:360 scroll:-6 sleep:2 shot:orchard'
-tour="$overview $ivory $wisteria $grove"
+orchard+=' at:640:360 scroll:-6 settle:orchard'
+tour="$overview $ivory $wisteria $grove settle:grove"
 # F9 to battle and back. The Home camera opens at the same view again; the picture is taken as
-# soon as the loading cover is gone.
-round_trip='shot:before key:F9:0.2 waitlog:Battle\sshown\safter:30 sleep:1'
+# soon as the loading cover is gone, without waiting for it to settle.
+round_trip='settle:before key:F9:0.2 waitlog:Battle\sshown\safter:30 sleep:1'
 round_trip+=' key:F9:0.2 waitlog:Home\sshown\safter:60 shot:return'
 
 # $2 presses of the key $1.
@@ -99,9 +104,9 @@ press() {
 }
 
 # Pause, the Settings row and the Game tab, at the places walk_home_news_europe.sh measured. The
-# tab opens on its first row and Gardens is the fourth. Three presses of Up lead back to the
-# first row, a fourth wraps to Back and a fifth reaches Apply, so rows added after Gardens
-# change nothing. $1 presses of Right move Off to Low or High.
+# tab opens on its first row and Gardens is the fourth; Workshop steam stands under it. Three
+# presses of Up lead back to the first row, a fourth wraps to Back and a fifth reaches Apply, so
+# rows added after Gardens change nothing. $1 presses of Right move Off to Low or High.
 choose_gardens() {
     printf '%s' 'key:Escape:0.1 sleep:0.5 at:640:442 drag:1:0:0:0.1 sleep:0.5'
     printf '%s' ' at:790:48 drag:1:0:0:0.1 sleep:0.5'
@@ -126,7 +131,7 @@ visit() {
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' 'display.size = 1280x720' 'display.vsync = off' \
-        > "$settings"
+        'game.steam = off' > "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
 
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
@@ -137,6 +142,10 @@ visit() {
         fail "Dark Factory walk $name failed"
 }
 
+gardens_has_the_gpu_alone() {
+    [[ ${PWQ_GPU_EXCLUSIVE:-} == 1 || ${PWQ_WALK_SLOTS:-} == 1 ]]
+}
+
 stage_stand_ins
 
 visit off "$city" '' "$clear_table $tour $orchard"
@@ -144,12 +153,15 @@ visit off-line "$city" off "$clear_table $overview"
 visit low "$city" '' "$(choose_gardens 1) $clear_table $tour $orchard"
 visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard"
 visit high-return "$city" high "$clear_table $round_trip"
+# The same trip without the gardens, for the cover's time beside High's.
+visit off-return "$city" off "$clear_table $round_trip"
 # A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
 visit bare "$releases/bare/city" high "$clear_table $tour $orchard"
-visit absent "$releases/absent/city" high "$clear_table shot:opening"
+# The message the player gets, then the city without the windows that carry it.
+visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
 
 # Motion, with Clouds Off as they are by default. Only these two runs let things move.
-moving="$clear_table $grove shot:move-a sleep:1 shot:move-b"
+moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
 (
     walk_omit_flag --reduce-motion
     visit off-motion "$city" '' "$moving"
@@ -157,14 +169,15 @@ moving="$clear_table $grove shot:move-a sleep:1 shot:move-b"
 )
 
 # GPU times are comparable only when no other walk draws at the same time.
-if [ "${PWQ_WALK_SLOTS:-}" = 1 ]; then
+gpu=shared
+if gardens_has_the_gpu_alone; then
+    gpu=alone
     visit gpu-off "$city" '' 'sleep:20 shot:gpu'
     visit gpu-high "$city" high 'sleep:20 shot:gpu'
     visit gpu-off-again "$city" '' 'sleep:20 shot:gpu'
 fi
 
-PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" \
-    "${PWQ_WALK_SLOTS:-unset}" <<'PY'
+PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" <<'PY'
 import csv
 import json
 import math
@@ -277,7 +290,7 @@ def fit_line():
 
 def check_logs():
     expected = fit_line()
-    for run in ("off", "off-line", "off-motion"):
+    for run in ("off", "off-line", "off-return", "off-motion"):
         text = log_of(run)
         if "Home gardens: fitted" in text or "gardens unavailable" in text:
             fail(f"the gardens were touched with Gardens Off in run {run}")
@@ -291,6 +304,8 @@ def check_logs():
     text = log_of("absent")
     if "Home: gardens unavailable reason=missing" not in text or "gardens: fitted" in text:
         fail("the absent folder was not reported as missing")
+    if "Home alert prompt: Garden files are missing" not in text:
+        fail("the player was not told that the garden files are missing")
     for run in ("low", "high"):
         settings = (run_folder(run) / "data/aetherfall/settings.txt").read_text()
         if f"game.gardens = {run}" not in settings.splitlines():
@@ -313,8 +328,22 @@ def check_return():
                  "the first picture after the return is not the one from before it")
 
 
+def cover_times_ms(run):
+    """How long each loading cover of Home stood: at launch, then on the return from battle."""
+    times = [int(ms) for ms in re.findall(r"Home shown after (\d+) ms", log_of(run))]
+    if len(times) != 2:
+        fail(f"run {run} did not log the cover of its launch and of its return")
+    return times
+
+
+def report_cover_times():
+    off, high = cover_times_ms("off-return"), cover_times_ms("high-return")
+    for moment, without, with_gardens in zip(("launch", "return from battle"), off, high):
+        print(f"home-gardens: cover at {moment}: Off {without} ms, High {with_gardens} ms")
+
+
 def check_pictures():
-    for shot in ("opening", "mid"):
+    for shot in ("opening", "222m"):
         require_same(("off-line", shot), ("off", shot), "a stored Off is not today's picture")
     require_same(("absent", "opening"), ("off", "opening"),
                  "with no gardens folder the picture is not today's")
@@ -455,8 +484,8 @@ def budget_verdict(off, high, off_again):
 
 
 def check_gpu():
-    if slots != "1":
-        print(f"home-gardens: GPU not measured, walk slots are {slots}, not 1")
+    if gpu_share != "alone":
+        print("home-gardens: GPU not measured, the walk does not have it to itself")
         return
     (off, off_p90), (high, high_p90), (again, again_p90) = (
         steady_gpu_ms(run) for run in ("gpu-off", "gpu-high", "gpu-off-again"))
@@ -470,14 +499,15 @@ def check_gpu():
 
 if __name__ == "__main__":
     base, gardens, city_layout = map(Path, sys.argv[1:4])
-    slots = sys.argv[4]
+    gpu_share = sys.argv[4]
     check_logs()
     check_pictures()
     check_return()
     check_first_pictures()
+    report_cover_times()
     check_placement()
     check_gpu()
     print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
-          "and orchard of off and high from the same camera, and the opening and mid of off, low and "
-          "high.")
+          "and orchard of off and high from the same camera, and the opening, 222m and grove (close) "
+          "of off, low and high.")
 PY

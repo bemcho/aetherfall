@@ -11,9 +11,11 @@ use af_home::ids::BenchId;
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
+        Hdr,
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
+    ecs::schedule::ScheduleBuildError,
     input::ButtonState,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -26,6 +28,7 @@ use super::{
     layout::{Refusal, fixtures},
     planting::GardenDecoration,
     swap::GardenBytes,
+    swap_tests::{REPLACED, SUPERSEDED, garden_root_shown},
     tiers::{SizeClass, projected_size, tier_ranges},
     *,
 };
@@ -35,6 +38,7 @@ use crate::{
         art::city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
         districts::DistrictBlocks,
         driver::HomeLook,
+        hud_alerts::HomeAlerts,
         input::test_view,
         layout::Place,
         live_home_app,
@@ -154,6 +158,27 @@ fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) ->
     app
 }
 
+/// Live Home with the gardens on High, to be read from `folder`.
+fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
+    write_settings(scratch, &[(GARDENS_SETTING, "high")]);
+    live_home_app(scratch, |app| {
+        app.add_plugins(WorldSerializationPlugin)
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<HoverMap>()
+            .insert_resource(GardenFolder(Ok(folder)));
+    })
+}
+
+/// Live Home with the gardens on High, fitted into a made-up city.
+fn live_gardens_app(scratch: &Scratch) -> App {
+    let mut app = live_app_reading(scratch, fixture_release(scratch));
+    stand_the_city(&mut app);
+    settle_the_check(&mut app);
+    dress_the_gardens(&mut app);
+    app
+}
+
 /// `gardens_app` on the fixture release with the Gardens row set to `quality`, its files handed
 /// over before the loads, which have no source here, can report.
 fn planted_app(scratch: &Scratch, quality: &str) -> App {
@@ -241,13 +266,18 @@ fn row(app: &App) -> GardenQuality {
     app.world().resource::<GardenRow>().0
 }
 
-fn choose_gardens(app: &mut App, choice: &str) {
+/// Sets the Gardens row and runs the frame that takes the message.
+fn set_gardens(app: &mut App, choice: &str) {
     app.world_mut().write_message(SetGameValue {
         key: GARDENS_SETTING.into(),
         value: choice.into(),
     });
-    // The row may be read a frame after the message, and the loads start a frame after that.
     app.update();
+}
+
+fn choose_gardens(app: &mut App, choice: &str) {
+    // The row may be read a frame after the message, and the loads start a frame after that.
+    set_gardens(app, choice);
     dress_the_gardens(app);
     dress_the_gardens(app);
 }
@@ -325,14 +355,10 @@ fn weather_seconds(app: &App) -> f32 {
     app.world().resource::<WeatherClock>().seconds()
 }
 
-/// Gardens at `choice` under High clouds, which run the weather clock, dressed and settled.
+/// Gardens at `choice`, dressed and settled. The weather's clock runs in Home without clouds.
 fn gardens_under_a_running_clock(scratch: &Scratch, choice: &str) -> App {
     let folder = fixture_release(scratch);
-    let mut app = gardens_app(
-        scratch,
-        folder,
-        &[("clouds", "high"), (GARDENS_SETTING, choice)],
-    );
+    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, choice)]);
     settle_the_check(&mut app);
     dress_the_gardens(&mut app);
     app.update();
@@ -1000,18 +1026,7 @@ fn click(app: &mut App, at: Vec2) {
 #[test]
 fn a_click_through_a_plant_and_a_replacement_still_picks_the_hall_behind_them() {
     let scratch = Scratch::new("gardens-click");
-    let folder = fixture_release(&scratch);
-    write_settings(&scratch, &[(GARDENS_SETTING, "high")]);
-    let mut app = live_home_app(&scratch, |app| {
-        app.add_plugins(WorldSerializationPlugin)
-            .init_asset::<Mesh>()
-            .init_asset::<StandardMaterial>()
-            .init_resource::<HoverMap>()
-            .insert_resource(GardenFolder(Ok(folder)));
-    });
-    stand_the_city(&mut app);
-    settle_the_check(&mut app);
-    dress_the_gardens(&mut app);
+    let mut app = live_gardens_app(&scratch);
     assert_eq!(shown_replacements(&mut app), ["grove-0-0", "infill"]);
     test_view(&mut app);
     let hall = Place::BenchHall(BenchId(0));
@@ -1139,4 +1154,153 @@ fn the_gardens_weigh_each_mesh_and_texture_once_even_without_its_pixels() {
             textures: 84,
         })
     );
+}
+
+/// Which of the two pictures a frame holds at the places the gardens change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AtThePlaces {
+    Originals,
+    Gardens,
+}
+
+/// Panics on a frame with a hole or a double at any of those places.
+fn at_the_places(app: &mut App) -> AtThePlaces {
+    if hidden_modules(app).is_empty() {
+        assert_eq!(shown_replacements(app), Vec::<String>::new(), "a double");
+        assert!(!garden_root_shown(app), "a double");
+        AtThePlaces::Originals
+    } else {
+        assert_eq!(hidden_modules(app), SUPERSEDED, "a hole");
+        assert_eq!(shown_replacements(app), REPLACED, "a hole");
+        assert!(garden_root_shown(app), "a hole");
+        AtThePlaces::Gardens
+    }
+}
+
+fn home_camera_is_hdr(app: &mut App) -> bool {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Has<Hdr>, With<Camera3d>>()
+        .iter(world)
+        .any(|hdr| hdr)
+}
+
+/// Runs one frame at a time until the Home camera's `Hdr` is `wanted`.
+fn step_until_the_camera_is_hdr(app: &mut App, wanted: bool) {
+    for _ in 0..WARM_FRAMES {
+        app.update();
+        if home_camera_is_hdr(app) == wanted {
+            return;
+        }
+        at_the_places(app);
+    }
+    panic!("the Home camera's Hdr never became {wanted}");
+}
+
+#[test]
+fn a_clouds_switch_shows_the_originals_in_the_frame_the_camera_changes() {
+    let scratch = Scratch::new("gardens-clouds-switch");
+    let mut app = live_gardens_app(&scratch);
+    assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
+    assert!(!home_camera_is_hdr(&mut app), "Clouds starts Off");
+
+    for (clouds, hdr) in [("high", true), ("off", false)] {
+        app.world_mut().write_message(SetGameValue {
+            key: "clouds".into(),
+            value: clouds.into(),
+        });
+        step_until_the_camera_is_hdr(&mut app, hdr);
+        assert_eq!(
+            at_the_places(&mut app),
+            AtThePlaces::Originals,
+            "Clouds {clouds}: no pipeline of the gardens is made for this camera yet"
+        );
+        let back = (0..WARM_FRAMES).any(|_| {
+            app.update();
+            at_the_places(&mut app) == AtThePlaces::Gardens
+        });
+        assert!(back, "Clouds {clouds}: the gardens swap in again");
+    }
+}
+
+/// The frame test above can pass by luck of the schedule; the order itself cannot: a swap that
+/// is ordered after `set` cannot also be asked to run before it.
+#[test]
+fn the_gardens_swap_is_ordered_after_what_changes_the_cameras_look() {
+    fn assert_the_swap_follows(set: impl SystemSet + Clone) {
+        let scratch = Scratch::new("gardens-order");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.configure_sets(PostUpdate, GardenSwap.before(set.clone()));
+        let built = app
+            .world_mut()
+            .try_schedule_scope(PostUpdate, |world, schedule| {
+                schedule.initialize(world).map(|_| ())
+            })
+            .expect("the game has a PostUpdate schedule");
+        assert!(
+            matches!(built, Err(ScheduleBuildError::DependencySort(_))),
+            "{set:?}: {built:?}"
+        );
+    }
+    assert_the_swap_follows(SkyPrepasses);
+    assert_the_swap_follows(HomeCameraRiding);
+}
+
+/// Makes the release in `folder` one that was fitted to another city, still sealed.
+fn fit_to_another_city(folder: &Path) {
+    let mut layout = fixtures::layout();
+    layout["city"] = "a".repeat(64).into();
+    fixtures::write(folder, "garden-layout.json", layout.to_string().as_bytes());
+    fixtures::seal(folder);
+}
+
+/// Where `line` stands on Home's alerts bar, once for every time it is there.
+fn on_the_bar(app: &App, line: &str) -> Vec<usize> {
+    let alerts = app.world().resource::<HomeAlerts>().0.list();
+    alerts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, alert)| (alert.text == line).then_some(index))
+        .collect()
+}
+
+#[test]
+fn a_refused_release_tells_the_player_why_while_gardens_are_chosen() {
+    type Spoil = fn(&Path);
+    let cases: [(&str, Spoil, &str); 2] = [
+        (
+            "absent",
+            |folder| std::fs::remove_dir_all(folder).expect("the folder goes"),
+            "gardens.unavailable.missing",
+        ),
+        (
+            "other-city",
+            fit_to_another_city,
+            "gardens.unavailable.other-city",
+        ),
+    ];
+    for (name, spoil, key) in cases {
+        let scratch = Scratch::new(&format!("gardens-notice-{name}"));
+        let folder = fixture_release(&scratch);
+        spoil(&folder);
+        let mut app = live_app_reading(&scratch, folder);
+        settle_the_check(&mut app);
+        app.update();
+        let line = app.world().resource::<HomeText>().line(key).to_owned();
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{name}: told once");
+
+        set_gardens(&mut app, "off");
+        app.update();
+        assert_eq!(on_the_bar(&app, &line).len(), 0, "{name}: Off");
+
+        set_gardens(&mut app, "low");
+        app.update();
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{name}: Low");
+
+        let clicked = on_the_bar(&app, &line)[0];
+        app.world_mut().resource_mut::<HomeAlerts>().0.take(clicked);
+        app.update();
+        app.update();
+        assert_eq!(on_the_bar(&app, &line).len(), 0, "{name}: clicked away");
+    }
 }

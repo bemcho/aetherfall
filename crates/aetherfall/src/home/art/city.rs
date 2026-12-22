@@ -109,6 +109,8 @@ pub(super) const GARDENS_SOURCE: &str = "gardens";
 pub(super) const GARDENS_FOLDER: &str = "gardens";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
+/// Logged when the city shows without waiting longer for the rest of its first picture.
+pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for its first picture";
 /// Maximum combined check, streaming and warm-up time. Cold starts still need measurement.
 const WAIT_LIMIT_S: f32 = 60.0;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
@@ -417,12 +419,12 @@ impl NewCity {
     }
 
     /// Counts one frame of waiting. The city fails when the limit has run out, unless its own
-    /// picture is complete: then it shows without what held it.
+    /// picture is complete: then it is a hold that ran out.
     fn wait(&mut self, delta_s: f32, writer: Option<&mut SaveWriter>) {
         self.waited_s += delta_s;
         if self.waited_s >= WAIT_LIMIT_S {
             if self.own_picture_complete() {
-                self.show();
+                self.give_up_the_hold();
                 return;
             }
             self.fail(
@@ -614,9 +616,16 @@ impl NewCity {
         let rules = WarmUpRules::default();
         warm_up.step(progress.delta_s, !progress.quiet(), rules);
         let done = !progress.held && progress.quiet();
-        if done || warm_up.shown() >= rules.max_s {
+        if done {
             self.show();
+        } else if warm_up.shown() >= rules.max_s {
+            self.give_up_the_hold();
         }
+    }
+
+    fn give_up_the_hold(&mut self) {
+        warn!("{HOLD_GIVEN_UP_LINE}: the wait for it ran out");
+        self.show();
     }
 
     fn show(&mut self) {

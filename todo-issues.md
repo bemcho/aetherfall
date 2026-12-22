@@ -714,27 +714,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
-  `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
-  `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
-  (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
-  `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
-  with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
-  pin with the installed city before planting (it is checked for form only); check that each
-  replacement GLB still shows the covers the plan's `keep_covers` names.
-- **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
-  exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
-  Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
-  while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
-- **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
-  documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
-  weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
-  The study's `planting` replacement takes out the Citron, Wisteria and Ivory flower covers; the
-  plan keeps a replaced module's covers listed in `flowering.json`, so the replacement GLB must
-  not carry them twice, or 3d_assets must cut the covers out of the replacement instead.
-- **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
-  walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
-  shadows). Only then flip the Gardens default from Off.
+- **GPU budget:** High at or under 1.5 ms over Off at the opening (the walk holds it, only when
+  it has the GPU to itself); Low at or under 0.8 ms, which no walk checks. 1280x720. Split the
+  cost per pass with GPU-02. Only then flip the Gardens default from Off.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -742,9 +724,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **The prepass dither runs for every plant** (review 2, N3): every range has a faded end, so
   Bevy sets the dither bit at any distance. Measure the prepass in the budget walk, and correct
   the "crossfading" wording in `wind.rs`.
-- **Two gaps in `tools/check_garden_layout.py`** (review 2, N1 and N2): it accepts a lone surrogate
-  escape such as `"\ud800"`, which the game's reader refuses, and a misspelt subtraction module even
-  when the city's placement is beside the release. The game refuses both safely.
 - **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
   resident and dog positions and headings once the walker hold lifts.
 - **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
@@ -755,23 +734,31 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   classes also moves them to 59 to 84 px and 2.8 to 4 px, so High draws more detail triangles
   than the study's `budget.json` estimates. Fix: derive the ranges from the viewport height, or
   state the 720 px rule in the budget (measure first).
-- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness, and
+- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness,
   `gardens/tests.rs` copies `open_the_game_tab`, `screen_texts_around`, `collect_texts` and
-  `has_text` from `weather.rs`. Fix: one shared test module for each.
+  `has_text` from `weather.rs`, and `gardens/swap_tests.rs` `logged_by` repeats the one in
+  `home/driver.rs`. Fix: one shared test module for each.
 - **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
   and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
   over frames if it shows.
+- **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
+  not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
+  Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
+  `flow_problem` does for the city's water. A minimised window may also count quiet time while
+  drawing nothing (untested).
+- **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5) on the first integration walk, then queue it.
+  Its still pictures wait with the walker's `settle:` step, which times out if anything in them
+  still moves under Reduce Motion.
+- **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
+  `subtractions.detail` at every quality.
+- **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
+  `home/art/stone.rs` caches one `StoneMaterial` per plain source and drops it only on the next
+  change of the stone's look, so the replacement modules' textures stay loaded until then. Fix in
+  `stone.rs`: drop a cached material when its source asset goes.
+- **`digest_tests` in `city.rs` repeats `streaming_app`** (22/12/2026): move the test into
+  `city/tests.rs`.
 - **Owner:** Agent 2.
-
-## A gardens test comment says High clouds run the weather clock
-
-- **Found** 22/12/2026 in FX-07. The weather clock now runs whenever Home runs, with or without
-  clouds.
-- **Where:** `crates/aetherfall/src/home/art/gardens/tests.rs`, the doc comment of
-  `gardens_under_a_running_clock`. The tests still hold; the High clouds in that helper are no
-  longer needed.
-- **Suggested fix:** correct the comment, and drop the clouds from the helper if nothing else needs
-  them.
 
 ## Thin things behind the workshop steam still show through while Clouds are on
 

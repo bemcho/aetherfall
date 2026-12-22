@@ -19,8 +19,7 @@
 //! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.
 //! - **A new look of the camera** (F3, Clouds, or anything else that changes what a pipeline is
 //!   made for) gives the city back, and swaps again once it is quiet. A look the launch has seen
-//!   before is a short return of the old trees. The city is back in that very frame, except for
-//!   the weather's `Hdr` change (Clouds), which is seen a frame late until part B orders the two.
+//!   before is a short return of the old trees. The city is back in that very frame.
 
 use std::{collections::BTreeSet, ops::Range};
 

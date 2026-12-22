@@ -42,18 +42,23 @@ use bevy::{
     world_serialization::WorldSerializationPlugin,
 };
 use gt_gpu::{PipelineBacklog, WarmUpRules};
+use gt_surface::SurfaceDetail;
 use serde_json::{Value, json};
 
 use super::{
     layout::{Refusal, fixtures},
     planting::GardenDecoration,
-    swap::Fitted,
+    swap::{Fitted, GardenBytes},
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
     warming::PipelineSample,
     *,
 };
 use crate::{
-    home::art::city::{GARDENS_FOLDER, GARDENS_SOURCE, GardenReplacement, ModuleDigest},
+    AetherfallPlugin,
+    home::art::{
+        city::{GARDENS_FOLDER, GARDENS_SOURCE, GardenReplacement, ModuleDigest},
+        water::StoneMaterial,
+    },
     tests::Scratch,
 };
 
@@ -64,7 +69,7 @@ const QUIET_FRAMES: usize = 10;
 /// The time one frame of these tests takes.
 pub(super) const TEST_FRAME: Duration = Duration::from_millis(100);
 /// The map the replaced `infill` binds, in the folder beside its own.
-pub(super) const INFILL_MAP: &str = "replacements/maps/ashlar.ktx2";
+pub(super) const INFILL_MAP: &str = "replacements/maps/ashlar-colour.ktx2";
 /// The modules the fixture release supersedes: `planting` stays for its flower.
 pub(super) const SUPERSEDED: [&str; 3] = ["garden-09-cypress", "grove-0-0", "infill"];
 pub(super) const REPLACED: [&str; 2] = ["grove-0-0", "infill"];
@@ -187,7 +192,7 @@ pub(super) fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf
         ("grove-0-0", glb(&["Grove | Olive"], ColourMap::None)),
         (
             "infill",
-            glb(infill, ColourMap::Beside("../maps/ashlar.ktx2")),
+            glb(infill, ColourMap::Beside("../maps/ashlar-colour.ktx2")),
         ),
     ];
     let mut subtractions = fixtures::subtractions();
@@ -505,6 +510,52 @@ fn nothing_changes_until_the_last_file_arrives_and_then_everything_does_in_one_f
     assert_eq!(shown_replacements(&mut app), REPLACED);
 }
 
+/// `city_with_gardens` under the weathered stone, which takes the replacements' stone meshes.
+fn city_with_stone(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
+    let (mut app, reader) = city_with_gardens(folder, source);
+    app.insert_resource(SurfaceDetail::Procedural);
+    let flags = crate::args::parse(&[]).expect("no flags");
+    AetherfallPlugin::add_city_stone(&mut app, &flags);
+    (app, reader)
+}
+
+/// What the fitted gardens of a fresh release weigh without the stone.
+fn plain_weight() -> Option<GardenBytes> {
+    let scratch = Scratch::new("gardens-swap-plain-weight");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    app.world().resource::<GardenState>().weighed
+}
+
+#[test]
+fn a_weathered_replacement_is_swapped_in_only_with_its_textures() {
+    let scratch = Scratch::new("gardens-swap-stone");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let held = Source {
+        held: &[INFILL_MAP],
+        ..default()
+    };
+    let (mut app, source) = city_with_stone(&folder, held);
+
+    run_until(&mut app, "the stone on a replacement", |app| {
+        count::<MeshMaterial3d<StoneMaterial>>(app) > 0
+    });
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert_nothing_has_swapped(&mut app);
+    }
+
+    source.let_go(INFILL_MAP);
+    fit(&mut app);
+
+    assert_eq!(shown_replacements(&mut app), REPLACED);
+    assert_eq!(
+        app.world().resource::<GardenState>().weighed,
+        plain_weight()
+    );
+}
+
 #[test]
 fn files_that_arrive_after_off_leave_nothing_over() {
     let scratch = Scratch::new("gardens-swap-late");
@@ -807,7 +858,7 @@ fn run_past_the_limit(app: &mut App) {
 }
 
 /// What `run` logs on the calling thread.
-fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
+pub(super) fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
     let path = scratch.0.join("captured.txt");
     // With a single subscriber, tracing lets whichever thread logs a line first decide whether
     // it is on, so a parallel test could turn it off here. A second one makes it ask them all.
