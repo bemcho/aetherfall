@@ -3399,17 +3399,28 @@ mod tests {
         assert!(weather_cameras(&mut app).is_empty());
         set_visibility(&mut app, city, Visibility::Visible);
         assert_eq!(weather_cameras(&mut app).len(), 1);
+    }
 
-        tap(&mut app, KeyCode::F2);
+    #[test]
+    fn f2_leaves_the_steam_moving_in_live_home_and_in_rock_city() {
+        let scratch = Scratch::new("steam-f2");
+        row_settings(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut app = live_home_app(&scratch, |_| {});
         app.update();
-        assert_eq!(
-            *app.world().resource::<DistrictBlocks>(),
-            DistrictBlocks::Hidden
-        );
-        assert!(weather_cameras(&mut app).is_empty());
-        tap(&mut app, KeyCode::F2);
-        app.update();
-        assert_eq!(weather_cameras(&mut app).len(), 1);
+        show_a_city(&mut app);
+        for view in ["live Home", "Rock City"] {
+            let camera = weather_cameras(&mut app);
+            assert_eq!(camera.len(), 1, "{view}");
+            for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
+                tap(&mut app, KeyCode::F2);
+                app.update();
+                assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks, "{view}");
+                assert_eq!(weather_cameras(&mut app), camera, "{view}: {blocks:?}");
+                assert_the_clock_runs(&mut app, view);
+            }
+            tap(&mut app, KeyCode::F3);
+            app.update();
+        }
     }
 
     #[test]

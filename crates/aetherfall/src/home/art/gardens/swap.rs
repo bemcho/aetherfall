@@ -28,15 +28,12 @@ use super::{
     warming::SampledSpecies,
     wind::GardenShader,
 };
-use crate::home::{
-    art::{
-        city::{
-            CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
-            HiddenByGardens, ModuleDigest, map_sampler,
-        },
-        water::StoneMaterial,
+use crate::home::art::{
+    city::{
+        CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
+        HiddenByGardens, ModuleDigest, map_sampler,
     },
-    districts::DistrictBlocks,
+    water::StoneMaterial,
 };
 
 /// The replacement modules' scenes by module name, held while the gardens are wanted.
@@ -469,15 +466,14 @@ pub(super) fn fit_the_gardens(
 }
 
 /// Shows the fitted gardens and their replacements and hides the modules they supersede, all in
-/// one frame. Before they are fitted, and while F2 hides the districts, the city stands as it was.
+/// one frame. Before they are fitted, the city stands as it was.
 pub(super) fn show_the_gardens(
     mut commands: Commands,
-    blocks: Option<Res<DistrictBlocks>>,
     fitted: Query<(), With<Fitted>>,
     mut additions: Query<&mut Visibility, (Additions, Without<Superseded>)>,
     mut originals: Originals,
 ) {
-    let shown = !fitted.is_empty() && blocks.is_none_or(|blocks| *blocks == DistrictBlocks::Shown);
+    let shown = !fitted.is_empty();
     for mut visibility in &mut additions {
         visibility.set_if_neq(if shown {
             Visibility::Inherited

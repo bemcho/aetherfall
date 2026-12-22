@@ -412,6 +412,16 @@ fn root_visibility(app: &mut App) -> Visibility {
         .expect("one garden root")
 }
 
+fn show_the_city_as(app: &mut App, visibility: Visibility) {
+    let world = app.world_mut();
+    let city = world
+        .query_filtered::<Entity, With<CityRoot>>()
+        .single(world)
+        .expect("one city root");
+    world.entity_mut(city).insert(visibility);
+    app.update();
+}
+
 fn has_text(app: &mut App, line: &str) -> bool {
     let world = app.world_mut();
     world
@@ -813,7 +823,7 @@ fn the_all_near_assemblies_are_never_loaded() {
 }
 
 #[test]
-fn the_gardens_show_once_their_files_are_there_and_f2_gives_the_city_back() {
+fn the_gardens_show_once_their_files_are_there_and_f2_leaves_them_alone() {
     let scratch = Scratch::new("gardens-f2");
     let folder = fixture_release(&scratch);
     let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
@@ -839,18 +849,12 @@ fn the_gardens_show_once_their_files_are_there_and_f2_gives_the_city_back() {
         );
     }
 
-    for _ in 0..2 {
+    for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
         tap(&mut app, KeyCode::F2);
-        assert_eq!(
-            *app.world().resource::<DistrictBlocks>(),
-            DistrictBlocks::Hidden
-        );
-        assert_eq!(root_visibility(&mut app), Visibility::Hidden, "F2 off");
-        assert_eq!(hidden_modules(&mut app), Vec::<String>::new(), "F2 off");
-        assert_eq!(shown_replacements(&mut app), Vec::<String>::new(), "F2 off");
-        tap(&mut app, KeyCode::F2);
-        assert_eq!(root_visibility(&mut app), Visibility::Inherited, "F2 on");
-        assert_eq!(hidden_modules(&mut app), superseded, "F2 on");
+        assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks);
+        assert_eq!(root_visibility(&mut app), Visibility::Inherited);
+        assert_eq!(hidden_modules(&mut app), superseded);
+        assert_eq!(shown_replacements(&mut app), ["grove-0-0", "infill"]);
     }
 }
 
@@ -941,8 +945,11 @@ fn high_gardens_sway_in_the_frames_that_show_them() {
     assert!(sways(&app), "High and shown");
 
     tap(&mut app, KeyCode::F2);
-    assert!(!sways(&app), "hidden by F2");
-    tap(&mut app, KeyCode::F2);
+    assert!(sways(&app), "F2 hides only the district blocks");
+
+    show_the_city_as(&mut app, Visibility::Hidden);
+    assert!(!sways(&app), "hidden with the city");
+    show_the_city_as(&mut app, Visibility::Visible);
     assert!(sways(&app), "shown again");
 }
 
