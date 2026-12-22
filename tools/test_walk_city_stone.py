@@ -23,10 +23,10 @@ VIEWS = [
     ("canal", ("key:KP_5:0.2", "Home arrived canal yaw=0 pitch=30 x=185 y=165 distance=40")),
 ]
 TIMED = ("street-e", "canal")
-# The timed switches from a standing camera, the stone off before the first: an 8 s on stretch
-# (warm-up, then on 1), off 1, on 2, ... one 8 s off stretch (off 3, off 4) in the middle, and a
-# last switch off that closes on 6.
-TIMING = ["procedural", "classic"] * 6
+# The timed switches from a standing camera, the stone off before the first: an 8 s strong stretch
+# (warm-up, then strong 1), off 1, strong 2, ... one 8 s off stretch (off 3, off 4) in the middle,
+# and a last switch off that closes on strong 6. Strong is reached through medium.
+TIMING = ["strong", "off"] * 6
 HOLDS = [8, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4]
 HEADING = "frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms,squads,tide_dm,seen"
 FPS = 20
@@ -36,24 +36,30 @@ def event_wait(event):
     return r"waitlog:(?:^|:\s)" + event.replace(" ", r"\s") + "$:60"
 
 
-def stone_steps(key, detail):
+def stone_steps(key, state):
     def wait(mark, timeout):
         return rf"waitlog:(?:^|:\s)City\sstone:\s{mark}\sat\sframe\s[0-9]+$:{timeout}"
 
-    ready = [] if detail == "classic" else [wait("ready", 60)]
-    return [f"key:{key}:0.2", wait(detail, 15)] + ready
+    ready = [] if state == "off" else [wait("ready", 60)]
+    return [f"key:{key}:0.2", wait(state.replace(" ", r"\s"), 15)] + ready
 
 
-def pair_steps(view):
-    again = ["sleep:3", f"shot:{view}-off-again"] if view == VIEWS[0][0] else []
-    return (["sleep:3", f"shot:{view}-off"] + stone_steps("KP_1", "procedural")
-            + [f"shot:{view}-on"] + stone_steps("KP_1", "classic") + again)
+def capture_steps(view):
+    steps = ["sleep:3", f"shot:{view}-off"]
+    for state in ("medium", "strong"):
+        steps += stone_steps("KP_1", state) + [f"shot:{view}-{state}"]
+    steps += stone_steps("KP_1", "off")
+    if view == VIEWS[0][0]:
+        steps += ["sleep:3", f"shot:{view}-off-again"]
+    return steps
 
 
 def timing_steps():
     steps = []
-    for detail, hold in zip(TIMING, HOLDS + [None]):
-        steps += stone_steps("KP_1", detail)
+    for state, hold in zip(TIMING, HOLDS + [None]):
+        if state == "strong":
+            steps += stone_steps("KP_1", "medium")
+        steps += stone_steps("KP_1", state)
         if hold:
             steps.append(f"sleep:{hold}")
     return steps
@@ -64,14 +70,17 @@ def contains(steps, part):
 
 
 def marks(timed_views):
-    """The stone switches of a view run as (detail, frame), and the frame after the last."""
+    """The stone switches of a view run as (state, frame), and the frame after the last."""
     frame, out = 100, []
     for view, _ in VIEWS:
-        out += [("procedural", frame), ("classic", frame + 100)]
-        frame += 200
+        out += [("medium", frame), ("strong", frame + 100), ("off", frame + 200)]
+        frame += 300
         if view in timed_views:
-            for detail, hold in zip(TIMING, HOLDS + [1]):
-                out.append((detail, frame))
+            for state, hold in zip(TIMING, HOLDS + [1]):
+                if state == "strong":
+                    out.append(("medium", frame))
+                    frame += 30
+                out.append((state, frame))
                 frame += hold * FPS
             frame += 100
     return out, frame
@@ -83,46 +92,63 @@ READY_AFTER = 10
 
 def mark_lines(switched):
     lines = []
-    for detail, frame in switched:
-        lines.append(f"City stone: {detail} at frame {frame}")
-        if detail != "classic":
+    for state, frame in switched:
+        lines.append(f"City stone: {state} at frame {frame}")
+        if state != "off":
             lines.append(f"City stone: ready at frame {frame + READY_AFTER}")
     return lines
 
 
 def gpu_ms(case, frame, switched):
-    """The fake GPU time of a frame: 4.0 ms off, 4.2 ms on, per case."""
+    """The fake GPU time of a frame: 4.0 ms off, 4.1 ms medium, 4.2 ms strong, per case."""
     if case == "no-gpu":
         return ""
-    detail, since = "classic", 0
+    state, since = "off", 0
     for name, at in switched:
         if frame >= at:
-            detail, since = name, at
-    if detail == "procedural":
+            state, since = name, at
+    if state == "strong":
         return "4.700" if case == "over-budget" else "4.200"
+    if state == "medium":
+        return "4.100"
     # One slow off window: neither a stable baseline nor consistent pairs.
     return "4.600" if case == "noisy" and since == timing_frame(switched, 3) else "4.000"
 
 
 def timing_frame(switched, index):
-    """The frame of the given switch of the first timed block, which follows three views' pairs
-    and the fourth's."""
-    return switched[2 * 4 + index][1]
+    """The frame of the given strong or off switch of the first timed block, which follows the three
+    switches of each of four views. Every strong switch has a medium one before it."""
+    return switched[3 * 4 + index + index // 2 + 1][1]
 
 
-def picture(view, on, case, size):
+BASE = (128, 120, 110)
+DARKER = (100, 94, 86)
+LIGHTER = (156, 146, 134)
+
+
+def patches(view, state, case):
+    """The blocks a view shows in a state: a darker and a lighter patch of the same size, strong
+    twice as wide as medium, so that the average brightness stays."""
+    if state == "off" or case == "unchanged" or (case == "canal-flat" and view == "canal"):
+        return []
+    width = 400 if state == "strong" or case == "strong-not-more" else 200
+    darker, lighter = DARKER, LIGHTER
+    if case == "one-way" and view != "opening":
+        lighter = BASE
+    if case == "opening-moved" and view == "opening":
+        lighter = DARKER
+    return [((100, 100, 99 + width, 399), darker), ((600, 100, 599 + width, 399), lighter)]
+
+
+def picture(view, state, case, size):
     from PIL import Image, ImageDraw
 
     index = [name for name, _ in VIEWS].index(view)
-    image = Image.new("RGB", size, (128, 120, 110))
+    image = Image.new("RGB", size, BASE)
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, 20 + index, 20), (200, 40, 40))
-    if on:
-        shade = (150, 141, 129) if case == "brightened" else (108, 102, 94)
-        if case == "canal-brightened" and view == "canal":
-            shade = (150, 141, 129)
-        if case != "unchanged":
-            draw.rectangle((100, 100, 599, 399), shade)
+    for box, shade in patches(view, state, case):
+        draw.rectangle(box, shade)
     return image
 
 
@@ -167,11 +193,14 @@ def fake(args):
 
 def fake_orbit(args, steps, lines, out, tag, case):
     assert "-V" in args[:args.index("--")], "the orbit is recorded"
-    assert contains(steps, ["key:KP_Multiply:0.2"])
-    for detail, key in (("procedural", "KP_1"), ("unfiltered", "KP_2")):
-        assert contains(steps, stone_steps(key, detail) + ["at:20:360", "drag:3:1240:0:20"]), steps
-    lines.append("Home arrived street_e x=138 y=-183 distance=40")
-    lines += mark_lines([("procedural", 100), ("unfiltered", 700)])
+    arrival = "Home arrived terrace_ne x=101 y=-210 distance=40"
+    assert contains(steps, ["key:bracketleft:0.2", event_wait(arrival)]), steps
+    orbit = ["at:20:360", "drag:3:1240:0:20"]
+    for part in (stone_steps("KP_1", "medium") + stone_steps("KP_1", "strong") + orbit,
+                 stone_steps("KP_2", "strong unfiltered") + orbit):
+        assert contains(steps, part), (part, steps)
+    lines.append(arrival)
+    lines += mark_lines([("medium", 100), ("strong", 200), ("strong unfiltered", 700)])
     if case != "no-video":
         (out / f"{tag}.mp4").write_bytes(b"video")
 
@@ -189,12 +218,12 @@ def fake_views(args, steps, lines, out, tag, case, kind):
             key, event = arrival
             assert contains(steps, [key, event_wait(event)]), (view, steps)
             lines.append(event)
-        part = pair_steps(view) + (timing_steps() if view in timed else [])
+        part = capture_steps(view) + (timing_steps() if view in timed else [])
         assert contains(steps, part), (view, steps)
     switched, last = marks(timed)
     written = mark_lines(switched)
     if case == "no-mark" and kind == "views":
-        del written[12]
+        del written[20]
     lines += written
     if kind == "views":
         rows = [f"{frame},{frame / FPS:.3f},1800,,,{gpu_ms(case, frame, switched)},,,"
@@ -203,16 +232,19 @@ def fake_views(args, steps, lines, out, tag, case, kind):
     small = kind == "views" or case == "small-large"
     size = (1280, 720) if small else (1920, 1080)
     for view, _ in VIEWS:
-        again = [(case == "left-on", "off-again")] if view == VIEWS[0][0] else []
-        for on, state in [(False, "off"), (True, "on")] + again:
-            picture(view, on, case, size).save(out / f"{tag}-{view}-{state}.png")
+        shots = [(state, state) for state in ("off", "medium", "strong")]
+        if view == VIEWS[0][0]:
+            shots.append(("off-again", "strong" if case == "left-on" else "off"))
+        for shot, shown in shots:
+            picture(view, shown, case, size).save(out / f"{tag}-{view}-{shot}.png")
 
 
 class StoneWalk(unittest.TestCase):
     def test_the_presets_and_the_stone_keys_are_the_games(self):
         source = (TOOLS.parent / "crates/aetherfall/src/home/input.rs").read_text()
         squeezed = re.sub(r"\s+", "", source)
-        for preset in ('KeyCode::NumpadDivide){("street_ne",120.0,-223.0)',
+        for preset in ('KeyCode::BracketLeft){("terrace_ne",101.0,-210.0)',
+                       'KeyCode::NumpadDivide){("street_ne",120.0,-223.0)',
                        'KeyCode::NumpadMultiply){("street_e",138.0,-183.0)',
                        'KeyCode::Semicolon,"site-18-east-exchange",[368.,31.],[0.,50.]',
                        'KeyCode::Quote,"garden-04-south-loggia",[-90.,314.],[0.,35.]',
@@ -221,7 +253,9 @@ class StoneWalk(unittest.TestCase):
         stone = (TOOLS.parent / "crates/aetherfall/src/home/art/stone.rs").read_text()
         self.assertIn("const STONE_KEY: KeyCode = KeyCode::Numpad1;", stone)
         self.assertIn("const UNFILTERED_KEY: KeyCode = KeyCode::Numpad2;", stone)
-        self.assertIn('info!("City stone: {} at frame {}", next.name(), frame.0)', stone)
+        self.assertIn('info!("City stone: {state} at frame {}", frame.0)', stone)
+        for name in ('"off"', '"medium"', '"strong"', 'format!("{} unfiltered", strength.name())'):
+            self.assertIn(name, stone)
 
     def test_the_walk(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,9 +276,11 @@ class StoneWalk(unittest.TestCase):
                 "noisy": "Stone budget HOLD:",
                 "no-gpu": "Stone budget HOLD:",
                 "no-mark": "Expected the stone switches",
-                "unchanged": "did not darken",
-                "brightened": "did not darken",
-                "canal-brightened": None,
+                "unchanged": "did not change",
+                "one-way": "did not go both ways",
+                "strong-not-more": "strong changes no more than medium",
+                "opening-moved": "the average brightness moved",
+                "canal-flat": None,
                 "left-on": "off again differs from the first off picture",
                 "stone-broken": "unexpected City stone: the shader",
                 "small-large": "Wrong picture size",
@@ -266,7 +302,7 @@ class StoneWalk(unittest.TestCase):
                         self.assertIn(failure, output)
                     else:
                         self.check_the_report(result.stdout)
-                    if case in ("unchanged", "brightened", "left-on"):
+                    if case in ("unchanged", "one-way", "left-on"):
                         self.check_the_verdicts(result.stdout)
 
     def retained_report(self, stdout):
@@ -277,16 +313,19 @@ class StoneWalk(unittest.TestCase):
     def check_the_verdicts(self, stdout):
         report = self.retained_report(stdout)
         for view in TIMED:
-            self.assertIn(f"Stone budget PASS: at {view} the stone costs 0.20 ms of the 0.50 ms budget", report)
+            self.assertIn(f"Stone budget PASS: at {view} the strong stone costs 0.20 ms of the 0.50 ms budget", report)
 
     def check_the_report(self, stdout):
         self.check_the_verdicts(stdout)
         report = self.retained_report(stdout)
         for view in TIMED:
             for pair in range(1, 7):
-                self.assertIn(f"{view} pair {pair}: on 4.20 ms - off 4.00 ms = +0.20 ms", report)
-        self.assertIn("GPU memory at opening: off 2048 MiB, on 2048 MiB", report)
-        self.assertRegex(report, r"opening: mean colour off \(\d+, \d+, \d+\), on \(\d+, \d+, \d+\)")
+                self.assertIn(f"{view} pair {pair}: strong 4.20 ms - off 4.00 ms = +0.20 ms", report)
+        self.assertIn("GPU memory at opening: off 2048 MiB, strong 2048 MiB", report)
+        colour = r"\(\d+, \d+, \d+\)"
+        counts = r"\d+ pixels darker, \d+ lighter"
+        self.assertRegex(report, f"opening: mean colour off {colour}; medium {colour}, {counts}; "
+                         f"strong {colour}, {counts}")
 
 
 if __name__ == "__main__":
