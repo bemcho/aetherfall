@@ -20,6 +20,17 @@ import bevy_pbr::{
     },
 };
 import aetherfall::city_flow_prepass::{arrival_seconds, sheet_normal};
+@if(MAY_DISCARD)
+import aetherfall::city_flow_prepass::{
+    TornWater, fall_sheet, fine_foam_share, is_a_back_nobody_sees, is_torn_away, real_water_share, shore_foam,
+    torn_water, toward_the_eye,
+};
+@if(MAY_DISCARD)
+import bevy_pbr::render::{
+    mesh_view_bindings::{lights, view},
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    shadows::fetch_directional_shadow,
+};
 
 // `FlowUniform` of water.rs.
 struct FlowUniform {
@@ -170,6 +181,66 @@ fn foam_amount(painted: vec3<f32>, lace: f32, silk: f32, bubbles: f32) -> f32 {
     return clamp(shore + streaks + breakup, 0.0, 1.0);
 }
 
+// The real waterfall's body before the lip and in its thin falling sheet.
+const POOLED_WATER: vec3<f32> = vec3<f32>(0.020, 0.052, 0.054);
+const FALLING_WATER: vec3<f32> = vec3<f32>(0.062, 0.142, 0.136);
+// The share of the sky that pooled water mirrors: the banks and its own waves hide the rest.
+const POOLED_SKY: f32 = 0.62;
+const PI: f32 = 3.14159265;
+// The share of the sky's light on foam that the scene's even fill light does not already give.
+const FOAM_SKY_SHARE: f32 = 0.5;
+
+@if(MAY_DISCARD)
+fn body_past(arrival_s: f32) -> vec3<f32> {
+    return mix(POOLED_WATER, FALLING_WATER, smoothstep(0.0, 0.5, arrival_s));
+}
+
+// The share of the light foam gives back, in its own folds.
+@if(MAY_DISCARD)
+fn foam_albedo(bright: f32) -> f32 {
+    return 0.80 * saturate(0.16 + 0.32 * bright);
+}
+
+// The sky a clear surface mirrors.
+@if(MAY_DISCARD)
+fn mirrored_sky(direction: vec3<f32>) -> vec3<f32> {
+    let level = fall_sheet.horizon.rgb;
+    if (direction.y > 0.0) {
+        return mix(level, fall_sheet.zenith.rgb, pow(direction.y, 0.6));
+    }
+    return mix(level, fall_sheet.nadir.rgb, pow(-direction.y, 0.5));
+}
+
+// The light Bevy's surface leaves out, times the exposure: the sun through a thin sheet, which
+// glows when it stands behind, the soft light round the foam's folds, and the mirrored sky.
+@if(MAY_DISCARD)
+fn light_through(water: TornWater, arrival_s: f32, normal: vec3<f32>, in: VertexOutput) -> vec3<f32> {
+    let to_eye = normalize(view.world_position - in.world_position.xyz);
+    let body = body_past(arrival_s);
+    let falling = smoothstep(0.0, 0.5, arrival_s);
+    let view_z = (view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
+
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < lights.n_directional_lights; i++) {
+        let to_sun = lights.directional_lights[i].direction_to_light;
+        var seen = 1.0;
+        if ((lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
+            seen = fetch_directional_shadow(i, in.world_position, normal, view_z, in.position.xy);
+        }
+        let facing = saturate(dot(normal, to_sun));
+        let behind = saturate(-dot(to_eye, to_sun));
+        let clear = body * (0.18 + 1.6 * behind * behind * behind * falling);
+        let foam = vec3<f32>(foam_albedo(water.bright) * 0.25 * (1.0 - facing) / PI);
+        sum += seen * lights.directional_lights[i].color.rgb * mix(clear, foam, water.foam);
+    }
+
+    let sky = 0.5 * fall_sheet.zenith.rgb + 0.4 * fall_sheet.horizon.rgb;
+    let mirrors = 0.02 + 0.98 * pow(1.0 - saturate(dot(normal, to_eye)), 5.0);
+    let clear = body * sky * 1.4 * (1.0 - mirrors) + mirrored_sky(reflect(-to_eye, normal)) * mirrors * mix(POOLED_SKY, 1.0, falling);
+    let foam = vec3<f32>(0.64 * saturate(0.5 + 0.22 * water.bright)) * sky * FOAM_SKY_SHARE;
+    return view.exposure * (sum + mix(clear, foam, water.foam));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // Every screen derivative is taken here, in uniform control flow, before any branch.
@@ -178,6 +249,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let d_dy = dpdy(at);
     let dp_dx = dpdx(in.world_position.xyz);
     let dp_dy = dpdy(in.world_position.xyz);
+
+@if(MAY_DISCARD)
+    if (is_a_back_nobody_sees(is_front)) {
+        discard;
+    }
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
@@ -193,17 +269,44 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let axes = surface_axes(surface_normal, dp_dx, dp_dy, d_dx, d_dy);
     let slope = 0.45 * stream.slope + 0.30 * curl.slope + 0.15 * chop.slope + 0.10 * silk.slope;
     let tilt = flow.normal_strength * RIPPLE_TILT * (slope.x * axes.across + slope.y * axes.arrival);
-    let normal = normalize(surface_normal - tilt);
+    var normal = normalize(surface_normal - tilt);
 
-    let foam = foam_amount(in.color.rgb, lace.value, silk.value, bubbles.value);
+    var painted = in.color.rgb;
+@if(MAY_DISCARD)
+    if (fall_sheet.clock.w > 0.0) {
+        // The paint's falling streaks and torn edge belong to the fall the city has without the real one.
+        painted = vec3<f32>(shore_foam(painted.r, in.uv), 0.0, 0.0);
+    }
+    var foam = foam_amount(painted, lace.value, silk.value, bubbles.value);
     // The share of the fine ripple the pixel can no longer show goes into the roughness.
     let unresolved = 1.0 - (0.15 * chop.kept + 0.10 * silk.kept) / 0.25;
     let depth_light = flow.transmission * (0.5 + 0.5 * curl.value);
     let body = mix(DEEP_WATER, SHALLOW_WATER, depth_light);
+    var colour = mix(body, FOAM, foam);
+
+@if(MAY_DISCARD)
+    let real_share = real_water_share(in.uv);
+@if(MAY_DISCARD)
+    let fine_share = max(real_share, fine_foam_share(at.y, in.world_position.xyz));
+@if(MAY_DISCARD)
+    var torn = TornWater(1.0, 0.0, 1.0, vec2<f32>(0.0), 0.5);
+@if(MAY_DISCARD)
+    if (fine_share > 0.0) {
+        torn = torn_water(in.uv, in.world_position.xyz, painted.r);
+        if (at.y > 0.0 && is_torn_away(torn, in.position.xy)) {
+            discard;
+        }
+        let folded = normalize(surface_normal - vec3<f32>(torn.slope.x, 0.0, torn.slope.y));
+        normal = toward_the_eye(normalize(mix(normal, folded, real_share)), in.world_position.xyz);
+        foam = mix(foam, torn.foam, fine_share);
+        colour = mix(mix(body, body_past(at.y), real_share),
+            mix(FOAM, vec3<f32>(foam_albedo(torn.bright)), fine_share), foam);
+        pbr_input.material.metallic *= 1.0 - real_share;
+    }
 
     pbr_input.N = normal;
     pbr_input.clearcoat_N = normal;
-    pbr_input.material.base_color = vec4<f32>(mix(body, FOAM, foam), 1.0);
+    pbr_input.material.base_color = vec4<f32>(colour, 1.0);
     pbr_input.material.perceptual_roughness = max(
         mix(flow.roughness_clear, flow.roughness_foam, foam),
         ROUGHNESS_UNRESOLVED * unresolved,
@@ -216,6 +319,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+@if(MAY_DISCARD)
+    if (real_share > 0.0) {
+        out.color += vec4<f32>(real_share * light_through(torn, at.y, normal, in), 0.0);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
