@@ -1001,11 +1001,18 @@ pub(super) mod tests {
     #[test]
     fn the_shader_knows_how_low_homes_camera_looks_and_where() {
         let table = builtin_table();
-        let [low, high] = table.camera.bounds_m;
-        let [east, south] = [0, 1].map(|axis| low[axis].abs().max(high[axis].abs()));
         let source = shader();
-        let place = format!("SIGHT_BOX_M: vec2<f32> = vec2<f32>({east}.0, {south}.0);");
-        assert!(source.contains(&place), "{place}");
+        let [low, high] = table.camera.watch_bounds_m;
+        let vector = |name: &str, of_axis: fn(i32, i32) -> i32| {
+            let [east, south] = [0, 1].map(|axis| of_axis(low[axis], high[axis]));
+            format!("{name}: vec2<f32> = vec2<f32>({east}.0, {south}.0);")
+        };
+        for place in [
+            vector("SIGHT_MIDDLE_M", |low, high| i32::midpoint(low, high)),
+            vector("SIGHT_BOX_M", |low, high| (high - low) / 2),
+        ] {
+            assert!(source.contains(&place), "{place}");
+        }
 
         let lowest: f32 = source
             .split_once("const LOWEST_SIGHT: f32 = ")

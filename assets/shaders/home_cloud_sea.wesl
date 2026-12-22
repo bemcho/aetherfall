@@ -108,9 +108,10 @@ const DECK_MIDDLE_M: f32 = 850.0;
 const VAULT_FROM_M: f32 = 4100.0;
 const VAULT_TO_M: f32 = 2500.0;
 const VAULT_LIFT_M: f32 = 2200.0;
-// Home's camera looks at places inside this box, a half to each side, and never flatter than this slope (the
-// layout's `bounds_m` and the orbit's `min_pitch`).
-const SIGHT_BOX_M: vec2<f32> = vec2<f32>(600.0, 400.0);
+// Home's camera looks at places inside this box, a half to each side of its middle, and never flatter than this slope
+// (the layout's `watch_bounds_m`, which hold `bounds_m` too, and the orbit's `min_pitch`).
+const SIGHT_MIDDLE_M: vec2<f32> = vec2<f32>(450.0, 0.0);
+const SIGHT_BOX_M: vec2<f32> = vec2<f32>(1050.0, 400.0);
 const LOWEST_SIGHT: f32 = 0.2125;
 // The veils between the clouds end here, and wisps and mist keep between two heights.
 const VEIL_TOP_M: f32 = -170.0;
@@ -119,9 +120,14 @@ const WISP_FLOOR_M: f32 = -200.0;
 // The island lies inside a box this wide and deep on each side, and its wisps reach so far from it.
 const ISLAND_BOX_M: vec2<f32> = vec2<f32>(494.0, 398.0);
 const WISP_REACH_M: f32 = 85.0;
-// Where the great waterfall meets the clouds.
-const FALL_AT_M: vec2<f32> = vec2<f32>(196.0, 322.0);
+// Where the great waterfall goes into the clouds: the middle of its water, half its width and depth, and the height
+// at which the city's model of it ends.
+const FALL_AT_M: vec2<f32> = vec2<f32>(222.0, 322.0);
+const FALL_HALF_M: vec2<f32> = vec2<f32>(26.0, 5.0);
+const FALL_END_M: f32 = -209.0;
+// Its mist keeps inside this distance and over this height.
 const FALL_REACH_M: f32 = 130.0;
+const FALL_MIST_FLOOR_M: f32 = -285.0;
 
 // What no gap reaches: nothing here to hop to.
 const NOWHERE_M: f32 = 1500.0;
@@ -428,7 +434,8 @@ fn sheet_density(sheet: f32, cover: f32) -> f32 {
 }
 
 // What the camera leaves to the sea: near the island nothing may stand higher than the walkway's camera sees over,
-// and farther out nothing of it (`deck` 0) may reach the lowest line of sight to the city.
+// and farther out nothing of it (`deck` 0) may reach the lowest line of sight to the city or to the Fallow, which the
+// Watch Stair looks at.
 fn under_the_lid(p: vec3<f32>, deck: f32) -> f32 {
     let out = island_ellipse(p.xz);
     if out < 1.7 {
@@ -438,7 +445,7 @@ fn under_the_lid(p: vec3<f32>, deck: f32) -> f32 {
     if length(p.xz) > RING_FROM_M {
         return 1.0;
     }
-    let sight = LOWEST_SIGHT * length(max(abs(p.xz) - SIGHT_BOX_M, vec2<f32>(0.0)));
+    let sight = LOWEST_SIGHT * length(max(abs(p.xz - SIGHT_MIDDLE_M) - SIGHT_BOX_M, vec2<f32>(0.0)));
     return max(deck, falling(sight - 16.0, sight, p.y));
 }
 
@@ -488,10 +495,13 @@ fn wisp_gap(p: vec3<f32>) -> vec2<f32> {
     if !knows_the_island() {
         return vec2<f32>(NO_SURFACE);
     }
-    if p.y > WISP_TOP_M || p.y < WISP_FLOOR_M {
-        return vec2<f32>(max(p.y - WISP_TOP_M, WISP_FLOOR_M - p.y), NO_SURFACE);
+    if p.y > WISP_TOP_M || p.y < FALL_MIST_FLOOR_M {
+        return vec2<f32>(max(p.y - WISP_TOP_M, FALL_MIST_FLOOR_M - p.y), NO_SURFACE);
     }
     let to_fall = distance(p.xz, FALL_AT_M) - FALL_REACH_M;
+    if p.y < WISP_FLOOR_M {
+        return vec2<f32>(clamp(to_fall, 0.0, WISP_FLOOR_M - p.y), NO_SURFACE);
+    }
     let outside = length(max(abs(p.xz) - ISLAND_BOX_M, vec2<f32>(0.0)));
     if outside > WISP_REACH_M && to_fall > 0.0 {
         return vec2<f32>(min(outside - WISP_REACH_M, to_fall), NO_SURFACE);
@@ -504,10 +514,10 @@ fn read_wisps(place: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(wisp_noise, repeating, place, 0.0);
 }
 
-// Wisps pulled up the cliff, `away` metres from it, and mist where the waterfall goes in.
+// Wisps pulled up the cliff, `away` metres from it, and the mist of the waterfall.
 fn wisps_at(p: vec3<f32>, away: f32) -> f32 {
     let time = sea.time_growth.x;
-    var rho = 0.0;
+    var rho = fall_mist(p);
     let height = falling(-86.0, -46.0, p.y) * smoothstep(-196.0, -150.0, p.y);
     let edge = falling(8.0, 80.0, away) * smoothstep(-70.0, -20.0, away);
     if height > 0.0 && edge > 0.0 {
@@ -517,12 +527,26 @@ fn wisps_at(p: vec3<f32>, away: f32) -> f32 {
         let m = read_wisps((climbing + vec3<f32>((n.r - 0.5) * 50.0, 0.0, (n.b - 0.5) * 50.0)) / 120.0);
         rho += 0.020 * smoothstep(0.50, 0.74, 0.65 * n.b + 0.35 * m.a) * height * edge;
     }
-    let r = length((p - vec3<f32>(FALL_AT_M.x, -140.0, FALL_AT_M.y + 8.0)) * vec3<f32>(1.0, 1.15, 1.0));
-    if r < 118.0 {
-        let m = read_wisps(vec3<f32>(p.x, p.y - 6.0 * time, p.z) / 130.0);
-        rho += 0.034 * falling(22.0, 116.0, r + (m.g - 0.5) * 110.0) * (0.45 + 1.1 * m.a);
-    }
     return rho;
+}
+
+// The mist that rises where the waterfall goes in, and the denser spray about the water itself, which thickens on the
+// way down until nothing shows where the water ends.
+fn fall_mist(p: vec3<f32>) -> f32 {
+    let from_water = max(abs(p.xz - FALL_AT_M) - FALL_HALF_M, vec2<f32>(0.0));
+    let aside = length(from_water);
+    if aside > FALL_REACH_M - FALL_HALF_M.x {
+        return 0.0;
+    }
+    let m = read_wisps(vec3<f32>(p.x, p.y - 6.0 * sea.time_growth.x, p.z) / 130.0);
+    let torn = m.g - 0.5;
+    let r = length((p - vec3<f32>(FALL_AT_M.x, -145.0, FALL_AT_M.y + 8.0)) * vec3<f32>(1.0, 1.15, 1.0));
+    let mist = 0.026 * falling(22.0, 116.0, r + torn * 110.0) * falling(100.0, 118.0, r);
+    // Below the water's end it hangs in rags.
+    let down = falling(FALL_END_M + 8.0, -125.0, p.y)
+        * smoothstep(FALL_MIST_FLOOR_M + 20.0, FALL_END_M - 4.0, p.y + torn * 40.0);
+    let spray = 0.095 * down * falling(8.0, 46.0, aside + torn * 60.0);
+    return (mist + spray) * (0.45 + 1.1 * m.a);
 }
 
 // ---- Light ----------------------------------------------------------------------------------------------

@@ -155,6 +155,9 @@ void cloud_at(long n, const float* points, float* extinction) {
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
     Ground g = ground_at(p, 1.0); Slab s = slab_at(p.xz_(), g.extra, 1.0); Body b = body_at(p, g, s, 1.0, 0.0, 1.0);
     extinction[i] = b.rho * mix(sea.density.x, sea.density.y, b.deck); } }
+void fall_mist_at(long n, const float* points, float* extinction) {
+  for (long i = 0; i < n; i++) extinction[i] = fall_mist({points[3*i], points[3*i+1], points[3*i+2]}); }
+float wisp_gap_at(float x, float y, float z) { return wisp_gap({x, y, z}).x; }
 int sky_size() { return sizeof(ClearSky); }
 void set_sky(const float* values) { clear = *reinterpret_cast<const ClearSky*>(values); }
 void sky_and_haze(long n, const float* rays, float pixel, float* sky, float* haze) {
@@ -324,10 +327,22 @@ class CloudsOnTheCpu:
         self.code.set_sea(floats(values))
 
     def cloud_at(self, points):
+        return self.extinction(self.code.cloud_at, points)
+
+    def fall_mist_at(self, points):
+        return self.extinction(self.code.fall_mist_at, points)
+
+    @staticmethod
+    def extinction(probe, points):
         points = np.ascontiguousarray(points.reshape(-1, 3), np.float32)
         found = np.empty(len(points), np.float32)
-        self.code.cloud_at(ctypes.c_long(len(points)), floats(points), floats(found))
+        probe(ctypes.c_long(len(points)), floats(points), floats(found))
         return found
+
+    def wisp_gap_at(self, point):
+        """How far off the next wisp or mist can be."""
+        self.code.wisp_gap_at.restype = ctypes.c_float
+        return self.code.wisp_gap_at(*map(ctypes.c_float, point))
 
 
     def set_sky(self, sun, plain, halo=(0, 0, 0), stars=0.0, deep=(0, 0, 0), land=(1, 1, 1), haze_m=1e30):
@@ -401,14 +416,23 @@ def require_compiler(test):
         test.fail(NO_COMPILER)
 
 
+# The Watch Stair looks from 360 metres. From beyond this distance, with the wheel, its lowest lines of sight run
+# through the clouds of the ring in a full storm.
+WATCH_FARTHEST_M = 1600.0
+
+
 def camera_limits():
-    """Home's camera from its own code: how far off, how low and how steep it looks, and round which places."""
+    """Home's camera from its own code: how low and how steep it looks, and how far off from which places, with the
+    Table's view and with the Watch Stair's."""
     layout = (TREE / "crates/aetherfall/src/home/layout.rs").read_text()
     table = (TREE / "data/home/table.ron").read_text()
     number = lambda pattern: float(re.search(pattern, layout)[1].replace("_", ""))
-    corners = re.search(r"\bbounds_m: \(\((-?\d+), (-?\d+)\), \((-?\d+), (-?\d+)\)\)", table)
-    return (number(r"MAX_TABLE_ZOOM_M: \w+ = ([\d_.]+)"), number(r"min_pitch = ([\d.]+)_f32\.to_radians"),
-            number(r"max_pitch = ([\d.]+)_f32\.to_radians"), np.array(corners.groups(), float).reshape(2, 2))
+    def places(name):
+        corners = re.search(rf"\b{name}: \(\((-?\d+), (-?\d+)\), \((-?\d+), (-?\d+)\)\)", table)
+        return np.array(corners.groups(), float).reshape(2, 2)
+    views = {"table": (number(r"MAX_TABLE_ZOOM_M: \w+ = ([\d_.]+)"), places("bounds_m")),
+             "watch stair": (WATCH_FARTHEST_M, places("watch_bounds_m"))}
+    return (number(r"min_pitch = ([\d.]+)_f32\.to_radians"), number(r"max_pitch = ([\d.]+)_f32\.to_radians"), views)
 
 
 class CloudMapsTest(unittest.TestCase):
@@ -467,55 +491,49 @@ class ClearSightTest(unittest.TestCase):
     def any_weather(self, storm, random):
         self.clouds.set_weather(storm, random.uniform(0, 6144, 2), random.uniform(0, 2 * np.pi))
 
-    def test_no_cloud_stands_between_the_camera_and_what_it_looks_at(self):
-        farthest, lowest, steepest_look, places = camera_limits()
-        random = np.random.default_rng(3)
-        looks = 1500
+    def in_every_weather(self, points, seed, what):
+        """Asserts that no cloud stands at `points`, whatever the storm and wherever the wind has brought the clouds."""
+        random = np.random.default_rng(seed)
         for storm in self.STORMS:
             for _ in range(4):
-                focus = random.uniform(places[0], places[1], (looks, 2))
-                focus[::2] = np.where(random.random((looks // 2, 2)) < 0.5, places[0], places[1])
-                pitch = np.radians(random.uniform(lowest, steepest_look, looks))
-                pitch[::3] = np.radians(lowest)
-                yaw = random.uniform(0, 2 * np.pi, looks)
-                back = np.stack([np.cos(pitch) * np.sin(yaw), np.sin(pitch), np.cos(pitch) * np.cos(yaw)], -1)
-                along = np.linspace(0, farthest, 121)[:, None, None]
                 self.any_weather(storm, random)
-                found = self.clouds.cloud_at(np.stack([focus[:, 0], 0 * pitch, focus[:, 1]], -1) + back * along)
-                with self.subTest(storm=storm):
-                    self.assertEqual((found > self.NO_CLOUD).sum(), 0)
+                with self.subTest(what=what, storm=storm):
+                    self.assertEqual((self.clouds.cloud_at(points) > self.NO_CLOUD).sum(), 0)
+
+    def test_no_cloud_stands_between_the_camera_and_what_it_looks_at(self):
+        lowest, steepest_look, views = camera_limits()
+        random = np.random.default_rng(3)
+        looks = 4000
+        for view, (farthest, places) in views.items():
+            focus = random.uniform(places[0], places[1], (looks, 2))
+            focus[::2] = np.where(random.random((looks // 2, 2)) < 0.5, places[0], places[1])
+            pitch = np.radians(random.uniform(lowest, steepest_look, looks))
+            pitch[::3] = np.radians(lowest)
+            yaw = random.uniform(0, 2 * np.pi, looks)
+            back = np.stack([np.cos(pitch) * np.sin(yaw), np.sin(pitch), np.cos(pitch) * np.cos(yaw)], -1)
+            along = np.linspace(0, farthest, 121)[:, None, None]
+            self.in_every_weather(np.stack([focus[:, 0], 0 * pitch, focus[:, 1]], -1) + back * along, 3, view)
 
     def test_no_cloud_stands_on_the_lowest_lines_of_sight_in_any_direction(self):
-        farthest, lowest, _, places = camera_limits()
-        half = np.abs(places).max(axis=0)
-        reach = half.max() + farthest * np.cos(np.radians(lowest)) + 100
-        span = np.arange(-reach, reach, 25.0)
-        east, south = np.meshgrid(span, span)
-        out = np.hypot(np.maximum(np.abs(east) - half[0], 0), np.maximum(np.abs(south) - half[1], 0))
-        seen = (out > 0) & (out < farthest * np.cos(np.radians(lowest)))
-        line = np.stack([east, out * np.tan(np.radians(lowest)), south], -1)[seen]
-        random = np.random.default_rng(7)
-        for storm in self.STORMS:
-            for _ in range(4):
-                self.any_weather(storm, random)
-                with self.subTest(storm=storm):
-                    self.assertEqual((self.clouds.cloud_at(line) > self.NO_CLOUD).sum(), 0)
+        lowest, _, views = camera_limits()
+        for view, (farthest, places) in views.items():
+            reach = farthest * np.cos(np.radians(lowest))
+            east, south = np.meshgrid(*(np.arange(low - reach, high + reach, 25.0) for low, high in places.T))
+            out = np.hypot(*(np.maximum(np.maximum(low - at, at - high), 0)
+                             for at, (low, high) in zip((east, south), places.T)))
+            seen = (out > 0) & (out < reach)
+            line = np.stack([east, out * np.tan(np.radians(lowest)), south], -1)[seen]
+            self.in_every_weather(line, 7, view)
 
     def test_the_upper_cloud_stays_well_over_every_camera(self):
-        farthest, _, steepest_look, places = camera_limits()
-        half = np.abs(places).max(axis=0)
-        random = np.random.default_rng(5)
-        pitch = np.radians(np.arange(steepest_look, 30, -4.0))
-        yaw = np.radians(np.arange(0, 360, 5.0))
-        pitch, yaw, side, end = np.meshgrid(pitch, yaw, (-1, 1), (-1, 1))
-        eye = np.stack([side * half[0] + farthest * np.cos(pitch) * np.sin(yaw), farthest * np.sin(pitch),
-                        end * half[1] + farthest * np.cos(pitch) * np.cos(yaw)], -1).reshape(-1, 1, 3)
-        over = eye + np.array([0, 1, 0]) * np.arange(0, 101, 20.0)[:, None]
-        for storm in self.STORMS:
-            for _ in range(4):
-                self.any_weather(storm, random)
-                with self.subTest(storm=storm):
-                    self.assertEqual((self.clouds.cloud_at(over) > self.NO_CLOUD).sum(), 0)
+        _, steepest_look, views = camera_limits()
+        for view, (farthest, places) in views.items():
+            pitch = np.radians(np.arange(steepest_look, 30, -4.0))
+            yaw = np.radians(np.arange(0, 360, 5.0))
+            pitch, yaw, east, south = np.meshgrid(pitch, yaw, *places.T)
+            eye = np.stack([east + farthest * np.cos(pitch) * np.sin(yaw), farthest * np.sin(pitch),
+                            south + farthest * np.cos(pitch) * np.cos(yaw)], -1).reshape(-1, 1, 3)
+            self.in_every_weather(eye + np.array([0, 1, 0]) * np.arange(0, 101, 20.0)[:, None], 5, view)
 
     def test_the_sea_lies_under_the_walkways_camera_for_ten_minutes(self):
         east, down, south = np.meshgrid(np.arange(-150, 151, 6.0), np.arange(-84, -56, 1.0), np.arange(-150, 151, 6.0))
@@ -527,6 +545,46 @@ class ClearSightTest(unittest.TestCase):
                 cloud = self.clouds.cloud_at(points) > 0.002
                 with self.subTest(storm=storm, minute=minute):
                     self.assertLessEqual(points[cloud, 1].max(initial=-999), -72)
+
+
+class WaterfallTest(unittest.TestCase):
+    """The mist before the great waterfall, whose water ends in the open air."""
+    # The water's end in `city/water/flow.glb` of the release the outline map was baked from.
+    WIDTH_M, DEPTH_M, END_M = (197.0, 248.0), (316.0, 326.0), -208.8
+    # From the south, the south-east and the south-west: level, and as steep as the opening looks.
+    VIEWS = [(yaw, pitch) for yaw in (-50, 0, 50) for pitch in (0, 12, 35, 60)]
+
+    def setUp(self):
+        require_compiler(self)
+        self.clouds = sea_on_the_cpu()
+        self.clouds.set_weather(0.0)
+
+    def shown(self, height):
+        """The share of the water at `height` that each view sees through the mist, across the fall's width."""
+        across = np.linspace(*self.WIDTH_M, 12)
+        water = np.stack([across, np.full(12, height), np.full(12, np.mean(self.DEPTH_M))], -1)
+        yaw, pitch = np.radians(np.array(self.VIEWS)).T
+        to_eye = np.stack([np.cos(pitch) * np.sin(yaw), np.sin(pitch), np.cos(pitch) * np.cos(yaw)], -1)
+        step = 2.0
+        points = water[None, :, None] + to_eye[:, None, None] * np.arange(0, 300, step)[:, None]
+        mist = self.clouds.fall_mist_at(points).reshape(points.shape[:-1])
+        return np.exp(-step * mist.sum(-1))
+
+    def test_nothing_shows_where_the_water_ends(self):
+        self.assertLess(self.shown(self.END_M).max(), 0.10)
+
+    def test_the_water_fades_on_its_way_down_and_is_clear_above(self):
+        shown = [self.shown(height).mean() for height in np.arange(-20, self.END_M, -10)]
+        self.assertGreater(shown[0], 0.95)
+        self.assertLess(np.diff(shown).max(), 0.02, "never clearer farther down")
+        self.assertLess(-np.diff(shown).min(), 0.2, "no step in the fade")
+
+    def test_the_march_hops_over_no_mist(self):
+        random = np.random.default_rng(13)
+        places = random.uniform((60, -300, 160), (390, -30, 490), (20_000, 3))
+        in_mist = places[self.clouds.fall_mist_at(places) > 1.0e-5]
+        self.assertGreater(len(in_mist), 1000)
+        self.assertEqual(max(map(self.clouds.wisp_gap_at, in_mist)), 0.0)
 
 
 class SkyBehindTest(unittest.TestCase):
