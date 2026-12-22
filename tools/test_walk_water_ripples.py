@@ -12,7 +12,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
-SHADER = Path("assets/shaders/city_flow.wesl")
+SHADERS = (Path("assets/shaders/city_flow.wesl"), Path("assets/shaders/city_flow_prepass.wesl"))
 HASH = "43696610d6c33818"
 SETTINGS = "display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = off\ngame.gfx_aa = smaa\n"
 FLAGS = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
@@ -131,15 +131,15 @@ def fake_walk(args):
     if case == "walker":
         sys.exit(7)
 
-    reads_setting = (tree / "crates/look.rs").exists()
-    # A game that ignores the setting keeps the golden light on.
-    golden_light = ("on" if case == "setting-ignored" else look) if reads_setting else ""
+    # A game that ignores the setting keeps the golden light off, the default.
+    golden_light = "off" if case == "setting-ignored" else look
     game = FakeGame(args[13], out, tag, case, golden_light)
     game.play()
     assert not list(game.steps)
 
-    if case == "shader-changed":
-        (tree / SHADER).write_text("// edited\n")
+    for shader in SHADERS:
+        if case == f"changed-{shader.stem}":
+            (tree / shader).write_text("// edited\n")
     if case != "no-shortcut":
         game.lines.insert(0, "Agent playtest quit shortcut: F12")
     if case == "error":
@@ -155,12 +155,14 @@ class WaterRippleWalk(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tree = tree = Path(tmp.name).resolve()
         walker = tree / "integrations/roadside/walk/walk.sh"
-        for path in (walker, tree / FIXTURE, tree / SHADER, tree / "crates/lib.rs"):
+        shaders = [tree / shader for shader in SHADERS]
+        for path in (walker, tree / FIXTURE, *shaders, tree / "crates/lib.rs"):
             path.parent.mkdir(parents=True, exist_ok=True)
         walker.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
         walker.chmod(0o700)
         (tree / FIXTURE).write_bytes((TOOLS.parent / FIXTURE).read_bytes())
-        (tree / SHADER).write_bytes((TOOLS.parent / SHADER).read_bytes())
+        for shader in SHADERS:
+            (tree / shader).write_bytes((TOOLS.parent / shader).read_bytes())
         (tree / "crates/lib.rs").write_text("// no golden light\n")
         self.env = dict(os.environ, DF_FACTORY=str(tree), PWQ_TREE=str(tree), PWQ_OUT=str(tree),
                         PWQ_GPU_TARGET="90")
@@ -177,16 +179,19 @@ class WaterRippleWalk(unittest.TestCase):
         calls = self.tree / "calls"
         return calls.read_text().splitlines() if calls.exists() else []
 
-    def test_shoots_the_canal_and_the_lip_in_both_views_and_names_the_shader(self):
+    def test_shoots_the_canal_and_the_lip_in_both_views_and_names_the_shaders(self):
         result = self.walk()
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ["water-ripples"])
-        digest = hashlib.sha256((self.tree / SHADER).read_bytes()).hexdigest()
-        self.assertIn(f"city_flow.wesl sha256 {digest}", result.stdout)
+        digests = {shader.name: hashlib.sha256((self.tree / shader).read_bytes()).hexdigest()
+                   for shader in SHADERS}
+        for name, digest in digests.items():
+            self.assertIn(f"{name} sha256 {digest}", result.stdout)
         self.assertIn("no golden light", result.stdout)
         out = self.tree / "target/playtest/walk-water-ripples"
-        self.assertEqual((out / "shader.sha256").read_text(), f"{digest}  city_flow.wesl\n")
+        self.assertEqual((out / "shader.sha256").read_text(),
+                         "".join(f"{digest}  {name}\n" for name, digest in digests.items()))
         for view in ("", "rock-"):
             for shot in ("canal-far", "canal-near-1", "canal-near-2", "canal-near-3", "lip"):
                 self.assertTrue((out / f"water-ripples-{view}{shot}.png").is_file(), view + shot)
@@ -207,7 +212,7 @@ class WaterRippleWalk(unittest.TestCase):
         result = self.walk("setting-ignored", WATER_WALK_HOME_LOOK="both")
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("did not read the setting off", result.stderr)
+        self.assertIn("did not read the setting on", result.stderr)
 
     def test_refuses_to_switch_a_light_that_the_tree_does_not_have(self):
         result = self.walk(WATER_WALK_HOME_LOOK="both")
@@ -248,7 +253,8 @@ class WaterRippleWalk(unittest.TestCase):
                 ("repeated-of-rock-lip", "repeated picture, rock-lip is rock-canal-far"),
                 ("frozen-of-canal-near", "did not move between canal-near-1 and canal-near-2"),
                 ("frozen-of-rock-canal-near", "did not move between rock-canal-near-1"),
-                ("shader-changed", "the shader changed during the walk")):
+                ("changed-city_flow", "a water shader changed during the walk"),
+                ("changed-city_flow_prepass", "a water shader changed during the walk")):
             with self.subTest(case=case):
                 result = self.walk(case)
 

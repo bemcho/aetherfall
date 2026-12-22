@@ -626,39 +626,31 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
 
-## Home weather: add `tools/walk_home_weather.sh` to `pwq.json` verify (FX-06)
+## Home weather: the walk's picture bars are first guesses (FX-06)
 
-- **What:** The weather walk exists and its tool test passes, but no verify group runs it.
-- **Where:** `pwq.json` `phases.verify.run`; the walk is `tools/walk_home_weather.sh`.
-- **Found:** 21/12/2026, task `fx06-home-weather` (the brief kept `pwq.json` for the lead).
-- **Suggested fix:** Add one entry `tools/walk_home_weather.sh` in a grouped GPU slot after
-  Agent 4's city switch merges. It makes eight launches (about four and a half minutes).
-- **Owner:** the lead (DF-orc-1).
-
-## Home weather: the shared flags test refuses a live Home walk with the sky on (FX-06)
-
-- **What:** `tools/test_walk_flags.py` `test_every_walk_uses_shared_flags` wants every
-  `walk_home_*.sh` except `walk_home_default.sh` to pass `walk_live_home_flags` (`--no-sky`).
-  The weather shows only with the sky, so `walk_home_weather.sh` must not, and the tool test
-  fails on it (the gate's tool tests go red until this is fixed).
-- **Where:** `tools/test_walk_flags.py` line 71; outside the FX-06 write scope.
+- **Decided (owner, 22/12/2026):** Clouds is Off for new players, and their sky is today's sky.
+  With Clouds Low or High the days are brighter: `DAY_SUN_SHARE` 2.0 and `DAY_AMBIENT_SHARE` 3.0,
+  where the owner's study has 1.0 each.
+- **As a fact:** only full night is as studied. The start card (tick 1) has a sun share of 0.112
+  and an ambient share of 0.394 (0.095 and 0.361 at 1.0), F4's dawn 1.04 and 1.68 (0.54 and 0.68).
+  The two shares multiply in the bank, whose ambient term is `(0.64 + 0.58 * sun) * ambient`
+  (`home_weather.wesl`): in full sun it is 4.4 times the study's, not 3.
+- **What:** The walk's picture bars are still the first guesses. Job
+  26f79a8c9f684506b37190410900589d (`df4dbc0`) measured High against Off at 16.17
+  (`WEATHER_SHOWS_MEAN_MIN` 0.5) and High against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2), both on
+  the start card's cloud regions. The walk now compares the day pictures in their sky and cloud
+  boxes, where nothing has been read.
+- **Where:** `tools/walk_home_weather.sh`.
 - **Found:** 21/12/2026, task `fx06-home-weather`.
-- **Suggested fix:** Add `walk_home_weather.sh` next to `walk_home_default.sh` in that test's
-  exception: `script.name not in ("walk_home_default.sh", "walk_home_weather.sh")`.
-- **Owner:** the lead, or Agent 2 with that file in scope.
-
-## Home weather: measure the GPU budget, then decide the Clouds default (FX-06)
-
-- **What:** The Clouds row defaults to Off until measured. Budget at 1280x720: High at most
-  1.5 ms and Low at most 0.8 ms of `gpu_ms` over Off.
-- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`, the
-  `MarchBudget` steps), `assets/shaders/home_weather.wesl`.
-- **Found:** 21/12/2026, task `fx06-home-weather`; nothing was compiled or run on a GPU.
-- **Suggested fix:** Read the `gpu-high`, `gpu-low` and `gpu-off` lines of the walk. If High
-  fits, flip `DEFAULT` to Low or High with the owner and update
-  `the_clouds_default_is_off_until_the_budget_walk_measures_them`; if not, cut steps
-  (bank and ring first) or move High to quarter resolution. Raise the walk's guessed bars
-  (`WEATHER_SHOWS_MEAN_MIN`, `OFF_LOOK_MEAN_MAX`) to measured values from the first run.
+- **`day-low` angle:** the game drops the drag motion that shares a frame with the button's press
+  or release, so every drag of the walk holds 0.2 s at both ends. Without the holds two kept
+  Clouds Off `day-low` pictures shared 0.19 of their city detail; no pair taken with them has been
+  read yet, and a frame longer than 0.2 s can still cost a motion (0.46 degrees). The walk's 0.5
+  bar cannot tell such a shift, or HDR, from clouds: `day-high`'s first drawn frame in its log is
+  what shows the march drew. Since 22/12/2026 the walk also fails a `day-edge` or `plume` taken
+  from another camera than `day-off`'s (`SAME_DAY_CAMERA_MIN` 0.4). No such pair of the game has
+  been read: confirm the bar from the first walk's `city detail shared` lines.
+- **Suggested fix:** Raise the bars from a run's printed differences.
 - **Owner:** Agent 2.
 
 ## Home weather: split `weather.rs` (FX-06 follow-up)
@@ -679,41 +671,131 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **N1, the whole frame is recoloured:** while the weather shows, live Home renders to `Hdr`,
   so the tonemapping pass also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`)
   and `city_flow.wesl`. Clouds Low or High, and F6, shift the sky's colours too, not only add
-  clouds. This was the lead's option A. Show it to the owner in the before/after pictures; if
+  clouds. With the golden light in Home on, the frame is `Hdr` already. This was the lead's option A. Show it to the owner in the before/after pictures; if
   rejected, composite before tonemapping in the LDR path instead.
 - **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
   mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
-- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
-  the march plus the HDR target and its tonemapping pass. That is the real cost of option A;
-  say so next to the measured numbers.
+- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the measured weather cost is
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A with
+  the golden light off. Under the golden light (`gpu-off-golden` has `Hdr` already) the cost is
+  without it. `tools/speed/clouds.sh` reports costs, only with the card claimed for it. The claim
+  does not keep another lane's job or another program off the card, so rerun a surprising number
+  before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
-  sunset sky are tuned to it, so cloud light and Table light can disagree. Fix: read `PreviewSun`'s direction into the
+  sunset sky are tuned to it, so cloud light and Table light can disagree, and more with the golden
+  light on, whose lights in live Home the weather does not follow either. Fix: read `PreviewSun`'s direction into the
   uniform and retune the colours against each Home look, with a look review.
 - **Layer order from above:** the march composites the layers back to front as bank, mist,
   ring, shell. Seen from above the bank top, mist above the bank lies in front of the bank but
   is composited behind it. It is soft and thin there; check the opening pictures.
-- **Distances are measured from the scene:** each layer's fades count from where the ray goes
-  below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's cameras keep the study's
-  distances exactly. At the opening the bank shows around the island and past the far edge. The
-  mist is marched but hidden: over the deck its window starts only 0-20 m before the surface, and
-  over the void it lies behind the opaque bank. The ring shows faintly in the top corners
-  (review 2, N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the
-  walkway, which is not the same as visibility. No GPU picture confirms it yet.
+- **Distances are measured from the scene:** each layer's fades and colour ramps count from
+  where the ray goes below its ceiling (bank 45 m, mist 285 m, ring 395 m), so the study's
+  cameras keep the study's distances and colours exactly. At the opening the bank shows around
+  the island and past the far edge. It is only 140-400 m past its entry there, so its aerial mix
+  is 0 and its warm factor stays at the floor (0.055) except near the frame's top: expect
+  slate-blue billows with little warm light, unlike the study's distant warm tops. That walk drew
+  that, and the supervisor judged it from above as matching the study. The mist is
+  marched but hidden: over the deck its window starts only 0-20 m before the surface, and over
+  the void it lies behind the opaque bank. The ring shows faintly in the top corners (review 2,
+  N-b). The `shader_mirror` tests check the reach for the opening, 2,400 m and the walkway,
+  which is not the same as visibility.
+- **Judge the colours in daylight:** `opening`, `opening-later`, `held-a` and `held-b` are taken at
+  night light (the start card holds tick 1, daylight 164 per mille). Use the tour's `pan`, `orbit`,
+  `orbit-back` and `low`, and rock's `original` and `low`. The warm tops show only on view rays
+  less than about 20 degrees down, which is what the `low` pictures look along.
 - **Region guard fades:** the bank, ring and shell fade over the last 10% of their clear centre
   instead of dropping, and the fade is logged once a visit. At the opening the shell is out and
   the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** `pwq check` 8c761628 passed fmt and Clippy on `e739431`. The round 4 commits
-  after it have had no `pwq check` yet. No Rust test, naga validation or GPU run has happened on
-  the task branch. The upsample's `import super::home_weather::{...}` relies on Bevy 0.20.1's
-  WESL relative imports and its stripping of the march's unused entry point and bindings. That
-  was read from the source, never run. The integration gate and the weather walk are the first
-  real evidence.
+- **The `low` pictures** of tour and rock are kept from jobs `1aee40b5` and `a2d2799c`, taken before
+  the tile filter. A march that draws nothing in `rock` would still pass the walk (its
+  first-frame line is logged whatever is drawn, and the city alone passes the F4 and view
+  limits), so open its pictures. The 0.5 bar between the day runs is still the stills' first
+  guess (walk `d5c0d48` read 20.47 at the opening and 8.92 at the low view).
 - **Owner:** Agent 2.
+
+## Home weather: the clouds' cost with the tile filter is not known
+
+- **What and how it shows:** Before the tile filter a walk read High at 1.21 and 1.48 ms over Off
+  (walks `c84c0a9` and `d5c0d48`, 1280x720, no clock of the card, so neither is proven). The
+  composite now loads about 12.5 texels a pixel with clouds (it loaded 8), about 20.5 with clouds
+  and steam. `tools/speed/clouds.sh` reports the cost at 2560x1440 and judges none (owner,
+  22/12/2026); no speed is measured until the owner says so. The card's clock follows the load, so
+  its lines may all end in `estimate`.
+- **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; the
+  `home-weather: cost` lines of `tools/speed/clouds.sh`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Read a measurement first. If its lines are estimates for the clock, the lead fixes
+  the card's clock for a quiet window (`nvidia-smi -lgc`, needs root). If the cost matters on the
+  owner's list, cut loads before touching the filter (beside the clouds the steam's four depths
+  repeat ones the clouds read).
+
+## Home weather: Clouds Low marches at High's resolution while the steam is High
+
+- **What and how it shows:** The pass takes the finer divisor of what the clouds and the steam
+  ask for, and Workshop steam is High by default. So a player with Clouds Low marches the clouds
+  at half resolution, not a quarter, with Low's step counts. `tools/speed/clouds.sh` times every
+  run with the steam High, so its Low cost is this one; nothing times Low at a quarter.
+- **Where:** `HomeWeather::downscale` in `crates/aetherfall/src/home/art/weather.rs`;
+  `clouds_settings` in `tools/speed/clouds.sh`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Read the measured Low lines. If they are too dear, either accept it as the
+  owner's call or march the two at their own resolutions.
+
+## Home weather: the view path and its camera proof have not met the game
+
+- **What and how it shows:** `tools/walk_home_weather.sh` pictures five views (F1 pressed, no
+  turn; `tools/speed/clouds.sh` times the same ones) and tells each run's camera by the fine detail of a city box (`CITY_BOX`, `SAME_CAMERA_MIN` 0.6,
+  `SAME_CAMERA_ACROSS_LIGHTS_MIN` 0.15). The bars come from kept stills of other views: the same
+  camera 0.98 to 1.00, another distance under 0.05, golden on against off 0.31 to 0.82. Not read
+  yet: the box on the `far` and `low` views, walkers and steam at 40 m, TAA against TAA, the low
+  view's share of sky and cloud under High, and `GOLDEN_SHOWS_MEAN_MIN` on these views.
+- **Where:** `tools/walk_home_weather.sh` (`CAMERA_PARTNERS`, `check_golden_light`). The golden
+  views are held at tick 120, the golden light's noon, where no kept still has been compared.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Open the first walk's `views-*` stills and read its `city detail shared` and
+  `golden light changes` lines; move the box or a bar only on those.
+
+## Home weather: what the smooth-clouds walk and study do not prove
+
+- **The woven-dots bar** (0.25) has read no smooth picture of the game, only the old clouds, Off
+  and the study's offline pictures. It sees the march's own columns and rows only: the same jagged
+  picture moved one pixel passes. The speckle number beside it is printed, not judged, and on
+  `day-low` the sky's own detail reads as high as the old jagged clouds.
+- **Ripples and stripes that may stay:** the study's level view of the bank, seen edge-on, keeps
+  faint horizontal ripples after the filter that its converged march does not have
+  (`level-1440-tile2.png` in the study's folder). On a surface seen at a low angle the depth
+  weights also thin out the tile's outer rows: 5 degrees down on a flat one the outer rows' starts
+  get 43 % at High and 35 % at Low (2560x1440), 35 % and 23 % at 1280x720 (review 1's arithmetic).
+  Look for stripes in the `day-low` pictures.
+- **The plume framing** of the walk's `plume` pictures is arithmetic; no picture was taken. In
+  `day-off` and `day-high` it follows a turn back from the low view, which lands where the turn
+  began only if no frame outlasts a drag's 0.2 s hold. The walk compares the plume pictures' camera
+  with `day-off`'s, which does not show that `day-off`'s own framing is right.
+- **A toggle beside the steam blinks:** the march has other pipelines when clouds and steam show
+  together, and they compile in the background. Until both are ready the pass draws nothing, so
+  the vats show their card wisps for those frames, then the steam returns. In live Home a toggle
+  did this before too (`Hdr` changes the target's format); in Rock City it is new. The pipelines
+  are cached, so it should happen once a session for each kind. Read from the code.
+- **Where:** `tools/walk_home_weather.sh`; `SteamTexels` and `parts_or_blocked` in
+  `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+
+## Walks: a right-drag turns 0.008 rad a walk pixel, not 0.004
+
+- **What and how it shows:** The walk's display gives two device counts a pixel, at gt_camera's
+  0.004 rad each (`tools/walk_home_steam.sh`; the steam vents projected into the weather walk's
+  low view match its picture at 0.008 only). Comments and camera arithmetic in other walks take
+  0.004, so their stated angles and eye places are wrong by half.
+- **Where:** `tools/walk_taa.sh` and `tools/test_walk_taa.py`, `tools/walk_city_visit.sh`,
+  `tools/walk_home_new_city.sh`, `tools/walk_city_stone.sh`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Check each against a kept picture and correct the arithmetic; the drags
+  themselves stay, since their pictures were judged as taken.
 
 ## Home gardens (veg-01 stage 2): follow-ups before the default flips
 
@@ -774,21 +856,16 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `city/tests.rs`.
 - **Owner:** Agent 2.
 
-## Thin things behind the workshop steam still show through while Clouds are on
+## The steam share a thin thing gets is only its way through the vents' bounds
 
-- **Found** 22/12/2026 in FX-07, from the walk's pictures (specks in the plume) and the fix for them.
-- **Where:** `steam_share` in `assets/shaders/home_weather.wesl`, which `pick` in
+- **Found** 22/12/2026 in FX-07, from the walk's pictures.
+- **Where:** `steam_share` in `assets/shaders/home_weather.wesl`, which `steam_pick` in
   `assets/shaders/home_weather_upsample.wesl` reads for a pixel nearer than every marched texel.
-- **Case:** a rail or twig too thin for the low-resolution march, with a plume and then sky or far
-  cliffs behind it. With Clouds Off it gets the steam in front of it. With Clouds Low or High it
-  stays clear and shows as a dark speck or line in the plume.
-- **Why the gate:** the texels around it then hold clouds from behind the thin thing together with
-  the steam, in one value. A share of that value would draw far clouds over a near rail.
-- **Fix (the cloud follow-up):** have the march keep the steam apart from the cloud layers, so that
-  the upsample can give such a pixel the steam alone. Also to check there: with Clouds Off, a thing
-  inside a vent's bound but in front of any visible steam still gets a faint share, and a thing
-  deep inside a dense plume too little: `steam_share` goes by the way through the bound, not by
-  the steam's opacity along it.
+- **What and how it shows:** A thing inside a vent's bound but in front of any visible steam still
+  gets a faint share, and a thing deep inside a dense plume too little: the share goes by the way
+  through the bound, not by the steam's opacity along it.
+- **Fix:** Judge the walk's `plume` stills first; only if it shows, take the share from the
+  opacity.
 
 ## The workshop steam takes no distance fog
 
@@ -910,6 +987,16 @@ meets none of these cases.
 - **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
   off, the prepasses, jitter and mip bias.
 
+## A refused replay ends the game without waiting for the driver
+
+- **What and how it shows:** `refuse_to_start` ends with `std::process::exit(2)` after the city has loaded, so it
+  skips the wait for running pipeline builds that `main` has since 22/12/2026. A build still inside the driver can
+  then turn exit code 2 into 139. Read from the code, not seen. No save is at risk.
+- **Where:** `crates/aetherfall/src/home/driver.rs`, `refuse_to_start`; only with `--home-replay` and a log whose pack
+  is refused.
+- **Found:** 22/12/2026, review of `finish-pipelines-at-quit`.
+- **Suggested fix:** End it with `AppExit::from_code(2)`, so that it returns through `App::run`.
+
 ## TAA can trail the sky's islands and waterfalls
 
 - **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
@@ -958,11 +1045,13 @@ meets none of these cases.
 - **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
   shows, keep a cover up until the pipelines are quiet, as at the first picture.
 
-## Two walks copy the card figures
+## Two walks and a speed script copy the card figures
 
-- **What and how it shows:** `record_card`, `stop_card_log` and the `card_samples` and card-figure
-  code stand in both walks, so a fix to one can miss the other.
-- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
+- **What and how it shows:** The card sampler, its stop and the `card_samples` and card-figure
+  code stand in three scripts, so a fix to one can miss the others. The clouds' copy also
+  samples the used memory and holds the clock rule (`card_clock`, `unlike_clocks`).
+- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`, `tools/speed/clouds.sh` (which
+  takes the sampler from `tools/speed/speed.sh`; its readers and clock rule are still its own).
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
 - **Suggested fix:** Source `speed_record_card` and `speed_stop_card_log` from
   `tools/speed/speed.sh`, and move the Python into one module under `tools/`. `speed.sh` records
@@ -1006,6 +1095,45 @@ meets none of these cases.
 - **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
 - **Found:** 22/12/2026, review of `city-stone-default-strong`.
 - **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
+
+## The film camera's warm-up has no time limit and logs nothing
+
+- **What and how it shows:** A slow film looks like a dead one. No limit applies to the warm-up,
+  and nothing is logged during it: every warm-up frame resets `since`, so `PICTURE_TIMEOUT` cannot
+  fire. One run of the owner's cloud stills logged nothing of the film until it was stopped.
+- **Where:** `Film::roll_to` in `crates/aetherfall/src/capture.rs`.
+- **Evidence:** `aetherfall.worktrees/reports/clouds-before-after/hang-opening-dusk-new/log.txt`:
+  `Home ready` comes 1.004 s after `New Rock City shown`, the next logged step about 1 s later, and
+  no picture is in `film/`.
+- **Likely, not shown:** the window was covered or on another workspace, and with vsync it then
+  presents about one frame a second, so 300 warm-up frames take about 300 s. The film draws into an
+  image, but the game still presents its window.
+- **Found:** 22/12/2026, while taking the owner's cloud stills (`fx06-clouds-smooth`, review 3).
+- **Suggested fix:** Log the start of the warm-up and its progress every few seconds, and give it a
+  wall-clock limit. To prove the cause, cover the window of a run with a short warm-up, then repeat
+  with `display.vsync = off`.
+
+## Home weather: lines in the cloud sea and dots on hanging vines
+
+- **What and how it shows:** In stills of `28a9d5ff` at 2560x1440 with Clouds High: fine horizontal
+  lines in the cloud sea at flat views (walkway, cliff), and single reddish dots where vines hang
+  into the cloud. The old clouds show the dots too, more faintly.
+- **Where:** `aetherfall.worktrees/reports/clouds-before-after/edges.png` and `final/`.
+- **Lines, likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
+  where each ray meets the bank's top, up to 1,500 m away: tens of metres a step at a flat view,
+  where full density is opaque within a step and the noise has detail at 29 m. The first sample
+  that hits decides the pixel, and the sample places follow the screen row. The composite's tile
+  filter removes the 2x2 pattern only.
+- **Dots, likely cause:** `cloud_pick` in `assets/shaders/home_weather_upsample.wesl` gives no cloud
+  to a pixel nearer than every texel of its window (`FRONT_GAP_BOUND`). The march samples one pixel
+  of each 2x2 block, so a thin stem between samples keeps its own colour although cloud lies in
+  front of it. Steam has `steam_share` for this case, the clouds have nothing like it.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; causes
+  read from the shaders, neither tried.
+- **Suggested fix:** Lines: try more bank steps on one still to confirm, then shorten the steps where
+  the density starts, or fade noise finer than a step as `steam_keep` does. Dots: give such a pixel
+  the part of the cloud that lies before its surface.
+- **Owner:** Agent 2.
 
 ## The other timing walks compare GPU times without the card's clock, or by another rule
 
