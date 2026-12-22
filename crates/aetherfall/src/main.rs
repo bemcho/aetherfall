@@ -4,6 +4,11 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, available_parallelism};
+use std::time::Duration;
+
+/// How long the end of the game may wait, window closed, for background work: a pipeline inside
+/// the driver, or a release check while loading.
+const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
 fn main() -> AppExit {
     run(AetherfallPlugin::from_args(std::env::args())).unwrap_or_else(|error| {
@@ -81,7 +86,9 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
         AsyncComputeTaskPool::get().thread_num(),
         ComputeTaskPool::get().thread_num(),
     );
-    Ok(app.add_plugins(plugin).run())
+    let exit = app.add_plugins(plugin).run();
+    gt_gpu::finish_pipeline_builds(PIPELINE_BUILDS_LIMIT);
+    Ok(exit)
 }
 
 #[cfg(test)]
