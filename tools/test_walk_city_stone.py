@@ -1,4 +1,5 @@
-"""Exercise the stone walk with a local fake walker and a fake nvidia-smi only."""
+"""Exercise the stone walk with a local fake walker and a fake nvidia-smi only, and compare the
+block grids of stone.rs with the joints the installed stone maps draw."""
 import os
 from pathlib import Path
 import re
@@ -7,7 +8,18 @@ import sys
 import tempfile
 import unittest
 
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
 TOOLS = Path(__file__).resolve().parent
+STONE_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone.rs"
+# R4c's PNG colour maps: the block maps the installed release's KTX2 copies were made from.
+STONE_MAPS = (Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+              / "aetherfall/release-2c4e6706-r4c/city/modules/maps")
+# A pixel belongs to a joint when it is this much darker than its surroundings, and a line is a
+# joint when most of its pixels do.
+SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
+# How far a drawn joint may lie off the grid, in blocks: what city_stone.wesl softens (JOINT_SOFT).
+JOINT_TOLERANCE = 0.02
 DIGEST = "43696610d6c33818"
 # The views in walking order: screenshot name and the arrival the walk waits for (None: no preset
 # logs one). The street view at house level and the canal stop are also timed.
@@ -141,8 +153,6 @@ def patches(view, state, case):
 
 
 def picture(view, state, case, size):
-    from PIL import Image, ImageDraw
-
     index = [name for name, _ in VIEWS].index(view)
     image = Image.new("RGB", size, BASE)
     draw = ImageDraw.Draw(image)
@@ -195,9 +205,11 @@ def fake_orbit(args, steps, lines, out, tag, case):
     assert "-V" in args[:args.index("--")], "the orbit is recorded"
     arrival = "Home arrived terrace_ne x=101 y=-210 distance=40"
     assert contains(steps, ["key:bracketleft:0.2", event_wait(arrival)]), steps
-    orbit = ["at:20:360", "drag:3:1240:0:20"]
-    for part in (stone_steps("KP_1", "medium") + stone_steps("KP_1", "strong") + orbit,
-                 stone_steps("KP_2", "strong unfiltered") + orbit):
+    # Tilted down, then turned to the free side of the stop before the sweeps.
+    turned = ["at:640:360", "drag:3:0:-153:0.5", "at:640:360", "drag:3:-175:0:1"]
+    sweep = ["at:1030:360", "drag:3:-785:0:13", "at:245:360", "drag:3:785:0:13"]
+    for part in (turned + stone_steps("KP_1", "medium") + stone_steps("KP_1", "strong") + sweep,
+                 stone_steps("KP_2", "strong unfiltered") + sweep):
         assert contains(steps, part), (part, steps)
     lines.append(arrival)
     lines += mark_lines([("medium", 100), ("strong", 200), ("strong unfiltered", 700)])
@@ -235,6 +247,8 @@ def fake_views(args, steps, lines, out, tag, case, kind):
         shots = [(state, state) for state in ("off", "medium", "strong")]
         if view == VIEWS[0][0]:
             shots.append(("off-again", "strong" if case == "left-on" else "off"))
+        if view == "opening" and case == f"faint-opening-{kind}":
+            shots = [(shot, "off") for shot, _ in shots]
         for shot, shown in shots:
             picture(view, shown, case, size).save(out / f"{tag}-{view}-{shot}.png")
 
@@ -250,7 +264,7 @@ class StoneWalk(unittest.TestCase):
                        'KeyCode::Quote,"garden-04-south-loggia",[-90.,314.],[0.,35.]',
                        '(KeyCode::Numpad5,"canal",[185.,165.],[0.,30.])'):
             self.assertIn(preset, squeezed)
-        stone = (TOOLS.parent / "crates/aetherfall/src/home/art/stone.rs").read_text()
+        stone = STONE_SOURCE.read_text()
         self.assertIn("const STONE_KEY: KeyCode = KeyCode::Numpad1;", stone)
         self.assertIn("const UNFILTERED_KEY: KeyCode = KeyCode::Numpad2;", stone)
         self.assertIn('info!("City stone: {state} at frame {}", frame.0)', stone)
@@ -280,6 +294,9 @@ class StoneWalk(unittest.TestCase):
                 "one-way": "did not go both ways",
                 "strong-not-more": "strong changes no more than medium",
                 "opening-moved": "the average brightness moved",
+                # The 1280x720 opening only records its changed pixels; the large one has the limit.
+                "faint-opening-views": None,
+                "faint-opening-large": "large run: opening: the strong stone did not change",
                 "canal-flat": None,
                 "left-on": "off again differs from the first off picture",
                 "stone-broken": "unexpected City stone: the shader",
@@ -304,6 +321,11 @@ class StoneWalk(unittest.TestCase):
                         self.check_the_report(result.stdout)
                     if case in ("unchanged", "one-way", "left-on"):
                         self.check_the_verdicts(result.stdout)
+                    if case in ("over-budget", "unchanged"):
+                        self.assertIn("Retained orbit evidence at", result.stdout, "a miss stopped the walk")
+                    if case == "unchanged":
+                        for miss in ("views run: street-ne", "views run: garden", "large run: opening"):
+                            self.assertIn(f"{miss}: the strong stone did not change", result.stderr)
 
     def retained_report(self, stdout):
         retained = re.search(r"^Retained stone evidence at (.+)$", stdout, re.M)
@@ -326,6 +348,77 @@ class StoneWalk(unittest.TestCase):
         counts = r"\d+ pixels darker, \d+ lighter"
         self.assertRegex(report, f"opening: mean colour off {colour}; medium {colour}, {counts}; "
                          f"strong {colour}, {counts}")
+
+
+def block_grids():
+    """The (family, columns, rows) of every block map in stone.rs."""
+    table = re.search(r"const STONE_FAMILIES\b.*?= \[(.*?)\];", STONE_SOURCE.read_text(), re.S)[1]
+    return [(family, int(columns), int(rows))
+            for family, columns, rows in re.findall(r'\("([a-z-]+)", blocks\((\d+), (\d+)\)\)', table)]
+
+
+def joint_mask(colour_map):
+    grey = colour_map.convert("L")
+    darker = ImageChops.subtract(grey.filter(ImageFilter.BoxBlur(SURROUND_PX)), grey)
+    return darker.point(lambda v: 255 if v > JOINT_DARKNESS else 0)
+
+
+def line_shares(mask, size):
+    """The share of joint pixels in each row, for size (1, height), or column, for (width, 1)."""
+    return [value / 255 for value in mask.resize(size, Image.Resampling.BOX).tobytes()]
+
+
+def joints(shares, blocks):
+    """The middles of the joint lines, in blocks from the edge of the repeating map."""
+    length = len(shares)
+    clear = next(index for index, share in enumerate(shares) if share <= JOINT_SHARE)
+    middles, run = [], []
+    for index in range(clear, clear + length + 1):
+        if shares[index % length] > JOINT_SHARE:
+            run.append(index)
+        elif run:
+            middles.append((run[0] + run[-1] + 1) / 2)
+            run = []
+    # A joint on the seam of the repeat counts as the one at the start of the map.
+    return sorted((middle / length * blocks + 0.25) % blocks - 0.25 for middle in middles)
+
+
+def head_joints(mask, courses, columns, parity):
+    """The head joints of every second course from `parity`, taken together, so that a stain in one
+    course is no joint. `courses` are the course joints in rows, from the top of the map."""
+    width, height = mask.size
+    rows = len(courses)
+    edges = courses + [courses[0] + rows]
+    shares = []
+    for row in range(parity, rows, 2):
+        top, bottom = (edge * height / rows for edge in edges[row:row + 2])
+        # A tenth of the course is left out at each end, so that no course joint counts.
+        inset = (bottom - top) / 10
+        course = mask.crop((0, round(top + inset), width, round(bottom - inset)))
+        shares.append(line_shares(course, (width, 1)))
+    return joints([sum(column) / len(column) for column in zip(*shares)], columns)
+
+
+class StoneMaps(unittest.TestCase):
+    def assert_joints_at(self, found, wanted):
+        self.assertEqual(len(found), len(wanted), found)
+        for joint, place in zip(found, wanted):
+            self.assertAlmostEqual(joint, place, delta=JOINT_TOLERANCE, msg=found)
+
+    def test_the_maps_draw_the_blocks_the_game_counts(self):
+        if not STONE_MAPS.is_dir():
+            self.skipTest(f"Joints not measured: the PNG stone maps are not installed at {STONE_MAPS}")
+        grids = block_grids()
+        self.assertEqual(len(grids), 5, grids)
+        for family, columns, rows in grids:
+            with self.subTest(family=family), Image.open(STONE_MAPS / f"{family}-colour.png") as image:
+                mask = joint_mask(image)
+                courses = joints(line_shares(mask, (1, mask.height)), rows)
+                self.assert_joints_at(courses, range(rows))
+                # The top course starts at a block's edge, the next one half a block along.
+                for parity, shift in enumerate((0.0, 0.5)):
+                    self.assert_joints_at(head_joints(mask, courses, columns, parity),
+                                          [column + shift for column in range(columns)])
 
 
 if __name__ == "__main__":

@@ -8,9 +8,14 @@
 #    off, medium and strong. At the house street view and the canal stop six adjacent strong/off
 #    pairs are timed against a 0.5 ms budget. nvidia-smi samples the whole GPU's memory.
 #  - large, 1920x1080: the same pictures.
-#  - orbit, 1280x720, recorded: two slow orbits of the terrace_ne stop, clear of trees and bushes, at
-#    40 m: with the stone strong, then with its fade by pixel width dropped (the shimmer control).
-#    The Table camera comes no closer than 40 m, so there is no nearer orbit.
+#  - orbit, 1280x720, recorded: two slow sweeps around the terrace_ne stop at 40 m, clear of trees and
+#    bushes, each forth and back: with the stone strong, then with its fade by pixel width dropped
+#    (the shimmer control). This is half an orbit, over the east and north of the stop: to the south
+#    and west the camera would be lifted over the Weigh House terraces. The Table camera comes no
+#    closer than 40 m, so there is no nearer orbit.
+# A picture or a timing that misses its limit does not stop the walk: every picture is taken, the
+# orbit too, and the walk fails at the end with the list. At the opening the 1280x720 run only
+# records how many pixels changed, as the city fills too little of that picture for a limit.
 # "Off" is the default game: no mesh wears the stone material. After a switch on, the walk waits for
 # the game's "City stone: ready" line before it takes a picture, times a window or orbits.
 # KP_1 steps off, medium, strong, off; KP_2 drops the fade (home/art/stone.rs). A picture cannot say
@@ -140,23 +145,23 @@ view_steps() {
     capture canal
     (( time_them == 0 )) || timing
 }
-# A slow turn right round the stop, on a right drag across the window.
-orbit() {
-    steps+=' at:20:360 drag:3:1240:0:20'
-}
-back_to_the_start() {
-    steps+=' at:1260:360 drag:3:-1240:0:2'
+# A slow sweep from yaw 40 to 220 and back, on a right drag across the window: a pixel turns the
+# camera 0.004 radians. At a 25 degree tilt the layout's roofs leave it on its orbit from yaw 28 to
+# 236 around terrace_ne.
+sweep() {
+    steps+=' at:1030:360 drag:3:-785:0:13 at:245:360 drag:3:785:0:13'
 }
 orbit_steps() {
     start_steps 640:360
     preset bracketleft 'terrace_ne x=101 y=-210 distance=40'
     steps+=' at:640:360 drag:3:0:-153:0.5'
+    # From the yaw of 0 the game starts with to the sweep's 40.
+    steps+=' at:640:360 drag:3:-175:0:1'
     stone KP_1 medium
     stone KP_1 strong
-    orbit
-    back_to_the_start
+    sweep
     stone KP_2 'strong unfiltered'
-    orbit
+    sweep
 }
 
 # A new evidence folder named $1 with its own copy of the save.
@@ -184,7 +189,8 @@ gpu_memory_sample() {
 
 # $1 = the kind of run: views, large or orbit.
 check_run() {
-    python3 -B - "$1" "$out" "$save" "$digest" "${views[*]}" "${timed[*]}" "${expected[@]}" <<'PYTHON'
+    python3 -B - "$1" "$out" "$save" "$digest" "${views[*]}" "${timed[*]}" "$missed_limits" \
+        "${expected[@]}" <<'PYTHON'
 import csv
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -212,9 +218,10 @@ WINDOWS = [
     ("strong 6", 10, 0, 1),
 ]
 # A pixel counts as changed when its luminance moves by more than LEVELS. With the stone strong at
-# least 1% of a view changes, and more than with it medium. A near view gets both lighter and darker
-# pixels, block by block. At the opening, the whole city, the average brightness moves by at most
-# MEAN_SHIFT levels. The canal's water flows between the pictures, so the canal is only recorded.
+# least 1% of a view changes, and more than with it medium; the 1280x720 opening is only recorded
+# for this. A near view gets both lighter and darker pixels, block by block. At the opening, the
+# whole city, the average brightness moves by at most MEAN_SHIFT levels. The canal's water flows
+# between the pictures, so the canal is only recorded.
 # Off again, the first view is still its first picture: under 1% of it moves.
 LEVELS = 4
 MEAN_SHIFT = 3
@@ -222,7 +229,8 @@ FLOWING_VIEW = "canal"
 OPENING_VIEW = "opening"
 
 kind, out, save, digest = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
-views, timed, events_wanted = sys.argv[5].split(), sys.argv[6].split(), sys.argv[7:]
+views, timed = sys.argv[5].split(), sys.argv[6].split()
+missed_limits, events_wanted = Path(sys.argv[7]), sys.argv[8:]
 size = (1920, 1080) if kind == "large" else (1280, 720)
 name = out.name.removeprefix("walk-")
 
@@ -390,33 +398,36 @@ if timed:
     write_report()
 
 def check_change(view, off, pictures):
-    """Fails the walk where a view does not show the stone as it should; returns its report line."""
+    """A view's report line, and the limits its pictures miss."""
     total = size[0] * size[1]
     counts = {
         state: (moved(off.convert("L"), image.convert("L")), moved(image.convert("L"), off.convert("L")))
         for state, image in pictures.items()
     }
     darker, lighter = counts["strong"]
-    if view != FLOWING_VIEW:
+    missed = []
+    limited = view != FLOWING_VIEW and not (kind == "views" and view == OPENING_VIEW)
+    if limited:
         if darker + lighter < total // 100:
-            sys.exit(f"{view}: the strong stone did not change the picture ({darker + lighter} pixels)")
-        if darker + lighter <= sum(counts["medium"]):
-            sys.exit(f"{view}: strong changes no more than medium")
+            missed.append(f"{view}: the strong stone did not change the picture ({darker + lighter} pixels)")
+        elif darker + lighter <= sum(counts["medium"]):
+            missed.append(f"{view}: strong changes no more than medium")
     if view == OPENING_VIEW:
         for state, image in pictures.items():
             shift = mean_grey(image) - mean_grey(off)
             if abs(shift) > MEAN_SHIFT:
-                sys.exit(f"{view}: the average brightness moved by {shift:+.1f} levels with {state}")
-    elif view != FLOWING_VIEW and min(darker, lighter) < total // 100:
-        sys.exit(f"{view}: the blocks did not go both ways ({darker} pixels darker, {lighter} lighter)")
+                missed.append(f"{view}: the average brightness moved by {shift:+.1f} levels with {state}")
+    elif limited and min(darker, lighter) < total // 100:
+        missed.append(f"{view}: the blocks did not go both ways ({darker} pixels darker, {lighter} lighter)")
     mean = lambda image: ", ".join(f"{level:.0f}" for level in ImageStat.Stat(image).mean)
     states = "; ".join(
         f"{state} ({mean(pictures[state])}), {darker} pixels darker, {lighter} lighter"
         for state, (darker, lighter) in counts.items()
     )
-    return f"{view}: mean colour off ({mean(off)}); {states}"
+    return f"{view}: mean colour off ({mean(off)}); {states}", missed
 
 
+missed = [verdict for verdict in verdicts if not verdict.startswith("Stone budget PASS")]
 after = start
 for view in views:
     states = ("off", "medium", "strong") + (("off-again",) if view == views[0] else ())
@@ -430,13 +441,15 @@ for view in views:
                 sys.exit(f"Blank picture at {path}")
         print(f"{view} {state}: {path}")
     off = picture(view, "off")
-    report.append(check_change(view, off, {state: picture(view, state) for state in ("medium", "strong")}))
+    line, view_missed = check_change(view, off, {state: picture(view, state) for state in ("medium", "strong")})
+    report.append(line)
+    missed += view_missed
     if view == views[0]:
         total = size[0] * size[1]
         again = picture(view, "off-again").convert("L")
         left = moved(off.convert("L"), again) + moved(again, off.convert("L"))
         if left >= total // 100:
-            sys.exit(f"{view}: off again differs from the first off picture in {left} pixels")
+            missed.append(f"{view}: off again differs from the first off picture in {left} pixels")
         report.append(f"{view}: off again, {left} pixels differ from the first off picture")
 
 if timed:
@@ -453,12 +466,16 @@ if timed:
                for view in views]
     report.append(f"GPU memory over the run: {min(u for _, u in samples)} to {max(u for _, u in samples)} MiB "
                   "(whole GPU, other programs included)")
+report += [f"MISSED {miss}" for miss in missed]
 write_report()
 print("\n".join(report))
-if any(not verdict.startswith("Stone budget PASS") for verdict in verdicts):
-    sys.exit("; ".join(verdicts))
+with missed_limits.open("a") as file:
+    file.writelines(f"{kind} run: {miss}\n" for miss in missed)
 PYTHON
 }
+
+# The limits missed by any run, one a line. They fail the walk at its end.
+missed_limits=$(mktemp "$base/stone-missed-limits.XXXXXX")
 
 view_steps 640:360 1
 new_run walk-city-stone
@@ -487,3 +504,8 @@ new_run walk-city-stone-orbit
 printf 'Retained orbit evidence at %s\n' "$out"
 play 1280x720 -V
 check_run orbit
+if [ -s "$missed_limits" ]; then
+    printf 'The stone walk missed these limits:\n' >&2
+    cat "$missed_limits" >&2
+    exit 1
+fi
