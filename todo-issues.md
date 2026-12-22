@@ -1432,3 +1432,11 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-r8-pin`.
 - **Suggested fix:** Run the walk, open its pictures and set the boxes and bars from them; aim
   the two close views at the south chimneys in all three files.
+
+## The rock walks' camera check needs a grey district block
+
+- **What and how it shows:** `check_camera` reads two edges of The Skirts' grey block, so both walks
+  press F2 first. When that district is built and its block goes, the check has nothing to read.
+- **Where:** `tools/walk_rock_banners.sh` (also used by `tools/walk_rock_motion.sh`).
+- **Found:** 22/12/2026, review of `city-blocks-hidden`.
+- **Suggested fix:** Read two edges of something that stays, such as the Table's rim.
