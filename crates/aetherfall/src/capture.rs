@@ -518,7 +518,8 @@ impl Scene<'_, '_> {
     /// The camera of a scene with nothing left to load, or what it waits for.
     fn loaded(&self, city: CityState) -> Result<&OrbitCamera, &'static str> {
         let camera = self.standing(city)?;
-        if city.lacks_gardens {
+        // A battle has no gardens to wait for.
+        if city.lacks_gardens && *self.state.get() == AppState::Home {
             return Err("the gardens");
         }
         if !self.covers.is_empty() {
@@ -971,7 +972,7 @@ pub(crate) mod tests {
         let (mut app, cover) = studio(&scratch, png_film(&scratch));
         app.update();
         app.world_mut().despawn(cover);
-        let mut waits_for = |lacks_gardens| {
+        let waits_for = |app: &mut App, lacks_gardens| {
             let city = CityState {
                 ready: true,
                 failed: false,
@@ -981,8 +982,11 @@ pub(crate) mod tests {
             app.world_mut().run_system_once(loaded).unwrap()
         };
 
-        assert_eq!(waits_for(true), Some("the gardens"));
-        assert_eq!(waits_for(false), None);
+        assert_eq!(waits_for(&mut app, true), Some("the gardens"));
+        assert_eq!(waits_for(&mut app, false), None);
+
+        app.world_mut().insert_resource(State::new(AppState::Match));
+        assert_eq!(waits_for(&mut app, true), None, "a battle has none");
     }
 
     #[test]
