@@ -17,7 +17,7 @@ use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
-use crate::home::{driver::HomeLook, layout::TableLayout, sightline::SolidCity};
+use crate::home::{driver::HomeLook, layout::TableLayout, sightline::Sightline};
 use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
@@ -264,7 +264,8 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
         // Home spawns its own camera with the shared default controls.
         app.add_systems(PostUpdate, disable_edge_pan.before(OrbitCameraSystems));
     }
-    app.insert_resource(CameraBounds::strait());
+    app.insert_resource(CameraBounds::strait())
+        .init_resource::<Sightline>();
     app.add_systems(
         OnEnter(AppState::Match),
         move |mut commands: Commands, decks: Res<DeckRects>, mut bounds: ResMut<CameraBounds>| {
@@ -653,10 +654,15 @@ fn clear_deck(surfaces: Query<(&DeckSurface, &Transform)>, mut cameras: Query<&m
 }
 
 /// Lifts the Home eye over the buildings, whose roofs it would orbit into from 40 m out. Closer,
-/// the lift fades out: there the city's own walls count (`pull_home_eye_in`), not their boxes.
-fn clear_roofs(look: Res<HomeLook>, mut cameras: Query<(&OrbitCamera, &mut OrbitView)>) {
+/// the lift fades out once the city's own walls are read: there they count (`pull_home_eye_in`),
+/// not the boxes.
+fn clear_roofs(
+    look: Res<HomeLook>,
+    sight: Res<Sightline>,
+    mut cameras: Query<(&OrbitCamera, &mut OrbitView)>,
+) {
     for (camera, mut view) in &mut cameras {
-        let drawn = drawn_weight(camera.0.distance);
+        let drawn = drawn_weight(camera.0.distance) * sight.in_force();
         let floor = eye_floor(&look.table, view.eye(), drawn);
         keep_above(&mut view, floor, 0.0);
     }
@@ -682,7 +688,7 @@ fn pull_home_eye_in(
     time: Res<Time>,
     reduced: Option<Res<ReduceMotion>>,
     look: Res<HomeLook>,
-    city: SolidCity,
+    mut sight: ResMut<Sightline>,
     mut cameras: Query<(&OrbitCamera, &OrbitView, &mut Transform)>,
     mut shown_share: Local<Option<f32>>,
 ) {
@@ -692,18 +698,19 @@ fn pull_home_eye_in(
         time.delta_secs()
     };
     for (camera, view, mut transform) in &mut cameras {
-        let drawn = drawn_weight(camera.0.distance);
+        let near = drawn_weight(camera.0.distance);
+        let drawn = near * sight.in_force();
         let focus = Vec3::from_array(view.focus());
         let from = focus + Vec3::Y * SIGHT_LIFT_M;
         let eye = orbit_placed_eye(view);
         let wanted = if drawn > 0.0 {
-            mix(1.0, city.clear_share(from, eye), drawn)
+            mix(1.0, sight.clear_share(from, eye), drawn)
         } else {
             1.0
         };
         let share = ease_share(shown_share.unwrap_or(wanted), wanted, seconds);
         *shown_share = Some(share);
-        if drawn == 0.0 && share == 1.0 {
+        if near == 0.0 && share == 1.0 {
             continue;
         }
         let mut held = if share < 1.0 {
@@ -712,7 +719,7 @@ fn pull_home_eye_in(
             eye
         };
         let ground_m = look.table.ground_height_m([held.x, held.z]) + CLEARANCE_M;
-        held.y = mix(held.y, held.y.max(ground_m), drawn);
+        held.y = mix(held.y, held.y.max(ground_m), near);
         transform.set_if_neq(Transform::from_translation(held).looking_at(focus, Vec3::Y));
     }
 }
@@ -873,7 +880,6 @@ mod tests {
     use crate::home::{
         ground::StreetGrid,
         layout::{Place as TablePlace, builtin_table, table_orbit},
-        sightline::Solid,
     };
     use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
@@ -1186,6 +1192,8 @@ mod tests {
 
     /// Where the tests of the drawn city's rule stand: open deck, far from every box.
     const OPEN_DECK_M: [f32; 2] = [0.0, 300.0];
+    /// A pillar 2 m south of `OPEN_DECK_M`.
+    const PILLAR_M: ([f32; 3], [f32; 3]) = ([-0.5, 1_600.0, 302.0], [0.5, 1_610.0, 303.0]);
 
     /// Home with Reduce Motion, so the eye goes straight to where it belongs.
     fn still_home_app(scratch: &Scratch) -> App {
@@ -1197,14 +1205,9 @@ mod tests {
         app
     }
 
-    /// Draws a solid box, as the city's masonry is drawn.
-    fn draw_wall(app: &mut App, low: [f32; 3], high: [f32; 3]) {
-        let [low, high] = [low, high].map(Vec3::from);
-        let mesh = Mesh::from(Cuboid::from_size(high - low));
-        app.world_mut().spawn((
-            Solid::of(&mesh).unwrap(),
-            GlobalTransform::from_translation((low + high) / 2.0),
-        ));
+    /// The city read as these solid boxes, each from its low to its high corner.
+    fn read_walls(app: &mut App, boxes: &[([f32; 3], [f32; 3])]) {
+        app.insert_resource(Sightline::of_boxes(boxes));
     }
 
     /// Looks at the deck at `at_m` from `distance_m`, and gives the eye as placed. At yaw 0 it
@@ -1235,6 +1238,7 @@ mod tests {
     fn closer_than_40_m_the_roof_boxes_let_go_of_the_eye() {
         let scratch = Scratch::new("camera-drawn-boxes");
         let mut app = still_home_app(&scratch);
+        read_walls(&mut app, &[]);
         let table = builtin_table();
         let weigh_house = table.place_box(TablePlace::WeighHouse);
         let at_m = weigh_house.centre_m.map(|metres| metres as f32);
@@ -1246,7 +1250,7 @@ mod tests {
     fn the_eye_comes_in_front_of_a_pillar_that_would_hide_the_focus() {
         let scratch = Scratch::new("camera-drawn-pillar");
         let mut app = still_home_app(&scratch);
-        draw_wall(&mut app, [-0.5, 1_600.0, 302.0], [0.5, 1_610.0, 303.0]);
+        read_walls(&mut app, &[PILLAR_M]);
         let eye = look_at_deck(&mut app, OPEN_DECK_M, 5.0, 0.0, 12.0);
         assert!((301.0..=301.51).contains(&eye.z), "{eye}");
     }
@@ -1255,13 +1259,8 @@ mod tests {
     fn a_narrow_street_leaves_the_eye_along_it_and_holds_it_across() {
         let scratch = Scratch::new("camera-drawn-street");
         let mut app = still_home_app(&scratch);
-        for west in [-3.0, 2.0] {
-            draw_wall(
-                &mut app,
-                [west, 1_600.0, 290.0],
-                [west + 1.0, 1_610.0, 320.0],
-            );
-        }
+        let sides = [-3.0, 2.0].map(|west| ([west, 1_600.0, 290.0], [west + 1.0, 1_610.0, 320.0]));
+        read_walls(&mut app, &sides);
         let along = look_at_deck(&mut app, OPEN_DECK_M, 5.0, 0.0, 12.0);
         assert!(along.abs_diff_eq(orbit_eye(&mut app), 0.001), "{along}");
         let across = look_at_deck(&mut app, OPEN_DECK_M, 5.0, FRAC_PI_2, 12.0);
@@ -1272,7 +1271,7 @@ mod tests {
     fn the_eye_looks_under_an_arch_and_stays_below_it_from_above() {
         let scratch = Scratch::new("camera-drawn-arch");
         let mut app = still_home_app(&scratch);
-        draw_wall(&mut app, [-3.0, 1_603.0, 301.0], [3.0, 1_604.0, 303.0]);
+        read_walls(&mut app, &[([-3.0, 1_603.0, 301.0], [3.0, 1_604.0, 303.0])]);
         let low = look_at_deck(&mut app, OPEN_DECK_M, 5.0, 0.0, 12.0);
         assert!(low.abs_diff_eq(orbit_eye(&mut app), 0.001), "{low}");
         let high = look_at_deck(&mut app, OPEN_DECK_M, 5.0, 0.0, PITCH_DEG);
@@ -1283,11 +1282,12 @@ mod tests {
     fn the_eye_stays_in_front_of_stairs_that_rise_behind_the_focus() {
         let scratch = Scratch::new("camera-drawn-stairs");
         let mut app = still_home_app(&scratch);
-        for step in 1..=5_u8 {
-            let near_z = 300.0 + f32::from(step);
-            let top = 1_600.0 + 0.8 * f32::from(step);
-            draw_wall(&mut app, [-3.0, 1_600.0, near_z], [3.0, top, near_z + 1.0]);
-        }
+        let steps = [1.0, 2.0, 3.0, 4.0, 5.0].map(|step: f32| {
+            let near_z = 300.0 + step;
+            let top = 1_600.0 + 0.8 * step;
+            ([-3.0, 1_600.0, near_z], [3.0, top, near_z + 1.0])
+        });
+        read_walls(&mut app, &steps);
         let eye = look_at_deck(&mut app, OPEN_DECK_M, 5.0, 0.0, 12.0);
         assert!(eye.z <= 301.51, "{eye}");
     }
@@ -1296,7 +1296,7 @@ mod tests {
     fn a_slow_zoom_from_60_to_5_m_past_a_pillar_never_jumps() {
         let scratch = Scratch::new("camera-drawn-zoom");
         let mut app = still_home_app(&scratch);
-        draw_wall(&mut app, [-0.5, 1_600.0, 302.0], [0.5, 1_610.0, 303.0]);
+        read_walls(&mut app, &[PILLAR_M]);
         let mut distance_m = 60.0;
         let mut last = look_at_deck(&mut app, OPEN_DECK_M, distance_m, 0.0, 12.0);
         while distance_m > 5.0 {
@@ -1306,6 +1306,18 @@ mod tests {
             last = eye;
         }
         assert!(last.z <= 301.51, "{last}");
+    }
+
+    #[test]
+    fn until_the_walls_are_read_the_roof_boxes_keep_holding_the_eye() {
+        let scratch = Scratch::new("camera-drawn-unread");
+        let mut app = still_home_app(&scratch);
+        let table = builtin_table();
+        let weigh_house = table.place_box(TablePlace::WeighHouse);
+        let at_m = weigh_house.centre_m.map(|metres| metres as f32);
+        let roof_m = (table.deck.top_alt_m + weigh_house.size_m[2]) as f32;
+        let eye = look_at_deck(&mut app, at_m, 5.0, 0.0, PITCH_DEG);
+        assert!(eye.y >= roof_m + ROOF_CLEARANCE_M, "{eye} over {roof_m}");
     }
 
     #[test]
