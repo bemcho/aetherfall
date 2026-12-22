@@ -52,12 +52,19 @@ const ROOFS_ONLY_ZOOM_M: f32 = 40.0;
 const DRAWN_ONLY_ZOOM_M: f32 = 30.0;
 /// How far over the focus the line of sight to the Home eye starts: clear of curbs and steps.
 const SIGHT_LIFT_M: f32 = 1.0;
-/// How fast the Home eye comes in front of what would hide the focus, per second, and how fast it
-/// goes back out.
+/// A face this far over the focus is a roof over it, not a floor or a step.
+const HEADROOM_M: f32 = 2.0;
+/// The line of sight starts to climb this far from a roof on the eye's side, and is on it from
+/// this near.
+const ROOF_AHEAD_M: f32 = 3.0;
+const ROOF_REACHED_M: f32 = 1.0;
+/// The places on the way to a roof at which the sky over the focus is tried.
+const ROOF_SAMPLES: u8 = 10;
+/// How fast the Home eye gets out of the way of the city, per second, and how fast it goes back.
 const PULL_IN_RATE: f32 = 12.0;
 const LET_OUT_RATE: f32 = 3.0;
-/// The gap in the eye's share of its way at which it has arrived.
-const SHARE_REACHED: f32 = 0.001;
+/// The gap at which an eased value has arrived.
+const ARRIVED_GAP: f32 = 0.001;
 /// How fast the Home focus closes in on the height of the ground, per second. A jump of 13 m takes
 /// 1.8 s, in frames of at most 1.63 m at 30 frames per second and 0.36 m at 144.
 const FOCUS_HEIGHT_RATE: f32 = 4.0;
@@ -682,15 +689,118 @@ fn drawn_weight(distance_m: f32) -> f32 {
     smoothstep(into.clamp(0.0, 1.0))
 }
 
-/// Closer than 40 m the real walls count: brings the Home eye in front of what the city draws
-/// between it and its focus, never under the ground, and lets it out again softly.
+/// What the Home eye does about the drawn city.
+#[derive(Clone, Copy)]
+struct Hold {
+    /// How far over the focus the roof stands that the line of sight starts from.
+    rise_m: f32,
+    /// The eye's share of its way from there.
+    share: f32,
+}
+
+impl Hold {
+    /// What the city asks of an eye orbiting `focus`, with `drawn` of its rule in force.
+    fn wanted(
+        table: &TableLayout,
+        sight: &mut Sightline,
+        focus: Vec3,
+        orbit_eye: Vec3,
+        drawn: f32,
+    ) -> Self {
+        if drawn == 0.0 {
+            return Self {
+                rise_m: 0.0,
+                share: 1.0,
+            };
+        }
+        let rise_m = roof_rise(table, sight, focus, orbit_eye);
+        let open = Self { rise_m, share: 1.0 };
+        let from = open.sight_start(focus);
+        let clear = sight.clear_share(from, open.eye(focus, orbit_eye, drawn));
+        Self {
+            rise_m,
+            share: mix(1.0, clear, drawn),
+        }
+    }
+
+    fn sight_start(self, focus: Vec3) -> Vec3 {
+        focus + Vec3::Y * (SIGHT_LIFT_M + self.rise_m)
+    }
+
+    fn eye(self, focus: Vec3, orbit_eye: Vec3, drawn: f32) -> Vec3 {
+        let raised = orbit_eye + Vec3::Y * drawn * self.rise_m;
+        if self.share < 1.0 {
+            self.sight_start(focus).lerp(raised, self.share)
+        } else {
+            raised
+        }
+    }
+
+    /// This hold, unless it leaves the eye indoors: then onto the roof at once, and all the way
+    /// to what is wanted only where that is not enough.
+    fn kept_outdoors(self, wanted: Self, is_indoors: impl Fn(Self) -> bool) -> Self {
+        if !is_indoors(self) {
+            return self;
+        }
+        let climbed = Self {
+            rise_m: wanted.rise_m,
+            share: self.share.min(wanted.share),
+        };
+        if is_indoors(climbed) { wanted } else { climbed }
+    }
+
+    fn eased_to(self, wanted: Self, seconds: f32) -> Self {
+        Self {
+            rise_m: ease_rise(self.rise_m, wanted.rise_m, seconds),
+            share: ease_share(self.share, wanted.share, seconds),
+        }
+    }
+}
+
+/// How far over `focus` the line of sight starts: on the roof of the building it is in, and
+/// climbing there as it nears one on the eye's side.
+fn roof_rise(table: &TableLayout, sight: &Sightline, focus: Vec3, orbit_eye: Vec3) -> f32 {
+    let ahead = (orbit_eye - focus).with_y(0.0).normalize_or_zero() * ROOF_AHEAD_M;
+    (0..ROOF_SAMPLES)
+        .map(|sample| {
+            let share = f32::from(sample) / f32::from(ROOF_SAMPLES);
+            let reached = ROOF_AHEAD_M * (1.0 - share) / (ROOF_AHEAD_M - ROOF_REACHED_M);
+            roof_over(table, sight, focus + ahead * share) * smoothstep(reached.min(1.0))
+        })
+        .fold(0.0, f32::max)
+}
+
+/// How far over `focus` the roof of the building it is in stands, 0 in the open.
+fn roof_over(table: &TableLayout, sight: &Sightline, focus: Vec3) -> f32 {
+    if !in_roof_box(table, focus) {
+        return 0.0;
+    }
+    let top = sight.top_above(focus + Vec3::Y * HEADROOM_M);
+    top.map_or(0.0, |top| top - focus.y)
+}
+
+/// Inside a building: within its box on the table and under something the city draws. An arch or
+/// a bridge outside every box is open.
+fn is_indoors(table: &TableLayout, sight: &Sightline, at: Vec3) -> bool {
+    in_roof_box(table, at) && sight.top_above(at).is_some()
+}
+
+fn in_roof_box(table: &TableLayout, at: Vec3) -> bool {
+    table
+        .roofs()
+        .any(|roof| roof.outside_m([at.x, at.z]) == 0.0)
+}
+
+/// Closer than 40 m the real walls count: keeps the Home eye outside the buildings, in front of
+/// what the city draws between it and its focus and over the ground. It moves softly, except where
+/// that would leave it indoors.
 fn pull_home_eye_in(
     time: Res<Time>,
     reduced: Option<Res<ReduceMotion>>,
     look: Res<HomeLook>,
     mut sight: ResMut<Sightline>,
     mut cameras: Query<(&OrbitCamera, &OrbitView, &mut Transform)>,
-    mut shown_share: Local<Option<f32>>,
+    mut shown: Local<Option<Hold>>,
 ) {
     let seconds = if reduced.is_some_and(|reduced| reduced.on()) {
         f32::INFINITY
@@ -701,26 +811,23 @@ fn pull_home_eye_in(
         let near = drawn_weight(camera.0.distance);
         let drawn = near * sight.in_force();
         let focus = Vec3::from_array(view.focus());
-        let from = focus + Vec3::Y * SIGHT_LIFT_M;
         let eye = orbit_placed_eye(view);
-        let wanted = if drawn > 0.0 {
-            mix(1.0, sight.clear_share(from, eye), drawn)
-        } else {
-            1.0
-        };
-        let share = ease_share(shown_share.unwrap_or(wanted), wanted, seconds);
-        *shown_share = Some(share);
-        if near == 0.0 && share == 1.0 {
+        let wanted = Hold::wanted(&look.table, &mut sight, focus, eye, drawn);
+        let mut hold = shown.map_or(wanted, |shown| shown.eased_to(wanted, seconds));
+        if drawn > 0.0 {
+            hold = hold.kept_outdoors(wanted, |held| {
+                is_indoors(&look.table, &sight, held.eye(focus, eye, drawn))
+            });
+        }
+        *shown = Some(hold);
+        if near == 0.0 && hold.share == 1.0 {
             continue;
         }
-        let mut held = if share < 1.0 {
-            from.lerp(eye, share)
-        } else {
-            eye
-        };
+        let mut held = hold.eye(focus, eye, drawn);
+        let target = focus + Vec3::Y * drawn * hold.rise_m;
         let ground_m = look.table.ground_height_m([held.x, held.z]) + CLEARANCE_M;
         held.y = mix(held.y, held.y.max(ground_m), near);
-        transform.set_if_neq(Transform::from_translation(held).looking_at(focus, Vec3::Y));
+        transform.set_if_neq(Transform::from_translation(held).looking_at(target, Vec3::Y));
     }
 }
 
@@ -740,11 +847,25 @@ fn ease_share(from: f32, to: f32, seconds: f32) -> f32 {
     } else {
         LET_OUT_RATE
     };
-    let share = to + (from - to) * (-rate * seconds).exp();
-    if (share - to).abs() < SHARE_REACHED {
+    ease(from, to, rate * seconds)
+}
+
+/// The sight's start over the focus `seconds` on: it climbs onto a roof faster than it comes down.
+fn ease_rise(from: f32, to: f32, seconds: f32) -> f32 {
+    let rate = if to > from {
+        PULL_IN_RATE
+    } else {
+        LET_OUT_RATE
+    };
+    ease(from, to, rate * seconds)
+}
+
+fn ease(from: f32, to: f32, amount: f32) -> f32 {
+    let eased = to + (from - to) * (-amount).exp();
+    if (eased - to).abs() < ARRIVED_GAP {
         to
     } else {
-        share
+        eased
     }
 }
 
@@ -1210,6 +1331,51 @@ mod tests {
         app.insert_resource(Sightline::of_boxes(boxes));
     }
 
+    /// A house 6 m wide inside the Weigh House's box on the Table, its roof 9 m over the deck.
+    const HOUSE_M: [([f32; 3], [f32; 3]); 5] = [
+        ([37.0, 1_600.0, -63.0], [37.5, 1_608.0, -57.0]),
+        ([42.5, 1_600.0, -63.0], [43.0, 1_608.0, -57.0]),
+        ([37.0, 1_600.0, -63.0], [43.0, 1_608.0, -62.5]),
+        ([37.0, 1_600.0, -57.5], [43.0, 1_608.0, -57.0]),
+        ([37.0, 1_608.0, -63.0], [43.0, HOUSE_ROOF_M, -57.0]),
+    ];
+    const HOUSE_ROOF_M: f32 = 1_609.0;
+    const HOUSE_CENTRE_M: [f32; 2] = [40.0, -60.0];
+
+    fn assert_outside_the_house(eye: Vec3) {
+        let inside = (37.0..=43.0).contains(&eye.x)
+            && (-63.0..=-57.0).contains(&eye.z)
+            && eye.y <= HOUSE_ROOF_M;
+        assert!(!inside, "{eye} is in the house");
+    }
+
+    /// Home with the eye moving softly, at 60 frames a second.
+    fn easing_home_app(scratch: &Scratch) -> App {
+        let mut app = home_app(scratch);
+        app.insert_resource(ReduceMotion {
+            setting: false,
+            forced: false,
+        })
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        app
+    }
+
+    /// `look_at_deck` for 4 seconds, long enough for an easing eye to arrive.
+    fn settle_at_deck(
+        app: &mut App,
+        at_m: [f32; 2],
+        distance_m: f32,
+        yaw: f32,
+        pitch_deg: f32,
+    ) -> Vec3 {
+        for _ in 0..240 {
+            look_at_deck(app, at_m, distance_m, yaw, pitch_deg);
+        }
+        placed_eye(app)
+    }
+
     /// Looks at the deck at `at_m` from `distance_m`, and gives the eye as placed. At yaw 0 it
     /// is south of its focus, toward larger z.
     fn look_at_deck(
@@ -1306,6 +1472,68 @@ mod tests {
             last = eye;
         }
         assert!(last.z <= 301.51, "{last}");
+    }
+
+    #[test]
+    fn a_soft_zoom_past_a_pillar_moves_the_eye_in_step_with_the_wheel() {
+        let scratch = Scratch::new("camera-drawn-soft-zoom");
+        let mut app = easing_home_app(&scratch);
+        read_walls(&mut app, &[PILLAR_M]);
+        let mut distance_m = 60.0_f32;
+        let mut last = look_at_deck(&mut app, OPEN_DECK_M, distance_m, 0.0, 12.0);
+        while distance_m > 5.0 {
+            let next_m = (distance_m * 0.99).max(5.0);
+            let step_m = distance_m - next_m;
+            distance_m = next_m;
+            let eye = look_at_deck(&mut app, OPEN_DECK_M, distance_m, 0.0, 12.0);
+            assert!(
+                eye.distance(last) <= 6.0 * step_m,
+                "{distance_m} m: {last} to {eye}"
+            );
+            last = eye;
+        }
+    }
+
+    #[test]
+    fn zooming_in_over_a_roof_ends_above_it() {
+        let scratch = Scratch::new("camera-drawn-roof");
+        let mut app = easing_home_app(&scratch);
+        read_walls(&mut app, &HOUSE_M);
+        let mut distance_m = 60.0_f32;
+        let mut last = look_at_deck(&mut app, HOUSE_CENTRE_M, distance_m, 0.0, PITCH_DEG);
+        while distance_m > 5.0 {
+            distance_m = (distance_m * 0.99).max(5.0);
+            let eye = look_at_deck(&mut app, HOUSE_CENTRE_M, distance_m, 0.0, PITCH_DEG);
+            assert_outside_the_house(eye);
+            assert!(eye.distance(last) <= 1.0, "{distance_m} m: {last} to {eye}");
+            last = eye;
+        }
+        let eye = settle_at_deck(&mut app, HOUSE_CENTRE_M, 5.0, 0.0, PITCH_DEG);
+        let on_the_roof = Vec3::new(HOUSE_CENTRE_M[0], HOUSE_ROOF_M, HOUSE_CENTRE_M[1]);
+        assert!((eye.distance(on_the_roof) - 5.0).abs() < 0.01, "{eye}");
+    }
+
+    #[test]
+    fn panning_into_a_building_and_back_neither_enters_it_nor_jumps() {
+        let scratch = Scratch::new("camera-drawn-pan");
+        let mut app = easing_home_app(&scratch);
+        read_walls(&mut app, &HOUSE_M);
+        let into: Vec<f32> = (0..=120_u8)
+            .map(|step| 28.0 + 0.1 * f32::from(step))
+            .collect();
+        // The eye behind the focus, ahead of it, where the climb is quicker, and beside it.
+        for (yaw, largest_step_m) in [(-FRAC_PI_2, 2.0), (FRAC_PI_2, 4.0), (0.0, 2.0)] {
+            let mut last = settle_at_deck(&mut app, [into[0], -60.0], 5.0, yaw, 12.0);
+            for &x in into.iter().chain(into.iter().rev()) {
+                let eye = look_at_deck(&mut app, [x, -60.0], 5.0, yaw, 12.0);
+                assert_outside_the_house(eye);
+                assert!(
+                    eye.distance(last) <= largest_step_m,
+                    "yaw {yaw} at {x}: {last} to {eye}"
+                );
+                last = eye;
+            }
+        }
     }
 
     #[test]

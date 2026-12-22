@@ -28,6 +28,8 @@ const READ_WITHIN_M: f32 = 60.0;
 const TAKE_OVER_RATE: f32 = 3.0;
 /// The side of a cell over the ground, by which triangles are found.
 const CELL_M: f32 = 2.0;
+/// No face of the city stands higher than this over another.
+const HIGHEST_M: f32 = 500.0;
 /// More cells than this would mean a broken file, not a city.
 const MOST_CELLS: usize = 4_000_000;
 /// How far the eye stays from a face it would otherwise look through.
@@ -114,6 +116,15 @@ impl Sightline {
             info!("Home camera sight: worst line so far {spent_ms:.3} ms, eye at {eye}");
         }
         share
+    }
+
+    /// The height of the highest face over `at`, none where the sky is open or the walls are not
+    /// read.
+    pub(crate) fn top_above(&self, at: Vec3) -> Option<f32> {
+        match &self.walls {
+            WallsState::Standing(walls) => walls.top_above(at),
+            _ => None,
+        }
     }
 
     /// Walls already in force: boxes from their low to their high corner.
@@ -251,6 +262,15 @@ impl Walls {
             .flat_map(|cell| self.in_cell(cell))
             .filter_map(|&number| crossing(from, to - from, self.corners[number as usize]))
             .min_by(|a, b| a.share.total_cmp(&b.share))
+    }
+
+    fn top_above(&self, at: Vec3) -> Option<f32> {
+        let up = Vec3::Y * HIGHEST_M;
+        self.in_cell(cell_of(at))
+            .iter()
+            .filter_map(|&number| crossing(at, up, self.corners[number as usize]))
+            .map(|face| at.y + face.share * HIGHEST_M)
+            .max_by(f32::total_cmp)
     }
 
     /// In front of the first face crossed, or passing just behind the eye, and `MARGIN_M` from it.
@@ -809,6 +829,18 @@ mod tests {
         ] {
             assert!(!solid(path), "{path}");
         }
+    }
+
+    #[test]
+    fn the_highest_face_over_a_point_is_the_roof_over_it() {
+        let floor = ([0.0, 0.0, 0.0], [10.0, 1.0, 10.0]);
+        let roof = ([0.0, 8.0, 0.0], [10.0, 9.0, 10.0]);
+        let sight = Sightline::of_boxes(&[floor, roof]);
+        let top = sight.top_above(Vec3::new(3.0, 3.0, 4.0)).unwrap();
+        assert!((top - 9.0).abs() < 1e-3, "{top}");
+        assert_eq!(sight.top_above(Vec3::new(3.0, 10.0, 4.0)), None);
+        assert_eq!(sight.top_above(Vec3::new(13.0, 3.0, 4.0)), None);
+        assert_eq!(Sightline::default().top_above(Vec3::ZERO), None);
     }
 
     #[test]
