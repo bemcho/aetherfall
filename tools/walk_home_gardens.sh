@@ -76,7 +76,7 @@ enter_tree() {
 # They link to the installed city, so they go when the walk ends: whoever keeps the walk's folder
 # must not follow the links and copy the city.
 stage_stand_ins() {
-    rm -rf -- "$releases"
+    remove_stand_ins
     trap remove_stand_ins EXIT
     mkdir -p -- "$releases/bare/gardens" "$releases/copies" "$releases/absent"
     ln -s -- "$city" "$releases/bare/city"
@@ -117,6 +117,9 @@ close = [name for name, meshes in layout["species"].items() if "close" in meshes
 if close:
     shutil.copytree(installed, copies, copy_function=os.symlink,
                     ignore=shutil.ignore_patterns(layout_name, sums_name))
+    # A sealed release is write-protected, and copytree takes that over for the folders.
+    for folder in (copies, *(path for path in copies.rglob("*") if path.is_dir())):
+        folder.chmod(0o755)
     for name in close:
         (copies / f"species/close/{name}.glb").unlink()
         shutil.copyfile(installed / f"species/detail/{name}.glb",
@@ -130,7 +133,11 @@ if close:
 PY
 }
 
+# A run that broke off can leave write-protected folders. chmod -R changes no link's target.
 remove_stand_ins() {
+    if [ -d "$releases" ]; then
+        chmod -R u+w -- "$releases"
+    fi
     rm -rf -- "$releases"
 }
 
