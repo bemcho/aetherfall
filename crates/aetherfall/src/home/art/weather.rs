@@ -3020,7 +3020,8 @@ mod tests {
     fn every_field_of_the_vents_sits_where_the_shader_reads_it() {
         let scratch = Scratch::new("steam-layout");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
-        let uniform = the_weather(&mut app).steam.expect("the steam").uniform;
+        let steam = the_weather(&mut app).steam.expect("the steam");
+        let uniform = steam.uniform.seen_along(Vec3::NEG_Y);
         let mut written = encase::UniformBuffer::new(Vec::<u8>::new());
         written.write(&uniform).expect("the uniform");
         let bytes = written.into_inner();
@@ -3048,8 +3049,8 @@ mod tests {
         let counts = [4_u32, 48, 0, 0].map(u32::to_le_bytes);
         assert_eq!(four_words(&bytes, counts_at), counts);
         let (_, thinning_at) = member(&module, steam, "thinning");
-        let whole = [0.0_f32, 1.0, 1.0, 1.0].map(f32::to_le_bytes);
-        assert_eq!(four_words(&bytes, thinning_at), whole);
+        let from_above = [1.0_f32, 0.5, 0.3, 1.15].map(f32::to_le_bytes);
+        assert_eq!(four_words(&bytes, thinning_at), from_above);
         let shipped: [([f32; 4], [f32; 4]); 2] = [
             ([307.0, 45.035, 72.4, 6.072], [100.3, 0.0, 0.0, 0.0]),
             ([320.0, 43.535, 67.4, 3.661], [72.1, 0.0, 0.0, 0.0]),
@@ -3143,7 +3144,7 @@ mod tests {
     #[test]
     fn the_steam_shows_with_clouds_off_and_marches_no_cloud_layer() {
         let scratch = Scratch::new("steam-clouds-off");
-        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut app = live_city_app(&scratch, &[(STEAM_SETTING, "high")]);
         let camera = active_perspective_camera(&mut app);
         let weather = the_weather(&mut app);
         assert_eq!(weather.clouds, None);

@@ -58,9 +58,12 @@ const THIN_TO_DEG: f32 = 80.0;
 
 /// From [`THIN_TO_DEG`] on: the share of the density that absorbs, so that the march still
 /// measures the optical depth of the thick heart before it stops, and how much brighter the
-/// steam is, so that it does not vanish into paving about as bright as itself.
+/// steam is, so that it does not vanish into paving about as bright as itself. The light depends
+/// on the target: a tonemapper after the blend lifts half-covering steam far more than one
+/// before it, and with these two both targets show it about equally bright.
 const ABOVE_DENSITY: f32 = 0.3;
-const ABOVE_LIGHT: f32 = 1.9;
+const ABOVE_LIGHT_HDR: f32 = 1.15;
+const ABOVE_LIGHT_DISPLAY: f32 = 1.9;
 
 // ---- The vents -------------------------------------------------------------------------------
 
@@ -293,7 +296,7 @@ const WHOLE: Vec4 = Vec4::new(0.0, 1.0, 1.0, 1.0);
 /// gone over to the view from above, in y the share of the steps it takes, in z the share of the
 /// density that absorbs and in w the brightness of the steam. [`WHOLE`] up to [`THIN_FROM_DEG`];
 /// from [`THIN_TO_DEG`] on all the way over, with no more than Low's steps, [`ABOVE_DENSITY`] and
-/// [`ABOVE_LIGHT`]; smooth between, so a tilting camera sees no jump.
+/// [`ABOVE_LIGHT_HDR`]; smooth between, so a tilting camera sees no jump.
 ///
 /// From above the march's shader also weighs what the steam covers by its optical depth
 /// (`steam_veil`). One weight on the composited layer cannot: straight down the plume is opaque
@@ -301,7 +304,7 @@ const WHOLE: Vec4 = Vec4::new(0.0, 1.0, 1.0, 1.0);
 fn thinning(down_rad: f32, steps: u32) -> Vec4 {
     let far = smoothstep(THIN_FROM_DEG, THIN_TO_DEG, down_rad.to_degrees());
     let least_steps = LOW_STEPS as f32 / steps.max(LOW_STEPS) as f32;
-    let above = Vec4::new(1.0, least_steps, ABOVE_DENSITY, ABOVE_LIGHT);
+    let above = Vec4::new(1.0, least_steps, ABOVE_DENSITY, ABOVE_LIGHT_HDR);
     WHOLE.lerp(above, far)
 }
 
@@ -328,9 +331,11 @@ pub(super) struct SteamUniform {
 }
 
 impl SteamUniform {
-    /// The same vents for a composite no tonemapping follows: the march gives display colour.
+    /// The same vents for a composite no tonemapping follows: the march gives display colour, as
+    /// bright from above as that target needs. Comes after [`Self::seen_along`].
     pub(super) fn in_display_colour(mut self) -> Self {
         self.counts.z = 1;
+        self.thinning.w = 1.0 + self.thinning.x * (ABOVE_LIGHT_DISPLAY - 1.0);
         self
     }
 
@@ -1282,7 +1287,7 @@ mod tests {
 
     /// Far, density and light of the whole steam and of the view from above.
     const AS_IT_IS: Vec3 = Vec3::new(0.0, 1.0, 1.0);
-    const FROM_ABOVE: Vec3 = Vec3::new(1.0, ABOVE_DENSITY, ABOVE_LIGHT);
+    const FROM_ABOVE: Vec3 = Vec3::new(1.0, ABOVE_DENSITY, ABOVE_LIGHT_HDR);
 
     #[test]
     fn the_steam_is_whole_up_to_the_openings_60_degrees_down() {
@@ -1297,6 +1302,19 @@ mod tests {
         for down_deg in [80.0, 86.0, 90.0] {
             assert_seen(SteamQuality::High, down_deg, FROM_ABOVE, 24.0);
             assert_seen(SteamQuality::Low, down_deg, FROM_ABOVE, 24.0);
+        }
+    }
+
+    #[test]
+    fn display_colour_is_brighter_from_above_and_fades_in_with_the_tilt() {
+        let march = shipped().march(SteamQuality::High).expect("High marches");
+        let light = |down_deg| {
+            let seen = march.uniform.seen_along(looking(down_deg, 0.0));
+            seen.in_display_colour().thinning.w
+        };
+        for (down_deg, expected) in [(20.0, 1.0), (60.0, 1.0), (70.0, 1.45), (80.0, 1.9)] {
+            let found = light(down_deg);
+            assert!((found - expected).abs() < 1.0e-4, "{down_deg}: {found}");
         }
     }
 

@@ -562,7 +562,9 @@ const STEAM_AMBIENT: vec3<f32> = vec3<f32>(0.24, 0.255, 0.29);
 const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
 // The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, up to
 // the brightest of them. It stands in where no tonemapping pass follows, so the steam looks the
-// same with and without HDR: within 4 display levels of the tonemapper's table at any hour.
+// same with and without HDR: within 4 display levels of the tonemapper's table at any hour. The
+// brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX, where the curve stays flat:
+// up to 17 levels off, on steam that covers less than half.
 const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;

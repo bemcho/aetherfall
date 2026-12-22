@@ -710,7 +710,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   the steam, in one value. A share of that value would draw far clouds over a near rail.
 - **Fix (the cloud follow-up):** have the march keep the steam apart from the cloud layers, so that
   the upsample can give such a pixel the steam alone. Also to check there: with Clouds Off, a thing
-  inside a vent's bound but in front of any visible steam still gets a faint share.
+  inside a vent's bound but in front of any visible steam still gets a faint share, and a thing
+  deep inside a dense plume too little: `steam_share` goes by the way through the bound, not by
+  the steam's opacity along it.
 
 ## The workshop steam takes no distance fog
 
