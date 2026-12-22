@@ -172,8 +172,12 @@ pub(in crate::home) fn add(app: &mut App) {
         (
             tag_turning_parts,
             turn_the_parts,
-            // `and_then` short-circuits: `run_once` is not used up before the city is drawn.
-            report_parts.run_if(city::ready.and_then(run_once)),
+            // `and_then` short-circuits: `run_once` is not used up before a city is shown.
+            report_parts.run_if(
+                resource_exists::<NewCity>
+                    .and_then(city::ready)
+                    .and_then(run_once),
+            ),
         )
             .chain()
             .before(TransformSystems::Propagate)
@@ -205,15 +209,11 @@ fn turn_the_parts(clock: Res<WeatherClock>, mut parts: Query<(&Turning, &mut Tra
 
 /// Compares the table with the city that is shown.
 fn report_parts(
-    city: Option<Res<NewCity>>,
     table: Res<TurningParts>,
     parts: Query<(&Name, &ChildOf), With<Turning>>,
     siblings: Query<&Children>,
     names: Query<&Name>,
 ) {
-    if city.is_none() {
-        return;
-    }
     let turning: BTreeSet<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
     if turning.is_empty() {
         info!("City turning parts: this release has none");
