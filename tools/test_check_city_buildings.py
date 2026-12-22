@@ -1,20 +1,26 @@
-"""Small in-memory GLBs, independent of the installed release."""
+"""Small in-memory GLBs, and one witness on the installed release that skips without it."""
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import check_city_buildings
 import check_city_full_release as full_release
-from check_city_buildings import flow_overlaps, geometry, indexed, reconcile
+from check_city_buildings import flow_overlaps, geometry, glb_triangles, indexed, reconcile
 
 TOOLS = Path(__file__).resolve().parent
+# A level right triangle of 10 m legs at height 0.
+LEVEL = ((0, 0, 0), (10, 0, 0), (0, 0, 10))
 
 
 def sheet(y, x0=0.0, x1=10.0, z0=0.0, z1=10.0):
@@ -23,8 +29,9 @@ def sheet(y, x0=0.0, x1=10.0, z0=0.0, z1=10.0):
     return np.array([[a, b, c], [a, c, d]], float)
 
 
-def triangle(indices=(0, 1, 2), height=1.0, **changes):
-    binary = struct.pack("<9f3H2x", 0, 0, 0, 1, 0, 0, 2, height, 0, *indices)
+def triangle(indices=(0, 1, 2), height=1.0, corners=None, **changes):
+    first, second, third = corners or ((0, 0, 0), (1, 0, 0), (2, height, 0))
+    binary = struct.pack("<9f3H2x", *first, *second, *third, *indices)
     primitive = {"attributes": {"POSITION": 0}, "indices": 1, "material": 0}
     doc = dict(scene=0, scenes=[{"nodes": [0]}], nodes=[{"mesh": 0}],
                meshes=[{"primitives": [primitive]}], materials=[{}],
@@ -117,6 +124,75 @@ class CanalOverlap(unittest.TestCase):
         self.assertAlmostEqual(found[0][1], 0.01, places=6)
 
 
+def level_glb(**node):
+    """The LEVEL triangle on one node with the transform `node` gives."""
+    return triangle(corners=LEVEL, nodes=[{"mesh": 0, **node}])
+
+
+class PlacedNodes(unittest.TestCase):
+    def assert_corners(self, raw, expected, translation=(0, 0, 0)):
+        np.testing.assert_allclose(glb_triangles(raw, translation), [expected], atol=1e-6)
+
+    def test_a_moved_node_lands_where_it_belongs_in_its_moved_part(self):
+        self.assert_corners(level_glb(translation=[10, -2, 3]), [(110, -2, 3), (120, -2, 3), (110, -2, 13)],
+                            translation=(100, 0, 0))
+
+    def test_a_node_is_scaled_then_turned_then_moved(self):
+        quarter_about_up = [0, 0.5 ** 0.5, 0, 0.5 ** 0.5]
+        raw = level_glb(scale=[2, 1, 3], rotation=quarter_about_up, translation=[0, 5, 0])
+        self.assert_corners(raw, [(0, 5, 0), (0, 5, -20), (30, 5, 0)])
+
+    def test_a_matrix_a_child_or_an_unusable_number_is_refused(self):
+        for node in (dict(matrix=[1, 0, 0, 0] * 4), dict(children=[]), dict(translation=[0, float("nan"), 0]),
+                     dict(translation=[0, 0]), dict(scale=[1, float("inf"), 1]), dict(rotation=[0, 0, 0, 2])):
+            with self.subTest(node=node), self.assertRaises(ValueError):
+                glb_triangles(level_glb(**node))
+
+
+class CanalOfMovedNodes(unittest.TestCase):
+    """The whole canal check on a small release whose flow and one bed stand by their nodes."""
+
+    def canal(self, bed_height):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        city = Path(temp.name).resolve()
+        for folder in ("modules/detail", "threshold", "water"):
+            (city / folder).mkdir(parents=True)
+        bed = level_glb(translation=[0, bed_height, 0])
+        flow = level_glb(translation=[0, -1, 0])
+        detail = {"file": "../modules/detail/bed.glb", "sha256": digest(bed), "bytes": len(bed)}
+        part = {"id": "bed", "translation": [0, 0, 0], "detail": detail,
+                "bounds": {"min": [0, bed_height, 0], "max": [10, bed_height, 10]}}
+        placement = json.dumps({"parts": [part]}).encode()
+        register = json.dumps({"parts": [{"id": "bed"}]}).encode()
+        for name, raw in (("modules/detail/bed.glb", bed), ("water/flow.glb", flow),
+                          ("threshold/placement.json", placement), ("parts.json", register)):
+            (city / name).write_bytes(raw)
+        release = check_city_buildings.Release(digest(placement), digest(register), "parts.json", 1,
+                                               digest(flow), len(flow))
+        with mock.patch.object(check_city_buildings, "CANAL", release), redirect_stdout(io.StringIO()):
+            check_city_buildings.canal(city)
+
+    def test_a_node_moved_clear_below_the_water_passes(self):
+        self.canal(bed_height=-1.3)
+
+    def test_a_node_moved_onto_the_water_is_found(self):
+        with self.assertRaisesRegex(ValueError, "within 20 mm of the flowing water: bed"):
+            self.canal(bed_height=-1.004)
+
+
+class InstalledRelease(unittest.TestCase):
+    def test_the_installed_r8_passes_the_canal_check(self):
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        city = data / "aetherfall/release-2c4e6706-r8/city"
+        if not city.is_dir():
+            self.skipTest(f"private city missing: {city}")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            check_city_buildings.canal(city)
+        self.assertIn("canal: no static level surface within 20 mm", output.getvalue())
+
+
 class Pins(unittest.TestCase):
     def test_the_audit_is_the_51e4bd78_control_and_names_no_machine_path(self):
         source = (TOOLS / "check_city_buildings.py").read_text()
@@ -126,18 +202,18 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r7_ktx2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r8_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf")
-        self.assertEqual(canal.register, "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9")
+        self.assertEqual(canal.placement, "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2")
+        self.assertEqual(canal.register, "1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
         self.assertEqual(canal.parts, 191)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
         self.assertEqual((canal.placement, canal.register, canal.flow),
-                         (full_release.R7_KTX2.pins["threshold/placement.json"],
-                          full_release.R7_KTX2.register,
-                          full_release.R7_KTX2.pins["water/flow.glb"]))
+                         (full_release.R8_KTX2.pins["threshold/placement.json"],
+                          full_release.R8_KTX2.register,
+                          full_release.R8_KTX2.pins["water/flow.glb"]))
         self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 

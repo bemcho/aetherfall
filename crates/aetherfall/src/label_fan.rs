@@ -247,7 +247,7 @@ mod tests {
     /// Name, east, up, south in metres.
     const NAMES: [(&str, f32, f32, f32); 13] = [
         ("Weigh House", 8.7, 1741.9, -107.6),
-        ("The Cradle", 270.8, 1645.0, 73.3),
+        ("The Cradle", 270.8, 1640.5, 73.3),
         ("Tally Wall", -62.0, 1636.0, 141.0),
         ("Library", -62.0, 1716.0, 141.0),
         ("Vault", 202.9, 1646.5, -175.5),
