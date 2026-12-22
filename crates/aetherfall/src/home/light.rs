@@ -130,7 +130,7 @@ mod tests {
     use crate::{
         home::{
             live_home_app,
-            tests::{add_headless_visibility, stand_the_clock_at},
+            tests::{add_headless_visibility, stand_the_clock_at, turn_the_golden_light_on},
         },
         tests::Scratch,
     };
@@ -155,8 +155,9 @@ mod tests {
     }
 
     #[test]
-    fn live_homes_sun_weakens_with_the_clock_and_never_turns() {
+    fn live_homes_golden_sun_weakens_with_the_clock_and_never_turns() {
         let scratch = Scratch::new("light-follows-the-clock");
+        turn_the_golden_light_on(&scratch);
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let noon = TICKS_PER_DAY / 2;
         let dusk = DUSK_TICK + DUSK_FADE_TICKS / 2;

@@ -905,14 +905,14 @@ meets none of these cases.
 
 ## Live Home has no TAA with its golden light off
 
-- **What and how it shows:** With "Golden light in Home" on, the default, live Home draws with the
-  chosen antialiasing as the Rock City view does. With it off, live Home keeps 4x MSAA, so shading
-  and texture detail can still crawl there under a moving camera, and the Antialiasing row counts
-  in the Rock City view only.
+- **What and how it shows:** With "Golden light in Home" on, live Home draws with the
+  chosen antialiasing as the Rock City view does. With it off, the default, live Home keeps 4x
+  MSAA, so shading and texture detail can still crawl there under a moving camera, and the
+  Antialiasing row counts in the Rock City view only.
 - **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`.
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`; narrowed by `look-live-home`.
-- **Needed:** Only if the golden light's off choice stays: live Home states its needs to
-  `graphics.rs` (round 2 of GFX slice 2), then takes MSAA off, the prepasses, jitter and mip bias.
+- **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
+  off, the prepasses, jitter and mip bias.
 
 ## TAA softens swaying plants
 

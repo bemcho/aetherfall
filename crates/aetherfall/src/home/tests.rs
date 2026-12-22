@@ -832,6 +832,13 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     assert_eq!(app.should_exit(), Some(AppExit::Success));
 }
 
+/// Stores the choice of live Home's golden light (`art/look.rs`), which is off by default. Call it
+/// before the launch.
+pub(super) fn turn_the_golden_light_on(scratch: &Scratch) {
+    std::fs::write(scratch.0.join("settings.txt"), "game.gfx_home_look = on\n")
+        .expect("a settings file");
+}
+
 /// Stands the Home clock, paused, at `tick` of a Month begun on day 1, past the start card, and
 /// draws the frame.
 pub(super) fn stand_the_clock_at(app: &mut App, tick: af_home::time::HomeTick) {
