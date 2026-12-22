@@ -1205,15 +1205,6 @@ meets none of these cases.
   the other, with `City look TAA pass drawn` under TAA alone. Say which row a plain timed run
   stores.
 
-## The water ripple walk is not in the playtest
-
-- **What and how it shows:** The header of `tools/walk_water_ripples.sh` says that pwq verify runs it. No command
-  in `pwq.json` names it, so the full playtest `bc8760f9` passed without it.
-- **Where:** `tools/walk_water_ripples.sh`; the `verify` list, `walk_groups` and the README's walk list.
-- **Found:** 22/12/2026, reading the pictures of the full playtest of integration `408e4dd8`.
-- **Suggested fix:** Add the walk as a group of its own, or say in its header that it runs by hand.
-- **Owner:** Agent 2.
-
 ## The sky's depth prepass has nothing left to add
 
 - **What and how it shows:** The camera plan gives Home's camera a depth prepass under both
@@ -1362,3 +1353,11 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `taa-todays-light`.
 - **Suggested fix:** Find out whether the view ends there or the panel is drawn over it, then clamp
   TAA's samples to the view.
+
+## The rock walks' camera check needs a grey district block
+
+- **What and how it shows:** `check_camera` reads two edges of The Skirts' grey block, so both walks
+  press F2 first. When that district is built and its block goes, the check has nothing to read.
+- **Where:** `tools/walk_rock_banners.sh` (also used by `tools/walk_rock_motion.sh`).
+- **Found:** 22/12/2026, review of `city-blocks-hidden`.
+- **Suggested fix:** Read two edges of something that stays, such as the Table's rim.

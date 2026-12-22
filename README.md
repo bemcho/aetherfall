@@ -43,6 +43,7 @@ These keys work with Pause and Settings closed.
 | Input | Action |
 |---|---|
 | F1 | Hide every Home window, or show them back as they were. Also works in live Home. |
+| F2 | Show or hide the six district blocks and their names. They start hidden. |
 | F3 | In a game that opened on live Home, show the Rock City preview or return to Home. Does nothing after `--rock-city`. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |

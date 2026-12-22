@@ -4,7 +4,7 @@
 # distance) and near (40 m) and the lip with its falls, each also as the Rock City view (F3) shows
 # it from the same camera. The near canal is shot three times about half a second apart, so motion
 # runs: --reduce-motion, which holds the flow, is left out. pwq verify supplies the playtest binary
-# and runs this walk grouped.
+# and runs this walk in a group of its own.
 # The walk takes the two water shaders as they stand in the tree and names their SHA-256. For
 # pictures of another version of a shader, patch a throwaway tree and walk that: the prepass shader
 # is compiled into the game, so the binary must be built from that tree.

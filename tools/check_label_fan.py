@@ -12,8 +12,8 @@ reports the most chips past the cap, which the design allows when nothing nearer
 With --after TEXT only the fan lines after the last log line ending in TEXT are judged, for a
 walk whose earlier steps leave a window over the Table on purpose.
 It reads the game's own count at the fan's targets, so it does not see what a picture shows, a
-gliding chip included, and live Home's F1 hides the names after the fan has counted them; look
-at the pictures.
+gliding chip included. Live Home's F1 hides the names after the fan has counted them, and `shown`
+includes the district names that F2 has not brought yet. Look at the pictures.
 
 python3 -B tools/check_label_fan.py GAME_LOG --expect-shown N [--after TEXT]
 """

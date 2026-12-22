@@ -4,8 +4,12 @@
   "readonly_data_env": ["AETHERFALL_CITY_WALK_DIR", "AETHERFALL_CITY_WALK_LAYOUT_DIR"],
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
-    "test": {"run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
-    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},
+    "test": {
+      "mem_gb": 12,
+      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
+    "gate": {
+      "mem_gb": 12,
+      "run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},
     "build": {
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless", "cargo build --profile playtest -p af_news --bin af-news"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless", "target/playtest/af-news"]
@@ -16,7 +20,7 @@
       "gpu_target": 90,
       "walk_slots": 8,
       "gpu_exclusive": [63],
-      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47], [48, 48], [49, 49], [50, 50], [51, 51], [52, 52], [53, 53], [54, 54], [55, 55], [56, 56], [57, 57], [58, 58], [59, 59], [60, 60], [61, 61], [62, 62], [63, 63], [64, 64], [65, 65]],
+      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47], [48, 48], [49, 49], [50, 50], [51, 51], [52, 52], [53, 53], [54, 54], [55, 55], [56, 56], [57, 57], [58, 58], [59, 59], [60, 60], [61, 61], [62, 62], [63, 63], [64, 64], [65, 65], [66, 66]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
         "bash tools/verify_resize.sh",
@@ -83,7 +87,8 @@
         "bash \"$PWQ_TREE/tools/walk_home_gardens.sh\"",
         "bash \"$PWQ_TREE/tools/walk_taa.sh\"",
         "bash \"$PWQ_TREE/tools/walk_home_look.sh\"",
-        "sh \"$PWQ_TREE/tools/walk_home_weather.sh\""
+        "sh \"$PWQ_TREE/tools/walk_home_weather.sh\"",
+        "bash \"$PWQ_TREE/tools/walk_water_ripples.sh\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     },
