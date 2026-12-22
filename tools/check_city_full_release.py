@@ -100,10 +100,10 @@ KTX2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                    "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
 MIB = 1024**2
-# The largest file of each kind. Anything else is JSON, a table or a grid.
-SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": 8 * MIB, ".ktx2": 8 * MIB})
-OTHER_LIMIT = 2 * MIB
 MAP_LIMIT = 8 * MIB  # One shared map up to R7.
+# The largest file of each kind. Anything else is JSON, a table or a grid.
+SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": MAP_LIMIT})
+OTHER_LIMIT = 2 * MIB
 R8_MAP_LIMIT = 24 * MIB
 DRAFT = "2c4e6706-r8-draft"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -118,6 +118,8 @@ SLOT_ROLES = MappingProxyType({
     "metallicRoughnessTexture": "data", "occlusionTexture": "data", "normalTexture": "normal",
 })
 MAP_NAME = r"[a-z0-9_-]+\.(?:png|ktx2)"
+# What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word.
+TIER_MARK = re.compile(r"\.\d{3}$|\b(?:detail|distance)\b")
 # Roofs of table_city.ron measured from something other than one placement part.
 MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner-edge",
                             "inner-fragment", "west-arcade-slab"})
@@ -149,6 +151,7 @@ class Version(NamedTuple):
     map_count: int           # the shared maps modules/maps.json lists
     map_limit: int           # the largest shared map, in bytes
     part_boxes: Callable     # (GLB JSON, name): each primitive's POSITION box in the part's space
+    tier_places: Callable    # (raw GLB, name): what the two tiers of a part must have alike
 
     @property
     def file_count(self):
@@ -166,7 +169,7 @@ def original():
     """Release 2c4e6706 as first reviewed. Read at call time, so tests may pin their own."""
     return Version("2c4e6706", RC09, RC_REGISTER_PIN, RC_REGISTER_SIZE, RC_README_PIN, RC_TABLE,
                    DISTANCE_BOUNDS, tuple(EXCLUSIONS), RC_CANAL, None,
-                   unaudited, unaudited, unaudited, 37, MAP_LIMIT, mesh_boxes)
+                   unaudited, unaudited, unaudited, 37, MAP_LIMIT, mesh_boxes, unaudited)
 
 
 def require(condition, message):
@@ -247,9 +250,7 @@ def mesh_boxes(doc, name):
 
 
 def moved(box, offset):
-    vector(box["min"])
-    vector(box["max"])
-    return {side: [value + shift for value, shift in zip(box[side], offset)]
+    return {side: [value + shift for value, shift in zip(box[side], offset, strict=True)]
             for side in ("min", "max")}
 
 
@@ -768,6 +769,23 @@ def ktx2_model(raw, name, map_formats):
     decoded_positions(doc, binary, name)
 
 
+def r8_model(raw, name, map_formats):
+    """ktx2_model, and every node stands in the scene the game shows: the default one, or the first
+    where none is named."""
+    ktx2_model(raw, name, map_formats)
+    doc, _ = glb_chunks(raw, name)
+    shown = doc["scenes"][doc.get("scene", 0)]["nodes"]
+    require(sorted(shown) == list(range(len(doc["nodes"]))),
+            f"default scene does not hold each node once {name}")
+
+
+def node_places(raw, name):
+    """Each node of a model by its name, without its tier's mark, and its translation."""
+    doc, _ = glb_chunks(raw, name)
+    return sorted((TIER_MARK.sub("", node.get("name", "")), node.get("translation", [0, 0, 0]))
+                  for node in doc["nodes"])
+
+
 def roofs_on_placement(raw, rows, excluded):
     """Each roof of table_city.ron that names a part stands on that part's placement bounds.
     A roof may not stand over a part the register excludes from picking."""
@@ -890,6 +908,7 @@ def rc_payloads(paths, version=None):
         map_formats[name] = version.map_audit(
             read(paths[key], spec["sha256"], spec["bytes"], limit=version.map_limit), key)
         pins[key] = spec["sha256"]
+    places = {}  # Per part, as its detail model has them.
     for tier in TIERS:
         used, bounds = set(), {}
         for name, row in ids.items():
@@ -902,6 +921,9 @@ def rc_payloads(paths, version=None):
             version.model_audit(raw, key, map_formats)
             colour_space_audit(raw, key, maps)
             bounds[name] = rc_model(raw, row, tier, used, version.part_boxes)
+            found = version.tier_places(raw, key)
+            require(places.setdefault(name, found) == found,
+                    f"nodes differ between the tiers {name}")
             pins[key] = spec["sha256"]
         require(used == maps.keys(), f"wrong {tier} maps")
         if tier == "distance":
@@ -990,7 +1012,7 @@ R6_KTX2 = Version("2c4e6706-r6-ktx2", R6_KTX2_PINS,
                   "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2",
                   KTX2_EXCLUSIONS, R6_KTX2_CANAL,
                   "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873",
-                  ktx2_model, ktx2_map, roofs_on_placement, 37, MAP_LIMIT, mesh_boxes)
+                  ktx2_model, ktx2_map, roofs_on_placement, 37, MAP_LIMIT, mesh_boxes, unaudited)
 R7_KTX2 = R6_KTX2._replace(
     name="2c4e6706-r7-ktx2", pins=R7_KTX2_PINS,
     register="6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9",
@@ -1000,9 +1022,9 @@ R7_KTX2 = R6_KTX2._replace(
 COMPRESSED = MappingProxyType({version.name: version for version in (R6_KTX2, R7_KTX2)})
 # R8 is not sealed: its rules, and no pin that an earlier release could lend it.
 R8_FORM = R7_KTX2._replace(
-    name=DRAFT, map_limit=R8_MAP_LIMIT, part_boxes=node_boxes, pins=None, register=None,
-    register_size=None, readme=None, table=None, distance_bounds=None, canal=None, sums=None,
-    map_count=None)
+    name=DRAFT, map_limit=R8_MAP_LIMIT, part_boxes=node_boxes, tier_places=node_places,
+    model_audit=r8_model, pins=None, register=None, register_size=None, readme=None, table=None,
+    distance_bounds=None, canal=None, sums=None, map_count=None)
 
 
 def draft_distance_bounds(city, rows):
@@ -1045,8 +1067,9 @@ def draft_report(city):
               "map_count")
     found = {field: getattr(version, field) for field in pinned} | {"sums": sums}
     return (f"Offline form OK, {DRAFT}: draft, not pinned, no approval. {RC_PARTS} paired rows by "
-            "R8's form; the pins below are this city's own bytes, so its distance bounds are "
-            "recorded, not compared. No navigation approval.\n" + json.dumps(found, indent=2))
+            "R8's form; the pins below are this city's own bytes. Recorded, not judged: the floor "
+            "grid (heights.bin), the water checkpoints, the README and the distance bounds beyond "
+            "the places of their nodes. No navigation approval.\n" + json.dumps(found, indent=2))
 
 
 def main():

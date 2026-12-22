@@ -305,7 +305,7 @@ def main():
                 raise ValueError("RC-09 requires only the complete city root")
             if args.version == full.DRAFT:
                 full.check_rc09(args.city, version=full.draft_version(args.city))
-                print(f"RC-09 {args.version} offline canal integrity OK: draft, not pinned, "
+                print(f"RC-09 {args.version} offline canal form OK: draft, not pinned, "
                       "no approval.")
                 return 0
             if args.version in full.COMPRESSED:

@@ -326,8 +326,9 @@ class VersionedCanal(unittest.TestCase):
                 self.assertEqual(canal.main(), 0)
                 draft.assert_called_once_with(Path("city"))
                 check.assert_called_once_with(Path("city"), version=draft.return_value)
-            self.assertIn("2c4e6706-r8-draft offline canal integrity OK: draft, not pinned, "
+            self.assertIn("2c4e6706-r8-draft offline canal form OK: draft, not pinned, "
                           "no approval.", out.getvalue())
+            self.assertNotIn("integrity", out.getvalue())
             with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
                 self.assertEqual(canal.main(), 1)
             self.assertEqual(check.call_count, 1)

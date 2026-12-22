@@ -711,7 +711,7 @@ COLOUR_SLOTS = ("baseColorTexture", "emissiveTexture")
 
 def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
                accessor_max=None, triangles=1, external_mime=None, materials=None,
-               nodes=None, accessor_min=None):
+               nodes=None, accessor_min=None, scenes=None, scene=0):
     """A GLB whose POSITION accessor reads real vertices from its buffer."""
     vertices = vertices or [(0, 0, 0), (extent, 0, 0), (0, extent, extent)]
     blob = struct.pack(f"<{3 * len(vertices)}f", *itertools.chain(*vertices))
@@ -726,9 +726,12 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
         views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(embedded)})
         images.append({"bufferView": 1, "mimeType": mime})
         blob += embedded
+    nodes = [{"mesh": 0}] if nodes is None else nodes
     doc = {
         "asset": {"version": "2.0"},
-        "nodes": [{"mesh": 0}] if nodes is None else nodes,
+        "nodes": nodes,
+        "scenes": scenes or [{"nodes": list(range(len(nodes)))}],
+        "scene": scene,
         "buffers": [{"byteLength": len(blob)}],
         "bufferViews": views,
         "images": images,
@@ -748,12 +751,21 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
     return header + raw + struct.pack("<I4s", len(blob), b"BIN\0") + blob
 
 
-def stood(extent):
-    """A part whose vertices lie one metre west and whose node moves them back, so it stands on the
-    bounds of an unplaced part of `extent`."""
+def west_of_origin(extent, *nodes, **doc):
+    """A part whose vertices lie one metre west, for nodes that move them back."""
     return positioned(extent, vertices=[(-1, 0, 0), (extent - 1, 0, 0), (-1, extent, extent)],
                       accessor_min=[-1, 0, 0], accessor_max=[extent - 1, extent, extent],
-                      nodes=[{"mesh": 0, "translation": [1, 0, 0]}])
+                      nodes=list(nodes), **doc)
+
+
+def back(name, translation=(1, 0, 0)):
+    """A node that stands a `west_of_origin` mesh on the bounds of an unplaced part."""
+    return {"name": name, "mesh": 0, "translation": list(translation)}
+
+
+def stood(extent):
+    """A part that stands on the bounds of an unplaced part of `extent` by its node's place."""
+    return west_of_origin(extent, back("wheel"))
 
 
 def standing_part(part):
@@ -1393,6 +1405,40 @@ class FileLimits(unittest.TestCase):
                                 release.read(path, digest(bytes(size)))
 
 
+class Load(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.plain = Path(temp.name) / "plain.json"
+        self.plain.write_bytes(b"12345")
+
+    def test_a_link_to_a_plain_file_is_refused(self):
+        link = self.plain.with_name("link.json")
+        link.symlink_to(self.plain)
+        with self.assertRaisesRegex(ValueError, "unsafe file"):
+            release.load(link)
+
+    def test_a_file_that_changes_length_while_it_is_read_is_refused(self):
+        for case, found in (("grown", b"123456"), ("shrunk", b"1234")):
+            with self.subTest(case=case), \
+                    patch.object(Path, "open", return_value=io.BytesIO(found)), \
+                    self.assertRaisesRegex(ValueError, "size mismatch"):
+                release.load(self.plain)
+
+
+class CrossingEvidence(unittest.TestCase):
+    def test_no_rc09_version_takes_a_stair_access_flag(self):
+        for version in ("2c4e6706", "2c4e6706-r6-ktx2", "2c4e6706-r7-ktx2"):
+            for flag in ("--require-stair-access", "--require-west-stair-access"):
+                argv = ["check", "city", "--version", version, flag]
+                with self.subTest(version=version, flag=flag), patch("sys.argv", argv), \
+                        patch.object(release, "check_rc09") as check, \
+                        patch("sys.stderr", new_callable=io.StringIO) as errors:
+                    self.assertEqual(release.main(), 1)
+                    self.assertIn("no RC-09 crossing evidence", errors.getvalue())
+                    check.assert_not_called()
+
+
 def with_line_last(sums, name):
     """SHA256SUMS with the line of `name` moved to its end."""
     lines = sums.splitlines(keepends=True)
@@ -1443,8 +1489,41 @@ class R8Form(SyntheticCity):
             models=self.placed("detail", {"mesh": 0, "translation": [1, 0, 0]})))
 
     def test_a_node_moved_off_the_distance_bounds_is_refused(self):
-        self.refuse("distance bounds", self.build_r8(
-            models=self.placed("distance", {"mesh": 0, "translation": [1, 0, 0]})))
+        """Both tiers place it alike, and only the distance model leaves its bounds there."""
+        self.refuse("distance bounds", self.build_r8(models={
+            f"modules/detail/{self.PART}.glb": stood(1),
+            **self.placed("distance", back("wheel"))}))
+
+    def test_a_box_of_another_length_is_refused(self):
+        for corner in ([0, 0, 0, 0], [0, 0]):
+            box = {"min": corner, "max": [1, 1, 1]}
+            with self.subTest(corner=corner), self.assertRaises(ValueError):
+                release.moved(box, [0, 0, 0])
+
+    def test_a_node_whose_mesh_is_no_number_is_refused(self):
+        self.refuse("nodes and meshes do not match",
+                    self.build_r8(models=self.placed("detail", {"mesh": False})))
+
+    def test_every_node_stands_in_the_default_scene(self):
+        two = [back("wheel"), back("hub")]
+        for case, doc in (("left out", {"scenes": [{"nodes": [0]}]}),
+                          ("listed twice", {"scenes": [{"nodes": [0, 0]}]}),
+                          ("in another scene", {"scenes": [{"nodes": [0, 1]}, {"nodes": []}],
+                                                "scene": 1})):
+            for tier, extent in TIER_EXTENTS:
+                models = {f"modules/{tier}/{self.PART}.glb": west_of_origin(extent, *two, **doc)}
+                with self.subTest(case=case, tier=tier):
+                    self.refuse("default scene", self.build_r8(models=models))
+
+    def test_the_flow_stands_in_the_default_scene_too(self):
+        version = self.build_r8()
+        flow = positioned(1, triangles=134984, scenes=[{"nodes": []}])
+        self.refuse("default scene", self.with_flow(version, flow))
+
+    def test_r7_does_not_read_the_scenes(self):
+        version = self.build_r7(models={f"modules/detail/{self.PART}.glb":
+                                        positioned(1, scenes=[{"nodes": []}])})
+        self.accept(version)
 
     def test_a_translation_that_is_no_vector_is_refused(self):
         for value in ([1, 0], [1, 0, "0"], [float("inf"), 0, 0], None):
@@ -1472,16 +1551,20 @@ class R8Form(SyntheticCity):
         with self.assertRaisesRegex(ValueError, "unexpected node transform"):
             release.geometry(doc, {"file": "part", "triangles": 1})
 
-    def test_the_flow_has_no_bounds_so_its_node_may_not_move(self):
-        version = self.build_r8()
-        flow = positioned(1, triangles=134984, nodes=[{"mesh": 0, "translation": [1, 0, 0]}])
+    def with_flow(self, version, flow):
+        """`version` pinned on the city with `flow` as its water model."""
         (self.city / release.FLOW).write_bytes(flow)
         water = json.loads((self.city / release.WATER).read_bytes())
         water["asset"].update(sha256=digest(flow), bytes=len(flow))
         raw = json.dumps(water).encode()
         (self.city / release.WATER).write_bytes(raw)
-        self.refuse("unexpected node transform", version._replace(pins=dict(
-            version.pins, **{release.FLOW: digest(flow), release.WATER: digest(raw)})))
+        return version._replace(pins=dict(
+            version.pins, **{release.FLOW: digest(flow), release.WATER: digest(raw)}))
+
+    def test_the_flow_has_no_bounds_so_its_node_may_not_move(self):
+        version = self.build_r8()
+        flow = positioned(1, triangles=134984, nodes=[{"mesh": 0, "translation": [1, 0, 0]}])
+        self.refuse("unexpected node transform", self.with_flow(version, flow))
 
     def test_a_shared_map_may_hold_24_mib_and_no_more(self):
         self.accept(self.build_r8(maps=sized_maps(24 * 1024**2)))
@@ -1496,16 +1579,19 @@ class R8Form(SyntheticCity):
         older = (release.original(), release.R6_KTX2, release.R7_KTX2)
         for version in older:
             with self.subTest(version=version.name):
-                self.assertEqual((version.map_limit, version.part_boxes),
-                                 (8 * 1024**2, release.mesh_boxes))
+                self.assertEqual((version.map_limit, version.part_boxes, version.tier_places),
+                                 (8 * 1024**2, release.mesh_boxes, release.unaudited))
+                self.assertIsNot(version.model_audit, release.r8_model)
         form = release.R8_FORM
         self.assertEqual((form.name, form.map_limit, form.part_boxes),
                          ("2c4e6706-r8-draft", 24 * 1024**2, release.node_boxes))
+        self.assertEqual((form.tier_places, form.model_audit),
+                         (release.node_places, release.r8_model))
         for field in ("pins", "register", "register_size", "readme", "table", "distance_bounds",
                       "canal", "sums", "map_count"):
             with self.subTest(field=field):
                 self.assertIsNone(getattr(form, field))
-        for field in ("exclusions", "model_audit", "map_audit", "table_audit"):
+        for field in ("exclusions", "map_audit", "table_audit"):
             with self.subTest(field=field):
                 self.assertEqual(getattr(form, field), getattr(release.R7_KTX2, field))
 
@@ -1538,6 +1624,31 @@ class R8Draft(SyntheticCity):
         path = self.city / release.SUMS
         path.write_bytes(change(path.read_bytes()))
 
+    def build_tiers(self, detail, distance):
+        """A draft whose turning part stands `detail` and `distance` nodes in its two tiers."""
+        self.build_draft(models={
+            f"modules/{tier}/part-3.glb": west_of_origin(extent, *nodes)
+            for (tier, extent), nodes in zip(TIER_EXTENTS, (detail, distance))})
+
+    def test_the_tiers_of_a_part_place_the_same_named_nodes(self):
+        both = [back("wheel"), back("hub")]
+        for case, distance in (
+                ("translations dropped", [{"name": "wheel", "mesh": 0},
+                                          {"name": "hub", "mesh": 0}]),
+                ("one node moved", [back("wheel", (1, 500, 0)), back("hub")]),
+                ("a node missing", [back("wheel")]),
+                ("a node renamed", [back("cog"), back("hub")]),
+                ("a name lost", [{"mesh": 0, "translation": [1, 0, 0]}, back("hub")]),
+                ("places swapped", [back("wheel"), back("hub", (1, 500, 0))])):
+            with self.subTest(case=case):
+                self.build_tiers(both, distance)
+                self.refuse_draft("nodes differ between the tiers part-3")
+
+    def test_the_marks_an_export_gives_a_tier_are_no_part_of_a_name(self):
+        self.build_tiers([back("Bed"), back("detail | edge"), back("masonry | detail")],
+                         [back("masonry | distance"), back("Bed.001"), back("distance | edge")])
+        self.check_draft()
+
     def test_the_draft_takes_its_pins_from_the_city(self):
         pinned = self.build_draft()
         draft = release.draft_version(self.city)
@@ -1555,6 +1666,13 @@ class R8Draft(SyntheticCity):
             "register_size": pinned.register_size, "readme": pinned.readme,
             "table": pinned.table, "distance_bounds": pinned.distance_bounds,
             "canal": pinned.canal, "sums": pinned.sums, "map_count": pinned.map_count})
+
+    def test_the_verdict_says_what_is_recorded_and_not_judged(self):
+        self.build_draft()
+        verdict = self.run_main()[1].split("\n", 1)[0]
+        self.assertIn("Recorded, not judged: the floor grid (heights.bin), the water checkpoints, "
+                      "the README and the distance bounds beyond the places of their nodes.",
+                      verdict)
 
     def test_the_draft_has_no_crossing_evidence(self):
         self.build_draft()
