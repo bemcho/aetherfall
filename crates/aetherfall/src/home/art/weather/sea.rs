@@ -22,10 +22,7 @@ use bevy::{
     asset::RenderAssetUsages,
     diagnostic::FrameCount,
     ecs::{query::QueryItem, system::SystemParam},
-    image::{
-        ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
-        ImageSamplerDescriptor,
-    },
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     math::DVec2,
     prelude::*,
     render::{
@@ -531,7 +528,6 @@ fn load_map(server: &AssetServer, name: &str, edge: ImageAddressMode) -> Handle<
                 address_mode_u: edge,
                 address_mode_v: edge,
                 address_mode_w: edge,
-                mipmap_filter: ImageFilterMode::Linear,
                 ..ImageSamplerDescriptor::linear()
             });
         })
