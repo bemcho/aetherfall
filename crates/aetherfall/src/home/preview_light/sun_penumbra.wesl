@@ -6,7 +6,9 @@
 // constants TODAYS_CASCADES, SHADOW_REACH_M and FARTHEST_FIRST_BOUND_M before it.
 //
 // 1. What throws a shadow from less than NEAR_THROW_M off is drawn by Bevy's own filter, in full
-//    detail, also inside the soft edge of something far above.
+//    detail. The map holds only the topmost thrower, so under a far one the shade of the near is
+//    taken from the open places beside it: something wide keeps its shadow through the whole soft
+//    edge, a thin rail's grows faint on the dark half.
 // 2. For the rest the shader looks round the point for the thrower and its distance along the
 //    sun's ray. That gives the width of the edge in metres, the same in every cascade.
 // 3. An edge wider than Bevy's filter is filtered over the sun's disc at just that width, in the
@@ -20,12 +22,13 @@ const EDGE_M_PER_THROW_M: f32 = 0.0093;
 /// The edge is as wide as the sun makes it up to this width, reached 130 m behind the thrower.
 const WIDEST_EDGE_M: f32 = 1.2;
 /// Up to NEAR_THROW_M Bevy's filter draws the shadow. From FAR_THROW_M on an edge is at least as
-/// wide as it was with a first cascade of 90 m.
+/// wide as with a first cascade of 90 m.
 const NEAR_THROW_M: f32 = 3.0;
 const FAR_THROW_M: f32 = 10.0;
 
-/// The width of the sun's disc that blurs an edge as much as Bevy's Gaussian filter (Castano 13).
-const ENGINE_FILTER_TEXELS: f32 = 4.9;
+/// The width of the sun's disc whose edge is the most like that of Bevy's Gaussian filter
+/// (Castano 13): nowhere more than 0.03 of the full light apart.
+const ENGINE_FILTER_TEXELS: f32 = 4.4;
 /// The share of that width up to which Bevy's filter draws the edge alone.
 const ENGINE_FILTER_ALONE: f32 = 0.8;
 
@@ -57,6 +60,8 @@ struct SunMap {
     /// How far the surface rises toward the sun for each metre across.
     slope: vec2<f32>,
     cos_to_sun: f32,
+    /// How far over the surface a tap looks, so that the surface's own texels do not shade it.
+    clearance_m: f32,
     holds_the_point: bool,
 }
 
@@ -66,7 +71,12 @@ fn is_todays_sun(light_id: u32) -> bool {
         && abs((*light).cascades[TODAYS_CASCADES - 1u].far_bound - SHADOW_REACH_M) < 1.0;
 }
 
-fn sun_map(light_id: u32, cascade_index: u32, point: vec4<f32>, normal: vec3<f32>) -> SunMap {
+fn sun_map(
+    light_id: u32,
+    cascade_index: u32,
+    point: vec4<f32>,
+    surface_normal: vec3<f32>,
+) -> SunMap {
     let light = &view_bindings::lights.directional_lights[light_id];
     let cascade = &(*light).cascades[cascade_index];
     let clip_from_world = (*cascade).clip_from_world;
@@ -75,7 +85,7 @@ fn sun_map(light_id: u32, cascade_index: u32, point: vec4<f32>, normal: vec3<f32
     let depth_per_m = length(vec3(clip_from_world[0].z, clip_from_world[1].z, clip_from_world[2].z));
 
     let half_extent_m = 0.5 * (*cascade).texel_size * size;
-    let sunward_normal = (clip_from_world * vec4(normal, 0.0)).xyz
+    let sunward_normal = (clip_from_world * vec4(surface_normal, 0.0)).xyz
         * vec3(half_extent_m, 1.0 / depth_per_m);
 
     var map: SunMap;
@@ -86,7 +96,9 @@ fn sun_map(light_id: u32, cascade_index: u32, point: vec4<f32>, normal: vec3<f32
     map.depth = local.z;
     map.depth_per_m = depth_per_m;
     map.cos_to_sun = sunward_normal.z;
-    map.slope = -sunward_normal.xy / max(sunward_normal.z, GRAZING_COS);
+    let followed_cos = max(sunward_normal.z, GRAZING_COS);
+    map.slope = -sunward_normal.xy / followed_cos;
+    map.clearance_m = (*light).shadow_normal_bias * (*cascade).texel_size / followed_cos;
     map.holds_the_point = local.w != 0.0;
     return map;
 }
@@ -103,25 +115,50 @@ fn thrower_distance_m(map: SunMap, across_m: vec2<f32>) -> f32 {
     return (depth - map.depth) / map.depth_per_m - dot(map.slope, across_m);
 }
 
-/// The width of a far-thrown edge in the days of a first cascade of 90 m: Bevy's filter in the
-/// cascade that then held this distance from the eye, blended with the next as Bevy blends them.
-/// All cascades of one sun have the same ratio of texel to far bound.
-fn far_edge_width_m(light_id: u32, eye_distance_m: f32) -> f32 {
-    let light = &view_bindings::lights.directional_lights[light_id];
-    let last = &(*light).cascades[TODAYS_CASCADES - 1u];
-    let ratio = pow((*last).far_bound / FARTHEST_FIRST_BOUND_M, 1.0 / f32(TODAYS_CASCADES - 1u));
-    let step = max(ceil(log(eye_distance_m / FARTHEST_FIRST_BOUND_M) / log(ratio)), 0.0);
-    let bound_m = FARTHEST_FIRST_BOUND_M * pow(ratio, step);
-    let next_bound_m = min(bound_m * ratio, (*last).far_bound);
-    let overlap = (*light).cascades_overlap_proportion;
-    let next_share = saturate((eye_distance_m / bound_m - 1.0 + overlap) / overlap);
-    let texel_per_bound = (*last).texel_size / (*last).far_bound;
-    return ENGINE_FILTER_TEXELS * texel_per_bound * mix(bound_m, next_bound_m, next_share);
+/// The width of an edge that Bevy's filter draws in this cascade.
+fn engine_width_m(light_id: u32, cascade_index: u32) -> f32 {
+    return ENGINE_FILTER_TEXELS
+        * view_bindings::lights.directional_lights[light_id].cascades[cascade_index].texel_size;
 }
 
-fn edge_width_m(distance_m: f32, far_edge_m: f32) -> f32 {
+/// How much of the next cascade Bevy mixes into the one that ends at `bound_m`.
+fn share_of_next_cascade(light_id: u32, bound_m: f32, eye_distance_m: f32) -> f32 {
+    let overlap = view_bindings::lights.directional_lights[light_id].cascades_overlap_proportion;
+    return saturate((eye_distance_m / bound_m - 1.0 + overlap) / overlap);
+}
+
+/// How steep an edge is, one over its width, at this distance from the eye with a first cascade of
+/// 90 m. Where Bevy mixes two cascades their steepnesses mix, not their widths. All cascades of one
+/// sun have the same ratio of texel to far bound.
+fn steepness_with_the_farthest_bound(light_id: u32, eye_distance_m: f32) -> f32 {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    let reach_m = (*light).cascades[TODAYS_CASCADES - 1u].far_bound;
+    let ratio = pow(reach_m / FARTHEST_FIRST_BOUND_M, 1.0 / f32(TODAYS_CASCADES - 1u));
+    let step = max(ceil(log(eye_distance_m / FARTHEST_FIRST_BOUND_M) / log(ratio)), 0.0);
+    let bound_m = FARTHEST_FIRST_BOUND_M * pow(ratio, step);
+    let next_bound_m = min(bound_m * ratio, reach_m);
+    let next_share = share_of_next_cascade(light_id, bound_m, eye_distance_m);
+    return mix(1.0 / bound_m, 1.0 / next_bound_m, next_share)
+        * reach_m / engine_width_m(light_id, TODAYS_CASCADES - 1u);
+}
+
+/// The width a far-thrown edge needs in this cascade to be, once Bevy has mixed in the next one, no
+/// narrower than with a first cascade of 90 m. 0 where Bevy's own filter does it, so at 90 m always;
+/// the hundredth is for Bevy's rounding of the texels.
+fn least_far_edge_m(light_id: u32, cascade_index: u32, eye_distance_m: f32) -> f32 {
+    let bound_m =
+        view_bindings::lights.directional_lights[light_id].cascades[cascade_index].far_bound;
+    let next_index = min(cascade_index + 1u, TODAYS_CASCADES - 1u);
+    let steepness = steepness_with_the_farthest_bound(light_id, eye_distance_m);
+    let next_steepness = min(steepness, 1.0 / engine_width_m(light_id, next_index));
+    let share = max(1.0 - share_of_next_cascade(light_id, bound_m, eye_distance_m), 0.001);
+    let width_m = share / (steepness - (1.0 - share) * next_steepness);
+    return select(0.0, width_m, width_m > 1.01 * engine_width_m(light_id, cascade_index));
+}
+
+fn edge_width_m(distance_m: f32, least_m: f32) -> f32 {
     let suns = min(distance_m * EDGE_M_PER_THROW_M, WIDEST_EDGE_M);
-    return max(suns, far_edge_m * smoothstep(NEAR_THROW_M, FAR_THROW_M, distance_m));
+    return max(suns, least_m * smoothstep(NEAR_THROW_M, FAR_THROW_M, distance_m));
 }
 
 /// The width of the shadow's edge at the point: the mean over the far throwers in sight, each
@@ -129,8 +166,8 @@ fn edge_width_m(distance_m: f32, far_edge_m: f32) -> f32 {
 ///
 /// The looks spiral out from one texel, each the same factor further than the one before, so a low
 /// thrower close by and a tower far aside are both met by several.
-fn sought_edge_width_m(map: SunMap, far_edge_m: f32, narrowest_m: f32) -> f32 {
-    let farthest_look_m = 0.5 * LOOK_ASIDE * max(WIDEST_EDGE_M, far_edge_m);
+fn sought_edge_width_m(map: SunMap, least_m: f32, narrowest_m: f32) -> f32 {
+    let farthest_look_m = 0.5 * LOOK_ASIDE * max(WIDEST_EDGE_M, least_m);
     let growth = pow(farthest_look_m / map.texel_m, 1.0 / f32(LOOKS - 1u));
     var look_m = vec2(map.texel_m, 0.0);
     var weighted_width_m = 0.0;
@@ -138,7 +175,7 @@ fn sought_edge_width_m(map: SunMap, far_edge_m: f32, narrowest_m: f32) -> f32 {
     for (var look = 0u; look < LOOKS; look += 1u) {
         let distance_m = thrower_distance_m(map, look_m);
         if (distance_m > NEAR_THROW_M) {
-            let width_m = max(edge_width_m(distance_m, far_edge_m), narrowest_m);
+            let width_m = max(edge_width_m(distance_m, least_m), narrowest_m);
             let aside = length(look_m) / (0.5 * LOOK_ASIDE * width_m);
             let weight = saturate(1.0 - aside * aside);
             weighted_width_m += weight * width_m;
@@ -152,60 +189,92 @@ fn sought_edge_width_m(map: SunMap, far_edge_m: f32, narrowest_m: f32) -> f32 {
     return weighted_width_m / weights;
 }
 
-/// The share of a disc `width_m` wide, laid along the surface round the point, that no far thrower
-/// shades.
-fn light_past_far_throwers(map: SunMap, width_m: f32) -> f32 {
-    var direction = vec2(1.0, 0.0);
-    var lit = 0.0;
-    for (var tap = 0u; tap < DISC_TAPS; tap += 1u) {
-        let across_m = direction * 0.5 * width_m * sqrt((f32(tap) + 0.5) / f32(DISC_TAPS));
-        let near_top_m = dot(map.slope, across_m) + NEAR_THROW_M;
-        lit += package::render::shadow_sampling::sample_shadow_map_hardware(
-            uv_across(map, across_m),
-            map.depth + near_top_m * map.depth_per_m,
-            map.layer,
-        );
-        direction = GOLDEN_TURN * direction;
-    }
-    return lit / f32(DISC_TAPS);
+/// What a disc laid along the surface round the point sees of the sun.
+struct DiscLight {
+    past_far_throwers: f32,
+    /// The share of that light which near throwers let through, where the taps nearest to the point
+    /// count most.
+    share_past_near: f32,
 }
 
-/// The light past the far throwers through an edge `width_m` wide. Both cascades filter at that same
-/// width, so going from one to the other changes nothing but the texels.
+fn light_over_disc(map: SunMap, width_m: f32) -> DiscLight {
+    var direction = vec2(1.0, 0.0);
+    var past_far = 0.0;
+    var weighted_past_far = 0.0;
+    var weighted_past_all = 0.0;
+    for (var tap = 0u; tap < DISC_TAPS; tap += 1u) {
+        let across_m = direction * 0.5 * width_m * sqrt((f32(tap) + 0.5) / f32(DISC_TAPS));
+        let uv = uv_across(map, across_m);
+        let surface_m = dot(map.slope, across_m);
+        let light_past_far = package::render::shadow_sampling::sample_shadow_map_hardware(
+            uv,
+            map.depth + (surface_m + NEAR_THROW_M) * map.depth_per_m,
+            map.layer,
+        );
+        let light_past_all = package::render::shadow_sampling::sample_shadow_map_hardware(
+            uv,
+            map.depth + (surface_m + map.clearance_m) * map.depth_per_m,
+            map.layer,
+        );
+        // One over the square of the tap's distance.
+        let nearness = 1.0 / (f32(tap) + 0.5);
+        past_far += light_past_far;
+        weighted_past_far += nearness * light_past_far;
+        weighted_past_all += nearness * light_past_all;
+        direction = GOLDEN_TURN * direction;
+    }
+    return DiscLight(
+        past_far / f32(DISC_TAPS),
+        weighted_past_all / max(weighted_past_far, 0.0001),
+    );
+}
+
+/// The light through an edge `width_m` wide. Both cascades filter at that same width, so going from
+/// one to the other changes nothing but the texels.
 fn light_through_far_edge(
     light_id: u32,
     cascade_index: u32,
     map: SunMap,
     point: vec4<f32>,
-    normal: vec3<f32>,
+    surface_normal: vec3<f32>,
     width_m: f32,
-) -> f32 {
+) -> DiscLight {
     let next_share = smoothstep(NEXT_CASCADE_FROM_TEXELS, WIDEST_DISC_TEXELS, width_m / map.texel_m);
     if (next_share == 0.0 || cascade_index + 1u >= TODAYS_CASCADES) {
-        return light_past_far_throwers(map, width_m);
+        return light_over_disc(map, width_m);
     }
-    let next_map = sun_map(light_id, cascade_index + 1u, point, normal);
+    let next_map = sun_map(light_id, cascade_index + 1u, point, surface_normal);
     if (!next_map.holds_the_point) {
-        return light_past_far_throwers(map, width_m);
+        return light_over_disc(map, width_m);
     }
-    let next_light = light_past_far_throwers(next_map, width_m);
+    let next_light = light_over_disc(next_map, width_m);
     if (next_share == 1.0) {
         return next_light;
     }
-    return mix(light_past_far_throwers(map, width_m), next_light, next_share);
+    let light = light_over_disc(map, width_m);
+    return DiscLight(
+        mix(light.past_far_throwers, next_light.past_far_throwers, next_share),
+        mix(light.share_past_near, next_light.share_past_near, next_share),
+    );
 }
 
-/// The share of the light that near throwers take: what Bevy's filter finds shaded only as long as
-/// they count.
-fn shade_of_near_throwers(map: SunMap, engine_light: f32, frag_coord_xy: vec2<f32>) -> f32 {
-    let light_past_far = package::render::shadow_sampling::sample_shadow_map(
+/// The light past far and near throwers. Where Bevy's filter sees past the far ones it finds the near
+/// ones in full detail, else the disc's taps beside the far ones tell of them.
+fn light_past_near_throwers(
+    map: SunMap,
+    disc: DiscLight,
+    engine_light: f32,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    let sight_past_far = package::render::shadow_sampling::sample_shadow_map(
         map.uv,
         map.depth + NEAR_THROW_M * map.depth_per_m,
         map.layer,
         frag_coord_xy,
         map.texel_m,
     );
-    return light_past_far - engine_light;
+    return disc.past_far_throwers
+        * (engine_light + (1.0 - sight_past_far) * disc.share_past_near);
 }
 
 fn distance_from_eye_m(world_position: vec4<f32>) -> f32 {
@@ -234,15 +303,17 @@ fn sample_directional_cascade(
         return engine_light;
     }
 
-    let light = &view_bindings::lights.directional_lights[light_id];
-    let engine_width_m = ENGINE_FILTER_TEXELS * (*light).cascades[cascade_index].texel_size;
-    let far_edge_m = far_edge_width_m(light_id, max(distance_from_eye_m(frag_position), 0.01));
+    let own_width_m = engine_width_m(light_id, cascade_index);
+    let eye_distance_m = max(distance_from_eye_m(frag_position), 0.01);
+    let least_m = least_far_edge_m(light_id, cascade_index, eye_distance_m);
     // In the far cascades Bevy's filter is wider than any edge can be.
-    if (engine_width_m > 0.99 * max(WIDEST_EDGE_M, far_edge_m)) {
+    if (own_width_m > max(WIDEST_EDGE_M, least_m)) {
         return engine_light;
     }
 
-    // Bevy's own offsets against a surface that shades itself.
+    // Bevy's own offsets against a surface that shades itself. Both cascades of an edge take the same
+    // point: with an offset of its own each would draw the edge at another place.
+    let light = &view_bindings::lights.directional_lights[light_id];
     let normal_offset = (*light).shadow_normal_bias
         * (*light).cascades[cascade_index].texel_size * surface_normal;
     let depth_offset = (*light).shadow_depth_bias * (*light).direction_to_light;
@@ -252,13 +323,13 @@ fn sample_directional_cascade(
         return engine_light;
     }
 
-    let narrowest_m = ENGINE_FILTER_ALONE * engine_width_m;
-    let width_m = sought_edge_width_m(map, far_edge_m, narrowest_m);
-    let share = smoothstep(narrowest_m, engine_width_m, width_m);
+    let narrowest_m = ENGINE_FILTER_ALONE * own_width_m;
+    let width_m = sought_edge_width_m(map, least_m, narrowest_m);
+    let share = smoothstep(narrowest_m, own_width_m, width_m);
     if (share == 0.0) {
         return engine_light;
     }
-    let far_light = light_through_far_edge(
+    let disc = light_through_far_edge(
         light_id,
         cascade_index,
         map,
@@ -266,7 +337,5 @@ fn sample_directional_cascade(
         surface_normal,
         width_m,
     );
-    // On the map a near thrower fills only what the far ones leave, so the two shades add up.
-    let near_shade = shade_of_near_throwers(map, engine_light, frag_coord_xy);
-    return mix(engine_light, saturate(far_light - near_shade), share);
+    return mix(engine_light, light_past_near_throwers(map, disc, engine_light, frag_coord_xy), share);
 }
