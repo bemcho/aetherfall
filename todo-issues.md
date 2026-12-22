@@ -402,24 +402,70 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   become ordinary support and the list empties.
 - **Owner:** Agent 4.
 
-## RC-11 street tools: a forged network link passes, and the release loader has no unit test
+## RC-11 street tools: the stairs and approaches products are not pinned
 
-- **What:** Since the street tools take any release, the network folder is checked by its own
-  `SHA256SUMS`, its parents and its city, no longer by one fixed digest. With one link added that
-  the survey had refused for obstruction (E131 S130 to E132 S130) and every digest redone, the
-  continuity preflight still ended with exit 0. The likely real case is a network left over from
-  an older tool version. `locate_faces`, `studied_blocks`, `city_faces`, `adopt_city` and
-  `require_protected` have no unit test; only runs on real releases cover them.
-- **Where:** `tools/resolve_city_street_layers.py` `network_files`; `tools/rebuild_city_streets.py`.
-- **Found:** 22/12/2026, independent review of task `city-streets-chain-agnostic`.
-- **Fix:** Record the SHA-256 of `rebuild_city_streets.py` in the city record of `release.json` and
-  compare it in `network_files`. Add one synthetic release test with an absent and a repeated
-  quay landing.
-- **Small, same tools:** with `--city`, `sections.json` still carries the RC-09 study inventory
-  digest; the stairs and approaches products are equal for every release but not pinned; a
-  listed but missing file raises `FileNotFoundError` without naming the release folder; a bad
-  `--write` path is refused only after the whole computation (about 3 minutes for the network).
+- **What:** The stairs and approaches products are equal for every release, but no digest pins
+  them. Each later stage accepts any folder that agrees with its own `SHA256SUMS` and parents.
+- **Where:** `tools/rebuild_city_stairs.py`, `tools/rebuild_city_approaches.py` and the stages
+  that read them.
+- **Found:** 22/12/2026, independent review of task `city-streets-chain-agnostic`; left over by
+  task `city-street-floor-decisions`.
+- **Fix:** Pin the two reference digests, or record each tool's SHA-256 as the network stage does.
 - **Owner:** Agent 4.
+
+## RC-11 routes: the rebuild reads one garden bed list, not the R4c zone list
+
+- **What:** The street survey takes several garden lists and both forms (`tools/city_gardens.py`).
+  `tools/rebuild_city_routes.py` takes one `--garden-cells` file through `load_gardens`, which
+  refuses the zone list of `release-2c4e6706-r4c/evidence/garden-cells.json` with a bare
+  `KeyError: 'grid'`. With a release from R4c on, its 6,594 bed cells are only floorless to the
+  routes rebuild, so it can list them as missing floor.
+- **Where:** `tools/rebuild_city_routes.py` `main`, `floored_cells`, `geometry_fixes`;
+  `tools/city_gardens.py` `garden_mask`.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Let the routes tool take `garden_mask` of every list for its excluded cells, keeping the
+  bed list for `retire` and `via`; or have 3d_assets issue one bed list of all garden cells.
+- **Owner:** Agent 2.
+
+## RC-11 street survey: the lift passage needs a second floor layer before anyone can walk it
+
+- **What:** `concourse-and-lower-passage/Lift | Paving` has 280 cells in two slabs: 58 at -25 cm
+  (S 292 to S 301, running into the hill) and 222 at -69.8 m (S 308 to S 341). `heights.bin` holds one height per cell, so
+  the survey takes the paving only where no `island/` face lies above it: 17 cells at the mouth,
+  9 of them floor. Under the hill and under upper streets the passage has no floor, so no street
+  or route goes into it.
+- **Where:** `tools/rebuild_city_streets.py` `covered_passage`; the `heights.bin` format and
+  every tool that reads it.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Give the floor a second layer (or a separate passage grid) with its own links to the
+  mouth, then drop the rule that keeps the paving out under the island. Route 42 ("Concourse and
+  lower passage") runs into the hill from S 296, where there is no floor: it must not start before.
+- **Also:** 7 links between the mouth and the lift deck are refused, because the two pavings meet
+  with a hairline of up to 0.02 mm. No cell is cut off. When the model is next edited there, let the
+  slab overlap the deck by a millimetre. Do not loosen the tool.
+- **Owner:** DF-orc-1, with 3d_assets for the floor.
+
+## City street tools: open points of the floor decision review
+
+- **What:** Review of `b69792b`, 22/12/2026, passed with these left:
+  1. `rebuild_city_routes.py` `continuity_tree` compares floor and placement only, so a continuity
+     with another city's sums, an old tool digest or an empty covered list is accepted.
+  2. An older release-city continuity stops the routes tool with a bare
+     `KeyError: 'lift_passage_covered'`.
+  3. Nine rules have no failing test: the walking stone passed to `probe`, `floor_data_gaps`, `links`
+     and `verify_geometry` and from the routes tool's `load`; the garden lists from the layers tool's
+     `main`; and in `covered_passage` a passage with two levels, a downward island face and a `.001`
+     surface. The default `stone=s.walking_stone({})` hides a forgotten argument.
+  4. A network edited by hand passes when its tool digest is kept and its sums are redone.
+     `adopt_city`, `city_faces`, `studied_blocks` and `require_protected` have no unit test.
+  5. `covered_passage` judges a cell that the paving reaches only between centres at the highest
+     paving anywhere. No cell of r5a or r6 is affected.
+  6. The tool digest covers one file; a change in `rebuild_city_approaches.py` (stone list) or
+     `city_gardens.py` does not mark a network as old.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** Compare the record's tool, placement and floor with a named error, make `stone` a required
+  argument, add the missing tests and digest all imported tool files.
+- **Owner:** Agent 4; the routes tool with Agent 2.
 
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 

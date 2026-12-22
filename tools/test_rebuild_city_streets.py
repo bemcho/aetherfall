@@ -15,6 +15,8 @@ import rebuild_city_streets as s
 from test_rebuild_city_bank import release_folder
 
 FACES = s.STUDY_FACES
+PASSAGE = "concourse-and-lower-passage/Lift | Paving"
+RELEASE_CITY = dict(city=dict(lift_passage_covered=[]))
 
 
 def glb(doc):
@@ -75,7 +77,7 @@ class Faces(unittest.TestCase):
         faces = s.Faces(range(1000, 1348), 4, 40)
         k = next(iter(s.LANDING))
         hits = {k: [(2.2008, s.QUAY, 4, f) for f in (39, 40, 41, 42)]+[(2.2008, s.QUAY, 8, 530)]}
-        s.supports(hits, "detail", {}, faces)
+        s.supports(hits, "detail", {}, faces, s.walking_stone({}))
         self.assertEqual([h[2:] for h in hits[k]], [(4, 40), (4, 41)])
         bed, apron = (9.95, "island/Warm paving", 0, 1), (8.386, "island/Warm paving", 0, 1072)
         rows = s.paired([{1: [bed, apron]}]*2, {}, {1}, dict.fromkeys(s.TIERS, faces))[2]
@@ -129,6 +131,201 @@ class City(unittest.TestCase):
                 s.city_water(self.city("wet", **{"water/flow.glb": b"new"}))
 
 
+def synthetic_triangles(rows):
+    """Stands in for the model reader: each synthetic model's bytes name its surfaces."""
+    return lambda raw, part, tier: rows[raw.decode()]
+
+
+class Located(unittest.TestCase):
+    """The study's faces, found again in a synthetic release."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.works, self.landing = marked(range(100, 104)), marked(range(200, 202))
+        models = {f"modules/detail/{key}.glb": key.encode() for key in ("island", "rc-70-quays")}
+        self.city = s.bank.release_root(release_folder(temporary.name, "city", models))
+        self.rows = [part("island"), part("rc-70-quays")]
+
+    def located(self, quay):
+        island = np.concatenate((marked(range(3)), self.works))
+        rows = {"island": [("island/Warm paving", island)],
+                "rc-70-quays": [(s.QUAY, faces) for faces in quay]}
+        with patch.object(s, "triangles", synthetic_triangles(rows)):
+            return s.locate_faces(self.city, self.rows, "detail", self.works, self.landing)
+
+    def test_the_landing_is_found_once_in_whichever_primitive_holds_it(self):
+        faces = self.located([marked(range(9)), np.concatenate((marked(range(5)), self.landing))])
+        self.assertEqual(faces, s.Faces(range(3, 7), 1, 5))
+
+    def test_an_absent_or_repeated_quay_landing_is_refused(self):
+        twice = np.concatenate((self.landing, self.landing))
+        for quay in ([marked(range(9))], [twice], [self.landing, self.landing]):
+            with self.assertRaisesRegex(ValueError, "detail quay: expected the .* landing once"):
+                self.located(quay)
+
+
+class ReleaseRecords(unittest.TestCase):
+    """What release.json names beyond the reference study."""
+
+    def test_the_reference_study_records_nothing_more(self):
+        self.assertEqual(s.release_records(dict(gardens=s.GardenMask())), {})
+        self.assertEqual(s.release_records({}), {})
+
+    def test_the_garden_lists_and_the_city_are_recorded(self):
+        files = dict(city=dict(sums="c"), gardens=s.GardenMask(frozenset({1}), ("a", "b")))
+        self.assertEqual(s.release_records(files), dict(city=dict(sums="c"), gardens=["a", "b"]))
+
+    def test_the_city_record_names_the_tool_that_surveyed_it(self):
+        listing = {"heights.bin": "h", "parts.json": "r"}
+        city = s.bank.Root(Path("/city"), "sums", listing)
+        record = s.city_record(city, "parts.json", b"placement", {}, [5, 9])
+        self.assertEqual(record["tool"], s.sha(Path(s.__file__).read_bytes()))
+        self.assertEqual(record["lift_passage_covered"], [5, 9])
+
+
+class LiftPaving(unittest.TestCase):
+    """The release city's lift deck is walking stone; the study's is not."""
+
+    LIFT = "portico-and-approach/Lift | Paving"
+
+    def test_geometry_keeps_the_lift_paving_for_a_release_city_only(self):
+        files = {"faces": FACES, "resolver": s.dump(dict(modules={"m.glb": "m.glb"}))}
+        files["placement.json"] = s.dump(dict(parts=[dict(detail=dict(file="../m.glb",
+                                                                      sha256=""))]))
+        rows = [(self.LIFT, marked(range(2))), (self.LIFT+".001", marked(range(2)))]
+        for city, read in ((RELEASE_CITY, [self.LIFT, self.LIFT+".001"]), ({}, [])):
+            with patch.object(s, "checked", return_value=b""), patch.object(
+                    s, "triangles", return_value=rows):
+                chunks = s.geometry(Path("/crowns"), dict(files, **city), "detail", True)
+                self.assertEqual([surface for surface, *_ in chunks], read)
+
+    def test_a_release_city_survey_floors_the_lift_paving(self):
+        x, z = s.position(s.ROOT)
+        slab = np.array([[[-.1, 0, -.2], [-.1, 0, .2], [1.2, 0, 0]]]) + [x, 0, z]
+
+        def faces(root, files, tier, floors):
+            yield self.LIFT, 0, 0, slab
+
+        for city, floored in ((RELEASE_CITY, 2), ({}, 0)):
+            old = s.dump(dict(bindings={}, physical=[], retired=[]))
+            files = dict(city, faces=FACES, **{"street-tree.json": old})
+            with patch.object(s, "geometry", faces), patch.object(
+                    s, "water_geometry", return_value=[]):
+                binding, *_ = s.survey(None, files, {})
+            self.assertEqual(len(binding), floored)
+
+
+def over_cell(k, y):
+    """A small upward face over one cell centre."""
+    x, z = s.position(k)
+    return np.array([[[-.1, y, -.1], [-.1, y, .1], [.1, y, 0]]]) + [x, 0, z]
+
+
+def along_row(k, west, east, y=0.):
+    """One upward triangle along the row of cell k, from west to east metres of its centre."""
+    x, z = s.position(k)
+    return np.array([[[west, y, -.2], [west, y, .2], [east, y, 0]]]) + [x, 0, z]
+
+
+class LiftPassage(unittest.TestCase):
+    """The lift passage floor runs into the hill and under upper streets. It is walking stone
+    only where no island face lies above it, in either tier."""
+
+    A, B = s.ROOT, s.ROOT+1
+
+    def survey(self, *extra, passage=None, city=True):
+        """The covered cells and the floor heights of a passage along A and B, with extra faces
+        given as (tiers, surface, faces)."""
+        passage = along_row(self.A, -.1, 1.2) if passage is None else passage
+
+        def faces(root, files, tier, floors):
+            rows = [(PASSAGE, passage)] + [(name, tri) for tiers, name, tri in extra
+                                          if tier in tiers]
+            for i, (name, tri) in enumerate(rows):
+                if not floors or name in s.walking_stone(files).surfaces:
+                    yield name, 0, i, tri
+
+        files = {"faces": FACES,
+                 "street-tree.json": s.dump(dict(bindings={}, physical=[], retired=[]))}
+        with patch.object(s, "geometry", faces), patch.object(s, "water_geometry", return_value=[]):
+            if city:
+                files["city"] = dict(lift_passage_covered=s.covered_passage(None, files))
+            binding, *_ = s.survey(None, files, {})
+        covered = files.get("city", {}).get("lift_passage_covered", [])
+        return covered, {int(k): row["detail"]["y"] for k, row in binding.items()}
+
+    def test_the_open_passage_mouth_is_floor(self):
+        below = (s.TIERS, "island/Rock", over_cell(self.B, -120))
+        self.assertEqual(self.survey(below), ([], {self.A: 0, self.B: 0}))
+        self.assertEqual(self.survey(below, city=False), ([], {}))
+
+    def test_an_island_face_above_the_cell_takes_it_away_even_in_one_tier(self):
+        for tiers in (s.TIERS, ("detail",), ("distance",)):
+            with self.subTest(tiers):
+                hill = (tiers, "island/Rock.001", over_cell(self.B, 9))
+                self.assertEqual(self.survey(hill), ([self.B], {self.A: 0}))
+
+    def test_a_face_of_another_part_above_does_not_matter(self):
+        roof = (s.TIERS, "concourse-and-lower-passage/Lift | Travertine", over_cell(self.B, 9))
+        self.assertEqual(self.survey(roof), ([], {self.A: 0, self.B: 0}))
+
+    def test_a_cell_under_an_upper_street_keeps_the_upper_height(self):
+        street = (s.TIERS, "island/Warm paving", over_cell(self.B, 9))
+        self.assertEqual(self.survey(street), ([self.B], {self.A: 0, self.B: 9}))
+
+    def test_a_cell_the_passage_reaches_between_centres_is_judged_at_the_passage_height(self):
+        short = along_row(self.A, -.1, .7)  # No passage paving at B's centre.
+        for height, covered in ((9, [self.B]), (-120, [])):
+            with self.subTest(height):
+                rock = (s.TIERS, "island/Rock", over_cell(self.B, height))
+                self.assertEqual(self.survey(rock, passage=short)[0], covered)
+
+    def test_the_passage_carries_only_the_open_half_of_a_link(self):
+        active = np.zeros(s.N, bool)
+        active[self.A] = True
+        source = [(PASSAGE, 0, 0, along_row(self.A, -.1, 1.2))]
+        for covered, gaps in (([], None), ([self.B], [[.5, 1.]]), ([self.A], [[0., .5]])):
+            with self.subTest(covered):
+                diagnostics = {}
+                stone = s.walking_stone(dict(city=dict(lift_passage_covered=covered)))
+                s.profiles(source, np.zeros(s.N), active, 1, 0, {self.A}, diagnostics, stone)
+                row = diagnostics.get((self.A, self.B))
+                self.assertEqual(row and row["gaps_fraction"], gaps)
+
+    def test_the_rule_is_read_from_a_release_record(self):
+        stone = s.walking_stone(dict(city=dict(lift_passage_covered=[self.B])))
+        self.assertTrue(stone.at(PASSAGE+".001", self.A))
+        self.assertFalse(stone.at(PASSAGE, self.B))
+        self.assertTrue(stone.at("island/Warm paving", self.B))
+        study = s.walking_stone({})
+        self.assertFalse(study.at(PASSAGE, self.A))
+        self.assertFalse(study.refuses(PASSAGE, self.B), "the rule is a release city's")
+
+
+class Gardens(unittest.TestCase):
+    """A garden cell is soil and planting: never floor."""
+
+    def test_a_garden_cell_is_refused_even_where_its_layers_are_ambiguous(self):
+        x, z = s.position(s.ROOT)
+        slab = np.array([[[-.1, 0, -.2], [-.1, 0, .2], [2.2, 0, 0]]]) + [x, 0, z]
+        over = np.array([[[-.1, 9, -.1], [-.1, 9, .1], [.1, 9, 0]]]) + [x, 0, z]
+
+        def faces(root, files, tier, floors):
+            yield "island/Warm paving", 0, 0, slab
+            if floors:
+                yield "island/Warm paving", 0, 1, over
+
+        old = s.dump(dict(bindings={}, physical=[], retired=[]))
+        files = {"street-tree.json": old, "faces": FACES,
+                 "gardens": s.GardenMask(frozenset({s.ROOT, s.ROOT+2*s.W}), ("a",))}
+        with patch.object(s, "geometry", faces), patch.object(s, "water_geometry", return_value=[]):
+            binding, refused, edges, *_ = s.survey(None, files, {})
+        self.assertEqual(sorted(binding), [str(s.ROOT+1), str(s.ROOT+2)])
+        self.assertEqual(refused, {s.ROOT: "garden"}, "and only candidates are refused")
+        self.assertEqual(edges, [(s.ROOT+1, s.ROOT+2)])
+
+
 class ApproachesPairing(unittest.TestCase):
     def test_approaches_made_from_other_stairs_are_refused(self):
         with tempfile.TemporaryDirectory() as name:
@@ -163,6 +360,35 @@ class CommandLine(unittest.TestCase):
     def test_relative_paths_are_refused(self):
         stages = ["/crowns", "--bank", "/b", "--stairs", "/s", "--approaches", "/a"]
         self.assertIn("absolute path required", self.refused(*stages, "--city", "city"))
+        self.assertIn("absolute path required", self.refused(*stages, "--garden-cells", "g.json"))
+
+    def test_every_garden_list_reaches_the_survey(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["/crowns", "--bank", "/b", "--stairs", "/s", "--approaches", "/a"]
+            paths = []
+            for n, cell in enumerate(([0, 0], [1, 0])):
+                paths.append(Path(tmp)/f"{n}.json")
+                paths[-1].write_text(json.dumps(dict(beds=dict(z=[cell]),
+                                                     exclude_keys=[s.bank.index(tuple(cell))])))
+                argv += ["--garden-cells", str(paths[-1])]
+            argv += ["--write", str(Path(tmp)/"output")]  # Beside a list is no input folder.
+            with patch.object(s.bank, "release_root"), patch.object(
+                    s, "inputs", side_effect=KeyboardInterrupt) as inputs:
+                with self.assertRaises(KeyboardInterrupt):
+                    s.main(argv)
+        self.assertEqual(inputs.call_args.args[3].keys,
+                         {s.bank.index((0, 0)), s.bank.index((1, 0))})
+
+    def test_a_bad_output_is_refused_before_any_input_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["/crowns", "--bank", tmp, "--stairs", "/s", "--approaches", "/a", "--write"]
+            (Path(tmp)/"used").write_bytes(b"")
+            for output, message in ((tmp+"/inside", "lies in an input folder"),
+                                    ("/nowhere/deep/out", "missing parent folder")):
+                with patch.object(s.bank, "release_root") as read:
+                    with self.assertRaisesRegex(ValueError, message):
+                        s.main([*argv, output])
+                read.assert_not_called()
 
 
 class Streets(unittest.TestCase):
@@ -339,7 +565,7 @@ class Streets(unittest.TestCase):
     def test_quay_is_limited_to_six_cells_and_two_faces(self):
         face = (2.2008, s.QUAY, 8, 531)
         hits = {k: [face, (2.2008, s.QUAY, 8, 529)] for k in s.LANDING | {575881}}
-        s.supports(hits, "detail", {}, FACES["detail"])
+        s.supports(hits, "detail", {}, FACES["detail"], s.walking_stone({}))
         self.assertEqual(len(hits), 6)
         self.assertEqual(hits, {k: [face] for k in s.LANDING})
 
@@ -348,7 +574,7 @@ class Streets(unittest.TestCase):
         metal = (36., "compass/Dark bronze.001", 0, 1)
         hits = {0: [(36., "compass/Teal slate.001", 1, 3)], 1: [base, metal],
                 2: [base, (36.021, *metal[1:])], 3: [metal]}
-        s.supports(hits, "distance", {}, FACES["distance"])
+        s.supports(hits, "distance", {}, FACES["distance"], s.walking_stone({}))
         self.assertEqual(hits[1], [metal])
         self.assertNotIn(2, hits)
         self.assertNotIn(3, hits)
@@ -381,7 +607,7 @@ class Streets(unittest.TestCase):
         active[k] = True
         diagnostic = {}
         bounds, _ = s.profiles([(s.QUAY, 8, 530, tri)], np.full(s.N, 2.2008),
-                               active, 0, 1, {k}, diagnostic)
+                               active, 0, 1, {k}, diagnostic, s.walking_stone({}))
         self.assertTrue(np.isnan(bounds[k]).all())
         self.assertEqual(diagnostic[k, k+s.W]["gaps_fraction"], [[0., .5]])
 

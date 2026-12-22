@@ -59,6 +59,15 @@ class Roots(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not listed"):
             city.read("unlisted.bin")
 
+    def test_a_listed_but_missing_file_is_named_with_its_release_folder(self):
+        city = self.root("city", {"heights.bin": b"floor", "a/b.json": b"{}"})
+        (city.path/"heights.bin").unlink()
+        (city.path/"a/b.json").unlink()
+        (city.path/"a").rmdir()
+        for name in ("heights.bin", "a/b.json"):
+            with self.assertRaisesRegex(FileNotFoundError, f"{city.path}/{name}"):
+                city.read(name)
+
     def test_relative_and_missing_roots_are_refused(self):
         with self.assertRaisesRegex(ValueError, "absolute path required: relative/city"):
             bank.release_root(Path("relative/city"))
@@ -148,6 +157,26 @@ class Outputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "absolute path required"):
             with bank.output_folder(Path("relative"), [self.inputs]):
                 pass
+
+    def test_a_writable_output_is_accepted_and_nothing_is_created(self):
+        bank.require_writable_output(self.tmp/"new", [self.inputs])
+        self.assertFalse((self.tmp/"new").exists())
+        (self.tmp/"empty").mkdir(mode=0o700)
+        bank.require_writable_output(self.tmp/"empty", [self.inputs])
+
+    def test_an_output_that_could_not_be_published_is_refused_at_once(self):
+        for name, mode in (("used", 0o700), ("open", 0o755)):
+            (self.tmp/name).mkdir(mode=mode)
+            (self.tmp/name).chmod(mode)
+        (self.tmp/"used/floor.i16le").write_bytes(b"old")
+        (self.tmp/"file").write_bytes(b"")
+        (self.tmp/"link").symlink_to(self.tmp/"open")
+        refusals = (("used", "nonempty destination"), ("open", "private directory"),
+                    ("file", "not a folder"), ("link", "not a folder"),
+                    ("absent/out", "missing parent folder"), ("inputs/out", "input folder"))
+        for name, message in refusals:
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                bank.require_writable_output(self.tmp/name, [self.inputs])
 
     def test_command_line_paths_are_absolute(self):
         self.assertEqual(bank.absolute_path(str(self.tmp)), self.tmp)
