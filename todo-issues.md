@@ -1010,3 +1010,15 @@ meets none of these cases.
 - **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
 - **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
 - **Fix:** "SMAA or TAA (graphics.rs)".
+
+## The installed city folder holds no gardens
+
+- **What and how it shows:** The game reads the gardens from `<city>/gardens`. In the installed
+  release `2c4e6706-r6-look02-ktx2` they lie beside the city folder, in `../gardens`, so a launch
+  without `AETHERFALL_CITY_DIR` should draw none and log `gardens unavailable`. Read from the code
+  and the folder listing, not seen in a run. `tools/walk_taa.sh` links them in, so its scenes can
+  show plants the player's own game does not.
+- **Where:** `gardens_folder` in `crates/aetherfall/src/home/art/gardens/layout.rs`; the install
+  folder under `~/.local/share/aetherfall/`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Install the gardens inside the city folder, or have the game look beside it.
