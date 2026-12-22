@@ -95,6 +95,19 @@ fn load_the_files(app: &mut App) {
     set_frame_time(app, TEST_FRAME);
 }
 
+/// Waits, in no game time, for the plants' shader and what it imports.
+fn load_the_shader(app: &mut App) {
+    set_frame_time(app, Duration::ZERO);
+    run_until(app, "the shader", |app| {
+        let world = app.world();
+        let shader = &world.resource::<GardenShader>().0;
+        world
+            .resource::<AssetServer>()
+            .is_loaded_with_dependencies(shader)
+    });
+    set_frame_time(app, TEST_FRAME);
+}
+
 fn city_shows(app: &mut App) -> bool {
     app.world_mut().run_system_cached(city::ready).unwrap()
 }
@@ -346,6 +359,7 @@ fn no_sample_is_drawn_and_no_plant_shows_before_the_shader_and_its_import_are_in
     assert_nothing_has_swapped(&mut app);
 
     shader_files.let_go(IMPORTED_FILE);
+    load_the_shader(&mut app);
     fit(&mut app);
     assert_the_gardens_stand(&mut app);
 }
