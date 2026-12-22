@@ -59,6 +59,8 @@ const WHEEL_ARRIVED: f32 = 0.001;
 /// How far ahead along its own movement the Home eye starts to climb.
 const LOOK_AHEAD_S: f32 = 0.8;
 const LOOKS: u8 = 12;
+/// How far, in seconds, the speed the eye looks ahead with trails a steady movement.
+const SPEED_LAG_S: f32 = 0.1;
 const CLIMB_RATE: f32 = 12.0;
 const SINK_RATE: f32 = 5.0;
 /// How fast, in radians per second, climbing and coming down may turn the Home view.
@@ -721,6 +723,39 @@ struct Stood {
     /// From the focus to the orbit's eye, per metre of distance.
     back: Vec3,
     rise_m: f32,
+    speed: Speed,
+}
+
+/// The speed of the eye's pan and turn, smoothed by two equal low passes in a row. A mouse reports
+/// less often than most screens draw, and the speed of one frame alone, now zero and now twice too
+/// high, would shake the picture.
+#[derive(Clone, Copy, Default)]
+struct Speed {
+    passes: [Vec3; 2],
+}
+
+impl Speed {
+    /// The speed after the eye moved `moved_m` in `dt` seconds. Of a steady movement it is the
+    /// same however the time is cut into frames.
+    fn after(self, moved_m: Vec3, dt: f32) -> Self {
+        if dt <= 0.0 {
+            return self;
+        }
+        let rate = 2.0 / SPEED_LAG_S;
+        let keep = 1.0 - response(rate, dt);
+        let steady = moved_m / dt;
+        let [first, second] = self.passes.map(|pass| pass - steady);
+        Self {
+            passes: [
+                steady + first * keep,
+                steady + (second + first * (rate * dt)) * keep,
+            ],
+        }
+    }
+
+    fn metres_per_s(self) -> Vec3 {
+        self.passes[1]
+    }
 }
 
 /// The orbit of the Home eye this frame.
@@ -741,24 +776,29 @@ impl Orbiting {
 }
 
 /// The metres the eye stands over its place on the orbit, so that it stays over `floor`: it climbs
-/// ahead of what it moves toward and comes down behind it, turning the view no faster than
-/// `TURN_RATE`. Where only that limit and the floor disagree, the floor wins. With no `last` frame
-/// it stands on the floor at once.
-fn rise(orbit: Orbiting, last: Option<Stood>, floor: impl Fn(Vec3) -> Option<f32>, dt: f32) -> f32 {
+/// ahead of what it moves toward at `velocity` and comes down behind it, turning the view no faster
+/// than `TURN_RATE`. Where only that limit and the floor disagree, the floor wins. With no
+/// `from_m`, the rise of the frame before, it stands on the floor at once.
+fn rise(
+    orbit: Orbiting,
+    from_m: Option<f32>,
+    velocity: Vec3,
+    floor: impl Fn(Vec3) -> Option<f32>,
+    dt: f32,
+) -> f32 {
     let short = |at: Vec3| floor(at).map_or(0.0, |floor_m| floor_m - at.y);
     let place = orbit.place_in(0.0);
     let least = short(place).max(0.0);
-    let Some(last) = last else {
+    let Some(from_m) = from_m else {
         return least;
     };
-    let speed = climbing_speed(orbit.focus, place + Vec3::Y * last.rise_m);
-    let velocity = velocity_since(orbit, last, dt);
+    let speed = climbing_speed(orbit.focus, place + Vec3::Y * from_m);
     // What the way ahead asks for, less what can still be climbed before the eye is there.
     let wanted = (1..=LOOKS)
         .map(|look| f32::from(look) * LOOK_AHEAD_S / f32::from(LOOKS))
         .map(|seconds| short(orbit.place_in(seconds) + velocity * seconds) - speed * seconds)
         .fold(least, f32::max);
-    eased_rise(last.rise_m, wanted, speed * dt, dt).max(least)
+    eased_rise(from_m, wanted, speed * dt, dt).max(least)
 }
 
 /// The metres a second the eye may climb or come down and still turn the view by `TURN_RATE`.
@@ -769,13 +809,11 @@ fn climbing_speed(focus: Vec3, eye: Vec3) -> f32 {
     TURN_RATE * reach_m * reach_m / level_m
 }
 
-/// How the pan and the turn move the eye. The wheel's way is known, so it is not guessed here.
-fn velocity_since(orbit: Orbiting, last: Stood, dt: f32) -> Vec3 {
-    if dt <= 0.0 {
-        return Vec3::ZERO;
-    }
+/// How far the pan and the turn moved the eye since `last`. The wheel's way is known, so it is not
+/// guessed here.
+fn moved_since(orbit: Orbiting, last: Stood) -> Vec3 {
     let shown_m = orbit.focus.distance(orbit.place_in(0.0));
-    (orbit.focus - last.focus + (orbit.back - last.back) * shown_m) / dt
+    orbit.focus - last.focus + (orbit.back - last.back) * shown_m
 }
 
 fn eased_rise(from: f32, to: f32, most_m: f32, dt: f32) -> f32 {
@@ -828,22 +866,27 @@ fn place_home_eye(
             back: (on_orbit - focus) / camera.0.distance,
             zoom_lag: eye.zoom_lag,
         };
+        let speed = eye.last.map_or_else(Speed::default, |last| {
+            last.speed.after(moved_since(orbit, last), dt)
+        });
         let rise_m = match cover.standing() {
             Some(map) => {
-                let last = eye.last.filter(|_| !reduced);
-                rise(orbit, last, |at| map.height_m(at), dt)
+                let from_m = eye.last.filter(|_| !reduced).map(|last| last.rise_m);
+                let velocity = speed.metres_per_s();
+                rise(orbit, from_m, velocity, |at| map.height_m(at), dt)
             }
             None => {
                 let over_the_roofs = |at: Vec3| {
                     roof_floor(&look.table, [at.x, at.z]).map(|roof_m| roof_m + ROOF_CLEARANCE_M)
                 };
-                rise(orbit, None, over_the_roofs, dt)
+                rise(orbit, None, Vec3::ZERO, over_the_roofs, dt)
             }
         };
         eye.last = Some(Stood {
             focus,
             back: orbit.back,
             rise_m,
+            speed,
         });
         let at = orbit.place_in(0.0) + Vec3::Y * rise_m;
         transform.set_if_neq(Transform::from_translation(at).looking_at(focus, Vec3::Y));
@@ -2455,26 +2498,55 @@ mod tests {
             shots
         }
 
-        /// Moves the focus as a held pan key does in one frame.
-        fn pan(app: &mut App, velocity: Vec2) {
+        /// Moves the focus level by `metres`, as a pan does.
+        fn shift(app: &mut App, metres: Vec2) {
             let mut view = orbit(app);
-            view.focus[0] += velocity.x * FRAME_S;
-            view.focus[2] += velocity.y * FRAME_S;
+            view.focus[0] += metres.x;
+            view.focus[2] += metres.y;
             set_orbit(app, view);
         }
 
-        /// The eye is never under the map, and the picture never turns faster than the orbit
-        /// turns it plus the limit: its whole rotation, roll and heading too.
-        fn assert_over_the_map_and_calm(app: &App, shots: &[Shot]) {
+        /// Moves the focus as a held pan key does in one frame.
+        fn pan(app: &mut App, velocity: Vec2) {
+            shift(app, velocity * FRAME_S);
+        }
+
+        /// How far the picture's eye looks down at its focus.
+        fn tilt_deg(shot: Shot) -> f32 {
+            let back = shot.eye.translation - Vec3::from(shot.orbit.focus);
+            back.y.atan2(back.xz().length()).to_degrees()
+        }
+
+        /// How often the tilt goes from rising to sinking or back.
+        fn reversals(shots: &[Shot]) -> usize {
+            let ways: Vec<bool> = shots
+                .windows(2)
+                .map(|pair| tilt_deg(pair[1]) - tilt_deg(pair[0]))
+                .filter(|step_deg| step_deg.abs() > 0.02)
+                .map(|step_deg| step_deg > 0.0)
+                .collect();
+            ways.windows(2).filter(|pair| pair[0] != pair[1]).count()
+        }
+
+        fn assert_over_the_map(app: &App, shots: &[Shot]) {
             let map = app.world().resource::<CoverMap>().standing().unwrap();
-            for (frame, pair) in shots.windows(2).enumerate() {
-                let [before, now] = [pair[0], pair[1]];
-                let eye = now.eye.translation;
+            for (frame, shot) in shots.iter().enumerate() {
+                let eye = shot.eye.translation;
                 let floor_m = map.height_m(eye).unwrap_or(f32::MIN);
                 assert!(
                     eye.y >= floor_m - 1e-3,
                     "frame {frame}: {eye} under {floor_m}"
                 );
+            }
+        }
+
+        /// The eye is never under the map, and the picture never turns faster than the orbit
+        /// turns it plus the limit: its whole rotation, roll and heading too.
+        fn assert_over_the_map_and_calm(app: &App, shots: &[Shot]) {
+            assert_over_the_map(app, shots);
+            for (frame, pair) in shots.windows(2).enumerate() {
+                let [before, now] = [pair[0], pair[1]];
+                let eye = now.eye.translation;
                 let turned = before.eye.rotation.angle_between(now.eye.rotation);
                 let own = before.orbit_rotation().angle_between(now.orbit_rotation());
                 assert!(
@@ -2534,6 +2606,41 @@ mod tests {
                 assert!(
                     highest.fold(f32::MIN, f32::max) >= 1_615.0 - 0.01,
                     "{pose:?}"
+                );
+            }
+        }
+
+        // A mouse reports less often than a fast screen draws: here on every second or fifth
+        // frame.
+        #[test]
+        fn a_pan_that_moves_on_some_frames_climbs_over_a_house_once_and_comes_down_once() {
+            let pose = Pose {
+                distance_m: 15.0,
+                yaw_deg: 90.0,
+                pitch_deg: 30.0,
+            };
+            for (frames_per_second, every) in [(144_u16, 2_u16), (144, 5), (240, 2), (240, 5)] {
+                let scratch = Scratch::new(&format!("camera-eye-{frames_per_second}-{every}"));
+                let mut app = walled_app(&scratch, &[HOUSE]);
+                let frame_s = 1.0 / f32::from(frames_per_second);
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                    frame_s,
+                )));
+                stand_the_eye(&mut app, pose, Vec2::new(-30.0, 300.0));
+                let moved_m = Vec2::X * 20.0 * frame_s * f32::from(every);
+                let panning = 3 * frames_per_second;
+                let shots = film(&mut app, panning + 2 * frames_per_second, |app, frame| {
+                    if frame < panning && frame % every == every - 1 {
+                        shift(app, moved_m);
+                    }
+                });
+                assert_over_the_map(&app, &shots);
+                let highest = shots.iter().map(|shot| shot.eye.translation.y);
+                assert!(highest.fold(f32::MIN, f32::max) >= 1_615.0 - 0.01);
+                assert_eq!(
+                    reversals(&shots),
+                    1,
+                    "every {every}th frame of {frames_per_second} a second"
                 );
             }
         }
