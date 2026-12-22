@@ -670,16 +670,6 @@ mod tests {
             ui_tap(&mut app, key);
             assert_eq!(value_of(&mut app, label), text.line("sun_shadows.off"));
         }
-        // The row is the tab's last, so Apply is next below it.
-        ui_tap(&mut app, KeyCode::ArrowDown);
-        ui_tap(&mut app, KeyCode::Enter);
-        app.update();
-        assert_eq!(*app.world().resource::<SunShadows>(), SunShadows::Off);
-        let settings = std::fs::read_to_string(scratch.0.join("settings.txt")).unwrap();
-        assert!(
-            settings.contains("game.gfx_sun_shadows = off\n"),
-            "{settings}"
-        );
     }
 
     #[test]

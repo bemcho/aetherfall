@@ -44,7 +44,7 @@ pub(in crate::home) mod fixtures {
 
     use crate::ui_feedback::fixtures::ui_tap;
 
-    /// More arrow presses than any tab has rows; the cursor wraps.
+    /// More arrow presses than the Game or the Graphics tab has rows; the cursor wraps.
     const ROW_PRESS_LIMIT: usize = 16;
 
     pub(in crate::home) fn text_entity(world: &mut World, line: &str) -> Entity {

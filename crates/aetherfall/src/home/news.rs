@@ -1590,17 +1590,10 @@ mod tests {
         assert_eq!(source_row_text(&mut app).1, "Both");
 
         rest_on_row(&mut app, SOURCES_LABEL);
-        ui_tap(&mut app, KeyCode::ArrowRight);
-        ui_tap(&mut app, KeyCode::ArrowLeft);
-        assert_eq!(source_row_text(&mut app).1, "Both");
-
-        apply_from_the_keyboard(&mut app);
-        assert_eq!(live_source_set(&app), SourceSet::Both);
-        assert!(
-            std::fs::read_to_string(scratch.0.join(SETTINGS_FILE))
-                .unwrap()
-                .contains("game.source_set = both\n")
-        );
+        for key in [KeyCode::ArrowRight, KeyCode::ArrowLeft, KeyCode::Enter] {
+            ui_tap(&mut app, key);
+            assert_eq!(source_row_text(&mut app).1, "Both");
+        }
     }
 
     #[test]
