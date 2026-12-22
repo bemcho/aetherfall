@@ -37,24 +37,28 @@
 # subject moved: judge the pairs by eye.
 #
 # Live Home in today's light (golden light off), Gardens and Workshop steam High, four runs:
-#   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Stills at the opening view,
-#       222 m, the canal and 40 m, and a slow pan and orbit at the canal, each pictured as the drag
-#       ends and again once settled. Judged, and each number printed:
+#   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Four stills of the opening
+#       view, then 222 m, the canal and 40 m, and a slow pan and orbit at the canal, each pictured as
+#       the drag ends, again once settled and once more. Judged, and each number printed:
 #       - colour: the mean of an even box of sky, sand, stone and water differs by 1 level at most.
 #       - sharpness: every TAA still holds more fine detail than SMAA's still blurred by 1 px.
+#       - the pan and the orbit changed the view: under SMAA by a real amount, and under TAA by half
+#         as much or more.
 #       - smear: under TAA, the picture as a move ends is no further from the settled one than
-#         SMAA's two are apart plus what a 1 px blur changes.
-#       - the pan and the orbit changed the picture: a picture that stands still after a move fails.
+#         SMAA's two are apart plus TAA's own two settled ones are, but for a small allowance, over
+#         the whole picture and in the worst of its tiles.
+#     Printed and not judged: how much the four stills differ, under TAA and under SMAA, over the
+#     picture and in the worst tile: a flickering roof edge shows there.
 #   live-moving: TAA, motion on: the canal's water and the plants in the wind as pairs, a pan under
 #       way. A pair that is pixel for pixel the same fails. TAA's jitter alone makes two pictures
 #       differ, so a passing pair does not show that water or plants moved: judge them by eye.
 #   live-clouds: TAA with Clouds High, the frame with HDR: the opening view and 222 m, to look at.
 # Each must log its antialiasing, TAA its pass, and every live run must be in today's light.
-# Limits that need a first real run: the colour one (in the moving Rock City stills of walk
+# Every limit needs a first real run: the colour one (in the moving Rock City stills of walk
 # f5193099 water and paving differed by up to 1.3 levels), the sharpness one (taken from those
-# stills, in the golden light: TAA held 1.29 times the blurred still's detail or more) and the smear
-# one (no run has pictured a move's end). Trails, crawl and the orbit itself are for people, in the
-# videos: the walk does not judge them.
+# stills, in the golden light: TAA held 1.29 times the blurred still's detail or more), and the
+# moves' and smear's (no run has pictured a move's end). The walk prints so beside each number.
+# Trails, crawl and the orbit itself are for people, in the videos: the walk does not judge them.
 walk_omit_flag --reduce-motion
 set -eu
 export LC_ALL=C
@@ -120,13 +124,16 @@ key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30 sleep:3'
 live_to_222='scroll:7 sleep:3'
 live_to_canal='at:1280:720 drag:2:-851:0:0.5:0.2 scroll:3 sleep:0.5
 at:1280:720 drag:3:0:-33:0.5:0.2 sleep:4'
-# A slow pan and a slow orbit of 30 degrees, each pictured as the drag ends and again once the
-# picture settled.
+# Four stills of one view held still: how much they differ is the picture's own shimmer.
+held_stills='shot:opening sleep:0.7 shot:opening-2 sleep:0.7 shot:opening-3 sleep:0.7 shot:opening-4'
+# A slow pan and a slow orbit of 30 degrees, each pictured as the drag ends, again once the picture
+# settled and once more, so that a move's smear is told from TAA's shimmer.
 live_orbit='at:1280:720 drag:3:65:0:3:0.2'
 live_moves="at:1280:720 drag:2:-200:0:3:0.2 shot:pan-after sleep:3 shot:pan-settled
-$live_orbit shot:orbit-after sleep:3 shot:orbit-settled"
+sleep:0.7 shot:pan-still
+$live_orbit shot:orbit-after sleep:3 shot:orbit-settled sleep:0.7 shot:orbit-still"
 declare -A live_steps=(
-    [held]="shot:opening $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
+    [held]="$held_stills $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
         scroll:9 sleep:3 shot:at-40"
     [moving]="$live_to_222 $live_to_canal shot:water-near-1 sleep:2 shot:water-near-2 $garden $pan
         $live_orbit sleep:1"
@@ -321,6 +328,7 @@ play_live_run() {
 # judge_live_pictures SMAA TAA MOVING: each the folder and file name prefix of a run's pictures.
 judge_live_pictures() {
     python3 -B - "$@" <<'PY' || fail 'live Home under TAA did not pass its pictures'
+import itertools
 import sys
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -333,9 +341,18 @@ EVEN_BOXES = {
     "water": ("canal", (1700, 1000, 1900, 1200)),
 }
 STILLS = ("opening", "at-222", "canal", "at-40")
+HELD_STILLS = ("opening", "opening-2", "opening-3", "opening-4")
 MOVING_PAIRS = ("water-near", "garden-wind")
 COLOUR_LEVELS_MAX = 1.0
 SOFT_BLUR_PX = 1.0
+# Across and down: tiles of 80 px in a 2560x1440 picture.
+TILES = (32, 18)
+# A ghost of a tenth everywhere adds 1.5 levels or more to a city view, a full one in a tile 14.
+WHOLE_SMEAR_LEVELS_MAX = 0.75
+TILE_SMEAR_LEVELS_MAX = 3.0
+VIEW_MOVED_LEVELS_MIN = 5.0
+TAA_MOVED_SHARE_MIN = 0.5
+UNPROVEN = "unproven until a first real run"
 
 smaa, taa, moving = sys.argv[1:]
 failures = []
@@ -352,6 +369,14 @@ def blurred(image):
 def difference(first, second):
     """The mean difference over pixels and channels."""
     return sum(ImageStat.Stat(ImageChops.difference(first, second)).mean) / 3
+
+
+def tile_differences(first, second):
+    """The mean difference over channels in each tile, row by row."""
+    channels = ImageChops.difference(first, second).split()
+    small = [channel.convert("F").resize(TILES, Image.Resampling.BOX) for channel in channels]
+    across, down = TILES
+    return [sum(channel.getpixel((x, y)) for channel in small) / 3 for y in range(down) for x in range(across)]
 
 
 def detail(image):
@@ -373,7 +398,8 @@ def even_mean(run, shot, box):
 def judge_colours():
     for surface, (shot, box) in EVEN_BOXES.items():
         apart = max(abs(a - b) for a, b in zip(even_mean(smaa, shot, box), even_mean(taa, shot, box)))
-        print(f"walk-taa: {surface} differs by {apart:.2f} levels between SMAA and TAA")
+        print(f"walk-taa: {surface} differs by {apart:.2f} levels between SMAA and TAA "
+              f"(limit {COLOUR_LEVELS_MAX:.2f}, {UNPROVEN})")
         if apart > COLOUR_LEVELS_MAX:
             failures.append(f"{surface} differs by {apart:.2f} levels")
 
@@ -382,36 +408,83 @@ def judge_sharpness():
     for shot in STILLS:
         sharp, under_taa = picture(smaa, shot), detail(picture(taa, shot))
         print(f"walk-taa: {shot} holds {under_taa / detail(sharp):.2f} of SMAA's fine detail under TAA, "
-              f"{detail(blurred(sharp)) / detail(sharp):.2f} when SMAA's is blurred")
+              f"{detail(blurred(sharp)) / detail(sharp):.2f} when SMAA's is blurred (the limit, {UNPROVEN}; "
+              "a flickering edge counts as detail here)")
         if under_taa <= detail(blurred(sharp)):
             failures.append(f"{shot} is softer than SMAA's blurred still")
+
+
+def furthest_apart(run):
+    """Over the picture and in the worst tile, the largest difference of any two held stills."""
+    pairs = list(itertools.combinations([picture(run, shot) for shot in HELD_STILLS], 2))
+    return (max(difference(a, b) for a, b in pairs),
+            max(max(tile_differences(a, b)) for a, b in pairs))
+
+
+def report_held_view():
+    (over_taa, tile_taa), (over_smaa, tile_smaa) = furthest_apart(taa), furthest_apart(smaa)
+    print(f"walk-taa: {len(HELD_STILLS)} stills of the held opening view, the two furthest apart: over the "
+          f"picture TAA {over_taa:.2f}, SMAA {over_smaa:.2f} levels; in the worst tile TAA {tile_taa:.2f}, "
+          f"SMAA {tile_smaa:.2f} levels (no limit yet: nothing fails on these)")
+
+
+def judge_view_moved(move, before):
+    """A drag that the game lost leaves the view as it was, which would also pass for no smear."""
+    under_smaa, under_taa = (difference(picture(run, before), picture(run, f"{move}-settled"))
+                             for run in (smaa, taa))
+    taa_least = TAA_MOVED_SHARE_MIN * under_smaa
+    print(f"walk-taa: {move}: moved the view by {under_smaa:.2f} levels under SMAA (at least "
+          f"{VIEW_MOVED_LEVELS_MIN:.2f}) and {under_taa:.2f} under TAA (at least {taa_least:.2f}); "
+          f"limits {UNPROVEN}")
+    if under_smaa < VIEW_MOVED_LEVELS_MIN:
+        failures.append(f"the {move} did not move the view under SMAA")
+    if under_taa < taa_least:
+        failures.append(f"the {move} left the TAA picture as it was")
+
+
+def judge_smear(move):
+    """What is left of the change after a move once SMAA's and TAA's own shimmer are taken off."""
+    after, settled, still = (picture(taa, f"{move}-{moment}") for moment in ("after", "settled", "still"))
+    smaa_pair = [picture(smaa, f"{move}-{moment}") for moment in ("after", "settled")]
+    moved, smaa_moved, shimmer = (difference(after, settled), difference(*smaa_pair),
+                                  difference(settled, still))
+    whole = moved - smaa_moved - shimmer
+    tiles = [a - b - c for a, b, c in zip(tile_differences(after, settled), tile_differences(*smaa_pair),
+                                          tile_differences(settled, still))]
+    worst = max(tiles)
+    row, column = divmod(tiles.index(worst), TILES[0])
+    at = f"{column * 2560 // TILES[0]}:{row * 1440 // TILES[1]}"
+    print(f"walk-taa: {move}: as it ends, the TAA picture is {moved:.2f} from the settled one (SMAA's two "
+          f"{smaa_moved:.2f}, TAA's shimmer {shimmer:.2f}): {whole:.2f} beyond them over the picture (limit "
+          f"{WHOLE_SMEAR_LEVELS_MAX:.2f}) and {worst:.2f} in the worst tile, at {at} (limit "
+          f"{TILE_SMEAR_LEVELS_MAX:.2f}); limits {UNPROVEN}; a trail that fades before the picture, "
+          "0.2 s or more after the move, is not seen")
+    if whole > WHOLE_SMEAR_LEVELS_MAX:
+        failures.append(f"the {move} smears over the picture: {whole:.2f} over {WHOLE_SMEAR_LEVELS_MAX:.2f}")
+    if worst > TILE_SMEAR_LEVELS_MAX:
+        failures.append(f"the {move} smears in a tile: {worst:.2f} over {TILE_SMEAR_LEVELS_MAX:.2f} at {at}")
 
 
 def judge_moves():
     before = "canal"
     for move in ("pan", "orbit"):
-        after, settled = (picture(taa, f"{move}-{moment}") for moment in ("after", "settled"))
-        moved = difference(after, settled)
-        allowed = difference(*(picture(smaa, f"{move}-{moment}") for moment in ("after", "settled")))
-        allowed += difference(blurred(settled), settled)
-        print(f"walk-taa: {move}: as it ends, the TAA picture is {moved:.2f} from the settled one, "
-              f"limit {allowed:.2f}")
-        if moved > allowed:
-            failures.append(f"the {move} smears: {moved:.2f} over {allowed:.2f}")
-        if ImageChops.difference(picture(taa, before), settled).getbbox() is None:
-            failures.append(f"the {move} left the picture as it was")
+        judge_view_moved(move, before)
+        judge_smear(move)
         before = f"{move}-settled"
 
 
 def judge_life():
     for scene in MOVING_PAIRS:
         first, second = (picture(moving, f"{scene}-{number}") for number in (1, 2))
+        print(f"walk-taa: live {scene}: the two TAA pictures differ by {difference(first, second):.2f} "
+              "levels; TAA's jitter alone does that, so this does not prove motion")
         if ImageChops.difference(first, second).getbbox() is None:
             failures.append(f"{scene} stood still")
 
 
 judge_colours()
 judge_sharpness()
+report_held_view()
 judge_moves()
 judge_life()
 if failures:

@@ -36,7 +36,7 @@ FAKE_GAME = textwrap.dedent(
     import re
     import sys
 
-    from PIL import Image, ImageFilter
+    from PIL import Image, ImageChops, ImageFilter
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -145,24 +145,58 @@ FAKE_GAME = textwrap.dedent(
         return image
 
     # A live still is noise seeded by what the camera sees: the same in every run, one picture as a
-    # drag ends and once settled, and another for every other view or moment.
+    # drag ends and once settled, and another for every other view or moment. Its contrast makes a
+    # picture 2 px off differ by some 14 levels, as a city picture 12 px off does.
+    SIZE = (320, 180)
+
     def noise(view):
-        pixels = random.Random(view).randbytes(64 * 36)
-        return Image.frombytes("L", (64, 36), pixels).point(lambda value: 60 + value // 2).convert("RGB")
+        pixels = random.Random(view).randbytes(SIZE[0] * SIZE[1])
+        return Image.frombytes("L", SIZE, pixels).point(lambda value: 100 + value // 6).convert("RGB")
+
+    def view_of(name):
+        if fault == "frozen" and name == "water-near-2":
+            name = "water-near-1"
+        if name.startswith(("pan-", "orbit-")):
+            view = name.rpartition("-")[0]
+        else:
+            view = "opening" if name.startswith("opening-") else name
+        return "canal" if fault == "stuck" and view == "pan" else view
+
+    def jittered(image, seed, levels):
+        # Every pixel up to `levels` off, evenly either way, as no two TAA pictures are alike.
+        pixels = random.Random(seed).randbytes(SIZE[0] * SIZE[1])
+        off = Image.frombytes("L", SIZE, pixels).point(lambda value: value % (2 * levels + 1))
+        return ImageChops.add(image, off.convert("RGB"), offset=-levels)
+
+    # The share of the picture's width, from its left edge, that a full ghost covers.
+    GHOST_WIDTHS = {"ghost-tenth": 0.1, "ghost-strip": 0.02}
+
+    def ghosted(image):
+        # The picture as a move ends, with the one of 2 px earlier still showing.
+        earlier = ImageChops.offset(image, 2, 0)
+        if fault == "weak-ghost":
+            return Image.blend(image, earlier, 0.1)
+        if fault in GHOST_WIDTHS:
+            box = (0, 0, round(GHOST_WIDTHS[fault] * SIZE[0]), SIZE[1])
+            image.paste(earlier.crop(box), box)
+        return image
 
     def live_picture_of(name):
-        view = name.rpartition("-")[0] if name.startswith(("pan-", "orbit-")) else name
-        if fault == "frozen" and view.endswith("-2"):
-            view = view.removesuffix("2") + "1"
-        if fault == "stuck" and view == "pan":
-            view = "canal"
-        image = noise(view)
+        image = noise(view_of(name))
+        if name.endswith("-after"):
+            image = ghosted(image)
         if fault == "soft":
             image = image.filter(ImageFilter.GaussianBlur(2))
-        if fault == "smear" and name.endswith("-after"):
-            image = image.filter(ImageFilter.GaussianBlur(3))
         if fault == "tinted":
             image = image.point(lambda value: value + 3)
+        if not taa:
+            return image
+        seed = f"{view_of(name)} {name}" if fault != "frozen" else view_of(name)
+        image = jittered(image, seed, 1)
+        # One tile's worth of every still shimmers, as a roof edge would.
+        if fault == "shimmer":
+            box = (100, 100, 110, 110)
+            image.paste(jittered(image, f"shimmer {seed}", 20).crop(box), box)
         return image
 
     taken = live_picture_of if run.startswith("live-") else picture_of
@@ -592,6 +626,15 @@ class TheLiveRunsTest(WalkTaaCase):
         self.assertAlmostEqual(canal.tilt, 45, delta=1)
         self.assertAlmostEqual(canal.distance, 118, delta=1)
 
+    def test_the_held_runs_take_four_stills_of_the_held_opening_view(self):
+        steps = self.live_runs()["live-taa"]["steps"]
+
+        stills = ["opening", "opening-2", "opening-3", "opening-4"]
+        first, last = (steps.index(f"shot:{name}") for name in (stills[0], stills[-1]))
+        between_them = steps[first : last + 1]
+        self.assertEqual([step[5:] for step in between_them if step.startswith("shot:")], stills)
+        self.assertEqual({step.split(":")[0] for step in between_them}, {"shot", "sleep"})
+
     def test_a_slow_pan_and_orbit_are_pictured_as_they_end_and_settled(self):
         steps = self.live_runs()["live-taa"]["steps"]
 
@@ -601,6 +644,7 @@ class TheLiveRunsTest(WalkTaaCase):
                 self.assertTrue(steps[after - 1].startswith("drag:"), steps[after - 1])
                 self.assertGreaterEqual(float(steps[after - 1].split(":")[4]), 3)
                 self.assertEqual(steps[after + 2], f"shot:{move}-settled")
+                self.assertEqual(steps[after + 4], f"shot:{move}-still")
         turned = rig_at(steps, "orbit-after").yaw - rig_at(steps, "canal").yaw
         self.assertAlmostEqual(math.degrees(abs(turned)), 30, delta=1)
 
@@ -623,12 +667,20 @@ class TheLivePicturesTest(WalkTaaCase):
     def assert_live_fault_fails(self, fault, reason):
         self.assert_fails(self.walk(FAKE_FAULT=fault), reason)
 
-    def test_the_numbers_are_printed(self):
-        result = self.good_walk()
+    def printed(self, pattern, **changes):
+        """The numbers of the one line the walk prints that matches the pattern."""
+        output = self.good_walk(**changes).stdout
+        found = re.search(pattern, output)
+        self.assertIsNotNone(found, output)
+        return [float(number) for number in found.groups()]
 
-        for part in ("sky differs by 0.00", "water differs by 0.00", "opening holds 1.00 of SMAA's",
-                     "pan: as it ends, the TAA picture is 0.00", "orbit: as it ends, the TAA picture is 0.00"):
-            self.assertIn(part, result.stdout)
+    def test_the_numbers_are_printed(self):
+        output = self.good_walk().stdout
+
+        for pattern in (r"sky differs by 0\.[0-4]\d levels", r"water differs by 0\.[0-4]\d levels",
+                        r"opening holds 1\.0\d of SMAA's", r"pan: moved the view by 1\d\.\d\d levels",
+                        r"orbit: as it ends, .* over the picture .* in the worst tile"):
+            self.assertRegex(output, pattern)
 
     def test_live_home_that_draws_with_msaa_fails(self):
         self.assert_live_fault_fails("live-taa:msaa", "antialiasing")
@@ -641,19 +693,49 @@ class TheLivePicturesTest(WalkTaaCase):
         self.assert_live_fault_fails("live-smaa:golden", "not in today's light")
 
     def test_another_colour_under_taa_fails(self):
-        self.assert_live_fault_fails("live-taa:tinted", "sky differs by 3.00 levels")
+        self.assert_live_fault_fails("live-taa:tinted", "sky differs by 3.")
 
     def test_a_soft_still_under_taa_fails(self):
         self.assert_live_fault_fails("live-taa:soft", "opening is softer than SMAA's blurred")
 
-    def test_a_picture_that_smears_behind_a_move_fails(self):
-        self.assert_live_fault_fails("live-taa:smear", "pan smears")
+    def test_a_full_ghost_on_a_tenth_of_the_picture_fails(self):
+        self.assert_live_fault_fails("live-taa:ghost-tenth", "the pan smears in a tile")
+
+    def test_a_trail_too_small_to_show_over_the_whole_picture_fails_in_its_tile(self):
+        result = self.walk(FAKE_FAULT="live-taa:ghost-strip")
+
+        self.assert_fails(result, "the pan smears in a tile")
+        self.assertNotIn("smears over the picture", result.stderr)
+
+    def test_a_weak_ghost_everywhere_fails_over_the_whole_picture(self):
+        result = self.walk(FAKE_FAULT="live-taa:weak-ghost")
+
+        self.assert_fails(result, "the pan smears over the picture")
+        self.assertNotIn("smears in a tile", result.stderr)
+
+    def test_a_lost_drag_fails_under_taa_though_no_two_taa_pictures_are_alike(self):
+        self.assert_live_fault_fails("live-taa:stuck", "the pan left the TAA picture as it was")
+
+    def test_a_lost_drag_fails_under_smaa(self):
+        self.assert_live_fault_fails("live-smaa:stuck", "the pan did not move the view under SMAA")
 
     def test_a_picture_that_stands_still_while_the_scene_moves_fails(self):
         self.assert_live_fault_fails("live-moving:frozen", "water-near stood still")
 
-    def test_a_picture_that_does_not_follow_the_pan_fails(self):
-        self.assert_live_fault_fails("live-taa:stuck", "the pan left the picture as it was")
+    def test_a_still_view_prints_how_much_its_stills_differ_under_taa_and_smaa(self):
+        line = (r"4 stills of the held opening view.*over the picture TAA ([\d.]+), SMAA ([\d.]+) levels; "
+                r"in the worst tile TAA ([\d.]+), SMAA ([\d.]+) levels.*no limit yet")
+
+        over_taa, over_smaa, tile_taa, tile_smaa = self.printed(line)
+        self.assertEqual((over_smaa, tile_smaa), (0.0, 0.0))
+        self.assertTrue(0 < over_taa <= tile_taa < 2, (over_taa, tile_taa))
+
+    def test_a_shimmering_tile_shows_in_the_stills_and_is_not_called_smear(self):
+        line = r"in the worst tile TAA ([\d.]+), SMAA"
+
+        (worst,) = self.printed(line, FAKE_FAULT="live-taa:shimmer")
+
+        self.assertGreater(worst, 8)
 
 
 class TheFilesTest(WalkTaaCase):
