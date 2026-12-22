@@ -20,6 +20,7 @@ use super::{
     HomeMode, HomeSystems,
     art::{
         city,
+        metal::{self, MetalMaterial},
         sky::{self, SkyMaterial},
         surface,
         water::{self, FlowMaterial, StoneMaterial},
@@ -87,6 +88,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     if water::border_pending(world) {
         pending.push("city border");
     }
+    if metal::pending(world) {
+        pending.push("hall metals");
+    }
     if fonts_pending(world) {
         pending.push("fonts");
     }
@@ -130,11 +134,12 @@ pub(crate) fn picture_prepared(
         Option<&MeshMaterial3d<SkyMaterial>>,
         Option<&MeshMaterial3d<FlowMaterial>>,
         Option<&MeshMaterial3d<StoneMaterial>>,
+        Option<&MeshMaterial3d<MetalMaterial>>,
     ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;
-    for (mesh, standard, sky, flow, stone) in meshes {
+    for (mesh, standard, sky, flow, stone, metal) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
         let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
@@ -165,6 +170,13 @@ pub(crate) fn picture_prepared(
                 "StoneMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| textures_ready && stone_textures_uploaded(m, &uploaded)),
+            )
+        } else if let Some(handle) = metal {
+            let material = world.resource::<Assets<MetalMaterial>>().get(&handle.0);
+            (
+                "MetalMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
             )
         } else {
             ("unknown material on mesh", mesh.0.id().untyped(), None)
@@ -398,6 +410,44 @@ mod tests {
         assert_eq!(check(&mut world, true, false), (vec!["textures"], vec![]));
         assert_eq!(check(&mut world, true, true), (vec![], vec![]));
         world.resource_mut::<Assets<StoneMaterial>>().remove(id);
+        assert_eq!(check(&mut world, true, true), waiting);
+    }
+
+    #[test]
+    fn the_hall_metal_needs_its_asset_prepared_material_and_uploaded_maps() {
+        use crate::home::art::metal::test_metal_material;
+
+        let mut world = World::new();
+        let mut materials = Assets::<MetalMaterial>::default();
+        let mut metal = test_metal_material();
+        let texture = Handle::<Image>::default();
+        let image = texture.id();
+        metal.base.metallic_roughness_texture = Some(texture);
+        let handle = materials.add(metal);
+        let id = handle.id();
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let check = |world: &mut World, gpu_ready: bool, uploaded: bool| {
+            let mut pending = Vec::new();
+            let ready = picture_prepared(
+                world,
+                |asset| asset != image || uploaded,
+                |_| true,
+                |asset| asset == id.untyped() && gpu_ready,
+                &mut pending,
+            );
+            let missing: Vec<_> = ready
+                .into_iter()
+                .filter_map(|(name, ready)| (!ready).then_some(name))
+                .collect();
+            (missing, pending)
+        };
+        let waiting = (vec!["materials"], vec![("MetalMaterial", id.untyped())]);
+        assert_eq!(check(&mut world, false, true), waiting);
+        assert_eq!(check(&mut world, true, false), (vec!["textures"], vec![]));
+        assert_eq!(check(&mut world, true, true), (vec![], vec![]));
+        world.resource_mut::<Assets<MetalMaterial>>().remove(id);
         assert_eq!(check(&mut world, true, true), waiting);
     }
 
