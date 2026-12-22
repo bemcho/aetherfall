@@ -4,9 +4,9 @@
 # Launches at 1280x720, each with its own settings file and walk directory (the walker gives each
 # its own XDG data): live Home with its own save, and one of the Rock City preview. The sky stays
 # on. Clouds stay Off (no line) in every run but `clouds`. Nine launches when the walk has the GPU
-# to itself (PWQ_WALK_SLOTS=1, a focused run), about 8 to 9 minutes; else six, about 5 minutes: the
+# to itself (PWQ_WALK_SLOTS=1, a focused run), about 10 minutes; else six, about 6 minutes: the
 # three gpu-* runs and the budget are skipped and reported as NOT MEASURED. (Walk b51507f4 took
-# 341 s for seven launches.)
+# 341 s for seven launches, with shorter tilts and no third view.)
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
@@ -27,21 +27,28 @@
 #            empty file. A run of its own: in walk b51507f4 only the recording run stood 5 to 10
 #            px off the others, a drag motion lost.
 #  gpu-off, gpu-high, gpu-off-again
-#            two views in turn with --trace-frames (-f), each pictured (present, steep: to see the
-#            framing) and then held for 16 s:
+#            three views in turn with --trace-frames (-f), each pictured (present, steep, closest: to
+#            see the framing) and then held for 16 s:
 #              present  146 m, 20 degrees down, as the close pictures: the plumes take little of the
-#                       screen (2.4 million noise taps a frame at High, offline)
+#                       screen (2.5 M taps)
 #              steep    146 m, 86 degrees down, the tilt's limit, over the south vats: the plumes
-#                       cover most of the screen (44.8 million, more than any pose the review tried)
+#                       cover most of the screen (23 M taps; 45 M before the
+#                       steam thinned from above)
+#              closest  95 m, 86 degrees down, the dearest pose the review found: the plumes fill the
+#                       screen (31 M taps; 60 M before)
+#            The taps are offline estimates of the noise taps a frame at High.
 #            Each view is judged on the last 12 s of its own hold, counted back from the trace's end
-#            by the steps' sleeps and drags, with 3 s more for the pictures and the input tools; a
-#            trace too short for both fails. Printed per view: the median and p90 gpu_ms, and High's
-#            cost, its median over the mean of the two Off medians, held to 0.6 ms, as PASS, FAIL or
-#            HOLD. The walk fails unless both views pass. Only when the walk has the GPU to itself.
-#            One walk slot limits this job only: another lane's job or another program may use the
-#            GPU beside these. So a view is HOLD: inconclusive, when its two Off medians differ by
-#            more than 0.3 ms or High costs less than -0.3 ms: repeat the walk alone. A disturbance
-#            inside High alone still reads as a higher cost.
+#            by the steps' sleeps and drags, with 2 s more for each later picture, its tool starts and
+#            pointer settles; a trace too short for the views fails. Printed per view: the median and
+#            p90 gpu_ms, and High's cost, its median over the mean of the two Off medians, held to
+#            0.6 ms, as PASS, FAIL or HOLD; a PASS above 0.46 ms says so, because it leaves little
+#            room for a closer camera. The walk fails unless every view passes. Only when the walk has
+#            the GPU to itself. One walk slot limits this job only: another lane's job or another
+#            program may use the GPU beside these. So a view is HOLD: inconclusive, when its two Off
+#            medians differ by more than 0.3 ms or High costs less than -0.3 ms: repeat the walk
+#            alone. A disturbance inside High alone still reads as a higher cost. A view is also HOLD
+#            when the pictures' file times show that its window left its hold: the steps after it
+#            took longer than the 2 s for each later picture.
 #
 # The camera (gt_camera, home/art). The Table opens at 970 m and 60 degrees down, looking north,
 # its focus 200 m south of the city root. The focus stands on the ground under it (camera.rs,
@@ -54,19 +61,25 @@
 #  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 4 give 418 m,
 #    7 give 222 m, 9 give 146 m.
 #  - A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at 0.004 each, as walk
-#    b51507f4's pictures show): 87 px up tilts from 60 to 20 degrees.
-#  - The eye is then 313 m east: 348 m south and 121 m up at 338 m, 239 and 81 m at 222 m, 167
-#    and 55 m at 146 m, at least 95 m from the nearest mouth.
-#  - The steep view tilts on to 86 degrees with a drag of 170 px down (144 px reach the limit), then
+#    b51507f4's pictures show). The game drops the motion of the frame that presses the button and
+#    of the frame that releases it, so how far one drag turns depends on the frame rate: in walk
+#    c6fc9318 the slower clouds run stood 4 px off. So the tilt goes through a limit: 150 px up stops
+#    at 12 degrees with 45 px to spare, then 19 px down, spread over 4 s so that no motion falls in
+#    the first or last 0.1 s, turn to 20.7 degrees, where walk c6fc9318's still pictures stood.
+#  - The eye is then 313 m east: 347 m south and 125 m up at 338 m, 238 and 84 m at 222 m, 166
+#    and 57 m at 146 m, at least 95 m from the nearest mouth.
+#  - The steep view tilts on to 86 degrees with a drag of 170 px down (142 px reach the limit), then
 #    drag:2:-46:-201 moves the focus 7 m east and 29 m south, to 320 m east and 60 m south. The eye
 #    is then 152 m up, over the south plumes' tops (145 m).
-#  - The south mouths project to (620,292) and (661,292) at 338 m, (608,245) and (673,246) at
+#  - The closest view zooms two notches, to 95 m, and drag:2:-63:-21 moves the focus to 326 m east
+#    and 62 m south. The eye is then 101 m up, inside the south works' big plume.
+#  - The south mouths project to (621,292) and (660,292) at 338 m, (607,246) and (673,247) at
 #    222 m. The steam bends up and to the right, downwind; its tops are over the screen's top at
 #    338 m and on screen at 418 m.
 # The old vent cards, over their whole loop (the bounds of the installed plume modules), cover on
 # screen, as left,top,right,bottom, south pair then north pair:
-#    338 m  (594,170,714,320) (642,206,726,311)  (602,130,690,236) (637,157,700,233)
-#    222 m  (557,45,773,290)  (644,106,789,277)  (584,33,714,181)  (636,74,726,178)
+#    338 m  (594,170,714,321) (642,207,726,312)  (602,128,690,235) (638,155,700,231)
+#    222 m  (556,45,774,292)  (644,106,790,278)  (584,30,714,179)  (636,70,727,176)
 # The boxes, 338 m and 222 m:
 #    steam      (650,30,700,110) and (660,2,740,30), above the cards: a plume is over its centre
 #               at every time
@@ -76,12 +89,11 @@
 #    control    (40,240,290,350) and (40,380,300,640), the city left of the vats: no steam, no
 #               moving water (which shows from y 360 down in the 338 m view)
 #    colour     222 m (590,190,625,230), in the plume over the south mouths, the city behind it
-#    cards      222 m (557,33,790,290), everything the cards covered
+#    cards      222 m (555,28,792,294), everything the cards covered
 # The moving plume changes its steam box by 4 to 7 between the two pictures of a pair (offline).
 # At 146 m the south cards reach over the top of the screen and no box there is judged.
-# The drags move 1 px a motion or so, because the game drops the motion of the frame that presses
-# a button and of the one that releases it. All this is arithmetic: open the pictures to check
-# the framing.
+# The pans lose nothing: the game drops no motion of the middle button. All this is arithmetic:
+# open the pictures to check the framing.
 #
 # First, the cameras. Every two pictures that are compared must agree in the control box, to 0.5
 # on one drawing path and to 3 across the two (HDR tonemaps the city after its edges are smoothed).
@@ -116,10 +128,14 @@ STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-off gpu-high gpu-off-again)
 # This walk's command in pwq.json's verify phase, counted from zero.
 STEAM_RUN_INDEX=60
 STEAM_PAN='drag:2:-323:175:6.0'
-STEAM_TILT='drag:3:0:-87:1.5'
+# Down past the tilt's lower limit, then up from it by a drag too slow to lose a motion.
+STEAM_TILT='drag:3:0:-150:1.5'
+STEAM_TILT_BACK='drag:3:0:19:4.0'
 # From the present view to the steep one: on to the tilt's limit, then over the south vats.
 STEAM_STEEP_TILT='drag:3:0:170:2.0'
 STEAM_STEEP_PAN='drag:2:-46:-201:3.0'
+# From the steep view to the closest one, after two notches in.
+STEAM_CLOSEST_PAN='drag:2:-63:-21:2.0'
 # How long a gpu run holds each of its views.
 STEAM_VIEW_HOLD_S=16
 
@@ -209,7 +225,8 @@ steam_start() {
 
 # From the opening to the vats at 338 m, where the south plumes are whole.
 steam_to_the_vats() {
-    printf '%s' "at:640:360 $STEAM_PAN at:640:360 scroll:5 at:640:360 $STEAM_TILT at:640:360"
+    printf '%s' "at:640:360 $STEAM_PAN at:640:360 scroll:5" \
+        " at:640:360 $STEAM_TILT at:640:360 $STEAM_TILT_BACK at:640:360"
 }
 
 # From 222 m: F3 to the Rock City preview, which draws the steam on the look's HDR, and back.
@@ -241,7 +258,9 @@ steam_steps() {
         gpu-*)
             printf '%s' "$start scroll:4 sleep:2 shot:present sleep:$STEAM_VIEW_HOLD_S" \
                 " at:640:360 $STEAM_STEEP_TILT at:640:360 $STEAM_STEEP_PAN at:640:360" \
-                " sleep:2 shot:steep sleep:$STEAM_VIEW_HOLD_S"
+                " sleep:2 shot:steep sleep:$STEAM_VIEW_HOLD_S" \
+                " at:640:360 scroll:2 at:640:360 $STEAM_CLOSEST_PAN at:640:360" \
+                " sleep:2 shot:closest sleep:$STEAM_VIEW_HOLD_S"
             ;;
         *) fail "no run named $1" ;;
     esac
@@ -314,7 +333,7 @@ PLACEMENT_REGION = {"whole": (805, 30, 845, 130), "at222": (850, 30, 890, 130)}
 SKY_REGION = {"whole": (400, 20, 540, 110), "at222": (380, 10, 520, 90)}
 CONTROL_REGION = {"whole": (40, 240, 290, 350), "at222": (40, 380, 300, 640)}
 COLOUR_REGION = {"at222": (590, 190, 625, 230)}
-CARDS_REGION = {"at222": (557, 33, 790, 290)}
+CARDS_REGION = {"at222": (555, 28, 792, 294)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
            "sky-off": "at222", "back": "at222", "original": "at222", "dawn": "at222",
            "night": "at222", "original-again": "at222"}
@@ -332,15 +351,17 @@ PATHS_MEAN_MAX = 6.0
 PATHS_TELL_MIN = 30.0
 LIGHT_CHANGE_MEAN_MIN = 4.0
 BUDGET_MS = 0.6
+# A cost above this passes, and says so.
+BUDGET_CLOSE_MS = 0.46
 # The two Off runs bracket High. Medians further apart than this, or High this far below them,
 # mean something else used the machine: the numbers then say nothing about the steam.
 OFF_DIFFERENCE_MAX_MS = 0.3
 COST_MIN_MS = -0.3
 TRACE_TAIL_S = 12.0
-# Between the two holds pass the drags and sleeps of the steps, and also two pictures' worth of tool
-# starts, pointer settles and the quit, which have no known length.
-GAP_MARGIN_S = 3.0
-VIEWS = ("present", "steep")
+# Between two holds pass the drags and sleeps of the steps, and also tool starts, pointer settles and
+# the next picture, which have no known length: the windows allow this much for each.
+GAP_MARGIN_S = 2.0
+VIEWS = ("present", "steep", "closest")
 GPU_RUNS = ("gpu-off", "gpu-high", "gpu-off-again")
 # Every two pictures the walk compares across a run or an F3: (run, shot, run, shot, control max).
 CAMERA_PAIRS = (
@@ -512,12 +533,35 @@ def seconds(step):
     return float(step.rsplit(":", 1)[1]) if step.startswith(("sleep:", "drag:")) else 0.0
 
 
+def step_seconds(start, end):
+    """The known seconds of the gpu runs' steps from the step `start` to before the step `end`."""
+    return sum(map(seconds, gpu_steps.split()[start:end]))
+
+
+def picture_step(view):
+    return gpu_steps.split().index(f"shot:{view}")
+
+
 def window_ends_s():
     """How long before the trace's end each view's judged window ends, from the gpu runs' steps."""
-    steps = gpu_steps.split()
-    present, steep = (steps.index(f"shot:{view}") + 1 for view in VIEWS)
-    between = sum(map(seconds, steps[present + 1:steep]))
-    return {"present": seconds(steps[steep]) + between + GAP_MARGIN_S, "steep": 0.0}
+    ends = {VIEWS[-1]: 0.0}
+    for view, later in reversed(list(zip(VIEWS, VIEWS[1:]))):
+        hold, shot = picture_step(view) + 1, picture_step(later)
+        later_hold = step_seconds(shot + 1, shot + 2)
+        ends[view] = ends[later] + later_hold + step_seconds(hold + 1, shot) + GAP_MARGIN_S
+    return ends
+
+
+def left_holds(run):
+    """The views whose window in `run` ran past their hold, each with the reason: by the pictures'
+    file times, what followed them took longer than the steps and the margins."""
+    taken = [(out(run) / f"home-steam-{run}-{view}.png").stat().st_mtime for view in VIEWS]
+    late_by_gap = [then - at - step_seconds(picture_step(view), picture_step(later)) - GAP_MARGIN_S
+                   for view, later, at, then in zip(VIEWS, VIEWS[1:], taken, taken[1:])]
+    late = {view: round(sum(late_by_gap[index:]), 6) for index, view in enumerate(VIEWS[:-1])}
+    return {view: f"the pictures' file times show that {run} left this view's hold: what followed took"
+                  f" {over:.1f} s longer than its window allows"
+            for view, over in late.items() if over > 0}
 
 
 def median_and_p90(times):
@@ -539,7 +583,7 @@ def steady_gpu_ms(run):
     ends = window_ends_s()
     needed = max(ends.values()) + TRACE_TAIL_S
     if end - rows[0][0] < needed:
-        failures.append(f"{run}: the frame trace is too short for both views: {end - rows[0][0]:.1f} s,"
+        failures.append(f"{run}: the frame trace is too short for its views: {end - rows[0][0]:.1f} s,"
                         f" needs {needed:.1f} s")
         return None
     return {view: median_and_p90([float(gpu) for at, gpu in rows
@@ -547,12 +591,12 @@ def steady_gpu_ms(run):
             for view, before in ends.items()}
 
 
-def budget_verdict(off, high, off_again):
-    """PASS, FAIL or HOLD with its reason, from the three median gpu_ms."""
+def budget_verdict(off, high, off_again, left):
+    """PASS, FAIL or HOLD with its reason, from the three median gpu_ms and the holds `left`."""
     # Rounded so that a value on a limit is not moved past it by float arithmetic.
     difference = round(abs(off_again - off), 6)
     cost = round(high - (off + off_again) / 2, 6)
-    disturbed = []
+    disturbed = list(left)
     if difference > OFF_DIFFERENCE_MAX_MS:
         disturbed.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
     if cost < COST_MIN_MS:
@@ -561,15 +605,16 @@ def budget_verdict(off, high, off_again):
         return f"HOLD: inconclusive, {'; '.join(disturbed)}; the machine was disturbed, repeat this walk alone"
     if cost > BUDGET_MS:
         return f"FAIL: the steam costs {cost:.2f} ms, over the {BUDGET_MS} ms budget"
-    return f"PASS: the steam costs {cost:.2f} ms of the {BUDGET_MS} ms budget"
+    passed = f"PASS, but over {BUDGET_CLOSE_MS} ms" if cost > BUDGET_CLOSE_MS else "PASS"
+    return f"{passed}: the steam costs {cost:.2f} ms of the {BUDGET_MS} ms budget"
 
 
-def check_view_budget(view, off_run, high_run, again_run):
+def check_view_budget(view, left, off_run, high_run, again_run):
     (off, off_p90), (high, high_p90), (again, again_p90) = off_run, high_run, again_run
     print(f"home-steam: gpu medians, {view} view: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms"
           f" (p90 {high_p90:.2f}), Off again {again:.2f} ms (p90 {again_p90:.2f}),"
           f" Off difference {abs(again - off):.2f} ms")
-    verdict = budget_verdict(off, high, again)
+    verdict = budget_verdict(off, high, again, left)
     line = f"Steam budget, {view} view: {verdict}"
     print(f"home-steam: {line}")
     if not verdict.startswith("PASS"):
@@ -580,8 +625,10 @@ def check_gpu_budget():
     measured = [steady_gpu_ms(run) for run in GPU_RUNS]
     if None in measured:
         return
+    left = [left_holds(run) for run in GPU_RUNS]
     for view in VIEWS:
-        check_view_budget(view, *(views[view] for views in measured))
+        reasons = [holds[view] for holds in left if view in holds]
+        check_view_budget(view, reasons, *(views[view] for views in measured))
 
 
 try:
@@ -622,7 +669,7 @@ main() {
     steam_judge "$tree" "${runs[@]}"
     printf '%s\n' 'home-steam: the steam shows with and without HDR, leaves the sky alone, changes in its box and holds under Reduce Motion. Only the clip shows that the outline moves.' \
         'home-steam: before and after: whole-a of off and of high. The drift: walk-home-steam-clip/home-steam-clip.mp4.' \
-        'home-steam: open the whole, tops, at222, close, sky-off, back and rock pictures to judge the look; a walk alone on the GPU adds the present and steep pictures of its timed views.'
+        'home-steam: open the whole, tops, at222, close, sky-off, back and rock pictures to judge the look; a walk alone on the GPU adds the present, steep and closest pictures of its timed views.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

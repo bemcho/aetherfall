@@ -26,8 +26,10 @@ STEAM = {"high": "high", "off": "off", "still": "high", "rock": "high", "clouds"
          "gpu-off": "off", "gpu-high": "high", "gpu-off-again": "off"}
 # What only a steam that costs too much may say.
 OVER_BUDGET_WORDS = ("FAIL", "OVER", "over the", "the steam costs")
-# The two views every gpu run holds, in order.
-VIEWS = ("present", "steep")
+# The views every gpu run holds, in order.
+VIEWS = ("present", "steep", "closest")
+# A slower press frame or release frame than this is a stalled machine.
+LOST_AT_EACH_END_S = 0.1
 PAIR_SHOTS = ["whole-a", "whole-b", "tops", "at222-a", "at222-b", "close-a", "close-b"]
 # The walker's own step parser: it reads the shot names and the log waits before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
@@ -52,7 +54,9 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 # placement box east of it. Unless Reduce Motion holds them, both are drawn differently in every
 # second picture. A frame trace follows the steps in wall time, a screenshot taking FAKE_SHOT_S:
 # the sleep after a view's picture holds that view's steady frames, every fifth 0.5 ms slower, and
-# every other frame is a slow one. FAKE_* variables break one part.
+# every other frame is a slow one. Each picture's file time is when the trace says it was taken;
+# FAKE_STALL_BEFORE and FAKE_STALL_S stall the machine before one of them. FAKE_* variables break
+# one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -144,12 +148,16 @@ FAKE_WALKER = textwrap.dedent(
         spans, pictured = [(10.0, None)], None
         for step in steps:
             name, _, value = step.partition(":")
+            if step == "shot:" + os.environ.get("FAKE_STALL_BEFORE", ""):
+                spans.append((float(os.environ["FAKE_STALL_S"]), None))
             if name == "sleep":
                 spans.append((float(value), pictured))
             elif name in ("drag", "key"):
                 spans.append((float(value.split(":")[-1]), None))
             elif name == "shot":
                 spans.append((float(os.environ.get("FAKE_SHOT_S", "0.5")), None))
+                taken = 1.0e9 + sum(seconds for seconds, _ in spans)
+                os.utime(out / f"{tag}-{value}.png", (taken, taken))
                 pictured = value
                 continue
             pictured = None
@@ -298,8 +306,18 @@ def pitch_limit(name):
     return float(re.search(rf"orbit\.{name} = ([0-9.]+)_f32\.to_radians\(\);", layout)[1])
 
 
-def poses(run):
-    """The camera at each picture of a run, from its wheel and drag steps."""
+def motions_that_arrive(dy, seconds, lost_s):
+    """The pixels of a drag (xinput.py: 60 motions a second) that are not within `lost_s` of its
+    press or its release."""
+    count = max(1, int(seconds * 60))
+    lost = math.ceil(lost_s * 60)
+    return sum(round(dy * (index + 1) / count) - round(dy * index / count)
+               for index in range(lost, count - lost))
+
+
+def poses(run, lost_s=0.0):
+    """The camera at each picture of a run, from its wheel and drag steps. The game drops the
+    motions of the frames that press and release the right button: `lost_s` at each end."""
     pose = dict(OPENING)
     taken = {}
     for step in steps_of(run):
@@ -313,7 +331,8 @@ def poses(run):
         elif step.startswith("drag:3:"):
             dx, dy = (int(part) for part in step.split(":")[2:4])
             assert dx == 0, "the walk does not turn"
-            tilted = pose["pitch"] + math.degrees(TURN_RAD_PER_PIXEL * dy)
+            arrived = motions_that_arrive(dy, float(step.split(":")[4]), lost_s)
+            tilted = pose["pitch"] + math.degrees(TURN_RAD_PER_PIXEL * arrived)
             pose["pitch"] = min(max(tilted, pitch_limit("min_pitch")), pitch_limit("max_pitch"))
         elif kind == "shot":
             taken[value] = dict(pose, up=ground_m(pose))
@@ -514,13 +533,22 @@ class Plan(unittest.TestCase):
                 pause, hide = steps.index("key:space:0.1"), steps.index("key:F1:0.2")
                 self.assertTrue(begin < day < pause < hide < steps.index("at:640:360"))
 
+    def test_the_tilt_is_the_same_whatever_a_slow_press_or_release_frame_swallows(self):
+        """Walk c6fc9318: the slower clouds run lost one motion more and stood 4 px off."""
+        for run in RUNS:
+            exact = poses(run)
+            slow = poses(run, lost_s=LOST_AT_EACH_END_S)
+            for shot, pose in exact.items():
+                with self.subTest(run=run, shot=shot):
+                    self.assertAlmostEqual(slow[shot]["pitch"], pose["pitch"], places=6)
+
     def test_the_pictures_are_taken_at_their_distances_tilted_to_20_degrees_over_the_vats(self):
         taken = {**poses("still"), **poses("high")}
         for shot, distance in (("whole-a", 338.2), ("whole-b", 338.2), ("tops", 417.6), ("at222-a", 221.9),
                                ("close-a", 145.6), ("sky-off", 221.9), ("back", 221.9)):
             with self.subTest(shot=shot):
                 self.assertAlmostEqual(taken[shot]["distance"], distance, places=1)
-                self.assertAlmostEqual(taken[shot]["pitch"], 20.0, delta=0.5)
+                self.assertAlmostEqual(taken[shot]["pitch"], 20.7, delta=0.2)
                 self.assertAlmostEqual(taken[shot]["east"], 313.0, delta=1.0)
                 self.assertAlmostEqual(taken[shot]["south"], 30.0, delta=1.0)
 
@@ -551,20 +579,22 @@ class Plan(unittest.TestCase):
         self.assertAlmostEqual(poses("rock")["original"]["distance"], 221.9, places=1)
         self.assertAlmostEqual(poses("clouds")["at222-a"]["distance"], 221.9, places=1)
 
-    def test_every_gpu_run_looks_at_the_vats_as_before_and_then_steeply_down_on_the_plumes(self):
+    def test_every_gpu_run_looks_at_the_vats_as_before_then_steeply_down_and_then_closest(self):
         for run in GPU_RUNS:
             taken = poses(run)
-            for view, pitch, east, south in (("present", 20.0, 313.0, 30.0), ("steep", 86.0, 320.0, 60.0)):
+            for view, distance, pitch, east, south in (("present", 145.6, 20.7, 313.0, 30.0),
+                                                       ("steep", 145.6, 86.0, 320.0, 60.0),
+                                                       ("closest", 95.5, 86.0, 326.0, 62.0)):
                 with self.subTest(run=run, view=view):
-                    self.assertAlmostEqual(taken[view]["distance"], 145.6, places=1)
+                    self.assertAlmostEqual(taken[view]["distance"], distance, places=1)
                     self.assertAlmostEqual(taken[view]["pitch"], pitch, delta=0.5)
                     self.assertAlmostEqual(taken[view]["east"], east, delta=1.0)
                     self.assertAlmostEqual(taken[view]["south"], south, delta=1.0)
 
     def test_the_steep_tilt_drags_well_past_the_limit_so_that_a_lost_motion_cannot_matter(self):
-        tilts = [step for step in steps_of("gpu-high") if step.startswith("drag:3:")]
-        turned = sum(math.degrees(TURN_RAD_PER_PIXEL * int(step.split(":")[3])) for step in tilts)
-        self.assertGreater(OPENING["pitch"] + turned, pitch_limit("max_pitch") + 5.0)
+        down = int(sourced('printf %s "$STEAM_STEEP_TILT"').split(":")[3])
+        dragged_to = poses("gpu-high")["present"]["pitch"] + math.degrees(TURN_RAD_PER_PIXEL * down)
+        self.assertGreater(dragged_to, pitch_limit("max_pitch") + 5.0)
 
     def test_each_gpu_view_is_pictured_before_a_hold_long_enough_to_judge(self):
         tail, margin = (float(re.search(rf"^{name} = ([0-9.]+)$", WALK.read_text(), re.MULTILINE)[1])
@@ -574,8 +604,9 @@ class Plan(unittest.TestCase):
             with self.subTest(view=view):
                 kind, _, seconds = steps[steps.index(f"shot:{view}") + 1].partition(":")
                 self.assertEqual(kind, "sleep")
-                self.assertGreaterEqual(float(seconds), max(14.0, tail + margin))
-        self.assertEqual(steps[-2], "shot:steep")
+                # The first view's window stands a margin early for each later view.
+                self.assertGreaterEqual(float(seconds), max(14.0, tail + margin * (len(VIEWS) - 1)))
+        self.assertEqual(steps[-2], f"shot:{VIEWS[-1]}")
 
     @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city layout")
     def test_the_installed_streets_are_where_the_boxes_were_worked_out(self):
@@ -757,11 +788,11 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertEqual("-V" in entry["options"], run == "clip")
 
-    def assert_passes_the_budget(self, cost, **fake):
+    def assert_passes_the_budget(self, cost, verdict="PASS", **fake):
         result, _ = self.walk(**fake)
         self.assertEqual(result.returncode, 0, result.stderr)
         for view in VIEWS:
-            self.assertIn(f"Steam budget, {view} view: PASS: the steam costs {cost} ms of the 0.6 ms budget",
+            self.assertIn(f"Steam budget, {view} view: {verdict}: the steam costs {cost} ms of the 0.6 ms budget",
                           result.stdout)
 
     def assert_inconclusive(self, reason, **fake):
@@ -774,13 +805,13 @@ class Launches(unittest.TestCase):
             self.assertNotIn(words, result.stdout + result.stderr)
 
     def assert_judges_each_view_on_its_own(self, view, verdict, **fake):
-        """`view` alone gets `verdict` and fails the walk; the other view still passes."""
-        other = VIEWS[1 - VIEWS.index(view)]
+        """`view` alone gets `verdict` and fails the walk; the other views still pass."""
         result, _ = self.walk(**fake)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"Steam budget, {view} view: {verdict}", result.stderr)
-        self.assertIn(f"Steam budget, {other} view: PASS: the steam costs 0.40 ms", result.stdout)
-        self.assertNotIn(f"{other} view", result.stderr)
+        for other in set(VIEWS) - {view}:
+            self.assertIn(f"Steam budget, {other} view: PASS: the steam costs 0.40 ms", result.stdout)
+            self.assertNotIn(f"{other} view", result.stderr)
 
     def test_the_budget_is_judged_on_each_views_steady_frames_and_prints_what_it_measured(self):
         for view in VIEWS:
@@ -792,7 +823,13 @@ class Launches(unittest.TestCase):
 
     def test_the_cost_is_taken_over_the_mean_of_the_two_off_runs(self):
         """Against the first Off alone High would cost 0.65 ms and fail."""
-        self.assert_passes_the_budget("0.55", FAKE_OFF_AGAIN_GPU_MS="2.2", FAKE_HIGH_GPU_MS="2.65")
+        self.assert_passes_the_budget("0.55", "PASS, but over 0.46 ms",
+                                      FAKE_OFF_AGAIN_GPU_MS="2.2", FAKE_HIGH_GPU_MS="2.65")
+
+    def test_a_pass_above_046_ms_says_so_in_every_view(self):
+        """A closer camera than the walk's can cost more, so so much leaves little room."""
+        self.assert_passes_the_budget("0.46", FAKE_HIGH_GPU_MS="2.46")
+        self.assert_passes_the_budget("0.47", "PASS, but over 0.46 ms", FAKE_HIGH_GPU_MS="2.47")
 
     def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
         result, _ = self.walk(FAKE_HIGH_GPU_MS="3.0")
@@ -804,6 +841,10 @@ class Launches(unittest.TestCase):
     def test_a_steep_view_alone_over_budget_fails_the_walk(self):
         self.assert_judges_each_view_on_its_own(
             "steep", "FAIL: the steam costs 1.00 ms, over the 0.6 ms budget", FAKE_HIGH_STEEP_GPU_MS="3.0")
+
+    def test_a_closest_view_alone_over_budget_fails_the_walk(self):
+        self.assert_judges_each_view_on_its_own(
+            "closest", "FAIL: the steam costs 1.00 ms, over the 0.6 ms budget", FAKE_HIGH_CLOSEST_GPU_MS="3.0")
 
     def test_a_present_view_alone_over_budget_fails_the_walk(self):
         self.assert_judges_each_view_on_its_own(
@@ -821,7 +862,7 @@ class Launches(unittest.TestCase):
 
     def test_the_windows_stay_in_their_holds_when_the_screenshots_are_slow_or_instant(self):
         """A window that strays into a drag or a picture reads the slow frames in its p90."""
-        for seconds in ("0", "2"):
+        for seconds in ("0", "1.5"):
             with self.subTest(shot_s=seconds):
                 result, _ = self.walk(FAKE_SHOT_S=seconds)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -829,15 +870,39 @@ class Launches(unittest.TestCase):
                     self.assertIn(f"gpu medians, {view} view: Off 2.00 ms (p90 2.50), High 2.40 ms (p90 2.90),",
                                   result.stdout)
 
-    def test_a_trace_too_short_for_both_views_fails_the_walk_with_no_budget_verdict(self):
+    def assert_left_holds(self, held, kept, **fake):
+        """The views in `held` are HOLD by the pictures' file times; those in `kept` pass."""
+        result, _ = self.walk(**fake)
+        self.assertNotEqual(result.returncode, 0)
+        for view in held:
+            self.assertIn(f"Steam budget, {view} view: HOLD: inconclusive, the pictures' file times show",
+                          result.stderr)
+        for view in kept:
+            self.assertIn(f"Steam budget, {view} view: PASS", result.stdout)
+        self.assertNotIn("FAIL", result.stdout + result.stderr)
+
+    def test_screenshots_so_slow_that_a_window_left_its_hold_are_a_hold(self):
+        """Review 5: at 14 s a screenshot the walk passed a view 0.4 ms over budget at 0.00 ms."""
+        for seconds in ("4", "14"):
+            with self.subTest(shot_s=seconds):
+                self.assert_left_holds(("present", "steep"), ("closest",),
+                                       FAKE_SHOT_S=seconds, FAKE_HIGH_PRESENT_GPU_MS="2.8")
+
+    def test_a_stall_moves_only_the_windows_counted_back_across_it(self):
+        self.assert_left_holds(("present",), ("steep", "closest"),
+                               FAKE_STALL_BEFORE="steep", FAKE_STALL_S="5")
+        self.assert_left_holds(("present", "steep"), ("closest",),
+                               FAKE_STALL_BEFORE="closest", FAKE_STALL_S="5")
+
+    def test_a_trace_too_short_for_every_view_fails_the_walk_with_no_budget_verdict(self):
         result, _ = self.walk(FAKE_TRACE_KEEPS_S="30")
         self.assertNotEqual(result.returncode, 0)
         for run in GPU_RUNS:
-            self.assertIn(f"{run}: the frame trace is too short for both views", result.stderr)
+            self.assertIn(f"{run}: the frame trace is too short for its views", result.stderr)
         self.assertNotIn("Steam budget", result.stdout + result.stderr)
 
     def test_the_limits_themselves_are_still_judged(self):
-        self.assert_passes_the_budget("0.60", FAKE_HIGH_GPU_MS="2.6")
+        self.assert_passes_the_budget("0.60", "PASS, but over 0.46 ms", FAKE_HIGH_GPU_MS="2.6")
         self.assert_passes_the_budget("-0.30", FAKE_HIGH_GPU_MS="1.7")
         self.assert_passes_the_budget("0.00", FAKE_OFF_GPU_MS="2.05", FAKE_OFF_AGAIN_GPU_MS="2.35",
                                       FAKE_HIGH_GPU_MS="2.2")
