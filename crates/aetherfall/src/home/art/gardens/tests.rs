@@ -1288,7 +1288,7 @@ fn high_gardens_sway_in_the_frames_that_show_them() {
     assert!(sways(&app), "High and shown");
 
     tap(&mut app, KeyCode::F2);
-    assert!(sways(&app), "F2 hides only the district blocks");
+    assert!(sways(&app), "F2 touches only the district blocks");
 
     show_the_city_as(&mut app, Visibility::Hidden);
     assert!(!sways(&app), "hidden with the city");
