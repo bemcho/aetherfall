@@ -33,7 +33,23 @@ commands.
 
 The models of the city and its gardens are not in this repository. They come as
 one archive, `aetherfall-city-r8.zip` (about 1 GB, 1.8 GB unpacked), which the
-author shares separately. Unpack it into the game's data folder:
+author shares separately. Leave it in your Downloads folder and run the install
+script from the repository root. On macOS and Linux:
+
+```sh
+sh tools/install_city.sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install_city.ps1
+```
+
+If the archive is somewhere else, add its path to the command. The script picks
+the right folder for your system, checks every file, and refuses a city that
+belongs to another version of the game. Running it again only checks the
+installed city.
 
 | System | Data folder |
 |---|---|
@@ -41,28 +57,9 @@ author shares separately. Unpack it into the game's data folder:
 | Linux | `$XDG_DATA_HOME/aetherfall`, or `~/.local/share/aetherfall` when unset |
 | Windows | `%APPDATA%\aetherfall` |
 
-The archive holds a single folder. Keep its name, so that you end up with:
-
-```text
-aetherfall/
-  release-2c4e6706-r8/
-    city/
-    gardens/
-```
-
-On macOS, with the archive in Downloads:
-
-```sh
-mkdir -p "$HOME/Library/Application Support/aetherfall"
-unzip ~/Downloads/aetherfall-city-r8.zip -d "$HOME/Library/Application Support/aetherfall"
-```
-
-On Linux:
-
-```sh
-mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/aetherfall"
-unzip ~/Downloads/aetherfall-city-r8.zip -d "${XDG_DATA_HOME:-$HOME/.local/share}/aetherfall"
-```
+To install by hand, unpack the archive into that folder and keep the name of its
+single folder, so that you end up with
+`aetherfall/release-2c4e6706-r8/city` and `aetherfall/release-2c4e6706-r8/gardens`.
 
 The game checks the files at the start. "Rock City unavailable" means that they
 are missing, incomplete or from another version of the game. Their licence is in
@@ -95,8 +92,7 @@ The current version has not been tried on a Mac yet. Set it up once, in Terminal
 4. Put the city in place, with `aetherfall-city-r8.zip` in Downloads:
 
    ```sh
-   mkdir -p "$HOME/Library/Application Support/aetherfall"
-   unzip ~/Downloads/aetherfall-city-r8.zip -d "$HOME/Library/Application Support/aetherfall"
+   sh tools/install_city.sh
    ```
 
 5. Start the game from the `aetherfall` folder:
@@ -110,11 +106,11 @@ later ones. Your saves and settings are kept beside the city files, in
 `~/Library/Application Support/aetherfall`.
 
 To update later, run `git pull` in the `aetherfall` folder and start the game
-again. A new version of the city comes as a new archive.
+again. A new version of the city comes as a new archive; install it the same way.
 
 | Problem | What to do |
 |---|---|
-| "Rock City unavailable" | Check that `release-2c4e6706-r8` is directly inside the data folder, with `city` and `gardens` in it. |
+| "Rock City unavailable" | Run `sh tools/install_city.sh` again. It says what is missing or wrong. |
 | The game runs slowly | Choose a lower preset under Settings, Graphics. The full city is made for a graphics card with 16 GB. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
 
