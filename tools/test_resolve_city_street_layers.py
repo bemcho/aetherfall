@@ -1,5 +1,5 @@
 """Small synthetic fixtures for the offline continuity proof."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from itertools import permutations
 from pathlib import Path
@@ -277,6 +277,23 @@ class CommandLine(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     l.main(argv)
 
+    def test_every_garden_list_reaches_the_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["/crowns", "/comparison", "--bank", "/b", "--stairs", "/s",
+                    "--approaches", "/a", "--network", "/n"]
+            for n in range(2):
+                path = Path(tmp)/f"{n}.json"
+                cell = [n, 0]
+                path.write_text(l.dump(dict(beds=dict(z=[cell]),
+                                            exclude_keys=[l.bank.index(tuple(cell))])).decode())
+                argv += ["--garden-cells", str(path)]
+            with patch.object(l.bank, "release_root"), patch.object(l, "comparison"), \
+                    patch.object(l, "inputs", side_effect=KeyboardInterrupt) as inputs:
+                with self.assertRaises(KeyboardInterrupt):
+                    l.main(argv)
+        self.assertEqual(inputs.call_args.args[4].keys,
+                         {l.bank.index((0, 0)), l.bank.index((1, 0))})
+
     def test_a_bad_difference_list_is_refused_before_any_input_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             argv = ["/crowns", "/comparison", "--bank", tmp, "--stairs", "/s", "--approaches", "/a",
@@ -400,6 +417,46 @@ class Layers(unittest.TestCase):
                 _, _, options, _ = l.survey(None, files, {}, {"bindings": {}},
                                             {"refused_ids": {"detail ambiguous layers": [k]}})
                 self.assertEqual(sorted(options[k]), layers)
+
+    def passage_along(self, k):
+        x, z = l.position(k)
+        slab = np.array([[[-.1, 0, -.2], [-.1, 0, .2], [1.2, 0, 0]]]) + [x, 0, z]
+
+        def source(root, files, tier, floors):
+            name = "concourse-and-lower-passage/Lift | Paving"
+            if not floors or name in l.s.walking_stone(files).surfaces:
+                yield name, 0, 0, slab
+
+        return source
+
+    def release(self, *covered):
+        return {"faces": FACES, "city": dict(lift_passage_covered=list(covered))}
+
+    def test_the_links_walk_on_the_release_citys_stone(self):
+        k = l.bank.index((0, 0))
+        options = {k: [(0., 0.)], k+1: [(0., 0.)]}
+        for files, count in ((self.release(), 1), (self.release(k+1), 0)):
+            with self.subTest(files["city"]), redirect_stdout(StringIO()), patch.object(
+                    l.s, "geometry", self.passage_along(k)):
+                edges, *_ = l.links(None, files, options, set(), {"forbidden": []}, {})
+                self.assertEqual(len(edges), count)
+
+    def test_the_replay_walks_on_the_release_citys_stone(self):
+        k = l.bank.index((0, 0))
+        row = {t: dict(y=0., surface="concourse-and-lower-passage/Lift | Paving", primitive=0,
+                       triangle=0) for t in l.TIERS}
+        tree = dict(bindings={str(k): row, str(k+1): row}, neighbours=[[k, k+1]])
+        result = {"street-tree.json": l.dump(tree)}
+
+        def replay(files):
+            with redirect_stdout(StringIO()), patch.object(l.s, "geometry", self.passage_along(k)):
+                l.verify_geometry(None, files, dict(bindings={str(k): row}), result)
+
+        replay(self.release())
+        with self.assertRaisesRegex(ValueError, "published support absent"):
+            replay(self.release(k+1))  # The added cell itself is under the island.
+        with self.assertRaisesRegex(ValueError, "published support gap"):
+            replay(self.release(k))  # Only the other half of its link is.
 
     def test_swept_tangencies_allowance_and_stacked_slots(self):
         k = l.bank.index((0, 0))

@@ -11,6 +11,7 @@ walking stone (the lift passage's only where no island face lies above it), and 
 are recorded in release.json. FILE is a garden cell list (city_gardens): no cell in any
 given list is floor."""
 import argparse
+import ast
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from io import BytesIO
@@ -397,8 +398,30 @@ def city_faces(root, city, rows, before, modules, floored):
     return faces
 
 
+def tool_files(entry=Path(__file__)):
+    """entry and every module of its folder that it imports, directly or through another."""
+    found, pending = set(), [entry]
+    while pending:
+        path = pending.pop()
+        if path in found:
+            continue
+        found.add(path)
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            imported = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                        [node.module] if isinstance(node, ast.ImportFrom) else [])
+            pending += [local for name in imported
+                        if (local := path.with_name(f"{name}.py")).is_file()]
+    return sorted(found)
+
+
+def tool_digest(entry=Path(__file__)):
+    """One digest over the survey's tool files: a change in any of them outdates a survey."""
+    return sha("".join(f"{sha(path.read_bytes())}  {path.name}\n"
+                       for path in tool_files(entry)).encode())
+
+
 def city_record(city, register, placement, faces, covered):
-    return dict(tool=sha(Path(__file__).read_bytes()), lift_passage_covered=covered,
+    return dict(tool=tool_digest(), lift_passage_covered=covered,
                 sums=city.sums, placement=sha(placement), floor=city.listing["heights.bin"],
                 register_name=register, register=city.listing[register],
                 faces={t: dict(works=[f.works.start, f.works.stop],
@@ -642,24 +665,23 @@ def raise_to(heights, faces):
 def covered_passage(root, files):
     """The cells by the lift passage where an island face lies above its floor, in either tier.
     The floor is the passage paving's top at the cell's centre, or, where the paving reaches
-    the cell only between centres, the paving's highest point."""
+    the cell only between centres, the highest point of the paving faces that reach it."""
     paving, island = np.full(N, -np.inf), np.full(N, -np.inf)
-    by_passage = np.zeros(N, bool)  # The cells a link along the paving can start or end at.
-    highest = -np.inf
+    # The highest paving within a metre: the cells a link along it can start or end at.
+    reaching = np.full(N, -np.inf)
     for tier in TIERS:
         for surface, _, _, faces in geometry(root, files, tier, False):
             name = surface.removesuffix(".001")
             if name == PASSAGE_PAVING:
                 flat = faces[upward(faces)]
                 if len(flat):
-                    highest = max(highest, flat[:, :, 1].max())
-                    for ids, _ in raster(flat, margin=1):
-                        by_passage[ids] = True
+                    for ids, f in raster(flat, margin=1):
+                        np.maximum.at(reaching, ids, flat[f, :, 1].max(1))
                     raise_to(paving, flat)
             elif name.startswith("island/"):
                 raise_to(island, faces[projected(faces)])
-    floor = np.where(np.isfinite(paving), paving, highest)
-    return np.flatnonzero(by_passage & (island > floor+1e-5)).tolist()
+    floor = np.where(np.isfinite(paving), paving, reaching)
+    return np.flatnonzero(np.isfinite(reaching) & (island > floor+1e-5)).tolist()
 
 
 def material(hit):

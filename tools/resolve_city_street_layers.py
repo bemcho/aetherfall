@@ -149,7 +149,8 @@ def network_files(network, files, stages):
     recorded_city, wanted_city = release.get("city"), wanted.get("city")
     if recorded_city and wanted_city:
         require(recorded_city.get("tool") == wanted_city.get("tool"),
-                "network was made by another version of rebuild_city_streets.py")
+                "network was made by another version of rebuild_city_streets.py or of a tool "
+                "it imports")
     require(recorded_city == wanted_city, "network was made from another release city")
     require(release.get("gardens") == wanted.get("gardens"),
             "network was made with another garden list")
