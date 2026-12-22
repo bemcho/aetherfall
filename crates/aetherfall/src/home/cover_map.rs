@@ -52,7 +52,7 @@ const PASSED_THROUGH: [&str; 20] = [
     "water",
     "spray",
     "steam",
-    "vapour",
+    "condensation",
     "bloom",
     "flower",
     "wisteria",

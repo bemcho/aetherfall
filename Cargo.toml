@@ -25,18 +25,18 @@ af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
 af_news = { path = "crates/af_news" }
-gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_splash = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_stream = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
-gt_surface = { git = "https://github.com/bemcho/rust-game-template", rev = "31ce1fc016f07aca439afc4421dbe48efce7ea4a" }
+gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_splash = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_stream = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
+gt_surface = { git = "https://github.com/bemcho/rust-game-template", rev = "e6682fec3272a03855ce817a7dce4cd8fa37da5b" }
 
 [profile.release]
 lto = "thin"
@@ -51,9 +51,13 @@ codegen-units = 16
 # --- Dev build: dynamic linking and file watching are enabled by `cargo dev`. ---
 [profile.dev]
 opt-level = 1
+# Files and lines for backtraces, no variables: with full debug info two test links at once
+# ran the machine out of memory.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 # Optimize the app and simulation while keeping development builds parallel.
 [profile.dev.package.aetherfall]

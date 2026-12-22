@@ -67,7 +67,7 @@ sky_off='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30'
 
 # Keep edge pan inactive. Send 36 notches out to reach the 2,400 m hard stop.
 # Each notch is two lines at the Home wheel factor of 0.9, so 12 notches in
-# from there end at 191 m, short of the 40 m stop.
+# from there end at 191 m, far short of the 5 m stop.
 # Capture the timed pair before cycling the lighting and panning east.
 # At the wide clamp push north and east before zooming in, then pan west.
 # The wide shots keep their existing zoom-1500 names for the comparison sheet.
