@@ -8,12 +8,12 @@
 //! sunset at every hour. Live Home has a day of its own: a high pale sun under a blue sky at noon,
 //! the sunset's gold as the day ends and as it begins, and blue moonlight at night.
 //!
-//! Every value is a named constant here, but for those of bloom, SSAO and SMAA, which
+//! Every value is a named constant here, but for those of bloom, SSAO, SMAA and TAA, which
 //! `graphics.rs` holds. The battle camera is another entity and is not touched.
 //!
 //! What the camera carries, and why each piece:
 //! - [`CityLook`], which asks `graphics.rs` for the camera's part of the look: bloom, SSAO with
-//!   its prepasses, and SMAA instead of MSAA.
+//!   its prepasses, and SMAA or TAA instead of MSAA.
 //! - [`TONEMAPPER`], one constant to flip after the walk pictures (TonyMcMapface, AcesFitted or AgX).
 //! - A sky light: a generated environment map of the sky ([`sky_cubemap`]), so shaded sides pick up
 //!   the sky's colour.
