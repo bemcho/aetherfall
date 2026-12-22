@@ -585,7 +585,7 @@ const STEAM_WHITE: f32 = 1.2;
 const STEAM_WHITE_TO: f32 = 0.35;
 // Below this transmittance nothing behind shows: the march stops.
 const STEAM_OPAQUE: f32 = 0.02;
-// The bank's jitter: each step starts where its pixel's jitter says.
+// The steam takes its pixel's jitter whole: each step starts where `pixel_jitter` says.
 const STEAM_JITTER_WIDTH: f32 = 1.0;
 const STEAM_AMBIENT: vec3<f32> = vec3<f32>(0.24, 0.255, 0.29);
 const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
@@ -880,10 +880,21 @@ fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
 
 // ---- The march ------------------------------------------------------------------------------
 
-// The study's fixed per-pixel jitter: no temporal noise, so Reduce Motion stills stay still.
+// Where each texel starts its steps, as a share of a step. Both patterns are fixed: no temporal
+// noise, so Reduce Motion stills stay still.
+//
+// The steam's: the study's per-pixel jitter, in a narrow band about the middle of a step.
 fn pixel_jitter(pixel: vec2<u32>) -> f32 {
     let wave = fract(52.982 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711056, 0.00583715))));
     return 0.5 + 0.32 * (wave - 0.5);
+}
+
+// The clouds': the middle of each quarter of a step, one to each texel of a 2x2 tile, so a tile
+// covers the whole step and the composite's filter of exactly one tile averages the pattern out
+// (home_weather_upsample.wesl). `shader_mirror::tile_jitter` mirrors it.
+fn tile_jitter(pixel: vec2<u32>) -> f32 {
+    let cell = pixel % 2u;
+    return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
 }
 
 // The layers back to front. A layer the guard dropped (weight 0), or one the ray never enters,
@@ -891,9 +902,10 @@ fn pixel_jitter(pixel: vec2<u32>) -> f32 {
 // workshop steam stands in the city, nearer than the layers beyond and below it, so it goes over
 // them all, and the guard, which is theirs, does not fade it. From far and low, mist that lies in
 // front of the vats composites behind the steam.
-fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
+fn weather_along(ray: Ray, end: f32, texel: vec2<u32>) -> vec4<f32> {
     let time = weather.origin_time.w;
     let weights = weather.layer_weights;
+    let jitter = tile_jitter(texel);
     var behind = CLEAR;
     if weights.w > 0.0 && end >= NO_SURFACE {
         behind = weighed(upper_shell(ray, time, jitter), weights.w);
@@ -917,7 +929,7 @@ fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
         }
     }
     if weather.steam.counts.x > 0u {
-        behind = over(steam_along(ray, end, time, jitter), behind);
+        behind = over(steam_along(ray, end, time, pixel_jitter(texel)), behind);
     }
     return behind;
 }
@@ -933,5 +945,5 @@ fn march(@builtin(position) position: vec4<f32>) -> Marched {
     let depth = textureLoad(depth_texture, vec2<i32>(full), 0);
     let ray = camera_ray(ndc);
     let end = surface_distance(ray, ndc, depth);
-    return Marched(weather_along(ray, end, pixel_jitter(low)), view_depth(ndc, depth));
+    return Marched(weather_along(ray, end, low), view_depth(ndc, depth));
 }

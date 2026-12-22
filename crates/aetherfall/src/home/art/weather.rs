@@ -21,8 +21,10 @@
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
 //!   camera has none; the Rock City look brings its own) and writes a quarter- or half-resolution
-//!   pair: radiance and transmittance, and the view depth it marched to. The upsample blends the
-//!   four nearest texels by depth into the view's target: scene * transmittance + radiance.
+//!   pair: radiance and transmittance, and the view depth it marched to. The upsample blends
+//!   texels by depth into the view's target: scene * transmittance + radiance. The clouds start
+//!   their steps in a 2x2 tile of four and are blended over exactly one tile, three texels a
+//!   side, so their edges are smooth; the steam alone keeps its own jitter and four texels.
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show. [`WeatherHdr`] marks an `Hdr` the weather added; only that one
 //!   comes off again, and not while bloom (the Rock City look) still needs it. The tonemapper is
@@ -2053,18 +2055,52 @@ mod shader_mirror {
         }
     }
 
-    /// One marched texel as the upsample reads it: its view depth and its bilinear share.
+    /// `tile_jitter`: the start of texel `pixel` of a cloud layer, as a share of a step.
+    pub(super) fn tile_jitter(pixel: UVec2) -> f32 {
+        let cell = pixel % 2;
+        0.25 * (((2 * cell.x + 3 * cell.y) % 4) as f32 + 0.5)
+    }
+
+    /// `four_texels` with `window_share`: each texel of the window and its weight before depth,
+    /// for a pixel whose place among the texels is `texel`.
+    pub(super) fn four_texels(texel: Vec2) -> Vec<(IVec2, f32)> {
+        let along = texel - texel.floor();
+        window(texel.floor().as_ivec2(), &[Vec2::ONE - along, along])
+    }
+
+    /// `one_tile` with `window_share`.
+    pub(super) fn one_tile(texel: Vec2) -> Vec<(IVec2, f32)> {
+        let centred = texel + 0.5;
+        let past = centred - centred.floor();
+        let first = centred.floor().as_ivec2() - IVec2::ONE;
+        let sides = [0.5 * (Vec2::ONE - past), Vec2::splat(0.5), 0.5 * past];
+        window(first, &sides)
+    }
+
+    /// The square window from `first` whose k-th column and row weigh `sides[k]`, row by row.
+    fn window(first: IVec2, sides: &[Vec2]) -> Vec<(IVec2, f32)> {
+        (0_i32..)
+            .zip(sides)
+            .flat_map(|(y, row)| {
+                (0_i32..)
+                    .zip(sides)
+                    .map(move |(x, column)| (first + IVec2::new(x, y), column.x * row.y))
+            })
+            .collect()
+    }
+
+    /// One marched texel as the upsample reads it: its view depth and its share by place.
     #[derive(Clone, Copy, Debug)]
     pub(super) struct Tap {
         pub(super) depth: f32,
         pub(super) share: f32,
     }
 
-    /// What a full-resolution pixel takes from its four taps.
+    /// What a full-resolution pixel takes from the taps of its window.
     #[derive(Debug, PartialEq)]
     pub(super) enum UpsamplePick {
         /// The taps blended with these weights, which sum to 1.
-        Blend([f32; 4]),
+        Blend(Vec<f32>),
         /// The tap nearest the pixel's depth.
         Nearest(usize),
         /// No weather: radiance 0, transmittance 1.
@@ -2083,13 +2119,16 @@ mod shader_mirror {
         }
     }
 
-    /// `upsample` and its `pick`, for a pixel at view depth `depth` with `steam_share` of the
-    /// steam before it.
-    pub(super) fn upsample_pick(depth: f32, taps: [Tap; 4], steam_share: f32) -> UpsamplePick {
+    /// `gather` and `pick`, for a pixel at view depth `depth` with `steam_share` of the steam
+    /// before it.
+    pub(super) fn upsample_pick(depth: f32, taps: &[Tap], steam_share: f32) -> UpsamplePick {
         let scale = depth.max(1.0);
-        let gaps = taps.map(|tap| (tap.depth - depth) / scale);
-        let shares: [f32; 4] =
-            std::array::from_fn(|i| taps[i].share * (-DEPTH_SHARPNESS * gaps[i].abs()).exp());
+        let gaps: Vec<f32> = taps.iter().map(|tap| (tap.depth - depth) / scale).collect();
+        let shares: Vec<f32> = taps
+            .iter()
+            .zip(&gaps)
+            .map(|(tap, gap)| tap.share * (-DEPTH_SHARPNESS * gap.abs()).exp())
+            .collect();
         let nearest = (1..taps.len()).fold(0, |best, i| {
             if gaps[i].abs() < gaps[best].abs() {
                 i
@@ -2109,7 +2148,7 @@ mod shader_mirror {
         }
         let weight: f32 = shares.iter().sum();
         if weight >= LEAST_WEIGHT {
-            return UpsamplePick::Blend(shares.map(|share| share / weight));
+            return UpsamplePick::Blend(shares.iter().map(|share| share / weight).collect());
         }
         UpsamplePick::Nearest(nearest)
     }
@@ -2963,7 +3002,7 @@ mod tests {
     #[test]
     fn a_thin_rail_in_front_of_far_march_taps_gets_no_weather() {
         // A one-pixel rail 40 m away; every texel around it marched past it into the bank.
-        let pick = upsample_pick(40.0, taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]), 0.0);
+        let pick = upsample_pick(40.0, &taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]), 0.0);
         assert_eq!(pick, UpsamplePick::Clear);
     }
 
@@ -2973,34 +3012,34 @@ mod tests {
         // keep bilateral weight, but their weather lies behind the rail.
         for far in [1.11, 1.2, 1.3] {
             let tap_depths = [0.0, 5.0, 2.0, 0.0].map(|beyond| 100.0 * far + beyond);
-            let pick = upsample_pick(100.0, taps(tap_depths, [0.25; 4]), 0.0);
+            let pick = upsample_pick(100.0, &taps(tap_depths, [0.25; 4]), 0.0);
             assert_eq!(pick, UpsamplePick::Clear, "{far} times farther");
         }
         // Within the bound the surface still blends.
-        let pick = upsample_pick(100.0, taps([105.0; 4], [0.25; 4]), 0.0);
+        let pick = upsample_pick(100.0, &taps([105.0; 4], [0.25; 4]), 0.0);
         assert!(matches!(pick, UpsamplePick::Blend(_)), "{pick:?}");
     }
 
     #[test]
     fn a_thin_thing_behind_a_plume_gets_the_nearest_taps_steam() {
         let far = taps([320.0, 410.0, 300.0, 500.0], [0.25; 4]);
-        let behind = upsample_pick(222.0, far, share_beside(LayerWeights::NONE, 1.0));
+        let behind = upsample_pick(222.0, &far, share_beside(LayerWeights::NONE, 1.0));
         assert_eq!(behind, UpsamplePick::BehindSteam { tap: 2, share: 1.0 });
-        let inside = upsample_pick(222.0, far, share_beside(LayerWeights::NONE, 0.4));
+        let inside = upsample_pick(222.0, &far, share_beside(LayerWeights::NONE, 0.4));
         assert_eq!(inside, UpsamplePick::BehindSteam { tap: 2, share: 0.4 });
     }
 
     #[test]
     fn a_thin_thing_beside_drawn_clouds_gets_no_weather() {
         let far = taps([320.0, 410.0, 300.0, 500.0], [0.25; 4]);
-        let pick = upsample_pick(222.0, far, share_beside(LayerWeights::FULL, 1.0));
+        let pick = upsample_pick(222.0, &far, share_beside(LayerWeights::FULL, 1.0));
         assert_eq!(pick, UpsamplePick::Clear);
     }
 
     #[test]
     fn a_surface_at_the_taps_depth_keeps_the_bilinear_blend() {
         let shares = [0.1, 0.2, 0.3, 0.4];
-        let UpsamplePick::Blend(weights) = upsample_pick(250.0, taps([250.0; 4], shares), 0.0)
+        let UpsamplePick::Blend(weights) = upsample_pick(250.0, &taps([250.0; 4], shares), 0.0)
         else {
             panic!("an equal-depth surface blends");
         };
@@ -3009,17 +3048,101 @@ mod tests {
         }
     }
 
+    /// Places among the texels: across two tiles, on texel centres, between them and past them.
+    const PLACES: [f32; 9] = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.75, 7.5];
+
+    /// The share of `window`'s weight that falls on texels starting at each of the four jitters.
+    fn share_by_start(window: &[(IVec2, f32)]) -> [f32; 4] {
+        let mut shares = [0.0; 4];
+        for (texel, share) in window {
+            let start = tile_jitter(texel.as_uvec2());
+            let quarter = [0.125, 0.375, 0.625, 0.875]
+                .iter()
+                .position(|middle| *middle == start)
+                .expect("a middle of a quarter");
+            shares[quarter] += share;
+        }
+        shares
+    }
+
+    #[test]
+    fn a_tile_starts_once_in_every_quarter_of_the_step_wherever_it_lies() {
+        for corner in [UVec2::ZERO, UVec2::new(1, 0), UVec2::new(3, 5)] {
+            let mut starts: Vec<f32> = [UVec2::ZERO, UVec2::X, UVec2::Y, UVec2::ONE]
+                .iter()
+                .map(|offset| tile_jitter(corner + *offset))
+                .collect();
+            starts.sort_by(f32::total_cmp);
+            assert_eq!(starts, [0.125, 0.375, 0.625, 0.875], "from {corner}");
+        }
+    }
+
+    #[test]
+    fn every_pixel_takes_a_quarter_of_its_clouds_from_each_start() {
+        for x in PLACES {
+            for y in PLACES {
+                let window = one_tile(Vec2::new(x, y) + 4.0);
+                assert_eq!(window.len(), 9, "at {x} {y}");
+                for share in share_by_start(&window) {
+                    assert!((share - 0.25).abs() < 1.0e-6, "at {x} {y}: {share}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_four_texels_keep_their_bilinear_weights() {
+        let window = four_texels(Vec2::new(3.25, 6.5));
+        let expected = [
+            (IVec2::new(3, 6), 0.375),
+            (IVec2::new(4, 6), 0.125),
+            (IVec2::new(3, 7), 0.375),
+            (IVec2::new(4, 7), 0.125),
+        ];
+        assert_eq!(window, expected);
+    }
+
+    /// The taps of `window`, all marched to `depth`.
+    fn level_taps(window: &[(IVec2, f32)], depth: f32) -> Vec<Tap> {
+        window
+            .iter()
+            .map(|(_, share)| Tap {
+                depth,
+                share: *share,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pixel_in_front_of_all_of_its_tile_gets_no_cloud() {
+        let taps = level_taps(&one_tile(Vec2::new(3.25, 6.5)), 320.0);
+        let share = share_beside(LayerWeights::FULL, 1.0);
+        assert_eq!(upsample_pick(40.0, &taps, share), UpsamplePick::Clear);
+    }
+
+    #[test]
+    fn texels_at_the_pixels_depth_give_the_plain_filter_of_the_tile() {
+        let window = one_tile(Vec2::new(3.25, 6.5));
+        let UpsamplePick::Blend(weights) = upsample_pick(250.0, &level_taps(&window, 250.0), 0.0)
+        else {
+            panic!("an equal-depth surface blends");
+        };
+        for (weight, (texel, share)) in weights.iter().zip(&window) {
+            assert!((weight - share).abs() < 1.0e-6, "{texel}: {weight}");
+        }
+    }
+
     #[test]
     fn the_nearest_tap_stands_in_only_near_the_pixel_or_in_front_of_it() {
         // The tap at the pixel's depth has no bilinear share: it still stands in.
         let pick = upsample_pick(
             100.0,
-            taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
+            &taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
             0.0,
         );
         assert_eq!(pick, UpsamplePick::Nearest(1));
         // Sky through a railing: the texels marched to the rails, which lie in front of it.
-        let pick = upsample_pick(NO_SURFACE, taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]), 0.0);
+        let pick = upsample_pick(NO_SURFACE, &taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]), 0.0);
         assert_eq!(pick, UpsamplePick::Nearest(1));
     }
 

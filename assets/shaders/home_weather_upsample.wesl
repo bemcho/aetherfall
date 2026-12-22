@@ -1,10 +1,12 @@
-// The Home weather's full-resolution composite (home/art/weather.rs). Each pixel blends the
-// four nearest marched texels of home_weather.wesl, weighted bilinearly and by how close their
-// view depth is to its own, so clouds keep the edges of rails and silhouettes (`pick`).
+// The Home weather's full-resolution composite (home/art/weather.rs). Each pixel blends marched
+// texels of home_weather.wesl near it, weighted by their place and by how close their view depth
+// is to its own, so clouds keep the edges of rails and silhouettes (`pick`). With clouds it
+// blends exactly one tile of their jitter, a window three texels a side, so no tile pattern stays
+// on the screen (`one_tile`); the steam alone blends the four texels around the pixel.
 // The pipeline blends the result into the view's target: colour = radiance + scene *
 // transmittance. Where the clouds or the Rock City look bring an HDR target, that is linear light
 // before tonemapping; the steam alone goes into the sRGB target, in display colour.
-// weather.rs mirrors `pick` and keeps every `const NAME: f32` here equal to its own.
+// weather.rs mirrors the windows and `pick`, and keeps every `const NAME: f32` here equal to its own.
 
 // The uniform, the depth prepass and the depth helpers live with the march.
 import super::home_weather::{
@@ -28,22 +30,82 @@ const FRONT_GAP_BOUND: f32 = 0.1;
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 
-fn bilinear_share(offset: vec2<i32>, along: vec2<f32>) -> f32 {
-    let share = select(1.0 - along, along, offset == vec2<i32>(1));
+// The texels a pixel blends, `size` a side from `first`. Along each axis `low` weighs the first
+// of them, `high` the last and `between` any other.
+struct Window {
+    first: vec2<i32>,
+    size: i32,
+    low: vec2<f32>,
+    between: f32,
+    high: vec2<f32>,
+}
+
+// What a window gave: the depth-weighted sum and its weight, the texel nearest in depth, and the
+// smallest signed depth gap, which says how much farther than the pixel the nearest one marched.
+struct Gathered {
+    blended: vec4<f32>,
+    weight: f32,
+    nearest: vec4<f32>,
+    front_gap: f32,
+}
+
+// The four texels around the pixel, weighted bilinearly. `texel` is the pixel's place among the
+// texels. `shader_mirror::four_texels` mirrors it.
+fn four_texels(texel: vec2<f32>) -> Window {
+    let along = fract(texel);
+    return Window(vec2<i32>(floor(texel)), 2, 1.0 - along, 0.0, along);
+}
+
+// Three texels a side about the nearest one, the outer two sharing one texel's weight: every
+// pixel takes a quarter of its weight from each of the four starts of `tile_jitter`.
+// `shader_mirror::one_tile` mirrors it.
+fn one_tile(texel: vec2<f32>) -> Window {
+    let past = fract(texel + 0.5);
+    let first = vec2<i32>(floor(texel + 0.5)) - 1;
+    return Window(first, 3, 0.5 * (1.0 - past), 0.5, 0.5 * past);
+}
+
+fn window_share(window: Window, offset: vec2<i32>) -> f32 {
+    let inner = select(vec2<f32>(window.between), window.low, offset == vec2<i32>(0));
+    let share = select(inner, window.high, offset == vec2<i32>(window.size - 1));
     return share.x * share.y;
+}
+
+// The window's texels, weighted by their place and by how close their depth is to `depth`.
+fn gather(window: Window, depth: f32) -> Gathered {
+    let low_size = vec2<i32>(textureDimensions(marched));
+    var found = Gathered(vec4<f32>(0.0), 0.0, CLEAR, NO_SURFACE);
+    var nearest_gap = NO_SURFACE;
+    for (var y = 0; y < window.size; y++) {
+        for (var x = 0; x < window.size; x++) {
+            let offset = vec2<i32>(x, y);
+            let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
+            let value = textureLoad(marched, tap, 0);
+            let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+            let gap = abs(signed_gap);
+            let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);
+            found.blended += value * share;
+            found.weight += share;
+            found.front_gap = min(found.front_gap, signed_gap);
+            if gap < nearest_gap {
+                nearest_gap = gap;
+                found.nearest = value;
+            }
+        }
+    }
+    return found;
 }
 
 // In front of every texel only the steam before the pixel's own surface; otherwise the blend when
 // some texel shares the pixel's surface, or the texel nearest in depth.
-fn pick(blended: vec4<f32>, weight: f32, nearest: vec4<f32>, front_gap: f32, ndc: vec2<f32>,
-    surface: f32) -> vec4<f32> {
-    if front_gap > FRONT_GAP_BOUND {
-        return weighed(nearest, steam_share(ndc, surface));
+fn pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND {
+        return weighed(found.nearest, steam_share(ndc, surface));
     }
-    if weight >= LEAST_WEIGHT {
-        return blended / weight;
+    if found.weight >= LEAST_WEIGHT {
+        return found.blended / found.weight;
     }
-    return nearest;
+    return found.nearest;
 }
 
 @fragment
@@ -56,31 +118,9 @@ fn upsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
     // The march sampled full pixel `low * scale + scale / 2`, whose centre is half a pixel on.
     let scale = weather.low_res.z;
-    let low_size = vec2<i32>(textureDimensions(marched));
     let texel = (position.xy - vec2<f32>(0.5 * scale + 0.5)) / scale;
-    let base = vec2<i32>(floor(texel));
-    let along = fract(texel);
-
-    var blended = vec4<f32>(0.0);
-    var weight = 0.0;
-    var nearest = CLEAR;
-    var nearest_gap = NO_SURFACE;
-    // The smallest signed gap: how much farther than the pixel the nearest texel marched.
-    var front_gap = NO_SURFACE;
-    for (var i = 0; i < 4; i++) {
-        let offset = vec2<i32>(i & 1, i >> 1u);
-        let tap = clamp(base + offset, vec2<i32>(0), low_size - vec2<i32>(1));
-        let value = textureLoad(marched, tap, 0);
-        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
-        let gap = abs(signed_gap);
-        let share = bilinear_share(offset, along) * exp(-DEPTH_SHARPNESS * gap);
-        blended += value * share;
-        weight += share;
-        front_gap = min(front_gap, signed_gap);
-        if gap < nearest_gap {
-            nearest_gap = gap;
-            nearest = value;
-        }
+    if any(weather.layer_weights > vec4<f32>(0.0)) {
+        return pick(gather(one_tile(texel), depth), ndc, surface);
     }
-    return pick(blended, weight, nearest, front_gap, ndc, surface);
+    return pick(gather(four_texels(texel), depth), ndc, surface);
 }
