@@ -699,7 +699,7 @@ PNG_R7 = {"3e734966c4b358c8c625a31d54700f96e151a6799b96a94418766ab89a03a08a",
           "2c1474cec93dae9ed63d615f326ebef86c58ffa533f5da7d049076afb8e96fce",
           "aba07a643ff1752b7785f7e1dea59b6929b8aeb8c118c4bb1c217dbc3f3260fa",
           "eabdb4531f29d826b667525fd4706b92fa307736c1ed52669964b11ea582b427"}
-RETIRED_BY_R6 = (RETIRED_R2 | RETIRED_R4 | RETIRED_R4A | RETIRED_R4C | PNG_R5A | RETIRED_R5A
+REFUSED_BY_R6 = (RETIRED_R2 | RETIRED_R4 | RETIRED_R4A | RETIRED_R4C | PNG_R5A | RETIRED_R5A
                  | PNG_R6)
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
@@ -1103,8 +1103,8 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(original.name, "2c4e6706")
         self.assertEqual(original.pins[release.PLACEMENT], release.RC09[release.PLACEMENT])
         self.assertEqual(original.sums, None)
-        for version, refused in ((release.R6_KTX2, RETIRED_BY_R6),
-                                 (release.R7_KTX2, RETIRED_BY_R6 | RETIRED_R6 | PNG_R7)):
+        for version, refused in ((release.R6_KTX2, REFUSED_BY_R6),
+                                 (release.R7_KTX2, REFUSED_BY_R6 | RETIRED_R6 | PNG_R7)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):

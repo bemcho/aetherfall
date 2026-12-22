@@ -333,7 +333,7 @@ def canal(city):
     require(not found, f"static surfaces within {Z_FIGHT_M * 1000:.0f} mm of the flowing water: "
             + ", ".join(part for part, _, _ in found))
     print(f"canal: no static level surface within {Z_FIGHT_M * 1000:.0f} mm of the flowing water. "
-          "Offline only: the 40 m canal pictures of walk 59 show the rendered result.")
+          "Offline only: look at walk 59's 40 m canal pictures of this release for the rendered result.")
 
 
 def main():
