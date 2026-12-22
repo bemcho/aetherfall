@@ -8,12 +8,18 @@
 #   pick-1x, pick-2x (live Home, 1280x720): one click on one roof picks the same building at 1x and
 #     after 2x is applied. This runs in live Home because --rock-city logs no pick. Then 2x goes
 #     through F9 to the battle and back, and through a smaller window and back.
-#   move-1x, move-15x, move-2x (--rock-city, 2560x1440, vsync off): one slow orbit from the same
-#     start at each scale, as video and as stills at the same steps, with frames.csv. The median
-#     gpu_ms of each is printed for comparison and is not judged.
+#   move-1x, move-15x, move-2x (live Home, 2560x1440, vsync off): with windows and names hidden,
+#     the wheel takes the opening view of the main stair in to 77 m, clear of the roof lift, and
+#     three short right-drags turn it slowly over roofs and stairs. The same start and steps at
+#     each scale, as video and stills, with frames.csv. The median gpu_ms of each is printed for
+#     comparison and is not judged.
+# Each live Home run works on its own copy of a save. The moves run there too, as the game refuses
+# --trace-frames with --rock-city. Live Home smooths edges with 4x MSAA and Rock City with SMAA, so
+# the moves and picks compare the player's own view.
 # Look at the pictures and videos: edges must crawl less above 1x, colours must stay the same and
-# no UI may be scaled. The walk does not prove a pick at 1.5x, nor that no single frame is wrong
-# when the scale changes.
+# no UI may be scaled. Drags do not land alike in every run, so compare by eye: a pixel comparison
+# between runs is not possible. The walk does not prove a pick at 1.5x, nor that no single frame is
+# wrong when the scale changes.
 set -eu
 
 fail() {
@@ -69,11 +75,12 @@ $open_graphics_tab shot:graphics-tab $apply_2x shot:graphics-tab-2x $close_setti
 small_steps="$city_shown sleep:1 resize:roadside:720:400
 $open_graphics_tab shot:graphics-tab-small $close_settings"
 
-# F1 and L take the windows and name chips off the roofs before the click. The pixel is the first
-# pick of walk_home_new_city.sh, from the same camera.
-hide_ui='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300 at:640:360 sleep:1
-key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
+live_city='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300'
+# F1 and L take the windows and name chips off the city.
+hide_windows_and_names='key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
 key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30'
+# The pixel is the first pick of walk_home_new_city.sh, from the same camera.
+hide_ui="$live_city at:640:360 sleep:1 $hide_windows_and_names"
 click_roof='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:588:386 sleep:0.3 drag:1:0:0:0.2
 waitlog:(?:^|:\s)Home\spicked\sbench_hall_1$:30 sleep:2 shot:picked'
 pick_1x_steps="$hide_ui $click_roof"
@@ -87,8 +94,9 @@ waitlog:Render\sscale:\s2x,\spicture\s2560x1440,\swindow\s1280x720$:30 sleep:2 s
 pick_2x_steps="$hide_ui $open_graphics_tab $apply_2x $close_settings $click_roof
 $battle_and_back $smaller_and_back"
 
-# Three equal slow right-drags from the middle of the window, a still before and after each.
-orbit='at:1280:720 scroll:4 sleep:5 shot:move-0
+# Twelve wheel notches go from 970 m to 77 m over the main stair, where the eye stays far above
+# every roof box. Then three equal short right-drags, with a still before and after each.
+orbit='scroll:12 sleep:5 shot:move-0
 at:1280:720 drag:3:60:0:4 sleep:0.5 shot:move-1
 at:1280:720 drag:3:60:0:4 sleep:0.5 shot:move-2
 at:1280:720 drag:3:60:0:4 sleep:0.5 shot:move-3'
@@ -237,12 +245,18 @@ new_run small 720x400 1
 walk_game 720x400 "$small_steps" -- "${walk_still_flags[@]}" --rock-city
 check_run small 720x400 "$small_steps" ''
 
+# walk_live_home SIZE STEPS [WALKER OPTION...]: live Home on this run's own copy of the save.
+walk_live_home() {
+    local size=$1 steps=$2 save="$out/scratch/board_day8.ron"
+    shift 2
+    cp -- "$fixture" "$save"
+    walk_game "$size" "$steps" "$@" -- "${walk_still_flags[@]}" --home --continue --home-save "$save"
+}
+
 pick() {
     local name=$1 steps=$2 scale_line=$3
     new_run "$name" 1280x720 1
-    cp -- "$fixture" "$out/scratch/board_day8.ron"
-    walk_game 1280x720 "$steps" -- "${walk_still_flags[@]}" \
-        --home --continue --home-save "$out/scratch/board_day8.ron"
+    walk_live_home 1280x720 "$steps"
     check_run pick 1280x720 "$steps" "$scale_line"
 }
 
@@ -256,9 +270,9 @@ move() {
         line="Render scale: ${scale}x, picture $image, window 2560x1440"
         wait_for_scale="waitlog:${line// /\\s}\$:300"
     fi
-    local steps="$wait_for_scale $city_shown $orbit"
+    local steps="$wait_for_scale $live_city at:1280:720 sleep:1 $hide_windows_and_names $orbit"
     new_run "$name" 2560x1440 "$scale"
-    walk_game 2560x1440 "$steps" -f -V -- "${walk_still_flags[@]}" --rock-city
+    walk_live_home 2560x1440 "$steps" -f -V
     check_run move 2560x1440 "$steps" "$line"
 }
 
@@ -269,4 +283,4 @@ move move-2x 2 5120x2880
 printf '%s\n' 'Render scale applied from Settings, and the same click picked bench_hall_1 at 1x and 2x.' \
     'Check the graphics-tab pictures at 1280x720 and 720x400, and city-1x against city-2x.' \
     'Check battle-2x, home-again-2x and resized-2x: the whole window filled, sharp UI, no stretched picture.' \
-    'Compare the move-* videos and stills: less edge crawl above 1x, the same colours, sharp UI.'
+    'Compare the move-* videos and stills by eye: less edge crawl above 1x and the same colours.'

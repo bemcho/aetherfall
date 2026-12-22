@@ -15,6 +15,7 @@ STILL = ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash"
          "--no-sky-flashes", "--no-sound"]
 RUNS = ["settings", "small", "pick-1x", "pick-2x", "move-1x", "move-15x", "move-2x"]
 SIZES = ["1280x720", "720x400", "1280x720", "1280x720", "2560x1440", "2560x1440", "2560x1440"]
+LIVE_HOME_RUNS = RUNS[2:]
 
 # It plays what the game would log and writes what the walker would capture.
 # FAKE_FAULT is "run-name:fault" and spoils that one run.
@@ -40,8 +41,19 @@ fault = fault if faulty == name else ""
 settings = out / "data/aetherfall/settings.txt"
 saved_at_start = settings.read_text().splitlines()
 
+# What crates/aetherfall/src/args.rs refuses beside --rock-city. The walker's -f is --trace-frames.
+NOT_WITH_ROCK_CITY = {"--trace-frames", "--mock-board", "--home", "--new-city", "--new",
+                      "--continue", "--home-save", "--home-debug", "--home-record",
+                      "--home-replay", "--home-script"}
+asked = game + (["--trace-frames"] if "-f" in walker else [])
+refused = [flag for flag in asked if flag in NOT_WITH_ROCK_CITY]
+if "--rock-city" in asked and refused:
+    sys.exit(f"--rock-city cannot be combined with {refused[0]}")
+
+save = Path(game[game.index("--home-save") + 1]) if "--home-save" in game else None
 receipt = {"name": name, "size": size, "walker": walker, "game": game,
-           "settings": saved_at_start}
+           "settings": saved_at_start, "save": save and str(save),
+           "saved_month": save and save.read_text()}
 with Path(os.environ["FAKE_RECEIPTS"]).open("a") as receipts:
     receipts.write(json.dumps(receipt) + "\n")
 
@@ -158,13 +170,34 @@ class WalkRenderScaleTests(unittest.TestCase):
         for run in receipts:
             self.assertIn(f"display.size = {run['size']}", run["settings"])
             self.assertEqual(run["game"][:len(STILL)], STILL)
-            if run["name"].startswith("pick-"):
+            if run["name"] in LIVE_HOME_RUNS:
                 self.assertEqual(run["game"][len(STILL):-1], ["--home", "--continue", "--home-save"])
             else:
                 self.assertEqual(run["game"][len(STILL):], ["--rock-city"])
             self.assertEqual({"-f", "-V"} <= set(run["walker"]), run["name"].startswith("move-"))
         saved = [run["settings"][-1] for run in receipts if run["name"].startswith("move-")]
         self.assertEqual(saved, ["game.gfx_scale = 1", "game.gfx_scale = 1.5", "game.gfx_scale = 2"])
+
+    def test_every_live_home_run_has_its_own_copy_of_the_save(self):
+        self.assertEqual(self.walk().returncode, 0)
+
+        runs = [run for run in self.receipts() if run["name"] in LIVE_HOME_RUNS]
+        self.assertEqual({run["saved_month"] for run in runs}, {"save"})
+        self.assertEqual(len({run["save"] for run in runs}), len(LIVE_HOME_RUNS))
+        for run in runs:
+            self.assertIn(f"walk-render-scale-{run['name']}.", run["save"])
+
+    def test_the_moves_zoom_in_on_live_home_with_windows_and_names_hidden(self):
+        self.assertEqual(self.walk().returncode, 0)
+
+        moves = [run for run in self.receipts() if run["name"].startswith("move-")]
+        for run in moves:
+            steps = run["walker"][run["walker"].index("-i") + 1]
+            order = [steps.index(part) for part in (
+                r"new\scity\sready", "key:F1", r"Home\swindows:\sHidden", "key:L",
+                r"City\snames:\sHidden", "scroll:12", "shot:move-0", "drag:3:60:0:4",
+                "shot:move-3")]
+            self.assertEqual(order, sorted(order), steps)
 
     def test_the_moves_share_their_steps_after_the_waits(self):
         self.assertEqual(self.walk().returncode, 0)
