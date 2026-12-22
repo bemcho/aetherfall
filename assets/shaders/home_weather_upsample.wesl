@@ -64,14 +64,24 @@ fn four_texels(texel: vec2<f32>) -> Window {
 // pixel takes a quarter of its weight from each of the four starts of `tile_jitter`. Halfway
 // between two texels the third column or row would have no weight, so it is no part of the window:
 // a tap three pixels off must not vouch for a rail's surface and hand it the cloud behind it, and
-// it costs no load. `shader_mirror::one_tile` mirrors it.
+// it costs no load. A window that reaches past the screen's edge is mirrored back, texel -1 onto
+// 1 and n onto n - 2, which keeps each start its share: its texels then fold into the two at that
+// edge, half each. `shader_mirror::one_tile` mirrors it.
 fn one_tile(texel: vec2<f32>) -> Window {
     let past = fract(texel + 0.5);
     let first = vec2<i32>(floor(texel + 0.5)) - 1;
     let third = past > vec2<f32>(0.0);
     let size = select(vec2<i32>(2), vec2<i32>(3), third);
-    let high = select(vec2<f32>(0.5), 0.5 * past, third);
-    return Window(first, size, 0.5 * (1.0 - past), 0.5, high);
+    let texels = vec2<i32>(textureDimensions(marched));
+    let edge = clamp(first, vec2<i32>(0), texels - vec2<i32>(2));
+    let folded = first != clamp(first, vec2<i32>(0), texels - size);
+    return Window(
+        select(first, edge, folded),
+        select(size, vec2<i32>(2), folded),
+        select(0.5 * (1.0 - past), vec2<f32>(0.5), folded),
+        0.5,
+        select(select(vec2<f32>(0.5), 0.5 * past, third), vec2<f32>(0.5), folded),
+    );
 }
 
 fn window_share(window: Window, offset: vec2<i32>) -> f32 {

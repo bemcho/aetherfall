@@ -2152,17 +2152,22 @@ mod shader_mirror {
     }
 
     /// `one_tile` with `window_share`.
-    pub(super) fn one_tile(texel: Vec2) -> Vec<(IVec2, f32)> {
-        let (first_column, columns) = tile_side(texel.x);
-        let (first_row, rows) = tile_side(texel.y);
+    pub(super) fn one_tile(texel: Vec2, texels: UVec2) -> Vec<(IVec2, f32)> {
+        let (first_column, columns) = tile_side(texel.x, texels.x as i32);
+        let (first_row, rows) = tile_side(texel.y, texels.y as i32);
         window(IVec2::new(first_column, first_row), &columns, &rows)
     }
 
-    /// One axis of `one_tile`: its first texel and the weight of each it holds.
-    fn tile_side(texel: f32) -> (i32, Vec<f32>) {
+    /// One axis of `one_tile`, over a march `texels` wide: its first texel and the weight of
+    /// each it holds.
+    fn tile_side(texel: f32, texels: i32) -> (i32, Vec<f32>) {
         let centred = texel + 0.5;
         let past = centred - centred.floor();
         let first = centred.floor() as i32 - 1;
+        let size = if past > 0.0 { 3 } else { 2 };
+        if first < 0 || first + size > texels {
+            return (first.clamp(0, texels - 2), vec![0.5, 0.5]);
+        }
         let sides = if past > 0.0 {
             vec![0.5 * (1.0 - past), 0.5, 0.5 * past]
         } else {
@@ -3194,6 +3199,9 @@ mod tests {
     /// Places among the texels: across two tiles, on texel centres, between them and past them.
     const PLACES: [f32; 9] = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.75, 7.5];
 
+    /// A march wide enough that the windows of these tests reach no edge of it.
+    const WIDE: UVec2 = UVec2::splat(64);
+
     /// The share of `window`'s weight that falls on texels starting at each of the four jitters.
     fn share_by_start(window: &[(IVec2, f32)]) -> [f32; 4] {
         let mut shares = [0.0; 4];
@@ -3229,12 +3237,41 @@ mod tests {
     fn every_pixel_takes_a_quarter_of_its_clouds_from_each_start() {
         for x in PLACES {
             for y in PLACES {
-                let window = one_tile(Vec2::new(x, y) + 4.0);
+                let window = one_tile(Vec2::new(x, y) + 4.0, WIDE);
                 let size = texels_along(x) * texels_along(y);
                 assert_eq!(window.len(), size, "at {x} {y}");
                 assert!(window.iter().all(|(_, share)| *share > 0.0), "at {x} {y}");
                 for share in share_by_start(&window) {
                     assert!((share - 0.25).abs() < 1.0e-6, "at {x} {y}: {share}");
+                }
+            }
+        }
+    }
+
+    /// A pixel's place among the texels of a march at `downscale`, as `upsample` computes it.
+    fn place(pixel: u32, downscale: u32) -> f32 {
+        (pixel as f32 + 0.5 - (0.5 * downscale as f32 + 0.5)) / downscale as f32
+    }
+
+    #[test]
+    fn the_screens_edges_take_a_quarter_from_each_start_too() {
+        // The first and last columns and rows of even and odd windows, at High's and Low's scale.
+        for downscale in [2, 4] {
+            for size in [64, 65, 66, 67] {
+                let texels = low_res_size(UVec2::splat(size), downscale);
+                for pixel in [0, 1, 2, 3, size - 3, size - 2, size - 1] {
+                    let (near_edge, inside) = (place(pixel, downscale), place(9, downscale));
+                    for at in [Vec2::new(near_edge, inside), Vec2::new(inside, near_edge)] {
+                        let window = one_tile(at, texels);
+                        let case = format!("pixel {pixel} of {size} at 1/{downscale}: {window:?}");
+                        let on_the_march = |(texel, _): &(IVec2, f32)| {
+                            texel.cmpge(IVec2::ZERO).all() && texel.cmplt(texels.as_ivec2()).all()
+                        };
+                        assert!(window.iter().all(on_the_march), "{case}");
+                        for share in share_by_start(&window) {
+                            assert!((share - 0.25).abs() < 1.0e-6, "{case}");
+                        }
+                    }
                 }
             }
         }
@@ -3265,13 +3302,13 @@ mod tests {
 
     #[test]
     fn a_pixel_in_front_of_all_of_its_tile_gets_no_cloud() {
-        let taps = level_taps(&one_tile(Vec2::new(3.25, 6.5)), 320.0);
+        let taps = level_taps(&one_tile(Vec2::new(3.25, 6.5), WIDE), 320.0);
         assert_eq!(cloud_pick(40.0, &taps), UpsamplePick::Clear);
     }
 
     #[test]
     fn texels_at_the_pixels_depth_give_the_plain_filter_of_the_tile() {
-        let window = one_tile(Vec2::new(3.25, 6.5));
+        let window = one_tile(Vec2::new(3.25, 6.5), WIDE);
         let UpsamplePick::Blend(weights) = cloud_pick(250.0, &level_taps(&window, 250.0)) else {
             panic!("an equal-depth surface blends");
         };
@@ -3286,7 +3323,7 @@ mod tests {
         // weight. The pixel is a rail at 100 m, another part of the railing lies in column 5 and
         // every other texel marched to a background 30% farther. The background's cloud lies
         // behind the rail.
-        let taps: Vec<Tap> = one_tile(Vec2::new(3.5, 6.25))
+        let taps: Vec<Tap> = one_tile(Vec2::new(3.5, 6.25), WIDE)
             .iter()
             .map(|(texel, share)| Tap {
                 depth: if texel.x == 5 { 100.0 } else { 130.0 },
