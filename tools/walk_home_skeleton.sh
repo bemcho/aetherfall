@@ -166,14 +166,16 @@ require_file "$out/headless.hashes"
 # when all 200 people are out. A middle drag moves the ground 0.97 m a pixel at the opening 970 m.
 # Each X11 wheel notch is two winit lines, its press and its release, so scroll:7 zooms to 222 m and
 # a second one to 51 m for life-street-close, taken soon after so that Dawn's crowd is still out.
-# Stay inside the 40-2,400 m limits: a clamped zoom would not return to 970 m, and the return drag,
+# Stay inside the 5-2,400 m limits: a clamped zoom would not return to 970 m, and the return drag,
 # which scales with distance, would miss the opening focus. scroll:-14 undoes both zooms and the drag
 # its own before the next shot.
 #
 # Let the lighting settle at night (tick 180) and dawn (tick 240) before taking shots.
 # Only after resumed, clamp to 2,400 m and the southeast corner (600, 400) to
 # remove timing drift from the Right key. At 2.4 m/px the drag puts the focus
-# at (9.6, 100), beside the plaza gate (8, 100). The final zoom clamps at 40 m.
+# at (9.6, 100), beside the plaza gate (8, 100). The final zoom goes into the 5 m stop (30 notches
+# of 0.81 would reach it, so 32) and 10 notches back out: 5 / 0.81^10 = 41.1 m. The two need their
+# own frames, so a sleep stands between them.
 steps='
     resize:roadside:1280:720 center:roadside sleep:2
     waitlog:Home\s0\x3a\sPromptOpened\(StartCard\):15 shot:startcard
@@ -190,7 +192,7 @@ steps='
     key:space:0.1 waitlog:Home\sspeed\x3a\spaused$:15 sleep:1 shot:paused
     key:space:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:2 shot:resumed
     at:640:360 scroll:-9 sleep:0.3 down:Right down:Down sleep:0.7 up:Down up:Right sleep:0.3
-    at:640:360 drag:2:246:125:1 sleep:0.3 at:640:360 scroll:21 sleep:2 shot:life-plaza-gate
+    at:640:360 drag:2:246:125:1 sleep:0.3 at:640:360 scroll:32 sleep:0.5 scroll:-10 sleep:2 shot:life-plaza-gate
 '
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
