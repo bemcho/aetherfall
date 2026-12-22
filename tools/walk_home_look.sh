@@ -306,7 +306,7 @@ SHADOWS_SHOW = 1.0
 # More fill only lightens, so a shadow is what is darker with On: SHADOWED_PERCENT of the pixels, each
 # by DARKER_BY grey levels or more. Measured on 2560x1440 film pictures of reports/sun-shadows,
 # 22/12/2026:
-#   more fill alone, 8 pairs (night 80 to 128 cd/m2, noon 400 to 800): 0.00 % (mean 1.69 to 10.68)
+#   more fill alone, 7 pairs (night 80 to 128 cd/m2, noon 80 to 400): 0.00 % (mean 1.69 to 13.81)
 #   finished shadows, noon, dusk and night at 60, 170 and 970 m:       7.85 to 13.38 %
 #   lowest of any shadow pair (trials, a garden bed at noon, 40 m):    0.90 %
 # The House street at 40 m, which the walk shoots, is not measured.
