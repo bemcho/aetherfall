@@ -6,8 +6,9 @@
 All paths are absolute. BANK, STAIRS and APPROACHES are the earlier stages' folders. Without
 --city the survey reads the RC-09 study in the crowns. CITY is an unpacked release city root:
 its models replace the study's, checked against the same protections, its lift paving is
-walking stone, and its digests are recorded in release.json. FILE is a garden cell list
-(city_gardens): no cell in any given list is floor."""
+walking stone (the lift passage's only where no island face lies above it), and its digests
+are recorded in release.json. FILE is a garden cell list (city_gardens): no cell in any
+given list is floor."""
 import argparse
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
@@ -42,6 +43,9 @@ STONE = app.FLOORS | {"compass/Limestone", "compass/Teal slate",
                       "street-slopes-and-retaining-edges/Meridian | Compass pavement"}
 # A release city's lift deck (independent floor review, 22/12/2026); the study's is not stone.
 LIFT_PAVING = "portico-and-approach/Lift | Paving"
+# A release city's lift passage floor (lead decision, 22/12/2026) runs on into the hill and
+# under upper streets. It is walking stone only where it is the top walking level.
+PASSAGE_PAVING = "concourse-and-lower-passage/Lift | Paving"
 GAPS = {(447804, 448789), (447805, 448790), (447806, 448791),
         (448790, 449775), (449776, 450761)}
 
@@ -93,10 +97,42 @@ class Stages:
     approaches: bank.Root
 
 
+def half_links(counts, ids, step, lo, hi):
+    """A surface that counts at some cells only carries a link's half at each of those. The
+    links run from ids to ids+step; returns their trimmed spans and whether any span is left."""
+    lo = np.maximum(lo, np.where(counts(ids), 0., .5))
+    hi = np.minimum(hi, np.where(counts(ids+step), 1., .5))
+    return lo, hi, hi > lo
+
+
+@dataclass(frozen=True)
+class WalkingStone:
+    """The surfaces a survey walks on. covered holds the cells where an island face lies above
+    the lift passage: its paving is no stone there."""
+    surfaces: frozenset
+    covered: frozenset = frozenset()
+
+    def refuses(self, surface, cell):
+        return surface.removesuffix(".001") == PASSAGE_PAVING and cell in self.covered
+
+    def at(self, surface, cell):
+        return surface.removesuffix(".001") in self.surfaces and not self.refuses(surface, cell)
+
+    def carried(self, surface, ids, step, lo, hi):
+        """half_links of a surface along the links from ids."""
+        if surface.removesuffix(".001") != PASSAGE_PAVING:
+            return lo, hi, np.ones(len(ids), bool)
+        closed = list(self.covered)
+        return half_links(lambda cells: ~np.isin(cells, closed), ids, step, lo, hi)
+
+
 def walking_stone(record):
     """The stone a survey walks on. record holds "city" for a release city: a survey's files,
     or a stage's release.json."""
-    return STONE | {LIFT_PAVING} if "city" in record else STONE
+    if "city" not in record:
+        return WalkingStone(frozenset(STONE))
+    return WalkingStone(frozenset(STONE | {LIFT_PAVING, PASSAGE_PAVING}),
+                        frozenset(record["city"]["lift_passage_covered"]))
 
 
 def require_protected(root, controls, tier, part, path, before, before_path):
@@ -270,8 +306,8 @@ def city_faces(root, city, rows, before, modules):
     return faces
 
 
-def city_record(city, register, placement, faces):
-    return dict(tool=sha(Path(__file__).read_bytes()),
+def city_record(city, register, placement, faces, covered):
+    return dict(tool=sha(Path(__file__).read_bytes()), lift_passage_covered=covered,
                 sums=city.sums, placement=sha(placement), floor=city.listing["heights.bin"],
                 register_name=register, register=city.listing[register],
                 faces={t: dict(works=[f.works.start, f.works.stop],
@@ -293,8 +329,8 @@ def adopt_city(root, files, city):
     resolver.update(modules=modules, maps=maps, water={bank.FLOW: water}, manifest=city.sums)
     resolver["lists"][STUDY] = INVENTORY
     files.update({"placement.json": placement, "resolver": dump(resolver), "faces": faces,
-                  "city_path": city.path, "heights": city.read("heights.bin"),
-                  "city": city_record(city, register, placement, faces)})
+                  "city_path": city.path, "heights": city.read("heights.bin")})
+    files["city"] = city_record(city, register, placement, faces, covered_passage(root, files))
 
 
 def model_base(root, files):
@@ -382,7 +418,7 @@ def geometry(root, files, tier, floors):
     modules = decode(files["resolver"])["modules"]
     base = model_base(root, files)
     pinned = files["faces"][tier]
-    floor_surfaces = walking_stone(files) | COMPASS | {BRASS, BACKING, QUAY}
+    floor_surfaces = walking_stone(files).surfaces | COMPASS | {BRASS, BACKING, QUAY}
     for part in decode(files["placement.json"])["parts"]:
         entry = part[tier]
         raw = checked(base/modules[entry["file"][3:]], entry["sha256"])
@@ -477,17 +513,50 @@ def centres(source, select=upward):
     return hits
 
 
+def raise_to(heights, faces):
+    """Raise each cell centre's height to the faces over it."""
+    if not len(faces):
+        return
+    for ids, f in raster(faces):
+        w = weights(faces[f], ids)
+        ok = w.min(1) >= -1e-10
+        np.maximum.at(heights, ids[ok], (w[ok]*faces[f[ok], :, 1]).sum(1))
+
+
+def covered_passage(root, files):
+    """The cells by the lift passage where an island face lies above its floor, in either tier.
+    The floor is the passage paving's top at the cell's centre, or, where the paving reaches
+    the cell only between centres, the paving's highest point."""
+    paving, island = np.full(N, -np.inf), np.full(N, -np.inf)
+    by_passage = np.zeros(N, bool)  # The cells a link along the paving can start or end at.
+    highest = -np.inf
+    for tier in TIERS:
+        for surface, _, _, faces in geometry(root, files, tier, False):
+            name = surface.removesuffix(".001")
+            if name == PASSAGE_PAVING:
+                flat = faces[upward(faces)]
+                if len(flat):
+                    highest = max(highest, flat[:, :, 1].max())
+                    for ids, _ in raster(flat, margin=1):
+                        by_passage[ids] = True
+                    raise_to(paving, flat)
+            elif name.startswith("island/"):
+                raise_to(island, faces[projected(faces)])
+    floor = np.where(np.isfinite(paving), paving, highest)
+    return np.flatnonzero(by_passage & (island > floor+1e-5)).tolist()
+
+
 def material(hit):
     return hit[1].removesuffix(".001")
 
 
-def supports(hits, tier, evidence, pinned, stone_surfaces):
+def supports(hits, tier, evidence, pinned, stone):
     # Compass seams need both a stone substrate and surrounding paving.
     slate = {k: [v[0] for v in row if material(v) in PAVING]
              for k, row in hits.items() if any(material(v) in PAVING for v in row)}
     for k in list(hits):
         row = hits[k]
-        stone = [v for v in row if material(v) in stone_surfaces or
+        found = [v for v in row if stone.at(v[1], k) or
                  (k in LANDING and v[1] == QUAY and v[2:] in pinned.landing)]
         for hit in row:
             m = material(hit)
@@ -506,9 +575,9 @@ def supports(hits, tier, evidence, pinned, stone_surfaces):
             evidence.setdefault(k, {}).setdefault(tier, []).append(
                 dict(face=hit, paving=ref, backing=base, flush=flush))
             if flush:
-                stone.append(hit)
-        if stone:
-            hits[k] = stone
+                found.append(hit)
+        if found:
+            hits[k] = found
         else:
             del hits[k]
 
@@ -593,7 +662,7 @@ def grade(rows, a, b):
         return samples
 
 
-def profiles(source, heights, active, dx, dz, watched, diagnostics):
+def profiles(source, heights, active, dx, dz, watched, diagnostics, stone):
     step = dx+W*dz
     spans = defaultdict(list)
     backing, metal = defaultdict(list), defaultdict(list)
@@ -611,11 +680,12 @@ def profiles(source, heights, active, dx, dz, watched, diagnostics):
             valid, lo, hi, u, v = intervals(faces[f[mask]], ids, dx, dz)
             a, b = heights[ids], heights[ids+step]
             valid &= (np.abs(u-(a+(b-a)*lo)) <= STEP) & (np.abs(v-(a+(b-a)*hi)) <= STEP)
+            # The landing exception and the covered passage end at the cell boundary.
             if name == QUAY:
-                # The landing exception ends at the cell boundary.
-                lo = np.maximum(lo, np.where(np.isin(ids, list(LANDING)), 0., .5))
-                hi = np.minimum(hi, np.where(np.isin(ids+step, list(LANDING)), 1., .5))
-                valid &= hi > lo
+                lo, hi, left = half_links(lambda c: np.isin(c, list(LANDING)), ids, step, lo, hi)
+            else:
+                lo, hi, left = stone.carried(name, ids, step, lo, hi)
+            valid &= left
             for k, l, r, y, z in zip(*(x[valid].tolist() for x in (ids, lo, hi, u, v))):
                 if name == BACKING:
                     backing[k].append((l, r, y, z))
@@ -820,9 +890,9 @@ def survey(root, files, groups):
         return geometry(root, files, t, floors)
 
     hits = [centres(source(t)) for t in TIERS]
-    evidence = {}
+    evidence, stone = {}, walking_stone(files)
     for tier, rows in zip(TIERS, hits):
-        supports(rows, tier, evidence, files["faces"][tier], walking_stone(files))
+        supports(rows, tier, evidence, files["faces"][tier], stone)
     files["inlays"] = evidence
     groups["current"] = set(hits[0]) | set(hits[1])
     candidates = set.union(*groups.values())
@@ -877,7 +947,8 @@ def survey(root, files, groups):
             if b-a == step:
                 active[a] = False
         for i, t in enumerate(TIERS):
-            limits[i, j], grade_rows = profiles(source(t), h[i], active, dx, dz, watched, diagnostics[t])
+            limits[i, j], grade_rows = profiles(source(t), h[i], active, dx, dz, watched,
+                                                diagnostics[t], stone)
             samples[i].append(grade_rows)
             for a, b in sorted(GAPS):
                 if b-a == step and np.isfinite(grade_rows[a]).all():
@@ -1144,7 +1215,7 @@ def build(files, groups, measured):
                     "17 stations on the exposed grade. Exact relative prism clipped to "
                     "(0.36, 2.20] m for each chord, moving segment and turn, radius 0.35 m. "
                     "All module triangles included. Both flow sheets exclude submerged paving at grid centres.",
-                    materials=sorted(walking_stone(files)), exceptions=dict(
+                    materials=sorted(walking_stone(files).surfaces), exceptions=dict(
                         compass="Within 2 cm of local slate/limestone and backed by arcades travertine. "
                                 "Line inlays within 2 cm of the 36 m paving over measured travertine.",
                         south="Within 2 cm of underlying Sunlit limestone.",

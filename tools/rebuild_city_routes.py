@@ -42,6 +42,8 @@ and height patch go to the private output only. Cells a
 binding or approach needs that have no floor, no support or no headroom are listed in
 geometry-fixes.json, in words only; a floorless cell with stone at street height is a
 floor-data gap (add it to the floor), not missing geometry.
+With a release city's continuity, the lift passage paving is neither paving nor support at the
+cells its survey records as lying under the island.
 The distance tier is never read. Nothing is activated.
 """
 import argparse
@@ -262,38 +264,50 @@ def within_safe_step(floor_m, top_m):
 
 @dataclass(frozen=True)
 class Survey:
-    """The probe hits of each cell, split by the safe step: near-floor surfaces, the paving
-    top in cm of each floor mismatch, the non-paving tops left for review, and overhead covers."""
+    """The probe hits of each cell, split by the safe step: near-floor surfaces, the highest
+    paving face of each floor mismatch, the non-paving tops left for review, and overhead covers."""
     surfaces: dict
-    tops: dict
+    paved: dict
     review: dict
     covered: dict
 
+    @property
+    def tops(self):
+        """Each floor mismatch's paving top, in whole cm."""
+        return {k: centimetres(hit[1]) for k, hit in self.paved.items()}
 
-def probe(source, cells, floor):
+
+def walking_paving(hit, cell, stone):
+    """A paving face, unless the continuity's walking stone refuses it at this cell."""
+    return paving(hit[2]) and not stone.refuses(hit[2], cell)
+
+
+def probe(source, cells, floor, stone=s.walking_stone({})):
     """Split every face above a cell's floor Y. A face whose top lies within a safe step of Y is
     a near-floor surface: the highest paving one raises the floor to it, and a non-paving one
-    above that is left for review; neither is ever cover. A face in (top+0.02, top+H] above
-    the walkable top is overhead cover. Heights compare in whole cm, like heights.bin."""
+    (a paving the walking stone refuses counts as one) above that is left for review; neither is
+    ever cover. A face in (top+0.02, top+H] above the walkable top is overhead cover. Heights
+    compare in whole cm, like heights.bin."""
     hits = layers.overhead(source, cells)
-    surfaces, tops, review, covered = {}, {}, {}, {}
+    surfaces, raising, review, covered = {}, {}, {}, {}
     for k in sorted(cells):
         above = sorted(h for h in hits.get(k, ()) if over_margin(floor[k], h))
         near = [h for h in above if within_safe_step(floor[k]/100, h[1])]
-        paved = [h for h in near if paving(h[2])]
+        paved = [h for h in near if walking_paving(h, k, stone)]
         top = floor[k]
         if near:
             surfaces[k] = near
         if paved:
-            tops[k] = top = max(centimetres(h[1]) for h in paved)
-        unpaved = [h for h in near if not paving(h[2]) and over_margin(top, h)]
+            raising[k] = highest(paved)
+            top = centimetres(raising[k][1])
+        unpaved = [h for h in near if h not in paved and over_margin(top, h)]
         if unpaved:
             review[k] = unpaved
         covers = [h for h in above if h not in near and over_margin(top, h)
                   and under_clearance(top, h)]
         if covers:
             covered[k] = covers
-    return Survey(surfaces, tops, review, covered)
+    return Survey(surfaces, raising, review, covered)
 
 
 def centimetres(metres):
@@ -322,14 +336,13 @@ def highest(hits):
 def floor_patch(floor, survey):
     """heights.bin with every floor mismatch raised to its paving top, one row per patched cell,
     and one row per non-paving top left for review (never used as floor)."""
-    patched, rows, review = floor.copy(), {}, {}
-    for k, cm in sorted(survey.tops.items()):
+    patched, rows, review, tops = floor.copy(), {}, {}, survey.tops
+    for k, cm in sorted(tops.items()):
         patched[k] = cm
-        top = highest([h for h in survey.surfaces[k] if paving(h[2])])
-        rows[k] = dict(patch_row(k, floor, top), new_cm=cm)
+        rows[k] = dict(patch_row(k, floor, survey.paved[k]), new_cm=cm)
     for k, hits in sorted(survey.review.items()):
         review[k] = dict(patch_row(k, floor, highest(hits)), top_cm=round(highest(hits)[1]*100),
-                         patched_cm=survey.tops.get(k), needs_review=True, used=False)
+                         patched_cm=tops.get(k), needs_review=True, used=False)
     return patched, rows, review
 
 
@@ -340,7 +353,7 @@ def patch_row(k, floor, top):
                 material=material, surface_m=round(top[1], 4), heights_bin_m=int(floor[k])/100)
 
 
-def floor_data_gaps(source, old, floor):
+def floor_data_gaps(source, old, floor, stone=s.walking_stone({})):
     """Floorless tree cells with an uncovered paving top within a step of the street height:
     the stone is there and heights.bin misses it (a floor-data gap), with its top, part and
     material. Stone under an object (a pedestal on the paving) is no gap."""
@@ -349,7 +362,7 @@ def floor_data_gaps(source, old, floor):
     gaps = {}
     for k in sorted(cells):
         street, here = old[k][2], hits.get(k, ())
-        tops = [h for h in here if paving(h[2]) and h[1]-h[0] < 1e-6
+        tops = [h for h in here if walking_paving(h, k, stone) and h[1]-h[0] < 1e-6
                 and step_ok(street, height_units(h[1])) and not covering(here, h)]
         if tops:
             top = min(tops, key=lambda h: (abs(height_units(h[1])-street), h))
@@ -411,7 +424,7 @@ def continuity_stone(continuity):
     return s.walking_stone(decode(continuity.read("release.json")))
 
 
-def support_spans(source, endpoints, walking_stone):
+def support_spans(source, endpoints, stone):
     """The centre-line spans (rebuild_city_streets.intervals) of upward detail stone faces along
     each probed link, each within a step of the line between the link's ends."""
     starts = {1: {}, W: {}}
@@ -420,7 +433,7 @@ def support_spans(source, endpoints, walking_stone):
     active = {d: np.isin(np.arange(N), list(links)) for d, links in starts.items()}
     spans = defaultdict(list)
     for surface, _, _, faces in source:
-        if surface.removesuffix(".001") not in walking_stone:
+        if surface.removesuffix(".001") not in stone.surfaces:
             continue
         faces = faces[s.upward(faces)]
         for d, (dx, dz) in ((1, (1, 0)), (W, (0, 1))):
@@ -431,6 +444,8 @@ def support_spans(source, endpoints, walking_stone):
                 if not use.any():
                     continue
                 ok, lo, hi, u, v = s.intervals(faces[f[use]], ids[use], dx, dz)
+                lo, hi, left = stone.carried(surface, ids[use], d, lo, hi)
+                ok &= left
                 for k, l, r, y, z in zip(*(x[ok].tolist() for x in (ids[use], lo, hi, u, v))):
                     a, b = endpoints[starts[d][k]]
                     if near_line(a, b, l, y) and near_line(a, b, r, z):
@@ -471,14 +486,14 @@ class Overrides:
     refused: dict = field(default_factory=dict)
 
 
-def support_recheck(sources, candidates, floor, walking_stone):
+def support_recheck(sources, candidates, floor, stone):
     """Each step-limit pair re-derived on the detail tier in whole cm: stone support along the
     link in one legal rise band, then the continuity's obstruction sweep
     (resolve_city_street_layers.sweep) on faces half a cm lower. sources() gives a fresh
     detail source each call. Cover is not judged here: link_failure keeps the headroom rule."""
     probes = sorted(candidates)
     endpoints = {p: (candidates[p][0][0], candidates[p][1][0]) for p in probes}
-    spans = support_spans(sources(), endpoints, walking_stone) if probes else {}
+    spans = support_spans(sources(), endpoints, stone) if probes else {}
     grades = np.full((len(probes), 17), np.nan)
     for i, p in enumerate(probes):
         samples = integer_grade(spans.get(p, []), *endpoints[p])
@@ -1527,7 +1542,7 @@ def load_legacy(crowns):
     return threshold, nav
 
 
-def measured_world(city, parts, tree, sampled, old, gardens, lateral, walking_stone):
+def measured_world(city, parts, tree, sampled, old, gardens, lateral, walking):
     """The world on the detail tier: the probe and floor patch, the step-limit overrides, the
     railing, and the floor-data gaps."""
     probed = floored_cells(sampled, gardens.keys)
@@ -1536,15 +1551,15 @@ def measured_world(city, parts, tree, sampled, old, gardens, lateral, walking_st
     def sources():
         return detail_source(city, parts, box)
 
-    survey = probe(sources(), probed, sampled)
+    survey = probe(sources(), probed, sampled, walking)
     floor, mismatches, review = floor_patch(sampled, survey)
-    overrides = support_recheck(sources, limit_pairs(tree, sampled), sampled, walking_stone)
+    overrides = support_recheck(sources, limit_pairs(tree, sampled), sampled, walking)
     rails = railing_faces(sources())
     railed = railed_cells(rails, floor) - gardens.keys
     return World(floor, lateral, supported_pairs(tree) | set(overrides.supported),
                  stair_cells(tree), survey.covered, probed, mismatches, review=review,
                  gardens=gardens.keys, rails=rails, railed=railed,
-                 stone=floor_data_gaps(sources(), old, sampled), overrides=overrides)
+                 stone=floor_data_gaps(sources(), old, sampled, walking), overrides=overrides)
 
 
 def load(crowns, city_path, continuity_path, gardens=Gardens()):

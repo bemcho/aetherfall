@@ -182,10 +182,10 @@ def levels(row, pinned):
 
 def survey(root, files, groups, old, report):
     water = s.centres(s.water_geometry(root, files), s.projected)
-    hits = []
+    hits, stone = [], s.walking_stone(files)
     for t in TIERS:
         rows = s.centres(s.geometry(root, files, t, True))
-        s.supports(rows, t, {}, files["faces"][t], s.walking_stone(files))
+        s.supports(rows, t, {}, files["faces"][t], stone)
         hits.append(rows)
     groups["current"] = set(hits[0]) | set(hits[1])
     fixed = set(map(int, old["bindings"]))
@@ -321,7 +321,7 @@ def support(rows, a, b):
     return s.grade(spans, a, b)
 
 
-def profiles(source, probes, endpoints):
+def profiles(source, probes, endpoints, stone):
     slots = list(batches(probes))
     active = np.zeros(N, bool)
     for _, _, table in slots:
@@ -347,9 +347,11 @@ def profiles(source, probes, endpoints):
                 a, b = endpoints[q].T
                 ok &= (abs(u-(a+(b-a)*lo)) <= STEP) & (abs(v-(a+(b-a)*hi)) <= STEP)
                 if name == s.QUAY:
-                    lo = np.maximum(lo, np.where(np.isin(cells, list(s.LANDING)), 0., .5))
-                    hi = np.minimum(hi, np.where(np.isin(cells+dx+dz*W, list(s.LANDING)), 1., .5))
-                    ok &= hi > lo
+                    lo, hi, left = s.half_links(lambda c: np.isin(c, list(s.LANDING)),
+                                                cells, dx+dz*W, lo, hi)
+                else:
+                    lo, hi, left = stone.carried(name, cells, dx+dz*W, lo, hi)
+                ok &= left
                 for i, l, r, y, z in zip(*(x[ok].tolist() for x in (q, lo, hi, u, v))):
                     rows[i].append((name, l, r, y, z))
     grades = np.full((len(probes), 17), np.nan)
@@ -368,7 +370,8 @@ def links(root, files, options, fixed, old, blocked):
     failures, hashes = {}, {}
     for tier, t in enumerate(TIERS):
         endpoints = np.array([[options[k][i][tier] for k, i in pair] for pair in probes])
-        grades = profiles(s.geometry(root, files, t, True), probes, endpoints)
+        grades = profiles(s.geometry(root, files, t, True), probes, endpoints,
+                          s.walking_stone(files))
         hashes[t] = sha(grades.astype("<f8").tobytes())
         for i in np.flatnonzero(~np.isfinite(grades).all(1)).tolist():
             failures.setdefault(i, (t, "support gap or grade span"))
@@ -697,12 +700,13 @@ def verify_geometry(root, files, old, result):
     for a, b in tree["neighbours"]:
         if a in added or b in added:
             active[1+s.STEPS.index(b-a), a] = True
+    stone = s.walking_stone(files)
     for t in TIERS:
         h = np.full(N, np.nan)
         for key, row in tree["bindings"].items():
             h[int(key)] = row[t]["y"]
         hits = s.centres(s.geometry(root, files, t, True))
-        s.supports(hits, t, {}, files["faces"][t], s.walking_stone(files))
+        s.supports(hits, t, {}, files["faces"][t], stone)
         for k in added:
             b = tree["bindings"][str(k)][t]
             require((h[k], b["surface"], b["primitive"], b["triangle"]) in hits[k],
@@ -716,8 +720,8 @@ def verify_geometry(root, files, old, result):
         limits[0, active[0]] = h[active[0], None]
         samples = [None]
         for j, (dx, dz) in enumerate(s.DIRECTIONS[1:], 1):
-            limits[j], grades = s.profiles(s.geometry(root, files, t, True), h,
-                                           active[j], dx, dz, set(), {})
+            limits[j], grades = s.profiles(s.geometry(root, files, t, True), h, active[j],
+                                           dx, dz, set(), {}, stone)
             require(np.isfinite(grades[active[j]]).all(), "published support gap")
             samples.append(grades)
         collisions = s.sweep(s.geometry(root, files, t, False), limits, samples, set(), {})
