@@ -1,6 +1,6 @@
 //! Which antialiasing Rock City draws with: the stored `game.gfx_aa` choice, made in Settings,
-//! Graphics. SMAA works on one finished picture; TAA averages several frames, which stops edges
-//! crawling under a moving camera but can leave trails, so it is a choice and not the default.
+//! Graphics. SMAA works on one finished picture. TAA, the default, averages several frames: edges
+//! crawl much less under a moving camera, but the picture is a little softer and can leave trails.
 
 use std::fmt;
 
@@ -14,8 +14,8 @@ pub(super) const ANTIALIASING_SETTING: &str = "gfx_aa";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Antialiasing {
-    #[default]
     Smaa,
+    #[default]
     Taa,
 }
 
@@ -124,9 +124,9 @@ mod tests {
     use crate::tests::{Scratch, launch_app_with};
 
     #[test]
-    fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_smaa() {
+    fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_taa() {
         let table = [
-            (None, Antialiasing::Smaa),
+            (None, Antialiasing::Taa),
             (Some("smaa"), Antialiasing::Smaa),
             (Some("taa"), Antialiasing::Taa),
         ];
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_an_unknown_value_reports_it_once_and_gives_smaa_after() {
+    fn reading_an_unknown_value_reports_it_once_and_gives_taa_after() {
         let scratch = Scratch::new("antialiasing-one-warning");
         let line = format!("game.{ANTIALIASING_SETTING} = fxaa\n");
         std::fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
@@ -159,7 +159,7 @@ mod tests {
             Err(UnknownAntialiasing("fxaa".to_owned()))
         );
         for _ in 0..2 {
-            assert_eq!(reader.read(settings), Ok(Antialiasing::Smaa));
+            assert_eq!(reader.read(settings), Ok(Antialiasing::Taa));
         }
     }
 }

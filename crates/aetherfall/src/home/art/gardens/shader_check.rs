@@ -14,7 +14,7 @@ use wesl::{
     syntax::{ModulePath, PathOrigin},
 };
 
-use super::wind::{SHADER_PATH, WindUniform};
+use super::wind::{SHADER_PATH, WindTimes, WindUniform};
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
 const BEVY: &str = "0.20.1";
@@ -76,6 +76,30 @@ const SHADOW: &[&str] = &[
     "UNCLIPPED_DEPTH_ORTHO_EMULATION",
     "PREPASS_FRAGMENT",
 ];
+
+/// Every pass the gardens are drawn in.
+const PASSES: [&[&str]; 5] = [FORWARD, PREPASS, DEPTH_ONLY, MASKED_DEPTH_ONLY, SHADOW];
+
+/// The motion vector prepass, as the view's defs name it.
+const MOTION: &[&str] = &[
+    "MOTION_VECTOR_PREPASS",
+    "MOTION_VECTOR_PREPASS_OR_DEFERRED_PREPASS",
+];
+
+/// `pass` under a view with a motion vector prepass and under one without. Bevy gives a prepass
+/// pipeline with motion vectors a fragment stage (`PREPASS_FRAGMENT`).
+fn with_and_without_motion(pass: &[&'static str]) -> [Vec<&'static str>; 2] {
+    let without: Vec<&str> = pass
+        .iter()
+        .copied()
+        .filter(|flag| !MOTION.contains(flag))
+        .collect();
+    let mut with = [without.as_slice(), MOTION].concat();
+    if pass.contains(&"PREPASS_PIPELINE") {
+        with.push("PREPASS_FRAGMENT");
+    }
+    [with, without]
+}
 
 /// As in `water.rs`: the flags Bevy derives from a desktop device's storage-buffer limit.
 const DESKTOP_DEVICE: &[&str] = &[
@@ -286,9 +310,75 @@ fn the_wind_uniform_matches_the_shader_struct() {
     } = WindUniform::new(1.0, 0.0);
     for binding in [
         "@binding(100) var<uniform> wind: WindUniform;",
-        "@binding(101) var<storage, read> wind_seconds: f32;",
+        "@binding(101) var<storage, read> wind_times: WindTimes;",
     ] {
         assert!(source.contains(binding), "{binding}");
+    }
+}
+
+#[test]
+fn the_wind_times_buffer_matches_the_shader_struct() {
+    assert_eq!(
+        wgsl_fields(&shader_source(), "WindTimes"),
+        ["now", "before"]
+    );
+    let words = WindTimes {
+        now: 1.0,
+        before: 2.0,
+    }
+    .words();
+    assert_eq!(
+        words,
+        [1.0, 2.0],
+        "the words are in the struct's field order"
+    );
+
+    let module = naga::front::wgsl::parse_str(&compiled(FORWARD)).expect("checked WGSL");
+    let (_, times) = module
+        .global_variables
+        .iter()
+        .find(|(_, global)| {
+            global
+                .name
+                .as_deref()
+                .is_some_and(|name| name.contains("wind_times"))
+        })
+        .expect("the times' binding");
+    let naga::TypeInner::Struct { members, span } = &module.types[times.ty].inner else {
+        panic!("the times are not a struct");
+    };
+    let offsets: Vec<u32> = members.iter().map(|member| member.offset).collect();
+    assert_eq!(offsets, [0, 4]);
+    assert_eq!(*span as usize, size_of_val(&words));
+}
+
+#[test]
+fn every_pass_compiles_with_and_without_motion_vectors() {
+    for pass in PASSES {
+        for flags in with_and_without_motion(pass) {
+            let wgsl = compiled(&flags);
+            assert!(
+                wgsl.contains("wind_times.now"),
+                "{flags:?}: no present sway"
+            );
+        }
+    }
+}
+
+/// Only a motion vector needs the time of the frame before.
+#[test]
+fn only_a_prepass_with_motion_vectors_sways_the_previous_position() {
+    for pass in PASSES {
+        let [with, without] = with_and_without_motion(pass);
+        assert_eq!(
+            compiled(&with).contains("wind_times.before"),
+            pass.contains(&"PREPASS_PIPELINE"),
+            "{with:?}"
+        );
+        assert!(
+            !compiled(&without).contains("wind_times.before"),
+            "{without:?}"
+        );
     }
 }
 

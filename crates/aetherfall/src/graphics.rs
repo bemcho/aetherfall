@@ -58,7 +58,7 @@ const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
 const SSAO_RADIUS_M: f32 = 5.0;
 const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
 
-/// The preset of SMAA, the default edge smoothing since SSAO needs MSAA off.
+/// SMAA's preset. SSAO needs MSAA off, so SMAA or TAA, the default, smooths the edges.
 const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 
 /// The CPU time of the span Bevy's TAA opens inside its own render pass, after it has found its
@@ -359,7 +359,7 @@ mod tests {
         CameraPlan::default()
     }
 
-    fn rock_city() -> CameraPlan {
+    fn rock_city_with_smaa() -> CameraPlan {
         plan(View::RockCity, Antialiasing::Smaa, Needs::default())
     }
 
@@ -470,14 +470,12 @@ mod tests {
     }
 
     #[test]
-    fn the_rock_city_camera_carries_the_looks_exact_values() {
-        let scratch = Scratch::new("graphics-rock-city");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
-        app.update();
-        app.update();
-        let camera = the_camera(&mut app);
+    fn the_rock_city_camera_under_smaa_carries_it_with_its_exact_values() {
+        let scratch = Scratch::new("graphics-smaa");
+        set_antialiasing(&scratch, "smaa");
+        let (app, camera) = rock_city_app(&scratch);
 
-        assert_eq!(carried(&app, camera), rock_city());
+        assert_eq!(carried(&app, camera), rock_city_with_smaa());
         let entity = app.world().entity(camera);
         let bloom = entity.get::<Bloom>().expect("a bloom");
         assert_eq!(bloom.intensity, BLOOM_INTENSITY);
@@ -491,9 +489,8 @@ mod tests {
     }
 
     #[test]
-    fn the_rock_city_camera_under_taa_carries_it_with_its_exact_values() {
+    fn the_rock_city_camera_without_a_stored_choice_carries_taa_with_its_exact_values() {
         let scratch = Scratch::new("graphics-taa");
-        set_antialiasing(&scratch, "taa");
         let (app, camera) = rock_city_app(&scratch);
 
         assert_eq!(carried(&app, camera), rock_city_with_taa());
@@ -504,13 +501,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_antialiasing_value_draws_with_smaa() {
+    fn an_unknown_antialiasing_value_draws_with_taa() {
         let scratch = Scratch::new("graphics-unknown-aa");
         set_antialiasing(&scratch, "fxaa");
         let (app, camera) = rock_city_app(&scratch);
 
-        assert_eq!(carried(&app, camera), rock_city());
-        assert_nothing_of_taa(&app, camera);
+        assert_eq!(carried(&app, camera), rock_city_with_taa());
     }
 
     #[test]
@@ -519,11 +515,11 @@ mod tests {
         let (mut app, camera) = rock_city_app(&scratch);
 
         for _ in 0..2 {
+            apply_antialiasing(&mut app, "smaa");
+            assert_eq!(carried(&app, camera), rock_city_with_smaa());
+            assert_nothing_of_taa(&app, camera);
             apply_antialiasing(&mut app, "taa");
             assert_eq!(carried(&app, camera), rock_city_with_taa());
-            apply_antialiasing(&mut app, "smaa");
-            assert_eq!(carried(&app, camera), rock_city());
-            assert_nothing_of_taa(&app, camera);
         }
     }
 
@@ -824,14 +820,21 @@ mod tests {
         ];
         for (clouds, live_home) in rows {
             let scratch = Scratch::new(&format!("graphics-f3-{clouds}"));
-            set_clouds(&scratch, clouds);
+            store_settings(
+                &scratch,
+                &format!("game.clouds = {clouds}\ngame.{ANTIALIASING_SETTING} = smaa\n"),
+            );
             let mut app = live_home_app(&scratch, |_| {});
             app.update();
             let camera = the_camera(&mut app);
 
             for _ in 0..2 {
                 tap(&mut app, KeyCode::F3);
-                assert_eq!(carried(&app, camera), rock_city(), "clouds {clouds}");
+                assert_eq!(
+                    carried(&app, camera),
+                    rock_city_with_smaa(),
+                    "clouds {clouds}"
+                );
                 tap(&mut app, KeyCode::F3);
                 assert_eq!(carried(&app, camera), live_home, "clouds {clouds}");
                 assert_eq!(
@@ -850,7 +853,7 @@ mod tests {
         app.update();
         let camera = the_camera(&mut app);
 
-        for expected in [rock_city(), live_home_under_the_sky()] {
+        for expected in [rock_city_with_taa(), live_home_under_the_sky()] {
             key(&mut app, KeyCode::F3, ButtonState::Pressed);
             app.update();
             assert_eq!(carried(&app, camera), expected);
@@ -868,7 +871,7 @@ mod tests {
 
         tap(&mut app, KeyCode::F3);
         tap(&mut app, KeyCode::F6);
-        assert_eq!(carried(&app, camera), rock_city());
+        assert_eq!(carried(&app, camera), rock_city_with_taa());
         tap(&mut app, KeyCode::F3);
         assert_eq!(carried(&app, camera), plain());
         tap(&mut app, KeyCode::F6);
@@ -878,6 +881,7 @@ mod tests {
     #[test]
     fn the_battle_camera_is_plain_and_home_comes_back_with_its_row() {
         let scratch = Scratch::new("graphics-f9");
+        set_antialiasing(&scratch, "smaa");
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         tap(&mut app, KeyCode::F3);
@@ -893,7 +897,7 @@ mod tests {
         tap(&mut app, KeyCode::F9);
         app.update();
         let home = the_camera(&mut app);
-        assert_eq!(carried(&app, home), rock_city());
+        assert_eq!(carried(&app, home), rock_city_with_smaa());
     }
 
     type Written = Or<(
@@ -958,8 +962,8 @@ mod tests {
         tap(&mut app, KeyCode::F3);
         assert_quiet_frames(&mut app, camera);
 
-        let scratch = Scratch::new("graphics-quiet-taa");
-        set_antialiasing(&scratch, "taa");
+        let scratch = Scratch::new("graphics-quiet-smaa");
+        set_antialiasing(&scratch, "smaa");
         let mut app = launch_app_with(&scratch, &["--rock-city"], watch_the_writes);
         app.update();
         app.update();
@@ -981,7 +985,7 @@ mod tests {
             .spawn((Camera3d::default(), HomeScene, CityLook, extra))
             .id();
         app.update();
-        assert_eq!(carried(&app, camera), rock_city());
+        assert_eq!(carried(&app, camera), rock_city_with_taa());
 
         app.world_mut().entity_mut(camera).remove::<CityLook>();
         app.update();

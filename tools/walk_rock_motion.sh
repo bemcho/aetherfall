@@ -18,6 +18,7 @@ check_settings() {
     [ -f "$settings" ] && [ ! -L "$settings" ] &&
         grep -Fxq 'display.mode = windowed' "$settings" &&
         grep -Fxq "display.size = $size" "$settings" &&
+        grep -Fxq 'game.gfx_aa = smaa' "$settings" &&
         [ "$(grep '^display\.reduce_motion' "$settings")" = "display.reduce_motion = $motion" ] ||
         fail "Expected private windowed settings with Reduce Motion $motion in $settings"
 }
@@ -120,7 +121,9 @@ run_walk() (
     started="$out/.capture-start"
     trap 'rm -f -- "$launcher" "$started"' 0
     mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/state"
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" "display.reduce_motion = $motion" > "$settings"
+    # TAA, the default, moves the picture a little every frame, and this walk judges stillness.
+    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
+        "display.reduce_motion = $motion" > "$settings"
     : > "$out/xauthority"
     install -m 700 -- "$script" "$launcher"
     export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"

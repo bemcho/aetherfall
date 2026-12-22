@@ -22,7 +22,8 @@
 //!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
 //!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
-//!   hold it as they hold the clouds.
+//!   hold it as they hold the clouds. Each frame also has the time of the frame drawn before, so
+//!   the motion vectors hold the sway.
 //! - **What the gardens take out of the city** (`subtractions.rs`) is a pure plan. `swap.rs`
 //!   applies it: the modules stay loaded and are hidden, the replacements stand in their places,
 //!   all in one frame, and come back when the gardens go.
@@ -208,6 +209,12 @@ pub(in crate::home) fn add(app: &mut App) {
             .after(TransformSystems::Propagate)
             .before(VisibilitySystems::VisibilityPropagate)
             .run_if(in_state(AppState::Home)),
+    )
+    // In every state, as a frame without the gardens has to be told too; and after the
+    // propagation, which decides what this frame shows.
+    .add_systems(
+        PostUpdate,
+        note_whether_the_plants_sway.after(VisibilitySystems::VisibilityPropagate),
     );
 }
 
@@ -534,6 +541,16 @@ fn follow_the_weather_clock(
     if row.0.breeze() > 0.0 && wind.seconds.to_bits() != seconds.to_bits() {
         wind.seconds = seconds;
     }
+}
+
+/// Tells the wind whether this frame shows swaying plants: the next one reports their sway only
+/// if it did (`wind.rs`).
+fn note_whether_the_plants_sway(
+    row: Res<GardenRow>,
+    gardens: Query<&InheritedVisibility, With<GardenRoot>>,
+    mut wind: ResMut<WindClock>,
+) {
+    wind.sways = row.0.breeze() > 0.0 && gardens.iter().any(|shown| shown.get());
 }
 
 /// Hides each chunk that no active camera is within reach of.

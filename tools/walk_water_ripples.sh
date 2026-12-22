@@ -104,7 +104,8 @@ visit() {
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
     rm -f -- "$out/game.log" "$out/shader.sha256" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
-    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
+    # TAA, the default, moves the picture a little every frame, so still water would pass as rippling.
+    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' 'game.gfx_aa = smaa' \
         >"$out/data/aetherfall/settings.txt"
     if [ "$look" != as-is ]; then
         printf 'game.gfx_home_look = %s\n' "$look" >>"$out/data/aetherfall/settings.txt"

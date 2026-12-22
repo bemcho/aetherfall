@@ -177,7 +177,7 @@ def inputs(root, stages, network, city=None, gardens=GardenMask()):
 
 
 def levels(row, pinned):
-    apron = [v for v in row if v[1] == "island/Warm paving" and v[3] in pinned.apron]
+    apron = [v for v in row if pinned.on_apron(v)]
     result = []
     for hit in sorted(apron or row):
         if not result or hit[0]-result[-1][0] > 1e-5:

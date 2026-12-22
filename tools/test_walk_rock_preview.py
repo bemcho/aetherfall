@@ -112,6 +112,8 @@ STUB = r"""
     (out / "game.log").write_text("\n".join(log) + "\n")
     if os.environ.get("AF_FONT_AUDIT") != "1":
         sys.exit("stub expected AF_FONT_AUDIT=1")
+    if (out / "data/aetherfall/settings.txt").read_text() != "game.gfx_aa = smaa\n":
+        sys.exit("stub expected SMAA stored")
     if fixture["status"]:
         sys.exit(fixture["status"])
 
@@ -244,7 +246,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             )
             args = json.loads(fixture.with_name("args.json").read_text())
             self.assertEqual(str(tree), args[args.index("-c") + 1])
-            evidence = {path.name: path.stat().st_size for path in out.iterdir()}
+            evidence = {path.name: path.stat().st_size for path in out.iterdir() if path.is_file()}
             if "font-audit.txt" in evidence:
                 self.assertIn((out / "font-audit.txt").read_text(), result.stdout)
             self.assertFalse((root / "other walk").exists())

@@ -2,14 +2,14 @@
 //! so the new city reads like the combined master painting
 //! (`assets/art/splash/rock-city.png`): warm, high contrast, deep blue shade and a dark cloud sea.
 //!
-//! Every value is a named constant here, but for those of bloom, SSAO and SMAA, which
+//! Every value is a named constant here, but for those of bloom, SSAO, SMAA and TAA, which
 //! `graphics.rs` holds. The look sits on the Home camera in the Rock City view
 //! (`--rock-city` and F3) and comes off again on F3 back to live Home, which keeps its own look.
 //! The battle camera is another entity and is not touched.
 //!
 //! What it carries, and why each piece:
 //! - [`CityLook`], which asks `graphics.rs` for the camera's part of the look: bloom, SSAO with
-//!   its prepasses, and SMAA instead of MSAA.
+//!   its prepasses, and SMAA or TAA instead of MSAA.
 //! - [`TONEMAPPER`], one constant to flip after the walk pictures (TonyMcMapface, AcesFitted or AgX).
 //! - A sky light: a generated environment map of the sunset sky ([`sky_cubemap`]), so shaded
 //!   sides pick up the sky's colour. It follows F4's daylight like the Table glow does.
