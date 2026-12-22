@@ -34,8 +34,9 @@
 //!   then keeps the `Hdr` when the look that shares it leaves. Both come off together, the `Hdr`
 //!   not while bloom (the look) still needs it. The tonemapper is never changed. The steam alone
 //!   adds no `Hdr`, which would have Bevy tonemap the sky's materials too: it blends into the
-//!   view's own sRGB target ([`CompositeTarget`]), where no tonemapping follows, so the shader
-//!   gives it display colour.
+//!   view's picture as it is ([`CompositeTarget`]), the sRGB one or TAA's of 16 bits a colour,
+//!   where no tonemapping follows, so the shader gives it display colour. It is `hdr` of the
+//!   camera that says whether tonemapping follows, never the picture's format.
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
@@ -50,8 +51,9 @@
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
 //!   logged.
 //! - **No silent failure.** When the Clouds row asks for weather that cannot draw (no single
-//!   camera, no depth prepass, no HDR target, no billows) or holds an unknown value, a warning
-//!   says so once a Home visit. The render world logs the first frame it draws in each visit.
+//!   camera, no depth prepass, no `Hdr` for the clouds, no billows) or holds an unknown value, a
+//!   warning says so once a Home visit. The render world logs the first frame it draws in each
+//!   visit.
 //! - **`gt_*`.** None fits: `gt_atmos`'s fog pass is a full-resolution ground fog with a fixed
 //!   six-entry bind group and its own clock, and is not a dependency here; the template has no
 //!   other render-pass helper. Bevy's volumetric fog and FXAA are the patterns followed.
@@ -492,7 +494,7 @@ impl fmt::Display for NoDraw {
         formatter.write_str(match self {
             Self::NoSingleCamera => "Home has no single active perspective camera",
             Self::NoDepthPrepass => "the Home camera has no depth prepass",
-            Self::NotHdr => "the Home camera does not render to an HDR target",
+            Self::NotHdr => "the Home camera has no Hdr, so nothing would tonemap the clouds",
             Self::NoLinearTarget => "the Home camera's target does not blend in linear light",
             Self::BillowsNotResident => "the billows volume is not on the GPU",
         })
@@ -1208,7 +1210,12 @@ impl WeatherUniform {
         "steam",
     ];
 
-    fn new(view: &ExtractedView, weather: &ExtractedWeather, low_res: UVec2) -> Self {
+    fn new(
+        view: &ExtractedView,
+        camera: &ExtractedCamera,
+        weather: &ExtractedWeather,
+        low_res: UVec2,
+    ) -> Self {
         let budget = weather.clouds.map(|(_, budget)| budget).unwrap_or_default();
         // Bevy's rule: an orthographic projection has 1 in its last cell.
         let orthographic = view.clip_from_view.w_axis.w == 1.0;
@@ -1234,18 +1241,18 @@ impl WeatherUniform {
             layer_weights: weather.weights.as_vec4(),
             steam: steam_for(
                 weather.steam,
-                view.target_format,
+                ViewPicture::of(view, camera),
                 *view.world_from_view.forward(),
             ),
         }
     }
 }
 
-/// The vents the march reads for a view of `format` that looks along `forward`: none while the
-/// steam is not wanted.
-fn steam_for(march: Option<SteamMarch>, format: TextureFormat, forward: Vec3) -> SteamUniform {
+/// The vents the march reads for a view that draws into `picture` and looks along `forward`: none
+/// while the steam is not wanted.
+fn steam_for(march: Option<SteamMarch>, picture: ViewPicture, forward: Vec3) -> SteamUniform {
     // A view that cannot blend linearly is refused its draw, so either target serves it.
-    let target = CompositeTarget::of(format).unwrap_or(CompositeTarget::Hdr);
+    let target = CompositeTarget::of(picture).unwrap_or(CompositeTarget::Hdr);
     march
         .map(|march| march.uniform.for_view(forward, target))
         .unwrap_or_default()
@@ -1514,7 +1521,7 @@ fn prepare_weather_uniforms(
             continue;
         };
         let low_res = low_res_size(full, weather.downscale);
-        let offset = writer.write(&WeatherUniform::new(view, weather, low_res));
+        let offset = writer.write(&WeatherUniform::new(view, camera, weather, low_res));
         commands
             .entity(entity)
             .insert(ViewWeatherUniform { offset });
@@ -1567,28 +1574,48 @@ fn prepare_weather_targets(
     }
 }
 
+/// What a view draws into. The two are apart: TAA's picture has 16 bits a colour and may still
+/// not be tonemapped.
+#[derive(Clone, Copy, Debug)]
+struct ViewPicture {
+    format: TextureFormat,
+    /// Whether Bevy tonemaps the finished picture, which the camera's `hdr` says.
+    tonemapped_afterwards: bool,
+}
+
+impl ViewPicture {
+    fn of(view: &ExtractedView, camera: &ExtractedCamera) -> Self {
+        Self {
+            format: view.target_format,
+            tonemapped_afterwards: camera.hdr,
+        }
+    }
+}
+
 /// What the composite blends into. Both blend in linear light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CompositeTarget {
-    /// The HDR target, tonemapped afterwards.
+    /// The picture of a camera with `Hdr`, tonemapped afterwards.
     Hdr,
-    /// The view's own sRGB target, which the hardware blends linearly and nothing tonemaps.
+    /// A picture nothing tonemaps, so it takes display colour: the sRGB one, or TAA's 16 bits.
     Display,
 }
 
 impl CompositeTarget {
-    /// The kind of a main texture of `format`; none where blending would not be linear.
-    fn of(format: TextureFormat) -> Option<Self> {
-        if format == HDR_FORMAT {
-            Some(Self::Hdr)
+    /// The kind of `picture`; none where blending would not be linear.
+    fn of(picture: ViewPicture) -> Option<Self> {
+        let linear = picture.format == HDR_FORMAT || picture.format.is_srgb();
+        linear.then_some(if picture.tonemapped_afterwards {
+            Self::Hdr
         } else {
-            format.is_srgb().then_some(Self::Display)
-        }
+            Self::Display
+        })
     }
 
-    /// Why a view of `format` cannot take the composite, with or without the clouds in it.
-    fn refusal(format: TextureFormat, clouds: bool) -> Option<NoDraw> {
-        match Self::of(format) {
+    /// Why a view that draws into `picture` cannot take the composite, with or without the
+    /// clouds in it.
+    fn refusal(picture: ViewPicture, clouds: bool) -> Option<NoDraw> {
+        match Self::of(picture) {
             None => Some(NoDraw::NoLinearTarget),
             Some(Self::Display) if clouds => Some(NoDraw::NotHdr),
             Some(Self::Display | Self::Hdr) => None,
@@ -1599,7 +1626,7 @@ impl CompositeTarget {
 /// What a view needs before the pass can draw on it.
 #[derive(Clone, Copy, Debug)]
 struct ViewReadiness {
-    target_format: TextureFormat,
+    picture: ViewPicture,
     clouds: bool,
     depth_prepass: bool,
     billows_resident: bool,
@@ -1608,7 +1635,7 @@ struct ViewReadiness {
 impl ViewReadiness {
     /// What keeps the pass from drawing, in the order the draw checks it; none when it can.
     fn blocker(self) -> Option<NoDraw> {
-        if let Some(refusal) = CompositeTarget::refusal(self.target_format, self.clouds) {
+        if let Some(refusal) = CompositeTarget::refusal(self.picture, self.clouds) {
             Some(refusal)
         } else if !self.depth_prepass {
             Some(NoDraw::NoDepthPrepass)
@@ -1672,6 +1699,7 @@ impl FirstDrawn {
 fn watch_the_weather(
     views: Query<(
         &ExtractedView,
+        &ExtractedCamera,
         &ExtractedWeather,
         Option<&ViewPrepassTextures>,
     )>,
@@ -1679,9 +1707,9 @@ fn watch_the_weather(
     steam_drawn: Res<DrawnRequest>,
     mut watch: Local<DrawWatch>,
 ) {
-    for (view, weather, prepass) in &views {
+    for (view, camera, weather, prepass) in &views {
         let readiness = ViewReadiness {
-            target_format: view.target_format,
+            picture: ViewPicture::of(view, camera),
             clouds: weather.clouds.is_some(),
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
@@ -1726,6 +1754,7 @@ type WeatherView<'w, 's> = ViewQuery<
     'w,
     's,
     (
+        &'static ExtractedCamera,
         &'static ViewTarget,
         &'static ViewPrepassTextures,
         &'static ExtractedWeather,
@@ -1765,9 +1794,13 @@ fn draw_home_weather(
     mut frames: DrawnFrames,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, weather, view_pipelines, targets, uniform) = view.into_inner();
+    let (camera, target, prepass, weather, view_pipelines, targets, uniform) = view.into_inner();
     let clouds = weather.clouds.is_some();
-    if CompositeTarget::refusal(target.main_texture_format(), clouds).is_some() {
+    let picture = ViewPicture {
+        format: target.main_texture_format(),
+        tonemapped_afterwards: camera.hdr,
+    };
+    if CompositeTarget::refusal(picture, clouds).is_some() {
         return;
     }
     let parts = || {
@@ -2284,8 +2317,11 @@ mod tests {
     use std::path::PathBuf;
 
     use bevy::{
-        camera::Hdr, core_pipeline::tonemapping::Tonemapping, input::ButtonState,
-        post_process::bloom::Bloom, render::render_resource::encase,
+        camera::Hdr,
+        core_pipeline::tonemapping::Tonemapping,
+        input::ButtonState,
+        post_process::bloom::Bloom,
+        render::{RenderApp, render_resource::encase, sync_world::RenderEntity},
     };
     use gt_camera::OrbitCamera;
     use gt_settings::{GameRows, OpenSettings, SetGameValue, SetReduceMotion};
@@ -2300,12 +2336,28 @@ mod tests {
         *,
     };
     use crate::{
+        graphics::renderer,
         home::{add_news_settings, art::city::CityRoot, districts::DistrictBlocks, live_home_app},
         tests::{Scratch, base_app, key, launch_app_with, tap},
         ui_feedback::fixtures::ui_tap,
         ui_theme::add_ui_theme,
     };
 
+    /// The pictures a view draws into: the window's own, TAA's 16 bits, and one with `Hdr`.
+    const SRGB_PICTURE: ViewPicture = ViewPicture {
+        format: TextureFormat::Rgba8UnormSrgb,
+        tonemapped_afterwards: false,
+    };
+    const TAA_PICTURE: ViewPicture = ViewPicture {
+        format: HDR_FORMAT,
+        tonemapped_afterwards: false,
+    };
+    const HDR_PICTURE: ViewPicture = ViewPicture {
+        format: HDR_FORMAT,
+        tonemapped_afterwards: true,
+    };
+    /// The graphics owner's row for the edges, `smaa` or `taa`.
+    const ANTIALIASING_KEY: &str = "gfx_aa";
     /// The study's file (`cliff-weather/SHA256SUMS`).
     const BILLOWS_SHA256: &str = "a13f7153fbb244a1de61bf06e7322422eb389e124276890be9823934cbd101a5";
     /// The tabs of the game's Settings screen: Display, Audio, Graphics, Controls, then Game.
@@ -2911,22 +2963,35 @@ mod tests {
     #[test]
     fn the_render_world_names_what_keeps_the_pass_from_drawing() {
         let ready = ViewReadiness {
-            target_format: HDR_FORMAT,
+            picture: HDR_PICTURE,
             clouds: true,
             depth_prepass: true,
             billows_resident: true,
         };
         assert_eq!(ready.blocker(), None);
         let steam_alone = ViewReadiness {
-            target_format: TextureFormat::Rgba8UnormSrgb,
+            picture: SRGB_PICTURE,
             clouds: false,
             ..ready
         };
         assert_eq!(steam_alone.blocker(), None);
+        let under_taa = ViewReadiness {
+            picture: TAA_PICTURE,
+            ..steam_alone
+        };
+        assert_eq!(under_taa.blocker(), None);
         let cases = [
             (
                 ViewReadiness {
-                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    picture: SRGB_PICTURE,
+                    ..ready
+                },
+                NoDraw::NotHdr,
+            ),
+            (
+                // 16 bits alone do not bring the tonemapping the clouds need.
+                ViewReadiness {
+                    picture: TAA_PICTURE,
                     ..ready
                 },
                 NoDraw::NotHdr,
@@ -2934,7 +2999,10 @@ mod tests {
             (
                 ViewReadiness {
                     // `CompositingSpace::Srgb`: blending there would mix encoded values.
-                    target_format: TextureFormat::Rgba8Unorm,
+                    picture: ViewPicture {
+                        format: TextureFormat::Rgba8Unorm,
+                        tonemapped_afterwards: false,
+                    },
                     ..steam_alone
                 },
                 NoDraw::NoLinearTarget,
@@ -3717,14 +3785,20 @@ mod tests {
         app
     }
 
-    /// The format Bevy gives the camera's main texture (`extract_cameras` in `bevy_render`): the
-    /// HDR one with `Hdr`, else the window's sRGB one.
-    fn view_format(app: &App, camera: Entity) -> TextureFormat {
-        if app.world().entity(camera).contains::<Hdr>() {
-            HDR_FORMAT
-        } else {
-            TextureFormat::Rgba8UnormSrgb
-        }
+    /// What the renderer draws `camera` into, in an app that has been given a render world
+    /// ([`renderer::attach_to_built`]).
+    fn drawn_picture(app: &mut App, camera: Entity) -> ViewPicture {
+        renderer::drawn_view(app, camera);
+        let entity = app
+            .world()
+            .get::<RenderEntity>(camera)
+            .expect("a synced camera")
+            .id();
+        let render = app.sub_app(RenderApp).world();
+        ViewPicture::of(
+            render.get::<ExtractedView>(entity).expect("a view"),
+            render.get::<ExtractedCamera>(entity).expect("a camera"),
+        )
     }
 
     /// The game's pipelines, without their shaders.
@@ -3761,11 +3835,21 @@ mod tests {
         let steam: &[(&str, &str)] = &[(STEAM_SETTING, "high")];
         let clouds: &[(&str, &str)] = &[(CLOUDS_SETTING, "high"), (STEAM_SETTING, "off")];
         let both = [(CLOUDS_SETTING, "high"), (STEAM_SETTING, "high")];
+        let smaa: &[(&str, &str)] = &[(STEAM_SETTING, "high"), (ANTIALIASING_KEY, "smaa")];
         let display = TextureFormat::Rgba8UnormSrgb;
-        let scratches = ["steam", "clouds", "both", "rock"]
+        let scratches = ["steam", "clouds", "both", "rock", "smaa"]
             .map(|case| Scratch::new(&format!("steam-format-{case}")));
         let cases = [
-            ("steam only", live_city_app(&scratches[0], steam), display),
+            (
+                "steam only",
+                live_city_app(&scratches[0], steam),
+                HDR_FORMAT,
+            ),
+            (
+                "steam only, SMAA",
+                live_city_app(&scratches[4], smaa),
+                display,
+            ),
             (
                 "clouds only",
                 live_city_app(&scratches[1], clouds),
@@ -3777,7 +3861,8 @@ mod tests {
         for (case, mut app, expected) in cases {
             let camera = active_perspective_camera(&mut app);
             assert_eq!(weather_cameras(&mut app), [camera], "{case}");
-            let format = view_format(&app, camera);
+            renderer::attach_to_built(&mut app);
+            let format = drawn_picture(&mut app, camera).format;
             assert_eq!(format, expected, "{case}");
             let target = upsample_target(&mut app, format);
             assert_eq!(target.format, expected, "{case}");
@@ -3807,33 +3892,71 @@ mod tests {
     }
 
     #[test]
-    fn steam_gives_display_colour_only_off_the_hdr_target() {
+    fn steam_gives_display_colour_wherever_nothing_tonemaps_the_picture() {
         let march = SteamVents::builtin_march(SteamQuality::High);
         let level = Vec3::NEG_Z;
-        let linear = steam_for(Some(march), HDR_FORMAT, level);
-        let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, level);
+        let linear = steam_for(Some(march), HDR_PICTURE, level);
+        let display = steam_for(Some(march), SRGB_PICTURE, level);
         assert_eq!(linear, march.uniform);
         assert_eq!(
             display,
             march.uniform.for_view(level, CompositeTarget::Display)
         );
         assert_ne!(display, linear);
-        assert_eq!(steam_for(None, HDR_FORMAT, level), SteamUniform::default());
+        assert_eq!(steam_for(Some(march), TAA_PICTURE, level), display);
+        assert_eq!(steam_for(None, HDR_PICTURE, level), SteamUniform::default());
+    }
+
+    #[test]
+    fn the_steam_takes_the_colour_the_cameras_hdr_asks_for_whatever_the_edges() {
+        let march = SteamVents::builtin_march(SteamQuality::High);
+        let level = Vec3::NEG_Z;
+        let rows = [
+            ("smaa", "off", "off", CompositeTarget::Display),
+            ("taa", "off", "off", CompositeTarget::Display),
+            ("taa", "high", "off", CompositeTarget::Hdr),
+            ("taa", "off", "on", CompositeTarget::Hdr),
+        ];
+        for (antialiasing, clouds, look, expected) in rows {
+            let case = format!("{antialiasing}, clouds {clouds}, golden light {look}");
+            let scratch = Scratch::new(&format!("steam-target-{antialiasing}-{clouds}-{look}"));
+            let lines = format!(
+                "game.{ANTIALIASING_KEY} = {antialiasing}\ngame.clouds = {clouds}\n\
+                 game.gfx_home_look = {look}\n"
+            );
+            std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+            let mut app = live_home_app(&scratch, |_| {});
+            app.update();
+            show_a_city(&mut app);
+            let camera = active_perspective_camera(&mut app);
+            renderer::attach_to_built(&mut app);
+
+            let picture = drawn_picture(&mut app, camera);
+
+            assert_eq!(CompositeTarget::of(picture), Some(expected), "{case}");
+            assert_eq!(
+                steam_for(Some(march), picture, level),
+                march.uniform.for_view(level, expected),
+                "{case}"
+            );
+            let target = upsample_target(&mut app, picture.format);
+            assert_eq!(target.format, picture.format, "{case}");
+        }
     }
 
     #[test]
     fn both_drawing_paths_thin_the_steam_alike_under_a_camera_that_looks_down() {
         let march = SteamVents::builtin_march(SteamQuality::High);
         let down = Vec3::NEG_Y;
-        let linear = steam_for(Some(march), HDR_FORMAT, down);
-        let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, down);
+        let linear = steam_for(Some(march), HDR_PICTURE, down);
+        let display = steam_for(Some(march), SRGB_PICTURE, down);
         assert_eq!(linear, march.uniform.for_view(down, CompositeTarget::Hdr));
         assert_eq!(
             display,
             march.uniform.for_view(down, CompositeTarget::Display)
         );
         assert_ne!(linear, march.uniform);
-        let level = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, Vec3::NEG_Z);
+        let level = steam_for(Some(march), SRGB_PICTURE, Vec3::NEG_Z);
         assert_ne!(display, level);
     }
 

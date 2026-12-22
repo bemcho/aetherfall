@@ -908,8 +908,7 @@ mod tests {
     fn drawn_live_home(scratch: &Scratch, lines: &str) -> (App, Entity) {
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
         let mut app = live_home_app(scratch, |_| {});
-        renderer::attach(&mut app);
-        add_taa_picture_format(&mut app);
+        renderer::attach_to_built(&mut app);
         app.update();
         let camera = the_camera(&mut app);
         (app, camera)

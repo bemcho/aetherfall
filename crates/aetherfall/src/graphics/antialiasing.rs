@@ -178,6 +178,13 @@ pub(crate) mod renderer {
             );
     }
 
+    /// [`attach`] for an app whose plugins are built already: the rule of TAA's picture, which
+    /// they could not add without a render world, is added with it.
+    pub(crate) fn attach_to_built(app: &mut App) {
+        attach(app);
+        super::add_taa_picture_format(app);
+    }
+
     /// Runs a frame and reads what the renderer then holds of `camera`, which is given the size
     /// of a window and what a headless camera lacks to be extracted.
     pub(crate) fn drawn_view(app: &mut App, camera: Entity) -> DrawnView {
