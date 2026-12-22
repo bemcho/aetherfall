@@ -886,7 +886,7 @@ meets none of these cases.
 
 - **What and how it shows:** `tools/walk_render_scale.sh` picks no building at 1.5x, cannot see a
   single wrong frame when the scale changes, and prints the colour difference of 1x and 2x
-  without judging it. Its moves run in live Home (4x MSAA) and are compared by eye only, since
+  without judging it. Its moves run in live Home and are compared by eye only, since
   drags do not land alike in every run. No move runs in Rock City, so edge crawl and GPU time
   above 1x with its SMAA look are not seen. No test asserts that an unknown value or the texture
   limit warns once, or that nothing is marked changed at 1x.
@@ -903,19 +903,16 @@ meets none of these cases.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
 
-## Live Home has no TAA
+## Live Home has no TAA with its golden light off
 
-- **What and how it shows:** The Antialiasing row counts in the Rock City view only (F3 and
-  `--rock-city`). The view a launch opens, live Home, keeps 4x MSAA, so shading and texture
-  detail can still crawl there under a moving camera. TAA was scoped to Rock City (`gfx-04-taa`);
-  Bevy's TAA needs MSAA off, and live Home's `Hdr` and depth prepass still belong to `sky.rs` and
-  `weather.rs`.
-- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`, the module note of
-  `crates/aetherfall/src/graphics.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Needed:** Round 2 of GFX slice 2 (live Home states its needs to `graphics.rs`), then a live
-  Home TAA plan: MSAA off, depth and motion prepasses, jitter and mip bias. It replaces the 4x
-  MSAA look of the player's own view, so the owner decides it. The motion gaps below apply.
+- **What and how it shows:** With "Golden light in Home" on, the default, live Home draws with the
+  chosen antialiasing as the Rock City view does. With it off, live Home keeps 4x MSAA, so shading
+  and texture detail can still crawl there under a moving camera, and the Antialiasing row counts
+  in the Rock City view only.
+- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`; narrowed by `look-live-home`.
+- **Needed:** Only if the golden light's off choice stays: live Home states its needs to
+  `graphics.rs` (round 2 of GFX slice 2), then takes MSAA off, the prepasses, jitter and mip bias.
 
 ## TAA softens swaying plants
 

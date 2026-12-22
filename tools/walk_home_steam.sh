@@ -8,6 +8,7 @@
 # minutes; else six, about 6 minutes: the three gpu-* runs and the budget are skipped and reported
 # as NOT MEASURED. (Walk b51507f4 took 341 s for seven launches, with shorter tilts and no third
 # view.)
+# Live Home's golden light is off in every run, so nothing here tells of the steam under it.
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two

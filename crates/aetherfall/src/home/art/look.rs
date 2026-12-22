@@ -177,8 +177,8 @@ pub(in crate::home) const HOME_DAYLIGHT: Daylight = Daylight {
 
 /// Live Home as the day ends and as it begins: Rock City's gold in the sun, the sky and the haze,
 /// under a sky light nearly twice as strong. With Rock City's own strength the shaded street was
-/// darkest as dusk began and brightened into the night; with this one it falls from noon through
-/// dusk to night.
+/// darkest as dusk began and brightened into the night; with this one its level stone falls from
+/// noon through dusk to night. Shaded walls stay about as bright until dusk begins.
 const HOME_DUSK: Daylight = Daylight {
     sun_tint: ROCK_CITY_DAYLIGHT.sun_tint,
     sky: ROCK_CITY_DAYLIGHT.sky,
@@ -1410,7 +1410,8 @@ mod tests {
         on_stone(light)
     }
 
-    /// The shaded stone's luminance in live Home's light at a tick of the day.
+    /// The luminance of level shaded stone in live Home's light at a tick of the day. A wall sees
+    /// other parts of the sky, and is not judged.
     fn shade_at(tick: HomeTick) -> f32 {
         let daylight = home_daylight_at(tick);
         let texels = sky_cubemap(daylight.sky).data.expect("texels");
