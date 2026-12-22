@@ -1,0 +1,570 @@
+//! Soft sun shadows in live Home's own light: the Game tab's "Sun shadows" row, stored as
+//! `game.gfx_sun_shadows`, On by default (owner, 22/12/2026). On, the sun casts shadows
+//! (`preview_light.rs`) and the shade gets a stronger fill (`light.rs`); the sun, the sky and the
+//! haze stay. Golden light in Home and Rock City bring shadows of their own, so the row does
+//! nothing there.
+
+use std::fmt;
+
+use bevy::prelude::*;
+use gt_settings::{GameChoice, GameRow, GameRows, Settings, SettingsSystems};
+
+use super::{art::look::HomeLookSetting, text::HomeText};
+
+/// The choice's key: `game.gfx_sun_shadows` in the settings file.
+pub(in crate::home) const SUN_SHADOWS_SETTING: &str = "gfx_sun_shadows";
+
+/// Whether the sun casts shadows in live Home's own light, as the player chose.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::home) enum SunShadows {
+    #[default]
+    On,
+    Off,
+}
+
+/// A stored `game.gfx_sun_shadows` value that is neither `on` nor `off`.
+#[derive(Debug, PartialEq, Eq)]
+struct UnknownSunShadows(String);
+
+impl fmt::Display for UnknownSunShadows {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "the Sun shadows value {:?} is not on or off",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownSunShadows {}
+
+impl SunShadows {
+    /// What live Home draws under `golden_light`: with it on, Home stands in another light, which
+    /// has shadows and a sky light of its own.
+    pub(in crate::home) fn under(self, golden_light: HomeLookSetting) -> Self {
+        match golden_light {
+            HomeLookSetting::Off => self,
+            HomeLookSetting::On => Self::Off,
+        }
+    }
+
+    /// The value the settings file stores.
+    fn stored(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    /// The setting a stored value names; a missing one is the default.
+    fn from_stored(value: Option<&str>) -> Result<Self, UnknownSunShadows> {
+        match value {
+            None => Ok(Self::default()),
+            Some("on") => Ok(Self::On),
+            Some("off") => Ok(Self::Off),
+            Some(other) => Err(UnknownSunShadows(other.to_owned())),
+        }
+    }
+}
+
+pub(super) fn add(app: &mut App) {
+    app.init_resource::<SunShadows>().add_systems(
+        PreUpdate,
+        (
+            read_the_sun_shadows_setting.after(SettingsSystems::Apply),
+            // The Game tab's other rows are all in by the first frame's `First`. This one comes
+            // after them, so that no row a walk clicks at a measured place moves.
+            register_sun_shadows_row.run_if(
+                resource_exists::<GameRows>
+                    .and_then(resource_exists::<HomeText>)
+                    .and_then(run_once),
+            ),
+        ),
+    );
+}
+
+/// Keeps [`SunShadows`] at the stored choice. An unknown value counts as the default and is warned
+/// of once. The walks wait for the line it logs.
+fn read_the_sun_shadows_setting(
+    settings: Option<Res<Settings>>,
+    mut shadows: ResMut<SunShadows>,
+    mut has_warned: Local<bool>,
+) {
+    let stored = settings
+        .as_deref()
+        .and_then(|settings| settings.game_value(SUN_SHADOWS_SETTING));
+    let chosen = SunShadows::from_stored(stored).unwrap_or_else(|unknown| {
+        let default = SunShadows::default();
+        if !std::mem::replace(&mut *has_warned, true) {
+            warn!("{unknown}; it counts as {}", default.stored());
+        }
+        default
+    });
+    let first_read = shadows.is_added();
+    if shadows.set_if_neq(chosen) || first_read {
+        info!("Home sun shadows: {chosen:?}");
+    }
+}
+
+fn register_sun_shadows_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    rows.register_game_row(sun_shadows_row(&text))
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+}
+
+/// The Game tab's "Sun shadows" row: On and Off, On by default.
+fn sun_shadows_row(text: &HomeText) -> GameRow {
+    let choice = |setting: SunShadows| GameChoice {
+        value: setting.stored().to_owned(),
+        label: text
+            .line(&format!("sun_shadows.{}", setting.stored()))
+            .to_owned(),
+    };
+    GameRow {
+        key: SUN_SHADOWS_SETTING.to_owned(),
+        label: text.line("sun_shadows.label").to_owned(),
+        choices: [SunShadows::On, SunShadows::Off].map(choice).to_vec(),
+        default: SunShadows::default().stored().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY, tick_of_day};
+    use bevy::{
+        ecs::schedule::SingleThreadedExecutor,
+        light::{CascadeShadowConfig, DirectionalLightShadowMap},
+    };
+    use gt_settings::{OpenSettings, SetGameValue};
+
+    use super::*;
+    use crate::{
+        camera,
+        home::{
+            art::look::HOME_LOOK_SETTING,
+            driver::HomeGame,
+            light::{DUSK_FADE_TICKS, daylight_look, sun_and_fill},
+            live_home_app,
+            preview_light::{PreviewLight, PreviewSun},
+            tests::{add_headless_visibility, stand_the_clock_at},
+        },
+        tests::{Scratch, launch_app_with, logged_by, tap},
+        ui_feedback::fixtures::ui_tap,
+    };
+
+    const NOON: HomeTick = TICKS_PER_DAY / 2;
+    const DUSK: HomeTick = DUSK_TICK + DUSK_FADE_TICKS / 2;
+    const NIGHT: HomeTick = DUSK_TICK + DUSK_FADE_TICKS;
+    /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
+    const SETTINGS_TAB_COUNT: usize = 5;
+
+    /// All of Home's light that the row, golden light, F3 or F4 could touch.
+    #[derive(Debug, PartialEq)]
+    struct Light {
+        place: Transform,
+        color: Color,
+        lux: u32,
+        casts_shadows: bool,
+        cascade_bounds: Vec<f32>,
+        sky: Color,
+        /// The camera's own ambient light: colour, brightness and the lightmap switch.
+        fill: Option<(Color, u32, bool)>,
+    }
+
+    fn the_sun(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<PreviewSun>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn the_light(app: &mut App) -> Light {
+        let sun = the_sun(app);
+        let world = app.world_mut();
+        let (camera, fill) = world
+            .query_filtered::<(&Camera, Option<&AmbientLight>), With<PreviewLight>>()
+            .single(world)
+            .unwrap();
+        let ClearColorConfig::Custom(sky) = camera.clear_color else {
+            panic!("expected a custom sky");
+        };
+        let fill = fill.map(|fill| {
+            (
+                fill.color,
+                fill.brightness.to_bits(),
+                fill.affects_lightmapped_meshes,
+            )
+        });
+        let light = world.get::<DirectionalLight>(sun).unwrap();
+        Light {
+            place: *world.get::<Transform>(sun).unwrap(),
+            color: light.color,
+            lux: light.illuminance.to_bits(),
+            casts_shadows: light.shadow_maps_enabled,
+            cascade_bounds: world
+                .get::<CascadeShadowConfig>(sun)
+                .unwrap()
+                .bounds
+                .clone(),
+            sky,
+            fill,
+        }
+    }
+
+    fn white_fill(cd_m2: f32) -> Option<(Color, u32, bool)> {
+        Some((Color::WHITE, cd_m2.to_bits(), true))
+    }
+
+    /// Today's light at a tick of the day: the sun Home spawns, without shadows or a fill.
+    fn todays_light(tick: HomeTick) -> Light {
+        let spawned = DirectionalLight::default();
+        let (lux, sky) = daylight_look(tick_of_day(tick), spawned.illuminance, camera::SKY);
+        Light {
+            place: Transform::from_xyz(-3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+            color: spawned.color,
+            lux: lux.to_bits(),
+            casts_shadows: false,
+            cascade_bounds: CascadeShadowConfig::default().bounds,
+            sky,
+            fill: None,
+        }
+    }
+
+    fn store(scratch: &Scratch, golden_light: &str, sun_shadows: &str) {
+        let lines = format!(
+            "game.{HOME_LOOK_SETTING} = {golden_light}\ngame.{SUN_SHADOWS_SETTING} = {sun_shadows}\n"
+        );
+        std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+    }
+
+    fn live_home(scratch: &Scratch, golden_light: &str, sun_shadows: &str) -> App {
+        store(scratch, golden_light, sun_shadows);
+        live_home_app(scratch, add_headless_visibility)
+    }
+
+    fn rock_city(scratch: &Scratch, sun_shadows: &str) -> App {
+        store(scratch, "off", sun_shadows);
+        let mut app = launch_app_with(scratch, &["--rock-city"], add_headless_visibility);
+        app.update();
+        app.update();
+        app
+    }
+
+    /// Changes a choice in the running game, as the Settings screen does.
+    fn choose(app: &mut App, key: &str, value: &str) {
+        app.world_mut().write_message(SetGameValue {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        });
+        app.update();
+    }
+
+    /// A live Home that has not had its first frame, logging from this thread.
+    fn unstarted_live_home(scratch: &Scratch) -> App {
+        let save = scratch.0.join("home-save.ron");
+        let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
+        let mut app = launch_app_with(scratch, &flags, add_headless_visibility);
+        app.edit_schedule(PreUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        app
+    }
+
+    #[test]
+    fn sun_shadows_are_on_by_default() {
+        let table = [
+            (None, Ok(SunShadows::On)),
+            (Some("on"), Ok(SunShadows::On)),
+            (Some("off"), Ok(SunShadows::Off)),
+            (Some("soft"), Err(UnknownSunShadows("soft".to_owned()))),
+        ];
+        for (stored, expected) in table {
+            assert_eq!(SunShadows::from_stored(stored), expected, "{stored:?}");
+        }
+        let row = sun_shadows_row(&HomeText::builtin().expect("the home text"));
+        assert_eq!(row.default, "on");
+
+        let scratch = Scratch::new("sun-shadows-default");
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        stand_the_clock_at(&mut app, NOON);
+
+        assert_eq!(*app.world().resource::<SunShadows>(), SunShadows::On);
+        let light = the_light(&mut app);
+        assert!(light.casts_shadows);
+        assert_eq!(light.fill, white_fill(400.0));
+    }
+
+    #[test]
+    fn an_unknown_choice_counts_as_on_and_is_warned_of_once() {
+        let scratch = Scratch::new("sun-shadows-unknown");
+        store(&scratch, "off", "soft");
+        let mut app = unstarted_live_home(&scratch);
+
+        let log = logged_by(&scratch, || {
+            for _ in 0..3 {
+                app.update();
+            }
+        });
+
+        let warning = "is not on or off; it counts as on";
+        assert_eq!(log.matches(warning).count(), 1, "{log}");
+        assert!(the_light(&mut app).casts_shadows);
+    }
+
+    #[test]
+    fn the_choice_is_logged_at_the_first_read_and_at_each_change() {
+        let scratch = Scratch::new("sun-shadows-log");
+        store(&scratch, "off", "on");
+        let mut app = unstarted_live_home(&scratch);
+
+        let log = logged_by(&scratch, || {
+            app.update();
+            app.update();
+            choose(&mut app, SUN_SHADOWS_SETTING, "off");
+            app.update();
+        });
+
+        assert_eq!(log.matches("Home sun shadows: On").count(), 1, "{log}");
+        assert_eq!(log.matches("Home sun shadows: Off").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn off_is_todays_light() {
+        for tick in [NOON, DUSK, NIGHT] {
+            let scratch = Scratch::new(&format!("sun-shadows-off-{tick}"));
+            let mut app = live_home(&scratch, "off", "off");
+
+            stand_the_clock_at(&mut app, tick);
+
+            assert_eq!(the_light(&mut app), todays_light(tick), "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn on_changes_only_shadows_and_fill() {
+        let scratch_on = Scratch::new("sun-shadows-day-on");
+        let scratch_off = Scratch::new("sun-shadows-day-off");
+        let mut on = live_home(&scratch_on, "off", "on");
+        let mut off = live_home(&scratch_off, "off", "off");
+        // Ticks 0 and 1 hold the start card; `light.rs` tests the fill at every tick.
+        let first = 2;
+        stand_the_clock_at(&mut on, first);
+        stand_the_clock_at(&mut off, first);
+
+        for tick in first..TICKS_PER_DAY {
+            for app in [&mut on, &mut off] {
+                let mut game = app.world_mut().resource_mut::<HomeGame>();
+                af_home::testkit::run_to_tick(&mut game.sim, tick);
+                app.update();
+            }
+            let (with, without) = (the_light(&mut on), the_light(&mut off));
+
+            assert_eq!(
+                (with.place, with.color, with.lux, with.sky),
+                (without.place, without.color, without.lux, without.sky),
+                "tick {tick}"
+            );
+            assert!(with.casts_shadows && !without.casts_shadows, "tick {tick}");
+            let full_sun = DirectionalLight::default().illuminance;
+            let fill = sun_and_fill(tick, full_sun, SunShadows::On).fill_cd_m2;
+            assert_eq!(with.fill, white_fill(fill), "tick {tick}");
+            assert_eq!(without.fill, None, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn on_takes_four_cascades_with_a_near_first_one() {
+        let scratch = Scratch::new("sun-shadows-cascades");
+        let mut app = live_home(&scratch, "off", "on");
+
+        let bounds = the_light(&mut app).cascade_bounds;
+
+        assert_eq!(bounds.len(), 4);
+        assert_eq!(bounds[0], 90.0);
+        assert!((bounds[3] - 3_900.0).abs() < 0.5, "{bounds:?}");
+    }
+
+    #[test]
+    fn a_running_home_switches_both_ways_on_the_same_sun() {
+        #[derive(Component, Debug, PartialEq)]
+        struct OnTheSun;
+
+        let scratch = Scratch::new("sun-shadows-switch");
+        let mut app = live_home(&scratch, "off", "off");
+        stand_the_clock_at(&mut app, NOON);
+        let sun = the_sun(&mut app);
+        app.world_mut().entity_mut(sun).insert(OnTheSun);
+        let without = the_light(&mut app);
+
+        for _ in 0..2 {
+            choose(&mut app, SUN_SHADOWS_SETTING, "on");
+            let with = the_light(&mut app);
+            assert!(with.casts_shadows);
+            assert_eq!(with.fill, white_fill(400.0));
+
+            choose(&mut app, HOME_LOOK_SETTING, "on");
+            assert_eq!(the_light(&mut app).fill, None);
+            choose(&mut app, HOME_LOOK_SETTING, "off");
+            assert_eq!(the_light(&mut app), with);
+
+            choose(&mut app, SUN_SHADOWS_SETTING, "off");
+            assert_eq!(the_light(&mut app), without);
+        }
+        assert_eq!(the_sun(&mut app), sun);
+        assert_eq!(app.world().get::<OnTheSun>(sun), Some(&OnTheSun));
+    }
+
+    #[test]
+    fn golden_light_is_untouched_by_the_row() {
+        for tick in [NOON, DUSK, NIGHT] {
+            let scratch_on = Scratch::new(&format!("sun-shadows-golden-on-{tick}"));
+            let scratch_off = Scratch::new(&format!("sun-shadows-golden-off-{tick}"));
+            let mut on = live_home(&scratch_on, "on", "on");
+            let mut off = live_home(&scratch_off, "on", "off");
+
+            stand_the_clock_at(&mut on, tick);
+            stand_the_clock_at(&mut off, tick);
+
+            let light = the_light(&mut on);
+            assert_eq!(light, the_light(&mut off), "tick {tick}");
+            assert_eq!(light.fill, None);
+            assert!(light.casts_shadows);
+            assert_eq!(light.cascade_bounds.len(), 2);
+        }
+    }
+
+    /// Taps `key` in both games and asserts that they stand in one light afterwards.
+    fn tap_both_into_one_light(on: &mut App, off: &mut App, key: KeyCode) -> Light {
+        tap(on, key);
+        tap(off, key);
+        let light = the_light(on);
+        assert_eq!(light, the_light(off), "after {key:?}");
+        light
+    }
+
+    #[test]
+    fn rock_city_and_its_samples_are_untouched() {
+        let scratch_on = Scratch::new("sun-shadows-f3-on");
+        let scratch_off = Scratch::new("sun-shadows-f3-off");
+        let mut on = live_home(&scratch_on, "off", "on");
+        let mut off = live_home(&scratch_off, "off", "off");
+        stand_the_clock_at(&mut on, NIGHT);
+        stand_the_clock_at(&mut off, NIGHT);
+        let home_with = the_light(&mut on);
+        let home_without = the_light(&mut off);
+
+        for _ in 0..2 {
+            let rock = tap_both_into_one_light(&mut on, &mut off, KeyCode::F3);
+            assert_eq!(rock.fill, None, "live Home's fill stays behind");
+            assert_eq!(rock.cascade_bounds.len(), 2);
+            // Dawn, Night and the original again, then Dawn to leave from.
+            for _ in 0..4 {
+                tap_both_into_one_light(&mut on, &mut off, KeyCode::F4);
+            }
+            tap(&mut on, KeyCode::F3);
+            tap(&mut off, KeyCode::F3);
+            assert_eq!(the_light(&mut on), home_with);
+            assert_eq!(the_light(&mut off), home_without);
+        }
+    }
+
+    #[test]
+    fn a_rock_city_launch_is_untouched_by_the_row() {
+        let scratch_on = Scratch::new("sun-shadows-rock-on");
+        let scratch_off = Scratch::new("sun-shadows-rock-off");
+        let mut on = rock_city(&scratch_on, "on");
+        let mut off = rock_city(&scratch_off, "off");
+        assert_eq!(the_light(&mut on), the_light(&mut off));
+
+        for _ in 0..3 {
+            tap_both_into_one_light(&mut on, &mut off, KeyCode::F4);
+        }
+    }
+
+    #[test]
+    fn the_row_leaves_the_shadow_maps_size_alone() {
+        let scratch = Scratch::new("sun-shadows-map-size");
+        let mut app = live_home(&scratch, "off", "off");
+        app.insert_resource(DirectionalLightShadowMap { size: 1024 });
+
+        choose(&mut app, SUN_SHADOWS_SETTING, "on");
+
+        assert_eq!(
+            app.world().resource::<DirectionalLightShadowMap>().size,
+            1024
+        );
+    }
+
+    fn has_text(app: &mut App, line: &str) -> bool {
+        let world = app.world_mut();
+        world
+            .query::<&Text>()
+            .iter(world)
+            .any(|text| text.0 == line)
+    }
+
+    /// Opens Settings and taps the tabs until the row labelled `row_label` shows.
+    fn open_the_game_tab(app: &mut App, row_label: &str) {
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        for _ in 0..=SETTINGS_TAB_COUNT {
+            if has_text(app, row_label) {
+                return;
+            }
+            ui_tap(app, KeyCode::Tab);
+        }
+        panic!("the Game tab never showed {row_label:?}");
+    }
+
+    fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
+        if let Some(text) = world.get::<Text>(entity) {
+            texts.push(text.0.clone());
+        }
+        for child in world.get::<Children>(entity).into_iter().flatten() {
+            collect_texts(world, *child, texts);
+        }
+    }
+
+    /// Every text of the screen that shows `line`, in the order the screen lays them out.
+    fn screen_texts_around(app: &mut App, line: &str) -> Vec<String> {
+        let world = app.world_mut();
+        let mut root = world
+            .query::<(Entity, &Text)>()
+            .iter(world)
+            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
+            .unwrap_or_else(|| panic!("the screen shows no {line:?}"));
+        while let Some(parent) = world.get::<ChildOf>(root) {
+            root = parent.parent();
+        }
+        let mut texts = Vec::new();
+        collect_texts(world, root, &mut texts);
+        texts
+    }
+
+    #[test]
+    fn the_row_comes_after_every_other_row_of_the_game_tab() {
+        let scratch = Scratch::new("sun-shadows-row-order");
+        let mut app = rock_city(&scratch, "on");
+        let text = app.world().resource::<HomeText>().clone();
+        let line = |key: &str| text.line(key).to_owned();
+        let sun_shadows = line("sun_shadows.label");
+        let expected = [
+            line("news.sources_label"),
+            line("news.switch_label"),
+            line("weather.clouds_label"),
+            line("gardens.quality_label"),
+            line("steam.quality_label"),
+            sun_shadows.clone(),
+            "Apply".to_owned(),
+            "Back".to_owned(),
+        ];
+
+        open_the_game_tab(&mut app, &sun_shadows);
+
+        let order: Vec<String> = screen_texts_around(&mut app, &sun_shadows)
+            .into_iter()
+            .filter(|line| expected.contains(line))
+            .collect();
+        assert_eq!(order, expected);
+    }
+}

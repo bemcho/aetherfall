@@ -1,5 +1,5 @@
-//! The city's sun, for the views that carry the look, and F4's fixed lighting samples for the Rock
-//! City preview.
+//! The Home sun's setting for each view (as spawned, with shadows in today's light, or the city's
+//! for the views that carry the look), and F4's fixed lighting samples for the Rock City preview.
 
 use af_home::time::DUSK_TICK;
 use bevy::{
@@ -22,6 +22,7 @@ use super::{
         look::{Daylight, HomeLookSetting, ViewDaylight, view_carries_the_look},
     },
     light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
+    sun_shadows::SunShadows,
 };
 
 const MODIFIERS: [KeyCode; 8] = [
@@ -49,23 +50,29 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
     affects_lightmapped_meshes: true,
 };
 
-/// Which setting the sun has: as Home spawns it, or the city's under the light of the hour, on the
-/// bearing Home spawns it with.
+/// How far from the camera the sun's shadows reach: the far rim at full zoom, at any orbit angle.
+const SHADOW_REACH_M: f32 = 3_900.0;
+
+/// Which setting the sun has: as Home spawns it, the same sun with shadows, or the city's under the
+/// light of the hour, on the bearing Home spawns it with.
 #[derive(Clone, Copy, PartialEq)]
 enum SunView {
     Spawned,
+    SpawnedWithShadows,
     City { elevation: f32, tint: Color },
 }
 
 impl SunView {
-    fn of(carries_the_look: bool, daylight: Daylight) -> Self {
+    fn of(carries_the_look: bool, daylight: Daylight, shadows: SunShadows) -> Self {
         if carries_the_look {
-            Self::City {
+            return Self::City {
                 elevation: daylight.sun_elevation,
                 tint: daylight.sun_tint,
-            }
-        } else {
-            Self::Spawned
+            };
+        }
+        match shadows {
+            SunShadows::On => Self::SpawnedWithShadows,
+            SunShadows::Off => Self::Spawned,
         }
     }
 }
@@ -76,12 +83,13 @@ enum Mode {
     Night { original_clear: ClearColorConfig },
 }
 
+#[derive(Clone, Copy)]
 struct SunLook {
     transform: Transform,
     color: Color,
 }
 
-struct SunShadows {
+struct ShadowSetting {
     enabled: bool,
     cascades: CascadeShadowConfig,
 }
@@ -89,7 +97,7 @@ struct SunShadows {
 /// All of the sun's setting that differs between the views.
 struct SunState {
     look: SunLook,
-    shadows: SunShadows,
+    shadows: ShadowSetting,
 }
 
 type SunParts<'a> = (
@@ -105,7 +113,7 @@ impl SunState {
                 transform: *transform,
                 color: sun.color,
             },
-            shadows: SunShadows {
+            shadows: ShadowSetting {
                 enabled: sun.shadow_maps_enabled,
                 cascades: cascades.clone(),
             },
@@ -134,7 +142,7 @@ pub(super) struct PreviewLight {
     illuminance: f32,
     sky: Color,
     original_sun: Option<SunLook>,
-    original_shadows: Option<SunShadows>,
+    original_shadows: Option<ShadowSetting>,
     original_ambient: Option<AmbientLight>,
     fitted: Option<FittedSun>,
 }
@@ -290,7 +298,7 @@ fn cycle_light(
     });
     let (mode, sample, message, sky_fill) = match look.mode {
         Mode::Original => {
-            look.original_shadows = Some(SunShadows {
+            look.original_shadows = Some(ShadowSetting {
                 enabled: sun.shadow_maps_enabled,
                 cascades: std::mem::replace(&mut *cascades, city_cascades()),
             });
@@ -358,8 +366,8 @@ fn cycle_light(
     info!("{message}");
 }
 
-/// F3 starts Rock City on its original look. On the way back it clears F4's sample, and the Home
-/// clock lights the Table again in the same frame.
+/// F3 starts Rock City on its original look, without live Home's fill in the shade. On the way back
+/// it clears F4's sample, and the Home clock lights the Table again in the same frame.
 pub(super) fn show_the_original_look(
     mut commands: Commands,
     mut cameras: PreviewCameras,
@@ -379,14 +387,13 @@ pub(super) fn show_the_original_look(
         sun.color = original.color;
     }
     look.restore_shadows(&mut sun, &mut cascades);
-    if !matches!(look.mode, Mode::Original) {
-        let mut camera_commands = commands.entity(camera_entity);
-        match look.original_ambient.take() {
-            Some(ambient) => camera_commands.insert(ambient),
-            None => camera_commands.remove::<AmbientLight>(),
-        };
-        look.mode = Mode::Original;
-    }
+    let mut camera_commands = commands.entity(camera_entity);
+    // Outside F4's samples a fill on this camera is live Home's, and `original_ambient` is empty.
+    match look.original_ambient.take() {
+        Some(ambient) => camera_commands.insert(ambient),
+        None => camera_commands.remove::<AmbientLight>(),
+    };
+    look.mode = Mode::Original;
     let (illuminance, sky) = look.original();
     sun.illuminance = illuminance;
     camera.clear_color = ClearColorConfig::Custom(sky);
@@ -403,10 +410,33 @@ fn city_cascades() -> CascadeShadowConfig {
     CascadeShadowConfigBuilder {
         num_cascades: 2,
         first_cascade_far_bound: 1_300.0,
-        maximum_distance: 3_900.0,
+        maximum_distance: SHADOW_REACH_M,
         ..default()
     }
     .build()
+}
+
+/// Shadow cascades of today's light, with a near first one: with the city's two, lamp shadows smear
+/// and the rails' shadows are gone at 60 m.
+fn todays_cascades() -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: 4,
+        first_cascade_far_bound: 90.0,
+        maximum_distance: SHADOW_REACH_M,
+        ..default()
+    }
+    .build()
+}
+
+/// The sun Home spawns, unchanged but for its shadows.
+fn with_shadows(spawned: &SunState) -> SunState {
+    SunState {
+        look: spawned.look,
+        shadows: ShadowSetting {
+            enabled: true,
+            cascades: todays_cascades(),
+        },
+    }
 }
 
 /// The city's sun: the spawned sun's bearing at `elevation`, in `tint`, with shadow maps over the
@@ -418,7 +448,7 @@ fn city_sun(spawned: &SunState, elevation: f32, tint: Color) -> SunState {
             transform: shining_from(sun, -*sun.forward(), elevation),
             color: tint,
         },
-        shadows: SunShadows {
+        shadows: ShadowSetting {
             enabled: true,
             cascades: city_cascades(),
         },
@@ -432,6 +462,7 @@ fn fit_the_sun_to_the_view(
     view_daylight: ViewDaylight,
     mode: Res<HomeMode>,
     setting: Res<HomeLookSetting>,
+    shadows: Res<SunShadows>,
     mut cameras: Query<&mut PreviewLight>,
     mut suns: PreviewSuns,
 ) {
@@ -440,7 +471,8 @@ fn fit_the_sun_to_the_view(
     else {
         return;
     };
-    let view = SunView::of(view_carries_the_look(*mode, *setting), view_daylight.now());
+    let carries_the_look = view_carries_the_look(*mode, *setting);
+    let view = SunView::of(carries_the_look, view_daylight.now(), *shadows);
     let is_fitted = look
         .fitted
         .as_ref()
@@ -455,6 +487,7 @@ fn fit_the_sun_to_the_view(
     let parts = (&mut *sun, &mut *transform, &mut *cascades);
     match view {
         SunView::Spawned => spawned.put_on(parts),
+        SunView::SpawnedWithShadows => with_shadows(&spawned).put_on(parts),
         SunView::City { elevation, tint } => city_sun(&spawned, elevation, tint).put_on(parts),
     }
     look.fitted = Some(FittedSun { view, spawned });
@@ -482,6 +515,7 @@ mod tests {
         light::DirectionalLightShadowMap, render::MainWorld,
     };
     use gt_camera::OrbitCamera;
+    use gt_settings::SetGameValue;
 
     use super::*;
     use crate::{
@@ -489,6 +523,7 @@ mod tests {
             art::look::{HOME_DAYLIGHT, ROCK_CITY_DAYLIGHT, home_daylight_at},
             driver::{HomeGame, HomeLook, HomeSpeed},
             live_home_app,
+            sun_shadows::SUN_SHADOWS_SETTING,
             tests::store_the_golden_light,
         },
         tests::{Scratch, key, launch_app_with, tap},
@@ -905,6 +940,33 @@ mod tests {
             .unwrap();
         assert!(render_world.get::<AmbientLight>(home).is_none());
         assert!(render_world.get::<AmbientLight>(other).is_some());
+    }
+
+    #[test]
+    fn switching_off_removes_the_fill_from_the_render_world_too() {
+        let scratch = Scratch::new("preview-live-home-fill-extraction");
+        let mut app = live_home_app(&scratch, |_| {});
+        let camera = preview_camera(app.world_mut());
+        let mut render_world = World::new();
+        let drawn = app.world().get::<AmbientLight>(camera).unwrap().clone();
+        let render_camera = render_world.spawn(drawn).id();
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(RenderEntity::from(render_camera));
+
+        app.world_mut().write_message(SetGameValue {
+            key: SUN_SHADOWS_SETTING.to_owned(),
+            value: "off".to_owned(),
+        });
+        app.update();
+        let mut main = MainWorld::default();
+        std::mem::swap(&mut *main, app.world_mut());
+        render_world.insert_resource(main);
+        render_world
+            .run_system_once(clear_removed_preview_ambient)
+            .unwrap();
+
+        assert!(render_world.get::<AmbientLight>(render_camera).is_none());
     }
 
     #[test]
