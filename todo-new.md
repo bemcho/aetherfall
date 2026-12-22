@@ -440,7 +440,6 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 ### Sun shadows, follow-ups (agent3, 2026-12-22)
 
 - [ ] **[agent3]** **Read what the sun shadows cost in memory.** S. By the sum, not measured, at 4096 texels (Auto, High, Extended): On takes 256 MiB and Off 64 MiB, because Bevy keeps one layer with shadows off, so On against Off is 192 MiB more. Off itself grows from 16 MiB (2048 texels before) to 64 MiB, and Rock City and golden light from 32 to 128 MiB. `pwq verify` → live Home at 2560x1440, the `graphics memory` log line with the row On against Off, within the 14 GB line. No speed measurement until the owner asks for one.
-- [ ] **[agent3]** **The first sun-shadow cascade follows the zoom. Do it right after `home-zoom-5m`.** `home/preview_light.rs` (`todays_cascades`). S. First cascade, texel / offset / blur each side, calculated for a 45° view at 16:9: 90 m at 4096 (now) 37/95/93 mm; 90 m at 2048 75/190/187 mm; 90 m at 1024 149/380/374 mm; 12 m at 4096 (proposed) 5/13/13 mm. Wanted: the first bound 1.6 times the camera distance, from 12 m up to 1,300 m, as `shadow_cascades` in `scene.rs` follows the zoom in battle. needs: `home-zoom-5m`.
 
 ### Settings look moves into the template (agent3, 2026-12-17)
 

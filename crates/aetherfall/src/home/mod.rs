@@ -95,6 +95,7 @@ mod pick;
 #[allow(dead_code, reason = "a lead's word count is read by its tests only")]
 mod reading;
 mod refusal;
+mod row_conditions;
 mod tree_wall;
 mod ui_toggle;
 mod walkers;

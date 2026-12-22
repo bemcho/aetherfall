@@ -10,7 +10,7 @@ use bevy::{
     render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     transform::TransformSystems,
 };
-use gt_camera::OrbitCameraSystems;
+use gt_camera::{OrbitCameraSystems, OrbitView};
 use gt_settings::{Actions, settings_closed};
 
 use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_at_frame_start};
@@ -52,6 +52,13 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
 
 /// How far from the camera the sun's shadows reach: the far rim at full zoom, at any orbit angle.
 const SHADOW_REACH_M: f32 = 3_900.0;
+/// Today's first cascade reaches this many times as far as the eye stands from its focus.
+const FIRST_BOUND_PER_EYE_M: f32 = 1.6;
+const NEAREST_FIRST_BOUND_M: f32 = 12.0;
+/// 90 m at most: a farther first bound would soften the shadows on stone close to a low eye.
+const FARTHEST_FIRST_BOUND_M: f32 = 90.0;
+/// The steps the first bound moves in, for each doubling of the eye's distance.
+const BOUND_STEPS_PER_OCTAVE: f32 = 8.0;
 
 /// Which setting the sun has: as Home spawns it, the same sun with shadows, or the city's under the
 /// light of the hour, on the bearing Home spawns it with.
@@ -163,6 +170,13 @@ impl PreviewLight {
         (self.illuminance, self.sky)
     }
 
+    /// Whether the sun was last given `view`'s setting.
+    fn is_fitted_to(&self, view: SunView) -> bool {
+        self.fitted
+            .as_ref()
+            .is_some_and(|fitted| fitted.view == view)
+    }
+
     /// Dawn alone changes the shadows.
     fn restore_shadows(&mut self, sun: &mut DirectionalLight, cascades: &mut CascadeShadowConfig) {
         if let Some(original) = self.original_shadows.take() {
@@ -188,6 +202,15 @@ pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
         fit_the_sun_to_the_view.run_if(in_state(AppState::Home)),
+    )
+    // After the eye is placed, also while a window holds the camera, and before Bevy builds the
+    // cascades.
+    .add_systems(
+        PostUpdate,
+        fit_the_first_cascade_to_the_eye
+            .after(OrbitCameraSystems)
+            .before(TransformSystems::Propagate)
+            .run_if(in_state(AppState::Home)),
     );
     add_samples(app);
 }
@@ -415,15 +438,30 @@ fn city_cascades() -> CascadeShadowConfig {
 }
 
 /// Shadow cascades of today's light, with a near first one: with the city's two, lamp shadows smear
-/// and the rails' shadows are gone at 60 m.
-fn todays_cascades() -> CascadeShadowConfig {
+/// and the rails' shadows are gone at 60 m. Bevy spaces the bounds geometrically from the first to
+/// the last, each the same multiple of the one before: 12, 83, 567 and 3,900 m at the nearest, and
+/// 90, 316, 1,110 and 3,900 m at the farthest.
+fn todays_cascades(first_bound_m: f32) -> CascadeShadowConfig {
     CascadeShadowConfigBuilder {
         num_cascades: 4,
-        first_cascade_far_bound: 90.0,
+        first_cascade_far_bound: first_bound_m,
         maximum_distance: SHADOW_REACH_M,
         ..default()
     }
     .build()
+}
+
+/// The far bound of today's first cascade for an eye `eye_m` from its focus, in steps of an eighth
+/// of an octave: within 4.4 % of 1.6 times the distance, between 12 and 90 m.
+///
+/// The steps keep the edges still. Bevy sizes a cascade's texels from its bounds, in whole metres
+/// across, and snaps the map to that grid. The grid holds while the bounds do; a bound that followed
+/// the zoom smoothly would lay a new grid in almost every frame.
+fn first_bound_m(eye_m: f32) -> f32 {
+    let steps = ((FIRST_BOUND_PER_EYE_M * eye_m).log2() * BOUND_STEPS_PER_OCTAVE).round();
+    (steps / BOUND_STEPS_PER_OCTAVE)
+        .exp2()
+        .clamp(NEAREST_FIRST_BOUND_M, FARTHEST_FIRST_BOUND_M)
 }
 
 /// The sun Home spawns, unchanged but for its shadows.
@@ -432,7 +470,8 @@ fn with_shadows(spawned: &SunState) -> SunState {
         look: spawned.look,
         shadows: ShadowSetting {
             enabled: true,
-            cascades: todays_cascades(),
+            // `fit_the_first_cascade_to_the_eye` sets the bound later in the same frame.
+            cascades: todays_cascades(NEAREST_FIRST_BOUND_M),
         },
     }
 }
@@ -471,11 +510,7 @@ fn fit_the_sun_to_the_view(
     };
     let light = ViewLight::of(*mode, *setting, *shadows);
     let view = SunView::of(light, view_daylight.now());
-    let is_fitted = look
-        .fitted
-        .as_ref()
-        .is_some_and(|fitted| fitted.view == view);
-    if is_fitted || !matches!(look.mode, Mode::Original) {
+    if look.is_fitted_to(view) || !matches!(look.mode, Mode::Original) {
         return;
     }
     let spawned = look.fitted.take().map_or_else(
@@ -489,6 +524,25 @@ fn fit_the_sun_to_the_view(
         SunView::City { elevation, tint } => city_sun(&spawned, elevation, tint).put_on(parts),
     }
     look.fitted = Some(FittedSun { view, spawned });
+}
+
+/// In today's shaded light, keeps the first cascade fitted to the eye as it was placed: that eye
+/// trails the wheel and climbs over roofs, so the orbit's distance is not its distance. The other
+/// views keep their cascades.
+fn fit_the_first_cascade_to_the_eye(
+    cameras: Query<(&Transform, &OrbitView, &PreviewLight)>,
+    mut suns: Query<&mut CascadeShadowConfig, With<PreviewSun>>,
+) {
+    let (Ok((eye, view, look)), Ok(mut cascades)) = (cameras.single(), suns.single_mut()) else {
+        return;
+    };
+    if !look.is_fitted_to(SunView::SpawnedWithShadows) {
+        return;
+    }
+    let bound_m = first_bound_m(eye.translation.distance(Vec3::from_array(view.focus())));
+    if cascades.bounds.first() != Some(&bound_m) {
+        *cascades = todays_cascades(bound_m);
+    }
 }
 
 fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
@@ -509,17 +563,26 @@ mod tests {
 
     use af_home::time::tick_of_day;
     use bevy::{
-        camera::CameraProjection, ecs::system::RunSystemOnce, input::ButtonState,
-        light::DirectionalLightShadowMap, render::MainWorld,
+        camera::CameraProjection,
+        ecs::{schedule::Schedules, system::RunSystemOnce},
+        input::{
+            ButtonState,
+            mouse::{MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+        light::{DirectionalLightShadowMap, SimulationLightSystems},
+        render::MainWorld,
     };
     use gt_camera::OrbitCamera;
     use gt_settings::SetGameValue;
 
     use super::*;
     use crate::{
+        camera::wheel_tests::camera_distance,
         home::{
-            art::look::{HOME_DAYLIGHT, ROCK_CITY_DAYLIGHT, home_daylight_at},
+            art::look::{HOME_DAYLIGHT, HOME_LOOK_SETTING, ROCK_CITY_DAYLIGHT, home_daylight_at},
             driver::{HomeGame, HomeLook, HomeSpeed},
+            layout::Place,
             live_home_app,
             sun_shadows::SUN_SHADOWS_SETTING,
             tests::store_the_golden_light,
@@ -1169,5 +1232,274 @@ mod tests {
         assert_eq!(shadow_maps_enabled(app.world(), second), startup_shadows);
         assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         assert!(app.world().get::<AmbientLight>(second_camera).is_none());
+    }
+
+    /// Orbits `distance_m` from the middle of Compass Plaza, where no roof lifts the eye, and runs a
+    /// frame.
+    fn orbit_the_plaza(app: &mut App, distance_m: f32) {
+        let centre_m = app
+            .world()
+            .resource::<HomeLook>()
+            .table
+            .town_anchors
+            .plaza
+            .centre_m;
+        orbit_over(app, centre_m, distance_m);
+    }
+
+    /// Orbits `distance_m` from the ground at `[east, south]` and runs a frame.
+    fn orbit_over(app: &mut App, [east, south]: [i32; 2], distance_m: f32) {
+        let camera = preview_camera(app.world_mut());
+        let [east, south] = [east, south].map(|metres| metres as f32);
+        let mut orbit = app.world().get::<OrbitCamera>(camera).unwrap().0;
+        orbit.focus = [east, orbit.focus[1], south];
+        orbit.distance = distance_m;
+        app.world_mut().get_mut::<OrbitCamera>(camera).unwrap().0 = orbit;
+        app.update();
+    }
+
+    /// How far the eye stands from its focus, as the picture is drawn.
+    fn eye_distance_m(app: &mut App) -> f32 {
+        let camera = preview_camera(app.world_mut());
+        let world = app.world();
+        let eye = world.get::<Transform>(camera).unwrap().translation;
+        let focus = world.get::<OrbitView>(camera).unwrap().focus();
+        eye.distance(Vec3::from_array(focus))
+    }
+
+    fn bounds_of_the_sun(app: &mut App) -> Vec<f32> {
+        let sun = preview_sun(app.world_mut());
+        cascades(app.world(), sun).bounds.clone()
+    }
+
+    #[test]
+    fn the_first_cascade_follows_the_eye_from_12_to_90_m() {
+        let scratch = Scratch::new("preview-first-bound");
+        let mut app = live_home_app(&scratch, |_| {});
+        let table = [
+            (5.0, 12.0),
+            (12.0, 19.027),
+            (30.0, 49.351),
+            (56.0, 90.0),
+            (60.0, 90.0),
+            (300.0, 90.0),
+            (970.0, 90.0),
+            (2_400.0, 90.0),
+        ];
+
+        for (distance_m, expected_m) in table {
+            orbit_the_plaza(&mut app, distance_m);
+
+            let eye_m = eye_distance_m(&mut app);
+            assert!(
+                (eye_m - distance_m).abs() < 0.01,
+                "{distance_m} m: the eye stands {eye_m} m off"
+            );
+            let bounds = bounds_of_the_sun(&mut app);
+            assert_eq!(bounds.len(), 4);
+            assert!(
+                (bounds[0] - expected_m).abs() < 0.01,
+                "{distance_m} m: {bounds:?}"
+            );
+            assert!(
+                bounds.is_sorted_by(|near, far| near < far),
+                "{distance_m} m: {bounds:?}"
+            );
+            assert!((bounds[3] - SHADOW_REACH_M).abs() < 0.5, "{bounds:?}");
+        }
+    }
+
+    #[derive(Resource, Default)]
+    struct CascadeWrites(usize);
+
+    fn note_cascade_writes(
+        suns: Query<Ref<CascadeShadowConfig>, With<PreviewSun>>,
+        mut writes: ResMut<CascadeWrites>,
+    ) {
+        writes.0 += suns.iter().filter(|cascades| cascades.is_changed()).count();
+    }
+
+    fn count_cascade_writes(app: &mut App) {
+        app.init_resource::<CascadeWrites>()
+            .add_systems(Last, note_cascade_writes);
+    }
+
+    #[test]
+    fn zooming_writes_a_new_bound_and_panning_writes_nothing() {
+        let scratch = Scratch::new("preview-first-bound-pan");
+        let mut app = live_home_app(&scratch, count_cascade_writes);
+        orbit_the_plaza(&mut app, 30.0);
+        let writes = app.world().resource::<CascadeWrites>().0;
+        let camera = preview_camera(app.world_mut());
+
+        for _ in 0..5 {
+            app.world_mut()
+                .get_mut::<OrbitCamera>(camera)
+                .unwrap()
+                .0
+                .focus[0] += 20.0;
+            app.update();
+        }
+        assert_eq!(app.world().resource::<CascadeWrites>().0, writes);
+
+        orbit_the_plaza(&mut app, 12.0);
+        assert_eq!(app.world().resource::<CascadeWrites>().0, writes + 1);
+    }
+
+    #[test]
+    fn the_first_bound_follows_the_eye_that_trails_the_wheel() {
+        let scratch = Scratch::new("preview-first-bound-wheel");
+        let mut app = live_home_app(&scratch, |_| {});
+        orbit_the_plaza(&mut app, 40.0);
+
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 10.0,
+            window: Entity::PLACEHOLDER,
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+
+        let (orbit_m, eye_m) = (camera_distance(&mut app), eye_distance_m(&mut app));
+        assert!(eye_m > 1.5 * orbit_m, "eye {eye_m} m, orbit {orbit_m} m");
+        // The eye still stands 30.4 m off; the orbit's 13.9 m would give 22.627 m.
+        let bounds = bounds_of_the_sun(&mut app);
+        assert!((bounds[0] - 49.351).abs() < 0.01, "{bounds:?}");
+
+        for _ in 0..40 {
+            app.update();
+        }
+        // Arrived at 40 m x 0.9^10 = 13.9 m.
+        let bounds = bounds_of_the_sun(&mut app);
+        assert!((bounds[0] - 22.627).abs() < 0.01, "{bounds:?}");
+    }
+
+    #[test]
+    fn a_roof_that_lifts_the_eye_moves_the_first_bound_with_it() {
+        let scratch = Scratch::new("preview-first-bound-roof");
+        let mut app = live_home_app(&scratch, |_| {});
+        let table = &app.world().resource::<HomeLook>().table;
+        let weigh_house_m = table.place_box(Place::WeighHouse).centre_m;
+
+        orbit_over(&mut app, weigh_house_m, 30.0);
+
+        // At 60 degrees the orbit's eye is 15 m off and 26 m up. The 40 m roof and the 2 m of room
+        // over it lift it to 42 m, 44.6 m from the focus. The orbit's 30 m would give 49.351 m.
+        let eye_m = eye_distance_m(&mut app);
+        assert!((eye_m - 44.6).abs() < 0.01, "{eye_m} m");
+        let bounds = bounds_of_the_sun(&mut app);
+        assert!((bounds[0] - 69.793).abs() < 0.01, "{bounds:?}");
+    }
+
+    /// The sun's first bound as a system of Bevy's cascade set read it.
+    #[derive(Resource, Default)]
+    struct SeenByTheCascades(f32);
+
+    fn read_as_the_cascade_build_does(
+        suns: Query<&CascadeShadowConfig, With<PreviewSun>>,
+        mut seen: ResMut<SeenByTheCascades>,
+    ) {
+        for cascades in &suns {
+            seen.0 = cascades.bounds[0];
+        }
+    }
+
+    /// Puts a reader where Bevy builds the cascades, after the transforms spread, as `LightPlugin`
+    /// orders it and a headless app does not.
+    fn read_at_the_cascade_build(app: &mut App) {
+        app.init_resource::<SeenByTheCascades>()
+            .configure_sets(
+                PostUpdate,
+                SimulationLightSystems::UpdateDirectionalLightCascades
+                    .after(TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                read_as_the_cascade_build_does
+                    .in_set(SimulationLightSystems::UpdateDirectionalLightCascades),
+            );
+    }
+
+    #[test]
+    fn the_first_bound_is_set_before_bevy_builds_the_cascades() {
+        let scratch = Scratch::new("preview-first-bound-order");
+        let mut app = live_home_app(&scratch, read_at_the_cascade_build);
+        orbit_the_plaza(&mut app, 300.0);
+
+        orbit_the_plaza(&mut app, 30.0);
+
+        let world = app.world();
+        let cascades_id = world
+            .component_id::<CascadeShadowConfig>()
+            .expect("the cascades are registered");
+        let graph = world
+            .resource::<Schedules>()
+            .get(PostUpdate)
+            .expect("the schedule")
+            .graph();
+        let readers = graph
+            .systems_in_set(SimulationLightSystems::UpdateDirectionalLightCascades.intern())
+            .expect("the cascade set");
+        let unordered = graph
+            .conflicting_systems()
+            .iter()
+            .any(|(one, other, over)| {
+                (readers.contains(one) || readers.contains(other)) && over.contains(&cascades_id)
+            });
+        assert!(!unordered, "nothing orders the fit and the cascade set");
+        let seen_m = world.resource::<SeenByTheCascades>().0;
+        assert!((seen_m - 49.351).abs() < 0.01, "{seen_m} m");
+    }
+
+    #[test]
+    fn off_and_golden_light_keep_their_cascades_at_every_distance() {
+        let table = [
+            (SUN_SHADOWS_SETTING, "off", CascadeShadowConfig::default()),
+            (HOME_LOOK_SETTING, "on", city_cascades()),
+        ];
+        for (setting, value, expected) in table {
+            let scratch = Scratch::new(&format!("preview-first-bound-{setting}"));
+            std::fs::write(
+                scratch.0.join("settings.txt"),
+                format!("game.{setting} = {value}\n"),
+            )
+            .expect("a settings file");
+            let mut app = live_home_app(&scratch, |_| {});
+
+            for distance_m in [5.0, 300.0, 2_400.0] {
+                orbit_the_plaza(&mut app, distance_m);
+
+                let sun = preview_sun(app.world_mut());
+                assert_cascades_eq(cascades(app.world(), sun), &expected);
+            }
+        }
+    }
+
+    #[test]
+    fn f3_and_f9_come_back_to_a_bound_that_fits_the_eye_in_the_first_frame() {
+        let scratch = Scratch::new("preview-first-bound-round-trip");
+        let mut app = live_home_app(&scratch, |_| {});
+        orbit_the_plaza(&mut app, 30.0);
+
+        tap(&mut app, KeyCode::F3);
+        orbit_the_plaza(&mut app, 12.0);
+        let sun = preview_sun(app.world_mut());
+        assert_cascades_eq(cascades(app.world(), sun), &city_cascades());
+        key(&mut app, KeyCode::F3, ButtonState::Pressed);
+        app.update();
+        let bounds = bounds_of_the_sun(&mut app);
+        assert!((bounds[0] - 19.027).abs() < 0.01, "{bounds:?}");
+        key(&mut app, KeyCode::F3, ButtonState::Released);
+        app.update();
+
+        tap(&mut app, KeyCode::F9);
+        // F9 back spawns a new camera at the Table's start distance: here one below the cap.
+        let mut look = app.world_mut().resource_mut::<HomeLook>();
+        look.table.camera.start_distance_m = 30;
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        app.update();
+        let bounds = bounds_of_the_sun(&mut app);
+        assert!((bounds[0] - 49.351).abs() < 0.01, "{bounds:?}");
     }
 }
