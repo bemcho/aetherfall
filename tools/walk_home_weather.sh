@@ -4,9 +4,9 @@
 # Launches at 1280x720, each with its own settings file under its own walk directory (the walker
 # gives each its own XDG data): live Home with its own save, and one of the Rock City preview.
 # The sky stays on: no --no-sky. Workshop steam and Gardens are Off in every run, so neither moves
-# in a compared picture or sits in a measured time. Eleven launches when the walk has the GPU to
+# in a compared picture or sits in a measured time. Twelve launches when the walk has the GPU to
 # itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in pwq.json, or PWQ_WALK_SLOTS=1), else eight:
-# the three gpu-* runs and the budget are skipped.
+# the four gpu-* runs and the budget are skipped and reported as NOT MEASURED.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -39,13 +39,16 @@
 #            pixels apart (the low view, below). Each High picture must differ from Off's. That
 #            bar proves only that the two differ: HDR alone may pass it, and on day-low a shift
 #            alone can. day-high's first drawn frame, in its log, is what shows the march drew.
-#  gpu-high, gpu-low, gpu-off
-#            the same camera path after Begin with --trace-frames (-f): the median gpu_ms of each
-#            and the weather's share against Off, held to the budget (High 1.5 ms, Low 0.8 ms at
-#            1280x720). Only when the walk has the GPU to itself: beside other walks the times
-#            mean nothing. One walk slot limits this job only. Another lane's job or another
-#            program may use the GPU beside these, so rerun a surprising number before you
-#            believe it.
+#  gpu-off, gpu-high, gpu-low, gpu-off-again
+#            the same camera path and settings after Begin with --trace-frames (-f). Printed: the
+#            median and p90 gpu_ms of each and the difference of the two Off medians. High's and
+#            Low's cost, their median over the mean of the two Off medians, is held to 1.5 ms and
+#            0.8 ms (1280x720) as PASS or FAIL. Only when the walk has the GPU to itself: beside
+#            other walks the times mean nothing. One walk slot limits this job only: another
+#            lane's job or another program may use the GPU beside these. So the whole result is
+#            HOLD: inconclusive, and the walk fails, when the two Off medians differ by more than
+#            0.3 ms or High or Low costs less than -0.3 ms: repeat the walk alone. A disturbance
+#            inside High or Low alone still reads as a higher cost.
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
@@ -80,7 +83,7 @@ export LC_ALL=C
 
 WEATHER_SIZE=1280x720
 WEATHER_LOOK_RUNS=(tour rock stills stills-low look-off baseline day-off day-high)
-WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-high gpu-low gpu-off)
+WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-off gpu-high gpu-low gpu-off-again)
 # The low view's two right-drags, in the order weather_low_view makes them.
 WEATHER_LOW_TILT='drag:3:0:-280:0.8'
 WEATHER_LOW_TURN='drag:3:-330:0:5.5'
@@ -110,7 +113,7 @@ weather_clouds() {
     case $1 in
         tour | rock | stills | day-high | gpu-high) printf 'high\n' ;;
         stills-low | gpu-low) printf 'low\n' ;;
-        look-off | day-off | gpu-off) printf 'off\n' ;;
+        look-off | day-off | gpu-off | gpu-off-again) printf 'off\n' ;;
         baseline) ;;
         *) fail "no run named $1" ;;
     esac
@@ -271,6 +274,7 @@ weather_judge() {
     done
     python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
 import csv
+import math
 import re
 import subprocess
 import sys
@@ -309,7 +313,12 @@ EXPECTED_DRAWN = {
 }
 # The pictures day-off and day-high both take, in full daylight.
 DAY_SHOTS = ("day-opening", "day-low")
-BUDGET_MS = {"gpu-high": 1.5, "gpu-low": 0.8}
+BUDGET_MS = {"High": 1.5, "Low": 0.8}
+# One rule for the GPU budget of all walks: Off is measured before and after.
+OFF_DIFFERENCE_MAX_MS = 0.3
+COST_MIN_MS = -0.3
+# In launch order: the two Off runs stand around High and Low.
+GPU_RUNS = ("gpu-off", "gpu-high", "gpu-low", "gpu-off-again")
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
@@ -416,7 +425,8 @@ def check_pairs(run, frames, pairs, minimum, what):
             failures.append(f"{run}: {what} from {before} to {after}: {change:.2f} < {minimum}")
 
 
-def median_gpu_ms(run):
+def steady_gpu_ms(run):
+    """The median and the 90th percentile of a run's GPU times; None when its trace failed."""
     path = out(run) / "frames.csv"
     report = subprocess.run([sys.executable, "-B", frames_check, str(path)], capture_output=True, text=True)
     print((report.stdout or report.stderr).strip())
@@ -424,20 +434,51 @@ def median_gpu_ms(run):
         failures.append(f"{run}: the frame trace {path} failed its check")
         return None
     with path.open(encoding="utf-8", newline="") as trace:
-        return median(float(row["gpu_ms"]) for row in csv.DictReader(trace) if row["gpu_ms"])
+        times = sorted(float(row["gpu_ms"]) for row in csv.DictReader(trace) if row["gpu_ms"])
+    return median(times), times[math.ceil(len(times) * 90 / 100) - 1]
+
+
+def disturbances(off, off_again, costs):
+    """Why the times cannot be judged; none when the machine held still."""
+    # Rounded so that a value on a limit is not moved past it by float arithmetic.
+    difference = round(abs(off_again - off), 6)
+    reasons = []
+    if difference > OFF_DIFFERENCE_MAX_MS:
+        reasons.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
+    reasons += [f"{quality} measured {cost:.2f} ms against Off, below {COST_MIN_MS} ms"
+                for quality, cost in costs.items() if cost < COST_MIN_MS]
+    return reasons
+
+
+def budget_verdict(cost, budget):
+    if cost > budget:
+        return f"FAIL: the clouds cost {cost:.2f} ms, over the {budget} ms budget"
+    return f"PASS: the clouds cost {cost:.2f} ms of the {budget} ms budget"
+
+
+def report_verdict(subject, verdict):
+    line = f"{subject}: {verdict}"
+    print(f"home-weather: {line}")
+    if not verdict.startswith("PASS"):
+        failures.append(line)
 
 
 def check_gpu_budget():
-    medians = {run: median_gpu_ms(run) for run in ("gpu-high", "gpu-low", "gpu-off")}
-    if any(value is None for value in medians.values()):
+    measured = [steady_gpu_ms(run) for run in GPU_RUNS]
+    if None in measured:
         return
-    for run, budget in BUDGET_MS.items():
-        share = medians[run] - medians["gpu-off"]
-        verdict = "within" if share <= budget else "OVER"
-        print(f"home-weather: {run}: median gpu {medians[run]:.2f} ms, Off {medians['gpu-off']:.2f} ms,"
-              f" weather {share:.2f} ms, {verdict} the {budget} ms budget")
-        if share > budget:
-            failures.append(f"{run}: the weather costs {share:.2f} ms, over the {budget} ms budget")
+    (off, off_p90), (high, high_p90), (low, low_p90), (again, again_p90) = measured
+    print(f"home-weather: gpu medians: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms (p90 {high_p90:.2f}),"
+          f" Low {low:.2f} ms (p90 {low_p90:.2f}), Off again {again:.2f} ms (p90 {again_p90:.2f}),"
+          f" Off difference {abs(again - off):.2f} ms")
+    costs = {quality: round(time - (off + again) / 2, 6) for quality, time in (("High", high), ("Low", low))}
+    disturbed = disturbances(off, again, costs)
+    if disturbed:
+        report_verdict("Clouds budget", f"HOLD: inconclusive, {'; '.join(disturbed)};"
+                       " the machine was disturbed, repeat this walk alone")
+        return
+    for quality, budget in BUDGET_MS.items():
+        report_verdict(f"Clouds budget, {quality}", budget_verdict(costs[quality], budget))
 
 
 try:
