@@ -42,7 +42,6 @@ use bevy::{
     world_serialization::WorldSerializationPlugin,
 };
 use gt_gpu::{PipelineBacklog, WarmUpRules};
-use gt_surface::SurfaceDetail;
 use serde_json::{Value, json};
 
 use super::{
@@ -546,10 +545,10 @@ fn nothing_changes_until_the_last_file_arrives_and_then_everything_does_in_one_f
     assert_eq!(shown_replacements(&mut app), REPLACED);
 }
 
-/// `city_with_gardens` under the weathered stone, which takes the replacements' stone meshes.
+/// `city_with_gardens` under the weathered stone as a launch without a settings file has it, which
+/// takes the replacements' stone meshes.
 fn city_with_stone(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
     let (mut app, reader) = city_with_gardens(folder, source);
-    app.insert_resource(SurfaceDetail::Procedural);
     let flags = crate::args::parse(&[]).expect("no flags");
     AetherfallPlugin::add_city_stone(&mut app, &flags);
     (app, reader)
