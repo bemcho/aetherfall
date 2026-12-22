@@ -133,7 +133,12 @@ remove_stand_ins() {
 
 # Steps. Every wheel notch is two winit lines of a factor 0.9: scroll:7 goes from the opening
 # 970 m to 222 m and scroll:-7 comes back to it.
-city_ready='waitlog:Home:\snew\scity\sready:180'
+# The Home camera keeps over a height map of the city, read beside the loading. Its line may come
+# before or after the city's, and the walker's log cursor only moves forward, so one wait for
+# either stands twice. It also ends on the two warnings that there is no map; log_of fails on them.
+map_line='Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)'
+city_or_map='waitlog:(?:Home:\snew\scity\sready|'"$map_line"'):180'
+city_ready="$city_or_map $city_or_map"
 fitted='waitlog:Home\sgardens:\sfitted\s:180'
 # The windows and the name chips would cover the plants.
 clear_table='key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
@@ -413,6 +418,9 @@ def log_of(run):
     bad = re.search(r"(?m)(?:^|\s)ERROR\s|panicked at", text)
     if bad:
         fail(f"an error or a panic in {path}")
+    no_map = re.search(r"Home camera map: (?:not made|the roof boxes stay).*", text)
+    if no_map:
+        fail(f"the Home camera has no height map in {path}: {no_map[0]}")
     return text
 
 

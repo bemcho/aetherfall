@@ -116,7 +116,14 @@ size=1280x720
 # picture then looks at that building. A middle drag grabs the ground under the pointer, and its
 # reach grows with the distance, so the pan is undone at 2,400 m with the same pull scaled by
 # 222/2400 (about 30 and 14 pixels), which leaves the 2,400 m and orbit pictures on the stairs.
-city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:300
+# The Home camera keeps over a height map of the city, read beside the loading, and the close
+# pictures need it. Its line may come before or after the city's, and the walker's log cursor
+# only moves forward, so one wait for either stands twice. It also ends on the two warnings that
+# there is no map; check_evidence fails on them.
+map_line='Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)'
+shown_or_map='waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$|'"$map_line"'):300'
+ready_or_map='waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|'"$map_line"'):60'
+city_steps="$shown_or_map $shown_or_map"'
 at:640:360 sleep:1 shot:city-opening
 key:L:0.2 sleep:1 shot:city-opening-names-off
 key:L:0.2 sleep:1
@@ -145,7 +152,7 @@ at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:
 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 sleep:1 shot:labels-low
 at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m
 scroll:-36 sleep:1 shot:labels-2400m'
-preview_steps='waitlog:(?:^|:\s)Home:\snew\scity\sready$:60
+preview_steps="$ready_or_map $ready_or_map"'
 key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
 sleep:2 shot:city-preview
 key:L:0.2 sleep:1 shot:city-preview-names-off
@@ -273,6 +280,7 @@ LIVE_READY = "Home: new city ready"
 REFUSED = "Home: city unavailable reason=missing"
 STOPPED = "Home: city stopped steps=0 writes=0 renames=0"
 QUIT = "Agent playtest quit shortcut: F12"
+NO_HEIGHT_MAP = ("Home camera map: not made", "Home camera map: the roof boxes stay")
 TRACE_PREFIX = re.compile(r"^(?:\S+\s+)?(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+\S+:\s+")
 FALLBACK = re.compile(
     r"\b(?:old|legacy)[ -](?:rock )?city\b"
@@ -303,6 +311,8 @@ def check_boot(log, name):
             raise ValueError(f"Unexpected city fallback in {log}: {line}")
         if "loading cover expired" in line.lower():
             raise ValueError(f"The loading cover expired in {log}: {line}")
+        if line.startswith(NO_HEIGHT_MAP):
+            raise ValueError(f"The Home camera has no height map in {log}: {line}")
 
     if name == "city-missing":
         # Check the final log after the walker has sent F12. The recovery screen
