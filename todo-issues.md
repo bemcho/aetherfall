@@ -1033,16 +1033,23 @@ meets none of these cases.
 
 ## What the TAA walk and tests do not prove
 
-- **What and how it shows:** `tools/walk_taa.sh`'s live runs and its limits have not run with the
-  game. Its drags are computed from the camera's rules; of their results only the Rock City canal
-  view and the live opening and 222 m views were checked against kept pictures. It draws far fewer
-  frames a second than the owner's screen, so trails and history weights differ. It does not switch TAA on
-  from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
-  Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
-  The limit on the held view's flicker was set from 24 filmed frames of other views; the walk
-  judges four stills of the opening view, a milder test. The boxes for the sky's and the city's
-  mean colour were placed on one kept picture. The new Rust tests of TAA's 16 bits a colour without
-  `Hdr` and of the steam's reading of it have not run, nor been seen to fail.
+- **What has run:** `tools/walk_taa.sh` once with the game, job d5247f83 (0973ab80, 22/12/2026).
+  It failed. Live stone differed by 3.69 levels between SMAA and TAA (limit 1.00), the held opening
+  view swung 0.574 % of its pixels (limit 0.500 %), and the orbit's still was taken 0.1 s before
+  the drag's last steps showed: a turned picture, not a smear (14.63 and 45.00). The pan read 1.14
+  and 4.03, over the old smear limits of 0.75 and 3.00. Sky, sand, water, sharpness and both moves
+  themselves passed.
+- **Changed since, not run with the game:** a move's picture is now taken once the camera has come
+  to rest, among four stills, and held to 2.0 and 7.0. That was tried on the run's PNG stills and
+  video frames and on a fake game. The walk's header lists what those limits miss. The stone and
+  flicker limits are as they were, so a run that reads the same fails on them again.
+- **Still unproven:** whether four stills 0.5 s apart are enough on a slow or shared card. The walk
+  draws far fewer frames a second than the owner's screen, so trails and history weights differ. It
+  does not switch TAA on from the Settings row, pictures no scale of 2x, and cannot compare pixels
+  between runs. The Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this
+  walk. The boxes for the sky's and the city's mean colour were placed on one kept picture. The new
+  Rust tests of TAA's 16 bits a colour without `Hdr` and of the steam's reading of it have not run,
+  nor been seen to fail.
 - **Measured outside the walk:** a build of a5af7795, 22/12/2026,
   `aetherfall.worktrees/reports/taa-todays-light` (`colours/result-16bit*.txt`,
   `flicker/result-16bit.txt`). In 24 filmed frames of a still view 0.11 % of the pixels swung by
@@ -1052,9 +1059,9 @@ meets none of these cases.
   `graphics.rs`, `home/art/weather.rs` and `home/art/gardens/tests.rs`;
   `graphics/antialiasing.rs`.
 - **Found:** 22/12/2026, tasks `gfx-04-taa-r6` and `taa-todays-light`.
-- **Suggested fix:** Run `check` and `test`, then the walk. Judge `owner-*` first, and have the
-  owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
-  shows the row.
+- **Suggested fix:** Run `check` and `test`, settle the stone and flicker limits on evidence, then
+  run the walk. Judge `owner-*` first, and have the owner switch to TAA in Settings on their own
+  screen. `graphics-tab` of the render scale walk shows the row.
 
 ## The render scale walk's test does not count the Down steps
 
