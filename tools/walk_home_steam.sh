@@ -4,9 +4,10 @@
 # Launches at 1280x720, each with its own settings file and walk directory (the walker gives each
 # its own XDG data): live Home with its own save, and one of the Rock City preview. The sky stays
 # on. Clouds stay Off (no line) in every run but `clouds`. Nine launches when the walk has the GPU
-# to itself (PWQ_WALK_SLOTS=1, a focused run), about 10 minutes; else six, about 6 minutes: the
-# three gpu-* runs and the budget are skipped and reported as NOT MEASURED. (Walk b51507f4 took
-# 341 s for seven launches, with shorter tilts and no third view.)
+# to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in pwq.json, or PWQ_WALK_SLOTS=1), about 10
+# minutes; else six, about 6 minutes: the three gpu-* runs and the budget are skipped and reported
+# as NOT MEASURED. (Walk b51507f4 took 341 s for seven launches, with shorter tilts and no third
+# view.)
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
@@ -145,7 +146,7 @@ fail() {
 }
 
 steam_has_the_gpu_alone() {
-    [[ ${PWQ_WALK_SLOTS:-} == 1 ]]
+    [[ ${PWQ_GPU_EXCLUSIVE:-} == 1 || ${PWQ_WALK_SLOTS:-} == 1 ]]
 }
 
 # The runs this walk launches, one per line.

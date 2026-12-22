@@ -734,7 +734,9 @@ class Launches(unittest.TestCase):
             PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
             DF_FACTORY=str(cls.root / "factory"), FAKE_RECORD=str(record), **fake,
         )
-        env.pop("PWQ_WALK_SLOTS", None)
+        for name in ("PWQ_WALK_SLOTS", "PWQ_GPU_EXCLUSIVE"):
+            if name not in fake:
+                env.pop(name, None)
         if slots is not None:
             env["PWQ_WALK_SLOTS"] = slots
         result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
@@ -926,6 +928,12 @@ class Launches(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{run}: the frame trace", result.stderr)
                 self.assertNotIn("Steam budget", result.stdout + result.stderr)
+
+    def test_an_exclusive_group_of_a_full_verify_measures_the_budget(self):
+        result, records = self.walk(slots="8", PWQ_GPU_EXCLUSIVE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(records), RUNS)
+        self.assertNotIn("NOT MEASURED", result.stdout)
 
     def test_a_walk_that_shares_the_gpu_skips_the_budget_and_never_reports_it_passed(self):
         """The full walk in setUpClass left frame traces behind: none may be judged here."""
