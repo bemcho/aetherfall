@@ -8,8 +8,9 @@ City preview shows the city with a Home overview and the Science Bench.
 ## Run from source
 
 Use the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
-On Debian and Ubuntu, install `libasound2-dev` for audio. Launch the game
-from the repository root.
+On Debian and Ubuntu, install `libasound2-dev` for audio. For a Mac see
+[macOS](#macos). Put [the city files](#the-city-files) in place once, then
+launch the game from the repository root.
 
 ```sh
 cargo run -p aetherfall
@@ -23,6 +24,73 @@ sets the default asset root to the repository root. You can also launch with
 `cargo dev` for dynamic linking and file watching or `cargo playtest` for the
 optimized playtest profile. Pass game arguments after `--` with any of these
 commands.
+
+### The city files
+
+The models of the city and its gardens are not in this repository. They come as
+one archive, `aetherfall-city-r8.zip` (about 1 GB, 1.8 GB unpacked), which the
+author shares separately. Unpack it into the game's data folder:
+
+| System | Data folder |
+|---|---|
+| macOS | `~/Library/Application Support/aetherfall` |
+| Linux | `$XDG_DATA_HOME/aetherfall`, or `~/.local/share/aetherfall` when unset |
+| Windows | `%APPDATA%\aetherfall` |
+
+The archive holds a single folder. Keep its name, so that you end up with:
+
+```text
+aetherfall/
+  release-2c4e6706-r8/
+    city/
+    gardens/
+```
+
+On macOS, with the archive in Downloads:
+
+```sh
+mkdir -p "$HOME/Library/Application Support/aetherfall"
+unzip ~/Downloads/aetherfall-city-r8.zip -d "$HOME/Library/Application Support/aetherfall"
+```
+
+On Linux:
+
+```sh
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/aetherfall"
+unzip ~/Downloads/aetherfall-city-r8.zip -d "${XDG_DATA_HOME:-$HOME/.local/share}/aetherfall"
+```
+
+The game checks the files at the start. "Rock City unavailable" means that they
+are missing, incomplete or from another version of the game. Their licence is in
+[LICENSE-ASSETS.md](LICENSE-ASSETS.md).
+
+### macOS
+
+Not tested yet. Install Apple's command-line tools and Rust:
+
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+Then get the source. The new city is on the `integration` branch until it
+reaches `main`:
+
+```sh
+git clone -b integration https://github.com/bemcho/aetherfall.git
+cd aetherfall
+```
+
+Put [the city files](#the-city-files) in place and start the game:
+
+```sh
+cargo run --release -p aetherfall
+```
+
+The first build downloads and compiles the engine, so it takes much longer than
+later ones. The full city is made for a graphics card with 16 GB. If it runs
+slowly, choose a lower preset under Settings, Graphics.
 
 ### Rock City preview
 
