@@ -16,10 +16,7 @@ use std::{collections::BTreeSet, f64::consts::TAU, fmt, time::Duration};
 use bevy::{prelude::*, transform::TransformSystems};
 use serde::Deserialize;
 
-use super::{
-    city::{self, NewCity},
-    sky::WeatherClock,
-};
+use super::{city, sky::WeatherClock};
 use crate::AppState;
 
 const TURNING_RON: &str = include_str!("../../../../../data/home/turning.ron");
@@ -172,17 +169,21 @@ pub(in crate::home) fn add(app: &mut App) {
         (
             tag_turning_parts,
             turn_the_parts,
-            // `and_then` short-circuits: `run_once` is not used up before a city is shown.
-            report_parts.run_if(
-                resource_exists::<NewCity>
-                    .and_then(city::ready)
-                    .and_then(run_once),
-            ),
+            report_parts.run_if(home_first_shows_the_city()),
         )
             .chain()
             .before(TransformSystems::Propagate)
             .run_if(in_state(AppState::Home)),
     );
+}
+
+/// True once: when Home first runs with its city shown. The city can be shown under the splash
+/// already, and Bevy asks every condition of a system each frame, so Home's state belongs in here,
+/// before `run_once` is used up.
+fn home_first_shows_the_city() -> impl SystemCondition<()> {
+    in_state(AppState::Home)
+        .and_then(city::ready)
+        .and_then(run_once)
 }
 
 /// Models arrive whenever their module has loaded, so parts are tagged as their names appear.
@@ -239,6 +240,8 @@ fn report_parts(
 #[cfg(test)]
 mod tests {
     use std::f32::consts::{FRAC_PI_2, PI, TAU as TURN};
+
+    use bevy::state::app::StatesPlugin;
 
     use super::*;
     use crate::{
@@ -404,5 +407,29 @@ mod tests {
         app.update();
         app.update();
         assert_ne!(rotation(&app, wheel), held);
+    }
+
+    #[derive(Resource, Default)]
+    struct Reports(u32);
+
+    #[test]
+    fn the_report_waits_for_home_when_the_city_is_shown_under_the_splash() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<AppState>()
+            .init_resource::<Reports>()
+            .add_systems(
+                Update,
+                (|mut reports: ResMut<Reports>| reports.0 += 1)
+                    .run_if(home_first_shows_the_city())
+                    .run_if(in_state(AppState::Home)),
+            );
+        app.update();
+        assert_eq!(app.world().resource::<Reports>().0, 0);
+
+        app.insert_state(AppState::Home);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Reports>().0, 1);
     }
 }
