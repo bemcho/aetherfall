@@ -4,9 +4,11 @@
 //! what is the sea's own.
 //!
 //! - **What the sea needs each frame** is one uniform, [`SeaUniform`], and seven maps
-//!   ([`SeaMaps`], baked by `tools/bake_cloud_sea.py`), which only a camera with the sea holds.
+//!   ([`SeaMaps`], baked by `tools/bake_cloud_sea.py`). [`HeldSea`] keeps them from the first sea
+//!   until the Clouds row leaves Ultra, so they are still on the GPU after a battle.
 //! - **One sun.** The light comes from Home's own sun, wherever it stands, with the colours of the
 //!   hour ([`SeaLight`]). The storm ([`Storm`]) takes it away and closes the clouds ([`Weather`]).
+//! - **The sky behind** is `clear_sky.rs`. Far cloud takes the colour of its gradient.
 //! - **Wind.** The drift and the ring's turn are added up over time ([`SeaMotion`]), so a wind that
 //!   freshens never moves what has drifted already. Pause, Settings and Reduce Motion hold them.
 //! - **The outline map** belongs to one city release. With another city the sea is drawn without
@@ -40,15 +42,20 @@ use bevy::{
         texture::GpuImage,
     },
 };
-use gt_settings::{ReduceMotion, settings_closed};
+use gt_settings::{ReduceMotion, Settings, SettingsSystems, settings_closed};
 
 use super::{
-    BILLOWS, CloudQuality, HomeWeather, MarchBudget, WeatherClock, follow_the_daylight, smoothstep,
+    BILLOWS, CloudQuality, HomeWeather, MarchBudget, WeatherClock, asks_for_the_sea,
+    clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
+    follow_the_daylight, smoothstep,
 };
 use crate::{
     AppState, GameFlags,
     home::{
-        art::{city::INSTALLED, storm::Storm},
+        art::{
+            city::INSTALLED,
+            storm::{SeaDrawn, Storm},
+        },
         preview_light::PreviewSun,
         table_light_consumers,
     },
@@ -100,6 +107,10 @@ pub(super) fn add(app: &mut App) {
     app.init_resource::<Storm>()
         .init_resource::<SeaResolution>()
         .init_resource::<SeaMotion>()
+        .init_resource::<HeldSea>()
+        .init_resource::<SeaDrawn>()
+        // In every state: Settings can take Ultra away in a battle too.
+        .add_systems(PreUpdate, let_the_maps_go.after(SettingsSystems::Apply))
         .add_systems(
             Update,
             (
@@ -129,7 +140,7 @@ pub(super) fn add_render(app: &mut App) {
     }
 }
 
-fn is_agent_playtest(flags: Option<Res<GameFlags>>) -> bool {
+pub(super) fn is_agent_playtest(flags: Option<Res<GameFlags>>) -> bool {
     flags.is_some_and(|flags| flags.0.agent_playtest)
 }
 
@@ -240,29 +251,7 @@ impl Weather {
 
 // ---- Light -----------------------------------------------------------------------------------
 
-/// One colour at noon, at dusk and at night, in linear light before tonemapping.
-struct ByHour([Vec3; 3]);
-
-impl ByHour {
-    /// The colour at `daylight`, from night (0) over dusk (0.5) to noon (1).
-    fn at(&self, daylight: f32) -> Vec3 {
-        let day = smoothstep(0.5, 1.0, daylight);
-        // Held back near night, where a little of the bright dusk shows at once.
-        let night = 1.0 - smoothstep(0.0, 0.5, daylight).powf(1.7);
-        let [at_noon, at_dusk, at_night] = self.0;
-        at_noon * day + at_dusk * (1.0 - day - night) + at_night * night
-    }
-}
-
-const fn by_hour(noon: [f32; 3], dusk: [f32; 3], night: [f32; 3]) -> ByHour {
-    ByHour([
-        Vec3::from_array(noon),
-        Vec3::from_array(dusk),
-        Vec3::from_array(night),
-    ])
-}
-
-/// A sunlit top, the sky on a high top, what is left in the valleys, and the dark behind the gaps.
+/// A sunlit top, the sky on a high top, and what is left in the valleys.
 const SUN: ByHour = by_hour([5.3, 5.0, 4.8], [2.7, 1.12, 0.42], [0.36, 0.52, 0.92]);
 const SKY: ByHour = by_hour(
     [0.35, 0.42, 0.55],
@@ -274,16 +263,6 @@ const LOW: ByHour = by_hour(
     [0.026, 0.026, 0.044],
     [0.0036, 0.0062, 0.016],
 );
-const DEEP: ByHour = by_hour(
-    [0.012, 0.026, 0.060],
-    [0.008, 0.012, 0.022],
-    [0.0016, 0.0028, 0.0070],
-);
-const STORM_DEEP: ByHour = by_hour(
-    [0.0050, 0.0110, 0.0270],
-    [0.0030, 0.0056, 0.0130],
-    [0.0012, 0.0024, 0.0062],
-);
 
 /// The clouds' own shades in the storm at noon: slate on a high top, blue-black in the valleys, and
 /// under the closed upper cloud.
@@ -293,54 +272,6 @@ const SLATE_UNDER: Vec3 = Vec3::new(0.044, 0.064, 0.105);
 /// Of the sky's light, what is left under the thin upper cloud of fair weather.
 const FAIR_UNDER_SHARE: f32 = 0.75;
 
-/// The approved sky at the horizon, in the middle and overhead, away from the sun and on its side.
-const HORIZON_AWAY: ByHour = by_hour(
-    [0.6352, 1.0543, 1.4219],
-    [0.6940, 0.3439, 0.3166],
-    [0.0311, 0.0519, 0.1115],
-);
-const HORIZON_SUNWARD: ByHour = by_hour(
-    [1.2314, 1.6046, 1.7680],
-    [2.0481, 0.7890, 0.2331],
-    [0.0545, 0.0856, 0.1611],
-);
-const MIDDLE_AWAY: ByHour = by_hour(
-    [0.1383, 0.3921, 0.7382],
-    [0.2042, 0.1861, 0.3930],
-    [0.0093, 0.0168, 0.0489],
-);
-const MIDDLE_SUNWARD: ByHour = by_hour(
-    [0.2196, 0.5335, 0.8915],
-    [0.6618, 0.2600, 0.2476],
-    [0.0146, 0.0273, 0.0719],
-);
-const ZENITH_AWAY: ByHour = by_hour(
-    [0.0346, 0.1438, 0.3603],
-    [0.0266, 0.0443, 0.1305],
-    [0.0026, 0.0045, 0.0143],
-);
-const ZENITH_SUNWARD: ByHour = by_hour(
-    [0.0417, 0.1656, 0.4027],
-    [0.0553, 0.0733, 0.1942],
-    [0.0032, 0.0057, 0.0175],
-);
-/// The storm's overcast at the horizon, on both sides, and overhead.
-const STORM_AWAY: ByHour = by_hour(
-    [0.3664, 0.4510, 0.5367],
-    [0.1108, 0.1214, 0.1604],
-    [0.0081, 0.0137, 0.0291],
-);
-const STORM_SUNWARD: ByHour = by_hour(
-    [0.4374, 0.5179, 0.5955],
-    [0.3123, 0.1728, 0.1306],
-    [0.0098, 0.0168, 0.0350],
-);
-const STORM_ABOVE: ByHour = by_hour(
-    [0.0537, 0.0758, 0.1047],
-    [0.0194, 0.0251, 0.0418],
-    [0.0020, 0.0032, 0.0071],
-);
-
 /// The light of an hour in a storm of some strength.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SeaLight {
@@ -348,10 +279,6 @@ struct SeaLight {
     sky: Vec3,
     low: Vec3,
     under: Vec3,
-    deep: Vec3,
-    haze: HazeUniform,
-    /// How much of the storm's haze stands in the clear sky's place.
-    storm_haze: f32,
 }
 
 impl SeaLight {
@@ -367,11 +294,15 @@ impl SeaLight {
             sky,
             low: LOW.at(daylight).lerp(SLATE_LOW * hour, slate),
             under: (sky * FAIR_UNDER_SHARE).lerp(SLATE_UNDER * hour, smoothstep(0.1, 0.9, s)),
-            deep: DEEP.at(daylight).lerp(STORM_DEEP.at(daylight), slate),
-            haze: HazeUniform::at(daylight),
-            storm_haze: smoothstep(0.05, 0.85, s),
         }
     }
+}
+
+/// The light on the land far out as a share of a fair noon's, for which it is painted: that of the
+/// sea's own tops.
+fn land_light(daylight: f32, storm: Storm) -> Vec3 {
+    let on_a_top = |light: SeaLight| light.sun + light.sky;
+    on_a_top(SeaLight::at(daylight, storm)) / on_a_top(SeaLight::at(1.0, Storm::default()))
 }
 
 /// What the storm `s` leaves of the sun's light on the clouds: 9.5 percent at last, and greyer.
@@ -383,37 +314,6 @@ fn storm_sun(fair: Vec3, s: f32) -> Vec3 {
 
 // ---- The uniform -----------------------------------------------------------------------------
 
-/// Keep in step with `struct Haze` in `home_cloud_sea.wesl`.
-#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
-struct HazeUniform {
-    horizon_away: Vec4,
-    horizon_sunward: Vec4,
-    middle_away: Vec4,
-    middle_sunward: Vec4,
-    zenith_away: Vec4,
-    zenith_sunward: Vec4,
-    storm_away: Vec4,
-    storm_sunward: Vec4,
-    storm_above: Vec4,
-}
-
-impl HazeUniform {
-    fn at(daylight: f32) -> Self {
-        let colour = |by_hour: &ByHour| by_hour.at(daylight).extend(0.0);
-        Self {
-            horizon_away: colour(&HORIZON_AWAY),
-            horizon_sunward: colour(&HORIZON_SUNWARD),
-            middle_away: colour(&MIDDLE_AWAY),
-            middle_sunward: colour(&MIDDLE_SUNWARD),
-            zenith_away: colour(&ZENITH_AWAY),
-            zenith_sunward: colour(&ZENITH_SUNWARD),
-            storm_away: colour(&STORM_AWAY),
-            storm_sunward: colour(&STORM_SUNWARD),
-            storm_above: colour(&STORM_ABOVE),
-        }
-    }
-}
-
 /// Keep in step with `struct Sea` in `home_cloud_sea.wesl`, which says what each field holds.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 struct SeaUniform {
@@ -422,8 +322,7 @@ struct SeaUniform {
     sky_rgb: Vec4,
     low_rgb: Vec4,
     under_rgb: Vec4,
-    deep_rgb: Vec4,
-    haze: HazeUniform,
+    plain: PlainSkyUniform,
     drift_turn: Vec4,
     storm_keys: Vec4,
     time_growth: Vec4,
@@ -445,19 +344,28 @@ struct SeaFrame {
 }
 
 impl SeaFrame {
+    /// The sky behind the clouds of this frame.
+    fn clear_sky(&self) -> ClearSkyUniform {
+        let weather = Weather::at(self.storm);
+        ClearSkyUniform::at(self.to_sun, self.daylight, self.storm).over_land(
+            land_light(self.daylight, self.storm),
+            weather.haze_m,
+            weather.closed,
+        )
+    }
+
     fn uniform(&self) -> SeaUniform {
         let light = SeaLight::at(self.daylight, self.storm);
         let weather = Weather::at(self.storm);
         let drift = self.motion.drift_m.as_vec2();
         let (turn_sin, turn_cos) = self.motion.turn.sin_cos();
         SeaUniform {
-            sun: self.to_sun.extend(light.storm_haze),
+            sun: self.to_sun.extend(overcast_share(self.storm)),
             sun_rgb: light.sun.extend(0.0),
             sky_rgb: light.sky.extend(0.0),
             low_rgb: light.low.extend(0.0),
             under_rgb: light.under.extend(0.0),
-            deep_rgb: light.deep.extend(0.0),
-            haze: light.haze,
+            plain: PlainSkyUniform::at(self.daylight),
             drift_turn: Vec4::new(drift.x, drift.y, turn_cos as f32, turn_sin as f32),
             storm_keys: weather.ring_keys(),
             time_growth: Vec4::new(self.clock_s, weather.cover_m, weather.tall, weather.storm),
@@ -515,6 +423,33 @@ impl SeaMaps {
             outline: map("outline", ImageAddressMode::ClampToEdge),
         }
     }
+
+    fn all(&self) -> [&Handle<Image>; 7] {
+        [
+            &self.heads,
+            &self.billows,
+            &self.cloud_map,
+            &self.tops,
+            &self.deck,
+            &self.extra,
+            &self.outline,
+        ]
+    }
+
+    #[cfg(test)]
+    fn all_the_same(map: &Handle<Image>) -> Self {
+        let [heads, billows, cloud_map, tops, deck, extra, outline] =
+            std::array::from_fn(|_| map.clone());
+        Self {
+            heads,
+            billows,
+            cloud_map,
+            tops,
+            deck,
+            extra,
+            outline,
+        }
+    }
 }
 
 /// A map of linear values with its mips blended, which stays on the GPU alone.
@@ -534,6 +469,72 @@ fn load_map(server: &AssetServer, name: &str, edge: ImageAddressMode) -> Handle<
         .load(format!("art/home/cloud_sea/{name}.ktx2"))
 }
 
+/// What became of the cloud sea in a frame of the render world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SeaFate {
+    /// No view asked for it, or a map or a pipeline of it is still to come.
+    #[default]
+    Awaited,
+    Drawn,
+    /// A pipeline of it can never be made.
+    Failed,
+}
+
+/// The sea's maps, held while the Clouds row is Ultra, with what became of the sea since they came.
+#[derive(Resource, Debug, Default)]
+pub(super) struct HeldSea(Option<SeaSoFar>);
+
+#[derive(Debug)]
+struct SeaSoFar {
+    maps: SeaMaps,
+    fate: SeaFate,
+}
+
+impl HeldSea {
+    /// The held maps, which start to load here if there are none.
+    fn maps(&mut self, server: &AssetServer) -> SeaMaps {
+        let sea = self.0.get_or_insert_with(|| SeaSoFar {
+            maps: SeaMaps::load(server),
+            fate: SeaFate::default(),
+        });
+        sea.maps.clone()
+    }
+
+    /// Takes note of the last finished frame. One without the sea, as in a battle or while a new
+    /// pipeline compiles, takes nothing back from a sea that was drawn.
+    pub(super) fn hear_of(&mut self, frame: SeaFate) {
+        if let Some(sea) = &mut self.0
+            && frame != SeaFate::Awaited
+        {
+            sea.fate = frame;
+        }
+    }
+
+    fn was_drawn(&self) -> bool {
+        self.fate() == SeaFate::Drawn
+    }
+
+    pub(super) fn has_failed(&self) -> bool {
+        self.fate() == SeaFate::Failed
+    }
+
+    fn fate(&self) -> SeaFate {
+        self.0.as_ref().map_or(SeaFate::Awaited, |sea| sea.fate)
+    }
+}
+
+/// Lets the maps, and the storm's light with them, go as soon as the Clouds row leaves Ultra.
+fn let_the_maps_go(
+    settings: Option<Res<Settings>>,
+    mut held: ResMut<HeldSea>,
+    mut drawn: ResMut<SeaDrawn>,
+) {
+    if held.0.is_some() && !asks_for_the_sea(settings.as_deref()) {
+        held.0 = None;
+        drawn.set_if_neq(SeaDrawn(false));
+    }
+}
+
 /// Whether the outline map was baked from the city with this `heights.bin`.
 fn outline_belongs_to(heights_pin: &str) -> bool {
     heights_pin == OUTLINE_CITY_PIN
@@ -545,13 +546,43 @@ fn outline_belongs_to(heights_pin: &str) -> bool {
 #[derive(Component, Clone, Debug)]
 pub(super) struct CloudSea {
     uniform: SeaUniform,
+    clear_sky: ClearSkyUniform,
     /// None in a headless app without images.
     maps: Option<SeaMaps>,
 }
 
+impl CloudSea {
+    /// Whether the maps can all come: none has failed to load. A headless app loads none.
+    pub(super) fn can_be_drawn(&self, server: &AssetServer) -> bool {
+        self.maps.as_ref().is_some_and(|maps| {
+            let failed = |map: &Handle<Image>| server.load_state(map).is_failed();
+            !maps.all().into_iter().any(failed)
+        })
+    }
+
+    /// Whether every map has arrived on the GPU.
+    pub(super) fn is_on_the_gpu(&self, images: &RenderAssets<GpuImage>) -> bool {
+        self.maps.as_ref().is_some_and(|maps| {
+            let has_arrived = |map: &Handle<Image>| images.get(map).is_some();
+            maps.all().into_iter().all(has_arrived)
+        })
+    }
+
+    /// Gives the sea `map` in the place of each of its own.
+    #[cfg(test)]
+    pub(super) fn wait_for(&mut self, map: &Handle<Image>) {
+        self.maps = Some(SeaMaps::all_the_same(map));
+    }
+
+    /// The sky behind this sea, in the light of the same moment.
+    pub(super) fn clear_sky(&self) -> ClearSkyUniform {
+        self.clear_sky
+    }
+}
+
 /// What the sea reads of the world each frame.
 #[derive(SystemParam)]
-struct SeaWorld<'w, 's> {
+pub(super) struct SeaWorld<'w, 's> {
     storm: Res<'w, Storm>,
     motion: Res<'w, SeaMotion>,
     clock: Res<'w, WeatherClock>,
@@ -587,15 +618,18 @@ type WeatherCameras<'w, 's> = Query<
     Or<(With<HomeWeather>, With<CloudSea>)>,
 >;
 
-/// Puts the sea on the camera whose weather is Ultra, renews it every frame, and takes it off every
-/// other camera, so that its maps leave the GPU with it.
-fn carry_the_sea(
+/// Puts the sea on the camera whose weather is Ultra, renews it every frame, takes it off every
+/// other camera, and says whether its sky stands.
+pub(super) fn carry_the_sea(
     mut commands: Commands,
     world: SeaWorld,
     server: Res<AssetServer>,
     images: Option<Res<Assets<Image>>>,
+    mut held: ResMut<HeldSea>,
+    mut drawn: ResMut<SeaDrawn>,
     mut cameras: WeatherCameras,
 ) {
+    let mut is_carried = false;
     for (camera, weather, sea, gathers_frames) in &mut cameras {
         let Some(weather) = weather.filter(|weather| shows_the_sea(weather)) else {
             if sea.is_some() {
@@ -603,9 +637,12 @@ fn carry_the_sea(
             }
             continue;
         };
-        let uniform = world.frame(weather.daylight, gathers_frames).uniform();
+        is_carried = true;
+        let frame = world.frame(weather.daylight, gathers_frames);
+        let (uniform, clear_sky) = (frame.uniform(), frame.clear_sky());
         if let Some(mut sea) = sea {
             sea.uniform = uniform;
+            sea.clear_sky = clear_sky;
             continue;
         }
         if !outline_belongs_to(INSTALLED.heights_pin) {
@@ -614,9 +651,14 @@ fn carry_the_sea(
                  wisps at the cliff, no mist at the waterfall and no island shadow on the clouds"
             );
         }
-        let maps = images.as_ref().map(|_| SeaMaps::load(&server));
-        commands.entity(camera).insert(CloudSea { uniform, maps });
+        let maps = images.as_ref().map(|_| held.maps(&server));
+        commands.entity(camera).insert(CloudSea {
+            uniform,
+            clear_sky,
+            maps,
+        });
     }
+    drawn.set_if_neq(SeaDrawn(is_carried && held.was_drawn()));
 }
 
 fn shows_the_sea(weather: &HomeWeather) -> bool {
@@ -718,13 +760,13 @@ fn sea_bind_group(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
-    use gt_settings::OpenSettings;
+    use gt_settings::{OpenSettings, SetGameValue};
     use sha2::{Digest, Sha256};
 
-    use super::*;
+    use super::{super::CLOUDS_SETTING, *};
     use crate::{
         home::layout::{builtin_table, table_orbit},
         tests::{Scratch, launch_app_with, tap},
@@ -732,7 +774,7 @@ mod tests {
 
     const NOON: f32 = 1.0;
 
-    fn asset(path: &str) -> PathBuf {
+    pub(in super::super) fn asset(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(path)
@@ -742,9 +784,8 @@ mod tests {
         std::fs::read_to_string(asset(SEA_SHADER)).expect("the shader file")
     }
 
-    /// The fields of `struct name` in the shader, in order.
-    fn shader_fields(name: &str) -> Vec<String> {
-        let source = shader();
+    /// The fields of `struct name` in the shader `source`, in order.
+    pub(in super::super) fn shader_fields(source: &str, name: &str) -> Vec<String> {
         let (_, rest) = source
             .split_once(&format!("struct {name} {{"))
             .expect("the struct");
@@ -757,7 +798,7 @@ mod tests {
     }
 
     /// The field names of a value, in order, as `Debug` writes them.
-    fn rust_fields(value: &impl std::fmt::Debug) -> Vec<String> {
+    pub(in super::super) fn rust_fields(value: &impl std::fmt::Debug) -> Vec<String> {
         format!("{value:#?}")
             .lines()
             .filter_map(|line| line.strip_prefix("    "))
@@ -790,14 +831,13 @@ mod tests {
     #[test]
     fn the_uniform_has_the_shaders_fields_in_the_shaders_order() {
         let uniform = frame(NOON, Storm::default()).uniform();
-        assert_eq!(rust_fields(&uniform), shader_fields("Sea"));
-        assert_eq!(rust_fields(&uniform.haze), shader_fields("Haze"));
+        assert_eq!(rust_fields(&uniform), shader_fields(&shader(), "Sea"));
     }
 
     #[test]
     fn the_light_is_that_of_the_approved_pictures() {
         // Printed by the study's own code at noon, in half a storm at dusk and in a full one at night.
-        for (daylight, storm, [sun, sky, low, under, deep]) in [
+        for (daylight, storm, [sun, sky, low, under]) in [
             (
                 1.0,
                 0.0,
@@ -806,7 +846,6 @@ mod tests {
                     [0.35, 0.42, 0.55],
                     [0.105, 0.13, 0.195],
                     [0.2625, 0.315, 0.4125],
-                    [0.012, 0.026, 0.06],
                 ],
             ),
             (
@@ -817,7 +856,6 @@ mod tests {
                     [0.07071, 0.06301, 0.08532],
                     [0.01162, 0.0122, 0.02126],
                     [0.03385, 0.03429, 0.0495],
-                    [0.00509, 0.00827, 0.01675],
                 ],
             ),
             (
@@ -828,7 +866,6 @@ mod tests {
                     [0.00388, 0.00518, 0.00786],
                     [0.00037, 0.00065, 0.00139],
                     [0.00407, 0.00592, 0.0097],
-                    [0.0012, 0.0024, 0.0062],
                 ],
             ),
         ] {
@@ -837,7 +874,6 @@ mod tests {
             assert_rgb(light.sky, sky, "sky");
             assert_rgb(light.low, low, "low");
             assert_rgb(light.under, under, "under");
-            assert_rgb(light.deep, deep, "deep");
         }
     }
 
@@ -882,27 +918,6 @@ mod tests {
                 assert!((after - before).abs().max_element() < 0.02, "{after}");
             }
         }
-    }
-
-    #[test]
-    fn far_haze_is_never_black() {
-        for storm in [0.0, 0.5, 1.0] {
-            for daylight in [0.0, 0.1, 0.25, 0.5, 0.75, 1.0] {
-                let haze = SeaLight::at(daylight, Storm::at(storm)).haze;
-                for colour in [
-                    haze.horizon_away,
-                    haze.horizon_sunward,
-                    haze.storm_away,
-                    haze.storm_sunward,
-                    haze.storm_above,
-                ] {
-                    let least = colour.truncate().min_element();
-                    assert!(least > 0.0015, "{colour} at daylight {daylight}");
-                }
-            }
-        }
-        // The march hands the haze over as a share, and the ray gives it its colour.
-        assert!(shader().contains("seen.light + haze_colour(ray.direction) * seen.haze"));
     }
 
     #[test]
@@ -965,6 +980,23 @@ mod tests {
     }
 
     #[test]
+    fn the_land_far_out_is_painted_for_a_fair_noon_and_darkens_from_there() {
+        let light = |daylight, storm| land_light(daylight, Storm::at(storm));
+        assert_eq!(light(NOON, 0.0), Vec3::ONE);
+        let [dusk, night] = [0.5, 0.0].map(|daylight| light(daylight, 0.0));
+        assert!(dusk.x > dusk.z, "the dusk is warm: {dusk}");
+        assert!(night.x < night.z, "the night is cool: {night}");
+        for daylight in [0.0, 0.5, NOON] {
+            let fair = light(daylight, 0.0).element_sum();
+            let storm = light(daylight, 1.0).element_sum();
+            assert!(
+                storm > 0.0 && storm < fair,
+                "{storm} at daylight {daylight}"
+            );
+        }
+    }
+
+    #[test]
     fn the_storm_key_goes_up_by_quarters_and_back_to_fair() {
         let mut storm = Storm::default();
         let steps: [f32; 6] = std::array::from_fn(|_| {
@@ -980,6 +1012,95 @@ mod tests {
         app.update();
         app.update();
         app
+    }
+
+    /// The game as [`launched`], with the Clouds row at Ultra.
+    fn launched_at_ultra(scratch: &Scratch) -> App {
+        let rows = "game.gfx_home_look = off\ngame.clouds = ultra\n";
+        std::fs::write(scratch.0.join("settings.txt"), rows).expect("a settings file");
+        launched(scratch, &["--rock-city"])
+    }
+
+    fn choose_clouds_off(app: &mut App) {
+        app.world_mut().write_message(SetGameValue {
+            key: CLOUDS_SETTING.into(),
+            value: "off".into(),
+        });
+        app.update();
+    }
+
+    fn ids(maps: &SeaMaps) -> [AssetId<Image>; 7] {
+        maps.all().map(Handle::id)
+    }
+
+    fn held_maps(app: &App) -> Option<[AssetId<Image>; 7]> {
+        let held = app.world().resource::<HeldSea>();
+        held.0.as_ref().map(|sea| ids(&sea.maps))
+    }
+
+    fn carried_maps(app: &mut App) -> [AssetId<Image>; 7] {
+        let world = app.world_mut();
+        let mut seas = world.query::<&CloudSea>();
+        let sea = seas.single(world).expect("one camera carries the sea");
+        ids(sea.maps.as_ref().expect("the app has images"))
+    }
+
+    #[test]
+    fn the_maps_stay_through_a_battle_and_f6_while_the_row_is_ultra() {
+        let scratch = Scratch::new("cloud-sea-maps-stay");
+        let mut app = launched_at_ultra(&scratch);
+        let maps = held_maps(&app).expect("Ultra holds the maps");
+        assert_eq!(carried_maps(&mut app), maps);
+        for (key, place) in [(KeyCode::F9, "the battle"), (KeyCode::F6, "F6")] {
+            tap(&mut app, key);
+            assert_eq!(held_maps(&app), Some(maps), "in {place}");
+            tap(&mut app, key);
+            assert_eq!(carried_maps(&mut app), maps, "after {place}");
+        }
+    }
+
+    #[test]
+    fn leaving_ultra_lets_the_maps_go_in_home_and_in_a_battle() {
+        let scratch = Scratch::new("cloud-sea-maps-go");
+        for in_battle in [false, true] {
+            let mut app = launched_at_ultra(&scratch);
+            app.world_mut()
+                .resource_mut::<HeldSea>()
+                .hear_of(SeaFate::Drawn);
+            app.update();
+            assert_eq!(app.world().resource::<SeaDrawn>(), &SeaDrawn(true));
+            if in_battle {
+                tap(&mut app, KeyCode::F9);
+                assert!(held_maps(&app).is_some());
+            }
+            choose_clouds_off(&mut app);
+            assert_eq!(held_maps(&app), None, "in a battle: {in_battle}");
+            assert_eq!(app.world().resource::<SeaDrawn>(), &SeaDrawn(false));
+            let world = app.world_mut();
+            assert_eq!(world.query::<&CloudSea>().iter(world).count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_frame_without_the_sea_takes_nothing_back_and_a_failure_does() {
+        let mut held = HeldSea::default();
+        held.hear_of(SeaFate::Drawn);
+        assert!(!held.was_drawn(), "nothing is held");
+
+        let no_map = Handle::<Image>::default();
+        held.0 = Some(SeaSoFar {
+            maps: SeaMaps::all_the_same(&no_map),
+            fate: SeaFate::default(),
+        });
+        assert!(!held.was_drawn() && !held.has_failed());
+        held.hear_of(SeaFate::Drawn);
+        held.hear_of(SeaFate::Awaited);
+        assert!(held.was_drawn(), "a new pipeline compiles");
+        held.hear_of(SeaFate::Failed);
+        held.hear_of(SeaFate::Awaited);
+        assert!(held.has_failed() && !held.was_drawn());
+        held.hear_of(SeaFate::Drawn);
+        assert!(held.was_drawn(), "with other pipelines");
     }
 
     fn set_by_hand(app: &App) -> (Storm, SeaResolution) {
@@ -1053,11 +1174,18 @@ mod tests {
     #[test]
     fn the_shader_knows_how_low_homes_camera_looks_and_where() {
         let table = builtin_table();
-        let [low, high] = table.camera.bounds_m;
-        let [east, south] = [0, 1].map(|axis| low[axis].abs().max(high[axis].abs()));
         let source = shader();
-        let place = format!("SIGHT_BOX_M: vec2<f32> = vec2<f32>({east}.0, {south}.0);");
-        assert!(source.contains(&place), "{place}");
+        let [low, high] = table.camera.watch_bounds_m;
+        let vector = |name: &str, of_axis: fn(i32, i32) -> i32| {
+            let [east, south] = [0, 1].map(|axis| of_axis(low[axis], high[axis]));
+            format!("{name}: vec2<f32> = vec2<f32>({east}.0, {south}.0);")
+        };
+        for place in [
+            vector("SIGHT_MIDDLE_M", i32::midpoint),
+            vector("SIGHT_BOX_M", |low, high| (high - low) / 2),
+        ] {
+            assert!(source.contains(&place), "{place}");
+        }
 
         let lowest: f32 = source
             .split_once("const LOWEST_SIGHT: f32 = ")
