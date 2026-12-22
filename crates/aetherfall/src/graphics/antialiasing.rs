@@ -1,10 +1,13 @@
-//! Which antialiasing Rock City draws with: the stored `game.gfx_aa` choice. SMAA works on one
-//! finished picture; TAA averages several frames, which stops edges crawling under a moving camera
-//! but can leave trails, so it is a choice and not the default.
+//! Which antialiasing Rock City draws with: the stored `game.gfx_aa` choice, made in Settings,
+//! Graphics. SMAA works on one finished picture; TAA averages several frames, which stops edges
+//! crawling under a moving camera but can leave trails, so it is a choice and not the default.
 
 use std::fmt;
 
-use gt_settings::Settings;
+use bevy::prelude::*;
+use gt_settings::{GameChoice, GameRow, GameRows, Settings};
+
+use crate::{home::text::HomeText, present::register_scale_row};
 
 /// The choice's key: `game.gfx_aa` in the settings file.
 pub(super) const ANTIALIASING_SETTING: &str = "gfx_aa";
@@ -14,6 +17,38 @@ pub(super) enum Antialiasing {
     #[default]
     Smaa,
     Taa,
+}
+
+/// Puts the "Antialiasing" row on the Settings Graphics tab, under Render scale. Rows show in the
+/// order they are registered, so the order of the two systems is stated.
+pub(crate) fn add_antialiasing_row(app: &mut App) {
+    app.add_systems(
+        Startup,
+        register_antialiasing_row
+            .after(register_scale_row)
+            .run_if(resource_exists::<GameRows>)
+            .run_if(resource_exists::<HomeText>),
+    );
+}
+
+fn register_antialiasing_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    rows.register_graphics_row(antialiasing_row(&text))
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+}
+
+fn antialiasing_row(text: &HomeText) -> GameRow {
+    let choice = |antialiasing: Antialiasing| GameChoice {
+        value: antialiasing.setting().to_owned(),
+        label: text
+            .line(&format!("antialiasing.choice.{}", antialiasing.setting()))
+            .to_owned(),
+    };
+    GameRow {
+        key: ANTIALIASING_SETTING.to_owned(),
+        label: text.line("antialiasing.label").to_owned(),
+        choices: Antialiasing::ALL.map(choice).to_vec(),
+        default: Antialiasing::default().setting().to_owned(),
+    }
 }
 
 /// A stored `game.gfx_aa` value that names no antialiasing.
@@ -33,14 +68,24 @@ impl fmt::Display for UnknownAntialiasing {
 impl std::error::Error for UnknownAntialiasing {}
 
 impl Antialiasing {
+    const ALL: [Self; 2] = [Self::Smaa, Self::Taa];
+
+    fn setting(self) -> &'static str {
+        match self {
+            Self::Smaa => "smaa",
+            Self::Taa => "taa",
+        }
+    }
+
     /// The antialiasing a stored `game.gfx_aa` value names; a missing one is the default.
     fn from_setting(value: Option<&str>) -> Result<Self, UnknownAntialiasing> {
-        match value {
-            None => Ok(Self::default()),
-            Some("smaa") => Ok(Self::Smaa),
-            Some("taa") => Ok(Self::Taa),
-            Some(other) => Err(UnknownAntialiasing(other.to_owned())),
-        }
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        Self::ALL
+            .into_iter()
+            .find(|antialiasing| antialiasing.setting() == value)
+            .ok_or_else(|| UnknownAntialiasing(value.to_owned()))
     }
 }
 

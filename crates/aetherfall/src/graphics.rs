@@ -12,6 +12,9 @@
 mod antialiasing;
 mod plan;
 
+#[cfg(test)]
+pub(crate) use self::antialiasing::add_antialiasing_row;
+
 use bevy::{
     anti_alias::{
         smaa::{Smaa, SmaaPreset},
@@ -79,6 +82,7 @@ pub(crate) struct ApplyCameraPlans;
 /// `SkyNeed` marks a camera whose depth prepass the sky reads. The sky keeps that type to itself,
 /// so the caller names it.
 pub(crate) fn add<SkyNeed: Component>(app: &mut App) {
+    antialiasing::add_antialiasing_row(app);
     app.add_message::<LookAt>()
         .init_resource::<AwaitedTaaPass>()
         .init_resource::<UnshownCut>()
