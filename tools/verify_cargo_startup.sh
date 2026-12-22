@@ -165,7 +165,7 @@ probe() {
   local settings_shot="$case_dir/cargo-$form-settings.png"
   local display="Display settings: file=$settings mode=windowed size=$expected window=$expected"
   local traces line capture_error
-  local steps='sleep:2 shot:startup key:Escape:0.1 sleep:0.5 key:Up:0.1 key:Up:0.1 key:Return:0.1 sleep:1 shot:settings'
+  local steps='sleep:2 shot:startup key:Escape:0.1 sleep:0.5 key:Up:0.1 key:Up:0.1 key:Return:0.1 sleep:1 at:4:4 sleep:0.2 shot:settings'
   steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:F9:0.2 waitlog:Game\sready:30'
 
   # Before launching the game, walk.sh reads a scratch-save seed from its incoming
