@@ -639,6 +639,25 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertRegex(result.stdout, rf"{run}: day-low woven dots -[0-9.]+")
 
+    def test_the_speckle_number_is_printed_for_off_low_and_high_at_both_sizes(self):
+        for run, clouds in (("day-off", "Off"), ("day-clouds-low", "Low"), ("day-high", "High")):
+            for size in ("", "-1440"):
+                for shot in ("day-opening", "day-low"):
+                    with self.subTest(run=run + size, shot=shot):
+                        self.assertIn(f"{run}{size}: {shot} speckle 0.00 (Clouds {clouds})", self.result.stdout)
+
+    def test_dots_off_the_checked_phase_pass_the_check_and_show_in_the_speckle_number(self):
+        result, _ = self.walk(slots="8", FAKE_BENT="day-high,day-high-1440")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for run in ("day-high", "day-high-1440"):
+            with self.subTest(run=run):
+                found = re.search(rf"{run}: day-opening speckle ([0-9.]+)", result.stdout)
+                self.assertGreater(float(found[1]), 0.5)
+
+    def test_the_walk_says_the_dots_check_sees_one_fault_only(self):
+        self.assertIn("That check sees one", self.result.stdout)
+        self.assertIn("fault only, dots on the march's own columns and rows", self.result.stdout)
+
     def test_how_much_darker_the_clear_sky_is_is_printed(self):
         result, _ = self.walk(slots="8", FAKE_SKY="1")
         self.assertEqual(result.returncode, 0, result.stderr)

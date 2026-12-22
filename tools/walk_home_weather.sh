@@ -57,9 +57,17 @@
 # second column and row (every fourth at Low). In boxes of sky and cloud of day-opening and
 # day-low, the second difference of luminance on the march's own columns and rows less that
 # between them, over the mean of all, mean of both axes, must be at most 0.25 in every Low and High
-# run. Read on pictures: the clouds before the tile filter +0.55 to +1.08 (walks d5c0d48, c84c0a9),
-# Clouds Off within 0.01, the study's converged march within 0.03, its tile filter -0.8 to -1.9 (a
-# blend that bends between texels). No smooth picture of the game has been read yet.
+# run. Read on pictures: the clouds before the tile filter +0.55 to +1.08 (walks d5c0d48, c84c0a9);
+# Clouds Off -0.01 at High's scale and up to +0.08 at Low's; the study's converged march within
+# 0.03, its tile filter -0.8 to -1.9 (a blend that bends between texels). No smooth picture of the
+# game has been read yet.
+#
+# The check sees one fault only: dots on the march's own columns and rows. The same jagged picture
+# moved by one pixel reads -1.09 and -0.49 and passes, and ripples, ragged edges and halos are
+# nothing to it. So the walk also prints, for Off, Low and High and without judging, the study's
+# speckle number: how far a pixel of those boxes lies from the median of a square about it, which
+# needs no phase. On the old pictures day-opening read 0.44 Off and 1.01 to 1.66 High. On day-low
+# the sky's own detail reads about 1.5 with Off too, so that one tells little.
 #
 # The darker sky. With clouds the frame is HDR, which dulls the sky a little. Printed, not judged:
 # over the 16 px blocks of day-edge's top band where Low or High keeps Off's structure (correlation
@@ -419,7 +427,7 @@ from pathlib import Path
 from statistics import correlation, fmean, median, pstdev
 from typing import NamedTuple
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 tree, frames_check, *run_shots = sys.argv[1:]
 # Every box below is in the pixels of a picture this wide; a larger picture scales it.
@@ -460,6 +468,9 @@ DOTS_BOXES = {
 # day-edge is day-low's view with the windows hidden.
 DAY_BOXES = {**DOTS_BOXES, "day-edge": DOTS_BOXES["day-low"]}
 DOTS_MAX = 0.25
+# The speckle number's square, by the picture's width: as wide on the screen at both sizes, as in
+# the study (reports/clouds-smooth-study/study.py).
+SPECKLE_WINDOW_PX = {1280: 5, 2560: 9}
 # The sky above the city with the windows hidden, in blocks: a block holds clear sky where Off's
 # picture and the clouds' share its structure.
 SKY_BAND = (0, 0, 1280, 128)
@@ -644,6 +655,29 @@ def woven_dots(image, boxes, scale):
     turned = [(top, left, bottom, right) for left, top, right, bottom in boxes]
     return fmean((woven_along(grey, boxes, scale),
                   woven_along(grey.transpose(Image.Transpose.TRANSPOSE), turned, scale)))
+
+
+def speckle(image, boxes):
+    """The mean distance of the boxes' pixels from the median of the square about each."""
+    grey = image.convert("L")
+    window = SPECKLE_WINDOW_PX[grey.width]
+    reach = window // 2
+    total = pixels = 0
+    for left, top, right, bottom in (scaled(box, image) for box in boxes):
+        wide = (max(left - reach, 0), max(top - reach, 0),
+                min(right + reach, grey.width), min(bottom + reach, grey.height))
+        around = grey.crop(wide)
+        away = ImageChops.difference(around, around.filter(ImageFilter.MedianFilter(window)))
+        inner = away.crop((left - wide[0], top - wide[1], right - wide[0], bottom - wide[1]))
+        total += ImageStat.Stat(inner).sum[0]
+        pixels += inner.width * inner.height
+    return total / pixels
+
+
+def print_speckle(pictures, run):
+    for shot, boxes in DOTS_BOXES.items():
+        print(f"home-weather: {run}: {shot} speckle {speckle(pictures[run][shot], boxes):.2f}"
+              f" (Clouds {QUALITY.get(clouds[run], 'Off')})")
 
 
 def check_woven_dots(pictures, run):
@@ -913,6 +947,8 @@ try:
                         f" {march:.2f} < {HIGH_LOW_MEAN_MIN}")
 
     for suffix in SIZE_SUFFIXES:
+        for run in ("day-off", *CLOUDY_DAY_RUNS):
+            print_speckle(pictures, run + suffix)
         for run in CLOUDY_DAY_RUNS:
             check_day_shows_clouds(pictures, run + suffix, "day-off" + suffix)
             check_woven_dots(pictures, run + suffix)
@@ -953,7 +989,8 @@ main() {
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
         'home-weather: F4 changed the light in the Rock City preview; that does not show the march drew there.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
-        'home-weather: the default drew no clouds; no woven dots in the day pictures of Low and High.' \
+        'home-weather: the default drew no clouds; no woven dots in the day pictures of Low and High. That check sees one' \
+        'home-weather: fault only, dots on the march'\''s own columns and rows: the speckle numbers are printed, not judged.' \
         'home-weather: Open the pictures to judge the look. Compare day-off, day-clouds-low and day-high (day-opening,' \
         'home-weather: day-low, day-edge) and the plumes (plume in day-off, plume-clouds-low and day-high), each also at' \
         'home-weather: 2560x1440 (*-1440); rock and rock-taa set SMAA beside TAA; the clip shows the clouds in motion' \
