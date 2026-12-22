@@ -253,7 +253,8 @@ def detail_source(city, parts, box):
         if not touches(part["bounds"], box):
             continue
         raw = read_model(city, part)
-        for primitive, (surface, faces) in enumerate(triangles(raw, part, DETAIL)):
+        for primitive, (named, faces) in enumerate(triangles(raw, part, DETAIL)):
+            surface = s.without_bank_mark(named)
             for start in range(0, len(faces), 50000):
                 yield surface, primitive, start, faces[start:start+50000]
 

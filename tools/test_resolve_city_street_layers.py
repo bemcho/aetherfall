@@ -353,6 +353,14 @@ class Layers(unittest.TestCase):
         self.assertEqual(l.levels([hit, hit, (36., "b", 0, 0)], FACES["detail"]),
                          [hit, (36., "b", 0, 0)])
 
+    def test_a_marked_face_with_an_apron_number_is_not_the_apron(self):
+        paving = "island/Warm paving"
+        number = FACES["detail"].apron.start
+        bed, apron = (9.95, paving, 0, 1), (8.386, paving, 0, number)
+        marked = (9., paving, 11, number)
+        self.assertEqual(l.levels([bed, marked], FACES["detail"]), [marked, bed])
+        self.assertEqual(l.levels([bed, marked, apron], FACES["detail"]), [apron])
+
     def test_both_tiers_raw_rounded_and_exclusions(self):
         self.assertTrue(l.legal((0., 0.), (.36, -.36)))
         self.assertFalse(l.legal((0., 0.), (0., np.nextafter(.36, 1))))
