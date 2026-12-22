@@ -134,9 +134,9 @@ const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · L Names\nF7 Home 
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
     "Esc Menu · F1 Hide UI · F2 Districts · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-// F3's hint is four lines too, none wider than 264 px: its box then ends at x 305, 31 px short of
-// the Plot names. Two long lines of 108 characters hid them, three of 55 left 11 px. `L Names` starts
-// line 1, and F3 says "live Home" because F7 is the Home overview.
+// F3's hint, which only walks and tests see, is four lines too, none wider than 264 px: its box then
+// ends at x 305, 31 px short of the Plot names. Two long lines of 108 characters hid them, three of 55
+// left 11 px. `L Names` starts line 1, and F3 says "live Home" because F7 is the Home overview.
 const PREVIEW_TO_HOME: &str = "L Names · F3 Back to live Home · F6 Sky\nF2 Districts · F4 Light · F7 Home · F9 Battle\nF8 Science Bench · Right drag to orbit\nWheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "Esc Menu · F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;

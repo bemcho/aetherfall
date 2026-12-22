@@ -14,7 +14,7 @@ class SplashTiming(unittest.TestCase):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
         self.assertIn("-r 'Splash picture shown after '", walk)
         self.assertIn('-i "sleep:0.5 $steps $quit"', walk)
-        self.assertIn('steps="key:Escape:0.1 $home key:F3:', walk)
+        self.assertIn('steps="key:Escape:0.1 $home key:F1:', walk)
         self.assertIn('shots="$label-home"', walk)
         self.assertIn("key:Up:0.2 sleep:0.5 key:Return:", walk)
         self.assertIn('-S "$size" -F 0', walk)
@@ -129,7 +129,7 @@ start rock-city 1920x1080
                         f"Splash picture shown after {picture} ms: rock-city\n"
                         f"{events}"
                         f"Splash closed after {closed} ms: rock-city\n"
-                        "Home view: Rock City at tick 1\n"
+                        "Home windows: Hidden\n"
                     )
                     result = subprocess.run(
                         [sys.executable, "-B", "-", directory, "test"],

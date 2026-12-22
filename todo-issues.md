@@ -1515,11 +1515,6 @@ meets none of these cases.
 
 Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 
-- **Fails until mended:** `tools/walk_splash.sh` (in `pwq.json`) takes the walker's flag away and
-  starts the game without it, then presses F3 in the `skip` start to show that Escape left no
-  Pause open. It also refuses a log with the playtest's lines, so it should not pass the flag on.
-  Fix: press a key a player has that needs Pause closed, such as F1 (`Home windows: Hidden`), and
-  update the checker in the walk and `tools/test_walk_splash.py`.
 - **Fails until mended:** two tests of `home/preview_light.rs` press F3 in a player's game:
   `f4s_night_then_f3_back_to_live_home_ends_on_the_clocks_light` and
   `f3_and_f9_come_back_to_a_bound_that_fits_the_eye_in_the_first_frame`. Fix: both start with
