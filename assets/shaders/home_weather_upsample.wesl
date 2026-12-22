@@ -34,11 +34,11 @@ const FRONT_GAP_BOUND: f32 = 0.1;
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 
-// The texels a pixel blends, `size` a side from `first`. Along each axis `low` weighs the first
-// of them, `high` the last and `between` any other.
+// The texels a pixel blends, `size.x` by `size.y` from `first`. Along each axis `low` weighs the
+// first of them, `high` the last and `between` any other.
 struct Window {
     first: vec2<i32>,
-    size: i32,
+    size: vec2<i32>,
     low: vec2<f32>,
     between: f32,
     high: vec2<f32>,
@@ -57,21 +57,26 @@ struct Gathered {
 // texels. `shader_mirror::four_texels` mirrors it.
 fn four_texels(texel: vec2<f32>) -> Window {
     let along = fract(texel);
-    return Window(vec2<i32>(floor(texel)), 2, 1.0 - along, 0.0, along);
+    return Window(vec2<i32>(floor(texel)), vec2<i32>(2), 1.0 - along, 0.0, along);
 }
 
 // Three texels a side about the nearest one, the outer two sharing one texel's weight: every
-// pixel takes a quarter of its weight from each of the four starts of `tile_jitter`.
-// `shader_mirror::one_tile` mirrors it.
+// pixel takes a quarter of its weight from each of the four starts of `tile_jitter`. Halfway
+// between two texels the third column or row would have no weight, so it is no part of the window:
+// a tap three pixels off must not vouch for a rail's surface and hand it the cloud behind it, and
+// it costs no load. `shader_mirror::one_tile` mirrors it.
 fn one_tile(texel: vec2<f32>) -> Window {
     let past = fract(texel + 0.5);
     let first = vec2<i32>(floor(texel + 0.5)) - 1;
-    return Window(first, 3, 0.5 * (1.0 - past), 0.5, 0.5 * past);
+    let third = past > vec2<f32>(0.0);
+    let size = select(vec2<i32>(2), vec2<i32>(3), third);
+    let high = select(vec2<f32>(0.5), 0.5 * past, third);
+    return Window(first, size, 0.5 * (1.0 - past), 0.5, high);
 }
 
 fn window_share(window: Window, offset: vec2<i32>) -> f32 {
     let inner = select(vec2<f32>(window.between), window.low, offset == vec2<i32>(0));
-    let share = select(inner, window.high, offset == vec2<i32>(window.size - 1));
+    let share = select(inner, window.high, offset == window.size - vec2<i32>(1));
     return share.x * share.y;
 }
 
@@ -81,8 +86,8 @@ fn gather(source: texture_2d<f32>, window: Window, depth: f32) -> Gathered {
     let low_size = vec2<i32>(textureDimensions(marched));
     var found = Gathered(vec4<f32>(0.0), 0.0, CLEAR, NO_SURFACE);
     var nearest_gap = NO_SURFACE;
-    for (var y = 0; y < window.size; y++) {
-        for (var x = 0; x < window.size; x++) {
+    for (var y = 0; y < window.size.y; y++) {
+        for (var x = 0; x < window.size.x; x++) {
             let offset = vec2<i32>(x, y);
             let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
             let value = textureLoad(source, tap, 0);

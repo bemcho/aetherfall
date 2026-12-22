@@ -2144,26 +2144,42 @@ mod shader_mirror {
     /// for a pixel whose place among the texels is `texel`.
     pub(super) fn four_texels(texel: Vec2) -> Vec<(IVec2, f32)> {
         let along = texel - texel.floor();
-        window(texel.floor().as_ivec2(), &[Vec2::ONE - along, along])
+        window(
+            texel.floor().as_ivec2(),
+            &[1.0 - along.x, along.x],
+            &[1.0 - along.y, along.y],
+        )
     }
 
     /// `one_tile` with `window_share`.
     pub(super) fn one_tile(texel: Vec2) -> Vec<(IVec2, f32)> {
-        let centred = texel + 0.5;
-        let past = centred - centred.floor();
-        let first = centred.floor().as_ivec2() - IVec2::ONE;
-        let sides = [0.5 * (Vec2::ONE - past), Vec2::splat(0.5), 0.5 * past];
-        window(first, &sides)
+        let (first_column, columns) = tile_side(texel.x);
+        let (first_row, rows) = tile_side(texel.y);
+        window(IVec2::new(first_column, first_row), &columns, &rows)
     }
 
-    /// The square window from `first` whose k-th column and row weigh `sides[k]`, row by row.
-    fn window(first: IVec2, sides: &[Vec2]) -> Vec<(IVec2, f32)> {
+    /// One axis of `one_tile`: its first texel and the weight of each it holds.
+    fn tile_side(texel: f32) -> (i32, Vec<f32>) {
+        let centred = texel + 0.5;
+        let past = centred - centred.floor();
+        let first = centred.floor() as i32 - 1;
+        let sides = if past > 0.0 {
+            vec![0.5 * (1.0 - past), 0.5, 0.5 * past]
+        } else {
+            vec![0.5, 0.5]
+        };
+        (first, sides)
+    }
+
+    /// The window from `first` whose x-th column weighs `columns[x]` and y-th row `rows[y]`,
+    /// row by row.
+    fn window(first: IVec2, columns: &[f32], rows: &[f32]) -> Vec<(IVec2, f32)> {
         (0_i32..)
-            .zip(sides)
+            .zip(rows)
             .flat_map(|(y, row)| {
                 (0_i32..)
-                    .zip(sides)
-                    .map(move |(x, column)| (first + IVec2::new(x, y), column.x * row.y))
+                    .zip(columns)
+                    .map(move |(x, column)| (first + IVec2::new(x, y), column * row))
             })
             .collect()
     }
@@ -3204,12 +3220,19 @@ mod tests {
         }
     }
 
+    /// The texels of the tile along one axis at `place`: two halfway between texels, else three.
+    fn texels_along(place: f32) -> usize {
+        if place.fract() == 0.5 { 2 } else { 3 }
+    }
+
     #[test]
     fn every_pixel_takes_a_quarter_of_its_clouds_from_each_start() {
         for x in PLACES {
             for y in PLACES {
                 let window = one_tile(Vec2::new(x, y) + 4.0);
-                assert_eq!(window.len(), 9, "at {x} {y}");
+                let size = texels_along(x) * texels_along(y);
+                assert_eq!(window.len(), size, "at {x} {y}");
+                assert!(window.iter().all(|(_, share)| *share > 0.0), "at {x} {y}");
                 for share in share_by_start(&window) {
                     assert!((share - 0.25).abs() < 1.0e-6, "at {x} {y}: {share}");
                 }
@@ -3258,11 +3281,29 @@ mod tests {
     }
 
     #[test]
+    fn a_rail_takes_no_weightless_tap_for_its_own_surface() {
+        // A High pixel halfway between columns 3 and 4: column 5, three pixels away, has no
+        // weight. The pixel is a rail at 100 m, another part of the railing lies in column 5 and
+        // every other texel marched to a background 30% farther. The background's cloud lies
+        // behind the rail.
+        let taps: Vec<Tap> = one_tile(Vec2::new(3.5, 6.25))
+            .iter()
+            .map(|(texel, share)| Tap {
+                depth: if texel.x == 5 { 100.0 } else { 130.0 },
+                share: *share,
+            })
+            .collect();
+        assert_eq!(cloud_pick(100.0, &taps), UpsamplePick::Clear);
+    }
+
+    #[test]
     fn the_nearest_tap_stands_in_only_near_the_pixel_or_in_front_of_it() {
-        // The tap at the pixel's depth has no bilinear share: it still stands in.
-        let pick = cloud_pick(
+        // The steam's four texels keep a tap with no bilinear share, as before the tile filter:
+        // at the pixel's depth it still stands in. The clouds' tile holds no such tap.
+        let pick = steam_pick(
             100.0,
             &taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
+            0.0,
         );
         assert_eq!(pick, UpsamplePick::Nearest(1));
         // Sky through a railing: the texels marched to the rails, which lie in front of it.
