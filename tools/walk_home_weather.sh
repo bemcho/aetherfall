@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
-# Launches at 1280x720, each with its own settings file under its own walk directory (the walker
-# gives each its own XDG data): live Home with its own save, and one of the Rock City preview.
-# The sky stays on: no --no-sky. Workshop steam and Gardens are Off in every run, so neither moves
-# in a compared picture or sits in a measured time. Twelve launches when the walk has the GPU to
-# itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in pwq.json, or PWQ_WALK_SLOTS=1), else eight:
-# the four gpu-* runs and the budget are skipped and reported as NOT MEASURED.
+# Each launch has its own settings file under its own walk directory (the walker gives each its own
+# XDG data): live Home with its own save, and two of the Rock City preview. The sky stays on: no
+# --no-sky. Every settings file names Workshop steam, Gardens (Off: they move) and the antialiasing
+# (SMAA; TAA in rock-taa only), which counts in Rock City; live Home draws with MSAA whatever it says.
+# Twenty-four launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
+# in pwq.json, or PWQ_WALK_SLOTS=1), else twenty: the four gpu-* runs and the budget are skipped and
+# reported as NOT MEASURED. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -30,15 +31,42 @@
 #            nothing), and the stills run's still-a must differ from look-off's (High changes
 #            the picture; with Off the frame is not HDR either, so this alone does not prove the
 #            march drew).
-#  day-off, day-high
-#            Clouds Off and High under Reduce Motion, with the same input: Begin, wait for the
-#            hash line of tick 60 (light.rs DAWN_TICKS: full daylight), then the opening view
-#            (day-opening) and rock's low view (day-low). These are the pairs to compare the
-#            clouds' look on. More than the clouds can differ: High also turns HDR on, which
-#            recolours the sky and the city water, and the two day-low pictures can be a few
-#            pixels apart (the low view, below). Each High picture must differ from Off's. That
-#            bar proves only that the two differ: HDR alone may pass it, and on day-low a shift
-#            alone can. day-high's first drawn frame, in its log, is what shows the march drew.
+#  rock-taa  rock's opening view (original) and low view (low) again with TAA, to set beside rock's.
+#  day-off, day-clouds-low, day-high
+#            Clouds Off, Low and High under Reduce Motion, with the same input: Begin, wait for the
+#            hash line of tick 60 (light.rs DAWN_TICKS: full daylight), then the opening view down
+#            on the clouds below (day-opening), rock's low view up at the clouds above (day-low),
+#            and, after F1 has hidden the windows, that view again (day-edge): the roofs and the
+#            Weigh House's thin rings before the clouds. These are the stills to compare the clouds'
+#            look on. More than the clouds can differ: Low and High also turn HDR on, which
+#            recolours the sky and the city water, and two low pictures can be a few pixels apart
+#            (the low view, below). Each Low and High picture must differ from Off's. That bar proves
+#            only that the two differ: HDR alone may pass it, and on day-low a shift alone can. The
+#            first drawn frame in the log is what shows the march drew.
+#  plume-off, plume-clouds-low, plume-high
+#            Workshop steam High under Reduce Motion with Clouds Off, Low and High: from the
+#            opening, a middle-drag to the vats (walk_home_steam.sh's), 5 notches in (338 m) and the
+#            tilt to the 12-degree limit, windows hidden: one still of the plumes against the clouds
+#            over the horizon (plume). The framing is arithmetic: open the pictures. With steam High
+#            the march is at half resolution for Clouds Low too.
+#  *-1440    the six day and plume runs again at 2560x1440.
+#  clip      Clouds High at 2560x1440, the clock running, recorded at 30 frames a second
+#            (walk-home-weather-clip/home-weather-clip.mp4, needs ffmpeg with libx264): the low
+#            view, windows hidden, then a slow turn of 27 degrees in 8 s and back.
+#
+# The woven dots. A march texel starts its steps where its place says, so a composite that shows a
+# texel's own pixel alone, between pixels that blend it with its neighbours, leaves dots on every
+# second column and row (every fourth at Low). In boxes of sky and cloud of day-opening and
+# day-low, the second difference of luminance on the march's own columns and rows less that
+# between them, over the mean of all, mean of both axes, must be at most 0.25 in every Low and High
+# run. Read on pictures: the clouds before the tile filter +0.55 to +1.08 (walks d5c0d48, c84c0a9),
+# Clouds Off within 0.01, the study's converged march within 0.03, its tile filter -0.8 to -1.9 (a
+# blend that bends between texels). No smooth picture of the game has been read yet.
+#
+# The darker sky. With clouds the frame is HDR, which dulls the sky a little. Printed, not judged:
+# over the 16 px blocks of day-edge's top band where Low or High keeps Off's structure (correlation
+# 0.95, so clear sky), how much darker the mean luminance is than Off's.
+#
 #  gpu-off, gpu-high, gpu-low, gpu-off-again
 #            the same camera path and settings after Begin with --trace-frames (-f). Printed: the
 #            median and p90 gpu_ms of each and the difference of the two Off medians. High's and
@@ -52,8 +80,9 @@
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
-# High must log the render world's first drawn frame of that quality, and Off none. The runs that
-# picture Clouds Low or High wait for that line before their first picture, and the tour again
+# High must log the render world's first drawn frame of that quality, and Off none. A plume run must
+# log its steam, and each Rock City run its antialiasing (rock-taa also that TAA's pass ran). The
+# runs that picture Clouds Low or High wait for that line before their first picture, and the tour again
 # after F9 brings it back to Home. Nothing here judges the look of the clouds: open the
 # pictures.
 #
@@ -82,11 +111,21 @@ set -eu
 export LC_ALL=C
 
 WEATHER_SIZE=1280x720
-WEATHER_LOOK_RUNS=(tour rock stills stills-low look-off baseline day-off day-high)
+# The comparison stills are taken again at this size, and the clip is recorded at it.
+WEATHER_LARGE_SIZE=2560x1440
+# Clouds Off, Low and High on the two cloud views and on the steam's plumes.
+WEATHER_STILL_RUNS=(day-off day-clouds-low day-high plume-off plume-clouds-low plume-high)
+WEATHER_LOOK_RUNS=(tour rock rock-taa stills stills-low look-off baseline
+    "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STILL_RUNS[@]/%/-1440}" clip)
 WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-off gpu-high gpu-low gpu-off-again)
 # The low view's two right-drags, in the order weather_low_view makes them.
 WEATHER_LOW_TILT='drag:3:0:-280:0.8'
 WEATHER_LOW_TURN='drag:3:-330:0:5.5'
+# The focus from the opening to the vats (walk_home_steam.sh), with a hold that keeps every step.
+WEATHER_PLUME_PAN='drag:2:-323:175:6.0:0.2'
+# The clip's slow turn and back.
+WEATHER_CLIP_TURN='drag:3:-120:0:8.0:0.2'
+WEATHER_CLIP_TURN_BACK='drag:3:120:0:8.0:0.2'
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
@@ -108,30 +147,64 @@ weather_selected_runs() {
     fi
 }
 
+# The window's size in this run.
+weather_size() {
+    case $1 in
+        *-1440 | clip) printf '%s\n' "$WEATHER_LARGE_SIZE" ;;
+        *) printf '%s\n' "$WEATHER_SIZE" ;;
+    esac
+}
+
+# The middle of the run's window, where the pointer stands for a wheel or a drag.
+weather_centre() {
+    local size
+    size=$(weather_size "$1")
+    printf '%d:%d\n' "$((${size%x*} / 2))" "$((${size#*x} / 2))"
+}
+
 # The Clouds line of a run's settings file; the baseline has none.
 weather_clouds() {
-    case $1 in
-        tour | rock | stills | day-high | gpu-high) printf 'high\n' ;;
-        stills-low | gpu-low) printf 'low\n' ;;
-        look-off | day-off | gpu-off | gpu-off-again) printf 'off\n' ;;
+    case ${1%-1440} in
+        tour | rock | rock-taa | stills | day-high | plume-high | clip | gpu-high) printf 'high\n' ;;
+        stills-low | day-clouds-low | plume-clouds-low | gpu-low) printf 'low\n' ;;
+        look-off | day-off | plume-off | gpu-off | gpu-off-again) printf 'off\n' ;;
         baseline) ;;
         *) fail "no run named $1" ;;
     esac
 }
 
-# A run's settings file. The steam (High by default) and the gardens' plants both move, so both
-# are Off; the baseline has no Clouds line.
+weather_steam() {
+    case $1 in
+        plume-*) printf 'high\n' ;;
+        *) printf 'off\n' ;;
+    esac
+}
+
+weather_antialiasing() {
+    case $1 in
+        rock-taa) printf 'taa\n' ;;
+        *) printf 'smaa\n' ;;
+    esac
+}
+
+# A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
+# only where a run pictures it. The baseline has no Clouds line.
 weather_settings() {
-    local clouds
+    local clouds size
     clouds=$(weather_clouds "$1")
-    printf 'game.steam = off\ngame.gardens = off\n'
+    size=$(weather_size "$1")
+    printf 'game.steam = %s\ngame.gardens = off\ngame.gfx_aa = %s\n' \
+        "$(weather_steam "$1")" "$(weather_antialiasing "$1")"
     [[ -z $clouds ]] || printf 'game.clouds = %s\n' "$clouds"
+    [[ $size == "$WEATHER_SIZE" ]] || printf 'display.mode = windowed\ndisplay.size = %s\n' "$size"
 }
 
 # The runs that hold the clouds still use the walk's still flags; the others let them drift.
 weather_flags() {
     case $1 in
-        rock | stills | stills-low | look-off | baseline | day-*) printf '%s\n' "${walk_still_flags[@]}" ;;
+        rock | rock-taa | stills | stills-low | look-off | baseline | day-* | plume-*)
+            printf '%s\n' "${walk_still_flags[@]}"
+            ;;
         *)
             local flag
             for flag in "${walk_still_flags[@]}"; do
@@ -146,7 +219,7 @@ weather_flags() {
 weather_view_flags() {
     local run=$1 save=$2
     case $run in
-        rock) printf '%s\n' --rock-city ;;
+        rock | rock-taa) printf '%s\n' --rock-city ;;
         *) printf '%s\n' --home --new --age-seed 1 --home-save "$save" ;;
     esac
 }
@@ -158,12 +231,14 @@ weather_traces_frames() {
 # The render world's line for a visit's first drawn frame, as a walker regex.
 WEATHER_FIRST_DRAWN='Home\sweather:\sfirst\sframe\sdrawn'
 
-# The runs that wait on the start card for Clouds Low or High to draw before their pictures. rock
-# pictures the clouds too, but has no start card and waits for their first frame in its own steps;
-# the GPU runs take no pictures and keep one camera path with Off.
+# The runs that wait on the start card for Clouds Low or High to draw before their pictures. The
+# rock runs picture the clouds too, but have no start card and wait for their first frame in their
+# own steps; the GPU runs take no pictures and keep one camera path with Off.
 weather_pictures_clouds() {
-    case $1 in
-        tour | stills | stills-low | day-high) return 0 ;;
+    case ${1%-1440} in
+        tour | stills | stills-low | day-clouds-low | day-high | plume-clouds-low | plume-high | clip)
+            return 0
+            ;;
         *) return 1 ;;
     esac
 }
@@ -183,18 +258,22 @@ weather_start_card() {
     fi
 }
 
-# The low view and its picture: NOTCHES of the wheel in, the tilt alone, then the turn alone.
+# The low view and its picture: NOTCHES of the wheel in, the tilt alone, then the turn alone, with
+# the pointer at CENTRE.
 weather_low_view() {
-    local notches=$1 shot=$2
-    printf '%s' "at:640:360 scroll:$notches $WEATHER_LOW_TILT" \
-        " at:640:360 $WEATHER_LOW_TURN sleep:1 shot:$shot"
+    local centre=$1 notches=$2 shot=$3
+    printf '%s' "at:$centre scroll:$notches $WEATHER_LOW_TILT" \
+        " at:$centre $WEATHER_LOW_TURN sleep:1 shot:$shot"
 }
 
 weather_steps() {
-    local start_card
+    local start_card centre
     start_card=$(weather_start_card "$1")
+    centre=$(weather_centre "$1")
     local begin='key:Return:0.1 waitlog:Home\s60\shash\s:45'
-    case $1 in
+    local hide_windows='key:F1:0.2 waitlog:Home\swindows:\sHidden$:30'
+    local preview='waitlog:Home\sview:\sRock\sCity\sat\stick\s:60'
+    case ${1%-1440} in
         tour)
             printf '%s' "$start_card sleep:2 shot:opening sleep:2 shot:opening-later $begin" \
                 ' at:640:360 drag:2:-240:0:0.5 at:640:360 sleep:1 shot:pan' \
@@ -204,23 +283,35 @@ weather_steps() {
                 ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:orbit-back' \
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \
                 ' key:F6:0.2 waitlog:Home\ssky\senabled:15 sleep:1 shot:weather-on' \
-                " $(weather_low_view 3 low)" \
+                " $(weather_low_view "$centre" 3 low)" \
                 ' key:F9:0.2 waitlog:Game\sready:60 sleep:1' \
                 " key:F9:0.2 waitlog:Home\\sview:\\s:60 waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:home-again"
             ;;
         rock)
-            printf '%s' 'waitlog:Home\sview:\sRock\sCity\sat\stick\s:60' \
-                " waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:original" \
+            printf '%s' "$preview waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:original" \
                 ' key:F4:0.2 waitlog:Home\slight\sdawn$:15 sleep:1 shot:dawn' \
                 ' key:F4:0.2 waitlog:Home\slight\snight$:15 sleep:1 shot:night' \
                 ' key:F4:0.2 waitlog:Home\slight\soriginal$:15 sleep:1 shot:original-again' \
-                " $(weather_low_view 2 low)"
+                " $(weather_low_view "$centre" 2 low)"
+            ;;
+        rock-taa)
+            printf '%s' "$preview waitlog:$WEATHER_FIRST_DRAWN:60 sleep:2 shot:original" \
+                " $(weather_low_view "$centre" 2 low)"
             ;;
         stills) printf '%s' "$start_card sleep:2 shot:still-a sleep:3 shot:still-b" ;;
         stills-low | look-off | baseline) printf '%s' "$start_card sleep:2 shot:still-a" ;;
-        day-off | day-high)
+        day-off | day-clouds-low | day-high)
             printf '%s' "$start_card $begin sleep:1 shot:day-opening" \
-                " $(weather_low_view 2 day-low)"
+                " $(weather_low_view "$centre" 2 day-low) $hide_windows sleep:1 shot:day-edge"
+            ;;
+        plume-off | plume-clouds-low | plume-high)
+            printf '%s' "$start_card $begin $hide_windows at:$centre $WEATHER_PLUME_PAN" \
+                " at:$centre scroll:5 $WEATHER_LOW_TILT sleep:4 shot:plume"
+            ;;
+        clip)
+            printf '%s' "$start_card $begin $(weather_low_view "$centre" 2 clip-start)" \
+                " $hide_windows at:$centre $WEATHER_CLIP_TURN at:$centre $WEATHER_CLIP_TURN_BACK" \
+                ' sleep:1 shot:clip-end'
             ;;
         gpu-*)
             printf '%s' "$start_card sleep:1 $begin sleep:3 at:640:360 scroll:7 sleep:3 scroll:9 sleep:3" \
@@ -245,22 +336,25 @@ weather_out() {
 
 # One launch with this run's settings file, and its own save where the run plays live Home.
 weather_launch() {
-    local tree=$1 walk=$2 run=$3 out clouds flags=() view=() frames=()
+    local tree=$1 walk=$2 run=$3 out clouds flags=() view=() records=()
     out=$(weather_out "$tree" "$run")
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
-    rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/home-weather-$run"-*.png
+    rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/home-weather-$run.mp4" \
+        "$out/home-weather-$run"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     clouds=$(weather_clouds "$run")
     (umask 077 && weather_settings "$run" > "$settings")
     mapfile -t flags < <(weather_flags "$run")
     mapfile -t view < <(weather_view_flags "$run" "$save")
     if weather_traces_frames "$run"; then
-        frames=(-f)
+        records=(-f)
+    elif [[ $run == clip ]]; then
+        records=(-V)
     fi
     printf 'home-weather: %s (Clouds %s) in %s\n' "$run" "${clouds:-unset}" "$out"
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-        "$walk" -t "home-weather-$run" -c "$tree" -b target/playtest/aetherfall -S "$WEATHER_SIZE" \
-        -r 'Home shown after' "${frames[@]}" -i "$(weather_steps "$run")" \
+        "$walk" -t "home-weather-$run" -c "$tree" -b target/playtest/aetherfall -S "$(weather_size "$run")" \
+        -r 'Home shown after' "${records[@]}" -i "$(weather_steps "$run")" \
         -- "${flags[@]}" "${view[@]}" ||
         fail "the walker failed for $run in $out"
 }
@@ -270,7 +364,7 @@ weather_judge() {
     local tree=$1 run shots=()
     shift
     for run in "$@"; do
-        shots+=("$run=$(weather_shots "$run" | paste -sd, -)")
+        shots+=("$run:$(weather_size "$run"):$(weather_clouds "$run")=$(weather_shots "$run" | paste -sd, -)")
     done
     python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
 import csv
@@ -279,12 +373,13 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from statistics import median
+from statistics import correlation, fmean, median, pstdev
 
 from PIL import Image, ImageChops, ImageStat
 
 tree, frames_check, *run_shots = sys.argv[1:]
-SIZE = (1280, 720)
+# Every box below is in the pixels of a picture this wide; a larger picture scales it.
+BOX_WIDTH = 1280
 # The start card covers the middle of the picture; the clouds around it are these boxes.
 CLOUD_REGIONS = ((0, 0, 1280, 180), (0, 180, 260, 720), (1020, 180, 1280, 720))
 # Identical: no pixel of a cloud region differs by more than this on any channel (PNG is
@@ -303,16 +398,38 @@ WEATHER_SHOWS_MEAN_MIN = 0.5
 # High and Low march the same clouds at other resolutions and step counts, so they differ only
 # where the march draws. A guess, to be raised from the first run.
 HIGH_LOW_MEAN_MIN = 0.2
-# The render world's line for each visit's first drawn frame, with the weather clock's time then,
-# and what each run must log: the quality and the number of Home visits (the tour leaves for the
-# battle and comes back).
+# The render world's line for each visit's first drawn frame, with the weather clock's time then.
+# A run with Clouds Low or High logs one a Home visit, of that quality; the tour leaves for the
+# battle and comes back.
 FIRST_DRAWN = re.compile(r"Home weather: first frame drawn quality=(\w+) clock=([0-9.]+)s")
-EXPECTED_DRAWN = {
-    "tour": ("High", 2), "rock": ("High", 1), "stills": ("High", 1), "stills-low": ("Low", 1),
-    "day-high": ("High", 1), "gpu-high": ("High", 1), "gpu-low": ("Low", 1),
+QUALITY = {"high": "High", "low": "Low"}
+HOME_VISITS = {"tour": 2}
+# The pictures the day runs take, in full daylight, and the runs compared with day-off's.
+DAY_SHOTS = ("day-opening", "day-low", "day-edge")
+CLOUDY_DAY_RUNS = ("day-clouds-low", "day-high")
+SIZE_SUFFIXES = ("", "-1440")
+# The march's texel i starts on full pixel scale * i + scale // 2 (home_weather.wesl).
+TEXEL_SCALE = {"High": 2, "Low": 4}
+# Sky and cloud in two day views, clear of the windows and the city.
+DOTS_BOXES = {
+    "day-opening": ((160, 230, 230, 580), (1180, 210, 1280, 560)),
+    "day-low": ((290, 110, 470, 300), (290, 0, 470, 110), (820, 0, 1030, 130), (500, 130, 690, 290)),
 }
-# The pictures day-off and day-high both take, in full daylight.
-DAY_SHOTS = ("day-opening", "day-low")
+DOTS_MAX = 0.25
+# The sky above the city with the windows hidden, in blocks: a block holds clear sky where Off's
+# picture and the clouds' share its structure.
+SKY_BAND = (0, 0, 1280, 128)
+SKY_BLOCK = 16
+SKY_SHARED_STRUCTURE_MIN = 0.95
+SKY_STRUCTURE_DEVIATION_MIN = 3.0
+# What each run must log beside its first frames, and what it must not.
+STEAM_DRAWN = "Home steam: on quality=High vents=4"
+TAA_DRAWN = "Rock City TAA pass drawn"
+REQUIRED_LINES = {
+    "rock": ("Rock City antialiasing: Smaa",),
+    "rock-taa": ("Rock City antialiasing: Taa", TAA_DRAWN),
+}
+FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
 BUDGET_MS = {"High": 1.5, "Low": 0.8}
 # One rule for the GPU budget of all walks: Off is measured before and after.
 OFF_DIFFERENCE_MAX_MS = 0.3
@@ -327,6 +444,7 @@ VIEW_PAIRS = (
     ("weather-on", "low"),
 )
 ROCK_VIEW_PAIRS = (("original-again", "low"),)
+TAA_VIEW_PAIRS = (("original", "low"),)
 LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
 SKY_PAIRS = (("orbit-back", "weather-off"), ("weather-off", "weather-on"))
 error_level = re.compile(r"(^|\s)ERROR\s")
@@ -350,9 +468,14 @@ def out(run):
 def picture(run, shot):
     path = out(run) / f"home-weather-{run}-{shot}.png"
     with Image.open(path, formats=("PNG",)) as image:
-        if image.size != SIZE:
-            raise ValueError(f"{path}: expected 1280x720, got {image.size}")
+        if image.size != sizes[run]:
+            raise ValueError(f"{path}: expected {sizes[run][0]}x{sizes[run][1]}, got {image.size}")
         return image.convert("RGB")
+
+
+def scaled(box, image):
+    factor = image.width // BOX_WIDTH
+    return tuple(side * factor for side in box)
 
 
 def mean_difference(before, after):
@@ -360,7 +483,7 @@ def mean_difference(before, after):
 
 
 def regions(image):
-    return [image.crop(box) for box in CLOUD_REGIONS]
+    return [image.crop(scaled(box, image)) for box in CLOUD_REGIONS]
 
 
 def changed_cloud_pixels(before, after):
@@ -401,7 +524,8 @@ def check_first_drawn(run, lines):
     drawn = first_drawn(lines)
     qualities = [quality for quality, _ in drawn]
     print(f"home-weather: {run}: first drawn frames {qualities} at clock {[clock for _, clock in drawn]}")
-    quality, visits = EXPECTED_DRAWN.get(run, (None, 0))
+    quality = QUALITY.get(clouds[run])
+    visits = HOME_VISITS.get(run, 1) if quality else 0
     if qualities != [quality] * visits:
         expected = f"{visits} of quality {quality}" if quality else "none (Clouds Off)"
         failures.append(f"{run}: expected {expected} '{FIRST_DRAWN.pattern}' line(s), saw {qualities}")
@@ -423,6 +547,96 @@ def check_pairs(run, frames, pairs, minimum, what):
         print(f"home-weather: {run}: {before} -> {after} mean difference {change:.2f}")
         if change < minimum:
             failures.append(f"{run}: {what} from {before} to {after}: {change:.2f} < {minimum}")
+
+
+def check_required_lines(run, lines):
+    text = "\n".join(lines)
+    required = REQUIRED_LINES.get(run, ()) + ((STEAM_DRAWN,) if run.startswith("plume-") else ())
+    failures.extend(f"{run}: no '{line}' line in its log" for line in required if line not in text)
+    failures.extend(f"{run}: a '{line}' line in its log" for line in FORBIDDEN_LINES.get(run, ()) if line in text)
+
+
+def check_day_shows_clouds(pictures, run, off_run):
+    for shot in DAY_SHOTS:
+        shows = cloud_mean_difference(pictures[off_run][shot], pictures[run][shot])
+        print(f"home-weather: {run}: {shot} against Off in the cloud regions: mean difference {shows:.2f}")
+        if shows < WEATHER_SHOWS_MEAN_MIN:
+            failures.append(f"{run}: Clouds {QUALITY[clouds[run]]} drew nothing visible in {shot}:"
+                            f" {shows:.2f} < {WEATHER_SHOWS_MEAN_MIN}")
+
+
+def column_bends(grey):
+    """Per inner column, the summed |second difference| along its rows."""
+    width, height = grey.size
+    pixels = grey.tobytes()
+    totals = [0] * (width - 2)
+    for start in range(0, width * height, width):
+        row = pixels[start : start + width]
+        totals = [total + abs(2 * here - left - right)
+                  for total, left, here, right in zip(totals, row, row[1:], row[2:])]
+    return totals
+
+
+def woven_along(grey, boxes, scale):
+    """How much more the march's own columns bend than the columns between them, as a share of the
+    mean bend over the boxes."""
+    sums = {True: [0, 0], False: [0, 0]}
+    for box in boxes:
+        for column, total in enumerate(column_bends(grey.crop(box)), box[0] + 1):
+            group = sums[column % scale == scale // 2]
+            group[0] += total
+            group[1] += box[3] - box[1]
+    (own, own_count), (rest, rest_count) = sums[True], sums[False]
+    mean = (own + rest) / (own_count + rest_count)
+    return (own / own_count - rest / rest_count) / mean if mean else 0.0
+
+
+def woven_dots(image, boxes, scale):
+    """The woven dots of the march in the boxes: the mean of columns and rows."""
+    grey = image.convert("L")
+    boxes = [scaled(box, image) for box in boxes]
+    turned = [(top, left, bottom, right) for left, top, right, bottom in boxes]
+    return fmean((woven_along(grey, boxes, scale),
+                  woven_along(grey.transpose(Image.Transpose.TRANSPOSE), turned, scale)))
+
+
+def check_woven_dots(pictures, run):
+    for shot, boxes in DOTS_BOXES.items():
+        dots = woven_dots(pictures[run][shot], boxes, TEXEL_SCALE[QUALITY[clouds[run]]])
+        print(f"home-weather: {run}: {shot} woven dots {dots:+.2f}, at most {DOTS_MAX:+.2f}")
+        if dots > DOTS_MAX:
+            failures.append(f"{run}: the clouds show woven dots in {shot}: {dots:+.2f} > {DOTS_MAX:+.2f}")
+
+
+def clear_sky_darkening(off, clouded):
+    """For each block of clear sky, how much darker it is than with Clouds Off."""
+    off, clouded = off.convert("L"), clouded.convert("L")
+    left, top, right, bottom = SKY_BAND
+    found = []
+    for y in range(top, bottom, SKY_BLOCK):
+        for x in range(left, right, SKY_BLOCK):
+            box = (x, y, x + SKY_BLOCK, y + SKY_BLOCK)
+            plain, behind = (list(image.crop(box).tobytes()) for image in (off, clouded))
+            if min(pstdev(plain), pstdev(behind)) < SKY_STRUCTURE_DEVIATION_MIN:
+                continue
+            if correlation(plain, behind) >= SKY_SHARED_STRUCTURE_MIN:
+                found.append(fmean(plain) - fmean(behind))
+    return found
+
+
+def print_sky_darkening(pictures, run):
+    found = clear_sky_darkening(pictures["day-off"]["day-edge"], pictures[run]["day-edge"])
+    if not found:
+        print(f"home-weather: {run}: the sky's darkening is unknown, no clear sky found")
+        return
+    print(f"home-weather: {run}: the clear sky is {fmean(found):.1f} of 255 darker than with Clouds Off"
+          f" (mean over {len(found)} blocks)")
+
+
+def check_clip():
+    path = out("clip") / "home-weather-clip.mp4"
+    if not path.is_file() or not path.stat().st_size:
+        failures.append(f"clip: no video at {path}")
 
 
 def steady_gpu_ms(run):
@@ -482,11 +696,18 @@ def check_gpu_budget():
 
 
 try:
-    shots = dict(entry.split("=", 1) for entry in run_shots)
+    shots, sizes, clouds = {}, {}, {}
+    for entry in run_shots:
+        head, names = entry.split("=", 1)
+        run, size, setting = head.split(":")
+        clouds[run] = setting
+        sizes[run] = tuple(int(side) for side in size.split("x"))
+        shots[run] = names
     pictures = {run: {shot: picture(run, shot) for shot in names.split(",") if shot} for run, names in shots.items()}
     logs = {run: check_log(run) for run in shots}
     for run, lines in logs.items():
         check_first_drawn(run, lines)
+        check_required_lines(run, lines)
 
     tour = pictures["tour"]
     check_pairs("tour", tour, VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
@@ -498,6 +719,7 @@ try:
     check_tour_clock(logs["tour"])
     check_pairs("rock", pictures["rock"], LIGHT_PAIRS, LIGHT_CHANGE_MEAN_MIN, "F4 did not change the light")
     check_pairs("rock", pictures["rock"], ROCK_VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
+    check_pairs("rock-taa", pictures["rock-taa"], TAA_VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
     views = [line for line in logs["tour"] if re.search(r"Home view: .* at tick \d+", line)]
     if (len(views) != 2 or "Home view: live Home" not in views[0]
             or not any("Game ready" in line for line in logs["tour"])):
@@ -522,12 +744,13 @@ try:
         failures.append(f"stills-low: High and Low look alike (a march that draws nothing is one possible cause):"
                         f" {march:.2f} < {HIGH_LOW_MEAN_MIN}")
 
-    for shot in DAY_SHOTS:
-        shows = cloud_mean_difference(pictures["day-off"][shot], pictures["day-high"][shot])
-        print(f"home-weather: {shot}: Clouds High against Off in the cloud regions: mean difference {shows:.2f}")
-        if shows < WEATHER_SHOWS_MEAN_MIN:
-            failures.append(f"day-high: Clouds High drew nothing visible in {shot}:"
-                            f" {shows:.2f} < {WEATHER_SHOWS_MEAN_MIN}")
+    for suffix in SIZE_SUFFIXES:
+        for run in CLOUDY_DAY_RUNS:
+            check_day_shows_clouds(pictures, run + suffix, "day-off" + suffix)
+            check_woven_dots(pictures, run + suffix)
+    for run in CLOUDY_DAY_RUNS:
+        print_sky_darkening(pictures, run)
+    check_clip()
 
     if "gpu-off" in shots:
         check_gpu_budget()
@@ -560,10 +783,11 @@ main() {
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
         'home-weather: F4 changed the light in the Rock City preview; that does not show the march drew there.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
-        'home-weather: Off matched no Clouds line. Open the tour and rock pictures to judge the look: opening and' \
-        'home-weather: the stills are at night light; pan, orbit, orbit-back, low and rock original are in daylight.' \
-        'home-weather: Compare day-off and day-high for the clouds in full daylight (day-opening, day-low).' \
-        'home-weather: High also turns HDR on, which recolours the sky and water; day-low may be a few px apart.'
+        'home-weather: Off matched no Clouds line; no woven dots in the day pictures of Low and High.' \
+        'home-weather: Open the pictures to judge the look. Compare day-off, day-clouds-low and day-high (day-opening,' \
+        'home-weather: day-low, day-edge) and the plume runs (plume), each also at 2560x1440 (*-1440); rock and rock-taa' \
+        'home-weather: set SMAA beside TAA; walk-home-weather-clip/home-weather-clip.mp4 shows the clouds in motion.' \
+        'home-weather: Clouds also turn HDR on, which recolours the sky and water; the low views may be a few px apart.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

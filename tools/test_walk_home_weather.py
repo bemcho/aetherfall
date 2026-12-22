@@ -17,11 +17,17 @@ WALK = TOOLS / "walk_home_weather.sh"
 # The real walker's own step parser, which refuses a run before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
 WALKER_STEPS = FACTORY / "integrations/roadside/walk/steps.py"
-LOOK_RUNS = ["tour", "rock", "stills", "stills-low", "look-off", "baseline", "day-off", "day-high"]
+DAY_RUNS = ("day-off", "day-clouds-low", "day-high")
+PLUME_RUNS = ("plume-off", "plume-clouds-low", "plume-high")
+STILL_RUNS = [*DAY_RUNS, *PLUME_RUNS]
+LARGE_STILL_RUNS = [f"{run}-1440" for run in STILL_RUNS]
+LOOK_RUNS = ["tour", "rock", "rock-taa", "stills", "stills-low", "look-off", "baseline",
+             *STILL_RUNS, *LARGE_STILL_RUNS, "clip"]
 GPU_RUNS = ["gpu-off", "gpu-high", "gpu-low", "gpu-off-again"]
 RUNS = LOOK_RUNS + GPU_RUNS
-DAY_RUNS = ("day-off", "day-high")
-DAY_SHOTS = ["day-opening", "day-low"]
+LARGE_RUNS = [*LARGE_STILL_RUNS, "clip"]
+ROCK_RUNS = ("rock", "rock-taa")
+DAY_SHOTS = ["day-opening", "day-low", "day-edge"]
 OPENING_POSE = (970.0, 0.0, 60.0)
 TOUR_SHOTS = [
     "opening", "opening-later", "pan", "at-222m", "at-40m", "orbit", "orbit-back",
@@ -29,9 +35,11 @@ TOUR_SHOTS = [
 ]
 ROCK_SHOTS = ["original", "dawn", "night", "original-again", "low"]
 # The runs that picture the low view, and the picture's name.
-LOW_VIEWS = (("tour", "low"), ("rock", "low"), ("day-off", "day-low"), ("day-high", "day-low"))
+LOW_VIEWS = (("tour", "low"), ("rock", "low"), ("rock-taa", "low"), *((run, "day-low") for run in DAY_RUNS),
+             ("clip", "clip-start"))
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
-PICTURE_RUNS = ("tour", "stills", "stills-low", "day-high")
+PICTURE_RUNS = ("tour", "stills", "stills-low", "day-clouds-low", "day-high", "plume-clouds-low",
+                "plume-high", "clip", "day-high-1440", "plume-clouds-low-1440")
 # xinput.py, the walker's input tool, sends a drag as this many relative motions a second.
 XINPUT_STEPS_PER_SECOND = 60
 # The low view's turn: the most one motion may move the pointer, so that a motion the game drops
@@ -47,25 +55,52 @@ LIGHTS = [
     for name in ("dawn", "night", "original")
 ]
 CLOUDS = {
-    "tour": "high", "rock": "high", "stills": "high", "stills-low": "low", "gpu-high": "high",
-    "gpu-low": "low", "look-off": "off", "gpu-off": "off", "gpu-off-again": "off",
-    "baseline": None, "day-off": "off", "day-high": "high",
+    "tour": "high", "rock": "high", "rock-taa": "high", "stills": "high", "stills-low": "low",
+    "gpu-high": "high", "gpu-low": "low", "look-off": "off", "gpu-off": "off",
+    "gpu-off-again": "off", "baseline": None, "clip": "high",
+    **{f"{view}{size}": quality
+       for view, quality in (("day-off", "off"), ("day-clouds-low", "low"), ("day-high", "high"),
+                             ("plume-off", "off"), ("plume-clouds-low", "low"), ("plume-high", "high"))
+       for size in ("", "-1440")},
 }
 
 # Stands in for the DF walker: parses the steps as the walker does, records its arguments and the
-# settings file the game would read, then writes the game log (with the render world's first drawn frame for each Home visit when
-# Clouds is Low or High, and the weather clock then), one picture per shot (a plain colour: one per
-# shot name, except that F4 back to Original gives Original's colour again, and the still pictures
-# take one colour per Clouds value, so Off and no line look alike, High and Low differ and the
-# clock holds; the day pictures take one per shot and Clouds value) and a frame trace when asked,
-# whose last sixth is 1 ms dearer than the rest, so its p90 stands apart from its median.
-# FAKE_* variables break one part.
+# settings file the game would read, then writes the game log (the render world's first drawn frame
+# for each Home visit when Clouds is Low or High, and the weather clock then; the steam's line with
+# steam; the antialiasing lines of a Rock City run), one picture per shot at the screen's size (a
+# plain colour: one per shot name, except that F4 back to Original gives Original's colour again,
+# and the still pictures take one colour per Clouds value, so Off and no line look alike, High and
+# Low differ and the clock holds; the day pictures take one per shot and Clouds value), a video when
+# asked and a frame trace when asked, whose last sixth is 1 ms dearer than the rest, so its p90
+# stands apart from its median.
+# FAKE_* variables break one part. FAKE_WOVEN and FAKE_BENT give one run's opening and low day
+# pictures a march's texels blended linearly, standing on the march's own columns and rows or
+# between them. FAKE_SKY gives the day-edge pictures a textured sky, 9 darker with clouds.
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
     import json, hashlib, os, re, subprocess, sys
     from pathlib import Path
-    from PIL import Image
+    from PIL import Image, ImageChops
+
+    def profile(length, scale, phase):
+        """Texel values 0 and 40 in turn, a texel on every `scale`th pixel from `phase`."""
+        values = []
+        for pixel in range(length):
+            texel, step = divmod(pixel - phase, scale)
+            here, after = (40 * ((texel + next_one) % 2) for next_one in (0, 1))
+            values.append(30 + here + (after - here) * step // scale)
+        return bytes(values)
+
+    def texels(size, scale, phase):
+        width, height = size
+        across = Image.frombytes("L", (width, 1), profile(width, scale, phase)).resize(size, Image.Resampling.NEAREST)
+        down = Image.frombytes("L", (1, height), profile(height, scale, phase)).resize(size, Image.Resampling.NEAREST)
+        return ImageChops.add(across, down).convert("RGB")
+
+    def sky(size, darker):
+        row = bytes(100 - darker + 20 * (x // 4 % 2) for x in range(size[0]))
+        return Image.frombytes("L", (size[0], 1), row).resize(size, Image.Resampling.NEAREST).convert("RGB")
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -78,7 +113,10 @@ FAKE_WALKER = textwrap.dedent(
     steps = script.split()
     out = Path(checkout) / "target/playtest" / f"walk-{tag}"
     settings = (out / "data/aetherfall/settings.txt").read_text()
-    clouds = dict(line.split(" = ") for line in settings.splitlines()).get("game.clouds")
+    rows = dict(line.split(" = ") for line in settings.splitlines())
+    clouds = rows.get("game.clouds")
+    size = tuple(int(side) for side in options[options.index("-S") + 1].split("x"))
+    run = tag.removeprefix("home-weather-")
     with open(os.environ["FAKE_RECORD"], "a") as record:
         record.write(json.dumps({"tag": tag, "options": options, "game": game, "settings": settings}) + "\n")
     view = "Rock City" if "--rock-city" in game else "live Home"
@@ -97,7 +135,16 @@ FAKE_WALKER = textwrap.dedent(
         lines.append("WARN aetherfall::home::art::weather: Home weather: Clouds High cannot draw: the frame is not HDR")
     if os.environ.get("FAKE_SHADER_ERROR"):
         lines.append("ERROR bevy_render: failed to process shader home_weather.wesl")
+    if rows.get("game.steam") == "high" and not os.environ.get("FAKE_NO_STEAM"):
+        lines.append("INFO aetherfall::home::art::weather: Home steam: on quality=High vents=4 clock=0.00s")
+    if "--rock-city" in game and not os.environ.get("FAKE_NO_ANTIALIASING"):
+        antialiasing = {"taa": "Taa"}.get(rows.get("game.gfx_aa"), "Smaa")
+        lines.append(f"INFO aetherfall::graphics: Rock City antialiasing: {antialiasing}")
+        if antialiasing == "Taa" or os.environ.get("FAKE_TAA_ALWAYS"):
+            lines.append("INFO aetherfall::graphics: Rock City TAA pass drawn")
     (out / "game.log").write_text("\n".join(lines) + "\n")
+    if "-V" in options and not os.environ.get("FAKE_NO_VIDEO"):
+        (out / f"{tag}.mp4").write_bytes(b"video")
     for step in steps:
         if not step.startswith("shot:"):
             continue
@@ -120,8 +167,16 @@ FAKE_WALKER = textwrap.dedent(
             unchanged = os.environ.get("FAKE_DAY_UNCHANGED") == shot
             key = shot + (":off" if unchanged else f":{clouds}")
         colour = tuple(hashlib.sha256(key.encode()).digest()[:3])
-        Image.new("RGB", (1280, 720), colour).save(out / f"{tag}-{shot}.png")
-    run = tag.removeprefix("home-weather-")
+        picture = Image.new("RGB", size, colour)
+        scale = {"low": 4}.get(clouds, 2)
+        if shot in ("day-opening", "day-low"):
+            if run in os.environ.get("FAKE_WOVEN", "").split(","):
+                picture = texels(size, scale, scale // 2)
+            if run in os.environ.get("FAKE_BENT", "").split(","):
+                picture = texels(size, scale, 0)
+        if shot == "day-edge" and os.environ.get("FAKE_SKY"):
+            picture = sky(size, 0 if clouds == "off" else 9)
+        picture.save(out / f"{tag}-{shot}.png", compress_level=1)
     if "-f" in options and run != os.environ.get("FAKE_NO_TRACE"):
         default = {"gpu-high": "3.1", "gpu-low": "2.4"}.get(run, "2.0")
         gpu = float(os.environ.get(f"FAKE_{run.upper().replace('-', '_')}_MS", default))
@@ -211,13 +266,16 @@ class Plan(unittest.TestCase):
     def test_the_runs_are_the_tour_the_rock_the_stills_the_two_pairs_and_the_gpu_window(self):
         self.assertEqual(sourced('printf "%s\\n" "${WEATHER_RUNS[@]}"').split(), RUNS)
 
-    def test_the_day_runs_picture_the_opening_and_round_2s_low_pose(self):
+    def test_the_day_runs_picture_the_opening_the_low_view_and_it_again_without_windows(self):
         for run in DAY_RUNS:
             with self.subTest(run=run):
                 self.assertEqual(sourced("weather_shots", run).split(), DAY_SHOTS)
                 poses = camera_at_each_shot(run)
                 self.assertEqual(poses["day-opening"], OPENING_POSE)
                 self.assertEqual(poses["day-low"], camera_at_each_shot("rock")["low"])
+                self.assertEqual(poses["day-edge"], poses["day-low"])
+                steps = sourced("weather_steps", run).split()
+                self.assertIn("key:F1:0.2", steps[steps.index("shot:day-low"):steps.index("shot:day-edge")])
 
     def test_the_day_runs_give_the_game_the_same_input(self):
         """Only Clouds High has a first drawn frame to wait for; a wait moves nothing."""
@@ -225,7 +283,34 @@ class Plan(unittest.TestCase):
             [step for step in sourced("weather_steps", run).split() if not step.startswith("waitlog:")]
             for run in DAY_RUNS
         ]
-        self.assertEqual(*inputs)
+        for other in inputs[1:]:
+            self.assertEqual(other, inputs[0])
+
+    def test_the_large_stills_take_the_same_input_with_the_pointer_in_their_own_middle(self):
+        for run in STILL_RUNS:
+            with self.subTest(run=run):
+                small = sourced("weather_steps", run)
+                self.assertIn("at:640:360", small)
+                self.assertEqual(sourced("weather_steps", f"{run}-1440"), small.replace("at:640:360", "at:1280:720"))
+
+    def test_the_plume_runs_look_north_at_the_vats_from_338_m_with_the_windows_hidden(self):
+        for run in PLUME_RUNS:
+            with self.subTest(run=run):
+                self.assertEqual(sourced("weather_shots", run).split(), ["plume"])
+                distance, yaw, pitch = camera_at_each_shot(run)["plume"]
+                self.assertAlmostEqual(distance, 338.2, places=1)
+                self.assertEqual((yaw, pitch), (0.0, 12.0))
+                steps = before_first_shot(run)
+                self.assertIn("key:F1:0.2", steps)
+                steam_walk = (TOOLS / "walk_home_steam.sh").read_text()
+                pan = re.search(r'STEAM_PAN="(drag:2:-323:175:6\.0):\$STEAM_DRAG_HOLD_S"', steam_walk)[1]
+                self.assertIn(f"{pan}:0.2", steps)
+
+    def test_the_clip_turns_the_camera_slowly_there_and_back_after_the_low_view(self):
+        steps = sourced("weather_steps", "clip").split()
+        turn = steps[steps.index("shot:clip-start"):steps.index("shot:clip-end")]
+        drags = [step.split(":") for step in turn if step.startswith("drag:3:")]
+        self.assertEqual([(int(drag[2]), float(drag[4])) for drag in drags], [(-120, 8.0), (120, 8.0)])
 
     def test_the_day_runs_picture_nothing_before_full_daylight(self):
         time = (REPO / "crates/af_home/src/time.rs").read_text()
@@ -257,6 +342,12 @@ class Plan(unittest.TestCase):
             with self.subTest(run=run):
                 presses = sourced("weather_steps", run).split().count("key:F4:0.2")
                 self.assertEqual(presses, 3 if run == "rock" else 0)
+
+    def test_the_taa_run_pictures_the_rock_runs_opening_and_low_view(self):
+        self.assertEqual(sourced("weather_shots", "rock-taa").split(), ["original", "low"])
+        rock, taa = camera_at_each_shot("rock"), camera_at_each_shot("rock-taa")
+        self.assertEqual({shot: rock[shot] for shot in taa}, taa)
+        self.assertTrue(waits_pass(before_first_shot("rock-taa"), [ROCK_VIEW, DRAWN]))
 
     def test_the_rock_run_waits_for_the_preview_its_first_frame_and_each_light(self):
         steps = sourced("weather_steps", "rock").split()
@@ -347,7 +438,7 @@ class Plan(unittest.TestCase):
         self.assertFalse(waits_pass(return_steps, [again]))
 
     def test_the_runs_without_cloud_pictures_never_wait_for_a_drawn_frame(self):
-        for run in ("look-off", "baseline", "day-off", *GPU_RUNS):
+        for run in ("look-off", "baseline", "day-off", "plume-off", "day-off-1440", *GPU_RUNS):
             with self.subTest(run=run):
                 steps = sourced("weather_steps", run).split()
                 self.assertFalse(any(pattern.search(DRAWN) for pattern in waits(steps)))
@@ -406,25 +497,31 @@ class Launches(unittest.TestCase):
     def test_every_run_launches_once_in_order(self):
         self.assertEqual(list(self.records), RUNS)
 
-    def test_each_run_reads_its_own_clouds_line_with_steam_and_gardens_off(self):
+    def test_each_run_sets_its_own_clouds_steam_gardens_antialiasing_and_size(self):
+        self.assertEqual(sorted(CLOUDS), sorted(RUNS))
         for run, clouds in CLOUDS.items():
             with self.subTest(run=run):
-                expected = ["game.steam = off", "game.gardens = off"]
+                steam = "high" if run.startswith("plume-") else "off"
+                antialiasing = "taa" if run == "rock-taa" else "smaa"
+                expected = [f"game.steam = {steam}", "game.gardens = off", f"game.gfx_aa = {antialiasing}"]
                 expected += [] if clouds is None else [f"game.clouds = {clouds}"]
+                if run in LARGE_RUNS:
+                    expected += ["display.mode = windowed", "display.size = 2560x1440"]
                 self.assertEqual(self.records[run]["settings"].splitlines(), expected)
 
-    def test_every_run_at_1280x720_with_the_sky_on(self):
+    def test_every_run_at_its_size_with_the_sky_on(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
                 options, game = entry["options"], entry["game"]
-                self.assertEqual(options[options.index("-S") + 1], "1280x720")
+                size = "2560x1440" if run in LARGE_RUNS else "1280x720"
+                self.assertEqual(options[options.index("-S") + 1], size)
                 self.assertEqual(options[options.index("-r") + 1], "Home shown after")
                 self.assertNotIn("--no-sky", game)
                 self.assertNotIn("--settings", game)
 
-    def test_every_run_but_rock_is_live_home_with_its_own_save(self):
+    def test_every_run_but_the_rock_runs_is_live_home_with_its_own_save(self):
         for run, entry in self.records.items():
-            if run == "rock":
+            if run in ROCK_RUNS:
                 continue
             with self.subTest(run=run):
                 game = entry["game"]
@@ -433,22 +530,71 @@ class Launches(unittest.TestCase):
                 self.assertEqual(save, self.tree / f"target/playtest/walk-home-weather-{run}/save.ron")
                 self.assertNotIn("--rock-city", game)
 
-    def test_the_rock_run_starts_the_preview_with_no_live_home_flag(self):
-        game = self.records["rock"]["game"]
-        self.assertEqual(game[-1], "--rock-city")
-        # The game refuses --rock-city beside any of these (args.rs).
-        self.assertFalse({"--home", "--new", "--home-save", "--continue"} & set(game))
+    def test_the_rock_runs_start_the_preview_with_no_live_home_flag(self):
+        for run in ROCK_RUNS:
+            with self.subTest(run=run):
+                game = self.records[run]["game"]
+                self.assertEqual(game[-1], "--rock-city")
+                # The game refuses --rock-city beside any of these (args.rs).
+                self.assertFalse({"--home", "--new", "--home-save", "--continue"} & set(game))
 
     def test_only_the_held_runs_reduce_motion(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
-                held = run in ("rock", "stills", "stills-low", "look-off", "baseline", *DAY_RUNS)
+                held = run in (*ROCK_RUNS, "stills", "stills-low", "look-off", "baseline",
+                               *STILL_RUNS, *LARGE_STILL_RUNS)
                 self.assertEqual("--reduce-motion" in entry["game"], held)
 
     def test_only_the_gpu_runs_trace_frames(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
                 self.assertEqual("-f" in entry["options"], run.startswith("gpu-"))
+
+    def test_only_the_clip_records_video(self):
+        for run, entry in self.records.items():
+            with self.subTest(run=run):
+                self.assertEqual("-V" in entry["options"], run == "clip")
+
+    def test_missing_video_antialiasing_and_steam_each_fail_the_walk(self):
+        result, _ = self.walk(slots="8", FAKE_NO_VIDEO="1", FAKE_NO_ANTIALIASING="1", FAKE_NO_STEAM="1")
+        self.assertNotEqual(result.returncode, 0)
+        for failure in ("clip: no video",
+                        "rock: no 'Rock City antialiasing: Smaa' line",
+                        "rock-taa: no 'Rock City TAA pass drawn' line",
+                        "plume-off: no 'Home steam: on quality=High vents=4' line"):
+            with self.subTest(failure=failure):
+                self.assertIn(failure, result.stderr)
+
+    def test_taa_in_the_smaa_rock_run_fails_the_walk(self):
+        result, _ = self.walk(slots="8", FAKE_TAA_ALWAYS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rock: a 'Rock City TAA pass drawn' line", result.stderr)
+
+    def test_woven_dots_in_a_low_or_high_day_picture_fail_the_walk(self):
+        runs = ("day-clouds-low", "day-high", "day-clouds-low-1440", "day-high-1440")
+        result, _ = self.walk(slots="8", FAKE_WOVEN=",".join(runs))
+        self.assertNotEqual(result.returncode, 0)
+        for run in runs:
+            for shot in ("day-opening", "day-low"):
+                with self.subTest(run=run, shot=shot):
+                    self.assertRegex(result.stderr, rf"{run}: the clouds show woven dots in {shot}: \+[1-9]")
+
+    def test_a_blend_that_bends_between_the_texels_passes_and_clouds_off_is_not_judged(self):
+        result, _ = self.walk(slots="8", FAKE_BENT="day-clouds-low,day-high-1440", FAKE_WOVEN="day-off")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for run in ("day-clouds-low", "day-high-1440"):
+            with self.subTest(run=run):
+                self.assertRegex(result.stdout, rf"{run}: day-low woven dots -[0-9.]+")
+
+    def test_how_much_darker_the_clear_sky_is_is_printed(self):
+        result, _ = self.walk(slots="8", FAKE_SKY="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for run in ("day-clouds-low", "day-high"):
+            self.assertIn(f"{run}: the clear sky is 9.0 of 255 darker than with Clouds Off (mean over 640 blocks)",
+                          result.stdout)
+
+    def test_a_sky_with_no_clear_part_does_not_fail_and_says_so(self):
+        self.assertIn("day-high: the sky's darkening is unknown, no clear sky found", self.result.stdout)
 
     def test_the_medians_their_p90_and_the_off_difference_are_printed(self):
         self.assertIn("gpu medians: Off 2.00 ms (p90 3.00), High 3.10 ms (p90 4.10), Low 2.40 ms (p90 3.40),"
@@ -542,6 +688,7 @@ class Launches(unittest.TestCase):
                     result, _ = self.walk(slots=slots, FAKE_DAY_UNCHANGED=shot)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"day-high: Clouds High drew nothing visible in {shot}", result.stderr)
+                    self.assertIn(f"day-clouds-low: Clouds Low drew nothing visible in {shot}", result.stderr)
 
     def test_clouds_that_move_under_reduce_motion_fail_the_walk(self):
         result, _ = self.walk(FAKE_STILLS_MOVE="1")
