@@ -1,5 +1,5 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706 or
---version 2c4e6706-r5a-ktx2."""
+--version 2c4e6706-r6-ktx2."""
 
 import argparse
 from array import array
@@ -59,18 +59,18 @@ RC09 = {
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
-# The installed compressed R5a by the pins of its own bytes. Its history is told on INSTALLED in
+# The installed compressed R6 by the pins of its own bytes. Its history is told on INSTALLED in
 # crates/aetherfall/src/home/art/city.rs.
-R5A_KTX2_PINS = MappingProxyType({
-    "threshold/placement.json": "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2",
+R6_KTX2_PINS = MappingProxyType({
+    "threshold/placement.json": "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
     "modules/maps.json": "7d580a16c1bfe92e8ddeda51c70d97c30fe546eb4aa55061a65f6b655ccd744b",
     "water/water.json": "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
-    "heights.bin": "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+    "heights.bin": "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e",
 })
-R5A_KTX2_CANAL = MappingProxyType({
-    "island": "968dbc520ec8a474bd6305894a9fca489bc027c03126266e36f6bef8b3efabc8",
+R6_KTX2_CANAL = MappingProxyType({
+    "island": "2d56203970e14f415aad0d32c92394e8ee5c6bda09f743d254daa63ce4f6a852",
     "rc-70-quays": "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550",
 })
 TIERS = ("detail", "distance")
@@ -83,8 +83,8 @@ EXCLUSIONS = [
     "distance/*", "detail/understory", "water/*", "spray", "drifting leaves",
     "decorative planting and moss",
 ]
-R5A_KTX2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
-                       "detail/rc-73-upper-workshop-plume")
+R6_KTX2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+                      "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
@@ -886,13 +886,13 @@ def check_rc09(city, *, candidate=None, version=None):
     return hashlib.sha256(checksum_bytes(pins)).hexdigest()
 
 
-R5A_KTX2 = Version("2c4e6706-r5a-ktx2", R5A_KTX2_PINS,
-                   "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
-                   158967, RC_README_PIN, RC_TABLE,
-                   "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2",
-                   R5A_KTX2_EXCLUSIONS, R5A_KTX2_CANAL,
-                   "1eb7bbb078a63b9eb8f6fada532ce26a4e081db5f9ec8b06c2d8415737c5aa6d",
-                   ktx2_model, ktx2_map, roofs_on_placement)
+R6_KTX2 = Version("2c4e6706-r6-ktx2", R6_KTX2_PINS,
+                  "ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a",
+                  158967, RC_README_PIN, RC_TABLE,
+                  "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2",
+                  R6_KTX2_EXCLUSIONS, R6_KTX2_CANAL,
+                  "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873",
+                  ktx2_model, ktx2_map, roofs_on_placement)
 
 
 def main():
@@ -903,15 +903,15 @@ def main():
     parser.add_argument("--require-west-stair-access", action="store_true",
                         help="require the measured crossing and offline access to main_stair "
                              "from the endpoint with the smaller east coordinate")
-    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r5a-ktx2"),
+    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r6-ktx2"),
                         default="f09a4544")
     args = parser.parse_args()
     try:
-        if args.version == "2c4e6706-r5a-ktx2":
+        if args.version == "2c4e6706-r6-ktx2":
             require(not (args.require_stair_access or args.require_west_stair_access),
                     "no RC-09 crossing evidence")
-            sums = check_rc09(args.city, version=R5A_KTX2)
-            print(f"Offline integrity OK: 2c4e6706-r5a-ktx2, SHA256SUMS {sums}. 191 paired rows, "
+            sums = check_rc09(args.city, version=R6_KTX2)
+            print(f"Offline integrity OK: 2c4e6706-r6-ktx2, SHA256SUMS {sums}. 191 paired rows, "
                   "each file by its own registered bytes; every embedded, external and map "
                   "image of both tiers a KTX2 in the format of its role with every mip level "
                   "(a steam plume colour image may be PNG); each shared map declared in the "

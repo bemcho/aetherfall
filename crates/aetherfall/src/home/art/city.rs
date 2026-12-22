@@ -73,25 +73,26 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// RC-09 v2 R5a, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
+/// RC-09 v2 R6, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
 /// south stair's treads and risers, the R4b round (surfaces that touched, planted garden cells),
 /// the R4c round (RC-32 gatehouse bays, dark holes, shrub colour), the R5a repairs of touching
-/// surfaces and its own placement, register and floor. Its maps and images are KTX2 with every
-/// mip level. 191 parts, the measured west arcade and the flowing water. Its register names every
-/// part file by the file's own measured size and digest.
+/// surfaces, the R6 round (LOOK-02: stray paving on the slopes painted as rock again, an unneeded
+/// strip of paving taken away) and its own placement, register and floor. Its maps and images are
+/// KTX2 with every mip level. 191 parts, the measured west arcade and the flowing water. Its
+/// register names every part file by the file's own measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r5a-ktx2/city",
+    folder_in_data: "release-2c4e6706-r6-look02-ktx2/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2",
-        register_pin: "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
+        placement_pin: "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
+        register_pin: "ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
     table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-    heights_pin: "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+    heights_pin: "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e",
 };
 
 /// The release the game checks and shows.
