@@ -425,6 +425,11 @@ class CloseTierTests(unittest.TestCase):
     def test_a_release_with_a_close_tier_passes_and_says_how_many_species_have_one(self):
         self.assertIn("2 plants, 2 species, 1 with a close mesh, ", check(self.release.folder))
 
+    def test_a_close_glb_that_no_species_declares_fails(self):
+        self.release.write("species/close/pine.glb", glb())
+        self.release.seal()
+        self.assertIn("species/close/pine.glb: no species of the layout", self.problems())
+
     def test_close_bounds_without_the_tier_fail(self):
         self.edit(lambda value: value.update(tiers=["detail", "distance"]))
         self.assertIn("cypress has close bounds and tiers lists no close", self.problems())
