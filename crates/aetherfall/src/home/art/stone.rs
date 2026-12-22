@@ -38,7 +38,12 @@ use gt_settings::settings_closed;
 use gt_surface::{SurfaceDetail, SurfaceKey, SurfacePlugin};
 
 use super::{ShaderReport, ShaderWatch, WatchedShader, add_shader_watch};
-use crate::{AetherfallPlugin, AppState, args::Flags, home::art::city, pause::pause_closed};
+use crate::{
+    AetherfallPlugin, AppState,
+    args::Flags,
+    home::art::city::{self, StrandedPipelines},
+    pause::pause_closed,
+};
 use border::{Border, Bordered, Borders, IncomingMaps, Seam, Side};
 
 #[path = "stone/border.rs"]
@@ -338,6 +343,10 @@ struct StoneShader(Handle<Shader>);
 #[derive(Resource)]
 struct StoneUnavailable;
 
+/// Seconds Bevy has retried the stone's pipelines without a break.
+#[derive(Resource, Default)]
+struct ShaderRetry(f32);
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_stone(app: &mut App, flags: &Flags) {
         if app.is_plugin_added::<PbrPlugin>() {
@@ -354,11 +363,13 @@ impl AetherfallPlugin {
             .init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
+            .init_resource::<ShaderRetry>()
             .add_observer(note_arrival);
         let available = || not(resource_exists::<StoneUnavailable>);
         app.add_systems(
             PostUpdate,
             (
+                time_the_retry.run_if(available()),
                 give_up_on_a_broken_shader.run_if(available()),
                 follow_look.run_if(available()).run_if(look_changed),
                 swap_in_stone.run_if(available()),
@@ -412,6 +423,7 @@ struct ShaderState<'w> {
     shader: Option<Res<'w, StoneShader>>,
     server: Option<Res<'w, AssetServer>>,
     watch: Res<'w, ShaderWatch<Stone>>,
+    retry: Res<'w, ShaderRetry>,
 }
 
 impl ShaderState<'_> {
@@ -424,19 +436,47 @@ impl ShaderState<'_> {
         self.load_state().is_some_and(|state| !state.is_loaded())
     }
 
-    fn broken(&self) -> Option<String> {
-        broken_shader(self.watch.report(), self.load_state())
+    fn broken(&self) -> Option<Breakage> {
+        broken_shader(self.watch.report(), self.load_state(), self.retry.0)
     }
 }
 
-/// Why the stone shader can never be built, if it cannot. A pipeline that Bevy still retries is not
-/// a reason, so an import that never arrives leaves the stone undrawn; only a playtest turns it on.
-fn broken_shader(report: ShaderReport, load: Option<LoadState>) -> Option<String> {
+/// Why the stone shader can never be built.
+#[derive(Debug, PartialEq, Eq)]
+enum Breakage {
+    /// Its file or a pipeline of it failed. Bevy lets a failed pipeline go.
+    Failed(String),
+    /// Bevy has retried a pipeline of it past the limit, and keeps that one queued for good.
+    Stuck(String),
+}
+
+/// Whether the stone shader can never be built, having been retried for `retried_s` without a
+/// break. Marked meshes wear it on every launch, so a retry is given the flow shader's limit.
+fn broken_shader(
+    report: ShaderReport,
+    load: Option<LoadState>,
+    retried_s: f32,
+) -> Option<Breakage> {
     match (report, load) {
-        (ShaderReport::Failed(reason), _) => Some(reason),
-        (_, Some(LoadState::Failed(error))) => Some(error.to_string()),
+        (ShaderReport::Failed(reason), _) => Some(Breakage::Failed(reason)),
+        (_, Some(LoadState::Failed(error))) => Some(Breakage::Failed(error.to_string())),
+        (ShaderReport::Retrying(reason), _) if retried_s >= city::FLOW_SHADER_RETRY_LIMIT_S => {
+            Some(Breakage::Stuck(reason))
+        }
         _ => None,
     }
+}
+
+/// Each retry is timed from its own start.
+fn time_the_retry(
+    watch: Res<ShaderWatch<Stone>>,
+    time: Res<Time<Real>>,
+    mut retry: ResMut<ShaderRetry>,
+) {
+    retry.0 = match watch.report() {
+        ShaderReport::Retrying(_) => retry.0 + time.delta_secs(),
+        ShaderReport::Clear | ShaderReport::Failed(_) => 0.0,
+    };
 }
 
 /// The stone materials in use and the assets that hold them.
@@ -487,9 +527,19 @@ fn give_up_on_a_broken_shader(
     weathered: Weathered,
     mut stones: ResMut<StoneMaterials>,
     mut arrivals: ResMut<Arrivals>,
+    backlog: Option<Res<PipelineBacklog>>,
 ) {
-    let Some(reason) = shader.broken() else {
+    let Some(breakage) = shader.broken() else {
         return;
+    };
+    let reason = match breakage {
+        Breakage::Failed(reason) => reason,
+        Breakage::Stuck(reason) => {
+            // All else has had the limit's time to build, so what still waits is stuck.
+            let stranded = backlog.map_or(0, |backlog| backlog.pending());
+            commands.insert_resource(StrandedPipelines(stranded));
+            reason
+        }
     };
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
@@ -1399,6 +1449,10 @@ mod tests {
         }
         assert_eq!(warnings(&log), 1, "{log}");
         assert!(log.contains("expected `;`"), "{log}");
+        assert!(
+            !app.world().contains_resource::<StrandedPipelines>(),
+            "Bevy lets a failed pipeline go"
+        );
         assert_eq!(
             log.matches("City stone:").count(),
             1,
@@ -1435,13 +1489,55 @@ mod tests {
     }
 
     #[test]
-    fn a_retried_pipeline_or_a_shader_still_loading_is_no_reason_to_give_up() {
+    fn a_retry_within_the_limit_or_a_shader_still_loading_is_no_reason_to_give_up() {
         let retrying = ShaderReport::Retrying("import".into());
-        assert_eq!(broken_shader(retrying, None), None);
+        let limit = city::FLOW_SHADER_RETRY_LIMIT_S;
+        assert_eq!(broken_shader(retrying.clone(), None, limit - 0.1), None);
         assert_eq!(
-            broken_shader(ShaderReport::Clear, Some(LoadState::Loading)),
+            broken_shader(retrying, None, limit),
+            Some(Breakage::Stuck("import".into()))
+        );
+        assert_eq!(
+            broken_shader(ShaderReport::Clear, Some(LoadState::Loading), limit),
             None
         );
+    }
+
+    #[test]
+    fn a_shader_retried_past_the_limit_leaves_the_plain_city_and_strands_its_pipelines() {
+        let scratch = Scratch::new("city-stone-stuck-shader");
+        let mut app = stone_app(&[]);
+        log_on_this_thread(&mut app);
+        let second = Duration::from_secs(1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(second));
+        let backlog = PipelineBacklog::default();
+        backlog.publish(2);
+        app.insert_resource(backlog.clone());
+        let ashlar = source(&mut app, ASHLAR);
+        let wall = mesh(&mut app, &ashlar);
+        switch(&mut app, SurfaceDetail::Procedural);
+        let watch = app.world().resource::<ShaderWatch<Stone>>().clone();
+        let seen = |app: &mut App, report: ShaderReport, frames: u32| {
+            watch.publish(report);
+            (0..frames).for_each(|_| app.update());
+        };
+        let retrying = ShaderReport::Retrying("Shader import not yet available.".into());
+        let short = city::FLOW_SHADER_RETRY_LIMIT_S as u32 - 1;
+
+        let log = logged_by(&scratch, || {
+            seen(&mut app, retrying.clone(), short);
+            seen(&mut app, ShaderReport::Clear, 1);
+            seen(&mut app, retrying.clone(), short);
+        });
+        assert!(stone_of(&app, wall).is_some(), "each retry has its own time");
+        assert_eq!(warnings(&log), 0, "{log}");
+        let log = logged_by(&scratch, || seen(&mut app, retrying, 2));
+
+        assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
+        assert_eq!(warnings(&log), 1, "{log}");
+        let stranded = *app.world().resource::<StrandedPipelines>();
+        assert_eq!(stranded.still_compiling(backlog.pending()), 0);
+        assert_eq!(stranded.still_compiling(3), 1, "later ones are waited for");
     }
 
     #[test]
