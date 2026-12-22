@@ -354,6 +354,14 @@ impl NewCity {
         }
     }
 
+    /// A city that shows and holds `shared_maps`, for the border's tests.
+    pub(super) fn holding(shared_maps: Vec<Handle<Image>>) -> Self {
+        Self {
+            shared_maps,
+            ..Self::showing()
+        }
+    }
+
     /// A city of another release than the installed one, for the flowing water's tests.
     fn with_release(self, art: &'static ArtPins<'static>) -> Self {
         Self { art, ..self }
@@ -375,6 +383,14 @@ impl NewCity {
             shader_retry_s: 0.0,
             held_this_visit: false,
         }
+    }
+
+    /// The shared map at `path`, if the release lists it: those are checked and loaded.
+    pub(super) fn shared_map(&self, path: &AssetPath) -> Option<Handle<Image>> {
+        self.shared_maps
+            .iter()
+            .find(|map| map.path() == Some(path))
+            .cloned()
     }
 
     /// The box of the module `id`, as the checked placement gives it.
