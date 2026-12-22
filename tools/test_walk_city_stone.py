@@ -18,6 +18,9 @@ BORDER_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/border.rs"
 WALK = TOOLS / "walk_city_stone.sh"
 # A marked material, as border.rs and the walk each write it beside its module's file.
 MARK = r'"([a-z-]+\.glb)",\s*"([^"]+ \| bank)"'
+# The marked primitives of the detail tier in the made-up marked city: two of the island's, one of
+# the slopes'.
+MARKED_PRIMITIVES = 3
 # The two modules that carry marks, with the materials they have without marks (R6).
 UNMARKED_MODELS = {"island": ["Warm paving", "Sunwarmed rift"],
                    "street-slopes-and-retaining-edges": ["Warm paving"]}
@@ -222,13 +225,18 @@ def fake(args):
 
 
 def border_lines(marked, case):
-    """What the game logs about borders."""
+    """What the game logs about borders. The count changes as the meshes arrive."""
     prefix = "aetherfall::home::art::water::stone::border: "
+
+    def count(meshes):
+        return f"INFO {prefix}City border: meshes with the border material={meshes}"
+
     if case == "unmarked-blend":
-        return [f"INFO {prefix}City border: blended meshes=3"]
+        return [count(3)]
     if not marked or case == "marked-hard":
         return []
-    lines = [f"INFO {prefix}City border: blended meshes=7"]
+    last = {"marked-partial": 2, "marked-over": 4}.get(case, MARKED_PRIMITIVES)
+    lines = [count(1), count(last)]
     if case == "marked-warning":
         lines.append(f"WARN {prefix}City border: the city lists no bank-rock-colour map for x, "
                      "its seam stays hard")
@@ -318,7 +326,7 @@ class StoneWalk(unittest.TestCase):
         games = set(re.findall(MARK, source))
         self.assertEqual(len(games), 3, games)
         self.assertEqual(set(re.findall(MARK, WALK.read_text())), games)
-        self.assertIn('info!("City border: blended meshes={count}")', source)
+        self.assertIn('info!("City border: meshes with the border material={count}")', source)
 
     def test_the_walk(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -334,10 +342,11 @@ class StoneWalk(unittest.TestCase):
             smi.write_text("#!/bin/sh\necho 2048\n")
             (tree / fixture).write_bytes((TOOLS.parent / fixture).read_bytes())
             write_city(tree / "city-unmarked", UNMARKED_MODELS)
+            # The game loads the detail tier only: the other tier's marks are not counted.
             write_city(tree / "city-marked", {
                 part: materials + [f"{name} | bank" for name in materials]
                 for part, materials in UNMARKED_MODELS.items()
-            })
+            }, distance_copies=2)
             cases = {
                 "good": None,
                 "over-budget": "Stone budget FAIL:",
@@ -359,9 +368,11 @@ class StoneWalk(unittest.TestCase):
                 "marked": None,
                 # A border is judged by eye: its pictures are only recorded.
                 "marked-flat-border": None,
-                "marked-hard": "no blended mesh",
+                "marked-hard": "expected 'meshes with the border material=3'",
+                "marked-partial": "saw 'meshes with the border material=2'",
+                "marked-over": "saw 'meshes with the border material=4'",
                 "marked-warning": "unexpected City border: the city lists no bank-rock-colour map",
-                "unmarked-blend": "unexpected City border: blended meshes=3",
+                "unmarked-blend": "unexpected City border: meshes with the border material=3",
                 "no-models": "Cannot read the city's models",
                 "drift": "Unexpected board_day8 fixture",
             }
@@ -424,14 +435,16 @@ class StoneWalk(unittest.TestCase):
                          f"strong {colour}, {counts}")
 
 
-def write_city(city, models):
-    """The marked modules of a city in both tiers: a glTF binary holding the materials' names."""
-    body = {part: json.dumps({"materials": [{"name": name} for name in names]}).encode()
-            for part, names in models.items()}
-    for tier in ("detail", "distance"):
+def write_city(city, models, distance_copies=1):
+    """The marked modules of a city in both tiers: a glTF binary holding the materials' names and
+    a primitive of each, in the distance tier `distance_copies` of each."""
+    for tier, copies in (("detail", 1), ("distance", distance_copies)):
         folder = city / "modules" / tier
         folder.mkdir(parents=True)
-        for part, chunk in body.items():
+        for part, names in models.items():
+            primitives = [{"material": index} for index in range(len(names))] * copies
+            chunk = json.dumps({"materials": [{"name": name} for name in names],
+                                "meshes": [{"primitives": primitives}]}).encode()
             chunk += b" " * (-len(chunk) % 4)
             header = struct.pack("<4sII", b"glTF", 2, 20 + len(chunk))
             (folder / f"{part}.glb").write_bytes(header + struct.pack("<I4s", len(chunk), b"JSON") + chunk)

@@ -4,8 +4,8 @@
 //! beside its own, and `city_border.wesl` mixes the two.
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
-//! be blended (no vertex colour, or the city does not list the other map) keeps the hard seam and
-//! says so once.
+//! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
+//! hard seam and says so once.
 
 use std::path::Path;
 
@@ -209,16 +209,20 @@ pub(super) fn release_incoming_maps(
     }
 }
 
-/// On a mesh that wears a material with a border.
+/// On a mesh that wears a material with a border. Its pipeline still leaves the hard seam on a
+/// mesh without vertex colour (`specialize`).
 #[derive(Component)]
-pub(super) struct Bordered;
+pub(super) struct WearsBorderMaterial;
 
-/// Says at each change how many meshes the city shows blended.
-pub(super) fn report_blended(blended: Query<(), With<Bordered>>, mut reported: Local<usize>) {
-    let count = blended.iter().count();
+/// Says at each change how many meshes of the city wear the border material.
+pub(super) fn report_border_meshes(
+    wearing: Query<(), With<WearsBorderMaterial>>,
+    mut reported: Local<usize>,
+) {
+    let count = wearing.iter().count();
     if count != *reported {
         *reported = count;
-        info!("City border: blended meshes={count}");
+        info!("City border: meshes with the border material={count}");
     }
 }
 
@@ -336,8 +340,10 @@ mod tests {
             .to_string()
     }
 
-    fn blended(app: &mut App) -> usize {
-        let mut meshes = app.world_mut().query_filtered::<(), With<Bordered>>();
+    fn wearing_border(app: &mut App) -> usize {
+        let mut meshes = app
+            .world_mut()
+            .query_filtered::<(), With<WearsBorderMaterial>>();
         meshes.iter(app.world()).count()
     }
 
@@ -426,7 +432,7 @@ mod tests {
         );
         assert_eq!(plain_of(&app, unmarked), Some(source.id()));
         assert_eq!(stone_of(&app, unmarked), None);
-        assert_eq!(blended(&mut app), 2);
+        assert_eq!(wearing_border(&mut app), 2);
         assert_eq!(noted(&app), 0);
     }
 
@@ -470,7 +476,7 @@ mod tests {
 
         assert_eq!(plain_of(&app, paved), Some(source.id()));
         assert_eq!(stone_of(&app, paved), None);
-        assert_eq!(blended(&mut app), 0);
+        assert_eq!(wearing_border(&mut app), 0);
     }
 
     #[test]
@@ -499,7 +505,7 @@ mod tests {
 
         assert_eq!(plain_of(&app, paved), Some(source.id()));
         assert_eq!(stone_of(&app, paved), None);
-        assert_eq!(blended(&mut app), 0);
+        assert_eq!(wearing_border(&mut app), 0);
     }
 
     #[test]
@@ -555,7 +561,7 @@ mod tests {
 
         assert_eq!(plain_of(&app, paved), Some(other.id()));
         assert_eq!(stone_of(&app, paved), None);
-        assert_eq!(blended(&mut app), 0);
+        assert_eq!(wearing_border(&mut app), 0);
     }
 
     #[test]
@@ -576,7 +582,7 @@ mod tests {
         assert_eq!(plain_of(&app, cliff), Some(rift.id()));
         assert_eq!(app.world().resource::<Assets<StoneMaterial>>().len(), 0);
         assert!(app.world().resource::<IncomingMaps>().0.is_empty());
-        assert_eq!(blended(&mut app), 0);
+        assert_eq!(wearing_border(&mut app), 0);
         assert_eq!(noted(&app), 0);
         let server = app.world().resource::<AssetServer>();
         let rock = server.get_handle::<Image>("city://modules/maps/bank-rock-colour.png");

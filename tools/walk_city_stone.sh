@@ -25,10 +25,11 @@
 # drag and right drag, from the layout's numbers (centre 9,-108, size 209x227 m: the front is near
 # 9,5). Check that picture's framing.
 # A city that marks a border between rock and paving (R7) gets two more views in both picture runs,
-# border-near and border-far, and every run must log "City border: blended meshes=N" with N of one
-# or more, the meshes it shows blended, and no other "City border:" line. They are only recorded:
-# whether the seam looks soft is for the eye. An unmarked city (R6) is walked as before and must
-# log no "City border:" line at all.
+# border-near and border-far. Every run's last "City border: meshes with the border material=N"
+# must count exactly the marked primitives of the detail tier, which is the one the game loads, and
+# there may be no other "City border:" line. The pictures are only recorded: whether the seam looks
+# soft is for the eye. An unmarked city (R6) is walked as before and must log no "City border:" line
+# at all.
 set -eu
 . "$(dirname "$0")/walk_flags.sh"
 # Use the live camera path with motion enabled.
@@ -57,8 +58,8 @@ export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_inst
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
-# "marked" when the city marks a border for city_border.wesl to mix, else "unmarked".
-city_marks() {
+# The primitives of the detail tier that wear a material marked for city_border.wesl to mix.
+marked_primitives() {
     python3 -B - "$AETHERFALL_CITY_DIR" <<'PYTHON'
 import json
 from pathlib import Path
@@ -73,22 +74,27 @@ MARKS = [
 ]
 
 
-def materials(path):
-    """The material names of a glTF binary, from its JSON chunk alone."""
+def primitive_materials(path):
+    """The material name of each primitive of a glTF binary, from its JSON chunk alone."""
     with path.open("rb") as model:
         *_, length, _ = struct.unpack("<4sIII4s", model.read(20))
-        return {material.get("name") for material in json.loads(model.read(length)).get("materials", [])}
+        doc = json.loads(model.read(length))
+    materials = doc.get("materials", [])
+    return [materials[primitive["material"]].get("name")
+            for mesh in doc.get("meshes", [])
+            for primitive in mesh["primitives"] if "material" in primitive]
 
 
 city = Path(sys.argv[1])
 try:
-    names = {file: materials(city / "modules/detail" / file) for file, _ in MARKS}
-except (OSError, ValueError, struct.error) as error:
+    print(sum((file, name) in MARKS
+              for file in {file for file, _ in MARKS}
+              for name in primitive_materials(city / "modules/detail" / file)))
+except (OSError, ValueError, LookupError, struct.error) as error:
     sys.exit(f"Cannot read the city's models at {city}: {error}")
-print("marked" if any(name in names[file] for file, name in MARKS) else "unmarked")
 PYTHON
 }
-marks=$(city_marks)
+marked=$(marked_primitives)
 umask 077
 cd "$tree"
 fixture="$tree/data/home/saves/board_day8.ron"
@@ -189,7 +195,7 @@ view_steps() {
     preset KP_5 'canal yaw=0 pitch=30 x=185 y=165 distance=40'
     capture canal
     (( time_them == 0 )) || timing
-    [[ $marks = unmarked ]] || border_views
+    (( marked == 0 )) || border_views
 }
 # A slow sweep from yaw 40 to 220 and back, on a right drag across the window: a pixel turns the
 # camera 0.004 radians. At a 25 degree tilt the layout's roofs leave it on its orbit from yaw 28 to
@@ -236,7 +242,7 @@ gpu_memory_sample() {
 # $1 = the kind of run: views, large or orbit.
 check_run() {
     python3 -B - "$1" "$out" "$save" "$digest" "${views[*]}" "${timed[*]}" "$missed_limits" \
-        "$marks" "${expected[@]}" <<'PYTHON'
+        "$marked" "${expected[@]}" <<'PYTHON'
 import csv
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -276,7 +282,7 @@ OPENING_VIEW = "opening"
 
 kind, out, save, digest = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 views, timed = sys.argv[5].split(), sys.argv[6].split()
-missed_limits, marked, events_wanted = Path(sys.argv[7]), sys.argv[8] == "marked", sys.argv[9:]
+missed_limits, marked, events_wanted = Path(sys.argv[7]), int(sys.argv[8]), sys.argv[9:]
 size = (1920, 1080) if kind == "large" else (1280, 720)
 name = out.name.removeprefix("walk-")
 
@@ -312,16 +318,20 @@ if events != events_wanted:
     sys.exit(f"{log}: expected ordered live view and arrivals, saw {events}")
 if kind == "large" and f"window={size[0]}x{size[1]}" not in text:
     sys.exit(f"{log}: no {size[0]}x{size[1]} window")
-# A marked city counts its blended meshes and says nothing else of borders; any other says nothing.
+# A marked city counts the meshes with the border material and says nothing else of borders; any
+# other says nothing.
 borders = re.findall(r"(?:^|: )City border: (.*)$", text, re.M)
-counts = [line for line in borders if marked and re.fullmatch(r"blended meshes=\d+", line)]
+counts = [line for line in borders
+          if marked and re.fullmatch(r"meshes with the border material=\d+", line)]
 other = [line for line in borders if line not in counts]
 if other:
     sys.exit(f"{log}: unexpected City border: {other[0]}")
 if marked:
-    if not counts or counts[-1] == "blended meshes=0":
-        sys.exit(f"{log}: no blended mesh, the marked city kept its hard seams")
-    print(f"City border: {counts[-1]}")
+    wanted = f"meshes with the border material={marked}"
+    seen = f"'{counts[-1]}'" if counts else "no count"
+    if not counts or counts[-1] != wanted:
+        sys.exit(f"{log}: expected '{wanted}', one for each marked primitive, saw {seen}")
+    print(f"City border: {wanted}")
 
 marks = [(m[1], int(m[2]))
          for m in re.finditer(r"(?:^|: )City stone: ([a-z ]+) at frame (\d+)$", text, re.M)]

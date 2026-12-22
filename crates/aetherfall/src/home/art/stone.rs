@@ -44,7 +44,7 @@ use crate::{
     home::art::city::{self, StrandedPipelines},
     pause::pause_closed,
 };
-use border::{Border, Bordered, Borders, IncomingMaps, Seam, Side};
+use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
 
 #[path = "stone/border.rs"]
 mod border;
@@ -216,11 +216,11 @@ impl StoneVariation {
     }
 }
 
-/// What tells one stone pipeline from another: the detail, and whether it blends a border.
+/// What tells one stone pipeline from another: the detail, and whether its material has a border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) struct StoneKey {
     surface: SurfaceKey,
-    blends: bool,
+    bordered: bool,
 }
 
 /// What `city_stone.wesl` reads, in its field order.
@@ -278,7 +278,7 @@ impl From<&StoneVariation> for StoneKey {
     fn from(variation: &StoneVariation) -> Self {
         Self {
             surface: variation.detail.into(),
-            blends: variation.seam.is_some(),
+            bordered: variation.seam.is_some(),
         }
     }
 }
@@ -294,9 +294,9 @@ impl MaterialExtension for StoneVariation {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let StoneKey { surface, blends } = key.bind_group_data;
+        let StoneKey { surface, bordered } = key.bind_group_data;
         surface.define(descriptor);
-        if blends {
+        if bordered {
             border::specialize(descriptor, layout);
         }
         Ok(())
@@ -328,7 +328,7 @@ type Weathered<'w, 's> = Query<
         Entity,
         &'static PlainMaterial,
         Has<MeshMaterial3d<StandardMaterial>>,
-        Has<Bordered>,
+        Has<WearsBorderMaterial>,
     ),
 >;
 
@@ -374,7 +374,7 @@ impl AetherfallPlugin {
                 follow_look.run_if(available()).run_if(look_changed),
                 swap_in_stone.run_if(available()),
                 border::release_incoming_maps.run_if(city::drawn),
-                border::report_blended.run_if(city::ready),
+                border::report_border_meshes.run_if(city::ready),
                 announce_ready_stone
                     .run_if(available())
                     .run_if(resource_exists::<StoneWarmUp>),
@@ -570,7 +570,7 @@ fn give_up_on_a_broken_shader(
 /// meanwhile wins.
 fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, replaced: bool) {
     let mut mesh = commands.entity(mesh);
-    mesh.remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial, Bordered)>();
+    mesh.remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial, WearsBorderMaterial)>();
     if !replaced {
         mesh.insert(MeshMaterial3d(plain.0.clone()));
     }
@@ -702,16 +702,16 @@ fn swap_in_stone(
             // Other code may have replaced a weathered mesh's material: that one wins.
             commands
                 .entity(mesh)
-                .remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial, Bordered)>();
+                .remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial, WearsBorderMaterial)>();
             continue;
         };
         let stone = stones.of_source(source, material, variation);
         let bordered = stones.is_bordered(&stone);
         let mut mesh = commands.entity(mesh);
-        mesh.remove::<(MeshMaterial3d<StandardMaterial>, Bordered)>()
+        mesh.remove::<(MeshMaterial3d<StandardMaterial>, WearsBorderMaterial)>()
             .insert((MeshMaterial3d(stone), PlainMaterial(source.clone())));
         if bordered {
-            mesh.insert(Bordered);
+            mesh.insert(WearsBorderMaterial);
         }
     }
 }
