@@ -26,6 +26,7 @@ from rebuild_city_streets import (N, W, ROOT, TIERS, STEP, bank, checked, decode
 
 COMPARISON = "d4493e584002d7e707fe74a91a57a608e40d9d01e36868c3dae099cd1344e57b"
 HALF_CM = .005  # Metres: heights.bin holds whole cm.
+NAMED_SURFACES = 5  # A refusal names this many surfaces per tier; the CSV list has them all.
 
 
 @dataclass(frozen=True)
@@ -776,18 +777,25 @@ def floor_differences(root, files, surveyed, heights):
                             tuple(sorted(rows[k]) for rows in found)) for k in cells]
 
 
+def surface_counts(lost, n):
+    """How many lost cells have each surface in tier n, the most common first."""
+    counts = Counter(name for d in lost for name in d.surfaces[n] or ["no surface"])
+    ranked = sorted(counts.items(), key=lambda c: (-c[1], c[0]))
+    words = [f"{name} {count}" for name, count in ranked[:NAMED_SURFACES]]
+    rest = ranked[NAMED_SURFACES:]
+    if rest:
+        words.append(f"others ({len(rest)} surfaces) {sum(count for _, count in rest)}")
+    return ", ".join(words)
+
+
 def difference_counts(differences):
     lost = [d for d in differences if d.surveyed_cm is None]
     new = sum(d.city_cm is None for d in differences)
     words = f"{len(lost)} lost, {new} new, {len(differences)-len(lost)-new} at another height"
     if not lost:
         return words
-    tiers = []
-    for n, tier in enumerate(TIERS):
-        counts = Counter(name for d in lost for name in d.surfaces[n] or ["no surface"])
-        tiers.append(f"{tier}: " + ", ".join(
-            f"{name} {count}" for name, count in sorted(counts.items(), key=lambda c: (-c[1], c[0]))))
-    return f"{words}. At the lost cells' floor height now, " + "; ".join(tiers)
+    tiers = "; ".join(f"{tier}: {surface_counts(lost, n)}" for n, tier in enumerate(TIERS))
+    return f"{words}. At the lost cells' floor height now, {tiers}"
 
 
 def write_differences(path, differences):
@@ -795,7 +803,7 @@ def write_differences(path, differences):
         table = csv.writer(stream, lineterminator="\n")
         table.writerow(["east", "south", "expected_cm", "surveyed_cm", *TIERS])
         table.writerows((*position(d.cell), d.city_cm, d.surveyed_cm,
-                         *("|".join(names) for names in d.surfaces)) for d in differences)
+                         *(";".join(names) for names in d.surfaces)) for d in differences)
 
 
 def require_release_floor(root, files, floor, report=None):

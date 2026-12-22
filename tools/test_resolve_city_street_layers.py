@@ -107,7 +107,8 @@ class ReleaseFloor(unittest.TestCase):
         self.faces = {
             "detail": [(ROCK+".001", over(self.LOST, 1.05)), (PAVED, over(self.LOST, .95)),
                        (PAVED, over(self.BARE, 1.07)), (PAVED, over(self.BARE, 1.)[:, ::-1]),
-                       ("trim/Bronze", over(self.NEW, .48)), (PAVED, over(self.MOVED, 1.))],
+                       ("trim/Houses | Bronze", over(self.NEW, .48)),
+                       (PAVED, over(self.MOVED, 1.))],
             "distance": [(PAVED, over(self.LOST, 1.))]}
 
     def check(self, floor=None, report=None):
@@ -135,14 +136,24 @@ class ReleaseFloor(unittest.TestCase):
             self.check()
         self.assertFalse(self.report.exists())
 
+    def test_a_long_tail_of_surfaces_is_counted_not_listed(self):
+        names = [f"roof-{n}/Tile" for n in range(7)]
+        self.faces["detail"] = [(name, over(self.LOST, 1.)) for name in names]
+        self.faces["detail"].append((names[6], over(self.BARE, 1.)))
+        with self.assertRaisesRegex(ValueError, "detail: roof-6/Tile 2, roof-0/Tile 1, "
+                                    "roof-1/Tile 1, roof-2/Tile 1, roof-3/Tile 1, others "
+                                    r"\(2 surfaces\) 2; distance:"):
+            self.check(report=self.report)
+        self.assertIn(";".join(names), self.report.read_text(), "the list keeps every surface")
+
     def test_the_full_list_is_written_only_where_asked(self):
         with self.assertRaisesRegex(ValueError, "4 cells"):
             self.check(report=self.report)
         self.assertEqual(self.report.read_text().splitlines(), [
             "east,south,expected_cm,surveyed_cm,detail,distance",
-            "0,0,100,,island/Sunwarmed rift|island/Warm paving,island/Warm paving",
+            "0,0,100,,island/Sunwarmed rift;island/Warm paving,island/Warm paving",
             "1,0,100,,,",
-            "2,0,,48,trim/Bronze,",
+            "2,0,,48,trim/Houses | Bronze,",
             "3,0,100,160,island/Warm paving,"])
 
     def test_a_list_is_never_overwritten(self):
