@@ -1,0 +1,555 @@
+//! The sun's shadows in live Home's own light have edges as wide as the real sun makes them: about
+//! 1 cm for each metre between the thrower and the surface. Bevy's filter spans a fixed number of
+//! the shadow map's texels, so the near first cascade drew a wall's shadow as sharp as a rib's.
+//!
+//! - **How.** `sun_penumbra.wesl` tells how the filter works. Bevy has no hook for one, so the game
+//!   appends it to Bevy's own `shadows.wesl` and renames the one function it stands in for. The
+//!   rest of the engine's text stays, and every other sun goes on through the renamed function.
+//! - **When.** In the frame Bevy's shader arrives, before the render world has seen it: no pipeline
+//!   is ever built twice and no picture shows the other edges.
+//! - **Which sun.** The one with today's four cascades out to [`SHADOW_REACH_M`]. The city's sun has
+//!   two, and the battle's four end at 3,000 m.
+//! - **The depth of the cascades.** Bevy starts a cascade's depth at the part of the view it covers
+//!   and flattens whatever stands nearer to the sun onto that plane. The first cascade then holds a
+//!   tower 60 m up as if it stood at the eye. This sun's cascades are stretched along its rays, so
+//!   that the map tells how far off a thrower is, and a cascade holds the points of the one before.
+//! - **A new Bevy.** Only the text whose checksum is [`ENGINE_SHA256`] is changed. Any other keeps
+//!   Bevy's edges, and the log has an error.
+//! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
+//!   moon. No template crate filters shadows or changes an engine shader.
+
+use std::fmt;
+
+use bevy::{
+    light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
+    pbr::PbrPlugin,
+    prelude::*,
+    shader::{Shader, Source},
+};
+use sha2::{Digest, Sha256};
+
+use super::{FARTHEST_FIRST_BOUND_M, PreviewSun, SHADOW_REACH_M, TODAYS_CASCADES};
+use crate::AppState;
+
+const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
+/// The `shadows.wesl` of Bevy 0.20.1. With another, check `sun_penumbra.wesl` against it first.
+const ENGINE_SHA256: &str = "b4bc00ab8a5855f6fdf843b7da8315b3b06c6130c6bb79aa502d3798c6ad24b0";
+const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
+const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
+const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
+
+/// How far before a cascade's part of the view its depth starts: the city's highest tower throws
+/// its shadow less far along the sun's rays.
+const SUNWARD_STRETCH_M: f32 = 400.0;
+/// How far behind it the depth ends: the first cascade's points lie less far behind the second's.
+const LEEWARD_STRETCH_M: f32 = 150.0;
+
+/// Bevy's shadow shader is not the one the penumbra was written for.
+#[derive(Debug, PartialEq, Eq)]
+struct UnknownEngineShader {
+    sha256: String,
+}
+
+impl fmt::Display for UnknownEngineShader {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "Home sun shadows keep Bevy's edges: {ENGINE_PATH} has the checksum {}, and \
+             sun_penumbra.wesl was written for {ENGINE_SHA256}",
+            self.sha256
+        )
+    }
+}
+
+impl std::error::Error for UnknownEngineShader {}
+
+/// Bevy's shadow shader, until its text is changed.
+#[derive(Resource)]
+struct EngineShadows(Handle<Shader>);
+
+pub(super) fn add(app: &mut App) {
+    if app.is_plugin_added::<PbrPlugin>() {
+        let shader = app.world().resource::<AssetServer>().load(ENGINE_PATH);
+        app.insert_resource(EngineShadows(shader)).add_systems(
+            Update,
+            put_the_penumbra_in_place.run_if(resource_exists::<EngineShadows>),
+        );
+    }
+    app.add_systems(
+        PostUpdate,
+        stretch_the_cascades_along_the_rays
+            .after(SimulationLightSystems::UpdateDirectionalLightCascades)
+            .before(SimulationLightSystems::UpdateLightFrusta)
+            .run_if(in_state(AppState::Home)),
+    );
+}
+
+/// Changes Bevy's shader in the frame it arrives. An asset arrives in `PreUpdate`, and the render
+/// world reads it after `PostUpdate`.
+fn put_the_penumbra_in_place(
+    mut commands: Commands,
+    engine: Res<EngineShadows>,
+    mut shaders: ResMut<Assets<Shader>>,
+) {
+    let Some(shader) = shaders.get(&engine.0) else {
+        return;
+    };
+    let changed = with_the_penumbra(shader.source.as_str());
+    commands.remove_resource::<EngineShadows>();
+    match changed {
+        Ok(text) => {
+            if let Some(mut shader) = shaders.get_mut(&engine.0) {
+                shader.source = Source::Wesl(text.into());
+                info!("Home sun shadows: edges as wide as the sun makes them");
+            }
+        }
+        Err(unknown) => error!("{unknown}"),
+    }
+}
+
+/// The engine's shadow shader with our filter in the place of its own.
+fn with_the_penumbra(engine: &str) -> Result<String, UnknownEngineShader> {
+    let sha256 = format!("{:x}", Sha256::digest(engine));
+    if sha256 != ENGINE_SHA256 {
+        return Err(UnknownEngineShader { sha256 });
+    }
+    let engine = engine.replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1);
+    Ok(format!(
+        "{engine}\n\
+         const TODAYS_CASCADES: u32 = {TODAYS_CASCADES}u;\n\
+         const SHADOW_REACH_M: f32 = {SHADOW_REACH_M:?};\n\
+         const FARTHEST_FIRST_BOUND_M: f32 = {FARTHEST_FIRST_BOUND_M:?};\n\
+         {PENUMBRA}"
+    ))
+}
+
+/// Whether the shader widens the edges of a sun with these cascades: `is_todays_sun` of
+/// sun_penumbra.wesl.
+fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
+    cascades.bounds.len() == TODAYS_CASCADES
+        && cascades
+            .bounds
+            .last()
+            .is_some_and(|reach_m| (reach_m - SHADOW_REACH_M).abs() < 1.0)
+}
+
+/// Bevy lays the cascades of a sun with shadows anew each frame, so each is stretched once.
+fn stretch_the_cascades_along_the_rays(
+    mut suns: Query<(&DirectionalLight, &CascadeShadowConfig, &mut Cascades), With<PreviewSun>>,
+) {
+    for (sun, config, mut cascades) in &mut suns {
+        if !sun.shadow_maps_enabled || !is_todays_sun(config) {
+            continue;
+        }
+        for cascade in cascades.cascades.values_mut().flatten() {
+            stretch_along_the_rays(cascade);
+        }
+    }
+}
+
+/// Moves both ends of the cascade's depth outward. Across the rays it stays as it is, bit for bit.
+fn stretch_along_the_rays(cascade: &mut Cascade) {
+    let depth_m = cascade.clip_from_cascade.z_axis.z.recip();
+    let stretched_m = SUNWARD_STRETCH_M + depth_m + LEEWARD_STRETCH_M;
+    // Depth is 1 at the end nearer to the sun and 0 at the other.
+    let stretched_from_clip = Mat4::from_cols(
+        Vec4::X,
+        Vec4::Y,
+        Vec4::Z * (depth_m / stretched_m),
+        Vec4::new(0.0, 0.0, LEEWARD_STRETCH_M / stretched_m, 1.0),
+    );
+    cascade.clip_from_cascade = stretched_from_clip * cascade.clip_from_cascade;
+    cascade.clip_from_world = stretched_from_clip * cascade.clip_from_world;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        borrow::Cow,
+        collections::BTreeMap,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use bevy::{
+        audio::AudioPlugin,
+        ecs::system::RunSystemOnce,
+        gilrs::GilrsPlugin,
+        light::{DirectionalLightShadowMap, cascade::build_directional_light_cascades},
+        log::LogPlugin,
+        render::{RenderPlugin, settings::WgpuSettings},
+        shader::ShaderImport,
+        window::ExitCondition,
+        winit::WinitPlugin,
+    };
+    use wesl::{
+        CompileOptions, Resolver,
+        error::ResolveError,
+        syntax::{ModulePath, PathOrigin},
+    };
+
+    use super::{
+        super::{city_cascades, todays_cascades},
+        *,
+    };
+    use crate::{
+        home::live_home_app,
+        tests::{Scratch, tap},
+    };
+
+    /// Bevy as the game builds it, with its real embedded shaders, but without a graphics card, a
+    /// window or a sound.
+    fn engine_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .build()
+                .disable::<LogPlugin>()
+                .disable::<WinitPlugin>()
+                .disable::<AudioPlugin>()
+                .disable::<GilrsPlugin>()
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    render_creation: WgpuSettings {
+                        backends: None,
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                }),
+        )
+        .init_state::<AppState>();
+        add(&mut app);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    /// Runs frames until `found` has its answer; Bevy reads its embedded shaders on other threads.
+    fn run_until<T>(app: &mut App, mut found: impl FnMut(&World) -> Result<T, String>) -> T {
+        let start = Instant::now();
+        loop {
+            app.update();
+            match found(app.world()) {
+                Ok(answer) => return answer,
+                Err(missing) => assert!(start.elapsed() < Duration::from_secs(30), "{missing}"),
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn engine_shadows(world: &World) -> Result<String, String> {
+        let shader = world.resource::<AssetServer>().load(ENGINE_PATH);
+        world
+            .resource::<Assets<Shader>>()
+            .get(&shader)
+            .map(|shader| shader.source.as_str().to_owned())
+            .ok_or_else(|| format!("{ENGINE_PATH} did not load"))
+    }
+
+    #[test]
+    fn bevys_own_shader_has_the_penumbra_from_the_first_frame_it_is_there() {
+        let mut app = engine_app();
+
+        let shadows = run_until(&mut app, engine_shadows);
+
+        assert!(
+            shadows.ends_with(PENUMBRA),
+            "a new Bevy: check sun_penumbra.wesl against its shadows.wesl"
+        );
+        assert_eq!(shadows.matches(ENGINE_FILTER).count(), 1);
+        assert_eq!(shadows.matches(RENAMED_ENGINE_FILTER).count(), 1);
+        assert!(!app.world().contains_resource::<EngineShadows>());
+    }
+
+    #[test]
+    fn a_text_we_do_not_know_is_refused_with_its_checksum() {
+        let error = with_the_penumbra("fn sample_directional_cascade() {}").unwrap_err();
+
+        assert_ne!(error.sha256, ENGINE_SHA256);
+        assert!(error.to_string().contains(&error.sha256), "{error}");
+        assert!(error.to_string().contains(ENGINE_PATH), "{error}");
+    }
+
+    #[test]
+    fn a_text_we_do_not_know_stays_as_it_is() {
+        let mut world = World::new();
+        let mut shaders = Assets::<Shader>::default();
+        let unknown = shaders.add(Shader::from_wesl("const NEW: u32 = 1u;", ENGINE_PATH));
+        world.insert_resource(shaders);
+        world.insert_resource(EngineShadows(unknown.clone()));
+
+        world.run_system_once(put_the_penumbra_in_place).unwrap();
+
+        let shader = world.resource::<Assets<Shader>>().get(&unknown).unwrap();
+        assert_eq!(shader.source.as_str(), "const NEW: u32 = 1u;");
+        assert!(!world.contains_resource::<EngineShadows>());
+    }
+
+    /// The shaders of a running Bevy by their import path, and the `constants` module that its
+    /// shader cache writes.
+    struct LoadedModules<'a> {
+        shaders: BTreeMap<&'a str, &'a str>,
+        constants: String,
+    }
+
+    impl Resolver for LoadedModules<'_> {
+        /// Bevy's rule: the package `bevy_pbr/bevy_render` is `bevy_render`.
+        fn canonical_path(&self, path: &ModulePath) -> ModulePath {
+            match &path.origin {
+                PathOrigin::Package(name) => {
+                    let name = name.rsplit('/').next().unwrap_or(name);
+                    ModulePath::new(PathOrigin::Package(name.into()), path.components.clone())
+                }
+                _ => path.clone(),
+            }
+        }
+
+        fn resolve_source(&self, path: &ModulePath) -> Result<Cow<'_, str>, ResolveError> {
+            let path = self.canonical_path(path);
+            let import = match &path.origin {
+                PathOrigin::Package(name) if name == "constants" => {
+                    return Ok(Cow::Borrowed(&self.constants));
+                }
+                PathOrigin::Package(name) => format!("{name}::{}", path.components.join("::")),
+                _ => path.to_string(),
+            };
+            self.shaders
+                .get(import.as_str())
+                .map(|source| Cow::Borrowed(*source))
+                .ok_or(ResolveError::ModuleNotFound(path, "not loaded".into()))
+        }
+    }
+
+    /// The shader defs of Bevy's main pass on a desktop card, for a mesh with normals under a
+    /// camera with the default shadow filter.
+    const FLAGS: &[&str] = &[
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
+        "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
+        "SHADOW_FILTER_METHOD_GAUSSIAN",
+        "TONEMAP_IN_SHADER",
+        "VERTEX_NORMALS",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VERTEX_POSITIONS",
+    ];
+    const VALUES: &[(&str, u32)] = &[
+        ("AVAILABLE_STORAGE_BUFFER_BINDINGS", 8),
+        ("MATERIAL_BIND_GROUP", 3),
+        ("VIEW_BIND_GROUP", 0),
+        ("MAX_DIRECTIONAL_LIGHTS", 10),
+        ("MAX_CASCADES_PER_LIGHT", 4),
+        ("MAX_RECT_LIGHTS", 4),
+        ("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18),
+        ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
+    ];
+
+    /// Bevy's lit fragment shader as its shader cache builds it from the loaded assets, checked by
+    /// naga.
+    fn lit_fragment(world: &World) -> Result<String, String> {
+        let modules = LoadedModules {
+            shaders: world
+                .resource::<Assets<Shader>>()
+                .iter()
+                .filter_map(|(_, shader)| match (&shader.import_path, &shader.source) {
+                    (ShaderImport::Custom(path), Source::Wesl(source)) => {
+                        Some((path.as_str(), source.as_ref()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            constants: VALUES
+                .iter()
+                .map(|(name, value)| format!("const {name} = {value};\n"))
+                .collect(),
+        };
+        let mut options = CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        };
+        let values = VALUES.iter().map(|(name, _)| name);
+        for flag in FLAGS.iter().chain(values) {
+            options.features.flags.insert((*flag).into(), true.into());
+        }
+        let pbr = ModulePath::new(
+            PathOrigin::Package("bevy_pbr".into()),
+            vec!["render".into(), "pbr".into()],
+        );
+        let wgsl = wesl::compile(&pbr, &options, &modules)
+            .map_err(|error| format!("WESL: {}", error.diagnostic().render_plain()))?
+            .to_string();
+        let module = naga::front::wgsl::parse_str(&wgsl)
+            .map_err(|error| format!("WGSL: {}", error.emit_to_string(&wgsl)))?;
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
+        Ok(wgsl)
+    }
+
+    /// It proves that the text builds within Bevy's own shader, not how the edges look.
+    #[test]
+    fn bevys_lit_shader_builds_with_the_penumbra() {
+        let mut app = engine_app();
+
+        let wgsl = run_until(&mut app, lit_fragment);
+
+        for function in [
+            "sample_cascade_at_fixed_width",
+            "light_past_far_throwers",
+            "shade_of_near_throwers",
+        ] {
+            assert!(wgsl.contains(function), "no {function} in the lit shader");
+        }
+    }
+
+    #[test]
+    fn only_todays_sun_gets_the_penumbra() {
+        for first_bound_m in [12.0, 19.027, 49.351, FARTHEST_FIRST_BOUND_M] {
+            assert!(
+                is_todays_sun(&todays_cascades(first_bound_m)),
+                "{first_bound_m} m"
+            );
+        }
+        assert!(!is_todays_sun(&city_cascades()));
+        assert!(!is_todays_sun(&CascadeShadowConfig::default()));
+    }
+
+    #[test]
+    fn the_battles_sun_keeps_bevys_edges() {
+        let scratch = Scratch::new("penumbra-battle");
+        let mut app = live_home_app(&scratch, |_| {});
+
+        tap(&mut app, KeyCode::F9);
+
+        let world = app.world_mut();
+        assert_eq!(
+            *world.resource::<State<AppState>>().get(),
+            AppState::Match,
+            "F9 opens the battle"
+        );
+        let suns: Vec<_> = world
+            .query_filtered::<&CascadeShadowConfig, With<DirectionalLight>>()
+            .iter(world)
+            .collect();
+        assert!(!suns.is_empty(), "the battle has a sun");
+        assert!(suns.into_iter().all(|cascades| !is_todays_sun(cascades)));
+    }
+
+    const FIRST_BOUND_M: f32 = 12.0;
+    /// Where Home spawns its sun.
+    const TO_THE_SUN: Vec3 = Vec3::new(-3.0, 5.0, 2.0);
+
+    /// The cascades Bevy lays for today's sun and an eye at the origin with this turn, before and
+    /// after the stretch.
+    fn laid_and_stretched(eye: Quat) -> [Vec<Cascade>; 2] {
+        let mut world = World::new();
+        world.insert_resource(DirectionalLightShadowMap { size: 4096 });
+        world.spawn((
+            Camera::default(),
+            Projection::from(PerspectiveProjection {
+                aspect_ratio: 16.0 / 9.0,
+                ..default()
+            }),
+            GlobalTransform::from(Transform::from_rotation(eye)),
+        ));
+        let sun = world
+            .spawn((
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                GlobalTransform::from(
+                    Transform::from_translation(TO_THE_SUN).looking_at(Vec3::ZERO, Vec3::Y),
+                ),
+                todays_cascades(FIRST_BOUND_M),
+                PreviewSun,
+            ))
+            .id();
+        let cascades_of = |world: &World| {
+            let views = &world.get::<Cascades>(sun).unwrap().cascades;
+            assert_eq!(views.len(), 1, "one view");
+            views.values().next().unwrap().clone()
+        };
+
+        world
+            .run_system_once(build_directional_light_cascades)
+            .unwrap();
+        let laid = cascades_of(&world);
+        world
+            .run_system_once(stretch_the_cascades_along_the_rays)
+            .unwrap();
+        [laid, cascades_of(&world)]
+    }
+
+    /// Eyes at Home's lowest, usual and steepest tilt, all the way round.
+    fn eyes() -> impl Iterator<Item = Quat> {
+        [12.0_f32, 40.0, 60.0, 86.0].into_iter().flat_map(|tilt| {
+            (0..12).map(move |turn| {
+                Quat::from_rotation_y(turn as f32 * 30.0_f32.to_radians())
+                    * Quat::from_rotation_x(-tilt.to_radians())
+            })
+        })
+    }
+
+    #[test]
+    fn a_stretched_cascade_is_the_same_across_the_rays() {
+        for eye in eyes() {
+            let [laid, stretched] = laid_and_stretched(eye);
+            assert_eq!(laid.len(), TODAYS_CASCADES);
+            for (laid, stretched) in laid.iter().zip(&stretched) {
+                for axis in [0, 1] {
+                    assert_eq!(
+                        laid.clip_from_world.row(axis),
+                        stretched.clip_from_world.row(axis)
+                    );
+                }
+                assert_eq!(laid.texel_size, stretched.texel_size);
+            }
+        }
+    }
+
+    #[test]
+    fn every_cascade_tells_how_far_off_a_tower_is() {
+        const TOWER_M: f32 = 300.0;
+        let bounds_m = todays_cascades(FIRST_BOUND_M).bounds;
+        for eye in eyes() {
+            let [_, stretched] = laid_and_stretched(eye);
+            for (cascade, far_bound_m) in stretched.iter().zip(&bounds_m) {
+                let ground = eye * Vec3::NEG_Z * *far_bound_m;
+                let tower = ground + TO_THE_SUN.normalize() * TOWER_M;
+                let depth_of = |point| cascade.clip_from_world.project_point3(point).z;
+                let depth_per_m = cascade.clip_from_world.row(2).truncate().length();
+                let off_m = (depth_of(tower) - depth_of(ground)) / depth_per_m;
+                assert!((off_m - TOWER_M).abs() < 0.1, "{off_m} m");
+                assert!(depth_of(tower) < 1.0, "flattened at {}", depth_of(tower));
+            }
+        }
+    }
+
+    #[test]
+    fn the_second_cascade_holds_every_point_the_first_one_draws() {
+        let up = (0.5 * PerspectiveProjection::default().fov).tan();
+        let aside = up * 16.0 / 9.0;
+        for eye in eyes() {
+            let [_, stretched] = laid_and_stretched(eye);
+            for depth_m in [0.1, 0.5 * FIRST_BOUND_M, FIRST_BOUND_M] {
+                for (x, y) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    let point = eye * (Vec3::new(x * aside, y * up, -1.0) * depth_m);
+                    let place = stretched[1].clip_from_world.project_point3(point);
+                    assert!(
+                        place.x.abs() < 1.0 && place.y.abs() < 1.0 && (0.0..1.0).contains(&place.z),
+                        "{point} at {place}"
+                    );
+                }
+            }
+        }
+    }
+}
