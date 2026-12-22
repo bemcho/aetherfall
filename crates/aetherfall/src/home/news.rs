@@ -3,6 +3,7 @@
 //! digest reads back (NEWS 4, 6). Nothing fetches in tests.
 
 use super::browser::{Os, browser_command};
+use super::row_conditions::RowNeed;
 use super::text::HomeText;
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
@@ -13,7 +14,7 @@ use af_news::parse::{NewsItem, checked_link, parse};
 use af_news::select::Digest;
 use af_news::{Feed, FetchRules, NewsConfig, NewsSources, Source, SourceSet, read_tab_items};
 use bevy::prelude::{Res, ResMut};
-use gt_settings::{GameChoice, GameRow, GameRows};
+use gt_settings::{GameChoice, GameRow, GameRows, RowConditions};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,10 +57,23 @@ const SOURCE_CHOICES: [(&str, &str); 3] = [
 /// The web switch's choices, on first (NEWS 6).
 const SWITCH_CHOICES: [(&str, &str); 2] = [("on", "news.switch.on"), ("off", "news.switch.off")];
 
+/// The source set decides only what is fetched and shown from the web, so its row is grey while
+/// the web switch is off.
+const SOURCES_NEED_THE_SWITCH: RowNeed = RowNeed {
+    row: SOURCE_SETTING,
+    other_row: NEWS_SETTING,
+    other_value: "on",
+    reason_key: "news.sources_need_switch",
+};
+
 /// Registers the digest's two rows in the Settings screen's Game tab: the source set, then the
-/// independent web switch (NEWS 4, 6; owner decision 2026-12-11). It runs on startup, after the
-/// Home text is loaded and before any Settings screen can open.
-pub fn register_news_settings(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+/// independent web switch (NEWS 4, 6; owner decision 2026-12-11), and what the source set needs.
+/// It runs on startup, after the Home text is loaded and before any Settings screen can open.
+pub fn register_news_settings(
+    text: Res<HomeText>,
+    mut rows: ResMut<GameRows>,
+    mut conditions: ResMut<RowConditions>,
+) {
     let source_row = game_row(
         &text,
         SOURCE_SETTING,
@@ -78,6 +92,7 @@ pub fn register_news_settings(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         rows.register_game_row(row)
             .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     }
+    SOURCES_NEED_THE_SWITCH.register(&text, &mut conditions);
 }
 
 /// One themed Game-tab row: `key` stores the chosen value, `label_key` names the row, and each of
@@ -699,6 +714,10 @@ mod tests {
 
     use super::fixtures::*;
     use crate::home::add_news_settings;
+    use crate::home::row_conditions::fixtures::{
+        choice_value, rest_on_row, row_face, row_holding, row_is_grey, row_shows, subtree_has_text,
+        text_entity,
+    };
     use crate::tests::{Scratch, base_app};
     use crate::ui_feedback::fixtures::{press, release, ui_app_with, ui_tap};
     use crate::ui_theme::{UiTheme, add_ui_theme};
@@ -1133,6 +1152,8 @@ mod tests {
     const SOURCES_LABEL: &str = "Science news sources";
     /// The web switch row's label in the Game tab (NEWS 6).
     const SWITCH_LABEL: &str = "Science news from the web";
+    /// The line the grey source row shows, as the Home text words it.
+    const SOURCES_REASON: &str = "Only with science news on";
     /// The Game tab's two action rows.
     const APPLY_LABEL: &str = "Apply";
     const BACK_LABEL: &str = "Back";
@@ -1316,6 +1337,10 @@ mod tests {
     fn choose_source_and_apply(app: &mut App, label: &str) {
         focus_source_row(app);
         step_source_to(app, label);
+        apply_from_the_keyboard(app);
+    }
+
+    fn apply_from_the_keyboard(app: &mut App) {
         focus_apply(app);
         ui_tap(app, KeyCode::Enter);
         app.update();
@@ -1456,38 +1481,6 @@ mod tests {
             .is_some_and(|fill| fill.0 == UiTheme::ACCENT)
     }
 
-    fn row_face(world: &World, row: Entity) -> Option<Entity> {
-        let children = world.get::<Children>(row)?;
-        children.first().copied()
-    }
-
-    /// The row that shows `label` beside a value and its two arrows.
-    fn row_holding(app: &mut App, label: &str) -> Entity {
-        let world = app.world_mut();
-        let text = text_entity(world, label);
-        let mut node = world
-            .get::<ChildOf>(text)
-            .expect("a row label inside the screen")
-            .parent();
-        loop {
-            if is_choice_row(world, node) {
-                return node;
-            }
-            node = world
-                .get::<ChildOf>(node)
-                .expect("the screen above every row")
-                .parent();
-        }
-    }
-
-    fn is_choice_row(world: &World, row: Entity) -> bool {
-        world.get::<Children>(row).is_some_and(|children| {
-            children.iter().any(|child| {
-                subtree_has_text(world, child, "<") && subtree_has_text(world, child, ">")
-            })
-        })
-    }
-
     /// The control a click on `label` reaches: the highest ancestor whose only text is that label.
     fn button_for(app: &mut App, label: &str) -> Entity {
         let world = app.world_mut();
@@ -1509,14 +1502,6 @@ mod tests {
         button.unwrap_or_else(|| panic!("no control around {label:?}"))
     }
 
-    fn text_entity(world: &mut World, line: &str) -> Entity {
-        let mut texts = world.query::<(Entity, &Text)>();
-        texts
-            .iter(world)
-            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
-            .unwrap_or_else(|| panic!("the screen shows no {line:?}"))
-    }
-
     fn subtree_texts(world: &World, root: Entity) -> Vec<String> {
         let mut texts = Vec::new();
         collect_texts(world, root, &mut texts);
@@ -1532,30 +1517,6 @@ mod tests {
                 collect_texts(world, child, texts);
             }
         }
-    }
-
-    fn subtree_has_text(world: &World, root: Entity, line: &str) -> bool {
-        world.get::<Text>(root).is_some_and(|text| text.0 == line)
-            || world.get::<Children>(root).is_some_and(|children| {
-                children
-                    .iter()
-                    .any(|child| subtree_has_text(world, child, line))
-            })
-    }
-
-    /// The value between a choice row's arrows.
-    fn choice_value(world: &World, row: Entity) -> String {
-        let controls = world
-            .get::<Children>(row)
-            .and_then(|children| children.last().copied())
-            .expect("a choice row's controls");
-        world
-            .get::<Children>(controls)
-            .expect("the controls' children")
-            .iter()
-            .find_map(|child| world.get::<Text>(child))
-            .map(|text| text.0.clone())
-            .expect("the value between the arrows")
     }
 
     fn forward_step(world: &World, row: Entity) -> Entity {
@@ -1612,10 +1573,48 @@ mod tests {
         let mut app = news_settings_app(&scratch);
         open_game_tab(&mut app);
         assert_eq!(source_row_text(&mut app).1, "World");
-        choose_source_and_apply(&mut app, "Europe");
+        apply_from_the_keyboard(&mut app);
         assert!(!live_news_switch(&app));
-        assert_eq!(live_source_set(&app), SourceSet::Europe);
+        assert_eq!(live_source_set(&app), SourceSet::World);
         assert_eq!(save_bytes(&scratch), original_save_fixture_bytes());
+    }
+
+    #[test]
+    fn the_source_row_is_grey_with_the_reason_while_the_switch_is_off() {
+        let scratch =
+            news_settings_scratch_with("game.source_set = both\ngame.news_from_web = off\n");
+        let mut app = news_settings_app(&scratch);
+        open_game_tab(&mut app);
+        assert!(row_is_grey(&mut app, SOURCES_LABEL));
+        assert!(row_shows(&mut app, SOURCES_LABEL, SOURCES_REASON));
+        assert_eq!(source_row_text(&mut app).1, "Both");
+
+        rest_on_row(&mut app, SOURCES_LABEL);
+        for key in [KeyCode::ArrowRight, KeyCode::ArrowLeft, KeyCode::Enter] {
+            ui_tap(&mut app, key);
+            assert_eq!(source_row_text(&mut app).1, "Both");
+        }
+    }
+
+    #[test]
+    fn the_source_row_follows_the_staged_switch_at_once() {
+        let scratch = news_settings_scratch_with("game.news_from_web = off\n");
+        let mut app = news_settings_app(&scratch);
+        open_game_tab(&mut app);
+        rest_on_row(&mut app, SOURCES_LABEL);
+        // The switch is the next row down; its choices are On, then Off.
+        ui_tap(&mut app, KeyCode::ArrowDown);
+
+        ui_tap(&mut app, KeyCode::ArrowLeft);
+        assert!(!row_is_grey(&mut app, SOURCES_LABEL));
+        assert!(!row_shows(&mut app, SOURCES_LABEL, SOURCES_REASON));
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        assert!(row_is_grey(&mut app, SOURCES_LABEL));
+        ui_tap(&mut app, KeyCode::ArrowLeft);
+
+        choose_source_and_apply(&mut app, "Europe");
+        assert!(live_news_switch(&app));
+        assert_eq!(live_source_set(&app), SourceSet::Europe);
     }
 
     #[test]

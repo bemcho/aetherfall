@@ -4,6 +4,9 @@
 //!
 //! `gt_settings` draws the box and checks each description; this module only reads the file.
 //!
+//! The same report names a condition of a grey row (`RowConditions`, registered by the rows' own
+//! modules) that wants a row or value the screen does not offer.
+//!
 //! The start-up report looks at the rows there are at the first `Update`, and the tests at those
 //! of an app they have just built. Neither sees a row or choice registered later without a
 //! text.
@@ -15,7 +18,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use gt_settings::{RowHelp, RowHelps, RowId, rows_without_help};
+use gt_settings::{RowConditions, RowHelp, RowHelps, RowId, rows_without_help};
 use serde::Deserialize;
 
 use crate::{
@@ -119,7 +122,7 @@ pub(crate) fn add(app: &mut App, flags: &Flags) {
         })
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     // Every row is registered by the first frame's `Update`.
-    app.add_systems(Update, report_incomplete_help.run_if(run_once));
+    app.add_systems(Update, report_row_problems.run_if(run_once));
 }
 
 fn load(data: Option<&Path>) -> Result<Vec<Entry>, SettingsHelpError> {
@@ -152,16 +155,20 @@ fn describe(
     Ok(())
 }
 
-/// One line for each row or choice without a text, and for each text without a row or choice.
-fn incomplete_help(world: &World) -> Vec<String> {
+/// One line for each row or choice without a text, for each text without a row or choice, and for
+/// each row or value of a grey row's condition that the screen does not offer.
+fn row_problems(world: &World) -> Vec<String> {
     let missing = rows_without_help::<Action>(world)
         .into_iter()
         .map(|missing| format!("no text for {missing:?}"));
-    missing.chain(RowHelps::problems::<Action>(world)).collect()
+    missing
+        .chain(RowHelps::problems::<Action>(world))
+        .chain(RowConditions::problems::<Action>(world))
+        .collect()
 }
 
-fn report_incomplete_help(world: &World) {
-    for line in incomplete_help(world) {
+fn report_row_problems(world: &World) {
+    for line in row_problems(world) {
         error!("Settings help: {line}");
     }
 }
@@ -173,6 +180,7 @@ mod tests {
         home::live_home_app,
         tests::{Scratch, app, launch_app_with, logged_by},
     };
+    use gt_settings::RowCondition;
 
     fn rock_city_app(scratch: &Scratch) -> App {
         let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
@@ -181,7 +189,7 @@ mod tests {
     }
 
     fn assert_complete(app: &App) {
-        assert_eq!(incomplete_help(app.world()), Vec::<String>::new());
+        assert_eq!(row_problems(app.world()), Vec::<String>::new());
     }
 
     fn refusal(text: &str) -> String {
@@ -229,7 +237,7 @@ mod tests {
 
         let report = logged_by(&scratch, || {
             app.world_mut()
-                .run_system_cached(report_incomplete_help)
+                .run_system_cached(report_row_problems)
                 .expect("the report runs");
         });
 
@@ -244,9 +252,37 @@ mod tests {
         let unknown = parse(r#"[(row: Game("rain"), about: "Rain.")]"#).expect("good RON");
         describe(&mut app.world_mut().resource_mut::<RowHelps>(), unknown).expect("accepted");
 
-        let report = incomplete_help(app.world()).join("\n");
+        let report = row_problems(app.world()).join("\n");
 
         assert!(report.contains("rain"), "{report}");
+    }
+
+    #[test]
+    fn a_condition_that_names_a_missing_row_or_value_is_reported_with_the_texts() {
+        let scratch = Scratch::new("settings-help-condition");
+        let cases = [("rain", "on", "rain"), ("news_from_web", "maybe", "maybe")];
+        for (other_row, other_value, named) in cases {
+            let mut app = rock_city_app(&scratch);
+            let condition = RowCondition {
+                row: RowId::GameRow(other_row.to_owned()),
+                values: vec![other_value.to_owned()],
+                reason: "Only sometimes".to_owned(),
+            };
+            app.world_mut()
+                .resource_mut::<RowConditions>()
+                .enable_when("clouds", condition)
+                .expect("accepted");
+
+            let report = logged_by(&scratch, || {
+                app.world_mut()
+                    .run_system_cached(report_row_problems)
+                    .expect("the report runs");
+            });
+
+            assert!(report.contains("Settings help: "), "{report}");
+            assert!(report.contains("clouds"), "{report}");
+            assert!(report.contains(named), "{report}");
+        }
     }
 
     #[test]
