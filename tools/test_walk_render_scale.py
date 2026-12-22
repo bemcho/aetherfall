@@ -102,39 +102,43 @@ if "-V" in walker and fault != "no-video":
     video = out / f"{tag}.mp4"
     video.write_bytes(b"video")
     newer(video)
-if "-f" in walker:
-    gpu = "" if fault == "no-gpu" else {"1": "8", "1.5": "12", "2": "20"}[scale]
-    trace = out / "frames.csv"
-    # An early slow frame, outside the move, must not count.
-    rows = ["frame_index,elapsed_s,tick,gpu_ms", "0,1.0,0,500"]
-    rows += [f"{n},{40 + n},0,{gpu}" for n in range(1, 4)]
-    card_log = out / "card.csv"
-    deadline = time.monotonic() + 30
-    while not (card_log.exists() and card_log.read_text().count("\n") >= 4):
-        if time.monotonic() > deadline:
-            sys.exit("the walk does not record the graphics card")
-        time.sleep(0.02)
-    if fault == "walker-dies":
-        sys.exit(3)
-    trace.write_text("\n".join(rows) + "\n")
 '''
 
-# Another game while the walker waits for the card, the idle card just before this game starts
-# (43 s before the trace ends), then two samples of the move. It runs on until it is stopped, and
-# holds no pipe of the test, which would otherwise wait for it to end by itself.
-FAKE_NVIDIA_SMI = r'''#!/bin/sh
-echo $$ >> "$FAKE_CARD_PIDS"
-now=$(date -d '1 second ago' '+%Y/%m/%d %H:%M:%S.%3N')
-echo "2020/01/01 08:00:00.000, 2900, 11000"
-echo "2020/01/01 08:00:01.000, 210, 800"
-case "${FAKE_CARD:-}" in
-    no-clock) slow='[N/A]' fast='[N/A]' ;;
-    *) slow=2400 fast=2600 ;;
-esac
-echo "$now, $slow, 5000"
-echo "$now, $fast, 4000"
-exec sleep 60 2>/dev/null
-'''
+
+def make_checkout(tree, walker):
+    """What a render scale launcher needs in `tree`: the walk, its inputs and a fake walker."""
+    for name in ("walk_render_scale.sh", "walk_flags.sh"):
+        (tree / "tools").mkdir(exist_ok=True)
+        shutil.copy(TOOLS / name, tree / "tools" / name)
+    write(tree, "data/home/saves/board_day8.ron", "save")
+    write(tree, "city/threshold/placement.json", "{}")
+    write(tree, "layout/table_city.ron", "()")
+    write(tree, "target/playtest/aetherfall", "", mode=0o755)
+    write(tree, "factory/integrations/roadside/walk/walk.sh", f"#!{sys.executable}\n{walker}", mode=0o755)
+    (tree / "out").mkdir()
+
+
+def write(tree, name, text, mode=0o644):
+    path = tree / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(mode)
+
+
+def launch(tree, script, **environment):
+    env = os.environ | {
+        "PWQ_TREE": str(tree), "PWQ_OUT": str(tree / "out"),
+        "PWQ_GPU_TARGET": "90", "DF_FACTORY": str(tree / "factory"),
+        "AETHERFALL_CITY_WALK_DIR": str(tree / "city"),
+        "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(tree / "layout"),
+        "FAKE_FAULT": ":", "FAKE_RECEIPTS": str(tree / "receipts.jsonl"),
+    } | environment
+    return subprocess.run(["bash", str(tree / script)], cwd=tree, env=env, text=True,
+                          capture_output=True, check=False)
+
+
+def receipts_of(tree):
+    return [json.loads(line) for line in (tree / "receipts.jsonl").read_text().splitlines()]
 
 
 class WalkRenderScaleTests(unittest.TestCase):
@@ -142,77 +146,23 @@ class WalkRenderScaleTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.tree = Path(temporary.name).resolve()
-        for name in ("walk_render_scale.sh", "walk_flags.sh"):
-            (self.tree / "tools").mkdir(exist_ok=True)
-            shutil.copy(TOOLS / name, self.tree / "tools" / name)
-        self.write("data/home/saves/board_day8.ron", "save")
-        self.write("city/threshold/placement.json", "{}")
-        self.write("layout/table_city.ron", "()")
-        self.write("target/playtest/aetherfall", "", mode=0o755)
-        self.write("factory/integrations/roadside/walk/walk.sh",
-                   f"#!{sys.executable}\n{FAKE_WALK}", mode=0o755)
-        self.write("bin/nvidia-smi", FAKE_NVIDIA_SMI, mode=0o755)
-        (self.tree / "out").mkdir()
-
-    def write(self, name, text, mode=0o644):
-        path = self.tree / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        path.chmod(mode)
+        make_checkout(self.tree, FAKE_WALK)
 
     def walk(self, fault=":", **overrides):
-        env = os.environ | {
-            "PWQ_TREE": str(self.tree), "PWQ_OUT": str(self.tree / "out"),
-            "PWQ_GPU_TARGET": "90", "DF_FACTORY": str(self.tree / "factory"),
-            "AETHERFALL_CITY_WALK_DIR": str(self.tree / "city"),
-            "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.tree / "layout"),
-            "FAKE_FAULT": fault, "FAKE_RECEIPTS": str(self.tree / "receipts.jsonl"),
-            "FAKE_CARD_PIDS": str(self.tree / "card-pids"),
-            "PATH": f"{self.tree / 'bin'}:{os.environ['PATH']}",
-        } | overrides
-        return subprocess.run(
-            ["bash", str(self.tree / "tools/walk_render_scale.sh")], cwd=self.tree, env=env,
-            text=True, capture_output=True, check=False,
-        )
+        return launch(self.tree, "tools/walk_render_scale.sh", FAKE_FAULT=fault, **overrides)
 
     def receipts(self):
-        lines = (self.tree / "receipts.jsonl").read_text().splitlines()
-        return [json.loads(line) for line in lines]
+        return receipts_of(self.tree)
 
     def assert_fails(self, fault, message):
         result = self.walk(fault)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(message, result.stderr)
 
-    def test_a_good_walk_prints_the_median_gpu_time_of_each_scale(self):
+    def test_a_good_walk_passes(self):
         result = self.walk()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name, median in (("move-1x", "8.00"), ("move-15x", "12.00"), ("move-2x", "20.00")):
-            self.assertIn(f"render-scale-{name}: median gpu_ms {median} over 3 frames", result.stdout)
-
-    def test_each_move_prints_the_cards_clock_and_peak_memory(self):
-        result = self.walk()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("move-1x", "move-15x", "move-2x"):
-            self.assertIn(f"render-scale-{name}: graphics clock 2400 to 2600 MHz, median 2500, "
-                          "over 2 samples of the move", result.stdout)
-            self.assertIn(f"render-scale-{name}: memory of the whole card at most 5000 MiB, "
-                          "800 before the game", result.stdout)
-
-    def test_no_card_log_outlives_the_walk(self):
-        for fault in (":", "move-1x:no-gpu", "move-1x:walker-dies"):
-            with self.subTest(fault=fault):
-                self.walk(fault)
-                for pid in (self.tree / "card-pids").read_text().split():
-                    self.assertFalse(Path("/proc", pid).exists(), pid)
-
-    def test_a_move_without_a_clock_sample_fails(self):
-        result = self.walk(FAKE_CARD="no-clock")
-
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("no graphics clock in the last 15 s", result.stderr)
 
     def test_every_run_has_its_size_flags_and_own_settings(self):
         self.assertEqual(self.walk().returncode, 0)
@@ -227,7 +177,8 @@ class WalkRenderScaleTests(unittest.TestCase):
                 self.assertEqual(run["game"][len(STILL):-1], ["--home", "--continue", "--home-save"])
             else:
                 self.assertEqual(run["game"][len(STILL):], ["--rock-city"])
-            self.assertEqual({"-f", "-V"} <= set(run["walker"]), run["name"].startswith("move-"))
+            self.assertEqual("-V" in run["walker"], run["name"].startswith("move-"))
+            self.assertNotIn("-f", run["walker"])
         saved = [run["settings"][-1] for run in receipts if run["name"].startswith("move-")]
         self.assertEqual(saved, ["game.gfx_scale = 1", "game.gfx_scale = 1.5", "game.gfx_scale = 2"])
 
@@ -292,9 +243,6 @@ class WalkRenderScaleTests(unittest.TestCase):
 
     def test_a_move_without_video_fails(self):
         self.assert_fails("move-15x:no-video", "missing or stale evidence")
-
-    def test_a_move_without_graphics_times_fails(self):
-        self.assert_fails("move-1x:no-gpu", "no graphics time")
 
     def test_a_missing_city_stops_before_any_run(self):
         result = self.walk(AETHERFALL_CITY_WALK_DIR=str(self.tree / "absent"))
