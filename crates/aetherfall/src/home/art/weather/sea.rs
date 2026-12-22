@@ -721,10 +721,14 @@ fn sea_bind_group(
 mod tests {
     use std::path::PathBuf;
 
+    use gt_settings::OpenSettings;
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::home::layout::{builtin_table, table_orbit};
+    use crate::{
+        home::layout::{builtin_table, table_orbit},
+        tests::{Scratch, launch_app_with, tap},
+    };
 
     const NOON: f32 = 1.0;
 
@@ -968,6 +972,73 @@ mod tests {
             storm.share()
         });
         assert_eq!(steps, [0.25, 0.5, 0.75, 1.0, 0.0, 0.25]);
+    }
+
+    /// The whole game on the Rock City preview, which is a Home, started with `flags`.
+    fn launched(scratch: &Scratch, flags: &[&str]) -> App {
+        let mut app = launch_app_with(scratch, flags, |_| {});
+        app.update();
+        app.update();
+        app
+    }
+
+    fn set_by_hand(app: &App) -> (Storm, SeaResolution) {
+        let world = app.world();
+        (*world.resource(), *world.resource())
+    }
+
+    fn drifted(app: &App) -> SeaMotion {
+        *app.world().resource()
+    }
+
+    #[test]
+    fn the_hand_keys_work_only_with_agent_playtest() {
+        let scratch = Scratch::new("cloud-sea-keys");
+        let untouched = (Storm::default(), SeaResolution::Full);
+        let stepped_once = (Storm::at(STORM_STEP), SeaResolution::Half);
+        for (flags, expected) in [
+            (&["--rock-city"][..], untouched),
+            (&["--rock-city", "--agent-playtest"], stepped_once),
+        ] {
+            let mut app = launched(&scratch, flags);
+            tap(&mut app, STORM_KEY);
+            tap(&mut app, RESOLUTION_KEY);
+            assert_eq!(set_by_hand(&app), expected, "{flags:?}");
+        }
+    }
+
+    fn assert_the_clouds_drift(app: &mut App, when: &str) {
+        let before = drifted(app);
+        app.update();
+        app.update();
+        assert_ne!(drifted(app), before, "{when}: the clouds stood");
+    }
+
+    /// Neither the wind nor the hand keys reach the clouds.
+    fn assert_the_clouds_hold(app: &mut App, when: &str) {
+        app.update();
+        let held = (drifted(app), set_by_hand(app));
+        tap(app, STORM_KEY);
+        tap(app, RESOLUTION_KEY);
+        assert_eq!((drifted(app), set_by_hand(app)), held, "{when}");
+    }
+
+    #[test]
+    fn pause_and_open_settings_hold_the_clouds() {
+        let scratch = Scratch::new("cloud-sea-hold");
+        let mut app = launched(&scratch, &["--rock-city", "--agent-playtest"]);
+        assert_the_clouds_drift(&mut app, "in play");
+
+        tap(&mut app, KeyCode::Escape);
+        assert_the_clouds_hold(&mut app, "Pause");
+        tap(&mut app, KeyCode::Escape);
+        assert_the_clouds_drift(&mut app, "after Pause");
+
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert_the_clouds_hold(&mut app, "Settings");
+        tap(&mut app, KeyCode::Escape);
+        assert_the_clouds_drift(&mut app, "after Settings");
     }
 
     #[test]
