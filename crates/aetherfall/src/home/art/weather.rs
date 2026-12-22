@@ -4,21 +4,32 @@
 //! - **What shows.** The study's layers (`assets/shaders/home_weather.wesl`): the low bank under
 //!   the cliff with its walkway veil, the far-cliff mist, the rim cumulus ring and the upper
 //!   shell, with the study's winds. Positions are the study's metres from the city root.
-//! - **Distances from the scene.** The study measured its fades and march caps from a camera at
-//!   walkway height. The shader measures each layer's from where the ray comes down to that
-//!   layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera at
-//!   walkway height would, and a camera at walkway height sees the study's own distances.
+//! - **Distances from the scene.** The study measured its fades, march caps and colour ramps from
+//!   a camera at walkway height. The shader measures each layer's from where the ray comes down
+//!   to that layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera
+//!   at walkway height would, and a camera at walkway height sees the study's own distances and
+//!   colours.
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or
 //!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
-//!   High by default. Clouds is Off by default, until the budget walk
-//!   (`tools/walk_home_weather.sh`) measures the pass. Leaving Home takes the pass off.
+//!   High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
+//!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
+//! - **Cost.** Not proven, and nothing judges it: `tools/speed/clouds.sh`, which runs only when the
+//!   owner asks, reports the `gpu_ms` over Off at 2560x1440 (owner, 22/12/2026), and calls a line
+//!   an estimate when it cannot vouch for it, as when the card's clock, which follows the load,
+//!   differs between the runs. Earlier walks read High 1.20 to 1.48 ms and Low 0.15 ms over Off at
+//!   1280x720, but recorded no clock and ran before the clouds' tile filter, which reads more
+//!   texels in the composite.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
 //!   camera has none; the Rock City look brings its own) and writes a quarter- or half-resolution
-//!   pair: radiance and transmittance, and the view depth it marched to. The upsample blends the
-//!   four nearest texels by depth into the view's target: scene * transmittance + radiance.
+//!   set of targets: radiance and transmittance, and the view depth it marched to. The upsample
+//!   blends texels by depth into the view's target: scene * transmittance + radiance. The clouds
+//!   start their steps in a 2x2 tile of four and are blended over exactly one tile, two or three
+//!   texels a side, so their edges are smooth; the steam keeps its own jitter and four texels.
+//!   Where both are drawn the march writes the steam into a third target of its own
+//!   ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show. [`WeatherHdr`] marks an `Hdr` the weather added; only that one
 //!   comes off again, and not while bloom (the Rock City look) still needs it. The tonemapper is
@@ -32,8 +43,9 @@
 //!   it.
 //! - **Clock and light.** The clouds, the steam and the gardens' wind move on [`WeatherClock`],
 //!   which runs while Home runs and keeps its time across F6, Clouds Off and On, the battle and
-//!   leaving Home. Pause, Settings and Reduce Motion hold it. F4's daylight dims the sun and the
-//!   ambient light and tints them blue at night.
+//!   leaving Home. Pause, Settings and Reduce Motion hold it. The daylight (the Home clock's, or
+//!   F4's) takes the sun and the ambient light from their night shares to their day shares, and
+//!   night tints them blue. The workshop steam keeps the study's day.
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
 //!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
@@ -75,11 +87,12 @@ use bevy::{
         render_resource::{
             BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindingResource,
             BlendComponent, BlendFactor, BlendOperation, BlendState, CachedRenderPipelineId,
-            ColorTargetState, ColorWrites, DynamicUniformBuffer, Extent3d, FragmentState, LoadOp,
-            Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-            RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
-            SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
-            TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+            ColorTargetState, ColorWrites, DynamicBindGroupEntries, DynamicUniformBuffer, Extent3d,
+            FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment,
+            RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
+            ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
+            StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+            TextureUsages, TextureView,
             binding_types::{
                 sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled,
                 uniform_buffer,
@@ -135,6 +148,15 @@ const GUARD_MARGIN: f32 = 0.1;
 /// faintly readable against the night sky. A first guess, to judge on the walk's night pictures.
 const NIGHT_SUN_SHARE: f32 = 0.08;
 const NIGHT_AMBIENT_SHARE: f32 = 0.35;
+/// The sun and the ambient light by day (daylight 1). 1.0 is the owner's study, which reads much
+/// darker than the sky around a sunlit city, so these light the billows more: the owner chose the
+/// brighter days (22/12/2026). Every daylight above 0 is brighter for it, the start card and
+/// F4's dawn too. The bank's ambient term, `(0.64 + 0.58 * sun) * ambient` in the shader, takes
+/// both shares, so in full sun it is 4.4 times the study's.
+const DAY_SUN_SHARE: f32 = 2.0;
+const DAY_AMBIENT_SHARE: f32 = 3.0;
+/// Both shares by day as the study has them.
+const STUDY_DAY_SHARE: f32 = 1.0;
 
 /// How long, in real time, the render world lets a blocked pass wait before it warns. Loading the
 /// billows (an 8 MB read and a 3D upload) and the frame after the look takes its `Hdr` away hold
@@ -142,8 +164,9 @@ const NIGHT_AMBIENT_SHARE: f32 = 0.35;
 /// not shorten it.
 const GRACE: Duration = Duration::from_secs(3);
 
-/// The march's pair of low-resolution targets: linear radiance with transmittance, and the view
-/// depth of the surface each texel marched to (the upsample's edge test).
+/// The march's low-resolution targets: linear radiance with transmittance, and the view depth of
+/// the surface each texel marched to (the upsample's edge test). The steam's own, beside the
+/// clouds, is a second of the first format.
 const RADIANCE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const MARCH_DEPTH_FORMAT: TextureFormat = TextureFormat::R32Float;
 /// Bevy's HDR main texture.
@@ -188,8 +211,7 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// Off until the pass has a measured GPU cost: the live Home look must not change for the
-    /// other walks before the budget walk passes.
+    /// The owner's decision (22/12/2026): a new player's sky is today's sky.
     const DEFAULT: Self = Self::Off;
 
     /// The quality a stored `game.clouds` value names; a missing one is the default.
@@ -228,7 +250,8 @@ impl CloudQuality {
 
 /// How much one weather frame marches: the target's divisor of the window on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
-/// several hundred steps a layer offline; these are first guesses for the budget walk.
+/// several hundred steps a layer offline; these counts are far fewer, and their cost in the game
+/// is not proven.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct MarchBudget {
     downscale: u32,
@@ -356,11 +379,22 @@ impl HomeWeather {
         self.clock.as_secs_f32()
     }
 
-    /// The light uniform: the sun's share, the ambient share and how far into the night.
+    /// The clouds' light uniform: the sun's share, the ambient share and how far into the night.
     fn light(&self) -> Vec4 {
+        self.light_to(DAY_SUN_SHARE, DAY_AMBIENT_SHARE)
+    }
+
+    /// The workshop steam's light: its day stays the study's, so the clouds' brighter days leave
+    /// the approved steam as it was.
+    fn steam_light(&self) -> Vec4 {
+        self.light_to(STUDY_DAY_SHARE, STUDY_DAY_SHARE)
+    }
+
+    /// The light whose sun and ambient shares rise from the night's to the given day's.
+    fn light_to(&self, day_sun: f32, day_ambient: f32) -> Vec4 {
         Vec4::new(
-            share_by_daylight(NIGHT_SUN_SHARE, self.daylight),
-            share_by_daylight(NIGHT_AMBIENT_SHARE, self.daylight),
+            share_by_daylight(NIGHT_SUN_SHARE, day_sun, self.daylight),
+            share_by_daylight(NIGHT_AMBIENT_SHARE, day_ambient, self.daylight),
             1.0 - self.daylight,
             0.0,
         )
@@ -380,6 +414,7 @@ impl HomeWeather {
             downscale: self.downscale(),
             time_s: self.time_s(),
             light: self.light(),
+            steam_light: self.steam_light(),
             weights: self.weights,
             origin: self.origin,
             billows: self.billows.as_ref().map(Handle::id),
@@ -388,9 +423,9 @@ impl HomeWeather {
     }
 }
 
-/// A light's share at `daylight`: `night` at 0, all of it at 1.
-fn share_by_daylight(night: f32, daylight: f32) -> f32 {
-    night + (1.0 - night) * daylight
+/// A light's share at `daylight`: `night` at 0, `day` at 1, linear between.
+fn share_by_daylight(night: f32, day: f32, daylight: f32) -> f32 {
+    night * (1.0 - daylight) + day * daylight
 }
 
 /// Marks a camera whose `Hdr` the weather added, so leaving takes off only that one.
@@ -910,7 +945,8 @@ fn follow_the_camera(
     }
 }
 
-/// F4's dawn and night dim the weather's light with the sky's daylight.
+/// Gives the weather the Table's daylight. Night and dawn light it less than full day, though
+/// with the day shares above 1 dawn is still brighter than the owner's study.
 fn follow_the_daylight(light: Option<Res<TableLight>>, mut weathers: Query<&mut HomeWeather>) {
     let daylight = light.map_or(1.0, |light| daylight_fraction(light.daylight_pm));
     for mut weather in &mut weathers {
@@ -1006,6 +1042,7 @@ struct ExtractedWeather {
     downscale: u32,
     time_s: f32,
     light: Vec4,
+    steam_light: Vec4,
     weights: LayerWeights,
     origin: Vec3,
     billows: Option<AssetId<Image>>,
@@ -1051,6 +1088,32 @@ impl DepthSamples {
     }
 }
 
+/// Where the march writes the steam. Beside the clouds it has texels of its own, since the
+/// composite filters the two differently; otherwise the first target holds whichever is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SteamTexels {
+    Shared,
+    Apart,
+}
+
+impl SteamTexels {
+    fn of(weather: &ExtractedWeather) -> Self {
+        if weather.clouds.is_some() && weather.steam.is_some() {
+            Self::Apart
+        } else {
+            Self::Shared
+        }
+    }
+
+    /// The shaders add the steam's target and its binding under `STEAM_APART`.
+    fn shader_defs(self) -> Vec<ShaderDefVal> {
+        match self {
+            Self::Shared => Vec::new(),
+            Self::Apart => vec!["STEAM_APART".into()],
+        }
+    }
+}
+
 /// The view's two pipelines, and the kind of depth prepass they read.
 #[derive(Component)]
 struct ViewWeatherPipelines {
@@ -1065,6 +1128,8 @@ struct ViewWeatherPipelines {
 struct ViewWeatherTargets {
     radiance: CachedTexture,
     depth: CachedTexture,
+    /// Only for [`SteamTexels::Apart`].
+    steam: Option<CachedTexture>,
 }
 
 /// Where the view's uniform sits in [`WeatherUniformBuffer`].
@@ -1103,6 +1168,8 @@ struct WeatherUniform {
     origin_time: Vec4,
     /// Sun share, ambient share, night share, unused.
     light: Vec4,
+    /// As `light`, for the workshop steam.
+    steam_light: Vec4,
     /// Low-resolution width and height, the downscale, and 1 for an orthographic camera.
     low_res: Vec4,
     /// Primary steps of the bank, the mist, the ring and the shell.
@@ -1117,11 +1184,12 @@ struct WeatherUniform {
 
 impl WeatherUniform {
     #[cfg(test)]
-    const FIELDS: [&'static str; 9] = [
+    const FIELDS: [&'static str; 10] = [
         "view_from_clip",
         "world_from_view",
         "origin_time",
         "light",
+        "steam_light",
         "low_res",
         "steps",
         "sun_steps",
@@ -1138,6 +1206,7 @@ impl WeatherUniform {
             world_from_view: view.world_from_view.to_matrix(),
             origin_time: weather.origin.extend(weather.time_s),
             light: weather.light,
+            steam_light: weather.steam_light,
             low_res: Vec4::new(
                 low_res.x as f32,
                 low_res.y as f32,
@@ -1162,16 +1231,13 @@ impl WeatherUniform {
 }
 
 /// The vents the march reads for a view of `format` that looks along `forward`: none while the
-/// steam is not wanted; else thinned as that camera sees them, and told to give display colour
-/// where the composite's result is what the screen shows.
+/// steam is not wanted.
 fn steam_for(march: Option<SteamMarch>, format: TextureFormat, forward: Vec3) -> SteamUniform {
-    let steam = march
-        .map(|march| march.uniform.seen_along(forward))
-        .unwrap_or_default();
-    match CompositeTarget::of(format) {
-        Some(CompositeTarget::Display) => steam.in_display_colour(),
-        Some(CompositeTarget::Hdr) | None => steam,
-    }
+    // A view that cannot blend linearly is refused its draw, so either target serves it.
+    let target = CompositeTarget::of(format).unwrap_or(CompositeTarget::Hdr);
+    march
+        .map(|march| march.uniform.for_view(forward, target))
+        .unwrap_or_default()
 }
 
 #[derive(Resource, Default, Deref, DerefMut)]
@@ -1186,6 +1252,8 @@ fn low_res_size(full: UVec2, downscale: u32) -> UVec2 {
 struct WeatherLayouts {
     march: BindGroupLayoutDescriptor,
     upsample: BindGroupLayoutDescriptor,
+    /// The upsample's with the steam's own target.
+    upsample_apart: BindGroupLayoutDescriptor,
 }
 
 impl WeatherLayouts {
@@ -1204,18 +1272,29 @@ impl WeatherLayouts {
                 sampler(SamplerBindingType::Filtering),
             ),
         );
+        let marched = || texture_2d(TextureSampleType::Float { filterable: false });
         let upsample = BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (
-                uniform,
-                depth,
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_2d(TextureSampleType::Float { filterable: false }),
-            ),
+            (uniform, depth, marched(), marched()),
+        );
+        let upsample_apart = BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (uniform, depth, marched(), marched(), marched()),
         );
         Self {
             march: BindGroupLayoutDescriptor::new("home_weather_march", &march),
             upsample: BindGroupLayoutDescriptor::new("home_weather_upsample", &upsample),
+            upsample_apart: BindGroupLayoutDescriptor::new(
+                "home_weather_upsample_apart",
+                &upsample_apart,
+            ),
+        }
+    }
+
+    fn upsample(&self, steam: SteamTexels) -> &BindGroupLayoutDescriptor {
+        match steam {
+            SteamTexels::Shared => &self.upsample,
+            SteamTexels::Apart => &self.upsample_apart,
         }
     }
 }
@@ -1242,10 +1321,11 @@ impl WeatherPipelines {
         shader: &Handle<Shader>,
         entry: &'static str,
         samples: DepthSamples,
+        steam: SteamTexels,
     ) -> FragmentState {
         FragmentState {
             shader: shader.clone(),
-            shader_defs: samples.shader_defs(),
+            shader_defs: [samples.shader_defs(), steam.shader_defs()].concat(),
             entry_point: Some(entry.into()),
             ..default()
         }
@@ -1256,11 +1336,22 @@ impl WeatherPipelines {
 enum WeatherPipelineKey {
     March {
         samples: DepthSamples,
+        steam: SteamTexels,
     },
     Upsample {
         samples: DepthSamples,
+        steam: SteamTexels,
         target_format: TextureFormat,
     },
+}
+
+/// A march target of `format`, written whole.
+fn march_target(format: TextureFormat) -> Option<ColorTargetState> {
+    Some(ColorTargetState {
+        format,
+        blend: None,
+        write_mask: ColorWrites::ALL,
+    })
 }
 
 impl SpecializedRenderPipeline for WeatherPipelines {
@@ -1268,38 +1359,37 @@ impl SpecializedRenderPipeline for WeatherPipelines {
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         let (label, layout, fragment) = match key {
-            WeatherPipelineKey::March { samples } => (
-                "home_weather_march",
-                self.layouts(samples).march.clone(),
-                FragmentState {
-                    targets: vec![
-                        Some(ColorTargetState {
-                            format: RADIANCE_FORMAT,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        }),
-                        Some(ColorTargetState {
-                            format: MARCH_DEPTH_FORMAT,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        }),
-                    ],
-                    ..self.fragment(&self.march_shader, "march", samples)
-                },
-            ),
+            WeatherPipelineKey::March { samples, steam } => {
+                let mut targets = vec![
+                    march_target(RADIANCE_FORMAT),
+                    march_target(MARCH_DEPTH_FORMAT),
+                ];
+                if steam == SteamTexels::Apart {
+                    targets.push(march_target(RADIANCE_FORMAT));
+                }
+                (
+                    "home_weather_march",
+                    self.layouts(samples).march.clone(),
+                    FragmentState {
+                        targets,
+                        ..self.fragment(&self.march_shader, "march", samples, steam)
+                    },
+                )
+            }
             WeatherPipelineKey::Upsample {
                 samples,
+                steam,
                 target_format,
             } => (
                 "home_weather_upsample",
-                self.layouts(samples).upsample.clone(),
+                self.layouts(samples).upsample(steam).clone(),
                 FragmentState {
                     targets: vec![Some(ColorTargetState {
                         format: target_format,
                         blend: Some(COMPOSITE),
                         write_mask: ColorWrites::ALL,
                     })],
-                    ..self.fragment(&self.upsample_shader, "upsample", samples)
+                    ..self.fragment(&self.upsample_shader, "upsample", samples, steam)
                 },
             ),
         };
@@ -1360,17 +1450,22 @@ fn prepare_weather_pipelines(
     cache: Res<PipelineCache>,
     mut specialized: ResMut<SpecializedRenderPipelines<WeatherPipelines>>,
     pipelines: Res<WeatherPipelines>,
-    views: Query<(Entity, &ExtractedView, &Msaa), With<ExtractedWeather>>,
+    views: Query<(Entity, &ExtractedView, &Msaa, &ExtractedWeather)>,
 ) {
-    for (entity, view, msaa) in &views {
+    for (entity, view, msaa, weather) in &views {
         let samples = DepthSamples::of(msaa);
-        let march =
-            specialized.specialize(&cache, &pipelines, WeatherPipelineKey::March { samples });
+        let steam = SteamTexels::of(weather);
+        let march = specialized.specialize(
+            &cache,
+            &pipelines,
+            WeatherPipelineKey::March { samples, steam },
+        );
         let upsample = specialized.specialize(
             &cache,
             &pipelines,
             WeatherPipelineKey::Upsample {
                 samples,
+                steam,
                 target_format: view.target_format,
             },
         );
@@ -1449,16 +1544,21 @@ fn prepare_weather_targets(
         let size = low_res_size(full, weather.downscale);
         let radiance = low_res_target("home_weather_radiance", size, RADIANCE_FORMAT);
         let depth = low_res_target("home_weather_depth", size, MARCH_DEPTH_FORMAT);
+        let steam = (SteamTexels::of(weather) == SteamTexels::Apart).then(|| {
+            let descriptor = low_res_target("home_weather_steam", size, RADIANCE_FORMAT);
+            textures.get(&device, descriptor)
+        });
         commands.entity(entity).insert(ViewWeatherTargets {
             radiance: textures.get(&device, radiance),
             depth: textures.get(&device, depth),
+            steam,
         });
     }
 }
 
 /// What the composite blends into. Both blend in linear light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CompositeTarget {
+pub(super) enum CompositeTarget {
     /// The HDR target, tonemapped afterwards.
     Hdr,
     /// The view's own sRGB target, which the hardware blends linearly and nothing tonemaps.
@@ -1643,7 +1743,7 @@ fn parts_or_blocked<Parts>(parts: Option<Parts>, steam_drawn: &DrawnRequest) -> 
     parts
 }
 
-/// The march into the low-resolution pair, then the depth-aware upsample into the view's target.
+/// The march into the low-resolution targets, then the depth-aware upsample into the view's target.
 /// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
     view: WeatherView,
@@ -1727,7 +1827,7 @@ impl DrawnFrames<'_, '_> {
     }
 }
 
-/// The march: every texel of the low-resolution pair, from the depth prepass and the billows.
+/// The march: every texel of the low-resolution targets, from the depth prepass and the billows.
 fn record_march(
     ctx: &mut RenderContext,
     frame: &WeatherFrame,
@@ -1744,14 +1844,18 @@ fn record_march(
             &billows.sampler,
         )),
     );
+    let mut attachments = vec![
+        cleared_attachment(&frame.targets.radiance.default_view),
+        cleared_attachment(&frame.targets.depth.default_view),
+    ];
+    if let Some(steam) = &frame.targets.steam {
+        attachments.push(cleared_attachment(&steam.default_view));
+    }
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("home_weather_march"),
-            color_attachments: &[
-                cleared_attachment(&frame.targets.radiance.default_view),
-                cleared_attachment(&frame.targets.depth.default_view),
-            ],
+            color_attachments: &attachments,
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -1769,15 +1873,25 @@ fn record_upsample(
     pipeline: &RenderPipeline,
     target: &ViewTarget,
 ) {
+    let entries = DynamicBindGroupEntries::sequential((
+        frame.uniform.clone(),
+        frame.depth,
+        &frame.targets.radiance.default_view,
+        &frame.targets.depth.default_view,
+    ));
+    let (steam, entries) = match &frame.targets.steam {
+        None => (SteamTexels::Shared, entries),
+        Some(steam) => (
+            SteamTexels::Apart,
+            entries.extend_sequential((&steam.default_view,)),
+        ),
+    };
     let group = ctx.render_device().create_bind_group(
         "home_weather_upsample",
-        &frame.cache.get_bind_group_layout(&frame.layouts.upsample),
-        &BindGroupEntries::sequential((
-            frame.uniform.clone(),
-            frame.depth,
-            &frame.targets.radiance.default_view,
-            &frame.targets.depth.default_view,
-        )),
+        &frame
+            .cache
+            .get_bind_group_layout(frame.layouts.upsample(steam)),
+        &entries,
     );
     let mut pass = ctx
         .command_encoder()
@@ -1794,10 +1908,10 @@ fn record_upsample(
     pass.draw(0..3, 0..1);
 }
 
-/// The shaders' reach and upsample rules in Rust, for the tests. Each function mirrors the WESL
-/// function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`), and
-/// `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one side belongs
-/// on the other.
+/// The shaders' reach, distance colour and upsample rules in Rust, for the tests. Each function
+/// mirrors the WESL function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`),
+/// and `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one
+/// side belongs on the other.
 #[cfg(test)]
 mod shader_mirror {
     use std::ops::Range;
@@ -1811,9 +1925,15 @@ mod shader_mirror {
 
     pub(super) const NO_SURFACE: f32 = 1.0e7;
     pub(super) const WALKWAY_TOP_M: f32 = 45.0;
-    const BANK_FLOOR_M: f32 = -198.0;
+    pub(super) const BANK_FLOOR_M: f32 = -198.0;
     const BANK_FADE_START_M: f32 = 800.0;
     const BANK_REACH_M: f32 = 1_500.0;
+    const BANK_WARM_LEAST: f32 = 0.055;
+    const BANK_WARM_SPAN: f32 = 0.84;
+    const BANK_WARM_START_M: f32 = 205.0;
+    const BANK_WARM_END_M: f32 = 790.0;
+    const BANK_AERIAL_START_M: f32 = 575.0;
+    const BANK_AERIAL_END_M: f32 = 1_750.0;
     pub(super) const MIST_TOP_M: f32 = 285.0;
     const MIST_FADE_START_M: f32 = 312.0;
     const MIST_FADE_END_M: f32 = 560.0;
@@ -1822,6 +1942,9 @@ mod shader_mirror {
     pub(super) const RING_TOP_M: f32 = 395.0;
     const RING_FADE_START_M: f32 = 2_130.0;
     const RING_REACH_M: f32 = 2_600.0;
+    pub(super) const RING_AERIAL_MOST: f32 = 0.38;
+    pub(super) const RING_AERIAL_START_M: f32 = 520.0;
+    pub(super) const RING_AERIAL_END_M: f32 = 2_480.0;
     const SHELL_OUTER_RADIUS_M: f32 = 2_820.0;
     const SHELL_HORIZON_LOW: f32 = -0.15;
     const SHELL_HORIZON_HIGH: f32 = 0.025;
@@ -1839,13 +1962,19 @@ mod shader_mirror {
     const FRONT_GAP_BOUND: f32 = 0.1;
 
     /// Every `const NAME: f32` of the march shader, with its Rust value.
-    pub(super) const MARCH_CONSTANTS: [(&str, f32); 27] = [
+    pub(super) const MARCH_CONSTANTS: [(&str, f32); 36] = [
         ("NO_SURFACE", NO_SURFACE),
         ("WALKWAY_TOP_M", WALKWAY_TOP_M),
         ("BANK_TOP_M", BANK_TOP_M),
         ("BANK_FLOOR_M", BANK_FLOOR_M),
         ("BANK_FADE_START_M", BANK_FADE_START_M),
         ("BANK_REACH_M", BANK_REACH_M),
+        ("BANK_WARM_LEAST", BANK_WARM_LEAST),
+        ("BANK_WARM_SPAN", BANK_WARM_SPAN),
+        ("BANK_WARM_START_M", BANK_WARM_START_M),
+        ("BANK_WARM_END_M", BANK_WARM_END_M),
+        ("BANK_AERIAL_START_M", BANK_AERIAL_START_M),
+        ("BANK_AERIAL_END_M", BANK_AERIAL_END_M),
         ("MIST_TOP_M", MIST_TOP_M),
         ("MIST_FADE_START_M", MIST_FADE_START_M),
         ("MIST_FADE_END_M", MIST_FADE_END_M),
@@ -1855,6 +1984,9 @@ mod shader_mirror {
         ("RING_TOP_M", RING_TOP_M),
         ("RING_FADE_START_M", RING_FADE_START_M),
         ("RING_REACH_M", RING_REACH_M),
+        ("RING_AERIAL_MOST", RING_AERIAL_MOST),
+        ("RING_AERIAL_START_M", RING_AERIAL_START_M),
+        ("RING_AERIAL_END_M", RING_AERIAL_END_M),
         ("SHELL_CENTRE_Y_M", SHELL_CENTRE_Y_M),
         ("SHELL_INNER_RADIUS_M", SHELL_INNER_RADIUS_M),
         ("SHELL_OUTER_RADIUS_M", SHELL_OUTER_RADIUS_M),
@@ -1907,6 +2039,20 @@ mod shader_mirror {
         span(first, last)
     }
 
+    /// `bank_colour_by_distance`: the warm factor (x) and the aerial mix (y).
+    pub(super) fn bank_colour_by_distance(t: f32, entry: f32) -> Vec2 {
+        let past = t - entry;
+        Vec2::new(
+            BANK_WARM_LEAST + BANK_WARM_SPAN * smoothstep(BANK_WARM_START_M, BANK_WARM_END_M, past),
+            smoothstep(BANK_AERIAL_START_M, BANK_AERIAL_END_M, past),
+        )
+    }
+
+    /// `ring_aerial_mix`.
+    pub(super) fn ring_aerial_mix(t: f32, entry: f32) -> f32 {
+        RING_AERIAL_MOST * smoothstep(RING_AERIAL_START_M, RING_AERIAL_END_M, t - entry)
+    }
+
     /// `mist_reach`.
     fn mist_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
         let entry = scene_entry(eye.y, direction.y, MIST_TOP_M)?;
@@ -1928,7 +2074,7 @@ mod shader_mirror {
         span(rim.max(entry), end.min(entry + RING_REACH_M).min(band_exit))
     }
 
-    /// `shell_reach`, with `weather_along`'s sky test and `upper_shell`'s horizon fade.
+    /// `shell_reach`, with `clouds_along`'s sky test and `upper_shell`'s horizon fade.
     fn shell_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
         let horizon = smoothstep(SHELL_HORIZON_LOW, SHELL_HORIZON_HIGH, direction.y);
         if end < NO_SURFACE || horizon <= 0.0 {
@@ -1975,7 +2121,7 @@ mod shader_mirror {
         }
     }
 
-    /// `weather_along`'s choice of what to march for a ray from `eye` (in the study's metres from
+    /// `clouds_along`'s choice of what to march for a ray from `eye` (in the study's metres from
     /// the city root) that meets its first surface at `end`: a layer the guard dropped, or one
     /// the ray never enters, is skipped.
     pub(super) fn layer_reach(
@@ -1993,18 +2139,73 @@ mod shader_mirror {
         }
     }
 
-    /// One marched texel as the upsample reads it: its view depth and its bilinear share.
+    /// `tile_jitter`: the start of texel `pixel` of a cloud layer, as a share of a step.
+    pub(super) fn tile_jitter(pixel: UVec2) -> f32 {
+        let cell = pixel % 2;
+        0.25 * (((2 * cell.x + 3 * cell.y) % 4) as f32 + 0.5)
+    }
+
+    /// `four_texels` with `window_share`: each texel of the window and its weight before depth,
+    /// for a pixel whose place among the texels is `texel`.
+    pub(super) fn four_texels(texel: Vec2) -> Vec<(IVec2, f32)> {
+        let along = texel - texel.floor();
+        window(
+            texel.floor().as_ivec2(),
+            &[1.0 - along.x, along.x],
+            &[1.0 - along.y, along.y],
+        )
+    }
+
+    /// `one_tile` with `window_share`.
+    pub(super) fn one_tile(texel: Vec2, texels: UVec2) -> Vec<(IVec2, f32)> {
+        let (first_column, columns) = tile_side(texel.x, texels.x as i32);
+        let (first_row, rows) = tile_side(texel.y, texels.y as i32);
+        window(IVec2::new(first_column, first_row), &columns, &rows)
+    }
+
+    /// One axis of `one_tile`, over a march `texels` wide: its first texel and the weight of
+    /// each it holds.
+    fn tile_side(texel: f32, texels: i32) -> (i32, Vec<f32>) {
+        let centred = texel + 0.5;
+        let past = centred - centred.floor();
+        let first = centred.floor() as i32 - 1;
+        let size = if past > 0.0 { 3 } else { 2 };
+        if first < 0 || first + size > texels {
+            return (first.clamp(0, texels - 2), vec![0.5, 0.5]);
+        }
+        let sides = if past > 0.0 {
+            vec![0.5 * (1.0 - past), 0.5, 0.5 * past]
+        } else {
+            vec![0.5, 0.5]
+        };
+        (first, sides)
+    }
+
+    /// The window from `first` whose x-th column weighs `columns[x]` and y-th row `rows[y]`,
+    /// row by row.
+    fn window(first: IVec2, columns: &[f32], rows: &[f32]) -> Vec<(IVec2, f32)> {
+        (0_i32..)
+            .zip(rows)
+            .flat_map(|(y, row)| {
+                (0_i32..)
+                    .zip(columns)
+                    .map(move |(x, column)| (first + IVec2::new(x, y), column * row))
+            })
+            .collect()
+    }
+
+    /// One marched texel as the upsample reads it: its view depth and its share by place.
     #[derive(Clone, Copy, Debug)]
     pub(super) struct Tap {
         pub(super) depth: f32,
         pub(super) share: f32,
     }
 
-    /// What a full-resolution pixel takes from its four taps.
+    /// What a full-resolution pixel takes from the taps of its window.
     #[derive(Debug, PartialEq)]
     pub(super) enum UpsamplePick {
         /// The taps blended with these weights, which sum to 1.
-        Blend([f32; 4]),
+        Blend(Vec<f32>),
         /// The tap nearest the pixel's depth.
         Nearest(usize),
         /// No weather: radiance 0, transmittance 1.
@@ -2013,23 +2214,41 @@ mod shader_mirror {
         BehindSteam { tap: usize, share: f32 },
     }
 
-    /// The gate of the shader's `steam_share`: steam stands in for a pixel in front of every tap
-    /// only where no cloud layer is drawn.
-    pub(super) fn share_beside(weights: LayerWeights, share: f32) -> f32 {
-        if weights == LayerWeights::NONE {
-            share
-        } else {
-            0.0
+    /// What `gather` found, for a pixel in front of every tap or not.
+    enum Gathered {
+        InFrontOfAll { nearest: usize },
+        Shared(UpsamplePick),
+    }
+
+    /// `gather` and `cloud_pick`, for a pixel at view depth `depth`.
+    pub(super) fn cloud_pick(depth: f32, taps: &[Tap]) -> UpsamplePick {
+        match gather(depth, taps) {
+            Gathered::InFrontOfAll { .. } => UpsamplePick::Clear,
+            Gathered::Shared(pick) => pick,
         }
     }
 
-    /// `upsample` and its `pick`, for a pixel at view depth `depth` with `steam_share` of the
-    /// steam before it.
-    pub(super) fn upsample_pick(depth: f32, taps: [Tap; 4], steam_share: f32) -> UpsamplePick {
+    /// `gather` and `steam_pick`, for a pixel with `steam_share` of the steam before it.
+    pub(super) fn steam_pick(depth: f32, taps: &[Tap], steam_share: f32) -> UpsamplePick {
+        match gather(depth, taps) {
+            Gathered::InFrontOfAll { nearest } if steam_share > 0.0 => UpsamplePick::BehindSteam {
+                tap: nearest,
+                share: steam_share,
+            },
+            Gathered::InFrontOfAll { .. } => UpsamplePick::Clear,
+            Gathered::Shared(pick) => pick,
+        }
+    }
+
+    /// `gather` and `shared_surface`.
+    fn gather(depth: f32, taps: &[Tap]) -> Gathered {
         let scale = depth.max(1.0);
-        let gaps = taps.map(|tap| (tap.depth - depth) / scale);
-        let shares: [f32; 4] =
-            std::array::from_fn(|i| taps[i].share * (-DEPTH_SHARPNESS * gaps[i].abs()).exp());
+        let gaps: Vec<f32> = taps.iter().map(|tap| (tap.depth - depth) / scale).collect();
+        let shares: Vec<f32> = taps
+            .iter()
+            .zip(&gaps)
+            .map(|(tap, gap)| tap.share * (-DEPTH_SHARPNESS * gap.abs()).exp())
+            .collect();
         let nearest = (1..taps.len()).fold(0, |best, i| {
             if gaps[i].abs() < gaps[best].abs() {
                 i
@@ -2038,20 +2257,14 @@ mod shader_mirror {
             }
         });
         if gaps.iter().copied().fold(f32::INFINITY, f32::min) > FRONT_GAP_BOUND {
-            return if steam_share > 0.0 {
-                UpsamplePick::BehindSteam {
-                    tap: nearest,
-                    share: steam_share,
-                }
-            } else {
-                UpsamplePick::Clear
-            };
+            return Gathered::InFrontOfAll { nearest };
         }
         let weight: f32 = shares.iter().sum();
-        if weight >= LEAST_WEIGHT {
-            return UpsamplePick::Blend(shares.map(|share| share / weight));
-        }
-        UpsamplePick::Nearest(nearest)
+        Gathered::Shared(if weight >= LEAST_WEIGHT {
+            UpsamplePick::Blend(shares.iter().map(|share| share / weight).collect())
+        } else {
+            UpsamplePick::Nearest(nearest)
+        })
     }
 }
 
@@ -2099,6 +2312,9 @@ mod tests {
     const STUDY_CAMERA_HEIGHTS: [f32; 3] = [-65.0, -32.0, 45.0];
     /// The top edge of the opening's frame: 60 degrees down less half the 45-degree view.
     const OPENING_TOP_EDGE_DEG: f32 = 37.5;
+    /// The opening's view centre and the bottom edge of its frame, degrees down.
+    const OPENING_CENTRE_DEG: f32 = 60.0;
+    const OPENING_BOTTOM_EDGE_DEG: f32 = 82.5;
 
     fn asset(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2301,7 +2517,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_default_is_off_until_the_budget_walk_measures_them() {
+    fn the_clouds_default_is_off_as_the_owner_decided() {
         assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
         assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
 
@@ -2553,6 +2769,16 @@ mod tests {
             "the sun share dims"
         );
         assert!(night.y < original.y, "the ambient share dims");
+        assert_eq!(
+            [original.x, original.y],
+            [DAY_SUN_SHARE, DAY_AMBIENT_SHARE],
+            "the day end of the ramp"
+        );
+        assert_eq!(
+            [night.x, night.y],
+            [NIGHT_SUN_SHARE, NIGHT_AMBIENT_SHARE],
+            "the night end of the ramp"
+        );
     }
 
     #[test]
@@ -2850,6 +3076,46 @@ mod tests {
     }
 
     #[test]
+    fn the_opening_sees_the_bank_without_the_flat_aerial_colour() {
+        for degrees in [
+            OPENING_TOP_EDGE_DEG,
+            OPENING_CENTRE_DEG,
+            OPENING_BOTTOM_EDGE_DEG,
+        ] {
+            let ray = ray_down(degrees);
+            let entry = scene_entry(OPENING_EYE.y, ray.y, WALKWAY_TOP_M).expect("it comes down");
+            for height in [BANK_TOP_M, BANK_FLOOR_M] {
+                let t = (OPENING_EYE.y - height) / -ray.y;
+                let aerial = bank_colour_by_distance(t, entry).y;
+                assert_eq!(aerial, 0.0, "{degrees} degrees down at {height} m");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_counts_its_aerial_mix_from_where_a_ray_from_above_comes_down_to_it() {
+        let ray = ray_down(20.0);
+        let entry = scene_entry(OPENING_EYE.y, ray.y, RING_TOP_M).expect("it comes down");
+        assert!(
+            entry > RING_AERIAL_START_M,
+            "counted from the eye, the ring would be tinted where the ray enters it: {entry} m"
+        );
+        let halfway = (RING_AERIAL_START_M + RING_AERIAL_END_M) / 2.0;
+        for (past_entry, expected) in [
+            (0.0, 0.0),
+            (RING_AERIAL_START_M, 0.0),
+            (halfway, RING_AERIAL_MOST / 2.0),
+            (RING_AERIAL_END_M, RING_AERIAL_MOST),
+        ] {
+            let mix = ring_aerial_mix(entry + past_entry, entry);
+            assert!(
+                (mix - expected).abs() < 1.0e-6,
+                "{past_entry} m past the entry: {mix}"
+            );
+        }
+    }
+
+    #[test]
     fn a_ray_that_stays_above_a_layer_never_marches_it() {
         assert_eq!(scene_entry(OPENING_EYE.y, 0.1, MIST_TOP_M), None);
         assert!(drawn(OPENING_EYE, Vec3::new(0.0, 0.2, -1.0).normalize()).is_empty());
@@ -2858,7 +3124,7 @@ mod tests {
     #[test]
     fn a_thin_rail_in_front_of_far_march_taps_gets_no_weather() {
         // A one-pixel rail 40 m away; every texel around it marched past it into the bank.
-        let pick = upsample_pick(40.0, taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]), 0.0);
+        let pick = steam_pick(40.0, &taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]), 0.0);
         assert_eq!(pick, UpsamplePick::Clear);
     }
 
@@ -2868,35 +3134,74 @@ mod tests {
         // keep bilateral weight, but their weather lies behind the rail.
         for far in [1.11, 1.2, 1.3] {
             let tap_depths = [0.0, 5.0, 2.0, 0.0].map(|beyond| 100.0 * far + beyond);
-            let pick = upsample_pick(100.0, taps(tap_depths, [0.25; 4]), 0.0);
+            let pick = cloud_pick(100.0, &taps(tap_depths, [0.25; 4]));
             assert_eq!(pick, UpsamplePick::Clear, "{far} times farther");
         }
         // Within the bound the surface still blends.
-        let pick = upsample_pick(100.0, taps([105.0; 4], [0.25; 4]), 0.0);
+        let pick = cloud_pick(100.0, &taps([105.0; 4], [0.25; 4]));
         assert!(matches!(pick, UpsamplePick::Blend(_)), "{pick:?}");
     }
 
     #[test]
     fn a_thin_thing_behind_a_plume_gets_the_nearest_taps_steam() {
         let far = taps([320.0, 410.0, 300.0, 500.0], [0.25; 4]);
-        let behind = upsample_pick(222.0, far, share_beside(LayerWeights::NONE, 1.0));
+        let behind = steam_pick(222.0, &far, 1.0);
         assert_eq!(behind, UpsamplePick::BehindSteam { tap: 2, share: 1.0 });
-        let inside = upsample_pick(222.0, far, share_beside(LayerWeights::NONE, 0.4));
+        let inside = steam_pick(222.0, &far, 0.4);
         assert_eq!(inside, UpsamplePick::BehindSteam { tap: 2, share: 0.4 });
     }
 
     #[test]
-    fn a_thin_thing_beside_drawn_clouds_gets_no_weather() {
-        let far = taps([320.0, 410.0, 300.0, 500.0], [0.25; 4]);
-        let pick = upsample_pick(222.0, far, share_beside(LayerWeights::FULL, 1.0));
-        assert_eq!(pick, UpsamplePick::Clear);
+    fn the_march_keeps_the_steam_apart_only_beside_the_clouds() {
+        let cases = [
+            ("high", "high", SteamTexels::Apart),
+            ("low", "low", SteamTexels::Apart),
+            ("off", "high", SteamTexels::Shared),
+            ("high", "off", SteamTexels::Shared),
+        ];
+        for (clouds, steam, expected) in cases {
+            let scratch = Scratch::new(&format!("steam-texels-{clouds}-{steam}"));
+            let rows = [(CLOUDS_SETTING, clouds), (STEAM_SETTING, steam)];
+            let (mut app, _) = city_app(&scratch, &rows);
+            let extracted = the_weather(&mut app).extracted();
+            assert_eq!(
+                SteamTexels::of(&extracted),
+                expected,
+                "{clouds} and {steam}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_steam_has_a_march_target_only_when_it_is_apart() {
+        let scratch = Scratch::new("steam-march-targets");
+        let (mut app, _) = city_app(&scratch, &[]);
+        let pipelines = shader_less_pipelines(&mut app);
+        let formats = |steam| {
+            let key = WeatherPipelineKey::March {
+                samples: DepthSamples::Single,
+                steam,
+            };
+            let fragment = pipelines
+                .specialize(key)
+                .fragment
+                .expect("a fragment stage");
+            fragment
+                .targets
+                .iter()
+                .map(|target| target.as_ref().expect("a colour target").format)
+                .collect::<Vec<_>>()
+        };
+        let shared = [RADIANCE_FORMAT, MARCH_DEPTH_FORMAT];
+        assert_eq!(formats(SteamTexels::Shared), shared);
+        let apart = [RADIANCE_FORMAT, MARCH_DEPTH_FORMAT, RADIANCE_FORMAT];
+        assert_eq!(formats(SteamTexels::Apart), apart);
     }
 
     #[test]
     fn a_surface_at_the_taps_depth_keeps_the_bilinear_blend() {
         let shares = [0.1, 0.2, 0.3, 0.4];
-        let UpsamplePick::Blend(weights) = upsample_pick(250.0, taps([250.0; 4], shares), 0.0)
-        else {
+        let UpsamplePick::Blend(weights) = cloud_pick(250.0, &taps([250.0; 4], shares)) else {
             panic!("an equal-depth surface blends");
         };
         for (weight, share) in weights.iter().zip(shares) {
@@ -2904,18 +3209,217 @@ mod tests {
         }
     }
 
+    /// Places among the texels: across two tiles, on texel centres, between them and past them.
+    const PLACES: [f32; 9] = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.75, 7.5];
+
+    /// A march wide enough that the windows of these tests reach no edge of it.
+    const WIDE: UVec2 = UVec2::splat(64);
+
+    /// The share of `window`'s weight that falls on texels starting at each of the four jitters.
+    fn share_by_start(window: &[(IVec2, f32)]) -> [f32; 4] {
+        let mut shares = [0.0; 4];
+        for (texel, share) in window {
+            let start = tile_jitter(texel.as_uvec2());
+            let quarter = [0.125, 0.375, 0.625, 0.875]
+                .iter()
+                .position(|middle| *middle == start)
+                .expect("a middle of a quarter");
+            shares[quarter] += share;
+        }
+        shares
+    }
+
+    #[test]
+    fn a_tile_starts_once_in_every_quarter_of_the_step_wherever_it_lies() {
+        for corner in [UVec2::ZERO, UVec2::new(1, 0), UVec2::new(3, 5)] {
+            let mut starts: Vec<f32> = [UVec2::ZERO, UVec2::X, UVec2::Y, UVec2::ONE]
+                .iter()
+                .map(|offset| tile_jitter(corner + *offset))
+                .collect();
+            starts.sort_by(f32::total_cmp);
+            assert_eq!(starts, [0.125, 0.375, 0.625, 0.875], "from {corner}");
+        }
+    }
+
+    /// The texels of the tile along one axis at `place`: two halfway between texels, else three.
+    fn texels_along(place: f32) -> usize {
+        if place.fract() == 0.5 { 2 } else { 3 }
+    }
+
+    #[test]
+    fn every_pixel_takes_a_quarter_of_its_clouds_from_each_start() {
+        for x in PLACES {
+            for y in PLACES {
+                let window = one_tile(Vec2::new(x, y) + 4.0, WIDE);
+                let size = texels_along(x) * texels_along(y);
+                assert_eq!(window.len(), size, "at {x} {y}");
+                assert!(window.iter().all(|(_, share)| *share > 0.0), "at {x} {y}");
+                for share in share_by_start(&window) {
+                    assert!((share - 0.25).abs() < 1.0e-6, "at {x} {y}: {share}");
+                }
+            }
+        }
+    }
+
+    /// A pixel's place among the texels of a march at `downscale`, as `upsample` computes it.
+    fn place(pixel: u32, downscale: u32) -> f32 {
+        (pixel as f32 + 0.5 - (0.5 * downscale as f32 + 0.5)) / downscale as f32
+    }
+
+    #[test]
+    fn the_screens_edges_take_a_quarter_from_each_start_too() {
+        // The first and last columns and rows of even and odd windows, at High's and Low's scale.
+        for downscale in [2, 4] {
+            for size in [64, 65, 66, 67] {
+                let texels = low_res_size(UVec2::splat(size), downscale);
+                for pixel in [0, 1, 2, 3, size - 3, size - 2, size - 1] {
+                    let (near_edge, inside) = (place(pixel, downscale), place(9, downscale));
+                    for at in [Vec2::new(near_edge, inside), Vec2::new(inside, near_edge)] {
+                        let window = one_tile(at, texels);
+                        let case = format!("pixel {pixel} of {size} at 1/{downscale}: {window:?}");
+                        let on_the_march = |(texel, _): &(IVec2, f32)| {
+                            texel.cmpge(IVec2::ZERO).all() && texel.cmplt(texels.as_ivec2()).all()
+                        };
+                        assert!(window.iter().all(on_the_march), "{case}");
+                        for share in share_by_start(&window) {
+                            assert!((share - 0.25).abs() < 1.0e-6, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_four_texels_keep_their_bilinear_weights() {
+        let window = four_texels(Vec2::new(3.25, 6.5));
+        let expected = [
+            (IVec2::new(3, 6), 0.375),
+            (IVec2::new(4, 6), 0.125),
+            (IVec2::new(3, 7), 0.375),
+            (IVec2::new(4, 7), 0.125),
+        ];
+        assert_eq!(window, expected);
+    }
+
+    /// The taps of `window`, all marched to `depth`.
+    fn level_taps(window: &[(IVec2, f32)], depth: f32) -> Vec<Tap> {
+        window
+            .iter()
+            .map(|(_, share)| Tap {
+                depth,
+                share: *share,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pixel_in_front_of_all_of_its_tile_gets_no_cloud() {
+        let taps = level_taps(&one_tile(Vec2::new(3.25, 6.5), WIDE), 320.0);
+        assert_eq!(cloud_pick(40.0, &taps), UpsamplePick::Clear);
+    }
+
+    #[test]
+    fn texels_at_the_pixels_depth_give_the_plain_filter_of_the_tile() {
+        let window = one_tile(Vec2::new(3.25, 6.5), WIDE);
+        let UpsamplePick::Blend(weights) = cloud_pick(250.0, &level_taps(&window, 250.0)) else {
+            panic!("an equal-depth surface blends");
+        };
+        for (weight, (texel, share)) in weights.iter().zip(&window) {
+            assert!((weight - share).abs() < 1.0e-6, "{texel}: {weight}");
+        }
+    }
+
+    #[test]
+    fn a_rail_takes_no_weightless_tap_for_its_own_surface() {
+        // A High pixel halfway between columns 3 and 4: column 5, three pixels away, has no
+        // weight. The pixel is a rail at 100 m, another part of the railing lies in column 5 and
+        // every other texel marched to a background 30% farther. The background's cloud lies
+        // behind the rail.
+        let taps: Vec<Tap> = one_tile(Vec2::new(3.5, 6.25), WIDE)
+            .iter()
+            .map(|(texel, share)| Tap {
+                depth: if texel.x == 5 { 100.0 } else { 130.0 },
+                share: *share,
+            })
+            .collect();
+        assert_eq!(cloud_pick(100.0, &taps), UpsamplePick::Clear);
+    }
+
     #[test]
     fn the_nearest_tap_stands_in_only_near_the_pixel_or_in_front_of_it() {
-        // The tap at the pixel's depth has no bilinear share: it still stands in.
-        let pick = upsample_pick(
+        // The steam's four texels keep a tap with no bilinear share, as before the tile filter:
+        // at the pixel's depth it still stands in. The clouds' tile holds no such tap.
+        let pick = steam_pick(
             100.0,
-            taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
+            &taps([300.0, 100.0, 300.0, 300.0], [1.0, 0.0, 0.0, 0.0]),
             0.0,
         );
         assert_eq!(pick, UpsamplePick::Nearest(1));
         // Sky through a railing: the texels marched to the rails, which lie in front of it.
-        let pick = upsample_pick(NO_SURFACE, taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]), 0.0);
+        let pick = cloud_pick(NO_SURFACE, &taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]));
         assert_eq!(pick, UpsamplePick::Nearest(1));
+    }
+
+    const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
+    let cell = pixel % 2u;
+    return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
+}";
+
+    const FOUR_TEXELS_SOURCE: &str = r"fn four_texels(texel: vec2<f32>) -> Window {
+    let along = fract(texel);
+    return Window(vec2<i32>(floor(texel)), vec2<i32>(2), 1.0 - along, 0.0, along);
+}";
+
+    const ONE_TILE_SOURCE: &str = r"fn one_tile(texel: vec2<f32>) -> Window {
+    let past = fract(texel + 0.5);
+    let first = vec2<i32>(floor(texel + 0.5)) - 1;
+    let third = past > vec2<f32>(0.0);
+    let size = select(vec2<i32>(2), vec2<i32>(3), third);
+    let texels = vec2<i32>(textureDimensions(marched));
+    let edge = clamp(first, vec2<i32>(0), texels - vec2<i32>(2));
+    let folded = first != clamp(first, vec2<i32>(0), texels - size);
+    return Window(
+        select(first, edge, folded),
+        select(size, vec2<i32>(2), folded),
+        select(0.5 * (1.0 - past), vec2<f32>(0.5), folded),
+        0.5,
+        select(select(vec2<f32>(0.5), 0.5 * past, third), vec2<f32>(0.5), folded),
+    );
+}";
+
+    const WINDOW_SHARE_SOURCE: &str = r"fn window_share(window: Window, offset: vec2<i32>) -> f32 {
+    let inner = select(vec2<f32>(window.between), window.low, offset == vec2<i32>(0));
+    let share = select(inner, window.high, offset == window.size - vec2<i32>(1));
+    return share.x * share.y;
+}";
+
+    const TAP_AND_WEIGHT_SOURCE: &str = r"            let offset = vec2<i32>(x, y);
+            let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
+            let value = textureLoad(source, tap, 0);
+            let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+            let gap = abs(signed_gap);
+            let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
+
+    const TEXEL_PLACE_SOURCE: &str = r"    let scale = weather.low_res.z;
+    let texel = (position.xy - vec2<f32>(0.5 * scale + 0.5)) / scale;";
+
+    /// The shaders' lines that the mirrors repeat with their literals: the clouds' tile of starts,
+    /// the two windows, a tap's weight and a pixel's place among the texels.
+    #[test]
+    fn the_shaders_keep_the_filters_numbers() {
+        let march = shader_source(MARCH_SHADER);
+        assert!(march.contains(TILE_JITTER_SOURCE), "{TILE_JITTER_SOURCE}");
+        let upsample = shader_source(UPSAMPLE_SHADER);
+        for lines in [
+            FOUR_TEXELS_SOURCE,
+            ONE_TILE_SOURCE,
+            WINDOW_SHARE_SOURCE,
+            TAP_AND_WEIGHT_SOURCE,
+            TEXEL_PLACE_SOURCE,
+        ] {
+            assert!(upsample.contains(lines), "{lines}");
+        }
     }
 
     #[test]
@@ -2981,6 +3485,7 @@ mod tests {
             MARCH_SHADER,
             &shader_source(MARCH_SHADER),
             DepthSamples::Single,
+            SteamTexels::Shared,
         )
         .expect("the march shader");
         let module = naga::front::wgsl::parse_str(&wgsl).expect("the compiled WGSL");
@@ -3037,7 +3542,7 @@ mod tests {
         let scratch = Scratch::new("steam-layout");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
         let steam = the_weather(&mut app).steam.expect("the steam");
-        let uniform = steam.uniform.seen_along(Vec3::NEG_Y);
+        let uniform = steam.uniform.for_view(Vec3::NEG_Y, CompositeTarget::Hdr);
         let mut written = encase::UniformBuffer::new(Vec::<u8>::new());
         written.write(&uniform).expect("the uniform");
         let bytes = written.into_inner();
@@ -3046,6 +3551,7 @@ mod tests {
             MARCH_SHADER,
             &shader_source(MARCH_SHADER),
             DepthSamples::Single,
+            SteamTexels::Shared,
         )
         .expect("the march shader");
         let module = naga::front::wgsl::parse_str(&wgsl).expect("the compiled WGSL");
@@ -3206,20 +3712,26 @@ mod tests {
         }
     }
 
-    /// The colour target the game's upsample pipeline is built with for a view of `format`.
-    fn upsample_target(app: &mut App, format: TextureFormat) -> ColorTargetState {
+    /// The game's pipelines, without their shaders.
+    fn shader_less_pipelines(app: &mut App) -> WeatherPipelines {
         if !app.world().contains_resource::<Assets<Shader>>() {
             app.init_asset::<Shader>();
         }
-        let pipelines = WeatherPipelines {
+        WeatherPipelines {
             single: WeatherLayouts::new(DepthSamples::Single),
             multi: WeatherLayouts::new(DepthSamples::Multi),
             fullscreen: FullscreenShader::from_world(app.world_mut()),
             march_shader: Handle::default(),
             upsample_shader: Handle::default(),
-        };
+        }
+    }
+
+    /// The colour target the game's upsample pipeline is built with for a view of `format`.
+    fn upsample_target(app: &mut App, format: TextureFormat) -> ColorTargetState {
+        let pipelines = shader_less_pipelines(app);
         let key = WeatherPipelineKey::Upsample {
             samples: DepthSamples::Multi,
+            steam: SteamTexels::Shared,
             target_format: format,
         };
         let fragment = pipelines
@@ -3283,7 +3795,10 @@ mod tests {
         let linear = steam_for(Some(march), HDR_FORMAT, level);
         let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, level);
         assert_eq!(linear, march.uniform);
-        assert_eq!(display, march.uniform.in_display_colour());
+        assert_eq!(
+            display,
+            march.uniform.for_view(level, CompositeTarget::Display)
+        );
         assert_ne!(display, linear);
         assert_eq!(steam_for(None, HDR_FORMAT, level), SteamUniform::default());
     }
@@ -3294,9 +3809,14 @@ mod tests {
         let down = Vec3::NEG_Y;
         let linear = steam_for(Some(march), HDR_FORMAT, down);
         let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, down);
-        assert_eq!(linear, march.uniform.seen_along(down));
-        assert_eq!(display, linear.in_display_colour());
+        assert_eq!(linear, march.uniform.for_view(down, CompositeTarget::Hdr));
+        assert_eq!(
+            display,
+            march.uniform.for_view(down, CompositeTarget::Display)
+        );
         assert_ne!(linear, march.uniform);
+        let level = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, Vec3::NEG_Z);
+        assert_ne!(display, level);
     }
 
     #[test]
@@ -3531,11 +4051,36 @@ mod tests {
     fn f4_changes_the_light_of_steam_with_no_clouds() {
         let scratch = Scratch::new("steam-f4");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
-        let original = the_weather(&mut app).light();
+        let original = the_weather(&mut app).steam_light();
         key(&mut app, KeyCode::F4, ButtonState::Pressed);
         app.update();
-        let dawn = the_weather(&mut app).light();
+        let dawn = the_weather(&mut app).steam_light();
         assert!(dawn.x < original.x, "{original} then {dawn}");
+    }
+
+    #[test]
+    fn the_brighter_days_leave_the_steam_the_studys_light() {
+        let scratch = Scratch::new("steam-light");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut weather = the_weather(&mut app);
+        for (daylight, sun, ambient) in [
+            (1.0, 1.0, 1.0),
+            (0.5, 0.54, 0.675),
+            (0.0, NIGHT_SUN_SHARE, NIGHT_AMBIENT_SHARE),
+        ] {
+            weather.daylight = daylight;
+            let expected = Vec4::new(sun, ambient, 1.0 - daylight, 0.0);
+            let found = weather.steam_light();
+            assert!(found.abs_diff_eq(expected, 1.0e-6), "{daylight}: {found}");
+        }
+
+        let march = shader_source(MARCH_SHADER);
+        for read in [
+            "STEAM_AMBIENT * weather.steam_light.y",
+            "STEAM_SUNLIGHT * weather.steam_light.x",
+        ] {
+            assert!(march.contains(read), "{read}");
+        }
     }
 
     #[test]
@@ -3674,8 +4219,10 @@ mod tests {
         for shader in [MARCH_SHADER, UPSAMPLE_SHADER] {
             let source = shader_source(shader);
             for samples in [DepthSamples::Single, DepthSamples::Multi] {
-                if let Err(error) = shader_check::validate(shader, &source, samples) {
-                    panic!("{shader} ({samples:?}): {error}");
+                for steam in [SteamTexels::Shared, SteamTexels::Apart] {
+                    if let Err(error) = shader_check::validate(shader, &source, samples, steam) {
+                        panic!("{shader} ({samples:?}, {steam:?}): {error}");
+                    }
                 }
             }
         }
@@ -3686,7 +4233,13 @@ mod tests {
         let source = shader_source(MARCH_SHADER);
         let broken = source.replace("fn cloud_bank(", "fn cloud_banks(");
         assert_ne!(broken, source, "the function to rename is gone");
-        assert!(shader_check::validate(MARCH_SHADER, &broken, DepthSamples::Single).is_err());
+        let checked = shader_check::validate(
+            MARCH_SHADER,
+            &broken,
+            DepthSamples::Single,
+            SteamTexels::Shared,
+        );
+        assert!(checked.is_err());
     }
 
     #[test]
@@ -3774,7 +4327,7 @@ mod tests {
             syntax::{ModulePath, PathOrigin},
         };
 
-        use super::{DepthSamples, MARCH_SHADER, shader_source};
+        use super::{DepthSamples, MARCH_SHADER, SteamTexels, shader_source};
 
         /// The defs Bevy's pipeline cache adds for a desktop device (see `water.rs`): the
         /// storage-buffer flags. The weather reads no storage buffer, so they only have to pass.
@@ -3792,12 +4345,14 @@ mod tests {
             }
         }
 
-        /// Compiles `source` (the asset at `path`) for a depth prepass of `samples`, validates
-        /// it and returns the WGSL. The march module is there to import, as in the game.
+        /// Compiles `source` (the asset at `path`) for a depth prepass of `samples` and the
+        /// steam's texels `steam`, validates it and returns the WGSL. The march module is there to
+        /// import, as in the game.
         pub(super) fn validate(
             path: &str,
             source: &str,
             samples: DepthSamples,
+            steam: SteamTexels,
         ) -> Result<String, String> {
             let mut options = CompileOptions {
                 imports: true,
@@ -3812,6 +4367,10 @@ mod tests {
                 "MULTISAMPLED".into(),
                 (samples == DepthSamples::Multi).into(),
             );
+            options
+                .features
+                .flags
+                .insert("STEAM_APART".into(), (steam == SteamTexels::Apart).into());
             let root = asset_module(path);
             let mut resolver = VirtualResolver::new();
             resolver.add_module(
@@ -3848,9 +4407,10 @@ mod tests {
                 .collect()
         }
 
-        /// The value of `const name: f32 = value;` in a shader.
         /// The name of every `const NAME: f32` the shader declares.
         pub(super) fn f32_const_names(source: &str) -> BTreeSet<String> {
+            // Sees one spelling only, `const NAME: f32 = value;` on one line, the one both shaders
+            // use. A constant without its type, or with `f32=`, would slip past the guard.
             source
                 .lines()
                 .filter_map(|line| {
@@ -3863,6 +4423,7 @@ mod tests {
                 .collect()
         }
 
+        /// The value of `const name: f32 = value;` in a shader.
         pub(super) fn f32_const(source: &str, name: &str) -> Option<f32> {
             let declaration = format!("const {name}: f32 = ");
             source.lines().find_map(|line| {

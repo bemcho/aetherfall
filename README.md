@@ -234,6 +234,13 @@ From the repository root, run `cargo run -p af_tally --bin af-tally -- sheet`
 to generate the offline Tally contact sheet in `target/tally-sheet`. Follow the
 [judging protocol](playtest/tally-sheet.md) to review the sheet.
 
+## Speed suite
+
+The playtest walks take pictures and check behaviour. What a feature costs on the graphics card is
+measured by the scripts in [tools/speed](tools/speed), which report figures and judge none of them.
+They are part of no gate or playtest and run only when the owner asks, with the card to themselves:
+`pwq speed` for all of them, or `pwq speed -- steam taa` for some.
+
 ## Further reading
 
 See the [architecture guide](arch-readme.md) for the workspace layout, simulation rules and replay format.
