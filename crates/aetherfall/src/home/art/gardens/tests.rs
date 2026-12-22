@@ -160,7 +160,10 @@ fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) ->
 
 /// Live Home with the gardens on High, to be read from `folder`.
 fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
-    write_settings(scratch, &[(GARDENS_SETTING, "high")]);
+    write_settings(
+        scratch,
+        &[(GARDENS_SETTING, "high"), ("gfx_home_look", "off")],
+    );
     live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()

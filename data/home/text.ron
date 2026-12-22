@@ -278,7 +278,7 @@
     "render_scale.choice.1": (text: "1x", draft: true, source: "GFX-01"),
     "render_scale.choice.1.5": (text: "1.5x", draft: true, source: "GFX-01"),
     "render_scale.choice.2": (text: "2x", draft: true, source: "GFX-01"),
-    // The Settings row of the antialiasing, under Render scale. It counts in Rock City only (graphics.rs).
+    // The Settings row of the antialiasing, under Render scale. It counts where the look is on (graphics.rs).
     "antialiasing.label": (text: "Antialiasing (Rock City view)", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),

@@ -44,9 +44,10 @@ use crate::{driver::LookAt, home::HomeScene};
 
 /// Bloom adds only light above the threshold, in the added mode, so the dark cloud sea and the
 /// sky stay as painted and only the brightest brass, lamps and cloud glints glow. A lit stone
-/// wall sits near 1.0 before tonemapping; the knee (threshold times softness) starts the glow a
-/// little under 1.2. Windows and lamps are not emissive yet (a later step), so this is a first
-/// guess to judge on the walk pictures.
+/// wall sits near 1.0 before tonemapping, and the palest stone under live Home's noon sun near 3 by
+/// an offline estimate, so that glows a little too. The knee (threshold times softness) starts the
+/// glow a little under 1.2. Windows and lamps are not emissive yet (a later step), so this is a
+/// first guess to judge on the walk pictures.
 const BLOOM_INTENSITY: f32 = 0.3;
 const BLOOM_THRESHOLD: f32 = 1.2;
 const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
@@ -383,8 +384,15 @@ mod tests {
         plan(View::LiveHome, Antialiasing::Smaa, needs)
     }
 
+    /// `lines` in the Settings file, under live Home's golden light turned off: the live Home rows
+    /// here are those of a camera without the look.
     fn store_settings(scratch: &Scratch, lines: &str) {
-        std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+        let file = format!("game.gfx_home_look = off\n{lines}");
+        std::fs::write(scratch.0.join("settings.txt"), file).expect("a settings file");
+    }
+
+    fn turn_the_golden_light_off(scratch: &Scratch) {
+        store_settings(scratch, "");
     }
 
     fn set_clouds(scratch: &Scratch, choice: &str) {
@@ -769,6 +777,7 @@ mod tests {
     #[test]
     fn live_home_carries_the_skys_depth_prepass_and_nothing_else() {
         let scratch = Scratch::new("graphics-live-home");
+        turn_the_golden_light_off(&scratch);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
@@ -779,6 +788,7 @@ mod tests {
     #[test]
     fn live_home_without_a_sky_is_a_plain_camera() {
         let scratch = Scratch::new("graphics-no-sky");
+        turn_the_golden_light_off(&scratch);
         let save = scratch.0.join("home-save.ron");
         let flags = [
             "--home",
@@ -849,6 +859,7 @@ mod tests {
     #[test]
     fn f3_changes_the_camera_in_the_frame_it_is_pressed() {
         let scratch = Scratch::new("graphics-f3-same-frame");
+        turn_the_golden_light_off(&scratch);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
@@ -865,6 +876,7 @@ mod tests {
     #[test]
     fn a_sky_hidden_during_the_look_leaves_no_depth_prepass_behind() {
         let scratch = Scratch::new("graphics-f6-in-the-look");
+        turn_the_golden_light_off(&scratch);
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
