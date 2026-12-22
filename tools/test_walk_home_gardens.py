@@ -233,7 +233,7 @@ def play_timed():
     """game.log, frames.csv and gpu.csv of a timed run, from its steps."""
     events = [(FIRST_FRAME_S, line) for line in log]
     events.append((FIRST_FRAME_S, "Home view: live Home at tick 1800 hash 43696610d6c33818"))
-    frame_s = 0.1 if fault == f"slow-frames-{run}" else FRAME_S
+    frame_s = {f"slow-frames-{run}": 0.13, f"slowest-seen-frames-{run}": 0.1}.get(fault, FRAME_S)
     rows, elapsed, view, names, seen = [], FIRST_FRAME_S, "opening", True, 0
     changed_at, arrives_at = FIRST_FRAME_S, FIRST_FRAME_S
     turned_at = None
@@ -405,6 +405,8 @@ for step in steps:
     if kind not in ("shot", "settle"):
         continue
     shot = rest.split(":")[0]
+    if fault == f"settle-{shot}-{run}":
+        sys.exit(f"ValueError: {shot} never settled in 30s")
     old_shown, new_shown = shown_plants(shot)
     image = ground(shot)
     draw = ImageDraw.Draw(image)
@@ -791,6 +793,21 @@ class WalkHomeGardens(unittest.TestCase):
         run = self.assert_fails("", "the golden light is not in the picture", tint=0.018)
         self.assertIn("gpu-off-golden-opening and gpu-off-opening", run.stderr)
         self.walk_through(tint=0.022)
+
+    def test_a_still_that_never_settles_is_named_with_its_run_in_the_last_message(self):
+        for run_name, still in (("off", "at222"), ("gpu-low", "opening"), ("gpu-high", "nearer"),
+                                ("gpu-off-golden", "nearer")):
+            with self.subTest(run=run_name, still=still):
+                run = self.assert_fails(f"settle-{still}-{run_name}", "never settled")
+                self.assertEqual(run.stderr.splitlines()[-1],
+                                 f"home-gardens: Dark Factory walk {run_name} failed before it had "
+                                 f"its still {still}")
+
+    def test_frames_as_slow_as_kept_runs_drew_are_enough(self):
+        # 100 ms a frame: slower than the slowest kept median, 88 ms.
+        for name in ("gpu-high", "gpu-off-golden"):
+            with self.subTest(run=name):
+                self.walk_through(f"slowest-seen-frames-{name}")
 
     def test_a_run_with_too_few_frames_fails(self):
         for name in ("gpu-high", "gpu-off-golden"):

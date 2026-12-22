@@ -158,9 +158,29 @@ choose_gardens() {
     printf '%s' ' sleep:0.5 key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5'
 }
 
+# What to say of a walker that failed: the run's name, its folder, its tag and its steps. The
+# walker keeps a still only once it has it, so the first one missing is where the run stopped.
+walker_failure() {
+    local name=$1 out=$2 tag=$3 steps step still
+    read -r -a steps <<< "$4"
+    for step in "${steps[@]}"; do
+        case $step in
+            shot:* | settle:*)
+                still=${step#*:}
+                still=${still%%:*}
+                if [ ! -f "$out/$tag-$still.png" ]; then
+                    printf 'Dark Factory walk %s failed before it had its still %s\n' "$name" "$still"
+                    return
+                fi ;;
+        esac
+    done
+    printf 'Dark Factory walk %s failed after its last still\n' "$name"
+}
+
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
 # all), the stored Home light (on or off), the steps after the city is ready and the window's size.
-# A walker that fails leaves the file walker-failed in the run's folder, for whoever judges the run.
+# A walker that fails leaves the file walker-failed in the run's folder, saying where it stopped, for
+# whoever judges the run.
 play() {
     local name=$1 city_dir=$2 stored=$3 light=$4 steps="$city_ready $5" size=$6
     local tag="home-gardens-$name"
@@ -181,22 +201,24 @@ play() {
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" -T 600 \
         -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
-        : > "$out/walker-failed"
+        walker_failure "$name" "$out" "$tag" "$steps" > "$out/walker-failed"
 }
 
 # An untimed run, at the default size: its failure ends the walk at once.
 visit() {
     play "$1" "$2" "$3" off "$4" 1280x720
-    [ ! -e "$base/walk-home-gardens-$1/walker-failed" ] || fail "Dark Factory walk $1 failed"
+    local failed="$base/walk-home-gardens-$1/walker-failed"
+    [ ! -e "$failed" ] || fail "$(cat -- "$failed")"
 }
 
 # A mark in the log, without a lasting change: the names come up and go again.
 mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sHidden:10'
 
-# The window of the timed runs, and the seconds each view is timed there: the private display draws
-# such a frame every 54 to 72 ms, and a median takes MIN_FRAMES of them.
+# The window of the timed runs, and the seconds each view is timed there. Kept runs of this size
+# take 54 to 88 ms a frame (median per run) on the private display, and a view needs MIN_FRAMES
+# frames: about 24 of the 25 s are counted, which is enough up to 120 ms a frame.
 timed_size=2560x1440
-view_seconds=18
+view_seconds=25
 
 # The steps that time the two views. $1 and $2 bring the opening and the nearer view to a stand and
 # photograph it; each view is then timed between two marks.
@@ -840,8 +862,9 @@ def require_golden_light(run):
 
 def check_timed_run(name, run):
     """A timed run ran to its end, with the gardens it should have."""
-    if (run_folder(run) / "walker-failed").exists():
-        fail(f"Dark Factory walk {run} failed")
+    failed = run_folder(run) / "walker-failed"
+    if failed.exists():
+        fail(failed.read_text().strip())
     if name in OFF_RUNS:
         require_no_gardens(run)
     else:
