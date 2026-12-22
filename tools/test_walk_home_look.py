@@ -12,10 +12,11 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
 HASH = "43696610d6c33818"
-SETTINGS = "display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = off\n"
+SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\n"
 GOLDEN_LIGHT = ("on", "off")
 RUNS = ["views-on", "hours-on", "views-off", "hours-off"]
-VIEW_SHOTS = ("paving", "weigh-house", "house-street", "roof", "garden", "canal-edge")
+VIEW_SHOTS = ("paving", "weigh-house", "roof", "garden", "canal-edge", "house-street",
+              "house-street-dusk", "canal-edge-dusk", "canal-edge-night", "house-street-night")
 HOUR_SHOTS = ("noon", "dusk", "night", "rock-city", "night-again")
 DUSK_TICK = 1869
 NIGHT_TICK = 1894
@@ -52,15 +53,18 @@ class FakeGame:
             return
         from PIL import Image
 
-        size = (1280, 720) if (fault, target) == ("size", name) else (1920, 1080)
-        # The Rock City view looks the same with either setting.
+        size = (1280, 720) if (fault, target) == ("size", name) else (2560, 1440)
+        # The Rock City view looks the same with either setting, and not like live Home's noon.
         same = (name == "rock-city") != ((fault, target) == ("wrong", name))
         blue = 20 if same or self.golden_light == "on" else 30
-        picture = Image.new("RGB", size, (10, 10, blue))
+        red = 40 if name == "rock-city" and (fault, target) != ("noonlike", name) else 10
+        picture = Image.new("RGB", size, (red, 10, blue))
         if (fault, target) != ("blank", name):
-            # The clock stands still, so the real game draws Rock City as live Home at noon.
-            repeat = name == "rock-city" or (fault, target) == ("repeat", name)
-            picture.putpixel((0, 0), (1 if repeat else self.pictures, 10, blue))
+            repeat = (fault, target) == ("repeat", name)
+            mark = 101 if repeat else 100 + self.pictures
+            if (fault, target) == ("noonlike", name):
+                mark = 200
+            picture.putpixel((0, 0), (mark, 10, blue))
         picture.save(self.out / f"{self.tag}-{name}.png")
 
     def open_the_bare_table(self):
@@ -75,24 +79,45 @@ class FakeGame:
         self.inputs(f"key:{key}:0.2")
         self.wait(f"Home arrived {place} distance=40")
 
+    def fly_to_the_canal(self):
+        self.arrive("KP_5", "canal yaw=0 pitch=30 x=185 y=165")
+        self.inputs("sleep:2")
+
+    def fly_to_the_house_street(self):
+        self.arrive("KP_Multiply", "street_e x=138 y=-183")
+        self.inputs("sleep:2")
+
     def views(self):
+        dusk, night = self.ticks()
         self.open_the_bare_table()
         self.arrive("KP_Divide", "street_ne x=120 y=-223")
         self.inputs("sleep:2")
         self.shot("paving")
-        self.inputs("at:960:540 scroll:-14 sleep:1 drag:2:157:-331:1 at:960:540 scroll:12 sleep:1")
+        self.inputs("at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1 at:1280:720 scroll:12 sleep:1")
         self.inputs("drag:3:0:-153:0.5 sleep:2")
         self.shot("weigh-house")
-        self.arrive("KP_Multiply", "street_e x=138 y=-183")
-        self.inputs("sleep:2")
-        self.shot("house-street")
         for key, place, name in (
                 ("semicolon", "building id=site-18-east-exchange tier=detail yaw=0 pitch=50 x=368 y=31", "roof"),
-                ("apostrophe", "building id=garden-04-south-loggia tier=detail yaw=0 pitch=35 x=-90 y=314", "garden"),
-                ("KP_5", "canal yaw=0 pitch=30 x=185 y=165", "canal-edge")):
+                ("apostrophe", "building id=garden-04-south-loggia tier=detail yaw=0 pitch=35 x=-90 y=314", "garden")):
             self.arrive(key, place)
             self.inputs("sleep:2")
             self.shot(name)
+        self.fly_to_the_canal()
+        self.shot("canal-edge")
+        self.fly_to_the_house_street()
+        self.shot("house-street")
+        self.run_to_dusk()
+        self.inputs("sleep:1")
+        self.shot("house-street-dusk")
+        self.fly_to_the_canal()
+        self.shot("canal-edge-dusk")
+        self.date_the_pictures(dusk)
+        self.run_to_night()
+        self.inputs("sleep:1")
+        self.shot("canal-edge-night")
+        self.fly_to_the_house_street()
+        self.shot("house-street-night")
+        self.date_the_pictures(night)
 
     def run_the_clock(self):
         self.inputs("key:minus:0.1")
@@ -106,23 +131,36 @@ class FakeGame:
         self.inputs("key:F3:0.2")
         self.wait(f"Home view: {view} at tick {tick} hash {HASH}")
 
-    def hours(self):
-        dusk = int(self.mode.removeprefix("dusk-at-")) if self.mode.startswith("dusk-at-") else DUSK_TICK
-        night = int(self.mode.removeprefix("night-at-")) if self.mode.startswith("night-at-") else NIGHT_TICK
-        self.open_the_bare_table()
-        self.inputs("sleep:2")
-        self.shot("noon")
+    def run_to_dusk(self):
         self.run_the_clock()
         self.wait(f"Home 1860 hash {HASH}")
         self.inputs("sleep:2")
         self.pause_the_clock()
-        self.inputs("sleep:1")
-        self.shot("dusk")
-        self.f3("Rock City", dusk)
-        self.f3("live Home", dusk)
+
+    def run_to_night(self):
         self.run_the_clock()
         self.inputs("sleep:6")
         self.pause_the_clock()
+
+    def date_the_pictures(self, tick):
+        self.f3("Rock City", tick)
+        self.f3("live Home", tick)
+
+    def ticks(self):
+        dusk = int(self.mode.removeprefix("dusk-at-")) if self.mode.startswith("dusk-at-") else DUSK_TICK
+        night = int(self.mode.removeprefix("night-at-")) if self.mode.startswith("night-at-") else NIGHT_TICK
+        return dusk, night
+
+    def hours(self):
+        dusk, night = self.ticks()
+        self.open_the_bare_table()
+        self.inputs("sleep:2")
+        self.shot("noon")
+        self.run_to_dusk()
+        self.inputs("sleep:1")
+        self.shot("dusk")
+        self.date_the_pictures(dusk)
+        self.run_to_night()
         self.inputs("sleep:1")
         self.shot("night")
         self.f3("Rock City", night)
@@ -145,7 +183,7 @@ def fake_walk(args):
 
     assert args[:16] == [
         "-t", tag, "-c", str(tree), "-b", "target/playtest/aetherfall",
-        "-S", "1920x1080", "-T", "600", "-f", "-r", "Home shown after", "-i", args[14], "--",
+        "-S", "2560x1440", "-T", "600", "-f", "-r", "Home shown after", "-i", args[14], "--",
     ], args
     save = out / "scratch" / FIXTURE.name
     name, golden_light = run.rsplit("-", 1)
@@ -233,6 +271,11 @@ class HomeLookWalk(unittest.TestCase):
                 ("views-off:panic", "unexpected panicked at"),
                 ("views-on:missing-of-weigh-house", "Missing picture"),
                 ("views-off:size-of-roof", "Wrong picture size"),
+                ("views-on:missing-of-house-street-night", "Missing picture"),
+                ("views-on:dusk-at-1860", "outside the fade of dusk"),
+                ("views-off:night-at-1879", "outside the night"),
+                ("views-off:wrong-of-canal-edge-dusk", "same with the setting on and off"),
+                ("hours-on:noonlike-of-rock-city", "Rock City looks like live Home's noon"),
                 ("views-on:blank-of-garden", "Blank or repeated picture"),
                 ("views-off:repeat-of-canal-edge", "Blank or repeated picture"),
                 ("hours-on:repeat-of-night", "Blank or repeated picture"),

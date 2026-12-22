@@ -282,6 +282,10 @@
     "antialiasing.label": (text: "Antialiasing (Rock City view)", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
+    // The Settings row of live Home's look, under Antialiasing (LOOK-02, home/art/look.rs). On by default.
+    "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
+    "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
+    "home_look.golden_light.off": (text: "Off", draft: true, source: "LOOK-02"),
     // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off until measured.
     "weather.clouds_label": (text: "Clouds", draft: true, source: "FX-06"),
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
