@@ -442,6 +442,11 @@ impl WeatherClock {
     pub(in crate::home::art) fn seconds(&self) -> f32 {
         self.0.as_secs_f32()
     }
+
+    /// The clock's exact time, for what must not grow coarse over a long game.
+    pub(in crate::home::art) fn elapsed(&self) -> Duration {
+        self.0
+    }
 }
 
 /// The current Home visit, and what it has logged, so each line comes once a visit.
