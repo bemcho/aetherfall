@@ -27,7 +27,8 @@ export LC_ALL=C
 # the graphics and memory clock twice a second, and each time is printed with the median clocks of
 # its own counted seconds and converted to one clock. Times are compared, and the budget judged, only
 # where the graphics clocks lie within 3 % and the memory clock is one step; otherwise the line is a
-# HOLD with an estimate from the converted times, which at 1280x720 fails the walk.
+# HOLD, with an estimate from the converted times where every clock is known. A HOLD at 1280x720
+# fails the walk.
 # Every run whose pictures are compared stores the Home light off (game.gfx_home_look), so a still is
 # taken by the walker's settle step, once two captures are alike. The timed runs store it on, as the
 # budget counts with the light; under its TAA no two captures are alike, so their stills follow fixed
@@ -326,7 +327,7 @@ MIN_FRAMES = 200
 CLOCKS_AGREE_S = 0.2
 
 
-# The card's clock beside a GPU time. Nothing from here to the end of clock_doubt knows the gardens,
+# The card's clock beside a GPU time. Nothing from here to the end of converted_ms knows the gardens,
 # so that it can move to tools/gpu_timing.py as it stands (todo-issues.md).
 
 # The card's nominal boost clock: a time is converted to it to estimate across clocks.
@@ -389,6 +390,13 @@ class ViewTime(NamedTuple):
     p90_ms: float
     frames: int
     clock: CardClock | None
+
+
+def converted_ms(timed):
+    """The medians at the one clock, to estimate with; None where a clock is unknown."""
+    if any(time.clock is None for time in timed):
+        return None
+    return [at_nominal_ms(time.median_ms, time.clock) for time in timed]
 
 
 class WalkFailure(Exception):
@@ -715,14 +723,14 @@ def view_times(run):
 
 def compared_ms(timed):
     """The times to compare and the mark their result carries: the measured ones where their clocks
-    allow it, else the ones converted to one clock, as an estimate; none where a clock is unknown."""
+    allow it, else the converted ones, as an estimate; none where a clock is unknown."""
     doubt = clock_doubt([time.clock for time in timed])
     if doubt is None:
         return [time.median_ms for time in timed], ""
-    if any(time.clock is None for time in timed):
+    estimate = converted_ms(timed)
+    if estimate is None:
         return None, f"HOLD: {doubt}"
-    return ([at_nominal_ms(time.median_ms, time.clock) for time in timed],
-            f" (HOLD: estimate at {NOMINAL_BOOST_MHZ} MHz)")
+    return estimate, f" (HOLD: estimate at {NOMINAL_BOOST_MHZ} MHz)"
 
 
 def difference_words(timed, difference):
@@ -770,11 +778,12 @@ def view_verdict(off, high, off_again):
     doubt = clock_doubt([time.clock for time in timed])
     if doubt is None:
         return budget_verdict(*(time.median_ms for time in timed))
-    times, _ = compared_ms(timed)
-    if times is None:
-        return f"HOLD: inconclusive, {doubt}"
-    return (f"HOLD: inconclusive, {doubt}; estimate at {NOMINAL_BOOST_MHZ} MHz: the gardens cost "
-            f"{cost_ms(*times):.2f} ms of the {BUDGET_MS} ms budget; fix the card's clock and repeat")
+    held = f"HOLD: inconclusive, {doubt}"
+    estimate = converted_ms(timed)
+    if estimate is None:
+        return held
+    return (f"{held}; estimate at {NOMINAL_BOOST_MHZ} MHz: the gardens cost "
+            f"{cost_ms(*estimate):.2f} ms of the {BUDGET_MS} ms budget; fix the card's clock and repeat")
 
 
 def light_in(run):

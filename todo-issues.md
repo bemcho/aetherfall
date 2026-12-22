@@ -1027,5 +1027,5 @@ meets none of these cases.
   counted span (at least one a second), medians, times judged only with graphics clocks within 3 %
   and one memory step, conversion to 2572 MHz for estimates, and the words PASS, FAIL and HOLD.
   Take it out of `tools/walk_home_gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to
-  `clock_doubt` knows nothing about the gardens, with `record_card` and `stop_card_log` in a sourced
+  `converted_ms` knows nothing about the gardens (only `ViewTime` goes with it), with `record_card` and `stop_card_log` in a sourced
   shell file (the entry "Two walks copy the card figures"; now three walks do).

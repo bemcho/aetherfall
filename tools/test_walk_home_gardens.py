@@ -174,7 +174,7 @@ if turned_on_in_game:
     log = [*others, shown, ready, *fits]
 else:
     log = [*others, *home_entry(fault == f"late-launch-{run}")]
-if light_in_build:
+if light_in_build and fault != f"lightless-{run}":
     others.append(f"Home golden light: {'On' if lit else 'Off'}")
     log.insert(1, others[-1])
 if lit:
@@ -834,6 +834,9 @@ class WalkHomeGardens(unittest.TestCase):
             with self.subTest(run=name):
                 self.assert_breaks_the_timing(name, f"dark-{name}",
                                               f"run {name} was not drawn under the Home light")
+
+    def test_timed_runs_that_disagree_about_the_home_light_being_in_the_build_fail(self):
+        self.assert_breaks_the_timing("gpu-high", "lightless-gpu-high", "log the Home light")
 
     def test_a_crawl_within_the_tolerance_is_the_same_view_and_beyond_it_is_not(self):
         run = self.walk(crawl={"gpu-off-again": 0.09})
