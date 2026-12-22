@@ -37,6 +37,7 @@ pub(super) fn spawn(
                 ..default()
             })),
             NotShadowCaster,
+            Visibility::Inherited,
             Pickable::IGNORE,
         ));
     }

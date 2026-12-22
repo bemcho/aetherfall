@@ -8,6 +8,11 @@
 //   turn_s     seconds for one whole turn
 //   way        Forward turns counter-clockwise seen from the axis' tip, Back the other way round
 //   start_deg  how far the part has turned when Home's air starts to move; the two halls differ
+//
+// The sphere on the Weigh House is a planetary system. Its planets' rings all go the same way
+// round, and the inner the faster by Kepler's third law: the time grows with the radius to the
+// power 1.5, and a node's number is its radius in metres. The cage is the sky of fixed stars, the
+// slowest of all. The planets start spread round the sun: in the model all three stand on one side.
 (
     modules: [
         (name: "north-works", parts: [
@@ -41,10 +46,10 @@
             (node: "south-belt-8", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 0.0),
         ]),
         (name: "armillary", parts: [
-            (node: "orbit-21", axis: (0.0, 1.0, 0.0), turn_s: 173.0, way: Forward, start_deg: 0.0),
-            (node: "orbit-16", axis: (0.0, 1.0, 0.0), turn_s: 121.0, way: Back, start_deg: 0.0),
-            (node: "orbit-11", axis: (0.0, 1.0, 0.0), turn_s: 77.0, way: Forward, start_deg: 0.0),
-            (node: "solar-cage", axis: (0.0, 1.0, 0.0), turn_s: 60.0, way: Forward, start_deg: 0.0),
+            (node: "orbit-21", axis: (0.0, 1.0, 0.0), turn_s: 105.0, way: Forward, start_deg: 173.0),
+            (node: "orbit-16", axis: (0.0, 1.0, 0.0), turn_s: 70.0, way: Forward, start_deg: 97.0),
+            (node: "orbit-11", axis: (0.0, 1.0, 0.0), turn_s: 40.0, way: Forward, start_deg: 20.0),
+            (node: "solar-cage", axis: (0.0, 1.0, 0.0), turn_s: 360.0, way: Forward, start_deg: 0.0),
         ]),
     ],
 )
