@@ -7,10 +7,10 @@
 //! not drawn faces. So the triangles are read, on a task, from the very files the standing parts
 //! were loaded from.
 //!
-//! Every part is taken to stand still: the map must leave out parts that turn once a release has
-//! them.
+//! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
+//! round space it sweeps over a whole turn, so the map stands for every angle of it.
 
-use std::{fmt, time::Instant};
+use std::{f32::consts::TAU, fmt, time::Instant};
 
 use bevy::{
     asset::AssetPath,
@@ -21,7 +21,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
-use super::city_ready;
+use super::{art::turning::TurningParts, city_ready};
 use crate::{AppState, convert::mix};
 
 const CELL_M: f32 = 0.5;
@@ -31,6 +31,11 @@ const ROOM_M: f32 = 1.0;
 const SLOPE: f32 = 2.0;
 /// Triangles are sampled at points no further apart than this, so that nothing thin is missed.
 const SAMPLE_M: f32 = 0.35;
+/// How thick a slice of a swept space is at most along its axis: each is as wide as the farthest
+/// point in it.
+const SLICE_M: f32 = CELL_M;
+/// The flat sides standing for the round of a swept space, outside it so that it is never too small.
+const SIDES: u16 = 32;
 /// The map goes this far past the outermost face, further than the slope of any wall reaches.
 const BEYOND_M: f32 = 50.0;
 /// More cells than this would mean a broken file, not a city.
@@ -268,20 +273,194 @@ fn crown_top(bounds: &Aabb, placed: Affine3A) -> [Triangle; 2] {
     ]
 }
 
-/// Adds the faces of a part's GLB that hold the eye, standing as `placed`; none where it cannot be
-/// read.
-fn add_faces(bytes: &[u8], placed: Affine3A, triangles: &mut Vec<Triangle>) -> Option<()> {
-    let glb = gltf::Gltf::from_slice(bytes).ok()?;
-    let binary = glb.blob.as_deref()?;
-    let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
-    let mut waiting: Vec<_> = scene.nodes().map(|node| (node, placed)).collect();
-    while let Some((node, parent)) = waiting.pop() {
-        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
-        let standing = parent * Affine3A::from_mat4(local);
-        waiting.extend(node.children().map(|child| (child, standing)));
-        for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
-            add_primitive(&primitive, binary, standing, triangles)?;
+/// A space round an axis cut into slices of one thickness from `low` up, each as wide as the
+/// farthest of the faces in it.
+struct Slices {
+    low: f32,
+    thickness: f32,
+    radii: Vec<f32>,
+}
+
+impl Slices {
+    fn of(triangles: &[Triangle], axis: Dir3) -> Option<Self> {
+        let (low, high) = triangles
+            .iter()
+            .flatten()
+            .map(|corner| corner.dot(*axis))
+            .fold((f32::MAX, f32::MIN), |(low, high), along| {
+                (low.min(along), high.max(along))
+            });
+        if low > high {
+            return None;
         }
+        let count = ((high - low) / SLICE_M).ceil().max(1.0);
+        let mut slices = Self {
+            low,
+            thickness: (high - low) / count,
+            radii: vec![0.0; count as usize],
+        };
+        for &[a, b, c] in triangles {
+            for edge in [[a, b], [b, c], [c, a]] {
+                slices.widen(edge, axis);
+            }
+        }
+        Some(slices)
+    }
+
+    fn slice_of(&self, along: f32) -> usize {
+        let from_low = ((along - self.low) / self.thickness).max(0.0);
+        (from_low as usize).min(self.radii.len() - 1)
+    }
+
+    fn floor_of(&self, slice: usize) -> f32 {
+        self.low + slice as f32 * self.thickness
+    }
+
+    /// Widens every slice the edge runs through to the farthest point of the edge inside it. The
+    /// distance from the axis is convex, so no point of a face lies farther than its edges do.
+    fn widen(&mut self, [from, to]: [Vec3; 2], axis: Dir3) {
+        let (start, end) = (from.dot(*axis), to.dot(*axis));
+        let (first, last) = (self.slice_of(start.min(end)), self.slice_of(start.max(end)));
+        for slice in first..=last {
+            let shares = if first == last {
+                [0.0, 1.0]
+            } else {
+                [slice, slice + 1]
+                    .map(|floor| ((self.floor_of(floor) - start) / (end - start)).clamp(0.0, 1.0))
+            };
+            for share in shares {
+                let away = from.lerp(to, share).reject_from_normalized(*axis).length();
+                self.radii[slice] = self.radii[slice].max(away);
+            }
+        }
+    }
+
+    /// The outline of the slices stacked on each other, as (distance from the axis, along it), from
+    /// the axis round to the axis.
+    fn outline(&self) -> Vec<Vec2> {
+        let steps = self.radii.iter().enumerate().flat_map(|(slice, &radius)| {
+            [slice, slice + 1].map(|floor| Vec2::new(radius, self.floor_of(floor)))
+        });
+        let top = self.floor_of(self.radii.len());
+        std::iter::once(Vec2::new(0.0, self.low))
+            .chain(steps)
+            .chain(std::iter::once(Vec2::new(0.0, top)))
+            .collect()
+    }
+}
+
+/// The faces round the space the triangles sweep over a whole turn about `axis` through the origin:
+/// never inside it, and no longer along the axis than they are.
+fn swept_by_a_turn(triangles: &[Triangle], axis: Dir3) -> Vec<Triangle> {
+    let Some(slices) = Slices::of(triangles, axis) else {
+        return Vec::new();
+    };
+    let (right, up) = axis.any_orthonormal_pair();
+    let step = TAU / f32::from(SIDES);
+    let outward = (step / 2.0).cos().recip();
+    let corner = |point: Vec2, side: u16| {
+        let (sin, cos) = (f32::from(side % SIDES) * step).sin_cos();
+        *axis * point.y + (right * cos + up * sin) * point.x * outward
+    };
+    slices
+        .outline()
+        .windows(2)
+        .flat_map(|ends| {
+            let (from, to) = (ends[0], ends[1]);
+            (0..SIDES).flat_map(move |side| {
+                let [a, b] = [corner(from, side), corner(from, side + 1)];
+                let [c, d] = [corner(to, side + 1), corner(to, side)];
+                [[a, b, c], [c, d, a]]
+            })
+        })
+        .collect()
+}
+
+/// What a part's faces are read from.
+struct Model<'a> {
+    binary: &'a [u8],
+    turning: &'a TurningParts,
+}
+
+impl Model<'_> {
+    fn add_node(
+        &self,
+        node: &gltf::Node,
+        parent: Affine3A,
+        triangles: &mut Vec<Triangle>,
+    ) -> Option<()> {
+        match node.name().and_then(|name| self.turning.axis_of(name)) {
+            Some(axis) => self.add_turning_node(node, axis, parent, triangles),
+            None => {
+                let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+                let standing = parent * Affine3A::from_mat4(local);
+                self.add_faces_under(node, standing, triangles)
+            }
+        }
+    }
+
+    /// Adds what the node and its children draw, the node's own frame standing as `standing`.
+    fn add_faces_under(
+        &self,
+        node: &gltf::Node,
+        standing: Affine3A,
+        triangles: &mut Vec<Triangle>,
+    ) -> Option<()> {
+        for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
+            add_primitive(&primitive, self.binary, standing, triangles)?;
+        }
+        for child in node.children() {
+            self.add_node(&child, standing, triangles)?;
+        }
+        Some(())
+    }
+
+    /// Adds the space the node sweeps about its origin. A turning node below it has swept its own
+    /// by the time this one turns it. The game writes its turn over the node's own rotation, so the
+    /// space takes the node in both ways: with that rotation and without.
+    fn add_turning_node(
+        &self,
+        node: &gltf::Node,
+        axis: Dir3,
+        parent: Affine3A,
+        triangles: &mut Vec<Triangle>,
+    ) -> Option<()> {
+        let mut drawn = Vec::new();
+        self.add_faces_under(node, Affine3A::IDENTITY, &mut drawn)?;
+        let (translation, rotation, scale) = node.transform().decomposed();
+        let [translation, scale] = [translation, scale].map(Vec3::from);
+        let own = Quat::from_array(rotation);
+        let scaled = drawn.iter().map(|face| face.map(|corner| corner * scale));
+        let mut posed: Vec<Triangle> = scaled.clone().collect();
+        if own != Quat::IDENTITY {
+            posed.extend(scaled.map(|face| face.map(|corner| own * corner)));
+        }
+        let origin = parent * Affine3A::from_translation(translation);
+        triangles.extend(
+            swept_by_a_turn(&posed, axis)
+                .into_iter()
+                .map(|face| face.map(|corner| origin.transform_point3(corner))),
+        );
+        Some(())
+    }
+}
+
+/// Adds the faces of a part's GLB that hold the eye, standing as `placed`, a turning node as all it
+/// sweeps; none where it cannot be read.
+fn add_faces(
+    bytes: &[u8],
+    placed: Affine3A,
+    turning: &TurningParts,
+    triangles: &mut Vec<Triangle>,
+) -> Option<()> {
+    let glb = gltf::Gltf::from_slice(bytes).ok()?;
+    let model = Model {
+        binary: glb.blob.as_deref()?,
+        turning,
+    };
+    let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
+    for node in scene.nodes() {
+        model.add_node(&node, placed, triangles)?;
     }
     Some(())
 }
@@ -347,12 +526,15 @@ async fn read_file(server: &AssetServer, path: &AssetPath<'static>) -> Result<Ve
 async fn read_map(
     server: AssetServer,
     parts: Vec<PartFile>,
+    turning: TurningParts,
     mut triangles: Vec<Triangle>,
 ) -> Result<Read, CoverError> {
     for part in parts {
         let bytes = read_file(&server, &part.path).await?;
-        add_faces(&bytes, part.placed, &mut triangles).ok_or_else(|| CoverError::Malformed {
-            file: part.path.to_string(),
+        add_faces(&bytes, part.placed, &turning, &mut triangles).ok_or_else(|| {
+            CoverError::Malformed {
+                file: part.path.to_string(),
+            }
         })?;
     }
     Ok(Read {
@@ -385,6 +567,7 @@ fn note_the_trees(
 fn start_reading(
     mut cover: ResMut<CoverMap>,
     server: Option<Res<AssetServer>>,
+    turning: Res<TurningParts>,
     standing: Query<(&WorldAssetRoot, &GlobalTransform)>,
 ) {
     if cover.reading.is_some() || cover.read_trees.as_ref() == Some(&cover.trees) {
@@ -404,8 +587,12 @@ fn start_reading(
          the eye",
         parts.len()
     );
-    let task =
-        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), parts, cover.trees.clone()));
+    let task = AsyncComputeTaskPool::get().spawn(read_map(
+        server.clone(),
+        parts,
+        turning.clone(),
+        cover.trees.clone(),
+    ));
     cover.reading = Some(Reading {
         task,
         started: Instant::now(),
@@ -450,7 +637,7 @@ pub(super) fn add(app: &mut App) {
 /// Maps for the camera's tests.
 #[cfg(test)]
 mod made {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use serde::Deserialize;
 
@@ -502,21 +689,32 @@ mod made {
         /// The map of the release installed at `city`, read as the game reads it, its parts
         /// standing `root_m` up as `home/art/city.rs` places them. The gardens are left out.
         pub(crate) fn of_installed_city(city: &Path, root_m: f32) -> Self {
-            let placement = city.join("threshold");
-            let listed = std::fs::read(placement.join("placement.json")).unwrap();
-            let listed: Placement = serde_json::from_slice(&listed).unwrap();
+            let turning = TurningParts::shipped();
             let mut faces = Vec::new();
-            for part in listed.parts {
-                let path = format!("city://{}", part.detail.file.trim_start_matches("../"));
-                if !is_mapped_module(&AssetPath::parse(&path)) {
-                    continue;
-                }
-                let bytes = std::fs::read(placement.join(&part.detail.file)).unwrap();
-                let at = Vec3::Y * root_m + Vec3::from(part.translation);
-                add_faces(&bytes, Affine3A::from_translation(at), &mut faces).unwrap();
+            for (file, placed) in installed_modules(city, root_m) {
+                let bytes = std::fs::read(file).unwrap();
+                add_faces(&bytes, placed, &turning, &mut faces).unwrap();
             }
             Self::made_of(&faces)
         }
+    }
+
+    /// The file of each part of the release at `city` that the map reads, and where it stands.
+    pub(super) fn installed_modules(city: &Path, root_m: f32) -> Vec<(PathBuf, Affine3A)> {
+        let placement = city.join("threshold");
+        let listed = std::fs::read(placement.join("placement.json")).unwrap();
+        let listed: Placement = serde_json::from_slice(&listed).unwrap();
+        let mapped = listed.parts.into_iter().filter(|part| {
+            let path = format!("city://{}", part.detail.file.trim_start_matches("../"));
+            is_mapped_module(&AssetPath::parse(&path))
+        });
+        mapped
+            .map(|part| {
+                let at = Vec3::Y * root_m + Vec3::from(part.translation);
+                let file = placement.join(part.detail.file);
+                (file, Affine3A::from_translation(at))
+            })
+            .collect()
     }
 }
 
@@ -654,10 +852,16 @@ mod tests {
 
     /// One triangle drawn twice, as masonry and as a shrub, 10 m east of its root node.
     fn small_glb() -> Vec<u8> {
+        glb_of(r#"[{"translation": [10, 0, 0], "children": [1]}, {"mesh": 0}]"#)
+    }
+
+    /// A GLB of these `nodes`, the first its root. Mesh 0 is one triangle with its corners at the
+    /// origin, 1 m east and 1 m up, drawn twice: as masonry and as a shrub.
+    fn glb_of(nodes: &str) -> Vec<u8> {
         let mut json = r#"{
             "asset": {"version": "2.0"},
             "scene": 0, "scenes": [{"nodes": [0]}],
-            "nodes": [{"translation": [10, 0, 0], "children": [1]}, {"mesh": 0}],
+            "nodes": NODES,
             "meshes": [{"primitives": [
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 1}
@@ -674,8 +878,8 @@ mod tests {
             ],
             "buffers": [{"byteLength": 44}]
         }"#
-        .as_bytes()
-        .to_vec();
+        .replace("NODES", nodes)
+        .into_bytes();
         json.resize(json.len().next_multiple_of(4), b' ');
         let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let mut binary: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
@@ -693,11 +897,15 @@ mod tests {
         glb
     }
 
+    fn nothing_turns() -> TurningParts {
+        TurningParts::about(&[])
+    }
+
     #[test]
     fn a_parts_file_gives_its_masonry_where_the_part_stands() {
         let mut triangles = Vec::new();
         let placed = Affine3A::from_translation(Vec3::new(0.0, 1_600.0, 0.0));
-        add_faces(&small_glb(), placed, &mut triangles).unwrap();
+        add_faces(&small_glb(), placed, &nothing_turns(), &mut triangles).unwrap();
         let expected = [
             [10.0, 1_600.0, 0.0],
             [11.0, 1_600.0, 0.0],
@@ -711,14 +919,250 @@ mod tests {
         let bytes = small_glb();
         for cut in [&bytes[..bytes.len() - 8], b"glTF".as_slice()] {
             let mut triangles = Vec::new();
-            assert!(add_faces(cut, Affine3A::IDENTITY, &mut triangles).is_none());
+            let read = add_faces(cut, Affine3A::IDENTITY, &nothing_turns(), &mut triangles);
+            assert!(read.is_none());
         }
+    }
+
+    /// The degrees of a whole turn, `step_deg` apart.
+    fn a_whole_turn(axis: Vec3, step_deg: u16) -> impl Iterator<Item = Quat> {
+        (0..360)
+            .step_by(usize::from(step_deg))
+            .map(move |degrees: u16| {
+                Quat::from_axis_angle(axis.normalize(), f32::from(degrees).to_radians())
+            })
+    }
+
+    /// Points spread over a triangle, its corners among them.
+    fn points_of([a, b, c]: Triangle) -> impl Iterator<Item = Vec3> {
+        const STEPS: u8 = 2;
+        (0..=STEPS).flat_map(move |i| {
+            (0..=STEPS - i).map(move |j| {
+                let share = |part: u8| f32::from(part) / f32::from(STEPS);
+                a + (b - a) * share(i) + (c - a) * share(j)
+            })
+        })
+    }
+
+    /// A band 0.3 m wide inside the circle of `radius_m` in the plane of `right` and `up`.
+    fn ring(radius_m: f32, right: Vec3, up: Vec3) -> Vec<Triangle> {
+        const PIECES: u8 = 24;
+        let at = |piece: u8, radius_m: f32| {
+            let (sin, cos) = (f32::from(piece) / f32::from(PIECES) * TAU).sin_cos();
+            (right * cos + up * sin) * radius_m
+        };
+        let inner_m = radius_m - 0.3;
+        (0..PIECES)
+            .flat_map(|piece| {
+                let [a, b] = [at(piece, radius_m), at(piece + 1, radius_m)];
+                let [c, d] = [at(piece + 1, inner_m), at(piece, inner_m)];
+                [[a, b, c], [c, d, a]]
+            })
+            .collect()
+    }
+
+    fn upright_ring() -> Vec<Triangle> {
+        ring(8.0, Vec3::X, Vec3::Y)
+    }
+
+    /// Lying, its far side 30 degrees up.
+    fn tilted_ring() -> Vec<Triangle> {
+        let tilt = Quat::from_rotation_x(30_f32.to_radians());
+        ring(8.0, Vec3::X, tilt * Vec3::NEG_Z)
+    }
+
+    fn moved(triangles: &[Triangle], to: Vec3) -> Vec<Triangle> {
+        triangles
+            .iter()
+            .map(|face| face.map(|corner| corner + to))
+            .collect()
+    }
+
+    /// The highest of the faces straight over or under `at`.
+    fn top_over(faces: &[Triangle], at: Vec3) -> Option<f32> {
+        faces
+            .iter()
+            .filter_map(|&[a, b, c]| {
+                let (ab, ac, ap) = (b.xz() - a.xz(), c.xz() - a.xz(), at.xz() - a.xz());
+                let area = ab.perp_dot(ac);
+                if area.abs() < 1e-6 {
+                    return None;
+                }
+                let (u, v) = (ap.perp_dot(ac) / area, ab.perp_dot(ap) / area);
+                let inside = u >= -1e-3 && v >= -1e-3 && u + v <= 1.0 + 1e-3;
+                inside.then(|| a.y + (b.y - a.y) * u + (c.y - a.y) * v)
+            })
+            .reduce(f32::max)
+    }
+
+    /// No point of the faces, turned by any of `turns`, stands over the top of `swept`.
+    fn assert_covers(swept: &[Triangle], faces: &[Triangle], turns: impl Iterator<Item = Quat>) {
+        for turn in turns {
+            for point in faces.iter().flat_map(|&face| points_of(face)) {
+                let turned = turn * point;
+                let top = top_over(swept, turned);
+                assert!(
+                    top.is_some_and(|top| top >= turned.y - 0.02),
+                    "{turned} over {top:?}"
+                );
+            }
+        }
+    }
+
+    fn highest(faces: &[Triangle]) -> f32 {
+        faces
+            .iter()
+            .flatten()
+            .fold(f32::MIN, |top, corner| top.max(corner.y))
+    }
+
+    #[test]
+    fn an_upright_ring_sweeps_a_ball_that_covers_every_turn_of_it() {
+        let ring = upright_ring();
+        let swept = swept_by_a_turn(&ring, Dir3::Y);
+        assert_covers(&swept, &ring, a_whole_turn(Vec3::Y, 9));
+        assert!(highest(&swept) <= 8.0 + 1e-3, "{}", highest(&swept));
+        let near_the_equator = top_over(&swept, Vec3::new(0.0, 0.0, 7.9)).unwrap();
+        assert!(near_the_equator < 2.0, "{near_the_equator}");
+    }
+
+    #[test]
+    fn a_tilted_ring_sweeps_a_slice_of_a_ball_and_not_the_flat_disc_of_one_pose() {
+        let ring = tilted_ring();
+        let swept = swept_by_a_turn(&ring, Dir3::Y);
+        assert_covers(&swept, &ring, a_whole_turn(Vec3::Y, 9));
+        let its_height_m = 8.0 * 30_f32.to_radians().sin();
+        assert!((highest(&swept) - its_height_m).abs() < 1e-3);
+        let low_side = top_over(&swept, Vec3::new(0.0, 0.0, 7.9)).unwrap();
+        assert!(low_side > highest(&ring) * 0.2, "{low_side}");
+    }
+
+    #[test]
+    fn a_wheel_in_a_wall_sweeps_no_further_out_of_the_wall_than_it_stands() {
+        let wheel: Vec<Triangle> = [-0.2, 0.2]
+            .into_iter()
+            .flat_map(|south| moved(&ring(3.0, Vec3::X, Vec3::Y), Vec3::Z * south))
+            .collect();
+        let swept = swept_by_a_turn(&wheel, Dir3::Z);
+        assert_covers(&swept, &wheel, a_whole_turn(Vec3::Z, 9));
+        for corner in swept.iter().flatten() {
+            assert!(corner.z.abs() <= 0.2 + 1e-4, "{corner}");
+            assert!(corner.truncate().length() <= 3.0 * 1.01, "{corner}");
+        }
+    }
+
+    /// The eyes of views 5 m from focuses on the ground round a ring 10 m up, each lifted over the
+    /// map as the camera lifts an eye at rest.
+    fn eyes_five_metres_from_their_focus(map: &HeightMap) -> Vec<Vec3> {
+        let focuses = [
+            Vec3::ZERO,
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, -7.0),
+            Vec3::new(9.0, 0.0, 9.0),
+            Vec3::new(-12.0, 0.0, 0.0),
+        ];
+        let views = focuses.into_iter().flat_map(|focus| {
+            (0..360).step_by(30).flat_map(move |yaw_deg: u16| {
+                [12.0_f32, 45.0, 86.0].map(|pitch_deg| {
+                    let yaw = f32::from(yaw_deg).to_radians();
+                    let pitch = pitch_deg.to_radians();
+                    let back = Vec3::new(
+                        pitch.cos() * yaw.sin(),
+                        pitch.sin(),
+                        pitch.cos() * yaw.cos(),
+                    );
+                    focus + back * 5.0
+                })
+            })
+        });
+        views
+            .map(|eye| {
+                let floor_m = map.height_m(eye).expect("within the map");
+                eye.with_y(eye.y.max(floor_m))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_eye_5_m_from_its_focus_stays_outside_a_ring_at_every_angle_of_its_turn() {
+        let centre = Vec3::Y * 10.0;
+        for ring in [upright_ring(), tilted_ring()] {
+            let swept = moved(&swept_by_a_turn(&ring, Dir3::Y), centre);
+            let map = HeightMap::of(&swept).unwrap();
+            let eyes = eyes_five_metres_from_their_focus(&map);
+            for turn in a_whole_turn(Vec3::Y, 5) {
+                for point in ring.iter().flat_map(|&face| points_of(face)) {
+                    let turned = turn * point + centre;
+                    for &eye in &eyes {
+                        let beside = eye.xz().distance(turned.xz()) >= CELL_M;
+                        assert!(beside || eye.y > turned.y, "eye {eye}, ring at {turned}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The faces a GLB of these `nodes` gives the map when the nodes `arm` and `wheel` turn.
+    fn faces_with_arm_and_wheel(nodes: &str) -> Vec<Triangle> {
+        let turning = TurningParts::about(&[("arm", Vec3::Y), ("wheel", Vec3::Z)]);
+        let mut faces = Vec::new();
+        add_faces(&glb_of(nodes), Affine3A::IDENTITY, &turning, &mut faces).unwrap();
+        faces
+    }
+
+    /// The corners of mesh 0.
+    const MESH: Triangle = [Vec3::ZERO, Vec3::X, Vec3::Y];
+
+    #[test]
+    fn a_node_inside_a_turning_node_is_swept_by_its_own_turn_and_then_by_its_parents() {
+        let swept = faces_with_arm_and_wheel(
+            r#"[{"name": "arm", "translation": [0, 5, 0], "children": [1]},
+                {"name": "wheel", "translation": [4, 0, 0], "scale": [2, 2, 2], "mesh": 0}]"#,
+        );
+        for arm in a_whole_turn(Vec3::Y, 15) {
+            let turned: Vec<Triangle> = a_whole_turn(Vec3::Z, 15)
+                .map(|wheel| {
+                    MESH.map(|corner| {
+                        Vec3::Y * 5.0 + arm * (Vec3::X * 4.0 + wheel * (corner * 2.0))
+                    })
+                })
+                .collect();
+            assert_covers(&swept, &turned, std::iter::once(Quat::IDENTITY));
+        }
+        let top = highest(&swept);
+        assert!((6.999..7.02).contains(&top), "{top}");
+    }
+
+    #[test]
+    fn a_turning_nodes_own_rotation_and_the_game_writing_over_it_are_both_covered() {
+        // Three times as tall, then a quarter turn about east that lays it flat towards the south.
+        let swept = faces_with_arm_and_wheel(
+            r#"[{"name": "arm", "scale": [1, 3, 1], "rotation": [0.70710677, 0, 0, 0.70710677],
+                 "mesh": 0}]"#,
+        );
+        for own in [Quat::IDENTITY, Quat::from_rotation_x(TAU / 4.0)] {
+            let posed = [MESH.map(|corner| own * (corner * Vec3::new(1.0, 3.0, 1.0)))];
+            assert_covers(&swept, &posed, a_whole_turn(Vec3::Y, 15));
+        }
+    }
+
+    #[test]
+    fn a_model_without_a_listed_node_gives_the_faces_it_gives_when_nothing_turns() {
+        let [mut listed, mut unlisted] = [Vec::new(), Vec::new()];
+        for (turning, faces) in [
+            (TurningParts::shipped(), &mut listed),
+            (nothing_turns(), &mut unlisted),
+        ] {
+            add_faces(&small_glb(), Affine3A::IDENTITY, &turning, faces).unwrap();
+        }
+        assert_eq!(listed, unlisted);
     }
 
     fn reading_app() -> App {
         let mut app = App::new();
         app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
-            .init_resource::<CoverMap>();
+            .init_resource::<CoverMap>()
+            .insert_resource(nothing_turns());
         app
     }
 
@@ -744,5 +1188,73 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(app.world().resource::<CoverMap>().standing().is_none());
+    }
+
+    /// The turning nodes of a part's file, each as its axis, where its origin is and its faces
+    /// round that origin.
+    fn turning_nodes(
+        bytes: &[u8],
+        placed: Affine3A,
+        turning: &TurningParts,
+    ) -> Vec<(Dir3, Affine3A, Vec<Triangle>)> {
+        let glb = gltf::Gltf::from_slice(bytes).unwrap();
+        let binary = glb.blob.as_deref().unwrap();
+        let scene = glb.default_scene().unwrap();
+        scene
+            .nodes()
+            .filter_map(|node| {
+                let axis = turning.axis_of(node.name()?)?;
+                let (translation, _, scale) = node.transform().decomposed();
+                let mut faces = Vec::new();
+                let scaled = Affine3A::from_scale(Vec3::from(scale));
+                for primitive in node.mesh()?.primitives() {
+                    add_primitive(&primitive, binary, scaled, &mut faces).unwrap();
+                }
+                let origin = placed * Affine3A::from_translation(Vec3::from(translation));
+                Some((axis, origin, faces))
+            })
+            .collect()
+    }
+
+    /// The sealed release the halls and the sphere turn in.
+    const TURNING_RELEASE: &str = ".local/share/aetherfall/release-2c4e6706-r8/city";
+
+    #[test]
+    fn the_installed_halls_and_sphere_stay_under_the_map_as_they_turn() {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        let city = std::path::Path::new(&home).join(TURNING_RELEASE);
+        if !city.is_dir() {
+            eprintln!("skipped: no sealed release at {}", city.display());
+            return;
+        }
+        let turning = TurningParts::shipped();
+        let mut faces = Vec::new();
+        let mut nodes = Vec::new();
+        let turning_modules =
+            made::installed_modules(&city, 0.0)
+                .into_iter()
+                .filter(|(file, _)| {
+                    let module = file.file_stem().and_then(|stem| stem.to_str());
+                    module.is_some_and(|name| {
+                        ["north-works", "south-works", "armillary"].contains(&name)
+                    })
+                });
+        for (file, placed) in turning_modules {
+            let bytes = std::fs::read(file).unwrap();
+            add_faces(&bytes, placed, &turning, &mut faces).unwrap();
+            nodes.extend(turning_nodes(&bytes, placed, &turning));
+        }
+        // Both halls' 13 parts and the three rings; R8's cage is turned once the table lists it.
+        assert!(nodes.len() >= 29, "{} turning nodes", nodes.len());
+        let map = HeightMap::of(&faces).unwrap();
+        for (axis, origin, faces) in nodes {
+            for turn in a_whole_turn(*axis, 15) {
+                for &corner in faces.iter().flatten() {
+                    let turned = origin.transform_point3(turn * corner);
+                    let top_m = map.height_m(turned).unwrap();
+                    assert!(top_m >= turned.y, "{turned} over {top_m}");
+                }
+            }
+        }
     }
 }

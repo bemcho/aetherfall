@@ -633,7 +633,7 @@ SWITCH_MARGIN = 0.03
 # Unproven: the first real run must set it, from the shares that the walk prints.
 CLOSE_MESH_SHARE_MIN = 0.05
 # camera.rs: the eye stands over the height map of the city (home/cover_map.rs). Where that lifts
-# the eye of a view off its orbit: the height, in metres over the city root, on release 2c4e6706-r7.
+# the eye of a view off its orbit: the height, in metres over the city root, on release 2c4e6706-r8.
 MAP_UNDER_EYE_M = {"orchard": 96.8}
 # The plants looked at in a view, the half side in pixels of the square around each (half the
 # plant's radius on screen, within these), and how far the square stays off the frame's edge.
