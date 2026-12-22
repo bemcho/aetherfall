@@ -291,7 +291,7 @@
     "city_stone.choice.off": (text: "Off", draft: true, source: "LOOK-02"),
     "city_stone.choice.medium": (text: "Medium", draft: true, source: "LOOK-02"),
     "city_stone.choice.strong": (text: "Strong", draft: true, source: "LOOK-02"),
-    // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off until measured.
+    // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off for new players.
     "weather.clouds_label": (text: "Clouds", draft: true, source: "FX-06"),
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
     "weather.clouds.low": (text: "Low", draft: true, source: "FX-06"),

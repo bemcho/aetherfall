@@ -8,16 +8,17 @@
 // tonemaps its own colour here.
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
 //
-// Distances. The study measured its fades and march caps from a camera at walkway height.
-// Here each layer measures them from where the ray comes down to the layer's ceiling
-// (`scene_entry`): the highest point the layer reaches, and never lower than the study's
+// Distances. The study measured its fades, march caps and colour ramps from a camera at walkway
+// height. Here each layer measures all of them from where the ray comes down to the layer's
+// ceiling (`scene_entry`): the highest point the layer reaches, and never lower than the study's
 // highest camera (WALKWAY_TOP_M). A study camera stands under every ceiling and sees the
-// study's own distances; Home's orbit camera, a kilometre up, sees each layer as a camera at
-// walkway height on its own ray would. Aerial colour still grows with the distance from the eye.
+// study's own distances and colours; Home's orbit camera, a kilometre up, sees each layer as a
+// camera at walkway height on its own ray would.
 //
 // This module also holds what the upsample imports: the uniform, the depth prepass,
-// `pixel_ndc`, `view_depth` and `NO_SURFACE`. weather.rs mirrors the reach functions and keeps
-// every `const NAME: f32` here equal to its own (`the_shaders_keep_the_rust_constants`).
+// `pixel_ndc`, `view_depth`, `steam_share`, `weighed`, `over` and `NO_SURFACE`. weather.rs
+// mirrors the reach and distance colour functions and keeps every `const NAME: f32` here equal to its own
+// (`the_shaders_keep_the_rust_constants`).
 
 // Keep in step with `VentUniform` and `SteamUniform` in steam.rs.
 struct Vent {
@@ -44,6 +45,8 @@ struct Weather {
     world_from_view: mat4x4<f32>,
     origin_time: vec4<f32>,
     light: vec4<f32>,
+    // `light` without the clouds' brighter days: the workshop steam keeps the look it has.
+    steam_light: vec4<f32>,
     low_res: vec4<f32>,
     steps: vec4<u32>,
     sun_steps: vec4<u32>,
@@ -77,6 +80,14 @@ const BANK_TOP_M: f32 = -78.0;
 const BANK_FLOOR_M: f32 = -198.0;
 const BANK_FADE_START_M: f32 = 800.0;
 const BANK_REACH_M: f32 = 1500.0;
+// The study's colour ramps of the bank. Its warm light rises from the least share by the span
+// between the warm distances; the flat aerial colour takes over between the aerial ones.
+const BANK_WARM_LEAST: f32 = 0.055;
+const BANK_WARM_SPAN: f32 = 0.84;
+const BANK_WARM_START_M: f32 = 205.0;
+const BANK_WARM_END_M: f32 = 790.0;
+const BANK_AERIAL_START_M: f32 = 575.0;
+const BANK_AERIAL_END_M: f32 = 1750.0;
 // The mist cannot reach its density threshold above MIST_TOP_M (its body at most 1.09 less
 // 0.002 a metre above -20 m). It fades in between the first two distances and stops at the third.
 const MIST_TOP_M: f32 = 285.0;
@@ -89,6 +100,10 @@ const RING_FLOOR_M: f32 = -195.0;
 const RING_TOP_M: f32 = 395.0;
 const RING_FADE_START_M: f32 = 2130.0;
 const RING_REACH_M: f32 = 2600.0;
+// The ring takes on at most this share of its aerial colour, between the two distances.
+const RING_AERIAL_MOST: f32 = 0.38;
+const RING_AERIAL_START_M: f32 = 520.0;
+const RING_AERIAL_END_M: f32 = 2480.0;
 // The upper shell: a spherical layer about a centre under the city, seen above the horizon.
 const SHELL_CENTRE_Y_M: f32 = -1950.0;
 const SHELL_CENTRE: vec3<f32> = vec3<f32>(0.0, SHELL_CENTRE_Y_M, 0.0);
@@ -116,9 +131,14 @@ struct Ray {
     direction: vec3<f32>,
 }
 
+// What a texel holds. `radiance` is the clouds or the steam, whichever is drawn alone. Beside the
+// clouds the steam has a target of its own (STEAM_APART), which the composite filters as it does
+// without them.
 struct Marched {
     @location(0) radiance: vec4<f32>,
     @location(1) depth: f32,
+    @if(STEAM_APART)
+    @location(2) steam: vec4<f32>,
 }
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -251,6 +271,14 @@ fn bank_reach(ray: Ray, end: f32) -> vec2<f32> {
     return vec2<f32>(first, last);
 }
 
+// The bank's warm factor (x) and aerial mix (y) at `t` on a ray with scene entry `entry`.
+fn bank_colour_by_distance(t: f32, entry: f32) -> vec2<f32> {
+    let past = t - entry;
+    return vec2<f32>(
+        BANK_WARM_LEAST + BANK_WARM_SPAN * smoothstep(BANK_WARM_START_M, BANK_WARM_END_M, past),
+        smoothstep(BANK_AERIAL_START_M, BANK_AERIAL_END_M, past));
+}
+
 fn cloud_bank(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
     let entry = scene_entry(ray, WALKWAY_TOP_M);
     let steps = weather.steps.x;
@@ -268,10 +296,11 @@ fn cloud_bank(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
             let sun = bank_sunlight(p) * weather.light.x;
             let ambient = (0.64 + 0.58 * sun) * weather.light.y
                 * mix(vec3<f32>(0.005, 0.010, 0.023), vec3<f32>(0.060, 0.085, 0.134), altitude);
+            let by_distance = bank_colour_by_distance(t, entry);
             let warm = vec3<f32>(0.68, 0.313, 0.126) * sun * (0.12 + 0.88 * altitude)
-                * (0.055 + 0.84 * smoothstep(205.0, 790.0, t));
+                * by_distance.x;
             let colour = mix(ambient + warm, vec3<f32>(0.40, 0.223, 0.159) * weather.light.y,
-                smoothstep(575.0, 1750.0, t));
+                by_distance.y);
             let fade = 1.0 - smoothstep(BANK_FADE_START_M, BANK_REACH_M, t - entry);
             let absorb = 1.0 - exp(-ds * rho * fade);
             light += trans * absorb * lit(colour);
@@ -359,6 +388,11 @@ fn ring_reach(ray: Ray, end: f32) -> vec2<f32> {
     return vec2<f32>(max(rim, entry), min(min(end, entry + RING_REACH_M), band_exit));
 }
 
+// The ring's aerial mix at `t` on a ray with scene entry `entry`.
+fn ring_aerial_mix(t: f32, entry: f32) -> f32 {
+    return RING_AERIAL_MOST * smoothstep(RING_AERIAL_START_M, RING_AERIAL_END_M, t - entry);
+}
+
 fn rim_ring(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
     let entry = scene_entry(ray, RING_TOP_M);
     let wind = vec3<f32>(1.05, 0.065, -0.39) * time;
@@ -396,7 +430,7 @@ fn rim_ring(ray: Ray, reach: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
         let sun = vec3<f32>(0.91, 0.42, 0.201) * weather.light.x * (0.15 + 1.1 * toward)
             * (edge + 0.24 * indirect * exp(-0.009 * shadow));
         let colour = mix(shade + sun, vec3<f32>(0.22, 0.156, 0.159) * weather.light.y,
-            0.38 * smoothstep(520.0, 2480.0, t));
+            ring_aerial_mix(t, entry));
         let absorb = 1.0 - exp(-ds * rho);
         light += trans * absorb * lit(colour);
         trans *= 1.0 - absorb;
@@ -556,7 +590,7 @@ const STEAM_WHITE: f32 = 1.2;
 const STEAM_WHITE_TO: f32 = 0.35;
 // Below this transmittance nothing behind shows: the march stops.
 const STEAM_OPAQUE: f32 = 0.02;
-// The bank's jitter: each step starts where its pixel's jitter says.
+// The steam takes its pixel's jitter whole: each step starts where `pixel_jitter` says.
 const STEAM_JITTER_WIDTH: f32 = 1.0;
 const STEAM_AMBIENT: vec3<f32> = vec3<f32>(0.24, 0.255, 0.29);
 const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
@@ -724,8 +758,8 @@ fn steam_point(vent: Vent, p: vec3<f32>, time: f32, footprint: f32) -> SteamPoin
 fn steam_colour(s: f32, crown: f32, sun_seen: f32) -> vec3<f32> {
     let white = mix(STEAM_WHITE, 1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
     let shade = mix(STEAM_CREVICE, STEAM_CROWN, crown);
-    let ambient = STEAM_AMBIENT * weather.light.y;
-    let sun = STEAM_SUNLIGHT * weather.light.x * sun_seen;
+    let ambient = STEAM_AMBIENT * weather.steam_light.y;
+    let sun = STEAM_SUNLIGHT * weather.steam_light.x * sun_seen;
     return lit((ambient + sun) * shade * white);
 }
 
@@ -825,13 +859,8 @@ fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
 
 // What a pixel nearer than every marched texel gets of their steam: the share of its ray's way
 // through the vents' bounds that lies before its own surface, so a rail in front of a plume stays
-// clear and one behind it is covered. None without steam, and none while a cloud layer is drawn:
-// the texels then hold clouds from behind the surface too, which no share takes out.
-// `shader_mirror::steam_share` mirrors the share.
+// clear and one behind it is covered. None without steam. `shader_mirror::steam_share` mirrors it.
 fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
-    if weather.steam.counts.x == 0u || any(weather.layer_weights > vec4<f32>(0.0)) {
-        return 0.0;
-    }
     let ray = camera_ray(ndc);
     let distance = surface_distance(ray, ndc, surface);
     var covered = 0.0;
@@ -851,18 +880,26 @@ fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
 
 // ---- The march ------------------------------------------------------------------------------
 
-// The study's fixed per-pixel jitter: no temporal noise, so Reduce Motion stills stay still.
+// Where each texel starts its steps, as a share of a step. Both patterns are fixed: no temporal
+// noise, so Reduce Motion stills stay still.
+//
+// The steam's: the study's per-pixel jitter, in a narrow band about the middle of a step.
 fn pixel_jitter(pixel: vec2<u32>) -> f32 {
     let wave = fract(52.982 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711056, 0.00583715))));
     return 0.5 + 0.32 * (wave - 0.5);
 }
 
-// The layers back to front. A layer the guard dropped (weight 0), or one the ray never enters,
-// is not marched at all, so a view where nothing can draw costs little more than the rays. The
-// workshop steam stands in the city, nearer than the layers beyond and below it, so it goes over
-// them all, and the guard, which is theirs, does not fade it. From far and low, mist that lies in
-// front of the vats composites behind the steam.
-fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
+// The clouds': the middle of each quarter of a step, one to each texel of a 2x2 tile, so a tile
+// covers the whole step and the composite's filter of exactly one tile averages the pattern out
+// (home_weather_upsample.wesl). `shader_mirror::tile_jitter` mirrors it.
+fn tile_jitter(pixel: vec2<u32>) -> f32 {
+    let cell = pixel % 2u;
+    return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
+}
+
+// The cloud layers back to front. A layer the guard dropped (weight 0), or one the ray never
+// enters, is not marched at all, so a view where nothing can draw costs little more than the rays.
+fn clouds_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
     let time = weather.origin_time.w;
     let weights = weather.layer_weights;
     var behind = CLEAR;
@@ -887,10 +924,19 @@ fn weather_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
             behind = over(weighed(cloud_bank(ray, reach, time, jitter), weights.x), behind);
         }
     }
-    if weather.steam.counts.x > 0u {
-        behind = over(steam_along(ray, end, time, jitter), behind);
-    }
     return behind;
+}
+
+// The workshop steam stands in the city, nearer than the layers beyond and below it, so it goes
+// over them all, and the guard, which is theirs, does not fade it. From far and low, mist that
+// lies in front of the vats composites behind the steam.
+@if(STEAM_APART)
+fn march_output(clouds: vec4<f32>, depth: f32, steam: vec4<f32>) -> Marched {
+    return Marched(clouds, depth, steam);
+}
+@else
+fn march_output(clouds: vec4<f32>, depth: f32, steam: vec4<f32>) -> Marched {
+    return Marched(over(steam, clouds), depth);
 }
 
 // One low-resolution texel: the pixel of the depth prepass at its centre, marched.
@@ -904,5 +950,7 @@ fn march(@builtin(position) position: vec4<f32>) -> Marched {
     let depth = textureLoad(depth_texture, vec2<i32>(full), 0);
     let ray = camera_ray(ndc);
     let end = surface_distance(ray, ndc, depth);
-    return Marched(weather_along(ray, end, pixel_jitter(low)), view_depth(ndc, depth));
+    let clouds = clouds_along(ray, end, tile_jitter(low));
+    let steam = steam_along(ray, end, weather.origin_time.w, pixel_jitter(low));
+    return march_output(clouds, view_depth(ndc, depth), steam);
 }

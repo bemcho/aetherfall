@@ -93,8 +93,8 @@ class FakeGame:
         self.arrive("KP_Divide", "street_ne x=120 y=-223")
         self.inputs("sleep:2")
         self.shot("paving")
-        self.inputs("at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1 at:1280:720 scroll:12 sleep:1")
-        self.inputs("drag:3:0:-153:0.5 sleep:2")
+        self.inputs("at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1:0.2 at:1280:720 scroll:12 sleep:1")
+        self.inputs("drag:3:0:-153:0.5:0.2 sleep:2")
         self.shot("weigh-house")
         for key, place, name in (
                 ("semicolon", "building id=site-18-east-exchange tier=detail yaw=0 pitch=50 x=368 y=31", "roof"),
@@ -172,33 +172,35 @@ class FakeGame:
 
 
 def fake_walk(args):
+    traced = "-f" in args
+    args = [argument for argument in args if argument != "-f"]
     tree = Path.cwd()
     tag = args[1]
     out = tree / "target/playtest" / f"walk-{tag}"
-    run = tag.removeprefix("home-look-")
+    run = tag.removeprefix("home-look-").removeprefix("speed-")
     target, _, case = os.environ["CASE"].partition(":")
     mode = case if target == run else "ok"
     with Path("calls").open("a") as calls:
-        print(run, file=calls)
+        print(run + " traced" * traced, file=calls)
 
-    assert args[:16] == [
+    assert args[:15] == [
         "-t", tag, "-c", str(tree), "-b", "target/playtest/aetherfall",
-        "-S", "2560x1440", "-T", "600", "-f", "-r", "Home shown after", "-i", args[14], "--",
+        "-S", "2560x1440", "-T", "600", "-r", "Home shown after", "-i", args[13], "--",
     ], args
     save = out / "scratch" / FIXTURE.name
     name, golden_light = run.rsplit("-", 1)
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
-    assert args[16:] == [
+    assert args[15:] == [
         "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
         "--no-sky-flashes", "--no-sound", "--home", "--continue", "--home-save", str(save),
-    ], args[16:]
+    ], args[15:]
     settings = SETTINGS + f"game.gfx_home_look = {golden_light}\n"
     assert (out / "data/aetherfall/settings.txt").read_text() == settings
     assert os.environ["ROADSIDE_WALK_OUT"] == ""
     if mode == "walker":
         sys.exit(7)
 
-    game = FakeGame(args[14], out, tag, mode, golden_light)
+    game = FakeGame(args[13], out, tag, mode, golden_light)
     getattr(game, name)()
     assert not list(game.steps)
 
@@ -209,24 +211,32 @@ def fake_walk(args):
     if mode == "panic":
         game.lines.append("thread main panicked at the look")
     (out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in game.lines))
+    if not traced:
+        return
     rows = 3 if mode == "short-trace" else 120
     (out / "frames.csv").write_text("tick,gpu_ms,elapsed_s\n" + "".join(
         f"{1800 + row},5.0,{row * 0.05}\n" for row in range(rows)))
+
+
+def make_checkout(tree, walker_script):
+    """A factory with `walker_script` as its walker and the saved Month under `tree`; returns the
+    environment a look launcher needs."""
+    walker = tree / "integrations/roadside/walk/walk.sh"
+    for path in (walker, tree / FIXTURE):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    walker.write_text(f"#!{sys.executable}\n" + walker_script)
+    walker.chmod(0o700)
+    (tree / FIXTURE).write_bytes((TOOLS.parent / FIXTURE).read_bytes())
+    return dict(os.environ, DF_FACTORY=str(tree), PWQ_TREE=str(tree), PWQ_OUT=str(tree),
+                PWQ_GPU_TARGET="90")
 
 
 class HomeLookWalk(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tree = tree = Path(tmp.name).resolve()
-        walker = tree / "integrations/roadside/walk/walk.sh"
-        for path in (walker, tree / FIXTURE):
-            path.parent.mkdir(parents=True, exist_ok=True)
-        walker.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
-        walker.chmod(0o700)
-        (tree / FIXTURE).write_bytes((TOOLS.parent / FIXTURE).read_bytes())
-        self.env = dict(os.environ, DF_FACTORY=str(tree), PWQ_TREE=str(tree), PWQ_OUT=str(tree),
-                        PWQ_GPU_TARGET="90")
+        self.tree = Path(tmp.name).resolve()
+        self.env = make_checkout(self.tree, Path(__file__).read_text())
 
     def walk(self, case="ok"):
         return subprocess.run(["bash", TOOLS / "walk_home_look.sh"], cwd=self.tree,
@@ -249,7 +259,6 @@ class HomeLookWalk(unittest.TestCase):
                     self.assertTrue(picture.is_file(), picture)
             self.assertIn(f"home-look {setting}: dusk at tick {DUSK_TICK}, night at tick "
                           f"{NIGHT_TICK}", result.stdout)
-        self.assertEqual(result.stdout.count("gpu ms median 5.00"), len(RUNS), result.stdout)
         self.assertEqual((self.tree / FIXTURE).read_bytes(), (TOOLS.parent / FIXTURE).read_bytes())
 
     def test_runs_only_grouped(self):
@@ -265,7 +274,6 @@ class HomeLookWalk(unittest.TestCase):
         for case, reason in (
                 ("views-on:walker", "Dark Factory walk failed"),
                 ("views-off:walker", "Dark Factory walk failed"),
-                ("views-on:short-trace", "no frame times"),
                 ("views-on:no-shortcut", "missing F12 quit contract"),
                 ("hours-off:error", "unexpected ERROR"),
                 ("views-off:panic", "unexpected panicked at"),
