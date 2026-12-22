@@ -438,10 +438,17 @@ mod tests {
 
     /// What the Settings screen's Apply sends for a row, and the frame that takes it.
     fn choose(app: &mut App, setting: &str, value: &str) {
-        app.world_mut().write_message(SetGameValue {
-            key: setting.to_owned(),
-            value: value.to_owned(),
-        });
+        choose_together(app, &[(setting, value)]);
+    }
+
+    /// One Apply of several rows: the screen sends them all before one frame.
+    fn choose_together(app: &mut App, rows: &[(&str, &str)]) {
+        for &(setting, value) in rows {
+            app.world_mut().write_message(SetGameValue {
+                key: setting.to_owned(),
+                value: value.to_owned(),
+            });
+        }
         app.update();
     }
 
@@ -1159,6 +1166,67 @@ mod tests {
         app.update();
         let camera = the_camera(&mut app);
         assert_quiet_frames(&mut app, camera);
+    }
+
+    #[test]
+    fn a_quiet_live_home_in_todays_light_without_clouds_writes_nothing() {
+        for choice in ["taa", "smaa"] {
+            let scratch = Scratch::new(&format!("graphics-quiet-today-{choice}"));
+            store_settings(
+                &scratch,
+                &format!("game.clouds = off\ngame.{ANTIALIASING_SETTING} = {choice}\n"),
+            );
+            let mut app = live_home_app(&scratch, watch_the_writes);
+            app.update();
+            let camera = the_camera(&mut app);
+
+            assert_quiet_frames(&mut app, camera);
+        }
+    }
+
+    /// The plan takes `Hdr` off with the look and the weather puts it back later in the same
+    /// frame, so this Apply cannot promise a single write: only the frame's row and quiet after.
+    #[test]
+    fn one_apply_of_the_golden_light_off_and_clouds_on_draws_the_clouds_row_at_once() {
+        let scratch = Scratch::new("graphics-apply-light-and-clouds");
+        turn_the_golden_light_off(&scratch);
+        let mut app = live_home_app(&scratch, watch_the_writes);
+        app.update();
+        let camera = the_camera(&mut app);
+        choose(&mut app, "gfx_home_look", "on");
+        app.update();
+        assert_eq!(carried(&app, camera), rock_city_with_taa());
+        use_the_history(&mut app, camera);
+
+        choose_together(&mut app, &[("gfx_home_look", "off"), ("clouds", "high")]);
+
+        assert_eq!(
+            carried(&app, camera),
+            live_home_under_the_clouds(Antialiasing::Taa)
+        );
+        assert!(history_is_reset(&app, camera));
+        app.update();
+        assert_quiet_frames(&mut app, camera);
+    }
+
+    #[test]
+    fn one_apply_of_smaa_and_clouds_off_writes_each_component_once() {
+        let scratch = Scratch::new("graphics-apply-smaa-and-clouds");
+        set_clouds(&scratch, "high");
+        let mut app = live_home_app(&scratch, watch_the_camera_writes);
+        app.update();
+        let camera = the_camera(&mut app);
+        assert_eq!(
+            carried(&app, camera),
+            live_home_under_the_clouds(Antialiasing::Taa)
+        );
+
+        let row = row_after_single_writes(&mut app, |app| {
+            choose_together(app, &[(ANTIALIASING_SETTING, "smaa"), ("clouds", "off")]);
+        });
+
+        assert_eq!(row, live_home_with_smaa());
+        assert_nothing_of_taa(&app, camera);
     }
 
     fn owner_app() -> App {
