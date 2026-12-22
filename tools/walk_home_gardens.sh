@@ -9,7 +9,10 @@ export LC_ALL=C
 # ("bare": the old plants gone and no new one in sight) and with no gardens folder at all.
 # Bare must differ from Off (the old plants are gone), Low and High from Off (the city was taken
 # over) and from bare (the new plants show), and High from bare where the release's layout puts
-# the plants. The GPU is measured only when the walk has the queue to itself.
+# the plants. With High stored the gardens are in Home's first picture, at launch and on a return
+# from battle: the log fits them before the loading cover lifts, and the first picture after the
+# return is the one taken before leaving. The GPU is measured only when the walk has the queue to
+# itself.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -82,6 +85,10 @@ grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
 orchard+=' at:640:360 scroll:-6 sleep:2 shot:orchard'
 tour="$overview $ivory $wisteria $grove"
+# F9 to battle and back. The Home camera opens at the same view again; the picture is taken as
+# soon as the loading cover is gone.
+round_trip='shot:before key:F9:0.2 waitlog:Battle\sshown\safter:30 sleep:1'
+round_trip+=' key:F9:0.2 waitlog:Home\sshown\safter:60 shot:return'
 
 # $2 presses of the key $1.
 press() {
@@ -136,7 +143,9 @@ visit off "$city" '' "$clear_table $tour $orchard"
 visit off-line "$city" off "$clear_table $overview"
 visit low "$city" '' "$(choose_gardens 1) $clear_table $tour $orchard"
 visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard"
-visit bare "$releases/bare/city" high "$fitted $clear_table $tour $orchard"
+visit high-return "$city" high "$clear_table $round_trip"
+# A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
+visit bare "$releases/bare/city" high "$clear_table $tour $orchard"
 visit absent "$releases/absent/city" high "$clear_table shot:opening"
 
 # Motion, with Clouds Off as they are by default. Only these two runs let things move.
@@ -144,13 +153,13 @@ moving="$clear_table $grove shot:move-a sleep:1 shot:move-b"
 (
     walk_omit_flag --reduce-motion
     visit off-motion "$city" '' "$moving"
-    visit high-motion "$city" high "$fitted $moving"
+    visit high-motion "$city" high "$moving"
 )
 
 # GPU times are comparable only when no other walk draws at the same time.
 if [ "${PWQ_WALK_SLOTS:-}" = 1 ]; then
     visit gpu-off "$city" '' 'sleep:20 shot:gpu'
-    visit gpu-high "$city" high "$fitted sleep:20 shot:gpu"
+    visit gpu-high "$city" high 'sleep:20 shot:gpu'
     visit gpu-off-again "$city" '' 'sleep:20 shot:gpu'
 fi
 
@@ -272,12 +281,13 @@ def check_logs():
         text = log_of(run)
         if "Home gardens: fitted" in text or "gardens unavailable" in text:
             fail(f"the gardens were touched with Gardens Off in run {run}")
-    for run in ("low", "high", "bare", "high-motion"):
+    for run, visits in (("low", 1), ("high", 1), ("high-return", 2), ("bare", 1),
+                        ("high-motion", 1)):
         text = log_of(run)
         if "gardens unavailable" in text:
             fail(f"the gardens were refused in run {run}")
-        if text.count(expected) != 1:
-            fail(f"run {run} did not log exactly once: {expected}")
+        if text.count(expected) != visits:
+            fail(f"run {run} did not log exactly once a visit to Home: {expected}")
     text = log_of("absent")
     if "Home: gardens unavailable reason=missing" not in text or "gardens: fitted" in text:
         fail("the absent folder was not reported as missing")
@@ -286,6 +296,21 @@ def check_logs():
         if f"game.gardens = {run}" not in settings.splitlines():
             fail(f"Settings did not store Gardens {run}")
     print(re.search(re.escape(expected) + r".*", log_of("high"))[0])
+
+
+def check_first_pictures():
+    """With a quality stored, each of Home's loading covers lifts over fitted gardens."""
+    for run, visits in (("high-return", 2), ("bare", 1), ("high-motion", 1)):
+        marks = re.findall(r"Home (gardens: fitted|shown after)", log_of(run))
+        if marks != ["gardens: fitted", "shown after"] * visits:
+            fail(f"the gardens were not in the first picture of run {run}: {', '.join(marks)}")
+
+
+def check_return():
+    returned = ("high-return", "return")
+    require_other(returned, ("off", "opening"), "the return shows the old plants")
+    require_same(returned, ("high-return", "before"),
+                 "the first picture after the return is not the one from before it")
 
 
 def check_pictures():
@@ -448,6 +473,8 @@ if __name__ == "__main__":
     slots = sys.argv[4]
     check_logs()
     check_pictures()
+    check_return()
+    check_first_pictures()
     check_placement()
     check_gpu()
     print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "

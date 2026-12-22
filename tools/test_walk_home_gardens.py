@@ -85,7 +85,8 @@ def walk_the_game_tab():
     return {}
 
 
-if "shot:settings" in steps:
+turned_on_in_game = "shot:settings" in steps
+if turned_on_in_game:
     assert quality == "off", "the walk must turn Gardens on through Settings, not seed it"
     applied = walk_the_game_tab()
     if fault != "keys-miss":
@@ -95,7 +96,7 @@ if "shot:settings" in steps:
 
 gardens = Path(os.environ["AETHERFALL_CITY_DIR"]).parent / "gardens"
 assert Path(os.environ["AETHERFALL_CITY_LAYOUT_DIR"]) == Path(os.environ["EXPECTED_CITY"])
-lines = ["Home: new city ready"]
+lines = []
 old, new, plants = True, False, []
 if quality != "off" and not gardens.is_dir():
     lines.append("Home: gardens unavailable reason=missing: no folder")
@@ -119,7 +120,26 @@ elif fault == "off-touched":
     lines.append("Home gardens: fitted plants=2 replaced=1 omitted=1 mesh_bytes=1 texture_bytes=1")
 if fault == f"error-{run}":
     lines.append("x  ERROR bevy: broken")
-(out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in lines))
+fits = [line for line in lines if line.startswith("Home gardens: fitted")]
+others = [line for line in lines if line not in fits]
+shown, ready = "Home shown after 100 ms", "Home: new city ready"
+
+
+def home_entry(late):
+    """What the game logs as Home opens with the gardens on: under the cover, or `late`."""
+    return [shown, *fits, ready] if late else [*fits, shown, ready]
+
+
+if turned_on_in_game:
+    log = [*others, shown, ready, *fits]
+else:
+    log = [*others, *home_entry(fault == f"late-launch-{run}")]
+returns = "key:F9:0.2" in steps
+old_on_return = returns and fault == "old-on-return"
+if returns:
+    log += ["Battle shown after 100 ms",
+            *home_entry(old_on_return or fault == "late-fit-on-return")]
+(out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in log))
 
 VIEWS = json.loads(os.environ["VIEWS"])
 
@@ -161,6 +181,8 @@ for step in steps:
     if not step.startswith("shot:"):
         continue
     shot = step.removeprefix("shot:")
+    if shot == "return" and old_on_return:
+        old, new = True, False
     image = Image.new("RGB", (1280, 720), (90, 90, 90))
     draw = ImageDraw.Draw(image)
     if old:
@@ -170,6 +192,8 @@ for step in steps:
         draw_new_plants(draw, shot, 12 if moves else 0)
     if shot == "grove-still" and fault == "still-moves":
         draw.rectangle((1100, 100, 1250, 300), fill=(255, 255, 255))
+    if shot == "return" and fault == "return-differs":
+        draw.rectangle((1100, 400, 1250, 600), fill=(255, 255, 255))
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
     image.save(out / f"{tag}-{shot}.png")
@@ -271,7 +295,8 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertEqual(self.runs(), [
             f"{name} 1280x720 {motion}" for name, motion in (
                 ("off", "reduced"), ("off-line", "reduced"), ("low", "reduced"),
-                ("high", "reduced"), ("bare", "reduced"), ("absent", "reduced"),
+                ("high", "reduced"), ("high-return", "reduced"), ("bare", "reduced"),
+                ("absent", "reduced"),
                 ("off-motion", "moving"), ("high-motion", "moving"),
                 ("gpu-off", "reduced"), ("gpu-high", "reduced"), ("gpu-off-again", "reduced"))
         ])
@@ -303,6 +328,20 @@ class WalkHomeGardens(unittest.TestCase):
 
     def test_plants_in_the_wrong_place_fail(self):
         self.assert_fails("misplaced", "do not stand where the layout puts them")
+
+    def test_old_plants_on_a_return_from_battle_fail(self):
+        self.assert_fails("old-on-return", "the return shows the old plants")
+
+    def test_a_return_picture_that_is_not_the_gardens_fails(self):
+        self.assert_fails("return-differs", "the first picture after the return")
+
+    def test_gardens_that_fit_after_home_shows_fail(self):
+        # The picture can be taken late enough to look right: the log order still tells.
+        for fault, run in (("late-fit-on-return", "high-return"),
+                           ("late-launch-bare", "bare"),
+                           ("late-launch-high-motion", "high-motion")):
+            with self.subTest(fault=fault):
+                self.assert_fails(fault, f"the gardens were not in the first picture of run {run}")
 
     def test_a_city_that_is_not_taken_over_fails(self):
         self.assert_fails("no-swap", "the opening did not change")
