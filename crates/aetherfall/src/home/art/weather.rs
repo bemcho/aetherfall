@@ -16,7 +16,8 @@
 //!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
 //! - **Ultra** draws one sea of clouds in place of all those layers (`sea.rs`,
 //!   `assets/shaders/home_cloud_sea.wesl`), in this pass and with its steam and targets. The
-//!   layers' guard and light shares have no part in it.
+//!   layers' guard and light shares have no part in it. Until its maps are on the GPU and its
+//!   pipelines compiled, or when a map is missing, the pass draws the steam alone.
 //! - **Cost.** Not proven, and nothing judges it: `tools/speed/clouds.sh`, which runs only when the
 //!   owner asks, reports the `gpu_ms` over Off at 2560x1440 (owner, 22/12/2026), and calls a line
 //!   an estimate when it cannot vouch for it, as when the card's clock, which follows the load,
@@ -55,8 +56,9 @@
 //!   logged.
 //! - **No silent failure.** When the Clouds row asks for weather that cannot draw (no single
 //!   camera, no depth prepass, no `Hdr` for the clouds, no billows or sea maps) or holds an
-//!   unknown value, a warning says so once a Home visit. The render world logs the first frame
-//!   it draws in each visit.
+//!   unknown value, a warning says so once a Home visit. The render world gives what is still
+//!   loading three seconds after the loading cover is gone, and logs the first frame it draws in
+//!   each visit.
 //! - **`gt_*`.** None fits: `gt_atmos`'s fog pass is a full-resolution ground fog with a fixed
 //!   six-entry bind group and its own clock, and is not a dependency here; the template has no
 //!   other render-pass helper. Bevy's volumetric fog and FXAA are the patterns followed.
@@ -135,6 +137,7 @@ use crate::{
     graphics::WeatherNeedsHdr,
     home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
     pause::pause_closed,
+    scene::HomeCover,
 };
 
 const MARCH_SHADER: &str = "shaders/home_weather.wesl";
@@ -373,6 +376,8 @@ struct HomeWeather {
     billows: Option<Handle<Image>>,
     /// The Home visit it shows in, so the render world reports once a visit.
     visit: u32,
+    /// Whether the loading cover hides it, under which nothing it lacks is late yet.
+    covered: bool,
 }
 
 #[cfg(test)]
@@ -440,6 +445,8 @@ impl HomeWeather {
             origin: self.origin,
             billows: self.billows.as_ref().map(Handle::id),
             visit: self.visit,
+            covered: self.covered,
+            sea_waits: false,
         }
     }
 }
@@ -547,7 +554,7 @@ pub(super) fn add(app: &mut App) {
             PostUpdate,
             (
                 ride_the_home_camera.in_set(HomeCameraRiding),
-                follow_the_camera,
+                (follow_the_camera, follow_the_cover),
             )
                 .chain()
                 .after(TransformSystems::Propagate)
@@ -700,6 +707,7 @@ impl FreshWeather<'_> {
             origin: Vec3::Y * self.deck.0,
             billows: self.images.as_ref().map(|_| self.server.load(BILLOWS)),
             visit,
+            covered: false,
         }
     }
 }
@@ -986,6 +994,16 @@ fn follow_the_daylight(light: Option<Res<TableLight>>, mut weathers: Query<&mut 
     }
 }
 
+/// Tells the weather whether the loading cover hides it.
+fn follow_the_cover(covers: Query<(), With<HomeCover>>, mut weathers: Query<&mut HomeWeather>) {
+    let covered = !covers.is_empty();
+    for mut weather in &mut weathers {
+        if weather.covered != covered {
+            weather.covered = covered;
+        }
+    }
+}
+
 /// A `billows.rgba8` file of another size, or one that cannot be read.
 #[derive(Debug)]
 enum BillowsError {
@@ -1077,19 +1095,40 @@ struct ExtractedWeather {
     origin: Vec3,
     billows: Option<AssetId<Image>>,
     visit: u32,
+    covered: bool,
+    /// Whether Ultra's sea is asked for and left out of this frame ([`Self::leave_the_sea_out`]).
+    sea_waits: bool,
 }
 
 impl ExtractedWeather {
-    /// What the frame asks for, for the log: "Clouds High and Workshop steam Low".
-    fn asked(&self) -> String {
+    /// Takes Ultra's sea out of this frame, for its maps or its pipelines are still on their way,
+    /// and leaves the steam as it is with Clouds Off.
+    fn leave_the_sea_out(&mut self) {
+        self.clouds = None;
+        self.weights = LayerWeights::NONE;
+        self.downscale = self.steam.map_or(1, |march| march.downscale);
+        self.sea_waits = true;
+    }
+
+    fn draws_nothing(&self) -> bool {
+        self.clouds.is_none() && self.steam.is_none()
+    }
+
+    /// What `reason` keeps from drawing, for the log: "Clouds High and Workshop steam Low". The
+    /// steam needs none of the sea's maps.
+    fn kept_back_by(&self, reason: NoDraw) -> String {
+        let waiting = self.sea_waits.then_some(CloudQuality::Ultra);
         let clouds = self
             .clouds
-            .map(|(quality, _)| format!("Clouds {quality:?}"));
+            .map(|(quality, _)| quality)
+            .or(waiting)
+            .map(|quality| format!("Clouds {quality:?}"));
         let steam = self
             .steam
+            .filter(|_| reason != NoDraw::SeaNotResident)
             .map(|march| format!("Workshop steam {:?}", march.quality));
-        let asked: Vec<String> = clouds.into_iter().chain(steam).collect();
-        asked.join(" and ")
+        let kept_back: Vec<String> = clouds.into_iter().chain(steam).collect();
+        kept_back.join(" and ")
     }
 }
 
@@ -1175,6 +1214,14 @@ struct ViewWeatherPipelines {
     march: CachedRenderPipelineId,
     upsample: CachedRenderPipelineId,
     samples: DepthSamples,
+}
+
+impl ViewWeatherPipelines {
+    fn are_compiled(&self, cache: &PipelineCache) -> bool {
+        [self.march, self.upsample]
+            .into_iter()
+            .all(|id| cache.get_render_pipeline(id).is_some())
+    }
 }
 
 /// The view's low-resolution targets, from Bevy's texture cache, which frees them a few frames
@@ -1515,9 +1562,13 @@ fn add_render(app: &mut App) {
         .add_systems(
             Render,
             (
-                prepare_weather_pipelines.in_set(RenderSystems::Prepare),
-                prepare_weather_uniforms.in_set(RenderSystems::Prepare),
-                prepare_weather_targets.in_set(RenderSystems::PrepareResources),
+                // The first decides whether the sea is in the frame that the others prepare.
+                (
+                    prepare_weather_pipelines,
+                    (prepare_weather_uniforms, prepare_weather_targets),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
                 watch_the_weather.in_set(RenderSystems::PrepareBindGroups),
             ),
         )
@@ -1556,41 +1607,60 @@ fn init_weather_pipelines(
     });
 }
 
+type WeatherToSpecialize<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ExtractedView,
+        &'static Msaa,
+        &'static mut ExtractedWeather,
+        Option<&'static CloudSea>,
+    ),
+>;
+
+/// Finds each view's pipelines. A sea that cannot draw yet leaves the frame to the steam: its own
+/// pipelines are asked for all the same, so that they compile while the maps load.
 fn prepare_weather_pipelines(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut specialized: ResMut<SpecializedRenderPipelines<WeatherPipelines>>,
     pipelines: Res<WeatherPipelines>,
-    views: Query<(Entity, &ExtractedView, &Msaa, &ExtractedWeather)>,
+    images: Res<RenderAssets<GpuImage>>,
+    mut views: WeatherToSpecialize,
 ) {
-    for (entity, view, msaa, weather) in &views {
+    for (entity, view, msaa, mut weather, sea) in &mut views {
         let samples = DepthSamples::of(msaa);
-        let steam = SteamTexels::of(weather);
-        let world = CloudWorld::of(weather);
-        let march = specialized.specialize(
-            &cache,
-            &pipelines,
-            WeatherPipelineKey::March {
+        let mut pipelines_of = |weather: &ExtractedWeather| {
+            let steam = SteamTexels::of(weather);
+            let world = CloudWorld::of(weather);
+            let march = WeatherPipelineKey::March {
                 samples,
                 steam,
                 world,
-            },
-        );
-        let upsample = specialized.specialize(
-            &cache,
-            &pipelines,
-            WeatherPipelineKey::Upsample {
+            };
+            let upsample = WeatherPipelineKey::Upsample {
                 samples,
                 steam,
                 world,
                 target_format: view.target_format,
-            },
-        );
-        commands.entity(entity).insert(ViewWeatherPipelines {
-            march,
-            upsample,
-            samples,
-        });
+            };
+            ViewWeatherPipelines {
+                march: specialized.specialize(&cache, &pipelines, march),
+                upsample: specialized.specialize(&cache, &pipelines, upsample),
+                samples,
+            }
+        };
+        let mut chosen = pipelines_of(&weather);
+        if CloudWorld::of(&weather) == CloudWorld::Sea {
+            let sea_is_ready =
+                sea.is_some_and(|sea| sea.is_on_the_gpu(&images)) && chosen.are_compiled(&cache);
+            if !sea_is_ready {
+                weather.leave_the_sea_out();
+                chosen = pipelines_of(&weather);
+            }
+        }
+        commands.entity(entity).insert(chosen);
     }
 }
 
@@ -1729,14 +1799,19 @@ struct ViewReadiness {
     clouds: bool,
     depth_prepass: bool,
     billows_resident: bool,
-    /// Ultra waits for its maps.
+    /// Ultra waits for its maps. That keeps its clouds alone from drawing.
     sea_missing: bool,
+    /// The loading cover hides the view.
+    covered: bool,
 }
 
 impl ViewReadiness {
-    /// What keeps the pass from drawing, in the order the draw checks it; none when it can.
+    /// What keeps the pass, or its sea, from drawing, in the order the draw checks it; none when
+    /// everything draws, or under the loading cover, where whatever is missing may still come.
     fn blocker(self) -> Option<NoDraw> {
-        if let Some(refusal) = CompositeTarget::refusal(self.picture, self.clouds) {
+        if self.covered {
+            None
+        } else if let Some(refusal) = CompositeTarget::refusal(self.picture, self.clouds) {
             Some(refusal)
         } else if !self.depth_prepass {
             Some(NoDraw::NoDepthPrepass)
@@ -1809,8 +1884,8 @@ type WatchedViews<'w, 's> = Query<
     ),
 >;
 
-/// Warns once a visit when a view asks for the weather but the pass cannot draw on it: the
-/// draw itself sees no view without a prepass, and returns quietly on the others.
+/// Warns once a visit when a view asks for the weather but the pass, or its sea of clouds, cannot
+/// draw on it: the draw itself sees no view without a prepass, and returns quietly on the others.
 fn watch_the_weather(
     views: WatchedViews,
     images: Res<RenderAssets<GpuImage>>,
@@ -1822,10 +1897,12 @@ fn watch_the_weather(
             clouds: weather.clouds.is_some(),
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
-            sea_missing: CloudWorld::of(weather) == CloudWorld::Sea && !has_sea,
+            sea_missing: weather.sea_waits && !has_sea,
+            covered: weather.covered,
         };
         if let Some(reason) = watch.observe(weather.visit, readiness.blocker(), Instant::now()) {
-            warn!("Home weather: {} cannot draw: {reason}", weather.asked());
+            let kept_back = weather.kept_back_by(reason);
+            warn!("Home weather: {kept_back} cannot draw: {reason}");
         }
     }
 }
@@ -1896,6 +1973,9 @@ fn draw_home_weather(
 ) {
     let (camera, target, prepass, weather, view_pipelines, targets, uniform, sea) =
         view.into_inner();
+    if weather.draws_nothing() {
+        return;
+    }
     let clouds = weather.clouds.is_some();
     let picture = ViewPicture::of(target.main_texture_format(), camera);
     if CompositeTarget::refusal(picture, clouds).is_some() {
@@ -2359,7 +2439,7 @@ mod shader_mirror {
         Blend(Vec<f32>),
         /// The tap nearest the pixel's depth.
         Nearest(usize),
-        /// No weather: radiance 0, transmittance 1.
+        /// No steam: radiance 0, transmittance 1.
         Clear,
         /// The clouds before the pixel's own surface alone: the shader's `front_clouds`.
         CloudsBeforeIt,
@@ -3427,6 +3507,7 @@ mod tests {
             depth_prepass: true,
             billows_resident: true,
             sea_missing: false,
+            covered: false,
         };
         assert_eq!(ready.blocker(), None);
         let steam_alone = ViewReadiness {
@@ -3491,6 +3572,11 @@ mod tests {
         ];
         for (readiness, reason) in cases {
             assert_eq!(readiness.blocker(), Some(reason));
+            let under_the_cover = ViewReadiness {
+                covered: true,
+                ..readiness
+            };
+            assert_eq!(under_the_cover.blocker(), None, "{reason}: not late yet");
         }
     }
 
@@ -3512,6 +3598,52 @@ mod tests {
         watch.observe(1, blocked, start);
         assert_eq!(watch.observe(1, None, start + just_under), None);
         assert_eq!(watch.observe(1, blocked, start + GRACE), None);
+    }
+
+    #[test]
+    fn the_grace_starts_when_the_loading_cover_is_gone() {
+        let loading = |covered| ViewReadiness {
+            picture: HDR_PICTURE,
+            clouds: true,
+            depth_prepass: true,
+            billows_resident: false,
+            sea_missing: true,
+            covered,
+        };
+        let start = Instant::now();
+        let mut watch = DrawWatch::default();
+        for second in 0..10 {
+            let now = start + Duration::from_secs(second);
+            assert_eq!(watch.observe(1, loading(true).blocker(), now), None);
+        }
+        let lifted = start + Duration::from_secs(10);
+        let late = loading(false).blocker();
+        assert_eq!(watch.observe(1, late, lifted), None, "the grace begins");
+        assert_eq!(watch.observe(1, late, lifted + GRACE), late);
+    }
+
+    #[test]
+    fn the_weather_knows_whether_the_loading_cover_hides_it() {
+        let scratch = Scratch::new("weather-under-the-cover");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        let world = app.world_mut();
+        let covers: Vec<Entity> = world
+            .query_filtered::<Entity, With<HomeCover>>()
+            .iter(world)
+            .collect();
+        for cover in covers {
+            world.entity_mut(cover).despawn();
+        }
+        app.update();
+        assert!(!the_weather(&mut app).extracted().covered);
+
+        let cover = app.world_mut().spawn(HomeCover).id();
+        app.update();
+        assert!(the_weather(&mut app).extracted().covered);
+
+        app.world_mut().entity_mut(cover).despawn();
+        app.update();
+        assert!(!the_weather(&mut app).extracted().covered);
     }
 
     #[test]
@@ -3672,8 +3804,9 @@ mod tests {
     }
 
     #[test]
-    fn a_thin_rail_in_front_of_far_march_taps_gets_no_weather() {
-        // A one-pixel rail 40 m away; every texel around it marched past it into the bank.
+    fn a_thin_rail_in_front_of_far_march_taps_and_every_plume_gets_no_steam() {
+        // A one-pixel rail 40 m away; every texel around it marched past it, and none of the steam
+        // lies before it. The clouds before it are another matter: `CloudsBeforeIt` below.
         let pick = steam_pick(40.0, &taps([320.0, 410.0, 380.0, 500.0], [0.25; 4]), 0.0);
         assert_eq!(pick, UpsamplePick::Clear);
     }
@@ -4304,6 +4437,52 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
         let entity = app.world().entity(camera);
         assert!(!entity.contains::<Hdr>() && entity.contains::<DepthPrepass>());
         assert_eq!(logged(&app, VisitLine::Fading), 0);
+    }
+
+    #[test]
+    fn while_the_seas_maps_load_the_pass_draws_the_steam_as_with_clouds_off() {
+        let scratch = Scratch::new("steam-before-the-sea");
+        let rows = [(CLOUDS_SETTING, "ultra"), (STEAM_SETTING, "high")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        let whole = the_weather(&mut app).extracted();
+        assert_eq!(CloudWorld::of(&whole), CloudWorld::Sea);
+        assert_eq!(SteamTexels::of(&whole), SteamTexels::Apart);
+
+        let mut waiting = whole;
+        waiting.leave_the_sea_out();
+        choose_clouds(&mut app, "off");
+        let off = the_weather(&mut app).extracted();
+        assert!(!waiting.draws_nothing());
+        assert_eq!(waiting.clouds, off.clouds);
+        assert_eq!(waiting.steam, off.steam);
+        assert_eq!(waiting.weights, off.weights);
+        assert_eq!(waiting.downscale, off.downscale);
+        assert_eq!(CloudWorld::of(&waiting), CloudWorld::Layers);
+        assert_eq!(SteamTexels::of(&waiting), SteamTexels::Shared);
+    }
+
+    #[test]
+    fn a_missing_map_of_the_sea_is_reported_for_the_clouds_alone() {
+        let scratch = Scratch::new("steam-beside-a-missing-map");
+        let rows = [(CLOUDS_SETTING, "ultra"), (STEAM_SETTING, "high")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        let mut waiting = the_weather(&mut app).extracted();
+        waiting.leave_the_sea_out();
+        let of_the_sea = waiting.kept_back_by(NoDraw::SeaNotResident);
+        assert_eq!(of_the_sea, "Clouds Ultra");
+        let of_the_pass = waiting.kept_back_by(NoDraw::BillowsNotResident);
+        assert_eq!(of_the_pass, "Clouds Ultra and Workshop steam High");
+    }
+
+    #[test]
+    fn without_steam_a_waiting_sea_leaves_nothing_to_draw() {
+        let scratch = Scratch::new("no-steam-before-the-sea");
+        let rows = [(CLOUDS_SETTING, "ultra"), (STEAM_SETTING, "off")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        let mut waiting = the_weather(&mut app).extracted();
+        assert!(!waiting.draws_nothing());
+        waiting.leave_the_sea_out();
+        assert!(waiting.draws_nothing());
     }
 
     #[test]

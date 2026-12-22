@@ -471,6 +471,14 @@ impl CloudSea {
         })
     }
 
+    /// Whether every map has arrived on the GPU.
+    pub(super) fn is_on_the_gpu(&self, images: &RenderAssets<GpuImage>) -> bool {
+        self.maps.as_ref().is_some_and(|maps| {
+            let has_arrived = |map: &Handle<Image>| images.get(map).is_some();
+            maps.all().into_iter().all(has_arrived)
+        })
+    }
+
     /// Gives the sea `map` in the place of each of its own.
     #[cfg(test)]
     pub(super) fn wait_for(&mut self, map: &Handle<Image>) {
