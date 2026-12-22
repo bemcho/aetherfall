@@ -1510,3 +1510,22 @@ meets none of these cases.
   came with. Share one store.
 - **Test gap:** no test for a model that leaves at night and returns.
 - **Found:** 22/12/2026, task `city-lamps`, reviews of 82cf6a7f.
+
+## F3 is for playtests only: what still needs it, and the preview's removal
+
+Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
+
+- **Fails until mended:** `tools/walk_splash.sh` (in `pwq.json`) takes the walker's flag away and
+  starts the game without it, then presses F3 in the `skip` start to show that Escape left no
+  Pause open. It also refuses a log with the playtest's lines, so it should not pass the flag on.
+  Fix: press a key a player has that needs Pause closed, such as F1 (`Home windows: Hidden`), and
+  update the checker in the walk and `tools/test_walk_splash.py`.
+- **Fails until mended:** two tests of `home/preview_light.rs` press F3 in a player's game:
+  `f4s_night_then_f3_back_to_live_home_ends_on_the_clocks_light` and
+  `f3_and_f9_come_back_to_a_bound_that_fits_the_eye_in_the_first_frame`. Fix: both start with
+  `live_home_playtest_app` instead of `live_home_app`.
+- **Later, remove the preview:** F3, `HomeMode::Preview`, `PREVIEW_TO_HOME`, the tests that press
+  F3, `live_home_playtest_app` where only F3 needs it, and the F3 steps and checks of the walks
+  and `tools/speed/`. Walks that compare the preview with live Home need another reading of the
+  tick and the hash, or lose that part.
+- **Found:** 22/12/2026, task `f3-esc-hints`.

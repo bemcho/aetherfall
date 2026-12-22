@@ -309,7 +309,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
         tests::{Scratch, tap},
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn the_preview_and_the_way_back_to_home_carry_no_storm_too_many() {
         let scratch = Scratch::new("light-in-the-storm-f3");
-        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let mut app = live_home_playtest_app(&scratch, add_headless_visibility);
         stand_the_clock_at(&mut app, TICKS_PER_DAY / 2);
         app.add_systems(PreUpdate, |mut sea: ResMut<SeaDrawn>| sea.0 = true);
         set_the_weather(&mut app, 1.0, true);

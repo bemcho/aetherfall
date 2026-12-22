@@ -130,15 +130,15 @@ use crate::tests::Scratch;
 // Four short lines, none wider than 252 px (Inter Medium 13 px): the hint's box then ends at x 293.
 // It keeps the fanned names off itself (`WorldAnchorExclusion`). tools/test_city_hints.py measures it.
 // `L Names` is on line 1: the F7 and F8 windows cover the lower lines of the hint when open.
-const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · L Names\nF7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom\nF1 Hide UI";
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · L Names\nF7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom\nEsc Menu · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
-    "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+    "Esc Menu · F1 Hide UI · F2 Districts · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 // F3's hint is four lines too, none wider than 264 px: its box then ends at x 305, 31 px short of
 // the Plot names. Two long lines of 108 characters hid them, three of 55 left 11 px. `L Names` starts
 // line 1, and F3 says "live Home" because F7 is the Home overview.
 const PREVIEW_TO_HOME: &str = "L Names · F3 Back to live Home · F6 Sky\nF2 Districts · F4 Light · F7 Home · F9 Battle\nF8 Science Bench · Right drag to orbit\nWheel to zoom · F1 Hide UI";
-const TO_ROCK_CITY: &str = "F9 for Rock City";
+const TO_ROCK_CITY: &str = "Esc Menu · F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
@@ -340,7 +340,8 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 preview::seed_rock_city.run_if(city_ready),
             );
         }
-        HomeMode::Live | HomeMode::Preview => add_rock_city_key(app),
+        HomeMode::Live | HomeMode::Preview if flags.agent_playtest => add_rock_city_key(app),
+        HomeMode::Live | HomeMode::Preview => {}
     }
     art::glow::add_glow(app);
     art::surface::add(app);
@@ -355,8 +356,9 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::turning::add(app);
 }
 
-/// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
-/// playtest, since a plain launch opens live Home. It goes away with the preview.
+/// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
+/// walks and tests still compare the Rock City preview with live Home. It goes away with the
+/// preview.
 fn add_rock_city_key(app: &mut App) {
     app.add_systems(
         PreUpdate,
@@ -686,8 +688,20 @@ pub(crate) fn wait_for_failure<A: Asset>(app: &mut App, id: AssetId<A>) {
 /// A live `--home --new` launch with its save in the test's scratch folder, entered once.
 #[cfg(test)]
 pub(crate) fn live_home_app(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {
+    live_home_app_with(scratch, &[], prepare)
+}
+
+/// `live_home_app` started as a walk starts the game, the only start where F3 works.
+#[cfg(test)]
+pub(crate) fn live_home_playtest_app(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {
+    live_home_app_with(scratch, &["--agent-playtest"], prepare)
+}
+
+#[cfg(test)]
+fn live_home_app_with(scratch: &Scratch, extra: &[&str], prepare: impl FnOnce(&mut App)) -> App {
     let save = scratch.0.join("home-save.ron");
-    let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
+    let mut flags = vec!["--home", "--new", "--home-save", save.to_str().unwrap()];
+    flags.extend_from_slice(extra);
     let mut app = crate::tests::launch_app_with(scratch, &flags, prepare);
     app.update();
     app

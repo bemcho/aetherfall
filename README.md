@@ -21,8 +21,8 @@ cargo run -p aetherfall
 ```
 
 The game opens [live Home](#live-home): your saved Month, paused where you left
-it, or a new Month at its start card. F3 in the game shows the
-[Rock City preview](#rock-city-preview), and so does `--rock-city` at the start.
+it, or a new Month at its start card. `--rock-city` starts on the
+[Rock City preview](#rock-city-preview) instead.
 [Cargo's configuration](.cargo/config.toml)
 sets the default asset root to the repository root. You can also launch with
 `cargo dev` for dynamic linking and file watching or `cargo playtest` for the
@@ -116,13 +116,9 @@ again. A new version of the city comes as a new archive; install it the same way
 
 ### Rock City preview
 
-Press F3 in live Home to see Rock City over your own Month, and F3 again to
-return. Home's windows and cards are out of sight and its clock stands still
-meanwhile, so the Month, its speed and its open windows are as you left them.
-
-`--rock-city` starts the game on the preview instead, with a sample Month of its
-own. It neither reads nor writes your save, and it cannot be combined with Home
-flags, battle flags or `--mock-board`. Both ways in are temporary, for playtests.
+`--rock-city` starts the game on the preview, with a sample Month of its own. It
+neither reads nor writes your save, and it cannot be combined with Home flags,
+battle flags or `--mock-board`. It is temporary, for playtests.
 
 ```sh
 cargo run -p aetherfall -- --rock-city
@@ -134,9 +130,8 @@ These keys work with Pause and Settings closed.
 |---|---|
 | F1 | Hide every Home window, or show them back as they were. Also works in live Home. |
 | F2 | Show or hide the six district blocks and their names. They start hidden. |
-| F3 | In a game that opened on live Home, show the Rock City preview or return to Home. Does nothing after `--rock-city`. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
-| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |
+| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
 | Mouse wheel | Zoom from 5 to 2,400 m. Near walls and trees the Home eye climbs over them and comes down again. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
 | F6 | Toggle the surrounding islands, sky and cloud sea. They start visible in every Home mode unless you use `--no-sky`. |

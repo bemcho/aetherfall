@@ -387,7 +387,7 @@ mod tests {
     };
     use crate::{
         AppState,
-        home::live_home_app,
+        home::{live_home_app, live_home_playtest_app},
         pause::MatchPhase,
         tests::{Scratch, base_app, key, launch_app_with, mouse, tap},
     };
@@ -798,7 +798,7 @@ mod tests {
     fn f3_under_taa_keeps_it_and_starts_a_new_history_each_way() {
         let scratch = Scratch::new("graphics-taa-f3");
         set_antialiasing(&scratch, "taa");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
         assert_eq!(carried(&app, camera), live_home_with_taa());
@@ -820,7 +820,7 @@ mod tests {
     fn f9_under_taa_leaves_nothing_of_it_in_battle_and_home_comes_back_with_it() {
         let scratch = Scratch::new("graphics-taa-f9");
         set_antialiasing(&scratch, "taa");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         tap(&mut app, KeyCode::F3);
 
@@ -1047,7 +1047,7 @@ mod tests {
                 &scratch,
                 &format!("game.clouds = {clouds}\ngame.{ANTIALIASING_SETTING} = smaa\n"),
             );
-            let mut app = live_home_app(&scratch, |_| {});
+            let mut app = live_home_playtest_app(&scratch, |_| {});
             app.update();
             let camera = the_camera(&mut app);
 
@@ -1068,7 +1068,7 @@ mod tests {
     fn f3_changes_the_camera_in_the_frame_it_is_pressed() {
         let scratch = Scratch::new("graphics-f3-same-frame");
         set_antialiasing(&scratch, "taa");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
 
@@ -1139,7 +1139,7 @@ mod tests {
     fn the_plan_the_sky_and_the_weather_never_write_against_each_other() {
         let scratch = Scratch::new("graphics-owners");
         set_antialiasing(&scratch, "taa");
-        let mut app = live_home_app(&scratch, watch_the_camera_writes);
+        let mut app = live_home_playtest_app(&scratch, watch_the_camera_writes);
         app.update();
         let clouds_alone = live_home_under_the_clouds(Antialiasing::Taa);
         let golden = rock_city_with_taa();
@@ -1231,7 +1231,7 @@ mod tests {
     fn the_battle_camera_is_plain_and_home_comes_back_with_its_row() {
         let scratch = Scratch::new("graphics-f9");
         set_antialiasing(&scratch, "smaa");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         tap(&mut app, KeyCode::F3);
 
@@ -1301,7 +1301,7 @@ mod tests {
 
         let scratch = Scratch::new("graphics-quiet-live-home");
         set_clouds_under_taa(&scratch, "high");
-        let mut app = live_home_app(&scratch, watch_the_writes);
+        let mut app = live_home_playtest_app(&scratch, watch_the_writes);
         app.update();
         let camera = the_camera(&mut app);
         assert_quiet_frames(&mut app, camera);

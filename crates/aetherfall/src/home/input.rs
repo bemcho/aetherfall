@@ -952,7 +952,7 @@ mod tests {
             home_app_with,
             hud::HomeNotice,
             layout::{TableLayout, builtin_table, table_orbit},
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             pick::{ray_toward, straight_down},
             reach_tick,
             scene::{CaseSpot, HallView, PlotOutline, SELECTED_HALL, case_bounds, case_point},
@@ -1424,11 +1424,11 @@ mod tests {
     #[test]
     fn city_walk_rejects_preview_art_on_the_fallback_table() {
         let scratch = Scratch::new("city-walk-fallback");
-        let (mut app, window) = begun_live_home(&scratch, isolate_walk_events);
+        let (mut app, window) =
+            begin_the_month(live_home_playtest_app(&scratch, isolate_walk_events));
         app.insert_resource(crate::home::NewCity::showing());
         app.world_mut().resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
-        add_city_walk(&mut app, crate::home::art::city::shows);
         let hall = hall_screen_point(&mut app, 0);
         left_drag(&mut app, window, hall, hall);
         assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(0))));
@@ -1872,7 +1872,10 @@ mod tests {
     /// Live Home at the start card, paused on day 1 so each order applies at once. `prepare` runs
     /// before the game is added.
     fn live_home_at_the_start_card(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {
-        let mut app = live_home_app(scratch, prepare);
+        hold_at_the_start_card(live_home_app(scratch, prepare))
+    }
+
+    fn hold_at_the_start_card(mut app: App) -> App {
         reach_tick(&mut app, 1);
         assert!(start_card_open(&app));
         app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
@@ -1899,7 +1902,11 @@ mod tests {
     /// Live Home past the start card, still paused on day 1, with its test view; returns the
     /// window. `prepare` runs before the game is added.
     fn begun_live_home(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
-        let mut app = live_home_at_the_start_card(scratch, prepare);
+        begin_the_month(live_home_app(scratch, prepare))
+    }
+
+    fn begin_the_month(app: App) -> (App, Entity) {
+        let mut app = hold_at_the_start_card(app);
         let mut game = app.world_mut().resource_mut::<HomeGame>();
         assert!(game.sim.ledger().shelves.is_empty());
         game.outbox.push(HomeAction::Dismiss(Prompt::StartCard));

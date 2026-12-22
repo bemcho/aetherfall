@@ -185,7 +185,7 @@ mod tests {
             driver::HomeGame,
             escape::{ClosesOnEscape, despawn_on_escape},
             library::OpenLibrary,
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             tree_wall::TreeWallOpen,
         },
         pause::MatchPhase,
@@ -294,10 +294,16 @@ mod tests {
             == Pickable::default()
     }
 
+    fn live_playtest_home(scratch: &Scratch) -> App {
+        let mut app = live_home_playtest_app(scratch, |_| {});
+        settle(&mut app);
+        app
+    }
+
     #[test]
     fn f3_hides_the_home_windows_and_shows_each_as_it_was() {
         let scratch = Scratch::new("ui-toggle-f3");
-        let mut app = live_home(&scratch);
+        let mut app = live_playtest_home(&scratch);
         app.world_mut().trigger(OpenLibrary { card: None });
         app.update();
         app.update();
@@ -337,7 +343,7 @@ mod tests {
     #[test]
     fn escape_over_the_f3_preview_opens_pause_and_closes_no_panel() {
         let scratch = Scratch::new("ui-toggle-f3-escape");
-        let mut app = live_home(&scratch);
+        let mut app = live_playtest_home(&scratch);
         let panel = open_panel(&mut app);
         tap(&mut app, KeyCode::F3);
 

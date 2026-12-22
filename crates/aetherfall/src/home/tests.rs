@@ -34,7 +34,7 @@ use super::{
     driver::{HomeGame, HomeSpeed, build_home},
     layout::Place,
     light::daylight_look,
-    live_home_app,
+    live_home_app, live_home_playtest_app,
     preview_light::{PreviewLight, PreviewSun},
     reach_tick,
     scene::{AmberWindowAnchor, PlaceLabel, PlaceView, TableDeck},
@@ -967,7 +967,7 @@ fn sun_and_fill(app: &mut App) -> (Transform, Color, bool, bool) {
 #[test]
 fn f3_shows_rock_city_over_a_month_that_stands_still_and_returns_to_it() {
     let scratch = Scratch::new("f3-round-trip");
-    let mut app = live_home_app(&scratch, add_headless_visibility);
+    let mut app = live_home_playtest_app(&scratch, add_headless_visibility);
     stand_the_clock_at(&mut app, 200);
     let night = lighting(&mut app);
     let sun = sun_and_fill(&mut app);
@@ -1004,9 +1004,28 @@ fn f3_shows_rock_city_over_a_month_that_stands_still_and_returns_to_it() {
 }
 
 #[test]
+fn f3_changes_neither_view_nor_hint_for_a_player() {
+    let scratch = Scratch::new("f3-player");
+    let mut app = live_home_app(&scratch, |_| {});
+
+    tap(&mut app, KeyCode::F3);
+
+    assert_eq!(mode(&app), HomeMode::Live);
+    assert_home_hint(&mut app, LIVE_TO_BATTLE);
+}
+
+#[test]
+fn every_hint_a_player_sees_names_esc_and_not_f3() {
+    for hint in [LIVE_TO_BATTLE, TO_BATTLE, TO_ROCK_CITY] {
+        assert!(hint.contains("Esc Menu"), "{hint}");
+        assert!(!hint.contains("F3"), "{hint}");
+    }
+}
+
+#[test]
 fn f3_then_battle_and_back_ends_on_live_home_with_the_same_month() {
     let scratch = Scratch::new("f3-battle");
-    let mut app = live_home_app(&scratch, |_| {});
+    let mut app = live_home_playtest_app(&scratch, |_| {});
     assert_no_legacy_effects(app.world_mut());
     stand_the_clock_at(&mut app, 100);
     let before = month(&app);
@@ -1033,7 +1052,7 @@ fn f3_then_battle_and_back_ends_on_live_home_with_the_same_month() {
 #[test]
 fn f3_does_nothing_in_pause_or_settings_or_after_a_rock_city_launch() {
     let scratch = Scratch::new("f3-guards");
-    let mut app = live_home_app(&scratch, |_| {});
+    let mut app = live_home_playtest_app(&scratch, |_| {});
     tap(&mut app, KeyCode::Escape);
     assert_eq!(pause_page(&mut app), PausePage::Menu);
     tap(&mut app, KeyCode::F3);
@@ -1056,7 +1075,7 @@ fn f3_does_nothing_in_pause_or_settings_or_after_a_rock_city_launch() {
     tap(&mut app, KeyCode::F3);
     assert_eq!(mode(&app), HomeMode::Live);
 
-    let mut rock_city = launch_app_with(&scratch, &["--rock-city"], |_| {});
+    let mut rock_city = launch_app_with(&scratch, &["--rock-city", "--agent-playtest"], |_| {});
     rock_city.update();
     tap(&mut rock_city, KeyCode::F3);
     assert_eq!(mode(&rock_city), HomeMode::RockCity);
@@ -1066,7 +1085,7 @@ fn f3_does_nothing_in_pause_or_settings_or_after_a_rock_city_launch() {
 #[test]
 fn the_live_homes_keys_do_nothing_behind_the_preview() {
     let scratch = Scratch::new("f3-keys");
-    let mut app = live_home_app(&scratch, |_| {});
+    let mut app = live_home_playtest_app(&scratch, |_| {});
     reach_tick(&mut app, 1);
     let focused = app.world_mut().spawn_empty().id();
     app.insert_resource(InputFocus::from_entity(focused));
