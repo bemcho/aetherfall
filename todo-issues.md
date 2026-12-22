@@ -1461,3 +1461,13 @@ meets none of these cases.
 - **Where:** `tools/speed/test_clouds.py`.
 - **Found:** 22/12/2026, task `gardens-default`.
 - **Suggested fix:** The cause is not known. Repeat the test under load and read what it compares.
+
+## Small points of the 90 m workshop steam
+
+- **Low draws a smoother column:** its 24 steps (`LOW_STEPS` in `home/art/steam.rs`) fade much of
+  the puffs. Try 32 to 40.
+- **High seen from above is not timed:** it marches 48 steps again. Run `tools/speed/steam.sh` on the
+  steep and closest views when the owner asks for speed.
+- **The walk's motion check has little room:** the least change was calculated as 2.7 at 222 m and
+  3.4 at 338 m, against a bar of 1.5 in `tools/walk_home_steam.sh`. Check it on real pictures.
+- **Found:** 22/12/2026, task `steam-90`.

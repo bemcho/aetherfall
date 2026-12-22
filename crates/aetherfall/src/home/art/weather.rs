@@ -3609,11 +3609,11 @@ mod tests {
         let counts = [4_u32, 48, 0, 0].map(u32::to_le_bytes);
         assert_eq!(four_words(&bytes, counts_at), counts);
         let (_, thinning_at) = member(&module, steam, "thinning");
-        let from_above = [1.0_f32, 0.5, 0.3, 1.15].map(f32::to_le_bytes);
+        let from_above = [1.0_f32, 0.0, 0.3, 1.9].map(f32::to_le_bytes);
         assert_eq!(four_words(&bytes, thinning_at), from_above);
         let shipped: [([f32; 4], [f32; 4]); 2] = [
-            ([300.94, 40.477, 69.43, 1.462], [30.0, 0.0, 0.0, 0.0]),
-            ([306.18, 39.797, 75.16, 1.462], [28.0, 0.0, 0.0, 0.0]),
+            ([300.94, 40.477, 69.43, 1.462], [90.0, 0.0, 0.0, 0.0]),
+            ([306.18, 39.797, 75.16, 1.462], [84.0, 0.0, 0.0, 0.0]),
         ];
         for (index, (mouth, plume)) in shipped.into_iter().enumerate() {
             let at = vents_at + index * stride;

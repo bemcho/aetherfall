@@ -12,12 +12,14 @@
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
 #            pictures 8 s apart at 338 m (whole-a, whole-b), one from 418 m (tops: the plumes to
-#            their tops, to look at), two 4 s apart at 222 m (at222-a, at222-b) and at 146 m
-#            (close-a, close-b: to look at), then back at 222 m F6 takes the sky away (sky-off).
+#            their tops, all in the picture, to look at), two 4 s apart at 222 m (at222-a,
+#            at222-b) and at 146 m (close-a, close-b: to look at), then back at 222 m F6 takes the
+#            sky away (sky-off).
 #            With the sky back, two looks down on the south chimneys from above, to look at: steep
 #            (146 m, 86 degrees down, the tilt's limit) and closest (95 m, 86 degrees down). Both
 #            still aim where the south vats stood, 16 to 22 m east of the chimneys, which stand
-#            left of the middle (tools/speed/test_steam.py pins the two places).
+#            left of the middle (tools/speed/test_steam.py pins the two places). The closest
+#            view's eye stands inside the south plumes.
 #  off       the same input with Steam Off: the pictures High is compared with. The whole-a
 #            pictures of off and high are the before and after, from one camera.
 #  still     Steam High under Reduce Motion: the same three pairs; the two judged ones must hold.
@@ -38,7 +40,8 @@
 # heights.bin. It eases there at 4 a second and is within 0.01 m at the latest 1.9 s after the
 # pan ends; the wheel, the two tilts and the sleep before whole-a take over 8 s. The chimneys stand
 # 299 to 306 m east, two 69 to 75 m south and two 35 to 41 m north, their mouths 39.8 to 40.5 m
-# over the root, and their plumes 30 and 28 m tall (data/home/steam.ron).
+# over the root, and their plumes 90 and 84 m tall (data/home/steam.ron), each growing to 8
+# times its mouth's radius: 11.7 m at the top.
 #  - A middle-drag moves the focus 0.001 x the distance a pixel, 0.97 m at 970 m: drag:2:-323:175
 #    puts it 313 m east and 30 m south.
 #  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 4 give 418 m,
@@ -58,12 +61,20 @@
 #    and 62 m south. The eye is then 101 m up.
 #  - The south mouths project to (603,303) and (618,310) at 338 m, (578,265) and (603,276) at
 #    222 m; the north ones to (608,232) and (620,236), (595,177) and (611,183). The steam bends
-#    up and to the right, downwind; every top is on screen at 338 m.
+#    up and to the right, downwind.
+# Which tops are in the picture. At 418 m every plume is whole. At 338 m every axis ends on screen
+# (rows 12 to 36), but the faint outline of the top tenth can pass the top edge. At 222 m every
+# top is cut: the south plumes above about half their height, the north ones above about 0.6. At
+# 146 m they are cut from about a fifth (south) and a quarter (north) of their height up.
 # The north hall's flywheel turns behind the south mouths: (606,275,636,306) at 338 m and
 # (590,237,634,282) at 222 m. So the judged boxes stand above it, where the north chimneys' steam
 # rises past the tops of the south plumes.
-# The boxes, 338 m and 222 m, calculated, then checked on pictures of these two views:
+# The boxes, 338 m and 222 m, calculated. All but the tall and chimneys boxes were checked on
+# pictures of the 30 m steam; none has been checked on the 90 m steam:
 #    steam      (616,214,626,224) and (616,134,626,146): a plume is over its centre at every time
+#    tall       (646,130,656,140) and (648,32,660,44): above everything the 30 m and 28 m plumes
+#               could reach (more than twice their radius off), and a plume is over its centre at
+#               every time, about 55 m and 47 m over the mouths
 #    placement  (688,210,708,230) and (712,108,736,132), just east of the plumes: at their widest
 #               and farthest sway they stay 1.2 of their radius off
 #    far        (1000,210,1240,230) and (1000,108,1240,132), the same rows far east of any steam:
@@ -72,7 +83,7 @@
 #    control    (40,240,290,350) and (40,440,300,640), the city left of the chimneys: no steam, no
 #               turning part, no moving water (which shows from y 360 down in the 338 m view)
 #    colour     222 m (618,136,624,144), in the plume over the north chimneys
-#    chimneys   222 m (555,28,792,294), all four chimneys and their plumes
+#    chimneys   222 m (555,0,792,294), all four chimneys and what of their plumes is on screen
 # The walk's own drags have not been run over these chimneys: open its pictures to check the framing.
 # At 146 m no box is judged.
 #
@@ -82,6 +93,8 @@
 # printed on every walk:
 #  - the steam box of High differs from Off by 4 (338 m) or 20 (222 m) more than the control box,
 #    at 222 m also with F6 off, and so does `still` after F3 back;
+#  - in the same pictures the tall box of High differs from Off by 4 more than the control box:
+#    the steam reaches its height;
 #  - the sky box of High differs from Off by at most 1.5;
 #  - High changes its steam box between the two pictures of a pair by 1.5 more than Off does; under
 #    Reduce Motion it holds;
@@ -90,19 +103,28 @@
 #    empty; a shift north or south may pass: see the pictures);
 #  - after F3 there and back the chimneys box is as before;
 #  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
-#    differs there from Off by 30 or more.
-# F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
+#    differs there from Off by 30 or more. Without HDR the march hands the blend what shows the
+#    steam as HDR does (`steam_for_display`): over the box's dark roofs the two should differ by
+#    about 2 to 4, calculated from pictures of the 30 m steam. Those differed by 10.5 when each
+#    sample was tonemapped alone.
+#  - F4 in the preview changes the steam box: by 4 from Original to Dawn, and by 20 from Original
+#    to Night and back. Dawn is not compared with Night: the log says each light was reached.
+#    What the 20 proves: steam that keeps its day light into the night fails (calculated for High:
+#    the box changes by 48 at least, and by 4.1 at most with such steam). It does not prove that
+#    the preview draws steam: the city alone changes by 70 there. The log and the pictures do.
 # Logs: a High run says once that the steam is on with 4 vents, Off does not; only `clouds` draws
 # clouds; no error, panic, shader failure or weather warning. Every run, Off too, hides 46 vent
 # cards, the installed modules' count (23 in each of the two workshop plume modules); the game logs
 # a count as each module arrives.
-# The bars of 4, 20 and 30 stand between no steam (0 in every box) and the chimneys' steam at its
-# weakest in 20 s of capture film (22/12/2026): 10 at 338 m, 40 at 222 m, 57 in the colour box, and
-# 7, 31 and 27 with the camera 2 px off. A plume is 10 px wide at 338 m, so that view only tells
-# whether steam is there; 222 m judges how thick it is.
-# The other thresholds are first guesses. Only the clip shows that the outline
-# moves: a box changes between two pictures when its inside alone does. No picture judges that no
-# card of the old vats shows: the logged count of hidden cards does, and the off pictures to look at.
+# The bars of 4, 20 and 30 stand between no steam (0 in every box) and the 30 m steam at its
+# weakest in 20 s of capture film (22/12/2026): 10 at 338 m, 40 at 222 m, 55 in the colour box, and
+# 7, 31 and 27 with the camera 2 px off. The 90 m steam has not been measured, and the tall boxes
+# never were: they take the bar of 4. The 338 m view only tells whether steam is there; 222 m
+# judges how thick it is.
+# Night's 20 is from that calculation; the other thresholds are first guesses. Only the clip shows
+# that the outline moves: a box changes between two pictures when its inside alone does. No picture
+# judges that no card of the old vats shows: the logged count of hidden cards does, and the off
+# pictures to look at.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
@@ -393,28 +415,32 @@ tree, *run_shots = sys.argv[1:]
 SIZE = (1280, 720)
 # The boxes of the two judged views (the header's arithmetic).
 PLUME_REGION = {"whole": (616, 214, 626, 224), "at222": (616, 134, 626, 146)}
+TALL_REGION = {"whole": (646, 130, 656, 140), "at222": (648, 32, 660, 44)}
 PLACEMENT_REGION = {"whole": (688, 210, 708, 230), "at222": (712, 108, 736, 132)}
 FAR_REGION = {"whole": (1000, 210, 1240, 230), "at222": (1000, 108, 1240, 132)}
 SKY_REGION = {"whole": (400, 20, 540, 110), "at222": (380, 10, 520, 90)}
 CONTROL_REGION = {"whole": (40, 240, 290, 350), "at222": (40, 440, 300, 640)}
 COLOUR_REGION = {"at222": (618, 136, 624, 144)}
-CHIMNEYS_REGION = {"at222": (555, 28, 792, 294)}
+CHIMNEYS_REGION = {"at222": (555, 0, 792, 294)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
            "sky-off": "at222", "back": "at222", "original": "at222", "dawn": "at222",
            "night": "at222", "original-again": "at222"}
-# Mean absolute difference over the three channels. The header says what SHOWS_MEAN_MIN and
-# PATHS_TELL_MIN stand between; the others are first guesses, to be raised or lowered from the walk's
-# printed values and pictures.
+# Mean absolute difference over the three channels. The header says what SHOWS_MEAN_MIN,
+# PATHS_TELL_MIN and NIGHT_CHANGE_MEAN_MIN stand between; the others are first guesses, to be raised
+# or lowered from the walk's printed values and pictures.
 CAMERA_CONTROL_MAX = 0.5
 CAMERA_ACROSS_PATHS_MAX = 3.0
 SHOWS_MEAN_MIN = {"whole": 4.0, "at222": 20.0}
+# High above the mouths the steam is thin: this only tells that it is there.
+REACHES_MEAN_MIN = SHOWS_MEAN_MIN["whole"]
 SKY_MEAN_MAX = 1.5
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6
 MISPLACED_OVER_FAR_MAX = 1.5
 PATHS_MEAN_MAX = 6.0
 PATHS_TELL_MIN = 30.0
-LIGHT_CHANGE_MEAN_MIN = 4.0
+DAWN_CHANGE_MEAN_MIN = 4.0
+NIGHT_CHANGE_MEAN_MIN = 20.0
 # Every two pictures the walk compares across a run or an F3: (run, shot, run, shot, control max).
 CAMERA_PAIRS = (
     ("high", "whole-a", "off", "whole-a", CAMERA_CONTROL_MAX),
@@ -430,7 +456,9 @@ SHOWN_SHOTS = (("high", "whole-a", "whole-a"), ("high", "at222-a", "at222-a"),
                ("high", "sky-off", "sky-off"), ("still", "back", "at222-a"))
 SKY_SHOTS = ("whole-a", "at222-a")
 MOVING_PAIRS = (("whole-a", "whole-b"), ("at222-a", "at222-b"))
-LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
+# (before, after, the least the steam box changes)
+LIGHT_PAIRS = (("original", "dawn", DAWN_CHANGE_MEAN_MIN), ("original", "night", NIGHT_CHANGE_MEAN_MIN),
+               ("night", "original-again", NIGHT_CHANGE_MEAN_MIN))
 failures = []
 
 
@@ -473,11 +501,14 @@ def cameras_agree(pictures):
 def check_steam_shows(pictures):
     for run, shot, off_shot in SHOWN_SHOTS:
         pair = (run, shot), ("off", off_shot)
-        shows, control, misplaced, far = (
+        shows, control, misplaced, far, tall = (
             difference_in(pictures, region, *pair)
-            for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION, FAR_REGION))
+            for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION, FAR_REGION, TALL_REGION))
         print(f"home-steam: {shot}: {run} against Off: plume box {shows:.2f}, control box {control:.2f},"
-              f" placement box {misplaced:.2f}, far box {far:.2f}")
+              f" placement box {misplaced:.2f}, far box {far:.2f}, tall box {tall:.2f}")
+        if tall - control < REACHES_MEAN_MIN:
+            failures.append(f"{run}: the steam does not reach its height in {shot}: {tall:.2f} (needs"
+                            f" {REACHES_MEAN_MIN} over the control's {control:.2f})")
         needed = SHOWS_MEAN_MIN[VIEW_OF[shot]]
         if shows - control < needed:
             failures.append(f"{run}: the steam does not show in {shot}: {shows:.2f} (needs {needed}"
@@ -530,12 +561,12 @@ def check_paths(pictures):
 
 
 def check_light(pictures):
-    for before, after in LIGHT_PAIRS:
+    for before, after, needed in LIGHT_PAIRS:
         change = difference_in(pictures, PLUME_REGION, ("rock", before), ("rock", after))
         print(f"home-steam: rock: {before} -> {after} mean difference {change:.2f}")
-        if change < LIGHT_CHANGE_MEAN_MIN:
+        if change < needed:
             failures.append(f"rock: F4 did not change the light from {before} to {after}:"
-                            f" {change:.2f} < {LIGHT_CHANGE_MEAN_MIN}")
+                            f" {change:.2f} < {needed}")
 
 
 try:

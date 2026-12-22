@@ -4,14 +4,15 @@
 // the engine halls, north-works and south-works, of Rock City R8.
 //   mouth_m  height of the chimney's mouth
 //   radius_m inner radius of the mouth
-//   plume_m  height of the steam above the mouth: about three times the chimney's own height
+//   plume_m  height of the steam above the mouth: 90 m over the taller chimneys and 84 m over the
+//            shorter, the owner's choice from pictures (22/12/2026)
 // The names start the card nodes' names (`<name>-wisp-NN`) of the old vats' steam, which the game
 // never shows: the release still has them where the chimneys are not.
 (
     vents: [
-        (name: "south-works-vent-1", east_m: 300.94, south_m: 69.43, mouth_m: 40.477, radius_m: 1.462, plume_m: 30.0),
-        (name: "south-works-vent-2", east_m: 306.18, south_m: 75.16, mouth_m: 39.797, radius_m: 1.462, plume_m: 28.0),
-        (name: "north-works-vent-1", east_m: 298.94, south_m: -40.97, mouth_m: 40.477, radius_m: 1.462, plume_m: 30.0),
-        (name: "north-works-vent-2", east_m: 304.18, south_m: -35.24, mouth_m: 39.797, radius_m: 1.462, plume_m: 28.0),
+        (name: "south-works-vent-1", east_m: 300.94, south_m: 69.43, mouth_m: 40.477, radius_m: 1.462, plume_m: 90.0),
+        (name: "south-works-vent-2", east_m: 306.18, south_m: 75.16, mouth_m: 39.797, radius_m: 1.462, plume_m: 84.0),
+        (name: "north-works-vent-1", east_m: 298.94, south_m: -40.97, mouth_m: 40.477, radius_m: 1.462, plume_m: 90.0),
+        (name: "north-works-vent-2", east_m: 304.18, south_m: -35.24, mouth_m: 39.797, radius_m: 1.462, plume_m: 84.0),
     ],
 )
