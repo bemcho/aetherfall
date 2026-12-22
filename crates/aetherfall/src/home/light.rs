@@ -549,8 +549,8 @@ mod tests {
         assert!(shade.x < shade.y && shade.y < shade.z, "{shade}");
     }
 
-    /// The storm by hand, and what the render world, which a headless app has not, would say of
-    /// the cloud sea.
+    /// The storm by hand, and for one frame whether the sky of the cloud sea stands, which takes a
+    /// render world to come true.
     fn set_the_weather(app: &mut App, storm: f32, is_sea_drawn: bool) {
         app.insert_resource(Storm::at(storm));
         app.insert_resource(SeaDrawn(is_sea_drawn));
@@ -604,6 +604,7 @@ mod tests {
         let scratch = Scratch::new("light-in-the-storm-f3");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         stand_the_clock_at(&mut app, TICKS_PER_DAY / 2);
+        app.add_systems(PreUpdate, |mut sea: ResMut<SeaDrawn>| sea.0 = true);
         set_the_weather(&mut app, 1.0, true);
         let stormy = light_in_play(&mut app);
 

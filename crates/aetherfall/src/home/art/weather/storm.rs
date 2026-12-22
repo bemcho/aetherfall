@@ -19,8 +19,9 @@ impl Storm {
     }
 }
 
-/// Whether the last finished frame showed the cloud sea. The render world writes it
-/// (`report_the_drawn_sea` in `weather.rs`).
+/// Whether the sky of the cloud sea stands in Home: a camera carries the sea, and a frame has shown
+/// it since its maps came. `carry_the_sea` in `sea.rs` says so in every frame of Home. A battle keeps
+/// the last answer for the way back, unless the maps go meanwhile.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::home) struct SeaDrawn(pub(in crate::home) bool);
 

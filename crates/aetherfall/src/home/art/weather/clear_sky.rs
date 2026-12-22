@@ -6,8 +6,9 @@
 //!   place, so the islands and the clouds lie before it. Every camera with a [`CloudSea`] has it, and
 //!   no other does: Clouds Off, Low and High keep their nine cards.
 //! - **Never a gap.** The painted sky stays where it is. The clear one waits hidden behind it, which
-//!   lets its pipeline compile, and comes before it while [`SeaDrawn`] says that the sea is on the
-//!   screen. The two painted cloud planes hide for exactly that long.
+//!   lets its pipeline compile, and comes before it while [`SeaDrawn`] says that its sky stands: from
+//!   the sea's first frame on, also while a new pipeline of the sea compiles. The two painted cloud
+//!   planes hide for exactly that long.
 //! - **One gradient.** Far cloud fades into [`PlainSkyUniform`], the very colours and the very
 //!   function of the sky behind it.
 //! - **No lightning.** The painted sky's flashes stay behind this one, so `--no-sky-flashes` and
@@ -20,7 +21,7 @@ use bevy::{
 
 use super::{
     super::{CloudPlane, LayerKind, SkyMaterial, StormBackdrop},
-    sea::{CloudSea, carry_the_sea},
+    sea::{CloudSea, HeldSea, carry_the_sea},
     smoothstep,
 };
 use crate::{
@@ -38,7 +39,7 @@ pub(super) const CLEAR_SKY_SHADER: &str = "shaders/home_clear_sky.wesl";
 const CARD_STEP_M: f32 = 10.0;
 
 pub(super) fn add(app: &mut App) {
-    app.init_resource::<SeaDrawn>().add_systems(
+    app.add_systems(
         PostUpdate,
         (hang_the_clear_sky, show_the_clear_sky)
             .chain()
@@ -302,7 +303,7 @@ fn clear_material(sky: ClearSkyUniform, shader: Option<Handle<Shader>>) -> SkyMa
 }
 
 /// Whether the picture has still to wait for the clear sky: a camera carries a cloud sea that can be
-/// drawn, and the painted sky stands in for it.
+/// drawn, and the painted sky stands in for it. A sea that has failed is not waited for.
 pub(in super::super) fn clear_sky_pending(world: &mut World) -> bool {
     let shows = |card: &ClearSkyCard| *card == ClearSkyCard::BeforeThePaintedSky;
     if world.query::<&ClearSkyCard>().iter(world).any(shows) {
@@ -310,7 +311,8 @@ pub(in super::super) fn clear_sky_pending(world: &mut World) -> bool {
     }
     let mut seas = world.query::<&CloudSea>();
     let server = world.resource::<AssetServer>();
-    seas.iter(world).any(|sea| sea.can_be_drawn(server))
+    seas.iter(world)
+        .any(|sea| sea.can_be_drawn(server) && !world.resource::<HeldSea>().has_failed())
 }
 
 type ClearSkyCards<'w, 's> =

@@ -4,7 +4,8 @@
 //! what is the sea's own.
 //!
 //! - **What the sea needs each frame** is one uniform, [`SeaUniform`], and seven maps
-//!   ([`SeaMaps`], baked by `tools/bake_cloud_sea.py`), which only a camera with the sea holds.
+//!   ([`SeaMaps`], baked by `tools/bake_cloud_sea.py`). [`HeldSea`] keeps them from the first sea
+//!   until the Clouds row leaves Ultra, so they are still on the GPU after a battle.
 //! - **One sun.** The light comes from Home's own sun, wherever it stands, with the colours of the
 //!   hour ([`SeaLight`]). The storm ([`Storm`]) takes it away and closes the clouds ([`Weather`]).
 //! - **The sky behind** is `clear_sky.rs`. Far cloud takes the colour of its gradient.
@@ -41,17 +42,20 @@ use bevy::{
         texture::GpuImage,
     },
 };
-use gt_settings::{ReduceMotion, settings_closed};
+use gt_settings::{ReduceMotion, Settings, SettingsSystems, settings_closed};
 
 use super::{
-    BILLOWS, CloudQuality, HomeWeather, MarchBudget, WeatherClock,
+    BILLOWS, CloudQuality, HomeWeather, MarchBudget, WeatherClock, asks_for_the_sea,
     clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
     follow_the_daylight, smoothstep,
 };
 use crate::{
     AppState, GameFlags,
     home::{
-        art::{city::INSTALLED, storm::Storm},
+        art::{
+            city::INSTALLED,
+            storm::{SeaDrawn, Storm},
+        },
         preview_light::PreviewSun,
         table_light_consumers,
     },
@@ -103,6 +107,10 @@ pub(super) fn add(app: &mut App) {
     app.init_resource::<Storm>()
         .init_resource::<SeaResolution>()
         .init_resource::<SeaMotion>()
+        .init_resource::<HeldSea>()
+        .init_resource::<SeaDrawn>()
+        // In every state: Settings can take Ultra away in a battle too.
+        .add_systems(PreUpdate, let_the_maps_go.after(SettingsSystems::Apply))
         .add_systems(
             Update,
             (
@@ -427,6 +435,21 @@ impl SeaMaps {
             &self.outline,
         ]
     }
+
+    #[cfg(test)]
+    fn all_the_same(map: &Handle<Image>) -> Self {
+        let [heads, billows, cloud_map, tops, deck, extra, outline] =
+            std::array::from_fn(|_| map.clone());
+        Self {
+            heads,
+            billows,
+            cloud_map,
+            tops,
+            deck,
+            extra,
+            outline,
+        }
+    }
 }
 
 /// A map of linear values with its mips blended, which stays on the GPU alone.
@@ -444,6 +467,72 @@ fn load_map(server: &AssetServer, name: &str, edge: ImageAddressMode) -> Handle<
             });
         })
         .load(format!("art/home/cloud_sea/{name}.ktx2"))
+}
+
+/// What became of the cloud sea in a frame of the render world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SeaFate {
+    /// No view asked for it, or a map or a pipeline of it is still to come.
+    #[default]
+    Awaited,
+    Drawn,
+    /// A pipeline of it can never be made.
+    Failed,
+}
+
+/// The sea's maps, held while the Clouds row is Ultra, with what became of the sea since they came.
+#[derive(Resource, Debug, Default)]
+pub(super) struct HeldSea(Option<SeaSoFar>);
+
+#[derive(Debug)]
+struct SeaSoFar {
+    maps: SeaMaps,
+    fate: SeaFate,
+}
+
+impl HeldSea {
+    /// The held maps, which start to load here if there are none.
+    fn maps(&mut self, server: &AssetServer) -> SeaMaps {
+        let sea = self.0.get_or_insert_with(|| SeaSoFar {
+            maps: SeaMaps::load(server),
+            fate: SeaFate::default(),
+        });
+        sea.maps.clone()
+    }
+
+    /// Takes note of the last finished frame. One without the sea, as in a battle or while a new
+    /// pipeline compiles, takes nothing back from a sea that was drawn.
+    pub(super) fn hear_of(&mut self, frame: SeaFate) {
+        if let Some(sea) = &mut self.0
+            && frame != SeaFate::Awaited
+        {
+            sea.fate = frame;
+        }
+    }
+
+    fn was_drawn(&self) -> bool {
+        self.fate() == SeaFate::Drawn
+    }
+
+    pub(super) fn has_failed(&self) -> bool {
+        self.fate() == SeaFate::Failed
+    }
+
+    fn fate(&self) -> SeaFate {
+        self.0.as_ref().map_or(SeaFate::Awaited, |sea| sea.fate)
+    }
+}
+
+/// Lets the maps, and the storm's light with them, go as soon as the Clouds row leaves Ultra.
+fn let_the_maps_go(
+    settings: Option<Res<Settings>>,
+    mut held: ResMut<HeldSea>,
+    mut drawn: ResMut<SeaDrawn>,
+) {
+    if held.0.is_some() && !asks_for_the_sea(settings.as_deref()) {
+        held.0 = None;
+        drawn.set_if_neq(SeaDrawn(false));
+    }
 }
 
 /// Whether the outline map was baked from the city with this `heights.bin`.
@@ -482,17 +571,7 @@ impl CloudSea {
     /// Gives the sea `map` in the place of each of its own.
     #[cfg(test)]
     pub(super) fn wait_for(&mut self, map: &Handle<Image>) {
-        let [heads, billows, cloud_map, tops, deck, extra, outline] =
-            std::array::from_fn(|_| map.clone());
-        self.maps = Some(SeaMaps {
-            heads,
-            billows,
-            cloud_map,
-            tops,
-            deck,
-            extra,
-            outline,
-        });
+        self.maps = Some(SeaMaps::all_the_same(map));
     }
 
     /// The sky behind this sea, in the light of the same moment.
@@ -539,15 +618,18 @@ type WeatherCameras<'w, 's> = Query<
     Or<(With<HomeWeather>, With<CloudSea>)>,
 >;
 
-/// Puts the sea on the camera whose weather is Ultra, renews it every frame, and takes it off every
-/// other camera, so that its maps leave the GPU with it.
+/// Puts the sea on the camera whose weather is Ultra, renews it every frame, takes it off every
+/// other camera, and says whether its sky stands.
 pub(super) fn carry_the_sea(
     mut commands: Commands,
     world: SeaWorld,
     server: Res<AssetServer>,
     images: Option<Res<Assets<Image>>>,
+    mut held: ResMut<HeldSea>,
+    mut drawn: ResMut<SeaDrawn>,
     mut cameras: WeatherCameras,
 ) {
+    let mut is_carried = false;
     for (camera, weather, sea, gathers_frames) in &mut cameras {
         let Some(weather) = weather.filter(|weather| shows_the_sea(weather)) else {
             if sea.is_some() {
@@ -555,6 +637,7 @@ pub(super) fn carry_the_sea(
             }
             continue;
         };
+        is_carried = true;
         let frame = world.frame(weather.daylight, gathers_frames);
         let (uniform, clear_sky) = (frame.uniform(), frame.clear_sky());
         if let Some(mut sea) = sea {
@@ -568,13 +651,14 @@ pub(super) fn carry_the_sea(
                  wisps at the cliff, no mist at the waterfall and no island shadow on the clouds"
             );
         }
-        let maps = images.as_ref().map(|_| SeaMaps::load(&server));
+        let maps = images.as_ref().map(|_| held.maps(&server));
         commands.entity(camera).insert(CloudSea {
             uniform,
             clear_sky,
             maps,
         });
     }
+    drawn.set_if_neq(SeaDrawn(is_carried && held.was_drawn()));
 }
 
 fn shows_the_sea(weather: &HomeWeather) -> bool {
@@ -679,10 +763,10 @@ fn sea_bind_group(
 pub(super) mod tests {
     use std::path::PathBuf;
 
-    use gt_settings::OpenSettings;
+    use gt_settings::{OpenSettings, SetGameValue};
     use sha2::{Digest, Sha256};
 
-    use super::*;
+    use super::{super::CLOUDS_SETTING, *};
     use crate::{
         home::layout::{builtin_table, table_orbit},
         tests::{Scratch, launch_app_with, tap},
@@ -928,6 +1012,95 @@ pub(super) mod tests {
         app.update();
         app.update();
         app
+    }
+
+    /// The game as [`launched`], with the Clouds row at Ultra.
+    fn launched_at_ultra(scratch: &Scratch) -> App {
+        let rows = "game.gfx_home_look = off\ngame.clouds = ultra\n";
+        std::fs::write(scratch.0.join("settings.txt"), rows).expect("a settings file");
+        launched(scratch, &["--rock-city"])
+    }
+
+    fn choose_clouds_off(app: &mut App) {
+        app.world_mut().write_message(SetGameValue {
+            key: CLOUDS_SETTING.into(),
+            value: "off".into(),
+        });
+        app.update();
+    }
+
+    fn ids(maps: &SeaMaps) -> [AssetId<Image>; 7] {
+        maps.all().map(Handle::id)
+    }
+
+    fn held_maps(app: &App) -> Option<[AssetId<Image>; 7]> {
+        let held = app.world().resource::<HeldSea>();
+        held.0.as_ref().map(|sea| ids(&sea.maps))
+    }
+
+    fn carried_maps(app: &mut App) -> [AssetId<Image>; 7] {
+        let world = app.world_mut();
+        let mut seas = world.query::<&CloudSea>();
+        let sea = seas.single(world).expect("one camera carries the sea");
+        ids(sea.maps.as_ref().expect("the app has images"))
+    }
+
+    #[test]
+    fn the_maps_stay_through_a_battle_and_f6_while_the_row_is_ultra() {
+        let scratch = Scratch::new("cloud-sea-maps-stay");
+        let mut app = launched_at_ultra(&scratch);
+        let maps = held_maps(&app).expect("Ultra holds the maps");
+        assert_eq!(carried_maps(&mut app), maps);
+        for (key, place) in [(KeyCode::F9, "the battle"), (KeyCode::F6, "F6")] {
+            tap(&mut app, key);
+            assert_eq!(held_maps(&app), Some(maps), "in {place}");
+            tap(&mut app, key);
+            assert_eq!(carried_maps(&mut app), maps, "after {place}");
+        }
+    }
+
+    #[test]
+    fn leaving_ultra_lets_the_maps_go_in_home_and_in_a_battle() {
+        let scratch = Scratch::new("cloud-sea-maps-go");
+        for in_battle in [false, true] {
+            let mut app = launched_at_ultra(&scratch);
+            app.world_mut()
+                .resource_mut::<HeldSea>()
+                .hear_of(SeaFate::Drawn);
+            app.update();
+            assert_eq!(app.world().resource::<SeaDrawn>(), &SeaDrawn(true));
+            if in_battle {
+                tap(&mut app, KeyCode::F9);
+                assert!(held_maps(&app).is_some());
+            }
+            choose_clouds_off(&mut app);
+            assert_eq!(held_maps(&app), None, "in a battle: {in_battle}");
+            assert_eq!(app.world().resource::<SeaDrawn>(), &SeaDrawn(false));
+            let world = app.world_mut();
+            assert_eq!(world.query::<&CloudSea>().iter(world).count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_frame_without_the_sea_takes_nothing_back_and_a_failure_does() {
+        let mut held = HeldSea::default();
+        held.hear_of(SeaFate::Drawn);
+        assert!(!held.was_drawn(), "nothing is held");
+
+        let no_map = Handle::<Image>::default();
+        held.0 = Some(SeaSoFar {
+            maps: SeaMaps::all_the_same(&no_map),
+            fate: SeaFate::default(),
+        });
+        assert!(!held.was_drawn() && !held.has_failed());
+        held.hear_of(SeaFate::Drawn);
+        held.hear_of(SeaFate::Awaited);
+        assert!(held.was_drawn(), "a new pipeline compiles");
+        held.hear_of(SeaFate::Failed);
+        held.hear_of(SeaFate::Awaited);
+        assert!(held.has_failed() && !held.was_drawn());
+        held.hear_of(SeaFate::Drawn);
+        assert!(held.was_drawn(), "with other pipelines");
     }
 
     fn set_by_hand(app: &App) -> (Storm, SeaResolution) {
