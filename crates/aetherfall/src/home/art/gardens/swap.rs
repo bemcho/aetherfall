@@ -720,7 +720,7 @@ pub(super) fn tell_the_fit(
     if choice == GardenChoice::Ultra
         && let ReleaseCheck::Ready(release) = &state.release
     {
-        tell_what_ultra_draws(release, species.close_count(), *lines);
+        tell_what_ultra_draws(release, garden.close.len(), *lines);
     }
     moments.write(MemoryMoment::GardensFitted {
         quality: choice.word(),
