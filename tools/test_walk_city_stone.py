@@ -19,6 +19,7 @@ SETTING_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/setting.rs
 LOOK_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/look.rs"
 # What a settings file holds: the stored stone choice, and the large window.
 HOME_LOOK_OFF = "game.gfx_home_look = off"
+SMAA = "game.gfx_aa = smaa"
 STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
@@ -195,7 +196,7 @@ def stored_choice_line(out, kind, case):
     stored = (out / "data/aetherfall/settings.txt").read_text().splitlines()
     wanted = {"views": [STORED_OFF], "large": LARGE_WINDOW + [STORED_OFF], "orbit": [STORED_OFF],
               "default": LARGE_WINDOW}
-    assert stored == [HOME_LOOK_OFF] + wanted[kind], (kind, stored)
+    assert stored == [HOME_LOOK_OFF, SMAA] + wanted[kind], (kind, stored)
     choice = "off" if STORED_OFF in stored else "strong"
     if case == "stored-ignored" and kind == "views":
         choice = "strong"
