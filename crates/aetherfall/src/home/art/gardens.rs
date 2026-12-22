@@ -2,14 +2,15 @@
 //! with the study's wind.
 //!
 //! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low or High; with Off
-//!   nothing is read, loaded or spawned, and turning it Off lets go of the species already loaded.
+//!   nothing of the release is read, loaded or spawned (only the plants' shader is held), and
+//!   turning it Off lets go of the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws both tiers
 //!   with the wind. An unknown value is warned once and is Off.
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
-//!   city's release, a file that then does not load or a replacement without a flower it must keep
-//!   logs one line, `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
+//!   city's release, a file that then does not load (the plants' shader and what it imports among
+//!   them) or a replacement without a flower it must keep logs one line, `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
 //!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
 //!   player in one plain line, while Low or High is chosen.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
@@ -66,7 +67,7 @@ use self::{
     planting::{GardenChunk, GardenRoot, GardenSpecies},
     swap::{Fitted, GardenScenes, Superseded},
     warming::{PipelineSample, Warmth},
-    wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
+    wind::{BREEZE, GardenMaterial, GardenShader, SHADER_PATH, WindClock, add_wind_clock},
 };
 use crate::{
     AppState,
@@ -182,6 +183,8 @@ pub(in crate::home) fn add(app: &mut App) {
     }
     if app.is_plugin_added::<PbrPlugin>() {
         app.add_plugins(MaterialPlugin::<GardenMaterial>::default());
+        let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
+        app.insert_resource(GardenShader(shader));
     } else {
         app.init_asset::<GardenMaterial>();
     }

@@ -10,7 +10,7 @@ use std::{
 
 use bevy::{
     asset::{
-        LoadContext,
+        AssetPath, LoadContext,
         io::{
             AssetReader, AssetReaderError, AssetSourceBuilder, PathStream, Reader,
             memory::{Dir, MemoryAssetReader},
@@ -245,7 +245,7 @@ pub(super) struct HeldReader {
 
 impl HeldReader {
     /// The files of the release in `folder`, as `source` serves them.
-    fn serving(folder: &Path, source: &Source<'_>) -> Self {
+    pub(super) fn serving(folder: &Path, source: &Source<'_>) -> Self {
         let memory = Dir::default();
         let mut files = Vec::new();
         files_under(folder, folder, &mut files);
@@ -301,9 +301,17 @@ impl AssetReader for HeldReader {
 /// A city with the fixture's modules and the gardens' systems over the real glTF loader, with the
 /// Gardens row on High.
 pub(super) fn city_with_gardens(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
+    city_with_gardens_in(App::new(), folder, source)
+}
+
+/// `city_with_gardens` built into `app`, which may have registered asset sources of its own.
+pub(super) fn city_with_gardens_in(
+    mut app: App,
+    folder: &Path,
+    source: Source<'_>,
+) -> (App, HeldReader) {
     let reader = HeldReader::serving(folder, &source);
     let served = reader.clone();
-    let mut app = App::new();
     app.register_asset_source(
         GARDENS_SOURCE,
         AssetSourceBuilder::new(move || Box::new(served.clone())),
@@ -408,7 +416,7 @@ pub(super) fn refusal(app: &mut App) -> Refusal {
     }
 }
 
-fn refused_error(app: &App) -> GardenError {
+pub(super) fn refused_error(app: &App) -> GardenError {
     match &app.world().resource::<GardenState>().release {
         ReleaseCheck::Refused(error) => error.clone(),
         _ => panic!("the gardens are not refused"),
@@ -478,6 +486,34 @@ fn a_change_of_quality_replants_without_bringing_the_originals_back() {
     assert_eq!(shown_replacements(&mut app), REPLACED);
 }
 
+/// Every species and replacement the gardens asked for is loaded with its maps, but for the
+/// replacements of `without_maps`, which need only their own file.
+pub(super) fn files_loaded_but_the_maps_of(app: &App, without_maps: &[&str]) -> bool {
+    let world = app.world();
+    let server = world.resource::<AssetServer>();
+    let species = &world.resource::<GardenSpecies>().0;
+    let scenes = &world.resource::<GardenScenes>().0;
+    !species.is_empty()
+        && !scenes.is_empty()
+        && species.values().all(|meshes| {
+            server.is_loaded_with_dependencies(&meshes.mesh)
+                && server.is_loaded_with_dependencies(&meshes.surface)
+        })
+        && scenes.iter().all(|(module, scene)| {
+            if without_maps.contains(&module.as_str()) {
+                server.load_state(scene).is_loaded()
+            } else {
+                server.is_loaded_with_dependencies(scene)
+            }
+        })
+}
+
+/// Every file is in but `INFILL_MAP`: only from then on does a frame without a swap show that the
+/// gardens wait for that map.
+fn all_but_the_infill_map_loaded(app: &App) -> bool {
+    files_loaded_but_the_maps_of(app, &["infill"])
+}
+
 #[test]
 fn nothing_changes_until_the_last_file_arrives_and_then_everything_does_in_one_frame() {
     let scratch = Scratch::new("gardens-swap-held");
@@ -488,8 +524,8 @@ fn nothing_changes_until_the_last_file_arrives_and_then_everything_does_in_one_f
     };
     let (mut app, source) = city_with_gardens(&folder, held);
 
-    run_until(&mut app, "the replacements' scenes", |app| {
-        count::<MeshMaterial3d<StandardMaterial>>(app) >= 2
+    run_until(&mut app, "every file but the held map", |app| {
+        count::<MeshMaterial3d<StandardMaterial>>(app) >= 2 && all_but_the_infill_map_loaded(app)
     });
     for _ in 0..QUIET_FRAMES {
         app.update();
@@ -538,9 +574,11 @@ fn a_weathered_replacement_is_swapped_in_only_with_its_textures() {
     };
     let (mut app, source) = city_with_stone(&folder, held);
 
-    run_until(&mut app, "the stone on a replacement", |app| {
-        count::<MeshMaterial3d<StoneMaterial>>(app) > 0
-    });
+    run_until(
+        &mut app,
+        "the stone and every file but the held map",
+        |app| count::<MeshMaterial3d<StoneMaterial>>(app) > 0 && all_but_the_infill_map_loaded(app),
+    );
     for _ in 0..QUIET_FRAMES {
         app.update();
         assert_nothing_has_swapped(&mut app);
@@ -565,13 +603,26 @@ fn files_that_arrive_after_off_leave_nothing_over() {
         ..default()
     };
     let (mut app, source) = city_with_gardens(&folder, held);
-    run_until(&mut app, "the plants", |app| {
-        count::<GardenDecoration>(app) > 0
-    });
+    run_until(
+        &mut app,
+        "the plants and every file but the held map",
+        |app| count::<GardenDecoration>(app) > 0 && all_but_the_infill_map_loaded(app),
+    );
+    // The gardens' own load of the map, kept so that it still ends once they have let go.
+    let map: Handle<Image> = app
+        .world()
+        .resource::<AssetServer>()
+        .load(AssetPath::from(INFILL_MAP).with_source(GARDENS_SOURCE));
 
     choose(&mut app, GardenQuality::Off);
     app.update();
     source.let_go(INFILL_MAP);
+    run_until(&mut app, "the late map", |app| {
+        app.world()
+            .resource::<AssetServer>()
+            .load_state(&map)
+            .is_loaded()
+    });
     for _ in 0..QUIET_FRAMES {
         app.update();
     }

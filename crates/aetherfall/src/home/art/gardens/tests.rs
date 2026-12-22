@@ -204,9 +204,15 @@ fn settle_the_check(app: &mut App) {
     }
 }
 
+/// Hands every requested file over and warms the pipelines of what they draw.
+fn dress_the_gardens(app: &mut App) {
+    hand_over_the_files(app);
+    warm_the_pipelines(app);
+}
+
 /// Hands every requested file over, as the glTF loader would: each species its mesh and
 /// surface, each replacement a scene with the flowers it must keep.
-fn dress_the_gardens(app: &mut App) {
+fn hand_over_the_files(app: &mut App) {
     let species: Vec<_> = app
         .world()
         .resource::<GardenSpecies>()
@@ -232,7 +238,6 @@ fn dress_the_gardens(app: &mut App) {
             WorldAsset::new(flowers)
         });
     }
-    warm_the_pipelines(app);
 }
 
 /// Runs the frames in which the samples warm and the gardens are then fitted.
@@ -276,9 +281,14 @@ fn set_gardens(app: &mut App, choice: &str) {
 }
 
 fn choose_gardens(app: &mut App, choice: &str) {
-    // The row may be read a frame after the message, and the loads start a frame after that.
     set_gardens(app, choice);
-    dress_the_gardens(app);
+    // The row may be read a frame after the message, and the loads start a frame after that.
+    // Their source does not exist: each file is handed over in the frame it is asked for, before
+    // its failed load can report, which would refuse the gardens.
+    for _ in 0..2 {
+        hand_over_the_files(app);
+        app.update();
+    }
     dress_the_gardens(app);
 }
 
@@ -297,16 +307,16 @@ struct PlantView {
 fn plants(app: &mut App) -> Vec<PlantView> {
     let world = app.world_mut();
     let mut views: Vec<PlantView> = world
-        .query_filtered::<(
-            &Name,
+        .query::<(
+            &GardenDecoration,
             &Mesh3d,
             &MeshMaterial3d<GardenMaterial>,
             &VisibilityRange,
             &ChildOf,
-        ), With<GardenDecoration>>()
+        )>()
         .iter(world)
-        .map(|(name, mesh, material, range, parent)| PlantView {
-            name: name.as_str().to_owned(),
+        .map(|(plant, mesh, material, range, parent)| PlantView {
+            name: plant.0.clone(),
             mesh: mesh.id(),
             material: material.id(),
             range: range.clone(),
@@ -696,10 +706,10 @@ fn the_gardens_hang_from_the_city_root_and_place_each_plant_in_deck_metres() {
         .parent();
     assert!(world.entity(root_parent).contains::<CityRoot>());
 
-    let mut placed = world.query_filtered::<(&Name, &GlobalTransform), With<GardenDecoration>>();
+    let mut placed = world.query::<(&GardenDecoration, &GlobalTransform)>();
     // Transforms propagate in the frame after the spawn; the planted app has run it.
-    for (name, transform) in placed.iter(world) {
-        let ((_, _, east, south, ..), tier) = fixture_of(name.as_str());
+    for (GardenDecoration(name), transform) in placed.iter(world) {
+        let ((_, _, east, south, ..), tier) = fixture_of(name);
         let elevation = match tier {
             Tier::Detail => 1.0,
             Tier::Distance => 1.02,

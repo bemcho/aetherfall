@@ -46,8 +46,19 @@ pub(super) struct GardenChunk {
 }
 
 /// Every garden plant carries this: decoration that routes, picking and label occlusion ignore.
+/// It holds the plant's id and tier (`<id> <tier>`) in place of a `Name`, which every query for
+/// newly named entities would have to look at, plant by plant.
 #[derive(Component, Debug)]
-pub(in crate::home) struct GardenDecoration;
+pub(in crate::home) struct GardenDecoration(
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests and a debugger tell one plant from another"
+        )
+    )]
+    pub(super) String,
+);
 
 /// The shared handles of one species in one tier.
 pub(super) struct SpeciesMeshes {
@@ -302,7 +313,6 @@ pub(super) fn plant(
 
 /// What one plant mesh spawns with.
 type PlantBundle = (
-    Name,
     GardenDecoration,
     HeldForFirstPicture,
     ChildOf,
@@ -322,8 +332,7 @@ fn plant_bundle(
 ) -> Option<PlantBundle> {
     let meshes = species.0.get(&(planted.tier, planted.species.to_owned()))?;
     Some((
-        Name::new(planted.name),
-        GardenDecoration,
+        GardenDecoration(planted.name),
         HeldForFirstPicture,
         ChildOf(chunk),
         Mesh3d(meshes.mesh.clone()),

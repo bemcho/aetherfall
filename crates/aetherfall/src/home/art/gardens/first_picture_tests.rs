@@ -3,16 +3,22 @@
 
 use std::time::Duration;
 
-use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
+use bevy::{
+    asset::io::{AssetSourceBuilder, AssetSourceId},
+    ecs::schedule::SingleThreadedExecutor,
+    shader::{Shader, ShaderLoader},
+    time::TimeUpdateStrategy,
+};
 use gt_gpu::WarmUpRules;
 
 use super::{
+    layout::{Refusal, fixtures},
     planting::GardenDecoration,
-    swap::GardenScenes,
     swap_tests::{
         HeldReader, INFILL_MAP, REPLACED, SUPERSEDED, Source, TEST_FRAME,
-        assert_nothing_has_swapped, choose, city_with_gardens, compiling, fit, garden_root_shown,
-        logged_by, refusal, release_with_models, run_until, samples_drawn,
+        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, compiling,
+        files_loaded_but_the_maps_of, fit, garden_root_shown, logged_by, refusal, refused_error,
+        release_with_models, run_until, samples_drawn,
     },
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements},
     warming::PipelineSample,
@@ -22,6 +28,12 @@ use crate::{
     home::art::city::{self, FirstPictureHold, HeldForFirstPicture, stand_in},
     tests::Scratch,
 };
+
+/// The file `SHADER_IMPORTING` imports, beside the plants' shader.
+const IMPORTED_FILE: &str = "shaders/garden_bend.wesl";
+const SHADER_IMPORTING: &str = "import super::garden_bend::bend;\n\
+    @vertex\nfn vertex() -> @builtin(position) vec4<f32> { return bend(); }\n";
+const IMPORTED: &str = "fn bend() -> vec4<f32> { return vec4<f32>(); }\n";
 
 /// The longest a quiet city takes to show on a return with the gardens: its own quiet time, the
 /// samples' quiet time and a few frames between them.
@@ -39,32 +51,47 @@ fn launch(scratch: &Scratch, source: Source<'_>) -> (App, HeldReader) {
     (app, reader)
 }
 
+/// `launch` in an app that holds the plants' shader, as one with a renderer does, and reads it
+/// from a game asset folder with these `files`, of which `held` wait to be let go.
+fn launch_with_shader(
+    scratch: &Scratch,
+    files: &[(&str, &str)],
+    held: &[&str],
+) -> (App, HeldReader) {
+    let assets = scratch.0.join("game-assets");
+    std::fs::create_dir_all(&assets).expect("an asset folder");
+    for (file, source) in files {
+        fixtures::write(&assets, file, source.as_bytes());
+    }
+    let reader = HeldReader::serving(&assets, &Source { held, ..default() });
+    let served = reader.clone();
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(move || Box::new(served.clone())),
+    );
+    let folder = release_with_models(scratch, &[INFILL_COVER]);
+    let (mut app, _) = city_with_gardens_in(app, &folder, Source::default());
+    app.init_asset::<Shader>()
+        .init_asset_loader::<ShaderLoader>();
+    let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
+    app.insert_resource(GardenShader(shader));
+    stand_in::stream_into(&mut app, &scratch.0.join("city"));
+    (app, reader)
+}
+
 /// Stops or restarts game time. Files load on other threads in real time, so a test that waits
 /// for them must not let the city's limits run on meanwhile.
 fn set_frame_time(app: &mut App, frame: Duration) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
 }
 
-fn files_arrived(app: &mut App) -> bool {
-    let world = app.world();
-    let server = world.resource::<AssetServer>();
-    let species = &world.resource::<GardenSpecies>().0;
-    let scenes = &world.resource::<GardenScenes>().0;
-    !species.is_empty()
-        && !scenes.is_empty()
-        && species.values().all(|meshes| {
-            server.is_loaded_with_dependencies(&meshes.mesh)
-                && server.is_loaded_with_dependencies(&meshes.surface)
-        })
-        && scenes
-            .values()
-            .all(|scene| server.is_loaded_with_dependencies(scene))
-}
-
 /// Lets the gardens read their release and load every file, in no game time.
 fn load_the_files(app: &mut App) {
     set_frame_time(app, Duration::ZERO);
-    run_until(app, "the files", files_arrived);
+    run_until(app, "the files", |app| {
+        files_loaded_but_the_maps_of(app, &[])
+    });
     set_frame_time(app, TEST_FRAME);
 }
 
@@ -95,8 +122,14 @@ fn cap_frames() -> usize {
 }
 
 /// Runs the frames in which a city nothing holds would have shown, and checks that this one is
-/// held for the meshes the cover leaves to the hold.
+/// held for the meshes the cover leaves to the hold. Those stand only once the release is read,
+/// on another thread, so they are waited for first, in no game time.
 fn run_into_the_hold(app: &mut App) {
+    set_frame_time(app, Duration::ZERO);
+    run_until(app, "a mesh left to the hold", |app| {
+        count::<HeldForFirstPicture>(app) > 0
+    });
+    set_frame_time(app, TEST_FRAME);
     for _ in 0..UNHELD_FRAMES {
         app.update();
     }
@@ -249,6 +282,72 @@ fn a_refused_release_does_not_hold_the_city() {
         assert!(!app.world().resource::<FirstPictureHold>().0, "{name}");
         assert_eq!(count::<HeldForFirstPicture>(&mut app), 0, "{name}");
     }
+}
+
+/// Refuses the gardens for the plants' shader and checks that the city then shows without them,
+/// at launch and on a return from battle, with no sample left to ask for a pipeline.
+fn assert_refused_at_launch_and_on_a_return(scratch: &Scratch, app: &mut App, lost: &str) {
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
+    set_frame_time(app, Duration::ZERO);
+    let log = logged_by(scratch, || assert_eq!(refusal(app), Refusal::Invalid));
+    set_frame_time(app, TEST_FRAME);
+    assert_eq!(log.matches("gardens unavailable").count(), 1, "{log}");
+    assert_eq!(
+        refused_error(app),
+        GardenError::DoesNotLoad {
+            first: lost.to_owned(),
+            count: 1,
+        }
+    );
+
+    for visit in ["launch", "return"] {
+        if visit == "return" {
+            go_to(app, AppState::Match);
+            go_to(app, AppState::Home);
+        }
+        frames_until_the_city_shows(app, UNHELD_FRAMES);
+        assert_nothing_has_swapped(app);
+        assert_eq!(count::<GardenDecoration>(app), 0, "{visit}");
+        assert_eq!(count::<PipelineSample>(app), 0, "{visit}");
+        assert_eq!(count::<HeldForFirstPicture>(app), 0, "{visit}");
+    }
+}
+
+#[test]
+fn a_missing_plant_shader_refuses_the_gardens() {
+    let scratch = Scratch::new("gardens-first-no-shader");
+    let (mut app, _source) = launch_with_shader(&scratch, &[], &[]);
+
+    assert_refused_at_launch_and_on_a_return(&scratch, &mut app, SHADER_PATH);
+}
+
+#[test]
+fn a_missing_import_of_the_plant_shader_refuses_the_gardens() {
+    let scratch = Scratch::new("gardens-first-no-import");
+    let (mut app, _source) = launch_with_shader(&scratch, &[(SHADER_PATH, SHADER_IMPORTING)], &[]);
+
+    assert_refused_at_launch_and_on_a_return(&scratch, &mut app, "/shaders/garden_bend");
+}
+
+#[test]
+fn no_sample_is_drawn_and_no_plant_shows_before_the_shader_and_its_import_are_in() {
+    let scratch = Scratch::new("gardens-first-late-import");
+    let files = [(SHADER_PATH, SHADER_IMPORTING), (IMPORTED_FILE, IMPORTED)];
+    let (mut app, shader_files) = launch_with_shader(&scratch, &files, &[IMPORTED_FILE]);
+    load_the_files(&mut app);
+
+    for _ in 0..UNHELD_FRAMES {
+        app.update();
+    }
+    assert!(!city_shows(&mut app), "the city waits for the shader");
+    assert_eq!(count::<PipelineSample>(&mut app), 0);
+    assert_nothing_has_swapped(&mut app);
+
+    shader_files.let_go(IMPORTED_FILE);
+    fit(&mut app);
+    assert_the_gardens_stand(&mut app);
 }
 
 #[test]

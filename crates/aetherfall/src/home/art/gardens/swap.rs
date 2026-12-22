@@ -15,6 +15,7 @@ use bevy::{
     image::ImageSamplerDescriptor,
     platform::collections::{HashMap, HashSet},
     prelude::*,
+    shader::Shader,
     world_serialization::{WorldInstance, WorldInstanceReady, WorldInstanceSpawner},
 };
 
@@ -25,6 +26,7 @@ use super::{
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
     warming::SampledSpecies,
+    wind::GardenShader,
 };
 use crate::home::{
     art::{
@@ -32,6 +34,7 @@ use crate::home::{
             CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
             HiddenByGardens, ModuleDigest, map_sampler,
         },
+        shader_arrival::{ShaderArrival, shader_arrival},
         water::StoneMaterial,
     },
     districts::DistrictBlocks,
@@ -195,6 +198,8 @@ pub(super) struct DrawnFiles<'w> {
     images: Res<'w, Assets<Image>>,
     scenes: Res<'w, Assets<WorldAsset>>,
     spawner: Option<Res<'w, WorldInstanceSpawner>>,
+    shader: Option<Res<'w, GardenShader>>,
+    shaders: Option<Res<'w, Assets<Shader>>>,
 }
 
 /// What the root of one replacement module carries.
@@ -247,21 +252,42 @@ impl Arrivals {
         false
     }
 
+    /// The plants' shader with what it imports: no sample may be drawn without them.
+    fn note_shader(&mut self, files: &DrawnFiles) {
+        let (Some(shader), Some(shaders)) = (&files.shader, &files.shaders) else {
+            return;
+        };
+        match shader_arrival(&files.server, shaders, &shader.0) {
+            ShaderArrival::Waiting => self.waiting = true,
+            ShaderArrival::Lost { file, .. } => {
+                self.lost.insert(file);
+            }
+            ShaderArrival::Ready => {}
+        }
+    }
+
     fn note_mesh(&mut self, files: &DrawnFiles, id: AssetId<Mesh>) {
         if self.note(&files.meshes, &files.server, id) {
             self.meshes.insert(id);
         }
     }
 
-    /// A surface and every texture it binds.
-    fn note_surface<M: Asset>(&mut self, files: &DrawnFiles, surfaces: &Assets<M>, id: AssetId<M>) {
+    /// A surface and every texture it binds. `standard` is the part of it that binds them: an
+    /// extended material does not report its base's textures as its own dependencies.
+    fn note_surface<M: Asset>(
+        &mut self,
+        files: &DrawnFiles,
+        surfaces: &Assets<M>,
+        id: AssetId<M>,
+        standard: fn(&M) -> &StandardMaterial,
+    ) {
         if !self.note(surfaces, &files.server, id) {
             return;
         }
-        let Some(material) = surfaces.get(id) else {
+        let Some(surface) = surfaces.get(id) else {
             return;
         };
-        material.visit_dependencies(&mut |dependency| {
+        standard(surface).visit_dependencies(&mut |dependency| {
             if let Ok(image) = dependency.try_typed::<Image>()
                 && self.note(&files.images, &files.server, image)
             {
@@ -278,7 +304,7 @@ impl Arrivals {
     ) {
         for (_, meshes) in species.drawn_at(quality) {
             self.note_mesh(files, meshes.mesh.id());
-            self.note_surface(files, &files.materials, meshes.surface.id());
+            self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
         }
     }
 
@@ -303,12 +329,12 @@ impl Arrivals {
                     self.note_mesh(files, mesh.id());
                 }
                 if let Ok(material) = replacements.materials.get(part) {
-                    self.note_surface(files, &files.materials, material.id());
+                    self.note_surface(files, &files.materials, material.id(), |plain| plain);
                 }
                 if let Ok(stone) = replacements.stones.get(part)
                     && let Some(stones) = files.stones.as_deref()
                 {
-                    self.note_surface(files, stones, stone.id());
+                    self.note_surface(files, stones, stone.id(), |stone| &stone.base);
                 }
             }
         }
@@ -397,6 +423,7 @@ pub(super) fn fit_the_gardens(
     };
     let plants = release.plants.len();
     let mut arrivals = Arrivals::default();
+    arrivals.note_shader(&files);
     arrivals.note_species(&files, &sampled.species, row.0);
     arrivals.note_replacements(&files, &replacements);
     if arrivals.waiting {

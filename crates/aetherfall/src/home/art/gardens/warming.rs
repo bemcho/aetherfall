@@ -12,8 +12,10 @@
 //! range. The samples stay as long as the species they draw.
 //!
 //! The gardens are fitted (`swap.rs`) only once no pipeline has been compiling for the city's own
-//! quiet time. No sample is drawn before the city's own picture is complete: a pipeline of the
-//! gardens that never finishes then cannot keep the city from showing. Later in a visit:
+//! quiet time. No sample is drawn before the city's own picture is complete, so a slow pipeline of
+//! the gardens cannot keep that picture back. One that can never finish still would on the next
+//! visit, as Bevy keeps it waiting for the whole launch: so no sample is drawn either before the
+//! plants' shader has come with every file it imports (`shader_arrival.rs`). Later in a visit:
 //! - **Low to High** draws the detail samples. The old trees stand while the detail files load and
 //!   their pipelines are made, then High swaps in in one frame.
 //! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.
