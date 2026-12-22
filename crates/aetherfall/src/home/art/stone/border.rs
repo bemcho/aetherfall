@@ -190,9 +190,11 @@ pub(super) fn specialize(
 #[derive(Resource, Default)]
 pub(super) struct IncomingMaps(pub(super) Vec<Handle<Image>>);
 
-/// `gt_stream` releases to the graphics card the maps a model names. A map no model names stays
-/// held back in the main world, and a material waiting for it would never be drawn. Once the city
-/// draws, every model's maps are released, so whatever is still held is released here.
+/// The city loads its shared maps held back in the main world, and `gt_stream` releases to the
+/// graphics card those a model's materials bind. The release checker only asks each tier's models to
+/// name every shared map, bound or not, so a second map that no material of the loaded tier binds
+/// would stay held and its mesh never be drawn. Once the city draws, every model's maps are
+/// released, so whatever is still held is released here.
 pub(super) fn release_incoming_maps(
     mut incoming: ResMut<IncomingMaps>,
     mut images: ResMut<Assets<Image>>,
@@ -624,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn a_map_no_model_names_is_released_so_the_city_can_open() {
+    fn a_map_no_material_binds_is_released_so_the_city_can_open() {
         let mut app = city_app(&[]);
         let held = Image {
             asset_usage: RenderAssetUsages::MAIN_WORLD,
