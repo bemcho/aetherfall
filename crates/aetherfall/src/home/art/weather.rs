@@ -12,8 +12,8 @@
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or
 //!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
-//!   High by default. Clouds is Off by default, until the owner decides it. Leaving Home takes
-//!   the pass off.
+//!   High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
+//!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
 //! - **Cost.** The budget walk (`tools/walk_home_weather.sh`, job 26f79a8c) measured
 //!   `gpu_ms` over Off at 1280x720: High 1.20 ms (budget 1.5), Low 0.15 ms (budget 0.8). The
 //!   share includes the HDR target and its tonemapping pass.
@@ -141,8 +141,8 @@ const GUARD_MARGIN: f32 = 0.1;
 const NIGHT_SUN_SHARE: f32 = 0.08;
 const NIGHT_AMBIENT_SHARE: f32 = 0.35;
 /// The sun and the ambient light by day (daylight 1). 1.0 is the owner's study, which reads much
-/// darker than the sky around a sunlit city, so these light the billows more. They wait for the
-/// owner's choice between the two. Every daylight above 0 is brighter for it, the start card and
+/// darker than the sky around a sunlit city, so these light the billows more: the owner chose the
+/// brighter days (22/12/2026). Every daylight above 0 is brighter for it, the start card and
 /// F4's dawn too. The bank's ambient term, `(0.64 + 0.58 * sun) * ambient` in the shader, takes
 /// both shares, so in full sun it is 4.4 times the study's.
 const DAY_SUN_SHARE: f32 = 2.0;
@@ -200,8 +200,7 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// Off until the owner decides the default from the measured cost (module docs): the live
-    /// Home look does not change before then.
+    /// The owner's decision (22/12/2026): a new player's sky is today's sky.
     const DEFAULT: Self = Self::Off;
 
     /// The quality a stored `game.clouds` value names; a missing one is the default.
@@ -2341,7 +2340,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_default_is_off_until_the_owner_decides() {
+    fn the_clouds_default_is_off_as_the_owner_decided() {
         assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
         assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
 

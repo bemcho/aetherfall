@@ -621,39 +621,30 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
 
-## Home weather: decide the Clouds default (FX-06)
+## Home weather: the walk's picture bars and a stale comment (FX-06)
 
-- **What:** The Clouds row defaults to Off until the owner decides. The GPU budget is met: the weather walk
-  (job 26f79a8c9f684506b37190410900589d, `df4dbc0`) measured `gpu_ms` over Off at 1280x720 of
-  1.20 ms for High (budget 1.5) and 0.15 ms for Low (budget 0.8).
-- **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`).
+- **Decided (owner, 22/12/2026):** Clouds is Off for new players, and their sky is today's sky.
+  With Clouds Low or High the days are brighter: `DAY_SUN_SHARE` 2.0 and `DAY_AMBIENT_SHARE` 3.0,
+  where the owner's study has 1.0 each.
+- **As a fact:** only full night is as studied. The start card (tick 1) has a sun share of 0.112
+  and an ambient share of 0.394 (0.095 and 0.361 at 1.0), F4's dawn 1.04 and 1.68 (0.54 and 0.68).
+  The two shares multiply in the bank, whose ambient term is `(0.64 + 0.58 * sun) * ambient`
+  (`home_weather.wesl`): in full sun it is 4.4 times the study's, not 3.
+- **What:** The walk's picture bars are still the first guesses. Job
+  26f79a8c9f684506b37190410900589d (`df4dbc0`) measured High against Off at 16.17
+  (`WEATHER_SHOWS_MEAN_MIN` 0.5), High against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2) and Off
+  against no Clouds line at 0.00 (`OFF_LOOK_MEAN_MAX` 1.6).
+- **Where:** `tools/walk_home_weather.sh`; `data/home/text.ron:281`.
 - **Found:** 21/12/2026, task `fx06-home-weather`.
-- **Suggested fix:** Ask the owner. To make Low or High the default, flip `DEFAULT` and update
-  `the_clouds_default_is_off_until_the_owner_decides`. The walk's bars are still the first
-  guesses; the same job measured High against Off at 16.17 (`WEATHER_SHOWS_MEAN_MIN` 0.5), High
-  against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2) and Off against no Clouds line at 0.00
-  (`OFF_LOOK_MEAN_MAX` 1.6). To choose, open the walk's `day-off` and `day-high` pictures
-  (`day-opening`, `day-low`), both in full daylight. Tell the owner next to them that more than
-  the clouds can differ: High also turns HDR on, which recolours the sky and the city water (N1
-  under "known limits"), and the two `day-low` pictures may not share a yaw exactly.
-- **Brighter days:** `DAY_SUN_SHARE` 2.0 and `DAY_AMBIENT_SHARE` 3.0 light the billows more by
-  day than the owner's study (1.0 each). The owner chooses from three sets of those two
-  pictures: today's sky (`day-off`), High as studied (`day-high` on the commit before these
-  shares) and High with brighter days (`day-high` with them). If the study wins, set both to 1.0
-  or drop their commit.
-- **Brighter days, beyond full day:** only full night is unchanged. The start card (tick 1) goes
-  from a sun share of 0.095 to 0.112 and an ambient share of 0.361 to 0.394, F4's dawn from 0.54
-  to 1.04 and from 0.68 to 1.68. The two shares multiply in the bank, whose ambient term is
-  `(0.64 + 0.58 * sun) * ambient` (`home_weather.wesl`): in full sun it is 4.4 times the
-  study's, not 3.
 - **`day-low` tolerance:** the game drops the drag motion that shares a frame with the button's
   press or release. The walk turns in motions of 1 px, so each lost one is 0.23 degrees of yaw,
   about 3.5 px at the picture's centre in the far sky. At that job's 21 ms frames two launches
   end at most 2 motions apart (0.46 degrees, 7 px); longer frames lose more. This is
   arithmetic, not measured on pictures. The walk's 0.5 bar cannot tell such a shift, or HDR,
   from clouds: `day-high`'s first drawn frame in its log is what shows the march drew.
-- **Stale comment:** `data/home/text.ron:276` still says "Off until measured". Walk 60 measured
-  the cost; Off now waits for the owner. Reword it when that file is next in scope.
+- **Stale comment:** `data/home/text.ron:281` still says "Off until measured". It is measured,
+  and Off is decided. Reword it when that file is next in scope.
+- **Suggested fix:** Raise the bars from a run's printed differences, and reword the comment.
 - **Owner:** Agent 2.
 
 ## Home weather: split `weather.rs` (FX-06 follow-up)
