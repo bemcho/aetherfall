@@ -17,7 +17,7 @@ class CardSample(NamedTuple):
 
 
 def card_samples(path):
-    """Each whole line of the log; a line that is cut short or holds no numbers is left out. None
+    """Each whole line of the log; a line that is cut short or holds no numbers is left out. Empty
     without the file."""
     if not path.is_file():
         return []

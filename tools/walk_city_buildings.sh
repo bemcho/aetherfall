@@ -102,9 +102,9 @@ STOPS
     steps+=' sleep:1 shot:canal-hidden'
 }
 
-# A fresh output folder with its own copy of the pinned save.
+# prepare_launch NAME: a fresh output folder walk-NAME.* with its own copy of the pinned save.
 prepare_launch() {
-    out=$(mktemp -d "$base/walk-city-buildings.XXXXXX")
+    out=$(mktemp -d "$base/walk-$1.XXXXXX")
     tag=${out##*/walk-}
     mkdir "$out/scratch"
     save="$out/scratch/board_day8.ron"
@@ -225,7 +225,7 @@ main() {
     [ "$#" -eq 0 ] || fail 'The building walk takes no arguments'
     buildings_setup
     walk_steps
-    prepare_launch
+    prepare_launch city-buildings
     play_launch 1280x720
     buildings_judge
 }

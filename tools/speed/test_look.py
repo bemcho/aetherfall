@@ -58,8 +58,8 @@ class LookSpeed(unittest.TestCase):
         self.assertEqual((self.tree / "calls").read_text().splitlines(),
                          [f"{run} traced" for run in look_walk.RUNS])
         for run in look_walk.RUNS:
-            self.assertRegex(result.stdout, rf"home-look-{run}: .*gpu ms median 5\.00")
-            self.assertIn(f"home-look-{run}: graphics clock MHz lowest/median/highest 2000/2000/2000,"
+            self.assertRegex(result.stdout, rf"home-look-speed-{run}: .*gpu ms median 5\.00")
+            self.assertIn(f"home-look-speed-{run}: graphics clock MHz lowest/median/highest 2000/2000/2000,"
                           " card memory median 3000 MiB", result.stdout)
         self.assertIn("home-look: judge the pictures by eye", result.stdout)
         for pid in (self.tree / "card-pids").read_text().split():

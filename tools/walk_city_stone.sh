@@ -177,8 +177,8 @@ go_to_the_canal() {
 # From street_ne: out to about 400 m, two ground drags to the south front, in to about 60 m and down
 # to a 25 degree tilt.
 go_to_the_weigh_house() {
-    steps+=" scroll:-11 at:$centre drag:2:137:-282:0.5 at:$centre drag:2:137:-282:0.5"
-    steps+=" at:$centre scroll:9 at:$centre drag:3:0:-153:0.5"
+    steps+=" scroll:-11 at:$centre drag:2:137:-282:0.5:0.2 at:$centre drag:2:137:-282:0.5:0.2"
+    steps+=" at:$centre scroll:9 at:$centre drag:3:0:-153:0.5:0.2"
 }
 
 # The street preset keeps the low tilt of the view before it.
@@ -223,9 +223,9 @@ sweep() {
 orbit_steps() {
     start_steps 640:360
     preset bracketleft 'terrace_ne x=101 y=-210 distance=40'
-    steps+=' at:640:360 drag:3:0:-153:0.5'
+    steps+=' at:640:360 drag:3:0:-153:0.5:0.2'
     # From the yaw of 0 the game starts with to the sweep's 40.
-    steps+=' at:640:360 drag:3:-175:0:1'
+    steps+=' at:640:360 drag:3:-175:0:1:0.2'
     stone KP_1 medium
     stone KP_1 strong
     sweep

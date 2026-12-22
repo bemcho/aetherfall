@@ -172,9 +172,9 @@ play_visit() {
         -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || fail 'Dark Factory walk failed'
 }
 
-# The logs and the pictures of the four launches.
+# look_judge NAME: the logs and the pictures of the four launches, in the folders walk-NAME-*.
 look_judge() {
-    python3 -B - "$tree/target/playtest" <<'PY' || fail 'unexpected evidence'
+    python3 -B - "$tree/target/playtest" "$1" <<'PY' || fail 'unexpected evidence'
 from pathlib import Path
 import re
 from statistics import mean
@@ -223,7 +223,7 @@ def check_pictures(out, tag, shots):
 
 
 def read_run(playtest, run, setting):
-    tag = f"home-look-{run}-{setting}"
+    tag = f"{name}-{run}-{setting}"
     out = playtest / f"walk-{tag}"
     text = read_log(out)
     if not re.search(rf"(?:^|: )Home golden light: {setting.title()}$", text, re.M):
@@ -282,10 +282,10 @@ def check_the_setting_shows(run, on, off):
             sys.exit(f"The {run} picture {shot} looks the same with the setting on and off")
 
 
-playtest = Path(sys.argv[1])
+playtest, name = Path(sys.argv[1]), sys.argv[2]
 for run, check in (("views", check_views), ("hours", check_hours)):
     check_the_setting_shows(run, check(playtest, "on"), check(playtest, "off"))
-print(f"home-look: judge the pictures by eye in the walk-home-look-* folders of {playtest}. "
+print(f"home-look: judge the pictures by eye in the walk-{name}-* folders of {playtest}. "
       "Compare each on picture with its off picture; night-again must look like night.")
 PY
 }
@@ -302,7 +302,7 @@ main() {
         prepare_visit "home-look-$run-$golden_light" "$golden_light"
         play_visit "${!run}"
     done
-    look_judge
+    look_judge home-look
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

@@ -26,14 +26,14 @@ speed_look_main() {
     look_setup
     for visit in "${look_visits[@]}"; do
         read -r run golden_light <<<"$visit"
-        prepare_visit "home-look-$run-$golden_light" "$golden_light"
+        prepare_visit "home-look-speed-$run-$golden_light" "$golden_light"
         rm -f -- "$out/frames.csv" "$out/card.csv"
         speed_record_card "$out/card.csv"
         play_visit "${!run}" -f
         speed_stop_card_log
         speed_look_figures
     done
-    look_judge
+    look_judge home-look-speed
 }
 
 speed_look_main "$@"

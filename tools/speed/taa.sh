@@ -39,7 +39,7 @@ speed_taa_main() {
     taa_setup
     for entry in "${taa_runs[@]}"; do
         read -r name choice drawn scale picture <<<"$entry"
-        prepare_run "$name" "$choice" "$scale"
+        prepare_run "speed-$name" "$choice" "$scale"
         speed_record_card "$out/card.csv"
         play_run "$drawn" "$(taa_scale_line "$scale" "$picture")" "$owner_scene" -f
         speed_stop_card_log

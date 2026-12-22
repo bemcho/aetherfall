@@ -77,7 +77,7 @@ class RenderScaleSpeed(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         for name, gpu_ms in zip(MOVES, ("8.00", "12.00", "20.00")):
-            run = f"speed render-scale: render-scale-{name}"
+            run = f"speed render-scale: render-scale-speed-{name}"
             self.assertIn(f"{run}: median gpu_ms {gpu_ms} over 3 frames", result.stdout)
             self.assertIn(f"{run}: graphics clock 2400 to 2600 MHz, median 2500, over 2 samples"
                           " of the move", result.stdout)

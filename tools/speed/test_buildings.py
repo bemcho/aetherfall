@@ -58,7 +58,7 @@ class Water(unittest.TestCase):
     def test_a_launch_that_is_not_what_it_says_fails(self):
         for broken, reason in (({"FAKE_WINDOW": "1280x720"}, "no 2560x1440 window"),
                                ({"FAKE_NOT_DRAWN": "water"}, "is not drawn"),
-                               ({"FAKE_WALKER_FAILS": "buildings"}, "the walker failed")):
+                               ({"FAKE_WALKER_FAILS": "speed"}, "the walker failed")):
             with self.subTest(reason):
                 bench = water_bench(self)
 

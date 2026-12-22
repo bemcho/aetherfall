@@ -1110,6 +1110,14 @@ meets none of these cases.
   the part of the cloud that lies before its surface.
 - **Owner:** Agent 2.
 
+## Eleven walks record a frame trace that nobody reads
+
+- **What and how it shows:** They pass `-f` to the walker, so the game writes `frames.csv` with GPU times. No
+  check reads it. It judges nothing and costs little.
+- **Where:** `UNREAD_TRACES` in `tools/speed/test_speed_suite.py` names them.
+- **Found:** 22/12/2026, review of `walks-without-timing`.
+- **Suggested fix:** Drop `-f` from each, with the fake walker of `tools/test_walk_home_saves.py`, and the set.
+
 ## The thresholds of the speed suite are not measured
 
 - **What and how it shows:** `SAME_CAMERA_MIN`, `SAME_CAMERA_ACROSS_LIGHTS_MIN` and `DRAWN_SHARE_MIN` are

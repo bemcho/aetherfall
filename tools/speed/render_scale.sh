@@ -36,7 +36,7 @@ speed_render_scale_main() {
     render_scale_setup
     for entry in "${render_scale_moves[@]}"; do
         read -r name scale image <<<"$entry"
-        prepare_move "$name" "$scale"
+        prepare_move "speed-$name" "$scale"
         speed_record_card "$out/card.csv"
         play_move "$scale" "$image" -f
         speed_stop_card_log

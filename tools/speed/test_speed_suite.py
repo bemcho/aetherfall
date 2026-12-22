@@ -17,12 +17,20 @@ MEASUREMENTS = sorted(path for path in SPEED.glob("*.sh") if path.name not in FR
 TOOLS = SPEED.parent
 REPO = TOOLS.parent
 SCRIPT_PATH = re.compile(r"tools/[\w./-]+\.(?:sh|py)")
-TIMING = re.compile(r"gpu_ms|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS")
+TIMING = re.compile(r"gpu_ms|sim_ms|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS|--trace-frames")
+# The walker's option that records a frame trace: among its options, never a test or a removal.
+TRACE_OPTION = re.compile(r"-r '[^']*' (?:-\w \S+ )*-f(?=\s|$)")
 # Walks that read the frame trace for what the game did, not for what it cost.
 TRACE_READERS = {
     "walk_firefight.sh",       # the ticks of the frames and what was seen at them
     "walk_home_skeleton.sh",   # the trace switch writes a file
     "walk_vigil.sh",           # keeps the trace with the evidence
+}
+# Walks that record a trace nobody reads. It judges nothing; todo-issues.md holds its removal.
+UNREAD_TRACES = {
+    "walk_frame_rate.sh", "walk_home_board.sh", "walk_home_call.sh", "walk_home_event.sh",
+    "walk_home_free_use.sh", "walk_home_long_count.sh", "walk_home_news.sh",
+    "walk_home_news_europe.sh", "walk_home_question.sh", "walk_home_saves.sh", "walk_home_say.sh",
 }
 
 
@@ -41,23 +49,41 @@ def run(script, *names, folder, claim):
 
 
 def timing_terms(script):
-    """What a script says about timing, its removal of an old trace aside."""
+    """What a script's commands say about timing, the removal of an old trace aside."""
     commands = script.read_text().replace("\\\n", " ").splitlines()
-    return {term for command in commands if not command.lstrip().startswith("rm ")
+    return {term for command in commands if not command.lstrip().startswith(("rm ", "#"))
             for term in TIMING.findall(command)}
+
+
+def records_a_trace(script):
+    return bool(TRACE_OPTION.search(re.sub(r"\s+", " ", script.read_text().replace("\\\n", " "))))
+
+
+def verify_commands():
+    return json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]["run"]
+
+
+def verify_scripts():
+    return sorted({name for command in verify_commands() for name in SCRIPT_PATH.findall(command)})
 
 
 class PlaytestTimesNothing(unittest.TestCase):
     def test_no_script_of_the_verify_phase_times_or_watches_the_card(self):
-        phases = json.loads((REPO / "pwq.json").read_text())["phases"]
-        scripts = {name for command in phases["verify"]["run"]
-                   for name in SCRIPT_PATH.findall(command)}
-        self.assertTrue(scripts)
-        for name in sorted(scripts):
+        self.assertTrue(verify_scripts())
+        for name in verify_scripts():
             script = Path(name).name
             allowed = {"frames.csv"} if script in TRACE_READERS else set()
             with self.subTest(name):
                 self.assertEqual(timing_terms(REPO / name) - allowed, set())
+
+    def test_no_command_of_the_verify_phase_reads_a_time(self):
+        for number, command in enumerate(verify_commands()):
+            with self.subTest(number):
+                self.assertEqual(set(TIMING.findall(command)) - {"frames.csv"}, set())
+
+    def test_only_the_named_walks_record_a_trace(self):
+        recording = {Path(name).name for name in verify_scripts() if records_a_trace(REPO / name)}
+        self.assertEqual(recording, TRACE_READERS | UNREAD_TRACES)
 
     def test_every_exception_is_still_needed(self):
         for script in TRACE_READERS:

@@ -177,7 +177,7 @@ def fake_walk(args):
     tree = Path.cwd()
     tag = args[1]
     out = tree / "target/playtest" / f"walk-{tag}"
-    run = tag.removeprefix("home-look-")
+    run = tag.removeprefix("home-look-").removeprefix("speed-")
     target, _, case = os.environ["CASE"].partition(":")
     mode = case if target == run else "ok"
     with Path("calls").open("a") as calls:

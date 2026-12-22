@@ -238,7 +238,7 @@ def fake_orbit(args, steps, lines, out, tag, case):
     arrival = "Home arrived terrace_ne x=101 y=-210 distance=40"
     assert contains(steps, ["key:bracketleft:0.2", event_wait(arrival)]), steps
     # Tilted down, then turned to the free side of the stop before the sweeps.
-    turned = ["at:640:360", "drag:3:0:-153:0.5", "at:640:360", "drag:3:-175:0:1"]
+    turned = ["at:640:360", "drag:3:0:-153:0.5:0.2", "at:640:360", "drag:3:-175:0:1:0.2"]
     sweep = ["at:1030:360", "drag:3:-785:0:13", "at:245:360", "drag:3:785:0:13"]
     for part in (turned + stone_steps("KP_1", "medium") + stone_steps("KP_1", "strong") + sweep,
                  stone_steps("KP_2", "strong unfiltered") + sweep):
@@ -254,8 +254,8 @@ def fake_views(args, steps, lines, out, tag, case, kind):
     marked = Path(os.environ["AETHERFALL_CITY_DIR"]).name == "city-marked"
     views = views_of(marked)
     weigh = ["scroll:-11"]
-    drag = ["at:960:540" if kind == "large" else "at:640:360", "drag:2:137:-282:0.5"]
-    weigh += drag + drag + [drag[0], "scroll:9", drag[0], "drag:3:0:-153:0.5"]
+    drag = ["at:960:540" if kind == "large" else "at:640:360", "drag:2:137:-282:0.5:0.2"]
+    weigh += drag + drag + [drag[0], "scroll:9", drag[0], "drag:3:0:-153:0.5:0.2"]
     assert contains(steps, weigh), steps
     if marked:
         # Out from the near picture without turning, to about 175 m.

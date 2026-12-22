@@ -36,7 +36,7 @@ speed_water_steps() {
 # speed_water_time LIGHT: one launch; its folder is left in `out`.
 speed_water_time() {
     speed_water_steps "$1"
-    prepare_launch
+    prepare_launch city-buildings-speed
     mkdir -p -- "$out/data/aetherfall"
     speed_timed_settings "$1" >"$out/data/aetherfall/settings.txt"
     speed_record_card "$out/card.csv"
