@@ -134,9 +134,10 @@ logged() {
 rm -rf -- "$out/data"
 rm -f -- "$log" "$out/frames.csv" "$out"/home-news-*.png
 # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
-# one view are alike.
+# one view are alike. Gardens Off: Ultra, the default, plants over the Table, where the walk clicks
+# the Tree wall and counts the board's ink.
 mkdir -p -- "$out/data/aetherfall"
-printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
+printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the panel as it is entered, behind the start card, and logs it before the card. The

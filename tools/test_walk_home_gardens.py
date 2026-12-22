@@ -48,6 +48,7 @@ PICTURE_RUNS = (
     "off-line 1280x720 reduced",
     "low 1280x720 reduced",
     "high 1280x720 reduced",
+    "new-player 1280x720 reduced",
     "high-return 1280x720 reduced",
     "bare 1280x720 reduced",
     "absent 1280x720 reduced",
@@ -103,7 +104,7 @@ subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
-quality = stored.get("game.gardens", "off")
+quality = stored.get("game.gardens", "ultra")
 # The game draws the golden light only when it is stored on.
 lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
 
@@ -231,6 +232,12 @@ if fault == f"resmoothed-{run}":
     log.append(f"City look antialiasing: { {'Smaa': 'Taa', 'Taa': 'Smaa'}[chosen]}")
 if chosen == "Taa" and fault != f"dark-{run}":
     log.append("City look TAA pass drawn")
+height_map = "Home camera map: 936516 triangles, 800 x 900 cells, read and made in 2.00 s"
+if fault == f"map-not-made-{run}":
+    height_map = "Home camera map: not made, the eye is held as before: a part cannot be read"
+if fault == f"map-roof-boxes-{run}":
+    height_map = "Home camera map: the roof boxes stay, no standing part of the city is solid"
+log.append(height_map)
 returns = "key:F9:0.2" in steps
 old_on_return = returns and fault in ("old-on-return", f"old-on-return-{run}")
 if returns:
@@ -274,21 +281,26 @@ require_stills_after_waits()
 '''
 
 FAKE_STILLS = r'''VIEWS = json.loads(os.environ["VIEWS"])
+MAP_UNDER_EYE_M = json.loads(os.environ["MAP_UNDER_EYE_M"])
 
 
 def pixel(view, plant):
-    """Where the middle of a plant shows from the view, on the flat city without roofs."""
+    """Where the middle of a plant shows from the view, on the flat city, the eye over the map."""
     (east, south), yaw, pitch, distance = VIEWS[view]
     yaw, pitch = math.radians(yaw), math.radians(pitch)
     back = (math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
-    forward = [-axis for axis in back]
+    focus = (east, 0.0, south)
+    eye = [f + distance * b for f, b in zip(focus, back)]
+    eye[1] = max(eye[1], MAP_UNDER_EYE_M.get(view, 0.0))
+    reach = math.dist(focus, eye)
+    forward = [(f - e) / reach for f, e in zip(focus, eye)]
     right = (-forward[2], 0.0, forward[0])
     length = math.hypot(right[0], right[2])
     right = (right[0] / length, 0.0, right[2] / length)
     up = (right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
           right[0] * forward[1] - right[1] * forward[0])
     middle = (plant["east"], plant["elevation"]["detail"] + plant["height"] / 2, plant["south"])
-    offset = [m - f - distance * b for m, f, b in zip(middle, (east, 0.0, south), back)]
+    offset = [m - e for m, e in zip(middle, eye)]
     depth = sum(o * a for o, a in zip(offset, forward))
     scale = 360 / math.tan(math.radians(45) / 2) / depth
     across = sum(o * a for o, a in zip(offset, right))
@@ -410,6 +422,36 @@ def plants_around_the_views():
     return plants
 
 
+def waits_pass(waits, lines):
+    """Whether each wait finds its line with the walker's log cursor, which only moves forward."""
+    log = iter(lines)
+    return all(any(re.search(wait.removeprefix("waitlog:").rsplit(":", 1)[0], line) for line in log)
+               for wait in waits)
+
+
+class EveryRunWaitsForTheHeightMap(unittest.TestCase):
+    CITY = "Home: new city ready"
+    READING = "Home camera map: reading 201 parts; until it stands the roof boxes, or the last map, hold the eye"
+    SAID = ("Home camera map: 936516 triangles, 800 x 900 cells, read and made in 2.00 s",
+            "Home camera map: not made, the eye is held as before: a part cannot be read",
+            "Home camera map: the roof boxes stay, no standing part of the city is solid")
+
+    def setUp(self):
+        self.waits = subprocess.run(["bash", "-c", '. "$1"; printf "%s" "$city_ready"', "bash", str(WALK)],
+                                    capture_output=True, text=True, check=True).stdout.split()
+
+    def test_the_citys_line_and_the_maps_may_come_in_either_order(self):
+        for said in self.SAID:
+            with self.subTest(said=said):
+                self.assertTrue(waits_pass(self.waits, [self.CITY, self.READING, said]))
+                self.assertTrue(waits_pass(self.waits, [self.READING, said, self.CITY]))
+
+    def test_neither_the_city_alone_nor_a_map_still_being_read_will_do(self):
+        self.assertFalse(waits_pass(self.waits, [self.CITY]))
+        self.assertFalse(waits_pass(self.waits, [self.CITY, self.READING]))
+        self.assertFalse(waits_pass(self.waits, [self.SAID[0]]))
+
+
 class GardensTree(unittest.TestCase):
     """A scratch tree with an installed release, a fake walker and a fake nvidia-smi, for running a
     script that plays the gardens."""
@@ -470,6 +512,7 @@ class GardensTree(unittest.TestCase):
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
             "VIEWS": json.dumps(VIEWS | {"exchange": EXCHANGE}),
+            "MAP_UNDER_EYE_M": json.dumps(the_walks_judge()["MAP_UNDER_EYE_M"]),
             "CHECK_LAYOUT": str(CHECK_LAYOUT),
             "ROWS_AFTER_STEAM": rows_after_steam,
             "INSTALLED_LAYOUT": str(self.layout),
@@ -598,6 +641,13 @@ class WalkHomeGardens(GardensTree):
 
     def test_a_city_that_is_not_taken_over_fails(self):
         self.assert_fails("no-swap", "the opening did not change")
+
+    def test_a_game_that_says_it_has_no_height_map_fails(self):
+        for fault, said in (("map-not-made-off", "not made"),
+                            ("map-roof-boxes-high-large", "the roof boxes stay")):
+            with self.subTest(fault=fault):
+                run = self.assert_fails(fault, "the Home camera has no height map")
+                self.assertIn(said, run.stderr)
 
     def test_each_broken_behaviour_fails(self):
         for fault, message in (

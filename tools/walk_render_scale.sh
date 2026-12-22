@@ -37,12 +37,14 @@ apply_2x='key:Down:0.2 sleep:0.3 key:Right:0.2 sleep:0.3 key:Right:0.2 sleep:0.3
 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3
 key:Down:0.2 sleep:0.3 key:Return:0.2
 waitlog:Render\sscale:\s2x,\spicture\s2560x1440,\swindow\s1280x720$:30 sleep:1'
+# Off every row, so that no tooltip covers the picture. The keys keep their row.
+no_tooltip='at:4:4 sleep:0.2'
 close_settings='key:Escape:0.2 sleep:0.5 key:Escape:0.2 sleep:1'
 
 settings_steps="$city_shown at:0:0 sleep:2 shot:city-1x
-$open_graphics_tab shot:graphics-tab $apply_2x shot:graphics-tab-2x $close_settings shot:city-2x"
+$open_graphics_tab $no_tooltip shot:graphics-tab $apply_2x shot:graphics-tab-2x $close_settings shot:city-2x"
 small_steps="$city_shown sleep:1 resize:roadside:720:400
-$open_graphics_tab shot:graphics-tab-small $close_settings"
+$open_graphics_tab $no_tooltip shot:graphics-tab-small $close_settings"
 
 live_city='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300'
 # F1 and L take the windows and name chips off the city.
@@ -71,14 +73,15 @@ at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-1
 at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-2
 at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-3'
 
-# A fresh output folder with its own settings file, so no run sees another's Render scale.
+# A fresh output folder with its own settings file, so no run sees another's Render scale. Gardens
+# Off: Ultra, the default, plants over the roof that is clicked and the pictures that are compared.
 new_run() {
     local name=$1 size=$2 scale=$3
     out=$(mktemp -d "$base/walk-render-scale-$name.XXXXXX")
     tag=${out##*/walk-}
     mkdir -p -- "$out/data/aetherfall" "$out/scratch"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
-        "game.gfx_scale = $scale" > "$out/data/aetherfall/settings.txt"
+        'game.gardens = off' "game.gfx_scale = $scale" > "$out/data/aetherfall/settings.txt"
     : > "$out/.capture-start"
     printf 'Retained render scale evidence at %s\n' "$out"
 }

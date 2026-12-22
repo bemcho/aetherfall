@@ -1,0 +1,319 @@
+//! What the Settings screen's tooltips say (`gt_settings`, Tooltips): the texts of
+//! `data/home/settings_help.ron`, registered for the rows this launch offers. The rows' own
+//! modules know nothing of them; the tests here fail for a setting that has no text.
+//!
+//! `gt_settings` draws the box and checks each description; this module only reads the file.
+//!
+//! The start-up report looks at the rows there are at the first `Update`, and the tests at those
+//! of an app they have just built. Neither sees a row or choice registered later without a
+//! text.
+
+use std::{
+    error::Error,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
+
+use bevy::prelude::*;
+use gt_settings::{RowHelp, RowHelps, RowId, rows_without_help};
+use serde::Deserialize;
+
+use crate::{
+    Action,
+    args::{Flags, LaunchScene},
+};
+
+const BUILTIN: &str = include_str!("../../../data/home/settings_help.ron");
+/// The file's place under a `--data` folder.
+const FILE: &str = "home/settings_help.ron";
+
+#[derive(Debug)]
+pub(crate) enum SettingsHelpError {
+    Read {
+        path: PathBuf,
+        source: io::Error,
+    },
+    Parse(ron::error::SpannedError),
+    /// `gt_settings` refused a description; its reason names the row.
+    Refused(String),
+}
+
+impl fmt::Display for SettingsHelpError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => write!(formatter, "{}: {source}", path.display()),
+            Self::Parse(source) => write!(formatter, "settings_help.ron: (parse): {source}"),
+            Self::Refused(reason) => write!(formatter, "settings_help.ron: {reason}"),
+        }
+    }
+}
+
+impl Error for SettingsHelpError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read { source, .. } => Some(source),
+            Self::Parse(source) => Some(source),
+            Self::Refused(_) => None,
+        }
+    }
+}
+
+/// A row as the file names it.
+#[derive(Debug, Deserialize)]
+enum Row {
+    Mode,
+    Resolution,
+    VSync,
+    ReduceMotion,
+    Master,
+    Preset,
+    Volume(String),
+    Game(String),
+    Action(String),
+}
+
+impl From<Row> for RowId {
+    fn from(row: Row) -> Self {
+        match row {
+            Row::Mode => Self::Mode,
+            Row::Resolution => Self::Resolution,
+            Row::VSync => Self::VSync,
+            Row::ReduceMotion => Self::ReduceMotion,
+            Row::Master => Self::Master,
+            Row::Preset => Self::Preset,
+            Row::Volume(name) => Self::Volume(name),
+            Row::Game(key) => Self::GameRow(key),
+            Row::Action(name) => Self::Action(name),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    row: Row,
+    /// A missing text reads as a blank one, which is refused with the row's name.
+    #[serde(default)]
+    about: String,
+    #[serde(default)]
+    choices: Vec<(String, String)>,
+}
+
+impl Entry {
+    fn is_for_a_game_row(&self) -> bool {
+        matches!(self.row, Row::Game(_))
+    }
+}
+
+/// Describes the rows of the Settings screen. A battle launch loads no Home and so offers no game
+/// row; describing one there would name a row the screen does not have.
+pub(crate) fn add(app: &mut App, flags: &Flags) {
+    let has_game_rows = flags.scene() != LaunchScene::Battle;
+    let mut helps = app.world_mut().resource_mut::<RowHelps>();
+    load(flags.data.as_deref())
+        .and_then(|entries| {
+            let offered = entries
+                .into_iter()
+                .filter(|entry| has_game_rows || !entry.is_for_a_game_row());
+            describe(&mut helps, offered)
+        })
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    // Every row is registered by the first frame's `Update`.
+    app.add_systems(Update, report_incomplete_help.run_if(run_once));
+}
+
+fn load(data: Option<&Path>) -> Result<Vec<Entry>, SettingsHelpError> {
+    let Some(folder) = data else {
+        return parse(BUILTIN);
+    };
+    let path = folder.join(FILE);
+    let text =
+        fs::read_to_string(&path).map_err(|source| SettingsHelpError::Read { path, source })?;
+    parse(&text)
+}
+
+fn parse(text: &str) -> Result<Vec<Entry>, SettingsHelpError> {
+    ron::from_str(text).map_err(SettingsHelpError::Parse)
+}
+
+fn describe(
+    helps: &mut RowHelps,
+    entries: impl IntoIterator<Item = Entry>,
+) -> Result<(), SettingsHelpError> {
+    for entry in entries {
+        let help = RowHelp {
+            about: entry.about,
+            choices: entry.choices,
+        };
+        helps
+            .describe(entry.row.into(), help)
+            .map_err(SettingsHelpError::Refused)?;
+    }
+    Ok(())
+}
+
+/// One line for each row or choice without a text, and for each text without a row or choice.
+fn incomplete_help(world: &World) -> Vec<String> {
+    let missing = rows_without_help::<Action>(world)
+        .into_iter()
+        .map(|missing| format!("no text for {missing:?}"));
+    missing.chain(RowHelps::problems::<Action>(world)).collect()
+}
+
+fn report_incomplete_help(world: &World) {
+    for line in incomplete_help(world) {
+        error!("Settings help: {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        home::live_home_app,
+        tests::{Scratch, app, launch_app_with, logged_by},
+    };
+
+    fn rock_city_app(scratch: &Scratch) -> App {
+        let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
+        app.update();
+        app
+    }
+
+    fn assert_complete(app: &App) {
+        assert_eq!(incomplete_help(app.world()), Vec::<String>::new());
+    }
+
+    fn refusal(text: &str) -> String {
+        parse(text)
+            .and_then(|entries| describe(&mut RowHelps::default(), entries))
+            .expect_err("refused")
+            .to_string()
+    }
+
+    fn shipped() -> Vec<Entry> {
+        parse(BUILTIN).expect("the shipped texts")
+    }
+
+    #[test]
+    fn every_row_and_choice_of_live_home_has_a_text_and_every_text_a_row() {
+        let scratch = Scratch::new("settings-help-live-home");
+
+        assert_complete(&live_home_app(&scratch, |_| {}));
+    }
+
+    #[test]
+    fn every_row_of_the_rock_city_view_has_a_text() {
+        let scratch = Scratch::new("settings-help-rock-city");
+
+        assert_complete(&rock_city_app(&scratch));
+    }
+
+    #[test]
+    fn a_battle_launch_describes_its_rows_and_no_game_row() {
+        let scratch = Scratch::new("settings-help-battle");
+
+        assert_complete(&app(&scratch, &[]));
+    }
+
+    #[test]
+    fn a_row_without_a_text_is_reported_by_name() {
+        let scratch = Scratch::new("settings-help-missing");
+        let mut app = rock_city_app(&scratch);
+        let mut helps = RowHelps::default();
+        let without_clouds = shipped()
+            .into_iter()
+            .filter(|entry| !matches!(&entry.row, Row::Game(key) if key == "clouds"));
+        describe(&mut helps, without_clouds).expect("good texts");
+        app.insert_resource(helps);
+
+        let report = logged_by(&scratch, || {
+            app.world_mut()
+                .run_system_cached(report_incomplete_help)
+                .expect("the report runs");
+        });
+
+        assert!(report.contains("Settings help: no text for"), "{report}");
+        assert!(report.contains("clouds"), "{report}");
+    }
+
+    #[test]
+    fn a_text_for_a_row_or_choice_that_does_not_exist_is_a_problem() {
+        let scratch = Scratch::new("settings-help-unknown");
+        let mut app = rock_city_app(&scratch);
+        let unknown = parse(r#"[(row: Game("rain"), about: "Rain.")]"#).expect("good RON");
+        describe(&mut app.world_mut().resource_mut::<RowHelps>(), unknown).expect("accepted");
+
+        let report = incomplete_help(app.world()).join("\n");
+
+        assert!(report.contains("rain"), "{report}");
+    }
+
+    #[test]
+    fn bad_ron_is_refused_with_its_place() {
+        let message = refusal("[(row: Mode, about: ");
+
+        assert!(
+            message.starts_with("settings_help.ron: (parse): "),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_kind_of_row_is_refused_by_name() {
+        let message = refusal(r#"[(row: Brightness, about: "Light.")]"#);
+
+        assert!(message.contains("Brightness"), "{message}");
+    }
+
+    #[test]
+    fn a_blank_or_missing_text_is_refused_with_its_row() {
+        let texts = [
+            r#"[(row: Game("clouds"), about: "  ")]"#,
+            r#"[(row: Game("clouds"))]"#,
+            r#"[(row: Game("clouds"), about: "Clouds.", choices: [("off", "")])]"#,
+        ];
+        for text in texts {
+            let message = refusal(text);
+
+            assert!(message.contains("clouds"), "{message}");
+            assert!(message.contains("blank"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_row_or_choice_described_twice_is_refused_with_its_row() {
+        let row = r#"[(row: Preset, about: "a"), (row: Preset, about: "b")]"#;
+        let choice = r#"[(row: Preset, about: "a", choices: [("Low", "x"), ("Low", "y")])]"#;
+
+        for text in [row, choice] {
+            let message = refusal(text);
+
+            assert!(message.contains("Preset"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_missing_file_in_a_data_folder_is_refused_with_its_path() {
+        let scratch = Scratch::new("settings-help-no-file");
+
+        let message = load(Some(&scratch.0)).expect_err("no file").to_string();
+
+        assert!(message.contains(FILE), "{message}");
+    }
+
+    #[test]
+    fn the_shipped_texts_are_one_to_three_sentences_of_printable_ascii() {
+        for entry in shipped() {
+            let choices = entry.choices.iter().map(|(_, text)| text);
+            for text in std::iter::once(&entry.about).chain(choices) {
+                assert!(
+                    text.bytes().all(|byte| (b' '..=b'~').contains(&byte)),
+                    "{text}"
+                );
+                let sentences = text.matches(". ").count() + usize::from(text.ends_with('.'));
+                assert!((1..=3).contains(&sentences), "{text}");
+            }
+        }
+    }
+}

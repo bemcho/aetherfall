@@ -47,7 +47,7 @@ These keys work with Pause and Settings closed.
 | F3 | In a game that opened on live Home, show the Rock City preview or return to Home. Does nothing after `--rock-city`. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |
-| Mouse wheel | Zoom from 40 to 2,400 m. |
+| Mouse wheel | Zoom from 5 to 2,400 m. Near walls and trees the Home eye climbs over them and comes down again. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
 | F6 | Toggle the surrounding islands, sky and cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
 | F7 | Toggle the Home overview. |
@@ -159,12 +159,23 @@ across launches. This command keeps preview settings in the build directory.
 cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.txt"
 ```
 
+Rest the pointer on a row, or choose one with the keys, and a box explains
+the row and its current choice.
+
 **Settings → Game → Sun shadows** is on by default. In live Home it lets
 buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
 gives even light without shadows. It has no effect while Golden light in Home
 (Graphics tab) is on, since that light has its own shadows, and it does not
 change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
 the log says `Home sun shadows: On` or `Off`.
+
+**Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
+Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings
+file already holds wins, so a file that says `game.gardens = high` stays High.
+Choose Ultra in Settings to change it. Ultra also draws the finest leaves and
+flowers close up where the garden files beside the city hold those meshes, and
+needs more graphics memory. Without them it draws as High. With no garden files
+at all, the city shows its usual trees.
 
 In Home and Rock City the size of the shadow maps follows the graphics preset:
 4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024

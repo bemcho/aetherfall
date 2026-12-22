@@ -22,9 +22,10 @@ settings="$out/data/aetherfall/settings.txt"
 rm -f -- "$settings" "$save" "$log" "$out/$tag"-*.png
 mkdir -p -- "$(dirname -- "$settings")"
 # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
-# one view are alike.
+# one view are alike. Gardens Off: the figures' limits were set without the plants that Ultra, the
+# default, now draws.
 printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
-    'game.gfx_aa = smaa' > "$settings"
+    'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
 
 steps='waitlog:Home\sview:\slive\sHome\sat\stick\s:30'
 steps="$steps waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 key:Return:0.1"
