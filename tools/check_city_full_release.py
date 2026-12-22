@@ -1,6 +1,7 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
-2c4e6706-r6-ktx2 or --version 2c4e6706-r7-ktx2. --version 2c4e6706-r8-draft judges the form of an
-unsealed R8 by its own bytes and approves nothing."""
+2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2 or --version 2c4e6706-r8-ktx2.
+--version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
+nothing."""
 
 import argparse
 from array import array
@@ -62,9 +63,10 @@ RC09 = {
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
-# The compressed releases by the pins of their own bytes: the retired R6 and the installed R7,
-# which differs from it in its placement, maps, register, island, street-slopes-and-retaining-edges
-# and SHA256SUMS. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
+# The compressed releases by the pins of their own bytes: the retired R6 and R7 and the installed
+# R8. R7 differs from R6 in its placement, maps, register, island, street-slopes-and-retaining-edges
+# and SHA256SUMS. R8 differs from R7 in many parts, 13 more maps, its floor and table, and keeps
+# its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
     "threshold/placement.json": "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
@@ -85,6 +87,16 @@ R7_KTX2_PINS = MappingProxyType({
 R7_KTX2_CANAL = MappingProxyType({
     **R6_KTX2_CANAL,
     "island": "d160a202b08a004ff3bdd44f45fc101493fdecd4618cd71cb5c70e783842812a",
+})
+R8_KTX2_PINS = MappingProxyType({
+    **R7_KTX2_PINS,
+    "threshold/placement.json": "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2",
+    "modules/maps.json": "8fc0a2d7e46a6e09921507f07bd0b47df6fef26e679ad78af010f4427e800970",
+    "heights.bin": "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
+})
+R8_KTX2_CANAL = MappingProxyType({
+    **R7_KTX2_CANAL,
+    "island": "722a0fabad2741b76d640b0e6fe5fd57e08882d919b465173e0423c6a3544286",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -1019,12 +1031,23 @@ R7_KTX2 = R6_KTX2._replace(
     canal=R7_KTX2_CANAL,
     sums="d063ae5f5cc1b1c4f6da033f9795c293138bfb532f682de6bb2e3a4821ffa1ce",
     map_count=38)
-COMPRESSED = MappingProxyType({version.name: version for version in (R6_KTX2, R7_KTX2)})
-# R8 is not sealed: its rules, and no pin that an earlier release could lend it.
+# R8's rules, without a pin that an earlier release could lend them. A draft is judged by them with
+# its own bytes as the pins; the sealed R8 pins them below.
 R8_FORM = R7_KTX2._replace(
     name=DRAFT, map_limit=R8_MAP_LIMIT, part_boxes=node_boxes, tier_places=node_places,
     model_audit=r8_model, pins=None, register=None, register_size=None, readme=None, table=None,
     distance_bounds=None, canal=None, sums=None, map_count=None)
+R8_KTX2 = R8_FORM._replace(
+    name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
+    register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
+    register_size=158930, readme=RC_README_PIN,
+    table="04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f",
+    distance_bounds="2007f46637140b18372234ca30f52d9fee646af3eedcf1bd867bedc3217454b2",
+    canal=R8_KTX2_CANAL,
+    sums="86f68e6f3d46d3e2c1f08d47d2029494050070203d9b4d6114041b459e171e23",
+    map_count=51)
+COMPRESSED = MappingProxyType(
+    {version.name: version for version in (R6_KTX2, R7_KTX2, R8_KTX2)})
 
 
 def draft_distance_bounds(city, rows):

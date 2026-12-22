@@ -192,7 +192,7 @@ impl CityProblem {
 }
 
 /// Where the game looks for the city: the variable if it is set, else the installed release's
-/// own folder (`aetherfall/release-2c4e6706-r7-map38-ktx2/city`) in the player's data
+/// own folder (`aetherfall/release-2c4e6706-r8/city`) in the player's data
 /// folder. A folder that is not there is the first problem of the check, not of this.
 pub(super) fn city_folder(
     variable: Option<OsString>,
@@ -1118,10 +1118,8 @@ mod tests {
         );
         assert_eq!(
             city_folder(None, data.clone()),
-            Ok(PathBuf::from(
-                "/data/aetherfall/release-2c4e6706-r7-map38-ktx2/city"
-            )),
-            "the compressed R7's own folder, never PNG R7's, a retired release's, the original 2c4e6706 folder or the retired aetherfall/city"
+            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706-r8/city")),
+            "R8's own folder, never R7's, a retired release's, the original 2c4e6706 folder or the retired aetherfall/city"
         );
         assert_eq!(
             city_folder(Some("relative/city".into()), data),

@@ -2,7 +2,7 @@
 
   check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
                                               against the archived building map in CROWNS
-  check_city_buildings.py canal CITY          the installed compressed R7 (CANAL): static
+  check_city_buildings.py canal CITY          the installed compressed R8 (CANAL): static
                                               canal surfaces closer to the flowing water than
                                               Z_FIGHT_M
 
@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from check_city_full_release import R7_KTX2, TIERS, decode, read, require, vector
+from check_city_full_release import R8_KTX2, TIERS, decode, read, require, vector
 
 
 class Release(NamedTuple):
@@ -33,9 +33,9 @@ class Release(NamedTuple):
 CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
                   "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
                   "release-51e4bd78/parts.json", 190)
-# The installed compressed R7, with its one flow file outside the 191 parts.
-CANAL = Release(R7_KTX2.pins["threshold/placement.json"], R7_KTX2.register,
-                "release-2c4e6706/parts.json", 191, R7_KTX2.pins["water/flow.glb"], 3_572_996)
+# The installed compressed R8, with its one flow file outside the 191 parts.
+CANAL = Release(R8_KTX2.pins["threshold/placement.json"], R8_KTX2.register,
+                "release-2c4e6706/parts.json", 191, R8_KTX2.pins["water/flow.glb"], 3_572_996)
 PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
 # Two surfaces closer than this flicker against each other at the 40 m canal view.
@@ -278,9 +278,30 @@ def flow_overlaps(flow, static, tolerance=Z_FIGHT_M):
     return sorted(found, key=lambda row: row[1])
 
 
+def node_numbers(node, key, default):
+    """The node's finite numbers under `key`, as many as `default` holds; `default` without them."""
+    values = np.asarray(node.get(key, default), float)
+    require(values.shape == np.shape(default) and np.isfinite(values).all(), f"invalid node {key}")
+    return values
+
+
+def node_placed(points, node):
+    """`points` (N x 3) where `node` puts its mesh: scaled, then turned by the unit quaternion
+    (x, y, z, w), then moved, in glTF's order."""
+    rotation = node_numbers(node, "rotation", (0, 0, 0, 1))
+    require(abs(np.linalg.norm(rotation) - 1) <= 1e-4, "rotation is not a unit quaternion")
+    x, y, z, w = rotation
+    turn = np.array([[1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w)],
+                     [2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w)],
+                     [2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y)]])
+    scaled = points * node_numbers(node, "scale", (1, 1, 1))
+    return scaled @ turn.T + node_numbers(node, "translation", (0, 0, 0))
+
+
 def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
-    """Every triangle of every mesh node of a GLB whose nodes carry no transform, moved by
-    `translation` (east, up, south) in metres."""
+    """Every triangle of every mesh node of a GLB, placed by its node's translation, rotation and
+    scale (a matrix or a child node is refused), then moved by `translation` (east, up, south) in
+    metres."""
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), "GLB header")
     end = 20 + length
@@ -290,7 +311,8 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     require(kind == b"BIN\0", "GLB buffer")
     result = []
     for node in doc["nodes"]:
-        require(set(node) <= {"mesh", "name"}, "unexpected node transform")
+        require(set(node) <= {"mesh", "name", "translation", "rotation", "scale"},
+                "unexpected node transform")
         if "mesh" not in node:
             continue
         for primitive in item(doc["meshes"], node["mesh"])["primitives"]:
@@ -298,7 +320,8 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
             positions = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
             indices = accessor(doc, data, primitive["indices"], False).reshape(-1)
             require(indices.max() < len(positions), "invalid index")
-            result.append(positions[indices].reshape(-1, 3, 3) + np.asarray(translation, float))
+            placed = node_placed(positions[indices], node) + np.asarray(translation, float)
+            result.append(placed.reshape(-1, 3, 3))
     return np.concatenate(result) if result else np.zeros((0, 3, 3))
 
 
