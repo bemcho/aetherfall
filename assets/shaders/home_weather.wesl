@@ -26,7 +26,8 @@ struct Vent {
 }
 
 struct Steam {
-    // Vents in use and march steps through each; the rest unused.
+    // Vents in use, march steps through each, and 1 where the composite's result is what the
+    // screen shows (no HDR, no tonemapping after); the last is unused.
     counts: vec4<u32>,
     vents: array<Vent, 8>,
 }
@@ -511,6 +512,13 @@ const STEAM_OPAQUE: f32 = 0.02;
 const STEAM_JITTER_WIDTH: f32 = 2.0;
 const STEAM_AMBIENT: vec3<f32> = vec3<f32>(0.18, 0.19, 0.22);
 const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.38, 0.32, 0.26);
+// The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, up to
+// the brightest of them. It stands in where no tonemapping pass follows, so the steam looks the
+// same with and without HDR: within 3 display levels of the tonemapper's table.
+const STEAM_SHOWN_LINEAR: f32 = 1.084;
+const STEAM_SHOWN_SQUARE: f32 = 0.861;
+const STEAM_SHOWN_CUBE: f32 = 0.345;
+const STEAM_SHOWN_MAX: f32 = 1.2;
 
 // The ray's stretch inside a vent's bound: a cylinder about the leaning axis, from the mouth to
 // the plume's height, clipped to the first surface. It is found on the ray sheared by the lean,
@@ -579,6 +587,12 @@ fn steam_colour(s: f32, sun_seen: f32) -> vec3<f32> {
     return lit(ambient + sun);
 }
 
+// The display colour of the steam's linear `colour`.
+fn steam_shown(colour: vec3<f32>) -> vec3<f32> {
+    let x = min(colour, vec3<f32>(STEAM_SHOWN_MAX));
+    return x * (STEAM_SHOWN_LINEAR - x * (STEAM_SHOWN_SQUARE - x * STEAM_SHOWN_CUBE));
+}
+
 fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32) -> vec4<f32> {
     let steps = weather.steam.counts.y;
     let ds = (span.y - span.x) / f32(steps);
@@ -591,8 +605,11 @@ fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32) ->
             continue;
         }
         let toward_sun = steam_density(vent, p + SUN * STEAM_SHADOW_STEP_M, time);
-        let colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x,
+        var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x,
             exp(-toward_sun * STEAM_SHADOW_STEP_M));
+        if weather.steam.counts.z != 0u {
+            colour = steam_shown(colour);
+        }
         let absorb = 1.0 - exp(-ds * rho);
         light += trans * absorb * colour;
         trans *= 1.0 - absorb;

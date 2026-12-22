@@ -166,6 +166,15 @@ impl SteamVents {
         self.0.len()
     }
 
+    /// What the pass marches of the shipped vents at `quality`, which must not be Off.
+    #[cfg(test)]
+    pub(super) fn builtin_march(quality: SteamQuality) -> SteamMarch {
+        Self::parse(STEAM_RON)
+            .expect("the shipped steam.ron")
+            .march(quality)
+            .expect("a quality that marches")
+    }
+
     fn owns_card(&self, name: &str) -> bool {
         self.0.iter().any(|vent| vent.owns_card(name))
     }
@@ -195,7 +204,7 @@ impl SteamVents {
 
 // ---- The quality row -------------------------------------------------------------------------
 
-/// The Steam row's choices.
+/// The Workshop steam row's choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SteamQuality {
     Off,
@@ -269,9 +278,18 @@ pub(super) struct VentUniform {
 /// Keep in step with `struct Steam` in `home_weather.wesl`. The default holds no vent.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct SteamUniform {
-    /// Vents in use and march steps through each; the rest unused.
+    /// Vents in use, march steps through each, and 1 where the march gives display colour; the
+    /// last is unused.
     counts: UVec4,
     vents: [VentUniform; MAX_VENTS],
+}
+
+impl SteamUniform {
+    /// The same vents for a composite no tonemapping follows: the march gives display colour.
+    pub(super) fn in_display_colour(mut self) -> Self {
+        self.counts.z = 1;
+        self
+    }
 }
 
 /// The steam one frame of the pass marches.
@@ -429,8 +447,8 @@ fn add_card_systems(app: &mut App) {
     );
 }
 
-/// Registers the Game tab's Steam row in the first frame, after every startup row (the Clouds and
-/// Gardens rows included), so the tab keeps its order whichever plugin comes first.
+/// Registers the Game tab's Workshop steam row in the first frame, after every startup row (the
+/// Clouds and Gardens rows included), so the tab keeps its order whichever plugin comes first.
 fn add_steam_setting(app: &mut App) {
     // `and_then` short-circuits: `run_once` is not used up before the row can be registered.
     app.add_systems(
@@ -588,12 +606,16 @@ pub(super) mod shader_mirror {
     const STEAM_SHADOW_STEP_M: f32 = 6.0;
     const STEAM_OPAQUE: f32 = 0.02;
     const STEAM_JITTER_WIDTH: f32 = 2.0;
+    const STEAM_SHOWN_LINEAR: f32 = 1.084;
+    const STEAM_SHOWN_SQUARE: f32 = 0.861;
+    const STEAM_SHOWN_CUBE: f32 = 0.345;
+    const STEAM_SHOWN_MAX: f32 = 1.2;
     /// The shader's `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const MIN_FALL: f32 = 0.00001;
     const MIN_SLOPE: f32 = 0.001;
 
     /// Every `const STEAM_...: f32` of the march shader, with its Rust value.
-    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 20] = [
+    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 24] = [
         ("STEAM_RISE_MS", STEAM_RISE_MS),
         ("STEAM_SPREAD", STEAM_SPREAD),
         ("STEAM_CORE", STEAM_CORE),
@@ -614,7 +636,17 @@ pub(super) mod shader_mirror {
         ("STEAM_SHADOW_STEP_M", STEAM_SHADOW_STEP_M),
         ("STEAM_OPAQUE", STEAM_OPAQUE),
         ("STEAM_JITTER_WIDTH", STEAM_JITTER_WIDTH),
+        ("STEAM_SHOWN_LINEAR", STEAM_SHOWN_LINEAR),
+        ("STEAM_SHOWN_SQUARE", STEAM_SHOWN_SQUARE),
+        ("STEAM_SHOWN_CUBE", STEAM_SHOWN_CUBE),
+        ("STEAM_SHOWN_MAX", STEAM_SHOWN_MAX),
     ];
+
+    /// `steam_shown`, for one channel: the tonemapper's curve on the steam's near-grey colours.
+    pub(crate) fn steam_shown(linear: f32) -> f32 {
+        let x = linear.min(STEAM_SHOWN_MAX);
+        x * (STEAM_SHOWN_LINEAR - x * (STEAM_SHOWN_SQUARE - x * STEAM_SHOWN_CUBE))
+    }
 
     /// The stretch of the ray `eye + direction * t` inside `vent`'s bound, clipped to the first
     /// surface at `end`; empty (x >= y) when it misses.
@@ -674,7 +706,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
 
     use super::{
-        shader_mirror::{BOUND_SHARE, bound_radius, lean_at, steam_span, widest_edge},
+        shader_mirror::{BOUND_SHARE, bound_radius, lean_at, steam_shown, steam_span, widest_edge},
         *,
     };
 
@@ -794,6 +826,29 @@ mod tests {
         let high = shipped().march(SteamQuality::High).expect("High marches");
         assert!(low.downscale > high.downscale);
         assert!(low.uniform.counts.y < high.uniform.counts.y);
+    }
+
+    /// The camera's tonemapper on greys, read from `tony_mc_mapface.ktx2` of the pinned Bevy.
+    const TONEMAPPED_GREYS: [(f32, f32); 6] = [
+        (0.1, 0.1014),
+        (0.2, 0.1861),
+        (0.4, 0.3180),
+        (0.6, 0.4171),
+        (0.8, 0.4956),
+        (1.0, 0.5544),
+    ];
+
+    /// The sRGB level, 0 to 255, a linear value is shown as.
+    fn display_level(linear: f32) -> f32 {
+        255.0 * Srgba::from(LinearRgba::rgb(linear, linear, linear)).red
+    }
+
+    #[test]
+    fn the_display_colour_stays_within_three_levels_of_the_tonemapper() {
+        for (linear, tonemapped) in TONEMAPPED_GREYS {
+            let apart = (display_level(steam_shown(linear)) - display_level(tonemapped)).abs();
+            assert!(apart <= 3.0, "{linear}: {apart} levels apart");
+        }
     }
 
     #[test]
