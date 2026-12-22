@@ -1160,26 +1160,20 @@ meets none of these cases.
   wall-clock limit. To prove the cause, cover the window of a run with a short warm-up, then repeat
   with `display.vsync = off`.
 
-## Home weather: lines in the cloud sea and dots on hanging vines
+## Home weather: lines in the clouds at Low and High
 
 - **What and how it shows:** In stills of `28a9d5ff` at 2560x1440 with Clouds High: fine horizontal
-  lines in the cloud sea at flat views (walkway, cliff), and single reddish dots where vines hang
-  into the cloud. The old clouds show the dots too, more faintly.
+  lines in the bank at flat views (walkway, cliff). Clouds Ultra has a march of its own.
 - **Where:** `aetherfall.worktrees/reports/clouds-before-after/edges.png` and `final/`.
-- **Lines, likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
+- **Likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
   where each ray meets the bank's top, up to 1,500 m away: tens of metres a step at a flat view,
   where full density is opaque within a step and the noise has detail at 29 m. The first sample
   that hits decides the pixel, and the sample places follow the screen row. The composite's tile
   filter removes the 2x2 pattern only.
-- **Dots, likely cause:** `cloud_pick` in `assets/shaders/home_weather_upsample.wesl` gives no cloud
-  to a pixel nearer than every texel of its window (`FRONT_GAP_BOUND`). The march samples one pixel
-  of each 2x2 block, so a thin stem between samples keeps its own colour although cloud lies in
-  front of it. Steam has `steam_share` for this case, the clouds have nothing like it.
-- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; causes
-  read from the shaders, neither tried.
-- **Suggested fix:** Lines: try more bank steps on one still to confirm, then shorten the steps where
-  the density starts, or fade noise finer than a step as `steam_keep` does. Dots: give such a pixel
-  the part of the cloud that lies before its surface.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; the
+  cause read from the shader, not tried.
+- **Suggested fix:** Try more bank steps on one still to confirm, then shorten the steps where
+  the density starts, or fade noise finer than a step as `steam_keep` does.
 - **Owner:** Agent 2.
 
 ## The thresholds of the speed suite are not measured
