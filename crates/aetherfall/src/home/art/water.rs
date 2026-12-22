@@ -12,7 +12,7 @@
 //! A prepass runs a second shader of the flow (`city_flow_prepass.wesl`), so that the screen-space
 //! occlusion reads the normals the water is lit with.
 //!
-//! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone (`stone`).
+//! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone, the metal and the plants.
 //!
 //! The values come from the release's `water/water.json` contract.
 
