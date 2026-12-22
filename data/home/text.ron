@@ -322,6 +322,7 @@
     "sun_shadows.label": (text: "Sun shadows", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.on": (text: "On", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.off": (text: "Off", draft: true, source: "owner 2026-12-22"),
+    "sun_shadows.needs_golden_light_off": (text: "Only with Golden light off", draft: true, source: "lead 2026-12-22"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),

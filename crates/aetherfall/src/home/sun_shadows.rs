@@ -2,21 +2,30 @@
 //! `game.gfx_sun_shadows`, On by default (owner, 22/12/2026). On, the sun casts shadows
 //! (`preview_light.rs`) and the shade gets a stronger fill (`light.rs`); the sun, the sky and the
 //! haze stay. Golden light in Home and Rock City bring shadows of their own, so the row does
-//! nothing there.
+//! nothing there. While golden light is on, the Settings screen shows the row grey.
 
 use std::fmt;
 
 use bevy::prelude::*;
-use gt_settings::{GameChoice, GameRow, GameRows, Settings, SettingsSystems};
+use gt_settings::{GameChoice, GameRow, GameRows, RowConditions, Settings, SettingsSystems};
 
 use super::{
     HomeMode,
-    art::look::{HomeLookSetting, view_carries_the_look},
+    art::look::{HOME_LOOK_SETTING, HomeLookSetting, view_carries_the_look},
+    row_conditions::RowNeed,
     text::HomeText,
 };
 
 /// The choice's key: `game.gfx_sun_shadows` in the settings file.
 pub(in crate::home) const SUN_SHADOWS_SETTING: &str = "gfx_sun_shadows";
+
+/// Golden light has shadows of its own, so the row is grey while it is on.
+const SHADOWS_NEED_THE_PLAIN_LIGHT: RowNeed = RowNeed {
+    row: SUN_SHADOWS_SETTING,
+    other_row: HOME_LOOK_SETTING,
+    other_value: "off",
+    reason_key: "sun_shadows.needs_golden_light_off",
+};
 
 /// Whether the sun casts shadows in live Home's own light, as the player chose.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,9 +139,14 @@ fn read_the_sun_shadows_setting(
     }
 }
 
-fn register_sun_shadows_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+fn register_sun_shadows_row(
+    text: Res<HomeText>,
+    mut rows: ResMut<GameRows>,
+    mut conditions: ResMut<RowConditions>,
+) {
     rows.register_game_row(sun_shadows_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    SHADOWS_NEED_THE_PLAIN_LIGHT.register(&text, &mut conditions);
 }
 
 /// The Game tab's "Sun shadows" row: On and Off, On by default.
@@ -163,11 +177,13 @@ mod tests {
     use crate::{
         camera,
         home::{
-            art::look::HOME_LOOK_SETTING,
             driver::HomeGame,
             light::{DUSK_FADE_TICKS, daylight_look, sun_and_fill},
             live_home_app,
             preview_light::{PreviewLight, PreviewSun},
+            row_conditions::fixtures::{
+                choice_value, rest_on_row, row_holding, row_is_grey, row_shows,
+            },
             tests::{add_headless_visibility, stand_the_clock_at},
         },
         tests::{Scratch, key, launch_app_with, logged_by, tap},
@@ -588,17 +604,21 @@ mod tests {
             .any(|text| text.0 == line)
     }
 
-    /// Opens Settings and taps the tabs until the row labelled `row_label` shows.
-    fn open_the_game_tab(app: &mut App, row_label: &str) {
-        app.world_mut().write_message(OpenSettings);
-        app.update();
+    /// Taps the tabs of the open Settings screen until the row labelled `row_label` shows.
+    fn show_the_tab_with(app: &mut App, row_label: &str) {
         for _ in 0..=SETTINGS_TAB_COUNT {
             if has_text(app, row_label) {
                 return;
             }
             ui_tap(app, KeyCode::Tab);
         }
-        panic!("the Game tab never showed {row_label:?}");
+        panic!("no tab showed {row_label:?}");
+    }
+
+    fn open_the_settings_tab(app: &mut App, row_label: &str) {
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        show_the_tab_with(app, row_label);
     }
 
     fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
@@ -626,6 +646,69 @@ mod tests {
         texts
     }
 
+    /// The line the grey row shows, as the Home text words it.
+    const GREY_REASON: &str = "Only with Golden light off";
+
+    fn value_of(app: &mut App, row_label: &str) -> String {
+        let row = row_holding(app, row_label);
+        choice_value(app.world(), row)
+    }
+
+    #[test]
+    fn the_row_is_grey_with_the_reason_while_golden_light_is_on() {
+        let scratch = Scratch::new("sun-shadows-grey");
+        let mut app = live_home(&scratch, "on", "off");
+        let text = app.world().resource::<HomeText>().clone();
+        let label = text.line("sun_shadows.label");
+
+        open_the_settings_tab(&mut app, label);
+
+        assert!(row_is_grey(&mut app, label));
+        assert!(row_shows(&mut app, label, GREY_REASON));
+        rest_on_row(&mut app, label);
+        for key in [KeyCode::ArrowRight, KeyCode::ArrowLeft, KeyCode::Enter] {
+            ui_tap(&mut app, key);
+            assert_eq!(value_of(&mut app, label), text.line("sun_shadows.off"));
+        }
+        // The row is the tab's last, so Apply is next below it.
+        ui_tap(&mut app, KeyCode::ArrowDown);
+        ui_tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(*app.world().resource::<SunShadows>(), SunShadows::Off);
+        let settings = std::fs::read_to_string(scratch.0.join("settings.txt")).unwrap();
+        assert!(
+            settings.contains("game.gfx_sun_shadows = off\n"),
+            "{settings}"
+        );
+    }
+
+    #[test]
+    fn the_row_is_normal_as_soon_as_golden_light_is_stepped_off() {
+        let scratch = Scratch::new("sun-shadows-grey-follows");
+        let mut app = live_home(&scratch, "on", "off");
+        let text = app.world().resource::<HomeText>().clone();
+        let label = text.line("sun_shadows.label");
+        let golden_light = text.line("home_look.golden_light_label");
+
+        open_the_settings_tab(&mut app, label);
+        assert!(row_is_grey(&mut app, label));
+        // Stepped on the Graphics tab and not applied.
+        show_the_tab_with(&mut app, golden_light);
+        rest_on_row(&mut app, golden_light);
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(
+            value_of(&mut app, golden_light),
+            text.line("home_look.golden_light.off")
+        );
+        show_the_tab_with(&mut app, label);
+
+        assert!(!row_is_grey(&mut app, label));
+        assert!(!row_shows(&mut app, label, GREY_REASON));
+        rest_on_row(&mut app, label);
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(value_of(&mut app, label), text.line("sun_shadows.on"));
+    }
+
     #[test]
     fn the_row_is_the_last_of_the_game_tab() {
         let scratch = Scratch::new("sun-shadows-row-order");
@@ -633,7 +716,7 @@ mod tests {
         let text = app.world().resource::<HomeText>().clone();
         let sun_shadows = text.line("sun_shadows.label");
 
-        open_the_game_tab(&mut app, sun_shadows);
+        open_the_settings_tab(&mut app, sun_shadows);
 
         // Everything from the row on, but the value arrows and the empty note line: a row below,
         // whatever its name, would stand before Apply.

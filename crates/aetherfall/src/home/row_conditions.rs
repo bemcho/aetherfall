@@ -36,3 +36,104 @@ impl RowNeed {
             .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     }
 }
+
+/// Reads the Settings screen's rows by their labels, for the tests of the rows that have a need.
+#[cfg(test)]
+pub(in crate::home) mod fixtures {
+    use bevy::{prelude::*, ui::InteractionDisabled};
+
+    use crate::ui_feedback::fixtures::ui_tap;
+
+    /// More arrow presses than any tab has rows; the cursor wraps.
+    const ROW_PRESS_LIMIT: usize = 16;
+
+    pub(in crate::home) fn text_entity(world: &mut World, line: &str) -> Entity {
+        let mut texts = world.query::<(Entity, &Text)>();
+        texts
+            .iter(world)
+            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
+            .unwrap_or_else(|| panic!("the screen shows no {line:?}"))
+    }
+
+    pub(in crate::home) fn subtree_has_text(world: &World, root: Entity, line: &str) -> bool {
+        world.get::<Text>(root).is_some_and(|text| text.0 == line)
+            || world.get::<Children>(root).is_some_and(|children| {
+                children
+                    .iter()
+                    .any(|child| subtree_has_text(world, child, line))
+            })
+    }
+
+    /// The row that shows `label` beside a value and its two arrows.
+    pub(in crate::home) fn row_holding(app: &mut App, label: &str) -> Entity {
+        let world = app.world_mut();
+        let text = text_entity(world, label);
+        let mut node = world
+            .get::<ChildOf>(text)
+            .expect("a row label inside the screen")
+            .parent();
+        loop {
+            if is_choice_row(world, node) {
+                return node;
+            }
+            node = world
+                .get::<ChildOf>(node)
+                .expect("the screen above every row")
+                .parent();
+        }
+    }
+
+    fn is_choice_row(world: &World, row: Entity) -> bool {
+        world.get::<Children>(row).is_some_and(|children| {
+            children.iter().any(|child| {
+                subtree_has_text(world, child, "<") && subtree_has_text(world, child, ">")
+            })
+        })
+    }
+
+    /// The node of a normal row that wears the keyboard focus.
+    pub(in crate::home) fn row_face(world: &World, row: Entity) -> Option<Entity> {
+        let children = world.get::<Children>(row)?;
+        children.first().copied()
+    }
+
+    /// The value between a choice row's arrows.
+    pub(in crate::home) fn choice_value(world: &World, row: Entity) -> String {
+        let controls = world
+            .get::<Children>(row)
+            .and_then(|children| children.last().copied())
+            .expect("a choice row's controls");
+        world
+            .get::<Children>(controls)
+            .expect("the controls' children")
+            .iter()
+            .find_map(|child| world.get::<Text>(child))
+            .map(|text| text.0.clone())
+            .expect("the value between the arrows")
+    }
+
+    pub(in crate::home) fn row_is_grey(app: &mut App, label: &str) -> bool {
+        let row = row_holding(app, label);
+        app.world().get::<InteractionDisabled>(row).is_some()
+    }
+
+    pub(in crate::home) fn row_shows(app: &mut App, label: &str, line: &str) -> bool {
+        let row = row_holding(app, label);
+        subtree_has_text(app.world(), row, line)
+    }
+
+    /// Walks the keyboard cursor up to the row. A grey row wears the outline itself, a normal row
+    /// on its face.
+    pub(in crate::home) fn rest_on_row(app: &mut App, label: &str) {
+        for _ in 0..ROW_PRESS_LIMIT {
+            let row = row_holding(app, label);
+            let world = app.world();
+            let outlined = |node: Entity| world.get::<Outline>(node).is_some();
+            if outlined(row) || row_face(world, row).is_some_and(outlined) {
+                return;
+            }
+            ui_tap(app, KeyCode::ArrowUp);
+        }
+        panic!("the cursor never rested on {label:?}");
+    }
+}

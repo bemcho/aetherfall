@@ -709,12 +709,15 @@ mod tests {
     use bevy::ecs::message::MessageCursor;
     use bevy::prelude::*;
     use bevy::text::FontSource;
-    use bevy::ui::InteractionDisabled;
     use gt_settings::{OpenSettings, ScreenStyle, Settings, SettingsChanged};
     use std::collections::BTreeMap;
 
     use super::fixtures::*;
     use crate::home::add_news_settings;
+    use crate::home::row_conditions::fixtures::{
+        choice_value, rest_on_row, row_face, row_holding, row_is_grey, row_shows, subtree_has_text,
+        text_entity,
+    };
     use crate::tests::{Scratch, base_app};
     use crate::ui_feedback::fixtures::{press, release, ui_app_with, ui_tap};
     use crate::ui_theme::{UiTheme, add_ui_theme};
@@ -1343,29 +1346,6 @@ mod tests {
         app.update();
     }
 
-    fn source_row_is_grey(app: &mut App) -> bool {
-        let row = row_holding(app, SOURCES_LABEL);
-        app.world().get::<InteractionDisabled>(row).is_some()
-    }
-
-    fn source_row_shows_the_reason(app: &mut App) -> bool {
-        let row = row_holding(app, SOURCES_LABEL);
-        subtree_has_text(app.world(), row, SOURCES_REASON)
-    }
-
-    /// Walks the keyboard cursor up to the grey source row, which wears the outline itself, not
-    /// on a face as a normal row does.
-    fn rest_on_the_grey_source_row(app: &mut App) {
-        for _ in 0..ARROW_PRESS_LIMIT {
-            let row = row_holding(app, SOURCES_LABEL);
-            if app.world().get::<Outline>(row).is_some() {
-                return;
-            }
-            ui_tap(app, KeyCode::ArrowUp);
-        }
-        panic!("the cursor never rested on the grey source row");
-    }
-
     fn focus_source_row(app: &mut App) {
         for _ in 0..ARROW_PRESS_LIMIT {
             if source_row_is_the_screen_row(app) {
@@ -1501,38 +1481,6 @@ mod tests {
             .is_some_and(|fill| fill.0 == UiTheme::ACCENT)
     }
 
-    fn row_face(world: &World, row: Entity) -> Option<Entity> {
-        let children = world.get::<Children>(row)?;
-        children.first().copied()
-    }
-
-    /// The row that shows `label` beside a value and its two arrows.
-    fn row_holding(app: &mut App, label: &str) -> Entity {
-        let world = app.world_mut();
-        let text = text_entity(world, label);
-        let mut node = world
-            .get::<ChildOf>(text)
-            .expect("a row label inside the screen")
-            .parent();
-        loop {
-            if is_choice_row(world, node) {
-                return node;
-            }
-            node = world
-                .get::<ChildOf>(node)
-                .expect("the screen above every row")
-                .parent();
-        }
-    }
-
-    fn is_choice_row(world: &World, row: Entity) -> bool {
-        world.get::<Children>(row).is_some_and(|children| {
-            children.iter().any(|child| {
-                subtree_has_text(world, child, "<") && subtree_has_text(world, child, ">")
-            })
-        })
-    }
-
     /// The control a click on `label` reaches: the highest ancestor whose only text is that label.
     fn button_for(app: &mut App, label: &str) -> Entity {
         let world = app.world_mut();
@@ -1554,14 +1502,6 @@ mod tests {
         button.unwrap_or_else(|| panic!("no control around {label:?}"))
     }
 
-    fn text_entity(world: &mut World, line: &str) -> Entity {
-        let mut texts = world.query::<(Entity, &Text)>();
-        texts
-            .iter(world)
-            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
-            .unwrap_or_else(|| panic!("the screen shows no {line:?}"))
-    }
-
     fn subtree_texts(world: &World, root: Entity) -> Vec<String> {
         let mut texts = Vec::new();
         collect_texts(world, root, &mut texts);
@@ -1577,30 +1517,6 @@ mod tests {
                 collect_texts(world, child, texts);
             }
         }
-    }
-
-    fn subtree_has_text(world: &World, root: Entity, line: &str) -> bool {
-        world.get::<Text>(root).is_some_and(|text| text.0 == line)
-            || world.get::<Children>(root).is_some_and(|children| {
-                children
-                    .iter()
-                    .any(|child| subtree_has_text(world, child, line))
-            })
-    }
-
-    /// The value between a choice row's arrows.
-    fn choice_value(world: &World, row: Entity) -> String {
-        let controls = world
-            .get::<Children>(row)
-            .and_then(|children| children.last().copied())
-            .expect("a choice row's controls");
-        world
-            .get::<Children>(controls)
-            .expect("the controls' children")
-            .iter()
-            .find_map(|child| world.get::<Text>(child))
-            .map(|text| text.0.clone())
-            .expect("the value between the arrows")
     }
 
     fn forward_step(world: &World, row: Entity) -> Entity {
@@ -1669,11 +1585,11 @@ mod tests {
             news_settings_scratch_with("game.source_set = both\ngame.news_from_web = off\n");
         let mut app = news_settings_app(&scratch);
         open_game_tab(&mut app);
-        assert!(source_row_is_grey(&mut app));
-        assert!(source_row_shows_the_reason(&mut app));
+        assert!(row_is_grey(&mut app, SOURCES_LABEL));
+        assert!(row_shows(&mut app, SOURCES_LABEL, SOURCES_REASON));
         assert_eq!(source_row_text(&mut app).1, "Both");
 
-        rest_on_the_grey_source_row(&mut app);
+        rest_on_row(&mut app, SOURCES_LABEL);
         ui_tap(&mut app, KeyCode::ArrowRight);
         ui_tap(&mut app, KeyCode::ArrowLeft);
         assert_eq!(source_row_text(&mut app).1, "Both");
@@ -1692,15 +1608,15 @@ mod tests {
         let scratch = news_settings_scratch_with("game.news_from_web = off\n");
         let mut app = news_settings_app(&scratch);
         open_game_tab(&mut app);
-        rest_on_the_grey_source_row(&mut app);
+        rest_on_row(&mut app, SOURCES_LABEL);
         // The switch is the next row down; its choices are On, then Off.
         ui_tap(&mut app, KeyCode::ArrowDown);
 
         ui_tap(&mut app, KeyCode::ArrowLeft);
-        assert!(!source_row_is_grey(&mut app));
-        assert!(!source_row_shows_the_reason(&mut app));
+        assert!(!row_is_grey(&mut app, SOURCES_LABEL));
+        assert!(!row_shows(&mut app, SOURCES_LABEL, SOURCES_REASON));
         ui_tap(&mut app, KeyCode::ArrowRight);
-        assert!(source_row_is_grey(&mut app));
+        assert!(row_is_grey(&mut app, SOURCES_LABEL));
         ui_tap(&mut app, KeyCode::ArrowLeft);
 
         choose_source_and_apply(&mut app, "Europe");
