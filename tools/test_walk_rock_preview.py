@@ -43,6 +43,14 @@ PREVIEW_MESSAGES = (
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
 REWARM = "New Rock City shown: 191 parts"
+OVERVIEW_CLOSED = "Home overview closed"
+# The clock's day the walk waits for, and F5's a day later. The printed log sequence lists neither.
+CLOCK_DAY = (
+    "Home 420: BenchDay { bench: BenchId(0), project: ProjectId(2) }",
+    "Home 420: BenchDay { bench: BenchId(1), project: ProjectId(1) }",
+)
+F5_DAY = tuple(line.replace("420", "660") for line in CLOCK_DAY)
+CLOCK_DAY_WAIT = r"waitlog:(?:^|:\s)Home\s[0-9]+\x3a\sBenchDay\s\{\sbench\x3a\sBenchId\(1\),:90"
 # A return re-warms the city under a cover and logs Home ready once, when
 # the cover clears.
 HOME_RETURN_WAITS = [
@@ -50,12 +58,15 @@ HOME_RETURN_WAITS = [
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (
-    "Agent playtest quit shortcut: F12", REWARM, "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
+    "Agent playtest quit shortcut: F12", REWARM, "Home ready", *LIGHT_MESSAGES,
+    "Home sky disabled", "Home sky enabled", "Home overview opened", OVERVIEW_CLOSED, *CLOCK_DAY,
+    "Science Bench opened", "Science Bench advanced", *F5_DAY, "Science Bench closed",
     "Home light dawn", "Home light night",
     "Game ready", FIRST_SHOWN, BOX_SELECTED, REWARM, "Home ready",
     RETURN_SHOWN, "Game ready", REWARM, "Home ready",
     "Science Bench opened", "Science Bench closed",
 )
+SEQUENCE = tuple(line for line in MARKERS if line not in (*CLOCK_DAY, *F5_DAY))
 SHOTS = (
     *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-off", "sky-on", "home-overview",
     "bench-open", "bench-progress", "home-closed", NIGHT_BEFORE_BATTLE, "battle-1",
@@ -276,6 +287,8 @@ class RockPreviewWalkTests(unittest.TestCase):
         ):
             pattern = message.replace(" ", r"\s")
             expected += [f"key:{key}:0.2", rf"waitlog:(?:^|:\s){pattern}$:30"]
+            if message == OVERVIEW_CLOSED:
+                expected.append(CLOCK_DAY_WAIT)
             if shot:
                 expected += ["sleep:1", *take(shot)]
         expected += [
@@ -302,7 +315,11 @@ class RockPreviewWalkTests(unittest.TestCase):
             evidence.keys(),
         )
         self.assertTrue(all(size > 0 for size in evidence.values()))
-        self.assertEqual(list(MARKERS), result.stdout.splitlines()[-len(MARKERS) - 1:-1])
+        self.assertEqual(list(SEQUENCE), result.stdout.splitlines()[-len(SEQUENCE) - 1:-1])
+        self.assertIn(
+            "Rock City Bench clock: F5 gave every Bench its own day at tick 660, "
+            "one day after the clock's at tick 420", result.stdout,
+        )
         self.assertIn("Rock City pixels: F6 restores sky", result.stdout)
         self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 1 retains progress", result.stdout)
@@ -428,6 +445,43 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn("stub waitlog missed", result.stderr)
                 self.assertNotIn("rock-preview-battle-1.png", evidence)
+
+    def test_bench_shots_wait_for_the_clocks_day_after_the_overview_closes(self):
+        closed = MARKERS.index(OVERVIEW_CLOSED)
+        opened = MARKERS.index("Science Bench opened")
+        before, after = MARKERS[:closed + 1], MARKERS[opened:]
+        cases = {
+            "no day": (*before, *after),
+            "only Bench 1's line": (*before, CLOCK_DAY[0], *after),
+            "a day before the overview closed": (*before[:-1], *CLOCK_DAY, before[-1], *after),
+        }
+        for name, markers in cases.items():
+            with self.subTest(name=name):
+                result, _, evidence = self.run_walk(markers)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("stub waitlog missed", result.stderr)
+                self.assertNotIn("rock-preview-battle-1.png", evidence)
+
+    def test_bench_clock_faults_fail_the_walk(self):
+        advanced = MARKERS.index("Science Bench advanced")
+        last_close = len(MARKERS) - 1
+        late_day = tuple(line.replace("420", "900") for line in CLOCK_DAY)
+        cases = {
+            "too slow": (*MARKERS[:last_close], *late_day, *MARKERS[last_close:]),
+            "wrong number of bench days": (*MARKERS[:advanced + 1], *MARKERS[advanced + 3:]),
+        }
+        for message, markers in cases.items():
+            with self.subTest(message=message):
+                result, _, _ = self.run_walk(markers)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("Rock City Bench clock: ", result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("exited cleanly", result.stdout)
+
+    def test_a_day_after_the_last_close_passes_the_walk(self):
+        late_day = tuple(line.replace("420", "900") for line in CLOCK_DAY)
+        result, _, _ = self.run_walk((*MARKERS, *late_day))
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_return_can_log_game_ready_before_release(self):
         markers = list(MARKERS)
