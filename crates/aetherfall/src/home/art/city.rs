@@ -11,7 +11,7 @@ mod names;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bevy::{
     asset::{
@@ -32,7 +32,8 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
-use self::files::{Bounds, CityPart, CityProblem, MapFormat, SharedMap};
+pub(super) use self::files::CityProblem;
+use self::files::{Bounds, CityPart, MapFormat, SharedMap};
 pub(in crate::home) use self::hide::LiveLabel;
 // For the agent playtest's walk systems in `home::input`, outside `art`.
 pub(in crate::home) use super::water::toggle_water_for_timing;
@@ -98,6 +99,10 @@ pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
 const INSTALLED_ART: &ArtPins<'static> = &INSTALLED.art;
 /// The asset source the city's files load from.
 const SOURCE: &str = "city";
+/// The asset source the gardens release's files load from, rooted at its folder.
+pub(super) const GARDENS_SOURCE: &str = "gardens";
+/// The gardens release's folder beside the city folder.
+pub(super) const GARDENS_FOLDER: &str = "gardens";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
 /// Maximum combined check, streaming and warm-up time. Cold starts still need measurement.
@@ -124,25 +129,45 @@ impl CityLocation {
     }
 }
 
-/// Registers the city's folder as an asset source. It must run before `DefaultPlugins`, which
-/// build the sources once. Without the folder there is no source and no new city.
+/// Registers the city's folder, and the gardens folder beside it, as asset sources. It must run
+/// before `DefaultPlugins`, which build the sources once. Without the city folder there is no
+/// source and no new city.
 pub(in crate::home) fn register_source(app: &mut App) {
     let location = CityLocation::discover();
     if let Ok(folder) = &location.art {
-        let root = folder.clone();
-        app.register_asset_source(
-            SOURCE,
-            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&root))),
-        );
+        register_folder(app, SOURCE, folder.clone());
+        register_folder(app, GARDENS_SOURCE, gardens_folder(folder));
     }
     app.insert_resource(location);
 }
 
-fn locate() -> Result<PathBuf, CityProblem> {
-    let folder = files::city_folder(
+fn register_folder(app: &mut App, source: &'static str, root: PathBuf) {
+    app.register_asset_source(
+        source,
+        AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&root))),
+    );
+}
+
+/// The city folder this launch's environment names, whether it is there or not.
+pub(super) fn folder_of_this_launch() -> Result<PathBuf, CityProblem> {
+    files::city_folder(
         std::env::var_os(files::FOLDER_VARIABLE),
         gt_settings::data_folder(crate::GAME_ID).ok(),
-    )?;
+    )
+}
+
+/// The gardens release's folder, which stands beside the city folder.
+pub(super) fn gardens_folder(city: &Path) -> PathBuf {
+    city.with_file_name(GARDENS_FOLDER)
+}
+
+/// The SHA-256 of the installed city's part register, which names the city a release fits.
+pub(super) const fn installed_register_digest() -> &'static str {
+    INSTALLED.art.register_pin
+}
+
+fn locate() -> Result<PathBuf, CityProblem> {
+    let folder = folder_of_this_launch()?;
     if folder.is_dir() {
         Ok(folder)
     } else {

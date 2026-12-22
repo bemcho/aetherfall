@@ -17,13 +17,13 @@ use bevy::{
 use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
-    layout::{GARDENS_FOLDER, Refusal, fixtures},
+    layout::{Refusal, fixtures},
     planting::GardenDecoration,
     tiers::{SizeClass, projected_size, tier_ranges},
     *,
 };
 use crate::{
-    home::text::HomeText,
+    home::{art::city::GARDENS_FOLDER, text::HomeText},
     tests::{Scratch, launch_app_with, tap},
     ui_feedback::fixtures::ui_tap,
 };
@@ -46,9 +46,9 @@ fn write_settings(scratch: &Scratch, lines: &[(&str, &str)]) {
     std::fs::write(scratch.0.join("settings.txt"), file).expect("a settings file");
 }
 
-/// The fixture release in the scratch folder, as a city folder's `gardens/` holds it.
+/// The fixture release in the scratch folder, as the `gardens/` beside a city folder holds it.
 fn fixture_release(scratch: &Scratch) -> PathBuf {
-    let folder = scratch.0.join("city").join(GARDENS_FOLDER);
+    let folder = scratch.0.join(GARDENS_FOLDER);
     fixtures::write_release(&folder);
     folder
 }
@@ -652,7 +652,7 @@ fn the_all_near_assemblies_are_never_loaded() {
     for id in ids {
         let path = server.get_path(id).expect("a loaded path").to_string();
         assert!(
-            path.starts_with("city://gardens/species/"),
+            path.starts_with("gardens://species/"),
             "only species files load: {path}"
         );
         assert!(
@@ -806,7 +806,7 @@ fn off_chosen_in_battle_lets_go_of_the_species_too() {
 
 #[test]
 fn lost_species_files_are_reported_once_with_the_first_and_the_count() {
-    // The tests register no `city://` source, so every species load fails.
+    // The tests register no `gardens://` source, so every species load fails.
     let scratch = Scratch::new("gardens-lost");
     let folder = fixture_release(&scratch);
     let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);

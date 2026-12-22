@@ -24,17 +24,14 @@ use bevy::{
 
 use super::{
     GardenQuality,
-    layout::{GARDENS_FOLDER, GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
+    layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
     tiers::{SizeClass, projected_size, tier_ranges},
     wind::{GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
 };
+use crate::home::art::city::GARDENS_SOURCE;
 
 /// The side of a chunk's square cell, in metres.
 const CELL_M: f32 = 64.0;
-/// The asset source rooted at the city folder (`city.rs` registers it before the plugins build).
-// TODO(stage 3): share `city.rs`'s `SOURCE` instead of repeating its name here.
-const CITY_SOURCE: &str = "city";
-
 /// The gardens under the city root, planted at one quality.
 #[derive(Component, Debug)]
 pub(super) struct GardenRoot {
@@ -154,12 +151,9 @@ fn species_meshes(
     }
 }
 
-/// A species file as the city's asset source names it.
+/// A species file as the gardens' asset source names it.
 pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
-    AssetPath::from(format!(
-        "{CITY_SOURCE}://{GARDENS_FOLDER}/{}",
-        species_file(tier, species)
-    ))
+    AssetPath::from(species_file(tier, species)).with_source(GARDENS_SOURCE)
 }
 
 /// The label Bevy's glTF loader gives a file's first material as a `StandardMaterial`.
@@ -465,10 +459,10 @@ mod tests {
     }
 
     #[test]
-    fn the_species_file_loads_from_the_city_source() {
+    fn the_species_file_loads_from_the_gardens_source() {
         assert_eq!(
             species_asset(Tier::Detail, "holm-oak").to_string(),
-            "city://gardens/species/detail/holm-oak.glb"
+            "gardens://species/detail/holm-oak.glb"
         );
         assert_eq!(surface_label(), "Material0/std");
     }

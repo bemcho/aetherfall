@@ -66,7 +66,7 @@ pub(super) struct CityPart {
 
 /// Why Rock City cannot be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CityProblem {
+pub(in crate::home::art) enum CityProblem {
     Layout {
         missing: bool,
         detail: String,

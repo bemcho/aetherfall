@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::layout::GARDENS_FOLDER;
-
 /// One entry of `subtractions.json` for one tier.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
@@ -81,7 +79,7 @@ pub(super) struct CityModule<'a> {
 pub(super) enum ModuleAction {
     Keep,
     Omit,
-    /// Draw this file instead, relative to the city folder (it is in the gardens release).
+    /// Draw this file of the gardens release instead, relative to its folder.
     Replace {
         file: String,
         sha256: String,
@@ -173,7 +171,7 @@ fn action(subtraction: &Subtraction, keep_covers: Vec<String>) -> ModuleAction {
         None if keep_covers.is_empty() => ModuleAction::Omit,
         None => ModuleAction::Keep,
         Some((file, sha256)) => ModuleAction::Replace {
-            file: format!("{GARDENS_FOLDER}/{file}"),
+            file: file.to_owned(),
             sha256: sha256.to_owned(),
             keep_covers,
         },
@@ -244,7 +242,7 @@ mod tests {
         assert_eq!(
             plan["grove-0-0"],
             ModuleAction::Replace {
-                file: "gardens/replacements/detail/grove-0-0.glb".to_owned(),
+                file: "replacements/detail/grove-0-0.glb".to_owned(),
                 sha256: NEW_GROVE.to_owned(),
                 keep_covers: Vec::new(),
             }
@@ -306,7 +304,7 @@ mod tests {
         assert_eq!(
             plan["infill"],
             ModuleAction::Replace {
-                file: "gardens/replacements/detail/infill.glb".to_owned(),
+                file: "replacements/detail/infill.glb".to_owned(),
                 sha256: NEW_INFILL.to_owned(),
                 keep_covers: vec![
                     "east gallery hanging flowers".to_owned(),
