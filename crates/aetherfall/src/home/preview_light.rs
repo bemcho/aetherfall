@@ -1,5 +1,8 @@
 //! The Home sun's setting for each view (as spawned, with shadows in today's light, or the city's
 //! for the views that carry the look), and F4's fixed lighting samples for the Rock City preview.
+//! `sun_penumbra.rs` gives the shadows of today's light their soft edges.
+
+mod sun_penumbra;
 
 use af_home::time::DUSK_TICK;
 use bevy::{
@@ -52,6 +55,9 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
 
 /// How far from the camera the sun's shadows reach: the far rim at full zoom, at any orbit angle.
 const SHADOW_REACH_M: f32 = 3_900.0;
+/// How many cascades today's sun has. With the reach they tell it from every other sun
+/// (`sun_penumbra.rs`).
+const TODAYS_CASCADES: usize = 4;
 /// Today's first cascade reaches this many times as far as the eye stands from its focus.
 const FIRST_BOUND_PER_EYE_M: f32 = 1.6;
 const NEAREST_FIRST_BOUND_M: f32 = 12.0;
@@ -212,6 +218,7 @@ pub(super) fn add(app: &mut App) {
             .before(TransformSystems::Propagate)
             .run_if(in_state(AppState::Home)),
     );
+    sun_penumbra::add(app);
     add_samples(app);
 }
 
@@ -443,7 +450,7 @@ fn city_cascades() -> CascadeShadowConfig {
 /// 90, 316, 1,110 and 3,900 m at the farthest.
 fn todays_cascades(first_bound_m: f32) -> CascadeShadowConfig {
     CascadeShadowConfigBuilder {
-        num_cascades: 4,
+        num_cascades: TODAYS_CASCADES,
         first_cascade_far_bound: first_bound_m,
         maximum_distance: SHADOW_REACH_M,
         ..default()
