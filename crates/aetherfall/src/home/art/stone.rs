@@ -445,13 +445,13 @@ impl ShaderState<'_> {
         self.load_state().is_some_and(|state| !state.is_loaded())
     }
 
-    fn reason_to_give_up(
+    fn give_up_if_broken(
         &self,
         backlog: Option<&PipelineBacklog>,
         commands: &mut Commands,
     ) -> Option<String> {
         let report = self.watch.report();
-        report.reason_to_give_up(self.load_state(), self.retry.0, backlog, commands)
+        report.give_up_if_broken(self.load_state(), self.retry.0, backlog, commands)
     }
 }
 
@@ -473,9 +473,9 @@ impl ShaderReport {
         }
     }
 
-    /// Why to give the shader up, if it can never be built. The pipelines of a stuck shader are
-    /// stranded, so that nobody waits for them.
-    pub(in crate::home) fn reason_to_give_up(
+    /// Gives the shader up if it can never be built, and returns why. The pipelines of a stuck
+    /// shader are stranded, so that nobody waits for them.
+    pub(in crate::home) fn give_up_if_broken(
         self,
         load: Option<LoadState>,
         retried_s: f32,
@@ -607,7 +607,7 @@ fn give_up_on_a_broken_shader(
     mut arrivals: ResMut<Arrivals>,
     backlog: Option<Res<PipelineBacklog>>,
 ) {
-    let Some(reason) = shader.reason_to_give_up(backlog.as_deref(), &mut commands) else {
+    let Some(reason) = shader.give_up_if_broken(backlog.as_deref(), &mut commands) else {
         return;
     };
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
@@ -1047,6 +1047,8 @@ mod tests {
             "city://modules/maps/old-brass-colour.ktx2",
             "city://modules/maps/glass-colour.ktx2",
             "city://modules/maps/quarry-colour.ktx2",
+            "city://modules/maps/hall-bronze-colour.ktx2",
+            "city://modules/maps/hall-plate-colour.ktx2",
             "city://modules/maps/ashlar-normal.ktx2",
             "city://modules/maps/ashlar-mr.ktx2",
             "city://modules/maps/ashlar-colour.jpg",
@@ -2149,13 +2151,16 @@ mod tests {
                         for function in [
                             "apply_pbr_lighting",
                             "surroundings_on",
-                            "fetch_directional_shadow",
                             "main_pass_post_lighting_processing",
                         ] {
                             assert!(wgsl.contains(function), "the metal skips {function}");
                         }
                     }
                 }
+                assert!(
+                    shader.contains("* surroundings.strength"),
+                    "the shine is not applied"
+                );
             }
 
             #[test]

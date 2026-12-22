@@ -7,12 +7,11 @@ import bevy_pbr::{
     decal::clustered::apply_decals,
     render::{
         forward_io::{VertexOutput, FragmentOutput},
-        mesh_view_bindings::{lights, view},
+        mesh_view_bindings::view,
         pbr_fragment::pbr_input_from_standard_material,
         pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
         pbr_lighting::F_AB,
-        pbr_types::PbrInput,
-        shadows::fetch_directional_shadow,
+        pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
     },
 };
 
@@ -40,8 +39,6 @@ const LINE_WIDTH: f32 = 0.09;
 // How far the smoothest and the roughest metal blur the edge of sky and ground.
 const SHARP_EDGE: f32 = 0.03;
 const SOFT_EDGE: f32 = 0.75;
-// What a metal still mirrors where the sun does not reach, in hollows and behind walls.
-const SHADED_SHARE: f32 = 0.5;
 // How fast the mirrored light fades once the mirrored ray dips into the metal's own face: none is
 // left where the sine of its angle below the face is one over this.
 const OWN_FACE_FADE: f32 = 2.0;
@@ -60,31 +57,12 @@ fn mirrored(up: f32, roughness: f32) -> vec3<f32> {
     return mix(ground, sky, smoothstep(-edge, edge, up)) + surroundings.horizon * line;
 }
 
-// How far in front of the camera this point lies, which picks the sun's shadow cascade.
-fn view_depth(world_position: vec4<f32>) -> f32 {
-    return dot(vec4<f32>(
-        view.view_from_world[0].z,
-        view.view_from_world[1].z,
-        view.view_from_world[2].z,
-        view.view_from_world[3].z
-    ), world_position);
-}
-
-// The share of the surroundings that reaches this point: less in the sun's shadow, in occluded
-// corners, and where the mirrored ray starts into the metal's own face.
+// The share of the surroundings that reaches this point: less where the mirrored ray starts into
+// the metal's own face. Screen-space occlusion takes more in hollows, but only for a camera that
+// has it, and no view in which the metal shines has one.
 fn open_share(in: PbrInput, mirror_ray: vec3<f32>) -> f32 {
-    var lit = 1.0;
-    if lights.n_directional_lights > 0u {
-        lit = fetch_directional_shadow(
-            0u,
-            in.world_position,
-            in.world_normal,
-            view_depth(in.world_position),
-            in.frag_coord.xy,
-        );
-    }
     let own_face = saturate(1.0 + OWN_FACE_FADE * dot(mirror_ray, in.world_normal));
-    return mix(SHADED_SHARE, 1.0, lit) * own_face * in.specular_occlusion;
+    return own_face * in.specular_occlusion;
 }
 
 fn surroundings_on(in: PbrInput) -> vec3<f32> {
@@ -114,8 +92,12 @@ fn fragment(
     apply_decals(&pbr_input);
 
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
-    out.color = vec4<f32>(out.color.rgb + surroundings_on(pbr_input), out.color.a);
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color = apply_pbr_lighting(pbr_input);
+        out.color = vec4<f32>(out.color.rgb + surroundings_on(pbr_input), out.color.a);
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

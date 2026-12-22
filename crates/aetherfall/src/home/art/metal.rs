@@ -292,7 +292,7 @@ fn give_up_on_a_broken_shader(
 ) {
     let report = watch.report();
     *retried_s = report.retried_s(*retried_s, time.delta_secs());
-    let Some(reason) = report.reason_to_give_up(
+    let Some(reason) = report.give_up_if_broken(
         file.load_state(),
         *retried_s,
         backlog.as_deref(),
@@ -412,9 +412,14 @@ mod tests {
         asset::UntypedAssetId, ecs::schedule::SingleThreadedExecutor, state::app::StatesPlugin,
         time::TimeUpdateStrategy,
     };
+    use gt_settings::SetGameValue;
 
     use super::{
-        super::{city::StrandedPipelines, look::home_daylight_at, water::ShaderReport},
+        super::{
+            city::StrandedPipelines,
+            look::{HOME_LOOK_SETTING, home_daylight_at},
+            water::ShaderReport,
+        },
         *,
     };
     use crate::{
@@ -775,10 +780,16 @@ mod tests {
     #[test]
     fn a_view_with_a_sky_of_its_own_adds_nothing() {
         let scratch = Scratch::new("city-metal-golden");
-        store_the_golden_light(&scratch, "on");
+        store_the_golden_light(&scratch, "off");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let hall = hall_in(&mut app);
+        stand_the_clock_at(&mut app, NOON);
+        assert_ne!(mirrored_by(&app, hall), Surroundings::default());
 
+        app.world_mut().write_message(SetGameValue {
+            key: HOME_LOOK_SETTING.to_owned(),
+            value: "on".to_owned(),
+        });
         for tick in [NOON, NIGHT] {
             stand_the_clock_at(&mut app, tick);
             assert_eq!(mirrored_by(&app, hall), Surroundings::default());
