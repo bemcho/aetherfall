@@ -26,6 +26,9 @@ const FRAMES: RangeInclusive<i64> = 1..=216_000;
 const YAW_DEG: RangeInclusive<f32> = -360.0..=360.0;
 /// Angles and distances are compared with the orbit's after a conversion.
 const LIMIT_SLACK: f32 = 1e-4;
+/// How far the focus may stand above or below the scene's own, in metres: room for a tower or a
+/// valley, and none for a height of 0 on a Table that stands at 1,600 m.
+const FOCUS_HEIGHT_RANGE_M: f32 = 200.0;
 const RGB_BYTES: u64 = 3;
 
 /// The file as written. Whole numbers are read wide, so that a negative or an
@@ -188,8 +191,14 @@ impl Pose {
         Ok(self)
     }
 
-    /// The limits of the camera of this scene, as it stands on this pose.
-    pub(super) fn check_within(&self, orbit: &Orbit) -> Result<(), ShotError> {
+    /// The limits of the camera of this scene, as it stands on this pose. `scene_height_m` is the
+    /// height of the focus the scene gave its camera.
+    pub(super) fn check_within(&self, orbit: &Orbit, scene_height_m: f32) -> Result<(), ShotError> {
+        real(
+            "pose.focus.1",
+            self.focus[1],
+            (scene_height_m - FOCUS_HEIGHT_RANGE_M)..=(scene_height_m + FOCUS_HEIGHT_RANGE_M),
+        )?;
         real(
             "pose.distance_m",
             self.distance_m,
@@ -319,7 +328,7 @@ pub(super) mod tests {
             ..Orbit::default()
         };
         let inside = parse(SHOT).unwrap().pose;
-        assert_eq!(inside.check_within(&orbit), Ok(()));
+        assert_eq!(inside.check_within(&orbit, 0.0), Ok(()));
         for (pose, named) in [
             (
                 Pose {
@@ -363,8 +372,15 @@ pub(super) mod tests {
                 },
                 "pose.focus.2",
             ),
+            (
+                Pose {
+                    focus: [0.0, -1600.0, 0.0],
+                    ..inside
+                },
+                "pose.focus.1",
+            ),
         ] {
-            let error = pose.check_within(&orbit).unwrap_err().to_string();
+            let error = pose.check_within(&orbit, 0.0).unwrap_err().to_string();
             assert!(error.contains(named), "{error}");
         }
     }

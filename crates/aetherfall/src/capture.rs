@@ -37,7 +37,7 @@ use bevy::{
     window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
 use gt_camera::{OrbitCamera, OrbitCameraAdjust, OrbitCameraPlace, OrbitView};
-use gt_gpu::{DEFAULT_START, PipelineBacklog, QualityPin};
+use gt_gpu::{DEFAULT_LADDER, PipelineBacklog, QualityPin};
 
 use crate::{
     AppState,
@@ -64,6 +64,10 @@ const PICTURE_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITER_THREADS: NonZeroUsize = NonZeroUsize::new(4).expect("four is not zero");
 /// Frames that wait for a writer thread before the game has to.
 const QUEUED_FRAMES: usize = 8;
+/// Loading counts its frames from here. The renderer stamps every mesh with the frame of its last
+/// change and takes a mesh as moving when the stamp is the current count, so a loading frame must
+/// never have the number of a film frame.
+const LOADING_FRAMES_FROM: u32 = 1 << 31;
 /// What the screenshot of the film's image must be.
 const READ_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 
@@ -88,7 +92,10 @@ pub enum CaptureError {
     },
     Write(WriteError),
     UnreadablePicture(String),
-    LoadTimeout,
+    LoadTimeout {
+        waiting_for: &'static str,
+    },
+    SceneLost,
     PictureLost,
     Interrupted,
 }
@@ -124,11 +131,12 @@ impl fmt::Display for CaptureError {
             ),
             Self::Write(error) => write!(formatter, "could not write {error}"),
             Self::UnreadablePicture(what) => write!(formatter, "unreadable picture: {what}"),
-            Self::LoadTimeout => write!(
+            Self::LoadTimeout { waiting_for } => write!(
                 formatter,
-                "the scene did not finish loading in {} s",
+                "the scene did not finish loading in {} s, waiting for {waiting_for}",
                 LOAD_TIMEOUT.as_secs()
             ),
+            Self::SceneLost => formatter.write_str("the scene was lost during the film"),
             Self::PictureLost => write!(
                 formatter,
                 "no picture came back for {} s",
@@ -196,6 +204,8 @@ pub struct Film {
     folder: PathBuf,
     writer: Option<Writer>,
     phase: Phase,
+    /// The height the scene gave the focus of its camera, before the pose took it.
+    scene_height_m: Option<f32>,
     /// Pictures handed to the writer.
     taken: u32,
     /// When the film last got on.
@@ -240,6 +250,7 @@ impl Film {
             folder,
             writer: Some(writer),
             phase: Phase::Loading { ready_updates: 0 },
+            scene_height_m: None,
             taken: 0,
             since: Instant::now(),
         })
@@ -414,10 +425,11 @@ pub(crate) fn add_capture(app: &mut App) {
         );
 }
 
-/// The frame time governor would change the look in the middle of a film.
+/// The frame time governor would change the look in the middle of a film. The highest level stands
+/// at the ceiling of the player's own Graphics rows.
 fn pin_the_quality(app: &mut App) {
     if let Some(mut pin) = app.world_mut().get_resource_mut::<QualityPin>() {
-        pin.0.get_or_insert(DEFAULT_START);
+        pin.0.get_or_insert(DEFAULT_LADDER.len() - 1);
     }
 }
 
@@ -425,11 +437,13 @@ fn open_the_studio(
     mut commands: Commands,
     mut film: ResMut<Film>,
     mut time: ResMut<Time<Virtual>>,
+    mut frames: ResMut<FrameCount>,
     largest: Option<Res<LargestTexture>>,
     mut images: ResMut<Assets<Image>>,
     mut exits: MessageWriter<AppExit>,
 ) {
     time.pause();
+    frames.0 = LOADING_FRAMES_FROM;
     let drawn = film.shot.drawn_size();
     if let Some(largest) = largest
         && drawn.max_element() > largest.0
@@ -453,19 +467,41 @@ fn open_the_studio(
 /// The loading cover of the battle or of Home.
 type AnyCover = Or<(With<Cover>, With<HomeCover>)>;
 
-/// What the loading of a scene still waits for, beside the city.
+/// The scene that is filmed: whether it stands, and what its loading still waits for.
 #[derive(SystemParam)]
-struct Loading<'w, 's> {
+struct Scene<'w, 's> {
     state: Res<'w, State<AppState>>,
     covers: Query<'w, 's, (), AnyCover>,
     backlog: Option<Res<'w, PipelineBacklog>>,
+    cameras: Query<'w, 's, &'static OrbitCamera>,
 }
 
-impl Loading<'_, '_> {
-    fn done(self) -> bool {
-        matches!(self.state.get(), AppState::Home | AppState::Match)
-            && self.covers.is_empty()
-            && self.backlog.is_none_or(|backlog| backlog.pending() == 0)
+impl Scene<'_, '_> {
+    /// The camera of a scene that stands, or what is missing.
+    fn standing(&self, city_is_ready: bool) -> Result<&OrbitCamera, &'static str> {
+        if !matches!(self.state.get(), AppState::Home | AppState::Match) {
+            return Err("Home or a battle to open");
+        }
+        if !city_is_ready {
+            return Err("the city");
+        }
+        self.cameras.single().map_err(|_| "the scene's one camera")
+    }
+
+    /// The camera of a scene with nothing left to load, or what it waits for.
+    fn loaded(&self, city_is_ready: bool) -> Result<&OrbitCamera, &'static str> {
+        let camera = self.standing(city_is_ready)?;
+        if !self.covers.is_empty() {
+            return Err("the loading cover to go");
+        }
+        if self
+            .backlog
+            .as_ref()
+            .is_some_and(|backlog| backlog.pending() > 0)
+        {
+            return Err("shaders to compile");
+        }
+        Ok(camera)
     }
 }
 
@@ -492,8 +528,7 @@ impl Start<'_, '_> {
 fn turn_the_clock(
     In(city_is_ready): In<bool>,
     mut film: ResMut<Film>,
-    loading: Loading,
-    cameras: Query<&OrbitCamera>,
+    scene: Scene,
     mut start: Start,
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut exits: MessageWriter<AppExit>,
@@ -501,11 +536,7 @@ fn turn_the_clock(
     let phase = film.phase;
     let stopped = match phase {
         Phase::Loading { ready_updates } => {
-            let camera = cameras
-                .single()
-                .ok()
-                .filter(|_| city_is_ready && loading.done());
-            let started = film.wait_for(camera, ready_updates);
+            let started = film.wait_for(scene.loaded(city_is_ready), ready_updates);
             if let Ok(true) = started {
                 start.at_frame_zero();
                 *strategy = TimeUpdateStrategy::ManualDuration(film.shot.clock().step_to(0));
@@ -515,7 +546,8 @@ fn turn_the_clock(
         Phase::Rolling { frame } => {
             let frame = frame.saturating_add(1);
             *strategy = TimeUpdateStrategy::ManualDuration(film.shot.clock().step_to(frame));
-            film.roll_to(frame).err()
+            let stands = scene.standing(city_is_ready).is_ok();
+            film.roll_to(frame, stands).err()
         }
         Phase::Over => None,
     };
@@ -525,30 +557,36 @@ fn turn_the_clock(
 }
 
 impl Film {
-    /// Counts an update of loading; `camera` is the one of a scene that is ready.
+    /// Counts an update of loading; `loaded` is the camera of a scene that is ready, or what the
+    /// scene waits for.
     /// True when the clock starts with this update.
     fn wait_for(
         &mut self,
-        camera: Option<&OrbitCamera>,
+        loaded: Result<&OrbitCamera, &'static str>,
         ready_updates: u32,
     ) -> Result<bool, CaptureError> {
         if self.since.elapsed() > LOAD_TIMEOUT {
-            return Err(CaptureError::LoadTimeout);
+            let waiting_for = loaded.err().unwrap_or("a few quiet frames");
+            return Err(CaptureError::LoadTimeout { waiting_for });
         }
-        let ready_updates = camera.map_or(0, |_| ready_updates + 1);
-        let Some(camera) = camera.filter(|_| ready_updates >= READY_UPDATES) else {
+        let ready_updates = loaded.map_or(0, |_| ready_updates + 1);
+        let camera = loaded.ok().filter(|_| ready_updates >= READY_UPDATES);
+        let Some((camera, scene_height_m)) = camera.zip(self.scene_height_m) else {
             self.phase = Phase::Loading { ready_updates };
             return Ok(false);
         };
         // The camera has stood on the pose while loading, so its limits are the pose's.
-        self.shot.pose.check_within(&camera.0)?;
+        self.shot.pose.check_within(&camera.0, scene_height_m)?;
         self.phase = Phase::Rolling { frame: 0 };
         self.since = Instant::now();
         Ok(true)
     }
 
-    fn roll_to(&mut self, frame: u32) -> Result<(), CaptureError> {
+    fn roll_to(&mut self, frame: u32, scene_stands: bool) -> Result<(), CaptureError> {
         self.phase = Phase::Rolling { frame };
+        if !scene_stands {
+            return Err(CaptureError::SceneLost);
+        }
         // No picture is due during the warm-up.
         if frame <= self.shot.warm_up_frames {
             self.since = Instant::now();
@@ -610,8 +648,11 @@ fn discard_input(
 }
 
 /// The shot's one pose, whatever the game's own camera systems did this update.
-fn hold_the_pose(film: Res<Film>, mut cameras: Query<(&mut OrbitCamera, &mut OrbitView)>) {
+fn hold_the_pose(mut film: ResMut<Film>, mut cameras: Query<(&mut OrbitCamera, &mut OrbitView)>) {
     for (mut camera, mut view) in &mut cameras {
+        if camera.is_added() {
+            film.scene_height_m = Some(camera.0.focus[1]);
+        }
         film.shot.pose.hold(&mut camera.0);
         view.snap();
     }
@@ -838,6 +879,8 @@ pub(crate) mod tests {
             "stands while loading"
         );
         assert_eq!(numbers(&mut app), Vec::<u32>::new());
+        let loading_frame = app.world().resource::<FrameCount>().0;
+        assert!(loading_frame >= LOADING_FRAMES_FROM, "{loading_frame}");
 
         app.world_mut().despawn(cover);
         updates(&mut app, READY_UPDATES);
@@ -883,7 +926,57 @@ pub(crate) mod tests {
         app.update();
 
         assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
-        assert!(report(&scratch).contains("did not finish loading in 300 s; no frame is whole"));
+        let report = report(&scratch);
+        assert!(
+            report.contains("did not finish loading in 300 s, waiting for the loading cover to go"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_scene_lost_during_the_film_ends_it_with_an_error() {
+        let scratch = Scratch::new("capture-scene-lost");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        roll_to_the_first_picture(&mut app, cover);
+        let mut cameras = app
+            .world_mut()
+            .query_filtered::<Entity, With<OrbitCamera>>();
+        let camera = cameras.single(app.world()).unwrap();
+        app.world_mut().despawn(camera);
+        app.update();
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        let report = report(&scratch);
+        assert!(report.contains("the scene was lost"), "{report}");
+    }
+
+    #[test]
+    fn a_picture_that_never_comes_back_ends_the_run_at_its_limit() {
+        let scratch = Scratch::new("capture-picture-lost");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        roll_to_the_first_picture(&mut app, cover);
+        let past_the_limit = PICTURE_TIMEOUT + Duration::from_secs(1);
+        app.world_mut().resource_mut::<Film>().since =
+            Instant::now().checked_sub(past_the_limit).unwrap();
+        app.update();
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("no picture came back for 60 s"));
+    }
+
+    #[test]
+    fn pictures_that_come_back_out_of_order_keep_their_numbers() {
+        let scratch = Scratch::new("capture-out-of-order");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        roll_to_the_first_picture(&mut app, cover);
+        app.update();
+        for (_, picture) in asked(&mut app).into_iter().rev() {
+            deliver(&mut app, picture);
+        }
+        app.update();
+
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+        assert!(report(&scratch).contains("result = finished, 2 frames"));
     }
 
     #[test]

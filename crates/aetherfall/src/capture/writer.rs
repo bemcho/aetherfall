@@ -104,10 +104,22 @@ struct Progress {
     whole_up_to: u32,
     /// Frames on disk after the first one that is not.
     ahead: BTreeSet<u32>,
-    failure: Option<WriteError>,
+    /// The lowest frame that could not be written, and why.
+    failed: Option<(u32, WriteError)>,
 }
 
 impl Progress {
+    /// A frame before the failed one still counts, so that the last good frame is the true one.
+    fn wants(&self, number: u32) -> bool {
+        self.failed
+            .as_ref()
+            .is_none_or(|(failed, _)| number < *failed)
+    }
+
+    fn failure(&self) -> Option<WriteError> {
+        self.failed.as_ref().map(|(_, error)| error.clone())
+    }
+
     fn note(&mut self, number: u32, written: Result<(), WriteError>) {
         match written {
             Ok(()) => {
@@ -117,7 +129,9 @@ impl Progress {
                 }
             }
             Err(error) => {
-                self.failure.get_or_insert(error);
+                if self.wants(number) {
+                    self.failed = Some((number, error));
+                }
             }
         }
     }
@@ -173,7 +187,7 @@ impl Writer {
     }
 
     pub(super) fn failure(&self) -> Option<WriteError> {
-        locked(&self.progress).failure.clone()
+        locked(&self.progress).failure()
     }
 
     /// Waits for every queued frame.
@@ -187,8 +201,7 @@ impl Writer {
         Written {
             frames: progress.whole_up_to,
             failure: progress
-                .failure
-                .clone()
+                .failure()
                 .or(died.then_some(WriteError::WriterDied)),
         }
     }
@@ -207,7 +220,7 @@ fn write_frames(frames: &Mutex<Receiver<Frame>>, sink: &dyn FrameSink, progress:
             return;
         };
         // After a failure the queue is emptied, so that the game is never left waiting.
-        if locked(progress).failure.is_some() {
+        if !locked(progress).wants(frame.number) {
             continue;
         }
         let written = sink.write(&frame);
@@ -283,6 +296,22 @@ pub(super) mod tests {
         assert_eq!(progress.whole_up_to, 0);
         progress.note(0, Ok(()));
         assert_eq!(progress.whole_up_to, 2);
+    }
+
+    #[test]
+    fn a_frame_before_the_failed_one_is_still_wanted() {
+        let full = |number: u32| WriteError::File {
+            path: frame_name(number).into(),
+            reason: "the disk is full".to_owned(),
+        };
+        let mut progress = Progress::default();
+        progress.note(3, Err(full(3)));
+        progress.note(1, Err(full(1)));
+        progress.note(2, Err(full(2)));
+
+        assert_eq!(progress.failure(), Some(full(1)));
+        assert!(progress.wants(0));
+        assert!(!progress.wants(2));
     }
 
     /// Writes nothing until the test lets it.
