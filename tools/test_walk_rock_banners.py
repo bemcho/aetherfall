@@ -93,7 +93,7 @@ class BannerLaunchTests(unittest.TestCase):
     def test_watch_frames_start_after_the_splash(self):
         self.assertIn("-r 'Home shown after'", SCRIPT.read_text())
         self.assertIn('tools/wait_for_rock_table.py', SCRIPT.read_text())
-        self.assertIn("scroll:-56 sleep:1", SCRIPT.read_text())
+        self.assertIn(r"scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1", SCRIPT.read_text())
         for key in ("Up", "Right"):
             self.assertIn(f"key:{key}:0.2 sleep:0.5 key:Return", SCRIPT.read_text())
 

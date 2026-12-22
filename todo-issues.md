@@ -1349,3 +1349,11 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `taa-todays-light`.
 - **Suggested fix:** Find out whether the view ends there or the panel is drawn over it, then clamp
   TAA's samples to the view.
+
+## The rock walks' camera check needs a grey district block
+
+- **What and how it shows:** `check_camera` reads two edges of The Skirts' grey block, so both walks
+  press F2 first. When that district is built and its block goes, the check has nothing to read.
+- **Where:** `tools/walk_rock_banners.sh` (also used by `tools/walk_rock_motion.sh`).
+- **Found:** 22/12/2026, review of `city-blocks-hidden`.
+- **Suggested fix:** Read two edges of something that stays, such as the Table's rim.

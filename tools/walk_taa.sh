@@ -473,7 +473,7 @@ STAIR_FLIGHTS = {
 STAIR_STONE = ("at-222", (1225, 1000, 1375, 1150))
 STAIR_STONE_LEVELS_MAX = 4.5
 # Of the opening view, as left, top, right and bottom of a 2560x1440 picture: the sky in the two
-# lower corners, beside the grey district blocks, and the middle of the city.
+# lower corners and the middle of the city.
 APART = {
     "sky": ((40, 1090, 340, 1230), (2260, 1100, 2540, 1400)),
     "city": ((700, 150, 1900, 850),),
