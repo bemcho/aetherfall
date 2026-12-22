@@ -1,6 +1,7 @@
 """Runs tools/walk_taa.sh against a fake walker: no game, no display."""
 
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -77,6 +78,46 @@ FAKE_WALKER = textwrap.dedent(
     sys.exit(int(os.environ.get("FAKE_STATUS", "0")))
     """
 )
+
+
+class Rig:
+    """The Table camera as the walk's steps move it: gt_camera's pan, zoom and orbit rules, from
+    Rock City's opening view."""
+
+    BOUNDS = ((-600.0, 600.0), (-400.0, 400.0))
+
+    def __init__(self):
+        self.east, self.south = 0.0, 200.0
+        self.yaw, self.distance = 0.0, 970.0
+
+    def play(self, step):
+        """Takes the step's own input. A held key pans only while the walk sleeps."""
+        kind, *values = step.split(":")
+        if kind == "scroll":
+            self.distance = min(max(self.distance * 0.9 ** (2 * int(values[0])), 40.0), 2400.0)
+        elif kind == "drag":
+            button, dx, dy = (int(value) for value in values[:3])
+            if button == 2:
+                # A share of the distance per pixel, whatever the window's size.
+                self.pan_ground(-0.001 * dx, 0.001 * dy)
+            else:
+                self.yaw -= 0.004 * dx
+
+    def pan_ground(self, right, forward):
+        """Both as shares of the distance."""
+        sin, cos = math.sin(self.yaw), math.cos(self.yaw)
+        east = self.east + self.distance * (right * cos - forward * sin)
+        south = self.south - self.distance * (right * sin + forward * cos)
+        (west_edge, east_edge), (north_edge, south_edge) = self.BOUNDS
+        self.east = min(max(east, west_edge), east_edge)
+        self.south = min(max(south, north_edge), south_edge)
+
+
+def rig_at(steps, shot):
+    rig = Rig()
+    for step in steps[: steps.index(f"shot:{shot}")]:
+        rig.play(step)
+    return rig
 
 
 class TaaWalkTest(unittest.TestCase):
@@ -189,6 +230,57 @@ class TaaWalkTest(unittest.TestCase):
             [step for step in steps[first_held:] if step.startswith("shot:")],
             ["shot:move-far-moving", "shot:move-near-moving"],
         )
+
+    def assert_focus_within(self, shot, east, south):
+        rig = rig_at(self.steps_of_a_walk(), shot)
+        self.assertTrue(east[0] <= rig.east <= east[1], f"{shot}: {rig.east:.1f} m east")
+        self.assertTrue(south[0] <= rig.south <= south[1], f"{shot}: {rig.south:.1f} m south")
+
+    # The canal and the planting are where the installed release 2c4e6706 has them.
+    def test_the_water_stops_look_at_the_canal(self):
+        for shot in ("water-1", "water-near-1"):
+            self.assert_focus_within(shot, east=(135, 248), south=(52, 326))
+
+    def test_the_garden_stop_looks_at_the_planted_block(self):
+        self.assert_focus_within("garden-wind-1", east=(-72, -62), south=(89, 121))
+
+    def test_the_near_move_starts_where_its_setup_drags_aim(self):
+        self.assert_focus_within("move-near-start", east=(-71, -67), south=(166, 170))
+
+    def test_the_far_key_pan_ends_at_the_edge_however_long_the_picture_takes(self):
+        steps = self.steps_of_a_walk()
+        held = steps[steps.index("down:Left") : steps.index("up:Left")]
+        seconds = sum(float(step.removeprefix("sleep:")) for step in held if step.startswith("sleep:"))
+        rig = Rig()
+        for step in steps[: steps.index("down:Left")]:
+            rig.play(step)
+
+        def left_for(duration):
+            panned = Rig()
+            panned.__dict__.update(rig.__dict__)
+            panned.pan_ground(-duration, 0.0)
+            return panned.east, panned.south
+
+        self.assertEqual(left_for(seconds), left_for(seconds + 60))
+
+    def test_each_compared_pair_prints_the_share_of_its_part_that_changed(self):
+        result = self.walk_with_changes({"smaa water": [32, 18], "smaa cloud-sea": [2, 18]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The 64x36 picture's middle has 576 pixels, its two sides 1,152 together.
+        for line in (
+            "walk-taa: cloud-sea changed 1 of 1152 pixels (0.087%) at its sides",
+            "walk-taa: weather-clouds changed 1152 of 1152 pixels (100.000%) at its sides",
+            "walk-taa: water changed 1 of 576 pixels (0.174%) in its middle",
+            "walk-taa: water-near changed 576 of 576 pixels (100.000%) in its middle",
+            "walk-taa: garden-wind changed 576 of 576 pixels (100.000%) in its middle",
+        ):
+            self.assertIn(line, result.stdout)
+        self.assertEqual(result.stdout.count(" changed "), 5)
+
+    def test_a_still_pair_still_prints_every_share(self):
+        result = self.walk_with_changes({"smaa cloud-sea": None, "smaa water": None})
+        self.assert_fails(result, "cloud-sea, water did not move")
+        self.assertEqual(result.stdout.count(" changed "), 5)
 
     def test_a_scene_standing_still_under_smaa_fails(self):
         steps = self.steps_of_a_walk()

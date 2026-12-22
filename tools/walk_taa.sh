@@ -23,6 +23,11 @@
 # arrow key still pans. Only the video shows edges crawling and trails behind a moving camera. How
 # long the key is then held varies, so those pans come last, and the two *-moving pictures need not
 # stand at the same place in both runs.
+#
+# Each pair of SMAA stills must differ somewhere in its subject's part, and the walk prints how much
+# of the part changed. Other things move there too (plants by the water, weather clouds beside the
+# cloud sea), so a pair that passes does not show that its subject moved: until a real run has given
+# the numbers, judge the pairs by eye.
 walk_omit_flag --reduce-motion
 set -eu
 export LC_ALL=C
@@ -55,8 +60,10 @@ umask 077
 
 # The view opens 970 m from the central stair, looking north, tilted 60 degrees; a picture is
 # 2560x1440 and its middle is 1280:720. One wheel notch multiplies the distance by 0.81. A right
-# drag tilts by 0.004 rad a pixel (131 px are 30 degrees). A middle drag takes the ground under
-# the pointer along. The distances below are about right; both runs get the same input.
+# drag turns or tilts by 0.004 rad a pixel (131 px are 30 degrees). A middle drag pans by 0.001 of
+# the camera's distance a pixel, whatever the window's size: at 2560x1440 the ground goes about 1.7
+# times as far as the pointer, so the drags below are not the pixels between two points of a
+# picture. The distances below are about right; both runs get the same input.
 #
 # F1 hides the windows and L the names, so that only the city is in the pictures.
 start='waitlog:New\sRock\sCity\sshown:\s191\sparts$:300
@@ -68,27 +75,28 @@ shot:cloud-sea-1 sleep:3 shot:cloud-sea-2
 scroll:4 sleep:4 shot:weather-clouds-1 sleep:3 shot:weather-clouds-2'
 # The canals east of the stair, from about 235 m and 125 m, tilted to 45 degrees.
 water='at:1280:720 drag:3:0:131:0.5 sleep:0.5
-at:1600:720 drag:2:-320:0:0.5 at:1280:720 scroll:7 sleep:0.5 drag:3:0:-65:0.5 at:1280:720 sleep:4
+at:1600:720 drag:2:-184:0:0.5 at:1280:720 scroll:7 sleep:0.5 drag:3:0:-65:0.5 at:1280:720 sleep:4
 shot:water-1 sleep:2 shot:water-2
 scroll:3 sleep:4 shot:water-near-1 sleep:2 shot:water-near-2'
 # A planted block west and north of the stair, from about 55 m.
 garden='scroll:-10 sleep:0.5 drag:3:0:65:0.5 sleep:0.5
-at:875:608 drag:2:405:112:0.5 at:1280:720 scroll:14 sleep:0.5 drag:3:0:-65:0.5 at:1280:720 sleep:4
+at:875:608 drag:2:250:89:0.5 at:1280:720 scroll:14 sleep:0.5 drag:3:0:-65:0.5 at:1280:720 sleep:4
 shot:garden-wind-1 sleep:2 shot:garden-wind-2'
 # The slow camera moves, over the roofs and paving near (about 235 m down to 55 m) and then far.
 # Back to the opening view first. The arrow keys pan one distance a second, so the slow moves are
 # middle drags and a right-drag orbit, and the short key pans are the fast case.
 near='scroll:-14 sleep:0.5 drag:3:0:65:0.5 sleep:0.5
-at:1385:841 drag:2:-105:-121:0.5 at:1280:720 scroll:7 sleep:0.5
-at:690:440 drag:2:590:280:0.5 at:1280:720 scroll:7 sleep:4
+at:1385:841 drag:2:-77:-95:0.5 at:1280:720 scroll:7 sleep:0.5
+at:690:440 drag:2:339:161:0.5 at:1280:720 scroll:7 sleep:4
 shot:move-near-start
 drag:2:-600:0:8 at:1280:720 shot:move-near-panned
 drag:3:250:0:6 at:1280:720 shot:move-near-orbited sleep:2'
 far='scroll:-14 sleep:4 shot:move-far-start
 drag:2:-300:0:8 at:1280:720 shot:move-far-panned
 drag:3:250:0:8 at:1280:720 shot:move-far-orbited sleep:2'
-# The key back brings the near pan roughly to where the far one began.
-key_pans='down:Left sleep:0.3 shot:move-far-moving up:Left sleep:2
+# The far key stays held until the pan has stopped at the map's corner, however long the picture
+# takes, so that in both runs the short key back leaves the near pan at one place.
+key_pans='down:Left sleep:0.3 shot:move-far-moving sleep:2 up:Left sleep:2
 down:Right sleep:0.3 up:Right scroll:14 sleep:4
 down:Left sleep:0.5 shot:move-near-moving up:Left sleep:2'
 steps="$start $sky $water $garden $near $far $key_pans"
@@ -176,12 +184,26 @@ def subject(path, part):
     ]
 
 
+def changed_pixels(first, second):
+    red, green, blue = ImageChops.difference(first, second).split()
+    largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    return largest.width * largest.height - largest.histogram()[0]
+
+
+WHERE = {"sides": "at its sides", "middle": "in its middle"}
+
 out, tag, *pairs = sys.argv[1:]
+still = []
 for pair in pairs:
     scene, part = pair.split(":")
     first, second = (subject(f"{out}/{tag}-{scene}-{number}.png", part) for number in (1, 2))
-    if all(ImageChops.difference(a, b).getbbox() is None for a, b in zip(first, second)):
-        sys.exit(f"walk-taa: {scene} did not move")
+    changed = sum(changed_pixels(a, b) for a, b in zip(first, second))
+    pixels = sum(box.width * box.height for box in first)
+    print(f"walk-taa: {scene} changed {changed} of {pixels} pixels ({changed / pixels:.3%}) {WHERE[part]}")
+    if not changed:
+        still.append(scene)
+if still:
+    sys.exit(f"walk-taa: {', '.join(still)} did not move")
 PY
 }
 
