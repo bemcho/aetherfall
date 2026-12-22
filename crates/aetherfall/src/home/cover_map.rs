@@ -1,0 +1,748 @@
+//! The height map the Home eye keeps over: in every half metre the highest solid or glass face of
+//! the city, or crown of a garden tree, with room over it, and a slope laid round every cell, so
+//! that the eye rises before it reaches a wall.
+//!
+//! Bevy's mesh ray casting cannot see the city, whose meshes `gt_stream` hands to the graphics card
+//! and drops from the main world, and `gt_collision` holds pillars and solids on the ground plane,
+//! not drawn faces. So the triangles are read, on a task, from the very files the standing parts
+//! were loaded from.
+//!
+//! Every part is taken to stand still: the map must leave out parts that turn once a release has
+//! them.
+
+use std::{fmt, time::Instant};
+
+use bevy::{
+    asset::AssetPath,
+    camera::primitives::Aabb,
+    gltf::gltf,
+    math::Affine3A,
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+};
+
+use super::city_ready;
+use crate::{AppState, convert::mix};
+
+const CELL_M: f32 = 0.5;
+/// The room kept over the highest face.
+const ROOM_M: f32 = 1.0;
+/// How much lower the eye may stand for every metre it is further from a high place.
+const SLOPE: f32 = 2.0;
+/// Triangles are sampled at points no further apart than this, so that nothing thin is missed.
+const SAMPLE_M: f32 = 0.35;
+/// The map goes this far past the outermost face, further than the slope of any wall reaches.
+const BEYOND_M: f32 = 50.0;
+/// More cells than this would mean a broken file, not a city.
+const MOST_CELLS: usize = 16_000_000;
+/// Words in the last part of a material's name for what the eye passes through: water, steam,
+/// shrubs, flowers and vines.
+const PASSED_THROUGH: [&str; 18] = [
+    "water",
+    "spray",
+    "steam",
+    "bloom",
+    "flower",
+    "wisteria",
+    "lilac",
+    "vine",
+    "moss",
+    "sedge",
+    "sorrel",
+    "cushion",
+    "broom",
+    "flax",
+    "heather",
+    "sage",
+    "buttercup",
+    "henna",
+];
+/// The planting module's flower beds. Its cypresses are `Houses | Gardens | ..`.
+const FLOWER_BEDS: [&str; 2] = ["Houses | Myrtle", "Houses | Citron"];
+const GARDEN_TREES: [&str; 4] = ["cypress", "holm-oak", "tree_big", "tree_small"];
+/// The neighbours a sweep row by row has already passed, the knight's moves among them so that the
+/// slope runs round.
+const PASSED: [IVec2; 8] = [
+    IVec2::new(-1, 0),
+    IVec2::new(0, -1),
+    IVec2::new(-1, -1),
+    IVec2::new(1, -1),
+    IVec2::new(-2, -1),
+    IVec2::new(-1, -2),
+    IVec2::new(1, -2),
+    IVec2::new(2, -1),
+];
+
+type Triangle = [Vec3; 3];
+
+/// Why the map could not be made.
+#[derive(Debug)]
+enum CoverError {
+    Unreadable { file: String, reason: String },
+    Malformed { file: String },
+    Nothing,
+    TooWide,
+}
+
+impl fmt::Display for CoverError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable { file, reason } => write!(out, "{file}: {reason}"),
+            Self::Malformed { file } => write!(out, "{file} is not a GLB the camera can read"),
+            Self::Nothing => write!(out, "the city's parts have no solid face"),
+            Self::TooWide => write!(out, "the city's parts stand too far apart"),
+        }
+    }
+}
+
+/// The height the eye keeps over every cell of the ground, in the world: `size` cells from the
+/// cell `first`, row by row.
+pub(crate) struct HeightMap {
+    first: IVec2,
+    size: IVec2,
+    heights: Vec<f32>,
+}
+
+impl HeightMap {
+    fn of(triangles: &[Triangle]) -> Result<Self, CoverError> {
+        if triangles.is_empty() {
+            return Err(CoverError::Nothing);
+        }
+        let (low, high) = triangles
+            .iter()
+            .flatten()
+            .fold((Vec3::MAX, Vec3::MIN), |(low, high), &corner| {
+                (low.min(corner), high.max(corner))
+            });
+        let first = cell_of(low - Vec3::splat(BEYOND_M));
+        let size = cell_of(high + Vec3::splat(BEYOND_M)) - first + IVec2::ONE;
+        let cells = (size.x as usize).saturating_mul(size.y as usize);
+        if cells > MOST_CELLS {
+            return Err(CoverError::TooWide);
+        }
+        let mut map = Self {
+            first,
+            size,
+            heights: vec![f32::MIN; cells],
+        };
+        for &triangle in triangles {
+            map.raise(triangle);
+        }
+        for height in &mut map.heights {
+            *height += ROOM_M;
+        }
+        map.lay_slope();
+        Ok(map)
+    }
+
+    /// Raises the cells under the triangle to it, by points spread over it, its corners among
+    /// them.
+    fn raise(&mut self, [a, b, c]: Triangle) {
+        let longest_m = a.distance(b).max(b.distance(c)).max(c.distance(a));
+        let steps = (longest_m / SAMPLE_M).ceil().max(1.0) as u32;
+        let pace = 1.0 / steps as f32;
+        for i in 0..=steps {
+            for j in 0..=steps - i {
+                let point = a + (b - a) * (i as f32 * pace) + (c - a) * (j as f32 * pace);
+                if let Some(index) = self.index(cell_of(point)) {
+                    self.heights[index] = self.heights[index].max(point.y);
+                }
+            }
+        }
+    }
+
+    /// Two sweeps, there and back, carry every height down the slope to every cell.
+    fn lay_slope(&mut self) {
+        let falls = PASSED.map(|step| step.as_vec2().length() * CELL_M * SLOPE);
+        let cells = 0..self.heights.len();
+        for index in cells.clone() {
+            self.lean_on_neighbours(index, 1, &falls);
+        }
+        for index in cells.rev() {
+            self.lean_on_neighbours(index, -1, &falls);
+        }
+    }
+
+    /// Raises a cell to what the slope leaves of the neighbours on the side `sweep` came from.
+    fn lean_on_neighbours(&mut self, index: usize, sweep: i32, falls: &[f32; 8]) {
+        let width = self.size.x as usize;
+        let at = self.first + IVec2::new((index % width) as i32, (index / width) as i32);
+        let height = PASSED
+            .iter()
+            .zip(falls)
+            .filter_map(|(&step, &fall)| Some(self.heights[self.index(at + step * sweep)?] - fall))
+            .fold(self.heights[index], f32::max);
+        self.heights[index] = height;
+    }
+
+    fn index(&self, cell: IVec2) -> Option<usize> {
+        let at = cell - self.first;
+        (at.cmpge(IVec2::ZERO).all() && at.cmplt(self.size).all())
+            .then(|| (at.y * self.size.x + at.x) as usize)
+    }
+
+    /// The height the eye keeps over at `at`, blended from the four cells round it; none past the
+    /// map.
+    pub(crate) fn height_m(&self, at: Vec3) -> Option<f32> {
+        let from_centres = at.xz() / CELL_M - Vec2::splat(0.5);
+        let share = from_centres - from_centres.floor();
+        let cell = from_centres.floor().as_ivec2();
+        let corner = |x, z| Some(self.heights[self.index(cell + IVec2::new(x, z))?]);
+        let north = mix(corner(0, 0)?, corner(1, 0)?, share.x);
+        let south = mix(corner(0, 1)?, corner(1, 1)?, share.x);
+        Some(mix(north, south, share.y))
+    }
+}
+
+fn cell_of(at: Vec3) -> IVec2 {
+    (at.xz() / CELL_M).floor().as_ivec2()
+}
+
+/// The height map as far as it has been read.
+#[derive(Resource, Default)]
+pub(crate) struct CoverMap {
+    standing: Option<HeightMap>,
+    reading: Option<Reading>,
+    /// The crowns of the garden trees planted now.
+    trees: Vec<Triangle>,
+    /// The crowns the last reading took, none before the first.
+    read_trees: Option<Vec<Triangle>>,
+}
+
+impl CoverMap {
+    pub(crate) fn standing(&self) -> Option<&HeightMap> {
+        self.standing.as_ref()
+    }
+}
+
+struct Reading {
+    task: Task<Result<Read, CoverError>>,
+    started: Instant,
+}
+
+struct Read {
+    map: HeightMap,
+    triangles: usize,
+}
+
+/// Whether a part of this file goes into the map: the city's full-detail modules, less the
+/// understory's shrubs and the plumes.
+fn is_mapped_module(path: &AssetPath) -> bool {
+    let module = path
+        .path()
+        .to_str()
+        .and_then(|file| file.strip_prefix("modules/detail/"));
+    path.source().as_str() == Some("city")
+        && module.is_some_and(|name| !(name.starts_with("understory") || name.contains("plume")))
+}
+
+/// Whether faces of this material hold the eye: masonry, metal, glass and trees do.
+fn holds_the_eye(material: &str) -> bool {
+    let named = material.split('.').next().unwrap_or(material);
+    let kind = named.rsplit(" | ").next().unwrap_or(named).to_lowercase();
+    !FLOWER_BEDS.contains(&named) && !PASSED_THROUGH.iter().any(|word| kind.contains(word))
+}
+
+fn is_garden_tree(path: &AssetPath) -> bool {
+    let file = path.path();
+    path.source().as_str() == Some("gardens")
+        && file.starts_with("species")
+        && file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|species| GARDEN_TREES.contains(&species))
+}
+
+/// A level square at the top of a tree's bounds, over its whole crown.
+fn crown_top(bounds: &Aabb, placed: Affine3A) -> [Triangle; 2] {
+    let centre = Vec3::from(bounds.center);
+    let half = Vec3::from(bounds.half_extents);
+    let top = placed.transform_point3(centre.with_y(centre.y + half.y));
+    let radius_m = placed.transform_vector3(Vec3::X * half.x).length();
+    let corner = |x: f32, z: f32| top + Vec3::new(x, 0.0, z) * radius_m;
+    let (north_west, north_east) = (corner(-1.0, -1.0), corner(1.0, -1.0));
+    let (south_west, south_east) = (corner(-1.0, 1.0), corner(1.0, 1.0));
+    [
+        [north_west, north_east, south_east],
+        [south_east, south_west, north_west],
+    ]
+}
+
+/// Adds the faces of a part's GLB that hold the eye, standing as `placed`; none where it cannot be
+/// read.
+fn add_faces(bytes: &[u8], placed: Affine3A, triangles: &mut Vec<Triangle>) -> Option<()> {
+    let glb = gltf::Gltf::from_slice(bytes).ok()?;
+    let binary = glb.blob.as_deref()?;
+    let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
+    let mut waiting: Vec<_> = scene.nodes().map(|node| (node, placed)).collect();
+    while let Some((node, parent)) = waiting.pop() {
+        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+        let standing = parent * Affine3A::from_mat4(local);
+        waiting.extend(node.children().map(|child| (child, standing)));
+        for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
+            add_primitive(&primitive, binary, standing, triangles)?;
+        }
+    }
+    Some(())
+}
+
+fn add_primitive(
+    primitive: &gltf::Primitive,
+    binary: &[u8],
+    placed: Affine3A,
+    triangles: &mut Vec<Triangle>,
+) -> Option<()> {
+    let holds = primitive.material().name().is_none_or(holds_the_eye);
+    if primitive.mode() != gltf::mesh::Mode::Triangles || !holds {
+        return Some(());
+    }
+    let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(binary));
+    let points: Vec<Vec3> = reader.read_positions()?.map(Vec3::from).collect();
+    let order: Vec<u32> = match primitive.indices() {
+        Some(_) => reader.read_indices()?.into_u32().collect(),
+        None => (0..u32::try_from(points.len()).ok()?).collect(),
+    };
+    for triangle in order.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|index| points.get(index as usize).copied());
+        triangles.push([a?, b?, c?].map(|point| placed.transform_point3(point)));
+    }
+    Some(())
+}
+
+/// A standing part of the city: the file it was loaded from and where it stands.
+struct PartFile {
+    path: AssetPath<'static>,
+    placed: Affine3A,
+}
+
+fn part_file((root, placed): (&WorldAssetRoot, &GlobalTransform)) -> Option<PartFile> {
+    let path = root.0.path().filter(|path| is_mapped_module(path))?;
+    Some(PartFile {
+        path: path.without_label().into_owned(),
+        placed: placed.affine(),
+    })
+}
+
+async fn read_file(server: &AssetServer, path: &AssetPath<'static>) -> Result<Vec<u8>, CoverError> {
+    let unreadable = |reason: String| CoverError::Unreadable {
+        file: path.to_string(),
+        reason,
+    };
+    let source = server
+        .get_source(path.source().clone())
+        .map_err(|error| unreadable(error.to_string()))?;
+    let mut reader = source
+        .reader()
+        .read(path.path())
+        .await
+        .map_err(|error| unreadable(error.to_string()))?;
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| unreadable(error.to_string()))?;
+    Ok(bytes)
+}
+
+async fn read_map(
+    server: AssetServer,
+    parts: Vec<PartFile>,
+    mut triangles: Vec<Triangle>,
+) -> Result<Read, CoverError> {
+    for part in parts {
+        let bytes = read_file(&server, &part.path).await?;
+        add_faces(&bytes, part.placed, &mut triangles).ok_or_else(|| CoverError::Malformed {
+            file: part.path.to_string(),
+        })?;
+    }
+    Ok(Read {
+        map: HeightMap::of(&triangles)?,
+        triangles: triangles.len(),
+    })
+}
+
+/// Keeps the crowns of the garden trees now planted, for the map to take.
+fn note_the_trees(
+    mut cover: ResMut<CoverMap>,
+    spawned: Query<(), Added<Mesh3d>>,
+    mut despawned: RemovedComponents<Mesh3d>,
+    meshes: Query<(&Mesh3d, &Aabb, &GlobalTransform)>,
+) {
+    if despawned.read().count() == 0 && spawned.is_empty() {
+        return;
+    }
+    let mut trees: Vec<Triangle> = meshes
+        .iter()
+        .filter(|(mesh, ..)| mesh.0.path().is_some_and(is_garden_tree))
+        .flat_map(|(_, bounds, placed)| crown_top(bounds, placed.affine()))
+        .collect();
+    // The same trees in another order are no change.
+    trees.sort_by(|a, b| a[0].x.total_cmp(&b[0].x).then(a[0].z.total_cmp(&b[0].z)));
+    cover.trees = trees;
+}
+
+/// Reads the city once it stands, and again when other garden trees do.
+fn start_reading(
+    mut cover: ResMut<CoverMap>,
+    server: Option<Res<AssetServer>>,
+    standing: Query<(&WorldAssetRoot, &GlobalTransform)>,
+) {
+    if cover.reading.is_some() || cover.read_trees.as_ref() == Some(&cover.trees) {
+        return;
+    }
+    let Some(server) = server else {
+        return;
+    };
+    cover.read_trees = Some(cover.trees.clone());
+    let parts: Vec<PartFile> = standing.iter().filter_map(part_file).collect();
+    if parts.is_empty() {
+        warn!("Home camera map: the roof boxes stay, no standing part of the city is solid");
+        return;
+    }
+    info!(
+        "Home camera map: reading {} parts; until it stands the roof boxes, or the last map, hold \
+         the eye",
+        parts.len()
+    );
+    let task =
+        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), parts, cover.trees.clone()));
+    cover.reading = Some(Reading {
+        task,
+        started: Instant::now(),
+    });
+}
+
+fn finish_reading(mut cover: ResMut<CoverMap>) {
+    let Some(reading) = &mut cover.reading else {
+        return;
+    };
+    let Some(read) = block_on(poll_once(&mut reading.task)) else {
+        return;
+    };
+    let seconds = reading.started.elapsed().as_secs_f32();
+    cover.reading = None;
+    match read {
+        Ok(Read { map, triangles }) => {
+            info!(
+                "Home camera map: {triangles} triangles, {} x {} cells, read and made in \
+                 {seconds:.2} s",
+                map.size.x, map.size.y
+            );
+            cover.standing = Some(map);
+        }
+        Err(problem) => warn!("Home camera map: not made, the eye is held as before: {problem}"),
+    }
+}
+
+pub(super) fn add(app: &mut App) {
+    app.init_resource::<CoverMap>().add_systems(
+        Last,
+        (
+            note_the_trees,
+            start_reading.run_if(city_ready),
+            finish_reading,
+        )
+            .chain()
+            .run_if(in_state(AppState::Home)),
+    );
+}
+
+/// Maps for the camera's tests.
+#[cfg(test)]
+mod made {
+    use std::path::Path;
+
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Placement {
+        parts: Vec<PlacedPart>,
+    }
+
+    #[derive(Deserialize)]
+    struct PlacedPart {
+        translation: [f32; 3],
+        detail: DetailFile,
+    }
+
+    #[derive(Deserialize)]
+    struct DetailFile {
+        file: String,
+    }
+
+    fn box_faces(low: Vec3, high: Vec3) -> Vec<Triangle> {
+        let middle = (low + high) / 2.0;
+        Mesh::from(Cuboid::from_size(high - low))
+            .triangles()
+            .expect("a cuboid has triangles")
+            .map(|triangle| triangle.vertices.map(|corner| corner + middle))
+            .collect()
+    }
+
+    impl CoverMap {
+        fn made_of(triangles: &[Triangle]) -> Self {
+            Self {
+                standing: Some(HeightMap::of(triangles).expect("faces make a map")),
+                read_trees: Some(Vec::new()),
+                ..default()
+            }
+        }
+
+        /// A map already made of solid boxes, each from its low to its high corner.
+        pub(crate) fn of_boxes(boxes: &[([f32; 3], [f32; 3])]) -> Self {
+            let faces: Vec<Triangle> = boxes
+                .iter()
+                .flat_map(|&(low, high)| box_faces(Vec3::from(low), Vec3::from(high)))
+                .collect();
+            Self::made_of(&faces)
+        }
+
+        /// The map of the release installed at `city`, read as the game reads it, its parts
+        /// standing `root_m` up as `home/art/city.rs` places them. The gardens are left out.
+        pub(crate) fn of_installed_city(city: &Path, root_m: f32) -> Self {
+            let placement = city.join("threshold");
+            let listed = std::fs::read(placement.join("placement.json")).unwrap();
+            let listed: Placement = serde_json::from_slice(&listed).unwrap();
+            let mut faces = Vec::new();
+            for part in listed.parts {
+                let path = format!("city://{}", part.detail.file.trim_start_matches("../"));
+                if !is_mapped_module(&AssetPath::parse(&path)) {
+                    continue;
+                }
+                let bytes = std::fs::read(placement.join(&part.detail.file)).unwrap();
+                let at = Vec3::Y * root_m + Vec3::from(part.translation);
+                add_faces(&bytes, Affine3A::from_translation(at), &mut faces).unwrap();
+            }
+            Self::made_of(&faces)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    fn height_at(map: &CoverMap, x: f32, z: f32) -> f32 {
+        let map = map.standing().expect("a made map stands");
+        map.height_m(Vec3::new(x, 0.0, z)).expect("within the map")
+    }
+
+    #[test]
+    fn a_thin_wall_across_the_cells_is_in_the_map_all_along_it() {
+        let (start, end) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 13.0));
+        let up = Vec3::Y * 10.0;
+        let map = HeightMap::of(&[[start, end, end + up], [end + up, start + up, start]]).unwrap();
+        for step in 0..=400_u16 {
+            let on_the_wall = start.lerp(end, f32::from(step) / 400.0);
+            let height_m = map.height_m(on_the_wall).unwrap();
+            assert!(height_m >= 10.0, "{height_m} at {on_the_wall}");
+        }
+    }
+
+    #[test]
+    fn the_map_keeps_room_over_a_block_and_slopes_down_2_m_a_metre_round_it() {
+        let map = CoverMap::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 8.0, 4.0])]);
+        assert!((height_at(&map, 2.0, 2.0) - 9.0).abs() < 1e-3);
+        for (x, z, away_m) in [(7.0, 2.0, 3.0_f32), (2.0, -3.0, 3.0), (7.0, 8.0, 5.0)] {
+            let expected = 9.0 - SLOPE * away_m;
+            let height_m = height_at(&map, x, z);
+            assert!(
+                (height_m - expected).abs() < 1.2,
+                "{height_m} at ({x}, {z})"
+            );
+        }
+    }
+
+    #[test]
+    fn past_the_map_there_is_no_height() {
+        let map = CoverMap::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 8.0, 4.0])]);
+        let far = Vec3::X * (4.0 + BEYOND_M + 1.0);
+        assert_eq!(map.standing().unwrap().height_m(far), None);
+    }
+
+    #[test]
+    fn a_map_of_nothing_or_of_parts_far_apart_is_refused() {
+        assert!(matches!(HeightMap::of(&[]), Err(CoverError::Nothing)));
+        let far_apart = [Vec3::ZERO, Vec3::X, Vec3::new(1e5, 0.0, 1e5)];
+        assert!(matches!(
+            HeightMap::of(&[far_apart]),
+            Err(CoverError::TooWide)
+        ));
+    }
+
+    #[test]
+    fn masonry_glass_and_trees_hold_the_eye_and_water_shrubs_flowers_and_vines_do_not() {
+        for material in [
+            "Basalt",
+            "Houses | Lime.015",
+            "Houses | Amber glass.001",
+            "Laboratory · lightly smoked glass",
+            "Grove | Olive",
+            "Canopy | Pine",
+            "Gardens | Evergreen",
+            "Houses | Gardens | Myrtle",
+            "Garden",
+        ] {
+            assert!(holds_the_eye(material), "{material}");
+        }
+        for material in [
+            "Canopy | Heather",
+            "Houses | Myrtle.002",
+            "Houses | Citron",
+            "Houses | Ivory flower",
+            "Gardens | Wisteria",
+            "Grove | Lilac",
+            "Canal | Sedge",
+            "RC17 | vine",
+            "Water",
+        ] {
+            assert!(!holds_the_eye(material), "{material}");
+        }
+    }
+
+    #[test]
+    fn the_full_detail_modules_are_mapped_but_for_the_understory_and_the_plumes() {
+        let mapped = |path: &'static str| is_mapped_module(&AssetPath::parse(path));
+        assert!(mapped("city://modules/detail/island.glb#Scene0"));
+        assert!(mapped("city://modules/detail/grove-3-0.glb"));
+        assert!(mapped("city://modules/detail/planting.glb"));
+        for path in [
+            "city://modules/distance/island.glb",
+            "city://modules/detail/understory.glb",
+            "city://modules/detail/rc-73-upper-workshop-plume.glb",
+            "city://water/canal.glb",
+            "gardens://modules/detail/island.glb",
+        ] {
+            assert!(!mapped(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn of_the_gardens_only_the_four_trees_hold_the_eye() {
+        let is_tree = |path: &'static str| is_garden_tree(&AssetPath::parse(path));
+        for species in GARDEN_TREES {
+            let path = format!("gardens://species/detail/{species}.glb#Mesh0/Primitive0");
+            assert!(is_garden_tree(&AssetPath::parse(&path)), "{species}");
+        }
+        assert!(is_tree("gardens://species/distance/holm-oak.glb"));
+        for path in [
+            "gardens://species/detail/shrub.glb",
+            "gardens://species/detail/elder.glb",
+            "gardens://replacements/detail/cypress.glb",
+            "city://species/detail/cypress.glb",
+        ] {
+            assert!(!is_tree(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_tree_holds_the_eye_over_its_whole_crown_at_its_top() {
+        let bounds = Aabb::from_min_max(Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5));
+        let placed = Transform::from_xyz(10.0, 1_600.0, 20.0)
+            .with_scale(Vec3::new(6.0, 12.0, 6.0))
+            .compute_affine();
+        let map = HeightMap::of(&crown_top(&bounds, placed)).unwrap();
+        for (x, z) in [(10.0, 20.0), (7.3, 17.3), (12.7, 22.7)] {
+            let height_m = map.height_m(Vec3::new(x, 0.0, z)).unwrap();
+            assert!((height_m - 1_613.0).abs() < 1e-3, "{height_m}");
+        }
+    }
+
+    /// One triangle drawn twice, as masonry and as a shrub, 10 m east of its root node.
+    fn small_glb() -> Vec<u8> {
+        let mut json = r#"{
+            "asset": {"version": "2.0"},
+            "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"translation": [10, 0, 0], "children": [1]}, {"mesh": 0}],
+            "meshes": [{"primitives": [
+                {"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
+                {"attributes": {"POSITION": 0}, "indices": 1, "material": 1}
+            ]}],
+            "materials": [{"name": "Basalt"}, {"name": "Canopy | Heather"}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                 "min": [0, 0, 0], "max": [1, 1, 0]},
+                {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 6}
+            ],
+            "buffers": [{"byteLength": 44}]
+        }"#
+        .as_bytes()
+        .to_vec();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut binary: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+        binary.extend([0_u16, 1, 2, 0].into_iter().flat_map(u16::to_le_bytes));
+        let length = |bytes: usize| u32::try_from(bytes).unwrap().to_le_bytes();
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2_u32.to_le_bytes());
+        glb.extend(length(12 + 8 + json.len() + 8 + binary.len()));
+        glb.extend(length(json.len()));
+        glb.extend(b"JSON");
+        glb.extend(&json);
+        glb.extend(length(binary.len()));
+        glb.extend(b"BIN\0");
+        glb.extend(&binary);
+        glb
+    }
+
+    #[test]
+    fn a_parts_file_gives_its_masonry_where_the_part_stands() {
+        let mut triangles = Vec::new();
+        let placed = Affine3A::from_translation(Vec3::new(0.0, 1_600.0, 0.0));
+        add_faces(&small_glb(), placed, &mut triangles).unwrap();
+        let expected = [
+            [10.0, 1_600.0, 0.0],
+            [11.0, 1_600.0, 0.0],
+            [10.0, 1_601.0, 0.0],
+        ];
+        assert_eq!(triangles, [expected.map(Vec3::from)]);
+    }
+
+    #[test]
+    fn a_file_cut_short_is_refused_rather_than_read_in_part() {
+        let bytes = small_glb();
+        for cut in [&bytes[..bytes.len() - 8], b"glTF".as_slice()] {
+            let mut triangles = Vec::new();
+            assert!(add_faces(cut, Affine3A::IDENTITY, &mut triangles).is_none());
+        }
+    }
+
+    fn reading_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_resource::<CoverMap>();
+        app
+    }
+
+    #[test]
+    fn a_city_with_no_solid_part_is_given_up_once_instead_of_waited_for() {
+        let mut app = reading_app();
+        app.world_mut().run_system_once(start_reading).unwrap();
+        let cover = app.world().resource::<CoverMap>();
+        assert!(cover.standing().is_none() && cover.reading.is_none());
+        assert_eq!(cover.read_trees, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_map_that_cannot_be_read_stands_nowhere() {
+        let mut app = reading_app();
+        let task = AsyncComputeTaskPool::get().spawn(async { Err(CoverError::Nothing) });
+        app.world_mut().resource_mut::<CoverMap>().reading = Some(Reading {
+            task,
+            started: Instant::now(),
+        });
+        while app.world().resource::<CoverMap>().reading.is_some() {
+            app.world_mut().run_system_once(finish_reading).unwrap();
+            std::thread::yield_now();
+        }
+        assert!(app.world().resource::<CoverMap>().standing().is_none());
+    }
+}

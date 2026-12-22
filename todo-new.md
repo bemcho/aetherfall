@@ -191,7 +191,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Home camera, found in the review of the 5 m zoom (agent4, 2026-12-22)
 
-- [ ] **[agent4]** **At 41 m the Home eye jumps by up to 65 m in one frame while panning.** `camera.rs` (`roof_floor`), `gt_camera`'s placement. S. Older than the 5 m zoom: from 40 m out the eye is `gt_camera`'s own, held up by the roof boxes. The likely cause is that `roof_floor` starts at a building's foot 15 m outside it and some feet stand far above the street; the cause is not traced. Found by calculation on release `2c4e6706-r7` in review 2 of `home-zoom-5m` (`reports/home-zoom-5m-review2.md`, minor 6), not seen in the game. `pwq verify` → a pan at 41 m without a jump.
+- [ ] **[agent4]** **The Home camera's height map must leave out parts that turn, once a release has them.** `home/cover_map.rs` (`is_mapped_module`). S. The map is read once from the standing parts, so a turning part would leave its first pose in it. Comes with task `city-turning-parts`. `pwq test` → a turning part is not in the map.
 
 ### Pointer defects found in reviews (agent4, 2026-12-17)
 

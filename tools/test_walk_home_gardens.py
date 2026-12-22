@@ -238,21 +238,26 @@ require_stills_after_waits()
 '''
 
 FAKE_STILLS = r'''VIEWS = json.loads(os.environ["VIEWS"])
+MAP_UNDER_EYE_M = json.loads(os.environ["MAP_UNDER_EYE_M"])
 
 
 def pixel(view, plant):
-    """Where the middle of a plant shows from the view, on the flat city without roofs."""
+    """Where the middle of a plant shows from the view, on the flat city, the eye over the map."""
     (east, south), yaw, pitch, distance = VIEWS[view]
     yaw, pitch = math.radians(yaw), math.radians(pitch)
     back = (math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
-    forward = [-axis for axis in back]
+    focus = (east, 0.0, south)
+    eye = [f + distance * b for f, b in zip(focus, back)]
+    eye[1] = max(eye[1], MAP_UNDER_EYE_M.get(view, 0.0))
+    reach = math.dist(focus, eye)
+    forward = [(f - e) / reach for f, e in zip(focus, eye)]
     right = (-forward[2], 0.0, forward[0])
     length = math.hypot(right[0], right[2])
     right = (right[0] / length, 0.0, right[2] / length)
     up = (right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
           right[0] * forward[1] - right[1] * forward[0])
     middle = (plant["east"], plant["elevation"]["detail"] + plant["height"] / 2, plant["south"])
-    offset = [m - f - distance * b for m, f, b in zip(middle, (east, 0.0, south), back)]
+    offset = [m - e for m, e in zip(middle, eye)]
     depth = sum(o * a for o, a in zip(offset, forward))
     scale = 360 / math.tan(math.radians(45) / 2) / depth
     across = sum(o * a for o, a in zip(offset, right))
@@ -424,6 +429,7 @@ class GardensTree(unittest.TestCase):
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
             "VIEWS": json.dumps(VIEWS),
+            "MAP_UNDER_EYE_M": json.dumps(the_walks_judge()["MAP_UNDER_EYE_M"]),
             "ROWS_AFTER_STEAM": rows_after_steam,
             "INSTALLED_LAYOUT": str(self.layout),
             "FAULT": fault,

@@ -550,9 +550,9 @@ VIEWS = {
     "grove": ((-431, -172), -90, 30, 40.0),
     "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
 }
-# camera.rs: the eye clears the roofs by this, and starts to rise this far outside a building.
-ROOF_CLEARANCE_M = 2.0
-ROOF_APPROACH_M = 15.0
+# camera.rs: the eye stands over the height map of the city (home/cover_map.rs). Where that lifts
+# the eye of a view off its orbit: the height, in metres over the city root, on release 2c4e6706-r7.
+MAP_UNDER_EYE_M = {"orchard": 96.8}
 # The plants looked at in a view, the half side in pixels of the square around each (half the
 # plant's radius on screen, within these), and how far the square stays off the frame's edge.
 PLACED_PLANTS = 12
@@ -624,28 +624,14 @@ def cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
-def roof_floor_m(roofs, east, south):
-    """camera.rs roof_floor: the height the eye has to clear there; none away from buildings."""
-    floor = -math.inf
-    for roof in roofs:
-        outside = math.hypot(max(roof.low[0] - east, east - roof.high[0], 0),
-                             max(roof.low[2] - south, south - roof.high[2], 0))
-        nearness = 1 - outside / ROOF_APPROACH_M
-        if nearness > 0:
-            eased = nearness * nearness * (3 - 2 * nearness)
-            floor = max(floor, roof.low[1] + (roof.high[1] - roof.low[1]) * eased)
-    return floor
-
-
 def view_camera(layout, view):
-    """The camera of a view, its eye lifted over the roofs as camera.rs clear_roofs does."""
+    """The camera of a view, its eye lifted over the city as camera.rs place_home_eye does."""
     (east, south), yaw, pitch, distance = VIEWS[view]
     focus = (east, projection.street_height_m(layout, east, south), south)
     yaw, pitch = math.radians(yaw), math.radians(pitch)
     back = (math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
     x, y, z = (f + distance * b for f, b in zip(focus, back))
-    floor = roof_floor_m(projection.roofs(layout.table), x, z)
-    eye = (x, max(y, floor + ROOF_CLEARANCE_M), z)
+    eye = (x, max(y, projection.CITY_ROOT_M + MAP_UNDER_EYE_M.get(view, 0.0)), z)
     forward = projection.unit(projection.sub(focus, eye))
     right = projection.unit(cross(forward, (0, 1, 0)))
     focal = 1 / math.tan(math.radians(projection.FOV_DEGREES) / 2)

@@ -38,10 +38,10 @@ pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
 pub mod covenant_scene;
+pub(crate) mod cover_map;
 mod crowd;
 mod districts;
 pub mod ground;
-pub(crate) mod held_eye;
 pub mod layout;
 mod light;
 mod picture;
@@ -56,7 +56,6 @@ mod saved_games;
 pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};
 mod scene;
 pub(crate) mod script;
-pub(crate) mod sightline;
 mod sounds;
 pub mod text;
 mod views;
@@ -342,8 +341,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
-    sightline::add(app);
-    held_eye::add(app);
+    cover_map::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
@@ -394,7 +392,7 @@ fn spawn_home(
         OrbitCamera(layout::table_orbit(&look.table)),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
-        held_eye::HeldEye::default(),
+        camera::HomeEye::default(),
         HomeScene,
     ));
     commands.spawn((
