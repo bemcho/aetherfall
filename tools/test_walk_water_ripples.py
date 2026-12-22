@@ -209,6 +209,13 @@ class WaterRippleWalk(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not read the setting off", result.stderr)
 
+    def test_refuses_to_switch_a_light_that_the_tree_does_not_have(self):
+        result = self.walk(WATER_WALK_HOME_LOOK="both")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no game.gfx_home_look to switch", result.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_refuses_an_unknown_request_for_the_setting(self):
         result = self.walk(WATER_WALK_HOME_LOOK="off")
 

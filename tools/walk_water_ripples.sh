@@ -41,9 +41,8 @@ shader_sha=$(sha256sum "$shader") || fail "no shader at $shader"
 shader_sha=${shader_sha%% *}
 printf 'water-ripples: shader assets/shaders/city_flow.wesl sha256 %s\n' "$shader_sha"
 
-has_golden_light=yes
 if ! grep -rqw gfx_home_look "$tree/crates"; then
-    has_golden_light=no
+    [ -z "${WATER_WALK_HOME_LOOK:-}" ] || fail 'this tree has no game.gfx_home_look to switch'
     printf '%s\n' 'water-ripples: live Home has no golden light in this tree yet (game.gfx_home_look)'
 fi
 
@@ -109,7 +108,7 @@ visit() {
         >"$out/data/aetherfall/settings.txt"
     if [ "$look" != as-is ]; then
         printf 'game.gfx_home_look = %s\n' "$look" >>"$out/data/aetherfall/settings.txt"
-        [ "$has_golden_light" = no ] || golden_light=$look
+        golden_light=$look
     fi
     : >"$out/.walk-start"
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
@@ -201,5 +200,5 @@ done
 
 shader_now=$(sha256sum "$shader")
 [ "${shader_now%% *}" = "$shader_sha" ] || fail 'the shader changed during the walk'
-printf 'water-ripples: judge the pictures by eye in the walk-water-ripples* folders of %s (shader %s).\n' \
+printf 'water-ripples: judge the pictures by eye in the walk-water-ripples* folders of %s (shader %s). A lost drag passes unseen: the lip pictures must show the falls.\n' \
     "$tree/target/playtest" "$shader_sha"

@@ -166,8 +166,8 @@ fn foam_amount(painted: vec3<f32>, lace: f32, silk: f32, bubbles: f32) -> f32 {
     return clamp(shore + streaks + breakup, 0.0, 1.0);
 }
 
-// The sheets carry a baked wave about 1.1 s of arrival long, whose normals tilt the water several
-// times further than the ripples do, so the mirrored sky stands in even rows across the stream.
+// The sheets carry a baked wave about 1.1 s of arrival long. It is regular and stands still, so the
+// mirrored sky would stand in even rows across the stream while the ripples run through them.
 // The level canal, before the lip at arrival 0, therefore keeps only this share of the mesh normal:
 // 0 lights it as flat water.
 const LEVEL_WAVE_KEPT: f32 = 0.0;

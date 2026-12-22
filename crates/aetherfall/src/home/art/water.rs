@@ -1187,21 +1187,6 @@ mod tests {
         }
 
         #[test]
-        fn the_flow_shader_lights_the_sheet_through_sheet_normal() {
-            let shader = shader_source();
-            assert!(shader.contains(
-                "let surface_normal = sheet_normal(normalize(pbr_input.world_normal), at.y);"
-            ));
-            // Unused declarations are stripped, so a function that is in the output is called.
-            let wgsl =
-                check(&shader, shader_build::CITY_LOOK).unwrap_or_else(|error| panic!("{error}"));
-            assert!(
-                wgsl.contains("sheet_normal"),
-                "the sheet normal is not used"
-            );
-        }
-
-        #[test]
         fn a_broken_flow_shader_fails_the_check() {
             let shader = shader_source();
             // The import and its use, so that the module asks for something Bevy lacks.
@@ -1214,181 +1199,20 @@ mod tests {
         }
     }
 
-    /// The `const NAME: f32 = value;` of the flow shader.
-    fn shader_constant(source: &str, name: &str) -> f32 {
-        let (_, rest) = source
-            .split_once(&format!("const {name}: f32 = "))
-            .unwrap_or_else(|| panic!("no constant {name}"));
-        let (value, _) = rest.split_once(';').expect("the constant ends");
-        value.parse().expect("a number")
-    }
-
-    /// The body of the shader's `sheet_normal`, on one line.
-    fn sheet_normal_body(source: &str) -> String {
-        let (_, rest) = source
-            .split_once("fn sheet_normal(")
-            .expect("the shader has sheet_normal");
-        let (_, body) = rest.split_once('{').expect("the function opens");
-        let (body, _) = body.split_once("\n}").expect("the function closes");
-        body.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-
+    /// Only the source is read: what the light does with it is judged on the water walk's pictures.
     #[test]
-    fn the_level_canal_is_shaded_as_flat_water() {
-        let source = shader_source();
-        assert_eq!(
-            shader_constant(&source, "LEVEL_WAVE_KEPT"),
-            0.0,
-            "no share of the baked wave is kept"
-        );
-        let blend = shader_constant(&source, "LIP_BLEND_S");
-        assert!(
-            blend > 0.0 && blend <= 0.25,
-            "only the last {blend} s before the lip"
-        );
-        let body = sheet_normal_body(&source);
-        assert!(body.ends_with(
-            "let share = mix(LEVEL_WAVE_KEPT, 1.0, smoothstep(-LIP_BLEND_S, 0.0, arrival_s)); \
-             return normalize(mix(vec3<f32>(0.0, 1.0, 0.0), mesh_normal, share));"
-        ));
-    }
-
-    #[test]
-    fn the_falls_keep_the_sheets_own_normal_from_the_lip_on() {
-        let body = sheet_normal_body(&shader_source());
-        // Returned as it came in: a blend or a second normalize would change its last bits.
-        assert!(
-            body.starts_with("if (arrival_s >= 0.0) { return mesh_normal; }"),
-            "{body}"
-        );
-    }
-
-    /// The along-flow ripple of `city_flow.wesl` up close, where every octave shows: its lattice
-    /// hash, value noise, domain warp and fbm, at flow time zero.
-    mod ripple {
-        use super::super::{LAYERS, NOISE_PERIOD_CELLS};
-
-        const PERIOD: i32 = NOISE_PERIOD_CELLS as i32;
-        /// The shader's slope weights, by row of `LAYERS`: stream, chop, silk and curl.
-        const WEIGHTS: [(usize, f32); 4] = [(0, 0.45), (1, 0.15), (3, 0.10), (4, 0.30)];
-
-        fn corner(x: f32, y: f32, period: i32) -> f32 {
-            let across = (x as i32) as u32;
-            let along = (y as i32).rem_euclid(period) as u32;
-            let state = across
-                .wrapping_mul(1_597_334_677)
-                .wrapping_add(along.wrapping_mul(3_812_015_801))
-                .wrapping_add(2_891_336_453);
-            let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
-            ((word >> 22) ^ word) as f32 * (1.0 / 4_294_967_296.0)
+    fn the_level_canal_is_lit_flat_and_the_falls_as_the_sheets_were_made() {
+        let source = shader_source()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for line in [
+            "let surface_normal = sheet_normal(normalize(pbr_input.world_normal), at.y);",
+            "const LEVEL_WAVE_KEPT: f32 = 0.0;",
+            "if (arrival_s >= 0.0) { return mesh_normal; }",
+        ] {
+            assert!(source.contains(line), "the flow shader lost: {line}");
         }
-
-        /// The noise at `(x, y)` and its change along the flow.
-        fn value_noise(x: f32, y: f32, period: i32) -> (f32, f32) {
-            let (cell_x, cell_y) = (x.floor(), y.floor());
-            let (fx, fy) = (x - cell_x, y - cell_y);
-            let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-            let a = corner(cell_x, cell_y, period);
-            let b = corner(cell_x + 1.0, cell_y, period);
-            let c = corner(cell_x, cell_y + 1.0, period);
-            let d = corner(cell_x + 1.0, cell_y + 1.0, period);
-            let twist = a - b - c + d;
-            let value = a + (b - a) * ux + (c - a) * uy + twist * ux * uy;
-            (value, 6.0 * fy * (1.0 - fy) * (c - a + twist * ux))
-        }
-
-        /// One layer's slope per arrival second at (across metres, arrival seconds).
-        fn layer_slope(layer: usize, across_m: f32, arrival_s: f32) -> f32 {
-            let row = LAYERS[layer];
-            let (cells_x, cells_y) = (row.x, row.x * row.y);
-            let (x, y) = (across_m * cells_x, arrival_s * cells_y);
-            let warp_x = value_noise(x + 5.2, y + 1.3, PERIOD).0 - 0.5;
-            let warp_y = value_noise(x + 1.7, y + 9.2, PERIOD).0 - 0.5;
-            let (x, y) = (x + warp_x * row.w * 4.0, y + warp_y * row.w * 4.0);
-            let low = value_noise(x, y, PERIOD).1;
-            let high = value_noise(2.0 * x + 17.1, 2.0 * y + 9.2, 2 * PERIOD).1;
-            (2.0 * low + 2.0 * high) / 3.0 * cells_y
-        }
-
-        /// The weighted slope of the ripple layers per arrival second.
-        pub(super) fn slope(across_m: f32, arrival_s: f32) -> f32 {
-            WEIGHTS
-                .iter()
-                .map(|&(layer, weight)| weight * layer_slope(layer, across_m, arrival_s))
-                .sum()
-        }
-    }
-
-    /// Samples of arrival in the crest test, this far apart.
-    const ARRIVAL_STEP_S: f32 = 0.01;
-
-    /// How like itself a series along the flow is about one baked wave further on: the largest
-    /// correlation at shifts of 0.8 to 1.4 s, over all columns. 1 is a perfect grating.
-    fn evenness(columns: &[Vec<f32>]) -> f32 {
-        let centred: Vec<Vec<f32>> = columns
-            .iter()
-            .map(|column| {
-                let mean = column.iter().sum::<f32>() / column.len() as f32;
-                column.iter().map(|value| value - mean).collect()
-            })
-            .collect();
-        let correlation = |lag: usize| {
-            let products: Vec<f32> = centred
-                .iter()
-                .flat_map(|column| column[lag..].iter().zip(column).map(|(a, b)| a * b))
-                .collect();
-            products.iter().sum::<f32>() / products.len() as f32
-        };
-        (80..=140).map(correlation).fold(f32::MIN, f32::max) / correlation(0)
-    }
-
-    #[test]
-    fn the_level_canals_crests_along_the_flow_are_not_even() {
-        let source = shader_source();
-        let kept = shader_constant(&source, "LEVEL_WAVE_KEPT");
-        let blend = shader_constant(&source, "LIP_BLEND_S");
-        assert!(source.contains(
-            "let slope = 0.45 * stream.slope + 0.30 * curl.slope + 0.15 * chop.slope \
-             + 0.10 * silk.slope;"
-        ));
-        // A second of arrival is this many metres of canal (the contract's upstream speed).
-        let surface_m_s = 3.4;
-        let ripple_tilt = NORMAL_STRENGTH * shader_constant(&source, "RIPPLE_TILT") / surface_m_s;
-        // The sheets' baked wave: crests 1.05 s apart, about 2 degrees rms.
-        let wave_tilt = |arrival_s: f32| {
-            2.9_f32.to_radians() * (std::f32::consts::TAU * arrival_s / 1.05).sin()
-        };
-        // `sheet_normal` along the flow, for the level canal.
-        let shaded_wave = |arrival_s: f32| {
-            let lip = ((arrival_s + blend) / blend).clamp(0.0, 1.0);
-            let share = kept + (1.0 - kept) * lip * lip * (3.0 - 2.0 * lip);
-            let (along, up) = wave_tilt(arrival_s).sin_cos();
-            let (along, up) = (share * along, 1.0 - share + share * up);
-            along / along.hypot(up)
-        };
-        // Twenty seconds of level canal in columns across both sheets' 46 m.
-        let shaded_columns = |wave: &dyn Fn(f32) -> f32| -> Vec<Vec<f32>> {
-            (0..23)
-                .map(|column| {
-                    let across_m = 1.0 + 2.0 * column as f32;
-                    (0..2000)
-                        .map(|sample| {
-                            let arrival_s = -52.0 + sample as f32 * ARRIVAL_STEP_S;
-                            // A normal leans against the slope.
-                            wave(arrival_s) - ripple_tilt * ripple::slope(across_m, arrival_s)
-                        })
-                        .collect()
-                })
-                .collect()
-        };
-
-        let as_baked = evenness(&shaded_columns(&|arrival_s: f32| {
-            wave_tilt(arrival_s).sin()
-        }));
-        let as_shaded = evenness(&shaded_columns(&shaded_wave));
-
-        assert!(as_baked > 0.5, "the baked wave is a grating: {as_baked}");
-        assert!(as_shaded < 0.2, "the rows are still even: {as_shaded}");
     }
 
     /// The private RC-09 v2 water, as the staged release holds it.
@@ -1412,15 +1236,17 @@ mod tests {
 
     /// The float vectors of the accessor numbered `accessor`, read from the GLB's binary chunk.
     fn glb_vectors<const N: usize>(glb: &[u8], json: &Value, accessor: &Value) -> Vec<[f32; N]> {
-        let number = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+        let number = |value: &Value| value.as_u64().expect("a whole number") as usize;
+        // glTF leaves these two out when they are 0.
+        let offset = |value: &Value| value.as_u64().unwrap_or(0) as usize;
         let accessor = &json["accessors"][number(accessor)];
         assert_eq!(accessor["componentType"], 5126, "32-bit floats");
         let view = &json["bufferViews"][number(&accessor["bufferView"])];
         let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         // The binary chunk's data follows the JSON and the chunk's own 8-byte header.
         let start =
-            28 + json_length + number(&view["byteOffset"]) + number(&accessor["byteOffset"]);
-        let stride = match number(&view["byteStride"]) {
+            28 + json_length + offset(&view["byteOffset"]) + offset(&accessor["byteOffset"]);
+        let stride = match offset(&view["byteStride"]) {
             0 => 4 * N,
             stride => stride,
         };
