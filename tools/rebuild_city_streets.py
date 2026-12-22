@@ -85,6 +85,7 @@ QUAY_HASHES = {
 class Faces:
     """Where one tier's meshes hold the faces the rules name by ordinal."""
     works: range  # The plinth courses and apron appended to the island paving.
+    paving_primitive: int  # The island's unmarked paving, which holds the works.
     quay_primitive: int
     quay_first: int  # The first of the quay floor's two landing faces.
 
@@ -96,8 +97,15 @@ class Faces:
     def landing(self):
         return tuple((self.quay_primitive, self.quay_first+i) for i in range(2))
 
+    def on_apron(self, hit):
+        """Whether a (height, surface, primitive, triangle) hit lies on the fitted apron. Marked
+        paving has the same surface name and counts its own triangles from 0."""
+        _, surface, primitive, triangle = hit
+        return surface == PAVED and primitive == self.paving_primitive and triangle in self.apron
 
-STUDY_FACES = {t: Faces(range(base, base+WORKS_FACES), 8, 530) for t, base in ISLAND_BASE.items()}
+
+STUDY_FACES = {t: Faces(range(base, base+WORKS_FACES), 0, 8, 530)
+               for t, base in ISLAND_BASE.items()}
 
 
 @dataclass(frozen=True)
@@ -357,13 +365,13 @@ def locate_faces(city, rows, tier, works, landing):
     def primitives(key, surface):
         return surface_faces(city.read(f"modules/{tier}/{key}.glb"), parts[key], tier, surface)
 
-    (_, paving), = primitives("island", "island/Warm paving")
+    (paving_primitive, paving), = primitives("island", "island/Warm paving")
     start = find_block(paving, works, tier+" island paving")
     found = [(i, at) for i, faces in primitives("rc-70-quays", QUAY)
              for at in block_starts(faces, landing)]
     require(len(found) == 1, f"{tier} quay: expected the study's landing once, found {found}"
             + ("" if found else f"; the landing's first face is at {place(landing[0])}"))
-    return Faces(range(start, start+len(works)), *found[0])
+    return Faces(range(start, start+len(works)), paving_primitive, *found[0])
 
 
 def studied_blocks(root, listing, before, modules, tier):
@@ -535,6 +543,11 @@ def chunks(surface, primitive, first, faces):
         yield surface, primitive, first+start, faces[start:start+50000]
 
 
+def without_bank_mark(surface):
+    """A release names "X | bank" to mark faces of X for a shader: the stone is the same."""
+    return surface.removesuffix(" | bank")
+
+
 def geometry(root, files, tier, floors):
     modules = decode(files["resolver"])["modules"]
     base = model_base(root, files)
@@ -543,7 +556,8 @@ def geometry(root, files, tier, floors):
     for part in decode(files["placement.json"])["parts"]:
         entry = part[tier]
         raw = checked(base/modules[entry["file"][3:]], entry["sha256"])
-        for primitive, (surface, faces) in enumerate(triangles(raw, part, tier)):
+        for primitive, (named, faces) in enumerate(triangles(raw, part, tier)):
+            surface = without_bank_mark(named)
             if floors and surface.removesuffix(".001") not in floor_surfaces:
                 continue
             if floors and surface == QUAY:
@@ -554,7 +568,8 @@ def geometry(root, files, tier, floors):
                 require(np.allclose(landing[:, :, 1], 2.2008, atol=1e-6, rtol=0), "landing")
                 yield surface, primitive, first, landing
                 continue
-            if floors and surface == "island/Warm paving":
+            # The works' ordinals belong to the unmarked primitive alone.
+            if floors and named == "island/Warm paving":
                 # Skip the appended south works plinth courses, retain original ordinals.
                 works, apron = pinned.works, pinned.apron
                 require(faces[works.start:apron.start, :, 2].min() > 45, "plinth extent")
@@ -741,8 +756,7 @@ def paired(hits, old, candidates, pinned):
             anchor = old[str(k)][t]["y"] if str(k) in old else None
             row_hits = hits[i].get(k, [])
             # New fitted paving courses supersede the buried island bed.
-            apron = [v for v in row_hits if v[1] == "island/Warm paving"
-                     and v[3] in pinned[t].apron]
+            apron = [v for v in row_hits if pinned[t].on_apron(v)]
             if apron:
                 row_hits, anchor = apron, None
             value = layer(row_hits, anchor)

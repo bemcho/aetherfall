@@ -1,5 +1,6 @@
 """Synthetic regressions for the private citywide paired survey."""
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 import json
 import os
@@ -67,7 +68,7 @@ class Faces(unittest.TestCase):
     def test_geometry_reads_the_works_and_landing_where_this_release_has_them(self):
         island = marked(range(500))
         quay = np.full((12, 3, 3), 2.2008)
-        files = dict(city_path=Path("/city"), faces={"detail": s.Faces(range(20, 120), 2, 7)})
+        files = dict(city_path=Path("/city"), faces={"detail": s.Faces(range(20, 120), 0, 2, 7)})
         files["resolver"] = s.dump(dict(modules={"m.glb": "m.glb"}))
         files["placement.json"] = s.dump(dict(parts=[dict(detail=dict(file="../m.glb",
                                                                       sha256=""))]))
@@ -81,7 +82,7 @@ class Faces(unittest.TestCase):
         self.assertEqual(chunks[0][3][0, 0, 0], 92)
 
     def test_landing_and_apron_follow_the_located_ordinals(self):
-        faces = s.Faces(range(1000, 1348), 4, 40)
+        faces = s.Faces(range(1000, 1348), 0, 4, 40)
         k = next(iter(s.LANDING))
         hits = {k: [(2.2008, s.QUAY, 4, f) for f in (39, 40, 41, 42)]+[(2.2008, s.QUAY, 8, 530)]}
         s.supports(hits, "detail", {}, faces, s.walking_stone({}))
@@ -268,7 +269,21 @@ class Located(unittest.TestCase):
 
     def test_the_landing_is_found_once_in_whichever_primitive_holds_it(self):
         faces = self.located([marked(range(9)), np.concatenate((marked(range(5)), self.landing))])
-        self.assertEqual(faces, s.Faces(range(3, 7), 1, 5))
+        self.assertEqual(faces, s.Faces(range(3, 7), 0, 1, 5))
+
+    def test_the_apron_lies_in_the_primitive_the_works_were_found_in(self):
+        works = marked(range(100, 180))
+        paving = "island/Warm paving"
+        island = np.concatenate((marked(range(3)), works))
+        rows = {"island": [(paving+" | bank", island), (paving, island)],
+                "rc-70-quays": [(s.QUAY, self.landing)]}
+        with patch.object(s, "triangles", synthetic_triangles(rows)):
+            faces = s.locate_faces(self.city, self.rows, "detail", works, self.landing)
+        number = faces.apron.start
+        hits = [(9.95, paving, 1, 0), (9., paving, 0, number), (8.386, paving, 1, number)]
+        _, refused, bindings = s.paired([{1: hits}]*2, {}, {1}, dict.fromkeys(s.TIERS, faces))
+        self.assertEqual(refused, {})
+        self.assertEqual(bindings["1"]["detail"]["primitive"], 1)
 
     def test_an_absent_or_repeated_quay_landing_is_refused(self):
         twice = np.concatenate((self.landing, self.landing))
@@ -297,7 +312,7 @@ class Adoption(unittest.TestCase):
         listing = {"modules/detail/island.glb": "digest"}
         modules = {"modules/detail/rc-70-quays.glb": "quay.glb"}
         before = {"rc-70-quays": part("rc-70-quays")}
-        pinned = {"detail": s.Faces(range(5, 9), 0, 2)}
+        pinned = {"detail": s.Faces(range(5, 9), 0, 0, 2)}
 
         def read(path, digest):
             return placement if path.name == "placement.json" else path.name.encode()
@@ -439,6 +454,68 @@ class LiftPaving(unittest.TestCase):
                     s, "water_geometry", return_value=[]):
                 binding, *_ = s.survey(None, files, {})
             self.assertEqual(len(binding), floored)
+
+
+class BankMark(unittest.TestCase):
+    """A release's "X | bank" marks faces of X for a shader: they are the same stone."""
+
+    PAVED_MARKED = "island/Warm paving | bank"
+    ROCK_MARKED = "island/Sunwarmed rift | bank"
+
+    def files(self, faces=FACES):
+        entry = dict(file="../m.glb", sha256="")
+        placement = s.dump(dict(parts=[dict(detail=entry, distance=entry)]))
+        return {"city_path": Path("/city"), "faces": faces, "placement.json": placement,
+                "resolver": s.dump(dict(modules={"m.glb": "m.glb"}))}
+
+    def model(self, rows):
+        """Every model read holds the named faces of rows."""
+        return patch.multiple(s, checked=lambda *read: b"", triangles=lambda *model: rows)
+
+    def read(self, rows, floors, faces=FACES):
+        with self.model(rows):
+            chunks = s.geometry(Path("/crowns"), self.files(faces), "detail", floors)
+            return [(surface, primitive, first, len(part))
+                    for surface, primitive, first, part in chunks]
+
+    def test_only_the_exact_ending_is_a_mark(self):
+        ordinary = ["side-stairs/Houses | Paving", "rc-70-quays/Canal | Floor",
+                    "wall/Stone | banked", "island/Bank earth"]
+        names = [self.PAVED_MARKED, self.ROCK_MARKED, *ordinary]
+        read = self.read([(name, marked(range(2))) for name in names], False)
+        self.assertEqual([surface for surface, *_ in read],
+                         ["island/Warm paving", "island/Sunwarmed rift", *ordinary])
+
+    def test_marked_paving_is_floor_and_marked_rock_is_not(self):
+        x, z = s.position(s.ROOT)
+        slab = np.array([[[-.1, 0, -.2], [-.1, 0, .2], [1.2, 0, 0]]]) + [x, 0, z]
+        old = s.dump(dict(bindings={}, physical=[], retired=[]))
+        for name, floored in ((self.PAVED_MARKED, ["island/Warm paving"]*2),
+                              (self.ROCK_MARKED, [])):
+            files = dict(self.files(), **{"street-tree.json": old})
+            with self.subTest(name), self.model([(name, slab)]), patch.object(
+                    s, "water_geometry", return_value=[]), redirect_stdout(StringIO()):
+                binding, *_ = s.survey(None, files, {})
+                self.assertEqual([row["detail"]["surface"] for row in binding.values()], floored)
+
+    def test_the_works_are_cut_from_the_unmarked_paving_only(self):
+        rows = [(self.PAVED_MARKED, marked(range(500))), ("island/Warm paving", marked(range(500)))]
+        faces = {"detail": replace(FACES["detail"], works=range(20, 120))}
+        paving = "island/Warm paving"
+        self.assertEqual(self.read(rows, True, faces), [
+            (paving, 0, 0, 500),
+            (paving, 1, 92, 28), (paving, 1, 0, 20), (paving, 1, 120, 380)])
+
+    def test_a_marked_face_with_an_apron_number_is_not_the_apron(self):
+        paving = "island/Warm paving"
+        bed = (8.386, paving, 0, 1)
+        for number in (736045, 256887):
+            marked_face = (9.95, paving, 11, number)
+            faces = FACES["detail" if number > 700000 else "distance"]
+            with self.subTest(number):
+                _, refused, _ = s.paired([{1: [bed, marked_face]}]*2, {}, {1},
+                                         dict.fromkeys(s.TIERS, faces))
+                self.assertEqual(refused, {1: "detail ambiguous layers"})
 
 
 def over_cell(k, y):

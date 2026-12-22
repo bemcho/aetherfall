@@ -490,6 +490,34 @@ class CoveredPassage(unittest.TestCase):
         self.assertEqual(r.floor_data_gaps([passage], w.old, w.floor, self.stone(w.c)), {})
 
 
+class BankMark(unittest.TestCase):
+    """The route tool reads a release's "X | bank" faces as stone X."""
+
+    def read(self, *faces):
+        """detail_source on a model that holds the given flat() faces."""
+        part = dict(id="island", bounds=dict(min=[-5, 0, -5], max=[5, 2, 5]))
+        model = [(name, triangles) for name, _, _, triangles in faces]
+        with patch.object(r, "read_model", return_value=b""), \
+                patch.object(r, "triangles", return_value=model):
+            return list(r.detail_source("city", [part], ((-5, -5), (5, 5))))
+
+    def test_the_mark_is_dropped_from_a_name_and_nothing_else(self):
+        names = ["island/Warm paving | bank", "island/Sunwarmed rift | bank",
+                 "side-stairs/Houses | Paving"]
+        source = self.read(*(flat(0, 1, 0, 1.0, name) for name in names))
+        self.assertEqual([row[0] for row in source],
+                         ["island/Warm paving", "island/Sunwarmed rift", names[2]])
+
+    def test_marked_paving_supports_a_link_and_marked_rock_does_not(self):
+        link = cell(0, 0), cell(1, 0)
+        for name, supported in (("island/Warm paving | bank", True),
+                                ("island/Sunwarmed rift | bank", False)):
+            with self.subTest(name):
+                source = self.read(flat(-.5, 1.5, 0, 1.0, name))
+                self.assertEqual(link in r.support_spans(source, {link: (1.0, 1.0)}, STUDY),
+                                 supported)
+
+
 class Checks(unittest.TestCase):
     def test_a_box_is_recomputed_at_the_new_placement(self):
         old = [dict(id="compass", bounds=dict(min=[0, 0, 0], max=[2, 5, 2]))]
