@@ -514,14 +514,14 @@ fn upper_shell(ray: Ray, time: f32, jitter: f32) -> vec4<f32> {
 
 // ---- The workshop steam ---------------------------------------------------------------------
 
-// The vats' steam: one bounded plume above each vent of `weather.steam` (steam.rs). It climbs at
+// The chimneys' steam: one bounded plume above each vent of `weather.steam` (steam.rs). It climbs at
 // STEAM_RISE_MS while the bank's wind carries it, so its axis bends downwind, more the higher it
 // gets: about 30 m on average at the top of a 100 m plume. Gusts and two slow swings ride up it
 // with the puffs, so the outline itself waves. Everything moves on the weather clock alone. It
 // takes no distance fog: from far off it stands clearer than the city around it (todo-issues.md).
 const STEAM_RISE_MS: f32 = 4.2;
 // The radius grows from the mouth's by this much of it over the plume's height.
-const STEAM_SPREAD: f32 = 2.2;
+const STEAM_SPREAD: f32 = 7.0;
 // The wind takes hold of the steam as it climbs: at the mouth it carries this share of its drift.
 const STEAM_LEAN_AT_MOUTH: f32 = 0.55;
 // A gust bends the plume this much further, or less, every STEAM_GUST_S seconds.
@@ -594,11 +594,18 @@ const STEAM_OPAQUE: f32 = 0.02;
 const STEAM_JITTER_WIDTH: f32 = 1.0;
 const STEAM_AMBIENT: vec3<f32> = vec3<f32>(0.24, 0.255, 0.29);
 const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
+// By night the steam is lit towards these shares of its own day light: from the moon and the sky
+// the cool one, and by the mouths, from the lit halls below, the warm one, which is gone at
+// STEAM_HEARTH_TO of the height. The night's light has the day's own shading and each share is
+// below 1, so no point is ever brighter than by day.
+const STEAM_MOON_SHARE: vec3<f32> = vec3<f32>(0.62, 0.74, 0.92);
+const STEAM_HEARTH_SHARE: vec3<f32> = vec3<f32>(0.76, 0.66, 0.58);
+const STEAM_HEARTH_TO: f32 = 0.2;
 // The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, up to
 // the brightest of them. It stands in where no tonemapping pass follows, so the steam looks the
-// same with and without HDR: within 4 display levels of the tonemapper's table at any hour. The
-// brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX, where the curve stays flat:
-// up to 17 levels off, on steam that covers less than half.
+// same with and without HDR: within 4 display levels of the tonemapper's table by day and within
+// 7 at dawn, dusk and night. The brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX,
+// where the curve stays flat: up to 17 levels off, on steam that covers less than half.
 const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;
@@ -754,13 +761,24 @@ fn steam_point(vent: Vent, p: vec3<f32>, time: f32, footprint: f32) -> SteamPoin
 }
 
 // The sky's ambient and the low sun where the steam toward it is thin, on a puff's crown or
-// crevice, whiter at the mouth.
+// crevice, whiter at the mouth; by night, the moon's side of the column and the halls' glow.
+// `shader_mirror::steam_colour` mirrors it.
 fn steam_colour(s: f32, crown: f32, sun_seen: f32) -> vec3<f32> {
     let white = mix(STEAM_WHITE, 1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
     let shade = mix(STEAM_CREVICE, STEAM_CROWN, crown);
     let ambient = STEAM_AMBIENT * weather.steam_light.y;
     let sun = STEAM_SUNLIGHT * weather.steam_light.x * sun_seen;
-    return lit((ambient + sun) * shade * white);
+    let by_hour = lit((ambient + sun) * shade * white);
+    let share = mix(STEAM_HEARTH_SHARE, STEAM_MOON_SHARE, smoothstep(0.0, STEAM_HEARTH_TO, s));
+    let moonlit = (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * share * shade * white;
+    return by_hour + weather.steam_light.z * max(moonlit - by_hour, vec3<f32>(0.0));
+}
+
+// The view from above brightens the steam so that it does not vanish into paving about as bright
+// as itself. By night the paving is dark, so that fades out with the day.
+// `shader_mirror::steam_above_light` mirrors it.
+fn steam_above_light() -> f32 {
+    return mix(weather.steam.thinning.w, 1.0, weather.steam_light.z);
 }
 
 // The display colour of the steam's linear `colour`.
@@ -798,7 +816,7 @@ fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
         let toward_sun = steam_point(vent, p + SUN * probe, time, footprint).rho;
         let sun_seen = exp(-toward_sun * probe) * (1.0 + STEAM_SIDE * here.sunward);
         var colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
-            * weather.steam.thinning.w;
+            * steam_above_light();
         if weather.steam.counts.z != 0u {
             colour = steam_shown(colour);
         }
@@ -975,7 +993,7 @@ fn clouds_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
 
 // The workshop steam stands in the city, nearer than the layers beyond and below it, so it goes
 // over them all, and the guard, which is theirs, does not fade it. From far and low, mist that
-// lies in front of the vats composites behind the steam.
+// lies in front of the chimneys composites behind the steam.
 @if(STEAM_APART)
 fn march_output(clouds: vec4<f32>, depth: f32, steam: vec4<f32>) -> Marched {
     return Marched(clouds, depth, steam);

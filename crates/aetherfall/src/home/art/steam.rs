@@ -5,6 +5,12 @@
 //! - **Vents.** `data/home/steam.ron`, in metres from the city root.
 //! - **When.** While the Settings row "Workshop steam" (stored as `game.steam`) is Low or High and
 //!   the city shows. It needs neither the sky nor the clouds. High is the default.
+//! - **Size.** `plume_m` over each mouth, 90 m and 84 m, growing by `STEAM_SPREAD` mouth radii: the
+//!   owner's choice from pictures (22/12/2026). The two plumes of a hall run into each other; the
+//!   march lays one over the other, the nearer entry first.
+//! - **By night.** The shader lights the steam from the moon and sky, cool, and by the mouths from
+//!   the lit halls, a little warm, by shares of its own day light below 1: seen against the dark
+//!   city and never brighter than by day. With no night the added light is exactly zero.
 //! - **From above.** A camera that looks far down would see the chimneys through the whole height
 //!   of their steam, so past the opening view's angle it thins with the camera's downward angle
 //!   ([`thinning`]).
@@ -50,21 +56,22 @@ const THIN_TO_DEG: f32 = 80.0;
 /// measures the optical depth of the thick heart before it stops, and how much brighter the
 /// steam is, so that it does not vanish into paving about as bright as itself. The light depends
 /// on the target: a tonemapper after the blend lifts half-covering steam far more than one
-/// before it, and with these two both targets show it about equally bright.
+/// before it, and with these two both targets show it about equally bright. By night the paving
+/// is dark and the shader fades the brightening out (`steam_above_light`).
 const ABOVE_DENSITY: f32 = 0.3;
 const ABOVE_LIGHT_HDR: f32 = 1.15;
 const ABOVE_LIGHT_DISPLAY: f32 = 1.9;
 
 // ---- The vents -------------------------------------------------------------------------------
 
-/// One vat's vent, in metres from the city root (+X east, +Z south, +Y up).
+/// One chimney's vent, in metres from the city root (+X east, +Z south, +Y up).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Vent {
     name: String,
     east_m: f32,
     south_m: f32,
-    /// Height of the vat's mouth.
+    /// Height of the chimney's mouth.
     mouth_m: f32,
     /// Inner radius of the mouth.
     radius_m: f32,
@@ -344,7 +351,7 @@ impl SteamMarch {
     }
 }
 
-/// Whether the city the vats stand in shows: a visible city root.
+/// Whether the city the chimneys stand in shows: a visible city root.
 #[derive(SystemParam)]
 pub(super) struct ShownCity<'w, 's> {
     roots: Query<'w, 's, &'static Visibility, With<CityRoot>>,
@@ -437,7 +444,7 @@ pub(super) mod shader_mirror {
 
     pub(crate) const BANK_WIND: Vec3 = Vec3::new(1.17, 0.0, -0.43);
     pub(crate) const STEAM_RISE_MS: f32 = 4.2;
-    const STEAM_SPREAD: f32 = 2.2;
+    pub(crate) const STEAM_SPREAD: f32 = 7.0;
     const STEAM_LEAN_AT_MOUTH: f32 = 0.55;
     pub(crate) const STEAM_GUST_SHARE: f32 = 0.14;
     const STEAM_GUST_S: f32 = 13.0;
@@ -469,20 +476,21 @@ pub(super) mod shader_mirror {
     const STEAM_BREAKS_BIG: f32 = 0.9;
     const STEAM_BREAKS_FINE: f32 = 0.5;
     const STEAM_BREAKS_WANDER: f32 = 0.4;
-    const STEAM_EXTINCTION: f32 = 0.34;
-    const STEAM_MOUTH_THICK: f32 = 1.6;
+    pub(crate) const STEAM_EXTINCTION: f32 = 0.34;
+    pub(crate) const STEAM_MOUTH_THICK: f32 = 1.6;
     const STEAM_MOUTH_THICK_TO: f32 = 0.3;
     const STEAM_THINNING: f32 = 0.6;
     const STEAM_MOUTH_FADE_M: f32 = 1.5;
     const STEAM_TOP_FADE: f32 = 0.6;
-    const STEAM_CROWN: f32 = 1.2;
-    const STEAM_CREVICE: f32 = 0.6;
+    pub(crate) const STEAM_CROWN: f32 = 1.2;
+    pub(crate) const STEAM_CREVICE: f32 = 0.6;
     const STEAM_CROWN_BIG: f32 = 2.2;
     const STEAM_CROWN_FINE: f32 = 1.4;
-    const STEAM_SIDE: f32 = 0.45;
-    const STEAM_PROBE_RADII: f32 = 0.5;
-    const STEAM_WHITE: f32 = 1.2;
-    const STEAM_WHITE_TO: f32 = 0.35;
+    pub(crate) const STEAM_SIDE: f32 = 0.45;
+    pub(crate) const STEAM_PROBE_RADII: f32 = 0.5;
+    pub(crate) const STEAM_WHITE: f32 = 1.2;
+    pub(crate) const STEAM_WHITE_TO: f32 = 0.35;
+    pub(crate) const STEAM_HEARTH_TO: f32 = 0.2;
     const STEAM_OPAQUE: f32 = 0.02;
     const STEAM_JITTER_WIDTH: f32 = 1.0;
     const STEAM_SHOWN_LINEAR: f32 = 1.047;
@@ -494,13 +502,19 @@ pub(super) mod shader_mirror {
     const STEAM_VEIL_TO: f32 = 9.0;
     pub(crate) const STEAM_VEIL_BODY: f32 = 0.4;
     pub(crate) const STEAM_VEIL_CORE: f32 = 0.08;
+    /// The colours of the steam's light, and the shader's night tint.
+    pub(crate) const STEAM_AMBIENT: Vec3 = Vec3::new(0.24, 0.255, 0.29);
+    pub(crate) const STEAM_SUNLIGHT: Vec3 = Vec3::new(0.62, 0.54, 0.45);
+    pub(crate) const STEAM_MOON_SHARE: Vec3 = Vec3::new(0.62, 0.74, 0.92);
+    pub(crate) const STEAM_HEARTH_SHARE: Vec3 = Vec3::new(0.76, 0.66, 0.58);
+    pub(crate) const NIGHT_TINT: Vec3 = Vec3::new(0.45, 0.55, 0.85);
     /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const TAU: f32 = std::f32::consts::TAU;
     const MIN_FALL: f32 = 0.00001;
     const MIN_SLOPE: f32 = 0.001;
 
     /// Every `const STEAM_...: f32` of the march shader, and its `TAU`, with the Rust value.
-    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 59] = [
+    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 60] = [
         ("STEAM_RISE_MS", STEAM_RISE_MS),
         ("STEAM_SPREAD", STEAM_SPREAD),
         ("STEAM_LEAN_AT_MOUTH", STEAM_LEAN_AT_MOUTH),
@@ -548,6 +562,7 @@ pub(super) mod shader_mirror {
         ("STEAM_PROBE_RADII", STEAM_PROBE_RADII),
         ("STEAM_WHITE", STEAM_WHITE),
         ("STEAM_WHITE_TO", STEAM_WHITE_TO),
+        ("STEAM_HEARTH_TO", STEAM_HEARTH_TO),
         ("STEAM_OPAQUE", STEAM_OPAQUE),
         ("STEAM_JITTER_WIDTH", STEAM_JITTER_WIDTH),
         ("STEAM_SHOWN_LINEAR", STEAM_SHOWN_LINEAR),
@@ -561,6 +576,36 @@ pub(super) mod shader_mirror {
         ("STEAM_VEIL_CORE", STEAM_VEIL_CORE),
         ("TAU", TAU),
     ];
+
+    /// The lines of the shader's `steam_colour` that [`steam_colour`] repeats.
+    pub(crate) const STEAM_COLOUR_SOURCE: &str = r"    let ambient = STEAM_AMBIENT * weather.steam_light.y;
+    let sun = STEAM_SUNLIGHT * weather.steam_light.x * sun_seen;
+    let by_hour = lit((ambient + sun) * shade * white);
+    let share = mix(STEAM_HEARTH_SHARE, STEAM_MOON_SHARE, smoothstep(0.0, STEAM_HEARTH_TO, s));
+    let moonlit = (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * share * shade * white;
+    return by_hour + weather.steam_light.z * max(moonlit - by_hour, vec3<f32>(0.0));";
+
+    /// The line of the shader's `steam_above_light` that [`steam_above_light`] repeats.
+    pub(crate) const STEAM_ABOVE_LIGHT_SOURCE: &str =
+        "return mix(weather.steam.thinning.w, 1.0, weather.steam_light.z);";
+
+    /// The linear colour of the steam at share `s` of its plume's height, under the light
+    /// `light` (the sun's and the ambient shares, and how far into the night).
+    pub(crate) fn steam_colour(s: f32, crown: f32, sun_seen: f32, light: Vec4) -> Vec3 {
+        let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
+        let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
+        let ambient = STEAM_AMBIENT * light.y;
+        let sun = STEAM_SUNLIGHT * light.x * sun_seen;
+        let by_hour = (ambient + sun) * shade * white * Vec3::ONE.lerp(NIGHT_TINT, light.z);
+        let share = STEAM_HEARTH_SHARE.lerp(STEAM_MOON_SHARE, smoothstep(0.0, STEAM_HEARTH_TO, s));
+        let moonlit = (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * share * shade * white;
+        by_hour + light.z * (moonlit - by_hour).max(Vec3::ZERO)
+    }
+
+    /// How much brighter the view from above shows the steam, `night` into the night.
+    pub(crate) fn steam_above_light(from_above: f32, night: f32) -> f32 {
+        from_above.lerp(1.0, night)
+    }
 
     /// Where the axis stands `above` metres over the mouth, east and south of it.
     pub(crate) fn steam_axis(vent: &Vent, above: f32, time: f32) -> Vec2 {
@@ -694,9 +739,13 @@ mod tests {
 
     use super::{
         shader_mirror::{
-            BANK_WIND, STEAM_GUST_SHARE, STEAM_RISE_MS, STEAM_SWAY_CROSS_SHARE, STEAM_SWAY_M,
-            STEAM_VEIL_BODY, STEAM_VEIL_CORE, steam_axis, steam_chord, steam_cone, steam_keep,
-            steam_share, steam_shown, steam_span, steam_stride, steam_veil, widest_reach,
+            BANK_WIND, NIGHT_TINT, STEAM_ABOVE_LIGHT_SOURCE, STEAM_AMBIENT, STEAM_COLOUR_SOURCE,
+            STEAM_CREVICE, STEAM_CROWN, STEAM_EXTINCTION, STEAM_GUST_SHARE, STEAM_HEARTH_SHARE,
+            STEAM_HEARTH_TO, STEAM_MOON_SHARE, STEAM_MOUTH_THICK, STEAM_PROBE_RADII, STEAM_RISE_MS,
+            STEAM_SIDE, STEAM_SPREAD, STEAM_SUNLIGHT, STEAM_SWAY_CROSS_SHARE, STEAM_SWAY_M,
+            STEAM_VEIL_BODY, STEAM_VEIL_CORE, STEAM_WHITE, STEAM_WHITE_TO, steam_above_light,
+            steam_axis, steam_chord, steam_colour, steam_cone, steam_keep, steam_share,
+            steam_shown, steam_span, steam_stride, steam_veil, widest_reach,
         },
         *,
     };
@@ -738,13 +787,26 @@ mod tests {
             .iter()
             .map(|vent| (vent.mouth_m, vent.plume_m))
             .collect();
+        // The owner's choice of 22/12/2026: 90 m over the taller chimneys' mouths and 84 m over
+        // the shorter, three times what stood there. It replaces the rule of about three times
+        // the chimney's own height.
         let of_r8 = [
-            (40.477, 30.0),
-            (39.797, 28.0),
-            (40.477, 30.0),
-            (39.797, 28.0),
+            (40.477, 90.0),
+            (39.797, 84.0),
+            (40.477, 90.0),
+            (39.797, 84.0),
         ];
         assert_eq!(mouths_and_plumes, of_r8);
+    }
+
+    /// The other half of the owner's picture: each plume grows to eight mouth radii.
+    #[test]
+    fn a_plume_widens_as_the_owners_picture_has_it() {
+        assert_eq!(STEAM_SPREAD, 7.0);
+        let vents = shipped();
+        let vent = &vents.0[EAST_VENT];
+        let at_the_mouth = widest_reach(vent, 0.0);
+        assert!((widest_reach(vent, vent.plume_m) - 8.0 * at_the_mouth).abs() < 1.0e-3);
     }
 
     #[test]
@@ -860,7 +922,7 @@ mod tests {
             march.uniform.vents[0],
             VentUniform {
                 mouth: Vec4::new(300.94, 40.477, 69.43, 1.462),
-                plume: Vec4::new(30.0, 0.0, 0.0, 0.0),
+                plume: Vec4::new(90.0, 0.0, 0.0, 0.0),
             }
         );
         assert_eq!(march.uniform.vents[4], VentUniform::default());
@@ -1071,6 +1133,140 @@ mod tests {
         assert!((steam_keep(4.0, 3.0) - 1.0 / 3.0).abs() < 1.0e-6);
         assert_eq!(steam_keep(4.0, 4.0), 0.0);
         assert_eq!(steam_keep(4.0, 40.0), 0.0);
+    }
+
+    // ---- By night ----------------------------------------------------------------------------
+
+    /// The steam's light at `night`'s share of the way into the night, as weather.rs gives it
+    /// (`the_brighter_days_leave_the_steam_the_studys_light` pins its ends).
+    fn light_at(night: f32) -> Vec4 {
+        Vec4::new(1.0 - 0.92 * night, 1.0 - 0.65 * night, night, 0.0)
+    }
+
+    /// The least of the low sun any point sees: on the far side, behind the densest steam.
+    fn darkest_sun_seen() -> f32 {
+        let probe = STEAM_PROBE_RADII * shipped().0[EAST_VENT].radius_m;
+        (1.0 - STEAM_SIDE) * (-STEAM_EXTINCTION * STEAM_MOUTH_THICK * probe).exp()
+    }
+
+    /// Points of a plume: the share of its height, the crown and the sun it sees.
+    fn points() -> impl Iterator<Item = (f32, f32, f32)> {
+        times(21, 0.05).flat_map(|s| {
+            [0.0, 0.5, 1.0].into_iter().flat_map(move |crown| {
+                [darkest_sun_seen(), 0.86, 1.0 + STEAM_SIDE].map(|sun_seen| (s, crown, sun_seen))
+            })
+        })
+    }
+
+    #[test]
+    fn by_day_the_night_adds_exactly_nothing_to_the_steam() {
+        for (s, crown, sun_seen) in points() {
+            let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
+            let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
+            let day = (STEAM_AMBIENT + STEAM_SUNLIGHT * sun_seen) * shade * white;
+            assert_eq!(steam_colour(s, crown, sun_seen, light_at(0.0)), day);
+        }
+        for from_above in [ABOVE_LIGHT_HDR, ABOVE_LIGHT_DISPLAY] {
+            assert_eq!(steam_above_light(from_above, 0.0), from_above);
+        }
+    }
+
+    #[test]
+    fn at_no_hour_is_any_point_of_the_steam_brighter_than_by_day() {
+        for (s, crown, sun_seen) in points() {
+            let day = steam_colour(s, crown, sun_seen, light_at(0.0));
+            for night in times(21, 0.05) {
+                let now = steam_colour(s, crown, sun_seen, light_at(night));
+                assert!(
+                    now.cmple(day + 1.0e-6).all(),
+                    "{s} {crown} {sun_seen} at {night}: {now} over {day}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn at_night_the_moon_and_the_halls_leave_no_point_as_dark_as_the_hour_alone_would() {
+        for (s, crown, sun_seen) in points() {
+            let white = STEAM_WHITE.lerp(1.0, smoothstep(0.0, STEAM_WHITE_TO, s));
+            let shade = STEAM_CREVICE.lerp(STEAM_CROWN, crown);
+            let hour = (STEAM_AMBIENT * 0.35 + STEAM_SUNLIGHT * 0.08 * sun_seen) * NIGHT_TINT;
+            let night = steam_colour(s, crown, sun_seen, light_at(1.0));
+            assert!(
+                night.cmpgt(hour * shade * white * 1.5).all(),
+                "{s} {crown} {sun_seen}: {night}"
+            );
+        }
+    }
+
+    /// The night's paving is shown near 108 of 255 under the golden light and near 93 without it.
+    #[test]
+    fn at_night_the_column_is_pale_and_cool_and_warm_only_by_the_mouths() {
+        let shown = |s| {
+            steam_colour(s, 0.5, 0.86, light_at(1.0))
+                .to_array()
+                .map(steam_shown)
+        };
+        let [red, green, blue] = shown(0.5).map(display_level);
+        assert!(green > 150.0 && blue > red + 10.0, "{red} {green} {blue}");
+        for s in [STEAM_HEARTH_TO, 0.5, 0.9] {
+            let [red, _, blue] = shown(s);
+            assert!(blue > red, "{s}: {red} {blue}");
+        }
+        let [red, green, blue] = shown(0.02);
+        assert!(red > green && green > blue, "{red} {green} {blue}");
+        for share in [STEAM_MOON_SHARE, STEAM_HEARTH_SHARE] {
+            assert!(share.cmplt(Vec3::ONE).all(), "{share}");
+        }
+    }
+
+    #[test]
+    fn from_above_the_night_brightens_no_steam() {
+        for from_above in [ABOVE_LIGHT_HDR, ABOVE_LIGHT_DISPLAY] {
+            assert_eq!(steam_above_light(from_above, 1.0), 1.0);
+            let half = steam_above_light(from_above, 0.5);
+            assert!((half - f32::midpoint(from_above, 1.0)).abs() < 1.0e-6);
+        }
+    }
+
+    /// The camera's tonemapper on night colours of the steam (its middle, its mouth and a crown),
+    /// read from `tony_mc_mapface.ktx2` of the pinned Bevy.
+    const TONEMAPPED_NIGHT: [(Vec3, Vec3); 3] = [
+        (NIGHT_MIDDLE, Vec3::new(0.3258, 0.3564, 0.4072)),
+        (NIGHT_MOUTH, Vec3::new(0.4407, 0.3696, 0.3153)),
+        (NIGHT_CROWN, Vec3::new(0.4207, 0.4543, 0.5090)),
+    ];
+    const NIGHT_MIDDLE: Vec3 = Vec3::new(0.431, 0.479, 0.561);
+    const NIGHT_MOUTH: Vec3 = Vec3::new(0.635, 0.513, 0.424);
+    const NIGHT_CROWN: Vec3 = Vec3::new(0.640, 0.706, 0.817);
+
+    #[test]
+    fn both_drawing_paths_show_the_night_steam_within_six_levels_of_each_other() {
+        for (linear, tonemapped) in TONEMAPPED_NIGHT {
+            for (channel, expected) in linear.to_array().into_iter().zip(tonemapped.to_array()) {
+                let apart = (display_level(steam_shown(channel)) - display_level(expected)).abs();
+                assert!(apart <= 6.0, "{linear}: {apart} levels apart");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shader_lights_the_steam_as_the_mirror_does() {
+        let shader = include_str!("../../../../../assets/shaders/home_weather.wesl");
+        for (name, value) in [
+            ("NIGHT_TINT", NIGHT_TINT),
+            ("STEAM_AMBIENT", STEAM_AMBIENT),
+            ("STEAM_SUNLIGHT", STEAM_SUNLIGHT),
+            ("STEAM_MOON_SHARE", STEAM_MOON_SHARE),
+            ("STEAM_HEARTH_SHARE", STEAM_HEARTH_SHARE),
+        ] {
+            let Vec3 { x, y, z } = value;
+            let declared = format!("const {name}: vec3<f32> = vec3<f32>({x}, {y}, {z});");
+            assert!(shader.contains(&declared), "{declared}");
+        }
+        for lines in [STEAM_COLOUR_SOURCE, STEAM_ABOVE_LIGHT_SOURCE] {
+            assert!(shader.contains(lines), "{lines}");
+        }
     }
 
     // ---- From above --------------------------------------------------------------------------
