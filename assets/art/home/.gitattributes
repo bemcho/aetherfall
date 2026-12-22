@@ -1,2 +1,2 @@
-*.rgba8 filter=lfs diff=lfs merge=lfs -text
-*.ktx2 filter=lfs diff=lfs merge=lfs -text
+*.rgba8 binary
+*.ktx2 binary
