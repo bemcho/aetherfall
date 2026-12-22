@@ -16,8 +16,8 @@
 // camera at walkway height on its own ray would.
 //
 // This module also holds what the upsample imports: the uniform, the depth prepass,
-// `pixel_ndc`, `view_depth` and `NO_SURFACE`. weather.rs mirrors the reach and distance colour
-// functions and keeps every `const NAME: f32` here equal to its own
+// `pixel_ndc`, `view_depth`, `steam_share`, `weighed`, `over` and `NO_SURFACE`. weather.rs
+// mirrors the reach and distance colour functions and keeps every `const NAME: f32` here equal to its own
 // (`the_shaders_keep_the_rust_constants`).
 
 // Keep in step with `VentUniform` and `SteamUniform` in steam.rs.

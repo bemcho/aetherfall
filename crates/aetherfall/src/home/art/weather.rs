@@ -16,7 +16,8 @@
 //!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
 //! - **Cost.** The budget walk (`tools/walk_home_weather.sh`, job 26f79a8c) measured
 //!   `gpu_ms` over Off at 1280x720: High 1.20 ms (budget 1.5), Low 0.15 ms (budget 0.8). The
-//!   share includes the HDR target and its tonemapping pass.
+//!   share includes the HDR target and its tonemapping pass. It was measured before the clouds'
+//!   tile filter, which reads more texels in the composite.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
@@ -2068,7 +2069,7 @@ mod shader_mirror {
         span(rim.max(entry), end.min(entry + RING_REACH_M).min(band_exit))
     }
 
-    /// `shell_reach`, with `weather_along`'s sky test and `upper_shell`'s horizon fade.
+    /// `shell_reach`, with `clouds_along`'s sky test and `upper_shell`'s horizon fade.
     fn shell_reach(eye: Vec3, direction: Vec3, end: f32) -> Option<Range<f32>> {
         let horizon = smoothstep(SHELL_HORIZON_LOW, SHELL_HORIZON_HIGH, direction.y);
         if end < NO_SURFACE || horizon <= 0.0 {
@@ -2115,7 +2116,7 @@ mod shader_mirror {
         }
     }
 
-    /// `weather_along`'s choice of what to march for a ray from `eye` (in the study's metres from
+    /// `clouds_along`'s choice of what to march for a ray from `eye` (in the study's metres from
     /// the city root) that meets its first surface at `end`: a layer the guard dropped, or one
     /// the ray never enters, is skipped.
     pub(super) fn layer_reach(

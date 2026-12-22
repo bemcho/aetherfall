@@ -707,9 +707,49 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Unverified:** the `low` pictures of the walk (tour and rock) were added after that job and
   have not been taken. A march that draws nothing in `rock` would still pass the walk (its
   first-frame line is logged whatever is drawn, and the city alone passes the F4 and view
-  limits), so open its pictures. The `day-off` and `day-high` runs have not been taken either;
-  the 0.5 bar between them is the stills' first guess.
+  limits), so open its pictures. The 0.5 bar between the day runs is still the stills' first
+  guess (walk `d5c0d48` read 20.47 at the opening and 8.92 at the low view).
 - **Owner:** Agent 2.
+
+## Home weather: High's GPU budget has little or no room for the tile filter
+
+- **What and how it shows:** Before the tile filter the budget walk read High at 1.21 and 1.48 ms
+  over Off (walks `c84c0a9` and `d5c0d48`), against 1.5 ms. The composite now loads 18 texels a
+  pixel with clouds, where it loaded 8, and 26 with clouds and steam. Not measured since: the
+  clouds walk's `gpu-high` may read FAIL.
+- **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; `BUDGET_MS`
+  in `tools/walk_home_weather.sh`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Read the walk first. If High is over, cut loads before touching the filter
+  (beside the clouds the steam's four depths repeat four of the clouds' nine); the budget is the
+  owner's.
+
+## Home weather: Clouds Low marches at High's resolution while the steam is High
+
+- **What and how it shows:** The pass takes the finer divisor of what the clouds and the steam
+  ask for, and Workshop steam is High by default. So a player with Clouds Low marches the clouds
+  at half resolution, not a quarter, with Low's step counts. The walk's `gpu-low` runs have the
+  steam Off, so Low's 0.8 ms budget is not measured in the default settings.
+- **Where:** `HomeWeather::downscale` in `crates/aetherfall/src/home/art/weather.rs`;
+  `weather_steam` in `tools/walk_home_weather.sh`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Measure Low with steam High once. If it is over, either accept it as the
+  owner's call or march the two at their own resolutions.
+
+## Home weather: what the smooth-clouds walk and study do not prove
+
+- **The woven-dots bar** (0.25) has read no smooth picture of the game, only the old clouds, Off
+  and the study's offline pictures. It sees the march's columns and rows only.
+- **Ripples that stay:** the study's level view of the bank, seen edge-on, keeps faint horizontal
+  ripples after the filter that its converged march does not have (`level-1440-tile2.png` in the
+  study's folder). The filter cannot remove them; look for them in the low views.
+- **The plume framing** of the walk's `plume-*` runs is arithmetic; no picture was taken.
+- **A toggle may blink:** the march has other pipelines when clouds and steam show together, so
+  turning Clouds on or off beside the steam compiles them, and the steam may vanish for those
+  frames. Read from the code.
+- **Where:** `tools/walk_home_weather.sh`; `SteamTexels` in
+  `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
 
 ## Home gardens (veg-01 stage 2): follow-ups before the default flips
 
@@ -761,21 +801,16 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `city/tests.rs`.
 - **Owner:** Agent 2.
 
-## Thin things behind the workshop steam still show through while Clouds are on
+## The steam share a thin thing gets is only its way through the vents' bounds
 
-- **Found** 22/12/2026 in FX-07, from the walk's pictures (specks in the plume) and the fix for them.
-- **Where:** `steam_share` in `assets/shaders/home_weather.wesl`, which `pick` in
+- **Found** 22/12/2026 in FX-07, from the walk's pictures.
+- **Where:** `steam_share` in `assets/shaders/home_weather.wesl`, which `steam_pick` in
   `assets/shaders/home_weather_upsample.wesl` reads for a pixel nearer than every marched texel.
-- **Case:** a rail or twig too thin for the low-resolution march, with a plume and then sky or far
-  cliffs behind it. With Clouds Off it gets the steam in front of it. With Clouds Low or High it
-  stays clear and shows as a dark speck or line in the plume.
-- **Why the gate:** the texels around it then hold clouds from behind the thin thing together with
-  the steam, in one value. A share of that value would draw far clouds over a near rail.
-- **Fix (the cloud follow-up):** have the march keep the steam apart from the cloud layers, so that
-  the upsample can give such a pixel the steam alone. Also to check there: with Clouds Off, a thing
-  inside a vent's bound but in front of any visible steam still gets a faint share, and a thing
-  deep inside a dense plume too little: `steam_share` goes by the way through the bound, not by
-  the steam's opacity along it.
+- **What and how it shows:** A thing inside a vent's bound but in front of any visible steam still
+  gets a faint share, and a thing deep inside a dense plume too little: the share goes by the way
+  through the bound, not by the steam's opacity along it.
+- **Fix:** Judge the walk's `plume` stills first; only if it shows, take the share from the
+  opacity.
 
 ## The workshop steam takes no distance fog
 
