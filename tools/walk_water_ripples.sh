@@ -112,7 +112,8 @@ visit() {
     rm -f -- "$out/game.log" "$out/shader.sha256" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
     # TAA, the default, moves the picture a little every frame, so still water would pass as rippling.
-    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' 'game.gfx_aa = smaa' \
+    # With vsync off a picture of moving water can hold two frames, split by a line across the window.
+    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = on' 'game.gfx_aa = smaa' \
         >"$out/data/aetherfall/settings.txt"
     if [ "$look" != as-is ]; then
         printf 'game.gfx_home_look = %s\n' "$look" >>"$out/data/aetherfall/settings.txt"
