@@ -41,6 +41,20 @@ def module_glb(nodes=(), materials=()):
     return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
 
 
+def replacement_glb(nodes=(), used=(), unused=()):
+    """A replacement's GLB with the names a cover may be kept by: its nodes, and materials of
+    which a primitive draws only the `used` ones."""
+    gltf = {
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": name} for name in nodes],
+        "materials": [{"name": name} for name in (*used, *unused)],
+        "meshes": [{"primitives": [{"material": index} for index in range(len(used))]}],
+    }
+    body = json.dumps(gltf).encode()
+    body += b" " * (-len(body) % 4)
+    return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
+
+
 def plant(ident, species, east=1.0):
     return {
         "id": ident,
@@ -80,7 +94,7 @@ class Release:
         for tier in ("detail", "distance"):
             for name in SPECIES:
                 self.write(f"species/{tier}/{name}.glb", glb())
-        self.write("replacements/detail/grove.glb", b"grove detail")
+        self.write("replacements/detail/grove.glb", replacement_glb(used=["Wisteria"]))
         self.write("replacements/distance/grove.glb", b"grove distance")
         self.write_json("subtractions.json", {
             tier: [
@@ -119,6 +133,14 @@ class Release:
         change(value)
         self.write_json(name, value)
         self.seal()
+
+    def replace_grove_with(self, data: bytes):
+        """Gives the grove's detail replacement these bytes, sealed and named by their digest."""
+        name = "replacements/detail/grove.glb"
+        self.write(name, data)
+        self.seal()
+        self.edit_json("subtractions.json",
+                       lambda value: value["detail"][1].update(replacement_sha256=self.sha(name)))
 
 
 class CheckGardenLayoutTests(unittest.TestCase):
@@ -261,6 +283,30 @@ class CheckGardenLayoutTests(unittest.TestCase):
     def test_a_misspelt_flowering_module_fails(self):
         self.release.edit_json("flowering.json", lambda value: value["keep"][0].update(module="grvoe"))
         self.assertIn("keep[0]: module 'grvoe' is named by no subtraction", self.problems())
+
+    def test_a_detail_replacement_that_is_no_glb_fails(self):
+        self.release.replace_grove_with(b"grove detail")
+        self.assertIn("replacements/detail/grove.glb: not a GLB", self.problems())
+
+    def test_a_detail_replacement_without_the_cover_it_must_keep_fails(self):
+        for data in (replacement_glb(used=["Stone"]),
+                     replacement_glb(used=["Stone"], unused=["Wisteria"])):
+            with self.subTest(data=data):
+                self.release.replace_grove_with(data)
+                self.assertIn("detail[1]: replacement replacements/detail/grove.glb shows no cover "
+                              "'Wisteria'", self.problems())
+
+    def test_a_cover_may_be_kept_by_a_node_name(self):
+        self.release.replace_grove_with(replacement_glb(nodes=["Wisteria"]))
+        self.assertIn("1 flowering covers kept", check(self.release.folder))
+
+    def test_an_omit_of_a_module_with_a_cover_fails(self):
+        for tier in ("detail", "distance"):
+            with self.subTest(tier=tier):
+                self.release.edit_json("flowering.json",
+                                       lambda value: value["keep"][0].update(module="garden-1"))
+                self.assertIn(f"{tier}[0]: garden-1 has a cover to keep, so it cannot be omitted",
+                              self.problems())
 
     def test_a_lone_surrogate_fails_as_the_game_refuses_it(self):
         self.release.write("flowering.json", rb'{"keep": [{"module": "grove", "cover": "\ud800"}]}')

@@ -69,12 +69,14 @@ city root. Tiers are `detail` and `distance`.
     ]}
     Per tier, the city modules the gardens supersede. `original_sha256` is the city file the
     action was fitted to; the game refuses the plan when the installed module differs.
-    A replacement is a file of this folder, listed in SHA256SUMS with the same hash.
+    A replacement is a file of this folder, listed in SHA256SUMS with the same hash. The game
+    draws the detail tier only, so each detail replacement must be a GLB.
 
 `flowering.json`
     {"keep": [{"module": "infill", "cover": "east gallery hanging flowers"}]}
     Covers that must stay. A module with a listed cover is never omitted; when the release
-    replaces it, the replacement must keep the cover. Each `module` is one that
+    replaces it, the detail replacement must keep the cover, as the name of a node or of a
+    material that one of its primitives draws. Each `module` is one that
     `subtractions.json` names, or one of the city's register when the city folder is given: a
     misspelt name would protect nothing.
 
@@ -147,6 +149,7 @@ def check(folder: Path, city: Path | None = None) -> str:
         summary += check_subtractions(subtractions, sums, problems)
     if flowering is not None:
         summary += check_flowering(flowering, subtracted_modules(subtractions), register, problems)
+    check_superseded(folder, subtractions, flowering, problems)
     if register is not None:
         check_against_city(register, layout, subtractions, flowering, problems)
         summary += f", fitted to city {register.sha256[:8]}"
@@ -501,6 +504,50 @@ def check_flowering(flowering, subtracted: set[str], register: CityRegister | No
     return f"{len(keep)} flowering covers kept"
 
 
+def check_superseded(folder: Path, subtractions, flowering, problems: list[str]) -> None:
+    """What the game would refuse, or keep standing whole beside the plants: an omit of a module
+    with a cover, and a drawn replacement that is no GLB or lacks a cover."""
+    covers: dict[str, list[str]] = {}
+    for _, module, cover in flowering_covers(flowering):
+        covers.setdefault(module, []).append(cover)
+    for tier, index, entry in subtraction_entries(subtractions):
+        label = f"{SUBTRACTIONS}: {tier}[{index}]"
+        module = entry.get("module")
+        kept = covers.get(module, []) if isinstance(module, str) else []
+        if entry.get("action") == "omit" and kept:
+            problems.append(f"{label}: {module} has a cover to keep, so it cannot be omitted")
+        elif entry.get("action") == "replace" and tier == DRAWN_TIER:
+            check_replacement(folder, entry.get("replacement"), kept, label, problems)
+
+
+def check_replacement(folder: Path, replacement, covers: list[str], label: str, problems: list[str]) -> None:
+    name = inside(replacement) if isinstance(replacement, str) else None
+    if name is None or not (folder / name).is_file():
+        return  # Reported where the replacement is named.
+    try:
+        gltf = glb_json((folder / name).read_bytes())
+    except ValueError as error:
+        problems.append(f"{name}: {error}")
+        return
+    shown = names_of(gltf.get("nodes", []) + drawn_materials(gltf))
+    for cover in covers:
+        if cover not in shown:
+            problems.append(f"{label}: replacement {name} shows no cover {cover!r}")
+
+
+def drawn_materials(gltf: dict) -> list:
+    """The materials that a primitive of the GLB draws."""
+    materials = gltf.get("materials", [])
+    used = {primitive.get("material")
+            for mesh in gltf.get("meshes", [])
+            for primitive in mesh.get("primitives", [])}
+    return [material for index, material in enumerate(materials) if index in used]
+
+
+def names_of(items: list) -> set[str]:
+    return {item["name"] for item in items if isinstance(item, dict) and isinstance(item.get("name"), str)}
+
+
 def refuse_symlinks(folder: Path, problems: list[str]) -> None:
     """The folder and everything in it are real files and folders."""
     if folder.is_symlink():
@@ -581,12 +628,7 @@ def drawn_names(register: CityRegister, module: str, problems: list[str]) -> set
     except ValueError as error:
         problems.append(f"{path.relative_to(register.folder).as_posix()}: {error}")
         return None
-    return {
-        item["name"]
-        for key in ("nodes", "materials")
-        for item in gltf.get(key, [])
-        if isinstance(item, dict) and isinstance(item.get("name"), str)
-    }
+    return names_of(gltf.get("nodes", []) + gltf.get("materials", []))
 
 
 def main(argv: list[str]) -> int:
