@@ -174,10 +174,6 @@ impl SteamVents {
         Ok(Self(file.vents))
     }
 
-    pub(super) fn count(&self) -> usize {
-        self.0.len()
-    }
-
     /// What the pass marches of the shipped vents at `quality`, which must not be Off.
     #[cfg(test)]
     pub(super) fn builtin_march(quality: SteamQuality) -> SteamMarch {
