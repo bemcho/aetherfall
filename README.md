@@ -159,6 +159,9 @@ across launches. This command keeps preview settings in the build directory.
 cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.txt"
 ```
 
+Rest the pointer on a row, or choose one with the keys, and a box explains
+the row and its current choice.
+
 **Settings → Game → Sun shadows** is on by default. In live Home it lets
 buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
 gives even light without shadows. It has no effect while Golden light in Home

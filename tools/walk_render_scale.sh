@@ -37,12 +37,14 @@ apply_2x='key:Down:0.2 sleep:0.3 key:Right:0.2 sleep:0.3 key:Right:0.2 sleep:0.3
 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3
 key:Down:0.2 sleep:0.3 key:Return:0.2
 waitlog:Render\sscale:\s2x,\spicture\s2560x1440,\swindow\s1280x720$:30 sleep:1'
+# Off every row, so that no tooltip covers the picture. The keys keep their row.
+no_tooltip='at:4:4 sleep:0.2'
 close_settings='key:Escape:0.2 sleep:0.5 key:Escape:0.2 sleep:1'
 
 settings_steps="$city_shown at:0:0 sleep:2 shot:city-1x
-$open_graphics_tab shot:graphics-tab $apply_2x shot:graphics-tab-2x $close_settings shot:city-2x"
+$open_graphics_tab $no_tooltip shot:graphics-tab $apply_2x shot:graphics-tab-2x $close_settings shot:city-2x"
 small_steps="$city_shown sleep:1 resize:roadside:720:400
-$open_graphics_tab shot:graphics-tab-small $close_settings"
+$open_graphics_tab $no_tooltip shot:graphics-tab-small $close_settings"
 
 live_city='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300'
 # F1 and L take the windows and name chips off the city.

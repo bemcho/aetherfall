@@ -124,7 +124,7 @@
     ),
     (
         row: Game("gardens"),
-        about: "Extra trees, bushes and flowers around the city in Home. They need the garden files; without them the city keeps its usual trees.",
+        about: "Extra trees, bushes and flowers around the city in Home. They need the garden files; without them the city keeps its usual trees. Ultra is the default.",
         choices: [
             ("off", "Only the city's usual trees."),
             ("low", "Simpler plants that stand still and drop out of sight sooner."),
