@@ -464,7 +464,8 @@ printf '%s\n' "Retained Rock City banner frames at $out"
 
 # Park the pointer outside both waterfall crops and zoom to the Table limit.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
-frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1'
+# F2 shows the districts: the camera check reads two edges of The Skirts block.
+frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
 pause='key:Escape:0.2 sleep:1 shot:paused-1 sleep:1 shot:paused-2 sleep:1 shot:paused-3'
 resume='key:Escape:0.2 sleep:1 shot:resumed-1 sleep:0.8 shot:resumed-2 sleep:1.1 shot:resumed-3 sleep:1.3 shot:resumed-4'
