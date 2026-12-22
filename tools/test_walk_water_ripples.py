@@ -1,6 +1,7 @@
 """Offline contract tests for the water ripple walk. Never start the game."""
 
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -227,6 +228,12 @@ class WaterRippleWalk(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is 'both' or unset", result.stderr)
         self.assertEqual(self.calls(), [])
+
+    def test_verify_runs_the_walk_in_a_group_of_its_own_beside_other_walks(self):
+        verify = json.loads((TOOLS.parent / "pwq.json").read_text())["phases"]["verify"]
+        index = verify["run"].index('bash "$PWQ_TREE/tools/walk_water_ripples.sh"')
+        self.assertIn([index, index], verify["walk_groups"])
+        self.assertNotIn(index, verify["gpu_exclusive"])
 
     def test_runs_only_grouped(self):
         del self.env["PWQ_GPU_TARGET"]
