@@ -21,7 +21,7 @@ use bevy::{
         visibility::{NoFrustumCulling, VisibilityRange},
     },
     core_pipeline::{
-        prepass::{DepthPrepass, NormalPrepass},
+        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::Tonemapping,
     },
     ecs::schedule::SingleThreadedExecutor,
@@ -35,7 +35,7 @@ use bevy::{
     log::tracing_subscriber::{self, util::SubscriberInitExt},
     mesh::MeshPlugin,
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
-    render::{render_resource::TextureFormat, view::Msaa},
+    render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
     state::app::StatesPlugin,
     tasks::futures_lite::future::yield_now,
     time::TimeUpdateStrategy,
@@ -818,7 +818,7 @@ fn a_sample_of_every_species_and_tier_is_drawn_unseen_through_the_camera() {
 #[test]
 fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() {
     type NewLook = fn(&mut EntityWorldMut);
-    let looks: [(&str, NewLook); 8] = [
+    let looks: [(&str, NewLook); 10] = [
         ("HDR", |camera| {
             camera.insert(Hdr);
         }),
@@ -830,6 +830,12 @@ fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() 
         }),
         ("a normal prepass", |camera| {
             camera.insert(NormalPrepass);
+        }),
+        ("a motion vector prepass", |camera| {
+            camera.insert(MotionVectorPrepass);
+        }),
+        ("a temporal jitter", |camera| {
+            camera.insert(TemporalJitter::default());
         }),
         ("SSAO", |camera| {
             camera.insert(ScreenSpaceAmbientOcclusion::default());
@@ -859,6 +865,28 @@ fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() 
         compiling(&app, 0);
         fit(&mut app);
         assert_eq!(hidden_modules(&mut app), SUPERSEDED, "{name}");
+    }
+}
+
+/// TAA moves its jitter every frame, and only having one picks other pipelines.
+#[test]
+fn a_moving_jitter_keeps_the_gardens() {
+    let scratch = Scratch::new("gardens-warm-moving-jitter");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let camera = app
+        .world_mut()
+        .spawn((Camera3d::default(), TemporalJitter::default()))
+        .id();
+    fit(&mut app);
+
+    for offset in [Vec2::new(0.25, -0.25), Vec2::new(-0.125, 0.375)] {
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(TemporalJitter { offset });
+        app.update();
+        assert!(garden_root_shown(&mut app), "jitter {offset}");
+        assert_eq!(hidden_modules(&mut app), SUPERSEDED);
     }
 }
 
