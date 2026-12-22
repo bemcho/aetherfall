@@ -1,4 +1,5 @@
-//! The city's sun, and F4's fixed lighting samples for the Rock City preview.
+//! The city's sun, for the views that carry the Rock City look, and F4's fixed lighting samples for
+//! the Rock City preview.
 
 use af_home::time::DUSK_TICK;
 use bevy::{
@@ -16,7 +17,10 @@ use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_
 
 use super::{
     HomeMode,
-    art::glow::{GlowInsert, TableLight, UpdateGlow},
+    art::{
+        glow::{GlowInsert, TableLight, UpdateGlow},
+        look::{HomeLookSetting, view_carries_the_look},
+    },
     light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
 };
 
@@ -37,8 +41,8 @@ const DAWN_TINT: Color = Color::srgb(1.0, 0.78, 0.55);
 /// roof gets sin 30 = half the sun's light, against 0.81 at the spawn) while the walls that face
 /// the sun and the long shadows carry the lit and shaded split. The tint is a little paler than the
 /// dawn's, which stands lower (12 degrees) and stronger in colour. The bearing stays the one the
-/// Home sun spawns with. Live Home and the Rock City view share it, and the Home clock changes only
-/// its strength.
+/// Home sun spawns with. Every view that carries the look has this sun, and the Home clock changes
+/// only its strength.
 const CITY_SUN_ELEVATION: f32 = 30.0_f32.to_radians();
 const CITY_SUN_TINT: Color = Color::srgb(1.0, 0.82, 0.60);
 const NIGHT_TINT: Color = Color::srgb(0.55, 0.70, 1.0);
@@ -53,6 +57,23 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
     brightness: 100.0,
     affects_lightmapped_meshes: true,
 };
+
+/// Which of its two settings the sun has: as Home spawns it, or the city's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SunView {
+    Spawned,
+    City,
+}
+
+impl SunView {
+    fn of(mode: HomeMode, setting: HomeLookSetting) -> Self {
+        if view_carries_the_look(mode, setting) {
+            Self::City
+        } else {
+            Self::Spawned
+        }
+    }
+}
 
 enum Mode {
     Original,
@@ -70,6 +91,47 @@ struct SunShadows {
     cascades: CascadeShadowConfig,
 }
 
+/// All of the sun's setting that differs between the two views.
+struct SunState {
+    look: SunLook,
+    shadows: SunShadows,
+}
+
+type SunParts<'a> = (
+    &'a mut DirectionalLight,
+    &'a mut Transform,
+    &'a mut CascadeShadowConfig,
+);
+
+impl SunState {
+    fn of(sun: &DirectionalLight, transform: &Transform, cascades: &CascadeShadowConfig) -> Self {
+        Self {
+            look: SunLook {
+                transform: *transform,
+                color: sun.color,
+            },
+            shadows: SunShadows {
+                enabled: sun.shadow_maps_enabled,
+                cascades: cascades.clone(),
+            },
+        }
+    }
+
+    fn put_on(&self, (sun, transform, cascades): SunParts<'_>) {
+        *transform = self.look.transform;
+        sun.color = self.look.color;
+        sun.shadow_maps_enabled = self.shadows.enabled;
+        *cascades = self.shadows.cascades.clone();
+    }
+}
+
+/// The sun a view starts on, and the setting Home spawned it with (captured once, so each way back
+/// puts it back exactly).
+struct FittedSun {
+    view: SunView,
+    spawned: SunState,
+}
+
 /// The Home camera owns the original look for this visit.
 #[derive(Component)]
 pub(super) struct PreviewLight {
@@ -79,6 +141,7 @@ pub(super) struct PreviewLight {
     original_sun: Option<SunLook>,
     original_shadows: Option<SunShadows>,
     original_ambient: Option<AmbientLight>,
+    fitted: Option<FittedSun>,
 }
 
 impl PreviewLight {
@@ -90,6 +153,7 @@ impl PreviewLight {
             original_sun: None,
             original_shadows: None,
             original_ambient: None,
+            fitted: None,
         }
     }
 
@@ -112,7 +176,6 @@ pub(super) struct PreviewSun;
 
 /// The city's sun and the Table glow's daylight input for each Home visit.
 pub(super) fn add(app: &mut App) {
-    app.add_observer(set_the_city_sun);
     app.add_systems(OnEnter(AppState::Home), |mut commands: Commands| {
         commands.insert_resource(TableLight {
             daylight_pm: daylight_pm(DAWN_TICKS),
@@ -121,6 +184,10 @@ pub(super) fn add(app: &mut App) {
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
         commands.remove_resource::<TableLight>();
     });
+    app.add_systems(
+        Update,
+        fit_the_sun_to_the_view.run_if(in_state(AppState::Home)),
+    );
     add_samples(app);
 }
 
@@ -334,18 +401,6 @@ pub(super) fn show_the_original_look(
     }
 }
 
-/// Turns the Home sun into the city's as it spawns: its own bearing lowered to
-/// [`CITY_SUN_ELEVATION`], in the gold tint, with shadow maps over the city.
-fn set_the_city_sun(spawned: On<Add<PreviewSun>>, mut suns: PreviewSuns) {
-    let Ok((mut sun, mut transform, mut cascades)) = suns.get_mut(spawned.entity) else {
-        return;
-    };
-    *transform = shining_from(*transform, -*transform.forward(), CITY_SUN_ELEVATION);
-    sun.color = CITY_SUN_TINT;
-    sun.shadow_maps_enabled = true;
-    *cascades = city_cascades();
-}
-
 /// Shadow cascades that keep the opening view in the near cascade. At full zoom and any orbit
 /// angle the far rim is at most 2,400 m plus the deck diagonal (1,443 m) and the 40 m thickness
 /// from the camera. They depend on the camera's distance only, so they hold for any sun angle.
@@ -357,6 +412,55 @@ fn city_cascades() -> CascadeShadowConfig {
         ..default()
     }
     .build()
+}
+
+/// The city's sun: the spawned sun's bearing lowered to [`CITY_SUN_ELEVATION`], in the gold tint,
+/// with shadow maps over the city.
+fn city_sun(spawned: &SunState) -> SunState {
+    let sun = spawned.look.transform;
+    SunState {
+        look: SunLook {
+            transform: shining_from(sun, -*sun.forward(), CITY_SUN_ELEVATION),
+            color: CITY_SUN_TINT,
+        },
+        shadows: SunShadows {
+            enabled: true,
+            cascades: city_cascades(),
+        },
+    }
+}
+
+/// Sets the sun for the view Home shows: at the start, on each F3 and when the player's choice
+/// changes. F4's samples own the sun until the cycle is back on Original, or F3 resets it.
+fn fit_the_sun_to_the_view(
+    mode: Res<HomeMode>,
+    setting: Res<HomeLookSetting>,
+    mut cameras: Query<&mut PreviewLight>,
+    mut suns: PreviewSuns,
+) {
+    let (Ok(mut look), Ok((mut sun, mut transform, mut cascades))) =
+        (cameras.single_mut(), suns.single_mut())
+    else {
+        return;
+    };
+    let view = SunView::of(*mode, *setting);
+    let is_fitted = look
+        .fitted
+        .as_ref()
+        .is_some_and(|fitted| fitted.view == view);
+    if is_fitted || !matches!(look.mode, Mode::Original) {
+        return;
+    }
+    let spawned = look.fitted.take().map_or_else(
+        || SunState::of(&sun, &transform, &cascades),
+        |fitted| fitted.spawned,
+    );
+    let parts = (&mut *sun, &mut *transform, &mut *cascades);
+    match view {
+        SunView::Spawned => spawned.put_on(parts),
+        SunView::City => city_sun(&spawned).put_on(parts),
+    }
+    look.fitted = Some(FittedSun { view, spawned });
 }
 
 fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {

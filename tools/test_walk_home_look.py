@@ -13,6 +13,8 @@ TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
 HASH = "43696610d6c33818"
 SETTINGS = "display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = off\n"
+GOLDEN_LIGHT = ("on", "off")
+RUNS = ["views-on", "hours-on", "views-off", "hours-off"]
 VIEW_SHOTS = ("paving", "weigh-house", "house-street", "roof", "garden", "canal-edge")
 HOUR_SHOTS = ("noon", "dusk", "night", "rock-city", "night-again")
 DUSK_TICK = 1869
@@ -22,10 +24,12 @@ NIGHT_TICK = 1894
 class FakeGame:
     """Reads the walk's steps in order and writes what the game would have logged and drawn."""
 
-    def __init__(self, steps, out, tag, mode):
+    def __init__(self, steps, out, tag, mode, golden_light):
         self.steps = iter(steps.split())
         self.out, self.tag, self.mode = out, tag, mode
-        self.lines = []
+        # A game that ignores the setting logs and draws as with it on.
+        self.golden_light = "on" if mode == "setting-ignored" else golden_light
+        self.lines = [f"Home golden light: {self.golden_light.title()}"]
         self.pictures = 0
 
     def wait(self, line):
@@ -52,7 +56,10 @@ class FakeGame:
         picture = Image.new("RGB", size, "grey")
         if (fault, target) != ("blank", name):
             repeat = (fault, target) == ("repeat", name)
-            picture.putpixel((0, 0), (1 if repeat else self.pictures, 10, 20))
+            # The Rock City view looks the same with either setting.
+            same = name == "rock-city" or (fault, target) == ("same", name)
+            blue = 20 if same or self.golden_light == "on" else 30
+            picture.putpixel((0, 0), (1 if repeat else self.pictures, 10, blue))
         picture.save(self.out / f"{self.tag}-{name}.png")
 
     def open_the_bare_table(self):
@@ -140,18 +147,20 @@ def fake_walk(args):
         "-S", "1920x1080", "-T", "600", "-f", "-r", "Home shown after", "-i", args[14], "--",
     ], args
     save = out / "scratch" / FIXTURE.name
+    name, golden_light = run.rsplit("-", 1)
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
     assert args[16:] == [
         "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
         "--no-sky-flashes", "--no-sound", "--home", "--continue", "--home-save", str(save),
     ], args[16:]
-    assert (out / "data/aetherfall/settings.txt").read_text() == SETTINGS
+    settings = SETTINGS + f"game.gfx_home_look = {golden_light}\n"
+    assert (out / "data/aetherfall/settings.txt").read_text() == settings
     assert os.environ["ROADSIDE_WALK_OUT"] == ""
     if mode == "walker":
         sys.exit(7)
 
-    game = FakeGame(args[14], out, tag, mode)
-    getattr(game, run)()
+    game = FakeGame(args[14], out, tag, mode, golden_light)
+    getattr(game, name)()
     assert not list(game.steps)
 
     if mode != "no-shortcut":
@@ -188,17 +197,20 @@ class HomeLookWalk(unittest.TestCase):
         calls = self.tree / "calls"
         return calls.read_text().splitlines() if calls.exists() else []
 
-    def test_shoots_the_views_and_the_hours_of_live_home_with_its_sky(self):
+    def test_shoots_the_views_and_the_hours_of_live_home_with_both_settings(self):
         result = self.walk()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls(), ["views", "hours"])
-        for tag, shots in (("home-look-views", VIEW_SHOTS), ("home-look-hours", HOUR_SHOTS)):
-            for shot in shots:
-                picture = self.tree / f"target/playtest/walk-{tag}/{tag}-{shot}.png"
-                self.assertTrue(picture.is_file(), picture)
-        self.assertEqual(result.stdout.count("gpu ms median 5.00"), 2, result.stdout)
-        self.assertIn(f"dusk at tick {DUSK_TICK}, night at tick {NIGHT_TICK}", result.stdout)
+        self.assertEqual(self.calls(), RUNS)
+        for setting in GOLDEN_LIGHT:
+            for run, shots in (("views", VIEW_SHOTS), ("hours", HOUR_SHOTS)):
+                tag = f"home-look-{run}-{setting}"
+                for shot in shots:
+                    picture = self.tree / f"target/playtest/walk-{tag}/{tag}-{shot}.png"
+                    self.assertTrue(picture.is_file(), picture)
+            self.assertIn(f"home-look {setting}: dusk at tick {DUSK_TICK}, night at tick "
+                          f"{NIGHT_TICK}", result.stdout)
+        self.assertEqual(result.stdout.count("gpu ms median 5.00"), len(RUNS), result.stdout)
         self.assertEqual((self.tree / FIXTURE).read_bytes(), (TOOLS.parent / FIXTURE).read_bytes())
 
     def test_runs_only_grouped(self):
@@ -212,21 +224,26 @@ class HomeLookWalk(unittest.TestCase):
 
     def test_bad_evidence(self):
         for case, reason in (
-                ("views:walker", "Dark Factory walk failed"),
-                ("views:short-trace", "no frame times"),
-                ("views:no-shortcut", "missing F12 quit contract"),
-                ("hours:error", "unexpected ERROR"),
-                ("views:panic", "unexpected panicked at"),
-                ("views:missing-of-weigh-house", "Missing picture"),
-                ("views:size-of-roof", "Wrong picture size"),
-                ("views:blank-of-garden", "Blank or repeated picture"),
-                ("views:repeat-of-canal-edge", "Blank or repeated picture"),
-                ("hours:repeat-of-night", "Blank or repeated picture"),
-                ("hours:missing-of-night-again", "Missing picture"),
-                ("hours:dusk-at-1860", "outside the fade of dusk"),
-                ("hours:dusk-at-1880", "outside the fade of dusk"),
-                ("hours:night-at-1879", "outside the night"),
-                ("hours:night-at-1920", "outside the night")):
+                ("views-on:walker", "Dark Factory walk failed"),
+                ("views-off:walker", "Dark Factory walk failed"),
+                ("views-on:short-trace", "no frame times"),
+                ("views-on:no-shortcut", "missing F12 quit contract"),
+                ("hours-off:error", "unexpected ERROR"),
+                ("views-off:panic", "unexpected panicked at"),
+                ("views-on:missing-of-weigh-house", "Missing picture"),
+                ("views-off:size-of-roof", "Wrong picture size"),
+                ("views-on:blank-of-garden", "Blank or repeated picture"),
+                ("views-off:repeat-of-canal-edge", "Blank or repeated picture"),
+                ("hours-on:repeat-of-night", "Blank or repeated picture"),
+                ("hours-off:missing-of-night-again", "Missing picture"),
+                ("hours-on:dusk-at-1860", "outside the fade of dusk"),
+                ("hours-off:dusk-at-1880", "outside the fade of dusk"),
+                ("hours-on:night-at-1879", "outside the night"),
+                ("hours-off:night-at-1920", "outside the night"),
+                ("views-off:setting-ignored", "did not read the setting off"),
+                ("hours-off:setting-ignored", "did not read the setting off"),
+                ("views-off:same-of-paving", "same with the setting on and off"),
+                ("hours-off:same-of-night-again", "same with the setting on and off")):
             with self.subTest(case=case):
                 result = self.walk(case)
 

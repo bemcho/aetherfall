@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# Live Home look walk (LOOK-02 step 1): live Home with its sky at 1920x1080, as the player sees it.
-# The first run shoots the six views of the look-02 report at noon, windows and names hidden. The
-# second shoots the opening view at noon, runs the clock to dusk and to night, shooting each, and
-# goes to Rock City with F3 and back. pwq verify supplies the playtest binary and runs this walk
-# grouped. The pictures are judged by eye: the walk proves only where and when each was taken, and
-# prints the median gpu_ms of each run with no limit.
+# Live Home look walk (LOOK-02 step 1): live Home with its sky at 1920x1080, as the player sees it,
+# once with game.gfx_home_look on and once with it off, under the same names for comparison. The
+# views run shoots the six views of the look-02 report at noon, windows and names hidden. The hours
+# run shoots the opening view at noon, runs the clock to dusk and to night, shooting each, and goes
+# to Rock City with F3 and back. pwq verify supplies the playtest binary and runs this walk grouped.
+# The pictures are judged by eye: the walk proves only where, when and with which setting each was
+# taken and that the setting changes every live Home picture, and prints the median gpu_ms of each
+# run with no limit.
 set -eu
 export LC_ALL=C
 . "$(dirname "$0")/walk_flags.sh"
@@ -105,14 +107,14 @@ hours=$steps
 
 # One launch on its own copy of the saved Month, with the frame trace.
 visit() {
-    local tag=$1 inputs=$2 out save
+    local tag=$1 golden_light=$2 inputs=$3 out save
     out="$tree/target/playtest/walk-$tag"
     save="$out/scratch/board_day8.ron"
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
     rm -f -- "$out/game.log" "$out/frames.csv" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
-        >"$out/data/aetherfall/settings.txt"
+        "game.gfx_home_look = $golden_light" >"$out/data/aetherfall/settings.txt"
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 -T 600 -f \
         -r 'Home shown after' -i "$inputs" \
@@ -121,8 +123,10 @@ visit() {
     python3 -B "$(dirname "$0")/check_home_frames.py" "$out/frames.csv" || fail "no frame times in $out"
 }
 
-visit home-look-views "$views"
-visit home-look-hours "$hours"
+for golden_light in on off; do
+    visit "home-look-views-$golden_light" "$golden_light" "$views"
+    visit "home-look-hours-$golden_light" "$golden_light" "$hours"
+done
 
 python3 -B - "$tree/target/playtest" <<'PY' || fail 'unexpected evidence'
 from pathlib import Path
@@ -134,6 +138,7 @@ from PIL import Image
 TICKS_PER_DAY = 240
 DUSK_FADING = range(181, 200)
 NIGHT = range(200, TICKS_PER_DAY)
+VIEWS = ("paving", "weigh-house", "house-street", "roof", "garden", "canal-edge")
 
 
 def read_log(out):
@@ -148,7 +153,8 @@ def read_log(out):
 
 
 def check_pictures(out, tag, shots):
-    seen = set()
+    """The pictures of one launch by name, each there, 1920x1080, not blank and not repeated."""
+    pictures = {}
     for shot in shots:
         path = out / f"{tag}-{shot}.png"
         if not path.is_file():
@@ -158,30 +164,53 @@ def check_pictures(out, tag, shots):
                 sys.exit(f"Wrong picture size at {path}")
             rgb = image.convert("RGB")
         pixels = rgb.tobytes()
-        if rgb.getcolors(1) or pixels in seen:
+        if rgb.getcolors(1) or pixels in pictures.values():
             sys.exit(f"Blank or repeated picture at {path}")
-        seen.add(pixels)
+        pictures[shot] = pixels
+    return pictures
+
+
+def read_run(playtest, run, setting):
+    tag = f"home-look-{run}-{setting}"
+    out = playtest / f"walk-{tag}"
+    text = read_log(out)
+    if not re.search(rf"(?:^|: )Home golden light: {setting.title()}$", text, re.M):
+        sys.exit(f"{out}: the game did not read the setting {setting}")
+    return out, tag, text
+
+
+def check_views(playtest, setting):
+    out, tag, _ = read_run(playtest, "views", setting)
+    return check_pictures(out, tag, VIEWS)
+
+
+def check_hours(playtest, setting):
+    out, tag, text = read_run(playtest, "hours", setting)
+    ticks = [int(tick) for tick in re.findall(r"Home view: Rock City at tick (\d+) hash", text)]
+    if len(ticks) != 2:
+        sys.exit(f"Expected F3 at dusk and at night, saw ticks {ticks}")
+    dusk, night = ticks
+    if dusk % TICKS_PER_DAY not in DUSK_FADING:
+        sys.exit(f"The dusk picture was taken at tick {dusk}, outside the fade of dusk")
+    if night % TICKS_PER_DAY not in NIGHT:
+        sys.exit(f"The night picture was taken at tick {night}, outside the night")
+    # night-again repeats the night picture after F3 and may match it pixel for pixel.
+    pictures = check_pictures(out, tag, ("noon", "dusk", "night", "rock-city"))
+    pictures.update(check_pictures(out, tag, ("night-again",)))
+    print(f"home-look {setting}: dusk at tick {dusk}, night at tick {night}")
+    return pictures
+
+
+def check_the_setting_shows(run, on, off):
+    # The Rock City view carries the look with either setting.
+    for shot in on.keys() - {"rock-city"}:
+        if on[shot] == off[shot]:
+            sys.exit(f"The {run} picture {shot} is the same with the setting on and off")
 
 
 playtest = Path(sys.argv[1])
-views = playtest / "walk-home-look-views"
-read_log(views)
-check_pictures(views, "home-look-views",
-               ("paving", "weigh-house", "house-street", "roof", "garden", "canal-edge"))
-
-hours = playtest / "walk-home-look-hours"
-text = read_log(hours)
-ticks = [int(tick) for tick in re.findall(r"Home view: Rock City at tick (\d+) hash", text)]
-if len(ticks) != 2:
-    sys.exit(f"Expected F3 at dusk and at night, saw ticks {ticks}")
-dusk, night = ticks
-if dusk % TICKS_PER_DAY not in DUSK_FADING:
-    sys.exit(f"The dusk picture was taken at tick {dusk}, outside the fade of dusk")
-if night % TICKS_PER_DAY not in NIGHT:
-    sys.exit(f"The night picture was taken at tick {night}, outside the night")
-# night-again repeats the night picture after F3 and may match it pixel for pixel.
-check_pictures(hours, "home-look-hours", ("noon", "dusk", "night", "rock-city"))
-check_pictures(hours, "home-look-hours", ("night-again",))
-print(f"home-look: dusk at tick {dusk}, night at tick {night}. Judge the pictures by eye in "
-      f"{views} and {hours}; night-again must look like night.")
+for run, check in (("views", check_views), ("hours", check_hours)):
+    check_the_setting_shows(run, check(playtest, "on"), check(playtest, "off"))
+print(f"home-look: judge the pictures by eye in the walk-home-look-* folders of {playtest}. "
+      "Compare each on picture with its off picture; night-again must look like night.")
 PY
