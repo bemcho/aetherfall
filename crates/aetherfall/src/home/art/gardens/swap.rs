@@ -43,14 +43,14 @@ use super::{
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
     tiers::ViewLines,
     warming::SampledSpecies,
-    wind::{GardenMaterial, GardenShader, WindClock},
+    wind::{GardenMaterial, GardenShader, Plants, WindClock},
 };
 use crate::home::art::{
     city::{
         CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
         HiddenByGardens, MemoryMoment, ModuleDigest, map_sampler,
     },
-    water::StoneMaterial,
+    water::{ShaderReport, ShaderWatch, StoneMaterial},
 };
 
 /// The most waiting for close meshes that one frame may count: a long frame must not stand in for
@@ -734,6 +734,19 @@ pub(super) struct Unfitted<'w, 's> {
     time: Res<'w, Time<Real>>,
     close_limit: Res<'w, CloseWaitLimit>,
     close: ResMut<'w, CloseLoad>,
+}
+
+/// Refuses the gardens when a pipeline of the plants' shader cannot be built. Bevy then draws
+/// nothing for it and no longer counts it as compiling, so this runs before the quiet frames are
+/// counted and the gardens are fitted. It also runs once they stand, for a pipeline first needed
+/// then. A retry is no failure: Bevy retries until the shader's imports are in.
+pub(super) fn refuse_a_broken_shader(
+    watch: Res<ShaderWatch<Plants>>,
+    mut state: ResMut<GardenState>,
+) {
+    if let ShaderReport::Failed(reason) = watch.report() {
+        state.release = refused(GardenError::BrokenShader { reason });
+    }
 }
 
 /// Marks the planted gardens `Fitted` once every file they draw has arrived, every flower is there

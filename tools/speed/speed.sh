@@ -16,8 +16,11 @@ speed_require_the_card() {
 }
 
 # The settings lines of a timed run at 2560x1440 with vsync off, in the plain or the golden light.
+# Gardens Off: a measurement's stills are compared and its times are held against earlier ones, and
+# Ultra, the default, plants swaying leaves. speed/gardens.sh measures the gardens themselves.
 speed_timed_settings() {
-    printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off'
+    printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off' \
+        'game.gardens = off'
     case $1 in
         plain) printf 'game.gfx_home_look = off\n' ;;
         golden) printf '%s\n' 'game.gfx_home_look = on' 'game.gfx_aa = taa' ;;

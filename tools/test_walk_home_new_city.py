@@ -12,6 +12,21 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
 HASH = "43696610d6c33818"
+# The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
+# reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
+SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "
+                "card_mib=16311")
+QUIT_MEMORY = SHOWN_MEMORY.replace("home-shown use_mib", "quit peak_mib")
+EARLY = " reading=may-be-before-the-moment"
+BAD_MEMORY = {
+    "memory-trailing": SHOWN_MEMORY + " extra",
+    "memory-early-quit": QUIT_MEMORY + EARLY,
+    "memory-wrong-amount": SHOWN_MEMORY.replace("use_mib", "peak_mib"),
+    "memory-no-number": SHOWN_MEMORY.replace("1745", "many"),
+    "memory-other-moment": SHOWN_MEMORY.replace("home-shown", "gardens-fitted quality=off plants_mib=0"),
+}
+MEMORY_LINES = {"memory": [SHOWN_MEMORY, SHOWN_MEMORY + EARLY, QUIT_MEMORY],
+                **{case: [line] for case, line in BAD_MEMORY.items()}}
 
 
 PLACES = [
@@ -220,7 +235,7 @@ def fake_walk(args):
     assert not {"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
                 "XDG_CONFIG_HOME"} & os.environ.keys()
     assert os.environ["ROADSIDE_WALK_OUT"] == ""
-    assert (out / "data/aetherfall/settings.txt").read_text() == "game.gfx_aa = smaa\n"
+    assert (out / "data/aetherfall/settings.txt").read_text() == "game.gfx_aa = smaa\ngame.gardens = off\n"
     save = out / "scratch" / FIXTURE.name
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
     flags = ["--", "--no-frame-rate", "--no-edge-pan", "--short-splash",
@@ -281,6 +296,7 @@ def fake_walk(args):
     lines.insert(0, "WARN winit: error setting XSETTINGS")
     lines.insert(0, "WARN renderer: using fallback font")
     lines.append(f"Home 1800: saved {save} hash {digest}")
+    lines += MEMORY_LINES.get(mode, [])
     log = out / "game.log"
     prefix = f"INFO aetherfall: {shortcut}" if shortcut else ""
     log.write_text(prefix + "".join(f"INFO aetherfall::home: {line}\n" for line in lines))
@@ -377,6 +393,17 @@ class LiveCityWalk(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"Home {kind} evidence", result.stdout)
                 self.assertNotIn("Traceback", result.stderr)
+
+    def test_the_games_memory_lines_are_no_events(self):
+        result = self.walk("live:memory")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_any_other_memory_line_stays_an_event(self):
+        for case in BAD_MEMORY:
+            with self.subTest(case=case):
+                result = self.walk("live:" + case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("expected ordered live view", result.stderr)
 
     def test_building_arrival_order(self):
         result = self.walk("live:building-order")

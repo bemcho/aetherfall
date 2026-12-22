@@ -111,7 +111,7 @@ STUB = r"""
     (out / "game.log").write_text("\n".join(log) + "\n")
     if os.environ.get("AF_FONT_AUDIT") != "1":
         sys.exit("stub expected AF_FONT_AUDIT=1")
-    if (out / "data/aetherfall/settings.txt").read_text() != "game.gfx_aa = smaa\n":
+    if (out / "data/aetherfall/settings.txt").read_text() != "game.gfx_aa = smaa\ngame.gardens = off\n":
         sys.exit("stub expected SMAA stored")
     if fixture["status"]:
         sys.exit(fixture["status"])

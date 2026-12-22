@@ -13,8 +13,8 @@
 # Seventeen launches. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
-#            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
-#            close zoom, an orbit and back, F6 off and on, the low view (low), then F9 to the
+#            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the close
+#            zoom at 41 m, an orbit and back, F6 off and on, the low view (low), then F9 to the
 #            battle and F9 back to Home (home-again), which opens on the opening view again. The
 #            two opening pictures must differ in the cloud regions (something drifts: the sky's
 #            own layers move too), and the weather clock in the second visit's first drawn line
@@ -59,7 +59,7 @@
 #            degrees in 8 s and back.
 #  views-*-1440
 #            five views with the windows and names hidden, at 2560x1440 with Workshop steam High:
-#            opening (970 m), at-222m, at-40m, far (1,164 m) and low (619 m, tilted to the 12-degree
+#            opening (970 m), at-222m, at-40m (41 m), far (1,198 m) and low (636 m, tilted to the 12-degree
 #            limit). views-off, views-low and views-high in the plain light; views-off-golden and
 #            views-high-golden under the golden light in Home, held at that light's noon.
 #            A wheel notch can be lost, so the stills prove their cameras: see CAMERA_PARTNERS. The
@@ -105,12 +105,13 @@
 # pictures.
 #
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
-# 9 more reach the 40 m stop, where the zoom clamps, so 16 out end at about 1,164 m. A right-drag
-# turns 0.008 rad a walk pixel (below); dragging up tilts towards the horizon.
+# 8 more reach 41 m (at-40m; no whole notch ends nearer 40 m). No view reaches a zoom limit, so
+# every notch undoes: 16 out are the 15 back to 970 m and one more, to 1,198 m (far). A
+# right-drag turns 0.008 rad a walk pixel (below); dragging up tilts towards the horizon.
 #
 # The low view looks along the clouds, as the owner's study does: their tops turn warm on view
-# rays less than about 20 degrees down. The tour is 3 notches in from 1,164 m (619 m), rock 2 in
-# from 970 m (636 m). A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at
+# rays less than about 20 degrees down. The tour is 3 notches in from 1,198 m and rock 2 in from
+# 970 m, both 636 m. A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at
 # 0.004 each, walk_home_steam.sh), so the low view turns 151 degrees: the eye stands about 300 m
 # east and 350 m north of the city root, 150 m over it, looking south-south-west across the city,
 # and within 711 m of the root, where the weather keeps its rim ring whole. The workshop vats
@@ -307,7 +308,7 @@ weather_view_path() {
     local centre=$1 hold=$2
     printf '%s' "at:$centre $hold shot:opening" \
         " scroll:7 $hold shot:at-222m" \
-        " scroll:9 $hold shot:at-40m" \
+        " scroll:8 $hold shot:at-40m" \
         " scroll:-16 $hold shot:far" \
         " scroll:3 $WEATHER_LOW_TILT $hold shot:low"
 }
@@ -355,7 +356,7 @@ weather_steps() {
             printf '%s' "$start_card sleep:2 shot:opening sleep:2 shot:opening-later $begin" \
                 " at:640:360 drag:2:-240:0:0.5:$hold at:640:360 sleep:1 shot:pan" \
                 " drag:2:240:0:0.5:$hold at:640:360 scroll:7 sleep:1 shot:at-222m" \
-                ' scroll:9 sleep:1 shot:at-40m' \
+                ' scroll:8 sleep:1 shot:at-40m' \
                 " scroll:-16 sleep:1 drag:3:280:0:0.8:$hold sleep:1 shot:orbit" \
                 " at:640:360 drag:3:-280:0:0.8:$hold sleep:1 shot:orbit-back" \
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \

@@ -10,13 +10,13 @@
 # their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 191 parts". It takes fifteen pictures at 1280x720, the game window's settings
+# "New Rock City shown: 191 parts". It takes sixteen pictures at 1280x720, the game window's settings
 # default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
-# and its three lights, 40 m and its Dawn, 2,400 m, the 2,400 m view again with F2 pressed (the six
-# district blocks and their labels, hidden from the start, on; F2 is pressed again before the next),
-# one orbit and its Dawn.
+# and its three lights, 40 m and its Dawn, 5 m (city-5m), 2,400 m, the 2,400 m view again
+# with F2 pressed (the six district blocks and their labels, hidden from the start, on; F2 is pressed
+# again before the next), one orbit and its Dawn.
 # Look at them: the new city stands under the same sky, the old slab, boxes, labels and people are
 # gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the same city and layout, without --rock-city. F3 switches
@@ -31,6 +31,8 @@
 # Capture the refusal and require zero Month steps, writes and renames through F12.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
+# Run 1 also fails unless the 5 m picture differs clearly from the 40 m one: the wheel must go on
+# past 40 m.
 # Run 1 also fails unless F2 brought the district blocks: the camera stands still between the
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
 # district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below).
@@ -105,15 +107,24 @@ export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 umask 077
 size=1280x720
 
-# Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
-# 9 more reach the 40 m stop, and 36 out reach the 2,400 m stop, wherever the camera was.
+# Each wheel notch is two lines at 0.9 each, 0.81 a notch. The Table opens at 970 m: 7 notches in
+# end at 222 m and 8 more at 41.1 m, the closest that whole notches come to 40 m (970 * 0.81^15; a
+# ninth would give 33 m). From there 12 notches pass the 5 m stop (10 would reach it), and 36 out
+# reach the 2,400 m stop, wherever the camera was.
 # The Table opens over the central stairs, whose plain surface alone fills a 40 m picture. So after
 # the 222 m picture a middle drag takes the ground under the pointer, the roof of the big building
 # at the upper left of that picture (345, 220), to the middle of the window (640, 360); the 40 m
 # picture then looks at that building. A middle drag grabs the ground under the pointer, and its
 # reach grows with the distance, so the pan is undone at 2,400 m with the same pull scaled by
 # 222/2400 (about 30 and 14 pixels), which leaves the 2,400 m and orbit pictures on the stairs.
-city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:300
+# The Home camera keeps over a height map of the city, read beside the loading, and the close
+# pictures need it. Its line may come before or after the city's, and the walker's log cursor
+# only moves forward, so one wait for either stands twice. It also ends on the two warnings that
+# there is no map; check_evidence fails on them.
+map_line='Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)'
+shown_or_map='waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$|'"$map_line"'):300'
+ready_or_map='waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|'"$map_line"'):60'
+city_steps="$shown_or_map $shown_or_map"'
 at:640:360 sleep:1 shot:city-opening
 key:L:0.2 sleep:1 shot:city-opening-names-off
 key:L:0.2 sleep:1
@@ -125,10 +136,11 @@ key:F4:0.2 sleep:1 shot:city-222m-dawn
 key:F4:0.2 sleep:1 shot:city-222m-night
 key:F4:0.2 sleep:1 shot:city-222m-original-again
 at:345:220 drag:2:295:140:0.5 at:640:360 sleep:1
-scroll:9 sleep:1 shot:city-40m
+scroll:8 sleep:1 shot:city-40m
 key:F4:0.2 sleep:1 shot:city-40m-dawn
 key:F4:0.2 sleep:1
 key:F4:0.2 sleep:1
+scroll:12 sleep:1 shot:city-5m
 scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1 shot:city-2400m-districts-on
 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sHidden$:30 sleep:1
@@ -141,13 +153,13 @@ at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:
 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 sleep:1 shot:labels-low
 at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m
 scroll:-36 sleep:1 shot:labels-2400m'
-preview_steps='waitlog:(?:^|:\s)Home:\snew\scity\sready$:60
+preview_steps="$ready_or_map $ready_or_map"'
 key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
 sleep:2 shot:city-preview
 key:L:0.2 sleep:1 shot:city-preview-names-off
 key:L:0.2 sleep:1
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m
-scroll:9 sleep:1 shot:city-preview-40m
+scroll:8 sleep:1 shot:city-preview-40m
 scroll:-36 sleep:1 at:640:360 sleep:1 shot:city-preview-2400m
 drag:3:280:0:0.8 sleep:1 shot:city-preview-orbit
 at:640:360 drag:3:-280:0:0.8 at:640:360 scroll:4 sleep:1 shot:labels-opening
@@ -172,6 +184,10 @@ visit() {
     started="$out/.capture-start"
     : > "$started"
     printf '%s\n' "Retained new Rock City evidence at $out"
+    # Gardens Off: Ultra, the default, plants over the pictures and chips that are compared and
+    # counted. The walker sets XDG_DATA_HOME to <out>/data.
+    mkdir -p "$out/data/aetherfall"
+    printf 'game.gardens = off\n' > "$out/data/aetherfall/settings.txt"
     AETHERFALL_CITY_DIR="$art" AETHERFALL_CITY_LAYOUT_DIR="$layout" \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
         -S "$size" -T 600 -F 0 -r "$ready" -i "$steps" \
@@ -260,6 +276,7 @@ LIVE_READY = "Home: new city ready"
 REFUSED = "Home: city unavailable reason=missing"
 STOPPED = "Home: city stopped steps=0 writes=0 renames=0"
 QUIT = "Agent playtest quit shortcut: F12"
+NO_HEIGHT_MAP = ("Home camera map: not made", "Home camera map: the roof boxes stay")
 TRACE_PREFIX = re.compile(r"^(?:\S+\s+)?(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+\S+:\s+")
 FALLBACK = re.compile(
     r"\b(?:old|legacy)[ -](?:rock )?city\b"
@@ -290,6 +307,8 @@ def check_boot(log, name):
             raise ValueError(f"Unexpected city fallback in {log}: {line}")
         if "loading cover expired" in line.lower():
             raise ValueError(f"The loading cover expired in {log}: {line}")
+        if line.startswith(NO_HEIGHT_MAP):
+            raise ValueError(f"The Home camera has no height map in {log}: {line}")
 
     if name == "city-missing":
         # Check the final log after the walker has sent F12. The recovery screen
@@ -440,6 +459,13 @@ def check_pictures_differ(directory, tag, frames, pairs, minimum, failure):
             )
 
 
+def check_the_wheel_passed_40_m(directory, tag, frames):
+    check_pictures_differ(
+        directory, tag, frames, [("city-40m", "city-5m")], VIEW_CHANGE_MEAN_MIN,
+        "The wheel did not go closer than 40 m",
+    )
+
+
 def check_every_view_moved(directory, tag, frames):
     # Compare the first zoom with the original F3 shot, before L hid the names.
     names = [shot for shot in frames if shot != "city-preview-names-off"]
@@ -493,6 +519,7 @@ try:
         frames[step[5:]] = frame
     if name == "city-visit":
         check_districts_came(directory, tag, frames)
+        check_the_wheel_passed_40_m(directory, tag, frames)
         check_names_went(directory, tag, frames, "city-opening")
         check_every_light_changed(directory, tag, frames)
         check_every_light_returned(directory, tag, frames)
@@ -512,5 +539,6 @@ printf '%s\n' 'Rock City opened with 191 parts. F2 showed the district blocks an
     'In both the opening preview and F3, L hid all thirteen names; no district name was shown.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
+    'The wheel went on to 5 m. Check in city-5m that the eye is over the ground and outside every building.' \
     'Missing city refused with zero steps, writes and renames through F12.' \
     'Inspect the pictures for name placement, districts and lighting. Check that city-unavailable shows recovery instructions and no city.'

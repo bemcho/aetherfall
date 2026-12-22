@@ -27,9 +27,10 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-board-window-hidden.png" \
     "$out/home-board-board-window-restored.png"
 # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
-# one view are alike.
+# one view are alike. Gardens Off: Ultra, the default, plants leaves behind the shelf label that
+# is compared byte for byte.
 mkdir -p -- "$out/data/aetherfall"
-printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
+printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
 
 # board_day8.log has no .hashes beside it, so the replay never pauses: after its last command the
 # clock runs on. At --speed 8 a Home day takes 7.5 s. The shelf placed on day 1 is built at the

@@ -26,8 +26,10 @@ home_frames_prepare() {
 
     rm -f -- "$settings" "$save" "$log" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
+    # Gardens Off: the times are held against figures taken without the plants that Ultra, the
+    # default, now draws. tools/speed/gardens.sh times the gardens.
     printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
-        > "$settings"
+        'game.gardens = off' > "$settings"
 }
 
 # Return presses Begin on the start card. Each wheel notch is two winit lines of a factor 0.9, so
