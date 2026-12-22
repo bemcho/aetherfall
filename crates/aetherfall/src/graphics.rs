@@ -30,6 +30,7 @@ use bevy::{
         view::Msaa,
     },
 };
+use gt_camera::OrbitCameraSystems;
 use gt_settings::Settings;
 
 use self::{
@@ -80,14 +81,23 @@ pub(crate) struct ApplyCameraPlans;
 pub(crate) fn add<SkyNeed: Component>(app: &mut App) {
     app.add_message::<LookAt>()
         .init_resource::<AwaitedTaaPass>()
+        .init_resource::<UnshownCut>()
         .add_systems(
             Update,
             apply_camera_plans::<SkyNeed>.in_set(ApplyCameraPlans),
         )
-        // After every look of the frame is sent, and before the renderer takes the camera.
+        // After every look of the frame is sent, and before the renderer takes the camera. The
+        // reset runs with the rig, so that it waits out whatever holds the view.
         .add_systems(
             PostUpdate,
-            (reset_the_history_at_a_cut, report_the_first_taa_pass),
+            (
+                (
+                    remember_a_cut,
+                    reset_the_history_at_a_cut.in_set(OrbitCameraSystems),
+                )
+                    .chain(),
+                report_the_first_taa_pass,
+            ),
         );
 }
 
@@ -253,36 +263,42 @@ fn taa() -> TemporalAntiAliasing {
     TemporalAntiAliasing { reset: true }
 }
 
-/// A look (V, a fly-to) cuts to another view, so what TAA has averaged is not this picture. Pans,
-/// orbits and zooms send none and keep the history.
+/// A look whose cut the rig has not shown yet. Pause and dialogs hold the rig, so the view can
+/// jump long after the look's message is gone.
+#[derive(Resource, Default)]
+struct UnshownCut(bool);
+
+/// A look (V, a fly-to) cuts to another view. Pans, orbits and zooms send none.
+fn remember_a_cut(mut looks: MessageReader<LookAt>, mut cut: ResMut<UnshownCut>) {
+    if looks.read().count() > 0 {
+        cut.0 = true;
+    }
+}
+
+/// What TAA has averaged is not the view after a cut.
 fn reset_the_history_at_a_cut(
-    mut looks: MessageReader<LookAt>,
+    mut cut: ResMut<UnshownCut>,
     mut cameras: Query<&mut TemporalAntiAliasing>,
 ) {
-    if looks.read().count() == 0 {
+    if !cut.0 {
         return;
     }
+    cut.0 = false;
     for mut taa in &mut cameras {
         taa.reset = true;
     }
 }
 
 /// When TAA came on, for as long as no pass of it has been measured.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 struct AwaitedTaaPass(Option<Instant>);
 
 impl AwaitedTaaPass {
-    /// Stops awaiting when `measured` is later than the moment TAA came on, and says whether it
-    /// did.
-    fn take_if_drawn(&mut self, measured: Option<Instant>) -> bool {
-        let drawn = self
-            .0
+    /// Whether `measured` is later than the moment TAA came on.
+    fn is_answered_by(&self, measured: Option<Instant>) -> bool {
+        self.0
             .zip(measured)
-            .is_some_and(|(came_on, measured)| measured > came_on);
-        if drawn {
-            self.0 = None;
-        }
-        drawn
+            .is_some_and(|(came_on, measured)| measured > came_on)
     }
 }
 
@@ -292,7 +308,7 @@ fn report_the_first_taa_pass(
     mut awaited: ResMut<AwaitedTaaPass>,
 ) {
     let Ok(taa) = cameras.single() else {
-        awaited.0 = None;
+        awaited.set_if_neq(AwaitedTaaPass::default());
         return;
     };
     if taa.is_added() {
@@ -302,7 +318,8 @@ fn report_the_first_taa_pass(
         .as_deref()
         .and_then(|store| store.get(&TAA_PASS_TIME)?.measurement())
         .map(|measurement| measurement.time);
-    if awaited.take_if_drawn(measured) {
+    if awaited.is_answered_by(measured) {
+        awaited.0 = None;
         // `tools/walk_taa.sh` requires this line under TAA and refuses it under SMAA.
         info!("Rock City TAA pass drawn");
     }
@@ -326,6 +343,7 @@ mod tests {
     use crate::{
         AppState,
         home::live_home_app,
+        pause::MatchPhase,
         tests::{Scratch, key, launch_app_with, mouse, tap},
     };
 
@@ -538,12 +556,12 @@ mod tests {
 
         for state in [ButtonState::Pressed, ButtonState::Released] {
             use_the_history(&mut app, camera);
-            let from = orbit_of(&app, camera);
+            let from = view_of(&app, camera);
 
             key(&mut app, KeyCode::KeyV, state);
             app.update();
 
-            assert_ne!(orbit_of(&app, camera), from, "{state:?}: V must cut");
+            assert_ne!(view_of(&app, camera), from, "{state:?}: V must cut");
             assert!(history_is_reset(&app, camera), "{state:?}");
 
             use_the_history(&mut app, camera);
@@ -553,6 +571,60 @@ mod tests {
                 "{state:?}: only the frame of the cut resets"
             );
         }
+    }
+
+    /// Where the player sees the city from: what the rig last placed.
+    fn view_of(app: &App, camera: Entity) -> Transform {
+        *app.world()
+            .get::<Transform>(camera)
+            .expect("a placed camera")
+    }
+
+    fn match_phase(app: &App) -> MatchPhase {
+        *app.world().resource::<State<MatchPhase>>().get()
+    }
+
+    #[test]
+    fn a_cut_made_under_pause_starts_a_new_history_in_the_frame_the_view_jumps() {
+        let scratch = Scratch::new("graphics-taa-held-cut");
+        set_antialiasing(&scratch, "taa");
+        let (mut app, camera) = rock_city_app(&scratch);
+
+        key(&mut app, KeyCode::KeyV, ButtonState::Pressed);
+        app.update();
+        let from_the_stair = view_of(&app, camera);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(match_phase(&app), MatchPhase::PauseMenu);
+        use_the_history(&mut app, camera);
+
+        let orbit_under_the_stair = orbit_of(&app, camera);
+        key(&mut app, KeyCode::KeyV, ButtonState::Released);
+        // More frames than a message lasts.
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(view_of(&app, camera), from_the_stair, "Pause holds the rig");
+            assert!(!history_is_reset(&app, camera), "the view has not jumped");
+        }
+        assert_ne!(
+            orbit_of(&app, camera),
+            orbit_under_the_stair,
+            "letting go of V must have looked back"
+        );
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        for _ in 0..4 {
+            app.update();
+            if view_of(&app, camera) != from_the_stair {
+                break;
+            }
+            assert!(!history_is_reset(&app, camera), "the view has not jumped");
+        }
+        assert_ne!(
+            view_of(&app, camera),
+            from_the_stair,
+            "resuming must show the jump"
+        );
+        assert!(history_is_reset(&app, camera));
     }
 
     fn pan_with_an_arrow_key(app: &mut App) {
@@ -837,8 +909,12 @@ mod tests {
     #[derive(Resource, Default)]
     struct Writes(usize);
 
-    fn count_writes(cameras: Query<(), (With<Camera3d>, Written)>, mut writes: ResMut<Writes>) {
-        writes.0 += cameras.iter().count();
+    fn count_writes(
+        cameras: Query<(), (With<Camera3d>, Written)>,
+        awaited: Res<AwaitedTaaPass>,
+        mut writes: ResMut<Writes>,
+    ) {
+        writes.0 += cameras.iter().count() + usize::from(awaited.is_changed());
     }
 
     fn watch_the_writes(app: &mut App) {
