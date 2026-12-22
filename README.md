@@ -169,6 +169,14 @@ gives even light without shadows. It has no effect while Golden light in Home
 change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
 the log says `Home sun shadows: On` or `Off`.
 
+**Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
+Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings
+file already holds wins, so a file that says `game.gardens = high` stays High.
+Choose Ultra in Settings to change it. Ultra also draws the finest leaves and
+flowers close up where the garden files beside the city hold those meshes, and
+needs more graphics memory. Without them it draws as High. With no garden files
+at all, the city shows its usual trees.
+
 In Home and Rock City the size of the shadow maps follows the graphics preset:
 4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024
 for Low. In battle it follows the GPU quality level as measured. A level pinned
