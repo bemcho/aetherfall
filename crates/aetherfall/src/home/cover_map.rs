@@ -28,8 +28,8 @@ use bevy::{
 };
 
 use super::{
-    art::city::HiddenByGardens, art::lanterns::is_in_the_height_map, art::turning::TurningParts,
-    city_ready,
+    art::city::HiddenByGardens, art::gardens::bending_tree_bounds,
+    art::lanterns::is_in_the_height_map, art::turning::TurningParts, city_ready,
 };
 use crate::{AppState, convert::mix};
 
@@ -624,7 +624,8 @@ impl Plants<'_, '_> {
                 roots.push(root);
             }
             if self.is_shown(root) {
-                trees.extend(crown_top(bounds, placed.affine()));
+                let crown = bending_tree_bounds(bounds, placed.scale());
+                trees.extend(crown_top(&crown, placed.affine()));
             }
         }
         // The same trees in another order are no change.
@@ -918,6 +919,7 @@ mod made {
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
 
+    use super::super::art::gardens::swaying_tree_box;
     use super::*;
 
     fn height_at(map: &CoverMap, x: f32, z: f32) -> f32 {
@@ -1051,6 +1053,50 @@ mod tests {
         for (x, z) in [(10.0, 20.0), (7.3, 17.3), (12.7, 22.7)] {
             let height_m = map.height_m(Vec3::new(x, 0.0, z)).unwrap();
             assert!((height_m - 1_613.3).abs() < 1e-3, "{height_m}");
+        }
+    }
+
+    /// The map of one cypress 15 m tall with a crown 6 m wide, its foot at the origin, in the
+    /// bounds the gardens give it.
+    fn map_of_a_cypress() -> HeightMap {
+        let mut app = reading_app();
+        app.init_asset::<Mesh>();
+        let mesh = app
+            .world()
+            .resource::<AssetServer>()
+            .load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
+        let world = app.world_mut();
+        let root = world.spawn(Visibility::Inherited).id();
+        let cell = world.spawn((ChildOf(root), Visibility::Inherited)).id();
+        let scale = Vec3::new(20.0, 15.0, 20.0);
+        world.spawn((
+            ChildOf(cell),
+            Mesh3d(mesh),
+            swaying_tree_box(0.15, scale),
+            GlobalTransform::from(Transform::from_scale(scale)),
+        ));
+        let (trees, _) = world
+            .run_system_once(|plants: Plants| plants.trees())
+            .unwrap();
+        HeightMap::of(&trees).unwrap()
+    }
+
+    #[test]
+    fn a_narrow_tree_beside_the_eye_does_not_lift_it() {
+        // As far as the grove stop's eye stands from its cypress, 4.5 m over the tree's foot.
+        let floor_m = map_of_a_cypress().height_m(Vec3::new(11.4, 0.0, 7.7));
+        assert!(floor_m.unwrap() < 4.5, "{floor_m:?}");
+    }
+
+    #[test]
+    fn a_tree_under_the_eye_lifts_it_over_its_crown_as_far_as_the_wind_bends_it() {
+        let map = map_of_a_cypress();
+        for east_m in [0.0, 3.0, 3.7] {
+            let floor_m = map.height_m(Vec3::new(east_m, 0.0, 0.0)).unwrap();
+            assert!(
+                (floor_m - (15.0 + ROOM_M)).abs() < 0.6,
+                "{east_m}: {floor_m}"
+            );
         }
     }
 
