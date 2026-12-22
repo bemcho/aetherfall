@@ -89,7 +89,11 @@ steps=$(printf '%s\n' "$steps" | awk -v bursts="$burst_shots" -v gap="$burst_gap
 ')
 
 # A reused output directory can still contain evidence from a prior run.
-rm -f -- "$font_report" "$log"
+settings="$out/data/aetherfall/settings.txt"
+rm -f -- "$font_report" "$log" "$settings"
+# TAA, the default, moves the picture a little every frame, and this walk judges stillness.
+mkdir -p -- "${settings%/*}"
+printf '%s\n' 'game.gfx_aa = smaa' > "$settings"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.

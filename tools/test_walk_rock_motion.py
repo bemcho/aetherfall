@@ -30,7 +30,8 @@ settings = out / "data/aetherfall/settings.txt"
 motion = settings.read_text().split("display.reduce_motion = ", 1)[1].strip()
 assert motion in ("on", "off")
 assert settings.read_text() == (
-    f"display.mode = windowed\ndisplay.size = 1280x720\ndisplay.reduce_motion = {motion}\n"
+    "display.mode = windowed\ndisplay.size = 1280x720\ngame.gfx_aa = smaa\n"
+    f"display.reduce_motion = {motion}\n"
 )
 fault = os.environ.get("MOTION_FAULT")
 forced = "--reduce-motion" in sys.argv[1:] or fault == "forced"
