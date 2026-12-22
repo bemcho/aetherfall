@@ -132,6 +132,9 @@ visit() {
     out=$(mktemp -d "$base/walk-home-city-$kind.XXXXXX")
     tag=${out##*/walk-}
     mkdir "$out/scratch"
+    # SMAA: under TAA, the default, no two pictures of one view are alike.
+    mkdir -p "$out/data/aetherfall"
+    printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
     save="$out/scratch/board_day8.ron"
     cp "$fixture" "$save"
     printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||

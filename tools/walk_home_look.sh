@@ -149,7 +149,8 @@ to_live_home
 steps+=' sleep:1 shot:night-again'
 hours=$steps
 
-# A launch's folder with its setting and its own copy of the saved Month.
+# A launch's folder with its settings and its own copy of the saved Month. SMAA with the golden
+# light on and off: under TAA, the default, no two stills of one view are alike.
 prepare_visit() {
     local golden_light=$2
     tag=$1
@@ -159,7 +160,7 @@ prepare_visit() {
     rm -f -- "$out/game.log" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off' \
-        "game.gfx_home_look = $golden_light" >"$out/data/aetherfall/settings.txt"
+        'game.gfx_aa = smaa' "game.gfx_home_look = $golden_light" >"$out/data/aetherfall/settings.txt"
 }
 
 # play_visit INPUTS [WALKER OPTION...]: the prepared launch.
