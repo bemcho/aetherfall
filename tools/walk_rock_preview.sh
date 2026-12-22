@@ -270,7 +270,8 @@ try:
             status = BLOCK_SHOWN
         print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage, "
               f"{block:.2f}% district block coverage)")
-        # No frame may show a block before F2, not even a warmup frame.
+        # No frame with the Table may show a block before F2, not even a warmup frame. Without the
+        # Table the strip is dark by itself, so nothing can be said there.
         if status == BLOCK_SHOWN:
             raise ValueError(f"{shot}: {status}; the districts start hidden")
         if status == "Table visible":

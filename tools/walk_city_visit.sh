@@ -33,8 +33,10 @@
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
 # Run 1 also fails unless F2 brought the district blocks: the camera stands still between the
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
-# district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
-# and does not depend on the colour of the blocks, which the sunset fog changes.
+# district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below).
+# It does not depend on the colour of the blocks, which the sunset fog changes. A count is the same in
+# both directions, so the walk also waits for the game's own "District blocks: Shown" after that press
+# and "Hidden" after the next.
 # Both runs capture their own opening view with names shown and hidden, then restore them.
 # A name is a chip: a rectangle of the Chip surface of the game's theme (a fill from 26303b at
 # the top to 1d252e at the bottom, the district blocks are grey, blue = red), so the walk counts the
@@ -61,7 +63,8 @@
 # turns 0.004 rad a pixel (gt_camera), so 280 px passes either limit; three drags make sure of it.
 # They come last, so the earlier pictures keep their framing. tools/check_label_fan.py then reads
 # the game's own count: every name in the picture had a spot and no chip overlapped another or the HUD.
-# The game counts fifteen there: The Roots and The Stillworks keep their room in the fan while hidden.
+# The game counts fifteen in labels-opening: The Roots and The Stillworks keep their room in the fan
+# while hidden. At 2,400 m all six districts do, and it counts nineteen.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -127,8 +130,8 @@ key:F4:0.2 sleep:1 shot:city-40m-dawn
 key:F4:0.2 sleep:1
 key:F4:0.2 sleep:1
 scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
-key:F2:0.2 sleep:1 shot:city-2400m-districts-on
-key:F2:0.2 sleep:1
+key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1 shot:city-2400m-districts-on
+key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sHidden$:30 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit
 key:F4:0.2 sleep:1 shot:city-orbit-dawn
 key:F4:0.2 sleep:1
@@ -383,12 +386,12 @@ def chip_fill(frame):
     )
 
 
-def chip_blobs(frame):
-    """Bottom centres of connected blobs of chip fill with the size of a chip."""
+def count_chips(frame):
+    """How many connected blobs of chip fill have the size of a chip."""
     width = SIZE[0]
     fill = chip_fill(frame).tobytes()
     unvisited = {index for index, value in enumerate(fill) if value}
-    chips = []
+    chips = 0
     while unvisited:
         stack = [unvisited.pop()]
         low_x = high_x = stack[0] % width
@@ -406,19 +409,19 @@ def chip_blobs(frame):
         columns, rows = high_x - low_x + 1, high_y - low_y + 1
         if (CHIP_WIDTH_PX[0] <= columns <= CHIP_WIDTH_PX[1]
                 and CHIP_HEIGHT_PX[0] <= rows <= CHIP_HEIGHT_PX[1]):
-            chips.append(((low_x + high_x) / 2, high_y))
+            chips += 1
     return chips
 
 
 def check_names_went(directory, tag, frames, opening):
     hidden = opening + "-names-off"
-    shown = chip_blobs(frames[opening])
-    left = chip_blobs(frames[hidden])
-    if len(shown) != PLACE_NAMES or left:
+    shown = count_chips(frames[opening])
+    left = count_chips(frames[hidden])
+    if shown != PLACE_NAMES or left:
         raise ValueError(
             f"Expected L to hide exactly {PLACE_NAMES} place names in {directory}: "
-            f"{len(shown)} chips in {opening} (expected {PLACE_NAMES}), "
-            f"{len(left)} in {hidden} (expected 0)"
+            f"{shown} chips in {opening} (expected {PLACE_NAMES}), "
+            f"{left} in {hidden} (expected 0)"
         )
 
 
@@ -505,8 +508,8 @@ visit city-visit "$city_steps" --rock-city
 visit city-preview "$preview_steps"
 visit city-missing "$missing_steps" --rock-city
 
-printf '%s\n' 'Rock City opened with 191 parts. F2 hid the district blocks and F4 cycled the light.' \
-    'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
+printf '%s\n' 'Rock City opened with 191 parts. F2 showed the district blocks and hid them again, and F4 cycled the light.' \
+    'In both the opening preview and F3, L hid all thirteen names; no district name was shown.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
     'Missing city refused with zero steps, writes and renames through F12.' \

@@ -30,6 +30,9 @@ PREVIEW_SHOTS = (
 ) + LABEL_SHOTS
 SHOWN = "New Rock City shown: 191 parts"
 
+BLOCKS_SHOWN_WAIT = r"waitlog:(?:^|:\s)District\sblocks:\sShown$:30"
+BLOCKS_HIDDEN_WAIT = r"waitlog:(?:^|:\s)District\sblocks:\sHidden$:30"
+
 FAKE_WALK = r"""
 import json
 import os
@@ -165,8 +168,8 @@ def capture(name, index):
         # them.
         block = (120, 100, 90) if mode == "fogged-blocks" else (51, 51, 51)
         blocks_shown = {
-            "city-2400m": mode == "blocks-from-the-start",
-            "city-2400m-districts-on": mode != "no-blocks",
+            "city-2400m": mode in ("blocks-from-the-start", "f2-hides"),
+            "city-2400m-districts-on": mode not in ("no-blocks", "f2-hides"),
         }
         if blocks_shown.get(name):
             frame.paste(block, (100, 100, 400, 300))
@@ -232,6 +235,7 @@ if mode == "xsettings-error":
     emit("error setting XSETTINGS", level="ERROR")
 shot_count = 0
 offset = 0
+blocks_logged = "Shown" if mode == "f2-hides" else "Hidden"
 for step in steps:
     if step == "key:F3:0.2":
         assert is_preview
@@ -242,6 +246,9 @@ for step in steps:
         if mode == "preview-reload":
             emit(SHOWN_LINE)
             emit("Home shown after 4000 ms")
+    elif step == "key:F2:0.2":
+        blocks_logged = "Hidden" if blocks_logged == "Shown" else "Shown"
+        emit(f"District blocks: {blocks_logged}")
     elif step.startswith("waitlog:"):
         pattern, timeout = step[len("waitlog:"):].rsplit(":", 1)
         assert float(timeout) > 0
@@ -350,6 +357,8 @@ class NewRockCityWalkTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("zero steps, writes and renames through F12", run.stdout)
         self.assertNotIn("old city", run.stdout)
+        self.assertIn("F2 showed the district blocks and hid them again", run.stdout)
+        self.assertIn("L hid all thirteen names; no district name was shown", run.stdout)
         city, tag = self.outputs("city-visit")
         self.assertEqual(
             {path.name for path in city.glob("*.png")},
@@ -379,8 +388,8 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "key:F4:0.2", "sleep:1",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
-                "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-on",
-                "key:F2:0.2", "sleep:1",
+                "key:F2:0.2", BLOCKS_SHOWN_WAIT, "sleep:1", "shot:city-2400m-districts-on",
+                "key:F2:0.2", BLOCKS_HIDDEN_WAIT, "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
                 "key:F4:0.2", "sleep:1", "shot:city-orbit-dawn",
                 "key:F4:0.2", "sleep:1",
@@ -557,6 +566,7 @@ class NewRockCityWalkTest(unittest.TestCase):
         for mode, diagnostic in (
             ("no-blocks", "F2 did not show the district blocks"),
             ("blocks-from-the-start", "F2 did not show the district blocks"),
+            ("f2-hides", "waitlog timed out waiting for (?:^|:\\s)District\\sblocks:\\sShown$"),
             ("sky-moved", "F2 changed more than the district blocks"),
         ):
             with self.subTest(mode=mode):
