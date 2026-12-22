@@ -166,6 +166,23 @@ fn foam_amount(painted: vec3<f32>, lace: f32, silk: f32, bubbles: f32) -> f32 {
     return clamp(shore + streaks + breakup, 0.0, 1.0);
 }
 
+// The sheets carry a baked wave about 1.1 s of arrival long. It is regular and stands still, so the
+// mirrored sky would stand in even rows across the stream while the ripples run through them.
+// The level canal, before the lip at arrival 0, therefore keeps only this share of the mesh normal:
+// 0 lights it as flat water.
+const LEVEL_WAVE_KEPT: f32 = 0.0;
+// The mesh normal blends back over this many seconds before the lip, on water that is still level.
+const LIP_BLEND_S: f32 = 0.25;
+
+// The surface the ripples tilt. From the lip on, where the water falls, it is the mesh's own.
+fn sheet_normal(mesh_normal: vec3<f32>, arrival_s: f32) -> vec3<f32> {
+    if (arrival_s >= 0.0) {
+        return mesh_normal;
+    }
+    let share = mix(LEVEL_WAVE_KEPT, 1.0, smoothstep(-LIP_BLEND_S, 0.0, arrival_s));
+    return normalize(mix(vec3<f32>(0.0, 1.0, 0.0), mesh_normal, share));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // Every screen derivative is taken here, in uniform control flow, before any branch.
@@ -185,7 +202,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let bubbles = flow_layer(BUBBLES, at, d_dx, d_dy);
 
     // The ripple: broad stream and curl, fine chop and silk.
-    let surface_normal = normalize(pbr_input.world_normal);
+    let surface_normal = sheet_normal(normalize(pbr_input.world_normal), at.y);
     let axes = surface_axes(surface_normal, dp_dx, dp_dy, d_dx, d_dy);
     let slope = 0.45 * stream.slope + 0.30 * curl.slope + 0.15 * chop.slope + 0.10 * silk.slope;
     let tilt = flow.normal_strength * RIPPLE_TILT * (slope.x * axes.across + slope.y * axes.arrival);

@@ -1199,6 +1199,22 @@ mod tests {
         }
     }
 
+    /// Only the source is read: what the light does with it is judged on the water walk's pictures.
+    #[test]
+    fn the_level_canal_is_lit_flat_and_the_falls_as_the_sheets_were_made() {
+        let source = shader_source()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for line in [
+            "let surface_normal = sheet_normal(normalize(pbr_input.world_normal), at.y);",
+            "const LEVEL_WAVE_KEPT: f32 = 0.0;",
+            "if (arrival_s >= 0.0) { return mesh_normal; }",
+        ] {
+            assert!(source.contains(line), "the flow shader lost: {line}");
+        }
+    }
+
     /// The private RC-09 v2 water, as the staged release holds it.
     const RC09_V2_FLOW_BYTES: u64 = 3_572_996;
 
@@ -1209,14 +1225,73 @@ mod tests {
         serde_json::from_slice(&glb[20..20 + length]).unwrap()
     }
 
-    #[test]
-    #[ignore = "requires --skip flow-glb=<private RC-09 v2 water/flow.glb>"]
-    fn private_rc09_flow_sheets_carry_the_shader_inputs() {
+    fn private_flow_glb() -> Vec<u8> {
         let path = std::env::args()
             .find_map(|arg| arg.strip_prefix("flow-glb=").map(PathBuf::from))
             .expect("pass --skip flow-glb=<private RC-09 v2 water/flow.glb>");
         let glb = std::fs::read(path).unwrap();
         assert_eq!(glb.len() as u64, RC09_V2_FLOW_BYTES);
+        glb
+    }
+
+    /// The float vectors of the accessor numbered `accessor`, read from the GLB's binary chunk.
+    fn glb_vectors<const N: usize>(glb: &[u8], json: &Value, accessor: &Value) -> Vec<[f32; N]> {
+        let number = |value: &Value| value.as_u64().expect("a whole number") as usize;
+        // glTF leaves these two out when they are 0.
+        let offset = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+        let accessor = &json["accessors"][number(accessor)];
+        assert_eq!(accessor["componentType"], 5126, "32-bit floats");
+        let view = &json["bufferViews"][number(&accessor["bufferView"])];
+        let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        // The binary chunk's data follows the JSON and the chunk's own 8-byte header.
+        let start =
+            28 + json_length + offset(&view["byteOffset"]) + offset(&accessor["byteOffset"]);
+        let stride = match offset(&view["byteStride"]) {
+            0 => 4 * N,
+            stride => stride,
+        };
+        (0..number(&accessor["count"]))
+            .map(|row| {
+                std::array::from_fn(|component| {
+                    let from = start + row * stride + 4 * component;
+                    f32::from_le_bytes(glb[from..from + 4].try_into().unwrap())
+                })
+            })
+            .collect()
+    }
+
+    /// The shader flattens what arrives before the lip (arrival below 0) and nothing after it, so
+    /// all of that has to be level water.
+    #[test]
+    #[ignore = "requires --skip flow-glb=<private RC-09 v2 water/flow.glb>"]
+    fn private_rc09_flow_sheets_run_level_until_the_lip() {
+        let glb = private_flow_glb();
+        let json = glb_json(&glb);
+        let level_up = 5.0_f32.to_radians().cos();
+        for mesh in json["meshes"].as_array().expect("meshes") {
+            let attributes = &mesh["primitives"][0]["attributes"];
+            let positions = glb_vectors::<3>(&glb, &json, &attributes["POSITION"]);
+            let normals = glb_vectors::<3>(&glb, &json, &attributes["NORMAL"]);
+            let uvs = glb_vectors::<2>(&glb, &json, &attributes["TEXCOORD_0"]);
+            let (mut level, mut falling) = (0, 0);
+            for ((position, normal), uv) in positions.iter().zip(&normals).zip(&uvs) {
+                let arrival_s = 1.0 - uv[1];
+                if arrival_s < 0.0 {
+                    level += 1;
+                    assert!((-2.0..0.0).contains(&position[1]), "a drop at {position:?}");
+                    assert!(normal[1] >= level_up, "steep water at {position:?}");
+                } else if normal[1] < 0.5 {
+                    falling += 1;
+                }
+            }
+            assert!(level > 0 && falling > 0, "{}", mesh["name"]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires --skip flow-glb=<private RC-09 v2 water/flow.glb>"]
+    fn private_rc09_flow_sheets_carry_the_shader_inputs() {
+        let glb = private_flow_glb();
         let json = glb_json(&glb);
         let meshes = json["meshes"].as_array().expect("meshes");
         let names: Vec<_> = meshes.iter().map(|mesh| mesh["name"].as_str()).collect();
