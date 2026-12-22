@@ -1,2 +1,2 @@
-*.glb filter=lfs diff=lfs merge=lfs -text
-*.ktx2 filter=lfs diff=lfs merge=lfs -text
+*.glb binary
+*.ktx2 binary
