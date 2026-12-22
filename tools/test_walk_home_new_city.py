@@ -15,17 +15,17 @@ HASH = "43696610d6c33818"
 
 
 PLACES = [
-    ("bench_hall_1", "588:382", -141, 279),
-    ("bench_hall_2", "596:341", -263, 235),
-    ("covenant_lamp", "724:355", -34, 244),
-    ("tally_wall", "626:325", -71, 172),
-    ("plot_2", "561:242", -309, -228),
+    ("bench_hall_1", "588:386", -141, 279),
+    ("bench_hall_2", "596:344", -263, 235),
+    ("covenant_lamp", "724:359", -34, 244),
+    ("tally_wall", "630:324", -62, 141),
+    ("plot_2", "557:259", -309, -228),
     ("plot_1", "640:347", -309, -270),
-    ("weigh_house", "764:386", 9, -108),
-    ("vault", "710:332", 203, -175),
-    ("watch_stair", "719:333", 420, -240),
-    ("cradle", "581:459", 271, 73),
-    ("tree_wall", "645:403", 283, 222),
+    ("weigh_house", "763:403", 9, -108),
+    ("vault", "709:342", 203, -175),
+    ("watch_stair", "718:336", 420, -240),
+    ("cradle", "581:462", 271, 73),
+    ("tree_wall", "644:406", 283, 222),
 ]
 
 PRESETS = [
@@ -98,9 +98,9 @@ def city_inputs(steps, out, tag, mode, lines):
         shot(shot_name, index)
     # Back next to the opening's focus, the selection cleared, names and windows shown and the
     # tree wall board closed, then the five label poses.
-    inputs("at:640:360 sleep:0.3 scroll:-36 sleep:1 at:531:453 sleep:0.3 drag:1:0:0:0.2")
+    inputs("at:640:360 sleep:0.3 scroll:-36 sleep:1 at:537:448 sleep:0.3 drag:1:0:0:0.2")
     for line in ("Home picked tally_wall", "Home fly to tally_wall",
-                 "Home arrived tally_wall x=-71 y=172 distance=300"):
+                 "Home arrived tally_wall x=-62 y=141 distance=300"):
         wait(line)
         events.append(line)
     inputs("at:640:360 scroll:-6 sleep:1 at:60:400 sleep:0.3 drag:1:0:0:0.2 sleep:0.5 key:F1:0.2")
@@ -151,7 +151,7 @@ def refusal(out, kind, save, mode):
         assert not art.exists() and not layout.exists()
     else:
         assert kind == "invalid"
-        for path in (art / "threshold/placement.json", art / "release-51e4bd78/parts.json",
+        for path in (art / "threshold/placement.json", art / "release-2c4e6706/parts.json",
                      layout / "table_city.ron", layout / "heights.bin"):
             assert path.read_bytes() == b"invalid\n"
     refused = f"Home: city unavailable reason={kind}"
@@ -325,7 +325,9 @@ class LiveCityWalk(unittest.TestCase):
 
     def test_installed_defaults_and_independent_overrides(self):
         # The fake walker compares path strings without opening installed city files.
-        default = "/home/bemcho/.local/share/aetherfall/city"
+        # The installed release under the player's own HOME, never the retired city folder.
+        self.env["HOME"] = "/player home"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r4c/city"
         art = "AETHERFALL_CITY_WALK_DIR"
         layout = "AETHERFALL_CITY_WALK_LAYOUT_DIR"
         for overrides, expected_art, expected_layout in [

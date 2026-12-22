@@ -42,11 +42,11 @@ PREVIEW_MESSAGES = (
 )
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
-REWARM = "New Rock City shown: 190 parts"
+REWARM = "New Rock City shown: 191 parts"
 # A return re-warms the city under a cover and logs Home ready once, when
 # the cover clears.
 HOME_RETURN_WAITS = [
-    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30",
+    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:30",
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (

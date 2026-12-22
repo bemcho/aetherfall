@@ -26,7 +26,9 @@ pack="$out/test-pack"
 save="$out/home-question-save.ron"
 
 # Screen points at 1280x720, as X:Y. The Tree wall pick is shared (home_world_pick.sh).
-world_library_marker=479:183 # World-anchored Library label over the Tally Wall.
+# The Library chip has no point here. The game logs where each name chip rests (widgets.rs
+# name_chip_lines), and atlog puts the pointer at the newest such line. The fan keeps a chip where
+# the modals pushed it, so the walk takes the names away and back (L twice): every chip starts over.
 
 # UI controls and drag endpoints at 1280x720.
 weather_tag=898:307       # First tag below the question title at 1280x720.
@@ -222,7 +224,9 @@ reload_steps="$reload_steps center:roadside sleep:0.3 at:$library_close drag:1:0
 for n in $(seq 1 "$library_close_captures"); do
     reload_steps="$reload_steps sleep:$library_close_interval shot:library-closed-$n"
 done
-reload_steps="$reload_steps at:$world_library_marker drag:1:0:0:0.1"
+reload_steps="$reload_steps key:L:0.2 waitlog:City\snames:\sHidden\$:15"
+reload_steps="$reload_steps key:L:0.2 waitlog:City\snames:\sShown\$:15 sleep:1 shot:library-chip"
+reload_steps="$reload_steps atlog:Name\schip:\sLibrary\s:15 drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-marker"
 # A marker click on a Library that stayed open ends in a reopen timeout, so a failed walk is first
 # judged by the captures and reported as a missed close when that is what they show.

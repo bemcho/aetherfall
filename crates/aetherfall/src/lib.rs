@@ -7,6 +7,7 @@ mod convert;
 pub mod driver;
 mod fog;
 mod frame_rate;
+mod graphics;
 pub mod home;
 mod hud;
 mod input;

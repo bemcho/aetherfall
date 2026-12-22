@@ -81,7 +81,7 @@ this checker for acceptance.
   `pwq.json` verify, so today nothing in verify requires the left fall to move.
 - **Still unmeasured:** any 4K frame, the 4K Pause and Reduced control, and the 4K spread
   of either fall. No 4K run is retained. The first live 4K run must record the pair scores
-  it prints (`consecutive pairs` lines in `banner-evidence.txt`) and calibrate the 4K
+  it prints (`pair scores` lines in `banner-evidence.txt`) and calibrate the 4K
   limits from them, then decide whether the 4K walk joins `verify` or stays manual.
 - **Where:** `tools/walk_rock_banners.sh` (limits and `UNSEPARATED_AT_720P`),
   `tools/walk_rock_motion.sh`, `tools/test_walk_rock_banners.py`,
@@ -100,6 +100,37 @@ this checker for acceptance.
 - **Suggested fix:** Run `tools/walk_rock_banners.sh` once in grouped verify at 4K, keep
   the output, record the pair scores here, set the 4K limits and the left-fall requirement
   from them, and either add the walk to `pwq.json` verify or note why it stays manual.
+
+## RC-09 switch follow-up for walks 41 and 59 and the R4 release references
+
+Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
+`fefe610a` and native verification `484fed06`.
+
+- **Walk 41.** In `tools/walk_rock_banners.sh` a single change between frames
+  two and three gives four moving pairs out of six. That is also the exact
+  passing margin on the resumed right fall in saved run `bL5VkE` and the
+  R4 run `ydWYOn`. Add a one-step control to `tools/test_walk_rock_banners.py`
+  and measure more motion phases before changing the vote. Check a camera
+  shift over two rows, where the crop shortens to stay above Pause. Keep
+  Pause and Reduce Motion still and check direction separately in video.
+- **Walk 59.** In `tools/walk_city_buildings.sh` the discarded warm-up still
+  needs 30 timed frames. In solo run `75209beb` about 1 GiB was released in
+  the first pair and GPU clocks fell in the second. Pair one cost 0.15 ms versus
+  0.24–0.285 ms for the other five pairs. R4 run `484fed06` held at 1.35 ms
+  spread while sharing the GPU. Solo `f69dc4df` still held at 0.72 ms with
+  one game, P0 and steady clocks. Hidden medians were 3.24–3.25 ms. In
+  shown window six the three full seconds after settling scored 2.80, 3.52
+  and 2.80 ms. Investigate the two timing bands in the frame trace before
+  attributing this to warm-up. Test short warm-up traces and decide whether
+  to separate their sample check from the six measured pairs. Retain the
+  1.00 ms budget, 0.50 ms spread limit and all six measured pairs.
+- **Release references.** `tools/city_layout_rc09.py` expects 225,806 measured
+  cells for the original release. R4 has 225,527. Keep the old control and
+  select the floor profile by release before using the refit tool on R4.
+  The sealed R4 city README still lists the old heights and inventory, and
+  `evidence/canal-check.log` records the old checker's rejection. Refresh the
+  producer documentation and check log at the next seal. Preserve the pins
+  on the reviewed release.
 
 ## City flow water: the flow material loads its shader for a city without water (step 2d N1)
 
@@ -574,3 +605,76 @@ this checker for acceptance.
   was read from the source, never run. The integration gate and the weather walk are the first
   real evidence.
 - **Owner:** Agent 2.
+
+## Home gardens (veg-01 stage 2): follow-ups before the default flips
+
+- **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
+  stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
+- **Stage-3 wiring:** move `gardens::add(app)` and the `mod gardens` declaration from
+  `home/art/sky.rs` (marked temporary there) to `home/mod.rs` next to `art::city::add`; share
+  `city::files::FOLDER_VARIABLE` and `city.rs`'s `SOURCE` with `gardens/layout.rs`
+  (`CITY_FOLDER_VARIABLE`) and `gardens/planting.rs` (`CITY_SOURCE`); call
+  `gardens/subtractions.rs`'s `plan_subtractions` from `city.rs` where the parts are spawned,
+  with the city part hashes (`CityPart.sha256` is private today); compare the layout's `city`
+  pin with the installed city before planting (it is checked for form only); check that each
+  replacement GLB still shows the covers the plan's `keep_covers` names.
+- **The wind freezes with Clouds Off:** `WeatherClock` advances only while a `HomeWeather`
+  exists (`weather.rs`, `advance_the_clock` runs `if any_with_component::<HomeWeather>`), so with
+  Clouds Off, the default, the gardens' wind stands still. Fix in `weather.rs`: run the clock
+  while the clouds or High gardens show, keeping Pause, Settings and Reduce Motion.
+- **The release (3d_assets):** the r4 refit of the study (planting-r1-01) into the release format
+  documented in `tools/check_garden_layout.py`; every species GLB keeps TEXCOORD_1 (the sway
+  weights; a mesh without it sways whole from the root) and one mesh, primitive and material.
+  The study's `planting` replacement takes out the Citron, Wisteria and Ivory flower covers; the
+  plan keeps a replaced module's covers listed in `flowering.json`, so the replacement GLB must
+  not carry them twice, or 3d_assets must cut the covers out of the replacement instead.
+- **GPU budget:** measure High at or under 2.0 ms and Low at or under 0.8 ms at 1280x720 in a Home
+  walk with the gardens in view, then split the cost per pass with GPU-02 (opaque, prepass,
+  shadows). Only then flip the Gardens default from Off.
+- **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
+  High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
+  Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
+  not guaranteed. Also launch once without `AETHERFALL_CITY_DIR`.
+- **The prepass dither runs for every plant** (review 2, N3): every range has a faded end, so
+  Bevy sets the dither bit at any distance. Measure the prepass in the budget walk, and correct
+  the "crossfading" wording in `wind.rs`.
+- **Two gaps in `tools/check_garden_layout.py`** (review 2, N1 and N2): it accepts a lone surrogate
+  escape such as `"\ud800"`, which the game's reader refuses, and a misspelt subtraction module even
+  when the city's placement is beside the release. The game refuses both safely.
+- **Walker contact:** `wind.rs` keeps `contact_gain` at 0 and the bodies far away; feed the
+  resident and dog positions and headings once the walker hold lifts.
+- **Weak check:** `plants_are_decoration_without_picking_or_colliders...` in `gardens/tests.rs`
+  reads component names, which Bevy fills only with its `debug` feature; without it the
+  collider assertion holds trivially.
+- **Fixed 720 px thresholds:** `gardens/tiers.rs` computes the distance ranges for a 720 px high
+  view, so at 2160 px the detail switch is at 252 px and the cull at 12 px; rounding up to size
+  classes also moves them to 59 to 84 px and 2.8 to 4 px, so High draws more detail triangles
+  than the study's `budget.json` estimates. Fix: derive the ranges from the viewport height, or
+  state the 720 px rule in the budget (measure first).
+- **Copied test helpers:** `gardens/shader_check.rs` is the third copy of the naga harness, and
+  `gardens/tests.rs` copies `open_the_game_tab`, `screen_texts_around`, `collect_texts` and
+  `has_text` from `weather.rs`. Fix: one shared test module for each.
+- **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
+  and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
+  over frames if it shows.
+- **Owner:** Agent 2.
+
+## Name chip lines: limits and test gaps
+
+Found on 2026-12-22 by the review of `task/name-chip-rects` at `5f8898b`. The log lines
+`Name chip: ...` come from `name_chip_lines` in `crates/aetherfall/src/widgets.rs`. Walk 48
+meets none of these cases.
+
+- **A moving chip leaves its old place as the newest line (N1).** Nothing is logged while a
+  chip glides or the camera moves, so `atlog` right after a camera flight points at the place
+  from before it. Until fixed, press L twice or sleep before `atlog`. Fix: log one line when a
+  chip that was reported starts to move, without a position, so that `atlog` waits.
+- **Names hidden another way keep their place (N2).** F1 hides the labels and a dialog can
+  cover them, but no `hidden` line follows, so `atlog` can point at a name nobody sees. Fix:
+  treat a hidden label root as lost, and name what is left in the doc comment.
+- **The registration is untested (N5).** The unit tests run the system on its own. Without its
+  `run_if(agent_playtest)` every test still passes and the lines appear in normal play. Fix: a
+  test through the plugin's own `add`, with and without `--agent-playtest`.
+- **The Python copy of the line format is not tied to Rust (N6).** `name_chip_line` in
+  `tools/test_city_label_distribution.py` keeps passing if `widgets.rs` changes the format.
+  Fix: assert that `widgets.rs` holds `Name chip: {name} at`.

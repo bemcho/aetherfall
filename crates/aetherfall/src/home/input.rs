@@ -167,6 +167,8 @@ pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondit
                 .before(open_tender_card_on_click),
             walk_city.after(select_on_release),
             inspect_city_buildings.after(walk_city),
+            inspect_city_canal.after(inspect_city_buildings),
+            super::art::city::toggle_water_for_timing,
         )
             .in_set(HomeSystems::Input)
             .run_if(city_shows)
@@ -376,21 +378,71 @@ fn inspect_city_buildings(
     else {
         return;
     };
-    let Ok(mut camera) = cameras.single_mut() else {
-        return;
-    };
-    camera.0.yaw = f32::to_radians(yaw);
-    camera.0.pitch = f32::to_radians(pitch);
     let target = LookAt {
         x_m,
         y_m,
         distance_m: 40.0,
     };
-    looks.write(target);
-    flights.write(CityFlight {
-        key: format!("building id={id} tier=detail yaw={yaw} pitch={pitch}"),
+    let key = format!("building id={id} tier=detail yaw={yaw} pitch={pitch}");
+    look_from(
+        &mut cameras,
+        &mut looks,
+        &mut flights,
+        key,
         target,
-    });
+        [yaw, pitch],
+    );
+}
+
+/// The canal stop of the building walk: 40 m from the flowing water north of the Cradle, low
+/// enough to see the static canal bed under it, for the overlap pictures and the GPU windows.
+const CANAL_STOP: (KeyCode, &str, [f32; 2], [f32; 2]) =
+    (KeyCode::Numpad5, "canal", [185., 165.], [0., 30.]);
+
+fn inspect_city_canal(
+    keys: Res<ButtonInput<KeyCode>>,
+    world: Res<WorldInput>,
+    mut cameras: Query<&mut gt_camera::OrbitCamera, With<HomeScene>>,
+    mut looks: MessageWriter<LookAt>,
+    mut flights: MessageWriter<CityFlight>,
+) {
+    let (code, id, [x_m, y_m], [yaw, pitch]) = CANAL_STOP;
+    if !world.keys || !keys.just_pressed(code) {
+        return;
+    }
+    let target = LookAt {
+        x_m,
+        y_m,
+        distance_m: 40.0,
+    };
+    let key = format!("{id} yaw={yaw} pitch={pitch}");
+    look_from(
+        &mut cameras,
+        &mut looks,
+        &mut flights,
+        key,
+        target,
+        [yaw, pitch],
+    );
+}
+
+/// Turns the camera to `yaw` and `pitch` in degrees and flies it to `target`; the arrival logs
+/// `Home arrived <key> x= y= distance=`.
+fn look_from(
+    cameras: &mut Query<&mut gt_camera::OrbitCamera, With<HomeScene>>,
+    looks: &mut MessageWriter<LookAt>,
+    flights: &mut MessageWriter<CityFlight>,
+    key: String,
+    target: LookAt,
+    [yaw, pitch]: [f32; 2],
+) {
+    let Ok(mut camera) = cameras.single_mut() else {
+        return;
+    };
+    camera.0.yaw = f32::to_radians(yaw);
+    camera.0.pitch = f32::to_radians(pitch);
+    looks.write(target);
+    flights.write(CityFlight { key, target });
 }
 
 /// Enter presses the start card's Begin, the default button of the topmost card (HA 3.26 Keys).

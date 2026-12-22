@@ -2,42 +2,33 @@
 //! so the new city reads like the combined master painting
 //! (`assets/art/splash/rock-city.png`): warm, high contrast, deep blue shade and a dark cloud sea.
 //!
-//! Every value is a named constant here. The look sits on the Home camera in the Rock City view
+//! Every value is a named constant here, but for those of bloom, SSAO and SMAA, which
+//! `graphics.rs` holds. The look sits on the Home camera in the Rock City view
 //! (`--rock-city` and F3) and comes off again on F3 back to live Home, which keeps its own look.
 //! The battle camera is another entity and is not touched.
 //!
 //! What it carries, and why each piece:
+//! - [`CityLook`], which asks `graphics.rs` for the camera's part of the look: bloom, SSAO with
+//!   its prepasses, and SMAA instead of MSAA.
 //! - [`TONEMAPPER`], one constant to flip after the walk pictures (TonyMcMapface, AcesFitted or AgX).
-//! - [`bloom`]: a glow for the brightest highlights only, so the sky is not washed out.
-//! - SSAO ([`ssao`]) for creases and contact shadow. It needs a depth and a normal prepass,
-//!   which Bevy adds with it, and `Msaa::Off`, so [`Smaa`] draws the edges instead.
 //! - A sky light: a generated environment map of the sunset sky ([`sky_cubemap`]), so shaded
 //!   sides pick up the sky's colour. It follows F4's daylight like the Table glow does.
 //! - Fog ([`fog`]) in the sunset colour, which follows F4's daylight too. It tints the city only:
 //!   the sky cards, the far islands and the cloud sea are `SkyMaterial`'s own shader and take no fog.
 
 use bevy::{
-    anti_alias::smaa::{Smaa, SmaaPreset},
     asset::RenderAssetUsages,
-    camera::Hdr,
     color::ColorToPacked,
-    core_pipeline::{
-        prepass::{DepthPrepass, NormalPrepass},
-        tonemapping::Tonemapping,
-    },
+    core_pipeline::tonemapping::Tonemapping,
     light::{EnvironmentMapLight, GeneratedEnvironmentMapLight},
-    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
-    post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
-    render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
-        view::Msaa,
-    },
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
 use super::sky::SkyDepthPrepass;
 use crate::{
     AppState,
+    graphics::{self, CityLook},
     home::{
         HomeMode, TableLight, light::daylight_share, preview_light::PreviewLight,
         table_light_consumers,
@@ -52,25 +43,6 @@ use crate::{
 /// Bloom needs an HDR target, and with one Bevy tonemaps the whole picture, the custom sky cards
 /// (`table_clouds.wgsl`) too, where before only the lit city meshes were tonemapped.
 const TONEMAPPER: Tonemapping = Tonemapping::TonyMcMapface;
-
-/// Bloom adds only light above the threshold, in the added mode, so the dark cloud sea and the
-/// sky stay as painted and only the brightest brass, lamps and cloud glints glow. A lit stone
-/// wall sits near 1.0 before tonemapping; the knee (threshold times softness) starts the glow a
-/// little under 1.2. Windows and lamps are not emissive yet (a later step), so this is a first
-/// guess to judge on the walk pictures.
-const BLOOM_INTENSITY: f32 = 0.3;
-const BLOOM_THRESHOLD: f32 = 1.2;
-const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
-
-/// SSAO sample radius and object thickness in metres. The city's buildings are 10 to 30 m, and at
-/// the 970 m opening one pixel is about 1 m, so Bevy's 0.7 m default would be invisible; 5 m
-/// darkens the street corners and stair feet at 222 m and the roofs' undersides at 40 m. A wall is
-/// a few metres thick, so rays pass behind it after 1.5 m.
-const SSAO_RADIUS_M: f32 = 5.0;
-const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
-
-/// Edges are drawn by SMAA, since SSAO needs MSAA off.
-const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 
 /// The sky light's source cubemap: square, a power of two (the generator requires it), and
 /// 64 px is plenty for light that is filtered to a blur.
@@ -104,13 +76,8 @@ const FOG_START_M: f32 = 800.0;
 const FOG_END_M: f32 = 5_000.0;
 const _: () = assert!(FOG_START_M < FOG_END_M, "the fog must start before it ends");
 
-/// Marks the Home camera while it carries the look.
-#[derive(Component)]
-struct CityLook;
-
-/// The Home camera, whether it carries the look, and whether the sky needs its depth prepass.
-type HomeCameras<'w, 's> =
-    Query<'w, 's, (Entity, Has<CityLook>, Has<SkyDepthPrepass>), With<PreviewLight>>;
+/// The Home camera and whether it carries the look.
+type HomeCameras<'w, 's> = Query<'w, 's, (Entity, Has<CityLook>), With<PreviewLight>>;
 
 type DaylightLooks<'w, 's> = Query<
     'w,
@@ -124,9 +91,12 @@ type DaylightLooks<'w, 's> = Query<
 >;
 
 pub(in crate::home) fn add(app: &mut App) {
+    graphics::add::<SkyDepthPrepass>(app);
     app.add_systems(
         Update,
-        carry_the_look_in_rock_city.run_if(in_state(AppState::Home)),
+        carry_the_look_in_rock_city
+            .run_if(in_state(AppState::Home))
+            .before(graphics::ApplyCameraPlans),
     )
     // F4 writes the light in PostUpdate: read it in the same frame, like the sky and the glow.
     .add_systems(
@@ -135,26 +105,6 @@ pub(in crate::home) fn add(app: &mut App) {
             .in_set(table_light_consumers())
             .run_if(in_state(AppState::Home)),
     );
-}
-
-fn bloom() -> Bloom {
-    Bloom {
-        intensity: BLOOM_INTENSITY,
-        prefilter: BloomPrefilter {
-            threshold: BLOOM_THRESHOLD,
-            threshold_softness: BLOOM_THRESHOLD_SOFTNESS,
-        },
-        composite_mode: BloomCompositeMode::Additive,
-        ..Bloom::NATURAL
-    }
-}
-
-fn ssao() -> ScreenSpaceAmbientOcclusion {
-    ScreenSpaceAmbientOcclusion {
-        quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
-        radius: SSAO_RADIUS_M,
-        constant_object_thickness: SSAO_OBJECT_THICKNESS_M,
-    }
 }
 
 fn fog(daylight: f32) -> DistanceFog {
@@ -243,13 +193,6 @@ fn city_look(sky: Handle<Image>) -> impl Bundle {
     (
         CityLook,
         TONEMAPPER,
-        bloom(),
-        // SSAO adds the depth and normal prepasses it reads.
-        ssao(),
-        Msaa::Off,
-        Smaa {
-            preset: EDGE_SMOOTHING,
-        },
         GeneratedEnvironmentMapLight {
             environment_map: sky,
             intensity: sky_light_intensity(1.0),
@@ -268,7 +211,7 @@ fn carry_the_look_in_rock_city(
     mut sky_light: Local<Option<Handle<Image>>>,
 ) {
     let rock_city = *mode != HomeMode::Live;
-    for (camera, carries, sky_needs_depth) in &cameras {
+    for (camera, carries) in &cameras {
         if rock_city && !carries {
             let sky = sky_light
                 .get_or_insert_with(|| images.add(sky_cubemap()))
@@ -276,34 +219,21 @@ fn carry_the_look_in_rock_city(
             commands.entity(camera).insert(city_look(sky));
         } else if !rock_city && carries {
             take_the_look_off(&mut commands, camera);
-            if !sky_needs_depth {
-                release_the_depth_prepass(&mut commands, camera);
-            }
         }
     }
 }
 
-/// Back to what the camera had: Bevy's default tonemapping and MSAA.
+/// Back to what the camera had: Bevy's default tonemapping, with no sky light and no fog.
 fn take_the_look_off(commands: &mut Commands, camera: Entity) {
     commands
         .entity(camera)
         .remove::<(
             CityLook,
-            Bloom,
-            Hdr,
-            ScreenSpaceAmbientOcclusion,
-            NormalPrepass,
-            Smaa,
             GeneratedEnvironmentMapLight,
             EnvironmentMapLight,
             DistanceFog,
         )>()
-        .insert((Tonemapping::default(), Msaa::default()));
-}
-
-/// SSAO's depth prepass, for a camera the sky does not need it on.
-fn release_the_depth_prepass(commands: &mut Commands, camera: Entity) {
-    commands.entity(camera).remove::<DepthPrepass>();
+        .insert(Tonemapping::default());
 }
 
 /// F4's dawn and night dim the sky light and the haze with the Table glow's daylight. The
@@ -333,7 +263,10 @@ mod tests {
         home::{driver::HomeLook, light::NIGHT_PM, live_home_app, tests::add_headless_visibility},
         tests::{Scratch, key, launch_app_with, tap},
     };
-    use bevy::input::ButtonState;
+    use bevy::{
+        input::ButtonState, pbr::ScreenSpaceAmbientOcclusion, post_process::bloom::Bloom,
+        render::view::Msaa,
+    };
     use gt_camera::{Orbit, OrbitCamera};
 
     fn the_home_camera(app: &mut App) -> Entity {
@@ -362,13 +295,8 @@ mod tests {
         app
     }
 
-    fn set_mode(app: &mut App, mode: HomeMode) {
-        *app.world_mut().resource_mut::<HomeMode>() = mode;
-        app.update();
-    }
-
     #[test]
-    fn the_rock_city_camera_carries_every_setting() {
+    fn the_rock_city_camera_carries_the_looks_tonemapper_light_and_fog() {
         let scratch = Scratch::new("city-look-settings");
         let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         app.update();
@@ -377,15 +305,6 @@ mod tests {
         let entity = app.world().entity(camera);
 
         assert_eq!(entity.get::<Tonemapping>(), Some(&TONEMAPPER));
-        let bloom = entity.get::<Bloom>().expect("a bloom");
-        assert_eq!(bloom.intensity, BLOOM_INTENSITY);
-        assert_eq!(bloom.prefilter.threshold, BLOOM_THRESHOLD);
-        assert_eq!(bloom.prefilter.threshold_softness, BLOOM_THRESHOLD_SOFTNESS);
-        assert_eq!(bloom.composite_mode, BloomCompositeMode::Additive);
-        assert!(entity.contains::<Hdr>(), "bloom needs an HDR target");
-        assert_eq!(entity.get::<ScreenSpaceAmbientOcclusion>(), Some(&ssao()));
-        let smaa = entity.get::<Smaa>().expect("SMAA instead of MSAA");
-        assert!(smaa.preset == EDGE_SMOOTHING);
         let sky = entity
             .get::<GeneratedEnvironmentMapLight>()
             .expect("a sky light");
@@ -396,20 +315,6 @@ mod tests {
             fog.falloff,
             FogFalloff::Linear { start, end } if start == FOG_START_M && end == FOG_END_M
         ));
-    }
-
-    #[test]
-    fn ssao_has_the_prepasses_and_the_msaa_setting_it_needs() {
-        let scratch = Scratch::new("city-look-ssao");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
-        app.update();
-        app.update();
-        let camera = the_home_camera(&mut app);
-        let entity = app.world().entity(camera);
-
-        assert!(entity.contains::<DepthPrepass>());
-        assert!(entity.contains::<NormalPrepass>());
-        assert_eq!(entity.get::<Msaa>(), Some(&Msaa::Off));
     }
 
     #[test]
@@ -430,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn f3_puts_the_look_on_and_takes_it_off_with_the_prepasses() {
+    fn f3_puts_the_look_on_and_takes_it_off() {
         let scratch = Scratch::new("city-look-f3");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         app.update();
@@ -440,46 +345,15 @@ mod tests {
             tap(&mut app, KeyCode::F3);
             app.update();
             assert!(carries_the_look(&app, camera));
-            assert!(app.world().entity(camera).contains::<DepthPrepass>());
 
             tap(&mut app, KeyCode::F3);
             app.update();
             let entity = app.world().entity(camera);
             assert!(!entity.contains::<CityLook>());
-            assert!(!entity.contains::<Hdr>());
-            assert!(!entity.contains::<NormalPrepass>());
-            // The sky puts a depth prepass on the Home camera in live Home too: the look must
-            // leave exactly that one, and no other.
-            assert_eq!(
-                entity.contains::<DepthPrepass>(),
-                entity.contains::<SkyDepthPrepass>()
-            );
-            assert!(!entity.contains::<Smaa>());
-            assert_eq!(entity.get::<Msaa>(), Some(&Msaa::default()));
+            assert!(!entity.contains::<GeneratedEnvironmentMapLight>());
+            assert!(!entity.contains::<DistanceFog>());
             assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::default()));
         }
-    }
-
-    #[test]
-    fn leaving_the_look_keeps_the_depth_prepass_the_sky_still_needs() {
-        let mut app = look_app(HomeMode::Preview);
-        let camera = app
-            .world_mut()
-            .spawn((
-                Camera3d::default(),
-                PreviewLight::new(1.0, Color::BLACK),
-                DepthPrepass,
-                SkyDepthPrepass,
-            ))
-            .id();
-        app.update();
-        assert!(carries_the_look(&app, camera));
-
-        set_mode(&mut app, HomeMode::Live);
-        let entity = app.world().entity(camera);
-        assert!(!entity.contains::<CityLook>());
-        assert!(!entity.contains::<NormalPrepass>());
-        assert!(entity.contains::<DepthPrepass>());
     }
 
     #[test]

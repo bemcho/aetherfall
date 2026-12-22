@@ -302,3 +302,26 @@ class VersionedCanal(unittest.TestCase):
             with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
                 self.assertEqual(canal.main(), 1)
             self.assertEqual(check.call_count, 2)
+
+    def test_explicit_r4c_checks_its_own_version_and_no_proposal(self):
+        args = ["check", "city", "--version", "2c4e6706-r4c"]
+        with patch("sys.stdout", io.StringIO()) as out, \
+                patch.object(canal.full, "check_rc09") as check:
+            with patch("sys.argv", args):
+                self.assertEqual(canal.main(), 0)
+                check.assert_called_once_with(Path("city"), version=canal.full.R4C)
+                self.assertIn("2c4e6706-r4c", out.getvalue())
+            with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
+                self.assertEqual(canal.main(), 1)
+            self.assertEqual(check.call_count, 1)
+
+    def test_the_retired_r2_r4_and_r4a_are_no_longer_versions(self):
+        for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a"):
+            with self.subTest(retired=retired), \
+                    patch("sys.argv", ["check", "city", "--version", retired]), \
+                    patch("sys.stderr", io.StringIO()), \
+                    patch.object(canal.full, "check_rc09") as check, \
+                    self.assertRaises(SystemExit) as refused:
+                canal.main()
+            self.assertEqual(refused.exception.code, 2)
+            check.assert_not_called()

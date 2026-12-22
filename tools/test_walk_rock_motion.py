@@ -212,6 +212,8 @@ if fault == "reused-off-log":
 if fault == "marker-order":
     log.write_text(marker + log.read_text().replace(marker, ""))
 
+# Fault name -> (x, y) px the whole Rock City scene sits from the reference camera probe.
+SCENE_SHIFTS = {"scene-shift": (2, 2), "scene-shift-far": (-3, 5)}
 unrelated = {
     "walker-only": (625, 112),
     "roof-only": (730, 132),
@@ -266,16 +268,20 @@ for step in options["-i"].split():
     fall_fault = fault in ("left-fall-reduced", "right-fall-reduced")
     moved = later and moves[phase] and (not reduced_motion or fall_fault) and fault not in (*unrelated, "drift")
     shift = 3 if fault == "camera" and later else 0
+    # The whole scene sits (scene_x, scene_y) px from the reference probe reading [4, 1].
+    scene_x, scene_y = SCENE_SHIFTS.get(fault, (0, 0))
     if fault != "no-landmark":
-        draw.rectangle((231 + shift, 220, 370 + shift, 432), fill="#735848")
+        draw.rectangle((235 + shift + scene_x, 220, 370 + shift + scene_x, 433 + scene_y), fill="#735848")
     for fall, (x, y, slope) in enumerate(((414, 144, 0.28), (871, 136, -0.30))):
         if fault == "missing-fall" and fall == 1:
             continue
+        count = 161 - y
+        x, y = x + scene_x, y + scene_y
         flowing = moved and (phase, fall) not in still_fall
         if fall in drifting and not paused and later:
             tint = 30
-            draw.rectangle((x - 18, y, x + 18, 160), fill=(22 + tint, 28 + tint, 37 + tint))
-        for row in range(161 - y):
+            draw.rectangle((x - 18, y, x + 18, y + count - 1), fill=(22 + tint, 28 + tint, 37 + tint))
+        for row in range(count):
             column = x + round(row * slope)
             bright = (row % 8 < 4) != flowing
             if paused and later and fault == "split-pause-motion" and row == 2:
@@ -406,7 +412,7 @@ class RockMotionWalkTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
                               (outputs[mode] / "game.log").read_text())
-                self.assertIn("Reduced Home right waterfall consecutive pairs "
+                self.assertIn("Reduced Home right waterfall pair scores "
                               "['(streak 0.00, flank 0.00, rows 0)'", result.stdout)
 
     def test_persistent_black_fails_before_taking_motion_samples(self):
@@ -519,22 +525,36 @@ class RockMotionWalkTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
 
-    def test_scores_four_samples_per_animated_phase_by_consecutive_pair(self):
+    def test_scores_all_six_pairs_of_four_samples_per_animated_phase(self):
         result, _ = self.walk()
         self.assertEqual(result.returncode, 0, result.stderr)
         for phase in ("Home", "Resumed Home", "Reduced Home"):
             for side in ("left", "right"):
                 line = next(line for line in result.stdout.splitlines()
-                            if line.startswith(f"{phase} {side} waterfall consecutive pairs"))
-                self.assertEqual(line.count("(streak"), 3, line)
+                            if line.startswith(f"{phase} {side} waterfall pair scores"))
+                self.assertEqual(line.count("(streak"), 6, line)
         pause = next(line for line in result.stdout.splitlines()
-                     if line.startswith("Pause left waterfall consecutive pairs"))
+                     if line.startswith("Pause left waterfall pair scores"))
         self.assertEqual(pause.count("(streak"), 1, pause)
 
     def test_720p_crops_are_scaled_down_from_the_4k_ones(self):
         result, _ = self.walk()
         self.assertIn("Full frame (1280, 720), waterfall crops "
                       "{'left': (396, 144, 432, 161), 'right': (853, 136, 889, 161)}", result.stdout)
+
+    def test_fall_boxes_follow_the_camera_probe_from_its_reference(self):
+        # Probe [6, 3] against the reference [4, 1]: x moves the box sideways, y down.
+        result, _ = self.walk("scene-shift")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Full frame (1280, 720), waterfall crops "
+                      "{'left': (398, 146, 434, 163), 'right': (855, 138, 891, 163)}", result.stdout)
+        self.assertIn("Camera probe [6, 3] against reference [4, 1]", result.stdout)
+
+    def test_shifted_boxes_stay_above_the_pause_dialog(self):
+        # Probe [1, 6]: the box moves 3 px left and 5 px down but stops at the Pause top, y=164.
+        result, _ = self.walk("scene-shift-far")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("{'left': (393, 149, 429, 164), 'right': (850, 141, 886, 164)}", result.stdout)
 
     def test_rejects_drift_that_moves_streak_and_flanks_together(self):
         result, _ = self.walk("drift")
@@ -551,7 +571,7 @@ class RockMotionWalkTests(unittest.TestCase):
         result, _ = self.walk("left-drift")
         self.assertEqual(result.returncode, 0, result.stderr)
         for phase in ("Home", "Resumed Home"):
-            self.assertIn(f"{phase} left waterfall did not move by the score (0 of 3 pairs): "
+            self.assertIn(f"{phase} left waterfall did not move by the score (0 of 6 pairs): "
                           "reported, not required at 720p; required in the 4K walk "
                           "tools/walk_rock_banners.sh (scale 3, run by hand, not in pwq.json verify)",
                           result.stdout)
@@ -564,7 +584,7 @@ class RockMotionWalkTests(unittest.TestCase):
         for phase in ("Home", "Resumed Home"):
             line = next(line for line in result.stdout.splitlines()
                         if line.startswith(f"{phase} left waterfall moved by the score"))
-            self.assertIn("(3 of 3 pairs)", line)
+            self.assertIn("(4 of 6 pairs)", line)
             self.assertIn("reported, not required at 720p", line)
             self.assertIn("required in the 4K walk tools/walk_rock_banners.sh", line)
             self.assertIn("not in pwq.json verify", line)

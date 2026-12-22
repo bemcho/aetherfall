@@ -11,11 +11,11 @@ use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
 
 /// Keep the I/O kind for the recovery screen and walker. The art check separately
-/// pins the placement and register on the exact bytes it parses.
+/// pins the placement and register on the exact bytes it parses. Only the installed
+/// release's pair is read; the paired parser then holds it to that release's floor.
 pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout> {
     let (table, heights) = INSTALLED.read_layout(layout)?;
-    let text = std::str::from_utf8(&table).map_err(io::Error::other)?;
-    parse_city_table(text, &heights).map_err(|error| io::Error::other(error.to_string()))
+    paired::parse_paired_city(&table, &heights).map_err(|error| io::Error::other(error.to_string()))
 }
 
 impl CityRelease<'_> {
@@ -69,8 +69,8 @@ struct FloorProfile {
     stair_foot_cm: i16,
 }
 
-/// The floor of the installed release 51e4bd78, the only one the live loader reads.
-const INSTALLED_FLOOR: FloorProfile = FloorProfile {
+/// The floor of release 51e4bd78, the offline control. The live loader never reads it.
+const CONTROL_FLOOR: FloorProfile = FloorProfile {
     street_cells: 171_795,
     stair_top_cm: 894,
     stair_foot_cm: 47,
@@ -91,10 +91,10 @@ struct City {
     roofs: Vec<Roof>,
 }
 
-/// Read the private layout and the matching headerless, little-endian centimetre grid
-/// of the installed release. Only its own floor passes.
+/// Read the 51e4bd78 control's layout and its headerless, little-endian centimetre grid,
+/// for the offline tests measured on that city. Only the control's floor passes.
 pub fn parse_city_table(text: &str, heights: &[u8]) -> Result<TableLayout, TableLayoutError> {
-    parse_city_floor(text, heights, &INSTALLED_FLOOR)
+    parse_city_floor(text, heights, &CONTROL_FLOOR)
 }
 
 /// Check street coverage before StreetGrid fills every hole with a neighbour's height.
@@ -124,24 +124,17 @@ fn parse_city_floor(
 }
 
 /// Tables and heights of the known releases, read together by their pinned digests.
-/// The live loader does not use it: it keeps reading the installed release alone.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the private release proof and the later release switch call it"
-    )
-)]
+/// The control's pins are its own: they do not follow `INSTALLED`.
 pub(super) mod paired {
     use super::{
-        FloorProfile, INSTALLED_FLOOR, TableLayout, TableLayoutError, parse_city_floor, sha256_hex,
+        CONTROL_FLOOR, FloorProfile, TableLayout, TableLayoutError, parse_city_floor, sha256_hex,
         table_error,
     };
-    use crate::home::art::city::INSTALLED;
 
-    /// The floor of release 2c4e6706, the RC-09 refit.
+    /// The floor of release 2c4e6706's R4c, the RC-09 refit: the same main stair as the original
+    /// floor, 279 fewer measured cells, and the original table.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
-        street_cells: 225_806,
+        street_cells: 225_527,
         stair_top_cm: 3_495,
         stair_foot_cm: 79,
     };
@@ -153,19 +146,20 @@ pub(super) mod paired {
         pub(super) floor: &'a FloorProfile,
     }
 
-    pub(super) const INSTALLED_PINS: ReleasePins<'static> = ReleasePins {
-        table_pin: INSTALLED.table_pin,
-        heights_pin: INSTALLED.heights_pin,
-        floor: &INSTALLED_FLOOR,
+    /// Release 51e4bd78, the offline control.
+    pub(super) const CONTROL_PINS: ReleasePins<'static> = ReleasePins {
+        table_pin: "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
+        heights_pin: "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+        floor: &CONTROL_FLOOR,
     };
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
         table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-        heights_pin: "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+        heights_pin: "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
         floor: &RC09_FLOOR,
     };
 
-    const KNOWN_RELEASES: [ReleasePins<'static>; 2] = [INSTALLED_PINS, RC09_PINS];
+    const KNOWN_RELEASES: [ReleasePins<'static>; 2] = [CONTROL_PINS, RC09_PINS];
 
     /// Read a table and heights that are the pinned bytes of one known release.
     /// Mixed, corrupt, truncated and unknown files are refused before any is parsed.
@@ -783,7 +777,7 @@ mod tests {
 #[cfg(test)]
 mod release_tests {
     use super::paired::{
-        INSTALLED_PINS, RC09_FLOOR, RC09_PINS, ReleasePins, parse_paired_city, release_of,
+        CONTROL_PINS, RC09_FLOOR, RC09_PINS, ReleasePins, parse_paired_city, release_of,
     };
     use super::*;
     use std::{env, fs, path::PathBuf};
@@ -845,7 +839,7 @@ mod release_tests {
             ReleasePins {
                 table_pin: &table_a,
                 heights_pin: &heights_a,
-                floor: &INSTALLED_FLOOR,
+                floor: &CONTROL_FLOOR,
             },
             ReleasePins {
                 table_pin: &table_b,
@@ -858,7 +852,7 @@ mod release_tests {
     #[test]
     fn floor_profiles_hold_the_measured_numbers_of_each_release() {
         assert_eq!(
-            INSTALLED_FLOOR,
+            CONTROL_FLOOR,
             FloorProfile {
                 street_cells: 171_795,
                 stair_top_cm: 894,
@@ -868,16 +862,17 @@ mod release_tests {
         assert_eq!(
             RC09_FLOOR,
             FloorProfile {
-                street_cells: 225_806,
+                street_cells: 225_527,
                 stair_top_cm: 3_495,
                 stair_foot_cm: 79,
-            }
+            },
+            "R4c keeps R4a's floor: 279 fewer measured cells than R2's 225,806, the same main stair"
         );
     }
 
     #[test]
     fn both_releases_share_one_file_size_and_the_missing_sentinel() {
-        for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+        for floor in [&CONTROL_FLOOR, &RC09_FLOOR] {
             let bytes = floor_bytes(floor);
             assert_eq!(bytes.len(), 1_499_170);
             assert_eq!(floor_grid(floor).measured(), floor.street_cells);
@@ -889,17 +884,14 @@ mod release_tests {
         }
         let no_sentinel = vec![0; ROWS * COLUMNS * 2];
         let raw = RawStreets::decode(&no_sentinel).unwrap();
-        for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+        for floor in [&CONTROL_FLOOR, &RC09_FLOOR] {
             assert!(raw.check_street_cells(floor).is_err());
         }
     }
 
     #[test]
     fn a_floor_takes_exactly_its_own_street_count() {
-        for (floor, other) in [
-            (&INSTALLED_FLOOR, &RC09_FLOOR),
-            (&RC09_FLOOR, &INSTALLED_FLOOR),
-        ] {
+        for (floor, other) in [(&CONTROL_FLOOR, &RC09_FLOOR), (&RC09_FLOOR, &CONTROL_FLOOR)] {
             let ends = stair_ends(floor.stair_top_cm, floor.stair_foot_cm);
             floor_grid(floor).check_street_cells(floor).unwrap();
             for measured in [floor.street_cells - 1, floor.street_cells + 1] {
@@ -918,10 +910,7 @@ mod release_tests {
 
     #[test]
     fn a_floor_takes_exactly_its_own_stair_ends() {
-        for (floor, other) in [
-            (&INSTALLED_FLOOR, &RC09_FLOOR),
-            (&RC09_FLOOR, &INSTALLED_FLOOR),
-        ] {
+        for (floor, other) in [(&CONTROL_FLOOR, &RC09_FLOOR), (&RC09_FLOOR, &CONTROL_FLOOR)] {
             let raw = floor_grid(floor);
             raw.check_stair_elevations(floor).unwrap();
             let (field, _) = field_and_message(raw.check_stair_elevations(other).unwrap_err());
@@ -942,7 +931,7 @@ mod release_tests {
 
     #[test]
     fn a_missing_stair_end_is_refused_not_read_as_zero() {
-        for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+        for floor in [&CONTROL_FLOOR, &RC09_FLOOR] {
             for only in [
                 [([3, 146], floor.stair_top_cm)],
                 [([3, 340], floor.stair_foot_cm)],
@@ -955,10 +944,7 @@ mod release_tests {
 
     #[test]
     fn a_grid_that_mixes_one_floors_count_with_the_others_stair_is_refused_by_both() {
-        for (counted, staired) in [
-            (&RC09_FLOOR, &INSTALLED_FLOOR),
-            (&INSTALLED_FLOOR, &RC09_FLOOR),
-        ] {
+        for (counted, staired) in [(&RC09_FLOOR, &CONTROL_FLOOR), (&CONTROL_FLOOR, &RC09_FLOOR)] {
             let ends = stair_ends(staired.stair_top_cm, staired.stair_foot_cm);
             let raw = RawStreets::decode(&grid_bytes(&ends, counted.street_cells)).unwrap();
             raw.check_street_cells(counted).unwrap();
@@ -973,7 +959,7 @@ mod release_tests {
         with_two_releases(|releases| {
             assert_eq!(
                 release_of(releases, TABLE_A, HEIGHTS_A).unwrap(),
-                &INSTALLED_FLOOR
+                &CONTROL_FLOOR
             );
             assert_eq!(
                 release_of(releases, TABLE_B, HEIGHTS_B).unwrap(),
@@ -1029,7 +1015,7 @@ mod release_tests {
     #[test]
     fn a_release_pair_refuses_an_impostor_grid_with_the_right_shape() {
         with_two_releases(|releases| {
-            for floor in [&INSTALLED_FLOOR, &RC09_FLOOR] {
+            for floor in [&CONTROL_FLOOR, &RC09_FLOOR] {
                 let impostor = floor_bytes(floor);
                 for table in [TABLE_A, TABLE_B] {
                     let error = release_of(releases, table, &impostor).unwrap_err();
@@ -1040,16 +1026,30 @@ mod release_tests {
     }
 
     #[test]
-    fn the_known_releases_pin_different_files_and_the_installed_one_keeps_its_pins() {
-        assert_eq!(INSTALLED_PINS.table_pin, INSTALLED.table_pin);
-        assert_eq!(INSTALLED_PINS.heights_pin, INSTALLED.heights_pin);
-        assert_eq!(INSTALLED_PINS.floor, &INSTALLED_FLOOR);
+    fn the_live_loader_reads_the_installed_rc09_pair_and_the_control_stays_51e4bd78() {
+        assert_eq!(RC09_PINS.table_pin, INSTALLED.table_pin);
+        assert_eq!(RC09_PINS.heights_pin, INSTALLED.heights_pin);
         assert_eq!(RC09_PINS.floor, &RC09_FLOOR);
-        assert_ne!(RC09_PINS.table_pin, INSTALLED_PINS.table_pin);
-        assert_ne!(RC09_PINS.heights_pin, INSTALLED_PINS.heights_pin);
+        assert_eq!(
+            RC09_PINS.heights_pin,
+            "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+            "R4c keeps R4a's heights, never R2's ff129580"
+        );
+        // The offline control names its own digests and does not follow INSTALLED.
+        assert_eq!(
+            CONTROL_PINS.table_pin,
+            "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9"
+        );
+        assert_eq!(
+            CONTROL_PINS.heights_pin,
+            "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc"
+        );
+        assert_eq!(CONTROL_PINS.floor, &CONTROL_FLOOR);
+        assert_ne!(CONTROL_PINS.table_pin, INSTALLED.table_pin);
+        assert_ne!(CONTROL_PINS.heights_pin, INSTALLED.heights_pin);
         for pin in [
-            INSTALLED_PINS.table_pin,
-            INSTALLED_PINS.heights_pin,
+            CONTROL_PINS.table_pin,
+            CONTROL_PINS.heights_pin,
             RC09_PINS.table_pin,
             RC09_PINS.heights_pin,
         ] {
@@ -1113,30 +1113,42 @@ mod release_tests {
 
     // The queue forwards test arguments, including libtest's --skip value. No machine path
     // or private files belong in a checkout, and this test never writes to the given folders.
+    // The live loader on the installed release folder, and its refusal of the control's files.
+    #[test]
+    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r4c/city folder> and --skip city-dir=<51e4bd78 folder>"]
+    fn private_installed_layout_loads_through_the_live_loader_and_the_control_does_not() {
+        let rc09_dir = private_dir("rc09-dir");
+        let (_, heights) = private_pair(&rc09_dir, &rc09_dir);
+        let city = load_city_table(&rc09_dir).unwrap();
+        assert_floor_kept(&city, &heights, &RC09_FLOOR);
+        let error = load_city_table(&private_dir("city-dir")).unwrap_err();
+        assert!(error.to_string().contains("SHA-256 mismatch"), "{error}");
+    }
+
     #[test]
     #[ignore = "requires --skip city-dir=<51e4bd78 folder>, --skip rc09-table-dir=<folder> and --skip rc09-heights-dir=<folder>"]
     fn private_city_pairs_parse_under_their_own_floor_and_refuse_every_other() {
-        let installed_dir = private_dir("city-dir");
-        let installed = private_pair(&installed_dir, &installed_dir);
+        let control_dir = private_dir("city-dir");
+        let control = private_pair(&control_dir, &control_dir);
         let rc09 = private_pair(
             &private_dir("rc09-table-dir"),
             &private_dir("rc09-heights-dir"),
         );
-        for ((table, heights), floor) in [(&installed, &INSTALLED_FLOOR), (&rc09, &RC09_FLOOR)] {
+        for ((table, heights), floor) in [(&control, &CONTROL_FLOOR), (&rc09, &RC09_FLOOR)] {
             let city = parse_paired_city(table, heights).unwrap();
             assert_floor_kept(&city, heights, floor);
         }
 
         let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
-        parse_city_table(&text(&installed.0), &installed.1).unwrap();
-        for table in [&installed.0, &rc09.0] {
+        parse_city_table(&text(&control.0), &control.1).unwrap();
+        for table in [&control.0, &rc09.0] {
             assert!(parse_city_table(&text(table), &rc09.1).is_err());
         }
 
-        for (table, heights) in [(&installed.0, &rc09.1), (&rc09.0, &installed.1)] {
+        for (table, heights) in [(&control.0, &rc09.1), (&rc09.0, &control.1)] {
             assert!(parse_paired_city(table, heights).is_err());
         }
-        for (table, heights) in [&installed, &rc09] {
+        for (table, heights) in [&control, &rc09] {
             assert!(parse_paired_city(table, &heights[..heights.len() - 2]).is_err());
             assert!(parse_paired_city(&table[..table.len() - 1], heights).is_err());
             let mut longer = heights.clone();

@@ -366,7 +366,14 @@ struct WeatherHdr;
 /// The clouds' presentation time. It outlives the weather on the camera, so after F6, Clouds Off
 /// and On, the battle or leaving Home the clouds pick up where they were.
 #[derive(Resource, Default)]
-struct WeatherClock(Duration);
+pub(in crate::home::art) struct WeatherClock(Duration);
+
+impl WeatherClock {
+    /// The clock's time in seconds, which the gardens' wind shares.
+    pub(in crate::home::art) fn seconds(&self) -> f32 {
+        self.0.as_secs_f32()
+    }
+}
 
 /// The current Home visit, and what it has logged, so each line comes once a visit.
 #[derive(Resource, Default)]

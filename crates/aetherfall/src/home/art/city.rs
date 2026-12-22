@@ -15,10 +15,15 @@ use std::path::PathBuf;
 
 use bevy::{
     asset::{
-        AssetPath,
+        AssetPath, LoadState, RenderAssetUsages,
         io::{AssetSourceBuilder, file::FileAssetReader},
     },
     ecs::system::SystemParam,
+    gltf::DefaultGltfImageSampler,
+    image::{
+        CompressedImageFormatSupport, CompressedImageFormats, ImageAddressMode,
+        ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+    },
     prelude::*,
     render::error_handler::RenderErrorHandler,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
@@ -27,9 +32,11 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
-use self::files::{Bounds, CityPart, CityProblem};
+use self::files::{Bounds, CityPart, CityProblem, MapFormat, SharedMap};
 pub(in crate::home) use self::hide::LiveLabel;
-use super::water::{FlowProgress, FlowReadings};
+// For the agent playtest's walk systems in `home::input`, outside `art`.
+pub(in crate::home) use super::water::toggle_water_for_timing;
+use super::water::{FlowProgress, FlowReadings, SHADER_PATH as FLOW_SHADER};
 use crate::{
     AppState,
     args::Flags,
@@ -43,6 +50,9 @@ use crate::{
 
 /// Art and layout may live in separate folders, but must match one release.
 pub(in crate::home) struct CityRelease<'a> {
+    /// The release's own folder under the player's data folder. Each release keeps its own, so
+    /// a new one never overwrites, reads or falls back to an older city.
+    pub(in crate::home) folder_in_data: &'a str,
     art: ArtPins<'a>,
     pub(in crate::home) table_pin: &'a str,
     pub(in crate::home) heights_pin: &'a str,
@@ -52,26 +62,36 @@ struct ArtPins<'a> {
     register: &'static str,
     placement_pin: &'a str,
     register_pin: &'a str,
-    /// The flowing water, for a release that has one. The 51e4bd78 city has none.
-    water: Option<WaterPin<'a>>,
+    /// The flowing water, for a release that has one. The 51e4bd78 control has none.
+    water: Option<FilePin<'a>>,
 }
 
-/// The size and SHA-256 of a release's `water/flow.glb`, checked like a part's.
+/// The size and SHA-256 of one city file, checked like a part's.
 #[derive(Clone, Copy)]
-struct WaterPin<'a> {
+struct FilePin<'a> {
     bytes: u64,
     sha256: &'a str,
 }
 
+/// RC-09 v2 R4c: release 2c4e6706 with the RC-12 and RC-14 repair, the rc-04 detail's images as
+/// PNG, which this build reads without a JPEG decoder, one skin on the south stair's treads and
+/// risers, the R4b round (surfaces that touched, planted garden cells), the R4c round (RC-32
+/// gatehouse bays, dark holes, shrub colour) and its own placement, register and floor. 191
+/// parts, the measured west arcade and the flowing water. Its register names every part file,
+/// rc-04's PNG detail included, by the file's own measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
+    folder_in_data: "release-2c4e6706-r4c/city",
     art: ArtPins {
-        register: "release-51e4bd78/parts.json",
-        placement_pin: "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
-        register_pin: "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
-        water: None,
+        register: "release-2c4e6706/parts.json",
+        placement_pin: "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0",
+        register_pin: "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
+        water: Some(FilePin {
+            bytes: 3_572_996,
+            sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
+        }),
     },
-    table_pin: "f79384e7030f21ad33c2bd173670884a6243131e67075db5c406d3a9c7fe1af9",
-    heights_pin: "7a070d3cde643b952b019ebf6a5fe81ab58dab6a22568ef517577db8ad4aedcc",
+    table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
+    heights_pin: "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
 };
 
 /// The release the game checks and shows.
@@ -82,6 +102,11 @@ const SOURCE: &str = "city";
 const SHOWN_LINE: &str = "New Rock City shown";
 /// Maximum combined check, streaming and warm-up time. Cold starts still need measurement.
 const WAIT_LIMIT_S: f32 = 60.0;
+/// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
+/// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
+const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
+/// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
+const MAP_ANISOTROPY: u16 = 16;
 
 /// Where the game looks for the city, settled once before the plugins are built.
 #[derive(Resource, Clone)]
@@ -177,7 +202,9 @@ enum Phase {
     /// Not asked for yet.
     Idle,
     /// Every file is being checked against the register, off the main thread.
-    Checking(Task<Result<Vec<CityPart>, CityProblem>>),
+    Checking(Task<Result<files::CheckedCity, CityProblem>>),
+    /// Keep the checked parts back until every shared image is loaded.
+    Maps(Vec<CityPart>),
     /// The parts are loading and landing on the graphics card.
     Streaming,
     /// Draw under the splash or Home cover until shaders are quiet.
@@ -200,6 +227,7 @@ impl Phase {
         match self {
             Self::Idle => "waiting to start",
             Self::Checking(_) => "checking the files",
+            Self::Maps(_) => "loading the shared maps",
             Self::Streaming => "loading the parts",
             Self::Warming(_) => "warming up the shaders",
             Self::Shown => "shown",
@@ -216,8 +244,14 @@ pub(crate) struct NewCity {
     failure: Option<String>,
     reported_totals: Option<(u64, u64, u64)>,
     parts: Vec<Part>,
+    /// Some GLBs declare maps that no material binds. Their loader drops those temporary
+    /// handles before another GLB necessarily asks for the same path.
+    shared_maps: Vec<Handle<Image>>,
     /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
     waited_s: f32,
+    /// Seconds the flow shader has been retried without a break, which
+    /// `FLOW_SHADER_RETRY_LIMIT_S` ends.
+    shader_retry_s: f32,
 }
 
 /// What one frame learned of the streaming.
@@ -232,11 +266,25 @@ struct Progress {
     delta_s: f32,
 }
 
+/// The made-up city of `files::fixtures`: its register, no pins and no water.
+#[cfg(test)]
+const FIXTURE_ART: ArtPins<'static> = ArtPins {
+    register: INSTALLED.art.register,
+    placement_pin: "",
+    register_pin: "",
+    water: None,
+};
+
 #[cfg(test)]
 impl NewCity {
+    /// The made-up city in `folder`, which streams without asking for water.
+    fn fixture(folder: Result<PathBuf, CityProblem>) -> Self {
+        Self::new(folder).with_release(&FIXTURE_ART)
+    }
+
     /// For the loading cover's tests in `scene`: a city the Rock City view waits for.
     pub(crate) fn awaiting() -> Self {
-        Self::new(Err(CityProblem::NoDataFolder))
+        Self::fixture(Err(CityProblem::NoDataFolder))
     }
 
     /// For the same tests: a city that shows, so that nothing is awaited.
@@ -262,7 +310,9 @@ impl NewCity {
             failure: None,
             reported_totals: None,
             parts: Vec::new(),
+            shared_maps: Vec::new(),
             waited_s: 0.0,
+            shader_retry_s: 0.0,
         }
     }
 
@@ -331,13 +381,43 @@ impl NewCity {
             |_| files::FOLDER_VARIABLE.to_owned(),
             |path| path.display().to_string(),
         );
+        let advice = problem.advice();
         let message = format!(
-            "Rock City unavailable\n\n{folder}\n{problem}\n\nRestore the matching city files, layout and heights. Check AETHERFALL_CITY_DIR and AETHERFALL_CITY_LAYOUT_DIR, then restart.\n\nPress F12 to quit."
+            "Rock City unavailable\n\n{folder}\n{problem}\n\n{advice}\n\nPress F12 to quit."
         );
         warn!("Home: city unavailable reason={reason}");
         warn!("{message}");
         self.failure = Some(message);
         self.phase = Phase::Failed;
+    }
+
+    fn wait_for_maps(
+        &mut self,
+        models: &mut StreamedModels,
+        writer: Option<&mut SaveWriter>,
+        state: impl Fn(AssetId<Image>) -> LoadState,
+    ) {
+        let mut waiting = false;
+        for handle in &self.shared_maps {
+            match state(handle.id()) {
+                LoadState::Loaded => {}
+                LoadState::Loading | LoadState::NotLoaded => waiting = true,
+                LoadState::Failed(error) => {
+                    let problem = CityProblem::Unreadable {
+                        file: handle
+                            .path()
+                            .map_or_else(|| "shared map".into(), ToString::to_string),
+                        reason: error.to_string(),
+                    };
+                    self.fail(&problem, writer);
+                    return;
+                }
+            }
+        }
+        if !waiting && let Phase::Maps(parts) = &mut self.phase {
+            let parts = std::mem::take(parts);
+            self.start_streaming(parts, models);
+        }
     }
 
     /// Takes the checked parts, tells `gt_stream` each file's size and pins them all, so the
@@ -371,12 +451,8 @@ impl NewCity {
     }
 
     fn advance(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
-        if let FlowProgress::Failed(reason) = &progress.flow {
+        if let Some(problem) = self.flow_problem(&progress.flow, progress.delta_s) {
             // Like a missing part: the city fails at once instead of waiting out its limit.
-            let problem = CityProblem::Unreadable {
-                file: files::FLOW_FILE.to_owned(),
-                reason: reason.clone(),
-            };
             self.fail(&problem, writer);
             return;
         }
@@ -395,6 +471,30 @@ impl NewCity {
                 self.finish_streaming(progress, writer);
             }
             _ => {}
+        }
+    }
+
+    /// A flow that cannot load, a flow shader that cannot be built, or one Bevy has retried for
+    /// longer than `FLOW_SHADER_RETRY_LIMIT_S`. Each retry is timed from its own start.
+    fn flow_problem(&mut self, flow: &FlowProgress, delta_s: f32) -> Option<CityProblem> {
+        let shader_failed = |reason: &String| CityProblem::FlowShader {
+            shader: FLOW_SHADER.to_owned(),
+            reason: reason.clone(),
+        };
+        if !matches!(flow, FlowProgress::ShaderRetrying(_)) {
+            self.shader_retry_s = 0.0;
+        }
+        match flow {
+            FlowProgress::Failed(reason) => Some(CityProblem::Unreadable {
+                file: files::FLOW_FILE.to_owned(),
+                reason: reason.clone(),
+            }),
+            FlowProgress::ShaderFailed(reason) => Some(shader_failed(reason)),
+            FlowProgress::ShaderRetrying(reason) => {
+                self.shader_retry_s += delta_s;
+                (self.shader_retry_s >= FLOW_SHADER_RETRY_LIMIT_S).then(|| shader_failed(reason))
+            }
+            FlowProgress::NoWater | FlowProgress::Loading | FlowProgress::Bound => None,
         }
     }
 
@@ -756,9 +856,45 @@ fn limit_the_wait(
     mut city: ResMut<NewCity>,
     time: Res<Time<Real>>,
     writer: Option<ResMut<SaveWriter>>,
+    models: Res<StreamedModels>,
+    instances: CityInstances,
+    server: Option<Res<AssetServer>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
+        if city.waited_s + time.delta_secs() >= WAIT_LIMIT_S {
+            instances.log_wait(&city.parts, &models);
+            if let (Some(server), Some(materials)) = (server, materials) {
+                log_pending_assets(&city.parts, &server, &materials);
+            }
+        }
         city.wait(time.delta_secs(), writer.map(ResMut::into_inner));
+    }
+}
+
+/// Match Bevy's dependency warnings to paths without retaining any extra handles.
+fn log_pending_assets(parts: &[Part], server: &AssetServer, materials: &Assets<StandardMaterial>) {
+    use bevy::asset::VisitAssetDependencies;
+
+    for part in parts {
+        let path = city_asset(part.path);
+        for id in server.get_path_ids(path.clone()) {
+            if !server.is_loaded_with_dependencies(id) {
+                warn!("City pending {path} {id} {:?}", server.get_load_states(id));
+            }
+        }
+    }
+    for (id, material) in materials.iter() {
+        if let Some(path) = server.get_path(id)
+            && !server.is_loaded_with_dependencies(id)
+        {
+            warn!("City pending material {path} {}", id.untyped());
+            material.visit_dependencies(&mut |dep| {
+                if !server.is_loaded_with_dependencies(dep) {
+                    warn!("City pending dependency {dep} {:?}", server.get_path(dep));
+                }
+            });
+        }
     }
 }
 
@@ -797,24 +933,81 @@ fn begin_checking(mut city: ResMut<NewCity>, writer: Option<ResMut<SaveWriter>>)
         Ok(folder) => {
             let art = city.art;
             let check = AsyncComputeTaskPool::get()
-                .spawn(async move { files::check_release(&folder, art) });
+                .spawn(async move { files::check_for_streaming(&folder, art) });
             city.phase = Phase::Checking(check);
         }
         Err(problem) => city.fail(&problem, writer.map(ResMut::into_inner)),
     }
 }
 
+/// The shared maps have no explicit samplers on their material bindings. glTF uses repeat
+/// in U and V over Bevy's defaults. gt_stream holds images back until it schedules the upload.
+fn configure_map(
+    settings: &mut ImageLoaderSettings,
+    is_srgb: bool,
+    mut sampler: ImageSamplerDescriptor,
+) {
+    sampler.address_mode_u = ImageAddressMode::Repeat;
+    sampler.address_mode_v = ImageAddressMode::Repeat;
+    sampler.set_anisotropic_filter(MAP_ANISOTROPY);
+    settings.sampler = ImageSampler::Descriptor(sampler);
+    settings.is_srgb = is_srgb;
+    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+}
+
+/// Whether the graphics card can read every one of these maps. A card nothing is known of
+/// cannot read compressed ones.
+fn card_reads(maps: &[SharedMap], card: Option<&CompressedImageFormatSupport>) -> bool {
+    let reads_bc = card.is_some_and(|card| card.0.contains(CompressedImageFormats::BC));
+    reads_bc || maps.iter().all(|map| map.format == MapFormat::Png)
+}
+
 fn finish_checking(
     mut city: ResMut<NewCity>,
     mut models: ResMut<StreamedModels>,
     writer: Option<ResMut<SaveWriter>>,
+    server: Option<Res<AssetServer>>,
+    sampler: Option<Res<DefaultGltfImageSampler>>,
+    card: Option<Res<CompressedImageFormatSupport>>,
 ) {
+    if matches!(city.phase, Phase::Maps(_)) {
+        let server = server.expect("the shared maps were requested from this server");
+        city.wait_for_maps(&mut models, writer.map(ResMut::into_inner), |id| {
+            server.load_state(id)
+        });
+        return;
+    }
     let finished = match &mut city.phase {
         Phase::Checking(check) => block_on(poll_once(check)),
         _ => None,
     };
     match finished {
-        Some(Ok(parts)) => city.start_streaming(parts, &mut models),
+        Some(Ok(checked)) if !card_reads(&checked.maps, card.as_deref()) => city.fail(
+            &CityProblem::NoBlockCompression,
+            writer.map(ResMut::into_inner),
+        ),
+        Some(Ok(checked)) if checked.maps.is_empty() => {
+            city.start_streaming(checked.parts, &mut models)
+        }
+        Some(Ok(checked)) => {
+            let server = server.expect("city maps need the asset server");
+            let sampler = sampler.map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
+            city.shared_maps = checked
+                .maps
+                .into_iter()
+                .map(|map| {
+                    let path = AssetPath::from_path_buf(map.path.into()).with_source(SOURCE);
+                    let sampler = sampler.clone();
+                    server
+                        .load_builder()
+                        .with_settings(move |settings| {
+                            configure_map(settings, map.is_srgb, sampler.clone())
+                        })
+                        .load(path)
+                })
+                .collect();
+            city.phase = Phase::Maps(checked.parts);
+        }
         Some(Err(problem)) => city.fail(&problem, writer.map(ResMut::into_inner)),
         None => {}
     }
@@ -842,7 +1035,8 @@ fn ensure_root(mut commands: Commands, look: Res<HomeLook>, roots: Query<(), Wit
 #[derive(SystemParam)]
 struct CityInstances<'w, 's> {
     spawner: Option<Res<'w, WorldInstanceSpawner>>,
-    roots: Query<'w, 's, Option<&'static WorldInstance>, (With<PartNumber>, With<WorldAssetRoot>)>,
+    roots:
+        Query<'w, 's, (&'static PartNumber, Option<&'static WorldInstance>), With<WorldAssetRoot>>,
 }
 
 impl CityInstances<'_, '_> {
@@ -856,7 +1050,40 @@ impl CityInstances<'_, '_> {
         };
         self.roots
             .iter()
-            .all(|instance| instance.is_some_and(|id| spawner.instance_is_ready(**id)))
+            .all(|(_, instance)| instance.is_some_and(|id| spawner.instance_is_ready(**id)))
+    }
+
+    fn log_wait(&self, parts: &[Part], models: &StreamedModels) {
+        let mut ready = vec![false; parts.len()];
+        for (number, instance) in &self.roots {
+            if let Some(slot) = ready.get_mut(number.0) {
+                *slot = self.spawner.as_ref().is_some_and(|spawner| {
+                    instance.is_some_and(|id| spawner.instance_is_ready(**id))
+                });
+            }
+        }
+        let mut missing = Vec::new();
+        let mut unready = Vec::new();
+        for (part, ready) in parts.iter().zip(ready) {
+            if models.scene(part.path).is_none() {
+                missing.push(&part.id);
+            } else if !ready {
+                unready.push(&part.id);
+            }
+        }
+        let source = if models.first_reading().is_some() {
+            "driver"
+        } else {
+            "fixed"
+        };
+        warn!(
+            "City stream timeout: settled={} used={} resident={} budget={} source={source} driver_usage={:?} missing={missing:?} unready={unready:?}",
+            models.settled(),
+            models.used(),
+            models.resident_bytes(),
+            models.budget(),
+            models.driver_usage(),
+        );
     }
 }
 

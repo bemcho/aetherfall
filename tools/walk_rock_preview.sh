@@ -17,10 +17,10 @@ startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 # cursor, then require one of each in the full log below.
 return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
 
-# Every return to Home re-warms the 190-part city under a cover and logs
+# Every return to Home re-warms the 191-part city under a cover and logs
 # `Home ready` once, when that cover clears. Wait for both in order so input
 # never lands under the cover.
-home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:30
+home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:30
 waitlog:Home\sready:30'
 
 # Shadows and lighting can still move a second after a scene change, so each shot
@@ -121,7 +121,7 @@ if ! awk '
 fi
 
 # Compare all occurrences, including any duplicates the live waits skipped.
-rewarm='New Rock City shown: 190 parts'
+rewarm='New Rock City shown: 191 parts'
 before_return="Agent playtest quit shortcut: F12
 $rewarm
 Home ready

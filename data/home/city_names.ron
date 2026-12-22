@@ -3,21 +3,24 @@
 // spread of f9e6b62, from plan 2026-12-17-rock-city-migration.md section 2.
 //
 // `text` is the key of the label's words in text.ron. `anchor` is the one point the name points at:
-//   Roof(module)  the middle of the module's roof: the middle of its `bounds` across, at `bounds.max`
-//                 up, from threshold/placement.json in the city folder
-//   Court(..)     the middle of a free court, `ground_m` above the city root
+//   Roof(module)    the middle of the module's roof: the middle of its `bounds` across, at
+//                   `bounds.max` up, from threshold/placement.json in the city folder
+//   Court(..)       the middle of a free court, `ground_m` above the city root
+//   TallyWall       the middle of the top of the Tally Wall's box in table_city.ron: the measured
+//                   west arcade slab of release 2c4e6706
+//   LibraryMarker   table_city.ron's tally_wall.library_marker, over the slab
+//   TallyName(n)    table_city.ron's tally_wall.name_points[n], a line of the plaque
 // The chip itself is not placed here: `label_fan.rs` fans it around the other names and the HUD
 // windows and draws a line from the chip to this point (design 2026-12-21-city-label-fan-design.md).
-// Three names share the Tally Wall's roof; the fan gives each its own spot.
 (
     names: [
         (text: "places.weigh_house", anchor: Roof("weigh-house")),
         (text: "places.cradle", anchor: Roof("south-works")),
-        (text: "places.tally_wall", anchor: Roof("rc-11-west-plaza-wall")),
+        (text: "places.tally_wall", anchor: TallyWall),
         // The Library is in the Tally Wall (H34).
-        (text: "library.title", anchor: Roof("rc-11-west-plaza-wall")),
-        // Ember Shelf, the ninth of the nine names, the one the previews show.
-        (text: "nine_falls.8", anchor: Roof("rc-11-west-plaza-wall")),
+        (text: "library.title", anchor: LibraryMarker),
+        // Ember Shelf, the ninth of the nine names, the one the previews show, on its plaque line.
+        (text: "nine_falls.8", anchor: TallyName(8)),
         (text: "places.vault", anchor: Roof("rc-10-compass-vault")),
         (text: "places.bench_hall_1", anchor: Roof("rc-39-southwest-house")),
         (text: "places.bench_hall_2", anchor: Roof("rc-33-west-long-hall")),

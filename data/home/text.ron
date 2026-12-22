@@ -278,6 +278,11 @@
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
     "weather.clouds.low": (text: "Low", draft: true, source: "FX-06"),
     "weather.clouds.high": (text: "High", draft: true, source: "FX-06"),
+    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Off until measured.
+    "gardens.quality_label": (text: "Gardens", draft: true, source: "veg-01"),
+    "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
+    "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
+    "gardens.quality.high": (text: "High", draft: true, source: "veg-01"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),

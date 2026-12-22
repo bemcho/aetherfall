@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 
 /// The folder of the new city, when the player's data folder is not where it stands.
 pub(super) const FOLDER_VARIABLE: &str = "AETHERFALL_CITY_DIR";
-/// The city's folder in the player's data folder.
-const FOLDER_IN_DATA: &str = "city";
+/// The installed release's own city folder in the player's data folder.
+const FOLDER_IN_DATA: &str = INSTALLED.folder_in_data;
 /// Where each part stands and the box it fills, `(east, up, south)` in metres from the city root.
 const PLACEMENT: &str = "threshold/placement.json";
 /// The folder the placement's file names are relative to.
@@ -84,9 +84,20 @@ pub(super) enum CityProblem {
         reason: String,
     },
     UnsafePath(String),
+    /// The release's maps are block compressed and the graphics card cannot read them.
+    NoBlockCompression,
     NoParts,
     PartsDiffer {
         id: String,
+    },
+    /// A paired part names the flowing water, which stands once, outside the parts.
+    FlowInParts {
+        id: String,
+    },
+    /// A pipeline of the flowing water's shader cannot be built, or Bevy kept retrying it.
+    FlowShader {
+        shader: String,
+        reason: String,
     },
     ChangedFile {
         path: String,
@@ -130,12 +141,26 @@ impl fmt::Display for CityProblem {
                     "the city file name {path} leaves the city folder"
                 )
             }
+            Self::NoBlockCompression => write!(
+                formatter,
+                "this graphics card cannot read the city's compressed textures (BC)"
+            ),
             Self::NoParts => write!(formatter, "the city has no parts"),
             Self::PartsDiffer { id } => write!(
                 formatter,
                 "part {id} is not the same in {PLACEMENT} and {}",
                 INSTALLED.art.register
             ),
+            Self::FlowInParts { id } => write!(
+                formatter,
+                "part {id} names {FLOW_FILE}, which the release keeps outside its parts"
+            ),
+            Self::FlowShader { shader, reason } => {
+                write!(
+                    formatter,
+                    "the flowing water's shader {shader} failed: {reason}"
+                )
+            }
             Self::ChangedFile { path, what } => {
                 write!(formatter, "the city file {path} has a changed {what}")
             }
@@ -150,8 +175,25 @@ impl fmt::Display for CityProblem {
     }
 }
 
-/// Where the game looks for the city: the variable if it is set, else `aetherfall/city` in the
-/// player's data folder. A folder that is not there is the first problem of the check, not of this.
+impl CityProblem {
+    /// What the player can do about the problem.
+    pub(super) fn advice(&self) -> &'static str {
+        match self {
+            Self::NoBlockCompression => {
+                "Restoring the city files will not help: use a graphics card and driver that \
+                 read BC textures, then restart."
+            }
+            _ => {
+                "Restore the matching city files, layout and heights. Check AETHERFALL_CITY_DIR \
+                 and AETHERFALL_CITY_LAYOUT_DIR, then restart."
+            }
+        }
+    }
+}
+
+/// Where the game looks for the city: the variable if it is set, else the installed release's
+/// own folder (`aetherfall/release-2c4e6706-r4c/city`) in the player's data folder. A folder that
+/// is not there is the first problem of the check, not of this.
 pub(super) fn city_folder(
     variable: Option<OsString>,
     data_folder: Option<PathBuf>,
@@ -176,21 +218,98 @@ pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
     check_release(folder, &INSTALLED.art)
 }
 
-/// Reads the placement and the register, joins them, and checks every file's size and SHA-256,
-/// the flowing water's too when the release has it. It reads about 300 MB, so it runs off the
-/// main thread.
+#[cfg(test)]
 pub(super) fn check_release(
     folder: &Path,
     release: &ArtPins<'_>,
 ) -> Result<Vec<CityPart>, CityProblem> {
+    check_for_streaming(folder, release).map(|city| city.parts)
+}
+
+pub(super) struct CheckedCity {
+    pub parts: Vec<CityPart>,
+    pub maps: Vec<SharedMap>,
+}
+
+pub(super) struct SharedMap {
+    pub path: String,
+    pub is_srgb: bool,
+    pub format: MapFormat,
+}
+
+/// The image formats a shared map may come in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MapFormat {
+    Png,
+    /// Block compressed (BC7 or BC5), which not every graphics card can read.
+    Ktx2,
+}
+
+impl MapFormat {
+    fn of(name: &str) -> Option<Self> {
+        match name.rsplit_once('.')?.1 {
+            "png" => Some(Self::Png),
+            "ktx2" => Some(Self::Ktx2),
+            _ => None,
+        }
+    }
+}
+
+/// Check the pinned register, placement and every detail, map and flow file off the main thread.
+pub(super) fn check_for_streaming(
+    folder: &Path,
+    release: &ArtPins<'_>,
+) -> Result<CheckedCity, CityProblem> {
     check_folder(folder)?;
     let placement = read_json(folder, PLACEMENT, Some(release.placement_pin))?;
-    let register = read_json(folder, release.register, Some(release.register_pin))?;
+    let register: Register = read_json(folder, release.register, Some(release.register_pin))?;
+    let maps = match &register.maps_sha256 {
+        Some(pin) => check_maps(folder, pin)?,
+        None => Vec::new(), // Synthetic releases can have no external maps.
+    };
     let parts = check_parts(folder, placement, register)?;
     if let Some(water) = &release.water {
         check_payload(folder, FLOW_FILE, water.bytes, water.sha256)?;
     }
-    Ok(parts)
+    Ok(CheckedCity { parts, maps })
+}
+
+fn check_maps(folder: &Path, pin: &str) -> Result<Vec<SharedMap>, CityProblem> {
+    const MAPS: &str = "modules/maps.json";
+    #[derive(Deserialize)]
+    struct Map {
+        file: String,
+        bytes: u64,
+        sha256: String,
+        bindings: BTreeMap<String, String>,
+    }
+
+    let manifest: BTreeMap<String, Map> = read_json(folder, MAPS, Some(pin))?;
+    let mut maps = Vec::with_capacity(manifest.len());
+    for (name, map) in manifest {
+        let is_safe = !name.contains(['/', '\\', '#', ':']) && map.file == format!("maps/{name}");
+        let Some(format) = MapFormat::of(&name).filter(|_| is_safe) else {
+            return Err(CityProblem::UnsafePath(map.file));
+        };
+        let is_srgb = match map.bindings.values().next().map(String::as_str) {
+            Some("sRGB") if map.bindings.values().all(|v| v == "sRGB") => true,
+            Some("linear") if map.bindings.values().all(|v| v == "linear") => false,
+            _ => {
+                return Err(CityProblem::Malformed {
+                    file: MAPS,
+                    reason: format!("ambiguous colour space for {name}"),
+                });
+            }
+        };
+        let path = format!("modules/{}", map.file);
+        check_payload(folder, &path, map.bytes, &map.sha256)?;
+        maps.push(SharedMap {
+            path,
+            is_srgb,
+            format,
+        });
+    }
+    Ok(maps)
 }
 
 #[cfg(test)]
@@ -238,8 +357,12 @@ fn check_parts(
         if placed.detail.file != entry.file {
             return Err(differ());
         }
+        let path = path_in_folder(&entry.file)?;
+        if path == FLOW_FILE {
+            return Err(CityProblem::FlowInParts { id: placed.id });
+        }
         parts.push(CityPart {
-            path: path_in_folder(&entry.file)?,
+            path,
             translation: Vec3::from(placed.translation),
             bounds: placed.bounds,
             id: placed.id,
@@ -365,6 +488,7 @@ struct FileName {
 #[derive(Deserialize)]
 struct Register {
     parts: Vec<RegisteredPart>,
+    maps_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -486,8 +610,94 @@ mod tests {
 
     const PAYLOAD: &[u8] = b"synthetic tower";
 
+    #[test]
+    fn shared_maps_check_pins_paths_and_binding_colour_spaces() {
+        let scratch = Scratch::new("city-shared-maps");
+        let folder = &scratch.0;
+        fs::create_dir_all(folder.join("modules/maps")).unwrap();
+        let mut maps = json!({});
+        for (name, role, space) in [
+            ("colour.png", "baseColorTexture", "sRGB"),
+            ("normal.png", "normalTexture", "linear"),
+        ] {
+            fs::write(folder.join("modules/maps").join(name), PAYLOAD).unwrap();
+            maps[name] = json!({"file": format!("maps/{name}"), "bytes": PAYLOAD.len(),
+                "sha256": digest(PAYLOAD), "bindings": {(role): space}});
+        }
+        let manifest = folder.join("modules/maps.json");
+        let raw = maps.to_string();
+        fs::write(&manifest, &raw).unwrap();
+        let pin = digest(raw.as_bytes());
+        let checked = check_maps(folder, &pin).unwrap();
+        assert_eq!(checked.len(), 2);
+        assert_eq!(checked[0].path, "modules/maps/colour.png");
+        assert!(checked[0].is_srgb);
+        assert!(!checked[1].is_srgb);
+        assert!(check_maps(folder, "wrong").is_err());
+        fs::write(folder.join("modules/maps/normal.png"), b"bad").unwrap();
+        assert!(check_maps(folder, &pin).is_err());
+        maps["colour.png"]["file"] = json!("maps/../elsewhere");
+        let bad = maps.to_string();
+        fs::write(manifest, &bad).unwrap();
+        assert!(matches!(
+            check_maps(folder, &digest(bad.as_bytes())),
+            Err(CityProblem::UnsafePath(_))
+        ));
+    }
+
     fn digest(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// The check of a manifest naming one map `name` at `file`, whose payload stands under `name`.
+    /// Tests run at the same time, so each brings its own `scratch`.
+    fn check_one_map(
+        scratch: &Scratch,
+        name: &str,
+        file: &str,
+    ) -> Result<Vec<SharedMap>, CityProblem> {
+        let maps_folder = scratch.0.join("modules/maps");
+        fs::create_dir_all(&maps_folder).unwrap();
+        fs::write(maps_folder.join(name), PAYLOAD).unwrap();
+        let manifest = json!({name: {"file": file, "bytes": PAYLOAD.len(),
+            "sha256": digest(PAYLOAD), "bindings": {"baseColorTexture": "sRGB"}}})
+        .to_string();
+        fs::write(scratch.0.join("modules/maps.json"), &manifest).unwrap();
+        check_maps(&scratch.0, &digest(manifest.as_bytes()))
+    }
+
+    #[test]
+    fn a_shared_map_may_be_a_png_or_a_ktx2() {
+        let scratch = Scratch::new("city-map-formats");
+        for (name, format) in [
+            ("colour.png", MapFormat::Png),
+            ("colour.ktx2", MapFormat::Ktx2),
+        ] {
+            let maps = check_one_map(&scratch, name, &format!("maps/{name}")).unwrap();
+            assert_eq!(maps[0].path, format!("modules/maps/{name}"));
+            assert_eq!(maps[0].format, format);
+        }
+    }
+
+    #[test]
+    fn a_shared_map_of_another_kind_or_with_an_unsafe_name_is_refused() {
+        let scratch = Scratch::new("city-map-refused");
+        for (name, file) in [
+            ("colour.jpg", "maps/colour.jpg"),
+            ("colour", "maps/colour"),
+            ("colour.ktx2", "maps/../colour.ktx2"),
+            ("colour.ktx2", "colour.ktx2"),
+            ("../colour.ktx2", "maps/../colour.ktx2"),
+            (r"..\colour.ktx2", r"maps/..\colour.ktx2"),
+            ("colour#a.ktx2", "maps/colour#a.ktx2"),
+            ("city:colour.ktx2", "maps/city:colour.ktx2"),
+        ] {
+            assert!(
+                matches!(check_one_map(&scratch, name, file),
+                    Err(CityProblem::UnsafePath(refused)) if refused == file),
+                "{name} at {file}"
+            );
+        }
     }
 
     fn rows(id: &str) -> (Value, Value) {
@@ -639,6 +849,26 @@ mod tests {
                 Err(CityProblem::PartsDiffer { id: id.into() })
             );
         }
+    }
+
+    #[test]
+    fn a_part_that_names_the_flowing_water_is_refused() {
+        let scratch = Scratch::new("city-flow-as-part");
+        let (mut placed, mut registered) = rows("rc-22");
+        placed["detail"]["file"] = json!("../water/flow.glb");
+        registered["detail"]["file"] = json!("../water/flow.glb");
+        fs::create_dir_all(scratch.0.join("water")).unwrap();
+        fs::write(scratch.0.join(FLOW_FILE), PAYLOAD).unwrap();
+        assert_eq!(
+            check_rows(&scratch.0, &[placed], &[registered]),
+            Err(CityProblem::FlowInParts { id: "rc-22".into() }),
+            "the flowing water stands once, outside the paired parts"
+        );
+        assert!(
+            CityProblem::FlowInParts { id: "rc-22".into() }
+                .to_string()
+                .contains(FLOW_FILE)
+        );
     }
 
     #[test]
@@ -888,7 +1118,8 @@ mod tests {
         );
         assert_eq!(
             city_folder(None, data.clone()),
-            Ok(PathBuf::from("/data/aetherfall/city"))
+            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706-r4c/city")),
+            "R4c's own folder, never R2's, R4's, R4a's, the original 2c4e6706 folder or the retired aetherfall/city"
         );
         assert_eq!(
             city_folder(Some("relative/city".into()), data),

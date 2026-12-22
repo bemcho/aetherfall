@@ -11,7 +11,9 @@
 # opening camera its roof is the teal conservatory roof that the Tree wall label stands on, so the pick
 # is on that roof, 12 px below the chip (the chip's centre is 903:350 and the roof's centre projects to
 # about 905:362). Read off day16 of verify 0cded0c8 (1280x720, x 880-925, y 365-384); the old 930:400
-# was the flat table's footprint and now meets bare ground.
+# was the flat table's footprint and now meets bare ground. On release 2c4e6706 the opening focus
+# stands 12.4 m higher (1619.95 m) and the same roof projects to x 874-927, y 356-386
+# (home_city_projection.py), so the point stays on it.
 # test_walk_home_news.py recomputes the roof from table_city.ron with world_city_query below and fails if this
 # point leaves it.
 # Nothing may cover the point: the news walks dismiss the digest (x 280-1000, y 378-666) with Escape
@@ -25,8 +27,8 @@ tree_wall_pick_steps() {
 }
 
 # The projection of the Table's opening camera at 1280x720, from the committed data and the installed city layout
-# (AETHERFALL_CITY_LAYOUT_DIR, default /home/bemcho/.local/share/aetherfall/city), so a pick can be checked without
-# a screenshot. The notes and the code are in home_city_projection.py. Exit 3 with "city layout missing: ..." when
+# (AETHERFALL_CITY_LAYOUT_DIR, default the installed release in the player's data,
+# $HOME/.local/share/aetherfall/release-2c4e6706-r4c/city), so a pick can be checked without a screenshot. The notes and the code are in home_city_projection.py. Exit 3 with "city layout missing: ..." when
 # the layout is not installed.
 #   world_city_query project EAST UP SOUTH   the screen point as X:Y
 #   world_city_query library                 the screen point of the Library marker's anchor
@@ -35,5 +37,6 @@ tree_wall_pick_steps() {
 world_city_query() {
     local here
     here=$(dirname "${BASH_SOURCE[0]}")
-    python3 -B "$here/home_city_projection.py" "$here/.." "${AETHERFALL_CITY_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}" "$@"
+    python3 -B "$here/home_city_projection.py" "$here/.." \
+        "${AETHERFALL_CITY_LAYOUT_DIR:-$HOME/.local/share/aetherfall/release-2c4e6706-r4c/city}" "$@"
 }

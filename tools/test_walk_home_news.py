@@ -16,7 +16,17 @@ EUROPE = TOOLS / "walk_home_news_europe.sh"
 STALE_PICKS = ("930:400",)
 
 
-INSTALLED_LAYOUT = Path(os.environ.get("AETHERFALL_CITY_LAYOUT_DIR", "/home/bemcho/.local/share/aetherfall/city"))
+
+
+def installed_folder():
+    """The installed release's city folder in the player's data, as city.rs INSTALLED names it."""
+    city = (TOOLS.parent / "crates/aetherfall/src/home/art/city.rs").read_text()
+    folder = re.search(r'^\s*folder_in_data: "([^"]+)",', city, re.MULTILINE)
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    return data / "aetherfall" / (folder[1] if folder else "city.rs names no folder_in_data")
+
+
+INSTALLED_LAYOUT = Path(os.environ.get("AETHERFALL_CITY_LAYOUT_DIR", installed_folder()))
 LAYOUT_MISSING = 3
 
 
@@ -96,8 +106,35 @@ class TreeWallPick(unittest.TestCase):
         self.assertIn("os.environ['HOME_WALK_TREE_WALL_PICK']", text)
         self.assertNotIn("check pick 930:400", text)
 
+    def test_the_europe_walk_reaches_apply_by_keys_whatever_the_number_of_settings_rows(self):
+        text = EUROPE.read_text()
+        self.assertNotRegex(text, r"(?m)^apply=|at:\$apply\b")
+        definitions = "\n".join(
+            re.search(pattern, text, re.M | re.S)[0]
+            for pattern in (r"^next_source=\S+", r"^apply_from_first_row=[^\n]+", r"^apply_next_set\(\) \{.*?^\}")
+        )
+        result = bash(f"set -eu\n{definitions}\napply_next_set europe")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = [step for step in result.stdout.split() if not step.startswith(("sleep:", "shot:"))]
+        first_row = re.search(r"^next_source=(\S+)", text, re.M)[1]
+        self.assertEqual(steps[:5], [f"at:{first_row}", "drag:1:0:0:0.1", "key:Up:0.1", "key:Up:0.1", "key:Return:0.1"])
+        self.assertTrue(steps[5].startswith("waitlog:Home\\snews:\\ssource\\sset\\seurope$"), steps[5])
+
     def test_the_failure_message_is_given_the_shared_value_not_a_literal(self):
         self.assertIn('HOME_WALK_TREE_WALL_PICK="$world_tree_wall"', NEWS.read_text())
+
+
+class InstalledFolder(unittest.TestCase):
+    def test_the_layout_is_the_installed_release_not_the_retired_city_folder(self):
+        self.assertIn("release-2c4e6706-r4c/city", str(installed_folder()))
+        self.assertNotIn("/home/bemcho", (TOOLS / "home_world_pick.sh").read_text())
+
+    def test_the_pick_query_defaults_to_the_installed_folder_only(self):
+        script = (TOOLS / "home_world_pick.sh").read_text()
+        defaults = re.findall(r"\$HOME/\.local/share/aetherfall/([\w./-]+)", script)
+        folder = installed_folder().relative_to(installed_folder().parents[1])
+        self.assertTrue(defaults)
+        self.assertEqual(set(defaults), {folder.as_posix()})
 
 
 class SyntheticLayout(unittest.TestCase):
@@ -177,11 +214,12 @@ class InstalledLayout(unittest.TestCase):
         self.assertFalse(inside_by(roof, (930, 400), 4))  # the flat table's footprint, bare ground in the city
 
     def test_the_library_marker_anchor_projects_over_the_tally_wall(self):
-        # table_city.ron's library_marker (-71 E, 172 S, 1690 m). The chip stands above this point; its bottom is
-        # the anchor. Whether the chip is drawn is the game's label layout, not this projection.
+        # table_city.ron's library_marker (-62 E, 141 S, 1716 m), 80 m over the west arcade slab. The chip's line
+        # ends on this point; where the chip stands is the label fan's (test_city_label_distribution.py).
         x, y = point(query(INSTALLED_LAYOUT, "library").stdout)
-        self.assertAlmostEqual(x, 572.4, delta=1.5)
-        self.assertAlmostEqual(y, 297.7, delta=1.5)
+        self.assertAlmostEqual(x, 581.2, delta=1.5)
+        self.assertAlmostEqual(y, 266.0, delta=1.5)
+
 
 
 if __name__ == "__main__":

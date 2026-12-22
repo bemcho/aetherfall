@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
 # Keep city inputs independent of the walk's scratch XDG roots and the caller's
 # game settings. Offline walkers can substitute either fixture directory.
-export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-/home/bemcho/.local/share/aetherfall/city}"
-export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-/home/bemcho/.local/share/aetherfall/city}"
+# The installed release's own folder in the player's data, as city.rs INSTALLED.folder_in_data
+# names it; never the retired city folder of release 51e4bd78.
+# Isolated PWQ walks place a private home beside the staged tree. Resolve only
+# the read-only installation from the account home. Saves stay in the sandbox.
+walk_city_home=$HOME
+if [[ -n ${PWQ_TREE:-} && ${BEVY_ASSET_ROOT:-} == "$PWQ_TREE" &&
+      $HOME == "${PWQ_TREE%/*}/home" &&
+      ( -z ${AETHERFALL_CITY_WALK_DIR:-} || -z ${AETHERFALL_CITY_WALK_LAYOUT_DIR:-} ) ]]; then
+    walk_city_home=$(getent passwd "$UID" | cut -d: -f6)
+    [[ $walk_city_home == /* ]] || { echo "Cannot locate the installed city home" >&2; exit 1; }
+fi
+walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r4c/city"
+export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
+export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 
 # Keep pictures stable across frame rates, pointer positions and capture times.
 # Skip the splash hold and mute audio during unattended runs.
