@@ -798,8 +798,7 @@ fn texel_angle(rows: f32) -> f32 {
     return 2.0 * weather.view_from_clip[1][1] / rows;
 }
 
-// The still tile, which the composite averages out at half resolution and leaves in the picture at full; with TAA
-// each frame moves it on.
+// The still tile, which the composite averages out; with TAA each frame moves it on.
 fn sea_jitter(texel: vec2<u32>) -> f32 {
     return fract(tile_jitter(texel) + sea.air.y);
 }
