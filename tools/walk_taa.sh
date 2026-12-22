@@ -97,12 +97,19 @@
 #   - too bright: at 222 m TAA swallows the thin dark risers of the main stair.
 # It is tolerated under caps while TAA is not the default, and only then. The walk reads the default
 # from the checkout's antialiasing.rs, the variant marked #[default].
-#   - over 8 levels, hall, west, east, great: 33, 20, 19 and 5 % of a box's pixels, half as much again as
-#     the run's 22.2, 13.4, 12.6 and 3.05. With TAA as the default 0.5 %.
-#   - over 20 levels: 22, 11, 11 and 1 %; half as much again for the flights' 14.2, 6.8 and 6.8, more
-#     for the great stair's 0.16. With TAA as the default 0.1 %.
-#   - over 60 levels: 1 %, whether or not TAA is the default. Set 22/12/2026, AFTER d5247f83 and
-#     d6d8645e read at most 0.56, 0.26, 0.14 and 0.00 %.
+#   - the caps, in % of a box's pixels. Which bars four stills catch is chance, so "untouched" is the
+#     highest of all sets of four frames, 0.7 to 0.87 s apart, from the videos of d5247f83 and d6d8645e.
+#     "Fault" is the least that a fault laid on their stills reads (reports/taa-todays-light/repair5).
+#                     over 8 levels       over 20                    over 60
+#                     untouched  cap      untouched  cap  fault      untouched  cap  fault
+#       hall stairs        37.3   45           24.4   30   20.1            1.3    2   14.2
+#       west flights       22.7   27            8.5   11   12.5            0.4    1    6.8
+#       east flights       20.9   25            8.9   11   11.6            0.3    1    6.8
+#       great stair         5.8    7            0.4    1    2.8            0.0    1    2.8
+#     Fault: the pixels that swing by over 8 levels (over 60, the flights: by over 20) go black in one
+#     still and white in the next. It adds no pixel over 8, so nothing laid tests those caps; the hall
+#     stairs' cap over 20 lets it pass, and the one over 60 catches it.
+#   - with TAA as the default 0.5 % over 8 levels and 0.1 % over 20; over 60 the caps stay.
 #   - the main stair's stone: 4.5 levels, 0.8 over the run. With TAA as the default 1 level.
 # The boxes and the 1.0 % are measured again before TAA may become the default.
 #
@@ -486,18 +493,16 @@ FAR_VIEW = "at-222"
 FAR_VIEW_TILE_COLOUR_CAP = 12.5
 VIEW_COLOUR_LEVELS_MAX = 2.0
 # The known stairs fault (the walk's header): each flight of the held opening view and the great stair
-# with the shares of its pixels that may swing by more than SWING_LEVELS and by more than
-# GLARING_SWING_LEVELS, and the stone of the main stair with the levels it may be off.
+# with the shares of its pixels that may swing by more than SWING_LEVELS, GLARING_SWING_LEVELS and
+# FLASHING_SWING_LEVELS, and the stone of the main stair with the levels it may be off.
 STAIR_BOXES = {
-    "hall stairs": ((1240, 400, 1330, 465), 0.33, 0.22),
-    "west side flights": ((1195, 600, 1230, 745), 0.20, 0.11),
-    "east side flights": ((1340, 600, 1375, 745), 0.19, 0.11),
-    "great stair": ((1258, 540, 1312, 845), 0.05, 0.01),
+    "hall stairs": ((1240, 400, 1330, 465), 0.45, 0.30, 0.02),
+    "west side flights": ((1195, 600, 1230, 745), 0.27, 0.11, 0.01),
+    "east side flights": ((1340, 600, 1375, 745), 0.25, 0.11, 0.01),
+    "great stair": ((1258, 540, 1312, 845), 0.07, 0.01, 0.01),
 }
 # Of one stair box over GLARING_SWING_LEVELS, once TAA is the default.
 STAIR_GLARING_SHARE_MAX = 0.001
-# Of one stair box over FLASHING_SWING_LEVELS, whatever the default.
-STAIR_FLASHING_SHARE_MAX = 0.01
 STAIR_STONE = ("at-222", (1225, 1000, 1375, 1150))
 STAIR_STONE_LEVELS_MAX = 4.5
 # Of the opening view, as left, top, right and bottom of a 2560x1440 picture: the sky in the two
@@ -752,10 +757,10 @@ def judge_stairs(found, value, cap, ordinary, written):
         failures.append(f"known stairs fault: {found}, over {written.format(limit)}")
 
 
-def judge_stair_swing(levels, caps, ordinary):
-    """caps: the cap of each box, in STAIR_BOXES' order."""
+def judge_stair_swing(levels, caps, limits):
+    """The cap of each box and its limit once TAA is the default, in STAIR_BOXES' order."""
     under_taa, under_smaa = (swinging_pixels(held_stills(run), levels) for run in (taa, smaa))
-    for (name, (box, *_)), cap in zip(STAIR_BOXES.items(), caps):
+    for (name, (box, *_)), cap, ordinary in zip(STAIR_BOXES.items(), caps, limits):
         flickering = share(cut(under_taa, box))
         judge_stairs(f"{name}: {flickering:.3%} of its pixels swing by more than {levels} levels "
                      f"under TAA across the held stills, {share(cut(under_smaa, box)):.3%} under SMAA",
@@ -763,11 +768,11 @@ def judge_stair_swing(levels, caps, ordinary):
 
 
 def judge_known_stairs_fault():
-    _, caps, glaring_caps = zip(*STAIR_BOXES.values())
-    judge_stair_swing(SWING_LEVELS, caps, STAIR_SWINGING_SHARE_MAX)
-    judge_stair_swing(GLARING_SWING_LEVELS, glaring_caps, STAIR_GLARING_SHARE_MAX)
-    judge_stair_swing(FLASHING_SWING_LEVELS, [STAIR_FLASHING_SHARE_MAX] * len(STAIR_BOXES),
-                      STAIR_FLASHING_SHARE_MAX)
+    _, caps, glaring_caps, flashing_caps = zip(*STAIR_BOXES.values())
+    boxes = len(STAIR_BOXES)
+    judge_stair_swing(SWING_LEVELS, caps, [STAIR_SWINGING_SHARE_MAX] * boxes)
+    judge_stair_swing(GLARING_SWING_LEVELS, glaring_caps, [STAIR_GLARING_SHARE_MAX] * boxes)
+    judge_stair_swing(FLASHING_SWING_LEVELS, flashing_caps, flashing_caps)
     shot, box = STAIR_STONE
     apart = colour_apart(shot, [box])
     judge_stairs(f"main stair stone: differs by {apart:.2f} levels between SMAA and TAA",

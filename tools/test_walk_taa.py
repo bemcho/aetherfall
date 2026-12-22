@@ -1012,12 +1012,14 @@ class TheLivePicturesTest(WalkTaaCase):
         self.assert_fails_for_that_alone(
             result, "the pan's settled picture under TAA shows another camera than SMAA's|"
                     "pan-(settled|still): mean colour")
+        self.assertIn("the pan's settled picture under TAA shows another camera than SMAA's", result.stderr)
 
     def test_a_settled_picture_6_levels_off_smaas_fails_and_4_passes(self):
         result = self.walk(FAKE_FAULT="live-taa:lift-pan-by-6")
 
         self.assert_fails_for_that_alone(
             result, r"the pan's settled picture under TAA is [56]\.\d\d levels|pan-(settled|still): mean colour")
+        self.assertRegex(result.stderr, r"the pan's settled picture under TAA is [56]\.\d\d levels")
         self.good_walk(FAKE_FAULT="live-taa:lift-pan-by-4")
 
     def test_one_opening_picture_four_times_fails(self):
@@ -1306,8 +1308,8 @@ class TheStairBoxesTest(unittest.TestCase):
 
 
 class TheKnownStairsFaultTest(WalkTaaCase):
-    CAPS = {"hall stairs": 33.0, "west side flights": 20.0, "east side flights": 19.0,
-            "great stair": 5.0}
+    CAPS = {"hall stairs": 45.0, "west side flights": 27.0, "east side flights": 25.0,
+            "great stair": 7.0}
     FLICKER = (r"KNOWN STAIRS FAULT, {flight}: ([\d.]+)% of its pixels swing by more than 8 levels "
                r"under TAA across the held stills, ([\d.]+)% under SMAA \({rule}")
     STONE = r"KNOWN STAIRS FAULT, main stair stone: differs by ([\d.]+) levels.*\({rule}"
@@ -1354,30 +1356,30 @@ class TheKnownStairsFaultTest(WalkTaaCase):
                 self.assertEqual(result.stderr.count("known stairs fault"), 1, result.stderr)
 
     def test_the_great_stair_just_over_its_cap_fails_by_its_name_alone(self):
-        result = self.walk(FAKE_FAULT="live-taa:raise-great-14-by-14")
+        result = self.walk(FAKE_FAULT="live-taa:raise-great-19-by-14")
 
         self.assert_fails(result, "known stairs fault: great stair: ")
-        self.assertIn("over 5.000%", result.stderr)
+        self.assertIn("over 7.000%", result.stderr)
         self.assertEqual(result.stderr.count("known stairs fault"), 1, result.stderr)
         self.assertNotIn("the held view flickers", result.stderr)
 
     def test_the_great_stair_just_inside_its_cap_passes(self):
-        output = self.good_walk(FAKE_FAULT="live-taa:raise-great-13-by-14").stdout
+        output = self.good_walk(FAKE_FAULT="live-taa:raise-great-18-by-14").stdout
 
         pattern = self.FLICKER.format(flight="great stair", rule=self.TOLERATED)
-        self.assertEqual(self.numbers(pattern, output), [4.887, 0.0])
+        self.assertEqual(self.numbers(pattern, output), [6.767, 0.0])
 
     def test_the_great_stair_inside_its_cap_fails_while_taa_is_the_default(self):
         make_taa_the_default(self)
 
-        result = self.walk(FAKE_FAULT="live-taa:raise-great-13-by-14")
+        result = self.walk(FAKE_FAULT="live-taa:raise-great-18-by-14")
 
         self.assert_fails(result, "known stairs fault: great stair: ")
         self.assertIn("over 0.500%", result.stderr)
         self.assertEqual(result.stderr.count("known stairs fault"), 1, result.stderr)
 
     # Each box: its pixels just over and just under the cap over 20 levels, of 88, 90, 72 and 266.
-    GLARING = {"hall stairs": (20, 19, "22.000%"), "west side flights": (10, 9, "11.000%"),
+    GLARING = {"hall stairs": (27, 26, "30.000%"), "west side flights": (10, 9, "11.000%"),
                "east side flights": (8, 7, "11.000%"), "great stair": (3, 2, "1.000%")}
 
     def test_stair_pixels_flashing_hard_fail_over_their_second_cap(self):
@@ -1397,18 +1399,20 @@ class TheKnownStairsFaultTest(WalkTaaCase):
 
         self.assert_fails_for_that_alone(result, "great stair: .*more than 20 levels.*over 0.100%")
 
+    # Each flight: its pixels just over and just under the cap over 60 levels, of 88, 90 and 72.
+    FLASHING = {"hall stairs": (2, 1, "2.000%"), "west side flights": (1, 0, "1.000%"),
+                "east side flights": (1, 0, "1.000%")}
+
     def test_stair_pixels_that_swing_hard_may_not_flash_black_and_white(self):
-        # As many pixels as the second cap lets pass at 40 levels.
-        for box, (_, under, _) in self.GLARING.items():
-            if box == "great stair":
-                continue
+        for box, (over, under, cap) in self.FLASHING.items():
             with self.subTest(box=box):
                 place = box.split()[0]
-                result = self.walk(FAKE_FAULT=f"live-taa:raise-{place}-{under}-by-70")
+                result = self.walk(FAKE_FAULT=f"live-taa:raise-{place}-{over}-by-70")
 
                 self.assert_fails_for_that_alone(
-                    result, f"known stairs fault: {box}: .*more than 60 levels.*over 1.000%")
-                self.good_walk(FAKE_FAULT=f"live-taa:raise-{place}-{under}-by-55")
+                    result, f"known stairs fault: {box}: .*more than 60 levels.*over {cap}")
+                self.good_walk(FAKE_FAULT=f"live-taa:raise-{place}-{over}-by-55")
+                self.good_walk(FAKE_FAULT=f"live-taa:raise-{place}-{under}-by-70")
 
     def test_the_great_stair_has_the_third_cap_too(self):
         # 3 and 2 of its 266 pixels.
