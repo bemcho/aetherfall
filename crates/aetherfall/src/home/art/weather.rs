@@ -4,15 +4,19 @@
 //! - **What shows.** The study's layers (`assets/shaders/home_weather.wesl`): the low bank under
 //!   the cliff with its walkway veil, the far-cliff mist, the rim cumulus ring and the upper
 //!   shell, with the study's winds. Positions are the study's metres from the city root.
-//! - **Distances from the scene.** The study measured its fades and march caps from a camera at
-//!   walkway height. The shader measures each layer's from where the ray comes down to that
-//!   layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera at
-//!   walkway height would, and a camera at walkway height sees the study's own distances.
+//! - **Distances from the scene.** The study measured its fades, march caps and colour ramps from
+//!   a camera at walkway height. The shader measures each layer's from where the ray comes down
+//!   to that layer's ceiling, so Home's orbit camera, a kilometre up, sees each layer as a camera
+//!   at walkway height would, and a camera at walkway height sees the study's own distances and
+//!   colours.
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or
 //!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
-//!   High by default. Clouds is Off by default, until the budget walk
-//!   (`tools/walk_home_weather.sh`) measures the pass. Leaving Home takes the pass off.
+//!   High by default. Clouds is Off by default, until the owner decides it. Leaving Home takes
+//!   the pass off.
+//! - **Cost.** The budget walk (`tools/walk_home_weather.sh`, job 26f79a8c) measured
+//!   `gpu_ms` over Off at 1280x720: High 1.20 ms (budget 1.5), Low 0.15 ms (budget 0.8). The
+//!   share includes the HDR target and its tonemapping pass.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
@@ -32,8 +36,9 @@
 //!   it.
 //! - **Clock and light.** The clouds, the steam and the gardens' wind move on [`WeatherClock`],
 //!   which runs while Home runs and keeps its time across F6, Clouds Off and On, the battle and
-//!   leaving Home. Pause, Settings and Reduce Motion hold it. F4's daylight dims the sun and the
-//!   ambient light and tints them blue at night.
+//!   leaving Home. Pause, Settings and Reduce Motion hold it. The daylight (the Home clock's, or
+//!   F4's) takes the sun and the ambient light from their night shares to their day shares, and
+//!   night tints them blue.
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
 //!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
@@ -135,6 +140,13 @@ const GUARD_MARGIN: f32 = 0.1;
 /// faintly readable against the night sky. A first guess, to judge on the walk's night pictures.
 const NIGHT_SUN_SHARE: f32 = 0.08;
 const NIGHT_AMBIENT_SHARE: f32 = 0.35;
+/// The sun and the ambient light by day (daylight 1). 1.0 is the owner's study, which reads much
+/// darker than the sky around a sunlit city, so these light the billows more. They wait for the
+/// owner's choice between the two. Every daylight above 0 is brighter for it, the start card and
+/// F4's dawn too. The bank's ambient term, `(0.64 + 0.58 * sun) * ambient` in the shader, takes
+/// both shares, so in full sun it is 4.4 times the study's.
+const DAY_SUN_SHARE: f32 = 2.0;
+const DAY_AMBIENT_SHARE: f32 = 3.0;
 
 /// How long, in real time, the render world lets a blocked pass wait before it warns. Loading the
 /// billows (an 8 MB read and a 3D upload) and the frame after the look takes its `Hdr` away hold
@@ -188,8 +200,8 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// Off until the pass has a measured GPU cost: the live Home look must not change for the
-    /// other walks before the budget walk passes.
+    /// Off until the owner decides the default from the measured cost (module docs): the live
+    /// Home look does not change before then.
     const DEFAULT: Self = Self::Off;
 
     /// The quality a stored `game.clouds` value names; a missing one is the default.
@@ -228,7 +240,7 @@ impl CloudQuality {
 
 /// How much one weather frame marches: the target's divisor of the window on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
-/// several hundred steps a layer offline; these are first guesses for the budget walk.
+/// several hundred steps a layer offline; these counts fit the budget walk's GPU budget.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct MarchBudget {
     downscale: u32,
@@ -359,8 +371,8 @@ impl HomeWeather {
     /// The light uniform: the sun's share, the ambient share and how far into the night.
     fn light(&self) -> Vec4 {
         Vec4::new(
-            share_by_daylight(NIGHT_SUN_SHARE, self.daylight),
-            share_by_daylight(NIGHT_AMBIENT_SHARE, self.daylight),
+            share_by_daylight(NIGHT_SUN_SHARE, DAY_SUN_SHARE, self.daylight),
+            share_by_daylight(NIGHT_AMBIENT_SHARE, DAY_AMBIENT_SHARE, self.daylight),
             1.0 - self.daylight,
             0.0,
         )
@@ -388,9 +400,9 @@ impl HomeWeather {
     }
 }
 
-/// A light's share at `daylight`: `night` at 0, all of it at 1.
-fn share_by_daylight(night: f32, daylight: f32) -> f32 {
-    night + (1.0 - night) * daylight
+/// A light's share at `daylight`: `night` at 0, `day` at 1, linear between.
+fn share_by_daylight(night: f32, day: f32, daylight: f32) -> f32 {
+    night * (1.0 - daylight) + day * daylight
 }
 
 /// Marks a camera whose `Hdr` the weather added, so leaving takes off only that one.
@@ -910,7 +922,8 @@ fn follow_the_camera(
     }
 }
 
-/// F4's dawn and night dim the weather's light with the sky's daylight.
+/// Gives the weather the Table's daylight. Night and dawn light it less than full day, though
+/// with the day shares above 1 dawn is still brighter than the owner's study.
 fn follow_the_daylight(light: Option<Res<TableLight>>, mut weathers: Query<&mut HomeWeather>) {
     let daylight = light.map_or(1.0, |light| daylight_fraction(light.daylight_pm));
     for mut weather in &mut weathers {
@@ -1794,10 +1807,10 @@ fn record_upsample(
     pass.draw(0..3, 0..1);
 }
 
-/// The shaders' reach and upsample rules in Rust, for the tests. Each function mirrors the WESL
-/// function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`), and
-/// `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one side belongs
-/// on the other.
+/// The shaders' reach, distance colour and upsample rules in Rust, for the tests. Each function
+/// mirrors the WESL function of the same name (`home_weather.wesl`, `home_weather_upsample.wesl`),
+/// and `the_shaders_keep_the_rust_constants` keeps the constants equal both ways. A change on one
+/// side belongs on the other.
 #[cfg(test)]
 mod shader_mirror {
     use std::ops::Range;
@@ -1811,9 +1824,15 @@ mod shader_mirror {
 
     pub(super) const NO_SURFACE: f32 = 1.0e7;
     pub(super) const WALKWAY_TOP_M: f32 = 45.0;
-    const BANK_FLOOR_M: f32 = -198.0;
+    pub(super) const BANK_FLOOR_M: f32 = -198.0;
     const BANK_FADE_START_M: f32 = 800.0;
     const BANK_REACH_M: f32 = 1_500.0;
+    const BANK_WARM_LEAST: f32 = 0.055;
+    const BANK_WARM_SPAN: f32 = 0.84;
+    const BANK_WARM_START_M: f32 = 205.0;
+    const BANK_WARM_END_M: f32 = 790.0;
+    const BANK_AERIAL_START_M: f32 = 575.0;
+    const BANK_AERIAL_END_M: f32 = 1_750.0;
     pub(super) const MIST_TOP_M: f32 = 285.0;
     const MIST_FADE_START_M: f32 = 312.0;
     const MIST_FADE_END_M: f32 = 560.0;
@@ -1822,6 +1841,9 @@ mod shader_mirror {
     pub(super) const RING_TOP_M: f32 = 395.0;
     const RING_FADE_START_M: f32 = 2_130.0;
     const RING_REACH_M: f32 = 2_600.0;
+    pub(super) const RING_AERIAL_MOST: f32 = 0.38;
+    pub(super) const RING_AERIAL_START_M: f32 = 520.0;
+    pub(super) const RING_AERIAL_END_M: f32 = 2_480.0;
     const SHELL_OUTER_RADIUS_M: f32 = 2_820.0;
     const SHELL_HORIZON_LOW: f32 = -0.15;
     const SHELL_HORIZON_HIGH: f32 = 0.025;
@@ -1839,13 +1861,19 @@ mod shader_mirror {
     const FRONT_GAP_BOUND: f32 = 0.1;
 
     /// Every `const NAME: f32` of the march shader, with its Rust value.
-    pub(super) const MARCH_CONSTANTS: [(&str, f32); 27] = [
+    pub(super) const MARCH_CONSTANTS: [(&str, f32); 36] = [
         ("NO_SURFACE", NO_SURFACE),
         ("WALKWAY_TOP_M", WALKWAY_TOP_M),
         ("BANK_TOP_M", BANK_TOP_M),
         ("BANK_FLOOR_M", BANK_FLOOR_M),
         ("BANK_FADE_START_M", BANK_FADE_START_M),
         ("BANK_REACH_M", BANK_REACH_M),
+        ("BANK_WARM_LEAST", BANK_WARM_LEAST),
+        ("BANK_WARM_SPAN", BANK_WARM_SPAN),
+        ("BANK_WARM_START_M", BANK_WARM_START_M),
+        ("BANK_WARM_END_M", BANK_WARM_END_M),
+        ("BANK_AERIAL_START_M", BANK_AERIAL_START_M),
+        ("BANK_AERIAL_END_M", BANK_AERIAL_END_M),
         ("MIST_TOP_M", MIST_TOP_M),
         ("MIST_FADE_START_M", MIST_FADE_START_M),
         ("MIST_FADE_END_M", MIST_FADE_END_M),
@@ -1855,6 +1883,9 @@ mod shader_mirror {
         ("RING_TOP_M", RING_TOP_M),
         ("RING_FADE_START_M", RING_FADE_START_M),
         ("RING_REACH_M", RING_REACH_M),
+        ("RING_AERIAL_MOST", RING_AERIAL_MOST),
+        ("RING_AERIAL_START_M", RING_AERIAL_START_M),
+        ("RING_AERIAL_END_M", RING_AERIAL_END_M),
         ("SHELL_CENTRE_Y_M", SHELL_CENTRE_Y_M),
         ("SHELL_INNER_RADIUS_M", SHELL_INNER_RADIUS_M),
         ("SHELL_OUTER_RADIUS_M", SHELL_OUTER_RADIUS_M),
@@ -1905,6 +1936,20 @@ mod shader_mirror {
         let first = ((eye.y - BANK_TOP_M) / fall).max(0.0);
         let last = end.min(((eye.y - BANK_FLOOR_M) / fall).min(entry + BANK_REACH_M));
         span(first, last)
+    }
+
+    /// `bank_colour_by_distance`: the warm factor (x) and the aerial mix (y).
+    pub(super) fn bank_colour_by_distance(t: f32, entry: f32) -> Vec2 {
+        let past = t - entry;
+        Vec2::new(
+            BANK_WARM_LEAST + BANK_WARM_SPAN * smoothstep(BANK_WARM_START_M, BANK_WARM_END_M, past),
+            smoothstep(BANK_AERIAL_START_M, BANK_AERIAL_END_M, past),
+        )
+    }
+
+    /// `ring_aerial_mix`.
+    pub(super) fn ring_aerial_mix(t: f32, entry: f32) -> f32 {
+        RING_AERIAL_MOST * smoothstep(RING_AERIAL_START_M, RING_AERIAL_END_M, t - entry)
     }
 
     /// `mist_reach`.
@@ -2099,6 +2144,9 @@ mod tests {
     const STUDY_CAMERA_HEIGHTS: [f32; 3] = [-65.0, -32.0, 45.0];
     /// The top edge of the opening's frame: 60 degrees down less half the 45-degree view.
     const OPENING_TOP_EDGE_DEG: f32 = 37.5;
+    /// The opening's view centre and the bottom edge of its frame, degrees down.
+    const OPENING_CENTRE_DEG: f32 = 60.0;
+    const OPENING_BOTTOM_EDGE_DEG: f32 = 82.5;
 
     fn asset(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2293,7 +2341,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_default_is_off_until_the_budget_walk_measures_them() {
+    fn the_clouds_default_is_off_until_the_owner_decides() {
         assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
         assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
 
@@ -2545,6 +2593,16 @@ mod tests {
             "the sun share dims"
         );
         assert!(night.y < original.y, "the ambient share dims");
+        assert_eq!(
+            [original.x, original.y],
+            [DAY_SUN_SHARE, DAY_AMBIENT_SHARE],
+            "the day end of the ramp"
+        );
+        assert_eq!(
+            [night.x, night.y],
+            [NIGHT_SUN_SHARE, NIGHT_AMBIENT_SHARE],
+            "the night end of the ramp"
+        );
     }
 
     #[test]
@@ -2838,6 +2896,46 @@ mod tests {
             for height in STUDY_CAMERA_HEIGHTS {
                 assert_eq!(scene_entry(height, -0.2, ceiling), Some(0.0));
             }
+        }
+    }
+
+    #[test]
+    fn the_opening_sees_the_bank_without_the_flat_aerial_colour() {
+        for degrees in [
+            OPENING_TOP_EDGE_DEG,
+            OPENING_CENTRE_DEG,
+            OPENING_BOTTOM_EDGE_DEG,
+        ] {
+            let ray = ray_down(degrees);
+            let entry = scene_entry(OPENING_EYE.y, ray.y, WALKWAY_TOP_M).expect("it comes down");
+            for height in [BANK_TOP_M, BANK_FLOOR_M] {
+                let t = (OPENING_EYE.y - height) / -ray.y;
+                let aerial = bank_colour_by_distance(t, entry).y;
+                assert_eq!(aerial, 0.0, "{degrees} degrees down at {height} m");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_counts_its_aerial_mix_from_where_a_ray_from_above_comes_down_to_it() {
+        let ray = ray_down(20.0);
+        let entry = scene_entry(OPENING_EYE.y, ray.y, RING_TOP_M).expect("it comes down");
+        assert!(
+            entry > RING_AERIAL_START_M,
+            "counted from the eye, the ring would be tinted where the ray enters it: {entry} m"
+        );
+        let halfway = (RING_AERIAL_START_M + RING_AERIAL_END_M) / 2.0;
+        for (past_entry, expected) in [
+            (0.0, 0.0),
+            (RING_AERIAL_START_M, 0.0),
+            (halfway, RING_AERIAL_MOST / 2.0),
+            (RING_AERIAL_END_M, RING_AERIAL_MOST),
+        ] {
+            let mix = ring_aerial_mix(entry + past_entry, entry);
+            assert!(
+                (mix - expected).abs() < 1.0e-6,
+                "{past_entry} m past the entry: {mix}"
+            );
         }
     }
 
@@ -3826,9 +3924,10 @@ mod tests {
                 .collect()
         }
 
-        /// The value of `const name: f32 = value;` in a shader.
         /// The name of every `const NAME: f32` the shader declares.
         pub(super) fn f32_const_names(source: &str) -> BTreeSet<String> {
+            // Sees one spelling only, `const NAME: f32 = value;` on one line, the one both shaders
+            // use. A constant without its type, or with `f32=`, would slip past the guard.
             source
                 .lines()
                 .filter_map(|line| {
@@ -3841,6 +3940,7 @@ mod tests {
                 .collect()
         }
 
+        /// The value of `const name: f32 = value;` in a shader.
         pub(super) fn f32_const(source: &str, name: &str) -> Option<f32> {
             let declaration = format!("const {name}: f32 = ");
             source.lines().find_map(|line| {
