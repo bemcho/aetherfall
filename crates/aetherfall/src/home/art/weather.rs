@@ -556,13 +556,13 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                ride_the_home_camera.in_set(HomeCameraRiding),
-                (follow_the_camera, follow_the_cover),
+                ride_the_home_camera
+                    .in_set(HomeCameraRiding)
+                    // The sky puts its depth prepass on the camera first: the rider needs to see it.
+                    .after(super::SkyPrepasses),
+                (follow_the_camera, follow_the_cover).after(TransformSystems::Propagate),
             )
                 .chain()
-                .after(TransformSystems::Propagate)
-                // The sky puts its depth prepass on the camera first: the rider needs to see it.
-                .after(super::SkyPrepasses)
                 .run_if(in_state(AppState::Home)),
         )
         // F4 writes the light in PostUpdate: read it in the same frame, like the sky.
@@ -2509,7 +2509,7 @@ mod tests {
     use std::path::PathBuf;
 
     use bevy::{
-        camera::Hdr,
+        camera::{Hdr, visibility::VisibilitySystems},
         core_pipeline::tonemapping::Tonemapping,
         input::ButtonState,
         post_process::bloom::Bloom,
@@ -2524,8 +2524,8 @@ mod tests {
             CloudPlane, LayerKind, PaintedIsland, SkyDepthPrepass, SkyMaterial,
             steam::shader_mirror::{BANK_WIND, STEAM_CONSTANTS},
         },
-        clear_sky::{CLEAR_SKY_SHADER, ClearSkyCard},
-        outlying::{LandMaterial, ShelvesInWeather},
+        clear_sky::{CLEAR_SKY_SHADER, ClearSkyCard, show_the_clear_sky},
+        outlying::{LandMaterial, ShelvesInWeather, show_the_islands},
         shader_mirror::*,
         *,
     };
@@ -3086,6 +3086,48 @@ mod tests {
         };
         assert!(place(false) < 0.0);
         assert!(place(true) > 0.0);
+    }
+
+    #[test]
+    fn the_new_sky_and_its_islands_settle_before_bevy_reads_where_and_whether_they_show() {
+        // Asking for the reverse of an order the game has makes a circle.
+        fn assert_runs_before<Marker>(
+            name: &str,
+            system: impl IntoSystemSet<Marker>,
+            set: impl SystemSet,
+        ) {
+            let scratch = Scratch::new(&format!("weather-order-{name}"));
+            let mut app = rock_city_app(&scratch, None);
+            app.configure_sets(PostUpdate, set.before(system));
+            let built = app
+                .world_mut()
+                .try_schedule_scope(PostUpdate, |world, schedule| {
+                    schedule.initialize(world).map(|_| ())
+                })
+                .expect("the game has a PostUpdate schedule");
+            assert!(built.is_err(), "{name}");
+        }
+        let places = TransformSystems::Propagate;
+        let visibility = VisibilitySystems::VisibilityPropagate;
+        assert_runs_before("sky-place", show_the_clear_sky, places.clone());
+        assert_runs_before("sky-visibility", show_the_clear_sky, visibility.clone());
+        assert_runs_before("islands-place", show_the_islands, places);
+        assert_runs_before("islands-visibility", show_the_islands, visibility);
+    }
+
+    #[test]
+    fn new_shelves_are_hidden_in_their_first_frame_behind_the_painted_ones() {
+        let scratch = Scratch::new("shelves-first-frame");
+        let mut app = rock_city_app(&scratch, Some("off"));
+        app.world_mut().write_message(SetGameValue {
+            key: CLOUDS_SETTING.into(),
+            value: "ultra".into(),
+        });
+        for visibility in [Visibility::Hidden, Visibility::Inherited] {
+            app.update();
+            let expected = Islands::painted(Some((visibility, true)));
+            assert_eq!(islands(&mut app), expected);
+        }
     }
 
     /// How the islands far out look.

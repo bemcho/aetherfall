@@ -13,7 +13,10 @@
 //! - **No lightning.** The painted sky's flashes stay behind this one, so `--no-sky-flashes` and
 //!   Reduce Motion have nothing to take away here.
 
-use bevy::{asset::AssetEventSystems, prelude::*, render::render_resource::ShaderType};
+use bevy::{
+    asset::AssetEventSystems, camera::visibility::VisibilitySystems, prelude::*,
+    render::render_resource::ShaderType, transform::TransformSystems,
+};
 
 use super::{
     super::{CloudPlane, LayerKind, SkyMaterial, StormBackdrop},
@@ -42,6 +45,8 @@ pub(super) fn add(app: &mut App) {
             .in_set(table_light_consumers())
             .after(carry_the_sea)
             .before(AssetEventSystems)
+            .before(TransformSystems::Propagate)
+            .before(VisibilitySystems::VisibilityPropagate)
             .run_if(in_state(AppState::Home)),
     );
 }
