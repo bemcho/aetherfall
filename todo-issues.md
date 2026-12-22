@@ -1176,6 +1176,33 @@ meets none of these cases.
   the density starts, or fade noise finer than a step as `steam_keep` does.
 - **Owner:** Agent 2.
 
+## Clouds Ultra has no islands far out
+
+- **What and how it shows:** With Clouds Ultra the ten shelves of rock and the four painted cards
+  with their falls are hidden. They are painted for one fair noon and look flat in its sky. The owner
+  chose this on 22/12/2026; islands of real rock come later. Off, Low and High keep them.
+- **Where:** `OutlyingIslands` in `crates/aetherfall/src/home/art/weather/outlying.rs`. With
+  `--agent-playtest`, numpad 6 brings the old ones back.
+- **Found:** 22/12/2026, task `cloud-sea-stage-1`.
+- **Suggested fix:** Model islands of the city's rock for the ten shelves (`SHELVES` in
+  `archipelago.rs`) and the four cards, lit by the scene's sun and standing in the clouds. Then
+  remove the painted ones, `LandMaterial` and the key.
+- **Owner:** Agent 2.
+
+## A storm of Clouds Ultra does not dim the steam
+
+- **What and how it shows:** In a full storm the city falls to about half its light, but the steam
+  keeps full daylight (or moonlight) and stands out white. The metal of the engine halls keeps
+  mirroring the fair sky. A storm comes only by numpad 3 with `--agent-playtest`, so no player
+  sees it yet. Cure it before a storm reaches players.
+- **Where:** `aetherfall.worktrees/reports/cloud-sea-stage-1/real/pictures/sky-noon-low-storm.png`;
+  `steam_light` in `home/art/weather.rs` and `home/art/steam.rs`, `metal.rs`.
+- **Found:** 22/12/2026, task `cloud-sea-stage-1`, review 3.
+- **Suggested fix:** Put what the storm takes into the unused `steam_light.w` and multiply the
+  finished steam colour by the rest. Dimming only the sun's share fails at night. Change
+  `STEAM_POINT_COLOUR_SOURCE` with it.
+- **Owner:** Agent 2.
+
 ## The thresholds of the speed suite are not measured
 
 - **What and how it shows:** `SAME_CAMERA_MIN`, `SAME_CAMERA_ACROSS_LIGHTS_MIN` and `DRAWN_SHARE_MIN` are

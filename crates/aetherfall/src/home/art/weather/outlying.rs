@@ -8,8 +8,9 @@
 //!   stands in its place and takes over while the sea is drawn. Until then it looks like the first,
 //!   which lets its pipeline compile unseen.
 //! - **The painted cards** keep their material and change to the entry `fragment_in_weather`.
-//! - **By hand**, with `--agent-playtest`: [`ISLANDS_KEY`] takes all of them away and brings them
-//!   back ([`OutlyingIslands`]). At the other settings they stay whatever it says.
+//! - **Hidden for now** ([`OutlyingIslands`]) while the sea is drawn, until islands of real rock are
+//!   built. With `--agent-playtest`, [`ISLANDS_KEY`] brings them back for comparison. At the other
+//!   settings they stay whatever it says.
 
 use bevy::{
     asset::AssetEventSystems,
@@ -37,14 +38,15 @@ use crate::{
     pause::pause_closed,
 };
 
-/// With `--agent-playtest`, takes the islands far out away and brings them back.
+/// With `--agent-playtest`, brings the islands far out back and takes them away.
 const ISLANDS_KEY: KeyCode = KeyCode::Numpad6;
 
-/// Whether Clouds Ultra shows the islands far out. The owner has still to choose.
+/// Whether Clouds Ultra shows the islands far out. The owner hid them on 22/12/2026: painted
+/// islands do not suit its sky, and islands of real rock come later.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum OutlyingIslands {
-    #[default]
     Shown,
+    #[default]
     Hidden,
 }
 

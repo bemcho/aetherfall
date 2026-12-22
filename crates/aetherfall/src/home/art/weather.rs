@@ -2567,7 +2567,7 @@ mod tests {
             steam::shader_mirror::{BANK_WIND, STEAM_CONSTANTS},
         },
         clear_sky::{CLEAR_SKY_SHADER, ClearSkyCard, show_the_clear_sky},
-        outlying::{LandMaterial, ShelvesInWeather, show_the_islands},
+        outlying::{LandMaterial, OutlyingIslands, ShelvesInWeather, show_the_islands},
         shader_mirror::*,
         *,
     };
@@ -3178,7 +3178,8 @@ mod tests {
 
     #[test]
     fn the_new_sky_and_its_islands_settle_before_bevy_reads_where_they_stand() {
-        // Asking for the reverse of an order the game has makes a circle.
+        // Asking for the reverse of an order the game has makes a circle. Where nothing else runs
+        // after the system, Bevy finds it between the system and its own type set.
         fn assert_runs_before<Marker>(
             name: &str,
             system: impl IntoSystemSet<Marker>,
@@ -3194,7 +3195,11 @@ mod tests {
                 })
                 .expect("the game has a PostUpdate schedule");
             assert!(
-                matches!(built, Err(ScheduleBuildError::DependencySort(_))),
+                matches!(
+                    built,
+                    Err(ScheduleBuildError::DependencySort(_)
+                        | ScheduleBuildError::CrossDependency(_))
+                ),
                 "{name}: {built:?}"
             );
         }
@@ -3207,6 +3212,7 @@ mod tests {
     fn new_shelves_take_over_in_their_first_frame_when_the_sea_was_drawn_before() {
         let scratch = Scratch::new("shelves-first-frame");
         let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.insert_resource(OutlyingIslands::Shown);
         app.insert_resource(Storm::at(1.0));
         app.update();
         report_the_sea(&mut app, SeaFate::Drawn);
@@ -3290,7 +3296,7 @@ mod tests {
     }
 
     #[test]
-    fn the_islands_far_out_stand_in_the_weather_while_the_sea_is_drawn() {
+    fn the_islands_far_out_are_hidden_while_the_sea_is_drawn() {
         let scratch = Scratch::new("islands-in-the-weather");
         let mut app = rock_city_app(&scratch, Some("ultra"));
         app.update();
@@ -3301,10 +3307,7 @@ mod tests {
         app.insert_resource(Storm::at(1.0));
         app.update();
         report_the_sea(&mut app, SeaFate::Drawn);
-        assert_eq!(
-            islands(&mut app),
-            Islands::in_weather(Visibility::Inherited)
-        );
+        assert_eq!(islands(&mut app), Islands::in_weather(Visibility::Hidden));
 
         report_the_sea(&mut app, SeaFate::Failed);
         assert_eq!(islands(&mut app), waiting, "no sea will come");
@@ -3330,12 +3333,12 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_key_takes_the_islands_away_and_brings_them_back() {
+    fn a_hand_key_brings_the_islands_back_and_takes_them_away() {
         let scratch = Scratch::new("islands-by-hand");
         clouds_settings(&scratch, Some("ultra"));
         for (flags, after_one_press) in [
-            (&["--rock-city"][..], Visibility::Inherited),
-            (&["--rock-city", "--agent-playtest"], Visibility::Hidden),
+            (&["--rock-city"][..], Visibility::Hidden),
+            (&["--rock-city", "--agent-playtest"], Visibility::Inherited),
         ] {
             let mut app = launch_app_with(&scratch, flags, |_| {});
             app.insert_resource(Storm::at(1.0));
@@ -3345,10 +3348,7 @@ mod tests {
             tap(&mut app, KeyCode::Numpad6);
             assert_eq!(islands(&mut app), Islands::in_weather(after_one_press));
             tap(&mut app, KeyCode::Numpad6);
-            assert_eq!(
-                islands(&mut app),
-                Islands::in_weather(Visibility::Inherited)
-            );
+            assert_eq!(islands(&mut app), Islands::in_weather(Visibility::Hidden));
         }
     }
 
