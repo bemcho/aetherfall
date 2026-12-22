@@ -652,18 +652,21 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 ## Home weather: known limits after review round 2 (FX-06)
 
-- **N1, the whole frame is recoloured:** while the weather shows, live Home renders to `Hdr`,
-  so the tonemapping pass also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`)
-  and `city_flow.wesl`. Clouds Low or High, and F6, shift the sky's colours too, not only add
-  clouds. With the golden light in Home on, the frame is `Hdr` already. This was the lead's option A. Show it to the owner in the before/after pictures; if
-  rejected, composite before tonemapping in the LDR path instead.
+- **N1, the whole frame is recoloured:** where live Home renders to `Hdr`, the tonemapping pass
+  also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`). Under SMAA in today's
+  light only the weather brings `Hdr`, so Clouds Low or High, and F6, shift the sky's colours
+  too, not only add clouds. Under TAA, the default, and under the golden light the frame is `Hdr`
+  whatever the clouds do (see "Under TAA today's sky is tonemapped"). This was the lead's option
+  A. Show it to the owner in the before/after pictures; if rejected, composite before
+  tonemapping in the LDR path instead.
 - **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
   mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the measured weather cost is
-  the march plus the HDR target and its tonemapping pass. That is the real cost of option A with
-  the golden light off. Under the golden light (`gpu-off-golden` has `Hdr` already) the cost is
-  without it. `tools/speed/clouds.sh` reports costs, only with the card claimed for it. The claim
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A under
+  SMAA with the golden light off, which is what the plain runs store. Under TAA, the default, and
+  under the golden light (`gpu-off-golden` has `Hdr` already) the frame has the target anyway, so
+  the cost is without it. `tools/speed/clouds.sh` reports costs, only with the card claimed for it. The claim
   does not keep another lane's job or another program off the card, so rerun a surprising number
   before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
@@ -1025,10 +1028,16 @@ meets none of these cases.
   frames a second than the owner's screen, so trails and history weights differ. It does not switch TAA on
   from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
   Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
-- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
-  Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
+  The limit on the held view's flicker was set from 24 filmed frames of other views; the walk
+  judges four stills of the opening view, a milder test. The boxes for the sky's and the city's
+  mean colour were placed on one kept picture. The HDR that TAA now brings (`450f348c`) and its
+  Rust tests were written without a compiler: none was built or run, nor seen to fail.
+- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`,
+  `graphics.rs` and `home/art/weather.rs`.
+- **Found:** 22/12/2026, tasks `gfx-04-taa-r6` and `taa-todays-light`.
+- **Suggested fix:** Run `check` and `test`, then the walk. Judge `owner-*` first, and have the
+  owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
+  shows the row.
 
 ## The render scale walk's test does not count the Down steps
 
@@ -1156,13 +1165,41 @@ meets none of these cases.
 - **Suggested fix:** Compile `each_build` with and without the definition, as `MAIN_PASS_MOTION`
   does in `crates/aetherfall/src/home/art/water.rs`.
 
-## One Apply of golden light off and clouds on writes `Hdr` twice
+## One Apply that hands `Hdr` to the clouds writes it twice
 
-- **What and how it shows:** The plan takes `Hdr` off with the look in `Update`, and the weather
-  puts it back in `PostUpdate`. No wrong frame is drawn, but the pipelines see a removal and an
-  insert. Read from the code.
+- **What and how it shows:** Under SMAA, an Apply that turns the golden light off and the clouds
+  on, and one that leaves TAA and turns the clouds on: the plan takes `Hdr` off in `Update`, and
+  the weather puts it back in `PostUpdate`. No wrong frame is drawn, but the pipelines see a
+  removal and an insert. Read from the code.
 - **Where:** `apply_camera_plans` in `crates/aetherfall/src/graphics.rs`, `settle_hdr` in
   `crates/aetherfall/src/home/art/weather.rs`.
 - **Found:** 22/12/2026, review 1 of `taa-todays-light` (M2).
 - **Suggested fix:** Let the plan read the weather's wish for HDR, not only the mark that the
   weather sets later in the frame.
+
+## Under TAA today's sky is tonemapped
+
+- **What and how it shows:** TAA, the default, now gives Home's camera `Hdr`, so Bevy tonemaps the
+  whole picture after the main pass. The sky cards give their colour as it is, so TonyMcMapface
+  now changes it: expect a darker, duller storm painting and islands, and waterfalls and cloud
+  sheets that also blend before the tonemapping. SMAA in today's light shows the sky as before.
+  The clear colour changes the same way, seen only with the sky off (F6, `--no-sky`). The owner
+  ordered today's sky to stay. The limit of `tools/walk_taa.sh` on the sky's colour between TAA
+  and SMAA is likely to fail. Read from the code, not seen.
+- **Also not looked at:** live-Home walks that store no `game.gfx_aa` (call, default, event,
+  frames, free use, long count, say, skeleton, city visit) draw with this sky.
+- **Where:** `fragment`, `fragment_depth` and `fragment_depth_msaa` in
+  `assets/shaders/table_clouds.wgsl`; `SkyMaterial` in `crates/aetherfall/src/home/art/sky.rs`.
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 2.
+- **Suggested fix:** Measure the shift with the walk, and the lead decides. To keep today's colours
+  the sky must give, where the camera has `Hdr`, the value that the tonemapper turns into them.
+
+## Comments still say that the steam alone draws into the sRGB target
+
+- **What and how it shows:** With the clouds off the steam draws into the camera's real target,
+  which under TAA is the HDR one. The headers of the weather shaders and two comments of the
+  water's tests still tie the sRGB target to "clouds off". The code is right.
+- **Where:** `assets/shaders/home_weather.wesl` and `home_weather_upsample.wesl` (the headers);
+  `crates/aetherfall/src/home/art/water.rs` (`PLAIN_VIEW`, `WEATHER_HDR_VIEW`).
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 2 (these files were closed to it).
+- **Suggested fix:** Say "SMAA in today's light without clouds" for the sRGB target.
