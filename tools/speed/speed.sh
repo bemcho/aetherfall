@@ -7,10 +7,10 @@ speed_fail() {
     exit 1
 }
 
-# With PWQ_GPU_EXCLUSIVE=1 Dark Factory's walker starts a game only while no other game runs, and
-# lets none start beside it. Without it a figure would tell of the other games too.
+# With PWQ_GPU_TARGET=90 and PWQ_GPU_EXCLUSIVE=1 Dark Factory's walker starts a game only while no
+# other game of the queue runs, and lets none start beside it. It ignores the second without the first. Without it a figure would tell of the other games too.
 speed_require_the_card() {
-    [[ -n ${PWQ_TREE:-} && -n ${PWQ_OUT:-} && ${PWQ_GPU_EXCLUSIVE:-} == 1 ]] ||
+    [[ -n ${PWQ_TREE:-} && -n ${PWQ_OUT:-} && ${PWQ_GPU_TARGET:-} == 90 && ${PWQ_GPU_EXCLUSIVE:-} == 1 ]] ||
         speed_fail 'a measurement needs the graphics card to itself: run it with pwq speed'
 }
 

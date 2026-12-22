@@ -13,16 +13,17 @@ FRAME = ("speed.sh", "run_all.sh")
 MEASUREMENTS = sorted(path for path in SPEED.glob("*.sh") if path.name not in FRAME)
 
 
-def environment(folder, alone):
+ALONE = {"PWQ_GPU_TARGET": "90", "PWQ_GPU_EXCLUSIVE": "1"}
+
+
+def environment(folder, claim):
     env = {name: value for name, value in os.environ.items() if not name.startswith("PWQ_")}
     env.update(PWQ_TREE=str(folder), PWQ_OUT=str(folder))
-    if alone:
-        env["PWQ_GPU_EXCLUSIVE"] = "1"
-    return env
+    return env | claim
 
 
-def run(script, *names, folder, alone):
-    return subprocess.run(["bash", script, *names], env=environment(folder, alone), cwd=folder,
+def run(script, *names, folder, claim):
+    return subprocess.run(["bash", script, *names], env=environment(folder, claim), cwd=folder,
                           capture_output=True, text=True, timeout=30)
 
 
@@ -38,8 +39,8 @@ class SpeedSuite(unittest.TestCase):
     def measurement(self, name, code=0):
         (self.folder / f"{name}.sh").write_text(f"echo {name} >> '{self.ran}'\nexit {code}\n")
 
-    def suite(self, *names, alone=True):
-        return run(self.folder / "run_all.sh", *names, folder=self.folder, alone=alone)
+    def suite(self, *names, claim=ALONE):
+        return run(self.folder / "run_all.sh", *names, folder=self.folder, claim=claim)
 
     def names_run(self):
         return self.ran.read_text().split() if self.ran.exists() else []
@@ -77,15 +78,18 @@ class SpeedSuite(unittest.TestCase):
 
     def test_refuses_without_the_card_to_itself(self):
         self.measurement("steam")
-        result = self.suite(alone=False)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("needs the graphics card to itself", result.stderr)
-        self.assertEqual(self.names_run(), [])
+        for missing in ALONE:
+            with self.subTest(missing=missing):
+                claim = {name: value for name, value in ALONE.items() if name != missing}
+                result = self.suite(claim=claim)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("needs the graphics card to itself", result.stderr)
+                self.assertEqual(self.names_run(), [])
 
     def test_every_measurement_refuses_on_its_own_too(self):
         for script in MEASUREMENTS:
             with self.subTest(script.name):
-                result = run(script, folder=self.folder, alone=False)
+                result = run(script, folder=self.folder, claim={})
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("needs the graphics card to itself", result.stderr)
 
@@ -100,7 +104,7 @@ class SpeedSuite(unittest.TestCase):
             "speed_record_card card.csv\npid=$speed_card_log\n"
             "until [ -s card.csv ]; do sleep 0.05; done\n"
             "speed_stop_card_log\nspeed_stop_card_log\n! kill -0 $pid 2>/dev/null\n")
-        result = run(script, folder=self.folder, alone=True)
+        result = run(script, folder=self.folder, claim=ALONE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.folder / "card.csv").read_text(), "sample\n")
 
