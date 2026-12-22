@@ -1,0 +1,412 @@
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+# The weathered stone (LOOK-02 step 4, a prototype that is off by default), switched off and on from
+# the same camera. Built from walk_city_buildings.sh's parts. It is not in pwq.json: run it by hand,
+# from a checkout whose target/playtest/aetherfall is built, or as a grouped verify command.
+# Three runs, each on live Home with its own copy of the save, windows and names hidden, noon:
+#  - views, 1280x720: the opening (970 m) and the six fixed views of reports/look-02-scope.md, each
+#    off and on. At the house street view and the canal stop six adjacent on/off pairs are timed
+#    against a 0.5 ms budget. nvidia-smi samples the whole GPU's memory.
+#  - large, 1920x1080: the same pictures.
+#  - orbit, 1280x720, recorded: a slow orbit at 40 m with the stone on, then the same orbit with the
+#    noise's fade by pixel width dropped (the shimmer control).
+# KP_1 switches the stone, KP_2 the fade (home/art/stone.rs). A picture cannot say whether the
+# patches look like old stone, and the walk does not judge swimming or seams: look at them.
+# The Weigh House's south front has no preset. The walk reaches it from street_ne by wheel, middle
+# drag and right drag, from the layout's numbers (centre 9,-108, size 209x227 m: the front is near
+# 9,5). Check that picture's framing.
+set -eu
+. "$(dirname "$0")/walk_flags.sh"
+# Use the live camera path with motion enabled.
+walk_omit_flag --reduce-motion
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+[ "$#" -eq 0 ] || fail 'The stone walk takes no arguments'
+tree=${PWQ_TREE:-$(cd "$(dirname "$0")/.." && pwd -P)}
+base="$tree/target/playtest"
+binary="$base/aetherfall"
+[[ $tree = /* && ! -L $tree/target && ! -L $base && ! -L $binary && -f $binary && -x $binary ]] ||
+    fail "Expected a built binary at $binary"
+# The DF walker takes these three to keep its output in this checkout.
+export PWQ_TREE="$tree" PWQ_OUT="${PWQ_OUT:-$base}" PWQ_GPU_TARGET="${PWQ_GPU_TARGET:-90}"
+[[ $PWQ_OUT = /* && -d $PWQ_OUT && $PWQ_GPU_TARGET = 90 ]] || fail 'Expected a PWQ_OUT folder and PWQ_GPU_TARGET=90'
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+[ -x "$walk" ] || fail "DF walker unavailable at $walk"
+command -v nvidia-smi >/dev/null || fail 'The stone walk records GPU memory with nvidia-smi'
+# Keep both inputs independent of scratch XDG roots and each other's WALK override.
+export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
+export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
+export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
+export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
+umask 077
+cd "$tree"
+fixture="$tree/data/home/saves/board_day8.ron"
+# walk_city_buildings.sh's pinned fixture. Neither value comes from the game under test.
+fixture_sha=7d1a3448cc91c7b563f78a0ba809211ce2f920f737e26cc41c069a2ca0534621
+digest=43696610d6c33818
+
+# The steps of one run, the events it must log in order, its views and the timed ones.
+wait_for() {
+    steps+=" waitlog:(?:^|:\s)${1// /\\s}\$:60"
+}
+expect_event() {
+    expected+=("$1")
+    wait_for "$1"
+}
+# $1 = the key, $2 = the detail the game then logs with its frame.
+stone() {
+    steps+=" key:$1:0.2 waitlog:(?:^|:\s)City\sstone:\s$2\sat\sframe\s[0-9]+\$:15"
+}
+# Live Home with the windows and the city's names hidden. $1 = the middle of the window.
+start_steps() {
+    centre=$1 steps='' views=() timed=() expected=()
+    expect_event "Home view: live Home at tick 1800 hash $digest"
+    expect_event 'Home: new city ready'
+    steps+=" at:$centre sleep:1 key:F1:0.2"
+    expect_event 'Home windows: Hidden'
+    steps+=' key:L:0.2'
+    wait_for 'City names: Hidden'
+}
+# One view off and on from the standing camera. The stone is left off. The first switch builds the
+# procedural pipelines, so the picture waits for them.
+pair() {
+    views+=("$1")
+    steps+=" sleep:3 shot:$1-off"
+    stone KP_1 procedural
+    steps+=" sleep:5 shot:$1-on"
+    stone KP_1 classic
+}
+# Six adjacent on/off pairs from the standing camera, in the water's order: S H S H S H H S H S H S
+# with S the stone on. It starts off. An 8 s first on stretch holds a discarded warm-up and on 1,
+# the 8 s off stretch in the middle holds off 3 and off 4, and a last switch off closes on 6.
+timing() {
+    local toggles=(procedural classic procedural classic procedural classic
+        procedural classic procedural classic procedural classic)
+    local holds=(8 4 4 4 4 8 4 4 4 4 4) index
+    timed+=("${views[-1]}")
+    for index in "${!toggles[@]}"; do
+        stone KP_1 "${toggles[index]}"
+        if (( index < ${#holds[@]} )); then
+            steps+=" sleep:${holds[index]}"
+        fi
+    done
+}
+# $1 = the key of a preset, $2 = the arrival it must log.
+preset() {
+    steps+=" key:$1:0.2"
+    expect_event "Home arrived $2"
+}
+building() {
+    preset "$1" "building id=$2 tier=detail yaw=$3 pitch=$4 x=$5 y=$6 distance=40"
+}
+# $1 = the middle of the window, $2 = the views to time (0 for none).
+view_steps() {
+    local time_them=$2
+    start_steps "$1"
+    pair opening
+    preset KP_Divide 'street_ne x=120 y=-223 distance=40'
+    pair street-ne
+    # Out to about 400 m, two ground drags from 120,-223 to the south front, in to about 60 m and
+    # down to a 25 degree tilt.
+    steps+=" scroll:-11 at:$centre drag:2:137:-282:0.5 at:$centre drag:2:137:-282:0.5"
+    steps+=" at:$centre scroll:9 at:$centre drag:3:0:-153:0.5"
+    pair weigh-house
+    # The street preset keeps that low tilt.
+    preset KP_Multiply 'street_e x=138 y=-183 distance=40'
+    pair street-e
+    (( time_them == 0 )) || timing
+    building semicolon site-18-east-exchange 0 50 368 31
+    pair roof
+    building apostrophe garden-04-south-loggia 0 35 -90 314
+    pair garden
+    preset KP_5 'canal yaw=0 pitch=30 x=185 y=165 distance=40'
+    pair canal
+    (( time_them == 0 )) || timing
+}
+orbit_steps() {
+    start_steps 640:360
+    preset KP_Multiply 'street_e x=138 y=-183 distance=40'
+    steps+=' at:640:360 drag:3:0:-153:0.5'
+    stone KP_1 procedural
+    steps+=' sleep:5 at:20:360 drag:3:1240:0:20'
+    # Back to the start, and the same orbit with the fade dropped.
+    steps+=' at:1260:360 drag:3:-1240:0:2'
+    stone KP_2 unfiltered
+    steps+=' sleep:5 at:20:360 drag:3:1240:0:20'
+}
+
+# A new evidence folder named $1 with its own copy of the save.
+new_run() {
+    out=$(mktemp -d "$base/$1.XXXXXX")
+    tag=${out##*/walk-}
+    mkdir "$out/scratch"
+    save="$out/scratch/board_day8.ron"
+    cp "$fixture" "$save"
+    printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||
+        fail 'Unexpected board_day8 fixture'
+    : > "$out/.capture-start"
+}
+# $1 = window size, rest = walker options. The DF walker sends F12 and checks shutdown.
+play() {
+    local size=$1
+    shift
+    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall \
+        -S "$size" -T 600 -F 0 -r 'Home shown after' "$@" -i "$steps" \
+        -- "${walk_still_flags[@]}" --no-sky --home --continue --home-save "$save"
+}
+gpu_memory_sample() {
+    printf '%s,%s\n' "$(date +%s.%N)" "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i 0)"
+}
+
+# $1 = the kind of run: views, large or orbit.
+check_run() {
+    python3 -B - "$1" "$out" "$save" "$digest" "${views[*]}" "${timed[*]}" "${expected[@]}" <<'PYTHON'
+import csv
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+import re
+from statistics import median
+import sys
+
+from PIL import Image, ImageChops, ImageStat
+
+BUDGET_MS = Decimal("0.50")
+# GPU times trail the switch by a few frames; the first second of each window is dropped.
+SETTLE_S = 1.0
+MIN_ROWS = 30
+# With a stable off baseline use the highest cost. Otherwise require consistent paired deltas.
+STABLE_OFF_MS = Decimal("0.05")
+SPREAD_MS = Decimal("0.25")
+TIMING = ["procedural", "classic"] * 6
+# Each window: label, index of the switch that opens its interval, which part of that interval, how
+# many parts. The two 8 s intervals are cut at their middle by elapsed time.
+WINDOWS = [
+    ("warm-up on", 0, 0, 2), ("on 1", 0, 1, 2), ("off 1", 1, 0, 1), ("on 2", 2, 0, 1), ("off 2", 3, 0, 1),
+    ("on 3", 4, 0, 1), ("off 3", 5, 0, 2), ("off 4", 5, 1, 2), ("on 4", 6, 0, 1), ("off 5", 7, 0, 1),
+    ("on 5", 8, 0, 1), ("off 6", 9, 0, 1), ("on 6", 10, 0, 1),
+]
+# A picture switched on must get darker, not lighter: a pixel counts when its luminance moves by more
+# than LEVELS. The opening holds the whole city, so at least 1% of it darkens. A single near view may
+# stand in a light patch; no view may get lighter over more than 2% and a quarter of what darkens.
+LEVELS = 4
+
+kind, out, save, digest = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+views, timed, events_wanted = sys.argv[5].split(), sys.argv[6].split(), sys.argv[7:]
+size = (1920, 1080) if kind == "large" else (1280, 720)
+name = out.name.removeprefix("walk-")
+
+
+def fresh(path, after):
+    if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns <= after:
+        sys.exit(f"Missing, stale or out-of-order evidence at {path}")
+    return path.stat().st_mtime_ns
+
+
+start = (out / ".capture-start").stat().st_mtime_ns
+log = out / "game.log"
+fresh(log, start)
+text = log.read_text(errors="replace")
+bad = re.search(
+    r"(?-i:\bERROR\b)|panicked at|device lost|wgpu (?:validation )?error|loading cover expired"
+    r"|City stone: the shader|city.*fall(?:back|ing back)|fall(?:back|ing back).*city"
+    r"|city unavailable|set[ -]aside|kept as |save failed|\ufffd", text, re.I,
+)
+if bad:
+    sys.exit(f"{log}: unexpected {bad[0]}")
+if not re.search(r"(?:^|: )Agent playtest quit shortcut: F12$", text, re.M):
+    sys.exit(f"{log}: missing F12 quit contract")
+lines = re.findall(r"(?:^|: )(Home\b.*)$", text, re.M)
+load = f"Home 1800: loaded {save} hash {digest}"
+records = [line for line in lines if re.match(r"Home \d", line)]
+if records not in ([load], [load, f"Home 1800: saved {save} hash {digest}"]):
+    sys.exit(f"{log}: expected pinned load and optional matching quit save, saw {records}")
+events = [line for line in lines if line.startswith(
+    ("Home view", "Home:", "Home windows", "Home picked", "Home fly", "Home arrived")
+)]
+if events != events_wanted:
+    sys.exit(f"{log}: expected ordered live view and arrivals, saw {events}")
+if kind == "large" and f"window={size[0]}x{size[1]}" not in text:
+    sys.exit(f"{log}: no {size[0]}x{size[1]} window")
+
+marks = [(m[1], int(m[2])) for m in re.finditer(r"(?:^|: )City stone: (\w+) at frame (\d+)$", text, re.M)]
+if kind == "orbit":
+    wanted = ["procedural", "unfiltered"]
+else:
+    wanted = []
+    opening_of = {}
+    for view in views:
+        wanted += ["procedural", "classic"]
+        if view in timed:
+            opening_of[view] = len(wanted)
+            wanted += TIMING
+if [detail for detail, _ in marks] != wanted or [f for _, f in marks] != sorted({f for _, f in marks}):
+    sys.exit(f"{log}: Expected the stone switches {wanted}, saw {marks}")
+
+if kind == "orbit":
+    video = out / f"{name}.mp4"
+    fresh(video, start)
+    print(f"orbit: {video}")
+    print("Manual review: no swimming, shimmer or seams between parts, on and against the unfiltered control.")
+    sys.exit()
+
+
+def picture(view, state):
+    with Image.open(out / f"{name}-{view}-{state}.png") as image:
+        return image.convert("RGB")
+
+
+def moved(before, after):
+    """Pixels of `after` that are more than LEVELS darker than in `before`."""
+    return ImageChops.subtract(before, after).point(lambda v: 255 if v > LEVELS else 0).histogram()[255]
+
+
+report = []
+after = start
+for view in views:
+    for state in ("off", "on"):
+        path = out / f"{name}-{view}-{state}.png"
+        after = fresh(path, after)
+        with Image.open(path, formats=("PNG",)) as image:
+            if image.size != size:
+                sys.exit(f"Wrong picture size at {path}")
+            if image.convert("RGB").getcolors(1):
+                sys.exit(f"Blank picture at {path}")
+        print(f"{view} {state}: {path}")
+    off, on = picture(view, "off"), picture(view, "on")
+    darker, lighter = moved(off.convert("L"), on.convert("L")), moved(on.convert("L"), off.convert("L"))
+    total = size[0] * size[1]
+    if (view == "opening" and darker < total // 100) or (lighter > total // 50 and lighter * 4 > darker):
+        sys.exit(f"{view}: switching the stone on did not darken the picture "
+                 f"({darker} pixels darker, {lighter} lighter)")
+    mean = lambda image: ", ".join(f"{level:.0f}" for level in ImageStat.Stat(image).mean)
+    report.append(f"{view}: mean colour off ({mean(off)}), on ({mean(on)}); "
+                  f"{darker} pixels darker, {lighter} lighter")
+
+
+def read_frames(path):
+    """frame_index, elapsed_s and gpu_ms (None when blank) of every row, in file order."""
+    try:
+        with path.open(newline="") as trace:
+            rows = [(int(r["frame_index"]), float(r["elapsed_s"]), Decimal(r["gpu_ms"]) if r["gpu_ms"] else None)
+                    for r in csv.DictReader(trace)]
+    except (OSError, KeyError, TypeError, ValueError, InvalidOperation) as error:
+        sys.exit(f"Malformed frames.csv at {path}: {error!r}")
+    if any(ms is not None and not ms.is_finite() for _, _, ms in rows):
+        sys.exit(f"Malformed frames.csv at {path}: non-finite GPU time")
+    for (before, seen, _), (next_frame, later, _) in zip(rows, rows[1:]):
+        if next_frame <= before or later < seen:
+            sys.exit(f"Malformed frames.csv at {path}: frame {next_frame} follows frame {before}")
+    return rows
+
+
+def window(rows, first_frame, end_frame, part, parts):
+    """Rows of the frames from first_frame to before end_frame in the given part of the interval, cut by
+    elapsed time, and their timed GPU times."""
+    inside = [r for r in rows if first_frame <= r[0] < end_frame]
+    if not inside:
+        return [], []
+    first, last = inside[0][1], inside[-1][1]
+    low = first + (last - first) * part / parts
+    high = first + (last - first) * (part + 1) / parts
+    mine = [r for r in inside if low <= r[1] and (r[1] < high or part == parts - 1)]
+    if not mine:
+        return [], []
+    settled = mine[0][1] + SETTLE_S
+    return mine, [r[2] for r in mine if r[2] is not None and r[1] >= settled]
+
+
+def budget(rows, view, opening):
+    """The verdict of one view's six pairs, whose first switch is marks[opening]."""
+    medians, held, deltas = {}, [], []
+    for label, index, part, parts in WINDOWS:
+        first_frame, end_frame = marks[opening + index][1], marks[opening + index + 1][1]
+        mine, times = window(rows, first_frame, end_frame, part, parts)
+        span = f"frames {mine[0][0]}-{mine[-1][0]}" if mine else "no frames"
+        line = f"{view} {label} {span}: {len(times)} timed of {len(mine)}"
+        if len(times) < MIN_ROWS:
+            held.append(f"{label} has {len(times)} timed frames, needs {MIN_ROWS}")
+        else:
+            medians[label] = median(times)
+            line += f", median {medians[label]:.2f} ms"
+        report.append(line)
+    for pair in range(1, 7):
+        on, off = medians.get(f"on {pair}"), medians.get(f"off {pair}")
+        if on is None or off is None:
+            report.append(f"{view} pair {pair}: incomplete")
+        else:
+            deltas.append(on - off)
+            report.append(f"{view} pair {pair}: on {on:.2f} ms - off {off:.2f} ms = {on - off:+.2f} ms")
+    cost = None
+    if len(deltas) == 6:
+        offs = [medians[f"off {pair}"] for pair in range(1, 7)]
+        off_spread, spread = max(offs) - min(offs), max(deltas) - min(deltas)
+        report.append(f"{view}: off windows spread {off_spread:.3f} ms, paired deltas spread {spread:.2f} ms")
+        if off_spread <= STABLE_OFF_MS:
+            cost = max(deltas)
+        else:
+            cost = median(deltas)
+            if spread > SPREAD_MS:
+                held.append(f"paired deltas spread {spread:.2f} ms, over {SPREAD_MS:.2f} ms")
+    if held:
+        return f"HOLD: at {view} inconclusive, " + "; ".join(held)
+    state = "PASS" if cost <= BUDGET_MS else "FAIL"
+    return f"{state}: at {view} the stone costs {cost:.2f} ms of the {BUDGET_MS:.2f} ms budget"
+
+
+verdicts = []
+if timed:
+    rows = read_frames(out / "frames.csv")
+    verdicts = [f"Stone budget {budget(rows, view, opening_of[view])}" for view in timed]
+    samples = [line.split(",") for line in (out / "vram.csv").read_text().splitlines()]
+    samples = [(float(at), int(used)) for at, used in (s for s in samples if len(s) == 2 and s[1].strip())]
+    if not samples:
+        sys.exit(f"No GPU memory samples in {out / 'vram.csv'}")
+
+    def memory_at(view, state):
+        taken = (out / f"{name}-{view}-{state}.png").stat().st_mtime
+        return min(samples, key=lambda sample: abs(sample[0] - taken))[1]
+
+    report += [f"GPU memory at {view}: off {memory_at(view, 'off')} MiB, on {memory_at(view, 'on')} MiB"
+               for view in views]
+    report.append(f"GPU memory over the run: {min(u for _, u in samples)} to {max(u for _, u in samples)} MiB "
+                  "(whole GPU, other programs included)")
+    report += verdicts
+(out / f"stone-{'budget' if timed else 'views'}.txt").write_text("\n".join(report) + "\n")
+print("\n".join(report))
+if any(not verdict.startswith("Stone budget PASS") for verdict in verdicts):
+    sys.exit("; ".join(verdicts))
+PYTHON
+}
+
+view_steps 640:360 1
+new_run walk-city-stone
+printf 'Retained stone evidence at %s\n' "$out"
+gpu_memory_sample > "$out/vram.csv"
+(while sleep 1; do gpu_memory_sample; done) >> "$out/vram.csv" &
+sampler=$!
+trap 'kill "$sampler" 2>/dev/null || true' EXIT
+play 1280x720 -f
+kill "$sampler" 2>/dev/null || true
+wait "$sampler" 2>/dev/null || true
+trap - EXIT
+check_run views
+
+view_steps 960:540 0
+new_run walk-city-stone-large
+printf 'Retained large-window evidence at %s\n' "$out"
+# The walker sets XDG_DATA_HOME to <out>/data; the game reads its window size there.
+mkdir -p "$out/data/aetherfall"
+printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' > "$out/data/aetherfall/settings.txt"
+play 1920x1080
+check_run large
+
+orbit_steps
+new_run walk-city-stone-orbit
+printf 'Retained orbit evidence at %s\n' "$out"
+play 1280x720 -V
+check_run orbit

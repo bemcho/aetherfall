@@ -36,6 +36,7 @@ gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "72b945
 gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "72b945392586dc369567a49269e9c18bbb4c9d9f" }
 gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "72b945392586dc369567a49269e9c18bbb4c9d9f" }
 gt_stream = { git = "https://github.com/bemcho/rust-game-template", rev = "72b945392586dc369567a49269e9c18bbb4c9d9f" }
+gt_surface = { git = "https://github.com/bemcho/rust-game-template", rev = "72b945392586dc369567a49269e9c18bbb4c9d9f" }
 
 [profile.release]
 lto = "thin"
