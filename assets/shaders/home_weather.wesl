@@ -890,7 +890,7 @@ fn cloud_before(ndc: vec2<f32>, surface: f32) -> f32 {
     return 1.0 - through_mist * through_bank;
 }
 
-// The bank's cover on `reach`, at the mean of `bank_density` over each height (within 0.01 of it).
+// The bank's cover on `reach`, at the mean of `bank_density` over each height (within 0.015 a metre).
 fn mean_bank_cover(ray: Ray, reach: vec2<f32>) -> f32 {
     if !spans(reach) {
         return 0.0;

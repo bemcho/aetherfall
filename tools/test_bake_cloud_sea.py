@@ -1,7 +1,8 @@
 """The cloud sea's maps: baked again byte for byte, clear round the city, and never steeper than the shader's hops
-through them allow. And the clouds themselves, by the shader's own code on the CPU: none stands between Home's camera
-and what it looks at."""
+through them allow. And the clouds themselves, by the shaders' own code on the CPU: none of the sea stands between
+Home's camera and what it looks at, and the older clouds' mean covers stay the means of their densities."""
 import ctypes
+import functools
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -19,6 +21,9 @@ FULL_HALF, FULL_BYTE = "<f2", np.uint8
 CLEAR_M = 2860.0  # no tower stands nearer to the island's middle
 TREE = Path(__file__).resolve().parents[1]
 SHADER = TREE / "assets/shaders/home_cloud_sea.wesl"
+OLDER_SHADER = TREE / "assets/shaders/home_weather.wesl"
+SEA = TREE / "crates/aetherfall/src/home/art/weather/sea.rs"
+NO_COMPILER = "g++ is not on the PATH: install a C++ compiler, these tests run the committed shaders with it."
 # The maps in the order of the shader's bindings, but for the billows, which come second.
 MAPS = (("heads.ktx2", FULL_BYTE), ("cloud_map.ktx2", FULL_HALF), ("tops.ktx2", FULL_HALF), ("deck.ktx2", FULL_HALF),
         ("extra.ktx2", FULL_BYTE), ("outline.ktx2", FULL_HALF))
@@ -147,13 +152,26 @@ void cloud_at(long n, const float* points, float* extinction) {
     extinction[i] = b.rho * mix(sea.density.x, sea.density.y, b.deck); } }
 }
 """
+# The densities of the older clouds, marched and counted, `past` metres beyond the scene entry.
+OLDER_PROBE = r"""
+}
+using namespace wgsl;
+extern "C" {
+void bind_billows(const float* texels) {
+  billows.i.level[0] = texels; billows.i.side = 128; billows.i.levels = 1; periodic.repeats = true; }
+void densities(int mist, long n, const float* points, const float* times, float past, float* marched, float* counted) {
+  const auto march = mist ? marched_mist : marched_bank;
+  #pragma omp parallel for num_threads(4)
+  for (long i = 0; i < n; i++)
+    marched[i] = march(vec3<f32>(points[3*i], points[3*i+1], points[3*i+2]), times[i], past, 0.f);
+  *counted = (mist ? counted_mist : counted_bank)(points[1], past, 0.f); }
+}
+"""
 
 
-def cpp_of(source):
-    """The shader rewritten line by line as C++, up to the fragment stage, which needs a GPU."""
-    code = re.sub(r"//[^\n]*", "", source)
-    code = re.sub(r"import .*?;", "", code, count=1, flags=re.S)
-    code = code[:code.index("fn sea_jitter")]
+def cpp_of(code):
+    """WGSL rewritten line by line as C++."""
+    code = re.sub(r"//[^\n]*", "", code)
     code = re.sub(r"@group\(1\) @binding\(\d+\) var<uniform> (\w+): (\w+);", r"static \2 \1;", code)
     code = re.sub(r"@group\(1\) @binding\(\d+\) var (\w+): (texture_\dd|sampler)(?:<f32>)?;", r"static \2 \1;", code)
     code = re.sub(r"\btexture_(\dd)<f32>", r"texture_\1", code)
@@ -173,38 +191,117 @@ def cpp_of(source):
     code = re.sub(r"\blet (\w+) =", r"const auto \1 =", code)
     code = re.sub(r"\bvar (\w+) =", r"auto \1 =", code)
     code = re.sub(r",(\s*\))", r"\1", code)
-    first = code.index("static f32 falling(")
+    first = code.index(heads[0].removesuffix(";"))
     return code[:first] + "\n".join(heads) + "\n" + code[first:]
+
+
+def sea_cpp(source):
+    """The sea's shader up to the fragment stage, which needs a GPU."""
+    without_import = re.sub(r"^import .*?;", "", source, count=1, flags=re.S | re.M)
+    return cpp_of(without_import[:without_import.index("fn sea_jitter")])
+
+
+def older_cpp():
+    """Of the older clouds' shader, the bank's and the mist's densities as their marches take them, and the densities
+    their mean covers count."""
+    def piece(pattern, function):
+        return re.search(pattern, older_function(function), re.S)[1]
+
+    source = OLDER_SHADER.read_text()
+    constants = [line for line in re.findall(r"^const \w+: f32 = .*?;", source, re.M) if "NO_SURFACE" not in line]
+    means = "".join(f"""fn counted_{name}(y: f32, t: f32, entry: f32) -> f32 {{
+    return {piece(r"optical \+= (.*?) \* ds;", f"mean_{name}_cover")};
+}}
+""" for name in ("bank", "mist"))
+    return cpp_of("\n".join(constants) + f"""
+static texture_3d billows; static sampler periodic;
+{older_function("noise")}
+{older_function("bank_field")}
+{older_function("bank_density")}
+fn marched_bank(p: vec3<f32>, time: f32, t: f32, entry: f32) -> f32 {{
+    {piece(r"(let fade = .*?;)", "cloud_bank")}
+    return bank_density(p, time) * fade;
+}}
+fn marched_mist(p: vec3<f32>, time: f32, t: f32, entry: f32) -> f32 {{
+    {piece(r"(let wind = .*?;)", "cliff_mist")}
+    {piece(r"(let q = p - wind;.*?let rho = .*?;)", "cliff_mist")}
+    return rho;
+}}
+{means}""")
+
+
+def compiled(code, folder):
+    source, built = Path(folder) / "shader.cpp", Path(folder) / "shader.so"
+    source.write_text(code)
+    subprocess.run(["g++", "-std=c++20", "-O2", "-march=native", "-fsingle-precision-constant", "-fopenmp", "-shared",
+                    "-fPIC", "-w", str(source), "-o", str(built)], check=True)
+    return ctypes.CDLL(str(built))
 
 
 def floats(values):
     return values.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
 
 
+def billows():
+    return np.fromfile(TREE / "assets/art/home/billows.rgba8", FULL_BYTE).reshape(128, 128, 128, 4) / 255.0
+
+
+def smoothstep(low, high, x):
+    share = min(max((x - low) / (high - low), 0.0), 1.0)
+    return share * share * (3 - 2 * share)
+
+
+def weather_at(storm):
+    """`Weather::at` of sea.rs at `storm`, by its own lines: their arithmetic reads as Python."""
+    body = re.search(r"fn at\(storm: Storm\) -> Self \{(.*?)\n    \}\n", SEA.read_text(), re.S)[1]
+    names = {"storm": SimpleNamespace(share=lambda: storm), "smoothstep": smoothstep}
+    for name, value in re.findall(r"^ *(?:let )?(\w+)(?: =|:) (.*?)[,;]$", body, re.M):
+        names[name] = eval(value, {}, names)
+    return names
+
+
+def ring_keys(storm):
+    keys = float(re.search(r"let at = self\.storm \* ([\d.]+);", SEA.read_text())[1])
+    return np.maximum(1 - np.abs(keys * storm - np.arange(4)), 0)
+
+
+def blown(storm, seconds):
+    """How far the wind of sea.rs has carried the sea, and turned the ring, in `seconds` of `storm`."""
+    source = SEA.read_text()
+    wind = re.search(r"const WIND_MPS: DVec2 = DVec2::new\((.*?), (.*?)\);", source).groups()
+    turn = eval(re.search(r"const TURN_RADPS: f64 = (.*?);", source)[1])
+    weighted = seconds * weather_at(storm)["wind"]
+    return tuple(float(part) * weighted for part in wind), turn * weighted
+
+
+def older_function(name):
+    return re.search(rf"^(fn {name}\(.*?^\}})", OLDER_SHADER.read_text(), re.S | re.M)[1]
+
+
+def written_in(function, pattern):
+    """What `pattern` finds in the older shader's `function`, with a point's height written `y`."""
+    return re.search(pattern, older_function(function).replace("p.y", "y"))[1]
+
+
 class CloudsOnTheCpu:
     """The committed shader, compiled for the CPU and given the baked maps."""
 
     def __init__(self, folder):
-        source, built = Path(folder) / "sea.cpp", Path(folder) / "sea.so"
-        source.write_text(WGSL + cpp_of(SHADER.read_text()) + PROBE)
-        subprocess.run(["g++", "-std=c++20", "-O2", "-march=native", "-fsingle-precision-constant", "-fopenmp", "-shared",
-                        "-fPIC", "-w", str(source), "-o", str(built)], check=True)
-        self.code = ctypes.CDLL(str(built))
-        billows = np.fromfile(TREE / "assets/art/home/billows.rgba8", FULL_BYTE).reshape(128, 128, 128, 4) / 255.0
+        self.code = compiled(WGSL + sea_cpp(SHADER.read_text()) + PROBE, folder)
         maps = [[level / (255.0 if kind is FULL_BYTE else 1.0) for level in levels_of(name, kind)] for name, kind in MAPS]
-        maps.insert(1, [billows])
+        maps.insert(1, [billows()])
         self.kept = [[np.ascontiguousarray(level, np.float32) for level in levels] for levels in maps]
         for binding, levels in enumerate(self.kept):
             pointers = (ctypes.POINTER(ctypes.c_float) * len(levels))(*map(floats, levels))
             self.code.bind(binding, pointers, levels[0].shape[-2], len(levels))
 
     def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0):
-        """The shape of the clouds as `Weather::at` in sea.rs gives it. Their light plays no part here."""
-        ease = lambda low, high: (lambda t: t * t * (3 - 2 * t))(np.clip((storm - low) / (high - low), 0, 1))
-        closed = ease(0.1, 1.0)
-        keys = np.maximum(1 - np.abs(3 * storm - np.arange(4)), 0)
-        shape = [*drift_m, np.cos(turn), np.sin(turn), *keys, 0, 30 + 95 * ease(0, 1), 1 + 0.45 * storm, storm,
-                 0.12 + 0.05 * storm, 0.03 + 0.04 * closed, 0.006 * ease(0.45, 1), closed, 7600 + 11000 * closed, 0, 1, 0]
+        """The shape of the clouds as `Weather` in sea.rs gives it. Their light plays no part here."""
+        weather = weather_at(storm)
+        shape = [*drift_m, np.cos(turn), np.sin(turn), *ring_keys(storm),
+                 0, weather["cover_m"], weather["tall"], weather["storm"],
+                 weather["sea_extinction"], weather["deck_extinction"], weather["rain_extinction"], weather["closed"],
+                 weather["haze_m"], 0, 1, 0]
         values = np.zeros(self.code.sea_size() // 4, np.float32)
         values[-len(shape):] = shape
         self.code.set_sea(floats(values))
@@ -214,6 +311,46 @@ class CloudsOnTheCpu:
         found = np.empty(len(points), np.float32)
         self.code.cloud_at(ctypes.c_long(len(points)), floats(points), floats(found))
         return found
+
+
+class OlderCloudsOnTheCpu:
+    """The bank and the mist of the committed older shader, compiled for the CPU and given their noise."""
+
+    def __init__(self, folder):
+        self.code = compiled(WGSL + older_cpp() + OLDER_PROBE, folder)
+        self.noise = np.ascontiguousarray(billows(), np.float32)
+        self.code.bind_billows(floats(self.noise))
+
+    def densities(self, cloud, height, past):
+        """At `height`, `past` metres beyond the ray's scene entry: the mean of the density the march of `cloud`
+        takes, over places all round the city and ten minutes of wind, and the density its mean cover counts."""
+        random = np.random.default_rng(11)
+        points = np.empty((200_000, 3), np.float32)
+        points[:, 0], points[:, 2] = random.uniform(-3000, 3000, (2, len(points)))
+        points[:, 1] = height
+        times = np.ascontiguousarray(random.uniform(0, 600, len(points)), np.float32)
+        found = np.empty(len(points), np.float32)
+        counted = np.empty(1, np.float32)
+        self.code.densities(int(cloud == "mist"), ctypes.c_long(len(points)), floats(points), floats(times),
+                            ctypes.c_float(past), floats(found), floats(counted))
+        return float(found.mean()), float(counted[0])
+
+
+@functools.cache
+def sea_on_the_cpu():
+    with tempfile.TemporaryDirectory() as folder:
+        return CloudsOnTheCpu(folder)
+
+
+@functools.cache
+def older_clouds_on_the_cpu():
+    with tempfile.TemporaryDirectory() as folder:
+        return OlderCloudsOnTheCpu(folder)
+
+
+def require_compiler(test):
+    if not shutil.which("g++"):
+        test.fail(NO_COMPILER)
 
 
 def camera_limits():
@@ -271,15 +408,13 @@ class CloudMapsTest(unittest.TestCase):
                                 bake.DECK_STEEPEST + 0.001 / bake.RING_TEXEL_M)
 
 
-@unittest.skipUnless(shutil.which("g++"), "needs g++ to run the shader on the CPU")
 class ClearSightTest(unittest.TestCase):
     STORMS = (0.0, 0.5, 1.0)
     NO_CLOUD = 1.0e-4  # per metre: a kilometre of it takes a tenth
 
-    @classmethod
-    def setUpClass(cls):
-        with tempfile.TemporaryDirectory() as folder:
-            cls.clouds = CloudsOnTheCpu(folder)
+    def setUp(self):
+        require_compiler(self)
+        self.clouds = sea_on_the_cpu()
 
     def any_weather(self, storm, random):
         self.clouds.set_weather(storm, random.uniform(0, 6144, 2), random.uniform(0, 2 * np.pi))
@@ -339,13 +474,46 @@ class ClearSightTest(unittest.TestCase):
         near = np.hypot(east, south) < 150
         points = np.stack([east[near] - 36.98, down[near], south[near] + 457.72], -1)
         for storm in self.STORMS:
-            wind = 1 + 1.4 * storm
             for minute in range(11):
-                blown = 60 * minute * wind
-                self.clouds.set_weather(storm, (3.5 * blown, -1.3 * blown), 1.6 / 4000 * blown)
+                self.clouds.set_weather(storm, *blown(storm, 60 * minute))
                 cloud = self.clouds.cloud_at(points) > 0.002
                 with self.subTest(storm=storm, minute=minute):
                     self.assertLessEqual(points[cloud, 1].max(initial=-999), -72)
+
+
+class MeanCoverTest(unittest.TestCase):
+    """At Low and High a pixel nearer than every marched texel takes the bank's and the mist's mean cover, which
+    write the numbers of their densities a second time."""
+    PAST_THE_ENTRY_M = (0.0, 450.0, 1000.0, 1300.0)  # beyond the ray's scene entry, into both clouds' fades
+    FARTHEST_GAP = 0.09  # of the densest marched, at any one height
+    SHARE_SLACK = 0.004
+
+    def test_the_banks_mean_cover_counts_the_banks_density(self):
+        self.assert_counted_as_marched("bank", np.arange(-74.0, -199.0, -3.0), counted_share=0.983)
+
+    def test_the_mists_mean_cover_counts_the_mists_density(self):
+        self.assert_counted_as_marched("mist", np.arange(300.0, -261.0, -10.0), counted_share=0.996)
+
+    def assert_counted_as_marched(self, cloud, heights, counted_share):
+        """`counted_share` is what the mean counts, over all heights together, of what the march takes."""
+        require_compiler(self)
+        clouds = older_clouds_on_the_cpu()
+        found = np.array([[clouds.densities(cloud, height, past) for height in heights]
+                          for past in self.PAST_THE_ENTRY_M])
+        marched, counted = found[..., 0], found[..., 1]
+        self.assertAlmostEqual(counted.sum() / marched.sum(), counted_share, delta=self.SHARE_SLACK)
+        self.assertLess(np.abs(counted - marched).max(), self.FARTHEST_GAP * marched.max())
+
+    def test_the_numbers_both_write_are_the_same(self):
+        # Exact, since some hardly show in the cover: the bank is thin where its top fades.
+        for marched, marched_term, mean, mean_term in (
+                ("bank_field", r"(\(-y - [\d.]+\) \* [\d.]+)", "mean_bank_cover", None),
+                ("bank_density", r"(smoothstep\([\d.]+, [\d.]+, -y\))", "mean_bank_cover", None),
+                ("bank_density", r"d\) \* ([\d.]+) \*", "mean_bank_cover", r"optical \+= ([\d.]+) \*"),
+                ("cliff_mist", r"(- \(y \+ [\d.]+\) \* [\d.]+)", "mean_mist_cover", None),
+                ("cliff_mist", r"let rho = ([\d.]+) \*", "mean_mist_cover", r"optical \+= ([\d.]+) \*")):
+            with self.subTest(marched=marched, term=marched_term):
+                self.assertEqual(written_in(mean, mean_term or marched_term), written_in(marched, marched_term))
 
 
 class OutlineTest(unittest.TestCase):
