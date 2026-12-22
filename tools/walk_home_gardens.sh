@@ -163,8 +163,7 @@ grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
 orchard+=' at:640:360 scroll:-6 sleep:1 settle:orchard'
 tour="$overview $ivory $wisteria $grove sleep:1 settle:grove"
-# Shrubs and herbs with close meshes stand from 30 m off the eye of this stop, near enough for
-# those meshes to show.
+# Plants with close meshes stand in this stop's view near enough for those meshes to show.
 exchange='key:semicolon:0.2 waitlog:Home\sarrived\sbuilding\sid=site-18-east-exchange\s:30'
 exchange+=' sleep:1 settle:exchange'
 # F9 to battle and back. The Home camera opens at the same view again; the picture is taken as

@@ -1352,6 +1352,16 @@ meets none of these cases.
 - **Found:** 22/12/2026, review 2 of `gardens-hanging-wind` (N4).
 - **Suggested fix:** Read the maps again only where no mesh is held from the last visit.
 
+## On a slow disk some plants may keep their coarser leaves
+
+- **What and how it shows:** The close meshes and maps of release r8b are 1.6 GB (r8: 120 MB), and
+  `CLOSE_WAIT_LIMIT_S` still gives them 4 s. Here reading and hashing them takes 0.8 s. On a disk
+  of 500 MB/s the reading alone takes about 3.2 s, and the kinds that come later keep their detail
+  mesh until Home is entered again. Not seen; a first start after a reboot is not measured.
+- **Where:** `crates/aetherfall/src/home/art/gardens.rs`.
+- **Found:** 23/12/2026, review 1 of `plants-r8b`.
+- **Suggested fix:** Count the wait from the last file that came in, not from the first.
+
 ## Small points for the next gardens branch (storm wind)
 
 - **N1:** `contact_push` is not among the shader functions compared with the CPU mirror, which

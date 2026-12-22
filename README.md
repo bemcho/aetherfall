@@ -32,7 +32,7 @@ commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive, `aetherfall-city-r8b.zip` (about 1.9 GB, 3.4 GB unpacked), which the
+one archive, `aetherfall-city-r8b.zip` (about 1.9 GB, 3.5 GB unpacked), which the
 author shares separately. Leave it in your Downloads folder and run the install
 script from the repository root. On macOS and Linux:
 

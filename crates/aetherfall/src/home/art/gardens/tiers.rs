@@ -266,9 +266,9 @@ mod tests {
         focal_px(720.0, VERTICAL_FOV)
     }
 
-    /// Plant sizes from below the smallest dandelion to the tallest cypress.
+    /// Plant sizes from below the smallest seedling (0.16 m) to the tallest cypress.
     fn sizes() -> impl Iterator<Item = f32> {
-        (0..=310).map(|step| 0.3 + 0.1 * step as f32)
+        (0..=312).map(|step| 0.1 + 0.1 * step as f32)
     }
 
     /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
