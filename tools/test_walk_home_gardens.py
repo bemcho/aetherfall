@@ -19,10 +19,12 @@ from PIL import Image, ImageDraw
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import home_city_projection as city_projection  # noqa: E402
-from test_check_garden_layout import City, Release, layout, plant  # noqa: E402
+from test_check_garden_layout import City, Release, glb, layout, plant  # noqa: E402
 
 WALK = TOOLS / "walk_home_gardens.sh"
 INPUT_RS = TOOLS.parent / "crates/aetherfall/src/home/input.rs"
+TIERS_RS = TOOLS.parent / "crates/aetherfall/src/home/art/gardens/tiers.rs"
+CHECK_LAYOUT = TOOLS / "check_garden_layout.py"
 PWQ_JSON = TOOLS.parent / "pwq.json"
 # The real walker's own step parser, which refuses a run before the game opens.
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
@@ -34,6 +36,10 @@ VIEWS = {
     "grove": ((-431, -172), -90, 30, 40.0),
     "orchard": ((80, -306), -20, 32, 40.0 / 0.9 ** 12),
 }
+# The East Exchange stop, where close meshes are looked for, and the height of the test's plants
+# there: tall enough for Ultra to draw every one from its close mesh.
+EXCHANGE = ((368, 31), 0, 50, 40.0)
+EXCHANGE_PLANT_HEIGHT = 20.0
 # Where the test's plants stand around each focus, in metres east and south.
 AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
 # Every picture run of the walk, in order, with its window and whether things move in it.
@@ -42,6 +48,7 @@ PICTURE_RUNS = (
     "off-line 1280x720 reduced",
     "low 1280x720 reduced",
     "high 1280x720 reduced",
+    "new-player 1280x720 reduced",
     "high-return 1280x720 reduced",
     "bare 1280x720 reduced",
     "absent 1280x720 reduced",
@@ -53,13 +60,20 @@ PICTURE_RUNS = (
     "off-golden 2560x1440 reduced",
     "high-golden 2560x1440 reduced",
 )
+# The runs that a release with close meshes adds.
+ULTRA_RUNS = (
+    "ultra 1280x720 reduced",
+    "ultra-copies 1280x720 reduced",
+    "ultra-large 2560x1440 reduced",
+)
 LARGE_RUNS = ("off-large", "low-large", "high-large")
 GOLDEN_RUNS = ("off-golden", "high-golden")
 
 # The fake reads what the walk set up (the city folder, the gardens beside it, the stored setting
 # and the keys pressed) and draws each shot the steps ask for. Old plants, new plants and the
-# ground are blocks of colour; in the grove and orchard views each new plant is a square where the
-# layout puts it, on the flat test city.
+# ground are blocks of colour; in the grove, orchard and East Exchange views each new plant is a
+# square where the layout puts it, on the flat test city. At the East Exchange Ultra's plants are lit
+# otherwise, and one drawn from a close mesh that is not its detail mesh shows another half.
 FAKE_GAME = r'''#!/usr/bin/env python3
 import json
 import math
@@ -90,7 +104,7 @@ subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
-quality = stored.get("game.gardens", "off")
+quality = stored.get("game.gardens", "ultra")
 # The game draws the golden light only when it is stored on.
 lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
 
@@ -99,7 +113,7 @@ def walk_the_game_tab():
     """Moves one selection through the tab's rows as the keys ask; Apply stores what changed."""
     after = os.environ.get("ROWS_AFTER_STEAM", "").split()
     rows = ["news-sources", "news-switch", "clouds", "gardens", "steam", *after, "apply", "back"]
-    choices = ["off", "low", "high"]
+    choices = ["off", "low", "high", "ultra"]
     selected, chosen, inside = 0, {}, False
     for step in steps[:steps.index("shot:settings")]:
         inside = inside or step == "at:790:48"
@@ -113,7 +127,7 @@ def walk_the_game_tab():
             selected = (selected - 1) % len(rows)
         elif step == "key:Right:0.1":
             row = rows[selected]
-            chosen[row] = min(chosen.get(row, 0) + 1, 2)
+            chosen[row] = min(chosen.get(row, 0) + 1, len(choices) - 1)
         elif step == "key:Return:0.1" and rows[selected] == "apply":
             return {row: choices[index] for row, index in chosen.items()}
     return {}
@@ -123,7 +137,7 @@ turned_on_in_game = "shot:settings" in steps
 if turned_on_in_game:
     assert quality == "off", "the walk must turn Gardens on through Settings, not seed it"
     applied = walk_the_game_tab()
-    if fault != "keys-miss":
+    if fault not in ("keys-miss", f"keys-miss-{run}"):
         with settings.open("a") as file:
             file.writelines(f"game.{row} = {choice}\n" for row, choice in applied.items())
     quality = applied.get("gardens", "off")
@@ -132,6 +146,7 @@ gardens = Path(os.environ["AETHERFALL_CITY_DIR"]).parent / "gardens"
 assert Path(os.environ["AETHERFALL_CITY_LAYOUT_DIR"]) == Path(os.environ["EXPECTED_CITY"])
 lines = []
 old, new, plants = True, False, []
+close, own_close_meshes = set(), False
 if quality != "off" and not gardens.is_dir():
     lines.append("Home: gardens unavailable reason=missing: no folder")
     if fault != "no-message":
@@ -140,6 +155,13 @@ if quality != "off" and not gardens.is_dir():
 elif quality != "off":
     release = json.loads((gardens / "garden-layout.json").read_bytes())
     plants = release["plants"]
+    if run == "ultra-copies":
+        # The game takes a stand-in only if it is a release.
+        subprocess.run([sys.executable, "-B", os.environ["CHECK_LAYOUT"], str(gardens)],
+                       stdout=subprocess.DEVNULL, check=True)
+    close = {name for name, meshes in release["species"].items() if "close" in meshes}
+    mesh = lambda tier, name: (gardens / f"species/{tier}/{name}.glb").read_bytes()
+    own_close_meshes = any(mesh("close", name) != mesh("detail", name) for name in close)
     sunk = all(max(scale) < 0.001 for plant in plants for scale in plant["scale"].values())
     if sunk:
         # A plant's visibility range comes from its radius and height (tiers.rs): the stand-in
@@ -159,8 +181,19 @@ elif quality != "off":
     drawn_as = {f"drew-high-{run}": "high", f"drew-low-{run}": "low"}.get(fault, quality)
     if fault != "no-fit-line":
         lines.append(f"Home gardens: fitted plants={count} replaced=1 omitted=1 "
-                     f"mesh_bytes={ {'low': 41, 'high': 71}[drawn_as]} "
+                     f"mesh_bytes={ {'low': 41, 'high': 71, 'ultra': 91}[drawn_as]} "
                      f"texture_bytes={20 + (fault == f'other-textures-{run}')}")
+    if quality == "ultra":
+        drawn = len(close) - (fault == f"fewer-close-{run}")
+        rows = 720 if fault == f"wrong-lines-{run}" else int(value("-S").split("x")[1])
+        if fault == f"wrong-lines-{run}" and value("-S") == "1280x720":
+            rows = 1080
+        if fault != f"no-close-line-{run}":
+            lines.append(f"Home gardens: Ultra draws the close meshes of {drawn} species, "
+                         f"ranged for {rows} lines")
+        if fault == f"lost-close-{run}":
+            lines.append("Home: garden close mesh unavailable file=species/close/cypress.glb "
+                         "reason=invalid: it does not load")
 elif fault == "off-touched":
     lines.append("Home gardens: fitted plants=2 replaced=1 omitted=1 mesh_bytes=1 texture_bytes=1")
 if fault == f"refused-{run}":
@@ -192,15 +225,25 @@ else:
 if fault != f"lightless-{run}":
     others.append(f"Home golden light: {'On' if lit else 'Off'}")
     log.insert(1, others[-1])
-if lit:
-    log.append("City look antialiasing: Taa")
-    if fault != f"dark-{run}":
-        log.append("City look TAA pass drawn")
+chosen = "Smaa" if stored.get("game.gfx_aa") == "smaa" else "Taa"
+if fault != f"unsmoothed-{run}":
+    log.append(f"City look antialiasing: {chosen}")
+if fault == f"resmoothed-{run}":
+    log.append(f"City look antialiasing: { {'Smaa': 'Taa', 'Taa': 'Smaa'}[chosen]}")
+if chosen == "Taa" and fault != f"dark-{run}":
+    log.append("City look TAA pass drawn")
+height_map = "Home camera map: 936516 triangles, 800 x 900 cells, read and made in 2.00 s"
+if fault == f"map-not-made-{run}":
+    height_map = "Home camera map: not made, the eye is held as before: a part cannot be read"
+if fault == f"map-roof-boxes-{run}":
+    height_map = "Home camera map: the roof boxes stay, no standing part of the city is solid"
+log.append(height_map)
 returns = "key:F9:0.2" in steps
-old_on_return = returns and fault == "old-on-return"
+old_on_return = returns and fault in ("old-on-return", f"old-on-return-{run}")
 if returns:
     log += ["Battle shown after 100 ms",
-            *home_entry(old_on_return or fault == "late-fit-on-return")]
+            *home_entry(old_on_return
+                        or fault in ("late-fit-on-return", f"late-return-{run}"))]
 (out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in log))
 
 golden = run.endswith("-golden")
@@ -238,21 +281,26 @@ require_stills_after_waits()
 '''
 
 FAKE_STILLS = r'''VIEWS = json.loads(os.environ["VIEWS"])
+MAP_UNDER_EYE_M = json.loads(os.environ["MAP_UNDER_EYE_M"])
 
 
 def pixel(view, plant):
-    """Where the middle of a plant shows from the view, on the flat city without roofs."""
+    """Where the middle of a plant shows from the view, on the flat city, the eye over the map."""
     (east, south), yaw, pitch, distance = VIEWS[view]
     yaw, pitch = math.radians(yaw), math.radians(pitch)
     back = (math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
-    forward = [-axis for axis in back]
+    focus = (east, 0.0, south)
+    eye = [f + distance * b for f, b in zip(focus, back)]
+    eye[1] = max(eye[1], MAP_UNDER_EYE_M.get(view, 0.0))
+    reach = math.dist(focus, eye)
+    forward = [(f - e) / reach for f, e in zip(focus, eye)]
     right = (-forward[2], 0.0, forward[0])
     length = math.hypot(right[0], right[2])
     right = (right[0] / length, 0.0, right[2] / length)
     up = (right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
           right[0] * forward[1] - right[1] * forward[0])
     middle = (plant["east"], plant["elevation"]["detail"] + plant["height"] / 2, plant["south"])
-    offset = [m - f - distance * b for m, f, b in zip(middle, (east, 0.0, south), back)]
+    offset = [m - e for m, e in zip(middle, eye)]
     depth = sum(o * a for o, a in zip(offset, forward))
     scale = 360 / math.tan(math.radians(45) / 2) / depth
     across = sum(o * a for o, a in zip(offset, right))
@@ -269,6 +317,8 @@ CRAWL = json.loads(os.environ["CRAWL"])
 TINT = float(os.environ["TINT"])
 # The share of the new plants that a run's opening still shows.
 DRAWN = json.loads(os.environ["DRAWN"])
+# A plant as every quality draws it, as Ultra lights it, and what a close mesh shows otherwise.
+PLANT, LIT_PLANT, CLOSE_PART = (40, 200, 40), (110, 250, 110), (20, 110, 20)
 
 
 def crawl_share(shot):
@@ -290,9 +340,9 @@ def shown_plants(shot):
     """Whether the still shows the old plants and the new ones."""
     if shot == "return" and old_on_return:
         return True, False
-    if fault == f"old-city-{run}" or (shot == "nearer" and fault == f"old-nearer-{run}"):
+    if fault in (f"old-city-{run}", f"old-{shot}-{run}"):
         return True, False
-    if fault == f"no-plants-{run}":
+    if fault in (f"no-plants-{run}", f"empty-{shot}-{run}"):
         return False, False
     return old, new
 
@@ -308,14 +358,18 @@ def draw_new_plants(draw, shot, shift):
     view = "grove" if shot in ("grove", "grove-still", "move-a", "move-b") else shot
     if view not in VIEWS:
         bottom = 100 + round(400 * (DRAWN.get(run, 1) if shot == "opening" else 1))
-        draw.rectangle((600 + shift, 100, 900 + shift, bottom), fill=(40, 200, 40))
+        draw.rectangle((600 + shift, 100, 900 + shift, bottom), fill=PLANT)
         return
     misplaced = 170 if fault == "misplaced" else 0
+    ultra = view == "exchange" and quality == "ultra" and fault != "ultra-as-high"
     for plant in plants:
+        from_close = ultra and plant["species"] in close
         point = pixel(view, plant)
-        if point:
+        if point and not (from_close and fault == "close-hole"):
             x, y = point[0] + shift + misplaced, point[1] + misplaced
-            draw.rectangle((x - 16, y - 16, x + 15, y + 15), fill=(40, 200, 40))
+            draw.rectangle((x - 16, y - 16, x + 15, y + 15), fill=LIT_PLANT if ultra else PLANT)
+            if from_close and own_close_meshes and fault != "close-as-detail":
+                draw.rectangle((x - 16, y - 16, x - 1, y + 15), fill=CLOSE_PART)
 
 
 for step in steps:
@@ -333,6 +387,8 @@ for step in steps:
     if new_shown:
         moves = shot == "move-b" and not reduced and fault != "no-wind"
         draw_new_plants(draw, shot, 12 if moves else 0)
+    if shot == "opening" and fault == f"other-opening-{run}":
+        draw.rectangle((0, 0, 639, 719), fill=(255, 255, 255))
     if shot == "grove-still" and fault == "still-moves":
         draw.rectangle((1100, 100, 1250, 300), fill=(255, 255, 255))
     if shot == "return" and fault in ("return-differs", f"return-differs-{run}"):
@@ -356,13 +412,44 @@ echo "$$ $*" >> "$PWQ_TREE/card-calls"
 
 
 def plants_around_the_views():
-    """Twelve plants around each of the two focuses."""
+    """Twelve plants around each of the three focuses, the East Exchange's tall."""
     plants = []
-    for view, ((east, south), *_) in VIEWS.items():
+    for view, ((east, south), *_) in (VIEWS | {"exchange": EXCHANGE}).items():
         for index, (across, down) in enumerate(AROUND):
             record = plant(f"{view}-{index}", "cypress", east + across)
-            plants.append(record | {"south": south + down})
+            tall = {"height": EXCHANGE_PLANT_HEIGHT} if view == "exchange" else {}
+            plants.append(record | {"south": south + down} | tall)
     return plants
+
+
+def waits_pass(waits, lines):
+    """Whether each wait finds its line with the walker's log cursor, which only moves forward."""
+    log = iter(lines)
+    return all(any(re.search(wait.removeprefix("waitlog:").rsplit(":", 1)[0], line) for line in log)
+               for wait in waits)
+
+
+class EveryRunWaitsForTheHeightMap(unittest.TestCase):
+    CITY = "Home: new city ready"
+    READING = "Home camera map: reading 201 parts; until it stands the roof boxes, or the last map, hold the eye"
+    SAID = ("Home camera map: 936516 triangles, 800 x 900 cells, read and made in 2.00 s",
+            "Home camera map: not made, the eye is held as before: a part cannot be read",
+            "Home camera map: the roof boxes stay, no standing part of the city is solid")
+
+    def setUp(self):
+        self.waits = subprocess.run(["bash", "-c", '. "$1"; printf "%s" "$city_ready"', "bash", str(WALK)],
+                                    capture_output=True, text=True, check=True).stdout.split()
+
+    def test_the_citys_line_and_the_maps_may_come_in_either_order(self):
+        for said in self.SAID:
+            with self.subTest(said=said):
+                self.assertTrue(waits_pass(self.waits, [self.CITY, self.READING, said]))
+                self.assertTrue(waits_pass(self.waits, [self.READING, said, self.CITY]))
+
+    def test_neither_the_city_alone_nor_a_map_still_being_read_will_do(self):
+        self.assertFalse(waits_pass(self.waits, [self.CITY]))
+        self.assertFalse(waits_pass(self.waits, [self.CITY, self.READING]))
+        self.assertFalse(waits_pass(self.waits, [self.SAID[0]]))
 
 
 class GardensTree(unittest.TestCase):
@@ -382,6 +469,7 @@ class GardensTree(unittest.TestCase):
         release = Release(installed)
         self.plants = plants_around_the_views()
         release.write_json("garden-layout.json", layout(self.plants))
+        self.gardens_release = release
         city = City(installed, release)
         self.city = city.folder
         release.seal()
@@ -423,7 +511,9 @@ class GardensTree(unittest.TestCase):
             "AETHERFALL_CITY_WALK_DIR": str(self.city),
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
-            "VIEWS": json.dumps(VIEWS),
+            "VIEWS": json.dumps(VIEWS | {"exchange": EXCHANGE}),
+            "MAP_UNDER_EYE_M": json.dumps(the_walks_judge()["MAP_UNDER_EYE_M"]),
+            "CHECK_LAYOUT": str(CHECK_LAYOUT),
             "ROWS_AFTER_STEAM": rows_after_steam,
             "INSTALLED_LAYOUT": str(self.layout),
             "FAULT": fault,
@@ -464,6 +554,12 @@ class GardensTree(unittest.TestCase):
 
 
 class WalkHomeGardens(GardensTree):
+    def test_a_release_without_close_meshes_skips_the_ultra_runs_and_says_so(self):
+        run = self.run_through()
+        self.assertIn("the runs ultra, ultra-copies and ultra-large are skipped", run.stdout)
+        self.assertEqual(tuple(self.runs()), PICTURE_RUNS)
+        self.assertNotIn("exchange", self.stills_of("high"))
+
     def test_a_working_game_passes_and_the_release_is_only_read(self):
         before = self.release_snapshot()
         run = self.run_through()
@@ -545,6 +641,13 @@ class WalkHomeGardens(GardensTree):
 
     def test_a_city_that_is_not_taken_over_fails(self):
         self.assert_fails("no-swap", "the opening did not change")
+
+    def test_a_game_that_says_it_has_no_height_map_fails(self):
+        for fault, said in (("map-not-made-off", "not made"),
+                            ("map-roof-boxes-high-large", "the roof boxes stay")):
+            with self.subTest(fault=fault):
+                run = self.assert_fails(fault, "the Home camera has no height map")
+                self.assertIn(said, run.stderr)
 
     def test_each_broken_behaviour_fails(self):
         for fault, message in (
@@ -688,14 +791,13 @@ class WalkHomeGardens(GardensTree):
                                  f"home-gardens: Dark Factory walk {run_name} failed before it had "
                                  f"its still {still}")
 
-    def test_only_the_golden_runs_store_the_golden_light_on_with_taa(self):
+    def test_the_golden_runs_store_the_golden_light_on_with_taa_and_the_others_off_with_smaa(self):
         self.run_through()
         for line in PICTURE_RUNS:
             name = line.split()[0]
-            light = "on" if name in GOLDEN_RUNS else "off"
+            light, row = ("on", "taa") if name in GOLDEN_RUNS else ("off", "smaa")
             self.assertIn(f"game.gfx_home_look = {light}", self.settings_of(name), name)
-            self.assertEqual("game.gfx_aa = taa" in self.settings_of(name), name in GOLDEN_RUNS,
-                             name)
+            self.assertIn(f"game.gfx_aa = {row}", self.settings_of(name), name)
 
     def test_a_large_run_drawn_in_the_wrong_light_fails(self):
         for name, fault, message in (
@@ -708,12 +810,121 @@ class WalkHomeGardens(GardensTree):
             with self.subTest(run=name, fault=fault):
                 self.assert_fails(f"{fault}-{name}", message)
 
+    def test_a_large_run_smoothed_by_another_row_fails(self):
+        for name, fault, row in (
+            ("off-large", "unsmoothed", "SMAA"),
+            ("low-large", "resmoothed", "SMAA"),
+            ("high-golden", "resmoothed", "TAA"),
+        ):
+            with self.subTest(run=name, fault=fault):
+                self.assert_fails(f"{fault}-{name}", f"run {name} was not smoothed by {row} alone")
+
     def test_a_release_that_does_not_fit_the_city_stops_before_any_game_runs(self):
         shutil.copy(self.gardens / "flowering.json", self.gardens / "notes.json")
         run = self.run_script()
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("does not fit the city", run.stderr)
         self.assertFalse((self.tree / "calls").exists())
+
+
+def add_close_meshes(release):
+    """Gives every cypress of the release a close mesh, as a release of three tiers has them."""
+    release.write("species/close/cypress.glb",
+                  glb(("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0")))
+
+    def change(value):
+        value["tiers"] = ["close", "detail", "distance"]
+        value["species"]["cypress"]["close"] = value["species"]["cypress"]["detail"]
+        cypresses = [record for record in value["plants"] if record["species"] == "cypress"]
+        value["counts"]["close"] = {"cypress": len(cypresses)}
+        for record in cypresses:
+            record["elevation"]["close"] = record["elevation"]["detail"]
+            record["scale"]["close"] = record["scale"]["detail"]
+        value["diffuse_transmission"] = {"cypress": 0.085, "dandelion": 0}
+
+    release.edit_json("garden-layout.json", change)
+
+
+class WalkHomeGardensAtUltra(GardensTree):
+    """The walk on a release with close meshes."""
+
+    def setUp(self):
+        super().setUp()
+        add_close_meshes(self.gardens_release)
+
+    def test_a_working_game_passes_with_the_ultra_runs_after_the_others(self):
+        before = self.release_snapshot()
+        run = self.run_through()
+        self.assertEqual(tuple(self.runs()), PICTURE_RUNS + ULTRA_RUNS)
+        self.assertNotIn("skipped", run.stdout)
+        self.assertEqual(self.stills_of("ultra-large"), ["nearer", "opening"])
+        for name in ("high", "bare", "ultra", "ultra-copies"):
+            self.assertIn("exchange", self.stills_of(name), name)
+        self.assertEqual(self.stills_of("ultra-copies"), self.stills_of("ultra"))
+        for name in ("ultra", "ultra-copies"):
+            self.assertIn("game.gardens = ultra", self.settings_of(name), name)
+        for other in ("bare", "ultra-copies"):
+            self.assertIn(f"close plants in exchange: ultra and {other} differ in ", run.stdout)
+        self.assertEqual(self.release_snapshot(), before)
+
+    def test_close_meshes_that_are_not_drawn_fail(self):
+        self.assert_fails("close-hole", "Ultra shows no plant where its close meshes stand")
+
+    def test_ultras_light_on_highs_meshes_fails(self):
+        run = self.assert_fails("close-as-detail", "Ultra draws its close plants as detail meshes")
+        self.assertIn("ultra-exchange and ultra-copies-exchange", run.stderr)
+
+    def test_no_plant_near_enough_for_a_close_mesh_fails(self):
+        def lower(value):
+            for record in value["plants"]:
+                record["height"] = 3.0
+
+        self.gardens_release.edit_json("garden-layout.json", lower)
+        self.assert_fails("", "no plant of the layout stands near enough in exchange")
+
+    def assert_each_fails(self, faults):
+        for fault, message in faults:
+            with self.subTest(fault=fault):
+                self.assert_fails(fault, message)
+
+    def test_an_ultra_log_without_what_it_has_to_say_fails(self):
+        drew = "did not log: Home gardens: Ultra draws the close meshes of 1 species, ranged for"
+        self.assert_each_fails((
+            ("unfitted-ultra", "run ultra did not log exactly once"),
+            ("unfitted-ultra-copies", "run ultra-copies did not log exactly once"),
+            ("lost-close-ultra-copies", "run ultra-copies lost a close mesh"),
+            ("fewer-close-ultra-copies", f"run ultra-copies {drew} 720 lines"),
+            ("keys-miss-ultra", "Settings did not store Gardens ultra"),
+            ("lost-close-ultra", "run ultra lost a close mesh"),
+            ("lost-close-ultra-large", "run ultra-large lost a close mesh"),
+            ("no-close-line-ultra", f"run ultra {drew} 720 lines"),
+            ("fewer-close-ultra", f"run ultra {drew} 720 lines"),
+            ("wrong-lines-ultra", f"run ultra {drew} 720 lines"),
+            ("wrong-lines-ultra-large", f"run ultra-large {drew} 1440 lines"),
+            ("late-return-ultra", "the gardens were not in the first picture of run ultra:"),
+            ("late-launch-ultra-large",
+             "the gardens were not in the first picture of run ultra-large"),
+            ("unfitted-ultra-large",
+             "the gardens were not in the first picture of run ultra-large"),
+        ))
+
+    def test_an_ultra_picture_that_is_not_as_it_has_to_be_fails(self):
+        self.assert_each_fails((
+            ("old-city-ultra", "the opening did not change"),
+            ("old-on-return-ultra", "the return shows the old plants"),
+            ("return-differs-ultra", "the first picture after the return"),
+            ("old-grove-ultra", "the city was not taken over: ultra-grove"),
+            ("empty-grove-ultra", "no plant shows where the old ones stood: ultra-grove"),
+            ("other-opening-ultra", "run ultra did not open on the view of run high"),
+            ("ultra-as-high", "Ultra does not differ from High near the camera"),
+        ))
+
+    def test_ultra_large_is_judged_as_a_large_run_in_plain_light(self):
+        self.assert_each_fails((
+            ("lit-ultra-large", "run ultra-large was not drawn in plain light"),
+            ("drew-high-ultra-large", "run ultra-large did not fit what run ultra fitted"),
+            ("old-nearer-ultra-large", "too little for new plants"),
+        ))
 
 
 class TheWalkAsksNothingAboutSpeed(unittest.TestCase):
@@ -749,14 +960,27 @@ def the_walks_judge():
 
 
 class TheWalksViews(unittest.TestCase):
+    def test_the_ultra_view_is_the_games_east_exchange_stop(self):
+        self.assertRegex(INPUT_RS.read_text(), r'KeyCode::Semicolon,\s*"site-18-east-exchange"')
+        self.assertRegex(WALK.read_text(), r"key:semicolon:\S+ .*site-18-east-exchange")
+
+    def test_close_plants_are_looked_for_as_the_game_ranges_them(self):
+        judge = the_walks_judge()
+        ranging = TIERS_RS.read_text()
+        for name in ("CLOSE_PX", "SWITCH_MARGIN"):
+            found = re.search(rf"const {name}: f32 = ([\d.]+);", ranging)
+            self.assertEqual(float(found[1]), judge[name], name)
+        self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
+
     def test_the_judged_views_are_the_games_stops(self):
         stops = INPUT_RS.read_text()
-        for stop, view in (("rc-80-west-edge-lodge", "grove"), ("site-21-north-rotunda", "orchard")):
+        for stop, view in (("rc-80-west-edge-lodge", "grove"), ("site-21-north-rotunda", "orchard"),
+                           ("site-18-east-exchange", "exchange")):
             found = re.search(rf'"{stop}",\s*\[(-?\d+)\., (-?\d+)\.\],\s*\[(-?\d+)\., (-?\d+)\.\]',
                               stops)
             self.assertIsNotNone(found, stop)
             east, south, yaw, pitch = map(int, found.groups())
-            focus, known_yaw, known_pitch, _ = VIEWS[view]
+            focus, known_yaw, known_pitch, _ = (VIEWS | {"exchange": EXCHANGE})[view]
             self.assertEqual((focus, known_yaw, known_pitch), ((east, south), yaw, pitch), stop)
 
 
@@ -808,7 +1032,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r7-map38-ktx2"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r8"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

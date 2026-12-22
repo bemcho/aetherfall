@@ -12,12 +12,22 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
 HASH = "43696610d6c33818"
-SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\n"
+SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\ngame.gfx_aa = smaa\n"
 GOLDEN_LIGHT = ("on", "off")
 RUNS = ["views-on", "hours-on", "views-off", "hours-off"]
 VIEW_SHOTS = ("paving", "weigh-house", "roof", "garden", "canal-edge", "house-street",
               "house-street-dusk", "canal-edge-dusk", "canal-edge-night", "house-street-night")
 HOUR_SHOTS = ("noon", "dusk", "night", "rock-city", "night-again")
+# Kept out of RUNS: the speed measurement launches those alone.
+SHADOWS_RUN = "shadows-off"
+SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-off", "close-on-night",
+                "close-off-night", "close-off-again-night", "opening-off-night",
+                "opening-on-night", "opening-off-again-night")
+# Where the walk clicks: Pause's Settings row, the Game tab, the Sun shadows row's arrow and Apply.
+PAUSE_SETTINGS, GAME_TAB, SUN_SHADOWS_NEXT, SETTINGS_APPLY = "1280:800", "1430:138", "1508:447", "1280:532"
+# The walk's shadows visit and its judge alone, without the four golden light visits.
+SHADOWS_ALONE = ('. "$1"; look_setup; prepare_visit home-look-shadows-off off; '
+                 'play_visit "$shadows"; shadows_judge home-look')
 DUSK_TICK = 1869
 NIGHT_TICK = 1894
 
@@ -30,7 +40,9 @@ class FakeGame:
         self.out, self.tag, self.mode = out, tag, mode
         # A game that ignores the setting logs and draws as with it off, the default.
         self.golden_light = "off" if mode == "setting-ignored" else golden_light
-        self.lines = [f"Home golden light: {self.golden_light.title()}"]
+        self.sun_shadows = "On" if mode == "shadows-ignored" else "Off"
+        self.lines = [f"Home golden light: {self.golden_light.title()}",
+                      f"Home sun shadows: {self.sun_shadows}"]
         self.pictures = 0
 
     def wait(self, line):
@@ -54,11 +66,9 @@ class FakeGame:
         from PIL import Image
 
         size = (1280, 720) if (fault, target) == ("size", name) else (2560, 1440)
-        # The Rock City view looks the same with either setting, and not like live Home's noon.
-        same = (name == "rock-city") != ((fault, target) == ("wrong", name))
-        blue = 20 if same or self.golden_light == "on" else 30
-        red = 40 if name == "rock-city" and (fault, target) != ("noonlike", name) else 10
+        red, blue = self.colours(name, fault, target)
         picture = Image.new("RGB", size, (red, 10, blue))
+        self.shade(picture, name)
         if (fault, target) != ("blank", name):
             repeat = (fault, target) == ("repeat", name)
             mark = 101 if repeat else 100 + self.pictures
@@ -66,6 +76,16 @@ class FakeGame:
                 mark = 200
             picture.putpixel((0, 0), (mark, 10, blue))
         picture.save(self.out / f"{self.tag}-{name}.png")
+
+    def colours(self, name, fault, target):
+        # The Rock City view looks the same with either setting, and not like live Home's noon.
+        same = (name == "rock-city") != ((fault, target) == ("wrong", name))
+        blue = 20 if same or self.golden_light == "on" else 30
+        red = 40 if name == "rock-city" and (fault, target) != ("noonlike", name) else 10
+        return red, blue
+
+    def shade(self, picture, name):
+        """The golden light visits have no sun shadows to draw."""
 
     def open_the_bare_table(self):
         self.wait(f"Home view: live Home at tick 1800 hash {HASH}")
@@ -171,6 +191,101 @@ class FakeGame:
         self.shot("night-again")
 
 
+class FakeShadowsGame(FakeGame):
+    """The visit that switches Sun shadows: its pictures show the row and the camera it has."""
+
+    view = "opening"
+
+    def colours(self, name, fault, target):
+        draws_shadows = (self.sun_shadows == "On" and self.mode != "dead-row"
+                         and (fault, target) != ("dead", name))
+        red = 10 if self.view == "opening" else 60
+        if (fault, target) == ("unlike", name):
+            return red, 22
+        # The fill light of On lightens the whole picture.
+        return red, 30 if draws_shadows else 20
+
+    def shade(self, picture, name):
+        """On darkens a twentieth of the picture, unless the game casts no shadow there."""
+        fault, _, target = self.mode.partition("-of-")
+        casts_shadows = self.sun_shadows == "On" and self.mode != "dead-row"
+        if casts_shadows and (fault, target) not in (("dead", name), ("unshaded", name)):
+            picture.paste((0, 0, 0), (0, picture.height - picture.height // 20, *picture.size))
+
+    def store(self, choice):
+        settings = self.out / "data/aetherfall/settings.txt"
+        settings.write_text(re.sub(r"(game\.gfx_sun_shadows =) \w+", rf"\1 {choice.lower()}",
+                                   settings.read_text()))
+
+    def shoot(self, name):
+        self.inputs("at:0:0 sleep:4")
+        self.shot(name)
+
+    def click(self, place):
+        self.inputs(f"at:{place} drag:1:0:0:0.1 sleep:0.5")
+
+    def step_the_sun_shadows_row(self):
+        self.inputs("key:Escape:0.1 sleep:0.5")
+        for place in (PAUSE_SETTINGS, GAME_TAB, SUN_SHADOWS_NEXT):
+            self.click(place)
+
+    def switch_the_sun_shadows(self):
+        self.step_the_sun_shadows_row()
+        self.apply_the_sun_shadows()
+
+    def apply_the_sun_shadows(self):
+        self.click(SETTINGS_APPLY)
+        # The arrow steps the row's two choices round.
+        self.sun_shadows = "On" if self.sun_shadows == "Off" else "Off"
+        self.store(self.sun_shadows)
+        self.wait(f"Home sun shadows: {self.sun_shadows}")
+        self.inputs("key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5")
+
+    def return_to_the_opening_view(self):
+        self.inputs("key:F9:0.2")
+        self.wait("Battle shown after 812 ms")
+        self.inputs("sleep:1 key:F9:0.2")
+        self.wait("Home shown after 640 ms")
+        self.inputs("sleep:2")
+        if self.mode != "stuck-camera":
+            self.view = "opening"
+
+    def shadows(self):
+        _, night = self.ticks()
+        self.open_the_bare_table()
+        self.shoot("opening-off")
+        self.step_the_sun_shadows_row()
+        self.shot("settings-row")
+        self.apply_the_sun_shadows()
+        self.shoot("opening-on")
+        self.fly_to_the_house_street()
+        self.view = "close"
+        self.shoot("close-on")
+        self.switch_the_sun_shadows()
+        self.shoot("close-off")
+        self.switch_the_sun_shadows()
+        self.run_to_dusk()
+        self.run_to_night()
+        self.date_the_pictures(night)
+        self.shoot("close-on-night")
+        self.switch_the_sun_shadows()
+        self.shoot("close-off-night")
+        self.switch_the_sun_shadows()
+        self.switch_the_sun_shadows()
+        self.shoot("close-off-again-night")
+        self.return_to_the_opening_view()
+        self.shoot("opening-off-night")
+        self.switch_the_sun_shadows()
+        self.shoot("opening-on-night")
+        self.switch_the_sun_shadows()
+        self.shoot("opening-off-again-night")
+        self.date_the_pictures(night + 4 if self.mode == "moved-clock" else night)
+        if self.mode == "extra-switch":
+            self.lines.append("Home sun shadows: On")
+        if self.mode == "stored-on":
+            self.store("On")
+
+
 def fake_walk(args):
     traced = "-f" in args
     args = [argument for argument in args if argument != "-f"]
@@ -194,13 +309,15 @@ def fake_walk(args):
         "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
         "--no-sky-flashes", "--no-sound", "--home", "--continue", "--home-save", str(save),
     ], args[15:]
-    settings = SETTINGS + f"game.gfx_home_look = {golden_light}\n"
+    settings = SETTINGS + (f"game.gfx_home_look = {golden_light}\ngame.gardens = off\n"
+                           "game.gfx_sun_shadows = off\n")
     assert (out / "data/aetherfall/settings.txt").read_text() == settings
     assert os.environ["ROADSIDE_WALK_OUT"] == ""
     if mode == "walker":
         sys.exit(7)
 
-    game = FakeGame(args[13], out, tag, mode, golden_light)
+    player = FakeShadowsGame if name == "shadows" else FakeGame
+    game = player(args[13], out, tag, mode, golden_light)
     getattr(game, name)()
     assert not list(game.steps)
 
@@ -242,6 +359,11 @@ class HomeLookWalk(unittest.TestCase):
         return subprocess.run(["bash", TOOLS / "walk_home_look.sh"], cwd=self.tree,
                               env=dict(self.env, CASE=case), capture_output=True, text=True)
 
+    def walk_the_shadows_alone(self, case):
+        return subprocess.run(["bash", "-c", SHADOWS_ALONE, "shadows-alone", TOOLS / "walk_home_look.sh"],
+                              cwd=self.tree, env=dict(self.env, CASE=case), capture_output=True,
+                              text=True)
+
     def calls(self):
         calls = self.tree / "calls"
         return calls.read_text().splitlines() if calls.exists() else []
@@ -250,7 +372,17 @@ class HomeLookWalk(unittest.TestCase):
         result = self.walk()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls(), RUNS)
+        self.assertEqual(self.calls(), RUNS + [SHADOWS_RUN])
+        for shot in SHADOW_SHOTS:
+            tag = f"home-look-{SHADOWS_RUN}"
+            picture = self.tree / f"target/playtest/walk-{tag}/{tag}-{shot}.png"
+            self.assertTrue(picture.is_file(), picture)
+        for on, off in (("opening-on", "opening-off"), ("close-on", "close-off"),
+                        ("opening-on-night", "opening-off-night"),
+                        ("close-on-night", "close-off-night"),
+                        ("close-off-again-night", "close-off-night"),
+                        ("opening-off-again-night", "opening-off-night")):
+            self.assertIn(f"home-look shadows: {on} against {off} differs by", result.stdout)
         for setting in GOLDEN_LIGHT:
             for run, shots in (("views", VIEW_SHOTS), ("hours", HOUR_SHOTS)):
                 tag = f"home-look-{run}-{setting}"
@@ -299,6 +431,45 @@ class HomeLookWalk(unittest.TestCase):
                 ("hours-off:wrong-of-rock-city", "setting changes the hours picture rock-city")):
             with self.subTest(case=case):
                 result = self.walk(case)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+
+    def test_the_whole_walk_fails_on_bad_shadow_evidence(self):
+        for case, reason in (("views-on:shadows-ignored", "did not read the sun shadows Off"),
+                             ("shadows-off:dead-row", "row changes nothing in opening-on")):
+            with self.subTest(case=case):
+                result = self.walk(case)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+
+    def test_the_shadows_alone_launch_one_game(self):
+        result = self.walk_the_shadows_alone("ok")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [SHADOWS_RUN])
+
+    def test_bad_shadow_evidence(self):
+        for case, reason in (
+                ("shadows-off:walker", "Dark Factory walk failed"),
+                ("shadows-off:missing-of-close-on", "Missing picture"),
+                ("shadows-off:missing-of-settings-row", "Missing picture"),
+                ("shadows-off:missing-of-opening-off-again-night", "Missing picture"),
+                ("shadows-off:dead-of-close-on-night", "row changes nothing in close-on-night"),
+                ("shadows-off:unshaded-of-opening-on", "draws no shadow in opening-on"),
+                ("shadows-off:unshaded-of-close-on-night", "draws no shadow in close-on-night"),
+                ("shadows-off:unlike-of-close-off-again-night",
+                 "Off after On is not like Off before in close-off-again-night"),
+                ("shadows-off:unlike-of-opening-off-again-night",
+                 "Off after On is not like Off before in opening-off-again-night"),
+                ("shadows-off:stuck-camera", "F9 left the camera at the House street"),
+                ("shadows-off:stored-on", "did not store Sun shadows off"),
+                ("shadows-off:extra-switch", "did not switch as asked"),
+                ("shadows-off:moved-clock", "clock did not stand still"),
+                ("shadows-off:night-at-1879", "clock did not stand still")):
+            with self.subTest(case=case):
+                result = self.walk_the_shadows_alone(case)
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)

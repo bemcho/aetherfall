@@ -4,7 +4,7 @@
 # distance) and near (40 m) and the lip with its falls, each also as the Rock City view (F3) shows
 # it from the same camera. The near canal is shot three times about half a second apart, so motion
 # runs: --reduce-motion, which holds the flow, is left out. pwq verify supplies the playtest binary
-# and runs this walk grouped.
+# and runs this walk in a group of its own.
 # The walk takes the two water shaders as they stand in the tree and names their SHA-256. For
 # pictures of another version of a shader, patch a throwaway tree and walk that: the prepass shader
 # is compiled into the game, so the binary must be built from that tree.
@@ -111,10 +111,12 @@ visit() {
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
     rm -f -- "$out/game.log" "$out/shader.sha256" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
-    # TAA, the default, moves the picture a little every frame, so still water would pass as rippling.
+    # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+    # every frame, so still water would pass as rippling.
     # With vsync off a picture of moving water can hold two frames, split by a line across the window.
+    # Gardens Off: Ultra, the default, plants swaying leaves, so still water would pass as rippling.
     printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = on' 'game.gfx_aa = smaa' \
-        >"$out/data/aetherfall/settings.txt"
+        'game.gardens = off' >"$out/data/aetherfall/settings.txt"
     if [ "$look" != as-is ]; then
         printf 'game.gfx_home_look = %s\n' "$look" >>"$out/data/aetherfall/settings.txt"
         golden_light=$look

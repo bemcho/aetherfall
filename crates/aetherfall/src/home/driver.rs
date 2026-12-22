@@ -1319,7 +1319,6 @@ mod tests {
     use bevy::{
         ecs::{message::MessageCursor, schedule::SingleThreadedExecutor},
         input_focus::InputFocus,
-        log::tracing_subscriber::{self, util::SubscriberInitExt},
         time::TimeUpdateStrategy,
         ui_widgets::Activate,
     };
@@ -1338,10 +1337,11 @@ mod tests {
             reach_tick,
             save_slot::saved_line,
         },
-        tests::{FRAME, Scratch, base_app, launch_app_with, tap},
+        tests::{
+            FRAME, Scratch, base_app, close_the_window_in_last, launch_app_with, logged_by, tap,
+        },
         ui_theme::add_ui_theme,
     };
-    use bevy::window::ExitSystems;
 
     const LONG_COUNT_LOG: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -2631,20 +2631,6 @@ mod tests {
         assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
     }
 
-    /// Sends `AppExit` where `bevy_window` sends a closed window's: in `Last`'s `ExitSystems`,
-    /// which `WindowPlugin` orders before `OnAppExitSystems`. The test app has no window plugin,
-    /// so the order is configured here as `WindowPlugin` does.
-    fn close_the_window_in_last(app: &mut App) {
-        app.configure_sets(Last, OnAppExitSystems.after(ExitSystems))
-            .add_systems(
-                Last,
-                (|mut exits: MessageWriter<AppExit>| {
-                    exits.write(AppExit::Success);
-                })
-                .in_set(ExitSystems),
-            );
-    }
-
     #[test]
     fn closing_the_window_writes_the_save() {
         let scratch = Scratch::new("home-save-on-window-close");
@@ -2963,20 +2949,6 @@ mod tests {
         until_the_writer_is_idle(&mut app);
         assert!(closed(&save));
         assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
-    }
-
-    /// What `run` logs on the calling thread.
-    fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
-        let path = scratch.0.join("captured.txt");
-        // With a single subscriber, tracing lets whichever thread logs a line first decide whether
-        // it is on, so a parallel test could turn it off here. A second one makes it ask them all.
-        let _second_subscriber = tracing_subscriber::registry().set_default();
-        let _capture = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(fs::File::create(&path).unwrap())
-            .set_default();
-        run();
-        fs::read_to_string(&path).unwrap()
     }
 
     /// A replay of `free_use_close` standing at the Close prompt, its logged `CloseMonth` next.

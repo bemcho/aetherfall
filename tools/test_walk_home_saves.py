@@ -55,7 +55,6 @@ import time
 from PIL import Image, ImageDraw
 
 args = sys.argv[1:]
-args.remove("-f")
 options = dict(zip(args[::2], args[1::2]))
 tag, size, steps = options["-t"], options["-S"], options["-i"].split()
 game = args[args.index("--") + 1:]

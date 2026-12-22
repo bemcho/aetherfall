@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# Keep the scheduled name and retained artifact paths. Review the two distant
+# Run by hand: it is not in pwq.json.
+# Keep the retained artifact paths. Review the two distant
 # waterfalls at maximum Table zoom. Preserve PNG mtimes and capture-start.
 #   sh tools/walk_rock_banners.sh --review /absolute/walk-rock-banners.TAG
 # The 720p motion walk uses the same scene checks with private settings.
@@ -455,8 +456,11 @@ launcher="$out/launch-rock-banners"
 started="$out/capture-start"
 trap 'rm -f -- "$launcher"' 0
 mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/state"
-# TAA, the default, moves the picture a little every frame, and this walk judges stillness.
-printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' "$motion_setting" > "$settings"
+# The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+# every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants swaying
+# leaves.
+printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
+    'game.gardens = off' "$motion_setting" > "$settings"
 : > "$out/xauthority"
 install -m 700 -- "$script" "$launcher"
 export AF_ROCK_BANNERS_OUT="$out" XAUTHORITY="$out/xauthority"
@@ -464,7 +468,8 @@ printf '%s\n' "Retained Rock City banner frames at $out"
 
 # Park the pointer outside both waterfall crops and zoom to the Table limit.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
-frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1'
+# F2 shows the districts: the camera check reads two edges of The Skirts block.
+frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
 pause='key:Escape:0.2 sleep:1 shot:paused-1 sleep:1 shot:paused-2 sleep:1 shot:paused-3'
 resume='key:Escape:0.2 sleep:1 shot:resumed-1 sleep:0.8 shot:resumed-2 sleep:1.1 shot:resumed-3 sleep:1.3 shot:resumed-4'

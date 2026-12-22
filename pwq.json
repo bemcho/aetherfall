@@ -4,8 +4,12 @@
   "readonly_data_env": ["AETHERFALL_CITY_WALK_DIR", "AETHERFALL_CITY_WALK_LAYOUT_DIR"],
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
-    "test": {"run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
-    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},
+    "test": {
+      "mem_gb": 12,
+      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
+    "gate": {
+      "mem_gb": 12,
+      "run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},
     "build": {
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless", "cargo build --profile playtest -p af_news --bin af-news"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless", "target/playtest/af-news"]
@@ -16,12 +20,12 @@
       "gpu_target": 90,
       "walk_slots": 8,
       "gpu_exclusive": [63],
-      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47], [48, 48], [49, 49], [50, 50], [51, 51], [52, 52], [53, 53], [54, 54], [55, 55], [56, 56], [57, 57], [58, 58], [59, 59], [60, 60], [61, 61], [62, 62], [63, 63], [64, 64], [65, 65]],
+      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47], [48, 48], [49, 49], [50, 50], [51, 51], [52, 52], [53, 53], [54, 54], [55, 55], [56, 56], [57, 57], [58, 58], [59, 59], [60, 60], [61, 61], [62, 62], [63, 63], [64, 64], [65, 65], [66, 66], [67, 67]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
         "bash tools/verify_resize.sh",
         "rm -f \"$PWQ_TREE/target/playtest/walk-skeleton/data/aetherfall/settings.txt\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\" \"$PWQ_TREE/target/playtest/walk-skeleton/font-audit.txt\"",
-        "AF_FONT_AUDIT=1 \"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t skeleton -c \"$PWQ_TREE\" -b target/playtest/aetherfall -S 1280x720 -r 'Game ready' -f -i 'sleep:2 shot:start at:580:310 drag:1:120:100:0.8 sleep:0.5 shot:box-selected at:900:520 click:1 sleep:0.4 at:637:349 click:1 sleep:0.5 shot:selected-cap at:900:520 click:1 sleep:0.4 at:640:360 click:1 sleep:0.5 shot:selected down:Shift_L sleep:0.2 drag:3:120:0:0.8 up:Shift_L sleep:0.5 shot:rotated at:900:520 click:1 sleep:0.4 at:640:360 click:1 sleep:0.5 at:840:340 click:3 sleep:6 shot:walking sleep:14 shot:arrived at:440:400 click:3 sleep:3 key:s:0.1 sleep:1 shot:stopped down:Right sleep:1 up:Right sleep:0.5 shot:panned scroll:3 sleep:1 shot:wheel key:f:0.1 sleep:0.3 scroll:48 sleep:0.5 shot:zoom-close down:Right sleep:0.4 up:Right sleep:0.3 shot:close-panned key:f:0.1 sleep:0.5 shot:follow at:640:360 click:1 sleep:0.5 scroll:-56 sleep:0.5 shot:zoom-out key:Escape:0.1 sleep:0.5 shot:pause key:Up:0.1 key:Up:0.1 key:Return:0.1 sleep:0.5 shot:settings key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-reduce-motion key:Right:0.1 sleep:0.3 shot:settings-reduce-motion-toggled key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.5 shot:controls-first key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.5 shot:controls-last key:Tab:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-apply-focus key:Escape:0.1 sleep:0.3 key:Down:0.1 sleep:0.3 key:Return:0.1 sleep:0.5 shot:quit-confirm-cancel key:Right:0.1 sleep:0.5 shot:quit-confirm-quit key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \"$@\" -- --no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --skip-menu --scenario data/scenarios/skeleton.ron --record \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\"",
+        "AF_FONT_AUDIT=1 \"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t skeleton -c \"$PWQ_TREE\" -b target/playtest/aetherfall -S 1280x720 -r 'Game ready' -f -i 'sleep:2 shot:start at:580:310 drag:1:120:100:0.8 sleep:0.5 shot:box-selected at:900:520 click:1 sleep:0.4 at:637:349 click:1 sleep:0.5 shot:selected-cap at:900:520 click:1 sleep:0.4 at:640:360 click:1 sleep:0.5 shot:selected down:Shift_L sleep:0.2 drag:3:120:0:0.8 up:Shift_L sleep:0.5 shot:rotated at:900:520 click:1 sleep:0.4 at:640:360 click:1 sleep:0.5 at:840:340 click:3 sleep:6 shot:walking sleep:14 shot:arrived at:440:400 click:3 sleep:3 key:s:0.1 sleep:1 shot:stopped down:Right sleep:1 up:Right sleep:0.5 shot:panned scroll:3 sleep:1 shot:wheel key:f:0.1 sleep:0.3 scroll:48 sleep:0.5 shot:zoom-close down:Right sleep:0.4 up:Right sleep:0.3 shot:close-panned key:f:0.1 sleep:0.5 shot:follow at:640:360 click:1 sleep:0.5 scroll:-56 sleep:0.5 shot:zoom-out key:Escape:0.1 sleep:0.5 shot:pause key:Up:0.1 key:Up:0.1 key:Return:0.1 sleep:0.5 at:4:4 sleep:0.2 shot:settings key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 at:8:8 sleep:0.2 shot:settings-reduce-motion key:Right:0.1 sleep:0.3 at:4:4 sleep:0.2 shot:settings-reduce-motion-toggled key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.5 at:8:8 sleep:0.2 shot:controls-first key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.5 at:4:4 sleep:0.2 shot:controls-last key:Tab:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-apply-focus key:Escape:0.1 sleep:0.3 key:Down:0.1 sleep:0.3 key:Return:0.1 sleep:0.5 shot:quit-confirm-cancel key:Right:0.1 sleep:0.5 shot:quit-confirm-quit key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \"$@\" -- --no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --skip-menu --scenario data/scenarios/skeleton.ron --record \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\"",
         "grep -q 'Box selected 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
         "awk '/Following squad 1 at 8[.]0 m$/{follows++} follows==2 && /Selected 1 squads$/{picked=1} END{exit !(follows==2 && picked)}' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
         "test \"$(grep -c 'Selected 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\")\" -ge 4",
@@ -83,7 +87,9 @@
         "bash \"$PWQ_TREE/tools/walk_home_gardens.sh\"",
         "bash \"$PWQ_TREE/tools/walk_taa.sh\"",
         "bash \"$PWQ_TREE/tools/walk_home_look.sh\"",
-        "sh \"$PWQ_TREE/tools/walk_home_weather.sh\""
+        "sh \"$PWQ_TREE/tools/walk_home_weather.sh\"",
+        "bash \"$PWQ_TREE/tools/walk_water_ripples.sh\"",
+        "bash \"$PWQ_TREE/tools/walk_settings_help.sh\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     },

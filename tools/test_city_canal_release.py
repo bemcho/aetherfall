@@ -305,7 +305,8 @@ class VersionedCanal(unittest.TestCase):
 
     def test_each_ktx2_release_checks_its_own_version_and_no_proposal(self):
         for name, version in (("2c4e6706-r6-ktx2", canal.full.R6_KTX2),
-                              ("2c4e6706-r7-ktx2", canal.full.R7_KTX2)):
+                              ("2c4e6706-r7-ktx2", canal.full.R7_KTX2),
+                              ("2c4e6706-r8-ktx2", canal.full.R8_KTX2)):
             args = ["check", "city", "--version", name]
             with self.subTest(version=name), patch("sys.stdout", io.StringIO()) as out, \
                     patch.object(canal.full, "check_rc09") as check:
@@ -316,6 +317,22 @@ class VersionedCanal(unittest.TestCase):
                 with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
                     self.assertEqual(canal.main(), 1)
                 self.assertEqual(check.call_count, 1)
+
+    def test_the_r8_draft_is_checked_by_its_own_bytes_and_approves_nothing(self):
+        args = ["check", "city", "--version", canal.full.DRAFT]
+        with patch("sys.stdout", io.StringIO()) as out, \
+                patch.object(canal.full, "draft_version") as draft, \
+                patch.object(canal.full, "check_rc09") as check:
+            with patch("sys.argv", args):
+                self.assertEqual(canal.main(), 0)
+                draft.assert_called_once_with(Path("city"))
+                check.assert_called_once_with(Path("city"), version=draft.return_value)
+            self.assertIn("2c4e6706-r8-draft offline canal form OK: draft, not pinned, "
+                          "no approval.", out.getvalue())
+            self.assertNotIn("integrity", out.getvalue())
+            with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
+                self.assertEqual(canal.main(), 1)
+            self.assertEqual(check.call_count, 1)
 
     def test_the_retired_releases_and_png_sources_are_not_versions(self):
         for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a", "2c4e6706-r4c",

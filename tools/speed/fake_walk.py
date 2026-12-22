@@ -78,8 +78,8 @@ class Game:
                       "aetherfall::graphics: City look TAA pass drawn"]
         if self.steam != "off":
             lines.append(f"aetherfall::home::art::weather: Home steam: on quality={self.steam.title()} vents=4")
-            if fake("NO_CARDS", self.run) is None:
-                lines.append("aetherfall::home::art::steam: Home steam: hid 46 vent cards")
+        if fake("NO_CARDS", self.run) is None:
+            lines.append("aetherfall::home::art::steam: Home steam: hid 46 vent cards")
         return lines
 
     def press(self, key, frame):

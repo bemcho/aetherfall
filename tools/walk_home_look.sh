@@ -10,6 +10,11 @@
 # same with it on and off (not the same as in an earlier build), and that Rock City is not live
 # Home's noon. What the look costs is measured by tools/speed/look.sh.
 #
+# A fifth visit, golden light off, proves the Sun shadows row: it shoots the opening view and the
+# House street at noon and at night, switching the row by clicks in Settings between them. The walk
+# proves that the row changes each view and darkens part of it, that Off after On is Off as before and
+# that Off is stored. It shows Settings before the first Apply. How the shadows look is judged by eye.
+#
 # The two drags to the Weigh House rest 0.2 s after the press and before the release: the game drops
 # the motion of the frame that presses or releases a button, and beside other games a frame is long.
 # So the pictures with the setting on and off share a camera without the card to the walk alone.
@@ -91,6 +96,55 @@ date_the_pictures() {
     to_live_home
 }
 
+click_at() {
+    steps+=" at:$1 drag:1:0:0:0.1 sleep:0.5"
+}
+
+# Settings' places at 2560x1440, computed and not seen at this size; the walks that click here were
+# measured at 1280x720. The Pause menu is centred and Settings, its fourth row, is about 80 px under
+# the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 97 px down
+# (ui_theme/template_surfaces.rs): the tabs are centred at 138, the Game tab 150 px right of the
+# middle, and its rows stand 50 px apart from 197. Sun shadows is the sixth and last, so Apply
+# follows at 532. effects-in-settings will move the row and Apply: change both places with it.
+pause_settings=1280:800
+game_tab=1430:138
+sun_shadows_next=1508:447
+settings_apply=1280:532
+
+# Opens Pause's Settings and steps the Sun shadows row once. The row's two choices wrap, so the same
+# arrow switches both ways.
+step_the_sun_shadows_row() {
+    steps+=' key:Escape:0.1 sleep:0.5'
+    click_at "$pause_settings"
+    click_at "$game_tab"
+    click_at "$sun_shadows_next"
+}
+
+# Applies the stepped row and returns to the game. $1 is the choice the game must then log, On or Off.
+apply_the_sun_shadows() {
+    click_at "$settings_apply"
+    wait_for "Home sun shadows: $1"
+    steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5'
+}
+
+switch_the_sun_shadows_to() {
+    step_the_sun_shadows_row
+    apply_the_sun_shadows "$1"
+}
+
+# A picture with the pointer in a corner, away from anything that could light or explain itself,
+# and after time for a switched light to be drawn in full.
+shoot_with_the_pointer_away() {
+    steps+=" at:0:0 sleep:4 shot:$1"
+}
+
+# No key flies back to the opening view. F9 to the battle and back spawns Home anew on it, with the
+# Month, its clock and the hidden windows and names as they were.
+return_to_the_opening_view() {
+    steps+=' key:F9:0.2 waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:60 sleep:1'
+    steps+=' key:F9:0.2 waitlog:(?:^|:\s)Home\sshown\safter\s[0-9]+\sms$:60 sleep:2'
+}
+
 fly_to_the_canal() {
     steps+=' key:KP_5:0.2'
     wait_for 'Home arrived canal yaw=0 pitch=30 x=185 y=165 distance=40'
@@ -149,7 +203,44 @@ to_live_home
 steps+=' sleep:1 shot:night-again'
 hours=$steps
 
-# A launch's folder with its setting and its own copy of the saved Month.
+# The row is stored Off and each switch is waited for, so every picture's setting is known.
+open_the_bare_table
+shoot_with_the_pointer_away opening-off
+# A click on a wrong row logs nothing: this picture of Settings, before Apply, shows the row it hit.
+step_the_sun_shadows_row
+steps+=' shot:settings-row'
+apply_the_sun_shadows On
+shoot_with_the_pointer_away opening-on
+fly_to_the_house_street
+shoot_with_the_pointer_away close-on
+switch_the_sun_shadows_to Off
+shoot_with_the_pointer_away close-off
+switch_the_sun_shadows_to On
+run_to_dusk
+run_to_night
+date_the_pictures
+shoot_with_the_pointer_away close-on-night
+switch_the_sun_shadows_to Off
+shoot_with_the_pointer_away close-off-night
+switch_the_sun_shadows_to On
+switch_the_sun_shadows_to Off
+shoot_with_the_pointer_away close-off-again-night
+return_to_the_opening_view
+shoot_with_the_pointer_away opening-off-night
+switch_the_sun_shadows_to On
+shoot_with_the_pointer_away opening-on-night
+switch_the_sun_shadows_to Off
+shoot_with_the_pointer_away opening-off-again-night
+# The same tick as before the first night picture: the clock stood still through all of them.
+date_the_pictures
+shadows=$steps
+
+# A launch's folder with its settings and its own copy of the saved Month. SMAA with the golden
+# light on and off, stored here, so the default does not matter: under TAA no two stills of one
+# view are alike. Gardens Off, whatever the default: plants would cover the stone.
+# Sun shadows Off: the views and hours runs compare golden light with the flat light they were
+# written for, and the shadows run switches the row itself. tools/speed/look.sh launches through
+# here too, so its figures are against that flat light.
 prepare_visit() {
     local golden_light=$2
     tag=$1
@@ -159,7 +250,8 @@ prepare_visit() {
     rm -f -- "$out/game.log" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off' \
-        "game.gfx_home_look = $golden_light" >"$out/data/aetherfall/settings.txt"
+        'game.gfx_aa = smaa' "game.gfx_home_look = $golden_light" 'game.gardens = off' \
+        'game.gfx_sun_shadows = off' >"$out/data/aetherfall/settings.txt"
 }
 
 # play_visit INPUTS [WALKER OPTION...]: the prepared launch.
@@ -172,9 +264,18 @@ play_visit() {
         -- "${walk_still_flags[@]}" --home --continue --home-save "$save" || fail 'Dark Factory walk failed'
 }
 
-# look_judge NAME: the logs and the pictures of the four launches, in the folders walk-NAME-*.
+# look_judge NAME: the logs and the pictures of the four golden light launches, in walk-NAME-*.
 look_judge() {
-    python3 -B - "$tree/target/playtest" "$1" <<'PY' || fail 'unexpected evidence'
+    judge_evidence "$1" golden-light
+}
+
+# shadows_judge NAME: the log, the settings file and the pictures in walk-NAME-shadows-off.
+shadows_judge() {
+    judge_evidence "$1" sun-shadows
+}
+
+judge_evidence() {
+    python3 -B - "$tree/target/playtest" "$1" "$2" <<'PY' || fail 'unexpected evidence'
 from pathlib import Path
 import re
 from statistics import mean
@@ -192,6 +293,30 @@ LIT_DIFFERENTLY = 3.0
 NOON_VIEWS = ("paving", "weigh-house", "roof", "garden", "canal-edge", "house-street")
 DUSK_VIEWS = ("house-street-dusk", "canal-edge-dusk")
 NIGHT_VIEWS = ("canal-edge-night", "house-street-night")
+SHADOW_VIEWS = ("opening-off", "opening-on", "close-on", "close-off", "close-on-night",
+                "close-off-night", "opening-off-night", "opening-on-night")
+SHADOW_VIEWS_AGAIN = ("close-off-again-night", "opening-off-again-night")
+OFF_AND_ON = (("opening-off", "opening-on"), ("close-off", "close-on"),
+              ("opening-off-night", "opening-on-night"), ("close-off-night", "close-on-night"))
+OFF_BEFORE_AND_AFTER = (("close-off-night", "close-off-again-night"),
+                        ("opening-off-night", "opening-off-again-night"))
+# Mean channel difference, of 255, from which the Sun shadows row shows. It proves no shadow: the row
+# also raises the fill light in the shade, and more fill alone exceeds this.
+SHADOWS_SHOW = 1.0
+# More fill only lightens, so a shadow is what is darker with On: SHADOWED_PERCENT of the pixels, each
+# by DARKER_BY grey levels or more. Measured on 2560x1440 film pictures of reports/sun-shadows,
+# 22/12/2026:
+#   more fill alone, 7 pairs (night 80 to 128 cd/m2, noon 80 to 400): 0.00 % (mean 1.69 to 13.81)
+#   finished shadows, noon, dusk and night at 60, 170 and 970 m:       7.85 to 13.38 %
+#   lowest of any shadow pair (trials, a garden bed at noon, 40 m):    0.90 %
+# The House street at 40 m, which the walk shoots, is not measured.
+DARKER_BY = 4
+SHADOWED_PERCENT = 0.5
+# The most two stills may differ and be the same: one camera, a held clock and Reduce Motion, the
+# bar of walk_home_steam.sh. LIT_DIFFERENTLY would let half a shadow pass.
+SAME_PICTURE = 0.5
+# The stored Off at the start, then every switch of the shadows run.
+SHADOW_SWITCHES = ["Off"] + ["On", "Off"] * 4
 
 
 def read_log(out):
@@ -228,6 +353,8 @@ def read_run(playtest, run, setting):
     text = read_log(out)
     if not re.search(rf"(?:^|: )Home golden light: {setting.title()}$", text, re.M):
         sys.exit(f"{out}: the game did not read the setting {setting}")
+    if not re.search(r"(?:^|: )Home sun shadows: Off$", text, re.M):
+        sys.exit(f"{out}: the game did not read the sun shadows Off")
     return out, tag, text
 
 
@@ -282,15 +409,82 @@ def check_the_setting_shows(run, on, off):
             sys.exit(f"The {run} picture {shot} looks the same with the setting on and off")
 
 
+def darker_percent(off, on):
+    """The share of the pixels, in percent, that On darkens by DARKER_BY grey levels or more."""
+    darkening = ImageChops.subtract(off.convert("L"), on.convert("L")).histogram()
+    return 100 * sum(darkening[DARKER_BY:]) / sum(darkening)
+
+
+def check_shadow_switches(out, text):
+    switches = re.findall(r"Home sun shadows: (On|Off)$", text, re.M)
+    if switches != SHADOW_SWITCHES:
+        sys.exit(f"{out}: the Sun shadows row did not switch as asked: {switches}")
+    settings = (out / "data/aetherfall/settings.txt").read_text().splitlines()
+    if "game.gfx_sun_shadows = off" not in settings:
+        sys.exit(f"{out}: Settings did not store Sun shadows off after the last click")
+
+
+def check_the_night_stood(out, text):
+    """The ticks F3 was pressed at before the first and after the last night picture."""
+    ticks = [int(tick) for tick in re.findall(r"Home view: Rock City at tick (\d+) hash", text)]
+    if len(ticks) != 2 or ticks[0] != ticks[1] or ticks[0] % TICKS_PER_DAY not in NIGHT:
+        sys.exit(f"{out}: the clock did not stand still in the night, saw F3 at ticks {ticks}")
+
+
+def check_the_camera_returned(pictures):
+    if difference_of(pictures["opening-off-night"], pictures["close-off-night"]) <= SAME_PICTURE:
+        sys.exit("F9 left the camera at the House street: opening-off-night looks like close-off-night")
+
+
+def check_the_row_shows(pictures):
+    for off, on in OFF_AND_ON:
+        difference = difference_of(pictures[off], pictures[on])
+        darker = darker_percent(pictures[off], pictures[on])
+        print(f"home-look shadows: {on} against {off} differs by {difference:.2f}, "
+              f"{darker:.2f} % of the pixels darker")
+        if difference < SHADOWS_SHOW:
+            sys.exit(f"The Sun shadows row changes nothing in {on}: {difference:.2f} < {SHADOWS_SHOW}")
+        if darker < SHADOWED_PERCENT:
+            sys.exit(f"The Sun shadows row draws no shadow in {on}: {darker:.2f} % of the pixels "
+                     f"darker < {SHADOWED_PERCENT} %")
+
+
+def check_off_is_off_again(pictures):
+    for before, after in OFF_BEFORE_AND_AFTER:
+        difference = difference_of(pictures[before], pictures[after])
+        print(f"home-look shadows: {after} against {before} differs by {difference:.2f}")
+        if difference > SAME_PICTURE:
+            sys.exit(f"Off after On is not like Off before in {after}: {difference:.2f} > {SAME_PICTURE}")
+
+
+def judge_golden_light():
+    for run, check in (("views", check_views), ("hours", check_hours)):
+        check_the_setting_shows(run, check(playtest, "on"), check(playtest, "off"))
+    print(f"home-look: judge the pictures by eye in the walk-{name}-* folders of {playtest}. "
+          "Compare each on picture with its off picture; night-again must look like night.")
+
+
+def judge_sun_shadows():
+    out, tag, text = read_run(playtest, "shadows", "off")
+    check_shadow_switches(out, text)
+    check_the_night_stood(out, text)
+    pictures = check_pictures(out, tag, SHADOW_VIEWS)
+    # The pictures of Off again repeat the first Off ones, pixel for pixel or nearly.
+    pictures.update(check_pictures(out, tag, SHADOW_VIEWS_AGAIN))
+    check_pictures(out, tag, ("settings-row",))
+    check_the_camera_returned(pictures)
+    check_the_row_shows(pictures)
+    check_off_is_off_again(pictures)
+    print(f"home-look: judge the shadows by eye in {out}. {tag}-settings-row must show the Sun shadows "
+          "row just stepped; no other picture may show a window or a tooltip.")
+
+
 playtest, name = Path(sys.argv[1]), sys.argv[2]
-for run, check in (("views", check_views), ("hours", check_hours)):
-    check_the_setting_shows(run, check(playtest, "on"), check(playtest, "off"))
-print(f"home-look: judge the pictures by eye in the walk-{name}-* folders of {playtest}. "
-      "Compare each on picture with its off picture; night-again must look like night.")
+{"golden-light": judge_golden_light, "sun-shadows": judge_sun_shadows}[sys.argv[3]]()
 PY
 }
 
-# The launches, each as RUN SETTING: RUN names its inputs, views or hours.
+# The golden light launches, each as RUN SETTING: RUN names its inputs, views or hours.
 look_visits=('views on' 'hours on' 'views off' 'hours off')
 
 main() {
@@ -302,7 +496,10 @@ main() {
         prepare_visit "home-look-$run-$golden_light" "$golden_light"
         play_visit "${!run}"
     done
+    prepare_visit home-look-shadows-off off
+    play_visit "$shadows"
     look_judge home-look
+    shadows_judge home-look
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

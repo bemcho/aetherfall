@@ -91,9 +91,11 @@ steps=$(printf '%s\n' "$steps" | awk -v bursts="$burst_shots" -v gap="$burst_gap
 # A reused output directory can still contain evidence from a prior run.
 settings="$out/data/aetherfall/settings.txt"
 rm -f -- "$font_report" "$log" "$settings"
-# TAA, the default, moves the picture a little every frame, and this walk judges stillness.
+# The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+# every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants over the
+# pictures whose brass is counted and whose change is measured.
 mkdir -p -- "${settings%/*}"
-printf '%s\n' 'game.gfx_aa = smaa' > "$settings"
+printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.
@@ -214,6 +216,8 @@ python3 -B - "$tools_dir" "$out" $startup_shots <<'PY'
 import sys
 from pathlib import Path
 
+from PIL import ImageChops
+
 tools, output, *shots = sys.argv[1:]
 sys.path.insert(0, tools)
 from check_rock_preview import (
@@ -223,13 +227,23 @@ from check_rock_preview import (
 
 directory = Path(output)
 warmup_shots = shots[:-2]
-# Inside the untextured lower platform, below the Stillworks label and
-# outside the masonry deck. This strip stays clear until the gray meshes draw.
-LOWER_PLATFORM = (220, 630, 1020, 660)
+# Below the city, where the grey Stillworks block stands once F2 shows the districts. A fresh
+# start hides them, so the cloud sea shows here. With the block drawn the brightest channel of
+# the strip is at most 61; the cloud sea around the block is at least 105.
+STILLWORKS_STRIP = (220, 630, 1020, 660)
+MAX_BLOCK_BRIGHTNESS = 85
+BLOCK_SHOWN = "district block shown"
 
 
 def load(shot):
     return settled_frame(directory, shot)
+
+
+def block_coverage(frame):
+    red, green, blue = frame.crop(STILLWORKS_STRIP).split()
+    brightest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    dark = sum(brightest.histogram()[:MAX_BLOCK_BRIGHTNESS + 1])
+    return 100 * dark / (brightest.width * brightest.height)
 
 
 # The log says why a bar moved, so judge it before the pixels.
@@ -247,16 +261,20 @@ try:
         frame = load(shot)
         black = frame.getbbox() is None
         coverage = table_coverage(frame)
-        platform = table_coverage(frame, LOWER_PLATFORM, minimum=40)
+        block = block_coverage(frame)
         status = "Table visible"
         if black:
             status = "black frame"
         elif coverage < 50:
             status = "Table missing"
-        elif platform < 50:
-            status = "lower platform missing"
+        elif block >= 50:
+            status = BLOCK_SHOWN
         print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage, "
-              f"{platform:.2f}% lower platform coverage)")
+              f"{block:.2f}% district block coverage)")
+        # No frame with the Table may show a block before F2, not even a warmup frame. Without the
+        # Table the strip is dark by itself, so nothing can be said there.
+        if status == BLOCK_SHOWN:
+            raise ValueError(f"{shot}: {status}; the districts start hidden")
         if status == "Table visible":
             rendered[shot] = frame
         elif shot not in warmup_shots or rendered:

@@ -24,7 +24,6 @@ INCOMPLETE_SHOTS = (
     ("hud-only", "Table missing"),
     ("buildings-without-deck", "Table missing"),
     ("sky-without-deck", "Table missing"),
-    ("deck-only", "lower platform missing"),
 )
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
 LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
@@ -112,7 +111,7 @@ STUB = r"""
     (out / "game.log").write_text("\n".join(log) + "\n")
     if os.environ.get("AF_FONT_AUDIT") != "1":
         sys.exit("stub expected AF_FONT_AUDIT=1")
-    if (out / "data/aetherfall/settings.txt").read_text() != "game.gfx_aa = smaa\n":
+    if (out / "data/aetherfall/settings.txt").read_text() != "game.gfx_aa = smaa\ngame.gardens = off\n":
         sys.exit("stub expected SMAA stored")
     if fixture["status"]:
         sys.exit(fixture["status"])
@@ -146,18 +145,9 @@ class RockPreviewWalkTests(unittest.TestCase):
         write_preview_frames(cls.frames)
         shutil.copyfile(cls.frames / "rock-preview-battle-1.png", cls.frames / f"rock-preview-{BATTLE_SELECTED}.png")
         startup_path = cls.frames / "rock-preview-home-start.png"
-        # The deck can fill the Table before the untextured platform draws.
-        shutil.copyfile(startup_path, cls.frames / "rock-preview-deck-only.png")
-        # F6 and the start of the vista walk retain the same foreground.
-        for path in (
-            *cls.frames.glob("rock-preview-home-*.png"),
-            cls.frames / "rock-preview-sky-off.png",
-            cls.frames / "rock-preview-sky-on.png",
-            cls.frames / "rock-preview-vista-start.png",
-        ):
-            with Image.open(path) as frame:
-                ImageDraw.Draw(frame).rectangle((182, 586, 1023, 670), fill=(51, 51, 51))
-                frame.save(path)
+        with Image.open(startup_path) as startup:
+            ImageDraw.Draw(startup).rectangle((182, 586, 1023, 670), fill=(58, 55, 53))
+            startup.save(cls.frames / "rock-preview-district-block.png")
         for shot in WARMUP_SHOTS:
             shutil.copyfile(startup_path, cls.frames / f"rock-preview-{shot}.png")
         for settle in SETTLE_SHOTS:
@@ -345,16 +335,24 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertIn("Rock City pixels: F4 reset", result.stdout)
 
     def test_partial_scene_at_one_second_keeps_complete_three_second_evidence(self):
-        result, _, _ = self.run_walk(copies={"home-warmup-early": "deck-only"})
+        result, _, _ = self.run_walk(copies={"home-warmup-early": "sky-without-deck"})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("home-warmup-early: lower platform missing (100.00% Table coverage", result.stdout)
+        self.assertIn("home-warmup-early: Table missing", result.stdout)
         for target in ("home-start", "home-light-original"):
             self.assertIn(f"Startup restoration (home-warmup-later -> {target})", result.stdout)
 
-    def test_rejects_platform_disappearing_during_warmup(self):
-        result, _, _ = self.run_walk(copies={"home-warmup-later": "deck-only"})
+    def test_rejects_the_table_disappearing_during_warmup(self):
+        result, _, _ = self.run_walk(copies={"home-warmup-later": "sky-without-deck"})
         self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("home-warmup-later: lower platform missing", result.stderr)
+        self.assertIn("home-warmup-later: Table missing", result.stderr)
+
+    def test_rejects_a_district_block_in_any_startup_frame(self):
+        for shot in STARTUP_SHOTS:
+            with self.subTest(shot=shot):
+                result, _, _ = self.run_walk(copies={shot: "district-block"})
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(f"{shot}: district block shown; the districts start hidden", result.stderr)
+                self.assertNotIn("exited cleanly", result.stdout)
 
     def test_rejects_incomplete_scene_at_either_required_sample(self):
         for source, status in INCOMPLETE_SHOTS:
@@ -378,7 +376,7 @@ class RockPreviewWalkTests(unittest.TestCase):
 
     def test_first_complete_frame_after_partial_scene_must_match(self):
         result, _, _ = self.run_walk(copies={
-            "home-warmup-early": "deck-only", "home-warmup-later": "rendered-mismatch",
+            "home-warmup-early": "sky-without-deck", "home-warmup-later": "rendered-mismatch",
         })
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn("Startup restoration (home-warmup-later -> home-start)", result.stderr)

@@ -101,7 +101,8 @@ umask 077
 
 # Use the same 2400 m wide view as the 4K review.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
-frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1'
+# F2 shows the districts: the camera check reads two edges of The Skirts block.
+frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 # Four Home samples about 1 s apart give six pairs. Pause has just one pair.
 home='shot:home-start sleep:1 shot:home-mid-1 sleep:1 shot:home-mid-2 sleep:1 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
@@ -121,9 +122,11 @@ run_walk() (
     started="$out/.capture-start"
     trap 'rm -f -- "$launcher" "$started"' 0
     mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/state"
-    # TAA, the default, moves the picture a little every frame, and this walk judges stillness.
+    # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+    # every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants swaying
+    # leaves.
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
-        "display.reduce_motion = $motion" > "$settings"
+        'game.gardens = off' "display.reduce_motion = $motion" > "$settings"
     : > "$out/xauthority"
     install -m 700 -- "$script" "$launcher"
     export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"

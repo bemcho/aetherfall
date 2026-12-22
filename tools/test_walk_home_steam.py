@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The workshop steam walk's plan, launches and judging, read through a fake walker: no game runs."""
 import ast
+import itertools
 import json
 import math
 import os
@@ -45,10 +46,9 @@ SKY_OFF = "INFO aetherfall::home::art::sky: Home sky disabled"
 
 # Stands in for the DF walker: records its arguments and the settings file the game would read,
 # then writes the game log and one picture per shot. A picture is grey
-# with a few city marks in the control boxes, lighter or darker under each light of F4. With Steam
-# Off the vent cards are a bright block below the judged boxes; steam High takes them away and
+# with a few city marks in the control boxes, lighter or darker under each light of F4. Steam High
 # paints a column over the view's steam and colour boxes, short of the sky box west of it and the
-# placement box east of it. Unless Reduce Motion holds them, both are drawn differently in every
+# placement box east of it. Unless Reduce Motion holds it, it is drawn differently in every
 # second picture. FAKE_* variables break one part.
 FAKE_WALKER = textwrap.dedent(
     r'''
@@ -57,13 +57,13 @@ FAKE_WALKER = textwrap.dedent(
     from pathlib import Path
     from PIL import Image
 
-    CARDS = (640, 130, 750, 270)
-    STEAM = {"whole": (590, 0, 785, 200), "at222": (575, 0, 840, 250)}
+    BESIDE_THE_CHIMNEYS = (640, 160, 690, 270)
+    STEAM = {"whole": (525, 190, 640, 300), "at222": (525, 90, 660, 250)}
     # Stripes 5 px wide every 10 px: a camera 5 px off changes every one of them.
     CITY_MARKS = tuple((left, top, left + 5, bottom) for top, bottom in ((250, 340), (450, 600))
                        for left in range(100, 200, 10))
     SKY = (400, 20, 500, 90)
-    HORIZON = (800, 90, 1280, 130)
+    FAR = (680, 100, 1280, 240)
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -81,13 +81,11 @@ FAKE_WALKER = textwrap.dedent(
     view = "Rock City" if "--rock-city" in game else "live Home"
     lines = ["INFO gt_playtest: Agent playtest quit shortcut: F12", "INFO aetherfall: Home shown after 900 ms",
              f"INFO aetherfall::home: Home view: {view} at tick 0 hash 00000000000000aa"]
+    if not os.environ.get("FAKE_NO_CARDS"):
+        for cards in os.environ.get("FAKE_CARDS_HIDDEN", "23 23").split():
+            lines.append(f"INFO aetherfall::home::art::steam: Home steam: hid {cards} vent cards")
     if high or os.environ.get("FAKE_OFF_LOGS_STEAM"):
         lines.append("INFO aetherfall::home::art::weather: Home steam: on quality=High vents=4 clock=1.00s")
-        if os.environ.get("FAKE_NO_CARDS"):
-            lines.append("WARN aetherfall::home::art::steam: Home steam: no vent card found below the city")
-        else:
-            cards = os.environ.get("FAKE_CARDS_HIDDEN", "46")
-            lines.append(f"INFO aetherfall::home::art::steam: Home steam: hid {cards} vent cards")
     if (clouds and not os.environ.get("FAKE_NO_CLOUDS")) or os.environ.get("FAKE_CLOUDS_DRAWN"):
         lines.append("INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s")
     if os.environ.get("FAKE_CANNOT_DRAW"):
@@ -115,11 +113,9 @@ FAKE_WALKER = textwrap.dedent(
             image.paste((city,) * 3, (left + moved_camera, top, right + moved_camera, bottom))
         if high and os.environ.get("FAKE_SKY_TINT"):
             image.paste((75 + light,) * 3, SKY)
-        if not held and os.environ.get("FAKE_HORIZON_DRIFTS"):
-            image.paste((70 + light,) * 3, HORIZON)
-        if not high:
-            image.paste((150 + light + (20 if second and not held else 0),) * 3, CARDS)
-        elif not os.environ.get("FAKE_HIGH_ONLY_REMOVES_THE_CARDS") and not (
+        if not held and os.environ.get("FAKE_FAR_DRIFTS"):
+            image.paste((70 + light,) * 3, FAR)
+        if high and not os.environ.get("FAKE_NO_STEAM") and not (
                 clouds and os.environ.get("FAKE_CLOUDS_LOSE_THE_STEAM")):
             moves = os.environ.get("FAKE_HELD_STEAM_MOVES") if held else not os.environ.get("FAKE_STEAM_STILL")
             view_name = "WHOLE" if shot.startswith("whole") else "AT222"
@@ -130,8 +126,8 @@ FAKE_WALKER = textwrap.dedent(
             left, top, right, bottom = STEAM["whole" if shot.startswith("whole") else "at222"]
             east = int(os.environ.get("FAKE_STEAM_EAST_PX", "0"))
             image.paste((level + light,) * 3, (left + east, top, right + east, bottom))
-        if shot == "back" and os.environ.get("FAKE_CARDS_AFTER_F3"):
-            image.paste((210,) * 3, CARDS)
+        if shot == "back" and os.environ.get("FAKE_CHANGED_AFTER_F3"):
+            image.paste((210,) * 3, BESIDE_THE_CHIMNEYS)
         image.save(out / f"{tag}-{shot}.png")
     '''
 ).lstrip()
@@ -190,15 +186,9 @@ GROUND_ERROR_MAX_M = 0.5
 PAN_GROUND_GAP_M = 16.7
 # The bank's wind (east, south) the shader leans the plumes on.
 BANK_WIND = (1.17, -0.43)
-# Each old vent card's reach over its whole loop, from the installed plume modules: east, up and
-# south of the city root, each as low and high.
-CARD_BOUNDS = {
-    "south 1": ((299.47, 335.4), (39.37, 81.34), (51.18, 85.18)),
-    "south 2": ((314.16, 340.31), (39.49, 69.56), (53.19, 76.14)),
-    "north 1": ((297.43, 334.29), (42.36, 84.14), (-58.89, -25.57)),
-    "north 2": ((312.23, 339.14), (41.91, 72.17), (-57.36, -34.83)),
-}
-# The south vents' mouths on screen in walk b51507f4's pictures, the west one first.
+# The camera's arithmetic against pictures: walk b51507f4 showed the old vats' south mouths (east,
+# up and south of the city root) here on screen, the west one first.
+OLD_SOUTH_VATS = ((307.0, 45.035, 72.4), (320.0, 43.535, 67.4))
 SEEN_MOUTHS = {"whole-a": ((620, 292), (660, 292)), "at222-a": ((607, 245), (673, 246)),
                "close-a": ((580, 150), (700, 158))}
 # The gust and both swings come round together after 1001 s: sampled times of that cycle.
@@ -377,12 +367,6 @@ def view_poses():
     return {view: taken[f"{view}-a"] for view in JUDGED_VIEWS}
 
 
-def card_rect(pose, bounds):
-    corners = [project(pose, east, up, south) for east in bounds[0] for up in bounds[1] for south in bounds[2]]
-    across, down = zip(*corners)
-    return min(across), min(down), max(across), max(down)
-
-
 def overlap(first, second):
     return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
 
@@ -431,11 +415,45 @@ def times_covered(pose, box):
     return len(covered) / len(TIMES_S)
 
 
-def vertices(path):
-    """Every vertex of a glb whose nodes stand where their meshes do."""
+def glb_document(path):
+    """A glb's JSON chunk and its binary chunk."""
     raw = path.read_bytes()
     length = struct.unpack_from("<I", raw, 12)[0]
-    document, blob = json.loads(raw[20:20 + length]), raw[28 + length:]
+    return json.loads(raw[20:20 + length]), raw[28 + length:]
+
+
+def turning_nodes():
+    """Each node of the engine halls that turning.ron turns, by hall."""
+    table = (REPO / "data/home/turning.ron").read_text()
+    halls = re.findall(r'\(name: "([a-z]+-works)", parts: \[(.*?)\]\),', table, re.DOTALL)
+    return {hall: set(re.findall(r'node: "([^"]+)"', parts)) for hall, parts in halls}
+
+
+def turning_boxes():
+    """Each turning part of the installed engine halls: its name and the corners of its bounds,
+    east, up and south of the city root."""
+    city = installed_city("AETHERFALL_CITY_DIR")
+    placement = json.loads((city / "threshold/placement.json").read_text())
+    places = {part["id"]: part["translation"] for part in placement["parts"]}
+    for hall, names in turning_nodes().items():
+        document, _ = glb_document(city / f"modules/detail/{hall}.glb")
+        for node in (node for node in document["nodes"] if node.get("name") in names):
+            bounds = [document["accessors"][primitive["attributes"]["POSITION"]]
+                      for primitive in document["meshes"][node["mesh"]]["primitives"]]
+            at = [place + own for place, own in zip(places[hall], node.get("translation", (0, 0, 0)))]
+            ends = [(at[axis] + min(accessor["min"][axis] for accessor in bounds),
+                     at[axis] + max(accessor["max"][axis] for accessor in bounds)) for axis in range(3)]
+            yield node["name"], list(itertools.product(*ends))
+
+
+def screen_rect(pose, corners):
+    across, down = zip(*(project(pose, *corner) for corner in corners))
+    return min(across), min(down), max(across), max(down)
+
+
+def vertices(path):
+    """Every vertex of a glb whose nodes stand where their meshes do."""
+    document, blob = glb_document(path)
     moved = [node for node in document["nodes"] if {"translation", "rotation", "scale", "matrix"} & set(node)]
     assert not moved, f"{path}: a node moves its mesh: {moved}"
     for mesh in document["meshes"]:
@@ -536,7 +554,7 @@ class Plan(unittest.TestCase):
                 with self.subTest(run=run, step=step):
                     self.assertGreater(Drag.of(step).hold_s, LOST_AT_EACH_END_S)
 
-    def test_the_pictures_are_taken_at_their_distances_tilted_to_20_degrees_over_the_vats(self):
+    def test_the_pictures_are_taken_at_their_distances_tilted_to_20_degrees_over_the_chimneys(self):
         taken = {**poses("still"), **poses("high")}
         for shot, distance in (("whole-a", 338.2), ("whole-b", 338.2), ("tops", 417.6), ("at222-a", 221.9),
                                ("close-a", 145.6), ("sky-off", 221.9), ("back", 221.9)):
@@ -546,14 +564,13 @@ class Plan(unittest.TestCase):
                 self.assertAlmostEqual(taken[shot]["east"], 313.0, delta=1.0)
                 self.assertAlmostEqual(taken[shot]["south"], 30.0, delta=1.0)
 
-    def test_the_camera_puts_the_south_mouths_where_the_walks_pictures_show_them(self):
-        south = [vent for vent in vents() if vent[0].startswith("south")]
+    def test_the_camera_puts_the_old_vats_where_walk_b51507f4_saw_them(self):
         taken = poses("high")
         for shot, seen in SEEN_MOUTHS.items():
-            for vent, (x, y) in zip(south, seen):
-                with self.subTest(shot=shot, vent=vent[0]):
-                    across, down = project(taken[shot], *plume_axis(vent, 0.0, 0.0))
-                    # The data's mouth stands about 0.7 m over the vat's dark floor seen in the
+            for vat, (x, y) in zip(OLD_SOUTH_VATS, seen):
+                with self.subTest(shot=shot, vat=vat):
+                    across, down = project(taken[shot], *vat)
+                    # The mouth stands about 0.7 m over the vat's dark floor seen in the
                     # pictures: 4 px at 146 m. A tilt taken as 40 degrees is off by 45 px or more.
                     self.assertAlmostEqual(across, x, delta=5.0)
                     self.assertAlmostEqual(down, y, delta=5.0)
@@ -575,7 +592,7 @@ class Plan(unittest.TestCase):
         self.assertAlmostEqual(poses("rock")["original"]["distance"], 221.9, places=1)
         self.assertAlmostEqual(poses("clouds")["at222-a"]["distance"], 221.9, places=1)
 
-    def test_high_and_off_then_look_steeply_down_on_the_vats_and_closest(self):
+    def test_high_and_off_then_look_steeply_down_by_the_chimneys_and_closest(self):
         for run in ("high", "off"):
             taken = poses(run)
             for shot, distance, pitch, east, south in (("steep", 145.6, 86.0, 320.0, 60.0),
@@ -622,21 +639,35 @@ class Plan(unittest.TestCase):
                 waited = sum(map(waited_s, after[:first]))
                 self.assertGreater(waited, settles_s)
 
-    def test_no_box_that_judges_against_off_touches_an_old_vent_card(self):
-        for name in ("PLUME_REGION", "PLACEMENT_REGION", "HORIZON_REGION", "SKY_REGION", "CONTROL_REGION"):
-            boxes = judged_boxes(name)
-            for view, pose in view_poses().items():
-                for card, bounds in CARD_BOUNDS.items():
-                    with self.subTest(box=name, view=view, card=card):
-                        self.assertFalse(overlap(boxes[view], card_rect(pose, bounds)), card_rect(pose, bounds))
+    @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city")
+    def test_no_box_that_judges_against_off_touches_a_turning_part(self):
+        """High and off turn on their own clocks, so a wheel in a box would pass for steam."""
+        turning = list(turning_boxes())
+        self.assertEqual(len(turning), sum(map(len, turning_nodes().values())))
+        regions = ("PLUME_REGION", "PLACEMENT_REGION", "FAR_REGION", "SKY_REGION", "CONTROL_REGION",
+                   "COLOUR_REGION")
+        for name in regions:
+            for view, box in judged_boxes(name).items():
+                pose = view_poses()[view]
+                for part, corners in turning:
+                    with self.subTest(box=name, view=view, part=part):
+                        rect = screen_rect(pose, corners)
+                        self.assertFalse(overlap(box, rect), rect)
 
-    def test_the_cards_box_covers_every_old_vent_card(self):
-        left, top, right, bottom = judged_boxes("CARDS_REGION")["at222"]
-        for card, bounds in CARD_BOUNDS.items():
-            with self.subTest(card=card):
-                west, high, east, low = card_rect(view_poses()["at222"], bounds)
-                self.assertTrue(left <= west + 1 and top <= high + 1, (west, high))
-                self.assertTrue(east - 1 <= right and low - 1 <= bottom, (east, low))
+    def test_the_south_mouths_are_on_screen_in_the_steep_and_closest_views(self):
+        taken = poses("high")
+        for shot in ("steep", "closest"):
+            for name, east, south, mouth, *_ in vents():
+                if name.startswith("south"):
+                    with self.subTest(shot=shot, vent=name):
+                        x, y = project(taken[shot], east, mouth, south)
+                        self.assertTrue(0 < x < 1280 and 0 < y < 720, (x, y))
+
+    def test_the_chimneys_box_holds_every_plume_at_every_time(self):
+        left, top, right, bottom = judged_boxes("CHIMNEYS_REGION")["at222"]
+        for (x, y), wide, _ in screen_plumes(view_poses()["at222"]):
+            self.assertTrue(left <= x - wide and x + wide <= right, (x, wide))
+            self.assertTrue(top <= y - wide and y <= bottom, (y, wide))
 
     def test_the_placement_boxes_are_clear_of_the_swaying_plumes_and_steam_20_m_east_covers_them(self):
         boxes = judged_boxes("PLACEMENT_REGION")
@@ -645,15 +676,15 @@ class Plan(unittest.TestCase):
                 self.assertGreater(radii_clear(pose, boxes[view]), 1.2)
                 self.assertLess(radii_clear(pose, boxes[view], east_m=20.0), 0.5)
 
-    def test_the_horizon_boxes_share_the_placement_boxes_rows_and_miss_steam_20_m_east(self):
-        placement, horizon = judged_boxes("PLACEMENT_REGION"), judged_boxes("HORIZON_REGION")
+    def test_the_far_boxes_share_the_placement_boxes_rows_and_miss_steam_20_m_east(self):
+        placement, far = judged_boxes("PLACEMENT_REGION"), judged_boxes("FAR_REGION")
         for view, pose in view_poses().items():
             with self.subTest(view=view):
-                self.assertEqual(horizon[view][1::2], placement[view][1::2])
-                self.assertGreater(radii_clear(pose, horizon[view], east_m=20.0), 1.2)
+                self.assertEqual(far[view][1::2], placement[view][1::2])
+                self.assertGreater(radii_clear(pose, far[view], east_m=20.0), 1.2)
 
-    def test_no_plume_ever_reaches_a_sky_a_horizon_or_a_control_box(self):
-        for name in ("SKY_REGION", "HORIZON_REGION", "CONTROL_REGION"):
+    def test_no_plume_ever_reaches_a_sky_a_far_or_a_control_box(self):
+        for name in ("SKY_REGION", "FAR_REGION", "CONTROL_REGION"):
             boxes = judged_boxes(name)
             for view, pose in view_poses().items():
                 with self.subTest(box=name, view=view):
@@ -664,7 +695,7 @@ class Plan(unittest.TestCase):
         water = list(vertices(installed_city("AETHERFALL_CITY_DIR") / "water/flow.glb"))
         for view, pose in view_poses().items():
             seen = [project(pose, *vertex) for vertex in water if in_view(pose, *vertex)[2] > 1]
-            for name in ("PLUME_REGION", "PLACEMENT_REGION", "HORIZON_REGION", "CONTROL_REGION"):
+            for name in ("PLUME_REGION", "PLACEMENT_REGION", "FAR_REGION", "CONTROL_REGION"):
                 left, top, right, bottom = judged_boxes(name)[view]
                 with self.subTest(box=name, view=view):
                     self.assertFalse(any(left <= x < right and top <= y < bottom for x, y in seen))
@@ -675,17 +706,16 @@ class Plan(unittest.TestCase):
                 with self.subTest(box=name, view=view):
                     self.assertEqual(times_covered(view_poses()[view], box), 1.0)
 
-    def test_the_south_mouths_are_on_screen_at_338_m_and_every_top_at_418_m(self):
+    def test_every_mouth_and_top_is_on_screen_at_338_and_418_m(self):
         taken = poses("high")
-        south = [vent for vent in vents() if vent[0].startswith("south")]
-        for shot, share, seen in (("whole-a", 0.0, south), ("tops", 1.0, vents())):
-            for vent in seen:
+        for shot, share in itertools.product(("whole-a", "tops"), (0.0, 1.0)):
+            for vent in vents():
                 for time in TIMES_S[::20]:
-                    with self.subTest(shot=shot, vent=vent[0], time=time):
+                    with self.subTest(shot=shot, share=share, vent=vent[0], time=time):
                         x, y = project(taken[shot], *plume_axis(vent, share, time))
                         self.assertTrue(0 < x < 1280 and 0 < y < 720, (x, y))
 
-    def test_the_clip_run_holds_the_vats_at_338_m_for_ten_seconds(self):
+    def test_the_clip_run_holds_the_chimneys_at_338_m_for_ten_seconds(self):
         steps = steps_of("clip")
         self.assertEqual(steps[-2:], ["at:640:360", "sleep:10"])
         wheel = [int(step.partition(":")[2]) for step in steps if step.startswith("scroll:")]
@@ -742,7 +772,8 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 clouds = "game.clouds = high\n" if run == "clouds" else ""
                 self.assertEqual(self.records[run]["settings"],
-                                 f"game.steam = {steam}\ngame.gfx_home_look = off\n{clouds}")
+                                 f"game.steam = {steam}\ngame.gfx_home_look = off\ngame.gfx_aa = smaa\n"
+                                 f"game.gardens = off\n{clouds}")
 
     def test_every_run_at_1280x720_with_the_sky_on(self):
         for run, entry in self.records.items():
@@ -777,16 +808,16 @@ class Launches(unittest.TestCase):
                 self.assertEqual("-V" in entry["options"], run == "clip")
 
     def test_every_walk_prints_what_each_box_measured_pass_or_fail(self):
-        failed, _ = self.walk(FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")
+        failed, _ = self.walk(FAKE_NO_STEAM="1")
         shots = (("whole-a", "high"), ("at222-a", "high"), ("sky-off", "high"), ("back", "still"))
         for result in (self.result, failed):
             for shot, run in shots:
                 with self.subTest(shot=shot, code=result.returncode):
                     self.assertRegex(result.stdout, rf"{shot}: {run} against Off: plume box [0-9.]+, "
                                                     r"control box [0-9.]+, placement box [0-9.]+, "
-                                                    r"horizon box [0-9.]+")
+                                                    r"far box [0-9.]+")
             for line in ("camera: high whole-a against off whole-a: control box", "whole-a: sky box",
-                         "whole-a -> whole-b: moved", "at222-a -> at222-b: moved", "there and back: cards box",
+                         "whole-a -> whole-b: moved", "at222-a -> at222-b: moved", "there and back: chimneys box",
                          "colour box: the two paths differ by"):
                 with self.subTest(line=line, code=result.returncode):
                     self.assertIn(line, result.stdout)
@@ -801,7 +832,7 @@ class Launches(unittest.TestCase):
 
     def test_a_camera_that_differs_is_a_hold_and_never_missing_steam(self):
         self.assert_holds_the_cameras("high whole-a against off whole-a",
-                                      FAKE_CAMERA_OFF="high", FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")
+                                      FAKE_CAMERA_OFF="high", FAKE_NO_STEAM="1")
         self.assert_holds_the_cameras("still at222-a against off at222-a", FAKE_CAMERA_OFF="still")
         self.assert_holds_the_cameras("clouds at222-a against still at222-a", FAKE_CAMERA_OFF="clouds")
 
@@ -812,19 +843,19 @@ class Launches(unittest.TestCase):
     def test_steam_drawn_east_of_its_plumes_fails_the_walk(self):
         for drifts in ("", "1"):
             with self.subTest(drifts=drifts):
-                result, _ = self.walk(FAKE_STEAM_EAST_PX="90", FAKE_HORIZON_DRIFTS=drifts)
+                result, _ = self.walk(FAKE_STEAM_EAST_PX="90", FAKE_FAR_DRIFTS=drifts)
                 self.assertNotEqual(result.returncode, 0)
                 for shot in ("whole-a", "at222-a", "sky-off", "back"):
                     self.assertIn(f"the steam is in the wrong place in {shot}", result.stderr)
                 self.assertNotIn("does not show", result.stderr)
 
-    def test_a_horizon_that_drifts_only_without_reduce_motion_is_not_steam(self):
-        result, _ = self.walk(FAKE_HORIZON_DRIFTS="1")
+    def test_a_far_view_that_drifts_only_without_reduce_motion_is_not_steam(self):
+        result, _ = self.walk(FAKE_FAR_DRIFTS="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, r"back: still against Off: .*placement box 4\.00, horizon box 4\.00")
+        self.assertRegex(result.stdout, r"back: still against Off: .*placement box 10\.00, far box 10\.00")
 
-    def test_high_that_only_removes_the_vent_cards_fails_the_walk(self):
-        self.assert_fails("high: the steam does not show in whole-a", FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")
+    def test_high_that_draws_no_steam_fails_the_walk(self):
+        self.assert_fails("high: the steam does not show in whole-a", FAKE_NO_STEAM="1")
 
     def test_steam_too_faint_to_see_fails_the_walk(self):
         self.assert_fails("high: the steam does not show in whole-a", FAKE_STEAM_LEVEL="63")
@@ -836,16 +867,17 @@ class Launches(unittest.TestCase):
             self.assertEqual(message in result.stderr, message in failing, result.stderr)
 
     def test_steam_as_thin_as_the_rejected_one_fails_the_walk(self):
-        """Walk b51507f4's steam over Off: 20 at 338 m, 8 at 222 m, 25 in the colour box."""
-        self.assert_judged(False, ("does not show in whole-a", "does not show in at222-a", "colour box does not tell"),
+        """Walk b51507f4's steam over Off: 20 at 338 m, 8 at 222 m, 25 in the colour box. At 338 m
+        a plume is too narrow to tell its thickness: 222 m rejects it."""
+        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"),
                            FAKE_WHOLE_LEVEL="80", FAKE_AT222_LEVEL="68")
 
     def test_each_thickness_bar_is_judged_on_its_own(self):
-        """The fake's city is 60: the bars are 28 at 338 m, 14 at 222 m and 30 in the colour box."""
-        self.assert_judged(False, ("does not show in whole-a",), FAKE_WHOLE_LEVEL="86")
-        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"), FAKE_AT222_LEVEL="72")
+        """The fake's city is 60: the bars are 4 at 338 m, 20 at 222 m and 30 in the colour box."""
+        self.assert_judged(False, ("does not show in whole-a",), FAKE_WHOLE_LEVEL="63")
+        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"), FAKE_AT222_LEVEL="79")
         self.assert_judged(False, ("colour box does not tell",), FAKE_AT222_LEVEL="88")
-        self.assert_judged(True, FAKE_WHOLE_LEVEL="90", FAKE_AT222_LEVEL="92")
+        self.assert_judged(True, FAKE_WHOLE_LEVEL="65", FAKE_AT222_LEVEL="92")
 
     def test_the_closing_lines_say_that_only_the_clip_shows_the_outline_move(self):
         self.assertIn("Only the clip shows that the outline moves", self.result.stdout)
@@ -853,8 +885,8 @@ class Launches(unittest.TestCase):
     def test_steam_that_changes_the_sky_fails_the_walk(self):
         self.assert_fails("high: the sky is not as with Steam Off in whole-a", FAKE_SKY_TINT="1")
 
-    def test_cards_that_show_beside_the_steam_after_f3_fail_the_walk(self):
-        self.assert_fails("still: the vats are not as before F3 there and back", FAKE_CARDS_AFTER_F3="1")
+    def test_something_that_shows_by_the_chimneys_only_after_f3_fails_the_walk(self):
+        self.assert_fails("still: the chimneys are not as before F3 there and back", FAKE_CHANGED_AFTER_F3="1")
 
     def test_a_colour_that_differs_between_the_drawing_paths_fails_the_walk(self):
         message = "clouds: the steam's colour differs between the two drawing paths"
@@ -874,14 +906,16 @@ class Launches(unittest.TestCase):
     def test_f4_that_does_not_change_the_preview_fails_the_walk(self):
         self.assert_fails("rock: F4 did not change the light from original to dawn", FAKE_F4_DEAD="1")
 
-    def test_cards_that_were_not_hidden_fail_the_walk(self):
-        self.assert_fails("high: expected one line hiding the installed modules' 46 vent cards, saw []",
-                          FAKE_NO_CARDS="1")
+    def test_cards_that_were_not_hidden_fail_the_walk_with_the_steam_on_or_off(self):
+        for run in ("high", "off"):
+            with self.subTest(run=run):
+                self.assert_fails(f"{run}: expected the installed modules' 46 vent cards hidden, saw []",
+                                  FAKE_NO_CARDS="1")
 
     def test_any_other_count_of_hidden_cards_than_the_installed_modules_hold_fails_the_walk(self):
-        for cards in ("45", "47", "0"):
+        for cards, seen in (("23", "[23]"), ("23 24", "[23, 24]"), ("46 46", "[46, 46]"), ("0", "[0]")):
             with self.subTest(cards=cards):
-                self.assert_fails(f"high: expected one line hiding the installed modules' 46 vent cards, saw [{cards}]",
+                self.assert_fails(f"off: expected the installed modules' 46 vent cards hidden, saw {seen}",
                                   FAKE_CARDS_HIDDEN=cards)
 
     def test_steam_off_that_logs_steam_fails_the_walk(self):

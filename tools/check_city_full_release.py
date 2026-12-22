@@ -1,5 +1,7 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
-2c4e6706-r6-ktx2 or --version 2c4e6706-r7-ktx2."""
+2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2 or --version 2c4e6706-r8-ktx2.
+--version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
+nothing."""
 
 import argparse
 from array import array
@@ -61,9 +63,10 @@ RC09 = {
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
-# The compressed releases by the pins of their own bytes: the retired R6 and the installed R7,
-# which differs from it in its placement, maps, register, island, street-slopes-and-retaining-edges
-# and SHA256SUMS. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
+# The compressed releases by the pins of their own bytes: the retired R6 and R7 and the installed
+# R8. R7 differs from R6 in its placement, maps, register, island, street-slopes-and-retaining-edges
+# and SHA256SUMS. R8 differs from R7 in many parts, 13 more maps, its floor and table, and keeps
+# its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
     "threshold/placement.json": "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
@@ -85,6 +88,16 @@ R7_KTX2_CANAL = MappingProxyType({
     **R6_KTX2_CANAL,
     "island": "d160a202b08a004ff3bdd44f45fc101493fdecd4618cd71cb5c70e783842812a",
 })
+R8_KTX2_PINS = MappingProxyType({
+    **R7_KTX2_PINS,
+    "threshold/placement.json": "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2",
+    "modules/maps.json": "8fc0a2d7e46a6e09921507f07bd0b47df6fef26e679ad78af010f4427e800970",
+    "heights.bin": "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
+})
+R8_KTX2_CANAL = MappingProxyType({
+    **R7_KTX2_CANAL,
+    "island": "722a0fabad2741b76d640b0e6fe5fd57e08882d919b465173e0423c6a3544286",
+})
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
 STEAM_MODELS = frozenset(
@@ -98,6 +111,13 @@ EXCLUSIONS = [
 KTX2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                    "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
+MIB = 1024**2
+MAP_LIMIT = 8 * MIB  # One shared map up to R7.
+# The largest file of each kind. Anything else is JSON, a table or a grid.
+SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": MAP_LIMIT})
+OTHER_LIMIT = 2 * MIB
+R8_MAP_LIMIT = 24 * MIB
+DRAFT = "2c4e6706-r8-draft"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 KTX2_LEVEL_INDEX = 80  # The level index follows the identifier, the header and the other index.
@@ -110,6 +130,8 @@ SLOT_ROLES = MappingProxyType({
     "metallicRoughnessTexture": "data", "occlusionTexture": "data", "normalTexture": "normal",
 })
 MAP_NAME = r"[a-z0-9_-]+\.(?:png|ktx2)"
+# What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word.
+TIER_MARK = re.compile(r"\.\d{3}$|\b(?:detail|distance)\b")
 # Roofs of table_city.ron measured from something other than one placement part.
 MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner-edge",
                             "inner-fragment", "west-arcade-slab"})
@@ -123,7 +145,8 @@ ROOF = re.compile(
 
 
 class Version(NamedTuple):
-    """One RC-09 release this checker knows, by the pins of its own bytes."""
+    """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
+    R8_FORM holds the rules alone, its pins being None."""
     name: str
     pins: Mapping            # placement, flow, maps, water, checkpoints and heights
     register: str
@@ -138,6 +161,9 @@ class Version(NamedTuple):
     map_audit: Callable      # (raw map, name): its format, where the models must match it
     table_audit: Callable    # (raw table, placement rows, IDs excluded from picking)
     map_count: int           # the shared maps modules/maps.json lists
+    map_limit: int           # the largest shared map, in bytes
+    part_boxes: Callable     # (GLB JSON, name): each primitive's POSITION box in the part's space
+    tier_places: Callable    # (raw GLB, name): what the two tiers of a part must have alike
 
     @property
     def file_count(self):
@@ -155,7 +181,7 @@ def original():
     """Release 2c4e6706 as first reviewed. Read at call time, so tests may pin their own."""
     return Version("2c4e6706", RC09, RC_REGISTER_PIN, RC_REGISTER_SIZE, RC_README_PIN, RC_TABLE,
                    DISTANCE_BOUNDS, tuple(EXCLUSIONS), RC_CANAL, None,
-                   unaudited, unaudited, unaudited, 37)
+                   unaudited, unaudited, unaudited, 37, MAP_LIMIT, mesh_boxes, unaudited)
 
 
 def require(condition, message):
@@ -175,17 +201,23 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=unique)
 
 
-def read(path, digest, size=None):
-    limit = {".glb": 128, ".png": 8, ".ktx2": 8}.get(path.suffix, 2) * 1024**2
+def load(path, limit=None):
+    """The bytes of a plain file within its size limit, whatever they hold."""
+    limit = limit or SIZE_LIMITS.get(path.suffix, OTHER_LIMIT)
     require(not path.is_symlink() and path.is_file(), f"unsafe file {path}")
     length = path.stat().st_size
     require(0 < length <= limit, f"size limit {path}")
-    if size is not None:
-        require(type(size) is int and length == size, f"size mismatch {path}")
     with path.open("rb") as stream:
         raw = stream.read(length + 1)
-    require(len(raw) == length and hashlib.sha256(raw).hexdigest() == digest,
-            f"SHA256 mismatch {path}")
+    require(len(raw) == length, f"size mismatch {path}")
+    return raw
+
+
+def read(path, digest, size=None, limit=None):
+    raw = load(path, limit)
+    if size is not None:
+        require(type(size) is int and len(raw) == size, f"size mismatch {path}")
+    require(hashlib.sha256(raw).hexdigest() == digest, f"SHA256 mismatch {path}")
     return raw
 
 
@@ -213,28 +245,69 @@ def vector(values):
     ), "invalid vector")
 
 
-def geometry(doc, entry):
+def require_node_keys(doc, allowed, name):
+    require(all(set(node) <= allowed for node in doc["nodes"]), f"unexpected node transform {name}")
+
+
+def primitive_boxes(doc, mesh):
+    """The POSITION accessor of each primitive, whose min and max are its box."""
+    return [doc["accessors"][primitive["attributes"]["POSITION"]]
+            for primitive in mesh["primitives"]]
+
+
+def mesh_boxes(doc, name):
+    """The form up to R7: no node moves its mesh, so every mesh's boxes are in the part's space."""
+    require_node_keys(doc, {"mesh", "name"}, name)
+    return [box for mesh in doc["meshes"] for box in primitive_boxes(doc, mesh)]
+
+
+def moved(box, offset):
+    return {side: [value + shift for value, shift in zip(box[side], offset, strict=True)]
+            for side in ("min", "max")}
+
+
+def node_boxes(doc, name):
+    """The form from R8: a node may stand its mesh away from the part's origin, by a translation
+    and nothing else. Every node places a mesh and every mesh is placed, so that no geometry
+    escapes the bounds."""
+    require_node_keys(doc, {"mesh", "name", "translation"}, name)
+    nodes, meshes = doc["nodes"], doc["meshes"]
+    require(all("mesh" in node for node in nodes), f"node without mesh {name}")
+    require(all(type(node["mesh"]) is int for node in nodes)
+            and {node["mesh"] for node in nodes} == set(range(len(meshes))),
+            f"nodes and meshes do not match {name}")
+    boxes = []
+    for node in nodes:
+        offset = node.get("translation", [0, 0, 0])
+        vector(offset)
+        boxes += [moved(box, offset) for box in primitive_boxes(doc, meshes[node["mesh"]])]
+    return boxes
+
+
+def placed_bounds(boxes, translation):
+    """The bounds of a part whose boxes stand at its `translation`."""
+    return {side: [extreme(box[side][axis] for box in boxes) + offset
+                   for axis, offset in enumerate(translation)]
+            for side, extreme in (("min", min), ("max", max))}
+
+
+def geometry(doc, entry, part_boxes=mesh_boxes):
+    """A model against its registered entry. The default is the strict form, up to R7."""
     name = entry["file"]
-    require(all(set(node) <= {"mesh", "name"} for node in doc["nodes"]),
-            f"unexpected node transform {name}")
-    positions = []
-    indices = 0
-    for mesh in doc["meshes"]:
-        for primitive in mesh["primitives"]:
-            accessors = doc["accessors"]
-            positions.append(accessors[primitive["attributes"]["POSITION"]])
-            indices += accessors[primitive["indices"]]["count"]
+    boxes = part_boxes(doc, name)
+    indices = sum(doc["accessors"][primitive["indices"]]["count"]
+                  for mesh in doc["meshes"] for primitive in mesh["primitives"])
     require(indices == 3 * entry["triangles"] > 0, f"triangle count {name}")
     if "bounds" not in entry:
         return  # Separate water has no registered bounds.
-    for key, extreme in (("min", min), ("max", max)):
-        expected = entry["bounds"][key]
-        vector(expected)
-        for pos in positions:
-            vector(pos[key])
-        for axis, offset in enumerate(entry["translation"]):
-            world = extreme(pos[key][axis] for pos in positions) + offset
-            require(abs(world - expected[axis]) <= 1e-5, f"{key} bounds {name}")
+    for side in ("min", "max"):
+        vector(entry["bounds"][side])
+        for box in boxes:
+            vector(box[side])
+    bounds = placed_bounds(boxes, entry["translation"])
+    for side in ("min", "max"):
+        for actual, expected in zip(bounds[side], entry["bounds"][side]):
+            require(abs(actual - expected) <= 1e-5, f"{side} bounds {name}")
     require(all(lo <= hi for lo, hi in zip(entry["bounds"]["min"],
                                            entry["bounds"]["max"])), f"bounds {name}")
 
@@ -259,7 +332,7 @@ def warn_unbound_images(doc, name):
                   file=sys.stderr)
 
 
-def glb(raw, entry, used):
+def glb(raw, entry, used, part_boxes):
     name = entry["file"]
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON")
@@ -273,7 +346,7 @@ def glb(raw, entry, used):
     (buffer,) = doc["buffers"]
     require("uri" not in buffer and 0 <= size - buffer["byteLength"] <= 3,
             f"external or invalid buffer {name}")
-    geometry(doc, entry)
+    geometry(doc, entry, part_boxes)
     images = dict(enumerate(doc.get("images", [])))
     for ref in entry["external"]:
         image = images.pop(ref["image"])
@@ -335,7 +408,7 @@ def parts(city, assembly, rows, used):
             if tier == "distance":
                 require(entry["paired_detail_sha256"] == row["detail"]["sha256"],
                         f"pair mismatch {key}")
-            glb(read(city / path, entry["sha256"], entry["bytes"]), entry, used)
+            glb(read(city / path, entry["sha256"], entry["bytes"]), entry, used, mesh_boxes)
 
 
 def check(city, *, require_stair_access=False, require_west_stair_access=False):
@@ -361,7 +434,7 @@ def check(city, *, require_stair_access=False, require_west_stair_access=False):
     for field, name in (("placement", PLACEMENT), ("maps", MAPS), ("water", WATER)):
         require(register[field + "_sha256"] == digests[name], f"register link {name}")
     navigation(data)
-    separate_water(assembly, data)
+    separate_water(assembly, data, PINS[FLOW])
     render_files(city, files, digests, assembly, data)
     if require_stair_access or require_west_stair_access:
         return stair_access(data, require_west=require_west_stair_access)
@@ -516,16 +589,16 @@ def navigation(data):
             and len(data[GRID]) == grid["rows"] * grid["columns"] * 2, "navigation links")
 
 
-def separate_water(assembly, data):
+def separate_water(assembly, data, flow_pin):
     water = data[WATER]
     flow = water["asset"]
     require(assembly["water"] == dict(flow, file="city/" + FLOW)
-            and flow["file"] == "flow.glb" and flow["sha256"] == PINS[FLOW]
+            and flow["file"] == "flow.glb" and flow["sha256"] == flow_pin
             and flow["bytes"] == len(data[FLOW]) and flow["translation"] == [0, 0, 0]
             and not flow["external"] and not flow["embedded"] and water["instances"] == 1
             and all(water[k] is False for k in ("collision", "navigation", "picking",
                                                "runtime_shader_verified")), "water policy")
-    glb(data[FLOW], flow, set())
+    glb(data[FLOW], flow, set(), mesh_boxes)  # No bounds would notice a moved node.
 
 
 def check_manifest(city, payloads):
@@ -708,6 +781,23 @@ def ktx2_model(raw, name, map_formats):
     decoded_positions(doc, binary, name)
 
 
+def r8_model(raw, name, map_formats):
+    """ktx2_model, and every node stands in the scene the game shows: the default one, or the first
+    where none is named."""
+    ktx2_model(raw, name, map_formats)
+    doc, _ = glb_chunks(raw, name)
+    shown = doc["scenes"][doc.get("scene", 0)]["nodes"]
+    require(sorted(shown) == list(range(len(doc["nodes"]))),
+            f"default scene does not hold each node once {name}")
+
+
+def node_places(raw, name):
+    """Each node of a model by its name, without its tier's mark, and its translation."""
+    doc, _ = glb_chunks(raw, name)
+    return sorted((TIER_MARK.sub("", node.get("name", "")), node.get("translation", [0, 0, 0]))
+                  for node in doc["nodes"])
+
+
 def roofs_on_placement(raw, rows, excluded):
     """Each roof of table_city.ron that names a part stands on that part's placement bounds.
     A roof may not stand over a part the register excludes from picking."""
@@ -779,7 +869,7 @@ def rc_files(city, version=None):
     return files
 
 
-def rc_model(raw, row, tier, used):
+def rc_model(raw, row, tier, used, part_boxes):
     # Both the GLB and placement are byte-pinned. Derive image references
     # directly from the GLB rather than trusting an older assembly.
     length, = struct.unpack_from("<I", raw, 12)
@@ -796,14 +886,14 @@ def rc_model(raw, row, tier, used):
             data = binary[start:start+view["byteLength"]]
             entry["embedded"].append(dict(image=index, mime=image["mimeType"], bytes=len(data),
                                           sha256=hashlib.sha256(data).hexdigest()))
-    positions = [doc["accessors"][p["attributes"]["POSITION"]]
-                 for mesh in doc["meshes"] for p in mesh["primitives"]]
-    bounds = {side: [extreme(pos[side][i] for pos in positions) + offset
-                     for i, offset in enumerate(row["translation"])]
-              for side, extreme in (("min", min), ("max", max))}
+    bounds = placed_bounds(part_boxes(doc, entry["file"]), row["translation"])
     entry["bounds"] = row["bounds"] if tier == "detail" else bounds
-    glb(raw, entry, used)
+    glb(raw, entry, used, part_boxes)
     return bounds
+
+
+def bounds_digest(bounds):
+    return hashlib.sha256(json.dumps(bounds, sort_keys=True).encode()).hexdigest()
 
 
 def rc_payloads(paths, version=None):
@@ -828,8 +918,9 @@ def rc_payloads(paths, version=None):
         require(re.fullmatch(MAP_NAME, name) and spec["file"] == "maps/" + name,
                 "unsafe map")
         map_formats[name] = version.map_audit(
-            read(paths[key], spec["sha256"], spec["bytes"]), key)
+            read(paths[key], spec["sha256"], spec["bytes"], limit=version.map_limit), key)
         pins[key] = spec["sha256"]
+    places = {}  # Per part, as its detail model has them.
     for tier in TIERS:
         used, bounds = set(), {}
         for name, row in ids.items():
@@ -841,23 +932,40 @@ def rc_payloads(paths, version=None):
             raw = read(paths[key], spec["sha256"], spec["bytes"])
             version.model_audit(raw, key, map_formats)
             colour_space_audit(raw, key, maps)
-            bounds[name] = rc_model(raw, row, tier, used)
+            bounds[name] = rc_model(raw, row, tier, used, version.part_boxes)
+            found = version.tier_places(raw, key)
+            require(places.setdefault(name, found) == found,
+                    f"nodes differ between the tiers {name}")
             pins[key] = spec["sha256"]
         require(used == maps.keys(), f"wrong {tier} maps")
         if tier == "distance":
-            require(hashlib.sha256(json.dumps(bounds, sort_keys=True).encode()).hexdigest()
-                    == version.distance_bounds, "distance bounds")
+            require(bounds_digest(bounds) == version.distance_bounds, "distance bounds")
     water = decode(data[WATER])
     require(set(water["sheets"]) == {"RC22 | West", "RC22 | East"}
             and water["asset"]["triangles"] == 134984, "flow sheets")
     separate_water({"water": dict(water["asset"], file="city/" + FLOW)},
-                   {WATER: water, FLOW: data[FLOW]})
+                   {WATER: water, FLOW: data[FLOW]}, version.pins[FLOW])
     version.model_audit(data[FLOW], FLOW, map_formats)
     return rows, pins
 
 
 def checksum_bytes(pins):
     return "".join(f"{pins[key]}  {key}\n" for key in sorted(pins)).encode("ascii")
+
+
+def listed_name(line):
+    return line.decode(errors="replace").rstrip("\n").partition("  ")[2]
+
+
+def require_name_order(path, expected):
+    """Names the fault where SHA256SUMS holds the right lines and only their order is wrong."""
+    found, wanted = load(path).splitlines(keepends=True), expected.splitlines(keepends=True)
+    if found == wanted or sorted(found) != sorted(wanted):
+        return
+    number, there, here = next((number, there, here) for number, (there, here)
+                               in enumerate(zip(found, wanted), 1) if there != here)
+    raise ValueError(f"SHA256SUMS lines are right but not in plain name order {path}: line "
+                     f"{number} lists {listed_name(there)} where {listed_name(here)} belongs")
 
 
 def rc_register(raw, rows, version=None):
@@ -899,7 +1007,9 @@ def check_rc09(city, *, candidate=None, version=None):
         version.table_audit(table, rows, excluded_parts(version.exclusions))
         pins[TABLE] = version.table
     require(paths.keys() == pins.keys() | {SUMS}, "RC-09 inventory mismatch")
-    sums = hashlib.sha256(checksum_bytes(pins)).hexdigest()
+    expected = checksum_bytes(pins)
+    sums = hashlib.sha256(expected).hexdigest()
+    require_name_order(paths[SUMS], expected)
     read(paths[SUMS], sums)
     require(version.sums in (None, sums), "SHA256SUMS pin mismatch")
     if candidate is not None:
@@ -914,14 +1024,75 @@ R6_KTX2 = Version("2c4e6706-r6-ktx2", R6_KTX2_PINS,
                   "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2",
                   KTX2_EXCLUSIONS, R6_KTX2_CANAL,
                   "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873",
-                  ktx2_model, ktx2_map, roofs_on_placement, 37)
+                  ktx2_model, ktx2_map, roofs_on_placement, 37, MAP_LIMIT, mesh_boxes, unaudited)
 R7_KTX2 = R6_KTX2._replace(
     name="2c4e6706-r7-ktx2", pins=R7_KTX2_PINS,
     register="6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9",
     canal=R7_KTX2_CANAL,
     sums="d063ae5f5cc1b1c4f6da033f9795c293138bfb532f682de6bb2e3a4821ffa1ce",
     map_count=38)
-COMPRESSED = MappingProxyType({version.name: version for version in (R6_KTX2, R7_KTX2)})
+# R8's rules, without a pin that an earlier release could lend them. A draft is judged by them with
+# its own bytes as the pins; the sealed R8 pins them below.
+R8_FORM = R7_KTX2._replace(
+    name=DRAFT, map_limit=R8_MAP_LIMIT, part_boxes=node_boxes, tier_places=node_places,
+    model_audit=r8_model, pins=None, register=None, register_size=None, readme=None, table=None,
+    distance_bounds=None, canal=None, sums=None, map_count=None)
+R8_KTX2 = R8_FORM._replace(
+    name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
+    register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
+    register_size=158930, readme=RC_README_PIN,
+    table="04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f",
+    distance_bounds="2007f46637140b18372234ca30f52d9fee646af3eedcf1bd867bedc3217454b2",
+    canal=R8_KTX2_CANAL,
+    sums="86f68e6f3d46d3e2c1f08d47d2029494050070203d9b4d6114041b459e171e23",
+    map_count=51)
+COMPRESSED = MappingProxyType(
+    {version.name: version for version in (R6_KTX2, R7_KTX2, R8_KTX2)})
+
+
+def draft_distance_bounds(city, rows):
+    """The placed bounds of every distance model, which no record of a release holds."""
+    bounds = {}
+    for row in rows:
+        name = row["id"]
+        require(re.fullmatch("[a-z0-9_-]+", name), f"unsafe part id {name}")
+        key = f"modules/distance/{name}.glb"
+        doc, _ = glb_chunks(load(city / key), key)
+        bounds[name] = placed_bounds(R8_FORM.part_boxes(doc, key), row["translation"])
+    return bounds
+
+
+def draft_version(city):
+    """R8_FORM pinned to the bytes of `city` itself. A city it accepts has the form and records
+    that agree with each other. Nothing about it is approved."""
+    city = Path(city).absolute()
+
+    def found(name):
+        return hashlib.sha256(load(city / name)).hexdigest()
+
+    rows = decode(load(city / PLACEMENT))["parts"]
+    ids = {row["id"]: row for row in rows}
+    register = load(city / RC_REGISTER)
+    return R8_FORM._replace(
+        pins={name: found(name) for name in R7_KTX2.pins},
+        register=hashlib.sha256(register).hexdigest(), register_size=len(register),
+        readme=found(RC_README), table=found(TABLE),
+        distance_bounds=bounds_digest(draft_distance_bounds(city, rows)),
+        canal={name: ids[name]["detail"]["sha256"] for name in R7_KTX2.canal},
+        map_count=len(decode(load(city / MAPS))))
+
+
+def draft_report(city):
+    """Checks a draft and returns its verdict, followed by the pins a later Version can take."""
+    version = draft_version(city)
+    sums = check_rc09(city, version=version)
+    pinned = ("pins", "register", "register_size", "readme", "table", "distance_bounds", "canal",
+              "map_count")
+    found = {field: getattr(version, field) for field in pinned} | {"sums": sums}
+    return (f"Offline form OK, {DRAFT}: draft, not pinned, no approval. {RC_PARTS} paired rows by "
+            "R8's form; the pins below are this city's own bytes. Recorded, not judged: the floor "
+            "grid (heights.bin), the water checkpoints, the README and the distance bounds beyond "
+            "the places of their nodes. No navigation approval.\n" + json.dumps(found, indent=2))
 
 
 def main():
@@ -932,13 +1103,17 @@ def main():
     parser.add_argument("--require-west-stair-access", action="store_true",
                         help="require the measured crossing and offline access to main_stair "
                              "from the endpoint with the smaller east coordinate")
-    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", *COMPRESSED),
+    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", *COMPRESSED, DRAFT),
                         default="f09a4544")
     args = parser.parse_args()
     try:
-        if args.version in COMPRESSED:
+        if args.version != "f09a4544":
             require(not (args.require_stair_access or args.require_west_stair_access),
                     "no RC-09 crossing evidence")
+        if args.version == DRAFT:
+            print(draft_report(args.city))
+            return 0
+        if args.version in COMPRESSED:
             sums = check_rc09(args.city, version=COMPRESSED[args.version])
             print(f"Offline integrity OK: {args.version}, SHA256SUMS {sums}. 191 paired rows, "
                   "each file by its own registered bytes; every embedded, external and map "
@@ -949,8 +1124,6 @@ def main():
                   "navigation approval.")
             return 0
         if args.version == "2c4e6706":
-            require(not (args.require_stair_access or args.require_west_stair_access),
-                    "no RC-09 crossing evidence")
             sums = check_rc09(args.city)
             print(f"Offline integrity OK: 2c4e6706, SHA256SUMS {sums}. No navigation approval.")
             return 0

@@ -1,6 +1,7 @@
 """Offline contract tests for the water ripple walk. Never start the game."""
 
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -14,7 +15,8 @@ TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
 SHADERS = (Path("assets/shaders/city_flow.wesl"), Path("assets/shaders/city_flow_prepass.wesl"))
 HASH = "43696610d6c33818"
-SETTINGS = "display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = on\ngame.gfx_aa = smaa\n"
+SETTINGS = ("display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = on\ngame.gfx_aa = smaa\n"
+            "game.gardens = off\n")
 FLAGS = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
 # Inside the walk's water rectangle and outside it.
 WATER_PIXELS = [(x, y) for x in range(640, 920, 4) for y in range(270, 590, 4)]
@@ -227,6 +229,12 @@ class WaterRippleWalk(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is 'both' or unset", result.stderr)
         self.assertEqual(self.calls(), [])
+
+    def test_verify_runs_the_walk_in_a_group_of_its_own_beside_other_walks(self):
+        verify = json.loads((TOOLS.parent / "pwq.json").read_text())["phases"]["verify"]
+        index = verify["run"].index('bash "$PWQ_TREE/tools/walk_water_ripples.sh"')
+        self.assertIn([index, index], verify["walk_groups"])
+        self.assertNotIn(index, verify["gpu_exclusive"])
 
     def test_runs_only_grouped(self):
         del self.env["PWQ_GPU_TARGET"]

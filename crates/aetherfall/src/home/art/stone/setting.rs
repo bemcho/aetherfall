@@ -276,8 +276,8 @@ mod tests {
             log_on_this_thread(&mut app);
             app.update();
             // Another row's Apply changes the settings and reads the stored value again.
-            apply(&mut app, "gfx_aa", "smaa");
             apply(&mut app, "gfx_aa", "taa");
+            apply(&mut app, "gfx_aa", "smaa");
             launched = Some(app);
         });
 
@@ -333,7 +333,7 @@ mod tests {
         let off = (SurfaceDetail::Classic, StoneStrength::Medium);
         assert_eq!(look_of(&app), off, "from strong, the next step is off");
 
-        apply(&mut app, "gfx_aa", "smaa");
+        apply(&mut app, "gfx_aa", "taa");
         apply(&mut app, CITY_STONE_SETTING, "strong");
         assert_eq!(look_of(&app), off, "the stored choice is still strong");
         let saved = std::fs::read_to_string(scratch.0.join("settings.txt")).expect("saved");

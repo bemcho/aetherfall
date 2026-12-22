@@ -27,7 +27,7 @@ use super::{
 use crate::{camera, pick::DeckRect};
 
 const TABLE_RON: &str = include_str!("../../../../data/home/table.ron");
-const MIN_TABLE_ZOOM_M: i32 = 40; // Owner, 2026-12-16
+const MIN_TABLE_ZOOM_M: i32 = 5; // Owner, 2026-12-22
 const MAX_TABLE_ZOOM_M: i32 = 2_400; // V2 L1324, M9 Task 7
 // The steward's faction, whose colours the Bench hall crews wear (V2 L1431, L1535).
 const HALL_CREW_FACTION: &str = "Tidewardens";
@@ -1747,7 +1747,7 @@ mod tests {
             ("(600, 400)", "(600, 199)", "camera.start_focus_m"),
             (
                 "start_distance_m: 970",
-                "start_distance_m: 39",
+                "start_distance_m: 4",
                 "camera.start_distance_m",
             ),
             (
@@ -2139,7 +2139,7 @@ mod tests {
         assert_eq!(orbit.yaw, 0.0);
         assert_eq!(orbit.pitch, 60.0_f32.to_radians());
         assert_eq!(orbit.distance, 900.0);
-        assert_eq!(orbit.min_distance, 40.0);
+        assert_eq!(orbit.min_distance, 5.0);
         assert_eq!(orbit.max_distance, 2_400.0);
         assert_eq!(orbit.focus_bounds, Some([[-600.0, -400.0], [600.0, 400.0]]));
     }

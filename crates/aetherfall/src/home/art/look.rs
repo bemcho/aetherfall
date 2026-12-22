@@ -189,8 +189,7 @@ const HOME_DUSK: Daylight = Daylight {
 };
 
 /// Live Home at night: blue moonlight, and a sky light strong enough that shaded stone is no darker
-/// than without the look, where the sun casts no shadow. The sun's strength is the clock's, as by
-/// day.
+/// than in today's light with the sun shadows off. The sun's strength is the clock's, as by day.
 const HOME_NIGHT: Daylight = Daylight {
     sun_tint: Color::srgb(0.62, 0.74, 1.0),
     sky: SkyColours {
@@ -557,7 +556,7 @@ mod tests {
             light::{DUSK_FADE_TICKS, NIGHT_PM},
             live_home_app,
             preview_light::PreviewSun,
-            tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
+            tests::{add_headless_visibility, stand_the_clock_at},
         },
         tests::{Scratch, key, launch_app_with, tap},
     };
@@ -605,9 +604,9 @@ mod tests {
         ROCK_CITY_DAYLIGHT.dimmed(1.0)
     }
 
-    /// Every part of the look, with the sky light and the haze of `daylight`, and TAA, the
-    /// default antialiasing. The values of bloom, SSAO and TAA are pinned in `graphics.rs`, whose
-    /// one system gives them to every view.
+    /// Every part of the look, with the sky light and the haze of `daylight`, and TAA, which these
+    /// tests store. The values of bloom, SSAO and TAA are pinned in `graphics.rs`, whose one system
+    /// gives them to every view.
     fn assert_carries_the_whole_look(app: &App, camera: Entity, daylight: Daylight) {
         let entity = app.world().entity(camera);
 
@@ -643,8 +642,17 @@ mod tests {
         app.update();
     }
 
+    /// The Settings file of a player who chose TAA and took the sun shadows off, so that live Home
+    /// without the look stands in today's light.
+    const TAA_CHOSEN: &str = "game.gfx_aa = taa\ngame.gfx_sun_shadows = off\n";
+
+    fn store_the_golden_light_under_taa(scratch: &Scratch, value: &str) {
+        let lines = format!("{TAA_CHOSEN}game.{HOME_LOOK_SETTING} = {value}\n");
+        fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+    }
+
     fn live_home_with_the_choice(scratch: &Scratch, value: &str) -> App {
-        store_the_golden_light(scratch, value);
+        store_the_golden_light_under_taa(scratch, value);
         live_home_app(scratch, add_headless_visibility)
     }
 
@@ -724,24 +732,26 @@ mod tests {
         assert!((elevation(&sun) - daylight.sun_elevation).abs() < 1e-4);
     }
 
-    /// The camera and the sun as live Home had them before it got the look.
-    fn assert_no_trace_of_the_look(app: &mut App, camera: Entity) {
-        let skys_own: &[&str] = if DEPTH_PREPASS_TEXTURE_SUPPORTED {
-            &["depth prepass"]
-        } else {
-            &[]
-        };
-        assert_eq!(camera_effects(app, camera), skys_own);
+    /// The camera and the sun of live Home in today's light: TAA, which these tests store, over
+    /// Bevy's colours and the sun Home spawns.
+    fn assert_todays_light(app: &mut App, camera: Entity) {
+        assert_eq!(
+            camera_effects(app, camera),
+            [
+                "TAA",
+                "temporal jitter",
+                "mip bias",
+                "motion vector prepass",
+                "depth prepass",
+            ]
+        );
         let entity = app.world().entity(camera);
-        // A headless camera without these draws with Bevy's defaults.
+        // A headless camera without a tonemapper draws with Bevy's default.
         assert_eq!(
             entity.get::<Tonemapping>().copied().unwrap_or_default(),
             Tonemapping::default()
         );
-        assert_eq!(
-            entity.get::<Msaa>().copied().unwrap_or_default(),
-            Msaa::Sample4
-        );
+        assert_eq!(entity.get::<Msaa>(), Some(&Msaa::Off));
         assert_the_spawned_sun(app);
     }
 
@@ -828,13 +838,13 @@ mod tests {
     }
 
     #[test]
-    fn live_home_with_the_choice_off_draws_as_it_did_before_the_look() {
+    fn live_home_with_the_choice_off_draws_in_todays_light() {
         let scratch = Scratch::new("city-look-stored-off");
         let mut app = live_home_with_the_choice(&scratch, "off");
         let camera = the_home_camera(&mut app);
 
         for _ in 0..3 {
-            assert_no_trace_of_the_look(&mut app, camera);
+            assert_todays_light(&mut app, camera);
             app.update();
         }
     }
@@ -842,7 +852,7 @@ mod tests {
     #[test]
     fn rock_city_carries_the_look_with_the_choice_off() {
         let scratch = Scratch::new("city-look-rock-city-off");
-        store_the_golden_light(&scratch, "off");
+        store_the_golden_light_under_taa(&scratch, "off");
         let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         app.update();
         app.update();
@@ -854,7 +864,7 @@ mod tests {
     #[test]
     fn an_unknown_choice_counts_as_off_and_is_warned_of_once() {
         let scratch = Scratch::new("city-look-unknown-choice");
-        store_the_golden_light(&scratch, "dim");
+        store_the_golden_light_under_taa(&scratch, "dim");
         let save = scratch.0.join("home-save.ron");
         let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
         let mut app = launch_app_with(&scratch, &flags, add_headless_visibility);
@@ -872,7 +882,7 @@ mod tests {
         let warning = "is not on or off; it counts as off";
         assert_eq!(log.matches(warning).count(), 1, "{log}");
         let camera = the_home_camera(&mut app);
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -887,7 +897,7 @@ mod tests {
 
         for _ in 0..2 {
             choose(&mut app, "off");
-            assert_no_trace_of_the_look(&mut app, camera);
+            assert_todays_light(&mut app, camera);
 
             choose(&mut app, "on");
             let daylight = the_clocks_daylight(&app);
@@ -903,7 +913,8 @@ mod tests {
             return;
         }
         let scratch = Scratch::new("city-look-switch-clouds");
-        fs::write(scratch.0.join("settings.txt"), "game.clouds = high\n").expect("a settings file");
+        let lines = format!("{TAA_CHOSEN}game.clouds = high\n");
+        fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         app.update();
         let camera = the_home_camera(&mut app);
@@ -927,7 +938,7 @@ mod tests {
             assert_the_look_and_its_sun(&mut app, camera, rock_city_daylight());
 
             tap(&mut app, KeyCode::F3);
-            assert_no_trace_of_the_look(&mut app, camera);
+            assert_todays_light(&mut app, camera);
         }
     }
 
@@ -942,7 +953,7 @@ mod tests {
         assert_the_look_and_its_sun(&mut app, camera, rock_city_daylight());
 
         tap(&mut app, KeyCode::F3);
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -955,7 +966,7 @@ mod tests {
         app.update();
 
         let camera = the_home_camera(&mut app);
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -1013,10 +1024,12 @@ mod tests {
     #[test]
     fn live_home_without_a_stored_choice_is_without_the_look_from_its_first_frame() {
         let scratch = Scratch::new("city-look-live-home");
+        // The look's choice is the one left out.
+        fs::write(scratch.0.join("settings.txt"), TAA_CHOSEN).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
 
-        assert_no_trace_of_the_look(&mut app, camera);
+        assert_todays_light(&mut app, camera);
     }
 
     #[test]
@@ -1525,8 +1538,8 @@ mod tests {
         let [width, depth] = deck.size_m.map(|metres| metres as f32);
         let far_corner = orbit.distance + width.hypot(depth) / 2.0;
 
-        // The 222 m and the closest views show no ground the haze reaches.
-        for near in [222.0, orbit.min_distance] {
+        // The views from 222 m down to the closest show no ground the haze reaches.
+        for near in [222.0, 40.0, orbit.min_distance] {
             assert!(
                 reach(near) < FOG_START_M,
                 "the {near} m view reaches {} m, into the haze from {FOG_START_M} m",

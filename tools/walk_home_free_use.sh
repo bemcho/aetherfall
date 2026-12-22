@@ -102,7 +102,7 @@ ready_steps="$ready_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-free-use-ready -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$ready_steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$ready_steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$ready_save" --speed 4
 
 ready_log="$ready_out/game.log"
@@ -135,7 +135,7 @@ steps="$steps waitlog:Home\s10801:\sMonthClosed:15 sleep:0.5 shot:summary"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-free-use -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$save"
 
 log="$out/game.log"
@@ -156,7 +156,7 @@ printf 'home-free-use: close dialog, Season Board free, Fallow Trim 100, the Mon
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-free-use-reload -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f \
+    -r 'Home shown after' \
     -i 'waitlog:Home:\sthe\ssaved\sMonth\swas\sclosed:60 sleep:2 shot:new-month' "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$save"
 

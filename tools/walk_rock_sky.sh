@@ -67,7 +67,7 @@ sky_off='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30'
 
 # Keep edge pan inactive. Send 36 notches out to reach the 2,400 m hard stop.
 # Each notch is two lines at the Home wheel factor of 0.9, so 12 notches in
-# from there end at 191 m, short of the 40 m stop.
+# from there end at 191 m, far short of the 5 m stop.
 # Capture the timed pair before cycling the lighting and panning east.
 # At the wide clamp push north and east before zooming in, then pan west.
 # The wide shots keep their existing zoom-1500 names for the comparison sheet.
@@ -81,6 +81,11 @@ key:Right:0.30 sleep:1 shot:zoom-1500-sky-on-panned $sky_off
 key:Right:1.2 key:Up:1.2 scroll:12 sleep:1
 shot:zoom-200-sky-off $sky_on shot:zoom-200-sky-on
 key:Left:0.6 sleep:1 shot:zoom-200-sky-on-panned $sky_off"
+
+# Gardens Off: the timed pair is compared for motion, and Ultra, the default, plants leaves that
+# sway. The walker sets XDG_DATA_HOME to <out>/data.
+mkdir -p -- "$out/data/aetherfall"
+printf 'game.gardens = off\n' > "$out/data/aetherfall/settings.txt"
 
 # The shared walker sends the advertised F12 after these steps and waits for
 # a successful process exit. Leave it in charge of the private display.

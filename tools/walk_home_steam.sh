@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# FX-07: the workshop vats' steam (the Settings row "Workshop steam": Off, Low, High).
+# FX-07: the workshop chimneys' steam (the Settings row "Workshop steam": Off, Low, High).
 # Six launches at 1280x720, about 6 minutes, each with its own settings file and walk directory
 # (the walker gives each its own XDG data): live Home with its own save, and one of the Rock City
 # preview. The sky stays on. Clouds stay Off (no line) in every run but `clouds`. The walk pictures
 # the steam and times nothing: what it costs is measured by tools/speed/steam.sh.
-# Live Home's golden light is off in every run, so nothing here tells of the steam under it.
+# Every run stores Live Home's golden light off, SMAA antialiasing and the gardens off itself, so
+# the defaults do not matter: TAA keeps two captures from being alike, and plants sway. So nothing
+# here tells of the steam under the golden light, TAA or beside the gardens.
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
 #            pictures 8 s apart at 338 m (whole-a, whole-b), one from 418 m (tops: the plumes to
 #            their tops, to look at), two 4 s apart at 222 m (at222-a, at222-b) and at 146 m
 #            (close-a, close-b: to look at), then back at 222 m F6 takes the sky away (sky-off).
-#            With the sky back, two looks down on the vats from above, to look at: steep (146 m,
-#            86 degrees down, the tilt's limit, over the south vats) and closest (95 m, 86 degrees
-#            down, where the plumes fill the screen).
+#            With the sky back, two looks down on the south chimneys from above, to look at: steep
+#            (146 m, 86 degrees down, the tilt's limit) and closest (95 m, 86 degrees down). Both
+#            still aim where the south vats stood, 16 to 22 m east of the chimneys, which stand
+#            left of the middle (tools/speed/test_steam.py pins the two places).
 #  off       the same input with Steam Off: the pictures High is compared with. The whole-a
 #            pictures of off and high are the before and after, from one camera.
 #  still     Steam High under Reduce Motion: the same three pairs; the two judged ones must hold.
@@ -31,11 +34,11 @@
 #
 # The camera (gt_camera, home/art). The Table opens at 970 m and 60 degrees down, looking north,
 # its focus 200 m south of the city root. The focus stands on the ground under it (camera.rs,
-# TableGround): 19.95 m over the root at the opening and 5.39 m at the vats, by the installed
+# TableGround): 19.95 m over the root at the opening and 5.39 m at the chimneys, by the installed
 # heights.bin. It eases there at 4 a second and is within 0.01 m at the latest 1.9 s after the
-# pan ends; the wheel, the two tilts and the sleep before whole-a take over 8 s. The vats stand
-# 305 to 320 m east, two 67 to 72 m south and two 38 to 43 m north, their mouths 44 to 48 m over
-# the root.
+# pan ends; the wheel, the two tilts and the sleep before whole-a take over 8 s. The chimneys stand
+# 299 to 306 m east, two 69 to 75 m south and two 35 to 41 m north, their mouths 39.8 to 40.5 m
+# over the root, and their plumes 30 and 28 m tall (data/home/steam.ron).
 #  - A middle-drag moves the focus 0.001 x the distance a pixel, 0.97 m at 970 m: drag:2:-323:175
 #    puts it 313 m east and 30 m south.
 #  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 4 give 418 m,
@@ -47,59 +50,59 @@
 #    with 45 px to spare, then 19 px down turn to 20.7 degrees, where walk c6fc9318's still
 #    pictures stood.
 #  - The eye is then 313 m east: 347 m south and 125 m up at 338 m, 238 and 84 m at 222 m, 166
-#    and 57 m at 146 m, at least 95 m from the nearest mouth.
+#    and 57 m at 146 m, at least 90 m from the nearest mouth.
 #  - The steep view tilts on to 86 degrees with a drag of 170 px down (142 px reach the limit), then
 #    drag:2:-46:-201 moves the focus 7 m east and 29 m south, to 320 m east and 60 m south. The eye
-#    is then 152 m up, over the south plumes' tops (145 m).
+#    is then 152 m up.
 #  - The closest view zooms two notches, to 95 m, and drag:2:-63:-21 moves the focus to 326 m east
-#    and 62 m south. The eye is then 101 m up, inside the south works' big plume.
-#  - The south mouths project to (621,292) and (660,292) at 338 m, (607,246) and (673,247) at
-#    222 m. The steam bends up and to the right, downwind; its tops are over the screen's top at
-#    338 m and on screen at 418 m.
-# The old vent cards, over their whole loop (the bounds of the installed plume modules), cover on
-# screen, as left,top,right,bottom, south pair then north pair:
-#    338 m  (594,170,714,321) (642,207,726,312)  (602,128,690,235) (638,155,700,231)
-#    222 m  (556,45,774,292)  (644,106,790,278)  (584,30,714,179)  (636,70,727,176)
-# The boxes, 338 m and 222 m:
-#    steam      (650,30,700,110) and (660,2,740,30), above the cards: a plume is over its centre
-#               at every time
-#    placement  (805,30,845,130) and (850,30,890,130), just east of the plumes: at their widest
-#               and farthest sway they stay 1.4 of their radius off
-#    horizon    (1000,30,1240,130), the same rows far east of any steam: the sky's band over the
-#               horizon drifts, and stands still under Reduce Motion, so `still` differs from Off
-#               along all of it
-#    sky        (400,20,540,110) and (380,10,520,90), west of the plumes, 1.7 radii off
-#    control    (40,240,290,350) and (40,380,300,640), the city left of the vats: no steam, no
-#               moving water (which shows from y 360 down in the 338 m view)
-#    colour     222 m (590,190,625,230), in the plume over the south mouths, the city behind it
-#    cards      222 m (555,28,792,294), everything the cards covered
-# The moving plume changes its steam box by 4 to 7 between the two pictures of a pair (offline).
-# At 146 m the south cards reach over the top of the screen and no box there is judged.
-# All this is arithmetic: open the pictures to check the framing.
+#    and 62 m south. The eye is then 101 m up.
+#  - The south mouths project to (603,303) and (618,310) at 338 m, (578,265) and (603,276) at
+#    222 m; the north ones to (608,232) and (620,236), (595,177) and (611,183). The steam bends
+#    up and to the right, downwind; every top is on screen at 338 m.
+# The north hall's flywheel turns behind the south mouths: (606,275,636,306) at 338 m and
+# (590,237,634,282) at 222 m. So the judged boxes stand above it, where the north chimneys' steam
+# rises past the tops of the south plumes.
+# The boxes, 338 m and 222 m, calculated, then checked on pictures of these two views:
+#    steam      (616,214,626,224) and (616,134,626,146): a plume is over its centre at every time
+#    placement  (688,210,708,230) and (712,108,736,132), just east of the plumes: at their widest
+#               and farthest sway they stay 1.2 of their radius off
+#    far        (1000,210,1240,230) and (1000,108,1240,132), the same rows far east of any steam:
+#               what changes there without steam, such as the drifting sky
+#    sky        (400,20,540,110) and (380,10,520,90), west of the plumes
+#    control    (40,240,290,350) and (40,440,300,640), the city left of the chimneys: no steam, no
+#               turning part, no moving water (which shows from y 360 down in the 338 m view)
+#    colour     222 m (618,136,624,144), in the plume over the north chimneys
+#    chimneys   222 m (555,28,792,294), all four chimneys and their plumes
+# The walk's own drags have not been run over these chimneys: open its pictures to check the framing.
+# At 146 m no box is judged.
 #
 # First, the cameras. Every two pictures that are compared must agree in the control box, to 0.5
 # on one drawing path and to 3 across the two (HDR tonemaps the city after its edges are smoothed).
 # Else the walk ends in "HOLD: the two cameras differ" and judges no picture. Then, every number
 # printed on every walk:
-#  - the steam box of High differs from Off by 28 (338 m) or 14 (222 m) more than the control box,
+#  - the steam box of High differs from Off by 4 (338 m) or 20 (222 m) more than the control box,
 #    at 222 m also with F6 off, and so does `still` after F3 back;
 #  - the sky box of High differs from Off by at most 1.5;
 #  - High changes its steam box between the two pictures of a pair by 1.5 more than Off does; under
 #    Reduce Motion it holds;
-#  - in the placement box High differs from Off by at most 1.5 more than in the horizon box, so
-#    steam drawn east of its plumes fails (steam drawn well west or high leaves the 222 m steam box
+#  - in the placement box High differs from Off by at most 1.5 more than in the far box, so
+#    steam drawn east of its plumes fails (steam drawn well west or low leaves the steam box
 #    empty; a shift north or south may pass: see the pictures);
-#  - after F3 there and back the cards box is as before: the cards do not show beside the steam;
+#  - after F3 there and back the chimneys box is as before;
 #  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
 #    differs there from Off by 30 or more.
 # F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
-# Logs: a High run says once that the steam is on with 4 vents and that it hid vent cards; Off
-# says neither; only `clouds` draws clouds; no error, panic, shader failure, weather warning or
-# missing card. A High run hides 46 vent cards, the installed modules' count (23 in each of the two
-# workshop plume modules, as walk b51507f4 logged).
-# The bars of 28, 14 and 30 stand between the rejected steam (walk b51507f4: 20, 8 and 25) and this
-# one (offline, at the least: 34, 20 and 37); the other thresholds are first guesses. Only the clip
-# shows that the outline moves: a box changes between two pictures when its inside alone does.
+# Logs: a High run says once that the steam is on with 4 vents, Off does not; only `clouds` draws
+# clouds; no error, panic, shader failure or weather warning. Every run, Off too, hides 46 vent
+# cards, the installed modules' count (23 in each of the two workshop plume modules); the game logs
+# a count as each module arrives.
+# The bars of 4, 20 and 30 stand between no steam (0 in every box) and the chimneys' steam at its
+# weakest in 20 s of capture film (22/12/2026): 10 at 338 m, 40 at 222 m, 57 in the colour box, and
+# 7, 31 and 27 with the camera 2 px off. A plume is 10 px wide at 338 m, so that view only tells
+# whether steam is there; 222 m judges how thick it is.
+# The other thresholds are first guesses. Only the clip shows that the outline
+# moves: a box changes between two pictures when its inside alone does. No picture judges that no
+# card of the old vats shows: the logged count of hidden cards does, and the off pictures to look at.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
@@ -113,7 +116,8 @@ STEAM_PAN="drag:2:-323:175:6.0:$STEAM_DRAG_HOLD_S"
 # Down past the tilt's lower limit, then up from it: the limit, not the first drag, sets the tilt.
 STEAM_TILT="drag:3:0:-150:1.5:$STEAM_DRAG_HOLD_S"
 STEAM_TILT_BACK="drag:3:0:19:4.0:$STEAM_DRAG_HOLD_S"
-# From the present view to the steep one: on to the tilt's limit, then over the south vats.
+# From the present view to the steep one: on to the tilt's limit, then over where the south vats
+# stood, just east of the south chimneys.
 STEAM_STEEP_TILT="drag:3:0:170:2.0:$STEAM_DRAG_HOLD_S"
 STEAM_STEEP_PAN="drag:2:-46:-201:3.0:$STEAM_DRAG_HOLD_S"
 # From the steep view to the closest one, after two notches in.
@@ -133,14 +137,16 @@ steam_quality() {
     esac
 }
 
-# A run's settings file: its Steam row, live Home's golden light off, and for `clouds` the Clouds
-# row. The boxes and limits were calibrated on live Home's plain daylight, and `still` is the path
-# without HDR: the golden light would tint the one and add HDR to the other.
+# A run's settings file: its Steam row, live Home's golden light off, SMAA, the gardens off, and
+# for `clouds` the Clouds row. The limits were calibrated on live Home's plain daylight, and `still`
+# is the path without HDR: the golden light would tint the one and add HDR to the other.
 steam_settings() {
     local quality
     quality=$(steam_quality "$1")
     printf 'game.steam = %s\n' "$quality"
     printf 'game.gfx_home_look = off\n'
+    printf 'game.gfx_aa = smaa\n'
+    printf 'game.gardens = off\n'
     if [[ $1 == clouds ]]; then
         printf 'game.clouds = high\n'
     fi
@@ -194,7 +200,7 @@ steam_preview_start() {
         ' key:F1:0.2 sleep:0.5'
 }
 
-# From the opening to the vats at 338 m, where the south plumes are whole. CENTRE is the middle of
+# From the opening to the chimneys at 338 m, where the plumes are whole. CENTRE is the middle of
 # the window.
 steam_to_the_vats() {
     local centre=$1
@@ -202,7 +208,7 @@ steam_to_the_vats() {
         " at:$centre $STEAM_TILT at:$centre $STEAM_TILT_BACK at:$centre"
 }
 
-# From 146 m over the vats to the steep view, and from that to the closest one.
+# From 146 m over the chimneys to the steep view, and from that to the closest one.
 steam_to_the_steep_view() {
     local centre=$1
     printf '%s' "at:$centre $STEAM_STEEP_TILT at:$centre $STEAM_STEEP_PAN at:$centre"
@@ -326,7 +332,7 @@ game_error = re.compile(
     r"|billows volume",
     re.IGNORECASE,
 )
-pass_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)|Home steam: no vent card")
+pass_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)")
 
 failures = []
 
@@ -348,13 +354,13 @@ def check_log(run, quality, cloudy):
     on = sum(drawn in line for line in lines)
     hidden = [int(found[1]) for found in map(CARDS_HID.search, lines) if found]
     print(f"home-steam: {run}: {on} 'steam on' line(s), vent cards hidden {hidden}")
+    if sum(hidden) != INSTALLED_VENT_CARDS:
+        failures.append(f"{run}: expected the installed modules' {INSTALLED_VENT_CARDS} vent cards hidden,"
+                        f" saw {hidden}")
     if quality != "off":
         if on != 1:
             failures.append(f"{run}: expected one '{drawn}' line, saw {on}")
-        if hidden != [INSTALLED_VENT_CARDS]:
-            failures.append(f"{run}: expected one line hiding the installed modules' {INSTALLED_VENT_CARDS}"
-                            f" vent cards, saw {hidden}")
-    elif any("Home steam:" in line for line in lines):
+    elif any("Home steam: on" in line for line in lines):
         failures.append(f"{run}: Steam Off logged steam")
 
 
@@ -386,13 +392,13 @@ from PIL import Image, ImageChops, ImageStat
 tree, *run_shots = sys.argv[1:]
 SIZE = (1280, 720)
 # The boxes of the two judged views (the header's arithmetic).
-PLUME_REGION = {"whole": (650, 30, 700, 110), "at222": (660, 2, 740, 30)}
-PLACEMENT_REGION = {"whole": (805, 30, 845, 130), "at222": (850, 30, 890, 130)}
-HORIZON_REGION = {"whole": (1000, 30, 1240, 130), "at222": (1000, 30, 1240, 130)}
+PLUME_REGION = {"whole": (616, 214, 626, 224), "at222": (616, 134, 626, 146)}
+PLACEMENT_REGION = {"whole": (688, 210, 708, 230), "at222": (712, 108, 736, 132)}
+FAR_REGION = {"whole": (1000, 210, 1240, 230), "at222": (1000, 108, 1240, 132)}
 SKY_REGION = {"whole": (400, 20, 540, 110), "at222": (380, 10, 520, 90)}
-CONTROL_REGION = {"whole": (40, 240, 290, 350), "at222": (40, 380, 300, 640)}
-COLOUR_REGION = {"at222": (590, 190, 625, 230)}
-CARDS_REGION = {"at222": (555, 28, 792, 294)}
+CONTROL_REGION = {"whole": (40, 240, 290, 350), "at222": (40, 440, 300, 640)}
+COLOUR_REGION = {"at222": (618, 136, 624, 144)}
+CHIMNEYS_REGION = {"at222": (555, 28, 792, 294)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
            "sky-off": "at222", "back": "at222", "original": "at222", "dawn": "at222",
            "night": "at222", "original-again": "at222"}
@@ -401,11 +407,11 @@ VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b"
 # printed values and pictures.
 CAMERA_CONTROL_MAX = 0.5
 CAMERA_ACROSS_PATHS_MAX = 3.0
-SHOWS_MEAN_MIN = {"whole": 28.0, "at222": 14.0}
+SHOWS_MEAN_MIN = {"whole": 4.0, "at222": 20.0}
 SKY_MEAN_MAX = 1.5
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6
-MISPLACED_OVER_HORIZON_MAX = 1.5
+MISPLACED_OVER_FAR_MAX = 1.5
 PATHS_MEAN_MAX = 6.0
 PATHS_TELL_MIN = 30.0
 LIGHT_CHANGE_MEAN_MIN = 4.0
@@ -467,18 +473,18 @@ def cameras_agree(pictures):
 def check_steam_shows(pictures):
     for run, shot, off_shot in SHOWN_SHOTS:
         pair = (run, shot), ("off", off_shot)
-        shows, control, misplaced, horizon = (
+        shows, control, misplaced, far = (
             difference_in(pictures, region, *pair)
-            for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION, HORIZON_REGION))
+            for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION, FAR_REGION))
         print(f"home-steam: {shot}: {run} against Off: plume box {shows:.2f}, control box {control:.2f},"
-              f" placement box {misplaced:.2f}, horizon box {horizon:.2f}")
+              f" placement box {misplaced:.2f}, far box {far:.2f}")
         needed = SHOWS_MEAN_MIN[VIEW_OF[shot]]
         if shows - control < needed:
             failures.append(f"{run}: the steam does not show in {shot}: {shows:.2f} (needs {needed}"
                             f" over the control's {control:.2f})")
-        if misplaced - horizon > MISPLACED_OVER_HORIZON_MAX:
+        if misplaced - far > MISPLACED_OVER_FAR_MAX:
             failures.append(f"{run}: the steam is in the wrong place in {shot}: {misplaced:.2f} east of the"
-                            f" plumes (at most {MISPLACED_OVER_HORIZON_MAX} over the horizon's {horizon:.2f})")
+                            f" plumes (at most {MISPLACED_OVER_FAR_MAX} over the far box's {far:.2f})")
 
 
 def check_sky(pictures):
@@ -504,11 +510,11 @@ def check_motion(pictures):
 
 def check_back(pictures):
     """F3 there and back under Reduce Motion: the picture is the one from before."""
-    changed = difference_in(pictures, CARDS_REGION, ("still", "back"), ("still", "at222-a"))
-    print(f"home-steam: F3 there and back: cards box {changed:.2f}")
+    changed = difference_in(pictures, CHIMNEYS_REGION, ("still", "back"), ("still", "at222-a"))
+    print(f"home-steam: F3 there and back: chimneys box {changed:.2f}")
     if changed > HELD_MEAN_MAX:
-        failures.append(f"still: the vats are not as before F3 there and back (do cards show beside the"
-                        f" steam?): {changed:.2f} > {HELD_MEAN_MAX}")
+        failures.append(f"still: the chimneys are not as before F3 there and back:"
+                        f" {changed:.2f} > {HELD_MEAN_MAX}")
 
 
 def check_paths(pictures):

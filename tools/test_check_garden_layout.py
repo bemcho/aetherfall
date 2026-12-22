@@ -3,6 +3,7 @@
 from pathlib import Path
 import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -189,6 +190,20 @@ class CheckGardenLayoutTests(unittest.TestCase):
     def test_a_file_changed_after_sealing_fails_its_checksum(self):
         self.release.write("species/detail/cypress.glb", glb(meshes=1) + b"    ")
         self.assertIn("species/detail/cypress.glb: SHA-256 differs from SHA256SUMS", self.problems())
+
+    def test_a_species_mesh_may_reach_up_to_its_origin_and_not_end_below_it(self):
+        def hang(tier, base):
+            self.release.edit_json("garden-layout.json", lambda value: value["species"]["cypress"].update(
+                {tier: {"radius": 0.5, "base": base, "height": 1.0}}))
+
+        for tier in ("detail", "distance"):
+            with self.subTest(tier=tier):
+                hang(tier, -1.0)
+                check(self.release.folder)
+
+                hang(tier, -1.001)
+                self.assertIn(f"species: cypress.{tier} lies wholly below its origin", self.problems())
+                hang(tier, -1.0)
 
     def test_an_unlisted_file_fails(self):
         self.release.write("notes.txt", b"draft")
@@ -388,6 +403,238 @@ class CheckGardenLayoutTests(unittest.TestCase):
                              capture_output=True, text=True, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(run.stdout.startswith("garden release ok: 2 plants"))
+
+
+def add_close_tier(release: Release):
+    """Gives the cypress, and no other species, a close mesh, and both species a share of light."""
+    release.write("species/close/cypress.glb", glb())
+
+    def change(value):
+        value["tiers"] = ["close", "detail", "distance"]
+        value["species"]["cypress"]["close"] = value["species"]["cypress"]["detail"]
+        value["counts"]["close"] = {"cypress": 1}
+        value["plants"][0]["elevation"]["close"] = 0.11
+        value["plants"][0]["scale"]["close"] = [1.5, 3.0]
+        value["diffuse_transmission"] = {"cypress": 0.085, "dandelion": 0}
+
+    release.edit_json("garden-layout.json", change)
+
+
+class CloseTierTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_close_tier(self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        return "\n".join(raised.exception.problems)
+
+    def edit(self, change):
+        self.release.edit_json("garden-layout.json", change)
+
+    def test_a_release_with_a_close_tier_passes_and_says_how_many_species_have_one(self):
+        self.assertIn("2 plants, 2 species, 1 with a close mesh, ", check(self.release.folder))
+
+    def test_a_close_glb_that_no_species_declares_fails(self):
+        self.release.write("species/close/pine.glb", glb())
+        self.release.seal()
+        self.assertIn("species/close/pine.glb: no species of the layout", self.problems())
+
+    def test_close_bounds_without_the_tier_fail(self):
+        self.edit(lambda value: value.update(tiers=["detail", "distance"]))
+        self.assertIn("cypress has close bounds and tiers lists no close", self.problems())
+
+    def test_a_close_tier_that_no_species_has_fails(self):
+        self.edit(lambda value: value["species"]["cypress"].pop("close"))
+        self.assertIn("tiers lists close and no species has a close mesh", self.problems())
+
+    def test_tiers_out_of_order_fail(self):
+        self.edit(lambda value: value.update(tiers=["detail", "distance", "close"]))
+        self.assertIn("tiers are", self.problems())
+
+    def test_a_close_mesh_that_is_named_and_missing_fails(self):
+        (self.release.folder / "species/close/cypress.glb").unlink()
+        self.release.seal()
+        self.assertIn("species/close/cypress.glb: missing", self.problems())
+
+    def test_a_close_mesh_that_differs_from_its_sum_fails(self):
+        self.release.write("species/close/cypress.glb", b"changed after sealing")
+        self.assertIn("species/close/cypress.glb: SHA-256 differs from SHA256SUMS", self.problems())
+
+    def test_a_close_mesh_left_out_of_the_sums_fails(self):
+        sums = self.release.folder / "SHA256SUMS"
+        kept = [line for line in sums.read_text().splitlines(keepends=True)
+                if "species/close/cypress.glb" not in line]
+        sums.write_text("".join(kept))
+        self.assertIn("species/close/cypress.glb: not listed in SHA256SUMS", self.problems())
+
+    def test_a_close_glb_of_a_species_without_close_bounds_fails(self):
+        self.release.write("species/close/dandelion.glb", glb())
+        self.release.seal()
+        self.assertIn("species/close/dandelion.glb: no species of the layout", self.problems())
+
+    def test_a_close_glb_without_the_wind_weights_fails(self):
+        self.release.write("species/close/cypress.glb", glb(("POSITION", "NORMAL", "TEXCOORD_0")))
+        self.release.seal()
+        self.assertIn("species/close/cypress.glb: lacks TEXCOORD_1", self.problems())
+
+    def test_a_plant_of_a_close_species_without_its_close_elevation_or_scale_fails(self):
+        for key in ("elevation", "scale"):
+            with self.subTest(key=key):
+                add_close_tier(self.release)
+                self.edit(lambda value: value["plants"][0][key].pop("close"))
+                self.assertIn("close needs an elevation and a positive", self.problems())
+
+    def test_a_close_scale_on_a_plant_of_a_species_without_a_close_mesh_fails(self):
+        self.edit(lambda value: value["plants"][1]["scale"].update(close=[1.0, 1.0]))
+        self.assertIn("a close elevation or scale, and dandelion has no close mesh", self.problems())
+
+    def test_close_counts_that_are_missing_or_wrong_fail(self):
+        for change in (lambda value: value["counts"].pop("close"),
+                       lambda value: value["counts"]["close"].update(dandelion=1)):
+            add_close_tier(self.release)
+            self.edit(change)
+            self.assertIn("counts.close is", self.problems())
+
+    def test_close_counts_without_the_tier_fail(self):
+        release = Release(Path(tempfile.mkdtemp(dir=self.scratch.name)))
+        release.edit_json("garden-layout.json",
+                          lambda value: value["counts"].update(close={"cypress": 1}))
+        with self.assertRaisesRegex(GardenReleaseInvalid, "counts.close without a close tier"):
+            check(release.folder)
+
+    def test_a_share_outside_0_to_1_fails(self):
+        for share in (-0.1, 1.01, "0.5", True, None):
+            with self.subTest(share=share):
+                self.edit(lambda value: value["diffuse_transmission"].update(cypress=share))
+                self.assertIn("'cypress' has a share that is not within 0 to 1", self.problems())
+
+    def test_shares_that_are_no_object_fail(self):
+        for shares in (None, [0.5]):
+            with self.subTest(shares=shares):
+                self.edit(lambda value: value.update(diffuse_transmission=shares))
+                self.assertIn("diffuse_transmission: not an object", self.problems())
+
+    def test_a_share_for_an_unknown_species_fails(self):
+        self.edit(lambda value: value["diffuse_transmission"].update(pine=0.1))
+        self.assertIn("'pine' is not in the species list", self.problems())
+
+    def test_a_release_of_two_tiers_may_give_shares_of_light(self):
+        release = Release(Path(tempfile.mkdtemp(dir=self.scratch.name)))
+        release.edit_json("garden-layout.json",
+                          lambda value: value.update(diffuse_transmission={"cypress": 1}))
+        self.assertIn("2 plants, 2 species, detail", check(release.folder))
+
+
+def mapped_glb(uri, buffer_uri=None):
+    """A species' GLB whose image, and whose buffer if asked, stands outside it."""
+    document = {
+        "asset": {"version": "2.0"},
+        "meshes": [{"primitives": [{"attributes": {key: 0 for key in
+                                                   ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")}}]}],
+        "materials": [{}],
+        "images": [{"uri": uri}],
+    }
+    if buffer_uri is not None:
+        document["buffers"] = [{"uri": buffer_uri, "byteLength": 4}]
+    return pack(document)
+
+
+class SharedMapTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_close_tier(self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        return "\n".join(raised.exception.problems)
+
+    def name_map(self, tier, uri, **more):
+        self.release.write(f"species/{tier}/cypress.glb", mapped_glb(uri, **more))
+        self.release.seal()
+
+    def test_a_species_may_name_a_listed_map_beside_it(self):
+        for tier in ("close", "detail", "distance"):
+            self.release.write(f"species/{tier}/maps/leaf colour.ktx2", b"a leaf")
+            self.name_map(tier, "maps/leaf%20colour.ktx2")
+        self.assertIn("2 plants, 2 species", check(self.release.folder))
+
+    def test_a_uri_that_is_not_a_file_in_the_maps_beside_the_glb_fails(self):
+        self.release.write("species/close/maps/leaf.ktx2", b"a leaf")
+        self.release.write("species/detail/maps/leaf.ktx2", b"a leaf")
+        self.release.write("species/close/leaf.ktx2", b"a leaf")
+        for uri in (
+            "leaf.ktx2",
+            "../detail/maps/leaf.ktx2",
+            "../close/maps/leaf.ktx2",
+            "maps/../leaf.ktx2",
+            "maps/..",
+            "maps/%2e%2e",
+            "maps%2F..%2Fleaf.ktx2",
+            "maps/sub/leaf.ktx2",
+            "maps//leaf.ktx2",
+            "/species/close/maps/leaf.ktx2",
+            "maps/leaf.ktx2#part",
+            "maps/leaf.ktx2?v=2",
+            "maps\\leaf.ktx2",
+            "https://example.org/maps/leaf.ktx2",
+            "data:image/ktx2;base64,AAAA",
+            "gardens://species/close/maps/leaf.ktx2",
+            7,
+        ):
+            with self.subTest(uri=uri):
+                self.name_map("close", uri)
+                self.assertIn(f"species/close/cypress.glb: uri {uri!r} is not a file in species/close/maps/",
+                              self.problems())
+
+    def test_a_uri_that_names_a_map_of_another_level_only_fails(self):
+        self.release.write("species/detail/maps/leaf.ktx2", b"a leaf")
+        self.name_map("close", "maps/leaf.ktx2")
+        self.assertIn("species/close/maps/leaf.ktx2 is not listed", self.problems())
+
+    def test_a_named_map_that_is_missing_or_bad_or_unlisted_fails(self):
+        path = self.release.folder / "species/close/maps/leaf.ktx2"
+        self.release.write("species/close/maps/leaf.ktx2", b"a leaf")
+        self.name_map("close", "maps/leaf.ktx2")
+
+        path.write_bytes(b"changed after sealing")
+        self.assertIn("species/close/maps/leaf.ktx2: SHA-256 differs from SHA256SUMS", self.problems())
+
+        path.unlink()
+        self.assertIn("species/close/maps/leaf.ktx2: listed in SHA256SUMS but missing", self.problems())
+
+        self.release.seal()
+        self.assertIn("species/close/maps/leaf.ktx2 is not listed in SHA256SUMS", self.problems())
+
+    def test_a_folder_among_the_maps_fails_empty_or_with_listed_files(self):
+        for tier in ("close", "detail", "distance"):
+            with self.subTest(tier=tier):
+                fault = f"species/{tier}/maps/sub: not a file"
+                (self.release.folder / f"species/{tier}/maps/sub").mkdir(parents=True)
+                self.release.seal()
+                self.assertIn(fault, self.problems())
+
+                self.release.write(f"species/{tier}/maps/sub/leaf.ktx2", b"a leaf")
+                self.release.seal()
+                self.assertIn(fault, self.problems())
+
+                shutil.rmtree(self.release.folder / f"species/{tier}/maps")
+                self.release.seal()
+
+    def test_a_buffer_named_by_uri_outside_the_maps_fails(self):
+        self.release.write("species/detail/maps/leaf.ktx2", b"a leaf")
+        self.name_map("detail", "maps/leaf.ktx2", buffer_uri="../cypress.bin")
+        self.assertIn("uri '../cypress.bin' is not a file in species/detail/maps/", self.problems())
 
 
 class City:

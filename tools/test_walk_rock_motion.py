@@ -30,7 +30,7 @@ settings = out / "data/aetherfall/settings.txt"
 motion = settings.read_text().split("display.reduce_motion = ", 1)[1].strip()
 assert motion in ("on", "off")
 assert settings.read_text() == (
-    "display.mode = windowed\ndisplay.size = 1280x720\ngame.gfx_aa = smaa\n"
+    "display.mode = windowed\ndisplay.size = 1280x720\ngame.gfx_aa = smaa\ngame.gardens = off\n"
     f"display.reduce_motion = {motion}\n"
 )
 fault = os.environ.get("MOTION_FAULT")
@@ -103,6 +103,7 @@ assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
     at:1100:600 sleep:0.5 scroll:-56 sleep:1
+    key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1
 """
 # All framing is in the prelude. Four samples about a second apart, no input.
 captures = """

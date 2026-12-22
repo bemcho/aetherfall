@@ -132,7 +132,7 @@ play() {
     steps=$2
     ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
         --home --continue --home-save "$save" --pack "$pack" --agent-playtest --speed 16
 }
 
@@ -147,6 +147,13 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$reload_out"/home-question-reload-*.png
 mkdir -p -- "$out"
 cp -- "$staged" "$save"
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike. Gardens Off: Ultra, the default, plants over the Table, where the walk clicks
+# the Tree wall and compares captures.
+for settings_dir in "$out/data/aetherfall" "$reload_out/data/aetherfall"; do
+    mkdir -p -- "$settings_dir"
+    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings_dir/settings.txt"
+done
 write_test_pack
 
 # Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1

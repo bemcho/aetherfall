@@ -105,6 +105,11 @@ read_panel() {
 [ -x "$af_news" ] || fail "missing executable $af_news"
 rm -rf -- "$out/data"
 rm -f -- "$log" "$out/frames.csv" "$out"/home-news-europe-*.png
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike. Gardens Off: Ultra, the default, plants over the Table, where the walk clicks
+# the Tree wall and counts the board's ink.
+mkdir -p -- "$(dirname -- "$settings")"
+printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the World panel as it is entered, and logs it before the start card. Escape closes it,
@@ -119,7 +124,7 @@ steps="$steps $(open_game_tab) $(apply_next_set both) $(read_panel both)"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news-europe -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --new --agent-playtest
 
 require_text 'Home news: no fetch under --agent-playtest'

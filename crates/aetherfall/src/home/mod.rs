@@ -12,6 +12,7 @@ mod art {
     pub(super) mod city;
     pub(super) mod gardens;
     pub(super) mod glow;
+    pub(super) mod hall_lights;
     #[cfg_attr(
         not(test),
         expect(
@@ -21,6 +22,7 @@ mod art {
     )]
     mod layout;
     pub(super) mod look;
+    pub(super) mod metal;
     pub(super) mod motion;
     #[cfg(test)]
     #[expect(
@@ -31,6 +33,7 @@ mod art {
     pub(super) mod registration;
     pub(super) mod sky;
     pub(super) mod surface;
+    pub(super) mod turning;
     pub(super) mod water;
 }
 #[cfg(test)]
@@ -38,6 +41,7 @@ pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
 pub mod covenant_scene;
+pub(crate) mod cover_map;
 mod crowd;
 mod districts;
 pub mod ground;
@@ -56,6 +60,7 @@ pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_off
 mod scene;
 pub(crate) mod script;
 mod sounds;
+mod sun_shadows;
 pub mod text;
 mod views;
 
@@ -223,7 +228,7 @@ fn conceal_walkers(mut roots: Query<&mut Visibility, With<OldCity>>) {
 
 /// Registers the Table scene, the sealed case, the hall labels, Trial kite state, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
-/// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
+/// walkers, the F1 key that hides the windows, the F2 key that shows the district blocks and the
 /// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
 /// the start card's Enter key and, where it writes its save, the player's save slots.
 pub fn add_home(app: &mut App, flags: &Flags) -> bool {
@@ -340,6 +345,11 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
+    cover_map::add(app);
+    sun_shadows::add(app);
+    art::metal::add(app);
+    art::hall_lights::add(app);
+    art::turning::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
@@ -390,6 +400,7 @@ fn spawn_home(
         OrbitCamera(layout::table_orbit(&look.table)),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
+        camera::HomeEye::default(),
         HomeScene,
     ));
     commands.spawn((

@@ -133,6 +133,11 @@ logged() {
 [ -x "$af_news" ] || fail "missing executable $af_news"
 rm -rf -- "$out/data"
 rm -f -- "$log" "$out/frames.csv" "$out"/home-news-*.png
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike. Gardens Off: Ultra, the default, plants over the Table, where the walk clicks
+# the Tree wall and counts the board's ink.
+mkdir -p -- "$out/data/aetherfall"
+printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the panel as it is entered, behind the start card, and logs it before the card. The
@@ -152,7 +157,7 @@ steps="$steps at:$news_switch drag:1:0:0:0.1 waitlog:Home\snews:\sswitched\soff\
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --new --agent-playtest
 
 require_text 'Home news: source set world'

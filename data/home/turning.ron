@@ -1,0 +1,50 @@
+// The parts of the city that turn (home/art/turning.rs): the wheels of the two engine halls and the
+// rings and the cage of the sphere on the Weigh House.
+//
+// A part is an own node of its module's model, in both tiers, with its origin on its axis; the
+// other nodes of that model stand still. The node has no rotation of its own in the model, because
+// the game sets it. Measured and cut by the city's makers.
+//   axis       the line the part turns about, in the module's axes (+X east, +Y up, +Z south)
+//   turn_s     seconds for one whole turn
+//   way        Forward turns counter-clockwise seen from the axis' tip, Back the other way round
+//   start_deg  how far the part has turned when Home's air starts to move; the two halls differ
+(
+    modules: [
+        (name: "north-works", parts: [
+            (node: "north-flywheel", axis: (0.0, 0.0, 1.0), turn_s: 10.0, way: Forward, start_deg: 37.0),
+            (node: "north-generator", axis: (1.0, 0.0, 0.0), turn_s: 12.0, way: Back, start_deg: 37.0),
+            (node: "north-spindle-1", axis: (0.0, 0.0, 1.0), turn_s: 3.8, way: Forward, start_deg: 37.0),
+            (node: "north-spindle-2", axis: (0.0, 0.0, 1.0), turn_s: 3.8, way: Forward, start_deg: 37.0),
+            (node: "north-spindle-3", axis: (0.0, 0.0, 1.0), turn_s: 3.8, way: Forward, start_deg: 37.0),
+            (node: "north-belt-1", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 37.0),
+            (node: "north-belt-2", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 37.0),
+            (node: "north-belt-3", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 37.0),
+            (node: "north-belt-4", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 37.0),
+            (node: "north-belt-5", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 37.0),
+            (node: "north-belt-6", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 37.0),
+            (node: "north-belt-7", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 37.0),
+            (node: "north-belt-8", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 37.0),
+        ]),
+        (name: "south-works", parts: [
+            (node: "south-flywheel", axis: (0.0, 0.0, 1.0), turn_s: 10.0, way: Forward, start_deg: 0.0),
+            (node: "south-generator", axis: (1.0, 0.0, 0.0), turn_s: 12.0, way: Back, start_deg: 0.0),
+            (node: "south-spindle-1", axis: (0.0, 0.0, 1.0), turn_s: 3.8, way: Forward, start_deg: 0.0),
+            (node: "south-spindle-2", axis: (0.0, 0.0, 1.0), turn_s: 3.8, way: Forward, start_deg: 0.0),
+            (node: "south-spindle-3", axis: (0.0, 0.0, 1.0), turn_s: 3.8, way: Forward, start_deg: 0.0),
+            (node: "south-belt-1", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 0.0),
+            (node: "south-belt-2", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 0.0),
+            (node: "south-belt-3", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 0.0),
+            (node: "south-belt-4", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Forward, start_deg: 0.0),
+            (node: "south-belt-5", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 0.0),
+            (node: "south-belt-6", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 0.0),
+            (node: "south-belt-7", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 0.0),
+            (node: "south-belt-8", axis: (0.0, 0.0, 1.0), turn_s: 2.4, way: Back, start_deg: 0.0),
+        ]),
+        (name: "armillary", parts: [
+            (node: "orbit-21", axis: (0.0, 1.0, 0.0), turn_s: 173.0, way: Forward, start_deg: 0.0),
+            (node: "orbit-16", axis: (0.0, 1.0, 0.0), turn_s: 121.0, way: Back, start_deg: 0.0),
+            (node: "orbit-11", axis: (0.0, 1.0, 0.0), turn_s: 77.0, way: Forward, start_deg: 0.0),
+            (node: "solar-cage", axis: (0.0, 1.0, 0.0), turn_s: 60.0, way: Forward, start_deg: 0.0),
+        ]),
+    ],
+)

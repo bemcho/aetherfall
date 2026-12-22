@@ -19,6 +19,7 @@ SETTING_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/stone/setting.rs
 LOOK_SOURCE = TOOLS.parent / "crates/aetherfall/src/home/art/look.rs"
 # What a settings file holds: the stored stone choice, and the large window.
 HOME_LOOK_OFF = "game.gfx_home_look = off"
+SMAA = "game.gfx_aa = smaa"
 STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
@@ -39,6 +40,21 @@ SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
 # How far a drawn joint may lie off the grid, in blocks: what city_stone.wesl softens (JOINT_SOFT).
 JOINT_TOLERANCE = 0.02
 DIGEST = "43696610d6c33818"
+# The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
+# reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
+SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "
+                "card_mib=16311")
+QUIT_MEMORY = SHOWN_MEMORY.replace("home-shown use_mib", "quit peak_mib")
+EARLY = " reading=may-be-before-the-moment"
+BAD_MEMORY = {
+    "memory-trailing": SHOWN_MEMORY + " extra",
+    "memory-early-quit": QUIT_MEMORY + EARLY,
+    "memory-wrong-amount": SHOWN_MEMORY.replace("use_mib", "peak_mib"),
+    "memory-no-number": SHOWN_MEMORY.replace("1745", "many"),
+    "memory-other-moment": SHOWN_MEMORY.replace("home-shown", "gardens-fitted quality=off plants_mib=0"),
+}
+MEMORY_LINES = {"memory": [SHOWN_MEMORY, SHOWN_MEMORY + EARLY, QUIT_MEMORY],
+                **{case: [line] for case, line in BAD_MEMORY.items()}}
 # The views in walking order: screenshot name and the arrival the walk waits for (None: no preset
 # logs one).
 VIEWS = [
@@ -187,6 +203,7 @@ def fake(args):
         fake_default(lines, out, tag, case)
     else:
         fake_views(args, steps, lines, out, tag, case, kind)
+    lines += MEMORY_LINES.get(case, [])
     (out / "game.log").write_text("\n".join(lines))
 
 
@@ -195,7 +212,7 @@ def stored_choice_line(out, kind, case):
     stored = (out / "data/aetherfall/settings.txt").read_text().splitlines()
     wanted = {"views": [STORED_OFF], "large": LARGE_WINDOW + [STORED_OFF], "orbit": [STORED_OFF],
               "default": LARGE_WINDOW}
-    assert stored == [HOME_LOOK_OFF] + wanted[kind], (kind, stored)
+    assert stored == [HOME_LOOK_OFF, SMAA, "game.gardens = off"] + wanted[kind], (kind, stored)
     choice = "off" if STORED_OFF in stored else "strong"
     if case == "stored-ignored" and kind == "views":
         choice = "strong"
@@ -336,6 +353,8 @@ class StoneWalk(unittest.TestCase):
             }, distance_copies=2)
             cases = {
                 "good": None,
+                "memory": None,
+                **dict.fromkeys(BAD_MEMORY, "expected ordered live view and arrivals"),
                 "no-mark": "Expected the stone switches",
                 "unchanged": "did not change",
                 "one-way": "did not go both ways",
