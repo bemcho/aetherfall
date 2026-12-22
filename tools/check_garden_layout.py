@@ -33,6 +33,8 @@ none of the four.
     One `<64 lowercase hex>  <relative path>` line (sha256sum format; `*` before the path and a
     leading `./` are accepted) for every other file in the folder. Every listed file must exist
     and match; no file may be left out. Paths stay inside the folder.
+    The game refuses the release for a file that fails this, but for a close mesh's: that species
+    alone then loses its close mesh. This tool refuses a bad close file like any other.
 
 `garden-layout.json`
     {

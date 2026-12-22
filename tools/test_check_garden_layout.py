@@ -442,6 +442,17 @@ class CloseTierTests(unittest.TestCase):
         self.release.seal()
         self.assertIn("species/close/cypress.glb: missing", self.problems())
 
+    def test_a_close_mesh_that_differs_from_its_sum_fails(self):
+        self.release.write("species/close/cypress.glb", b"changed after sealing")
+        self.assertIn("species/close/cypress.glb: SHA-256 differs from SHA256SUMS", self.problems())
+
+    def test_a_close_mesh_left_out_of_the_sums_fails(self):
+        sums = self.release.folder / "SHA256SUMS"
+        kept = [line for line in sums.read_text().splitlines(keepends=True)
+                if "species/close/cypress.glb" not in line]
+        sums.write_text("".join(kept))
+        self.assertIn("species/close/cypress.glb: not listed in SHA256SUMS", self.problems())
+
     def test_a_close_glb_of_a_species_without_close_bounds_fails(self):
         self.release.write("species/close/dandelion.glb", glb())
         self.release.seal()

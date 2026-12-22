@@ -10,6 +10,12 @@
 //!   loaded, and held until Ultra is left (not drawn yet: `tiers.rs` still ranges Ultra as High),
 //!   and light passes through the leaves by the release's shares, with the back of a leaf shaded
 //!   by the sun's shadows. A release without a close tier is planted at Ultra exactly as at High.
+//! - **A bad close file** refuses nothing: one that is missing, differs from its line or has none
+//!   (`layout.rs`), does not load or decode, or has not arrived `CLOSE_WAIT_LIMIT_S` after every
+//!   other file (`swap.rs`). That species loses its close mesh for the launch
+//!   (`GardenRelease::has_usable_close`), one line names the file and the reason,
+//!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
+//!   and while Ultra is chosen the alerts bar says which file it lacks.
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
@@ -54,7 +60,11 @@ mod tiers;
 mod warming;
 mod wind;
 
-use std::{fmt, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::PathBuf,
+};
 
 use af_home::time::{Day, day_of};
 use bevy::{
@@ -69,7 +79,9 @@ use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 use self::{
-    layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
+    layout::{
+        GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
+    },
     planting::{GardenChunk, GardenRoot, GardenSpecies},
     swap::{Fitted, GardenScenes, Superseded},
     warming::{PipelineSample, Warmth},
@@ -91,6 +103,9 @@ use crate::{
 
 /// The Settings row's key: `game.gardens` in the settings file.
 const GARDENS_SETTING: &str = "gardens";
+/// How long the close meshes may keep the gardens waiting once every other file is in: less than
+/// the warm-up's time cap, at which Home's first picture stops waiting for the gardens.
+const CLOSE_WAIT_LIMIT_S: f32 = 8.0;
 
 /// The Gardens row's choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +213,10 @@ struct GardenRow(GardenChoice);
 #[derive(Resource, Clone, Debug)]
 struct GardenFolder(Result<PathBuf, GardenError>);
 
+/// `CLOSE_WAIT_LIMIT_S`, in seconds; a test that waits for its own loads sets another.
+#[derive(Resource, Clone, Copy, Debug)]
+struct CloseWaitLimit(f32);
+
 /// How far the release check has come. It runs once a launch.
 enum ReleaseCheck {
     NotAsked,
@@ -217,6 +236,10 @@ struct GardenState {
     weighed: Option<swap::GardenBytes>,
     /// The choice whose fit the log has told last, until its files are let go.
     told_fit: Option<GardenChoice>,
+    /// The species whose lost close mesh the log has told of, this launch.
+    logged_close: BTreeSet<String>,
+    /// The alert line raised for each species' lost close mesh since Ultra was chosen.
+    close_lines: BTreeMap<String, String>,
 }
 
 /// The gardens' `PostUpdate` chain: it sees the camera's look as this frame will draw it, and
@@ -244,7 +267,10 @@ pub(in crate::home) fn add(app: &mut App) {
     )
     .add_systems(
         Update,
-        tell_why_the_gardens_are_missing
+        (
+            tell_why_the_gardens_are_missing,
+            tell_which_close_files_ultra_lacks,
+        )
             .after(read_the_gardens_row)
             .run_if(resource_exists::<HomeText>)
             .run_if(in_state(AppState::Home)),
@@ -274,7 +300,10 @@ fn add_planting(app: &mut App) {
             told_unavailable: false,
             weighed: None,
             told_fit: None,
+            logged_close: BTreeSet::new(),
+            close_lines: BTreeMap::new(),
         })
+        .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
         .init_resource::<GardenSpecies>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
@@ -328,6 +357,7 @@ fn add_planting(app: &mut App) {
             (
                 warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
+                log_lost_close_meshes,
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
             )
@@ -485,18 +515,74 @@ fn tell_why_the_gardens_are_missing(
         return;
     };
     let line = text.line(&format!("gardens.unavailable.{}", error.refusal()));
-    let listed = alerts.0.list().iter().position(|alert| alert.text == line);
     if row.0 == GardenChoice::Off {
-        if let Some(index) = listed {
-            alerts.0.take(index);
-        }
+        take_off_the_bar(&mut alerts, line);
         state.told_unavailable = false;
     } else if !state.told_unavailable {
         state.told_unavailable = true;
-        if listed.is_none() {
+        if !alerts.0.list().iter().any(|alert| alert.text == line) {
             let day = day_of(game.sim.tick());
             raise_the_line(&mut alerts, line.to_owned(), day);
         }
+    }
+}
+
+/// While Ultra is chosen, puts one line on Home's alerts bar for each close file it cannot use,
+/// once: the player can click it away. Leaving Ultra takes the lines off the bar.
+fn tell_which_close_files_ultra_lacks(
+    row: Res<GardenRow>,
+    text: Res<HomeText>,
+    game: Option<Res<HomeGame>>,
+    alerts: Option<ResMut<HomeAlerts>>,
+    mut state: ResMut<GardenState>,
+) {
+    let (Some(game), Some(mut alerts)) = (game, alerts) else {
+        return;
+    };
+    let state = &mut *state;
+    let release = match &state.release {
+        ReleaseCheck::Ready(release) if row.0 == GardenChoice::Ultra => release,
+        _ => {
+            for line in std::mem::take(&mut state.close_lines).into_values() {
+                take_off_the_bar(&mut alerts, &line);
+            }
+            return;
+        }
+    };
+    for species in release.lost_close().keys() {
+        if state.close_lines.contains_key(species) {
+            continue;
+        }
+        let file = species_file(Tier::Close, species);
+        let line = text
+            .line("gardens.close_unavailable")
+            .replace("{file}", &file);
+        raise_the_line(&mut alerts, line.clone(), day_of(game.sim.tick()));
+        state.close_lines.insert(species.clone(), line);
+    }
+}
+
+/// Logs each close mesh the release has lost, with its file and why, once a launch.
+fn log_lost_close_meshes(mut state: ResMut<GardenState>) {
+    let state = &mut *state;
+    let ReleaseCheck::Ready(release) = &state.release else {
+        return;
+    };
+    for (species, why) in release.lost_close() {
+        if state.logged_close.insert(species.clone()) {
+            warn!(
+                "Home: garden close mesh unavailable file={} reason={}: {why}",
+                species_file(Tier::Close, species),
+                why.refusal()
+            );
+        }
+    }
+}
+
+/// Takes the alert that says `line` off the bar. The bar counts as changed only if it was there.
+fn take_off_the_bar(alerts: &mut ResMut<HomeAlerts>, line: &str) {
+    if let Some(index) = alerts.0.list().iter().position(|alert| alert.text == line) {
+        alerts.0.take(index);
     }
 }
 

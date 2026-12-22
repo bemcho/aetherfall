@@ -218,7 +218,7 @@ pub(super) fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf
 }
 
 /// `release_with_models` with the close tier and its shares of light.
-fn release_with_close_models(scratch: &Scratch) -> PathBuf {
+pub(super) fn release_with_close_models(scratch: &Scratch) -> PathBuf {
     let folder = release_with_models(scratch, &[INFILL_COVER]);
     let layout = fixtures::close_layout().to_string();
     fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
@@ -227,8 +227,23 @@ fn release_with_close_models(scratch: &Scratch) -> PathBuf {
     folder
 }
 
-fn close_file() -> String {
+/// `release_with_close_models` with a close mesh of `OTHER_SPECIES` too.
+fn release_with_two_close_models(scratch: &Scratch) -> PathBuf {
+    let folder = release_with_close_models(scratch);
+    let layout = fixtures::two_close_layout().to_string();
+    fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+    let model = glb(&[fixtures::OTHER_SPECIES], ColourMap::Inside(&ktx2()));
+    fixtures::write(&folder, &other_close_file(), &model);
+    fixtures::seal(&folder);
+    folder
+}
+
+pub(super) fn close_file() -> String {
     layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES)
+}
+
+fn other_close_file() -> String {
+    layout::species_file(Tier::Close, fixtures::OTHER_SPECIES)
 }
 
 fn close_model() -> Vec<u8> {
@@ -354,6 +369,9 @@ pub(super) fn city_with_gardens_in(
     .insert_resource(GardenFolder(Ok(folder.to_owned())));
     add_wind_clock(&mut app);
     add_planting(&mut app);
+    // Files load on other threads in real time, so the close meshes get all the game time that
+    // passes meanwhile; the tests of the limit set it.
+    app.insert_resource(CloseWaitLimit(f32::INFINITY));
     run_post_update_on_its_own_thread(&mut app);
     app.world()
         .resource::<GltfExtensionHandlers>()
@@ -517,16 +535,35 @@ fn a_change_of_quality_replants_without_bringing_the_originals_back() {
 /// Every species and replacement the gardens asked for is loaded with its maps, but for the
 /// replacements of `without_maps`, which need only their own file.
 pub(super) fn files_loaded_but_the_maps_of(app: &App, without_maps: &[&str]) -> bool {
+    species_loaded(app, &Tier::ALL) && scenes_loaded_but_the_maps_of(app, without_maps)
+}
+
+/// Every replacement and every species mesh but the close ones is loaded with its maps.
+pub(super) fn files_loaded_but_the_close_meshes(app: &App) -> bool {
+    species_loaded(app, &Tier::EVERY_PLANT) && scenes_loaded_but_the_maps_of(app, &[])
+}
+
+fn is_loaded(app: &App, meshes: &SpeciesMeshes) -> bool {
+    let server = app.world().resource::<AssetServer>();
+    server.is_loaded_with_dependencies(&meshes.mesh)
+        && server.is_loaded_with_dependencies(&meshes.surface)
+}
+
+/// The gardens have asked for species meshes, and each of them in `tiers` is loaded.
+fn species_loaded(app: &App, tiers: &[Tier]) -> bool {
+    let species = &app.world().resource::<GardenSpecies>().0;
+    !species.is_empty()
+        && species
+            .iter()
+            .filter(|((tier, _), _)| tiers.contains(tier))
+            .all(|(_, meshes)| is_loaded(app, meshes))
+}
+
+fn scenes_loaded_but_the_maps_of(app: &App, without_maps: &[&str]) -> bool {
     let world = app.world();
     let server = world.resource::<AssetServer>();
-    let species = &world.resource::<GardenSpecies>().0;
     let scenes = &world.resource::<GardenScenes>().0;
-    !species.is_empty()
-        && !scenes.is_empty()
-        && species.values().all(|meshes| {
-            server.is_loaded_with_dependencies(&meshes.mesh)
-                && server.is_loaded_with_dependencies(&meshes.surface)
-        })
+    !scenes.is_empty()
         && scenes.iter().all(|(module, scene)| {
             if without_maps.contains(&module.as_str()) {
                 server.load_state(scene).is_loaded()
@@ -746,6 +783,12 @@ fn a_species_with_a_ktx2_map_loads_and_wears_it() {
         image.texture_descriptor.format,
         TextureFormat::Rgba8UnormSrgb
     );
+}
+
+/// Stops or restarts game time. Files load on other threads in real time, so a test that waits
+/// for them must not let a limit run on meanwhile.
+pub(super) fn set_frame_time(app: &mut App, frame: Duration) {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
 }
 
 /// Says `waiting` render pipelines are still compiling, as the render world would.
@@ -1085,25 +1128,180 @@ fn to_and_from_ultra_every_sample_is_drawn_anew_and_the_city_waits_for_them() {
     }
 }
 
-#[test]
-fn a_close_mesh_is_loaded_at_ultra_alone() {
-    let scratch = Scratch::new("gardens-ultra-close-absent");
-    let folder = release_with_close_models(&scratch);
-    let absent = close_file();
-    let source = Source {
-        absent: &[&absent],
-        ..Source::default()
-    };
-    let (mut app, _source) = city_with_gardens(&folder, source);
-    fit(&mut app);
+/// How the gardens' source serves a close file that the release check passed, or not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Served {
+    AsItIs,
+    Absent,
+    Never,
+}
 
+impl Served {
+    fn source<'a>(self, files: &'a [&'a str]) -> Source<'a> {
+        match self {
+            Self::AsItIs => Source::default(),
+            Self::Absent => Source {
+                absent: files,
+                ..Source::default()
+            },
+            Self::Never => Source {
+                held: files,
+                ..Source::default()
+            },
+        }
+    }
+}
+
+/// One way for the close file of `OTHER_SPECIES` to be bad.
+struct BadClose {
+    name: &'static str,
+    /// Changes the release before the game reads it.
+    spoil: fn(&Path),
+    served: Served,
+    reason: Refusal,
+}
+
+fn bad_close_files() -> [BadClose; 6] {
+    [
+        BadClose {
+            name: "missing",
+            spoil: |folder| {
+                std::fs::remove_file(folder.join(other_close_file())).expect("the file goes");
+            },
+            served: Served::AsItIs,
+            reason: Refusal::Missing,
+        },
+        BadClose {
+            name: "wrong-checksum",
+            spoil: |folder| {
+                fixtures::write(folder, &other_close_file(), b"changed after sealing");
+            },
+            served: Served::AsItIs,
+            reason: Refusal::Pin,
+        },
+        BadClose {
+            name: "unlisted",
+            spoil: |folder| fixtures::unlist(folder, &other_close_file()),
+            served: Served::AsItIs,
+            reason: Refusal::Invalid,
+        },
+        BadClose {
+            name: "does-not-load",
+            spoil: |_| {},
+            served: Served::Absent,
+            reason: Refusal::Invalid,
+        },
+        BadClose {
+            name: "does-not-decode",
+            spoil: |folder| {
+                fixtures::write(folder, &other_close_file(), b"no glTF at all");
+                fixtures::seal(folder);
+            },
+            served: Served::AsItIs,
+            reason: Refusal::Invalid,
+        },
+        BadClose {
+            name: "times-out",
+            spoil: |_| {},
+            served: Served::Never,
+            reason: Refusal::Invalid,
+        },
+    ]
+}
+
+/// The frames, of those in which only close meshes are waited for, that are surely under the
+/// limit.
+fn frames_under_the_close_limit() -> usize {
+    (CLOSE_WAIT_LIMIT_S / TEST_FRAME.as_secs_f32()) as usize - 5
+}
+
+/// Chooses Ultra under the game's own limit, with a close file of `OTHER_SPECIES` that never
+/// arrives, and checks that the gardens wait for it up to the limit.
+fn wait_out_the_close_file(app: &mut App) {
+    app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
+    set_frame_time(app, Duration::ZERO);
+    choose(app, GardenChoice::Ultra);
+    app.update();
+    run_until(app, "the close mesh that does arrive", |app| {
+        is_loaded(app, close_species(app))
+    });
+    set_frame_time(app, TEST_FRAME);
+    for _ in 0..frames_under_the_close_limit() {
+        app.update();
+        assert_eq!(count::<Fitted>(app), 0, "still waited for");
+    }
+    fit(app);
+}
+
+fn assert_the_gardens_are_whole(app: &mut App, when: &str) {
+    assert!(garden_root_shown(app), "{when}");
+    assert_eq!(hidden_modules(app), SUPERSEDED, "{when}");
+    assert_eq!(shown_replacements(app), REPLACED, "{when}");
+}
+
+fn close_meshes_asked_for(app: &App) -> Vec<String> {
+    app.world()
+        .resource::<GardenSpecies>()
+        .0
+        .keys()
+        .filter(|(tier, _)| *tier == Tier::Close)
+        .map(|(_, species)| species.clone())
+        .collect()
+}
+
+#[test]
+fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
+    for case in bad_close_files() {
+        let name = case.name;
+        let scratch = Scratch::new(&format!("gardens-close-{name}"));
+        let folder = release_with_two_close_models(&scratch);
+        (case.spoil)(&folder);
+        let file = other_close_file();
+        let files = [file.as_str()];
+        let (mut app, _source) = city_with_gardens(&folder, case.served.source(&files));
+
+        let log = logged_by(&scratch, || {
+            fit(&mut app);
+            assert_the_gardens_are_whole(&mut app, name);
+            if case.served == Served::Never {
+                wait_out_the_close_file(&mut app);
+            } else {
+                fit_anew(&mut app, GardenChoice::Ultra);
+            }
+            assert_the_gardens_are_whole(&mut app, name);
+            assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA, "{name}");
+            for choice in [GardenChoice::High, GardenChoice::Low, GardenChoice::Ultra] {
+                fit_anew(&mut app, choice);
+                assert_the_gardens_are_whole(&mut app, name);
+            }
+        });
+
+        let line = format!(
+            "Home: garden close mesh unavailable file={file} reason={}",
+            case.reason
+        );
+        assert_eq!(log.matches(&line).count(), 1, "{name}: {log}");
+        assert_eq!(
+            close_meshes_asked_for(&app),
+            [fixtures::CLOSE_SPECIES],
+            "{name}: the other stays, and this one is not asked for again"
+        );
+    }
+}
+
+#[test]
+fn a_bad_close_file_leaves_ultra_chosen_at_start_whole() {
+    let scratch = Scratch::new("gardens-close-at-start");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Absent.source(&files));
     choose(&mut app, GardenChoice::Ultra);
 
-    assert_eq!(refusal(&mut app), Refusal::Invalid);
-    assert!(matches!(
-        refused_error(&app),
-        GardenError::DoesNotLoad { first, .. } if first.ends_with(&absent)
-    ));
+    fit(&mut app);
+
+    assert_the_gardens_are_whole(&mut app, "at start");
+    assert_eq!(close_meshes_asked_for(&app), [fixtures::CLOSE_SPECIES]);
 }
 
 /// The close species' handles, while the gardens hold them.
@@ -1231,7 +1429,7 @@ fn each_fitted_quality_is_marked_once_with_the_bytes_of_its_plants() {
 #[test]
 fn ultra_says_once_what_it_holds_and_does_not_draw() {
     type WriteRelease = fn(&Scratch) -> PathBuf;
-    let cases: [(&str, WriteRelease, &str); 2] = [
+    let cases: [(&str, WriteRelease, &str); 3] = [
         (
             "close",
             release_with_close_models,
@@ -1241,6 +1439,15 @@ fn ultra_says_once_what_it_holds_and_does_not_draw() {
             "two-tiers",
             |scratch| release_with_models(scratch, &[INFILL_COVER]),
             "Ultra draws as High: this release has no close meshes",
+        ),
+        (
+            "no-usable-close",
+            |scratch| {
+                let folder = release_with_close_models(scratch);
+                std::fs::remove_file(folder.join(close_file())).expect("the file goes");
+                folder
+            },
+            "Ultra holds no close mesh: none of the release's can be used",
         ),
     ];
     for (name, release, line) in cases {

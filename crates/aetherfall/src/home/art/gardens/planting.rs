@@ -37,6 +37,8 @@ const CELL_M: f32 = 64.0;
 #[derive(Component, Debug)]
 pub(super) struct GardenRoot {
     pub(super) choice: GardenChoice,
+    /// How long their close meshes alone have kept them from being fitted.
+    pub(super) close_waited_s: f32,
 }
 
 /// The plants of one cell, under an entity at the cell's middle, and how far from that middle its
@@ -112,6 +114,10 @@ impl GardenSpecies {
         self.0.retain(|(tier, _), _| *tier != Tier::Close);
     }
 
+    pub(super) fn drop_close_of(&mut self, species: &str) {
+        self.0.remove(&(Tier::Close, species.to_owned()));
+    }
+
     /// The meshes `planted` is drawn from, if they have been asked for.
     fn drawing(&self, planted: &PlantedMesh<'_>) -> Option<&SpeciesMeshes> {
         self.0.get(&(planted.tier, planted.species.to_owned()))
@@ -130,6 +136,9 @@ pub(super) fn request_species(
 ) {
     for &tier in choice.held_tiers() {
         for (name, bounds) in &release.species {
+            if tier == Tier::Close && !release.has_usable_close(name) {
+                continue;
+            }
             let Some(bounds) = bounds.of(tier) else {
                 continue;
             };
@@ -324,7 +333,10 @@ pub(super) fn plant(
     let root = commands
         .spawn((
             Name::new("Gardens"),
-            GardenRoot { choice },
+            GardenRoot {
+                choice,
+                close_waited_s: 0.0,
+            },
             ChildOf(city),
             Transform::IDENTITY,
             // Shown once the gardens are fitted into the city (`swap.rs`).

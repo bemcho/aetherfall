@@ -119,7 +119,8 @@ impl Warmth {
 /// The species the gardens have asked for, the samples drawn of them and how warm those are.
 #[derive(SystemParam)]
 pub(super) struct SampledSpecies<'w, 's> {
-    pub(super) species: Res<'w, GardenSpecies>,
+    /// The fit takes the close meshes it gives up out of them (`swap.rs`).
+    pub(super) species: ResMut<'w, GardenSpecies>,
     warmth: ResMut<'w, Warmth>,
     drawn: Query<'w, 's, (Entity, &'static PipelineSample)>,
     city: Option<Res<'w, NewCity>>,

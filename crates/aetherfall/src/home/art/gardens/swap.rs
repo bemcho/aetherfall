@@ -5,6 +5,9 @@
 //! and the replacements hang from the city root beside them, hidden until every file the gardens
 //! draw has arrived, every flowering cover is there and the plants' render pipelines are made
 //! (`Fitted`; `warming.rs`). Until then, and whenever the gardens go, the city stands as it was.
+//!
+//! A close mesh is the one file that is given up instead: when it fails, or has not arrived long
+//! enough after every other file, its species loses it and the gardens are fitted without it.
 
 use std::collections::BTreeSet;
 
@@ -20,9 +23,9 @@ use bevy::{
 };
 
 use super::{
-    GardenChoice, GardenRow, GardenState, ReleaseCheck,
-    layout::GardenError,
-    planting::{GardenRoot, GardenSpecies},
+    CloseWaitLimit, GardenChoice, GardenRow, GardenState, ReleaseCheck,
+    layout::{GardenError, GardenRelease, Tier, species_file},
+    planting::{GardenRoot, GardenSpecies, SpeciesMeshes},
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
     warming::SampledSpecies,
@@ -35,6 +38,10 @@ use crate::home::art::{
     },
     water::StoneMaterial,
 };
+
+/// The most waiting for close meshes that one frame may count: a long frame must not stand in for
+/// the frames in which they would have arrived.
+const MOST_WAIT_PER_FRAME_S: f32 = 0.1;
 
 /// The replacement modules' scenes by module name, held while the gardens are wanted.
 #[derive(Resource, Default)]
@@ -299,11 +306,58 @@ impl Arrivals {
         }
     }
 
-    fn note_species(&mut self, files: &DrawnFiles, species: &GardenSpecies, choice: GardenChoice) {
-        for (_, meshes) in species.held_at(choice) {
-            self.note_mesh(files, meshes.mesh.id());
-            self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
+    fn note_species(&mut self, files: &DrawnFiles, meshes: &SpeciesMeshes) {
+        self.note_mesh(files, meshes.mesh.id());
+        self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
+    }
+
+    /// Every mesh `choice` holds but the close ones, which `note_close` notes.
+    fn note_every_plants_meshes(
+        &mut self,
+        files: &DrawnFiles,
+        species: &GardenSpecies,
+        choice: GardenChoice,
+    ) {
+        for ((tier, _), meshes) in species.held_at(choice) {
+            if *tier != Tier::Close {
+                self.note_species(files, meshes);
+            }
         }
+    }
+
+    /// Notes the close mesh of each species `choice` holds one of. One that is here counts with
+    /// the other files; the failed and the awaited are returned.
+    fn note_close(
+        &mut self,
+        files: &DrawnFiles,
+        species: &GardenSpecies,
+        choice: GardenChoice,
+    ) -> CloseMeshes {
+        let mut close = CloseMeshes::default();
+        for ((tier, name), meshes) in species.held_at(choice) {
+            if *tier != Tier::Close {
+                continue;
+            }
+            let mut one = Self::default();
+            one.note_species(files, meshes);
+            if let Some(why) = one.loss() {
+                close.failed.push((name.clone(), why));
+            } else if one.waiting {
+                close.awaited.push(name.clone());
+            } else {
+                self.meshes.extend(one.meshes);
+                self.images.extend(one.images);
+            }
+        }
+        close
+    }
+
+    /// Why the files noted cannot all be had, if any is lost.
+    fn loss(&self) -> Option<GardenError> {
+        self.lost.first().map(|first| GardenError::DoesNotLoad {
+            first: first.clone(),
+            count: self.lost.len(),
+        })
     }
 
     /// A replacement's scene, and once it is spawned everything the scene draws.
@@ -363,6 +417,33 @@ impl Arrivals {
     }
 }
 
+/// The close meshes that are not here.
+#[derive(Default)]
+struct CloseMeshes {
+    /// The species whose close mesh cannot be had, each with why.
+    failed: Vec<(String, GardenError)>,
+    /// The species whose close mesh has yet to arrive.
+    awaited: Vec<String>,
+}
+
+impl CloseMeshes {
+    /// Counts a frame in which only close meshes are waited for, and fails the awaited ones once
+    /// `waited_s` has reached `limit_s`.
+    fn count_the_wait(&mut self, waited_s: &mut f32, frame_s: f32, limit_s: f32) {
+        if self.awaited.is_empty() {
+            return;
+        }
+        *waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
+        if *waited_s < limit_s {
+            return;
+        }
+        self.failed.extend(self.awaited.drain(..).map(|species| {
+            let file = species_file(Tier::Close, &species);
+            (species, GardenError::NotInTime { file })
+        }));
+    }
+}
+
 /// A texture's bytes with every mip, from its description: its pixels may have left main memory
 /// with the upload.
 fn texture_bytes(image: &Image) -> u64 {
@@ -409,37 +490,58 @@ fn lost_cover(replacements: &Replacements) -> Option<GardenError> {
         })
 }
 
+/// The planted gardens that are not fitted yet, what the row asks of them, and how long their
+/// close meshes may be waited for.
+#[derive(SystemParam)]
+pub(super) struct Unfitted<'w, 's> {
+    row: Res<'w, GardenRow>,
+    roots: Query<'w, 's, (Entity, &'static mut GardenRoot), Without<Fitted>>,
+    time: Res<'w, Time<Real>>,
+    close_limit: Res<'w, CloseWaitLimit>,
+}
+
 /// Marks the planted gardens `Fitted` once every file they draw has arrived, every flower is there
-/// and the plants' pipelines are made, or refuses them when a file or a flower cannot be.
+/// and the plants' pipelines are made, or refuses them when a file or a flower cannot be. A close
+/// mesh that cannot be had refuses nothing: the release loses it.
 pub(super) fn fit_the_gardens(
     mut commands: Commands,
     mut state: ResMut<GardenState>,
-    row: Res<GardenRow>,
     mut sampled: SampledSpecies,
     files: DrawnFiles,
     replacements: Replacements,
-    unfitted: Query<Entity, (With<GardenRoot>, Without<Fitted>)>,
+    mut unfitted: Unfitted,
 ) {
-    let (ReleaseCheck::Ready(release), Ok(root)) = (&state.release, unfitted.single()) else {
+    let (ReleaseCheck::Ready(release), Ok((root, mut garden))) =
+        (&mut state.release, unfitted.roots.single_mut())
+    else {
         return;
     };
+    let choice = unfitted.row.0;
     let plants = release.plants.len();
     let mut arrivals = Arrivals::default();
     arrivals.note_shader(&files);
-    arrivals.note_species(&files, &sampled.species, row.0);
+    arrivals.note_every_plants_meshes(&files, &sampled.species, choice);
     arrivals.note_replacements(&files, &replacements);
-    if arrivals.waiting {
+    let mut close = arrivals.note_close(&files, &sampled.species, choice);
+    if !arrivals.waiting {
+        close.count_the_wait(
+            &mut garden.close_waited_s,
+            unfitted.time.delta_secs(),
+            unfitted.close_limit.0,
+        );
+    }
+    for (species, why) in close.failed {
+        sampled.species.drop_close_of(&species);
+        release.lose_close(&species, why);
+    }
+    if arrivals.waiting || !close.awaited.is_empty() {
         return;
     }
-    let lost = arrivals.lost.first().map(|first| GardenError::DoesNotLoad {
-        first: first.clone(),
-        count: arrivals.lost.len(),
-    });
-    if let Some(error) = lost.or_else(|| lost_cover(&replacements)) {
+    if let Some(error) = arrivals.loss().or_else(|| lost_cover(&replacements)) {
         state.release = refused(error);
         return;
     }
-    if !sampled.species.dressed_for(row.0) || !sampled.warmed(&mut commands, row.0) {
+    if !sampled.species.dressed_for(choice) || !sampled.warmed(&mut commands, choice) {
         return;
     }
     if state.weighed.is_none() {
@@ -477,8 +579,10 @@ pub(super) fn tell_the_fit(
         return;
     }
     state.told_fit = Some(choice);
-    if choice == GardenChoice::Ultra {
-        tell_what_ultra_holds(species.close_count());
+    if choice == GardenChoice::Ultra
+        && let ReleaseCheck::Ready(release) = &state.release
+    {
+        tell_what_ultra_holds(release, species.close_count());
     }
     moments.write(MemoryMoment::GardensFitted {
         quality: choice.word(),
@@ -486,9 +590,11 @@ pub(super) fn tell_the_fit(
     });
 }
 
-fn tell_what_ultra_holds(close_meshes: usize) {
-    if close_meshes == 0 {
+fn tell_what_ultra_holds(release: &GardenRelease, close_meshes: usize) {
+    if !release.has_close_tier() {
         info!("Home gardens: Ultra draws as High: this release has no close meshes");
+    } else if close_meshes == 0 {
+        info!("Home gardens: Ultra holds no close mesh: none of the release's can be used");
     } else {
         info!(
             "Home gardens: Ultra holds the close meshes of {close_meshes} species, loaded and \
@@ -500,7 +606,9 @@ fn tell_what_ultra_holds(close_meshes: usize) {
 /// The bytes of the plants' own meshes and textures, without the replacement modules'.
 fn plant_bytes(files: &DrawnFiles, species: &GardenSpecies, choice: GardenChoice) -> u64 {
     let mut plants = Arrivals::default();
-    plants.note_species(files, species, choice);
+    for (_, meshes) in species.held_at(choice) {
+        plants.note_species(files, meshes);
+    }
     let bytes = plants.bytes(files);
     bytes.meshes + bytes.textures
 }

@@ -7,7 +7,6 @@ use bevy::{
     asset::io::{AssetSourceBuilder, AssetSourceId},
     ecs::schedule::SingleThreadedExecutor,
     shader::{Shader, ShaderLoader},
-    time::TimeUpdateStrategy,
 };
 use gt_gpu::WarmUpRules;
 
@@ -16,9 +15,10 @@ use super::{
     planting::GardenDecoration,
     swap_tests::{
         HeldReader, INFILL_MAP, REPLACED, SUPERSEDED, Source, TEST_FRAME,
-        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, compiling,
-        files_loaded_but_the_maps_of, fit, garden_root_shown, logged_by, refusal, refused_error,
-        release_with_models, run_until, samples_drawn,
+        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, close_file,
+        compiling, files_loaded_but_the_close_meshes, files_loaded_but_the_maps_of, fit,
+        garden_root_shown, logged_by, refusal, refused_error, release_with_close_models,
+        release_with_models, run_until, samples_drawn, set_frame_time,
     },
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements},
     warming::PipelineSample,
@@ -76,12 +76,6 @@ fn launch_with_shader(
     app.insert_resource(GardenShader(shader));
     stand_in::stream_into(&mut app, &scratch.0.join("city"));
     (app, reader)
-}
-
-/// Stops or restarts game time. Files load on other threads in real time, so a test that waits
-/// for them must not let the city's limits run on meanwhile.
-fn set_frame_time(app: &mut App, frame: Duration) {
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
 }
 
 /// Lets the gardens read their release and load every file, in no game time.
@@ -247,6 +241,36 @@ fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
 }
 
 #[test]
+fn a_close_file_that_never_arrives_leaves_the_gardens_in_the_first_picture() {
+    let scratch = Scratch::new("gardens-first-close-late");
+    let folder = release_with_close_models(&scratch);
+    let close = close_file();
+    let held = Source {
+        held: &[&close],
+        ..default()
+    };
+    let (mut app, _source) = city_with_gardens(&folder, held);
+    stand_in::stream_into(&mut app, &scratch.0.join("city"));
+    app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
+    choose(&mut app, GardenChoice::Ultra);
+    set_frame_time(&mut app, Duration::ZERO);
+    run_until(&mut app, "every file but the close mesh", |app| {
+        files_loaded_but_the_close_meshes(app)
+    });
+    set_frame_time(&mut app, TEST_FRAME);
+
+    let give_ups = give_ups_logged_by(&scratch, &mut app, |app| {
+        frames_until_the_city_shows(app, cap_frames() + UNHELD_FRAMES);
+    });
+
+    assert_eq!(
+        give_ups, 0,
+        "the close mesh is given up before the city's hold"
+    );
+    assert_the_gardens_stand(&mut app);
+}
+
+#[test]
 fn a_garden_pipeline_that_never_finishes_holds_the_city_no_longer_than_the_cap() {
     let scratch = Scratch::new("gardens-first-stuck");
     let (mut app, _source) = launch(&scratch, Source::default());
@@ -299,9 +323,6 @@ fn a_refused_release_does_not_hold_the_city() {
 /// Refuses the gardens for the plants' shader and checks that the city then shows without them,
 /// at launch and on a return from battle, with no sample left to ask for a pipeline.
 fn assert_refused_at_launch_and_on_a_return(scratch: &Scratch, app: &mut App, lost: &str) {
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
     set_frame_time(app, Duration::ZERO);
     let log = logged_by(scratch, || assert_eq!(refusal(app), Refusal::Invalid));
     set_frame_time(app, TEST_FRAME);

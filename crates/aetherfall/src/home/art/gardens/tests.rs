@@ -26,7 +26,7 @@ use bevy::{
 use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
-    layout::{Refusal, fixtures},
+    layout::{self, Refusal, fixtures},
     planting::GardenDecoration,
     swap::GardenBytes,
     swap_tests::{REPLACED, SUPERSEDED, garden_root_shown, run_post_update_on_its_own_thread},
@@ -1501,6 +1501,45 @@ fn on_the_bar(app: &App, line: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(index, alert)| (alert.text == line).then_some(index))
         .collect()
+}
+
+#[test]
+fn ultra_names_once_the_close_file_it_cannot_use_until_ultra_is_left() {
+    let scratch = Scratch::new("gardens-close-notice");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    std::fs::remove_file(folder.join(&file)).expect("the close file goes");
+    let mut app = live_app_reading(&scratch, folder);
+    settle_the_check(&mut app);
+    app.update();
+    let line = app
+        .world()
+        .resource::<HomeText>()
+        .line("gardens.close_unavailable")
+        .replace("{file}", &file);
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "High is told nothing");
+    assert_eq!(refusal_of(&app), None);
+
+    for visit in ["first", "again"] {
+        set_gardens(&mut app, "ultra");
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{visit}: Ultra");
+
+        set_gardens(&mut app, "high");
+        app.update();
+        assert_eq!(on_the_bar(&app, &line).len(), 0, "{visit}: left");
+    }
+
+    set_gardens(&mut app, "ultra");
+    app.update();
+    let clicked = on_the_bar(&app, &line)[0];
+    app.world_mut().resource_mut::<HomeAlerts>().0.take(clicked);
+    app.update();
+    app.update();
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "clicked away");
 }
 
 #[test]
