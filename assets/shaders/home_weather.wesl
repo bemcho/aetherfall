@@ -611,8 +611,9 @@ const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;
 const STEAM_SHOWN_MAX: f32 = 1.65;
-// The linear brightness behind the steam at which `steam_for_display` is exact, besides black: pale
-// stone, between the city's dark roofs and its paving in the sun, so that neither is far off.
+// The linear brightness behind the steam at which `steam_for_display` is exact for grey steam,
+// besides black: pale stone, between the city's dark roofs and its paving in the sun, so that
+// neither is far off.
 const STEAM_BRIGHT_BEHIND: f32 = 0.7;
 // From above, what the steam covers goes by the optical depth of the whole density along the ray,
 // not by its opacity, which is flat from about 3 on: nothing up to STEAM_VEIL_FROM, then
@@ -837,7 +838,7 @@ fn steam_veil(front: vec4<f32>) -> vec4<f32> {
 }
 
 // The finished steam as a picture that nothing tonemaps has to blend it. With HDR the camera
-// shows T(light + trans * behind), T its tonemapper. Here what is behind is tonemapped already, so
+// shows T(light + trans * behind), T its tonemapper. Here the city behind is tonemapped already, so
 // the light becomes T(light), and the transmittance the one that gives the same over
 // STEAM_BRIGHT_BEHIND too: one for the three channels, from their mean.
 // With the curve for T, the colours of a column's middle, mouth and crown are within 5 display

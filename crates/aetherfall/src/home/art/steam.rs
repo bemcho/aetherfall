@@ -1414,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_tonemapped_before_the_blend_would_be_far_darker_over_dark_things() {
+    fn samples_tonemapped_before_the_blend_would_be_far_off() {
         for (night, least) in [(0.0, 20.0), (1.0, 6.0)] {
             let apart = furthest_from_hdr(night, Column::tonemapped_before_the_blend);
             assert!(apart >= least, "{night}: {apart} levels apart");
