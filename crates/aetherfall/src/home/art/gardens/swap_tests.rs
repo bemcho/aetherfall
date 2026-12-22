@@ -1160,7 +1160,8 @@ fn each_fitted_quality_is_marked_once_with_the_bytes_of_its_plants() {
 
 #[test]
 fn ultra_says_once_what_it_holds_and_does_not_draw() {
-    let cases: [(&str, fn(&Scratch) -> PathBuf, &str); 2] = [
+    type WriteRelease = fn(&Scratch) -> PathBuf;
+    let cases: [(&str, WriteRelease, &str); 2] = [
         (
             "close",
             release_with_close_models,
