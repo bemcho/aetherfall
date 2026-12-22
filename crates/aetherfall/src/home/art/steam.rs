@@ -847,7 +847,7 @@ pub(super) mod shader_mirror {
     }
 
     /// The share of a ray's way through the vents' bounds that lies before `distance`: the
-    /// shader's `steam_share`, less its gate.
+    /// shader's `steam_share`.
     pub(crate) fn steam_share(vents: &[Vent], eye: Vec3, direction: Vec3, distance: f32) -> f32 {
         let (mut covered, mut total) = (0.0, 0.0);
         for vent in vents {

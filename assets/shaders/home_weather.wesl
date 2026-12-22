@@ -131,9 +131,14 @@ struct Ray {
     direction: vec3<f32>,
 }
 
+// What a texel holds. `radiance` is the clouds or the steam, whichever is drawn alone. Beside the
+// clouds the steam has a target of its own (STEAM_APART), which the composite filters as it does
+// without them.
 struct Marched {
     @location(0) radiance: vec4<f32>,
     @location(1) depth: f32,
+    @if(STEAM_APART)
+    @location(2) steam: vec4<f32>,
 }
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -854,13 +859,8 @@ fn steam_along(ray: Ray, end: f32, time: f32, jitter: f32) -> vec4<f32> {
 
 // What a pixel nearer than every marched texel gets of their steam: the share of its ray's way
 // through the vents' bounds that lies before its own surface, so a rail in front of a plume stays
-// clear and one behind it is covered. None without steam, and none while a cloud layer is drawn:
-// the texels then hold clouds from behind the surface too, which no share takes out.
-// `shader_mirror::steam_share` mirrors the share.
+// clear and one behind it is covered. None without steam. `shader_mirror::steam_share` mirrors it.
 fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
-    if weather.steam.counts.x == 0u || any(weather.layer_weights > vec4<f32>(0.0)) {
-        return 0.0;
-    }
     let ray = camera_ray(ndc);
     let distance = surface_distance(ray, ndc, surface);
     var covered = 0.0;
@@ -897,15 +897,11 @@ fn tile_jitter(pixel: vec2<u32>) -> f32 {
     return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
 }
 
-// The layers back to front. A layer the guard dropped (weight 0), or one the ray never enters,
-// is not marched at all, so a view where nothing can draw costs little more than the rays. The
-// workshop steam stands in the city, nearer than the layers beyond and below it, so it goes over
-// them all, and the guard, which is theirs, does not fade it. From far and low, mist that lies in
-// front of the vats composites behind the steam.
-fn weather_along(ray: Ray, end: f32, texel: vec2<u32>) -> vec4<f32> {
+// The cloud layers back to front. A layer the guard dropped (weight 0), or one the ray never
+// enters, is not marched at all, so a view where nothing can draw costs little more than the rays.
+fn clouds_along(ray: Ray, end: f32, jitter: f32) -> vec4<f32> {
     let time = weather.origin_time.w;
     let weights = weather.layer_weights;
-    let jitter = tile_jitter(texel);
     var behind = CLEAR;
     if weights.w > 0.0 && end >= NO_SURFACE {
         behind = weighed(upper_shell(ray, time, jitter), weights.w);
@@ -928,10 +924,19 @@ fn weather_along(ray: Ray, end: f32, texel: vec2<u32>) -> vec4<f32> {
             behind = over(weighed(cloud_bank(ray, reach, time, jitter), weights.x), behind);
         }
     }
-    if weather.steam.counts.x > 0u {
-        behind = over(steam_along(ray, end, time, pixel_jitter(texel)), behind);
-    }
     return behind;
+}
+
+// The workshop steam stands in the city, nearer than the layers beyond and below it, so it goes
+// over them all, and the guard, which is theirs, does not fade it. From far and low, mist that
+// lies in front of the vats composites behind the steam.
+@if(STEAM_APART)
+fn march_output(clouds: vec4<f32>, depth: f32, steam: vec4<f32>) -> Marched {
+    return Marched(clouds, depth, steam);
+}
+@else
+fn march_output(clouds: vec4<f32>, depth: f32, steam: vec4<f32>) -> Marched {
+    return Marched(over(steam, clouds), depth);
 }
 
 // One low-resolution texel: the pixel of the depth prepass at its centre, marched.
@@ -945,5 +950,7 @@ fn march(@builtin(position) position: vec4<f32>) -> Marched {
     let depth = textureLoad(depth_texture, vec2<i32>(full), 0);
     let ray = camera_ray(ndc);
     let end = surface_distance(ray, ndc, depth);
-    return Marched(weather_along(ray, end, low), view_depth(ndc, depth));
+    let clouds = clouds_along(ray, end, tile_jitter(low));
+    let steam = steam_along(ray, end, weather.origin_time.w, pixel_jitter(low));
+    return march_output(clouds, view_depth(ndc, depth), steam);
 }

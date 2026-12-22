@@ -2,7 +2,9 @@
 // texels of home_weather.wesl near it, weighted by their place and by how close their view depth
 // is to its own, so clouds keep the edges of rails and silhouettes (`pick`). With clouds it
 // blends exactly one tile of their jitter, a window three texels a side, so no tile pattern stays
-// on the screen (`one_tile`); the steam alone blends the four texels around the pixel.
+// on the screen (`one_tile`). The steam blends the four texels around the pixel. Where both are
+// drawn, each is read from a target of its own (STEAM_APART) and the steam is laid over the
+// clouds, so it looks as it does without them.
 // The pipeline blends the result into the view's target: colour = radiance + scene *
 // transmittance. Where the clouds or the Rock City look bring an HDR target, that is linear light
 // before tonemapping; the steam alone goes into the sRGB target, in display colour.
@@ -10,11 +12,13 @@
 
 // The uniform, the depth prepass and the depth helpers live with the march.
 import super::home_weather::{
-    weather, depth_texture, pixel_ndc, view_depth, steam_share, weighed, NO_SURFACE,
+    weather, depth_texture, pixel_ndc, view_depth, steam_share, weighed, over, NO_SURFACE,
 };
 
 @group(0) @binding(2) var marched: texture_2d<f32>;
 @group(0) @binding(3) var marched_depth: texture_2d<f32>;
+@if(STEAM_APART)
+@group(0) @binding(4) var marched_steam: texture_2d<f32>;
 
 // How fast a texel's weight falls with its relative depth gap: a 10% gap keeps about a tenth.
 const DEPTH_SHARPNESS: f32 = 24.0;
@@ -24,8 +28,8 @@ const LEAST_WEIGHT: f32 = 1.0e-4;
 // they marched through: their clouds lie behind its surface, so it gets none, however much
 // bilateral weight the texels keep. A thin rail against the far bank, or a deck-edge rail against
 // the cliff a little farther below, is the case. Steam can stand in front of such a pixel: it
-// gets the nearest texel's, as much of it as `steam_share` says lies before its surface. Within
-// the bound, or behind a texel, the blend or the nearest texel stands in.
+// gets the nearest texel's, as much of it as `steam_share` says lies before its surface, beside
+// the clouds too. Within the bound, or behind a texel, the blend or the nearest texel stands in.
 const FRONT_GAP_BOUND: f32 = 0.1;
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -71,8 +75,9 @@ fn window_share(window: Window, offset: vec2<i32>) -> f32 {
     return share.x * share.y;
 }
 
-// The window's texels, weighted by their place and by how close their depth is to `depth`.
-fn gather(window: Window, depth: f32) -> Gathered {
+// The window's texels of `source`, weighted by their place and by how close their depth is to
+// `depth`.
+fn gather(source: texture_2d<f32>, window: Window, depth: f32) -> Gathered {
     let low_size = vec2<i32>(textureDimensions(marched));
     var found = Gathered(vec4<f32>(0.0), 0.0, CLEAR, NO_SURFACE);
     var nearest_gap = NO_SURFACE;
@@ -80,7 +85,7 @@ fn gather(window: Window, depth: f32) -> Gathered {
         for (var x = 0; x < window.size; x++) {
             let offset = vec2<i32>(x, y);
             let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
-            let value = textureLoad(marched, tap, 0);
+            let value = textureLoad(source, tap, 0);
             let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);
@@ -96,16 +101,44 @@ fn gather(window: Window, depth: f32) -> Gathered {
     return found;
 }
 
-// In front of every texel only the steam before the pixel's own surface; otherwise the blend when
-// some texel shares the pixel's surface, or the texel nearest in depth.
-fn pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
-    if found.front_gap > FRONT_GAP_BOUND {
-        return weighed(found.nearest, steam_share(ndc, surface));
-    }
+// The blend when some texel shares the pixel's surface, or else the texel nearest in depth.
+fn shared_surface(found: Gathered) -> vec4<f32> {
     if found.weight >= LEAST_WEIGHT {
         return found.blended / found.weight;
     }
     return found.nearest;
+}
+
+// No cloud in front of every texel. `shader_mirror::cloud_pick` mirrors it.
+fn cloud_pick(found: Gathered) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND {
+        return CLEAR;
+    }
+    return shared_surface(found);
+}
+
+// In front of every texel only the steam before the pixel's own surface.
+// `shader_mirror::steam_pick` mirrors it.
+fn steam_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND {
+        return weighed(found.nearest, steam_share(ndc, surface));
+    }
+    return shared_surface(found);
+}
+
+// The pixel's weather, `texel` its place among the texels.
+@if(STEAM_APART)
+fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    let clouds = cloud_pick(gather(marched, one_tile(texel), depth));
+    let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
+    return over(steam, clouds);
+}
+@else
+fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if any(weather.layer_weights > vec4<f32>(0.0)) {
+        return cloud_pick(gather(marched, one_tile(texel), depth));
+    }
+    return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
 }
 
 @fragment
@@ -119,8 +152,5 @@ fn upsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // The march sampled full pixel `low * scale + scale / 2`, whose centre is half a pixel on.
     let scale = weather.low_res.z;
     let texel = (position.xy - vec2<f32>(0.5 * scale + 0.5)) / scale;
-    if any(weather.layer_weights > vec4<f32>(0.0)) {
-        return pick(gather(one_tile(texel), depth), ndc, surface);
-    }
-    return pick(gather(four_texels(texel), depth), ndc, surface);
+    return composite(texel, ndc, surface, depth);
 }
