@@ -62,6 +62,11 @@ class Pairing(unittest.TestCase):
         unrecorded = self.network("none", city={"sums": "this city"})
         self.refused(unrecorded, "another version of rebuild_city_streets.py")
 
+    def test_a_release_network_read_without_its_city_names_the_city(self):
+        network = self.network("release", city={"sums": "this city", "tool": "current"})
+        del self.files["city"]
+        self.refused(network, "another release city")
+
     def test_a_network_made_with_another_garden_list_is_refused(self):
         self.files["gardens"] = l.s.GardenMask(frozenset({1}), ("a", "b"))
         l.network_files(self.network("same", gardens=["a", "b"]), self.files, self.stages)
