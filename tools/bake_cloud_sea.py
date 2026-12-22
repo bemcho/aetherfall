@@ -625,7 +625,7 @@ def outline(city):
 
 
 def floor_pin(city):
-    """The checksum of the release's measured floor, which the game pins as `heights_pin`: OUTLINE_FLOOR_PIN in
+    """The checksum of the release's measured floor, which the game pins as `heights_pin`: OUTLINE_CITY_PIN in
     crates/aetherfall/src/home/art/weather/sea.rs must name it, or the game draws without this outline."""
     return hashlib.sha256((city / FLOOR).read_bytes()).hexdigest()
 
@@ -725,7 +725,7 @@ def main():
         (FOLDER / name).write_bytes(data)
         print(f"{hashlib.sha256(data).hexdigest()}  {name}")
     if city is not None:
-        print(f"OUTLINE_FLOOR_PIN: {floor_pin(city)}")
+        print(f"OUTLINE_CITY_PIN: {floor_pin(city)}")
 
 
 if __name__ == "__main__":

@@ -42,5 +42,5 @@ sha256 above.
 
 To make the clouds again, run `python3 -B tools/bake_cloud_sea.py`; `tools/test_bake_cloud_sea.py` holds the files to
 it byte for byte. NumPy 2.3.5 and SciPy 1.16.3 made them. A new city release needs its own outline:
-`python3 -B tools/bake_cloud_sea.py --city CITY_FOLDER` writes it and prints the `OUTLINE_FLOOR_PIN` that `sea.rs`
+`python3 -B tools/bake_cloud_sea.py --city CITY_FOLDER` writes it and prints the `OUTLINE_CITY_PIN` that `sea.rs`
 must name.
