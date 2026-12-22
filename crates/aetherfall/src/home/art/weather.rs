@@ -14,12 +14,12 @@
 //!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
 //!   High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
 //!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
-//! - **Cost.** Not proven, and no walk judges it: `tools/walk_home_weather.sh` only reports the
-//!   `gpu_ms` over Off, at 2560x1440 (owner, 22/12/2026), and calls a line an estimate when it
-//!   cannot vouch for it, as when the card's clock, which follows the load, differs between the
-//!   runs. Earlier walks read High 1.20 to 1.48 ms and Low 0.15 ms over Off at 1280x720, but
-//!   recorded no clock and ran before the clouds' tile filter, which reads more texels in the
-//!   composite.
+//! - **Cost.** Not proven, and nothing judges it: `tools/speed/clouds.sh`, which runs only when the
+//!   owner asks, reports the `gpu_ms` over Off at 2560x1440 (owner, 22/12/2026), and calls a line
+//!   an estimate when it cannot vouch for it, as when the card's clock, which follows the load,
+//!   differs between the runs. Earlier walks read High 1.20 to 1.48 ms and Low 0.15 ms over Off at
+//!   1280x720, but recorded no clock and ran before the clouds' tile filter, which reads more
+//!   texels in the composite.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the

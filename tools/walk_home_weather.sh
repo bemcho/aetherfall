@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
-# FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
+# FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High):
+# pictures, behaviour and faults. What the clouds cost is tools/speed/clouds.sh's to say, and no
+# part of this walk; that script takes the launches and the checks both need from here.
 # Each launch has its own settings file under its own walk directory (the walker gives each its own
 # XDG data): live Home with its own save, and two of the Rock City preview. The sky stays on: no
 # --no-sky. Every settings file names Workshop steam, Gardens (Off: they move), the antialiasing and
 # the golden light in Home (game.gfx_home_look). The golden light is Off, the game's default, in
-# every run but the two *-golden ones, which name TAA too. The antialiasing counts only where the
-# city's look is on, in Rock City and in the golden runs (TAA in rock-taa and those, else SMAA);
+# every run but the two views-*-golden ones, which name TAA too. The antialiasing counts only where
+# the city's look is on, in Rock City and in the golden runs (TAA in rock-taa and those, else SMAA);
 # live Home with the golden light off draws with MSAA whatever it says. City stone and the render
 # scale are left at the game's defaults (Strong, 1x).
-# Eighteen launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
-# in pwq.json, or PWQ_WALK_SLOTS=1), else twelve: the six timed gpu-* runs are skipped, and no cost
-# is reported. 1280x720, except the runs named *-1440, clip and gpu-*, at 2560x1440.
+# Sixteen launches. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -52,9 +52,17 @@
 #            the plume alone with Clouds Low and Workshop steam High, from the opening. With that
 #            steam the march is at half resolution.
 #  *-1440    the three day runs and plume-clouds-low again at 2560x1440 (day-high-1440 holds nothing).
-#  clip      Clouds High at 2560x1440, the clock running, recorded at 30 frames a second
-#            (walk-home-weather-clip/home-weather-clip.mp4, needs ffmpeg with libx264): the low
-#            view, windows hidden, then a slow turn of 55 degrees in 8 s and back.
+#  clip      Clouds High at 2560x1440, the Home clock held at full daylight while the weather
+#            moves, recorded at 30 frames a second (walk-home-weather-clip/home-weather-clip.mp4,
+#            needs ffmpeg with libx264): the low view, windows hidden, then a slow turn of 55
+#            degrees in 8 s and back.
+#  views-*-1440
+#            five views with the windows and names hidden, at 2560x1440 with Workshop steam High:
+#            opening (970 m), at-222m, at-40m, far (1,164 m) and low (619 m, tilted to the 12-degree
+#            limit). views-off and views-high in the plain light; views-off-golden and
+#            views-high-golden the same under the golden light in Home, held at that light's noon.
+#            A wheel notch can be lost, so the stills prove their cameras: see CAMERA_PARTNERS. The
+#            golden runs prove their light in their logs and stills: see check_golden_light.
 #
 # The woven dots. A march texel starts its steps where its place says, so a composite that shows a
 # texel's own pixel alone, between pixels that blend it with its neighbours, leaves dots on every
@@ -77,37 +85,15 @@
 # over the 16 px blocks of day-edge's top band where Low or High keeps Off's structure (correlation
 # 0.95, so clear sky), how much darker the mean luminance is than Off's.
 #
-#  gpu-off, gpu-low, gpu-high, gpu-off-again, gpu-off-golden, gpu-high-golden
-#            the costs, at 2560x1440 with Workshop steam High, the owner's defaults, and vsync off:
-#            after Begin, full daylight and the clock held there, F1 hides windows and names, and
-#            five views are each held and then pictured while --trace-frames (-f) runs: opening (970
-#            m), at-222m, at-40m, far (1,164 m) and low (619 m, tilted to the 12-degree limit).
-#            Clouds Off, Low and High, Off again; then Off and High with the golden light on. With
-#            the steam High, Low marches at half resolution.
-#
 # The held daylight. Full daylight lasts 30 s from tick 60 (light.rs), and under the golden light
 # the colour already moves from tick 60 to 90 and again from tick 150. So every run whose pictures
-# or costs are set beside another's (day-*, plume-*, gpu-*) presses Space after tick 60: the Month
-# stands, and the light with it, so the golden runs stand in the dawn's gold, not in that light's
-# noon. Only the start card's held-a and held-b come before that, at tick 1, where the card holds
-# the Month. The pause holds the Home clock, and the walkers, whose pace follows its speed; the
-# weather, the steam, the wind, the sky and the water run on app time (Reduce Motion holds some of
-# them in the day and plume runs).
-#
-# The costs. Nothing is judged: a cost is reported for the owner to decide from. One line per view
-# and quality (Low, High, and High under the golden light, counted from its own Off): the medians of
-# gpu_ms of Off and of the quality over each view's last VIEW_WINDOW_S, their difference, the
-# graphics clock's lowest, median and highest of both, the difference at one clock (ms * MHz /
-# 2572), and the card's used memory, the whole card's, other programs included. It ends in
-# "measured", or in "estimate" with why: median graphics clocks more than 3 % apart, another memory
-# clock step, fewer than a clock sample a second, or the view's two Off runs more than 0.3 ms apart.
-# The golden line has one Off run, so nothing shows whether that one drifted: it says "one Off run".
-# The card is sampled twice a second (card.csv); the stills' file times place the views in the trace.
-# A wheel notch can be lost, so each view's still proves its camera: see CAMERA_PARTNERS. A golden run
-# proves its light in its log and its stills: see check_golden_light. A run that fails either fails
-# the walk, and no cost that counts on it is printed.
-# One walk slot limits this job only: another lane's job or another program may use the GPU beside
-# these.
+# are set beside another's (day-*, plume-*, views-*) and the clip press Space once the Month has
+# run to its tick: the Month stands, and the light with it. That tick is 60, and 120 for the golden
+# runs: the middle of the golden light's noon (ticks 90 to 150, light.rs noon_share). Only the start
+# card's held-a and held-b come before that, at tick 1, where the card holds the Month. The pause
+# holds the Home clock, and the walkers, whose pace follows its speed; the weather, the steam, the
+# wind, the sky and the water run on app time (Reduce Motion holds some of them in the day and plume
+# runs).
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
@@ -145,15 +131,14 @@ set -eu
 export LC_ALL=C
 
 WEATHER_SIZE=1280x720
-# The comparison stills are taken again at this size, and the clip is recorded at it.
+# The comparison stills and the views are taken at this size, and the clip is recorded at it.
 WEATHER_LARGE_SIZE=2560x1440
 # Clouds Off, Low and High on the two cloud views, and the steam's plumes.
 WEATHER_STILL_RUNS=(day-off day-clouds-low day-high plume-clouds-low)
-WEATHER_LOOK_RUNS=(tour rock rock-taa "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STILL_RUNS[@]/%/-1440}" clip)
-# The timed runs, in launch order: the two Off runs stand around Low and High; then Off and High
-# with the golden light on.
-WEATHER_TIMED_RUNS=(gpu-off gpu-low gpu-high gpu-off-again gpu-off-golden gpu-high-golden)
-WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" "${WEATHER_TIMED_RUNS[@]}")
+# The same five views without the windows, in the plain light and then under the golden light.
+WEATHER_VIEW_RUNS=(views-off-1440 views-high-1440 views-off-golden-1440 views-high-golden-1440)
+WEATHER_RUNS=(tour rock rock-taa "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STILL_RUNS[@]/%/-1440}" clip
+    "${WEATHER_VIEW_RUNS[@]}")
 # How long every drag holds the pointer still after the press and again before the release (above).
 WEATHER_DRAG_HOLD_S=0.2
 # The low view's two right-drags, in the order weather_low_view makes them.
@@ -162,53 +147,42 @@ WEATHER_LOW_TURN="drag:3:-330:0:5.5:$WEATHER_DRAG_HOLD_S"
 WEATHER_LOW_TURN_BACK="drag:3:330:0:5.5:$WEATHER_DRAG_HOLD_S"
 # The focus from the opening to the vats (walk_home_steam.sh).
 WEATHER_PLUME_PAN="drag:2:-323:175:6.0:$WEATHER_DRAG_HOLD_S"
-# How long a timed view is held before its still. Its frames are timed inside the hold.
-WEATHER_VIEW_HOLD='sleep:5'
+# How long the camera and the picture settle before a view's still.
+WEATHER_VIEW_SETTLE='sleep:1'
 # The clip's slow turn and back.
 WEATHER_CLIP_TURN="drag:3:-120:0:8.0:$WEATHER_DRAG_HOLD_S"
 WEATHER_CLIP_TURN_BACK="drag:3:120:0:8.0:$WEATHER_DRAG_HOLD_S"
+# The ticks the Home clock is held at (the held daylight, above). The Home driver logs a hash line
+# every 60 ticks.
+WEATHER_DAYLIGHT_TICK=60
+WEATHER_GOLDEN_NOON_TICK=120
+WEATHER_HIDE_WINDOWS='key:F1:0.2 waitlog:Home\swindows:\sHidden$:30'
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
     exit 1
 }
 
-# The queue sets the first for a walk listed in gpu_exclusive, and one walk slot for a focused
-# run. Neither proves the GPU free (see the gpu-* runs above).
-weather_has_the_gpu_alone() {
-    [[ ${PWQ_GPU_EXCLUSIVE:-} == 1 || ${PWQ_WALK_SLOTS:-} == 1 ]]
-}
-
-# The runs this walk launches, one per line.
-weather_selected_runs() {
-    if weather_has_the_gpu_alone; then
-        printf '%s\n' "${WEATHER_RUNS[@]}"
-    else
-        printf '%s\n' "${WEATHER_LOOK_RUNS[@]}"
-    fi
-}
-
 # The window's size in this run.
 weather_size() {
     case $1 in
-        *-1440 | clip | gpu-*) printf '%s\n' "$WEATHER_LARGE_SIZE" ;;
+        *-1440 | clip) printf '%s\n' "$WEATHER_LARGE_SIZE" ;;
         *) printf '%s\n' "$WEATHER_SIZE" ;;
     esac
 }
 
-# The middle of the run's window, where the pointer stands for a wheel or a drag.
-weather_centre() {
-    local size
-    size=$(weather_size "$1")
+# The middle of a window of SIZE, where the pointer stands for a wheel or a drag.
+weather_centre_of() {
+    local size=$1
     printf '%d:%d\n' "$((${size%x*} / 2))" "$((${size#*x} / 2))"
 }
 
 # The Clouds line of a run's settings file; the day-off runs have none.
 weather_clouds() {
     case ${1%-1440} in
-        tour | rock | rock-taa | day-high | clip | gpu-high | gpu-high-golden) printf 'high\n' ;;
-        day-clouds-low | plume-clouds-low | gpu-low) printf 'low\n' ;;
-        gpu-off | gpu-off-again | gpu-off-golden) printf 'off\n' ;;
+        tour | rock | rock-taa | day-high | clip | views-high | views-high-golden) printf 'high\n' ;;
+        day-clouds-low | plume-clouds-low) printf 'low\n' ;;
+        views-off | views-off-golden) printf 'off\n' ;;
         day-off) ;;
         *) fail "no run named $1" ;;
     esac
@@ -216,14 +190,14 @@ weather_clouds() {
 
 weather_steam() {
     case $1 in
-        day-off | day-off-1440 | day-high | day-high-1440 | plume-* | gpu-*) printf 'high\n' ;;
+        day-off | day-off-1440 | day-high | day-high-1440 | plume-* | views-*) printf 'high\n' ;;
         *) printf 'off\n' ;;
     esac
 }
 
 weather_antialiasing() {
     case $1 in
-        rock-taa | gpu-*-golden) printf 'taa\n' ;;
+        rock-taa | *-golden*) printf 'taa\n' ;;
         *) printf 'smaa\n' ;;
     esac
 }
@@ -231,23 +205,35 @@ weather_antialiasing() {
 # The golden light in Home, which is Off unless the player turns it on.
 weather_home_light() {
     case $1 in
-        gpu-*-golden) printf 'on\n' ;;
+        *-golden*) printf 'on\n' ;;
         *) printf 'off\n' ;;
     esac
 }
 
-# A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
-# only where a run pictures the plumes or is timed. The day-off runs have no Clouds line. The timed
-# runs turn vsync off, as the other timing walks do: a held-back frame rate would idle the card.
-weather_settings() {
-    local clouds size
-    clouds=$(weather_clouds "$1")
-    size=$(weather_size "$1")
+# The tick this run's Home clock is held at.
+weather_hold_tick() {
+    case $1 in
+        *-golden*) printf '%s\n' "$WEATHER_GOLDEN_NOON_TICK" ;;
+        *) printf '%s\n' "$WEATHER_DAYLIGHT_TICK" ;;
+    esac
+}
+
+# A settings file; an empty CLOUDS writes no Clouds line.
+weather_settings_of() {
+    local clouds=$1 steam=$2 antialiasing=$3 home_light=$4 size=$5
     printf 'game.steam = %s\ngame.gardens = off\ngame.gfx_aa = %s\ngame.gfx_home_look = %s\n' \
-        "$(weather_steam "$1")" "$(weather_antialiasing "$1")" "$(weather_home_light "$1")"
+        "$steam" "$antialiasing" "$home_light"
     [[ -z $clouds ]] || printf 'game.clouds = %s\n' "$clouds"
     [[ $size == "$WEATHER_SIZE" ]] || printf 'display.mode = windowed\ndisplay.size = %s\n' "$size"
-    ! weather_traces_frames "$1" || printf 'display.vsync = off\n'
+}
+
+# A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
+# only where a run pictures the plumes or the views. The day-off runs have no Clouds line.
+weather_settings() {
+    local clouds
+    clouds=$(weather_clouds "$1")
+    weather_settings_of "$clouds" "$(weather_steam "$1")" "$(weather_antialiasing "$1")" \
+        "$(weather_home_light "$1")" "$(weather_size "$1")"
 }
 
 # The runs that hold the clouds still use the walk's still flags; the others let them drift.
@@ -275,17 +261,12 @@ weather_view_flags() {
     esac
 }
 
-weather_traces_frames() {
-    [[ $1 == gpu-* ]]
-}
-
 # The render world's line for a visit's first drawn frame, as a walker regex.
 WEATHER_FIRST_DRAWN='Home\sweather:\sfirst\sframe\sdrawn'
 
 # The runs that wait on the start card for Clouds Low or High to draw before their pictures. The
 # rock runs picture the clouds too, but have no start card and wait for their first frame in their
-# own steps; the timed runs' first picture comes some 20 s later, and they keep one camera path with
-# Off.
+# own steps; the views' first picture comes 15 s or more later, and they keep one camera path with Off.
 weather_pictures_clouds() {
     case ${1%-1440} in
         tour | day-clouds-low | day-high | plume-clouds-low | clip)
@@ -318,11 +299,11 @@ weather_low_view() {
         " at:$centre $WEATHER_LOW_TURN sleep:1 shot:$shot"
 }
 
-# The timed path, windows and names hidden, with the pointer at CENTRE: each view is held and then
+# Windows and names hidden, with the pointer at CENTRE: five views, each held for HOLD and then
 # pictured. Every input is a wheel step or a tilt that stops at its limit, so two runs stand in the
 # same places even if a frame outlasts a drag's hold; a turn might not (see the low view above).
-weather_timed_views() {
-    local centre=$1 hold=$WEATHER_VIEW_HOLD
+weather_view_path() {
+    local centre=$1 hold=$2
     printf '%s' "at:$centre $hold shot:opening" \
         " scroll:7 $hold shot:at-222m" \
         " scroll:9 $hold shot:at-40m" \
@@ -343,14 +324,30 @@ weather_plume_after_low_view() {
     printf '%s' "at:$centre $WEATHER_LOW_TURN_BACK scroll:-2 $(weather_plume_view "$centre")"
 }
 
+# Begin, and on until the run's tick is logged.
+weather_begin() {
+    printf 'key:Return:0.1 waitlog:Home\\s%s\\shash\\s:90' "$(weather_hold_tick "$1")"
+}
+
+# Begin, and the Home clock held at the run's tick.
+weather_hold_the_light() {
+    printf '%s key:space:0.1 waitlog:Home\\sspeed:\\spaused$:15' "$(weather_begin "$1")"
+}
+
+# A views run's steps from the start card on, with the pointer at CENTRE and each view held for HOLD.
+weather_views_steps() {
+    local run=$1 centre=$2 hold=$3
+    printf '%s %s %s %s' "$(weather_start_card "$run")" "$(weather_hold_the_light "$run")" \
+        "$WEATHER_HIDE_WINDOWS" "$(weather_view_path "$centre" "$hold")"
+}
+
 weather_steps() {
     local start_card centre hold=$WEATHER_DRAG_HOLD_S
     start_card=$(weather_start_card "$1")
-    centre=$(weather_centre "$1")
-    local begin='key:Return:0.1 waitlog:Home\s60\shash\s:45'
-    local hide_windows='key:F1:0.2 waitlog:Home\swindows:\sHidden$:30'
-    # Full daylight, held there for the runs that are set beside each other (above).
-    local hold_the_daylight="$begin key:space:0.1 waitlog:Home\\sspeed:\\spaused\$:15"
+    centre=$(weather_centre_of "$(weather_size "$1")")
+    local begin hold_the_light
+    begin=$(weather_begin "$1")
+    hold_the_light=$(weather_hold_the_light "$1")
     local preview='waitlog:Home\sview:\sRock\sCity\sat\stick\s:60'
     case ${1%-1440} in
         tour)
@@ -380,168 +377,115 @@ weather_steps() {
         day-off | day-clouds-low | day-high)
             local held=''
             [[ $1 != day-high ]] || held=' sleep:2 shot:held-a sleep:3 shot:held-b'
-            printf '%s' "$start_card$held $hold_the_daylight sleep:1 shot:day-opening" \
-                " $(weather_low_view "$centre" 2 day-low) $hide_windows sleep:1 shot:day-edge"
+            printf '%s' "$start_card$held $hold_the_light sleep:1 shot:day-opening" \
+                " $(weather_low_view "$centre" 2 day-low) $WEATHER_HIDE_WINDOWS sleep:1 shot:day-edge"
             [[ $(weather_steam "$1") == off ]] || printf ' %s' "$(weather_plume_after_low_view "$centre")"
             ;;
         plume-clouds-low)
-            printf '%s' "$start_card $hold_the_daylight $hide_windows $(weather_plume_view "$centre")"
+            printf '%s' "$start_card $hold_the_light $WEATHER_HIDE_WINDOWS $(weather_plume_view "$centre")"
             ;;
         clip)
-            printf '%s' "$start_card $begin $(weather_low_view "$centre" 2 clip-start)" \
-                " $hide_windows at:$centre $WEATHER_CLIP_TURN at:$centre $WEATHER_CLIP_TURN_BACK" \
+            printf '%s' "$start_card $hold_the_light $(weather_low_view "$centre" 2 clip-start)" \
+                " $WEATHER_HIDE_WINDOWS at:$centre $WEATHER_CLIP_TURN at:$centre $WEATHER_CLIP_TURN_BACK" \
                 ' sleep:1 shot:clip-end'
             ;;
-        gpu-*)
-            printf '%s' "$start_card $hold_the_daylight $hide_windows $(weather_timed_views "$centre")"
-            ;;
+        views-*) weather_views_steps "$1" "$centre" "$WEATHER_VIEW_SETTLE" ;;
         *) fail "no run named $1" ;;
     esac
 }
 
-# The pictures a run's steps take, one per line, in order.
-weather_shots() {
+# The pictures that STEPS take, one per line, in order.
+weather_shots_in() {
     local step
-    for step in $(weather_steps "$1"); do
+    for step in $1; do
         [[ $step == shot:* ]] && printf '%s\n' "${step#shot:}"
     done
     return 0
 }
 
-# The card's graphics and memory clock and its used memory into FILE, twice a second until
-# stopped.
-weather_card_log=''
-weather_record_card() {
-    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used --format=csv,noheader,nounits \
-        -lms 500 > "$1" &
-    weather_card_log=$!
+weather_shots() {
+    weather_shots_in "$(weather_steps "$1")"
 }
 
-weather_stop_card_log() {
-    [ -n "$weather_card_log" ] || return 0
-    kill "$weather_card_log" 2>/dev/null || true
-    wait "$weather_card_log" 2>/dev/null || true
-    weather_card_log=''
+# What the judges are told of a launched run: "run:size:clouds:steam=shot,shot".
+weather_entry() {
+    local run=$1 size=$2 clouds=$3 steam=$4 steps=$5
+    printf '%s:%s:%s:%s=%s\n' "$run" "$size" "$clouds" "$steam" "$(weather_shots_in "$steps" | paste -sd, -)"
 }
 
 weather_out() {
     printf '%s/target/playtest/walk-home-weather-%s\n' "$1" "$2"
 }
 
-# One launch with this run's settings file, and its own save where the run plays live Home.
-weather_launch() {
-    local tree=$1 walk=$2 run=$3 out clouds flags=() view=() records=()
-    out=$(weather_out "$tree" "$run")
-    local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
-    rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/card.csv" \
-        "$out/home-weather-$run.mp4" "$out/home-weather-$run"-*.png
-    mkdir -p -- "$(dirname -- "$settings")"
-    clouds=$(weather_clouds "$run")
-    (umask 077 && weather_settings "$run" > "$settings")
-    mapfile -t flags < <(weather_flags "$run")
-    mapfile -t view < <(weather_view_flags "$run" "$save")
-    if weather_traces_frames "$run"; then
-        records=(-f)
-        weather_record_card "$out/card.csv"
-    elif [[ $run == clip ]]; then
-        records=(-V)
-    fi
-    printf 'home-weather: %s (Clouds %s) in %s\n' "$run" "${clouds:-unset}" "$out"
-    ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-        "$walk" -t "home-weather-$run" -c "$tree" -b target/playtest/aetherfall -S "$(weather_size "$run")" \
-        -r 'Home shown after' "${records[@]}" -i "$(weather_steps "$run")" \
-        -- "${flags[@]}" "${view[@]}" ||
-        fail "the walker failed for $run in $out"
-    weather_stop_card_log
+# The checkout the queue pinned, with its playtest binary.
+weather_tree() {
+    local tree
+    tree=$(cd "${PWQ_TREE:?run this through pwq}" && pwd -P)
+    [ -x "$tree/target/playtest/aetherfall" ] || fail "expected the queued binary at $tree/target/playtest/aetherfall"
+    printf '%s\n' "$tree"
 }
 
-# The pictures and logs of the launched runs, judged together; with the gpu-* runs, their costs.
-weather_judge() {
-    local tree=$1 run shots=()
-    shift
-    for run in "$@"; do
-        shots+=("$run:$(weather_size "$run"):$(weather_clouds "$run"):$(weather_steam "$run")=$(weather_shots "$run" | paste -sd, -)")
-    done
-    python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
-import csv
-import math
+weather_walker() {
+    local walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+    [ -x "$walk" ] || fail "the DF walker is unavailable at $walk"
+    printf '%s\n' "$walk"
+}
+
+# One launch of the walker in the run's own directory: this settings file, then what the walker is
+# asked for (the steps, what to record) and, after --, the game's flags.
+weather_play() {
+    local tree=$1 walk=$2 run=$3 size=$4 settings=$5 out file
+    shift 5
+    out=$(weather_out "$tree" "$run")
+    file="$out/data/aetherfall/settings.txt"
+    rm -f -- "$file" "$out/save.ron" "$out/game.log" "$out/home-weather-$run.mp4" "$out/home-weather-$run"-*.png
+    mkdir -p -- "$(dirname -- "$file")"
+    (umask 077 && printf '%s\n' "$settings" > "$file")
+    ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+        "$walk" -t "home-weather-$run" -c "$tree" -b target/playtest/aetherfall -S "$size" \
+        -r 'Home shown after' "$@" ||
+        fail "the walker failed for $run in $out"
+}
+
+weather_launch() {
+    local tree=$1 walk=$2 run=$3 clouds settings steps records=() flags=() view=()
+    [[ $run != clip ]] || records=(-V)
+    clouds=$(weather_clouds "$run")
+    settings=$(weather_settings "$run")
+    steps=$(weather_steps "$run")
+    mapfile -t flags < <(weather_flags "$run")
+    mapfile -t view < <(weather_view_flags "$run" "$(weather_out "$tree" "$run")/save.ron")
+    printf 'home-weather: %s (Clouds %s) in %s\n' "$run" "${clouds:-unset}" "$(weather_out "$tree" "$run")"
+    weather_play "$tree" "$walk" "$run" "$(weather_size "$run")" "$settings" \
+        "${records[@]}" -i "$steps" -- "${flags[@]}" "${view[@]}"
+}
+
+# The checks of pictures and logs that this walk and tools/speed/clouds.sh both make, as Python:
+# each puts its own judgement after it.
+weather_checks_py() {
+    cat <<'PY'
 import re
-import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
-from statistics import StatisticsError, correlation, fmean, median, pstdev
-from typing import NamedTuple
+from statistics import StatisticsError, correlation
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
-tree, frames_check, *run_shots = sys.argv[1:]
 # Every box below is in the pixels of a picture this wide; a larger picture scales it.
 BOX_WIDTH = 1280
-# The start card covers the middle of the picture; the clouds around it are these boxes.
-CLOUD_REGIONS = ((0, 0, 1280, 180), (0, 180, 260, 720), (1020, 180, 1280, 720))
-# Identical: no pixel of a cloud region differs by more than this on any channel (PNG is
-# lossless; the margin covers the tonemapper's dither, which does not change between frames).
-STILL_CHANNEL_NOISE = 2
-# A view or light that moved, as walk_city_visit.sh measures it (mean absolute difference over
-# the three channels): its bar for a view, and its bar for a light. Not measured on these runs.
-VIEW_CHANGE_MEAN_MIN = 5.0
-LIGHT_CHANGE_MEAN_MIN = 4.0
-# Low and High must change each day picture from Off's in the sky and cloud boxes. A guess, to be
-# raised from the first run: the weather is soft.
-WEATHER_SHOWS_MEAN_MIN = 0.5
-# High and Low march the same clouds at other resolutions and step counts, so they differ only
-# where the march draws. A guess, to be raised from the first run.
-HIGH_LOW_MEAN_MIN = 0.2
 # The render world's line for each visit's first drawn frame, with the weather clock's time then.
 # A run with Clouds Low or High logs one a Home visit, of that quality; the tour leaves for the
 # battle and comes back.
 FIRST_DRAWN = re.compile(r"Home weather: first frame drawn quality=(\w+) clock=([0-9.]+)s")
 QUALITY = {"high": "High", "low": "Low"}
-HOME_VISITS = {"tour": 2}
-# The runs compared with day-off's.
-CLOUDY_DAY_RUNS = ("day-clouds-low", "day-high")
-SIZE_SUFFIXES = ("", "-1440")
-# The march's texel i starts on full pixel scale * i + scale // 2 (home_weather.wesl).
-TEXEL_SCALE = {"High": 2, "Low": 4}
-# Sky and cloud in the two day views, clear of the windows, the city and the steam's plumes, so
-# that the runs with and without the steam can be set side by side there. From the vents and the
-# wind, the plumes come no nearer than 189 px (day-opening) and 92 px (day-low).
-DOTS_BOXES = {
-    "day-opening": ((160, 230, 230, 580), (1180, 210, 1280, 560)),
-    "day-low": ((290, 110, 470, 300), (290, 0, 470, 110), (820, 0, 1030, 130), (500, 130, 690, 290)),
-}
-# day-edge is day-low's view with the windows hidden.
-DAY_BOXES = {**DOTS_BOXES, "day-edge": DOTS_BOXES["day-low"]}
-DOTS_MAX = 0.25
-# The speckle number's square, by the picture's width: as wide on the screen at both sizes, as in
-# the study (reports/clouds-smooth-study/study.py).
-SPECKLE_WINDOW_PX = {1280: 5, 2560: 9}
-# The sky above the city with the windows hidden, in blocks: a block holds clear sky where Off's
-# picture and the clouds' share its structure.
-SKY_BAND = (0, 0, 1280, 128)
-SKY_BLOCK = 16
-SKY_SHARED_STRUCTURE_MIN = 0.95
-SKY_STRUCTURE_DEVIATION_MIN = 3.0
+# The Home visits of a run that leaves Home and comes back.
+HOME_VISITS = {}
 # What each run must log beside its first frames, and what it must not.
 STEAM_DRAWN = "Home steam: on quality=High vents=4"
 TAA_DRAWN = "City look TAA pass drawn"
-REQUIRED_LINES = {
-    "rock": ("City look antialiasing: Smaa",),
-    "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
-}
-FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
-PLAIN_TIMED_RUNS = ("gpu-off", "gpu-low", "gpu-high", "gpu-off-again")
-GOLDEN_RUNS = ("gpu-off-golden", "gpu-high-golden")
-# A timed run says which light it was timed in: live Home has the city's look, with its TAA, only
-# under the golden light.
-for run in PLAIN_TIMED_RUNS:
-    REQUIRED_LINES[run] = ("Home golden light: Off",)
-    FORBIDDEN_LINES[run] = ("Home golden light: On", "City look antialiasing:", TAA_DRAWN)
-for run in GOLDEN_RUNS:
-    REQUIRED_LINES[run] = ("Home golden light: On", "City look antialiasing: Taa", TAA_DRAWN)
-    FORBIDDEN_LINES[run] = ("Home golden light: Off",)
-# Where the city is in every timed view, in a picture BOX_WIDTH wide.
+REQUIRED_LINES = {}
+FORBIDDEN_LINES = {}
+# Where the city is in every view, in a picture BOX_WIDTH wide.
 CITY_BOX = (320, 280, 960, 520)
 # The least mean difference the golden light makes in the city, as walk_home_look.sh holds it. Kept
 # stills at noon differ by 26 to 88 of 255 with it on and off, and by 1 to 7 with High clouds alone.
@@ -554,52 +498,6 @@ GOLDEN_SHOWS_MEAN_MIN = 3.0
 DETAIL_BLUR_PX = 4
 SAME_CAMERA_MIN = 0.6
 SAME_CAMERA_ACROSS_LIGHTS_MIN = 0.15
-# Each timed run's partner, and the least detail their stills of one view may share.
-CAMERA_PARTNERS = {
-    "gpu-low": ("gpu-off", SAME_CAMERA_MIN),
-    "gpu-high": ("gpu-off", SAME_CAMERA_MIN),
-    "gpu-off-again": ("gpu-off", SAME_CAMERA_MIN),
-    "gpu-off-golden": ("gpu-off", SAME_CAMERA_ACROSS_LIGHTS_MIN),
-    "gpu-high-golden": ("gpu-off-golden", SAME_CAMERA_MIN),
-}
-# The runs the others are compared with: their own views must differ, or a wheel that did nothing in
-# every run would pass.
-REFERENCE_RUNS = ("gpu-off", "gpu-off-golden")
-# A timed view's frames are those of the VIEW_WINDOW_S that end VIEW_END_BEFORE_STILL_S before its
-# still was written: after the camera has come to rest, and before the capture can stall the game.
-VIEW_WINDOW_S = 2.5
-VIEW_END_BEFORE_STILL_S = 2.0
-VIEW_MIN_FRAMES = 20
-# A cost is an estimate when the two Off runs of a view are farther apart than this.
-OFF_DIFFERENCE_MAX_MS = 0.3
-PLAIN_OFF_RUNS = ("gpu-off", "gpu-off-again")
-
-
-class Cost(NamedTuple):
-    """A cost line of each view: what it is of, and the runs it is counted from."""
-
-    title: str
-    quality_name: str
-    run: str
-    off_runs: tuple
-
-
-COSTS = (
-    Cost("Low", "Low", "gpu-low", PLAIN_OFF_RUNS),
-    Cost("High", "High", "gpu-high", PLAIN_OFF_RUNS),
-    Cost("High, golden light", "High", "gpu-high-golden", ("gpu-off-golden",)),
-)
-# How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
-# alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
-TOUR_CLOCK_MIN_S = 5.0
-VIEW_PAIRS = (
-    ("opening-later", "pan"), ("pan", "at-222m"), ("at-222m", "at-40m"), ("at-40m", "orbit"), ("orbit", "orbit-back"),
-    ("weather-on", "low"),
-)
-ROCK_VIEW_PAIRS = (("original-again", "low"),)
-TAA_VIEW_PAIRS = (("original", "low"),)
-LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
-SKY_PAIRS = (("orbit-back", "weather-off"), ("weather-off", "weather-on"))
 error_level = re.compile(r"(^|\s)ERROR\s")
 game_error = re.compile(
     r"panicked at|wgpu (error|validation error)|device lost|shadererror|rendererror"
@@ -612,6 +510,41 @@ game_error = re.compile(
 weather_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)")
 
 failures = []
+# What read_runs was told of each run.
+shots, sizes, clouds, steam = {}, {}, {}, {}
+
+
+def expect_golden_light(plain_runs, golden_runs):
+    """A run says which light it was in: live Home has the city's look, with its TAA, only under
+    the golden light."""
+    for run in plain_runs:
+        REQUIRED_LINES[run] = ("Home golden light: Off",)
+        FORBIDDEN_LINES[run] = ("Home golden light: On", "City look antialiasing:", TAA_DRAWN)
+    for run in golden_runs:
+        REQUIRED_LINES[run] = ("Home golden light: On", "City look antialiasing: Taa", TAA_DRAWN)
+        FORBIDDEN_LINES[run] = ("Home golden light: Off",)
+
+
+def read_runs(entries):
+    for entry in entries:
+        head, names = entry.split("=", 1)
+        run, size, setting, steam[run] = head.split(":")
+        clouds[run] = setting
+        sizes[run] = tuple(int(side) for side in size.split("x"))
+        shots[run] = [name for name in names.split(",") if name]
+
+
+def read_pictures():
+    return {run: {shot: picture(run, shot) for shot in names} for run, names in shots.items()}
+
+
+def read_logs():
+    """Each run's log lines, checked for faults, its first drawn frames and its required lines."""
+    logs = {run: check_log(run) for run in shots}
+    for run, lines in logs.items():
+        check_first_drawn(run, lines)
+        check_required_lines(run, lines)
+    return logs
 
 
 def out(run):
@@ -637,26 +570,6 @@ def scaled(box, image):
 
 def mean_difference(before, after):
     return sum(ImageStat.Stat(ImageChops.difference(before, after)).mean) / 3
-
-
-def regions(image, boxes=CLOUD_REGIONS):
-    return [image.crop(scaled(box, image)) for box in boxes]
-
-
-def changed_cloud_pixels(before, after):
-    total = 0
-    for a, b in zip(regions(before), regions(after)):
-        red, green, blue = ImageChops.difference(a, b).split()
-        largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-        total += sum(largest.histogram()[STILL_CHANNEL_NOISE + 1:])
-    return total
-
-
-def mean_difference_in(before, after, boxes):
-    pairs = list(zip(regions(before, boxes), regions(after, boxes)))
-    weights = [a.width * a.height for a, _ in pairs]
-    means = [mean_difference(a, b) for a, b in pairs]
-    return sum(m * w for m, w in zip(means, weights)) / sum(weights)
 
 
 def check_log(run):
@@ -686,24 +599,6 @@ def check_first_drawn(run, lines):
     if qualities != [quality] * visits:
         expected = f"{visits} of quality {quality}" if quality else "none (Clouds Off)"
         failures.append(f"{run}: expected {expected} '{FIRST_DRAWN.pattern}' line(s), saw {qualities}")
-
-
-def check_tour_clock(lines):
-    clocks = [clock for _, clock in first_drawn(lines)]
-    if len(clocks) != 2:
-        return
-    ran = clocks[1] - clocks[0]
-    print(f"home-weather: tour: the weather clock ran {ran:.2f} s between the two visits' first frames")
-    if ran < TOUR_CLOCK_MIN_S:
-        failures.append(f"tour: the weather clock did not run: {ran:.2f} s < {TOUR_CLOCK_MIN_S} s between the visits")
-
-
-def check_pairs(run, frames, pairs, minimum, what):
-    for before, after in pairs:
-        change = mean_difference(frames[before], frames[after])
-        print(f"home-weather: {run}: {before} -> {after} mean difference {change:.2f}")
-        if change < minimum:
-            failures.append(f"{run}: {what} from {before} to {after}: {change:.2f} < {minimum}")
 
 
 def check_required_lines(run, lines):
@@ -753,28 +648,146 @@ def check_same_camera(pictures, run, partner, least):
                             f" {share:.2f} < {least}")
 
 
-def check_cameras(pictures):
-    for run in REFERENCE_RUNS:
+def check_cameras(pictures, reference_runs, partners):
+    """The reference runs' own views must differ, or a wheel that did nothing in every run would
+    pass; every other run must be at its partner's camera."""
+    for run in reference_runs:
         check_views_differ(pictures, run)
-    for run, (partner, least) in CAMERA_PARTNERS.items():
+    for run, (partner, least) in partners.items():
         check_same_camera(pictures, run, partner, least)
 
 
-def check_golden_light(pictures):
+def check_golden_light(pictures, off, off_golden, high, high_golden):
     """The log says what was asked for; the stills show that the light was drawn. Off's golden still
     differs from Off's, and High's golden still is nearer to that than to High's."""
-    for view, off_golden in pictures["gpu-off-golden"].items():
-        lit = city_difference(pictures["gpu-off"][view], off_golden)
-        high, high_golden = pictures["gpu-high"][view], pictures["gpu-high-golden"][view]
-        to_off, to_high = city_difference(off_golden, high_golden), city_difference(high, high_golden)
+    for view, lit_off in pictures[off_golden].items():
+        lit = city_difference(pictures[off][view], lit_off)
+        plain_high, lit_high = pictures[high][view], pictures[high_golden][view]
+        to_off, to_high = city_difference(lit_off, lit_high), city_difference(plain_high, lit_high)
         print(f"home-weather: {view}: the golden light changes Off's city by {lit:.2f}; High's golden city"
               f" differs from Off's golden one by {to_off:.2f}, from High's by {to_high:.2f}")
         if lit < GOLDEN_SHOWS_MEAN_MIN:
-            failures.append(f"gpu-off-golden: {view} shows no golden light: its city differs from gpu-off's"
+            failures.append(f"{off_golden}: {view} shows no golden light: its city differs from {off}'s"
                             f" by {lit:.2f} < {GOLDEN_SHOWS_MEAN_MIN}")
         if to_high <= to_off:
-            failures.append(f"gpu-high-golden: {view} shows no golden light: its city is no nearer to"
-                            f" gpu-off-golden's ({to_off:.2f}) than to gpu-high's ({to_high:.2f})")
+            failures.append(f"{high_golden}: {view} shows no golden light: its city is no nearer to"
+                            f" {off_golden}'s ({to_off:.2f}) than to {high}'s ({to_high:.2f})")
+
+
+def exit_with_failures():
+    if failures:
+        sys.exit("home-weather: " + "\nhome-weather: ".join(failures))
+PY
+}
+
+weather_judge_py() {
+    cat <<'PY'
+from statistics import fmean, pstdev
+
+# The start card covers the middle of the picture; the clouds around it are these boxes.
+CLOUD_REGIONS = ((0, 0, 1280, 180), (0, 180, 260, 720), (1020, 180, 1280, 720))
+# Identical: no pixel of a cloud region differs by more than this on any channel (PNG is
+# lossless; the margin covers the tonemapper's dither, which does not change between frames).
+STILL_CHANNEL_NOISE = 2
+# A view or light that moved, as walk_city_visit.sh measures it (mean absolute difference over
+# the three channels): its bar for a view, and its bar for a light. Not measured on these runs.
+VIEW_CHANGE_MEAN_MIN = 5.0
+LIGHT_CHANGE_MEAN_MIN = 4.0
+# Low and High must change each day picture from Off's in the sky and cloud boxes. A guess, to be
+# raised from the first run: the weather is soft.
+WEATHER_SHOWS_MEAN_MIN = 0.5
+# High and Low march the same clouds at other resolutions and step counts, so they differ only
+# where the march draws. A guess, to be raised from the first run.
+HIGH_LOW_MEAN_MIN = 0.2
+HOME_VISITS["tour"] = 2
+# The runs compared with day-off's.
+CLOUDY_DAY_RUNS = ("day-clouds-low", "day-high")
+SIZE_SUFFIXES = ("", "-1440")
+# The march's texel i starts on full pixel scale * i + scale // 2 (home_weather.wesl).
+TEXEL_SCALE = {"High": 2, "Low": 4}
+# Sky and cloud in the two day views, clear of the windows, the city and the steam's plumes, so
+# that the runs with and without the steam can be set side by side there. From the vents and the
+# wind, the plumes come no nearer than 189 px (day-opening) and 92 px (day-low).
+DOTS_BOXES = {
+    "day-opening": ((160, 230, 230, 580), (1180, 210, 1280, 560)),
+    "day-low": ((290, 110, 470, 300), (290, 0, 470, 110), (820, 0, 1030, 130), (500, 130, 690, 290)),
+}
+# day-edge is day-low's view with the windows hidden.
+DAY_BOXES = {**DOTS_BOXES, "day-edge": DOTS_BOXES["day-low"]}
+DOTS_MAX = 0.25
+# The speckle number's square, by the picture's width: as wide on the screen at both sizes, as in
+# the study (reports/clouds-smooth-study/study.py).
+SPECKLE_WINDOW_PX = {1280: 5, 2560: 9}
+# The sky above the city with the windows hidden, in blocks: a block holds clear sky where Off's
+# picture and the clouds' share its structure.
+SKY_BAND = (0, 0, 1280, 128)
+SKY_BLOCK = 16
+SKY_SHARED_STRUCTURE_MIN = 0.95
+SKY_STRUCTURE_DEVIATION_MIN = 3.0
+REQUIRED_LINES = {
+    "rock": ("City look antialiasing: Smaa",),
+    "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
+}
+FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
+PLAIN_VIEW_RUNS = ("views-off-1440", "views-high-1440")
+GOLDEN_VIEW_RUNS = ("views-off-golden-1440", "views-high-golden-1440")
+expect_golden_light(PLAIN_VIEW_RUNS, GOLDEN_VIEW_RUNS)
+# Each views run's partner, and the least detail their stills of one view may share.
+CAMERA_PARTNERS = {
+    "views-high-1440": ("views-off-1440", SAME_CAMERA_MIN),
+    "views-off-golden-1440": ("views-off-1440", SAME_CAMERA_ACROSS_LIGHTS_MIN),
+    "views-high-golden-1440": ("views-off-golden-1440", SAME_CAMERA_MIN),
+}
+REFERENCE_RUNS = ("views-off-1440", "views-off-golden-1440")
+# How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
+# alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
+TOUR_CLOCK_MIN_S = 5.0
+VIEW_PAIRS = (
+    ("opening-later", "pan"), ("pan", "at-222m"), ("at-222m", "at-40m"), ("at-40m", "orbit"), ("orbit", "orbit-back"),
+    ("weather-on", "low"),
+)
+ROCK_VIEW_PAIRS = (("original-again", "low"),)
+TAA_VIEW_PAIRS = (("original", "low"),)
+LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
+SKY_PAIRS = (("orbit-back", "weather-off"), ("weather-off", "weather-on"))
+
+
+def regions(image, boxes=CLOUD_REGIONS):
+    return [image.crop(scaled(box, image)) for box in boxes]
+
+
+def changed_cloud_pixels(before, after):
+    total = 0
+    for a, b in zip(regions(before), regions(after)):
+        red, green, blue = ImageChops.difference(a, b).split()
+        largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        total += sum(largest.histogram()[STILL_CHANNEL_NOISE + 1:])
+    return total
+
+
+def mean_difference_in(before, after, boxes):
+    pairs = list(zip(regions(before, boxes), regions(after, boxes)))
+    weights = [a.width * a.height for a, _ in pairs]
+    means = [mean_difference(a, b) for a, b in pairs]
+    return sum(m * w for m, w in zip(means, weights)) / sum(weights)
+
+
+def check_tour_clock(lines):
+    clocks = [clock for _, clock in first_drawn(lines)]
+    if len(clocks) != 2:
+        return
+    ran = clocks[1] - clocks[0]
+    print(f"home-weather: tour: the weather clock ran {ran:.2f} s between the two visits' first frames")
+    if ran < TOUR_CLOCK_MIN_S:
+        failures.append(f"tour: the weather clock did not run: {ran:.2f} s < {TOUR_CLOCK_MIN_S} s between the visits")
+
+
+def check_pairs(run, frames, pairs, minimum, what):
+    for before, after in pairs:
+        change = mean_difference(frames[before], frames[after])
+        print(f"home-weather: {run}: {before} -> {after} mean difference {change:.2f}")
+        if change < minimum:
+            failures.append(f"{run}: {what} from {before} to {after}: {change:.2f} < {minimum}")
 
 
 def check_day_shows_clouds(pictures, run, off_run):
@@ -883,172 +896,11 @@ def check_clip():
         failures.append(f"clip: no video at {path}")
 
 
-# The card's clock, which follows the load. Nothing from here to the next run of this walk's own
-# names knows the walk: a shared tools/gpu_timing.py can take it as it stands.
-NOMINAL_BOOST_MHZ = 2572  # the card's nominal boost, the one clock times are converted to
-CLOCK_SPREAD_MAX = 0.03
-
-
-class CardSample(NamedTuple):
-    taken_s: float
-    graphics_mhz: int
-    memory_mhz: int
-    used_mib: int
-
-
-class CardClock(NamedTuple):
-    graphics_mhz: float
-    memory_mhz: float
-
-
-def card_samples(path):
-    """Each whole line that nvidia-smi wrote for timestamp,clocks.gr,clocks.mem,memory.used as
-    csv,noheader,nounits; none without the file."""
-    if not path.is_file():
-        return []
-    samples = []
-    for line in path.read_text().splitlines(keepends=True):
-        fields = [field.strip() for field in line.split(",")]
-        if len(fields) == 4 and line.endswith("\n") and all(field.isdigit() for field in fields[1:]):
-            taken = datetime.strptime(fields[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            samples.append(CardSample(taken, *map(int, fields[1:])))
-    return samples
-
-
-def card_clock(samples, seconds):
-    """The median clocks of the samples of a span; None with fewer than a sample a second."""
-    if len(samples) < max(1, math.floor(seconds)):
-        return None
-    return CardClock(median(s.graphics_mhz for s in samples), median(s.memory_mhz for s in samples))
-
-
-def at_nominal_clock(ms, clock):
-    return ms * clock.graphics_mhz / NOMINAL_BOOST_MHZ
-
-
-def unlike_clocks(clocks):
-    """Why times taken at these clocks, by run name, cannot be compared; None when they can."""
-    missing = [name for name, clock in clocks.items() if clock is None]
-    if missing:
-        return f"fewer than one clock sample a second in {', '.join(missing)}"
-    graphics = [clock.graphics_mhz for clock in clocks.values()]
-    if round(max(graphics) / min(graphics) - 1, 6) > CLOCK_SPREAD_MAX:
-        listed = ", ".join(f"{name} {clock.graphics_mhz:.0f} MHz" for name, clock in clocks.items())
-        return f"the graphics clocks lie more than {CLOCK_SPREAD_MAX:.0%} apart: {listed}"
-    if len({clock.memory_mhz for clock in clocks.values()}) > 1:
-        listed = ", ".join(f"{name} {clock.memory_mhz:.0f} MHz" for name, clock in clocks.items())
-        return f"the memory clock changed its step: {listed}"
-    return None
-
-
-# This walk's own again.
-class TimedView(NamedTuple):
-    median_ms: float
-    card: list  # the card's samples over the view's frames
-
-
-def timed_views(run, views):
-    """Each view's GPU time and card samples, by view; a view with too few frames is left out."""
-    path = out(run) / "frames.csv"
-    report = subprocess.run([sys.executable, "-B", frames_check, str(path)], capture_output=True, text=True)
-    print((report.stdout or report.stderr).strip())
-    if report.returncode != 0:
-        failures.append(f"{run}: the frame trace {path} failed its check")
-        return {}
-    with path.open(encoding="utf-8", newline="") as trace:
-        rows = list(csv.DictReader(trace))
-    # The game writes the trace's last row as it quits, so the file's time places its seconds.
-    start_s = path.stat().st_mtime - float(rows[-1]["elapsed_s"])
-    frames = [(start_s + float(row["elapsed_s"]), float(row["gpu_ms"])) for row in rows if row["gpu_ms"]]
-    samples = card_samples(out(run) / "card.csv")
-    found = {}
-    for view in views:
-        last_s = still(run, view).stat().st_mtime - VIEW_END_BEFORE_STILL_S
-        first_s = last_s - VIEW_WINDOW_S
-        times = [ms for taken_s, ms in frames if first_s <= taken_s <= last_s]
-        if len(times) < VIEW_MIN_FRAMES:
-            failures.append(f"{run}: {view} has {len(times)} frames with a GPU time, fewer than {VIEW_MIN_FRAMES}")
-            continue
-        found[view] = TimedView(median(times), [s for s in samples if first_s <= s.taken_s <= last_s])
-    return found
-
-
-def over_off(value, off_values):
-    # Rounded so that a value on a limit is not moved past it by float arithmetic.
-    return round(value - fmean(off_values), 6) + 0.0
-
-
-def clock_range(samples):
-    if not samples:
-        return "not sampled"
-    graphics = [s.graphics_mhz for s in samples]
-    return f"{min(graphics)}/{median(graphics):.0f}/{max(graphics)}"
-
-
-def card_memory(quality_name, samples, off_samples):
-    if not samples or not off_samples:
-        return "card memory not sampled"
-    used, off_used = (median(s.used_mib for s in found) for found in (samples, off_samples))
-    return (f"card memory Off {off_used:.0f} MiB, {quality_name} {used:.0f} MiB, difference {used - off_used:+.0f} MiB"
-            " (whole card, other programs included)")
-
-
-def cost_line(cost, view, offs):
-    """One view's cost of a quality over the Off runs, which are by run name."""
-    off_ms = [off.median_ms for off in offs.values()]
-    clocks = {run: card_clock(found.card, VIEW_WINDOW_S) for run, found in {**offs, cost.run: view}.items()}
-    reasons = [reason] if (reason := unlike_clocks(clocks)) else []
-    apart = round(max(off_ms) - min(off_ms), 6)
-    if apart > OFF_DIFFERENCE_MAX_MS:
-        reasons.append(f"the two Off runs are {apart:.2f} ms apart, more than {OFF_DIFFERENCE_MAX_MS} ms")
-    word = f"estimate ({'; '.join(reasons)})" if reasons else "measured"
-    if len(offs) == 1:
-        word += ", one Off run"
-    if None in clocks.values():
-        at_one_clock = "no cost at one clock"
-    else:
-        converted = over_off(at_nominal_clock(view.median_ms, clocks[cost.run]),
-                             [at_nominal_clock(off.median_ms, clocks[run]) for run, off in offs.items()])
-        at_one_clock = f"cost at {NOMINAL_BOOST_MHZ} MHz {converted:.2f} ms"
-    off_samples = [sample for off in offs.values() for sample in off.card]
-    return (f"Off {fmean(off_ms):.2f} ms, {cost.quality_name} {view.median_ms:.2f} ms,"
-            f" cost {over_off(view.median_ms, off_ms):.2f} ms, {word}; graphics clock MHz lowest/median/highest:"
-            f" Off {clock_range(off_samples)}, {cost.quality_name} {clock_range(view.card)}; {at_one_clock};"
-            f" {card_memory(cost.quality_name, view.card, off_samples)}")
-
-
-def broken(runs):
-    """Those of the runs that the walk has a failure for."""
-    return [run for run in runs if any(failure.startswith(f"{run}: ") for failure in failures)]
-
-
-def print_costs(views):
-    """A line for each view and quality. A cost from a broken run would be a lie: none is printed."""
-    timed_runs = dict.fromkeys(run for cost in COSTS for run in (*cost.off_runs, cost.run))
-    timed = {run: timed_views(run, views) for run in timed_runs}
-    for cost in COSTS:
-        spoilt = broken((cost.run, *cost.off_runs))
-        if spoilt:
-            print(f"home-weather: cost of {cost.title} not printed: {', '.join(spoilt)} broken")
-            continue
-        for view in views:
-            line = cost_line(cost, timed[cost.run][view], {run: timed[run][view] for run in cost.off_runs})
-            print(f"home-weather: cost {view}, {cost.title}: {line}")
-
-
 try:
-    shots, sizes, clouds, steam = {}, {}, {}, {}
-    for entry in run_shots:
-        head, names = entry.split("=", 1)
-        run, size, setting, steam[run] = head.split(":")
-        clouds[run] = setting
-        sizes[run] = tuple(int(side) for side in size.split("x"))
-        shots[run] = names
-    pictures = {run: {shot: picture(run, shot) for shot in names.split(",") if shot} for run, names in shots.items()}
-    logs = {run: check_log(run) for run in shots}
-    for run, lines in logs.items():
-        check_first_drawn(run, lines)
-        check_required_lines(run, lines)
+    tree, *entries = sys.argv[1:]
+    read_runs(entries)
+    pictures = read_pictures()
+    logs = read_logs()
 
     tour = pictures["tour"]
     check_pairs("tour", tour, VIEW_PAIRS, VIEW_CHANGE_MEAN_MIN, "the view did not move")
@@ -1088,37 +940,39 @@ try:
         print_sky_darkening(pictures, run)
     check_clip()
 
-    if "gpu-off" in shots:
-        check_cameras(pictures)
-        check_golden_light(pictures)
-        print_costs(shots["gpu-off"].split(","))
+    check_cameras(pictures, REFERENCE_RUNS, CAMERA_PARTNERS)
+    (off, high), (off_golden, high_golden) = PLAIN_VIEW_RUNS, GOLDEN_VIEW_RUNS
+    check_golden_light(pictures, off, off_golden, high, high_golden)
 except (OSError, ValueError, KeyError) as error:
     failures.append(str(error))
 
-if failures:
-    sys.exit("home-weather: " + "\nhome-weather: ".join(failures))
+exit_with_failures()
 PY
+}
+
+# The pictures and logs of the launched runs, judged together.
+weather_judge() {
+    local tree=$1 run clouds steps entries=()
+    shift
+    for run in "$@"; do
+        clouds=$(weather_clouds "$run")
+        steps=$(weather_steps "$run")
+        entries+=("$(weather_entry "$run" "$(weather_size "$run")" "$clouds" "$(weather_steam "$run")" "$steps")")
+    done
+    python3 -B - "$tree" "${entries[@]}" < <(weather_checks_py && weather_judge_py)
 }
 
 main() {
     [ "$#" -eq 0 ] || fail 'the weather walk takes no arguments'
-    local tree walk run runs=()
-    tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
+    local tree walk run
     [ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -n "${PWQ_OUT:-}" ] || fail 'run this walk grouped, through pwq verify'
+    tree=$(weather_tree)
+    walk=$(weather_walker)
     cd "$tree"
-    [ -x "$tree/target/playtest/aetherfall" ] || fail "expected the queued binary at $tree/target/playtest/aetherfall"
-    walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
-    [ -x "$walk" ] || fail "the DF walker is unavailable at $walk"
-    trap weather_stop_card_log EXIT
-    mapfile -t runs < <(weather_selected_runs)
-    if ! weather_has_the_gpu_alone; then
-        printf 'home-weather: no costs, other walks may share the GPU (PWQ_WALK_SLOTS=%s); run this walk alone to have them\n' \
-            "${PWQ_WALK_SLOTS:-unset}"
-    fi
-    for run in "${runs[@]}"; do
+    for run in "${WEATHER_RUNS[@]}"; do
         weather_launch "$tree" "$walk" "$run"
     done
-    weather_judge "$tree" "${runs[@]}"
+    weather_judge "$tree" "${WEATHER_RUNS[@]}"
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
         'home-weather: F4 changed the light in the Rock City preview; that does not show the march drew there.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
@@ -1126,7 +980,8 @@ main() {
         'home-weather: fault only, dots on the march'\''s own columns and rows: the speckle numbers are printed, not judged.' \
         'home-weather: Open the pictures to judge the look. Compare day-off, day-clouds-low and day-high (day-opening,' \
         'home-weather: day-low, day-edge) and the plumes (plume in day-off, plume-clouds-low and day-high), each also at' \
-        'home-weather: 2560x1440 (*-1440); rock and rock-taa set SMAA beside TAA; the clip shows the clouds in motion' \
+        'home-weather: 2560x1440 (*-1440); the views-* runs set Off beside High at five distances, in the plain and the' \
+        'home-weather: golden light; rock and rock-taa set SMAA beside TAA; the clip shows the clouds in motion' \
         'home-weather: (walk-home-weather-clip/home-weather-clip.mp4).' \
         'home-weather: Clouds also turn HDR on, which recolours the sky and water; the low views may be a few px apart.'
 }

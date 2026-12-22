@@ -674,12 +674,12 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
   mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
-- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather cost is
+- **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the measured weather cost is
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A with
   the golden light off. Under the golden light (`gpu-off-golden` has `Hdr` already) the cost is
-  without it. The walk reports costs only with the GPU to itself, which `gpu_exclusive` in
-  `pwq.json` or a focused run gives it. Neither keeps another lane's job or another program off
-  the card, so rerun a surprising number before you believe it.
+  without it. `tools/speed/clouds.sh` reports costs, only with the card claimed for it. The claim
+  does not keep another lane's job or another program off the card, so rerun a surprising number
+  before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
@@ -721,12 +721,13 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **What and how it shows:** Before the tile filter a walk read High at 1.21 and 1.48 ms over Off
   (walks `c84c0a9` and `d5c0d48`, 1280x720, no clock of the card, so neither is proven). The
   composite now loads about 12.5 texels a pixel with clouds (it loaded 8), about 20.5 with clouds
-  and steam. The walk reports the cost at 2560x1440 and judges none (owner, 22/12/2026). The card's
-  clock follows the load, so its lines may all end in `estimate`.
+  and steam. `tools/speed/clouds.sh` reports the cost at 2560x1440 and judges none (owner,
+  22/12/2026); no speed is measured until the owner says so. The card's clock follows the load, so
+  its lines may all end in `estimate`.
 - **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; the
-  `home-weather: cost` lines of `tools/walk_home_weather.sh`.
+  `home-weather: cost` lines of `tools/speed/clouds.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
-- **Suggested fix:** Read the walk first. If its lines are estimates for the clock, the lead fixes
+- **Suggested fix:** Read a measurement first. If its lines are estimates for the clock, the lead fixes
   the card's clock for a quiet window (`nvidia-smi -lgc`, needs root). If the cost matters on the
   owner's list, cut loads before touching the filter (beside the clouds the steam's four depths
   repeat ones the clouds read).
@@ -735,25 +736,26 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **What and how it shows:** The pass takes the finer divisor of what the clouds and the steam
   ask for, and Workshop steam is High by default. So a player with Clouds Low marches the clouds
-  at half resolution, not a quarter, with Low's step counts. The walk times every run with the
-  steam High, so its Low cost is this one; no walk times Low at a quarter.
+  at half resolution, not a quarter, with Low's step counts. `tools/speed/clouds.sh` times every
+  run with the steam High, so its Low cost is this one; nothing times Low at a quarter.
 - **Where:** `HomeWeather::downscale` in `crates/aetherfall/src/home/art/weather.rs`;
-  `weather_steam` in `tools/walk_home_weather.sh`.
+  `clouds_settings` in `tools/speed/clouds.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
-- **Suggested fix:** Read the walk's Low lines. If they are too dear, either accept it as the
+- **Suggested fix:** Read the measured Low lines. If they are too dear, either accept it as the
   owner's call or march the two at their own resolutions.
 
-## Home weather: the timed path and its camera proof have not met the game
+## Home weather: the view path and its camera proof have not met the game
 
-- **What and how it shows:** `tools/walk_home_weather.sh` times five views (F1 pressed, no turn)
-  and tells each run's camera by the fine detail of a city box (`CITY_BOX`, `SAME_CAMERA_MIN` 0.6,
+- **What and how it shows:** `tools/walk_home_weather.sh` pictures five views (F1 pressed, no
+  turn; `tools/speed/clouds.sh` times the same ones) and tells each run's camera by the fine detail of a city box (`CITY_BOX`, `SAME_CAMERA_MIN` 0.6,
   `SAME_CAMERA_ACROSS_LIGHTS_MIN` 0.15). The bars come from kept stills of other views: the same
   camera 0.98 to 1.00, another distance under 0.05, golden on against off 0.31 to 0.82. Not read
   yet: the box on the `far` and `low` views, walkers and steam at 40 m, TAA against TAA, the low
   view's share of sky and cloud under High, and `GOLDEN_SHOWS_MEAN_MIN` on these views.
-- **Where:** `tools/walk_home_weather.sh` (`CAMERA_PARTNERS`, `check_golden_light`).
+- **Where:** `tools/walk_home_weather.sh` (`CAMERA_PARTNERS`, `check_golden_light`). The golden
+  views are held at tick 120, the golden light's noon, where no kept still has been compared.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
-- **Suggested fix:** Open the first walk's `gpu-*` stills and read its `city detail shared` and
+- **Suggested fix:** Open the first walk's `views-*` stills and read its `city detail shared` and
   `golden light changes` lines; move the box or a bar only on those.
 
 ## Home weather: what the smooth-clouds walk and study do not prove
@@ -1036,9 +1038,10 @@ meets none of these cases.
 ## Three walks copy the card figures
 
 - **What and how it shows:** The card sampler, its stop and the `card_samples` and card-figure
-  code stand in three walks, so a fix to one can miss the others. The weather walk's copy also
+  code stand in three scripts, so a fix to one can miss the others. The clouds' copy also
   samples the used memory and holds the clock rule (`card_clock`, `unlike_clocks`).
-- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`, `tools/walk_home_weather.sh`.
+- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`, `tools/speed/clouds.sh` (which
+  takes the sampler from `tools/speed/speed.sh`; its readers and clock rule are still its own).
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
 - **Suggested fix:** Move them into one sourced shell file and one Python module,
   `tools/gpu_timing.py`.
