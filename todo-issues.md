@@ -653,22 +653,21 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 ## Home weather: known limits after review round 2 (FX-06)
 
 - **N1, the whole frame is recoloured:** where live Home renders to `Hdr`, the tonemapping pass
-  also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`). Under SMAA in today's
-  light only the weather brings `Hdr`, so Clouds Low or High, and F6, shift the sky's colours
-  too, not only add clouds. Under TAA, the default, and under the golden light the frame is `Hdr`
-  whatever the clouds do (see "Under TAA today's sky is tonemapped"). This was the lead's option
-  A. Show it to the owner in the before/after pictures; if rejected, composite before
-  tonemapping in the LDR path instead.
+  also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`). In today's light only the
+  weather brings `Hdr`, under SMAA and TAA alike, so Clouds Low or High, and F6, shift the sky's
+  colours too, not only add clouds. With the golden light in Home on, the frame is `Hdr` already.
+  This was the lead's option A. Show it to the owner in the before/after pictures; if rejected,
+  composite before tonemapping in the LDR path instead.
 - **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
   mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the measured weather cost is
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A under
-  SMAA with the golden light off, which is what the plain runs store. Under TAA, the default, and
-  under the golden light (`gpu-off-golden` has `Hdr` already) the frame has the target anyway, so
-  the cost is without it. `tools/speed/clouds.sh` reports costs, only with the card claimed for it. The claim
-  does not keep another lane's job or another program off the card, so rerun a surprising number
-  before you believe it.
+  SMAA with the golden light off, which is what the plain runs store. Under TAA, the default, the
+  picture has 16 bits without the clouds too, so there they add no larger target. Under the golden
+  light (`gpu-off-golden` has `Hdr` already) the cost is without both. `tools/speed/clouds.sh`
+  reports costs, only with the card claimed for it. The claim does not keep another lane's job or
+  another program off the card, so rerun a surprising number before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
@@ -1030,10 +1029,13 @@ meets none of these cases.
   Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
   The limit on the held view's flicker was set from 24 filmed frames of other views; the walk
   judges four stills of the opening view, a milder test. The boxes for the sky's and the city's
-  mean colour were placed on one kept picture. The HDR that TAA now brings (`450f348c`) and its
-  Rust tests were written without a compiler: none was built or run, nor seen to fail.
+  mean colour were placed on one kept picture. TAA's 16 bits a colour without `Hdr`, the steam's
+  reading of it and their Rust tests were written without a compiler: none was built or run, nor
+  seen to fail. That 16 bits cure the still flicker is read from Bevy's `taa.wesl` (it counts a
+  pixel's still frames in the history's alpha); no film was made of such a build.
 - **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`,
-  `graphics.rs` and `home/art/weather.rs`.
+  `graphics.rs`, `home/art/weather.rs` and `home/art/gardens/tests.rs`;
+  `graphics/antialiasing.rs`.
 - **Found:** 22/12/2026, tasks `gfx-04-taa-r6` and `taa-todays-light`.
 - **Suggested fix:** Run `check` and `test`, then the walk. Judge `owner-*` first, and have the
   owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
@@ -1165,41 +1167,98 @@ meets none of these cases.
 - **Suggested fix:** Compile `each_build` with and without the definition, as `MAIN_PASS_MOTION`
   does in `crates/aetherfall/src/home/art/water.rs`.
 
-## One Apply that hands `Hdr` to the clouds writes it twice
+## One Apply of golden light off and clouds on writes `Hdr` twice
 
-- **What and how it shows:** Under SMAA, an Apply that turns the golden light off and the clouds
-  on, and one that leaves TAA and turns the clouds on: the plan takes `Hdr` off in `Update`, and
-  the weather puts it back in `PostUpdate`. No wrong frame is drawn, but the pipelines see a
-  removal and an insert. Read from the code.
+- **What and how it shows:** The plan takes `Hdr` off with the look in `Update`, and the weather
+  puts it back in `PostUpdate`. No wrong frame is drawn, but the pipelines see a removal and an
+  insert. Read from the code.
 - **Where:** `apply_camera_plans` in `crates/aetherfall/src/graphics.rs`, `settle_hdr` in
   `crates/aetherfall/src/home/art/weather.rs`.
 - **Found:** 22/12/2026, review 1 of `taa-todays-light` (M2).
 - **Suggested fix:** Let the plan read the weather's wish for HDR, not only the mark that the
   weather sets later in the frame.
 
-## Under TAA today's sky is tonemapped
+## The near cloud sheet can pass 1.0 in TAA's 16 bits
 
-- **What and how it shows:** TAA, the default, now gives Home's camera `Hdr`, so Bevy tonemaps the
-  whole picture after the main pass. The sky cards give their colour as it is, so TonyMcMapface
-  now changes it: expect a darker, duller storm painting and islands, and waterfalls and cloud
-  sheets that also blend before the tonemapping. SMAA in today's light shows the sky as before.
-  The clear colour changes the same way, seen only with the sky off (F6, `--no-sky`). The owner
-  ordered today's sky to stay. The limit of `tools/walk_taa.sh` on the sky's colour between TAA
-  and SMAA is likely to fail. Read from the code, not seen.
-- **Also not looked at:** live-Home walks that store no `game.gfx_aa` (call, default, event,
-  frames, free use, long count, say, skeleton, city visit) draw with this sky.
-- **Where:** `fragment`, `fragment_depth` and `fragment_depth_msaa` in
-  `assets/shaders/table_clouds.wgsl`; `SkyMaterial` in `crates/aetherfall/src/home/art/sky.rs`.
-- **Found:** 22/12/2026, task `taa-todays-light`, repair 2.
-- **Suggested fix:** Measure the shift with the walk, and the lead decides. To keep today's colours
-  the sky must give, where the camera has `Hdr`, the value that the tonemapper turns into them.
+- **What and how it shows:** By day the near cloud sheet's rim gives up to 1.11 in red. An 8-bit
+  picture cuts that before the blend, TAA's 16 bits only after it, so those rim pixels may be 1
+  or 2 levels redder under TAA than under SMAA. Calculated from the shader, not seen. Home's other
+  blended surfaces cannot pass 1.0 without `Hdr`.
+- **Where:** `cloud_plane` in `assets/shaders/table_clouds.wgsl`, `SkyMaterial::specialize` in
+  `crates/aetherfall/src/home/art/sky.rs`.
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 3 (the shader was closed to it).
+- **Suggested fix:** Cut the cloud colour at 1.0 where the pipeline's key has
+  `TONEMAP_IN_SHADER`, that is where the camera has no `Hdr`.
 
-## Comments still say that the steam alone draws into the sRGB target
+## Above 1x, TAA draws the UI with other pipelines than at 1x
 
-- **What and how it shows:** With the clouds off the steam draws into the camera's real target,
-  which under TAA is the HDR one. The headers of the weather shaders and two comments of the
-  water's tests still tie the sRGB target to "clouds off". The code is right.
-- **Where:** `assets/shaders/home_weather.wesl` and `home_weather_upsample.wesl` (the headers);
-  `crates/aetherfall/src/home/art/water.rs` (`PLAIN_VIEW`, `WEATHER_HDR_VIEW`).
-- **Found:** 22/12/2026, task `taa-todays-light`, repair 2 (these files were closed to it).
-- **Suggested fix:** Say "SMAA in today's light without clouds" for the sRGB target.
+- **What and how it shows:** At 1x the UI is drawn into the camera's 16 bits under TAA; above 1x
+  the presenter draws it in 8 bits. The first switch of the Render scale under TAA may so miss the
+  UI for a few frames while its pipelines compile. Read from the code, not seen.
+- **Where:** `keep_the_presenter` in `crates/aetherfall/src/present.rs` (its comment on the 1x
+  pipelines holds with `Hdr` and under SMAA only).
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 3.
+- **Suggested fix:** Switch the row by hand under TAA with a cold shader cache first.
+
+## Replacement GLBs' uris are not checked
+
+- **What and how it shows:** A replacement may name a file that is not there or not listed; the
+  checker passes it, and by the code the game then refuses all the gardens.
+- **Where:** `tools/check_garden_layout.py` (`check_uris` runs for species GLBs only).
+- **Found:** 22/12/2026, review 1 of `task/gardens-hanging-wind`, which passed a release with
+  `../../nowhere/leaf.ktx2`; older than that branch.
+- **Suggested fix:** A replacement's uri must resolve to a listed file inside the bundle (the
+  sealed bundle uses `../maps/...`, so the species rule does not fit).
+
+## The game draws an unlisted detail or distance map unread
+
+- **What and how it shows:** `read_release` checks only files listed in `SHA256SUMS`, so an image
+  that a species GLB names in `species/detail/maps/` or `species/distance/maps/` is loaded even
+  without a line. The checker refuses such a release. Read from the code, not reproduced.
+- **Where:** `check_pins` in `crates/aetherfall/src/home/art/gardens/layout.rs`.
+- **Found:** 22/12/2026, task `gardens-hanging-wind`.
+- **Suggested fix:** Apply the unlisted-file rule of `check_close_maps` to those two folders when
+  the release is read.
+
+## Two species may name one map with different colour roles or samplers
+
+- **What and how it shows:** The game holds one image per path, so by the code the first load
+  decides how both see it, and nothing checks that they agree. Not reproduced.
+- **Where:** `tools/check_garden_layout.py`, the species loading in
+  `crates/aetherfall/src/home/art/gardens/planting.rs`.
+- **Found:** 22/12/2026, review 1 of `task/gardens-hanging-wind`.
+- **Suggested fix:** The checker refuses a map that two GLBs of one tier use with different
+  colour spaces or samplers.
+
+## A late close map is logged under its mesh's name
+
+- **What and how it shows:** When the maps are late, the log's `file=` field still names the
+  species mesh; only the text after it names `species/close/maps/`.
+- **Where:** `crates/aetherfall/src/home/art/gardens.rs`.
+- **Found:** 22/12/2026, task `gardens-hanging-wind` (the file was closed to it).
+- **Suggested fix:** Log the folder as the file.
+
+## After leaving Home at Ultra, a late close mesh can be blamed on the maps
+
+- **What and how it shows:** Leaving Home has the maps read again but keeps the close meshes
+  already asked for. If a species is still unasked, a time-out then names the maps for both, and a
+  map that goes bad between visits takes no held mesh away. Only the log is wrong. Read only.
+- **Where:** `CloseLoad::restart_the_wait` and `late_file` in
+  `crates/aetherfall/src/home/art/gardens/swap.rs`.
+- **Found:** 22/12/2026, review 2 of `gardens-hanging-wind` (N4).
+- **Suggested fix:** Read the maps again only where no mesh is held from the last visit.
+
+## Small points for the next gardens branch (storm wind)
+
+- **N1:** `contact_push` is not among the shader functions compared with the CPU mirror, which
+  leaves the walkers' push out because `contact_gain` is 0. A push at gain 0 would pass the tests
+  and move every plant. Add its text to the comparison (`gardens/wind.rs`).
+- **N2:** `swaying_bounds` in `gardens/planting.rs` says "for a mesh that does not end below its
+  root (the layout checker refuses one)", which reads as if every ivy were refused. Say "for a mesh
+  that reaches up to its root".
+- **N3:** "A bad close file" in `gardens.rs` has three gaps: an undeclared mesh is logged only if
+  `SHA256SUMS` lists it, late maps also cost every species its close mesh, and sharing maps is
+  optional.
+- **N5:** a listed file named `species/close/maps` passes `tools/check_garden_layout.py`, and the
+  game cannot open it as a folder.
+- **Found:** 22/12/2026, review 2 of `gardens-hanging-wind`.
