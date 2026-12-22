@@ -1,7 +1,8 @@
 """Read-only canal substitution check. Run with CITY_DIR ASSEMBLY_JSON for 51e4bd78,
 or --version 2c4e6706 CITY_DIR for the full separate-flow release, or --version
 2c4e6706-r7-ktx2 CITY_DIR for the installed compressed release (2c4e6706-r6-ktx2 for the
-retired one).
+retired one). --version 2c4e6706-r8-draft CITY_DIR judges an unsealed R8 by its own bytes and
+approves nothing.
 
 Contract for a release-relative proposal (not a runtime manifest):
 parent_sha256 identifies the exact parts.json, whose core pins placement.json.
@@ -294,13 +295,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("city", type=Path)
     parser.add_argument("assembly", type=Path, nargs="?")
-    parser.add_argument("--version", choices=("51e4bd78", "2c4e6706", *full.COMPRESSED),
+    parser.add_argument("--version",
+                        choices=("51e4bd78", "2c4e6706", *full.COMPRESSED, full.DRAFT),
                         default="51e4bd78")
     args = parser.parse_args()
     try:
-        if args.version in ("2c4e6706", *full.COMPRESSED):
+        if args.version in ("2c4e6706", *full.COMPRESSED, full.DRAFT):
             if args.assembly is not None:
                 raise ValueError("RC-09 requires only the complete city root")
+            if args.version == full.DRAFT:
+                full.check_rc09(args.city, version=full.draft_version(args.city))
+                print(f"RC-09 {args.version} offline canal integrity OK: draft, not pinned, "
+                      "no approval.")
+                return 0
             if args.version in full.COMPRESSED:
                 full.check_rc09(args.city, version=full.COMPRESSED[args.version])
             else:

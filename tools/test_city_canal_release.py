@@ -317,6 +317,21 @@ class VersionedCanal(unittest.TestCase):
                     self.assertEqual(canal.main(), 1)
                 self.assertEqual(check.call_count, 1)
 
+    def test_the_r8_draft_is_checked_by_its_own_bytes_and_approves_nothing(self):
+        args = ["check", "city", "--version", canal.full.DRAFT]
+        with patch("sys.stdout", io.StringIO()) as out, \
+                patch.object(canal.full, "draft_version") as draft, \
+                patch.object(canal.full, "check_rc09") as check:
+            with patch("sys.argv", args):
+                self.assertEqual(canal.main(), 0)
+                draft.assert_called_once_with(Path("city"))
+                check.assert_called_once_with(Path("city"), version=draft.return_value)
+            self.assertIn("2c4e6706-r8-draft offline canal integrity OK: draft, not pinned, "
+                          "no approval.", out.getvalue())
+            with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
+                self.assertEqual(canal.main(), 1)
+            self.assertEqual(check.call_count, 1)
+
     def test_the_retired_releases_and_png_sources_are_not_versions(self):
         for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a", "2c4e6706-r4c",
                         "2c4e6706-r5a", "2c4e6706-r5a-ktx2", "2c4e6706-r6"):
