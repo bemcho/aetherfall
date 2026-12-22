@@ -1127,3 +1127,18 @@ meets none of these cases.
 - **Where:** `tools/speed/cost.py`.
 - **Found:** 22/12/2026, task `walks-without-timing`.
 - **Suggested fix:** Check them at the first `pwq speed` that the owner asks for.
+
+## The speed reports refuse live Home's antialiasing line in plain light
+
+- **What and how it shows:** since `task/taa-todays-light` live Home in plain light logs
+  `City look antialiasing: Smaa` or `Taa`. `check_log` still forbids that line, and `City look TAA
+  pass drawn`, when the golden light is off, so every plain timed run of the buildings, steam and
+  stone reports would end as a broken run.
+- **Where:** `tools/speed/cost.py`, `check_log`; its callers `tools/speed/buildings.sh`, `steam.sh`
+  and `stone.sh`. `speed_timed_settings plain` in `tools/speed/speed.sh` stores no `game.gfx_aa`,
+  so such a run draws with TAA.
+- **Found:** 22/12/2026, task `taa-todays-light` part B (`cost.py` was closed to it). Read from the
+  code; no timed run was made.
+- **Suggested fix:** in plain light require the line the run's Antialiasing row asks for and forbid
+  the other, with `City look TAA pass drawn` under TAA alone. Say which row a plain timed run
+  stores.
