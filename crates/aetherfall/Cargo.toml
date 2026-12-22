@@ -26,12 +26,14 @@ gt_splash = { workspace = true }
 gt_synth = { workspace = true }
 gt_select = { workspace = true }
 gt_stream = { workspace = true }
+gt_surface = { workspace = true }
 
 [dev-dependencies]
 af_cards = { workspace = true, features = ["testkit"] }
 af_home = { workspace = true, features = ["testkit"] }
 gt_anim = { workspace = true }
-# The offline check of the city flow shader (home/art/water.rs), as gt_terrain's ground shader test.
+# The offline check of the city's flow and stone shaders (home/art/water.rs), as gt_terrain's
+# ground shader test.
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 wesl = "0.6.0"
 
