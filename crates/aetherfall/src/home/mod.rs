@@ -393,7 +393,7 @@ fn spawn_home(
             ..default()
         },
         Projection::Perspective(PerspectiveProjection {
-            near: camera::NEAR_M,
+            near: camera::STRATEGY_NEAR_M,
             far: camera::FAR_M,
             ..default()
         }),

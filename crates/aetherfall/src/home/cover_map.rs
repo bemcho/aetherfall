@@ -29,8 +29,9 @@ use super::{art::city::HiddenByGardens, art::turning::TurningParts, city_ready};
 use crate::{AppState, convert::mix};
 
 const CELL_M: f32 = 0.5;
-/// The room kept over the highest face.
-const ROOM_M: f32 = 1.0;
+/// The room kept over the highest face. Beside a tip as thin as a cell 0.22 m of it are left, and
+/// the corner of a 32:9 picture reaches 0.18 m from the eye.
+const ROOM_M: f32 = 1.3;
 /// How much lower the eye may stand for every metre it is further from a high place.
 const SLOPE: f32 = 2.0;
 /// Triangles are sampled at points no further apart than this, so that nothing thin is missed.
@@ -931,9 +932,10 @@ mod tests {
     #[test]
     fn the_map_keeps_room_over_a_block_and_slopes_down_2_m_a_metre_round_it() {
         let map = CoverMap::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 8.0, 4.0])]);
-        assert!((height_at(&map, 2.0, 2.0) - 9.0).abs() < 1e-3);
+        let top_m = 8.0 + ROOM_M;
+        assert!((height_at(&map, 2.0, 2.0) - top_m).abs() < 1e-3);
         for (x, z, away_m) in [(7.0, 2.0, 3.0_f32), (2.0, -3.0, 3.0), (7.0, 8.0, 5.0)] {
-            let expected = 9.0 - SLOPE * away_m;
+            let expected = top_m - SLOPE * away_m;
             let height_m = height_at(&map, x, z);
             assert!(
                 (height_m - expected).abs() < 1.2,
@@ -1040,7 +1042,7 @@ mod tests {
         let map = HeightMap::of(&crown_top(&bounds, placed)).unwrap();
         for (x, z) in [(10.0, 20.0), (7.3, 17.3), (12.7, 22.7)] {
             let height_m = map.height_m(Vec3::new(x, 0.0, z)).unwrap();
-            assert!((height_m - 1_613.0).abs() < 1e-3, "{height_m}");
+            assert!((height_m - 1_613.3).abs() < 1e-3, "{height_m}");
         }
     }
 

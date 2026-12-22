@@ -1333,8 +1333,8 @@ mod tests {
             .fold(f32::MAX, f32::min)
     }
 
-    // Bevy's depth is reversed and in floats, so the near plane takes no precision from the far
-    // view and one value serves every zoom.
+    // A smaller near plane is no way out: Bevy's ambient shading shifts its depth by a fixed step,
+    // which grows in metres as the near plane shrinks and takes the shade from the foot of walls.
     #[test]
     fn the_home_near_plane_stays_inside_the_maps_least_room_at_both_zoom_limits() {
         let scratch = Scratch::new("camera-table-near");
@@ -1347,7 +1347,7 @@ mod tests {
             let Projection::Perspective(lens) = lenses.single(world).unwrap() else {
                 panic!("expected a perspective Home camera");
             };
-            assert_eq!(lens.near, NEAR_M);
+            assert_eq!(lens.near, STRATEGY_NEAR_M);
             assert!(near_corner_m(lens, 32.0 / 9.0) < room_m, "{room_m} m");
         }
     }
@@ -2436,7 +2436,8 @@ mod tests {
         /// What the player sees: in none of these scenes does the picture turn faster, a pan's or
         /// a quarter turn's own turning included. The aim is `TURN_RATE`, 57 degrees a second;
         /// where a wall asks for more the floor wins. The worst measured is the wheel over a wall,
-        /// 115 degrees a second (a Python copy of the scenes, 22/12/2026).
+        /// 115 degrees a second (a Python copy of the scenes, 22/12/2026). A pan that comes in the
+        /// mouse's own reports is left out: it turns the picture faster, one report at a time.
         const MOST_PICTURE_TURN_DEG_PER_S: f32 = 120.0;
         /// Thin along x, 12 m over the builtin Table's deck.
         const WALL: ([f32; 3], [f32; 3]) = ([-0.1, 1_600.0, 270.0], [0.1, 1_612.0, 330.0]);
