@@ -5,7 +5,8 @@
 //! first frame, in today's light or the look's. The battle camera stays as Bevy makes it.
 //!
 //! TAA's history is its own too: a camera cut, or another size or light of the picture, empties
-//! it, and the log says when TAA has drawn.
+//! it, and the log says when TAA has drawn. The 16 bits a colour that history needs are no part
+//! of a plan: `antialiasing.rs` gives them in the renderer, to every camera with TAA.
 //!
 //! The weather (`weather.rs`) puts its `Hdr` on itself, in the frame it needs it, and states the
 //! need with [`WeatherNeedsHdr`], so the plan never takes that `Hdr` from it. The sky (`sky.rs`)
@@ -15,7 +16,7 @@ mod antialiasing;
 mod plan;
 
 #[cfg(test)]
-pub(crate) use self::antialiasing::add_antialiasing_row;
+pub(crate) use self::antialiasing::{add_antialiasing_row, renderer};
 
 use bevy::{
     anti_alias::{
@@ -39,7 +40,7 @@ use gt_camera::OrbitCameraSystems;
 use gt_settings::Settings;
 
 use self::{
-    antialiasing::{Antialiasing, AntialiasingReader},
+    antialiasing::{Antialiasing, AntialiasingReader, add_taa_picture_format},
     plan::{CameraPlan, Needs, View, plan},
 };
 use crate::{driver::LookAt, home::HomeScene};
@@ -88,6 +89,7 @@ pub(crate) struct ApplyCameraPlans;
 /// so the caller names it.
 pub(crate) fn add<SkyMark: Component>(app: &mut App) {
     antialiasing::add_antialiasing_row(app);
+    add_taa_picture_format(app);
     app.add_message::<LookAt>()
         .init_resource::<AwaitedTaaPass>()
         .init_resource::<UnshownCut>()
@@ -373,11 +375,16 @@ mod tests {
             mouse::{MouseMotion, MouseScrollUnit, MouseWheel},
             touch::TouchPhase,
         },
+        render::render_resource::TextureFormat,
     };
     use gt_camera::{Orbit, OrbitCamera};
     use gt_settings::SetGameValue;
 
-    use super::{antialiasing::ANTIALIASING_SETTING, *};
+    use super::{
+        antialiasing::ANTIALIASING_SETTING,
+        renderer::{self, DrawnView},
+        *,
+    };
     use crate::{
         AppState,
         home::live_home_app,
@@ -881,6 +888,131 @@ mod tests {
             carried(&app, camera),
             live_home_under_the_clouds(Antialiasing::Taa)
         );
+    }
+
+    /// The window's format in a headless app, and Bevy's 16-bit one.
+    const EIGHT_BITS: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+    const SIXTEEN_BITS: TextureFormat = TextureFormat::Rgba16Float;
+
+    /// A picture of `format`, which the camera's entry and the UI's view agree on.
+    fn a_picture(format: TextureFormat, hdr: bool) -> DrawnView {
+        DrawnView {
+            format,
+            hdr,
+            entry: format,
+            ui: format,
+        }
+    }
+
+    /// Live Home under `lines` of the settings file, with a render world that extracts its camera.
+    fn drawn_live_home(scratch: &Scratch, lines: &str) -> (App, Entity) {
+        std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+        let mut app = live_home_app(scratch, |_| {});
+        renderer::attach(&mut app);
+        add_taa_picture_format(&mut app);
+        app.update();
+        let camera = the_camera(&mut app);
+        (app, camera)
+    }
+
+    #[test]
+    fn taa_has_16_bits_and_only_the_clouds_and_the_look_have_hdr() {
+        let rows = [
+            ("smaa", "off", "off", a_picture(EIGHT_BITS, false)),
+            ("taa", "off", "off", a_picture(SIXTEEN_BITS, false)),
+            ("smaa", "high", "off", a_picture(SIXTEEN_BITS, true)),
+            ("taa", "high", "off", a_picture(SIXTEEN_BITS, true)),
+            ("smaa", "off", "on", a_picture(SIXTEEN_BITS, true)),
+            ("taa", "off", "on", a_picture(SIXTEEN_BITS, true)),
+        ];
+
+        for (antialiasing, clouds, look, expected) in rows {
+            let scratch = Scratch::new(&format!("graphics-drawn-{antialiasing}-{clouds}-{look}"));
+            let lines = format!(
+                "game.{ANTIALIASING_SETTING} = {antialiasing}\ngame.clouds = {clouds}\n\
+                 game.gfx_home_look = {look}\n"
+            );
+            let (mut app, camera) = drawn_live_home(&scratch, &lines);
+
+            assert_eq!(
+                renderer::drawn_view(&mut app, camera),
+                expected,
+                "{antialiasing}, clouds {clouds}, golden light {look}"
+            );
+        }
+    }
+
+    /// Each switch is read from the frame after it, so nothing of the last picture stays behind.
+    #[test]
+    fn a_switch_of_the_edges_or_the_clouds_reaches_the_renderer_and_f9_is_left_alone() {
+        let scratch = Scratch::new("graphics-drawn-switches");
+        let (mut app, camera) = drawn_live_home(&scratch, "game.gfx_home_look = off\n");
+        let steps = [
+            (ANTIALIASING_SETTING, "smaa", a_picture(EIGHT_BITS, false)),
+            (ANTIALIASING_SETTING, "taa", a_picture(SIXTEEN_BITS, false)),
+            ("clouds", "high", a_picture(SIXTEEN_BITS, true)),
+            ("clouds", "off", a_picture(SIXTEEN_BITS, false)),
+        ];
+
+        for (setting, value, expected) in steps {
+            choose(&mut app, setting, value);
+
+            assert_eq!(
+                renderer::drawn_view(&mut app, camera),
+                expected,
+                "{setting} {value}"
+            );
+        }
+
+        tap(&mut app, KeyCode::F9);
+        let battle = the_camera(&mut app);
+        assert_eq!(
+            renderer::drawn_view(&mut app, battle),
+            a_picture(EIGHT_BITS, false),
+            "the battle"
+        );
+    }
+
+    #[test]
+    fn only_a_camera_with_taa_is_given_16_bits() {
+        let mut app = App::new();
+        renderer::attach(&mut app);
+        add::<SkyAsks>(&mut app);
+        let cameras = [
+            (
+                "Home's",
+                app.world_mut().spawn((Camera3d::default(), HomeScene)).id(),
+                a_picture(SIXTEEN_BITS, false),
+            ),
+            (
+                "a plain 3D one",
+                app.world_mut().spawn(Camera3d::default()).id(),
+                a_picture(EIGHT_BITS, false),
+            ),
+            (
+                "one for the UI",
+                app.world_mut().spawn((Camera2d, Msaa::Off)).id(),
+                a_picture(EIGHT_BITS, false),
+            ),
+            (
+                "a picture within the picture",
+                app.world_mut()
+                    .spawn((Camera3d::default(), Msaa::Off, Smaa::default()))
+                    .id(),
+                a_picture(EIGHT_BITS, false),
+            ),
+            (
+                "another with TAA",
+                app.world_mut()
+                    .spawn((Camera3d::default(), TemporalAntiAliasing::default()))
+                    .id(),
+                a_picture(SIXTEEN_BITS, false),
+            ),
+        ];
+
+        for (name, camera, expected) in cameras {
+            assert_eq!(renderer::drawn_view(&mut app, camera), expected, "{name}");
+        }
     }
 
     #[test]
