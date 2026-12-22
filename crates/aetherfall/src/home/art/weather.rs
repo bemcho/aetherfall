@@ -1193,16 +1193,13 @@ impl WeatherUniform {
 }
 
 /// The vents the march reads for a view of `format` that looks along `forward`: none while the
-/// steam is not wanted; else thinned as that camera sees them, and told to give display colour
-/// where the composite's result is what the screen shows.
+/// steam is not wanted.
 fn steam_for(march: Option<SteamMarch>, format: TextureFormat, forward: Vec3) -> SteamUniform {
-    let steam = march
-        .map(|march| march.uniform.seen_along(forward))
-        .unwrap_or_default();
-    match CompositeTarget::of(format) {
-        Some(CompositeTarget::Display) => steam.in_display_colour(),
-        Some(CompositeTarget::Hdr) | None => steam,
-    }
+    // A view that cannot blend linearly is refused its draw, so either target serves it.
+    let target = CompositeTarget::of(format).unwrap_or(CompositeTarget::Hdr);
+    march
+        .map(|march| march.uniform.for_view(forward, target))
+        .unwrap_or_default()
 }
 
 #[derive(Resource, Default, Deref, DerefMut)]
@@ -1489,7 +1486,7 @@ fn prepare_weather_targets(
 
 /// What the composite blends into. Both blend in linear light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CompositeTarget {
+pub(super) enum CompositeTarget {
     /// The HDR target, tonemapped afterwards.
     Hdr,
     /// The view's own sRGB target, which the hardware blends linearly and nothing tonemaps.
@@ -3145,7 +3142,7 @@ mod tests {
         let scratch = Scratch::new("steam-layout");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
         let steam = the_weather(&mut app).steam.expect("the steam");
-        let uniform = steam.uniform.seen_along(Vec3::NEG_Y);
+        let uniform = steam.uniform.for_view(Vec3::NEG_Y, CompositeTarget::Hdr);
         let mut written = encase::UniformBuffer::new(Vec::<u8>::new());
         written.write(&uniform).expect("the uniform");
         let bytes = written.into_inner();
@@ -3390,7 +3387,10 @@ mod tests {
         let linear = steam_for(Some(march), HDR_FORMAT, level);
         let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, level);
         assert_eq!(linear, march.uniform);
-        assert_eq!(display, march.uniform.in_display_colour());
+        assert_eq!(
+            display,
+            march.uniform.for_view(level, CompositeTarget::Display)
+        );
         assert_ne!(display, linear);
         assert_eq!(steam_for(None, HDR_FORMAT, level), SteamUniform::default());
     }
@@ -3401,9 +3401,14 @@ mod tests {
         let down = Vec3::NEG_Y;
         let linear = steam_for(Some(march), HDR_FORMAT, down);
         let display = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, down);
-        assert_eq!(linear, march.uniform.seen_along(down));
-        assert_eq!(display, linear.in_display_colour());
+        assert_eq!(linear, march.uniform.for_view(down, CompositeTarget::Hdr));
+        assert_eq!(
+            display,
+            march.uniform.for_view(down, CompositeTarget::Display)
+        );
         assert_ne!(linear, march.uniform);
+        let level = steam_for(Some(march), TextureFormat::Rgba8UnormSrgb, Vec3::NEG_Z);
+        assert_ne!(display, level);
     }
 
     #[test]

@@ -33,7 +33,7 @@ use bevy::{
 use gt_settings::{GameChoice, GameRow, GameRows};
 use serde::Deserialize;
 
-use super::weather::smoothstep;
+use super::weather::{CompositeTarget, smoothstep};
 use crate::home::{art::city::CityRoot, districts::DistrictBlocks, text::HomeText};
 
 /// The Settings row's key: `game.steam` in the settings file.
@@ -331,18 +331,16 @@ pub(super) struct SteamUniform {
 }
 
 impl SteamUniform {
-    /// The same vents for a composite no tonemapping follows: the march gives display colour, as
-    /// bright from above as that target needs. Comes after [`Self::seen_along`].
-    pub(super) fn in_display_colour(mut self) -> Self {
-        self.counts.z = 1;
-        self.thinning.w = 1.0 + self.thinning.x * (ABOVE_LIGHT_DISPLAY - 1.0);
-        self
-    }
-
-    /// The same vents as a camera that looks along the unit vector `forward` sees them.
-    pub(super) fn seen_along(mut self, forward: Vec3) -> Self {
+    /// The same vents for a view whose camera looks along the unit vector `forward` and whose
+    /// composite blends into `target`: thinned as that camera sees them and, where no tonemapping
+    /// follows, told to give display colour, as bright from above as that target needs.
+    pub(super) fn for_view(mut self, forward: Vec3, target: CompositeTarget) -> Self {
         let down_rad = (-forward.y).clamp(-1.0, 1.0).asin();
         self.thinning = thinning(down_rad, self.counts.y);
+        if target == CompositeTarget::Display {
+            self.counts.z = 1;
+            self.thinning.w = 1.0 + self.thinning.x * (ABOVE_LIGHT_DISPLAY - 1.0);
+        }
         self
     }
 }
@@ -1267,7 +1265,7 @@ mod tests {
     /// march takes.
     fn seen(quality: SteamQuality, forward: Vec3) -> (Vec4, f32) {
         let march = shipped().march(quality).expect("a quality that marches");
-        let uniform = march.uniform.seen_along(forward);
+        let uniform = march.uniform.for_view(forward, CompositeTarget::Hdr);
         let steps = uniform.counts.y as f32 * uniform.thinning.y;
         (uniform.thinning, steps)
     }
@@ -1309,8 +1307,9 @@ mod tests {
     fn display_colour_is_brighter_from_above_and_fades_in_with_the_tilt() {
         let march = shipped().march(SteamQuality::High).expect("High marches");
         let light = |down_deg| {
-            let seen = march.uniform.seen_along(looking(down_deg, 0.0));
-            seen.in_display_colour().thinning.w
+            let forward = looking(down_deg, 0.0);
+            let seen = march.uniform.for_view(forward, CompositeTarget::Display);
+            seen.thinning.w
         };
         for (down_deg, expected) in [(20.0, 1.0), (60.0, 1.0), (70.0, 1.45), (80.0, 1.9)] {
             let found = light(down_deg);
