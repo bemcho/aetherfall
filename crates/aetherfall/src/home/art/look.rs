@@ -161,8 +161,8 @@ pub(in crate::home) const ROCK_CITY_DAYLIGHT: Daylight = Daylight {
 
 /// Live Home at noon: a high sun, nearly white and a little warm; blue overhead and pale at the
 /// horizon, so the canal stays teal; a fill that keeps shaded streets readable but plainly shaded;
-/// a pale haze. The owner chose this strength on 22/12/2026 from pictures of three: a stronger sun
-/// and sky light bleached the paving and flattened the shade.
+/// a pale haze. The owner chose this strength on 22/12/2026 from pictures of three: a higher, paler
+/// sun and a stronger sky light bleached the paving and flattened the shade.
 pub(in crate::home) const HOME_DAYLIGHT: Daylight = Daylight {
     sun_elevation: 48.0_f32.to_radians(),
     sun_tint: Color::srgb(1.0, 0.93, 0.83),
@@ -178,7 +178,8 @@ pub(in crate::home) const HOME_DAYLIGHT: Daylight = Daylight {
 /// Live Home as the day ends and as it begins: Rock City's gold in the sun, the sky and the haze,
 /// under a sky light over half as strong again. With Rock City's own strength the shaded street was
 /// darkest as dusk began and brightened into the night; with this one its level stone falls from
-/// noon through dusk to night. Shaded walls stay about as bright until dusk begins.
+/// noon through dusk to night. Shaded walls, which see the amber horizon, brighten by about a tenth
+/// until dusk begins, and darken after it.
 const HOME_DUSK: Daylight = Daylight {
     sun_tint: ROCK_CITY_DAYLIGHT.sun_tint,
     sky: ROCK_CITY_DAYLIGHT.sky,
