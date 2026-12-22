@@ -775,8 +775,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   0.004 rad each (`tools/walk_home_steam.sh`; the steam vents projected into the weather walk's
   low view match its picture at 0.008 only). Comments and camera arithmetic in other walks take
   0.004, so their stated angles and eye places are wrong by half.
-- **Where:** `tools/walk_taa.sh` and `tools/test_walk_taa.py`, `tools/walk_city_visit.sh`,
-  `tools/walk_home_new_city.sh`, `tools/walk_city_stone.sh`.
+- **Where:** `tools/walk_city_visit.sh`, `tools/walk_home_new_city.sh`, `tools/walk_city_stone.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
 - **Suggested fix:** Check each against a kept picture and correct the arithmetic; the drags
   themselves stay, since their pictures were judged as taken.
@@ -1020,9 +1019,10 @@ meets none of these cases.
 
 ## What the TAA walk and tests do not prove
 
-- **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
-  computed from the camera's rules, not checked against pictures. It draws far fewer frames a
-  second than the owner's screen, so trails and history weights differ. It does not switch TAA on
+- **What and how it shows:** `tools/walk_taa.sh`'s live runs and its limits have not run with the
+  game. Its drags are computed from the camera's rules; of their results only the Rock City canal
+  view and the live opening and 222 m views were checked against kept pictures. It draws far fewer
+  frames a second than the owner's screen, so trails and history weights differ. It does not switch TAA on
   from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
   Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
 - **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`.
@@ -1132,3 +1132,37 @@ meets none of these cases.
 - **Found:** 22/12/2026, reading the pictures of the full playtest of integration `408e4dd8`.
 - **Suggested fix:** Add the walk as a group of its own, or say in its header that it runs by hand.
 - **Owner:** Agent 2.
+
+
+## The sky's depth prepass has nothing left to add
+
+- **What and how it shows:** The camera plan gives Home's camera a depth prepass under both
+  antialiasing choices and takes the sky's mark off it, so `sync_depth_prepass` adds a prepass
+  only for it to be taken over. Dead weight, with its mark, its release system and `SkyMark` in
+  the graphics owner. Read from the code.
+- **Where:** `sync_depth_prepass`, `SkyDepthPrepass` and `release_depth_prepass` in
+  `crates/aetherfall/src/home/art/sky.rs`; `SkyMark` in `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, review 1 of `taa-todays-light` (M6).
+- **Suggested fix:** Check that no active Home `Camera3d` goes unplanned (one without `HomeScene`
+  and `CityLook`), then remove them and the sky's tests of them.
+
+## The stone shader is not checked with TAA's motion vectors in the main pass
+
+- **What and how it shows:** Home's camera draws under TAA by default, so the main pass is built
+  with `MOTION_VECTOR_PREPASS`. The stone's main pass is compiled without it, so a shader that
+  breaks only with that definition would pass the tests.
+- **Where:** `VIEWS` in the shader tests of `crates/aetherfall/src/home/art/stone.rs`.
+- **Found:** 22/12/2026, review 1 of `taa-todays-light` (M4).
+- **Suggested fix:** Compile `each_build` with and without the definition, as `MAIN_PASS_MOTION`
+  does in `crates/aetherfall/src/home/art/water.rs`.
+
+## One Apply of golden light off and clouds on writes `Hdr` twice
+
+- **What and how it shows:** The plan takes `Hdr` off with the look in `Update`, and the weather
+  puts it back in `PostUpdate`. No wrong frame is drawn, but the pipelines see a removal and an
+  insert. Read from the code.
+- **Where:** `apply_camera_plans` in `crates/aetherfall/src/graphics.rs`, `settle_hdr` in
+  `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 22/12/2026, review 1 of `taa-todays-light` (M2).
+- **Suggested fix:** Let the plan read the weather's wish for HDR, not only the mark that the
+  weather sets later in the frame.

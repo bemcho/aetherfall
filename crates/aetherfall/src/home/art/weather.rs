@@ -22,14 +22,13 @@
 //!   texels in the composite.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
-//!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
-//!   camera has none; the Rock City look brings its own) and writes a quarter- or half-resolution
-//!   set of targets: radiance and transmittance, and the view depth it marched to. The upsample
-//!   blends texels by depth into the view's target: scene * transmittance + radiance. The clouds
-//!   start their steps in a 2x2 tile of four and are blended over exactly one tile, two or three
-//!   texels a side, so their edges are smooth; the steam keeps its own jitter and four texels.
-//!   Where both are drawn the march writes the steam into a third target of its own
-//!   ([`SteamTexels`]).
+//!   the camera's depth prepass, which the graphics owner (`graphics.rs`) gives Home's camera in
+//!   today's light and in the look's, and writes a quarter- or half-resolution set of targets:
+//!   radiance and transmittance, and the view depth it marched to. The upsample blends texels by
+//!   depth into the view's target: scene * transmittance + radiance. The clouds start their steps
+//!   in a 2x2 tile of four and are blended over exactly one tile, two or three texels a side, so
+//!   their edges are smooth; the steam keeps its own jitter and four texels. Where both are drawn
+//!   the march writes the steam into a third target of its own ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
 //!   then keeps the `Hdr` when the look that shares it leaves. Both come off together, the `Hdr`
@@ -40,8 +39,7 @@
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
-//!   rule for whether the pass is needed: the rider, the `Hdr` and the sky's depth prepass follow
-//!   it.
+//!   rule for whether the pass is needed: the rider and the `Hdr` follow it.
 //! - **Clock and light.** The clouds, the steam and the gardens' wind move on [`WeatherClock`],
 //!   which runs while Home runs and keeps its time across F6, Clouds Off and On, the battle and
 //!   leaving Home. Pause, Settings and Reduce Motion hold it. The daylight (the Home clock's, or
