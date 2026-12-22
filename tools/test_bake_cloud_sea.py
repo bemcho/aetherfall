@@ -1,6 +1,7 @@
 """The cloud sea's maps: baked again byte for byte, clear round the city, and never steeper than the shader's hops
 through them allow. And the clouds themselves, by the shaders' own code on the CPU: none of the sea stands between
-Home's camera and what it looks at, and the older clouds' mean covers stay the means of their densities."""
+Home's camera and what it looks at, far cloud fades into the very sky behind it, and the older clouds' mean covers stay
+the means of their densities."""
 import ctypes
 import functools
 import json
@@ -21,6 +22,7 @@ FULL_HALF, FULL_BYTE = "<f2", np.uint8
 CLEAR_M = 2860.0  # no tower stands nearer to the island's middle
 TREE = Path(__file__).resolve().parents[1]
 SHADER = TREE / "assets/shaders/home_cloud_sea.wesl"
+SKY_SHADER = TREE / "assets/shaders/home_clear_sky.wesl"
 OLDER_SHADER = TREE / "assets/shaders/home_weather.wesl"
 SEA = TREE / "crates/aetherfall/src/home/art/weather/sea.rs"
 NO_COMPILER = "g++ is not on the PATH: install a C++ compiler, these tests run the committed shaders with it."
@@ -98,10 +100,12 @@ template<class T> vec3<T> operator op(vec3<T> a,T b){return a op vec3<T>(b);} te
 template<class T> vec4<T> operator op(vec4<T> a,T b){return a op vec4<T>(b);} template<class T> vec4<T> operator op(T a,vec4<T> b){return vec4<T>(a) op b;}
 OPS(+) OPS(-) OPS(*) OPS(/)
 template<class V> V& operator+=(V&a,V b){a=a+b;return a;}
+inline vec2<f32> floor(vec2<f32> a){return {floorf(a.x),floorf(a.y)};} inline vec3<f32> floor(vec3<f32> a){return {floorf(a.x),floorf(a.y),floorf(a.z)};}
 inline vec3<f32>& operator/=(vec3<f32>&a,f32 b){a=a/b;return a;}
 template<class T,int N> struct Arr { T v[N]; template<class... A> Arr(A... a):v{T(a)...}{} T operator[](int i)const{return v[i];} };
 inline f32 min(f32 a,f32 b){return a<b?a:b;} inline f32 max(f32 a,f32 b){return a>b?a:b;}
 inline f32 abs(f32 a){return std::fabs(a);} inline vec2<f32> abs(vec2<f32> a){return {abs(a.x),abs(a.y)};}
+inline vec3<f32> abs(vec3<f32> a){return {abs(a.x),abs(a.y),abs(a.z)};}
 inline vec2<f32> max(vec2<f32> a,vec2<f32> b){return {max(a.x,b.x),max(a.y,b.y)};}
 inline f32 clamp(f32 x,f32 a,f32 b){return min(max(x,a),b);} inline f32 saturate(f32 x){return clamp(x,0.f,1.f);}
 inline f32 exp(f32 x){return expf(x);} inline f32 log2(f32 x){return log2f(x);} inline f32 sqrt(f32 x){return sqrtf(x);} inline f32 pow(f32 a,f32 b){return powf(a,b);} inline f32 fract(f32 x){return x-floorf(x);}
@@ -110,6 +114,7 @@ inline f32 mix(f32 a,f32 b,f32 t){return a*(1.f-t)+b*t;} inline vec3<f32> mix(ve
 inline f32 dot(vec2<f32> a,vec2<f32> b){return a.x*b.x+a.y*b.y;} inline f32 dot(vec3<f32> a,vec3<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 inline f32 dot(vec4<f32> a,vec4<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;}
 template<class V> f32 length(V a){return sqrtf(dot(a,a));} template<class V> f32 distance(V a,V b){return length(a-b);}
+inline vec3<f32> cross(vec3<f32> a,vec3<f32> b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};} inline vec3<f32> normalize(vec3<f32> a){return a/length(a);}
 template<class T> T select(T no,T yes,bool c){return c?yes:no;}
 struct sampler { bool repeats; };
 struct Image { const f32* level[14]; int side, levels; };  // four channels, square or cubic
@@ -133,7 +138,7 @@ static const f32 NO_SURFACE = 1.0e7;
 struct Ray { vec3<f32> origin_view, eye, direction; };
 struct Weather { f32 view_from_clip[4][4]; }; static Weather weather;
 """
-# Extinction per metre at points, by the shader's own functions.
+# Extinction per metre at points, and colours along rays, by the shaders' own functions.
 PROBE = r"""
 }
 using namespace wgsl;
@@ -150,6 +155,13 @@ void cloud_at(long n, const float* points, float* extinction) {
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
     Ground g = ground_at(p, 1.0); Slab s = slab_at(p.xz_(), g.extra, 1.0); Body b = body_at(p, g, s, 1.0, 0.0, 1.0);
     extinction[i] = b.rho * mix(sea.density.x, sea.density.y, b.deck); } }
+int sky_size() { return sizeof(ClearSky); }
+void set_sky(const float* values) { clear = *reinterpret_cast<const ClearSky*>(values); }
+void sky_and_haze(long n, const float* rays, float pixel, float* sky, float* haze) {
+  #pragma omp parallel for schedule(dynamic, 1024) num_threads(4)
+  for (long i = 0; i < n; i++) { vec3<f32> ray(rays[3*i], rays[3*i+1], rays[3*i+2]);
+    vec3<f32> behind = sky_along(ray, pixel), far = plain_sky(ray, sea.sun, sea.plain);
+    for (int k = 0; k < 3; k++) { sky[3*i+k] = behind[k]; haze[3*i+k] = far[k]; } } }
 }
 """
 # The densities of the older clouds, marched and counted, `past` metres beyond the scene entry.
@@ -172,8 +184,8 @@ void densities(int mist, long n, const float* points, const float* times, float 
 def cpp_of(code):
     """WGSL rewritten line by line as C++."""
     code = re.sub(r"//[^\n]*", "", code)
-    code = re.sub(r"@group\(1\) @binding\(\d+\) var<uniform> (\w+): (\w+);", r"static \2 \1;", code)
-    code = re.sub(r"@group\(1\) @binding\(\d+\) var (\w+): (texture_\dd|sampler)(?:<f32>)?;", r"static \2 \1;", code)
+    code = re.sub(r"@group\(\d\) @binding\(\d+\) var<uniform> (\w+): (\w+);", r"static \2 \1;", code)
+    code = re.sub(r"@group\(\d\) @binding\(\d+\) var (\w+): (texture_\dd|sampler)(?:<f32>)?;", r"static \2 \1;", code)
     code = re.sub(r"\btexture_(\dd)<f32>", r"texture_\1", code)
     code = re.sub(r"\.(xyz|rgb|xz|xy|zw)\b", r".\1_()", code)
     code = re.sub(r"const (\w+): ([\w<>]+) =", r"static const \2 \1 =", code)
@@ -191,14 +203,16 @@ def cpp_of(code):
     code = re.sub(r"\blet (\w+) =", r"const auto \1 =", code)
     code = re.sub(r"\bvar (\w+) =", r"auto \1 =", code)
     code = re.sub(r",(\s*\))", r"\1", code)
-    first = code.index(heads[0].removesuffix(";"))
-    return code[:first] + "\n".join(heads) + "\n" + code[first:]
+    code = re.sub(r"\b(\d+)u\b", r"u32(\1)", code)
+    whole_struct = re.compile(r"^struct .*?\};", re.S | re.M)
+    return "\n".join(whole_struct.findall(code) + heads) + "\n" + whole_struct.sub("", code)
 
 
-def sea_cpp(source):
-    """The sea's shader up to the fragment stage, which needs a GPU."""
-    without_import = re.sub(r"^import .*?;", "", source, count=1, flags=re.S | re.M)
-    return cpp_of(without_import[:without_import.index("fn sea_jitter")])
+def sea_and_sky_cpp():
+    """The sea's shader with the sky's, which it imports, each up to its fragment stage, which needs a GPU."""
+    sky, sea = SKY_SHADER.read_text(), SHADER.read_text()
+    both = sky[:sky.index("struct Surface")] + sea[:sea.index("fn sea_jitter")]
+    return cpp_of(re.sub(r"^import .*?;", "", both, flags=re.S | re.M))
 
 
 def older_cpp():
@@ -284,10 +298,10 @@ def written_in(function, pattern):
 
 
 class CloudsOnTheCpu:
-    """The committed shader, compiled for the CPU and given the baked maps."""
+    """The committed shaders of the sea and its sky, compiled for the CPU and given the baked maps."""
 
     def __init__(self, folder):
-        self.code = compiled(WGSL + sea_cpp(SHADER.read_text()) + PROBE, folder)
+        self.code = compiled(WGSL + sea_and_sky_cpp() + PROBE, folder)
         maps = [[level / (255.0 if kind is FULL_BYTE else 1.0) for level in levels_of(name, kind)] for name, kind in MAPS]
         maps.insert(1, [billows()])
         self.kept = [[np.ascontiguousarray(level, np.float32) for level in levels] for levels in maps]
@@ -311,6 +325,28 @@ class CloudsOnTheCpu:
         found = np.empty(len(points), np.float32)
         self.code.cloud_at(ctypes.c_long(len(points)), floats(points), floats(found))
         return found
+
+
+    def set_sky(self, sun, plain, halo=(0, 0, 0), stars=0.0, deep=(0, 0, 0)):
+        """The sky and the haze under one `sun` (its direction and the overcast's share) with the nine colours `plain`;
+        in the sky no disc, no Scar and no high cloud."""
+        plain = np.pad(plain, ((0, 0), (0, 1)))
+        blank = np.zeros((2, 4))
+        sky = np.concatenate([[sun], plain, [[*halo, 0]], blank, [[*deep, 0]], [[stars, 0, 0, 0]]]).astype(np.float32)
+        assert sky.nbytes == self.code.sky_size(), "`ClearSky` has other fields"
+        self.code.set_sky(floats(np.ascontiguousarray(sky)))
+        sea = np.zeros(self.code.sea_size() // 4, np.float32)
+        sea[:4] = sun
+        # `Sea` has its sun, four lights and then the plain sky.
+        sea[20:56] = plain.ravel()
+        self.code.set_sea(floats(sea))
+
+    def sky_and_haze(self, rays, pixel=0.001):
+        """Along `rays`, what stands behind every cloud and what distance turns a cloud into."""
+        flat = np.ascontiguousarray(rays.reshape(-1, 3), np.float32)
+        sky, haze = np.empty_like(flat), np.empty_like(flat)
+        self.code.sky_and_haze(ctypes.c_long(len(flat)), floats(flat), ctypes.c_float(pixel), floats(sky), floats(haze))
+        return sky.reshape(rays.shape), haze.reshape(rays.shape)
 
 
 class OlderCloudsOnTheCpu:
@@ -479,6 +515,53 @@ class ClearSightTest(unittest.TestCase):
                 cloud = self.clouds.cloud_at(points) > 0.002
                 with self.subTest(storm=storm, minute=minute):
                     self.assertLessEqual(points[cloud, 1].max(initial=-999), -72)
+
+
+class SkyBehindTest(unittest.TestCase):
+    """The sky of home_clear_sky.wesl, in colours of no hour: what holds for any holds for the game's."""
+
+    def setUp(self):
+        require_compiler(self)
+        self.clouds = sea_on_the_cpu()
+        self.random = np.random.default_rng(13)
+        self.plain = self.random.uniform(0.1, 2.0, (9, 3))
+
+    def rays(self, lowest, highest):
+        """Rays at every bearing whose heights' sines lie between the two."""
+        bearing = self.random.uniform(0, 2 * np.pi, 20_000)
+        height = self.random.uniform(lowest, highest, len(bearing))
+        flat = np.sqrt(1 - height ** 2)
+        return np.stack([flat * np.sin(bearing), height, flat * np.cos(bearing)], -1).astype(np.float32)
+
+    def test_far_cloud_fades_into_the_skys_own_gradient(self):
+        self.clouds.set_sky((0.6, 0.6, 0.529, 0.0), self.plain)
+        sky, haze = self.clouds.sky_and_haze(self.rays(-0.03, 1.0))
+        np.testing.assert_allclose(sky, haze, rtol=1e-5)
+
+    def test_in_the_storm_too_down_to_the_horizon(self):
+        # Higher up the overcast has its folds, and the towers stand before it.
+        self.clouds.set_sky((0.6, 0.6, 0.529, 1.0), self.plain)
+        sky, haze = self.clouds.sky_and_haze(self.rays(-0.03, 0.0))
+        np.testing.assert_allclose(sky, haze, rtol=1e-5)
+
+    def test_far_below_the_horizon_only_the_dark_is_left(self):
+        deep = (0.01, 0.02, 0.05)
+        for storm in (0.0, 1.0):
+            self.clouds.set_sky((0.6, 0.6, 0.529, storm), self.plain, halo=(1, 1, 1), stars=1.0, deep=deep)
+            sky, _ = self.clouds.sky_and_haze(self.rays(-1.0, -0.31))
+            np.testing.assert_allclose(sky, np.broadcast_to(np.float32(deep), sky.shape), rtol=1e-5)
+
+    def test_no_star_has_a_hard_edge(self):
+        """A star cut off at once, or narrower than a pixel, would flicker as the camera turns."""
+        self.clouds.set_sky((0.6, 0.6, 0.529, 0.0), np.zeros((9, 3)), stars=1.0)
+        pixel = 0.001
+        across, up = np.meshgrid(np.arange(-0.1, 0.1, pixel / 8), np.arange(0.4, 0.6, pixel / 8))
+        rays = np.stack([across, up, -np.ones_like(up)], -1)
+        stars, _ = self.clouds.sky_and_haze(rays / np.linalg.norm(rays, axis=-1, keepdims=True), pixel)
+        brightest = stars.max()
+        self.assertGreater(brightest, 0.2, "no star in view")
+        step = max(np.abs(np.diff(stars, axis=axis)).max() for axis in (0, 1))
+        self.assertLess(step, 0.2 * brightest)
 
 
 class MeanCoverTest(unittest.TestCase):

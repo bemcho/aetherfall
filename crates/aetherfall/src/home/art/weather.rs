@@ -83,7 +83,8 @@ use bevy::{
     post_process::bloom::Bloom,
     prelude::*,
     render::{
-        GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
+        ExtractSchedule, GpuResourceAppExt, MainWorld, Render, RenderApp, RenderStartup,
+        RenderSystems,
         camera::ExtractedCamera,
         diagnostic::RecordDiagnostics,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
@@ -112,10 +113,16 @@ use bevy::{
 };
 use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, settings_closed};
 
+#[path = "weather/clear_sky.rs"]
+mod clear_sky;
 #[path = "weather/sea.rs"]
 mod sea;
 
-use self::sea::{CloudSea, SEA_SHADER, SeaBindGroup, SeaResolution};
+pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
+use self::{
+    clear_sky::SeaDrawn,
+    sea::{CloudSea, SEA_SHADER, SeaBindGroup, SeaResolution},
+};
 use super::{
     SkyDeckAltitude, SkyRoot,
     steam::{
@@ -524,6 +531,7 @@ pub(super) fn add(app: &mut App) {
     add_clouds_setting(app);
     steam::add(app);
     sea::add(app);
+    clear_sky::add(app);
     app.init_resource::<WeatherClock>()
         .init_resource::<WeatherVisit>()
         .add_systems(OnEnter(AppState::Home), begin_a_visit)
@@ -1500,6 +1508,8 @@ fn add_render(app: &mut App) {
     render_app
         .init_gpu_resource::<SpecializedRenderPipelines<WeatherPipelines>>()
         .init_gpu_resource::<WeatherUniformBuffer>()
+        .init_resource::<SeaInFrame>()
+        .add_systems(ExtractSchedule, report_the_drawn_sea)
         .add_systems(RenderStartup, init_weather_pipelines)
         .add_systems(
             Render,
@@ -1516,6 +1526,17 @@ fn add_render(app: &mut App) {
                 .after(Core3dSystems::MainPass)
                 .before(Core3dSystems::EarlyPostProcess),
         );
+}
+
+/// Whether the frame under way in the render world has drawn the cloud sea.
+#[derive(Resource, Default)]
+struct SeaInFrame(bool);
+
+/// Tells the main world whether the last frame, now finished, showed the cloud sea, and starts
+/// counting anew: the next one may have no view that draws at all.
+fn report_the_drawn_sea(mut main: ResMut<MainWorld>, mut in_frame: ResMut<SeaInFrame>) {
+    let drawn = SeaDrawn(std::mem::take(&mut in_frame.0));
+    main.resource_mut::<SeaDrawn>().set_if_neq(drawn);
 }
 
 fn init_weather_pipelines(
@@ -1915,16 +1936,18 @@ fn draw_home_weather(
     frames.note(weather);
 }
 
-/// What the draw says of the frames it recorded: each visit's first with clouds and first with
-/// steam.
+/// What the draw says of the frames it recorded: whether the cloud sea was in this one, and in the
+/// log each visit's first with clouds and first with steam.
 #[derive(SystemParam)]
-struct DrawnFrames<'s> {
+struct DrawnFrames<'w, 's> {
+    sea: ResMut<'w, SeaInFrame>,
     first_clouds: Local<'s, FirstDrawn>,
     first_steam: Local<'s, FirstDrawn>,
 }
 
-impl DrawnFrames<'_> {
+impl DrawnFrames<'_, '_> {
     fn note(&mut self, weather: &ExtractedWeather) {
+        self.sea.0 |= CloudWorld::of(weather) == CloudWorld::Sea;
         // The walks read the clock from these lines: a later visit must start later on it.
         if let Some((quality, _)) = weather.clouds
             && self.first_clouds.first_of(weather.visit)
@@ -2414,9 +2437,10 @@ mod tests {
 
     use super::{
         super::{
-            SkyDepthPrepass,
+            CloudPlane, LayerKind, SkyDepthPrepass, SkyMaterial,
             steam::shader_mirror::{BANK_WIND, STEAM_CONSTANTS},
         },
+        clear_sky::{CLEAR_SKY_SHADER, ClearSkyCard},
         shader_mirror::*,
         *,
     };
@@ -2818,6 +2842,160 @@ mod tests {
         app.update();
         let world = app.world_mut();
         assert_eq!(world.query::<&CloudSea>().iter(world).count(), 0);
+    }
+
+    /// Every clear-sky card, and whether each of the painted cloud planes hides.
+    fn clear_sky_and_planes(app: &mut App) -> (Vec<ClearSkyCard>, Vec<bool>) {
+        let world = app.world_mut();
+        let cards = world
+            .query::<&ClearSkyCard>()
+            .iter(world)
+            .copied()
+            .collect();
+        let hidden = |visibility: &Visibility| *visibility == Visibility::Hidden;
+        let planes = world
+            .query_filtered::<&Visibility, With<CloudPlane>>()
+            .iter(world)
+            .map(hidden)
+            .collect();
+        (cards, planes)
+    }
+
+    /// The kinds of the sky's cards, but for the clear one.
+    fn painted_kinds(app: &mut App) -> Vec<LayerKind> {
+        let world = app.world_mut();
+        let mut cards =
+            world.query_filtered::<&MeshMaterial3d<SkyMaterial>, Without<ClearSkyCard>>();
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let kind = |card: &MeshMaterial3d<SkyMaterial>| {
+            materials.get(&card.0).expect("the card's material").kind
+        };
+        let mut kinds: Vec<LayerKind> = cards.iter(world).map(kind).collect();
+        kinds.sort_by_key(|kind| *kind as u32);
+        kinds
+    }
+
+    /// Says for the render world, which a headless app has not, whether the sea is on the screen.
+    fn report_the_sea(app: &mut App, drawn: bool) {
+        app.insert_resource(SeaDrawn(drawn));
+        app.update();
+    }
+
+    fn assert_todays_sky(app: &mut App, when: &str) {
+        let todays = (Vec::new(), vec![false, false]);
+        assert_eq!(clear_sky_and_planes(app), todays, "{when}");
+    }
+
+    #[test]
+    fn off_low_and_high_keep_todays_sky_whatever_was_drawn() {
+        let scratch = Scratch::new("clear-sky-not-ultra");
+        let mut app = rock_city_app(&scratch, None);
+        let painted = painted_kinds(&mut app);
+        assert_eq!(painted.len(), 9);
+        for choice in ["off", "low", "high"] {
+            choose_clouds(&mut app, choice);
+            report_the_sea(&mut app, true);
+            assert_todays_sky(&mut app, choice);
+            assert_eq!(painted_kinds(&mut app), painted, "{choice}");
+        }
+    }
+
+    #[test]
+    fn the_clear_sky_waits_behind_the_painted_one_until_the_sea_is_drawn() {
+        let scratch = Scratch::new("clear-sky-waits");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        let waiting = (vec![ClearSkyCard::BehindThePaintedSky], vec![false, false]);
+        assert_eq!(clear_sky_and_planes(&mut app), waiting);
+        let painted = painted_kinds(&mut app);
+        assert_eq!(painted.len(), 9, "the painted sky stays");
+
+        report_the_sea(&mut app, true);
+        let showing = (vec![ClearSkyCard::BeforeThePaintedSky], vec![true, true]);
+        assert_eq!(clear_sky_and_planes(&mut app), showing);
+        assert_eq!(painted_kinds(&mut app), painted);
+
+        report_the_sea(&mut app, false);
+        assert_eq!(clear_sky_and_planes(&mut app), waiting, "the sea is gone");
+    }
+
+    #[test]
+    fn the_clear_sky_comes_and_goes_with_ultra_and_with_f6() {
+        let scratch = Scratch::new("clear-sky-back-and-forth");
+        let mut app = rock_city_app(&scratch, Some("off"));
+        for _ in 0..2 {
+            choose_clouds(&mut app, "ultra");
+            report_the_sea(&mut app, true);
+            let showing = (vec![ClearSkyCard::BeforeThePaintedSky], vec![true, true]);
+            assert_eq!(clear_sky_and_planes(&mut app), showing);
+
+            tap(&mut app, KeyCode::F6);
+            app.update();
+            assert_eq!(clear_sky_and_planes(&mut app), (Vec::new(), Vec::new()));
+            report_the_sea(&mut app, false);
+            tap(&mut app, KeyCode::F6);
+            report_the_sea(&mut app, true);
+            assert_eq!(clear_sky_and_planes(&mut app), showing);
+
+            choose_clouds(&mut app, "off");
+            assert_todays_sky(&mut app, "after Ultra");
+            report_the_sea(&mut app, false);
+        }
+    }
+
+    fn the_sea_waits_for(app: &mut App, map: &Handle<Image>) {
+        let world = app.world_mut();
+        let mut seas = world.query::<&mut CloudSea>();
+        seas.single_mut(world).expect("one sea").wait_for(map);
+    }
+
+    #[test]
+    fn the_first_picture_waits_for_the_clear_sky_while_its_maps_can_come() {
+        let scratch = Scratch::new("clear-sky-first-picture");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        let on_its_way = app.world().resource::<Assets<Image>>().reserve_handle();
+        the_sea_waits_for(&mut app, &on_its_way);
+        report_the_sea(&mut app, false);
+        assert!(clear_sky_pending(app.world_mut()));
+        report_the_sea(&mut app, true);
+        assert!(!clear_sky_pending(app.world_mut()), "it shows");
+        report_the_sea(&mut app, false);
+
+        choose_clouds(&mut app, "high");
+        assert!(!clear_sky_pending(app.world_mut()), "High has no clear sky");
+    }
+
+    #[test]
+    fn a_missing_map_does_not_hold_the_first_picture() {
+        let scratch = Scratch::new("clear-sky-missing-map");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        let server = app.world().resource::<AssetServer>().clone();
+        let missing = server.load("art/home/cloud_sea/no-such-map.ktx2");
+        the_sea_waits_for(&mut app, &missing);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !server.load_state(&missing).is_failed() {
+            assert!(Instant::now() < until, "the load neither ends nor fails");
+            app.update();
+        }
+        assert!(!clear_sky_pending(app.world_mut()));
+    }
+
+    /// The card's place along its backdrop's axis, which points at the camera.
+    #[test]
+    fn the_showing_card_stands_nearer_than_the_painted_sky_and_the_waiting_one_farther() {
+        let scratch = Scratch::new("clear-sky-place");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        let mut place = |drawn| {
+            report_the_sea(&mut app, drawn);
+            let world = app.world_mut();
+            let mut cards = world.query_filtered::<&Transform, With<ClearSkyCard>>();
+            cards.single(world).expect("one card").translation.z
+        };
+        assert!(place(false) < 0.0);
+        assert!(place(true) > 0.0);
     }
 
     #[test]
@@ -4533,6 +4711,7 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
         for (shader, worlds) in [
             (MARCH_SHADER, &[CloudWorld::Layers][..]),
             (SEA_SHADER, &[CloudWorld::Sea][..]),
+            (CLEAR_SKY_SHADER, &[CloudWorld::Sea][..]),
             (UPSAMPLE_SHADER, &[CloudWorld::Layers, CloudWorld::Sea][..]),
         ] {
             let source = shader_source(shader);
@@ -4651,7 +4830,8 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
         };
 
         use super::{
-            CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER, SteamTexels, shader_source,
+            CLEAR_SKY_SHADER, CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER, SteamTexels,
+            shader_source,
         };
 
         /// The defs Bevy's pipeline cache adds for a desktop device (see `water.rs`): the
@@ -4670,9 +4850,22 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
             }
         }
 
+        /// What the clear sky reads of Bevy's view, in place of Bevy's own module.
+        const BEVYS_VIEW: &str = "
+            struct View { world_position: vec3<f32> }
+            @group(0) @binding(0) var<uniform> view: View;
+        ";
+
+        fn bevys_view() -> ModulePath {
+            ModulePath {
+                origin: PathOrigin::Package("bevy_pbr".to_owned()),
+                components: ["render", "mesh_view_bindings"].map(str::to_owned).to_vec(),
+            }
+        }
+
         /// Compiles `source` (the asset at `path`) for a depth prepass of `samples` and the
         /// steam's texels `steam`, with the clouds of `world`, validates it and returns the WGSL.
-        /// The march's and the sea's modules are there to import, as in the game.
+        /// The march's, the sea's and the clear sky's modules are there to import, as in the game.
         pub(super) fn validate(
             path: &str,
             source: &str,
@@ -4703,9 +4896,10 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
                 .insert("CLOUD_SEA".into(), (world == CloudWorld::Sea).into());
             let root = asset_module(path);
             let mut resolver = VirtualResolver::new();
-            for module in [MARCH_SHADER, SEA_SHADER] {
+            for module in [MARCH_SHADER, SEA_SHADER, CLEAR_SKY_SHADER] {
                 resolver.add_module(asset_module(module), Cow::Owned(shader_source(module)));
             }
+            resolver.add_module(bevys_view(), Cow::Borrowed(BEVYS_VIEW));
             resolver.add_module(root.clone(), Cow::Borrowed(source));
 
             let wgsl = wesl::compile(&root, &options, &resolver)

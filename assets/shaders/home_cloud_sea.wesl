@@ -17,33 +17,20 @@ import super::home_weather::{
     weather, depth_texture, Ray, Marched, NO_SURFACE, pixel_ndc, camera_ray, surface_distance, view_depth,
     tile_jitter, pixel_jitter, steam_along, march_output,
 };
-
-// The colours that distance turns a cloud into: a clear sky's and a storm's, on the side away from the sun and on
-// the sun's.
-struct Haze {
-    horizon_away: vec4<f32>,
-    horizon_sunward: vec4<f32>,
-    middle_away: vec4<f32>,
-    middle_sunward: vec4<f32>,
-    zenith_away: vec4<f32>,
-    zenith_sunward: vec4<f32>,
-    storm_away: vec4<f32>,
-    storm_sunward: vec4<f32>,
-    storm_above: vec4<f32>,
-}
+import super::home_clear_sky::{PlainSky, plain_sky, falling};
 
 // Keep in step with `SeaUniform` in sea.rs.
 struct Sea {
-    // Toward the sun, and how much of the storm's haze stands in the clear sky's place.
+    // Toward the sun, and how much of the storm's overcast stands in the clear sky's place.
     sun: vec4<f32>,
     // The light of a sunlit top; the sky's on a high top; what is left in the valleys; what is left under the
-    // upper cloud; the dark behind the gaps.
+    // upper cloud.
     sun_rgb: vec4<f32>,
     sky_rgb: vec4<f32>,
     low_rgb: vec4<f32>,
     under_rgb: vec4<f32>,
-    deep_rgb: vec4<f32>,
-    haze: Haze,
+    // The sky behind, which distance turns a cloud into.
+    plain: PlainSky,
     // How far the wind has carried the clouds (x, z), and the ring's turn as its cosine and sine.
     drift_turn: vec4<f32>,
     // The weights of the ring maps' four storm values.
@@ -193,11 +180,6 @@ struct SeaSeen {
     light: vec3<f32>,
     haze: f32,
     trans: f32,
-}
-
-// 1 at `near` and below, 0 at `far` and above.
-fn falling(near: f32, far: f32, x: f32) -> f32 {
-    return 1.0 - smoothstep(near, far, x);
 }
 
 fn closed() -> f32 {
@@ -644,22 +626,6 @@ fn sun_share(p: vec3<f32>, ray: vec3<f32>, toward: vec2<f32>, body: Body, fold: 
 
 // ---- Distance -------------------------------------------------------------------------------------------
 
-// What distance turns a cloud into: the plain sky of the same bearing and height, and under the horizon the
-// horizon's own. In a storm that is a pale strip low down and dark slate above it.
-fn haze_colour(ray: vec3<f32>) -> vec3<f32> {
-    let y = max(ray.y, 0.012);
-    let level = length(ray.xz);
-    let across = dot(ray.xz, sea.sun.xz) / max(level * length(sea.sun.xz), 1.0e-4);
-    let sunward = smoothstep(-0.6, 1.0, across) * falling(0.75, 1.0, y);
-    let horizon = mix(sea.haze.horizon_away.rgb, sea.haze.horizon_sunward.rgb, sunward);
-    let middle = mix(sea.haze.middle_away.rgb, sea.haze.middle_sunward.rgb, sunward);
-    let zenith = mix(sea.haze.zenith_away.rgb, sea.haze.zenith_sunward.rgb, sunward);
-    let clear = mix(mix(horizon, middle, 1.0 - exp(-17.0 * y)), zenith, 1.0 - exp(-2.6 * y));
-    let low = mix(sea.haze.storm_away.rgb, sea.haze.storm_sunward.rgb, sunward);
-    let storm = mix(low, sea.haze.storm_above.rgb, smoothstep(0.02, 0.17, y));
-    return mix(clear, storm, sea.sun.w);
-}
-
 // The share of a colour that the air takes on `t` metres. It is thinner higher up: the upper cloud and the towers'
 // tops stay clear longer.
 fn air_share(t: f32, y: f32) -> f32 {
@@ -802,16 +768,12 @@ fn rain_colour() -> vec3<f32> {
     return sea.sky_rgb.rgb * vec3<f32>(0.62, 0.70, 0.74);
 }
 
-// The clouds before a pixel's surface: light and transmittance. Where the ray meets none, below the horizon the
-// dark behind the gaps takes the place of the sky.
+// The clouds before a pixel's surface: light and transmittance. What distance takes of a cloud becomes the plain sky
+// of the same bearing and height, and under the horizon the horizon's own.
 fn cloud_sea(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> vec4<f32> {
     let seen = sea_along(ray, end, jitter, texel_angle);
-    let clouds = seen.light + haze_colour(ray.direction) * seen.haze;
-    if end < NO_SURFACE {
-        return vec4<f32>(clouds, seen.trans);
-    }
-    let deep = smoothstep(0.03, 0.30, -ray.direction.y) * seen.trans;
-    return vec4<f32>(clouds + sea.deep_rgb.rgb * deep, seen.trans - deep);
+    let far = plain_sky(ray.direction, sea.sun, sea.plain);
+    return vec4<f32>(seen.light + far * seen.haze, seen.trans);
 }
 
 // What a texel of a picture `rows` high spans a metre away.
