@@ -136,20 +136,31 @@ def with_people(picture, run):
         draw.rectangle((left, top, left + 2, top + 5), fill=(30, 25, 25))
 
 
+def in_half_shade(picture):
+    """Half the city in a deep shade, as one great cloud might lay it: much of the picture changes and
+    little of its detail."""
+    west = (0, 0, picture.width // 2, picture.height)
+    picture.paste(picture.crop(west).point(lambda v: v // 3), west)
+    return picture
+
+
 def timed_still(run, view, fault):
     """A timed run's still of a view. A fault makes it wrong: zoom90 and zoom81 are a lost wheel
     line and notch, of-opening a wheel that did nothing, unlit a golden run without its light, blank
-    a still with nothing on it."""
+    a still with nothing on it. shaded is no fault of the camera and comes alone or before a zoom."""
     if fault == "blank":
         return Image.new("RGB", (2560, 1440), (128, 122, 112))
     picture = city_of("opening" if fault == "of-opening" else view)
-    if fault.startswith("zoom"):
-        picture = zoomed(picture, int(fault.removeprefix("zoom")) / 100)
+    zoom = fault.removeprefix("shaded-")
+    if zoom.startswith("zoom"):
+        picture = zoomed(picture, int(zoom.removeprefix("zoom")) / 100)
     if run.endswith("-golden") and fault != "unlit":
         picture = under_golden_light(picture, view)
     with_people(picture, run)
     if CLOUDS[run] != "off":
         picture = under_clouds(picture, run)
+    if fault.startswith("shaded"):
+        picture = in_half_shade(picture)
     return picture.resize((2560, 1440), Image.Resampling.NEAREST)
 
 
@@ -972,6 +983,14 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertRegex(walk.result.stdout,
                                  rf"{run} against {partner}, city detail shared: opening [0-9.]+, at-222m")
+
+    @walking(FAKE_STILL=stills_of(("gpu-low", "far", "shaded")))
+    def test_a_broad_shade_over_half_the_city_is_not_another_camera(self, walk):
+        self.assert_passes(walk)
+
+    @walking(FAKE_STILL=stills_of(("gpu-off", "far", "shaded"), ("gpu-low", "far", "shaded-zoom90")))
+    def test_a_shade_both_stills_share_does_not_hide_another_camera(self, walk):
+        self.assert_fails_for(walk, "gpu-low: far is not from gpu-off's camera")
 
     # A lost wheel line (zoom90) or notch (zoom81) in one still of one run: the run, the view, the
     # partner it is told by, and the cost lines that go unprinted.

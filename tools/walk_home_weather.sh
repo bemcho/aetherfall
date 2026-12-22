@@ -966,11 +966,11 @@ def card_memory(quality_name, samples, off_samples):
             " (whole card, other programs included)")
 
 
-def cost_line(quality_name, timed, offs):
+def cost_line(quality_name, quality_timed, offs):
     """One view's cost of a quality over the Off runs, which are by run name."""
-    name, view = timed
+    quality_run, view = quality_timed
     off_ms = [off.median_ms for off in offs.values()]
-    clocks = {run: card_clock(found.card, VIEW_WINDOW_S) for run, found in {**offs, name: view}.items()}
+    clocks = {run: card_clock(found.card, VIEW_WINDOW_S) for run, found in {**offs, quality_run: view}.items()}
     reasons = [reason] if (reason := unlike_clocks(clocks)) else []
     apart = round(max(off_ms) - min(off_ms), 6)
     if apart > OFF_DIFFERENCE_MAX_MS:
@@ -979,7 +979,7 @@ def cost_line(quality_name, timed, offs):
     if None in clocks.values():
         at_one_clock = "no cost at one clock"
     else:
-        converted = over_off(at_nominal_clock(view.median_ms, clocks[name]),
+        converted = over_off(at_nominal_clock(view.median_ms, clocks[quality_run]),
                              [at_nominal_clock(off.median_ms, clocks[run]) for run, off in offs.items()])
         at_one_clock = f"cost at {NOMINAL_BOOST_MHZ} MHz {converted:.2f} ms"
     off_samples = [sample for off in offs.values() for sample in off.card]
