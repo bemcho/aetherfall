@@ -80,28 +80,30 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// RC-09 v2 R7, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
+/// RC-09 v2 R8, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
 /// south stair's treads and risers, the R4b round (surfaces that touched, planted garden cells),
 /// the R4c round (RC-32 gatehouse bays, dark holes, shrub colour), the R5a repairs of touching
 /// surfaces, the R6 round (LOOK-02: stray paving on the slopes painted as rock again, an unneeded
 /// strip of paving taken away), the R7 round (materials marked where rock meets paving, so the
-/// border blends softly, and the island rift's colour as the shared map `bank-rock`) and its own
-/// placement and register. The floor is R6's. Its maps and images are KTX2 with every mip level.
-/// 191 parts, the measured west arcade and the flowing water. Its register names every part file
-/// by the file's own measured size and digest.
+/// border blends softly, and the island rift's colour as the shared map `bank-rock`), the R8 round
+/// (two new engine halls after the artwork, with their own stone and metal maps, repaired paving
+/// and rims, new beds, ramps in the far stairs) and its own placement, register, table and floor.
+/// The water is R7's. Its maps and images are KTX2 with every mip level. 191 parts, the measured
+/// west arcade and the flowing water. Its register names every part file by the file's own
+/// measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r7-map38-ktx2/city",
+    folder_in_data: "release-2c4e6706-r8/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf",
-        register_pin: "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9",
+        placement_pin: "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2",
+        register_pin: "1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-    heights_pin: "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e",
+    table_pin: "04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f",
+    heights_pin: "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
 };
 
 /// The release the game checks and shows.

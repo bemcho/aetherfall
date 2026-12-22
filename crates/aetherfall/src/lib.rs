@@ -21,6 +21,7 @@ mod readout;
 mod scene;
 pub mod script;
 mod select;
+mod shadow_size;
 mod show;
 mod splash;
 mod sync;
@@ -68,7 +69,7 @@ mod soldier_surfaces;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
-use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
+use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, QualityCeiling};
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
     Binding, Defaults, DisplayMode, DisplaySettings, PixelSize, PresetChanged, Settings,
@@ -166,12 +167,12 @@ impl Plugin for AetherfallPlugin {
                 AgentPlaytestPlugin::from_args(args.clone(), AppState::Match),
                 frame_trace(args.clone(), &flags),
                 GpuCheckPlugin::from_args(args.clone()),
-                GpuGovernorPlugin::from_args(args.clone(), AppState::Match),
                 OrbitCameraPlugin::default(),
                 settings_plugin(args.clone()),
             ))
             .add_systems(Update, apply_preset.before(GovernorSystems))
             .add_systems(Update, log_display_settings);
+        shadow_size::add_governor(app, args.clone());
         add_game(app, flags, game);
     }
 }
