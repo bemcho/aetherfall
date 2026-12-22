@@ -340,6 +340,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
+    sightline::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
@@ -580,6 +581,430 @@ fn toggle_preview(
             AppState::Home => next.set(AppState::Match),
             AppState::Match => next.set(AppState::Home),
             _ => {}
+        }
+    }
+}
+
+/// What the Home camera's line of sight meets from close up: the city's solid geometry as it is
+/// drawn. Bevy's mesh ray casting cannot see the city, whose meshes the streaming hands to the
+/// graphics card and drops from the main world, so a copy is taken while each is still there.
+/// `gt_collision` holds pillars and solids on the ground plane and `gt_camera` a floor; neither
+/// tries a line against drawn walls.
+pub(crate) mod sightline {
+    use std::sync::Arc;
+
+    use bevy::{
+        asset::AssetPath, ecs::system::SystemParam, gltf::GltfMaterialName, math::Affine3A,
+        platform::collections::HashMap, prelude::*,
+    };
+
+    /// The side of a cell over the ground, by which a mesh's triangles are found.
+    const CELL_M: f32 = 2.0;
+    /// How far the eye stays from a face it would otherwise look through.
+    const MARGIN_M: f32 = 0.5;
+    /// The eye comes no nearer than this to where its line of sight starts, unless a face stands
+    /// closer still.
+    const NEAREST_M: f32 = 1.0;
+    /// A face crossed more on the slant than this holds the eye no further back.
+    const LEAST_SQUARENESS: f32 = 0.1;
+    /// Words in the names of materials a view passes through, whatever their family.
+    const SEE_THROUGH: [&str; 4] = ["glass", "water", "spray", "steam"];
+    /// Plants by the last part of a material's name, as the release names them.
+    const PLANTS: &[&str] = &[
+        "Bark",
+        "Bloom",
+        "Bog moss",
+        "Citron",
+        "Crown",
+        "Cushion",
+        "Cypress",
+        "Dogrose",
+        "Elder",
+        "Evergreen",
+        "Foliage",
+        "Garden",
+        "Grove",
+        "Heather",
+        "Lilac",
+        "Moss",
+        "Myrtle",
+        "Olive",
+        "Pincushion",
+        "Root",
+        "Sage",
+        "Sedge",
+        "Shrub",
+        "Sorrel",
+        "Spleenwort",
+        "Vetch",
+        "Vine",
+        "Wisteria",
+        "Wormwood",
+    ];
+
+    /// What of a drawn entity stops a view: its mesh's triangles, in the mesh's own space.
+    #[derive(Component, Clone)]
+    pub(crate) struct Solid(Arc<Triangles>);
+
+    impl Solid {
+        /// None for a mesh whose triangles cannot be read.
+        pub(crate) fn of(mesh: &Mesh) -> Option<Self> {
+            let corners = mesh
+                .triangles()
+                .ok()?
+                .map(|triangle| triangle.vertices)
+                .collect();
+            Some(Self(Arc::new(Triangles::new(corners))))
+        }
+    }
+
+    /// One mesh's triangles, found by the ground cells they cover.
+    struct Triangles {
+        corners: Vec<[Vec3; 3]>,
+        by_cell: HashMap<IVec2, Vec<u32>>,
+        low: Vec3,
+        high: Vec3,
+    }
+
+    /// A face a segment crosses: how far along it, from 0 to 1, and how squarely, from 0 to 1.
+    #[derive(Clone, Copy)]
+    struct Crossing {
+        share: f32,
+        squareness: f32,
+    }
+
+    impl Triangles {
+        fn new(corners: Vec<[Vec3; 3]>) -> Self {
+            let mut by_cell: HashMap<IVec2, Vec<u32>> = HashMap::default();
+            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+            for (index, &[a, b, c]) in (0..).zip(&corners) {
+                let (min, max) = (a.min(b).min(c), a.max(b).max(c));
+                (low, high) = (low.min(min), high.max(max));
+                let (first, last) = (cell_of(min), cell_of(max));
+                for x in first.x..=last.x {
+                    for z in first.y..=last.y {
+                        by_cell.entry(IVec2::new(x, z)).or_default().push(index);
+                    }
+                }
+            }
+            Self {
+                corners,
+                by_cell,
+                low,
+                high,
+            }
+        }
+
+        fn first_crossing(&self, from: Vec3, to: Vec3) -> Option<Crossing> {
+            if from.min(to).cmpgt(self.high).any() || from.max(to).cmplt(self.low).any() {
+                return None;
+            }
+            cells_crossed(from, to)
+                .iter()
+                .filter_map(|cell| self.by_cell.get(cell))
+                .flatten()
+                .filter_map(|&index| crossing(from, to - from, self.corners[index as usize]))
+                .min_by(|a, b| a.share.total_cmp(&b.share))
+        }
+    }
+
+    fn cell_of(at: Vec3) -> IVec2 {
+        (Vec2::new(at.x, at.z) / CELL_M).floor().as_ivec2()
+    }
+
+    /// The ground cells the segment from `from` to `to` passes over.
+    fn cells_crossed(from: Vec3, to: Vec3) -> Vec<IVec2> {
+        let start = Vec2::new(from.x, from.z) / CELL_M;
+        let end = Vec2::new(to.x, to.z) / CELL_M;
+        let mut cuts = vec![0.0, 1.0];
+        for axis in [0, 1] {
+            let mut line = start[axis].min(end[axis]).floor() + 1.0;
+            while line < start[axis].max(end[axis]) {
+                cuts.push((line - start[axis]) / (end[axis] - start[axis]));
+                line += 1.0;
+            }
+        }
+        cuts.sort_by(f32::total_cmp);
+        cuts.windows(2)
+            .map(|cut| start.lerp(end, (cut[0] + cut[1]) / 2.0).floor().as_ivec2())
+            .collect()
+    }
+
+    /// Where the segment from `from` over `along` crosses the triangle, from either side: the city
+    /// draws both.
+    fn crossing(from: Vec3, along: Vec3, [a, b, c]: [Vec3; 3]) -> Option<Crossing> {
+        let (ab, ac) = (b - a, c - a);
+        let p = along.cross(ac);
+        let determinant = ab.dot(p);
+        if determinant.abs() <= f32::EPSILON {
+            return None;
+        }
+        let offset = from - a;
+        let u = offset.dot(p) / determinant;
+        let q = offset.cross(ab);
+        let v = along.dot(q) / determinant;
+        let share = ac.dot(q) / determinant;
+        let inside = u >= 0.0 && v >= 0.0 && u + v <= 1.0;
+        (inside && (0.0..=1.0).contains(&share)).then(|| Crossing {
+            share,
+            squareness: ab.cross(ac).normalize().dot(along.normalize()).abs(),
+        })
+    }
+
+    /// How much of the way from `from` to `eye` the eye may stand at: in front of the first face
+    /// crossed, or passing just behind the eye, and `MARGIN_M` from it. 1 is the whole way.
+    fn clear_share<'a>(
+        standing: impl Iterator<Item = (&'a Solid, Affine3A)>,
+        from: Vec3,
+        eye: Vec3,
+    ) -> f32 {
+        let reach_m = from.distance(eye);
+        if reach_m <= NEAREST_M {
+            return 1.0;
+        }
+        let beyond = from.lerp(eye, (reach_m + MARGIN_M) / reach_m);
+        let first = standing
+            .filter_map(|(solid, placed)| {
+                let local = placed.inverse();
+                solid
+                    .0
+                    .first_crossing(local.transform_point3(from), local.transform_point3(beyond))
+            })
+            .min_by(|a, b| a.share.total_cmp(&b.share));
+        first.map_or(1.0, |face| {
+            let back_off_m = MARGIN_M / face.squareness.max(LEAST_SQUARENESS);
+            let face_m = face.share * (reach_m + MARGIN_M);
+            let nearest_m = NEAREST_M.min(face_m / 2.0);
+            (face_m - back_off_m).clamp(nearest_m, reach_m) / reach_m
+        })
+    }
+
+    /// The solid city as it stands now.
+    #[derive(SystemParam)]
+    pub(crate) struct SolidCity<'w, 's> {
+        standing: Query<'w, 's, (&'static Solid, &'static GlobalTransform)>,
+    }
+
+    impl SolidCity<'_, '_> {
+        pub(crate) fn clear_share(&self, from: Vec3, eye: Vec3) -> f32 {
+            let standing = self.standing.iter();
+            clear_share(
+                standing.map(|(solid, placed)| (solid, placed.affine())),
+                from,
+                eye,
+            )
+        }
+    }
+
+    /// Whether a view passes through this material: glass, water, steam and plants. `Lime` is a
+    /// tree among the gardens and plaster on the houses.
+    fn is_passed_through(material: &str) -> bool {
+        let lower = material.to_lowercase();
+        let family = material.split(" | ").next().unwrap_or(material);
+        let last = material.rsplit(" | ").next().unwrap_or(material);
+        let kind = last.split('.').next().unwrap_or(last);
+        let kind = kind.trim_end_matches(|c: char| c.is_ascii_digit());
+        SEE_THROUGH.iter().any(|word| lower.contains(word))
+            || family == "Canopy"
+            || (family == "Gardens" && kind == "Lime")
+            || PLANTS.iter().any(|plant| kind.eq_ignore_ascii_case(plant))
+    }
+
+    /// Whether a mesh of this file may stop a view: the city's full-detail modules, less those the
+    /// release leaves out of collision and the groves of trees.
+    fn is_solid_module(path: &AssetPath) -> bool {
+        let module = path
+            .path()
+            .to_str()
+            .and_then(|file| file.strip_prefix("modules/detail/"));
+        path.source().as_str() == Some("city")
+            && module.is_some_and(|name| {
+                !(name.starts_with("understory")
+                    || name.starts_with("planting")
+                    || name.starts_with("grove-")
+                    || name.contains("plume"))
+            })
+    }
+
+    /// The copies of the city's meshes, ready for the entities that will draw them.
+    #[derive(Resource, Default)]
+    struct MeshCopies(HashMap<AssetId<Mesh>, Solid>);
+
+    /// Copies each city mesh that may stop a view as soon as it is loaded: it leaves the main world
+    /// at the end of the frame in which the streaming releases it.
+    fn copy_city_meshes(
+        mut events: MessageReader<AssetEvent<Mesh>>,
+        meshes: Res<Assets<Mesh>>,
+        server: Res<AssetServer>,
+        mut copies: ResMut<MeshCopies>,
+    ) {
+        for event in events.read() {
+            let &AssetEvent::Added { id } = event else {
+                continue;
+            };
+            let Some(path) = server.get_path(id).filter(is_solid_module) else {
+                continue;
+            };
+            match meshes.get(id).and_then(Solid::of) {
+                Some(copy) => {
+                    copies.0.insert(id, copy);
+                }
+                None => warn!("Home camera: the eye may pass through {path}, which it cannot read"),
+            }
+        }
+    }
+
+    fn stand_the_walls(
+        mut commands: Commands,
+        copies: Res<MeshCopies>,
+        drawn: Query<(Entity, &Mesh3d, &GltfMaterialName), Added<Mesh3d>>,
+    ) {
+        for (entity, mesh, material) in &drawn {
+            if let Some(copy) = copies.0.get(&mesh.0.id())
+                && !is_passed_through(&material.0)
+            {
+                commands.entity(entity).insert(copy.clone());
+            }
+        }
+    }
+
+    pub(super) fn add(app: &mut App) {
+        app.init_resource::<MeshCopies>()
+            .add_systems(PostUpdate, stand_the_walls)
+            .add_systems(
+                Last,
+                copy_city_meshes.run_if(
+                    resource_exists::<Messages<AssetEvent<Mesh>>>
+                        .and_then(resource_exists::<AssetServer>),
+                ),
+            );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The share of a 20 m line along x, 1 m up, that is clear of a wall of `thickness_m`,
+        /// 20 m high and 10 m long, standing as `placed`.
+        fn clear_of(thickness_m: f32, placed: Affine3A) -> f32 {
+            let wall = Solid::of(&Mesh::from(Cuboid::new(thickness_m, 20.0, 10.0))).unwrap();
+            let from = Vec3::new(0.0, 1.0, 0.0);
+            let eye = Vec3::new(20.0, 1.0, 0.0);
+            clear_share([(&wall, placed)].into_iter(), from, eye)
+        }
+
+        /// `clear_of` a wall across the line, its middle at `x_m`.
+        fn clear_of_a_wall(x_m: f32, thickness_m: f32) -> f32 {
+            let placed = Affine3A::from_translation(Vec3::new(x_m, 5.0, 0.0));
+            clear_of(thickness_m, placed)
+        }
+
+        fn assert_share(share: f32, expected: f32) {
+            assert!((share - expected).abs() < 1e-4, "{share}, not {expected}");
+        }
+
+        #[test]
+        fn the_eye_stands_half_a_metre_in_front_of_a_wall_across_the_line() {
+            assert_share(clear_of_a_wall(10.0, 0.2), 9.4 / 20.0);
+        }
+
+        #[test]
+        fn a_line_is_stopped_from_inside_a_box_as_from_outside() {
+            assert_share(clear_of_a_wall(0.0, 10.0), 4.5 / 20.0);
+        }
+
+        #[test]
+        fn a_wall_just_behind_the_eye_keeps_it_half_a_metre_away() {
+            assert_share(clear_of_a_wall(20.3, 0.2), 19.7 / 20.0);
+        }
+
+        #[test]
+        fn a_wall_crossed_on_the_slant_holds_the_eye_no_nearer_than_a_metre() {
+            let turn = Quat::from_rotation_y(87.0_f32.to_radians());
+            let placed = Affine3A::from_rotation_translation(turn, Vec3::new(5.0, 5.0, 0.0));
+            assert_share(clear_of(0.2, placed), 1.0 / 20.0);
+        }
+
+        #[test]
+        fn a_wall_closer_than_that_still_keeps_the_eye_on_this_side_of_it() {
+            assert_share(clear_of_a_wall(0.7, 0.2), 0.3 / 20.0);
+        }
+
+        #[test]
+        fn a_wall_out_of_reach_leaves_the_whole_line_clear() {
+            assert_share(clear_of_a_wall(30.0, 0.2), 1.0);
+        }
+
+        #[test]
+        fn a_slanting_line_is_looked_up_in_every_cell_it_passes_over() {
+            let cells = cells_crossed(Vec3::new(0.5, 0.0, 0.5), Vec3::new(6.5, 0.0, 4.5));
+            let expected = [[0, 0], [1, 0], [1, 1], [2, 1], [2, 2], [3, 2]].map(IVec2::from);
+            assert_eq!(cells, expected);
+        }
+
+        #[test]
+        fn glass_water_and_plants_are_passed_through_and_masonry_is_not() {
+            for material in [
+                "Houses | Amber glass.001",
+                "Laboratory · lightly smoked glass",
+                "Gardens | Lime.004",
+                "Grove | Olive",
+                "Canopy | Ocher",
+                "Canal | Grove3",
+                "Garden",
+            ] {
+                assert!(is_passed_through(material), "{material}");
+            }
+            for material in [
+                "Houses | Lime",
+                "Houses | Lime.015",
+                "Houses | Sunlit limestone",
+                "Gardens | Travertine.008",
+                "Gardens | Brass",
+                "Warm paving",
+                "Basalt",
+            ] {
+                assert!(!is_passed_through(material), "{material}");
+            }
+        }
+
+        #[test]
+        fn only_the_full_detail_modules_of_the_city_may_stop_a_view() {
+            let solid = |path: &'static str| is_solid_module(&AssetPath::parse(path));
+            assert!(solid("city://modules/detail/island.glb#Mesh0/Primitive0"));
+            for path in [
+                "city://modules/distance/island.glb",
+                "city://modules/detail/understory.glb",
+                "city://modules/detail/grove-3-0.glb",
+                "city://modules/detail/rc-73-upper-workshop-plume.glb",
+                "city://water/canal.glb",
+                "gardens://modules/detail/island.glb",
+            ] {
+                assert!(!solid(path), "{path}");
+            }
+        }
+
+        #[test]
+        fn a_drawn_wall_stands_in_the_way_and_a_drawn_tree_does_not() {
+            let mut meshes = Assets::<Mesh>::default();
+            let mesh = Mesh::from(Cuboid::default());
+            let copy = Solid::of(&mesh).unwrap();
+            let handle = meshes.add(mesh);
+            let mut app = App::new();
+            app.insert_resource(MeshCopies([(handle.id(), copy)].into_iter().collect()))
+                .add_systems(Update, stand_the_walls);
+            let mut draw = |material: &str| {
+                app.world_mut()
+                    .spawn((
+                        Mesh3d(handle.clone()),
+                        GltfMaterialName(material.to_owned()),
+                    ))
+                    .id()
+            };
+            let [wall, tree] = ["Basalt", "Grove | Olive"].map(&mut draw);
+            app.update();
+            assert!(app.world().get::<Solid>(wall).is_some());
+            assert!(app.world().get::<Solid>(tree).is_none());
         }
     }
 }

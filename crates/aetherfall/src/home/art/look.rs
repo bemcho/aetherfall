@@ -1525,8 +1525,8 @@ mod tests {
         let [width, depth] = deck.size_m.map(|metres| metres as f32);
         let far_corner = orbit.distance + width.hypot(depth) / 2.0;
 
-        // The 222 m and the closest views show no ground the haze reaches.
-        for near in [222.0, orbit.min_distance] {
+        // The views from 222 m down to the closest show no ground the haze reaches.
+        for near in [222.0, 40.0, orbit.min_distance] {
             assert!(
                 reach(near) < FOG_START_M,
                 "the {near} m view reaches {} m, into the haze from {FOG_START_M} m",

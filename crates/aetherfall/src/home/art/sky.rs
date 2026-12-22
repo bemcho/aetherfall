@@ -1453,7 +1453,7 @@ mod tests {
         let [[west, north], [east, south]] = table.camera.focus_corners();
         for x in [west, east] {
             for z in [north, south] {
-                for zoom in [orbit.min_distance, orbit.max_distance] {
+                for zoom in [orbit.min_distance, 40.0, orbit.max_distance] {
                     poses.push(camera_for([x, altitude, z], zoom));
                 }
             }

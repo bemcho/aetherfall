@@ -10,12 +10,13 @@
 # their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 191 parts". It takes fifteen pictures at 1280x720, the game window's settings
+# "New Rock City shown: 191 parts". It takes sixteen pictures at 1280x720, the game window's settings
 # default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
-# and its three lights, 40 m and its Dawn, 2,400 m, the 2,400 m view again with F2 pressed (the six
-# district blocks and their labels off; F2 is pressed again before the next), one orbit and its Dawn.
+# and its three lights, 40 m and its Dawn, 5 m (city-5m), 2,400 m, the 2,400 m view again with F2
+# pressed (the six district blocks and their labels off; F2 is pressed again before the next), one
+# orbit and its Dawn.
 # Look at them: the new city stands under the same sky, the old slab, boxes, labels and people are
 # gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the same city and layout, without --rock-city. F3 switches
@@ -30,6 +31,8 @@
 # Capture the refusal and require zero Month steps, writes and renames through F12.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
+# Run 1 also fails unless the 5 m picture differs clearly from the 40 m one: the wheel must go on
+# past 40 m.
 # Run 1 also fails unless F2 took the district blocks away: the camera stands still between the
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
 # district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
@@ -103,8 +106,10 @@ export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 umask 077
 size=1280x720
 
-# Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
-# 9 more reach the 40 m stop, and 36 out reach the 2,400 m stop, wherever the camera was.
+# Each wheel notch is two lines at 0.9 each, 0.81 a notch. The Table opens at 970 m: 7 notches in
+# end at 222 m and 8 more at 41.1 m, the closest that whole notches come to 40 m (970 * 0.81^15; a
+# ninth would give 33 m). From there 12 notches pass the 5 m stop (10 would reach it), and 36 out
+# reach the 2,400 m stop, wherever the camera was.
 # The Table opens over the central stairs, whose plain surface alone fills a 40 m picture. So after
 # the 222 m picture a middle drag takes the ground under the pointer, the roof of the big building
 # at the upper left of that picture (345, 220), to the middle of the window (640, 360); the 40 m
@@ -123,10 +128,11 @@ key:F4:0.2 sleep:1 shot:city-222m-dawn
 key:F4:0.2 sleep:1 shot:city-222m-night
 key:F4:0.2 sleep:1 shot:city-222m-original-again
 at:345:220 drag:2:295:140:0.5 at:640:360 sleep:1
-scroll:9 sleep:1 shot:city-40m
+scroll:8 sleep:1 shot:city-40m
 key:F4:0.2 sleep:1 shot:city-40m-dawn
 key:F4:0.2 sleep:1
 key:F4:0.2 sleep:1
+scroll:12 sleep:1 shot:city-5m
 scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
 key:F2:0.2 sleep:1 shot:city-2400m-districts-off
 key:F2:0.2 sleep:1
@@ -145,7 +151,7 @@ sleep:2 shot:city-preview
 key:L:0.2 sleep:1 shot:city-preview-names-off
 key:L:0.2 sleep:1
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m
-scroll:9 sleep:1 shot:city-preview-40m
+scroll:8 sleep:1 shot:city-preview-40m
 scroll:-36 sleep:1 at:640:360 sleep:1 shot:city-preview-2400m
 drag:3:280:0:0.8 sleep:1 shot:city-preview-orbit
 at:640:360 drag:3:-280:0:0.8 at:640:360 scroll:4 sleep:1 shot:labels-opening
@@ -455,6 +461,13 @@ def check_pictures_differ(directory, tag, frames, pairs, minimum, failure):
             )
 
 
+def check_the_wheel_passed_40_m(directory, tag, frames):
+    check_pictures_differ(
+        directory, tag, frames, [("city-40m", "city-5m")], VIEW_CHANGE_MEAN_MIN,
+        "The wheel did not go closer than 40 m",
+    )
+
+
 def check_every_view_moved(directory, tag, frames):
     # Compare the first zoom with the original F3 shot, before L hid the names.
     names = [shot for shot in frames if shot != "city-preview-names-off"]
@@ -508,6 +521,7 @@ try:
         frames[step[5:]] = frame
     if name == "city-visit":
         check_districts_went(directory, tag, frames)
+        check_the_wheel_passed_40_m(directory, tag, frames)
         check_names_went(directory, tag, frames, "city-opening")
         check_every_light_changed(directory, tag, frames)
         check_every_light_returned(directory, tag, frames)
@@ -527,5 +541,6 @@ printf '%s\n' 'Rock City opened with 191 parts. F2 hid the district blocks and F
     'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
+    'The wheel went on to 5 m. Check in city-5m that the eye is over the ground and outside every building.' \
     'Missing city refused with zero steps, writes and renames through F12.' \
     'Inspect the pictures for name placement, districts and lighting. Check that city-unavailable shows recovery instructions and no city.'

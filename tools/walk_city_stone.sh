@@ -15,8 +15,8 @@
 #  - orbit, 1280x720, recorded: two slow sweeps around the terrace_ne stop at 40 m, clear of trees and
 #    bushes, each forth and back: with the stone strong, then with its fade by pixel width dropped
 #    (the shimmer control). This is half an orbit, over the east and north of the stop: to the south
-#    and west the camera would be lifted over the Weigh House terraces. The Table camera comes no
-#    closer than 40 m, so there is no nearer orbit.
+#    and west the camera would be lifted over the Weigh House terraces. There is no nearer orbit,
+#    though the Table camera comes to 5 m.
 #  - default, 1920x1080, stores no stone value: before any stone key, the settled opening has the
 #    strong stone. That picture, opening-first, differs from the stone off in at least 1% of its
 #    pixels and from strong switched on again in less. At 1280x720 two pictures of the opening differ
