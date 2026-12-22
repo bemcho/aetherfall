@@ -10,6 +10,8 @@
 #  - large, 1920x1080: the same pictures.
 #  - orbit, 1280x720, recorded: a slow orbit at 40 m with the stone on, then the same orbit with the
 #    noise's fade by pixel width dropped (the shimmer control).
+# "Off" is the default game: no mesh wears the stone material. After a switch on, the walk waits for
+# the game's "City stone: ready" line before it takes a picture, times a window or orbits.
 # KP_1 switches the stone, KP_2 the fade (home/art/stone.rs). A picture cannot say whether the
 # patches look like old stone, and the walk does not judge swimming or seams: look at them.
 # The Weigh House's south front has no preset. The walk reaches it from street_ne by wheel, middle
@@ -58,9 +60,11 @@ expect_event() {
     expected+=("$1")
     wait_for "$1"
 }
-# $1 = the key, $2 = the detail the game then logs with its frame.
+# $1 = the key, $2 = the detail the game then logs with its frame. A switch on is complete once the
+# stone's pipelines are ready.
 stone() {
     steps+=" key:$1:0.2 waitlog:(?:^|:\s)City\sstone:\s$2\sat\sframe\s[0-9]+\$:15"
+    [[ $2 = classic ]] || steps+=" waitlog:(?:^|:\s)City\sstone:\sready\sat\sframe\s[0-9]+\$:60"
 }
 # Live Home with the windows and the city's names hidden. $1 = the middle of the window.
 start_steps() {
@@ -72,14 +76,15 @@ start_steps() {
     steps+=' key:L:0.2'
     wait_for 'City names: Hidden'
 }
-# One view off and on from the standing camera. The stone is left off. The first switch builds the
-# procedural pipelines, so the picture waits for them.
+# One view off and on from the standing camera. The stone is left off. The first view is taken once
+# more after that, to show that switching off leaves nothing behind.
 pair() {
     views+=("$1")
     steps+=" sleep:3 shot:$1-off"
     stone KP_1 procedural
-    steps+=" sleep:5 shot:$1-on"
+    steps+=" shot:$1-on"
     stone KP_1 classic
+    (( ${#views[@]} > 1 )) || steps+=" sleep:3 shot:$1-off-again"
 }
 # Six adjacent on/off pairs from the standing camera, in the water's order: S H S H S H H S H S H S
 # with S the stone on. It starts off. An 8 s first on stretch holds a discarded warm-up and on 1,
@@ -133,11 +138,11 @@ orbit_steps() {
     preset KP_Multiply 'street_e x=138 y=-183 distance=40'
     steps+=' at:640:360 drag:3:0:-153:0.5'
     stone KP_1 procedural
-    steps+=' sleep:5 at:20:360 drag:3:1240:0:20'
+    steps+=' at:20:360 drag:3:1240:0:20'
     # Back to the start, and the same orbit with the fade dropped.
     steps+=' at:1260:360 drag:3:-1240:0:2'
     stone KP_2 unfiltered
-    steps+=' sleep:5 at:20:360 drag:3:1240:0:20'
+    steps+=' at:20:360 drag:3:1240:0:20'
 }
 
 # A new evidence folder named $1 with its own copy of the save.
@@ -192,8 +197,11 @@ WINDOWS = [
 ]
 # A picture switched on must get darker, not lighter: a pixel counts when its luminance moves by more
 # than LEVELS. The opening holds the whole city, so at least 1% of it darkens. A single near view may
-# stand in a light patch; no view may get lighter over more than 2% and a quarter of what darkens.
+# stand in a light patch; no view may get lighter over more than 2% and a quarter of what darkens,
+# but the canal stop, where the water flows between the two pictures. Off again, the first view is
+# still its first picture: under 1% of it moves by more than LEVELS either way.
 LEVELS = 4
+FLOWING_VIEW = "canal"
 
 kind, out, save, digest = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 views, timed, events_wanted = sys.argv[5].split(), sys.argv[6].split(), sys.argv[7:]
@@ -235,17 +243,25 @@ if kind == "large" and f"window={size[0]}x{size[1]}" not in text:
 
 marks = [(m[1], int(m[2])) for m in re.finditer(r"(?:^|: )City stone: (\w+) at frame (\d+)$", text, re.M)]
 if kind == "orbit":
-    wanted = ["procedural", "unfiltered"]
+    switched = ["procedural", "unfiltered"]
 else:
-    wanted = []
+    switched = []
     opening_of = {}
     for view in views:
-        wanted += ["procedural", "classic"]
+        switched += ["procedural", "classic"]
         if view in timed:
-            opening_of[view] = len(wanted)
-            wanted += TIMING
+            opening_of[view] = len(switched)
+            switched += TIMING
+wanted = [mark for detail in switched for mark in ([detail] if detail == "classic" else [detail, "ready"])]
 if [detail for detail, _ in marks] != wanted or [f for _, f in marks] != sorted({f for _, f in marks}):
     sys.exit(f"{log}: Expected the stone switches {wanted}, saw {marks}")
+# Of each switch: its frame, and the frame its window starts, which for a switch on is the ready one.
+switches = []
+for detail, frame in marks:
+    if detail == "ready":
+        switches[-1][1] = frame
+    else:
+        switches.append([frame, frame])
 
 if kind == "orbit":
     video = out / f"{name}.mp4"
@@ -263,29 +279,6 @@ def picture(view, state):
 def moved(before, after):
     """Pixels of `after` that are more than LEVELS darker than in `before`."""
     return ImageChops.subtract(before, after).point(lambda v: 255 if v > LEVELS else 0).histogram()[255]
-
-
-report = []
-after = start
-for view in views:
-    for state in ("off", "on"):
-        path = out / f"{name}-{view}-{state}.png"
-        after = fresh(path, after)
-        with Image.open(path, formats=("PNG",)) as image:
-            if image.size != size:
-                sys.exit(f"Wrong picture size at {path}")
-            if image.convert("RGB").getcolors(1):
-                sys.exit(f"Blank picture at {path}")
-        print(f"{view} {state}: {path}")
-    off, on = picture(view, "off"), picture(view, "on")
-    darker, lighter = moved(off.convert("L"), on.convert("L")), moved(on.convert("L"), off.convert("L"))
-    total = size[0] * size[1]
-    if (view == "opening" and darker < total // 100) or (lighter > total // 50 and lighter * 4 > darker):
-        sys.exit(f"{view}: switching the stone on did not darken the picture "
-                 f"({darker} pixels darker, {lighter} lighter)")
-    mean = lambda image: ", ".join(f"{level:.0f}" for level in ImageStat.Stat(image).mean)
-    report.append(f"{view}: mean colour off ({mean(off)}), on ({mean(on)}); "
-                  f"{darker} pixels darker, {lighter} lighter")
 
 
 def read_frames(path):
@@ -321,10 +314,10 @@ def window(rows, first_frame, end_frame, part, parts):
 
 
 def budget(rows, view, opening):
-    """The verdict of one view's six pairs, whose first switch is marks[opening]."""
+    """The verdict of one view's six pairs, whose first switch is switches[opening]."""
     medians, held, deltas = {}, [], []
     for label, index, part, parts in WINDOWS:
-        first_frame, end_frame = marks[opening + index][1], marks[opening + index + 1][1]
+        first_frame, end_frame = switches[opening + index][1], switches[opening + index + 1][0]
         mine, times = window(rows, first_frame, end_frame, part, parts)
         span = f"frames {mine[0][0]}-{mine[-1][0]}" if mine else "no frames"
         line = f"{view} {label} {span}: {len(times)} timed of {len(mine)}"
@@ -358,10 +351,48 @@ def budget(rows, view, opening):
     return f"{state}: at {view} the stone costs {cost:.2f} ms of the {BUDGET_MS:.2f} ms budget"
 
 
+def write_report():
+    (out / f"stone-{'budget' if timed else 'views'}.txt").write_text("\n".join(report) + "\n")
+
+
+report = []
 verdicts = []
 if timed:
     rows = read_frames(out / "frames.csv")
     verdicts = [f"Stone budget {budget(rows, view, opening_of[view])}" for view in timed]
+    report += verdicts
+    # Written before any picture test can stop the walk.
+    write_report()
+
+after = start
+for view in views:
+    for state in ("off", "on", "off-again") if view == views[0] else ("off", "on"):
+        path = out / f"{name}-{view}-{state}.png"
+        after = fresh(path, after)
+        with Image.open(path, formats=("PNG",)) as image:
+            if image.size != size:
+                sys.exit(f"Wrong picture size at {path}")
+            if image.convert("RGB").getcolors(1):
+                sys.exit(f"Blank picture at {path}")
+        print(f"{view} {state}: {path}")
+    off, on = picture(view, "off"), picture(view, "on")
+    darker, lighter = moved(off.convert("L"), on.convert("L")), moved(on.convert("L"), off.convert("L"))
+    total = size[0] * size[1]
+    brightened = view != FLOWING_VIEW and lighter > total // 50 and lighter * 4 > darker
+    if (view == "opening" and darker < total // 100) or brightened:
+        sys.exit(f"{view}: switching the stone on did not darken the picture "
+                 f"({darker} pixels darker, {lighter} lighter)")
+    mean = lambda image: ", ".join(f"{level:.0f}" for level in ImageStat.Stat(image).mean)
+    report.append(f"{view}: mean colour off ({mean(off)}), on ({mean(on)}); "
+                  f"{darker} pixels darker, {lighter} lighter")
+    if view == views[0]:
+        again = picture(view, "off-again").convert("L")
+        left = moved(off.convert("L"), again) + moved(again, off.convert("L"))
+        if left >= total // 100:
+            sys.exit(f"{view}: off again differs from the first off picture in {left} pixels")
+        report.append(f"{view}: off again, {left} pixels differ from the first off picture")
+
+if timed:
     samples = [line.split(",") for line in (out / "vram.csv").read_text().splitlines()]
     samples = [(float(at), int(used)) for at, used in (s for s in samples if len(s) == 2 and s[1].strip())]
     if not samples:
@@ -375,8 +406,7 @@ if timed:
                for view in views]
     report.append(f"GPU memory over the run: {min(u for _, u in samples)} to {max(u for _, u in samples)} MiB "
                   "(whole GPU, other programs included)")
-    report += verdicts
-(out / f"stone-{'budget' if timed else 'views'}.txt").write_text("\n".join(report) + "\n")
+write_report()
 print("\n".join(report))
 if any(not verdict.startswith("Stone budget PASS") for verdict in verdicts):
     sys.exit("; ".join(verdicts))

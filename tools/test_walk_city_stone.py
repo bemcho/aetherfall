@@ -37,12 +37,17 @@ def event_wait(event):
 
 
 def stone_steps(key, detail):
-    return [f"key:{key}:0.2", rf"waitlog:(?:^|:\s)City\sstone:\s{detail}\sat\sframe\s[0-9]+$:15"]
+    def wait(mark, timeout):
+        return rf"waitlog:(?:^|:\s)City\sstone:\s{mark}\sat\sframe\s[0-9]+$:{timeout}"
+
+    ready = [] if detail == "classic" else [wait("ready", 60)]
+    return [f"key:{key}:0.2", wait(detail, 15)] + ready
 
 
 def pair_steps(view):
+    again = ["sleep:3", f"shot:{view}-off-again"] if view == VIEWS[0][0] else []
     return (["sleep:3", f"shot:{view}-off"] + stone_steps("KP_1", "procedural")
-            + ["sleep:5", f"shot:{view}-on"] + stone_steps("KP_1", "classic"))
+            + [f"shot:{view}-on"] + stone_steps("KP_1", "classic") + again)
 
 
 def timing_steps():
@@ -70,6 +75,19 @@ def marks(timed_views):
                 frame += hold * FPS
             frame += 100
     return out, frame
+
+
+# The frames from a switch on to the game's ready line.
+READY_AFTER = 10
+
+
+def mark_lines(switched):
+    lines = []
+    for detail, frame in switched:
+        lines.append(f"City stone: {detail} at frame {frame}")
+        if detail != "classic":
+            lines.append(f"City stone: ready at frame {frame + READY_AFTER}")
+    return lines
 
 
 def gpu_ms(case, frame, switched):
@@ -101,6 +119,8 @@ def picture(view, on, case, size):
     draw.rectangle((0, 0, 20 + index, 20), (200, 40, 40))
     if on:
         shade = (150, 141, 129) if case == "brightened" else (108, 102, 94)
+        if case == "canal-brightened" and view == "canal":
+            shade = (150, 141, 129)
         if case != "unchanged":
             draw.rectangle((100, 100, 599, 399), shade)
     return image
@@ -149,9 +169,9 @@ def fake_orbit(args, steps, lines, out, tag, case):
     assert "-V" in args[:args.index("--")], "the orbit is recorded"
     assert contains(steps, ["key:KP_Multiply:0.2"])
     for detail, key in (("procedural", "KP_1"), ("unfiltered", "KP_2")):
-        assert contains(steps, stone_steps(key, detail) + ["sleep:5", "at:20:360", "drag:3:1240:0:20"]), steps
+        assert contains(steps, stone_steps(key, detail) + ["at:20:360", "drag:3:1240:0:20"]), steps
     lines.append("Home arrived street_e x=138 y=-183 distance=40")
-    lines += ["City stone: procedural at frame 100", "City stone: unfiltered at frame 700"]
+    lines += mark_lines([("procedural", 100), ("unfiltered", 700)])
     if case != "no-video":
         (out / f"{tag}.mp4").write_bytes(b"video")
 
@@ -172,10 +192,10 @@ def fake_views(args, steps, lines, out, tag, case, kind):
         part = pair_steps(view) + (timing_steps() if view in timed else [])
         assert contains(steps, part), (view, steps)
     switched, last = marks(timed)
-    written = list(switched)
+    written = mark_lines(switched)
     if case == "no-mark" and kind == "views":
         del written[12]
-    lines += [f"City stone: {detail} at frame {frame}" for detail, frame in written]
+    lines += written
     if kind == "views":
         rows = [f"{frame},{frame / FPS:.3f},1800,,,{gpu_ms(case, frame, switched)},,,"
                 for frame in range(last + 20)]
@@ -183,7 +203,8 @@ def fake_views(args, steps, lines, out, tag, case, kind):
     small = kind == "views" or case == "small-large"
     size = (1280, 720) if small else (1920, 1080)
     for view, _ in VIEWS:
-        for on, state in ((False, "off"), (True, "on")):
+        again = [(case == "left-on", "off-again")] if view == VIEWS[0][0] else []
+        for on, state in [(False, "off"), (True, "on")] + again:
             picture(view, on, case, size).save(out / f"{tag}-{view}-{state}.png")
 
 
@@ -223,6 +244,8 @@ class StoneWalk(unittest.TestCase):
                 "no-mark": "Expected the stone switches",
                 "unchanged": "did not darken",
                 "brightened": "did not darken",
+                "canal-brightened": None,
+                "left-on": "off again differs from the first off picture",
                 "stone-broken": "unexpected City stone: the shader",
                 "small-large": "Wrong picture size",
                 "no-video": "Missing, stale or out-of-order evidence",
@@ -243,13 +266,23 @@ class StoneWalk(unittest.TestCase):
                         self.assertIn(failure, output)
                     else:
                         self.check_the_report(result.stdout)
+                    if case in ("unchanged", "brightened", "left-on"):
+                        self.check_the_verdicts(result.stdout)
 
-    def check_the_report(self, stdout):
+    def retained_report(self, stdout):
         retained = re.search(r"^Retained stone evidence at (.+)$", stdout, re.M)
         self.assertIsNotNone(retained, stdout)
-        report = (Path(retained[1]) / "stone-budget.txt").read_text()
+        return (Path(retained[1]) / "stone-budget.txt").read_text()
+
+    def check_the_verdicts(self, stdout):
+        report = self.retained_report(stdout)
         for view in TIMED:
             self.assertIn(f"Stone budget PASS: at {view} the stone costs 0.20 ms of the 0.50 ms budget", report)
+
+    def check_the_report(self, stdout):
+        self.check_the_verdicts(stdout)
+        report = self.retained_report(stdout)
+        for view in TIMED:
             for pair in range(1, 7):
                 self.assertIn(f"{view} pair {pair}: on 4.20 ms - off 4.00 ms = +0.20 ms", report)
         self.assertIn("GPU memory at opening: off 2048 MiB, on 2048 MiB", report)

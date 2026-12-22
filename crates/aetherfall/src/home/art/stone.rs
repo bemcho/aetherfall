@@ -2,10 +2,11 @@
 //! and duller patches, tens of metres wide, across buildings and streets, so that the tiling maps
 //! stop reading as one tile stamped over the city (`city_stone.wesl`).
 //!
-//! A mesh of the city arrives with the glTF loader's `StandardMaterial`. Where that material's
-//! colour map is one of the release's shared stone maps, the mesh takes the one `StoneMaterial` of
-//! that source instead, so meshes that shared a material still share one. The patches only darken
-//! and dull. The detail off (`SurfaceDetail::Classic`) draws the plain path at strength zero.
+//! A mesh of the city arrives with the glTF loader's `StandardMaterial`. While the detail is on,
+//! a mesh whose colour map is one of the release's shared stone maps takes the one `StoneMaterial`
+//! of that source instead, so meshes that shared a material still share one. The patches only
+//! darken and dull. While the detail is off (`SurfaceDetail::Classic`) no mesh wears it and none is
+//! made, so the city is drawn as it is without this module.
 //!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
 //! warning: unlike the water, the stone is not worth failing the city for.
@@ -27,6 +28,7 @@ use bevy::{
     },
     shader::{Shader, ShaderRef},
 };
+use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
 use gt_settings::settings_closed;
 use gt_surface::{SurfaceDetail, SurfaceKey, SurfacePlugin};
 
@@ -69,7 +71,7 @@ const ROUGHENED: f32 = 0.08;
 const PATCH_M: f32 = 80.0;
 /// The height between the noise slices that a wall's weathering is blended from.
 const SLICE_M: f32 = 24.0;
-/// The noise values, which run from about -0.5 to 0.5, where darkening starts and where it is full.
+/// The noise values, which run from about -0.8 to 0.9, where darkening starts and where it is full.
 const ONSET: f32 = -0.05;
 const FULL: f32 = 0.30;
 
@@ -147,7 +149,11 @@ impl MaterialExtension for StoneVariation {
     }
 }
 
-/// Meshes that took a plain material and have not been looked at yet.
+/// The most one frame adds to the quiet time, so that a long frame, in which the stone's pipelines
+/// may not have been counted yet, does not end the warm-up by itself.
+const QUIET_STEP_S: f32 = 0.1;
+
+/// Meshes that took a plain material while the stone is on and have not been looked at yet.
 #[derive(Resource, Default)]
 struct Arrivals(Vec<Entity>);
 
@@ -158,6 +164,22 @@ struct StoneMaterials(BTreeMap<AssetId<StandardMaterial>, Handle<StoneMaterial>>
 /// The plain material a mesh wore before it took stone: the way back.
 #[derive(Component)]
 struct PlainMaterial(Handle<StandardMaterial>);
+
+/// Every weathered mesh, hidden ones too, and whether other code has since given it a plain
+/// material.
+type Weathered<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static PlainMaterial,
+        Has<MeshMaterial3d<StandardMaterial>>,
+    ),
+>;
+
+/// The quiet time since the stone was last switched on, until its pipelines are ready.
+#[derive(Resource, Default)]
+struct StoneWarmUp(WarmUp);
 
 #[derive(Resource)]
 struct StoneShader(Handle<Shader>);
@@ -179,21 +201,28 @@ impl AetherfallPlugin {
         app.init_resource::<SurfaceDetail>()
             .init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
-            .add_observer(note_arrival)
-            .add_systems(
-                PostUpdate,
-                (
-                    give_up_on_a_broken_shader.run_if(not(resource_exists::<StoneUnavailable>)),
-                    swap_in_stone.run_if(not(resource_exists::<StoneUnavailable>)),
-                    apply_detail.run_if(resource_changed::<SurfaceDetail>),
-                )
-                    .chain()
-                    .before(AssetEventSystems),
-            );
+            .add_observer(note_arrival);
+        let available = || not(resource_exists::<StoneUnavailable>);
+        app.add_systems(
+            PostUpdate,
+            (
+                give_up_on_a_broken_shader.run_if(available()),
+                follow_detail
+                    .run_if(available())
+                    .run_if(resource_changed::<SurfaceDetail>),
+                swap_in_stone.run_if(available()),
+                announce_ready_stone
+                    .run_if(available())
+                    .run_if(resource_exists::<StoneWarmUp>),
+            )
+                .chain()
+                .before(AssetEventSystems),
+        );
         if flags.agent_playtest {
             app.add_systems(
                 Update,
                 toggle_stone
+                    .run_if(available())
                     .run_if(in_state(AppState::Home))
                     .run_if(pause_closed)
                     .run_if(settings_closed())
@@ -203,13 +232,15 @@ impl AetherfallPlugin {
     }
 }
 
-/// Every mesh that takes a plain material, whenever it arrives, so that no frame has to scan them.
+/// While the stone is on, every mesh that takes a plain material, whenever it arrives, so that no
+/// frame has to scan them.
 fn note_arrival(
     inserted: On<Insert<MeshMaterial3d<StandardMaterial>>>,
+    detail: Res<SurfaceDetail>,
     unavailable: Option<Res<StoneUnavailable>>,
     mut arrivals: ResMut<Arrivals>,
 ) {
-    if unavailable.is_none() {
+    if unavailable.is_none() && *detail != SurfaceDetail::Classic {
         arrivals.0.push(inserted.entity);
     }
 }
@@ -238,7 +269,7 @@ impl ShaderState<'_> {
 }
 
 /// Why the stone shader can never be built, if it cannot. A pipeline that Bevy still retries is not
-/// a reason.
+/// a reason, so an import that never arrives leaves the stone undrawn; only a playtest turns it on.
 fn broken_shader(report: ShaderReport, load: Option<LoadState>) -> Option<String> {
     match (report, load) {
         (ShaderReport::Failed(reason), _) => Some(reason),
@@ -268,12 +299,20 @@ impl Stones<'_> {
             .or_insert_with(|| self.assets.add(weathered_copy(material, detail)))
             .clone()
     }
+
+    fn set_detail(&mut self, detail: SurfaceDetail) {
+        for stone in self.by_source.0.values() {
+            if let Some(mut material) = self.assets.get_mut(stone) {
+                material.extension.detail = detail;
+            }
+        }
+    }
 }
 
 fn give_up_on_a_broken_shader(
     mut commands: Commands,
     shader: ShaderState,
-    weathered: Query<(Entity, &PlainMaterial), With<MeshMaterial3d<StoneMaterial>>>,
+    weathered: Weathered,
     mut stones: ResMut<StoneMaterials>,
     mut arrivals: ResMut<Arrivals>,
 ) {
@@ -283,14 +322,70 @@ fn give_up_on_a_broken_shader(
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(StoneUnavailable);
-    for (mesh, plain) in &weathered {
-        commands
-            .entity(mesh)
-            .remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial)>()
-            .insert(MeshMaterial3d(plain.0.clone()));
-    }
+    restore_plain(&mut commands, &weathered);
     stones.0.clear();
     arrivals.0.clear();
+}
+
+/// Gives every weathered mesh its own material back. A plain material that other code put on a mesh
+/// meanwhile wins.
+fn restore_plain(commands: &mut Commands, weathered: &Weathered) {
+    for (mesh, plain, replaced) in weathered {
+        let mut mesh = commands.entity(mesh);
+        mesh.remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial)>();
+        if !replaced {
+            mesh.insert(MeshMaterial3d(plain.0.clone()));
+        }
+    }
+}
+
+/// Switching on notes every mesh there is, switching off gives each its own material back, and a
+/// change between the two kinds of on reaches the stone materials alone. The stone materials stay
+/// for the next switch on, but for those whose source is gone.
+fn follow_detail(
+    mut commands: Commands,
+    detail: Res<SurfaceDetail>,
+    mut stones: Stones,
+    plain: Res<Assets<StandardMaterial>>,
+    meshes: Query<Entity, (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>,
+    weathered: Weathered,
+    mut arrivals: ResMut<Arrivals>,
+) {
+    stones
+        .by_source
+        .0
+        .retain(|source, _| plain.contains(*source));
+    if *detail == SurfaceDetail::Classic {
+        restore_plain(&mut commands, &weathered);
+        arrivals.0.clear();
+        commands.remove_resource::<StoneWarmUp>();
+        return;
+    }
+    if weathered.is_empty() {
+        arrivals.0 = meshes.iter().collect();
+    }
+    stones.set_detail(*detail);
+    commands.insert_resource(StoneWarmUp::default());
+}
+
+/// Logs once after each switch on, when the stone's pipelines are built: quiet for as long as the
+/// city's own warm-up asks, with the shader loaded and no pipeline waiting.
+fn announce_ready_stone(
+    mut commands: Commands,
+    mut warm_up: ResMut<StoneWarmUp>,
+    shader: ShaderState,
+    backlog: Option<Res<PipelineBacklog>>,
+    time: Res<Time<Real>>,
+    frame: Res<FrameCount>,
+) {
+    let busy = shader.not_loaded_yet() || backlog.is_some_and(|backlog| backlog.pending() > 0);
+    let rules = WarmUpRules::default();
+    let quiet_s = time.delta_secs().min(QUIET_STEP_S);
+    warm_up.0.step(quiet_s, busy, rules);
+    if warm_up.0.settled() >= rules.settle_s {
+        info!("City stone: ready at frame {}", frame.0);
+        commands.remove_resource::<StoneWarmUp>();
+    }
 }
 
 /// Gives each noted mesh of a stone map its source's stone material. Until the shader has loaded the
@@ -316,6 +411,10 @@ fn swap_in_stone(
             continue;
         };
         if !is_stone(material) {
+            // Other code may have replaced a weathered mesh's material: that one wins.
+            commands
+                .entity(mesh)
+                .remove::<(MeshMaterial3d<StoneMaterial>, PlainMaterial)>();
             continue;
         }
         let stone = stones.of_source(source, material, *detail);
@@ -357,18 +456,6 @@ fn is_stone_map(path: &AssetPath) -> bool {
                     .find_map(|end| name.strip_suffix(end))
             })
             .is_some_and(|family| STONE_FAMILIES.contains(&family))
-}
-
-fn apply_detail(
-    detail: Res<SurfaceDetail>,
-    stones: Res<StoneMaterials>,
-    mut materials: ResMut<Assets<StoneMaterial>>,
-) {
-    for stone in stones.0.values() {
-        if let Some(mut material) = materials.get_mut(stone) {
-            material.extension.detail = *detail;
-        }
-    }
 }
 
 /// Logs the frame of each switch, for the walk's matched GPU windows.
@@ -418,10 +505,11 @@ mod tests {
 
     use bevy::{
         app::SubApp,
-        ecs::schedule::SingleThreadedExecutor,
+        ecs::schedule::{ScheduleLabel, SingleThreadedExecutor},
         log::tracing_subscriber::{self, util::SubscriberInitExt},
         render::{RenderApp, render_resource::Face},
         state::app::StatesPlugin,
+        time::TimeUpdateStrategy,
     };
     use serde_json::Value;
 
@@ -474,6 +562,20 @@ mod tests {
             .map(|material| material.0.id())
     }
 
+    fn switch(app: &mut App, detail: SurfaceDetail) {
+        app.insert_resource(detail);
+        app.update();
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let mut wearing = app.world_mut().query::<&C>();
+        wearing.iter(app.world()).count()
+    }
+
+    fn noted(app: &App) -> usize {
+        app.world().resource::<Arrivals>().0.len()
+    }
+
     fn weathered(app: &App, mesh: Entity) -> &StoneMaterial {
         let id = stone_of(app, mesh).expect("a stone material");
         app.world()
@@ -496,7 +598,7 @@ mod tests {
         for family in STONE_FAMILIES {
             for end in ["png", "ktx2"] {
                 let map = format!("city://modules/maps/{family}-colour.{end}");
-                assert!(is_stone_map(&AssetPath::from(map.as_str())), "{map}");
+                assert!(is_stone_map(&AssetPath::from(map.clone())), "{map}");
             }
         }
         for other in [
@@ -524,7 +626,7 @@ mod tests {
         let flags = source(&mut app, "modules/maps/flags-colour.png");
         let garden = source(&mut app, "modules/maps/garden-colour.ktx2");
         let meshes = [&ashlar, &ashlar, &flags, &garden].map(|material| mesh(&mut app, material));
-        app.update();
+        switch(&mut app, SurfaceDetail::Procedural);
 
         let [first, second, street, planted] = meshes;
         assert!(stone_of(&app, first).is_some());
@@ -539,24 +641,115 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_that_arrives_later_is_swapped_in_the_frame_it_arrives() {
+    fn with_the_detail_off_the_city_arrives_and_nothing_changes() {
+        let mut app = stone_app(&[]);
+        let ashlar = source(&mut app, ASHLAR);
+        let wall = mesh(&mut app, &ashlar);
+        app.update();
+        app.update();
+
+        assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
+        assert_eq!(count::<MeshMaterial3d<StoneMaterial>>(&mut app), 0);
+        assert_eq!(count::<PlainMaterial>(&mut app), 0);
+        assert_eq!(noted(&app), 0);
+        assert_eq!(app.world().resource::<Assets<StoneMaterial>>().len(), 0);
+    }
+
+    #[test]
+    fn switching_off_gives_every_mesh_its_first_material_back() {
+        let mut app = stone_app(&[]);
+        let ashlar = source(&mut app, ASHLAR);
+        let garden = source(&mut app, "modules/maps/garden-colour.ktx2");
+        let wall = mesh(&mut app, &ashlar);
+        let planted = mesh(&mut app, &garden);
+        let hidden = mesh(&mut app, &ashlar);
+        app.world_mut()
+            .entity_mut(hidden)
+            .insert(Visibility::Hidden);
+        app.update();
+
+        let mut first_stone = None;
+        for _ in 0..2 {
+            switch(&mut app, SurfaceDetail::Procedural);
+            let stone = stone_of(&app, wall).expect("stone while on");
+            assert_eq!(stone_of(&app, hidden), Some(stone));
+            assert_eq!(*first_stone.get_or_insert(stone), stone, "kept");
+
+            switch(&mut app, SurfaceDetail::Classic);
+            assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
+            assert_eq!(plain_of(&app, hidden), Some(ashlar.id()));
+            assert_eq!(plain_of(&app, planted), Some(garden.id()));
+            assert_eq!(count::<MeshMaterial3d<StoneMaterial>>(&mut app), 0);
+            assert_eq!(count::<PlainMaterial>(&mut app), 0);
+            assert_eq!(noted(&app), 0);
+        }
+    }
+
+    #[test]
+    fn an_arrival_takes_stone_only_while_the_stone_is_on() {
         let mut app = stone_app(&[]);
         let ashlar = source(&mut app, ASHLAR);
         let first = mesh(&mut app, &ashlar);
-        app.update();
+        switch(&mut app, SurfaceDetail::Unfiltered);
 
-        let hidden = app
-            .world_mut()
-            .spawn((
-                Mesh3d::default(),
-                MeshMaterial3d(ashlar.clone()),
-                Visibility::Hidden,
-            ))
-            .id();
+        let later = mesh(&mut app, &ashlar);
         app.update();
+        assert_eq!(stone_of(&app, later), stone_of(&app, first));
+        assert_eq!(plain_of(&app, later), None);
 
-        assert_eq!(stone_of(&app, hidden), stone_of(&app, first));
-        assert_eq!(plain_of(&app, hidden), None);
+        switch(&mut app, SurfaceDetail::Classic);
+        let last = mesh(&mut app, &ashlar);
+        app.update();
+        assert_eq!(plain_of(&app, last), Some(ashlar.id()));
+        assert_eq!(stone_of(&app, last), None);
+        assert_eq!(noted(&app), 0);
+    }
+
+    #[test]
+    fn a_mesh_despawned_while_on_does_not_break_the_way_back() {
+        let mut app = stone_app(&[]);
+        let ashlar = source(&mut app, ASHLAR);
+        let flags = source(&mut app, "modules/maps/flags-colour.png");
+        let wall = mesh(&mut app, &ashlar);
+        let gone = mesh(&mut app, &flags);
+        switch(&mut app, SurfaceDetail::Procedural);
+
+        app.world_mut().despawn(gone);
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .remove(&flags);
+        switch(&mut app, SurfaceDetail::Classic);
+
+        assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
+        let kept = &app.world().resource::<StoneMaterials>().0;
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [&ashlar.id()]);
+    }
+
+    #[test]
+    fn a_plain_material_that_other_code_puts_on_wins() {
+        let mut app = stone_app(&[]);
+        let ashlar = source(&mut app, ASHLAR);
+        let garden = source(&mut app, "modules/maps/garden-colour.ktx2");
+        let while_on = mesh(&mut app, &ashlar);
+        let at_the_switch = mesh(&mut app, &ashlar);
+        switch(&mut app, SurfaceDetail::Procedural);
+
+        app.world_mut()
+            .entity_mut(while_on)
+            .insert(MeshMaterial3d(garden.clone()));
+        app.update();
+        assert_eq!(stone_of(&app, while_on), None);
+
+        app.world_mut()
+            .entity_mut(at_the_switch)
+            .insert(MeshMaterial3d(garden.clone()));
+        switch(&mut app, SurfaceDetail::Classic);
+
+        for replaced in [while_on, at_the_switch] {
+            assert_eq!(plain_of(&app, replaced), Some(garden.id()));
+            assert_eq!(stone_of(&app, replaced), None);
+        }
+        assert_eq!(count::<PlainMaterial>(&mut app), 0);
     }
 
     #[test]
@@ -569,7 +762,7 @@ mod tests {
             .remove(&ashlar)
             .expect("the source");
         let waiting = mesh(&mut app, &ashlar);
-        app.update();
+        switch(&mut app, SurfaceDetail::Procedural);
         assert_eq!(stone_of(&app, waiting), None);
 
         app.world_mut()
@@ -587,7 +780,7 @@ mod tests {
         app.insert_resource(StoneShader(Handle::default()));
         let ashlar = source(&mut app, ASHLAR);
         let waiting = mesh(&mut app, &ashlar);
-        app.update();
+        switch(&mut app, SurfaceDetail::Procedural);
         app.update();
         assert_eq!(plain_of(&app, waiting), Some(ashlar.id()));
 
@@ -615,7 +808,7 @@ mod tests {
         }
         let wall = mesh(&mut app, &ashlar);
         let before = app.world().get::<Mesh3d>(wall).expect("a mesh").0.clone();
-        app.update();
+        switch(&mut app, SurfaceDetail::Procedural);
 
         let plain = app
             .world()
@@ -657,24 +850,18 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_detail_reaches_every_stone_material() {
+    fn a_change_between_the_two_kinds_of_on_reaches_the_materials_and_swaps_no_mesh() {
         let mut app = stone_app(&[]);
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
-        app.update();
-        assert_eq!(
-            weathered(&app, wall).extension.detail,
-            SurfaceDetail::Classic,
-            "off by default"
-        );
+        switch(&mut app, SurfaceDetail::Procedural);
+        let stone = stone_of(&app, wall);
 
-        app.insert_resource(SurfaceDetail::Procedural);
-        app.update();
-
-        assert_eq!(
-            weathered(&app, wall).extension.detail,
-            SurfaceDetail::Procedural
-        );
+        for on in [SurfaceDetail::Unfiltered, SurfaceDetail::Procedural] {
+            switch(&mut app, on);
+            assert_eq!(stone_of(&app, wall), stone);
+            assert_eq!(weathered(&app, wall).extension.detail, on);
+        }
     }
 
     #[test]
@@ -697,22 +884,6 @@ mod tests {
         assert_eq!(press(&mut played, STONE_KEY), SurfaceDetail::Classic);
     }
 
-    #[test]
-    fn the_keys_are_none_the_other_playtest_keys_take() {
-        let taken = [
-            KeyCode::Numpad0,
-            KeyCode::Numpad5,
-            KeyCode::NumpadDivide,
-            KeyCode::NumpadMultiply,
-            KeyCode::NumpadAdd,
-            KeyCode::NumpadSubtract,
-            KeyCode::NumpadEnter,
-        ];
-        for key in [STONE_KEY, UNFILTERED_KEY] {
-            assert!(!taken.contains(&key), "{key:?}");
-        }
-    }
-
     /// What `run` logs on the calling thread.
     fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
         let path = scratch.0.join("captured.txt");
@@ -733,16 +904,45 @@ mod tests {
             .count()
     }
 
+    /// Runs the schedules that log on the test's thread, where `logged_by` listens.
+    fn log_on_this_thread(app: &mut App) {
+        for schedule in [Update.intern(), PostUpdate.intern()] {
+            app.edit_schedule(schedule, |schedule| {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            });
+        }
+    }
+
+    #[test]
+    fn the_stone_is_ready_once_the_pipelines_stay_quiet() {
+        let scratch = Scratch::new("city-stone-ready");
+        let mut app = stone_app(&[]);
+        log_on_this_thread(&mut app);
+        let frame = Duration::from_millis(100);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+        let backlog = PipelineBacklog::default();
+        backlog.publish(1);
+        app.insert_resource(backlog.clone());
+
+        let compiling = logged_by(&scratch, || {
+            switch(&mut app, SurfaceDetail::Procedural);
+            (0..10).for_each(|_| app.update());
+        });
+        backlog.publish(0);
+        let quiet = logged_by(&scratch, || (0..10).for_each(|_| app.update()));
+
+        assert!(!compiling.contains("City stone: ready"), "{compiling}");
+        assert_eq!(quiet.matches("City stone: ready at frame").count(), 1);
+    }
+
     #[test]
     fn a_broken_shader_leaves_the_plain_city_and_one_warning() {
         let scratch = Scratch::new("city-stone-broken-shader");
-        let mut app = stone_app(&[]);
-        app.edit_schedule(PostUpdate, |schedule| {
-            schedule.set_executor(SingleThreadedExecutor::new());
-        });
+        let mut app = stone_app(&["--agent-playtest"]);
+        log_on_this_thread(&mut app);
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
-        app.update();
+        switch(&mut app, SurfaceDetail::Procedural);
         assert!(stone_of(&app, wall).is_some());
 
         app.world()
@@ -753,7 +953,8 @@ mod tests {
             app.update();
             later = Some(mesh(&mut app, &ashlar));
             app.update();
-            app.update();
+            press(&mut app, STONE_KEY);
+            press(&mut app, UNFILTERED_KEY);
         });
 
         for mesh in [wall, later.expect("a later mesh")] {
@@ -762,7 +963,14 @@ mod tests {
         }
         assert_eq!(warnings(&log), 1, "{log}");
         assert!(log.contains("expected `;`"), "{log}");
-        assert!(app.world().resource::<Arrivals>().0.is_empty());
+        assert_eq!(
+            log.matches("City stone:").count(),
+            1,
+            "the keys log nothing"
+        );
+        let detail = *app.world().resource::<SurfaceDetail>();
+        assert_eq!(detail, SurfaceDetail::Procedural, "the keys do nothing");
+        assert_eq!(noted(&app), 0);
     }
 
     #[test]
@@ -775,6 +983,7 @@ mod tests {
         app.insert_resource(StoneShader(missing));
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
+        switch(&mut app, SurfaceDetail::Procedural);
         for _ in 0..500 {
             app.update();
             if app.world().contains_resource::<StoneUnavailable>() {

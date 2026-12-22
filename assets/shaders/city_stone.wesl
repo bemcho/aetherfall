@@ -70,7 +70,7 @@ fn slice_noise(p: vec2<f32>, slice: f32, period: f32, w: f32) -> f32 {
     return fbm(p + slice * SLICE_SHIFT, period, OCTAVES, w).x;
 }
 
-// Noise in the world's three dimensions, about -0.5 to 0.5: the ground plane's noise, blended with
+// Noise in the world's three dimensions, about -0.8 to 0.9: the ground plane's noise, blended with
 // height from one slice to the next. So a wall varies up its height as well as along it.
 @if(SURFACE_PROCEDURAL)
 fn world_noise(p: vec3<f32>, stone: StoneUniform, w: f32) -> f32 {
