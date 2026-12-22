@@ -168,14 +168,19 @@ fn foam_amount(painted: vec3<f32>, lace: f32, silk: f32, bubbles: f32) -> f32 {
 
 // The sheets carry a baked wave about 1.1 s of arrival long, whose normals tilt the water several
 // times further than the ripples do, so the mirrored sky stands in even rows across the stream.
-// The level canal, before the lip at arrival 0, is lit as flat water. The mesh normal is back in
-// full this many seconds past the lip, where the falls need it.
-const FALL_NORMAL_FULL_S: f32 = 0.25;
+// The level canal, before the lip at arrival 0, therefore keeps only this share of the mesh normal:
+// 0 lights it as flat water.
+const LEVEL_WAVE_KEPT: f32 = 0.0;
+// The mesh normal blends back over this many seconds before the lip, on water that is still level.
+const LIP_BLEND_S: f32 = 0.25;
 
-// The surface the ripples tilt: straight up on the level canal, the mesh's own on the falls.
+// The surface the ripples tilt. From the lip on, where the water falls, it is the mesh's own.
 fn sheet_normal(mesh_normal: vec3<f32>, arrival_s: f32) -> vec3<f32> {
-    let falling = smoothstep(0.0, FALL_NORMAL_FULL_S, arrival_s);
-    return normalize(mix(vec3<f32>(0.0, 1.0, 0.0), mesh_normal, falling));
+    if (arrival_s >= 0.0) {
+        return mesh_normal;
+    }
+    let share = mix(LEVEL_WAVE_KEPT, 1.0, smoothstep(-LIP_BLEND_S, 0.0, arrival_s));
+    return normalize(mix(vec3<f32>(0.0, 1.0, 0.0), mesh_normal, share));
 }
 
 @fragment
