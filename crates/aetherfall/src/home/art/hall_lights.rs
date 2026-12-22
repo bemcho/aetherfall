@@ -9,6 +9,8 @@
 //!   `Name`: `turning.rs` warns of names in a turning module that its table lacks.
 //! - **When.** By the Home clock alone, so a paused Home stays as it is. A view with the golden look
 //!   has a light of its own: there the panes keep the model's glow and the windows light nothing.
+//! - **What it says.** One line for each shown city with panes, and a warning that names the halls
+//!   of the table left dark. A city without a pane says nothing.
 //! - **`gt_*`.** None fits: the template sets no model's glow and no place's light by the hour.
 //!   `gt_vfx`'s point lights are the flashes of a blast.
 
@@ -24,7 +26,10 @@ use bevy::{
 };
 use serde::Deserialize;
 
-use super::look::{HomeLookSetting, view_carries_the_look};
+use super::{
+    city,
+    look::{HomeLookSetting, view_carries_the_look},
+};
 use crate::{
     AppState,
     home::{
@@ -170,6 +175,8 @@ pub(in crate::home) fn add(app: &mut App) {
             (
                 note_panes,
                 match_lights_to_panes,
+                // The moment `metal.rs` and `turning.rs` report: Home with its city shown.
+                report_windows.run_if(city::ready),
                 remember_the_models_glow,
                 glow_the_panes,
                 light_the_windows,
@@ -204,8 +211,7 @@ struct GlazedHalls<'w, 's> {
     table: Res<'w, HallLights>,
     panes: Query<'w, 's, Entity, (With<Pane>, With<Mesh3d>)>,
     parents: Query<'w, 's, &'static ChildOf>,
-    /// A drawn piece can carry its node's name, and is not the node.
-    nodes: Query<'w, 's, &'static Name, Without<Mesh3d>>,
+    nodes: Query<'w, 's, &'static Name>,
 }
 
 impl GlazedHalls<'_, '_> {
@@ -224,6 +230,38 @@ impl GlazedHalls<'_, '_> {
             })
             .collect()
     }
+
+    fn report(&self) {
+        let lit: BTreeSet<&str> = self
+            .find()
+            .into_iter()
+            .filter_map(|hall| self.nodes.get(hall).ok())
+            .map(Name::as_str)
+            .collect();
+        info!(
+            "City hall windows: {} panes, {} halls lit",
+            self.panes.iter().count(),
+            lit.len()
+        );
+        let dark: Vec<&String> = self
+            .table
+            .halls
+            .iter()
+            .filter(|hall| !lit.contains(hall.as_str()))
+            .collect();
+        if !dark.is_empty() {
+            warn!("City hall windows: no pane below {dark:?}");
+        }
+    }
+}
+
+/// Reports once while the city has panes, so a city that left is reported again when it is back.
+fn report_windows(glazed: GlazedHalls, mut reported: Local<bool>) {
+    let is_glazed = !glazed.panes.is_empty();
+    if is_glazed && !*reported {
+        glazed.report();
+    }
+    *reported = is_glazed;
 }
 
 /// Puts the lights up in each hall that has a pane, once, and takes them from one that has none.
@@ -339,17 +377,18 @@ fn light_the_windows(evening: Evening, mut lights: Query<&mut PointLight, With<W
 #[cfg(test)]
 mod tests {
     use af_home::time::{DUSK_TICK, HomeTick};
-    use bevy::ecs::change_detection::Tick;
+    use bevy::ecs::{change_detection::Tick, schedule::SingleThreadedExecutor};
     use gt_settings::SetGameValue;
 
     use super::{super::look::HOME_LOOK_SETTING, *};
     use crate::{
         home::{
+            NewCity,
             light::DUSK_FADE_TICKS,
             live_home_app,
             tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
-        tests::Scratch,
+        tests::{Scratch, logged_by},
     };
 
     const NOON: HomeTick = 100;
@@ -364,6 +403,11 @@ mod tests {
 
     fn home_at(scratch: &Scratch, tick: HomeTick) -> App {
         let mut app = live_home_app(scratch, add_headless_visibility);
+        // `logged_by` listens on this thread only, and a thread waiting on the shared pool runs
+        // other apps' systems: every app here logs from its own thread.
+        app.edit_schedule(PostUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
         stand_the_clock_at(&mut app, tick);
         app
     }
@@ -410,6 +454,32 @@ mod tests {
         piece(app, hall, material, "Works | Room1");
         app.update();
         hall
+    }
+
+    /// A hall's model with all its panes, not yet seen by a frame.
+    fn fully_glazed_hall(app: &mut App, name: &str, material: &Handle<StandardMaterial>) -> Entity {
+        let hall = node(app, name);
+        for pane in PANE_MATERIALS {
+            piece(app, hall, material, pane);
+        }
+        hall
+    }
+
+    /// The lines about the halls' windows that some frames log.
+    fn window_lines(scratch: &Scratch, app: &mut App) -> Vec<String> {
+        logged_by(scratch, || {
+            for _ in 0..3 {
+                app.update();
+            }
+        })
+        .lines()
+        .filter(|line| line.contains("City hall windows:"))
+        .map(str::to_owned)
+        .collect()
+    }
+
+    fn assert_line(line: &str, level: &str, end: &str) {
+        assert!(line.contains(level) && line.ends_with(end), "{line}");
     }
 
     fn glow_of(app: &App, material: &Handle<StandardMaterial>) -> LinearRgba {
@@ -532,6 +602,119 @@ mod tests {
         }
         places.sort_by(|one, other| one.x.total_cmp(&other.x));
         assert_eq!(places, WINDOW_PLACES);
+    }
+
+    #[test]
+    fn both_halls_with_one_material_get_four_lights_each() {
+        let scratch = Scratch::new("hall-lights-both");
+        let mut app = home_at(&scratch, NIGHT);
+        let material = glowing_material(&mut app);
+        let north = fully_glazed_hall(&mut app, "north-works", &material);
+        let south = fully_glazed_hall(&mut app, "south-works", &material);
+
+        app.update();
+
+        let found = lights(&mut app);
+        assert_eq!(found.len(), 8);
+        for hall in [north, south] {
+            let below = found
+                .iter()
+                .filter(|&&light| {
+                    app.world().get::<ChildOf>(light).map(ChildOf::parent) == Some(hall)
+                })
+                .count();
+            assert_eq!(below, 4);
+        }
+        assert_night_glow(&app, &material);
+        assert_eq!(lumens(&mut app), [6_000_000.0; 8]);
+    }
+
+    #[test]
+    fn a_city_with_panes_is_reported_once_with_its_counts() {
+        let scratch = Scratch::new("hall-lights-report");
+        let mut app = home_at(&scratch, NOON);
+        let material = glowing_material(&mut app);
+        fully_glazed_hall(&mut app, "north-works", &material);
+        fully_glazed_hall(&mut app, "south-works", &material);
+
+        let lines = window_lines(&scratch, &mut app);
+
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_line(
+            &lines[0],
+            "INFO",
+            "City hall windows: 14 panes, 2 halls lit",
+        );
+    }
+
+    #[test]
+    fn a_hall_left_dark_beside_drawn_panes_is_warned_of_once_by_name() {
+        let scratch = Scratch::new("hall-lights-dark-hall");
+        let mut app = home_at(&scratch, NOON);
+        let material = glowing_material(&mut app);
+        fully_glazed_hall(&mut app, "north-works", &material);
+        let south = node(&mut app, "south-works");
+        piece(&mut app, south, &material, "Works | Glass");
+
+        let lines = window_lines(&scratch, &mut app);
+
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_line(&lines[0], "INFO", "City hall windows: 7 panes, 1 halls lit");
+        assert_line(
+            &lines[1],
+            "WARN",
+            r#"City hall windows: no pane below ["south-works"]"#,
+        );
+    }
+
+    #[test]
+    fn a_city_without_a_pane_is_not_reported() {
+        let scratch = Scratch::new("hall-lights-silent");
+        let mut app = home_at(&scratch, NIGHT);
+        let material = glowing_material(&mut app);
+        for name in ["north-works", "south-works"] {
+            let hall = node(&mut app, name);
+            piece(&mut app, hall, &material, "Works | Glass");
+        }
+
+        let lines = window_lines(&scratch, &mut app);
+
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn the_report_waits_for_the_city_to_be_shown() {
+        let scratch = Scratch::new("hall-lights-report-waits");
+        let mut app = home_at(&scratch, NOON);
+        let material = glowing_material(&mut app);
+        app.insert_resource(NewCity::awaiting());
+        fully_glazed_hall(&mut app, "north-works", &material);
+        fully_glazed_hall(&mut app, "south-works", &material);
+        assert!(window_lines(&scratch, &mut app).is_empty());
+
+        app.insert_resource(NewCity::showing());
+
+        assert_eq!(window_lines(&scratch, &mut app).len(), 1);
+    }
+
+    #[test]
+    fn a_city_that_leaves_and_comes_back_is_reported_again() {
+        let scratch = Scratch::new("hall-lights-report-again");
+        let mut app = home_at(&scratch, NOON);
+        let material = glowing_material(&mut app);
+        let halls = ["north-works", "south-works"];
+        let first = halls.map(|name| fully_glazed_hall(&mut app, name, &material));
+        assert_eq!(window_lines(&scratch, &mut app).len(), 1);
+
+        for hall in first {
+            app.world_mut().despawn(hall);
+        }
+        assert!(window_lines(&scratch, &mut app).is_empty());
+        for name in halls {
+            fully_glazed_hall(&mut app, name, &material);
+        }
+
+        assert_eq!(window_lines(&scratch, &mut app).len(), 1);
     }
 
     #[test]
