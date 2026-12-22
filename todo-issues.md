@@ -1357,10 +1357,12 @@ meets none of these cases.
 - **What and how it shows:** The close meshes and maps of release r8b are 1.6 GB (r8: 120 MB), and
   `CLOSE_WAIT_LIMIT_S` still gives them 4 s. Here reading and hashing them takes 0.8 s. On a disk
   of 500 MB/s the reading alone takes about 3.2 s, and the kinds that come later keep their detail
-  mesh until Home is entered again. Not seen; a first start after a reboot is not measured.
+  mesh until the game is started again, or until another Gardens choice and then Ultra is chosen
+  (one more try). Not seen; a first start after a reboot is not measured.
 - **Where:** `crates/aetherfall/src/home/art/gardens.rs`.
 - **Found:** 23/12/2026, review 1 of `plants-r8b`.
-- **Suggested fix:** Count the wait from the last file that came in, not from the first.
+- **Suggested fix:** Start the wait again whenever a close file comes in, instead of counting it once
+  from when the other files are in.
 
 ## Small points for the next gardens branch (storm wind)
 
