@@ -652,8 +652,8 @@ class FullRelease(unittest.TestCase):
 PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + bytes(17)
 JPEG = b"\xff\xd8\xff\xe0" + bytes(29)
 RC04 = "modules/detail/rc-04-reservoir-towers.glb"
-R5A_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
-                  "detail/rc-73-upper-workshop-plume"]
+R6_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+                 "detail/rc-73-upper-workshop-plume"]
 STEAM_PARTS = ("rc-67-lower-workshop-plume", "rc-73-upper-workshop-plume")
 TIER_EXTENTS = (("detail", 1), ("distance", 2))
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
@@ -776,7 +776,7 @@ def embedded_ktx2(raw, *slots, materials=None):
 
 
 class SyntheticCity(unittest.TestCase):
-    """Builds a complete synthetic release in the shape of the installed R5a: KTX2 maps and
+    """Builds a complete synthetic release in the shape of the installed R6: KTX2 maps and
     images, and maps.json naming each map's colour space. Its steam plume images are PNG, which
     the audits allow."""
 
@@ -843,7 +843,7 @@ class SyntheticCity(unittest.TestCase):
             distance[key] = {"min": translation, "max": [v + 2 for v in translation]}
             rows.append(row)
         flow = put(release.FLOW, positioned(1, triangles=134984))
-        # The shared water policy reads the flow pin of the f09a4544 table, as the real R5a does.
+        # The shared water policy reads the flow pin of the f09a4544 table, as the real R6 does.
         self.enterContext(patch.dict(release.PINS, {release.FLOW: flow["sha256"]}))
         water = put(release.WATER, {
             "asset": dict(flow, file="flow.glb", translation=[0, 0, 0], triangles=134984,
@@ -855,7 +855,7 @@ class SyntheticCity(unittest.TestCase):
         placement = put(release.PLACEMENT, {"parts": rows})
         collision = {
             "auto_generate_from_render_mesh": False, "verified_in_engine": False,
-            "exclude_collision_navigation_and_picking": exclusions or R5A_EXCLUSIONS,
+            "exclude_collision_navigation_and_picking": exclusions or R6_EXCLUSIONS,
             "quays_excluded_material_indices": list(range(9, 17)),
             "quays_candidate_floor_material_indices": [8],
         }
@@ -863,7 +863,7 @@ class SyntheticCity(unittest.TestCase):
             "parts": rows, "placement_sha256": placement["sha256"],
             "maps_sha256": pins[release.MAPS], "water_sha256": water["sha256"],
             "retired": release.RETIRED, "collision": collision})
-        readme = put(release.RC_README, b"r5a")
+        readme = put(release.RC_README, b"r6")
         if roofs is None:
             roofs = [roof_row("part-5", rows[8]["translation"]),
                      roof_row("west-arcade-slab", [-31, 7, 70], extent=15)]
@@ -872,7 +872,7 @@ class SyntheticCity(unittest.TestCase):
                                     "    roofs: [\n" + "\n".join(roofs) + "\n    ],\n)\n")
                     .encode())
         put(release.SUMS, release.checksum_bytes(dict(pins)))
-        return release.R5A_KTX2._replace(
+        return release.R6_KTX2._replace(
             pins={k: pins[k] for k in (release.PLACEMENT, release.FLOW, release.MAPS,
                                        release.WATER, release.CHECKPOINTS, "heights.bin")},
             register=register["sha256"], register_size=register["bytes"],
@@ -880,7 +880,7 @@ class SyntheticCity(unittest.TestCase):
             distance_bounds=digest(json.dumps(distance, sort_keys=True).encode()),
             canal={"island": rows[1]["detail"]["sha256"],
                    "rc-70-quays": rows[0]["detail"]["sha256"]},
-            exclusions=exclusions or R5A_EXCLUSIONS, sums=sums or pins[release.SUMS])
+            exclusions=exclusions or R6_EXCLUSIONS, sums=sums or pins[release.SUMS])
 
     def refuse(self, reason, version=None):
         version = version or self.build()
@@ -888,8 +888,8 @@ class SyntheticCity(unittest.TestCase):
             release.check_rc09(self.city, version=version)
 
 
-class R5aKtx2Release(SyntheticCity):
-    """A complete synthetic compressed R5a: the pinned register names every part file by its own
+class R6Ktx2Release(SyntheticCity):
+    """A complete synthetic compressed R6: the pinned register names every part file by its own
     bytes, and the pins, table roofs and positions are those files'."""
 
     def test_the_compressed_release_passes(self):
@@ -966,7 +966,7 @@ class R5aKtx2Release(SyntheticCity):
     def test_a_table_roof_over_an_excluded_part_is_refused(self):
         rows = [roof_row("part-5", [8, 1, -8])]
         self.refuse("excluded part part-5", self.build(
-            roofs=rows, exclusions=[*R5A_EXCLUSIONS, "detail/part-5"]))
+            roofs=rows, exclusions=[*R6_EXCLUSIONS, "detail/part-5"]))
 
     def test_a_table_roof_naming_no_part_is_refused(self):
         self.refuse("table roof names no part nothing-here",
@@ -979,58 +979,62 @@ class R5aKtx2Release(SyntheticCity):
     def test_the_sums_pin_is_required(self):
         self.refuse("SHA256SUMS pin", self.build(sums="0" * 64))
 
-    def test_the_original_version_refuses_r5a(self):
+    def test_the_original_version_refuses_r6(self):
         self.build()
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             release.check_rc09(self.city)
 
-    def test_the_r5a_ktx2_pins_are_fixed(self):
-        r5a = release.R5A_KTX2
-        self.assertEqual(r5a.name, "2c4e6706-r5a-ktx2")
-        self.assertEqual(r5a.pins[release.PLACEMENT],
-                         "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2")
-        self.assertEqual(r5a.pins[release.MAPS],
+    def test_the_r6_ktx2_pins_are_fixed(self):
+        r6 = release.R6_KTX2
+        self.assertEqual(r6.name, "2c4e6706-r6-ktx2")
+        self.assertEqual(r6.pins[release.PLACEMENT],
+                         "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef")
+        self.assertEqual(r6.pins["heights.bin"],
+                         "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e")
+        self.assertEqual(r6.pins[release.MAPS],
                          "7d580a16c1bfe92e8ddeda51c70d97c30fe546eb4aa55061a65f6b655ccd744b")
-        self.assertEqual((r5a.register, r5a.register_size),
-                         ("967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
+        self.assertEqual((r6.register, r6.register_size),
+                         ("ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a",
                           158967))
-        self.assertEqual(r5a.sums,
-                         "1eb7bbb078a63b9eb8f6fada532ce26a4e081db5f9ec8b06c2d8415737c5aa6d")
-        self.assertEqual(dict(r5a.canal), {
-            "island": "968dbc520ec8a474bd6305894a9fca489bc027c03126266e36f6bef8b3efabc8",
+        self.assertEqual(r6.sums,
+                         "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873")
+        self.assertEqual(dict(r6.canal), {
+            "island": "2d56203970e14f415aad0d32c92394e8ee5c6bda09f743d254daa63ce4f6a852",
             "rc-70-quays": "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550",
         })
-        self.assertEqual((r5a.model_audit, r5a.map_audit, r5a.table_audit),
+        self.assertEqual((r6.model_audit, r6.map_audit, r6.table_audit),
                          (release.ktx2_model, release.ktx2_map, release.roofs_on_placement))
 
-    def test_r5a_keeps_the_floor_water_table_readme_bounds_and_exclusions_of_r4c(self):
-        r5a = release.R5A_KTX2
-        changed = (release.PLACEMENT, release.MAPS)
+    def test_r6_keeps_the_maps_water_table_readme_bounds_and_exclusions_of_r5a(self):
+        r6 = release.R6_KTX2
+        changed = (release.PLACEMENT, "heights.bin")
         self.assertEqual(
-            {name: sha256 for name, sha256 in r5a.pins.items() if name not in changed}, {
+            {name: sha256 for name, sha256 in r6.pins.items() if name not in changed}, {
                 release.FLOW: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
                 release.WATER: "805dae3866d6a748ec447b0644b31e123fc0cb992629a3ce9d11e808cbac3b28",
                 release.CHECKPOINTS:
                     "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
-                "heights.bin": "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+                release.MAPS: "7d580a16c1bfe92e8ddeda51c70d97c30fe546eb4aa55061a65f6b655ccd744b",
             })
-        self.assertEqual(r5a.table, release.RC_TABLE)
-        self.assertEqual(r5a.readme, release.RC_README_PIN)
-        self.assertEqual(r5a.distance_bounds,
+        self.assertEqual(r6.canal["rc-70-quays"],
+                         "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550")
+        self.assertEqual(r6.table, release.RC_TABLE)
+        self.assertEqual(r6.readme, release.RC_README_PIN)
+        self.assertEqual(r6.distance_bounds,
                          "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2")
-        self.assertEqual(list(r5a.exclusions), R5A_EXCLUSIONS)
+        self.assertEqual(list(r6.exclusions), R6_EXCLUSIONS)
 
-    def test_r5a_ktx2_is_distinct_from_the_original_its_png_source_and_the_retired(self):
-        r5a = release.R5A_KTX2
+    def test_r6_ktx2_is_distinct_from_the_original_its_png_source_and_the_retired(self):
+        r6 = release.R6_KTX2
         original = release.original()
         self.assertEqual(original.name, "2c4e6706")
         self.assertEqual(original.pins[release.PLACEMENT], release.RC09[release.PLACEMENT])
         self.assertEqual(original.sums, None)
         for field in ("register", "distance_bounds", "canal"):
             with self.subTest(field=field):
-                self.assertNotEqual(getattr(original, field), getattr(r5a, field))
-        self.assertNotEqual(original.pins[release.PLACEMENT], r5a.pins[release.PLACEMENT])
-        self.assertNotEqual(original.pins["heights.bin"], r5a.pins["heights.bin"])
+                self.assertNotEqual(getattr(original, field), getattr(r6, field))
+        self.assertNotEqual(original.pins[release.PLACEMENT], r6.pins[release.PLACEMENT])
+        self.assertNotEqual(original.pins["heights.bin"], r6.pins["heights.bin"])
         retired_r2 = {"d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
                       "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
                       "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
@@ -1051,30 +1055,42 @@ class R5aKtx2Release(SyntheticCity):
         png_r5a = {"87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d",
                    "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278",
                    "692098f92d35f8f68e3b587dc416219637a3b79f990b39abf8dc883cd11312da"}
-        self.assertFalse((retired_r2 | retired_r4 | retired_r4a | retired_r4c | png_r5a)
-                         & {*r5a.pins.values(), *r5a.canal.values(), r5a.register, r5a.sums,
-                            r5a.distance_bounds})
+        retired_r5a = {"1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2",
+                       "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
+                       "1eb7bbb078a63b9eb8f6fada532ce26a4e081db5f9ec8b06c2d8415737c5aa6d",
+                       "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+                       "968dbc520ec8a474bd6305894a9fca489bc027c03126266e36f6bef8b3efabc8"}
+        # PNG R6 has the compressed release's floor, so its heights are not listed.
+        png_r6 = {"6d2260a17b9cd658e6e3048bbdcb24f5e112581d0af76385c05a616d7a3f8a22",
+                  "9636d8e6ecc7ea27768aed84bc17b3377e1f7be5476b85b41d37011dc7dde263",
+                  "a949d96a8d1676a09d6f94bdf43e59443204c97b755b21fe1ace4a33f3a60f29",
+                  "f68197b3e46307a331d8a1611e3d18a87e8b7de7239d1a571f350e5b465cb663"}
+        refused = (retired_r2 | retired_r4 | retired_r4a | retired_r4c | png_r5a | retired_r5a
+                   | png_r6)
+        self.assertFalse(refused & {*r6.pins.values(), *r6.canal.values(), r6.register, r6.sums,
+                                    r6.distance_bounds})
         for name in ("R4", "R4_PINS", "R4_CANAL", "R4_EXCLUSIONS",
                      "R4A", "R4A_PINS", "R4A_CANAL", "R4A_EXCLUSIONS",
                      "R4C", "R4C_PINS", "R4C_CANAL", "R4C_EXCLUSIONS",
+                     "R5A_KTX2", "R5A_KTX2_PINS", "R5A_KTX2_CANAL", "R5A_KTX2_EXCLUSIONS",
                      "png_model", "png_images"):
             with self.subTest(name=name):
                 self.assertFalse(hasattr(release, name), name)
 
-    def test_the_command_line_names_the_r5a_ktx2_version_and_no_retired_one(self):
+    def test_the_command_line_names_the_r6_ktx2_version_and_no_retired_one(self):
         with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
-                patch("sys.argv", ["check", "city", "--version", "2c4e6706-r5a-ktx2"]), \
+                patch("sys.argv", ["check", "city", "--version", "2c4e6706-r6-ktx2"]), \
                 patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(release.main(), 0)
-        check.assert_called_once_with(Path("city"), version=release.R5A_KTX2)
-        for said in ("2c4e6706-r5a-ktx2", "KTX2", "colour space"):
+        check.assert_called_once_with(Path("city"), version=release.R6_KTX2)
+        for said in ("2c4e6706-r6-ktx2", "KTX2", "colour space"):
             self.assertIn(said, out.getvalue())
-        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r5a-ktx2",
+        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r6-ktx2",
                                 "--require-stair-access"]), \
                 patch("sys.stderr", io.StringIO()):
             self.assertEqual(release.main(), 1)
         for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a", "2c4e6706-r4c",
-                        "2c4e6706-r5a"):
+                        "2c4e6706-r5a", "2c4e6706-r5a-ktx2", "2c4e6706-r6"):
             with self.subTest(retired=retired), \
                     patch("sys.argv", ["check", "city", "--version", retired]), \
                     patch("sys.stderr", io.StringIO()), \
@@ -1281,63 +1297,64 @@ def data_home():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "aetherfall"
 
 
-class InstalledR5aKtx2(unittest.TestCase):
-    """The sealed compressed R5a on disk, read only. Skipped where it is not installed."""
+class InstalledR6Ktx2(unittest.TestCase):
+    """The sealed compressed R6 on disk, read only. Skipped where it is not installed."""
 
     @classmethod
     def setUpClass(cls):
-        cls.city = Path(os.environ.get("AETHERFALL_R5A_KTX2_CITY_DIR",
-                                       data_home() / "release-2c4e6706-r5a-ktx2/city"))
+        cls.city = Path(os.environ.get("AETHERFALL_R6_KTX2_CITY_DIR",
+                                       data_home() / "release-2c4e6706-r6-look02-ktx2/city"))
         if not (cls.city / release.SUMS).is_file():
-            raise unittest.SkipTest(f"compressed R5a not installed: {cls.city}")
+            raise unittest.SkipTest(f"compressed R6 not installed: {cls.city}")
 
     def test_the_installed_release_passes_its_own_version_and_not_the_original(self):
-        self.assertEqual(release.check_rc09(self.city, version=release.R5A_KTX2),
-                         release.R5A_KTX2.sums)
+        self.assertEqual(release.check_rc09(self.city, version=release.R6_KTX2),
+                         release.R6_KTX2.sums)
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             release.check_rc09(self.city)
 
     def test_the_sealed_pins_record_matches_the_version(self):
         """evidence/pins.json, read as data only, names the same bytes as the Version."""
-        pins_path = Path(os.environ.get("AETHERFALL_R5A_KTX2_PINS",
+        pins_path = Path(os.environ.get("AETHERFALL_R6_KTX2_PINS",
                                         self.city.parent / "evidence/pins.json"))
         if not pins_path.is_file():
-            self.skipTest(f"compressed R5a pins record missing: {pins_path}")
+            self.skipTest(f"compressed R6 pins record missing: {pins_path}")
         sealed = json.loads(pins_path.read_bytes())
-        r5a = release.R5A_KTX2
+        r6 = release.R6_KTX2
         self.assertEqual((sealed["package"], sealed["distance_bounds"]),
-                         ("release-2c4e6706-r5a-ktx2", r5a.distance_bounds))
+                         ("release-2c4e6706-r6-look02-ktx2", r6.distance_bounds))
         expected = {
-            release.PLACEMENT: r5a.pins[release.PLACEMENT],
-            release.RC_REGISTER: r5a.register,
-            "heights.bin": r5a.pins["heights.bin"],
-            release.TABLE: r5a.table,
-            release.SUMS: r5a.sums,
-            release.MAPS: r5a.pins[release.MAPS],
-            "modules/detail/island.glb": r5a.canal["island"],
-            "modules/detail/rc-70-quays.glb": r5a.canal["rc-70-quays"],
-            release.FLOW: r5a.pins[release.FLOW],
+            release.PLACEMENT: r6.pins[release.PLACEMENT],
+            release.RC_REGISTER: r6.register,
+            "heights.bin": r6.pins["heights.bin"],
+            release.TABLE: r6.table,
+            release.SUMS: r6.sums,
+            release.MAPS: r6.pins[release.MAPS],
+            "modules/detail/island.glb": r6.canal["island"],
+            "modules/detail/rc-70-quays.glb": r6.canal["rc-70-quays"],
+            release.FLOW: r6.pins[release.FLOW],
         }
         for name, sha256 in expected.items():
             with self.subTest(name=name):
                 self.assertEqual(sealed[name]["sha256"], sha256)
                 self.assertEqual(sealed[name]["bytes"], (self.city / name).stat().st_size)
-        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], r5a.register_size)
+        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], r6.register_size)
 
 
 class InstalledOthers(unittest.TestCase):
-    """The retired releases and R5a's PNG source on disk stay distinct inputs: the compressed
-    R5a Version refuses them."""
+    """The retired releases and the PNG sources on disk stay distinct inputs: the compressed
+    R6 Version refuses them."""
 
-    def test_the_version_refuses_the_installed_r2_r4_r4a_r4c_and_png_r5a(self):
-        for other in ("r2", "r4", "r4a", "r4c", "r5a"):
-            city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
+    def test_the_version_refuses_the_installed_retired_releases_and_png_sources(self):
+        for other in ("r2", "r4", "r4a", "r4c", "r5a", "r5a-ktx2", "r6-look02"):
+            variable = f"AETHERFALL_{other.upper().replace('-', '_')}_CITY_DIR"
+            city = Path(os.environ.get(variable,
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{other} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                    release.check_rc09(city, version=release.R5A_KTX2)
+                    release.check_rc09(city, version=release.R6_KTX2)
 
 
 if __name__ == "__main__":

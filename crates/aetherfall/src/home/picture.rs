@@ -22,7 +22,7 @@ use super::{
         city,
         sky::{self, SkyMaterial},
         surface,
-        water::FlowMaterial,
+        water::{FlowMaterial, StoneMaterial},
     },
     toggle_preview,
 };
@@ -126,11 +126,12 @@ pub(crate) fn picture_prepared(
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<SkyMaterial>>,
         Option<&MeshMaterial3d<FlowMaterial>>,
+        Option<&MeshMaterial3d<StoneMaterial>>,
     ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;
-    for (mesh, standard, sky, flow) in meshes {
+    for (mesh, standard, sky, flow, stone) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
         let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
@@ -152,6 +153,13 @@ pub(crate) fn picture_prepared(
             let material = world.resource::<Assets<FlowMaterial>>().get(&handle.0);
             (
                 "FlowMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
+            )
+        } else if let Some(handle) = stone {
+            let material = world.resource::<Assets<StoneMaterial>>().get(&handle.0);
+            (
+                "StoneMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
             )
@@ -340,6 +348,44 @@ mod tests {
         assert_eq!(check(&mut world, true, false), (vec!["textures"], vec![]));
         assert_eq!(check(&mut world, true, true), (vec![], vec![]));
         world.resource_mut::<Assets<FlowMaterial>>().remove(id);
+        assert_eq!(check(&mut world, true, true), waiting);
+    }
+
+    #[test]
+    fn stone_needs_its_asset_prepared_material_and_uploaded_base_maps() {
+        use crate::home::art::water::test_stone_material;
+
+        let mut world = World::new();
+        let mut materials = Assets::<StoneMaterial>::default();
+        let mut stone = test_stone_material();
+        let texture = Handle::<Image>::default();
+        let image = texture.id();
+        stone.base.base_color_texture = Some(texture);
+        let handle = materials.add(stone);
+        let id = handle.id();
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let check = |world: &mut World, gpu_ready: bool, uploaded: bool| {
+            let mut pending = Vec::new();
+            let ready = picture_prepared(
+                world,
+                |asset| asset != image || uploaded,
+                |_| true,
+                |asset| asset == id.untyped() && gpu_ready,
+                &mut pending,
+            );
+            let missing: Vec<_> = ready
+                .into_iter()
+                .filter_map(|(name, ready)| (!ready).then_some(name))
+                .collect();
+            (missing, pending)
+        };
+        let waiting = (vec!["materials"], vec![("StoneMaterial", id.untyped())]);
+        assert_eq!(check(&mut world, false, true), waiting);
+        assert_eq!(check(&mut world, true, false), (vec!["textures"], vec![]));
+        assert_eq!(check(&mut world, true, true), (vec![], vec![]));
+        world.resource_mut::<Assets<StoneMaterial>>().remove(id);
         assert_eq!(check(&mut world, true, true), waiting);
     }
 

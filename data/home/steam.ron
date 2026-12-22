@@ -1,0 +1,16 @@
+// The workshop vats' steam vents (FX-07, home/art/steam.rs).
+//
+// Positions are metres from the city root, +X east, +Z south, +Y up, read from the placed
+// modules rc-67-lower-workshop-plume and rc-73-upper-workshop-plume of Rock City R4.
+//   mouth_m  height of the vat's mouth
+//   radius_m inner radius of the mouth
+//   plume_m  height of the steam above the mouth: three times the old card height there
+// The names start the card nodes' names (`<name>-wisp-NN`), which the steam hides.
+(
+    vents: [
+        (name: "south-works-vent-1", east_m: 307.0, south_m: 72.4, mouth_m: 45.035, radius_m: 6.072, plume_m: 100.3),
+        (name: "south-works-vent-2", east_m: 320.0, south_m: 67.4, mouth_m: 43.535, radius_m: 3.661, plume_m: 72.1),
+        (name: "north-works-vent-1", east_m: 305.0, south_m: -38.0, mouth_m: 47.935, radius_m: 6.072, plume_m: 100.6),
+        (name: "north-works-vent-2", east_m: 318.0, south_m: -43.0, mouth_m: 46.035, radius_m: 3.661, plume_m: 70.7),
+    ],
+)

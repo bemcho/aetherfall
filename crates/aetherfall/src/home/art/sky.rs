@@ -10,12 +10,16 @@
 //! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
 //! changes, when toggled off and on Home exit.
 //!
-//! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky.
+//! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky. The
+//! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
+//! the city, not the sky.
 
 #[path = "archipelago.rs"]
 mod archipelago;
 #[path = "gardens.rs"]
 mod gardens;
+#[path = "steam.rs"]
+mod steam;
 #[path = "weather.rs"]
 mod weather;
 
@@ -42,6 +46,7 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
+use self::weather::PassRequest;
 use crate::{
     Action, AetherfallPlugin, AppState,
     home::{TableLight, driver::HomeLook, light::daylight_fraction, table_light_consumers},
@@ -679,15 +684,18 @@ type PrepassCameras<'w, 's> = Query<
 type SkyOwnedPrepasses<'w, 's> =
     Query<'w, 's, Entity, (With<SkyDepthPrepass>, Without<ScreenSpaceAmbientOcclusion>)>;
 
+/// The sky's cards read the depth prepass, and so does the weather pass, which the workshop
+/// steam asks for with or without the sky.
 fn sync_depth_prepass(
     mut commands: Commands,
-    roots: Query<(), With<SkyRoot>>,
+    request: PassRequest,
     cameras: PrepassCameras,
     owned: SkyOwnedPrepasses,
 ) {
+    let needed = request.sky_shows() || request.needs_the_pass();
     let mut active = cameras.iter().filter(|(_, camera, _, _)| camera.is_active);
-    let target = match (roots.is_empty(), active.next(), active.next()) {
-        (false, Some((entity, _, Projection::Perspective(_), has_prepass)), None) => {
+    let target = match (needed, active.next(), active.next()) {
+        (true, Some((entity, _, Projection::Perspective(_), has_prepass)), None) => {
             if !has_prepass {
                 commands
                     .entity(entity)

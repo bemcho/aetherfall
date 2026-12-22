@@ -118,6 +118,7 @@ dependencies = [
  "gt_settings",
  "gt_splash",
  "gt_stream",
+ "gt_surface",
  "gt_synth",
  "naga",
  "ron",
@@ -3238,6 +3239,14 @@ dependencies = [
  "ash",
  "bevy",
  "wgpu",
+]
+
+[[package]]
+name = "gt_surface"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=72b945392586dc369567a49269e9c18bbb4c9d9f#72b945392586dc369567a49269e9c18bbb4c9d9f"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]

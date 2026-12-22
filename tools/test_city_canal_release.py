@@ -303,21 +303,21 @@ class VersionedCanal(unittest.TestCase):
                 self.assertEqual(canal.main(), 1)
             self.assertEqual(check.call_count, 2)
 
-    def test_explicit_r5a_ktx2_checks_its_own_version_and_no_proposal(self):
-        args = ["check", "city", "--version", "2c4e6706-r5a-ktx2"]
+    def test_explicit_r6_ktx2_checks_its_own_version_and_no_proposal(self):
+        args = ["check", "city", "--version", "2c4e6706-r6-ktx2"]
         with patch("sys.stdout", io.StringIO()) as out, \
                 patch.object(canal.full, "check_rc09") as check:
             with patch("sys.argv", args):
                 self.assertEqual(canal.main(), 0)
-                check.assert_called_once_with(Path("city"), version=canal.full.R5A_KTX2)
-                self.assertIn("2c4e6706-r5a-ktx2", out.getvalue())
+                check.assert_called_once_with(Path("city"), version=canal.full.R6_KTX2)
+                self.assertIn("2c4e6706-r6-ktx2", out.getvalue())
             with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
                 self.assertEqual(canal.main(), 1)
             self.assertEqual(check.call_count, 1)
 
-    def test_the_retired_releases_and_png_r5a_are_not_versions(self):
+    def test_the_retired_releases_and_png_sources_are_not_versions(self):
         for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a", "2c4e6706-r4c",
-                        "2c4e6706-r5a"):
+                        "2c4e6706-r5a", "2c4e6706-r5a-ktx2", "2c4e6706-r6"):
             with self.subTest(retired=retired), \
                     patch("sys.argv", ["check", "city", "--version", retired]), \
                     patch("sys.stderr", io.StringIO()), \
