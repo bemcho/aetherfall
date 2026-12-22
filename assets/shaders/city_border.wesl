@@ -18,10 +18,13 @@ import bevy_pbr::render::pbr_bindings::material_indices;
 @if(BORDER_BLEND && BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
+@if(BORDER_BLEND)
+import bevy_pbr::render::{pbr_functions, pbr_types};
+
 @if(BORDER_BLEND && PREPASS_PIPELINE && NORMAL_PREPASS)
 import bevy_pbr::{
     prepass::io as prepass_io,
-    render::{pbr_functions, pbr_functions::SampleBias, pbr_prepass_functions, pbr_types},
+    render::{pbr_functions::SampleBias, pbr_prepass_functions},
 };
 
 // The block grid of the map, the strengths and the border: home/art/stone.rs holds their values.
@@ -171,7 +174,7 @@ fn rock_face(
     return rock_sample(slot, stone, uv, ddx * flip * bias, ddy * flip * bias);
 }
 
-// The rock of the border, box-projected from the geometric normal. `ddx` and `ddy` are the screen
+// The rock of the border, box-projected from the mesh's own normal. `ddx` and `ddy` are the screen
 // derivatives of `metres`, taken by the caller before any branch.
 @if(BORDER_BLEND)
 fn border_rock(
@@ -207,13 +210,32 @@ fn faded(share: f32, rock: vec3<f32>) -> f32 {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
+// Which normal a use takes. What the surface is (the rock's box projection, its mirrored U, the
+// rock side's up-facing gate) goes by `authored`, the mesh's own vertex normal, so that nothing
+// changes with where it is seen from. The mix with the mapped normal goes by the face seen: on the
+// back of a double-sided surface Bevy turns the mapped normal round, and the two must agree.
+@if(BORDER_BLEND)
+fn face_normal(
+    authored: vec3<f32>,
+    mesh_flags: u32,
+    material_flags: u32,
+    is_front: bool,
+) -> vec3<f32> {
+    let double_sided = (material_flags & pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
+    let front = pbr_functions::winding_corrected_front_facing(mesh_flags, is_front);
+    if double_sided && !front {
+        return -authored;
+    }
+    return authored;
+}
+
 // How much of the other side shows. `alpha` is the vertex colour's: 1 on paving, 0 on rock. The
 // rock takes paving only where it faces up.
 @if(BORDER_BLEND)
-fn border_amount(stone: StoneUniform, rock: vec3<f32>, normal: vec3<f32>, alpha: f32) -> f32 {
+fn border_amount(stone: StoneUniform, rock: vec3<f32>, authored: vec3<f32>, alpha: f32) -> f32 {
     let paving = clamp(alpha, 0.0, 1.0);
     if stone.rock_side != 0u {
-        return faded(paving, rock) * clamp((normal.y - 0.15) * 1.75, 0.0, 1.0);
+        return faded(paving, rock) * clamp((authored.y - 0.15) * 1.75, 0.0, 1.0);
     }
     return faded(1.0 - paving, rock);
 }
@@ -292,13 +314,14 @@ fn fragment(
     );
     var normal = world_normal;
     // The mix comes first: derivatives before any branch.
-    let geometric = normalize(world_normal);
+    let authored = normalize(in.world_normal);
+    let face = face_normal(authored, mesh[in.instance_index].flags, flags, is_front);
     let stone = stone_values(in.instance_index);
     let metres = city_metres(in.world_position, stone);
     let ddx = dpdx(metres);
     let ddy = dpdy(metres);
-    let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, geometric);
-    let amount = border_amount(stone, rock, geometric, in.color.a);
+    let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);
+    let amount = border_amount(stone, rock, authored, in.color.a);
 
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
@@ -330,7 +353,7 @@ fn fragment(
         );
 }
 
-        normal = normalize(mix(geometric, normalize(normal), 1.0 - amount));
+        normal = normalize(mix(face, normalize(normal), 1.0 - amount));
 
         out.normal = vec4(normal * 0.5 + vec3(0.5), 1.0);
     } else {

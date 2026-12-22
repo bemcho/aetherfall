@@ -730,8 +730,32 @@ mod tests {
             "const ROCK_LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);",
             "let t = clamp((share * (0.94 + 0.85 * luminance) - 0.035) / 0.905, 0.0, 1.0);",
             "return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);",
-            "return faded(paving, rock) * clamp((normal.y - 0.15) * 1.75, 0.0, 1.0);",
+            "return faded(paving, rock) * clamp((authored.y - 0.15) * 1.75, 0.0, 1.0);",
             "return faded(1.0 - paving, rock);",
+        ] {
+            assert!(SOURCE.contains(line), "{line}");
+        }
+    }
+
+    /// The camera must not move the border: what a surface is comes from the mesh's own normal.
+    /// The mix with the mapped normal needs the face seen, which Bevy turns the mapped one to.
+    #[test]
+    fn each_pass_reads_the_surface_by_its_own_normal_and_mixes_towards_the_face_seen() {
+        let main = include_str!("../../../../../../assets/shaders/city_stone.wesl");
+        for line in [
+            "let face = face_normal(authored, pbr_input.flags, pbr_input.material.flags, is_front);",
+            "let rock = border_rock(instance, stone, metres, ddx, ddy, authored);",
+            "let amount = border_amount(stone, rock, authored, in.color.a);",
+            "pbr_input.N = normalize(mix(face, pbr_input.N, 1.0 - amount));",
+        ] {
+            assert!(main.contains(line), "{line}");
+        }
+        for line in [
+            "let face = face_normal(authored, mesh[in.instance_index].flags, flags, is_front);",
+            "let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);",
+            "let amount = border_amount(stone, rock, authored, in.color.a);",
+            "normal = normalize(mix(face, normalize(normal), 1.0 - amount));",
+            "if double_sided && !front {",
         ] {
             assert!(SOURCE.contains(line), "{line}");
         }

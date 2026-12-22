@@ -36,7 +36,7 @@ import aetherfall::city_border::{StoneUniform, stone_values};
 
 @if(BORDER_BLEND)
 import aetherfall::city_border::{
-    PAVING_REPEAT_M, border_amount, border_rock, city_metres, incoming_colour,
+    PAVING_REPEAT_M, border_amount, border_rock, city_metres, face_normal, incoming_colour,
 };
 
 // Each noise has this many octaves: its own width and about half of it.
@@ -260,19 +260,20 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
 
     let instance = instance_of(in);
     let stone = stone_values(instance);
-    let normal = normalize(pbr_input.world_normal);
+    let authored = normalize(in.world_normal);
+    let face = face_normal(authored, pbr_input.flags, pbr_input.material.flags, is_front);
     let metres = city_metres(in.world_position, stone);
     // Derivatives come first, before any branch.
     let ddx = dpdx(metres);
     let ddy = dpdy(metres);
-    let rock = border_rock(instance, stone, metres, ddx, ddy, normal);
-    let amount = border_amount(stone, rock, normal, in.color.a);
+    let rock = border_rock(instance, stone, metres, ddx, ddy, authored);
+    let amount = border_amount(stone, rock, authored, in.color.a);
     let incoming = incoming_colour(instance, stone, rock, metres, ddx, ddy);
     let colour = pbr_input.material.base_color.rgb;
     pbr_input.material.base_color = vec4<f32>(mix(colour, incoming, amount), 1.0);
     // A camera with a normal prepass brings normals that are faded already.
 @if(!LOAD_PREPASS_NORMALS)
-    pbr_input.N = normalize(mix(normal, pbr_input.N, 1.0 - amount));
+    pbr_input.N = normalize(mix(face, pbr_input.N, 1.0 - amount));
 
     return weathered_border(pbr_input, in, stone, metres, amount);
 }

@@ -1888,7 +1888,7 @@ mod tests {
                     assert!(wgsl.contains("border_amount"));
                 }
             }
-            assert!(source.contains("normalize(mix(geometric, normalize(normal), 1.0 - amount))"));
+            assert!(source.contains("normalize(mix(face, normalize(normal), 1.0 - amount))"));
         }
 
         #[test]
