@@ -4284,22 +4284,21 @@ mod tests {
     }
 
     #[test]
-    fn the_billows_come_through_git_lfs_byte_for_byte() {
+    fn the_billows_come_through_git_byte_for_byte() {
         let attributes = std::fs::read_to_string(asset("art/home/.gitattributes")).unwrap();
         assert!(
             attributes
                 .lines()
-                .any(|line| line.trim() == "*.rgba8 filter=lfs diff=lfs merge=lfs -text"),
+                .any(|line| line.trim() == "*.rgba8 binary"),
             "{attributes}"
         );
-        assert!(BILLOWS.ends_with(".rgba8"), "the LFS rule covers {BILLOWS}");
+        assert!(
+            BILLOWS.ends_with(".rgba8"),
+            "the binary rule covers {BILLOWS}"
+        );
 
         let bytes = std::fs::read(asset(BILLOWS)).unwrap();
-        assert_eq!(
-            bytes.len(),
-            BILLOWS_BYTES,
-            "an LFS pointer is not the noise"
-        );
+        assert_eq!(bytes.len(), BILLOWS_BYTES);
         assert_eq!(format!("{:x}", Sha256::digest(&bytes)), BILLOWS_SHA256);
 
         let sources = std::fs::read_to_string(asset("art/home/SOURCES.md")).unwrap();
