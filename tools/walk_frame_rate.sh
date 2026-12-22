@@ -21,7 +21,8 @@ settings="$out/data/aetherfall/settings.txt"
 
 rm -f -- "$settings" "$save" "$log" "$out/$tag"-*.png
 mkdir -p -- "$(dirname -- "$settings")"
-# SMAA: under TAA, the default, no two captures of one view are alike.
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike.
 printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
     'game.gfx_aa = smaa' > "$settings"
 

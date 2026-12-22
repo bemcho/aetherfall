@@ -1,6 +1,6 @@
-"""Walks that compare pictures of live Home store SMAA: under TAA, the default, no two captures of a
-still view are alike. These walks have no fake game of their own, so each runs here up to its first
-launch, where the walker fails, and then its settings file is read.
+"""Walks that compare pictures of live Home store SMAA themselves, so the default does not matter:
+under TAA no two captures of a still view are alike. These walks have no fake game of their own, so
+each runs here up to its first launch, where the walker fails, and then its settings file is read.
 """
 
 import os

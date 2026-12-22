@@ -20,7 +20,8 @@ export LC_ALL=C
 # notches nearer (636 m), windows and names hidden: Off, Low and High in Home's plain light, then
 # Off and High under the golden light with TAA.
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look) and SMAA
-# (game.gfx_aa: under TAA, the default, no two captures are alike), so a still is taken by the
+# (game.gfx_aa, stored by the walk itself, so the default does not matter: under TAA no two
+# captures are alike), so a still is taken by the
 # walker's settle step, once two captures are alike. Its captures are less than a second apart, and
 # on a card shared with other games a camera move can take longer to show, so a wait goes first. The
 # two golden runs store TAA and take their stills after fixed waits.

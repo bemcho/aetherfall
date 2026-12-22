@@ -26,7 +26,8 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-board-window-minimized.png" \
     "$out/home-board-board-window-hidden.png" \
     "$out/home-board-board-window-restored.png"
-# SMAA: under TAA, the default, no two captures of one view are alike.
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike.
 mkdir -p -- "$out/data/aetherfall"
 printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
 

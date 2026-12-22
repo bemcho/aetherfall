@@ -103,7 +103,8 @@ STOPS
 }
 
 # prepare_launch NAME: a fresh output folder walk-NAME.* with its own copy of the pinned save, and
-# SMAA antialiasing: under TAA, the default, no two pictures of one view are alike.
+# SMAA antialiasing, stored here, so the default does not matter: under TAA no two pictures of
+# one view are alike.
 prepare_launch() {
     out=$(mktemp -d "$base/walk-$1.XXXXXX")
     tag=${out##*/walk-}

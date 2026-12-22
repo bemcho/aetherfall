@@ -27,9 +27,9 @@
 # KP_1 steps off, medium, strong, off; KP_2 drops the fade (home/art/stone.rs). A picture cannot say
 # whether the blocks look like old stone, and the walk does not judge swimming or seams: look.
 # Every run stores game.gfx_home_look = off, a live Home without screen-space occlusion, and
-# game.gfx_aa = smaa, without TAA (the default): these pictures show no damp, and nothing of the
-# look changes between two of them. The water and the steam still move, so two pictures from a
-# standing camera can differ in a few pixels.
+# game.gfx_aa = smaa itself, so the default does not matter and TAA plays no part: these pictures
+# show no damp, and nothing of the look changes between two of them. The water and the steam still
+# move, so two pictures from a standing camera can differ in a few pixels.
 # The Weigh House's south front has no preset. The walk reaches it from street_ne by wheel, middle
 # drag and right drag, from the layout's numbers (centre 9,-108, size 209x227 m: the front is near
 # 9,5). Check that picture's framing.

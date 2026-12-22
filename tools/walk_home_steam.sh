@@ -5,8 +5,9 @@
 # (the walker gives each its own XDG data): live Home with its own save, and one of the Rock City
 # preview. The sky stays on. Clouds stay Off (no line) in every run but `clouds`. The walk pictures
 # the steam and times nothing: what it costs is measured by tools/speed/steam.sh.
-# Every run stores Live Home's golden light off and SMAA antialiasing (TAA, the default, keeps two
-# captures from being alike), so nothing here tells of the steam under the golden light or TAA.
+# Every run stores Live Home's golden light off and SMAA antialiasing itself, so the default does
+# not matter: TAA keeps two captures from being alike. So nothing here tells of the steam under the
+# golden light or TAA.
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two

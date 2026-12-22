@@ -150,7 +150,8 @@ steps+=' sleep:1 shot:night-again'
 hours=$steps
 
 # A launch's folder with its settings and its own copy of the saved Month. SMAA with the golden
-# light on and off: under TAA, the default, no two stills of one view are alike.
+# light on and off, stored here, so the default does not matter: under TAA no two stills of one
+# view are alike.
 prepare_visit() {
     local golden_light=$2
     tag=$1

@@ -105,7 +105,8 @@ read_panel() {
 [ -x "$af_news" ] || fail "missing executable $af_news"
 rm -rf -- "$out/data"
 rm -f -- "$log" "$out/frames.csv" "$out"/home-news-europe-*.png
-# SMAA: under TAA, the default, no two captures of one view are alike.
+# SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+# one view are alike.
 mkdir -p -- "$(dirname -- "$settings")"
 printf 'game.gfx_aa = smaa\n' > "$settings"
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"

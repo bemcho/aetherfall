@@ -111,7 +111,8 @@ visit() {
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
     rm -f -- "$out/game.log" "$out/shader.sha256" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
-    # TAA, the default, moves the picture a little every frame, so still water would pass as rippling.
+    # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+    # every frame, so still water would pass as rippling.
     # With vsync off a picture of moving water can hold two frames, split by a line across the window.
     printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = on' 'game.gfx_aa = smaa' \
         >"$out/data/aetherfall/settings.txt"
