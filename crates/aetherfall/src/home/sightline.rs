@@ -1,11 +1,11 @@
-//! What the Home camera's line of sight meets from close up: the city's solid geometry as it is
-//! drawn.
+//! What the Home camera meets from close up: the city's solid geometry as it is drawn, in its line
+//! of sight, in its eye's way and beside it.
 //!
 //! Bevy's mesh ray casting cannot see the city, whose meshes `gt_stream` hands to the graphics card
 //! and drops from the main world. `gt_collision` holds pillars and solids on the ground plane and
-//! `gt_camera` a floor; neither tries a line against drawn walls. So the solid triangles are read,
-//! on a task, from the very files the standing parts were loaded from, the first time the camera
-//! comes near enough to need them, and kept in a grid over the ground.
+//! `gt_camera` a floor; neither tries a line or a distance against drawn walls. So the solid
+//! triangles are read, on a task, from the very files the standing parts were loaded from, the
+//! first time the camera comes near enough to need them, and kept in a grid over the ground.
 
 use std::{fmt, time::Instant};
 
@@ -106,6 +106,23 @@ impl Sightline {
     pub(crate) fn clear_share(&self, from: Vec3, eye: Vec3) -> f32 {
         self.standing()
             .map_or(1.0, |walls| walls.clear_share(from, eye))
+    }
+
+    /// Whether the straight way from `from` to `to` passes through a face.
+    pub(crate) fn crosses(&self, from: Vec3, to: Vec3) -> bool {
+        self.standing()
+            .is_some_and(|walls| walls.first_crossing(from, to).is_some())
+    }
+
+    /// The point of a face nearest `at`, none nearer than `reach_m` or the walls not read.
+    pub(crate) fn nearest_face(&self, at: Vec3, reach_m: f32) -> Option<Vec3> {
+        self.standing()?.nearest_face(at, reach_m)
+    }
+
+    /// How far the nearest face is from `at`, up to `reach_m`.
+    pub(crate) fn clearance(&self, at: Vec3, reach_m: f32) -> f32 {
+        self.nearest_face(at, reach_m)
+            .map_or(reach_m, |face| at.distance(face))
     }
 
     /// The height of the highest face over `at`, none where the sky is open or the walls are not
@@ -254,6 +271,19 @@ impl Walls {
             .min_by(|a, b| a.share.total_cmp(&b.share))
     }
 
+    fn nearest_face(&self, at: Vec3, reach_m: f32) -> Option<Vec3> {
+        let reach = Vec3::splat(reach_m);
+        let (first, last) = (cell_of(at - reach), cell_of(at + reach));
+        (first.y..=last.y)
+            .flat_map(|z| (first.x..=last.x).map(move |x| IVec2::new(x, z)))
+            .flat_map(|cell| self.in_cell(cell))
+            .map(|&number| self.corners[number as usize])
+            .filter(|&triangle| bounds_within(triangle, at, reach_m))
+            .map(|triangle| closest_on(at, triangle))
+            .filter(|point| at.distance_squared(*point) < reach_m * reach_m)
+            .min_by(|a, b| at.distance_squared(*a).total_cmp(&at.distance_squared(*b)))
+    }
+
     fn top_above(&self, at: Vec3) -> Option<f32> {
         let up = Vec3::Y * HIGHEST_M;
         self.in_cell(cell_of(at))
@@ -337,6 +367,46 @@ fn crossing(from: Vec3, along: Vec3, [a, b, c]: [Vec3; 3]) -> Option<Crossing> {
         share,
         squareness: ab.cross(ac).normalize().dot(along.normalize()).abs(),
     })
+}
+
+/// Whether the box round the triangle comes within `reach_m` of `at`: a cheap first test.
+fn bounds_within([a, b, c]: [Vec3; 3], at: Vec3, reach_m: f32) -> bool {
+    let reach = Vec3::splat(reach_m);
+    a.min(b).min(c).cmple(at + reach).all() && a.max(b).max(c).cmpge(at - reach).all()
+}
+
+/// The point of the triangle nearest `at` (Ericson, Real-Time Collision Detection, 5.1.5): a
+/// corner, a point of an edge or `at` dropped onto the face, by where `at` lies.
+fn closest_on(at: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, at - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = at - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = at - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let inside = va + vb + vc;
+    a + ab * (vb / inside) + ac * (vc / inside)
 }
 
 /// Whether a view passes through this material: glass, water, steam and plants. `Lime` is a tree
@@ -526,19 +596,19 @@ mod tests {
     };
 
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
-    use gt_camera::{Orbit, OrbitView};
+    use gt_camera::Orbit;
     use serde::Deserialize;
 
     use super::*;
     use crate::{
-        camera::{
-            CameraBounds,
-            tests::{home_app, placed_eye},
-        },
+        camera::{CameraBounds, tests::home_app},
         home::{
             driver::HomeLook,
-            held_eye::{HeldEye, is_indoors, step_limit_m},
-            layout::{TableLayout, parse_city_table},
+            held_eye::{
+                ROOFS_ONLY_ZOOM_M, is_indoors,
+                testing::{View, cut_to, step},
+            },
+            layout::{TableLayout, load_city_table},
         },
         tests::Scratch,
     };
@@ -697,6 +767,33 @@ mod tests {
     }
 
     #[test]
+    fn the_nearest_face_is_met_over_it_beside_an_edge_and_past_a_corner() {
+        let sight = Sightline::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 1.0, 4.0])]);
+        for (at, nearest) in [
+            ([2.0, 1.2, 2.0], [2.0, 1.0, 2.0]),
+            ([4.3, 0.5, 1.0], [4.0, 0.5, 1.0]),
+            ([4.2, 1.2, 1.0], [4.0, 1.0, 1.0]),
+            ([4.2, 1.2, 4.2], [4.0, 1.0, 4.0]),
+        ] {
+            let face = sight.nearest_face(Vec3::from(at), 0.5).unwrap();
+            assert!(face.distance(Vec3::from(nearest)) < 1e-4, "{at:?}: {face}");
+        }
+        assert_eq!(sight.nearest_face(Vec3::new(2.0, 1.6, 2.0), 0.5), None);
+        assert_share(sight.clearance(Vec3::new(2.0, 1.2, 2.0), 0.5), 0.2);
+        assert_share(sight.clearance(Vec3::new(9.0, 1.2, 2.0), 0.5), 0.5);
+        assert_share(Sightline::default().clearance(Vec3::ZERO, 0.5), 0.5);
+    }
+
+    #[test]
+    fn a_way_through_a_face_crosses_it_and_one_past_it_does_not() {
+        let sight = Sightline::of_boxes(&[([1.0, 0.0, 0.0], [2.0, 3.0, 4.0])]);
+        let from = Vec3::new(0.0, 1.0, 2.0);
+        assert!(sight.crosses(from, Vec3::new(3.0, 1.0, 2.0)));
+        assert!(!sight.crosses(from, Vec3::new(3.0, 4.0, -9.0)));
+        assert!(!sight.crosses(from, from));
+    }
+
+    #[test]
     fn a_city_with_no_solid_part_is_given_up_once_instead_of_waited_for() {
         let mut app = App::new();
         app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
@@ -789,8 +886,9 @@ mod tests {
         file: String,
     }
 
-    /// The walls of the release installed at `city`, read as the game reads them.
-    fn read_installed(city: &Path) -> Walls {
+    /// The walls of the release installed at `city`, read as the game reads them, its parts
+    /// standing `root_m` up as `home/art/city.rs` places them.
+    fn read_installed(city: &Path, root_m: f32) -> Walls {
         let placement = city.join("threshold");
         let listed = std::fs::read(placement.join("placement.json")).unwrap();
         let listed: Placement = serde_json::from_slice(&listed).unwrap();
@@ -801,7 +899,8 @@ mod tests {
                 continue;
             }
             let bytes = std::fs::read(placement.join(&part.detail.file)).unwrap();
-            let placed = Affine3A::from_translation(Vec3::from(part.translation));
+            let at = Vec3::Y * root_m + Vec3::from(part.translation);
+            let placed = Affine3A::from_translation(at);
             add_solid(&bytes, placed, &mut corners).unwrap();
         }
         Walls::new(corners).unwrap()
@@ -820,7 +919,8 @@ mod tests {
     #[ignore = "reads an installed city release"]
     fn sight_times_on_the_installed_city() {
         let started = Instant::now();
-        let walls = read_installed(&installed_city());
+        // Where the parts stand does not matter to the time.
+        let walls = read_installed(&installed_city(), 0.0);
         println!(
             "{} triangles, {} cell entries, {:.2} s",
             walls.corners.len(),
@@ -855,31 +955,37 @@ mod tests {
         app: App,
     }
 
-    /// Where a view of the tour looks, and how it orbits it.
-    #[derive(Clone, Copy)]
-    struct View {
-        at_m: Vec2,
-        distance_m: f32,
-        yaw: f32,
-        pitch_deg: f32,
-    }
-
-    /// What went wrong on the tour.
+    /// What went wrong on the tour, and how many of its pans passed through a drawn face.
     #[derive(Default)]
     struct Faults {
         indoors: Vec<String>,
         jumps: Vec<String>,
+        swings: Vec<String>,
+        cut_pictures: Vec<String>,
+        pans: usize,
+        through: usize,
     }
 
     impl Faults {
         fn assert_none(&self, place: &str) {
-            for (name, found) in [("indoor eyes", &self.indoors), ("jumps", &self.jumps)] {
-                println!("{place}, {name}: {}", found.len());
-                for line in found.iter().take(20) {
+            println!(
+                "{place}, pans through a face: {} of {}",
+                self.through, self.pans
+            );
+            let found = [
+                ("indoor eyes", &self.indoors),
+                ("jumps", &self.jumps),
+                ("turns over the limit", &self.swings),
+                ("faces through the near plane", &self.cut_pictures),
+            ];
+            for (name, lines) in found {
+                println!("{place}, {name}: {}", lines.len());
+                for line in lines.iter().take(20) {
                     println!("  {line}");
                 }
             }
-            assert_eq!((self.indoors.len(), self.jumps.len()), (0, 0), "{place}");
+            let counts = found.map(|(_, lines)| lines.len());
+            assert_eq!(counts, [0; 4], "{place}");
         }
     }
 
@@ -888,23 +994,45 @@ mod tests {
             let city = installed_city();
             let layout =
                 std::env::var_os("AETHERFALL_CITY_LAYOUT_DIR").map_or(city.clone(), PathBuf::from);
-            let text = std::fs::read_to_string(layout.join("table_city.ron")).unwrap();
-            let heights = std::fs::read(layout.join("heights.bin")).unwrap();
-            let table = parse_city_table(&text, &heights).unwrap();
+            let table = load_city_table(&layout).unwrap();
             let mut app = home_app(scratch);
             app.insert_resource(CameraBounds::table(&table))
                 .insert_resource(Sightline {
-                    walls: WallsState::Standing(read_installed(&city)),
+                    walls: WallsState::Standing(read_installed(&city, table.root_height_m())),
                 })
                 .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
                     FRAME_S,
                 )));
             app.world_mut().resource_mut::<HomeLook>().table = table;
-            Self { app }
+            let tour = Self { app };
+            tour.assert_the_city_stands();
+            tour
+        }
+
+        /// The walls stand where the table's streets and houses are, or the tour would prove
+        /// nothing.
+        fn assert_the_city_stands(&self) {
+            let (table, sight) = (self.table(), self.sight());
+            for (name, at_m) in STREETS_M {
+                let street_m = table.ground_height_m(at_m.to_array());
+                let drawn_m = sight.ground_under(Vec3::new(at_m.x, street_m + 1.0, at_m.y));
+                assert!(
+                    drawn_m.is_some_and(|drawn_m| (drawn_m - street_m).abs() < 1.0),
+                    "{name}: street at {street_m}, drawn ground at {drawn_m:?}"
+                );
+            }
+            let (name, at_m) = HOUSE_M;
+            let floor_m = table.ground_height_m(at_m.to_array());
+            let inside = Vec3::new(at_m.x, floor_m + 1.5, at_m.y);
+            assert!(is_indoors(table, sight, inside), "{name} has no roof");
         }
 
         fn table(&self) -> &TableLayout {
             &self.app.world().resource::<HomeLook>().table
+        }
+
+        fn sight(&self) -> &Sightline {
+            self.app.world().resource::<Sightline>()
         }
 
         /// The middle of a street cell picked at random within the focus bounds.
@@ -921,43 +1049,38 @@ mod tests {
             }
         }
 
-        fn orbit_eye(&mut self) -> Vec3 {
-            let world = self.app.world_mut();
-            let view = world.query::<&OrbitView>().single(world).unwrap();
-            Vec3::from_array(view.eye())
-        }
-
-        /// Orbits to `view`, the focus keeping its height, and gives the eye a frame later.
-        fn look(&mut self, view: View) -> Vec3 {
+        /// Cuts to `view`, the focus on the ground, and gives the settled eye.
+        fn settle(&mut self, view: View) -> Vec3 {
+            let ground_m = self.table().ground_height_m(view.at_m);
             let world = self.app.world_mut();
             let mut cameras = world.query::<&mut OrbitCamera>();
             let mut camera = cameras.single_mut(world).unwrap();
-            camera.0.focus = [view.at_m.x, camera.0.focus[1], view.at_m.y];
-            camera.0.distance = view.distance_m;
-            camera.0.yaw = view.yaw;
-            camera.0.pitch = view.pitch_deg.to_radians();
-            self.app.update();
-            placed_eye(&mut self.app)
+            camera.0.focus[1] = ground_m;
+            cut_to(&mut self.app, view)
         }
 
-        /// Cuts to `view`, the focus on the ground, and gives the settled eye.
-        fn cut_to(&mut self, view: View) -> Vec3 {
-            let ground_m = self.table().ground_height_m(view.at_m.to_array());
+        /// Whether a face cuts the near plane of a 16:9 picture taken from `eye`.
+        fn near_plane_is_cut(&mut self, eye: Vec3) -> bool {
             let world = self.app.world_mut();
-            let mut cameras = world.query::<(&mut OrbitCamera, &mut HeldEye)>();
-            let (mut camera, mut held) = cameras.single_mut(world).unwrap();
-            camera.0.focus[1] = ground_m;
-            *held = HeldEye::default();
-            self.look(view)
+            let mut cameras =
+                world.query_filtered::<(&Transform, &Projection), With<OrbitCamera>>();
+            let (&facing, projection) = cameras.single(world).unwrap();
+            let Projection::Perspective(lens) = projection else {
+                panic!("Home looks in perspective");
+            };
+            let half_up_m = lens.near * (0.5 * lens.fov).tan();
+            let middle = eye + facing.forward() * lens.near;
+            let right = facing.right() * (half_up_m * 16.0 / 9.0);
+            let up = facing.up() * half_up_m;
+            let sight = world.resource::<Sightline>();
+            [Vec3::ZERO, right + up, right - up, up - right, -right - up]
+                .into_iter()
+                .any(|corner| sight.crosses(eye, middle + corner))
         }
 
         fn check_indoors(&self, eye: Vec3, view: View, faults: &mut Faults) {
-            let sight = self.app.world().resource::<Sightline>();
-            if is_indoors(self.table(), sight, eye) {
-                faults.indoors.push(format!(
-                    "{eye} at {}, {} m, yaw {}, pitch {}",
-                    view.at_m, view.distance_m, view.yaw, view.pitch_deg
-                ));
+            if is_indoors(self.table(), self.sight(), eye) {
+                faults.indoors.push(format!("{eye} at {view:?}"));
             }
         }
 
@@ -967,13 +1090,16 @@ mod tests {
                 for pitch_deg in PITCHES_DEG {
                     for distance_m in DISTANCES_M {
                         let view = View {
-                            at_m,
+                            at_m: at_m.to_array(),
                             distance_m,
                             yaw,
                             pitch_deg,
                         };
-                        let eye = self.cut_to(view);
+                        let eye = self.settle(view);
                         self.check_indoors(eye, view, faults);
+                        if distance_m < ROOFS_ONLY_ZOOM_M && self.near_plane_is_cut(eye) {
+                            faults.cut_pictures.push(format!("{eye} at {view:?}"));
+                        }
                     }
                 }
             }
@@ -985,7 +1111,7 @@ mod tests {
                 for yaw in YAWS {
                     for pitch_deg in PITCHES_DEG {
                         let start = View {
-                            at_m: at_m - along * RUN_UP_M,
+                            at_m: (at_m - along * RUN_UP_M).to_array(),
                             distance_m: 5.0,
                             yaw,
                             pitch_deg,
@@ -998,24 +1124,19 @@ mod tests {
 
         /// Pans 15 m at 5 m/s along `along`, checking every frame.
         fn pan(&mut self, start: View, along: Vec2, faults: &mut Faults) {
-            let mut last = self.cut_to(start);
+            self.settle(start);
             let mut view = start;
+            let mut through = false;
             for _ in 0..180 {
-                view.at_m += along * 5.0 * FRAME_S;
-                let asked = self.orbit_eye();
-                let eye = self.look(view);
-                let asked_m = self.orbit_eye().distance(asked);
-                let limit_m = step_limit_m(asked_m, view.distance_m, FRAME_S) + 0.002;
-                if eye.distance(last) > limit_m {
-                    let moved_m = eye.distance(last);
-                    faults.jumps.push(format!(
-                        "{moved_m} m over {limit_m} m: {last} to {eye} at {}, yaw {}",
-                        view.at_m, view.yaw
-                    ));
-                }
-                self.check_indoors(eye, view, faults);
-                last = eye;
+                view.at_m = (Vec2::from(view.at_m) + along * 5.0 * FRAME_S).to_array();
+                let stepped = step(&mut self.app, view);
+                faults.jumps.extend(stepped.jump());
+                faults.swings.extend(stepped.swing());
+                through |= self.sight().crosses(stepped.from, stepped.eye);
+                self.check_indoors(stepped.eye, view, faults);
             }
+            faults.pans += 1;
+            faults.through += usize::from(through);
         }
     }
 
@@ -1047,6 +1168,13 @@ mod tests {
     /// How far before its place a listed pan starts.
     const RUN_UP_M: f32 = 5.0;
 
+    /// Both ends of the main stair, and a house, where the tour looks for its city.
+    const STREETS_M: [(&str, Vec2); 2] = [
+        ("main stair foot", Vec2::new(3.0, 340.0)),
+        ("main stair top", Vec2::new(3.0, 146.0)),
+    ];
+    const HOUSE_M: (&str, Vec2) = ("Weigh House", Vec2::new(-91.0, -77.0));
+
     /// Where the first review of the 5 m zoom found a settled eye indoors or far off its view.
     const LISTED_VIEWS_M: [(&str, Vec2); 4] = [
         ("northwest arcade", Vec2::new(-277.5, -321.5)),
@@ -1065,7 +1193,9 @@ mod tests {
     ];
 
     /// The reviewer's samples on an installed release: settled views from random street cells,
-    /// and street pans. No eye may be indoors, and no frame may move it past the step limit.
+    /// and street pans. No eye may be indoors, no frame may move or turn it past the limits, no
+    /// settled view under 40 m may have a face through its near plane, and at most one pan in five
+    /// may take the eye through a drawn face.
     /// Run it optimised: `AETHERFALL_CITY_DIR=.. cargo test --release -p aetherfall
     /// eye_samples -- --ignored --nocapture`.
     #[test]
@@ -1081,7 +1211,7 @@ mod tests {
         }
         for _ in 0..600 {
             let start = View {
-                at_m: tour.street(&mut random),
+                at_m: tour.street(&mut random).to_array(),
                 distance_m: 5.0,
                 yaw: random.one_of(YAWS),
                 pitch_deg: random.one_of(PITCHES_DEG),
@@ -1090,6 +1220,7 @@ mod tests {
             tour.pan(start, along, &mut faults);
         }
         faults.assert_none("random streets");
+        assert!(faults.through * 5 <= faults.pans, "{}", faults.through);
     }
 
     /// The places the first review named, on an installed release. Run it like the samples above,
