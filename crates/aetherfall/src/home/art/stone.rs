@@ -84,11 +84,11 @@ const STONE_FAMILIES: [(&str, Laying); 7] = [
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// The stone whose colour map is embedded in its model, by the material's name in the release. The
-/// canal's maps repeat the shared families; the grain and the rock under the trees have no regular
-/// blocks. Left out are the compass pavement, whose one map holds painted brass with the paving and
-/// brass stays as it is, and the release's other embedded maps: metal, plants, earth, silt, steam
-/// and one baked model of mixed materials.
-const EMBEDDED_STONE: [(&str, Laying); 9] = [
+/// canal's maps repeat the shared families; the grain, the rock under the trees and the island's
+/// sunwarmed rift have no regular blocks. Left out are the compass pavement, whose one map holds
+/// painted brass with the paving and brass stays as it is, and the release's other embedded maps:
+/// metal, plants, earth, silt, steam and one baked model of mixed materials.
+const EMBEDDED_STONE: [(&str, Laying); 10] = [
     ("Canal | Sunstone", blocks(6, 12)),
     ("Canal | Tide", blocks(6, 12)),
     ("Canal | Crown", blocks(4, 4)),
@@ -98,6 +98,7 @@ const EMBEDDED_STONE: [(&str, Laying); 9] = [
     ("RC17 | stone", Laying::Unbroken),
     ("RC17 | basalt", Laying::Unbroken),
     ("RC17 | coping", Laying::Unbroken),
+    ("Sunwarmed rift", Laying::Unbroken),
 ];
 /// The one model whose canal materials wear an irregular quarry sheet instead of the families.
 const QUARRY_MODEL: &str = "cliff.glb";
@@ -1489,6 +1490,39 @@ mod tests {
             [Some(Laying::Unbroken)]
         );
         assert_eq!(layings("rc-70-quays.glb", "Canal | Silt"), [None]);
+    }
+
+    #[test]
+    fn every_embedded_map_of_the_installed_island_is_listed_with_its_laying() {
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
+        };
+        let expected = [
+            ("Canal | Crown", Some(blocks(4, 4))),
+            ("Canal | Ochre", Some(blocks(4, 4))),
+            ("Canal | Sunstone", Some(blocks(6, 12))),
+            ("Meridian | Compass pavement", None),
+            ("Sunwarmed rift", Some(Laying::Unbroken)),
+        ]
+        .map(|(name, laying)| (name.to_owned(), laying));
+
+        for tier in MODEL_FOLDERS {
+            let mut island: Vec<_> = colour_maps_in(&city, tier)
+                .into_iter()
+                .filter(|(_, map)| map.label().is_some() && file_name(map) == "island.glb")
+                .map(|(name, map)| {
+                    let laying = map_laying(&map, Some(&name));
+                    (name, laying)
+                })
+                .collect();
+            island.sort_by(|(first, _), (second, _)| first.cmp(second));
+
+            assert_eq!(island, expected, "{tier}");
+        }
     }
 
     /// The shader as Bevy would build it: see `shader_build` in water.rs.
