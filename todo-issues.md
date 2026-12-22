@@ -910,6 +910,16 @@ meets none of these cases.
 - **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
   off, the prepasses, jitter and mip bias.
 
+## A refused replay ends the game without waiting for the driver
+
+- **What and how it shows:** `refuse_to_start` ends with `std::process::exit(2)` after the city has loaded, so it
+  skips the wait for running pipeline builds that `main` has since 22/12/2026. A build still inside the driver can
+  then turn exit code 2 into 139. Read from the code, not seen. No save is at risk.
+- **Where:** `crates/aetherfall/src/home/driver.rs`, `refuse_to_start`; only with `--home-replay` and a log whose pack
+  is refused.
+- **Found:** 22/12/2026, review of `finish-pipelines-at-quit`.
+- **Suggested fix:** End it with `AppExit::from_code(2)`, so that it returns through `App::run`.
+
 ## TAA can trail the sky's islands and waterfalls
 
 - **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
