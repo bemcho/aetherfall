@@ -133,9 +133,6 @@ logged() {
 [ -x "$af_news" ] || fail "missing executable $af_news"
 rm -rf -- "$out/data"
 rm -f -- "$log" "$out/frames.csv" "$out"/home-news-*.png
-# SMAA: under TAA, the default, no two captures of one view are alike.
-mkdir -p -- "$out/data/aetherfall"
-printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the panel as it is entered, behind the start card, and logs it before the card. The

@@ -26,9 +26,6 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-board-window-minimized.png" \
     "$out/home-board-board-window-hidden.png" \
     "$out/home-board-board-window-restored.png"
-# SMAA: under TAA, the default, no two captures of one view are alike.
-mkdir -p -- "$out/data/aetherfall"
-printf 'game.gfx_aa = smaa\n' > "$out/data/aetherfall/settings.txt"
 
 # board_day8.log has no .hashes beside it, so the replay never pauses: after its last command the
 # clock runs on. At --speed 8 a Home day takes 7.5 s. The shelf placed on day 1 is built at the

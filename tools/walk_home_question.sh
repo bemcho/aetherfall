@@ -147,11 +147,6 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$reload_out"/home-question-reload-*.png
 mkdir -p -- "$out"
 cp -- "$staged" "$save"
-# SMAA: under TAA, the default, no two captures of one view are alike.
-for settings_dir in "$out/data/aetherfall" "$reload_out/data/aetherfall"; do
-    mkdir -p -- "$settings_dir"
-    printf 'game.gfx_aa = smaa\n' > "$settings_dir/settings.txt"
-done
 write_test_pack
 
 # Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1

@@ -12,7 +12,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
 HASH = "43696610d6c33818"
-SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\ngame.gfx_aa = smaa\n"
+SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\n"
 GOLDEN_LIGHT = ("on", "off")
 RUNS = ["views-on", "hours-on", "views-off", "hours-off"]
 VIEW_SHOTS = ("paving", "weigh-house", "roof", "garden", "canal-edge", "house-street",

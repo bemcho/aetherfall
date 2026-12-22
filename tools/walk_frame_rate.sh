@@ -21,9 +21,7 @@ settings="$out/data/aetherfall/settings.txt"
 
 rm -f -- "$settings" "$save" "$log" "$out/$tag"-*.png
 mkdir -p -- "$(dirname -- "$settings")"
-# SMAA: under TAA, the default, no two captures of one view are alike.
-printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
-    'game.gfx_aa = smaa' > "$settings"
+printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' > "$settings"
 
 steps='waitlog:Home\sview:\slive\sHome\sat\stick\s:30'
 steps="$steps waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 key:Return:0.1"
