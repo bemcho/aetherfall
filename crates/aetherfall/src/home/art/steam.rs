@@ -4,8 +4,7 @@
 //!
 //! - **Vents.** `data/home/steam.ron`, in metres from the city root.
 //! - **When.** While the Settings row "Workshop steam" (stored as `game.steam`) is Low or High and
-//!   the city shows. It needs neither the sky nor the clouds. F2 hides it with the districts. High
-//!   is the default.
+//!   the city shows. It needs neither the sky nor the clouds. High is the default.
 //! - **From above.** A camera that looks far down would see the vats through the whole height of
 //!   their steam, so past the opening view's angle it thins with the camera's downward angle
 //!   ([`thinning`]).
@@ -34,7 +33,7 @@ use gt_settings::{GameChoice, GameRow, GameRows};
 use serde::Deserialize;
 
 use super::weather::smoothstep;
-use crate::home::{art::city::CityRoot, districts::DistrictBlocks, text::HomeText};
+use crate::home::{art::city::CityRoot, text::HomeText};
 
 /// The Settings row's key: `game.steam` in the settings file.
 pub(super) const STEAM_SETTING: &str = "steam";
@@ -367,20 +366,17 @@ impl SteamMarch {
     }
 }
 
-/// Whether the city the vats stand in shows: a visible city root, and no F2.
+/// Whether the city the vats stand in shows: a visible city root.
 #[derive(SystemParam)]
 pub(super) struct ShownCity<'w, 's> {
     roots: Query<'w, 's, &'static Visibility, With<CityRoot>>,
-    blocks: Option<Res<'w, DistrictBlocks>>,
 }
 
 impl ShownCity<'_, '_> {
     pub(super) fn shows(&self) -> bool {
-        self.blocks.as_deref() != Some(&DistrictBlocks::Hidden)
-            && self
-                .roots
-                .iter()
-                .any(|visibility| *visibility != Visibility::Hidden)
+        self.roots
+            .iter()
+            .any(|visibility| *visibility != Visibility::Hidden)
     }
 }
 

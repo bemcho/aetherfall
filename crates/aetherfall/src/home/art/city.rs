@@ -77,19 +77,21 @@ struct FilePin<'a> {
     sha256: &'a str,
 }
 
-/// RC-09 v2 R6, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
+/// RC-09 v2 R7, compressed: release 2c4e6706 with the RC-12 and RC-14 repair, one skin on the
 /// south stair's treads and risers, the R4b round (surfaces that touched, planted garden cells),
 /// the R4c round (RC-32 gatehouse bays, dark holes, shrub colour), the R5a repairs of touching
 /// surfaces, the R6 round (LOOK-02: stray paving on the slopes painted as rock again, an unneeded
-/// strip of paving taken away) and its own placement, register and floor. Its maps and images are
-/// KTX2 with every mip level. 191 parts, the measured west arcade and the flowing water. Its
-/// register names every part file by the file's own measured size and digest.
+/// strip of paving taken away), the R7 round (materials marked where rock meets paving, so the
+/// border blends softly, and the island rift's colour as the shared map `bank-rock`) and its own
+/// placement and register. The floor is R6's. Its maps and images are KTX2 with every mip level.
+/// 191 parts, the measured west arcade and the flowing water. Its register names every part file
+/// by the file's own measured size and digest.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r6-look02-ktx2/city",
+    folder_in_data: "release-2c4e6706-r7-map38-ktx2/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
-        register_pin: "ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a",
+        placement_pin: "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf",
+        register_pin: "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
@@ -115,7 +117,7 @@ pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for 
 const WAIT_LIMIT_S: f32 = 60.0;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
 /// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
-const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
+pub(super) const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
 /// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
 const MAP_ANISOTROPY: u16 = 16;
 
@@ -315,6 +317,18 @@ impl Progress {
     }
 }
 
+/// The pipelines of a shader given up after its retries: Bevy keeps them queued for good, so the
+/// city does not wait for them.
+#[derive(Resource, Clone, Copy, Default)]
+pub(super) struct StrandedPipelines(pub(super) usize);
+
+impl StrandedPipelines {
+    /// Those of the `waiting` pipelines that may still be built.
+    pub(super) fn still_compiling(self, waiting: usize) -> usize {
+        waiting.saturating_sub(self.0)
+    }
+}
+
 /// Set while someone still has something to put into Home's first picture. The city, drawn under
 /// the loading cover, waits for it, at most for its warm-up's time cap.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
@@ -354,6 +368,14 @@ impl NewCity {
         }
     }
 
+    /// A city that shows and holds `shared_maps`, for the border's tests.
+    pub(super) fn holding(shared_maps: Vec<Handle<Image>>) -> Self {
+        Self {
+            shared_maps,
+            ..Self::showing()
+        }
+    }
+
     /// A city of another release than the installed one, for the flowing water's tests.
     fn with_release(self, art: &'static ArtPins<'static>) -> Self {
         Self { art, ..self }
@@ -375,6 +397,14 @@ impl NewCity {
             shader_retry_s: 0.0,
             held_this_visit: false,
         }
+    }
+
+    /// The shared map at `path`, if the release lists it: those are checked and loaded.
+    pub(super) fn shared_map(&self, path: &AssetPath) -> Option<Handle<Image>> {
+        self.shared_maps
+            .iter()
+            .find(|map| map.path() == Some(path))
+            .cloned()
     }
 
     /// The box of the module `id`, as the checked placement gives it.
@@ -691,11 +721,34 @@ pub(crate) fn awaited(world: &World) -> bool {
 #[derive(SystemParam)]
 pub(crate) struct CityWait<'w> {
     city: Option<Res<'w, NewCity>>,
+    hold: Option<Res<'w, FirstPictureHold>>,
 }
 
+/// The check in `First` that the city's models are still on the graphics card.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ResidencyCheck;
+
 impl CityWait<'_> {
+    /// Whoever reads the city in `First` runs after this set, or sees a lost city one update late.
+    pub(crate) fn checked() -> impl SystemSet {
+        ResidencyCheck
+    }
+
     pub(crate) fn awaited(&self) -> bool {
         self.city.as_deref().is_some_and(NewCity::awaited)
+    }
+
+    /// The city cannot be shown in this launch.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.city
+            .as_deref()
+            .is_some_and(|city| matches!(city.phase, Phase::Failed))
+    }
+
+    /// Someone still has something to put into the first picture, also after the city gave up
+    /// waiting for it.
+    pub(crate) fn first_picture_held(&self) -> bool {
+        self.hold.as_deref().is_some_and(|hold| hold.0)
     }
 }
 
@@ -712,7 +765,7 @@ pub(in crate::home) fn add(app: &mut App) {
     app.add_systems(
         First,
         (
-            verify_residency,
+            verify_residency.in_set(ResidencyCheck),
             discard_slot_loads.run_if(not(ready)),
             stop_failed_home.run_if(failed),
         )
@@ -1260,6 +1313,7 @@ fn stream_city(
     let FrameReadings {
         models,
         backlog,
+        stranded,
         time,
         flow: water,
         hold,
@@ -1304,12 +1358,14 @@ fn stream_city(
     }
     let settled = models.settled() && (missing > 0 || instances.complete(city.parts.len()));
     let flow = city.flow_progress(&water);
+    let waiting = backlog.pending();
     city.advance(
         &Progress {
             missing,
             first_missing,
             settled,
-            pipelines_waiting: backlog.pending(),
+            pipelines_waiting: stranded
+                .map_or(waiting, |stranded| stranded.still_compiling(waiting)),
             flow,
             held: hold.0 && !covers.is_empty(),
             delta_s: time.delta_secs(),
@@ -1323,6 +1379,7 @@ fn stream_city(
 struct FrameReadings<'w, 's> {
     models: Res<'w, StreamedModels>,
     backlog: Res<'w, PipelineBacklog>,
+    stranded: Option<Res<'w, StrandedPipelines>>,
     time: Res<'w, Time<Real>>,
     flow: FlowReadings<'w, 's>,
     hold: Res<'w, FirstPictureHold>,

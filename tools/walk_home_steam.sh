@@ -8,6 +8,7 @@
 # minutes; else six, about 6 minutes: the three gpu-* runs and the budget are skipped and reported
 # as NOT MEASURED. (Walk b51507f4 took 341 s for seven launches, with shorter tilts and no third
 # view.)
+# Live Home's golden light is off in every run, so nothing here tells of the steam under it.
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
@@ -173,11 +174,14 @@ steam_quality() {
     esac
 }
 
-# A run's settings file: its Steam row, and for `clouds` the Clouds row.
+# A run's settings file: its Steam row, live Home's golden light off, and for `clouds` the Clouds
+# row. The boxes and limits were calibrated on live Home's plain daylight, and `still` is the path
+# without HDR: the golden light would tint the one and add HDR to the other.
 steam_settings() {
     local quality
     quality=$(steam_quality "$1")
     printf 'game.steam = %s\n' "$quality"
+    printf 'game.gfx_home_look = off\n'
     if [[ $1 == clouds ]]; then
         printf 'game.clouds = high\n'
     fi

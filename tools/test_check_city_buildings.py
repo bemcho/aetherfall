@@ -126,18 +126,18 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r6_ktx2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r7_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef")
-        self.assertEqual(canal.register, "ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a")
+        self.assertEqual(canal.placement, "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf")
+        self.assertEqual(canal.register, "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
         self.assertEqual(canal.parts, 191)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
         self.assertEqual((canal.placement, canal.register, canal.flow),
-                         (full_release.R6_KTX2.pins["threshold/placement.json"],
-                          full_release.R6_KTX2.register,
-                          full_release.R6_KTX2.pins["water/flow.glb"]))
+                         (full_release.R7_KTX2.pins["threshold/placement.json"],
+                          full_release.R7_KTX2.register,
+                          full_release.R7_KTX2.pins["water/flow.glb"]))
         self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 

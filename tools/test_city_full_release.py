@@ -656,6 +656,51 @@ R6_EXCLUSIONS = [*release.EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
                  "detail/rc-73-upper-workshop-plume"]
 STEAM_PARTS = ("rc-67-lower-workshop-plume", "rc-73-upper-workshop-plume")
 TIER_EXTENTS = (("detail", 1), ("distance", 2))
+# Digests of retired releases and PNG sources, which no compressed version may pin.
+RETIRED_R2 = {"d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
+              "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
+              "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
+              "88b13167047d641c70f1739f6eb51d36b8df31d1b720376e8b2e14b682f2e599",
+              "bed8ad16bdb55d2b501de1d4db4c425194a23e99ac53c4e13db1e18dac67407e"}
+RETIRED_R4 = {"39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba",
+              "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5",
+              "755cf7dad051e972310c031819792a538c34e48f5fdbd619b58e24f617106763"}
+RETIRED_R4A = {"570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8",
+               "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
+               "925f18b33f6409db710ca9e1e1d05d08fd6c21a8c0451c5d3a8e213d33bf766a"}
+RETIRED_R4C = {"bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0",
+               "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
+               "7e13109cc34bcc061067de5f7834a42732a74624793b9e9dcd4a994589ae264e",
+               "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
+               "79684b32f19005c88ad8b1967f0a8158d75ab874b8cccd6ccf3c1d3d4d254317",
+               "c4c79319280cfe76cbfd2704925dd5dd9948924304000f26a8b627add03bde47"}
+PNG_R5A = {"87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d",
+           "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278",
+           "692098f92d35f8f68e3b587dc416219637a3b79f990b39abf8dc883cd11312da"}
+RETIRED_R5A = {"1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2",
+               "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
+               "1eb7bbb078a63b9eb8f6fada532ce26a4e081db5f9ec8b06c2d8415737c5aa6d",
+               "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
+               "968dbc520ec8a474bd6305894a9fca489bc027c03126266e36f6bef8b3efabc8"}
+# PNG R6 has the compressed release's floor, so its heights are not listed.
+PNG_R6 = {"6d2260a17b9cd658e6e3048bbdcb24f5e112581d0af76385c05a616d7a3f8a22",
+          "9636d8e6ecc7ea27768aed84bc17b3377e1f7be5476b85b41d37011dc7dde263",
+          "a949d96a8d1676a09d6f94bdf43e59443204c97b755b21fe1ace4a33f3a60f29",
+          "f68197b3e46307a331d8a1611e3d18a87e8b7de7239d1a571f350e5b465cb663"}
+# The retired compressed R6. R7 keeps its floor and quays, so neither is listed.
+RETIRED_R6 = {"ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
+              "ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a",
+              "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873",
+              "7d580a16c1bfe92e8ddeda51c70d97c30fe546eb4aa55061a65f6b655ccd744b",
+              "2d56203970e14f415aad0d32c92394e8ee5c6bda09f743d254daa63ce4f6a852"}
+# PNG R7: its placement, register, maps.json, island and SHA256SUMS.
+PNG_R7 = {"3e734966c4b358c8c625a31d54700f96e151a6799b96a94418766ab89a03a08a",
+          "e7f2064961c3fbb9eca3b57de7ea28606c9475abb2b3f754fb99dfc30861279a",
+          "2c1474cec93dae9ed63d615f326ebef86c58ffa533f5da7d049076afb8e96fce",
+          "aba07a643ff1752b7785f7e1dea59b6929b8aeb8c118c4bb1c217dbc3f3260fa",
+          "eabdb4531f29d826b667525fd4706b92fa307736c1ed52669964b11ea582b427"}
+REFUSED_BY_R6 = (RETIRED_R2 | RETIRED_R4 | RETIRED_R4A | RETIRED_R4C | PNG_R5A | RETIRED_R5A
+                 | PNG_R6)
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -760,13 +805,13 @@ def declared_space(slot):
     return "sRGB" if slot in COLOUR_SLOTS else "linear"
 
 
-def compressed_maps():
-    return {f"map-{i}.ktx2": ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i in range(37)}
+def compressed_maps(count=37):
+    return {f"map-{i}.ktx2": ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i in range(count)}
 
 
-def map_materials():
-    """Binds each of the 37 maps, in order, in the slot its format suits."""
-    return [material(map_slot(i), i) for i in range(37)]
+def map_materials(count=37):
+    """Binds each of the `count` maps, in order, in the slot its format suits."""
+    return [material(map_slot(i), i) for i in range(count)]
 
 
 def embedded_ktx2(raw, *slots, materials=None):
@@ -776,7 +821,7 @@ def embedded_ktx2(raw, *slots, materials=None):
 
 
 class SyntheticCity(unittest.TestCase):
-    """Builds a complete synthetic release in the shape of the installed R6: KTX2 maps and
+    """Builds a complete synthetic release in the shape of a compressed one: KTX2 maps and
     images, and maps.json naming each map's colour space. Its steam plume images are PNG, which
     the audits allow."""
 
@@ -789,7 +834,7 @@ class SyntheticCity(unittest.TestCase):
               models=None, roofs=None, exclusions=None, sums=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
-        defaults to those same bytes. `maps` names the 37 shared maps and their bytes,
+        defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
         `bindings` replaces what maps.json declares for a map, `first` replaces the tiers of the
         part that binds every map, and `models` replaces part files by path."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
@@ -814,7 +859,7 @@ class SyntheticCity(unittest.TestCase):
         put(release.MAPS, manifest)
         ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
                *(f"part-{i}" for i in range(186)), *STEAM_PARTS]
-        bound = [*map_materials(), material("baseColorTexture", len(maps))]
+        bound = [*map_materials(len(maps)), material("baseColorTexture", len(maps))]
         whole = {tier: positioned(extent, maps, embedded=ktx2(BC7_COLOUR), mime="image/ktx2",
                                   materials=bound) for tier, extent in TIER_EXTENTS}
         steam = {f"modules/{tier}/{part}.glb": positioned(
@@ -1024,51 +1069,51 @@ class R6Ktx2Release(SyntheticCity):
                          "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2")
         self.assertEqual(list(r6.exclusions), R6_EXCLUSIONS)
 
-    def test_r6_ktx2_is_distinct_from_the_original_its_png_source_and_the_retired(self):
-        r6 = release.R6_KTX2
+    def test_the_r7_ktx2_pins_are_fixed(self):
+        r7 = release.R7_KTX2
+        self.assertEqual(r7.name, "2c4e6706-r7-ktx2")
+        self.assertEqual(r7.pins[release.PLACEMENT],
+                         "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf")
+        self.assertEqual(r7.pins[release.MAPS],
+                         "bdea2700a08d2afb84e2c09104760b02a1cea5dd49ea409b7e3a197875b244f3")
+        self.assertEqual((r7.register, r7.register_size),
+                         ("6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9",
+                          158967))
+        self.assertEqual(r7.sums,
+                         "d063ae5f5cc1b1c4f6da033f9795c293138bfb532f682de6bb2e3a4821ffa1ce")
+        self.assertEqual(dict(r7.canal), {
+            "island": "d160a202b08a004ff3bdd44f45fc101493fdecd4618cd71cb5c70e783842812a",
+            "rc-70-quays": "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550",
+        })
+        self.assertEqual((r7.map_count, r7.file_count), (38, 430))
+
+    def test_r7_keeps_the_floor_water_table_readme_bounds_exclusions_and_audits_of_r6(self):
+        r6, r7 = release.R6_KTX2, release.R7_KTX2
+        changed = {release.PLACEMENT, release.MAPS}
+        self.assertEqual(
+            {name for name in r6.pins.keys() | r7.pins.keys()
+             if r6.pins.get(name) != r7.pins.get(name)}, changed)
+        for field in ("register_size", "readme", "table", "distance_bounds", "exclusions",
+                      "model_audit", "map_audit", "table_audit"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r7, field), getattr(r6, field))
+
+    def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
         self.assertEqual(original.name, "2c4e6706")
         self.assertEqual(original.pins[release.PLACEMENT], release.RC09[release.PLACEMENT])
         self.assertEqual(original.sums, None)
-        for field in ("register", "distance_bounds", "canal"):
-            with self.subTest(field=field):
-                self.assertNotEqual(getattr(original, field), getattr(r6, field))
-        self.assertNotEqual(original.pins[release.PLACEMENT], r6.pins[release.PLACEMENT])
-        self.assertNotEqual(original.pins["heights.bin"], r6.pins["heights.bin"])
-        retired_r2 = {"d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5",
-                      "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4",
-                      "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
-                      "88b13167047d641c70f1739f6eb51d36b8df31d1b720376e8b2e14b682f2e599",
-                      "bed8ad16bdb55d2b501de1d4db4c425194a23e99ac53c4e13db1e18dac67407e"}
-        retired_r4 = {"39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba",
-                      "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5",
-                      "755cf7dad051e972310c031819792a538c34e48f5fdbd619b58e24f617106763"}
-        retired_r4a = {"570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8",
-                       "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89",
-                       "925f18b33f6409db710ca9e1e1d05d08fd6c21a8c0451c5d3a8e213d33bf766a"}
-        retired_r4c = {"bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0",
-                       "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9",
-                       "7e13109cc34bcc061067de5f7834a42732a74624793b9e9dcd4a994589ae264e",
-                       "83e272ce5b7ff0d62f6ec822fc63ce9b3f0e8af284eb110c19ecdb3d7e7ec2a8",
-                       "79684b32f19005c88ad8b1967f0a8158d75ab874b8cccd6ccf3c1d3d4d254317",
-                       "c4c79319280cfe76cbfd2704925dd5dd9948924304000f26a8b627add03bde47"}
-        png_r5a = {"87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d",
-                   "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278",
-                   "692098f92d35f8f68e3b587dc416219637a3b79f990b39abf8dc883cd11312da"}
-        retired_r5a = {"1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2",
-                       "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e",
-                       "1eb7bbb078a63b9eb8f6fada532ce26a4e081db5f9ec8b06c2d8415737c5aa6d",
-                       "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
-                       "968dbc520ec8a474bd6305894a9fca489bc027c03126266e36f6bef8b3efabc8"}
-        # PNG R6 has the compressed release's floor, so its heights are not listed.
-        png_r6 = {"6d2260a17b9cd658e6e3048bbdcb24f5e112581d0af76385c05a616d7a3f8a22",
-                  "9636d8e6ecc7ea27768aed84bc17b3377e1f7be5476b85b41d37011dc7dde263",
-                  "a949d96a8d1676a09d6f94bdf43e59443204c97b755b21fe1ace4a33f3a60f29",
-                  "f68197b3e46307a331d8a1611e3d18a87e8b7de7239d1a571f350e5b465cb663"}
-        refused = (retired_r2 | retired_r4 | retired_r4a | retired_r4c | png_r5a | retired_r5a
-                   | png_r6)
-        self.assertFalse(refused & {*r6.pins.values(), *r6.canal.values(), r6.register, r6.sums,
-                                    r6.distance_bounds})
+        for version, refused in ((release.R6_KTX2, REFUSED_BY_R6),
+                                 (release.R7_KTX2, REFUSED_BY_R6 | RETIRED_R6 | PNG_R7)):
+            with self.subTest(version=version.name):
+                for field in ("register", "distance_bounds", "canal"):
+                    with self.subTest(field=field):
+                        self.assertNotEqual(getattr(original, field), getattr(version, field))
+                for name in (release.PLACEMENT, "heights.bin"):
+                    self.assertNotEqual(original.pins[name], version.pins[name])
+                self.assertFalse(refused & {*version.pins.values(), *version.canal.values(),
+                                            version.register, version.sums,
+                                            version.distance_bounds})
         for name in ("R4", "R4_PINS", "R4_CANAL", "R4_EXCLUSIONS",
                      "R4A", "R4A_PINS", "R4A_CANAL", "R4A_EXCLUSIONS",
                      "R4C", "R4C_PINS", "R4C_CANAL", "R4C_EXCLUSIONS",
@@ -1077,26 +1122,61 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(name=name):
                 self.assertFalse(hasattr(release, name), name)
 
-    def test_the_command_line_names_the_r6_ktx2_version_and_no_retired_one(self):
-        with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
-                patch("sys.argv", ["check", "city", "--version", "2c4e6706-r6-ktx2"]), \
-                patch("sys.stdout", io.StringIO()) as out:
-            self.assertEqual(release.main(), 0)
-        check.assert_called_once_with(Path("city"), version=release.R6_KTX2)
-        for said in ("2c4e6706-r6-ktx2", "KTX2", "colour space"):
-            self.assertIn(said, out.getvalue())
-        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r6-ktx2",
-                                "--require-stair-access"]), \
-                patch("sys.stderr", io.StringIO()):
-            self.assertEqual(release.main(), 1)
+    def test_the_command_line_names_the_compressed_versions_and_no_retired_one(self):
+        for version in (release.R6_KTX2, release.R7_KTX2):
+            with self.subTest(version=version.name):
+                with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
+                        patch("sys.argv", ["check", "city", "--version", version.name]), \
+                        patch("sys.stdout", io.StringIO()) as out:
+                    self.assertEqual(release.main(), 0)
+                check.assert_called_once_with(Path("city"), version=version)
+                for said in (version.name, "KTX2", "colour space"):
+                    self.assertIn(said, out.getvalue())
+                with patch("sys.argv", ["check", "city", "--version", version.name,
+                                        "--require-stair-access"]), \
+                        patch("sys.stderr", io.StringIO()):
+                    self.assertEqual(release.main(), 1)
         for retired in ("2c4e6706-r2", "2c4e6706-r4", "2c4e6706-r4a", "2c4e6706-r4c",
-                        "2c4e6706-r5a", "2c4e6706-r5a-ktx2", "2c4e6706-r6"):
+                        "2c4e6706-r5a", "2c4e6706-r5a-ktx2", "2c4e6706-r6", "2c4e6706-r7",
+                        "2c4e6706-r7-map38"):
             with self.subTest(retired=retired), \
                     patch("sys.argv", ["check", "city", "--version", retired]), \
                     patch("sys.stderr", io.StringIO()), \
                     self.assertRaises(SystemExit) as refused:
                 release.main()
             self.assertEqual(refused.exception.code, 2)
+
+
+class SharedMapCount(SyntheticCity):
+    """Each release pins how many shared maps it has, and with that how many files."""
+
+    def version_of(self, demanded, written):
+        return self.build(maps=compressed_maps(written))._replace(map_count=demanded)
+
+    def test_each_known_release_demands_its_own_count(self):
+        known = (release.original(), release.R6_KTX2, release.R7_KTX2)
+        self.assertEqual([version.map_count for version in known], [37, 37, 38])
+        self.assertEqual([version.file_count for version in known], [429, 429, 430])
+
+    def test_r6_refuses_a_38th_map(self):
+        self.refuse("unexpected", self.build(maps=compressed_maps(38)))
+
+    def test_a_release_of_38_maps_passes_with_38(self):
+        version = self.version_of(38, 38)
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+        self.assertEqual(version.file_count, 430)
+
+    def test_a_release_of_38_maps_is_refused_with_37_or_39(self):
+        self.refuse("map count", self.version_of(38, 37))
+        self.refuse("unexpected", self.version_of(38, 39))
+
+    def test_the_map_list_is_counted_whatever_the_folder_holds(self):
+        for written in (37, 39):
+            with self.subTest(written=written):
+                version = self.version_of(38, written)
+                paths = release.rc_files(self.city, version._replace(map_count=39))
+                with self.assertRaisesRegex(ValueError, "map count"):
+                    release.rc_payloads(paths, version)
 
 
 class ColourSpaces(SyntheticCity):
@@ -1297,56 +1377,75 @@ def data_home():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "aetherfall"
 
 
-class InstalledR6Ktx2(unittest.TestCase):
-    """The sealed compressed R6 on disk, read only. Skipped where it is not installed."""
+class SealedCompressedRelease:
+    """One sealed compressed release on disk, read only. Skipped where it is not installed."""
+
+    VERSION: release.Version
+    PACKAGE: str
+    LABEL: str
+    ORIGINAL_REFUSAL: str  # How the original 2c4e6706 refuses this release.
 
     @classmethod
     def setUpClass(cls):
-        cls.city = Path(os.environ.get("AETHERFALL_R6_KTX2_CITY_DIR",
-                                       data_home() / "release-2c4e6706-r6-look02-ktx2/city"))
+        cls.city = Path(os.environ.get(f"AETHERFALL_{cls.LABEL}_KTX2_CITY_DIR",
+                                       data_home() / cls.PACKAGE / "city"))
         if not (cls.city / release.SUMS).is_file():
-            raise unittest.SkipTest(f"compressed R6 not installed: {cls.city}")
+            raise unittest.SkipTest(f"compressed {cls.LABEL} not installed: {cls.city}")
 
     def test_the_installed_release_passes_its_own_version_and_not_the_original(self):
-        self.assertEqual(release.check_rc09(self.city, version=release.R6_KTX2),
-                         release.R6_KTX2.sums)
-        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+        self.assertEqual(release.check_rc09(self.city, version=self.VERSION), self.VERSION.sums)
+        with self.assertRaisesRegex(ValueError, self.ORIGINAL_REFUSAL):
             release.check_rc09(self.city)
 
     def test_the_sealed_pins_record_matches_the_version(self):
         """evidence/pins.json, read as data only, names the same bytes as the Version."""
-        pins_path = Path(os.environ.get("AETHERFALL_R6_KTX2_PINS",
+        pins_path = Path(os.environ.get(f"AETHERFALL_{self.LABEL}_KTX2_PINS",
                                         self.city.parent / "evidence/pins.json"))
         if not pins_path.is_file():
-            self.skipTest(f"compressed R6 pins record missing: {pins_path}")
+            self.skipTest(f"compressed {self.LABEL} pins record missing: {pins_path}")
         sealed = json.loads(pins_path.read_bytes())
-        r6 = release.R6_KTX2
+        version = self.VERSION
         self.assertEqual((sealed["package"], sealed["distance_bounds"]),
-                         ("release-2c4e6706-r6-look02-ktx2", r6.distance_bounds))
+                         (self.PACKAGE, version.distance_bounds))
         expected = {
-            release.PLACEMENT: r6.pins[release.PLACEMENT],
-            release.RC_REGISTER: r6.register,
-            "heights.bin": r6.pins["heights.bin"],
-            release.TABLE: r6.table,
-            release.SUMS: r6.sums,
-            release.MAPS: r6.pins[release.MAPS],
-            "modules/detail/island.glb": r6.canal["island"],
-            "modules/detail/rc-70-quays.glb": r6.canal["rc-70-quays"],
-            release.FLOW: r6.pins[release.FLOW],
+            release.PLACEMENT: version.pins[release.PLACEMENT],
+            release.RC_REGISTER: version.register,
+            "heights.bin": version.pins["heights.bin"],
+            release.TABLE: version.table,
+            release.SUMS: version.sums,
+            release.MAPS: version.pins[release.MAPS],
+            "modules/detail/island.glb": version.canal["island"],
+            "modules/detail/rc-70-quays.glb": version.canal["rc-70-quays"],
+            release.FLOW: version.pins[release.FLOW],
         }
         for name, sha256 in expected.items():
             with self.subTest(name=name):
                 self.assertEqual(sealed[name]["sha256"], sha256)
                 self.assertEqual(sealed[name]["bytes"], (self.city / name).stat().st_size)
-        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], r6.register_size)
+        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], version.register_size)
+
+
+class InstalledR6Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R6_KTX2
+    PACKAGE = "release-2c4e6706-r6-look02-ktx2"
+    LABEL = "R6"
+    ORIGINAL_REFUSAL = "SHA256 mismatch"
+
+
+class InstalledR7Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R7_KTX2
+    PACKAGE = "release-2c4e6706-r7-map38-ktx2"
+    LABEL = "R7"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 38th map is one file more than the original has.
 
 
 class InstalledOthers(unittest.TestCase):
     """The retired releases and the PNG sources on disk stay distinct inputs: the compressed
-    R6 Version refuses them."""
+    R7 Version refuses them."""
 
     def test_the_version_refuses_the_installed_retired_releases_and_png_sources(self):
-        for other in ("r2", "r4", "r4a", "r4c", "r5a", "r5a-ktx2", "r6-look02"):
+        for other in ("r2", "r4", "r4a", "r4c", "r5a", "r5a-ktx2", "r6-look02", "r6-look02-ktx2",
+                      "r7", "r7-map38"):
             variable = f"AETHERFALL_{other.upper().replace('-', '_')}_CITY_DIR"
             city = Path(os.environ.get(variable,
                                        data_home() / f"release-2c4e6706-{other}/city"))
@@ -1354,7 +1453,7 @@ class InstalledOthers(unittest.TestCase):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{other} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                    release.check_rc09(city, version=release.R6_KTX2)
+                    release.check_rc09(city, version=release.R7_KTX2)
 
 
 if __name__ == "__main__":
