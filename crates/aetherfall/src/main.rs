@@ -1,4 +1,4 @@
-use aetherfall::{AetherfallPlugin, GAME_ID, home, mock_ui};
+use aetherfall::{AetherfallPlugin, GAME_ID, capture, home, mock_ui};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
@@ -35,8 +35,12 @@ fn render_settings() -> WgpuSettings {
 
 fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     let flags = plugin.launch_flags()?;
+    // A film that cannot be made is refused before a window opens.
+    let film = capture::prepare(&flags).map_err(|error| error.to_string())?;
     let render = RenderPlugin {
         render_creation: render_settings().into(),
+        // No picture of a film may miss what a pipeline still compiles.
+        synchronous_pipeline_compilation: film.is_some(),
         ..default()
     };
     let primary_window = if let Some(board) = flags.mock_board {
@@ -68,6 +72,9 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     // The new Rock City's files are an asset source of their own, built with `DefaultPlugins`.
     home::register_city_source(&mut app);
     app.add_plugins(plugins);
+    if let Some(film) = film {
+        app.insert_resource(film);
+    }
     info!(
         "Task pool threads: io {}, async compute {}, compute {}",
         IoTaskPool::get().thread_num(),

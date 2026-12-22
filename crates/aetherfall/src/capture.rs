@@ -1,0 +1,949 @@
+//! Movie capture (`--capture SHOT.ron --capture-out FOLDER`): the game films one
+//! still pose, frame by frame, on its own clock, and quits.
+//!
+//! Virtual time stands while the scene loads. Once the loading cover is gone and
+//! no pipeline waits, the frame count goes back to 0 and every update takes one
+//! frame's time, however long it takes to draw. The warm-up frames are drawn and
+//! not written, then exactly the shot's frames are.
+
+mod clock;
+mod shot;
+mod writer;
+
+use std::{
+    fmt, fs,
+    io::{self, Write},
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    app::OnAppExitSystems,
+    diagnostic::FrameCount,
+    ecs::{message::MessageUpdateSystems, system::SystemParam},
+    input::{
+        keyboard::KeyboardInput,
+        mouse::{MouseButtonInput, MouseMotion, MouseWheel},
+    },
+    picking::PickingSystems,
+    prelude::*,
+    render::{
+        render_resource::TextureFormat,
+        view::screenshot::{Screenshot, ScreenshotCaptured},
+    },
+    time::{TimeSystems, TimeUpdateStrategy},
+    window::{CursorMoved, PrimaryWindow, WindowEvent},
+};
+use gt_camera::{OrbitCamera, OrbitCameraAdjust, OrbitCameraPlace, OrbitView};
+use gt_gpu::{DEFAULT_START, PipelineBacklog, QualityPin};
+
+use crate::{
+    AppState,
+    args::{CaptureRequest, Flags},
+    home::{NewCity, city_ready, driver::check_film_save},
+    present::{self, LargestTexture, Offscreen},
+    scene::{Cover, HomeCover},
+};
+
+use shot::Shot;
+pub use shot::ShotError;
+pub use writer::WriteError;
+use writer::{Frame, FrameSink, PngFolder, Writer, frame_name, write_whole};
+
+const SHOT_COPY: &str = "shot.ron";
+const REPORT: &str = "capture.txt";
+/// The revision is known only to a build that was told it.
+const REVISION: Option<&str> = option_env!("AETHERFALL_REVISION");
+/// Updates in a row with nothing left to load before the clock starts.
+const READY_UPDATES: u32 = 3;
+const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// The longest wait for a picture that was asked for.
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(60);
+const WRITER_THREADS: NonZeroUsize = NonZeroUsize::new(4).expect("four is not zero");
+/// Frames that wait for a writer thread before the game has to.
+const QUEUED_FRAMES: usize = 8;
+/// What the screenshot of the film's image must be.
+const READ_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+
+/// Why a film was refused or stopped.
+#[derive(Debug, PartialEq)]
+pub enum CaptureError {
+    Shot(ShotError),
+    Save(String),
+    Folder {
+        folder: PathBuf,
+        reason: String,
+    },
+    FolderNotEmpty(PathBuf),
+    DiskTooSmall {
+        folder: PathBuf,
+        free: u64,
+        needed: u64,
+    },
+    PictureTooLarge {
+        drawn: UVec2,
+        largest: u32,
+    },
+    Write(WriteError),
+    UnreadablePicture(String),
+    LoadTimeout,
+    PictureLost,
+    Interrupted,
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shot(error) => write!(formatter, "{error}"),
+            Self::Save(reason) => formatter.write_str(reason),
+            Self::Folder { folder, reason } => {
+                write!(formatter, "capture folder {}: {reason}", folder.display())
+            }
+            Self::FolderNotEmpty(folder) => {
+                write!(
+                    formatter,
+                    "capture folder {} is not empty",
+                    folder.display()
+                )
+            }
+            Self::DiskTooSmall {
+                folder,
+                free,
+                needed,
+            } => write!(
+                formatter,
+                "capture folder {}: {free} bytes are free and the raw film takes {needed} bytes",
+                folder.display()
+            ),
+            Self::PictureTooLarge { drawn, largest } => write!(
+                formatter,
+                "shot field render_scale: a {}x{} picture does not fit a {largest} pixel texture",
+                drawn.x, drawn.y
+            ),
+            Self::Write(error) => write!(formatter, "could not write {error}"),
+            Self::UnreadablePicture(what) => write!(formatter, "unreadable picture: {what}"),
+            Self::LoadTimeout => write!(
+                formatter,
+                "the scene did not finish loading in {} s",
+                LOAD_TIMEOUT.as_secs()
+            ),
+            Self::PictureLost => write!(
+                formatter,
+                "no picture came back for {} s",
+                PICTURE_TIMEOUT.as_secs()
+            ),
+            Self::Interrupted => formatter.write_str("interrupted"),
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+impl From<ShotError> for CaptureError {
+    fn from(error: ShotError) -> Self {
+        Self::Shot(error)
+    }
+}
+
+impl From<WriteError> for CaptureError {
+    fn from(error: WriteError) -> Self {
+        Self::Write(error)
+    }
+}
+
+/// How full the disk of a folder is.
+trait Disk {
+    fn free_bytes(&self, folder: &Path) -> io::Result<u64>;
+}
+
+struct SystemDisk;
+
+impl Disk for SystemDisk {
+    #[cfg(unix)]
+    fn free_bytes(&self, folder: &Path) -> io::Result<u64> {
+        let disk = rustix::fs::statvfs(folder)?;
+        Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
+    }
+
+    #[cfg(not(unix))]
+    fn free_bytes(&self, _: &Path) -> io::Result<u64> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the free space of a disk is read on Unix only",
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    /// The scene loads and virtual time stands.
+    Loading {
+        ready_updates: u32,
+    },
+    /// The clock runs; `frame` counts from 0, the warm-up included.
+    Rolling {
+        frame: u32,
+    },
+    Over,
+}
+
+/// The film a run makes and how far it is.
+#[derive(Resource)]
+pub struct Film {
+    shot: Shot,
+    folder: PathBuf,
+    writer: Option<Writer>,
+    phase: Phase,
+    /// Pictures handed to the writer.
+    taken: u32,
+    /// When the film last got on.
+    since: Instant,
+}
+
+/// Reads the shot and claims the folder of the film `flags` ask for, before a window opens.
+///
+/// # Errors
+/// When the shot, the save, the folder or its disk will not do.
+pub fn prepare(flags: &Flags) -> Result<Option<Film>, CaptureError> {
+    let Some(request) = &flags.capture else {
+        return Ok(None);
+    };
+    Film::prepare(flags, request, &SystemDisk).map(Some)
+}
+
+impl Film {
+    fn prepare(
+        flags: &Flags,
+        request: &CaptureRequest,
+        disk: &dyn Disk,
+    ) -> Result<Self, CaptureError> {
+        let shot = Shot::read(&request.shot)?;
+        check_film_save(flags).map_err(CaptureError::Save)?;
+        claim_folder(&request.out, shot.raw_bytes(), disk)?;
+        copy_shot(&request.shot, &request.out)?;
+        write_report(&request.out, &shot, "unfinished")?;
+        let sink = PngFolder(request.out.clone());
+        Self::new(shot, request.out.clone(), sink)
+    }
+
+    fn new(shot: Shot, folder: PathBuf, sink: impl FrameSink) -> Result<Self, CaptureError> {
+        let writer = Writer::start(sink, WRITER_THREADS, QUEUED_FRAMES).map_err(|error| {
+            CaptureError::Folder {
+                folder: folder.clone(),
+                reason: format!("no writer thread: {error}"),
+            }
+        })?;
+        Ok(Self {
+            shot,
+            folder,
+            writer: Some(writer),
+            phase: Phase::Loading { ready_updates: 0 },
+            taken: 0,
+            since: Instant::now(),
+        })
+    }
+
+    /// The number in the film of the picture to ask for at this update.
+    fn wanted_picture(&self) -> Option<u32> {
+        let Phase::Rolling { frame } = self.phase else {
+            return None;
+        };
+        frame
+            .checked_sub(self.shot.warm_up_frames)
+            .filter(|number| *number < self.shot.frames)
+    }
+
+    fn writer_failure(&self) -> Option<CaptureError> {
+        let failure = self.writer.as_ref().and_then(Writer::failure);
+        failure.map(CaptureError::Write)
+    }
+
+    fn submit(&mut self, number: u32, picture: &Image) -> Result<(), CaptureError> {
+        let frame = Frame {
+            number,
+            size: self.shot.size,
+            rgb: rgb_of(picture, self.shot.size)?,
+        };
+        if let Some(writer) = &self.writer {
+            writer.submit(frame)?;
+        }
+        Ok(())
+    }
+
+    /// Hands a picture to the writer, and ends the run after the last one.
+    fn take(&mut self, number: u32, picture: &Image) -> Option<AppExit> {
+        if self.phase == Phase::Over {
+            return None;
+        }
+        self.since = Instant::now();
+        if let Err(error) = self.submit(number, picture) {
+            return self.end(Some(error));
+        }
+        self.taken += 1;
+        if self.taken < self.shot.frames {
+            return None;
+        }
+        self.end(None)
+    }
+
+    /// Ends the run once: waits for the queued frames and records the result. It
+    /// gives the exit of the app, or nothing if the run had already ended.
+    fn end(&mut self, cause: Option<CaptureError>) -> Option<AppExit> {
+        let written = self.writer.take()?.finish();
+        self.phase = Phase::Over;
+        let failure = cause.or(written.failure.map(CaptureError::Write));
+        let result = result_line(written.frames, failure.as_ref());
+        let recorded = write_report(&self.folder, &self.shot, &result);
+        if let Err(error) = &recorded {
+            error!("Capture: {error}");
+        }
+        if failure.is_none() && recorded.is_ok() {
+            info!("Capture: {result}, in {}", self.folder.display());
+            return Some(AppExit::Success);
+        }
+        error!("Capture: {result}, in {}", self.folder.display());
+        Some(AppExit::error())
+    }
+}
+
+fn result_line(whole_frames: u32, failure: Option<&CaptureError>) -> String {
+    let Some(failure) = failure else {
+        return format!("finished, {whole_frames} frames");
+    };
+    match whole_frames.checked_sub(1) {
+        Some(last) => format!("stopped: {failure}; last good frame {}", frame_name(last)),
+        None => format!("stopped: {failure}; no frame is whole"),
+    }
+}
+
+/// Makes the folder if need be, and takes it only when it is empty and its disk
+/// can hold the raw film.
+fn claim_folder(folder: &Path, needed: u64, disk: &dyn Disk) -> Result<(), CaptureError> {
+    let refused = |error: io::Error| CaptureError::Folder {
+        folder: folder.to_owned(),
+        reason: error.to_string(),
+    };
+    fs::create_dir_all(folder).map_err(refused)?;
+    if fs::read_dir(folder).map_err(refused)?.next().is_some() {
+        return Err(CaptureError::FolderNotEmpty(folder.to_owned()));
+    }
+    let free = disk.free_bytes(folder).map_err(refused)?;
+    if free < needed {
+        return Err(CaptureError::DiskTooSmall {
+            folder: folder.to_owned(),
+            free,
+            needed,
+        });
+    }
+    Ok(())
+}
+
+fn copy_shot(shot_file: &Path, folder: &Path) -> Result<(), CaptureError> {
+    let text = fs::read(shot_file).map_err(|error| ShotError::Unreadable {
+        path: shot_file.to_owned(),
+        reason: error.to_string(),
+    })?;
+    write_whole(&folder.join(SHOT_COPY), |file| file.write_all(&text))?;
+    Ok(())
+}
+
+fn write_report(folder: &Path, shot: &Shot, result: &str) -> Result<(), CaptureError> {
+    let report = format!(
+        "revision = {}\nsize = {}x{}\nfps = {}\nframes = {}\nresult = {result}\n",
+        REVISION.unwrap_or("unknown"),
+        shot.size.x,
+        shot.size.y,
+        shot.fps,
+        shot.frames,
+    );
+    write_whole(&folder.join(REPORT), |file| {
+        file.write_all(report.as_bytes())
+    })?;
+    Ok(())
+}
+
+/// The picture's pixels without their alpha.
+fn rgb_of(picture: &Image, size: UVec2) -> Result<Vec<u8>, CaptureError> {
+    let format = picture.texture_descriptor.format;
+    let pixels = picture
+        .data
+        .as_deref()
+        .filter(|_| picture.size() == size && format == READ_FORMAT)
+        .ok_or_else(|| {
+            CaptureError::UnreadablePicture(format!(
+                "{}x{} {format:?} where {}x{} {READ_FORMAT:?} was asked for",
+                picture.width(),
+                picture.height(),
+                size.x,
+                size.y
+            ))
+        })?;
+    let (pixels, _) = pixels.as_chunks::<4>();
+    Ok(pixels
+        .iter()
+        .flat_map(|&[red, green, blue, _]| [red, green, blue])
+        .collect())
+}
+
+/// Adds the capture run, when `main` prepared one. A game that then fails to
+/// start still ends the run, by its loading time or by the window being closed.
+pub(crate) fn add_capture(app: &mut App) {
+    if !app.world().contains_resource::<Film>() {
+        return;
+    }
+    pin_the_quality(app);
+    app.add_systems(Startup, open_the_studio.after(present::ask_the_device))
+        .add_systems(First, turn_the_clock.before(TimeSystems))
+        .add_systems(
+            First,
+            discard_input
+                .after(MessageUpdateSystems)
+                .before(PickingSystems::Input),
+        )
+        .add_systems(
+            PostUpdate,
+            hold_the_pose
+                .after(OrbitCameraAdjust)
+                .before(OrbitCameraPlace),
+        )
+        .add_systems(
+            Last,
+            (request_picture, end_on_exit.in_set(OnAppExitSystems)),
+        );
+}
+
+/// The frame time governor would change the look in the middle of a film.
+fn pin_the_quality(app: &mut App) {
+    if let Some(mut pin) = app.world_mut().get_resource_mut::<QualityPin>() {
+        pin.0.get_or_insert(DEFAULT_START);
+    }
+}
+
+fn open_the_studio(
+    mut commands: Commands,
+    mut film: ResMut<Film>,
+    mut time: ResMut<Time<Virtual>>,
+    largest: Option<Res<LargestTexture>>,
+    mut images: ResMut<Assets<Image>>,
+    mut exits: MessageWriter<AppExit>,
+) {
+    time.pause();
+    let drawn = film.shot.drawn_size();
+    if let Some(largest) = largest
+        && drawn.max_element() > largest.0
+    {
+        let too_large = CaptureError::PictureTooLarge {
+            drawn,
+            largest: largest.0,
+        };
+        if let Some(exit) = film.end(Some(too_large)) {
+            exits.write(exit);
+        }
+        return;
+    }
+    commands.insert_resource(Offscreen {
+        size: film.shot.size,
+        render_scale: film.shot.render_scale,
+        output: images.add(present::new_image(film.shot.size)),
+    });
+}
+
+/// What the loading of a scene still waits for.
+#[derive(SystemParam)]
+struct Loading<'w, 's> {
+    state: Res<'w, State<AppState>>,
+    covers: Query<'w, 's, (), Or<(With<Cover>, With<HomeCover>)>>,
+    city: Option<Res<'w, NewCity>>,
+    backlog: Option<Res<'w, PipelineBacklog>>,
+}
+
+impl Loading<'_, '_> {
+    fn done(self) -> bool {
+        matches!(self.state.get(), AppState::Home | AppState::Match)
+            && self.covers.is_empty()
+            && self.backlog.is_none_or(|backlog| backlog.pending() == 0)
+            && city_ready(self.city)
+    }
+}
+
+/// What starts again when the film's clock does.
+#[derive(SystemParam)]
+struct Start<'w, 's> {
+    time: ResMut<'w, Time<Virtual>>,
+    frames: ResMut<'w, FrameCount>,
+    histories: Query<'w, 's, &'static mut TemporalAntiAliasing>,
+}
+
+impl Start<'_, '_> {
+    /// The TAA jitter follows the frame count, and its history is of the loading.
+    fn at_frame_zero(&mut self) {
+        self.frames.0 = 0;
+        self.time.unpause();
+        for mut history in &mut self.histories {
+            history.reset = true;
+        }
+    }
+}
+
+/// Sets the time this update takes, before the time systems read it.
+fn turn_the_clock(
+    mut film: ResMut<Film>,
+    loading: Loading,
+    cameras: Query<&OrbitCamera>,
+    mut start: Start,
+    mut strategy: ResMut<TimeUpdateStrategy>,
+    mut exits: MessageWriter<AppExit>,
+) {
+    let phase = film.phase;
+    let stopped = match phase {
+        Phase::Loading { ready_updates } => {
+            let camera = cameras.single().ok().filter(|_| loading.done());
+            let started = film.wait_for(camera, ready_updates);
+            if let Ok(true) = started {
+                start.at_frame_zero();
+                *strategy = TimeUpdateStrategy::ManualDuration(film.shot.clock().step_to(0));
+            }
+            started.err()
+        }
+        Phase::Rolling { frame } => {
+            let frame = frame.saturating_add(1);
+            *strategy = TimeUpdateStrategy::ManualDuration(film.shot.clock().step_to(frame));
+            film.roll_to(frame).err()
+        }
+        Phase::Over => None,
+    };
+    if let Some(exit) = stopped.and_then(|error| film.end(Some(error))) {
+        exits.write(exit);
+    }
+}
+
+impl Film {
+    /// Counts an update of loading; `camera` is the one of a scene that is ready.
+    /// True when the clock starts with this update.
+    fn wait_for(
+        &mut self,
+        camera: Option<&OrbitCamera>,
+        ready_updates: u32,
+    ) -> Result<bool, CaptureError> {
+        if self.since.elapsed() > LOAD_TIMEOUT {
+            return Err(CaptureError::LoadTimeout);
+        }
+        let ready_updates = camera.map_or(0, |_| ready_updates + 1);
+        let Some(camera) = camera.filter(|_| ready_updates >= READY_UPDATES) else {
+            self.phase = Phase::Loading { ready_updates };
+            return Ok(false);
+        };
+        // The camera has stood on the pose while loading, so its limits are the pose's.
+        self.shot.pose.check_within(&camera.0)?;
+        self.phase = Phase::Rolling { frame: 0 };
+        self.since = Instant::now();
+        Ok(true)
+    }
+
+    fn roll_to(&mut self, frame: u32) -> Result<(), CaptureError> {
+        self.phase = Phase::Rolling { frame };
+        // No picture is due during the warm-up.
+        if frame <= self.shot.warm_up_frames {
+            self.since = Instant::now();
+        }
+        if self.since.elapsed() > PICTURE_TIMEOUT {
+            return Err(CaptureError::PictureLost);
+        }
+        self.writer_failure().map_or(Ok(()), Err)
+    }
+}
+
+fn discard<M: Message>(messages: Option<ResMut<Messages<M>>>) {
+    if let Some(mut messages) = messages {
+        messages.clear();
+    }
+}
+
+/// What a mouse or a finger can do to a window.
+#[derive(SystemParam)]
+struct Pointer<'w, 's> {
+    buttons: Option<ResMut<'w, Messages<MouseButtonInput>>>,
+    wheel: Option<ResMut<'w, Messages<MouseWheel>>>,
+    motion: Option<ResMut<'w, Messages<MouseMotion>>>,
+    moved: Option<ResMut<'w, Messages<CursorMoved>>>,
+    events: Option<ResMut<'w, Messages<WindowEvent>>>,
+    windows: Query<'w, 's, &'static mut Window>,
+}
+
+impl Pointer<'_, '_> {
+    /// Nothing is clicked and nothing is under the pointer.
+    fn take_away(mut self) {
+        discard(self.buttons);
+        discard(self.wheel);
+        discard(self.motion);
+        discard(self.moved);
+        discard(self.events);
+        for mut window in &mut self.windows {
+            if window.cursor_position().is_some() {
+                window.set_physical_cursor_position(None);
+            }
+        }
+    }
+}
+
+/// Keys, buttons and the pointer never reach a film; F12 stops it.
+fn discard_input(
+    mut film: ResMut<Film>,
+    mut keys: ResMut<Messages<KeyboardInput>>,
+    pointer: Pointer,
+    mut exits: MessageWriter<AppExit>,
+) {
+    let quit = keys
+        .drain()
+        .any(|key| key.key_code == KeyCode::F12 && key.state.is_pressed());
+    pointer.take_away();
+    if quit && let Some(exit) = film.end(Some(CaptureError::Interrupted)) {
+        exits.write(exit);
+    }
+}
+
+/// The shot's one pose, whatever the game's own camera systems did this update.
+fn hold_the_pose(film: Res<Film>, mut cameras: Query<(&mut OrbitCamera, &mut OrbitView)>) {
+    for (mut camera, mut view) in &mut cameras {
+        film.shot.pose.hold(&mut camera.0);
+        view.snap();
+    }
+}
+
+/// The number in the film of a picture that was asked for.
+#[derive(Component, Clone, Copy)]
+struct PictureNumber(u32);
+
+fn request_picture(mut commands: Commands, film: Res<Film>, offscreen: Option<Res<Offscreen>>) {
+    let (Some(number), Some(offscreen)) = (film.wanted_picture(), offscreen) else {
+        return;
+    };
+    commands
+        .spawn((
+            Screenshot::image(offscreen.output.clone()),
+            PictureNumber(number),
+        ))
+        .observe(take_picture);
+}
+
+fn take_picture(
+    captured: On<ScreenshotCaptured>,
+    numbers: Query<&PictureNumber>,
+    mut film: ResMut<Film>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut exits: MessageWriter<AppExit>,
+) {
+    let Ok(&PictureNumber(number)) = numbers.get(captured.entity) else {
+        return;
+    };
+    if let Some(exit) = film.take(number, &captured.image) {
+        exits.write(exit);
+    }
+    for mut window in &mut windows {
+        window.title = format!("Aetherfall: capture {}/{}", film.taken, film.shot.frames);
+    }
+}
+
+/// A closed window, or any other quit, stops the film as cleanly as its end does.
+fn end_on_exit(mut film: ResMut<Film>, mut exits: ResMut<Messages<AppExit>>) {
+    if exits.is_empty() {
+        return;
+    }
+    if let Some(exit) = film.end(Some(CaptureError::Interrupted)) {
+        exits.write(exit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use bevy::{
+        asset::RenderAssetUsages,
+        input::{ButtonState, keyboard::Key},
+        render::render_resource::{Extent3d, TextureDimension},
+    };
+    use gt_camera::Orbit;
+
+    use super::*;
+    use crate::{
+        args,
+        tests::{Scratch, base_app},
+    };
+
+    struct FreeBytes(u64);
+
+    impl Disk for FreeBytes {
+        fn free_bytes(&self, _: &Path) -> io::Result<u64> {
+            Ok(self.0)
+        }
+    }
+
+    const RAW_BYTES: u64 = 64 * 36 * 3 * 2;
+
+    /// The flags of a Rock City film of the small shot, its folder in `scratch`.
+    fn film_flags(scratch: &Scratch) -> Flags {
+        let shot_file = scratch.0.join("small.ron");
+        fs::write(&shot_file, shot::tests::SHOT).unwrap();
+        let argv = [
+            "aetherfall".to_owned(),
+            "--rock-city".to_owned(),
+            "--capture".to_owned(),
+            shot_file.display().to_string(),
+            "--capture-out".to_owned(),
+            scratch.0.join("film").display().to_string(),
+        ];
+        args::parse(&argv).unwrap()
+    }
+
+    fn prepared(flags: &Flags, free: u64) -> Result<Film, CaptureError> {
+        let request = flags.capture.as_ref().unwrap();
+        Film::prepare(flags, request, &FreeBytes(free))
+    }
+
+    fn report(scratch: &Scratch) -> String {
+        fs::read_to_string(scratch.0.join("film").join(REPORT)).unwrap()
+    }
+
+    #[test]
+    fn a_fresh_folder_holds_the_shot_and_an_unfinished_report() {
+        let scratch = Scratch::new("capture-fresh");
+        let film = prepared(&film_flags(&scratch), RAW_BYTES).unwrap();
+        let copy = fs::read_to_string(film.folder.join(SHOT_COPY)).unwrap();
+        assert_eq!(copy, shot::tests::SHOT);
+        let report = report(&scratch);
+        for line in [
+            "size = 64x36",
+            "fps = 60",
+            "frames = 2",
+            "result = unfinished",
+        ] {
+            assert!(report.contains(line), "{report}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_empty_is_refused_and_left_as_it_is() {
+        let scratch = Scratch::new("capture-not-empty");
+        let folder = scratch.0.join("film");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("frame_000000.png"), "an older film").unwrap();
+        let error = prepared(&film_flags(&scratch), u64::MAX).err().unwrap();
+        assert_eq!(error, CaptureError::FolderNotEmpty(folder.clone()));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_disk_smaller_than_the_raw_film_is_refused_with_both_numbers() {
+        let scratch = Scratch::new("capture-disk");
+        let error = prepared(&film_flags(&scratch), RAW_BYTES - 1)
+            .err()
+            .unwrap();
+        let line = error.to_string();
+        assert!(line.contains(&(RAW_BYTES - 1).to_string()), "{line}");
+        assert!(line.contains(&RAW_BYTES.to_string()), "{line}");
+    }
+
+    /// A headless app on Home with `film` and a Table camera, under a cover.
+    fn studio(scratch: &Scratch, film: Film) -> (App, Entity) {
+        let mut app = base_app(scratch, &[]);
+        app.insert_resource(film);
+        add_capture(&mut app);
+        app.insert_state(AppState::Home);
+        app.world_mut().spawn((
+            OrbitCamera(Orbit {
+                min_distance: 40.0,
+                max_distance: 2400.0,
+                min_pitch: 12_f32.to_radians(),
+                max_pitch: 86_f32.to_radians(),
+                ..Orbit::default()
+            }),
+            Transform::default(),
+        ));
+        let cover = app.world_mut().spawn(HomeCover).id();
+        (app, cover)
+    }
+
+    fn png_film(scratch: &Scratch) -> Film {
+        prepared(&film_flags(scratch), u64::MAX).unwrap()
+    }
+
+    /// The pictures asked for so far, in the order of their numbers.
+    fn asked(app: &mut App) -> Vec<(u32, Entity)> {
+        let mut pictures = app.world_mut().query::<(&PictureNumber, Entity)>();
+        let mut asked: Vec<_> = pictures
+            .iter(app.world())
+            .map(|(number, entity)| (number.0, entity))
+            .collect();
+        asked.sort();
+        asked
+    }
+
+    fn numbers(app: &mut App) -> Vec<u32> {
+        asked(app).into_iter().map(|(number, _)| number).collect()
+    }
+
+    fn deliver(app: &mut App, entity: Entity) {
+        let size = Extent3d {
+            width: 64,
+            height: 36,
+            depth_or_array_layers: 1,
+        };
+        let image = Image::new_fill(
+            size,
+            TextureDimension::D2,
+            &[1, 2, 3, 255],
+            READ_FORMAT,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        app.world_mut()
+            .trigger(ScreenshotCaptured { entity, image });
+        app.world_mut().flush();
+    }
+
+    fn virtual_elapsed(app: &App) -> Duration {
+        app.world().resource::<Time<Virtual>>().elapsed()
+    }
+
+    fn updates(app: &mut App, count: u32) {
+        for _ in 0..count {
+            app.update();
+        }
+    }
+
+    /// Ends the loading and runs up to the update that asks for the first picture.
+    fn roll_to_the_first_picture(app: &mut App, cover: Entity) {
+        app.world_mut().despawn(cover);
+        updates(app, READY_UPDATES + 3);
+    }
+
+    #[test]
+    fn the_clock_starts_after_loading_and_the_first_picture_follows_the_warm_up() {
+        let scratch = Scratch::new("capture-order");
+        let film = png_film(&scratch);
+        let clock = film.shot.clock();
+        let (mut app, cover) = studio(&scratch, film);
+
+        updates(&mut app, 6);
+        assert_eq!(
+            virtual_elapsed(&app),
+            Duration::ZERO,
+            "stands while loading"
+        );
+        assert_eq!(numbers(&mut app), Vec::<u32>::new());
+
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES);
+        assert_eq!(
+            app.world().resource::<Film>().phase,
+            Phase::Rolling { frame: 0 }
+        );
+        assert_eq!(app.world().resource::<FrameCount>().0, 1, "counted from 0");
+        assert_eq!(virtual_elapsed(&app), Duration::ZERO);
+
+        updates(&mut app, 2);
+        assert_eq!(numbers(&mut app), Vec::<u32>::new(), "warm-up");
+        app.update();
+        assert_eq!(numbers(&mut app), [0]);
+        assert_eq!(virtual_elapsed(&app), clock.at(3));
+        app.update();
+        assert_eq!(numbers(&mut app), [0, 1]);
+        assert_eq!(virtual_elapsed(&app), clock.at(4));
+        app.update();
+        assert_eq!(numbers(&mut app), [0, 1], "exactly the shot's frames");
+
+        for (_, picture) in asked(&mut app) {
+            deliver(&mut app, picture);
+        }
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+        for name in ["frame_000000.png", "frame_000001.png"] {
+            assert!(scratch.0.join("film").join(name).is_file(), "{name}");
+        }
+        assert!(report(&scratch).contains("result = finished, 2 frames"));
+    }
+
+    #[test]
+    fn a_failing_writer_stops_the_run_and_names_the_last_good_frame() {
+        let scratch = Scratch::new("capture-failing");
+        let ready = png_film(&scratch);
+        let (written, _seen) = channel();
+        let sink = writer::tests::FakeSink {
+            written,
+            fails_at: Some(1),
+        };
+        let film = Film::new(ready.shot, ready.folder.clone(), sink).unwrap();
+        let (mut app, cover) = studio(&scratch, film);
+        roll_to_the_first_picture(&mut app, cover);
+        app.update();
+        for (_, picture) in asked(&mut app) {
+            deliver(&mut app, picture);
+        }
+        app.update();
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        let report = report(&scratch);
+        assert!(report.contains("the disk is full"), "{report}");
+        assert!(
+            report.contains("last good frame frame_000000.png"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn closing_the_window_stops_with_an_error_and_keeps_the_finished_frame() {
+        let scratch = Scratch::new("capture-closed");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        roll_to_the_first_picture(&mut app, cover);
+        let first = asked(&mut app)[0].1;
+        deliver(&mut app, first);
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(scratch.0.join("film/frame_000000.png").is_file());
+        let report = report(&scratch);
+        assert!(report.contains("interrupted; last good frame frame_000000.png"));
+    }
+
+    #[test]
+    fn f12_stops_a_film_and_no_other_key_reaches_the_game() {
+        let scratch = Scratch::new("capture-f12");
+        let (mut app, _) = studio(&scratch, png_film(&scratch));
+        app.update();
+        for code in [KeyCode::F6, KeyCode::F12] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: code,
+                logical_key: Key::Dead(None),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        app.update();
+
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::F6));
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("interrupted; no frame is whole"));
+    }
+
+    #[test]
+    fn a_pose_outside_the_cameras_limits_stops_before_the_first_frame() {
+        let scratch = Scratch::new("capture-limits");
+        let mut film = png_film(&scratch);
+        let text = shot::tests::SHOT.replace("distance_m: 970.0", "distance_m: 9000.0");
+        fs::write(scratch.0.join("far.ron"), text).unwrap();
+        film.shot = Shot::read(&scratch.0.join("far.ron")).unwrap();
+        let (mut app, cover) = studio(&scratch, film);
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES);
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("pose.distance_m"));
+        assert_eq!(virtual_elapsed(&app), Duration::ZERO);
+    }
+}
