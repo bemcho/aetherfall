@@ -48,6 +48,7 @@ PICTURE_RUNS = (
     "off-line 1280x720 reduced",
     "low 1280x720 reduced",
     "high 1280x720 reduced",
+    "new-player 1280x720 reduced",
     "high-return 1280x720 reduced",
     "bare 1280x720 reduced",
     "absent 1280x720 reduced",
@@ -103,7 +104,7 @@ subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
-quality = stored.get("game.gardens", "off")
+quality = stored.get("game.gardens", "ultra")
 # The game draws the golden light only when it is stored on.
 lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
 
