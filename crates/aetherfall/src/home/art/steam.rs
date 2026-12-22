@@ -1,5 +1,5 @@
-//! The workshop steam (FX-07): dense, tall steam over the four vats of the two workshops, leaning
-//! and drifting downwind. The Home weather pass marches it (`weather.rs`,
+//! The workshop steam (FX-07): dense, tall steam over the four vats of the two workshops, whose
+//! puffs climb and drift as it bends downwind. The Home weather pass marches it (`weather.rs`,
 //! `assets/shaders/home_weather.wesl`); this module holds what only the steam needs.
 //!
 //! - **Vents.** `data/home/steam.ron`, in metres from the city root.
@@ -254,11 +254,11 @@ impl SteamQuality {
             Self::Off => None,
             Self::Low => Some(SteamBudget {
                 downscale: 4,
-                steps: 16,
+                steps: 24,
             }),
             Self::High => Some(SteamBudget {
                 downscale: 2,
-                steps: 32,
+                steps: 48,
             }),
         }
     }
@@ -577,8 +577,8 @@ fn report_vent_cards(
     }
 }
 
-/// The march's reach test in Rust, for the tests: `steam_span` of `home_weather.wesl` under the
-/// same name. A change on one side belongs on the other.
+/// The march's geometry and curves in Rust, for the tests: `home_weather.wesl`'s functions of the
+/// same names. A change on one side belongs on the other.
 #[cfg(test)]
 pub(super) mod shader_mirror {
     use bevy::prelude::*;
@@ -588,91 +588,160 @@ pub(super) mod shader_mirror {
     pub(crate) const BANK_WIND: Vec3 = Vec3::new(1.17, 0.0, -0.43);
     const STEAM_RISE_MS: f32 = 4.2;
     const STEAM_SPREAD: f32 = 2.2;
-    const STEAM_CORE: f32 = 0.35;
-    const STEAM_TURBULENCE: f32 = 1.0;
-    const STEAM_FINE: f32 = 0.4;
-    const STEAM_BOUND_SHARE: f32 = 1.7;
-    const STEAM_COARSE_M: f32 = 80.0;
-    const STEAM_FINE_M: f32 = 30.0;
-    const STEAM_PUFF_LOW: f32 = 0.3;
-    const STEAM_PUFF_RISE: f32 = 0.04;
-    const STEAM_PUFF_HIGH: f32 = 0.62;
-    const STEAM_BREAK_UP: f32 = 0.2;
-    const STEAM_EXTINCTION: f32 = 0.36;
+    const STEAM_LEAN_AT_MOUTH: f32 = 0.55;
+    const STEAM_GUST_SHARE: f32 = 0.14;
+    const STEAM_GUST_S: f32 = 13.0;
+    const STEAM_SWAY_M: f32 = 5.0;
+    const STEAM_SWAY_S: f32 = 7.0;
+    const STEAM_SWAY_CROSS_S: f32 = 11.0;
+    const STEAM_SWAY_CROSS_SHARE: f32 = 0.6;
+    const STEAM_CORE: f32 = 0.55;
+    const STEAM_BOUND_SHARE: f32 = 1.6;
+    const STEAM_TILE: f32 = 10.5;
+    const STEAM_FINE_TILE: f32 = 0.4;
+    const STEAM_FINE_RISE_MS: f32 = 1.3;
+    const STEAM_ROUND_CELLS: f32 = 8.0;
+    const STEAM_WISP_CELLS: f32 = 11.0;
+    const STEAM_ROUND_MEAN: f32 = 0.481;
+    const STEAM_WISP_MEAN: f32 = 0.478;
+    const STEAM_WANDER_MEAN: f32 = 0.5;
+    const STEAM_OWN_SHIFT: f32 = 0.013;
+    const STEAM_PUFF_BIG: f32 = 1.7;
+    const STEAM_PUFF_FINE: f32 = 1.1;
+    const STEAM_WANDER: f32 = 0.5;
+    const STEAM_MOUTH_PUFF: f32 = 0.7;
+    const STEAM_BROKEN_FROM: f32 = 0.15;
+    const STEAM_BROKEN_TO: f32 = 0.85;
+    const STEAM_BROKEN_LOW: f32 = 0.3;
+    const STEAM_BROKEN_RISE: f32 = 0.14;
+    const STEAM_BROKEN_HIGH: f32 = 0.66;
+    const STEAM_LEVEL_MEAN: f32 = 0.5;
+    const STEAM_BREAKS_BIG: f32 = 0.9;
+    const STEAM_BREAKS_FINE: f32 = 0.5;
+    const STEAM_BREAKS_WANDER: f32 = 0.4;
+    const STEAM_EXTINCTION: f32 = 0.34;
+    const STEAM_MOUTH_THICK: f32 = 1.6;
+    const STEAM_MOUTH_THICK_TO: f32 = 0.3;
     const STEAM_THINNING: f32 = 0.6;
     const STEAM_MOUTH_FADE_M: f32 = 1.5;
-    const STEAM_TOP_FADE: f32 = 0.88;
-    const STEAM_BASE_SHADE: f32 = 0.75;
-    const STEAM_SHADOW_STEP_M: f32 = 6.0;
+    const STEAM_TOP_FADE: f32 = 0.6;
+    const STEAM_CROWN: f32 = 1.2;
+    const STEAM_CREVICE: f32 = 0.6;
+    const STEAM_CROWN_BIG: f32 = 2.2;
+    const STEAM_CROWN_FINE: f32 = 1.4;
+    const STEAM_SIDE: f32 = 0.45;
+    const STEAM_PROBE_RADII: f32 = 0.5;
+    const STEAM_WHITE: f32 = 1.2;
+    const STEAM_WHITE_TO: f32 = 0.35;
     const STEAM_OPAQUE: f32 = 0.02;
-    const STEAM_JITTER_WIDTH: f32 = 2.0;
-    const STEAM_SHOWN_LINEAR: f32 = 1.084;
-    const STEAM_SHOWN_SQUARE: f32 = 0.861;
-    const STEAM_SHOWN_CUBE: f32 = 0.345;
-    const STEAM_SHOWN_MAX: f32 = 1.2;
-    /// The shader's `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
+    const STEAM_JITTER_WIDTH: f32 = 1.0;
+    const STEAM_SHOWN_LINEAR: f32 = 1.047;
+    const STEAM_SHOWN_SQUARE: f32 = 0.671;
+    const STEAM_SHOWN_CUBE: f32 = 0.177;
+    const STEAM_SHOWN_MAX: f32 = 1.65;
+    /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
+    const TAU: f32 = std::f32::consts::TAU;
     const MIN_FALL: f32 = 0.00001;
     const MIN_SLOPE: f32 = 0.001;
 
-    /// Every `const STEAM_...: f32` of the march shader, with its Rust value.
-    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 24] = [
+    /// Every `const STEAM_...: f32` of the march shader, and its `TAU`, with the Rust value.
+    pub(crate) const STEAM_CONSTANTS: [(&str, f32); 54] = [
         ("STEAM_RISE_MS", STEAM_RISE_MS),
         ("STEAM_SPREAD", STEAM_SPREAD),
+        ("STEAM_LEAN_AT_MOUTH", STEAM_LEAN_AT_MOUTH),
+        ("STEAM_GUST_SHARE", STEAM_GUST_SHARE),
+        ("STEAM_GUST_S", STEAM_GUST_S),
+        ("STEAM_SWAY_M", STEAM_SWAY_M),
+        ("STEAM_SWAY_S", STEAM_SWAY_S),
+        ("STEAM_SWAY_CROSS_S", STEAM_SWAY_CROSS_S),
+        ("STEAM_SWAY_CROSS_SHARE", STEAM_SWAY_CROSS_SHARE),
         ("STEAM_CORE", STEAM_CORE),
-        ("STEAM_TURBULENCE", STEAM_TURBULENCE),
-        ("STEAM_FINE", STEAM_FINE),
         ("STEAM_BOUND_SHARE", STEAM_BOUND_SHARE),
-        ("STEAM_COARSE_M", STEAM_COARSE_M),
-        ("STEAM_FINE_M", STEAM_FINE_M),
-        ("STEAM_PUFF_LOW", STEAM_PUFF_LOW),
-        ("STEAM_PUFF_RISE", STEAM_PUFF_RISE),
-        ("STEAM_PUFF_HIGH", STEAM_PUFF_HIGH),
-        ("STEAM_BREAK_UP", STEAM_BREAK_UP),
+        ("STEAM_TILE", STEAM_TILE),
+        ("STEAM_FINE_TILE", STEAM_FINE_TILE),
+        ("STEAM_FINE_RISE_MS", STEAM_FINE_RISE_MS),
+        ("STEAM_ROUND_CELLS", STEAM_ROUND_CELLS),
+        ("STEAM_WISP_CELLS", STEAM_WISP_CELLS),
+        ("STEAM_ROUND_MEAN", STEAM_ROUND_MEAN),
+        ("STEAM_WISP_MEAN", STEAM_WISP_MEAN),
+        ("STEAM_WANDER_MEAN", STEAM_WANDER_MEAN),
+        ("STEAM_OWN_SHIFT", STEAM_OWN_SHIFT),
+        ("STEAM_PUFF_BIG", STEAM_PUFF_BIG),
+        ("STEAM_PUFF_FINE", STEAM_PUFF_FINE),
+        ("STEAM_WANDER", STEAM_WANDER),
+        ("STEAM_MOUTH_PUFF", STEAM_MOUTH_PUFF),
+        ("STEAM_BROKEN_FROM", STEAM_BROKEN_FROM),
+        ("STEAM_BROKEN_TO", STEAM_BROKEN_TO),
+        ("STEAM_BROKEN_LOW", STEAM_BROKEN_LOW),
+        ("STEAM_BROKEN_RISE", STEAM_BROKEN_RISE),
+        ("STEAM_BROKEN_HIGH", STEAM_BROKEN_HIGH),
+        ("STEAM_LEVEL_MEAN", STEAM_LEVEL_MEAN),
+        ("STEAM_BREAKS_BIG", STEAM_BREAKS_BIG),
+        ("STEAM_BREAKS_FINE", STEAM_BREAKS_FINE),
+        ("STEAM_BREAKS_WANDER", STEAM_BREAKS_WANDER),
         ("STEAM_EXTINCTION", STEAM_EXTINCTION),
+        ("STEAM_MOUTH_THICK", STEAM_MOUTH_THICK),
+        ("STEAM_MOUTH_THICK_TO", STEAM_MOUTH_THICK_TO),
         ("STEAM_THINNING", STEAM_THINNING),
         ("STEAM_MOUTH_FADE_M", STEAM_MOUTH_FADE_M),
         ("STEAM_TOP_FADE", STEAM_TOP_FADE),
-        ("STEAM_BASE_SHADE", STEAM_BASE_SHADE),
-        ("STEAM_SHADOW_STEP_M", STEAM_SHADOW_STEP_M),
+        ("STEAM_CROWN", STEAM_CROWN),
+        ("STEAM_CREVICE", STEAM_CREVICE),
+        ("STEAM_CROWN_BIG", STEAM_CROWN_BIG),
+        ("STEAM_CROWN_FINE", STEAM_CROWN_FINE),
+        ("STEAM_SIDE", STEAM_SIDE),
+        ("STEAM_PROBE_RADII", STEAM_PROBE_RADII),
+        ("STEAM_WHITE", STEAM_WHITE),
+        ("STEAM_WHITE_TO", STEAM_WHITE_TO),
         ("STEAM_OPAQUE", STEAM_OPAQUE),
         ("STEAM_JITTER_WIDTH", STEAM_JITTER_WIDTH),
         ("STEAM_SHOWN_LINEAR", STEAM_SHOWN_LINEAR),
         ("STEAM_SHOWN_SQUARE", STEAM_SHOWN_SQUARE),
         ("STEAM_SHOWN_CUBE", STEAM_SHOWN_CUBE),
         ("STEAM_SHOWN_MAX", STEAM_SHOWN_MAX),
+        ("TAU", TAU),
     ];
 
-    /// `steam_shown`, for one channel: the tonemapper's curve on the steam's near-grey colours.
-    pub(crate) fn steam_shown(linear: f32) -> f32 {
-        let x = linear.min(STEAM_SHOWN_MAX);
-        x * (STEAM_SHOWN_LINEAR - x * (STEAM_SHOWN_SQUARE - x * STEAM_SHOWN_CUBE))
+    /// Where the axis stands `above` metres over the mouth, east and south of it.
+    pub(crate) fn steam_axis(vent: &Vent, above: f32, time: f32) -> Vec2 {
+        let s = (above / vent.plume_m).clamp(0.0, 1.0);
+        let phase = vent.east_m * 0.37 + vent.south_m * 0.19;
+        let gust = 1.0 + STEAM_GUST_SHARE * (TAU * time / STEAM_GUST_S + phase).sin();
+        let share = STEAM_LEAN_AT_MOUTH + (1.0 - STEAM_LEAN_AT_MOUTH) * s;
+        let lean = above / STEAM_RISE_MS * share * gust;
+        let carried = above / STEAM_RISE_MS - time;
+        let sway = STEAM_SWAY_M * s * (TAU * carried / STEAM_SWAY_S + phase).sin();
+        let cross_sway = STEAM_SWAY_M
+            * STEAM_SWAY_CROSS_SHARE
+            * s
+            * (TAU * carried / STEAM_SWAY_CROSS_S + 2.0 * phase).sin();
+        BANK_WIND.xz() * lean + Vec2::new(sway, cross_sway)
+    }
+
+    /// The straight line the bound stands about: metres of drift a metre of height.
+    pub(crate) fn steam_chord() -> Vec2 {
+        BANK_WIND.xz() * (0.5 * (1.0 + STEAM_LEAN_AT_MOUTH) / STEAM_RISE_MS)
+    }
+
+    /// The bound's radius at the mouth and its growth a metre of height.
+    pub(crate) fn steam_cone(vent: &Vent) -> Vec2 {
+        let off_chord = BANK_WIND.xz().length() / STEAM_RISE_MS
+            * (0.5 * (1.0 - STEAM_LEAN_AT_MOUTH) + STEAM_GUST_SHARE);
+        let swing = STEAM_SWAY_M * Vec2::new(1.0, STEAM_SWAY_CROSS_SHARE).length() / vent.plume_m;
+        let base = vent.radius_m * STEAM_BOUND_SHARE;
+        Vec2::new(base, base * STEAM_SPREAD / vent.plume_m + off_chord + swing)
+    }
+
+    /// The farthest from its axis the plume has any steam, `above` metres over the mouth.
+    pub(crate) fn widest_reach(vent: &Vent, above: f32) -> f32 {
+        vent.radius_m * (1.0 + STEAM_SPREAD * above / vent.plume_m) * STEAM_BOUND_SHARE
     }
 
     /// The stretch of the ray `eye + direction * t` inside `vent`'s bound, clipped to the first
     /// surface at `end`; empty (x >= y) when it misses.
     pub(crate) fn steam_span(vent: &Vent, eye: Vec3, direction: Vec3, end: f32) -> Vec2 {
-        let lean = BANK_WIND.xz() / STEAM_RISE_MS;
         let from = eye - Vec3::new(vent.east_m, vent.mouth_m, vent.south_m);
-        let origin = from.xz() - lean * from.y;
-        let slope = direction.xz() - lean * direction.y;
-        let radius = vent.radius_m * (1.0 + STEAM_SPREAD) * STEAM_BOUND_SHARE;
-        let a = slope.dot(slope);
-        let b = origin.dot(slope);
-        let c = origin.dot(origin) - radius * radius;
         let mut span = Vec2::new(0.0, end);
-        if a > MIN_SLOPE * MIN_SLOPE {
-            let disc = b * b - a * c;
-            if disc <= 0.0 {
-                return Vec2::ZERO;
-            }
-            let half_chord = disc.sqrt();
-            span = Vec2::new(
-                span.x.max((-b - half_chord) / a),
-                span.y.min((-b + half_chord) / a),
-            );
-        } else if c > 0.0 {
-            return Vec2::ZERO;
-        }
         if direction.y.abs() > MIN_FALL {
             let mouth = -from.y / direction.y;
             let top = (vent.plume_m - from.y) / direction.y;
@@ -680,25 +749,50 @@ pub(super) mod shader_mirror {
         } else if from.y < 0.0 || from.y > vent.plume_m {
             return Vec2::ZERO;
         }
+        let chord = steam_chord();
+        let cone = steam_cone(vent);
+        let origin = from.xz() - chord * from.y;
+        let slope = direction.xz() - chord * direction.y;
+        let radius = cone.x + cone.y * from.y;
+        let widening = cone.y * direction.y;
+        let a = slope.dot(slope) - widening * widening;
+        let b = origin.dot(slope) - radius * widening;
+        let c = origin.dot(origin) - radius * radius;
+        if a.abs() > MIN_SLOPE * MIN_SLOPE {
+            let disc = b * b - a * c;
+            if a > 0.0 && disc <= 0.0 {
+                return Vec2::ZERO;
+            }
+            let half_chord = disc.max(0.0).sqrt();
+            let near = (-b - half_chord) / a;
+            let far = (-b + half_chord) / a;
+            if a > 0.0 {
+                span = Vec2::new(span.x.max(near), span.y.min(far));
+            } else if widening > 0.0 {
+                span.x = span.x.max(near);
+            } else {
+                span.y = span.y.min(far);
+            }
+        } else if b > 0.0 {
+            span.y = span.y.min(-0.5 * c / b);
+        } else if b < 0.0 {
+            span.x = span.x.max(-0.5 * c / b);
+        } else if c > 0.0 {
+            return Vec2::ZERO;
+        }
         span
     }
 
-    /// How far the plume's axis has leaned `above` metres over the mouth.
-    pub(crate) fn lean_at(above: f32) -> Vec2 {
-        BANK_WIND.xz() * (above / STEAM_RISE_MS)
+    /// How much of a noise feature `cell` metres across a sample spaced `footprint` metres keeps.
+    pub(crate) fn steam_keep(cell: f32, footprint: f32) -> f32 {
+        (cell / footprint - 1.0).clamp(0.0, 1.0)
     }
 
-    /// The radius of the bound of `vent`.
-    pub(crate) fn bound_radius(vent: &Vent) -> f32 {
-        vent.radius_m * (1.0 + STEAM_SPREAD) * STEAM_BOUND_SHARE
+    /// `steam_shown`, for one channel: the tonemapper's curve on the steam's near-grey colours.
+    pub(crate) fn steam_shown(linear: f32) -> f32 {
+        let x = linear.min(STEAM_SHOWN_MAX);
+        x * (STEAM_SHOWN_LINEAR - x * (STEAM_SHOWN_SQUARE - x * STEAM_SHOWN_CUBE))
     }
-
-    /// The widest the noise can pull the plume's edge, in radii.
-    pub(crate) fn widest_edge() -> f32 {
-        1.0 + 0.5 * (STEAM_TURBULENCE + STEAM_FINE)
-    }
-
-    pub(crate) const BOUND_SHARE: f32 = STEAM_BOUND_SHARE;
 }
 
 #[cfg(test)]
@@ -706,7 +800,9 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
 
     use super::{
-        shader_mirror::{BOUND_SHARE, bound_radius, lean_at, steam_shown, steam_span, widest_edge},
+        shader_mirror::{
+            steam_axis, steam_chord, steam_cone, steam_keep, steam_shown, steam_span, widest_reach,
+        },
         *,
     };
 
@@ -829,13 +925,15 @@ mod tests {
     }
 
     /// The camera's tonemapper on greys, read from `tony_mc_mapface.ktx2` of the pinned Bevy.
-    const TONEMAPPED_GREYS: [(f32, f32); 6] = [
+    const TONEMAPPED_GREYS: [(f32, f32); 8] = [
         (0.1, 0.1014),
         (0.2, 0.1861),
         (0.4, 0.3180),
         (0.6, 0.4171),
         (0.8, 0.4956),
         (1.0, 0.5544),
+        (1.25, 0.6162),
+        (1.6, 0.6811),
     ];
 
     /// The sRGB level, 0 to 255, a linear value is shown as.
@@ -844,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn the_display_colour_stays_within_three_levels_of_the_tonemapper() {
+    fn the_display_curve_stays_within_three_levels_of_the_tonemapper_on_greys() {
         for (linear, tonemapped) in TONEMAPPED_GREYS {
             let apart = (display_level(steam_shown(linear)) - display_level(tonemapped)).abs();
             assert!(apart <= 3.0, "{linear}: {apart} levels apart");
@@ -854,7 +952,7 @@ mod tests {
     #[test]
     fn the_uniform_carries_the_count_and_each_vent_in_the_shaders_terms() {
         let march = shipped().march(SteamQuality::High).expect("High marches");
-        assert_eq!(march.uniform.counts, UVec4::new(4, 32, 0, 0));
+        assert_eq!(march.uniform.counts, UVec4::new(4, 48, 0, 0));
         assert_eq!(
             march.uniform.vents[0],
             VentUniform {
@@ -884,30 +982,110 @@ mod tests {
 
     const EAST_VENT: usize = 0;
     const END: f32 = 1.0e7;
+    /// Seconds over which the gust (13 s) and both swings (7 s and 11 s) come round together.
+    const WHOLE_CYCLE_S: f32 = 1001.0;
 
     fn mouth_of(vent: &Vent) -> Vec3 {
         Vec3::new(vent.east_m, vent.mouth_m, vent.south_m)
     }
 
-    fn leaning_axis_at(vent: &Vent, above: f32) -> Vec3 {
-        let lean = lean_at(above);
-        mouth_of(vent) + Vec3::new(lean.x, above, lean.y)
+    /// The point `above` the mouth on the line the bound stands about.
+    fn chord_at(vent: &Vent, above: f32) -> Vec3 {
+        let drift = steam_chord() * above;
+        mouth_of(vent) + Vec3::new(drift.x, above, drift.y)
+    }
+
+    fn times(count: u16, step_s: f32) -> impl Iterator<Item = f32> {
+        (0..count).map(move |index| f32::from(index) * step_s)
+    }
+
+    /// How far downwind the axis stands `above` the mouth.
+    fn downwind(vent: &Vent, above: f32, time: f32) -> f32 {
+        steam_axis(vent, above, time).dot(shader_mirror::BANK_WIND.xz().normalize())
     }
 
     #[test]
-    fn the_axis_leans_twenty_to_thirty_five_metres_at_the_top_of_a_hundred_metre_plume() {
-        let lean = lean_at(100.0).length();
-        assert!((20.0..35.0).contains(&lean), "{lean} m");
-    }
-
-    #[test]
-    fn a_ray_across_the_leaning_axis_runs_through_the_bound() {
+    fn the_axis_bends_downwind_more_the_higher_it_gets_through_every_gust() {
         let vents = shipped();
         let vent = &vents.0[EAST_VENT];
+        let (mut low, mut top) = (0.0, 0.0);
+        for time in times(2002, 0.5) {
+            let at_top = downwind(vent, vent.plume_m, time);
+            assert!((18.0..42.0).contains(&at_top), "{time} s: {at_top} m");
+            low += downwind(vent, 0.2 * vent.plume_m, time) / (0.2 * vent.plume_m);
+            top += at_top / vent.plume_m;
+        }
+        assert!(
+            top > 1.2 * low,
+            "drift a metre: {top} at the top, {low} low"
+        );
+    }
+
+    #[test]
+    fn the_outline_moves_by_metres_within_three_seconds() {
+        for vent in &shipped().0 {
+            for time in times(1000, 0.5) {
+                let farthest = times(101, vent.plume_m / 100.0)
+                    .map(|above| {
+                        let later = steam_axis(vent, above, time + 3.0);
+                        later.distance(steam_axis(vent, above, time))
+                    })
+                    .fold(0.0, f32::max);
+                assert!(farthest >= 2.0, "{} at {time} s: {farthest} m", vent.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_bound_holds_the_whole_swaying_plume_at_every_time() {
+        for vent in &shipped().0 {
+            let cone = steam_cone(vent);
+            for above in times(51, vent.plume_m / 50.0) {
+                for time in times(2002, WHOLE_CYCLE_S / 2002.0) {
+                    let off_chord = steam_axis(vent, above, time).distance(steam_chord() * above);
+                    let reach = off_chord + widest_reach(vent, above);
+                    assert!(
+                        reach <= cone.x + cone.y * above + 1.0e-3,
+                        "{} {above} m at {time} s: {reach} m",
+                        vent.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ray_through_the_widest_edge_from_any_side_has_it_in_its_span() {
+        let vents = shipped();
+        let vent = &vents.0[EAST_VENT];
+        let cone = steam_cone(vent);
+        let chord = steam_chord();
+        let directions = [
+            Vec3::NEG_Z,
+            Vec3::X,
+            Vec3::NEG_Y,
+            Vec3::new(0.02, -1.0, 0.01),
+            Vec3::new(0.3, 0.9, 0.3),
+            // The walk's camera.
+            Vec3::new(0.0, -0.345, -0.938),
+            // Along the bound's side, where the quadratic has no square term.
+            Vec3::new(chord.x + cone.y, 1.0, chord.y),
+        ];
         for above in [1.0, vent.plume_m * 0.5, vent.plume_m - 1.0] {
-            let on_axis = leaning_axis_at(vent, above);
-            let span = steam_span(vent, on_axis + Vec3::Z * 400.0, Vec3::NEG_Z, END);
-            assert!(span.x < 400.0 && span.y > 400.0, "{above} m: {span}");
+            for time in times(16, 3.3) {
+                for turn in times(12, std::f32::consts::TAU / 12.0) {
+                    let edge = steam_axis(vent, above, time)
+                        + Vec2::from_angle(turn) * 0.99 * widest_reach(vent, above);
+                    let point = mouth_of(vent) + Vec3::new(edge.x, above, edge.y);
+                    for direction in directions.map(Vec3::normalize) {
+                        let span = steam_span(vent, point - direction * 400.0, direction, END);
+                        assert!(
+                            span.x < 400.0 && span.y > 400.0,
+                            "{above} m, {time} s, {point} along {direction}: {span}"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -915,10 +1093,10 @@ mod tests {
     fn a_ray_beside_over_or_under_the_bound_misses_it() {
         let vents = shipped();
         let vent = &vents.0[EAST_VENT];
-        let radius = bound_radius(vent);
+        let cone = steam_cone(vent);
         let high = vent.plume_m * 0.5;
-        let beside = leaning_axis_at(vent, high) + Vec3::new(radius * 1.2, 0.0, 400.0);
-        let over = leaning_axis_at(vent, vent.plume_m) + Vec3::new(0.0, 1.0, 400.0);
+        let beside = chord_at(vent, high) + Vec3::new((cone.x + cone.y * high) * 1.2, 0.0, 400.0);
+        let over = chord_at(vent, vent.plume_m) + Vec3::new(0.0, 1.0, 400.0);
         let under = mouth_of(vent) + Vec3::new(0.0, -1.0, 400.0);
         for eye in [beside, over, under] {
             let span = steam_span(vent, eye, Vec3::NEG_Z, END);
@@ -940,14 +1118,18 @@ mod tests {
     fn a_surface_in_front_of_the_bound_leaves_nothing_to_march() {
         let vents = shipped();
         let vent = &vents.0[EAST_VENT];
-        let eye = leaning_axis_at(vent, vent.plume_m * 0.5) + Vec3::Z * 400.0;
+        let eye = chord_at(vent, vent.plume_m * 0.5) + Vec3::Z * 400.0;
         let span = steam_span(vent, eye, Vec3::NEG_Z, 100.0);
         assert!(span.x >= span.y, "{span}");
     }
 
     #[test]
-    fn the_bound_holds_the_widest_edge_the_noise_can_make() {
-        assert!(BOUND_SHARE >= widest_edge() - 1.0e-6);
+    fn detail_finer_than_two_samples_fades_to_its_mean() {
+        assert_eq!(steam_keep(4.0, 1.0), 1.0);
+        assert_eq!(steam_keep(4.0, 2.0), 1.0);
+        assert!((steam_keep(4.0, 3.0) - 1.0 / 3.0).abs() < 1.0e-6);
+        assert_eq!(steam_keep(4.0, 4.0), 0.0);
+        assert_eq!(steam_keep(4.0, 40.0), 0.0);
     }
 
     // ---- Hiding the cards --------------------------------------------------------------------

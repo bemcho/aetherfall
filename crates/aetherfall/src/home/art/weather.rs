@@ -3000,7 +3000,7 @@ mod tests {
         let (_, mouth_at) = member(&module, vent, "mouth");
         let (_, plume_at) = member(&module, vent, "plume");
 
-        let counts = [4_u32, 32, 0, 0].map(u32::to_le_bytes);
+        let counts = [4_u32, 48, 0, 0].map(u32::to_le_bytes);
         assert_eq!(four_words(&bytes, counts_at), counts);
         let shipped: [([f32; 4], [f32; 4]); 2] = [
             ([307.0, 45.035, 72.4, 6.072], [100.3, 0.0, 0.0, 0.0]),
