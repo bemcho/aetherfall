@@ -243,6 +243,11 @@ impl CoverMap {
     pub(crate) fn standing(&self) -> Option<&HeightMap> {
         self.standing.as_ref()
     }
+
+    /// Whether no reading runs or is due: the map stands, or has been given up.
+    pub(crate) fn settled(&self) -> bool {
+        self.reading.is_none() && self.read.as_ref() == Some(&self.scenery)
+    }
 }
 
 struct Read {
@@ -839,6 +844,22 @@ mod made {
                 standing: Some(HeightMap::of(triangles).expect("faces make a map")),
                 read: Some(Scenery::default()),
                 ..default()
+            }
+        }
+
+        /// A city whose map cannot be made.
+        pub(crate) fn given_up() -> Self {
+            Self {
+                read: Some(Scenery::default()),
+                ..default()
+            }
+        }
+
+        /// A city whose map is being read, and stays so.
+        pub(crate) fn still_reading() -> Self {
+            Self {
+                reading: Some(AsyncComputeTaskPool::get().spawn(std::future::pending())),
+                ..Self::given_up()
             }
         }
 

@@ -716,6 +716,27 @@ pub(crate) struct HomeEye {
     last: Option<Stood>,
 }
 
+#[cfg(test)]
+impl HomeEye {
+    /// An eye that has risen over something and still follows the wheel.
+    pub(crate) fn risen() -> Self {
+        Self {
+            before_wheel_m: None,
+            zoom_lag: 0.5,
+            last: Some(Stood {
+                focus: Vec3::ZERO,
+                back: Vec3::Y,
+                rise_m: 10.0,
+                speed: Speed::default(),
+            }),
+        }
+    }
+
+    pub(crate) fn remembers_nothing(&self) -> bool {
+        self.before_wheel_m.is_none() && self.zoom_lag == 0.0 && self.last.is_none()
+    }
+}
+
 /// Where the Home eye stood a frame ago.
 #[derive(Clone, Copy)]
 struct Stood {

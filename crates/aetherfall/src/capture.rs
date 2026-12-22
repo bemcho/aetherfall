@@ -2,7 +2,8 @@
 //! still pose, frame by frame, on its own clock, and quits.
 //!
 //! Virtual time stands while the scene loads. Once the loading cover is gone, the
-//! gardens stand if they are wanted, and no pipeline waits, the frame count goes back to 0 and every update takes one
+//! gardens stand if they are wanted, at Home the camera's height map stands or has been given up,
+//! and no pipeline waits, the frame count goes back to 0 and every update takes one
 //! frame's time, however long it takes to draw. The warm-up frames are drawn and
 //! not written, then exactly the shot's frames are.
 
@@ -43,7 +44,8 @@ use gt_gpu::{DEFAULT_LADDER, PipelineBacklog, QualityPin};
 use crate::{
     AppState,
     args::{CaptureRequest, Flags},
-    home::{CityWait, driver::check_film_save},
+    camera::HomeEye,
+    home::{CityWait, cover_map::CoverMap, driver::check_film_save},
     present::{self, LargestTexture, Offscreen},
     scene::{Cover, HomeCover},
 };
@@ -500,6 +502,7 @@ struct Scene<'w, 's> {
     covers: Query<'w, 's, Option<&'static Cover>, AnyCover>,
     backlog: Option<Res<'w, PipelineBacklog>>,
     cameras: Query<'w, 's, &'static OrbitCamera>,
+    height_map: Option<Res<'w, CoverMap>>,
 }
 
 impl Scene<'_, '_> {
@@ -520,6 +523,11 @@ impl Scene<'_, '_> {
         // A battle has no gardens to wait for.
         if city.lacks_gardens && *self.state.get() == AppState::Home {
             return Err("the gardens".into());
+        }
+        // The eye's height must not change while the film runs.
+        let unsettled = self.height_map.as_ref().is_some_and(|map| !map.settled());
+        if unsettled && *self.state.get() == AppState::Home {
+            return Err("the camera's height map".into());
         }
         if let Some(cover) = self.covers.iter().next() {
             return Err(cover_to_go(cover.map_or(&[], Cover::missing)));
@@ -549,15 +557,20 @@ struct Start<'w, 's> {
     time: ResMut<'w, Time<Virtual>>,
     frames: ResMut<'w, FrameCount>,
     histories: Query<'w, 's, &'static mut TemporalAntiAliasing>,
+    eyes: Query<'w, 's, &'static mut HomeEye>,
 }
 
 impl Start<'_, '_> {
-    /// The TAA jitter follows the frame count, and its history is of the loading.
+    /// The TAA jitter follows the frame count, its history is of the loading, and so is the height
+    /// the Home eye has risen to.
     fn at_frame_zero(&mut self) {
         self.frames.0 = 0;
         self.time.unpause();
         for mut history in &mut self.histories {
             history.reset = true;
+        }
+        for mut eye in &mut self.eyes {
+            *eye = HomeEye::default();
         }
     }
 }
@@ -1002,6 +1015,58 @@ pub(crate) mod tests {
 
         app.world_mut().insert_resource(State::new(AppState::Match));
         assert_eq!(waits_for(&mut app, true), None, "a battle has none");
+    }
+
+    fn rolls(app: &App) -> bool {
+        matches!(app.world().resource::<Film>().phase, Phase::Rolling { .. })
+    }
+
+    #[test]
+    fn a_film_waits_for_a_height_map_that_is_still_read() {
+        let scratch = Scratch::new("capture-map-late");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        app.insert_resource(CoverMap::still_reading());
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES + 3);
+        assert!(!rolls(&app), "the cover went first");
+
+        app.insert_resource(CoverMap::of_boxes(&[([0.0; 3], [1.0; 3])]));
+        updates(&mut app, READY_UPDATES);
+        assert!(rolls(&app));
+    }
+
+    #[test]
+    fn a_height_map_that_stands_before_the_cover_goes_holds_no_film_up() {
+        let scratch = Scratch::new("capture-map-early");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        app.insert_resource(CoverMap::of_boxes(&[([0.0; 3], [1.0; 3])]));
+        updates(&mut app, 2);
+        assert!(!rolls(&app), "the cover still waits");
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES);
+        assert!(rolls(&app));
+    }
+
+    #[test]
+    fn a_city_whose_height_map_is_given_up_is_still_filmed() {
+        let scratch = Scratch::new("capture-map-none");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        app.insert_resource(CoverMap::given_up());
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES);
+        assert!(rolls(&app));
+    }
+
+    #[test]
+    fn at_frame_zero_the_home_eye_forgets_what_it_rose_to_while_loading() {
+        let scratch = Scratch::new("capture-eye");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        let eye = app.world_mut().spawn(HomeEye::risen()).id();
+        updates(&mut app, 2);
+        assert!(!app.world().get::<HomeEye>(eye).unwrap().remembers_nothing());
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES);
+        assert!(app.world().get::<HomeEye>(eye).unwrap().remembers_nothing());
     }
 
     /// Turns the film's clock once with the city in this state.
