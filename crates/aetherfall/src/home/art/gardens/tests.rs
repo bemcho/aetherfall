@@ -1159,7 +1159,12 @@ fn the_gardens_show_once_their_files_are_there_and_f2_leaves_them_alone() {
         );
     }
 
-    for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
+    let at_the_start = *app.world().resource::<DistrictBlocks>();
+    let after_f2 = match at_the_start {
+        DistrictBlocks::Shown => DistrictBlocks::Hidden,
+        DistrictBlocks::Hidden => DistrictBlocks::Shown,
+    };
+    for blocks in [after_f2, at_the_start] {
         tap(&mut app, KeyCode::F2);
         assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks);
         assert_eq!(root_visibility(&mut app), Visibility::Inherited);
