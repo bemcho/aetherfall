@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
@@ -13,6 +14,8 @@ import tempfile
 import textwrap
 from typing import NamedTuple
 import unittest
+
+from PIL import Image, ImageDraw, ImageFilter
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
@@ -81,6 +84,104 @@ CLOUDS = {
        for size in ("", "-1440")},
 }
 
+def city_of(view):
+    """The city of my own making that a view shows: sharp blocks, the same for every run."""
+    seeded = random.Random(view)
+    city = Image.new("RGB", (1280, 720), (128, 122, 112))
+    draw = ImageDraw.Draw(city)
+    for _ in range(2500):
+        left, top = seeded.randrange(1280), seeded.randrange(720)
+        shade = seeded.randrange(60, 200)
+        draw.rectangle((left, top, left + seeded.randrange(4, 30), top + seeded.randrange(4, 30)),
+                       fill=(shade, shade - 6, shade - 14))
+    return city
+
+
+def zoomed(picture, factor):
+    """The picture as seen from 1 / factor times the distance."""
+    centre = (640 * (1 - 1 / factor), 360 * (1 - 1 / factor))
+    return picture.transform(picture.size, Image.Transform.AFFINE,
+                             (1 / factor, 0, centre[0], 0, 1 / factor, centre[1]), Image.Resampling.BILINEAR)
+
+
+def under_golden_light(picture, view):
+    """Warmer, and with shadows of its own, as the golden light's other sun makes them."""
+    seeded = random.Random(f"shadows of {view}")
+    draw = ImageDraw.Draw(picture)
+    for _ in range(500):
+        left, top = seeded.randrange(1280), seeded.randrange(720)
+        draw.polygon((left, top, left + 18, top + 6, left + 14, top + 14), fill=(45, 40, 48))
+    red, green, blue = picture.split()
+    return Image.merge("RGB", (red, green.point(lambda v: v * 4 // 5), blue.point(lambda v: v // 2)))
+
+
+def under_clouds(picture, run):
+    """A little paler all over, as HDR makes it, with soft clouds that stand elsewhere in each run."""
+    seeded = random.Random(f"clouds of {run}")
+    cover = Image.new("L", (320, 180), 0)
+    draw = ImageDraw.Draw(cover)
+    for _ in range(20):
+        left, top = seeded.randrange(320), seeded.randrange(180)
+        draw.ellipse((left, top, left + 60, top + 30), fill=45)
+    cover = cover.filter(ImageFilter.GaussianBlur(8)).resize(picture.size)
+    paler = picture.point(lambda v: v * 15 // 16 + 10)
+    return Image.composite(Image.new("RGB", picture.size, "white"), paler, cover)
+
+
+def with_people(picture, run):
+    seeded = random.Random(f"people of {run}")
+    draw = ImageDraw.Draw(picture)
+    for _ in range(150):
+        left, top = seeded.randrange(1280), seeded.randrange(720)
+        draw.rectangle((left, top, left + 2, top + 5), fill=(30, 25, 25))
+
+
+def timed_still(run, view, fault):
+    """A timed run's still of a view. A fault makes it wrong: zoom90 and zoom81 are a lost wheel
+    line and notch, of-opening a wheel that did nothing, unlit a golden run without its light."""
+    picture = city_of("opening" if fault == "of-opening" else view)
+    if fault.startswith("zoom"):
+        picture = zoomed(picture, int(fault.removeprefix("zoom")) / 100)
+    if run.endswith("-golden") and fault != "unlit":
+        picture = under_golden_light(picture, view)
+    with_people(picture, run)
+    if CLOUDS[run] != "off":
+        picture = under_clouds(picture, run)
+    return picture.resize((2560, 1440), Image.Resampling.NEAREST)
+
+
+def still_name(run, view, fault):
+    return "-".join(part for part in (run, view, fault) if part) + ".png"
+
+
+def make_stills(directory, faults):
+    """The timed stills every fake walk links to: each run's five views, and the faulty ones asked
+    for, as (run, view, fault). Each is dated as its view's still."""
+    directory.mkdir()
+
+    def make(wanted):
+        run, view, fault = wanted
+        path = directory / still_name(run, view, fault)
+        timed_still(run, view, fault).save(path, compress_level=1)
+        dated = FAKE_EPOCH + 10 * (TIMED_VIEWS.index(view) + 1)
+        os.utime(path, (dated, dated))
+
+    plain = [(run, view, "") for run in TIMED_RUNS for view in TIMED_VIEWS]
+    with ThreadPoolExecutor(WALKS_AT_ONCE) as pool:
+        list(pool.map(make, [*plain, *faults]))
+
+
+def stills_of(*faults):
+    """The FAKE_STILL value for (run, view, fault) stills."""
+    return ",".join(":".join(fault) for fault in faults)
+
+
+def faults_of(walks):
+    """Every faulty still that one of the walks asks for."""
+    asked = (entry for fake in walks for entry in fake.get("FAKE_STILL", "").split(",") if entry)
+    return sorted({tuple(entry.split(":")) for entry in asked})
+
+
 # Stands in for the DF walker: parses the steps as the walker does, records its arguments and the
 # settings file the game would read, then writes the game log (the render world's first drawn frame
 # for each Home visit when Clouds is Low or High, and the weather clock then; the steam's line with
@@ -90,7 +191,9 @@ CLOUDS = {
 # Clouds value, so that High and Low differ and no Clouds line is Off), a video when
 # asked and a frame trace when asked. A traced run's stills are dated by FAKE_EPOCH, and its trace
 # holds FAKE_<RUN>_MS, or FAKE_<RUN>_<VIEW>_MS, in each view's counted span and 9 ms more outside.
-# FAKE_GAP=run:view leaves that view's span all but empty of frames.
+# FAKE_GAP=run:view leaves that view's span all but empty of frames. A traced run's stills are
+# links to the FAKE_STILLS ones; FAKE_STILL=run:view:fault,... takes faulty ones instead.
+# FAKE_LIGHT=run:On (or Off) makes a run say, and show in its log, the other golden light.
 # FAKE_* variables break one part. FAKE_WOVEN and FAKE_BENT give one run's opening and low day
 # pictures a march's texels blended linearly, standing on the march's own columns and rows or
 # between them. FAKE_SKY gives the day-edge pictures a textured sky, 9 darker with clouds.
@@ -156,7 +259,10 @@ FAKE_WALKER = textwrap.dedent(
         lines.append("ERROR bevy_render: failed to process shader home_weather.wesl")
     if rows.get("game.steam") == "high" and not os.environ.get("FAKE_NO_STEAM"):
         lines.append("INFO aetherfall::home::art::weather: Home steam: on quality=High vents=4 clock=0.00s")
-    if "--rock-city" in game and not os.environ.get("FAKE_NO_ANTIALIASING"):
+    light = rows["game.gfx_home_look"].title()
+    light = dict(entry.split(":") for entry in os.environ.get("FAKE_LIGHT", "").split(",") if entry).get(run, light)
+    lines.append(f"INFO aetherfall::home::art::look: Home golden light: {light}")
+    if ("--rock-city" in game or light == "On") and not os.environ.get("FAKE_NO_ANTIALIASING"):
         antialiasing = {"taa": "Taa"}.get(rows.get("game.gfx_aa"), "Smaa")
         lines.append(f"INFO aetherfall::graphics: City look antialiasing: {antialiasing}")
         if antialiasing == "Taa" or os.environ.get("FAKE_TAA_ALWAYS"):
@@ -166,7 +272,12 @@ FAKE_WALKER = textwrap.dedent(
         (out / f"{tag}.mp4").write_bytes(b"video")
     epoch = float(os.environ["FAKE_EPOCH"])
     views = [step[5:] for step in steps if step.startswith("shot:")]
+    faults = dict(entry.rsplit(":", 1) for entry in os.environ.get("FAKE_STILL", "").split(",") if entry)
     for shot in views:
+        if "-f" in options:
+            name = "-".join(part for part in (run, shot, faults.get(f"{run}:{shot}")) if part)
+            os.link(Path(os.environ["FAKE_STILLS"]) / f"{name}.png", out / f"{tag}-{shot}.png")
+            continue
         key = shot
         lights_dead = os.environ.get("FAKE_F4_DEAD") and shot in ("dawn", "night")
         if shot == "original-again" or lights_dead:
@@ -197,9 +308,6 @@ FAKE_WALKER = textwrap.dedent(
             factor = size[0] // 1280
             ImageDraw.Draw(picture).rectangle([factor * side for side in (881, 89, 991, 261)], fill="white")
         picture.save(out / f"{tag}-{shot}.png", compress_level=1)
-        if "-f" in options:
-            dated = epoch + 10 * (views.index(shot) + 1)
-            os.utime(out / f"{tag}-{shot}.png", (dated, dated))
     if "-f" in options and run != os.environ.get("FAKE_NO_TRACE"):
         key = "FAKE_" + run.upper().replace("-", "_")
         default = {"gpu-low": "2.4", "gpu-high": "3.1", "gpu-off-golden": "5.0", "gpu-high-golden": "6.5"}
@@ -619,6 +727,7 @@ class Launches(unittest.TestCase):
         smi.chmod(0o755)
         cls.root = root
         plain = declared({})
+        make_stills(root / "stills", faults_of(DECLARED_WALKS.values()))
         with ThreadPoolExecutor(WALKS_AT_ONCE) as pool:
             walks = pool.map(cls.walk, range(len(DECLARED_WALKS)), DECLARED_WALKS.values())
             cls.walked = dict(zip(DECLARED_WALKS, walks))
@@ -647,7 +756,7 @@ class Launches(unittest.TestCase):
             PATH=f"{cls.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
             PWQ_TREE=str(tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(directory / "out"),
             DF_FACTORY=str(cls.root / "factory"), WALKER_STEPS=str(WALKER_STEPS),
-            FAKE_RECORD=str(record), FAKE_EPOCH=str(FAKE_EPOCH), **fake,
+            FAKE_RECORD=str(record), FAKE_EPOCH=str(FAKE_EPOCH), FAKE_STILLS=str(cls.root / "stills"), **fake,
         )
         for name, value in (("PWQ_WALK_SLOTS", slots), ("PWQ_GPU_EXCLUSIVE", exclusive)):
             env.pop(name, None)
@@ -812,6 +921,45 @@ class Launches(unittest.TestCase):
         for title, line in expected.items():
             with self.subTest(title=title):
                 self.assertEqual(self.cost_lines(walk, title), dict.fromkeys(TIMED_VIEWS, line))
+
+    def assert_fails_for(self, walk, *failures):
+        self.assertNotEqual(walk.result.returncode, 0)
+        for failure in failures:
+            self.assertIn(failure, walk.result.stderr)
+
+    @walking(FAKE_LIGHT="gpu-high-golden:Off,gpu-off:On")
+    def test_a_timed_run_that_logs_the_other_golden_light_fails_and_its_cost_is_not_printed(self, walk):
+        self.assert_fails_for(walk,
+                              "gpu-high-golden: no 'Home golden light: On' line",
+                              "gpu-high-golden: a 'Home golden light: Off' line",
+                              "gpu-high-golden: no 'City look TAA pass drawn' line",
+                              "gpu-off: no 'Home golden light: Off' line",
+                              "gpu-off: a 'Home golden light: On' line",
+                              "gpu-off: a 'City look antialiasing:' line")
+        for title in ("Low", "High", "High, golden light"):
+            self.assertEqual(self.cost_lines(walk, title), {})
+
+    @walking(FAKE_NO_ANTIALIASING="1")
+    def test_a_golden_run_without_its_antialiasing_lines_fails_the_walk(self, walk):
+        self.assert_fails_for(walk, "gpu-off-golden: no 'City look antialiasing: Taa' line",
+                              "gpu-high-golden: no 'City look TAA pass drawn' line")
+
+    @walking(FAKE_TAA_ALWAYS="1", FAKE_LIGHT="gpu-high:On")
+    def test_a_plain_timed_run_that_drew_the_looks_taa_fails_the_walk(self, walk):
+        self.assert_fails_for(walk, "gpu-high: a 'City look TAA pass drawn' line")
+
+    @walking(FAKE_STILL=stills_of(("gpu-off-golden", "far", "unlit")))
+    def test_off_that_shows_no_golden_light_fails_the_walk(self, walk):
+        self.assert_fails_for(walk, "gpu-off-golden: far shows no golden light")
+        self.assertNotIn("gpu-off-golden: opening shows", walk.result.stderr)
+        self.assertEqual(self.cost_lines(walk, "High, golden light"), {})
+        self.assertEqual(list(self.cost_lines(walk, "High")), TIMED_VIEWS)
+
+    @walking(FAKE_STILL=stills_of(("gpu-high-golden", "low", "unlit")))
+    def test_high_that_shows_no_golden_light_fails_the_walk(self, walk):
+        self.assert_fails_for(walk, "gpu-high-golden: low shows no golden light")
+        self.assertNotIn("gpu-off-golden:", walk.result.stderr)
+        self.assertEqual(self.cost_lines(walk, "High, golden light"), {})
 
     @walking(FAKE_GPU_HIGH_MS="40.0", FAKE_GPU_LOW_MS="1.0")
     def test_no_cost_is_judged_however_dear_or_cheap(self, walk):

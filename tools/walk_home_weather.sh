@@ -510,6 +510,21 @@ REQUIRED_LINES = {
     "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
 }
 FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
+PLAIN_TIMED_RUNS = ("gpu-off", "gpu-low", "gpu-high", "gpu-off-again")
+GOLDEN_RUNS = ("gpu-off-golden", "gpu-high-golden")
+# A timed run says which light it was timed in: live Home has the city's look, with its TAA, only
+# under the golden light.
+for run in PLAIN_TIMED_RUNS:
+    REQUIRED_LINES[run] = ("Home golden light: Off",)
+    FORBIDDEN_LINES[run] = ("Home golden light: On", "City look antialiasing:", TAA_DRAWN)
+for run in GOLDEN_RUNS:
+    REQUIRED_LINES[run] = ("Home golden light: On", "City look antialiasing: Taa", TAA_DRAWN)
+    FORBIDDEN_LINES[run] = ("Home golden light: Off",)
+# Where the city is in every timed view, in a picture BOX_WIDTH wide.
+CITY_BOX = (320, 280, 960, 520)
+# The least mean difference the golden light makes in the city, as walk_home_look.sh holds it. Kept
+# stills at noon differ by 26 to 88 of 255 with it on and off, and by 1 to 7 with High clouds alone.
+GOLDEN_SHOWS_MEAN_MIN = 3.0
 # A timed view's frames are those of the VIEW_WINDOW_S that end VIEW_END_BEFORE_STILL_S before its
 # still was written: after the camera has come to rest, and before the capture can stall the game.
 VIEW_WINDOW_S = 2.5
@@ -646,6 +661,31 @@ def check_required_lines(run, lines):
     required = REQUIRED_LINES.get(run, ()) + ((STEAM_DRAWN,) if steam[run] == "high" else ())
     failures.extend(f"{run}: no '{line}' line in its log" for line in required if line not in text)
     failures.extend(f"{run}: a '{line}' line in its log" for line in FORBIDDEN_LINES.get(run, ()) if line in text)
+
+
+def city(image):
+    return image.reduce(image.width // BOX_WIDTH).crop(CITY_BOX)
+
+
+def city_difference(first, second):
+    return mean_difference(city(first), city(second))
+
+
+def check_golden_light(pictures):
+    """The log says what was asked for; the stills show that the light was drawn. Off's golden still
+    differs from Off's, and High's golden still is nearer to that than to High's."""
+    for view, off_golden in pictures["gpu-off-golden"].items():
+        lit = city_difference(pictures["gpu-off"][view], off_golden)
+        high, high_golden = pictures["gpu-high"][view], pictures["gpu-high-golden"][view]
+        to_off, to_high = city_difference(off_golden, high_golden), city_difference(high, high_golden)
+        print(f"home-weather: {view}: the golden light changes Off's city by {lit:.2f}; High's golden city"
+              f" differs from Off's golden one by {to_off:.2f}, from High's by {to_high:.2f}")
+        if lit < GOLDEN_SHOWS_MEAN_MIN:
+            failures.append(f"gpu-off-golden: {view} shows no golden light: its city differs from gpu-off's"
+                            f" by {lit:.2f} < {GOLDEN_SHOWS_MEAN_MIN}")
+        if to_high <= to_off:
+            failures.append(f"gpu-high-golden: {view} shows no golden light: its city is no nearer to"
+                            f" gpu-off-golden's ({to_off:.2f}) than to gpu-high's ({to_high:.2f})")
 
 
 def check_day_shows_clouds(pictures, run, off_run):
@@ -960,6 +1000,7 @@ try:
     check_clip()
 
     if "gpu-off" in shots:
+        check_golden_light(pictures)
         print_costs(shots["gpu-off"].split(","))
 except (OSError, ValueError, KeyError) as error:
     failures.append(str(error))
