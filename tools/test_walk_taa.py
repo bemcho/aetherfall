@@ -200,6 +200,8 @@ FAKE_GAME = textwrap.dedent(
     SHORT_STILLS = {"hitch": "12", "short-hitch": "1", "late-rest": "123", "hazy-short": "1234"}
 
     def as_the_camera_stands(image, name):
+        if fault == "turned-all" and name.startswith("pan-"):
+            return rolled(image, 1, SIZE[0] / 2)
         moment = name.partition("-")[2]
         if not moment.startswith("after-"):
             return ImageChops.offset(image, 6, 0) if fault == "restless" and moment == "still" else image
@@ -244,29 +246,90 @@ FAKE_GAME = textwrap.dedent(
         flight = FLIGHTS.get(fault.removesuffix("-flight-flickers"))
         return [flight] if flight else []
 
-    # Exactly COUNT pixels of one held still raised by LEVELS, so that they and no others swing by
-    # that much across the stills, give or take TAA's 1 level each way: row by row from a left, a top
-    # and a width, clear of every box or inside the great stair's.
-    RAISED_FROM = {"outside": (0, 0, 100), "great": (157, 68, 7)}
+    # A tile of 10 px, clear of every box and of the patches that tell the camera.
+    TILE = (200, 40, 210, 50)
+    # Exactly COUNT pixels of a picture raised by LEVELS, row by row from a left, a top and a width:
+    # inside a stair box, in TILE, in TILE's two lowest rows, or in the part of a tile that the hall
+    # stairs' box leaves out. "outside" spreads them over the tiles that no box touches.
+    RAISED_FROM = {"tile": (200, 40, 10), "foot": (200, 48, 10), "cut": (150, 50, 5),
+                   **{name: (box[0], box[1], box[2] - box[0]) for name, box in FLIGHTS.items()}}
 
-    def raise_pixels(image):
-        asked = re.fullmatch(r"raise-(outside|great)-(\d+)-by-(\d+)", fault)
-        if asked:
-            left, top, width = RAISED_FROM[asked[1]]
+    def free_tiles():
+        return [(left, top) for top in range(0, SIZE[1], 10) for left in range(0, SIZE[0], 10)
+                if all(left + 10 <= box[0] or box[2] <= left or top + 10 <= box[1] or box[3] <= top
+                       for box in FLIGHTS.values())]
+
+    def raised_spot(place, at):
+        if place != "outside":
+            left, top, width = RAISED_FROM[place]
+            return left + at % width, top + at // width
+        tiles = free_tiles()
+        left, top = tiles[at % len(tiles)]
+        nth = at // len(tiles)
+        return left + nth % 10, top + nth // 10
+
+    def raise_pixels(image, name):
+        # raise-PLACE-COUNT-by-LEVELS, in the second held still unless -in-SHOT names others.
+        asked = re.fullmatch(r"raise-([a-z]+)-(\d+)-by-(\d+)(?:-in-([a-z0-9-]+))?", fault)
+        if asked and name.startswith(asked[4] or "opening-2"):
             for at in range(int(asked[2])):
-                spot = (left + at % width, top + at // width)
+                spot = raised_spot(asked[1], at)
                 image.putpixel(spot, tuple(level + int(asked[3]) for level in image.getpixel(spot)))
 
+    def lifted(image, name):
+        # lift-SHOT-by-LEVELS brightens those pictures all over, tile-lift-SHOT-by-LEVELS in TILE.
+        asked = re.fullmatch(r"(tile-)?lift-([a-z0-9-]+)-by-(\d+)", fault)
+        if asked and name.startswith(asked[2]):
+            box = TILE if asked[1] else (0, 0, *SIZE)
+            image.paste(image.crop(box).point(lambda value: value + int(asked[3])), box)
+        return image
+
+    # The view before the pan, much brighter than the one after it, as a ghost of it shows.
+    GHOSTS = {"ghost-fades-late": (("pan-after-1", "pan-after-2"), 0.5),
+              "ghost-stays": (("pan-",), 0.3)}
+
+    def with_the_view_before(image, name):
+        shots, share = GHOSTS.get(fault, ((), 0))
+        if not name.startswith(shots):
+            return image
+        return Image.blend(image, noise("canal").point(lambda value: value + 60), share)
+
+    def black(name):
+        # No two the same: one pixel a picture.
+        image = Image.new("RGB", SIZE)
+        image.putpixel((names.index(name), 0), (1, 1, 1))
+        return image
+
+    def flashing_patch(image, name):
+        # 6x6 px, the 50x50 of the game's picture, in the stills that no colour is read from.
+        level = {"opening-2": 255, "opening-3": 0}.get(name)
+        if fault == "flashing-patch" and level is not None:
+            image.paste((level,) * 3, (200, 40, 206, 46))
+
+    def stood_in_for(name):
+        # The TAA picture that NAME repeats pixel for pixel: same-A-as-B, or every opening still.
+        if fault == "repeated-opening" and name.startswith("opening"):
+            return "opening"
+        asked = re.fullmatch(r"same-([a-z0-9-]+)-as-([a-z0-9-]+)", fault)
+        return asked[2] if asked and asked[1] == name else name
+
     def shimmering(image, seed):
-        # Every pixel 18 levels up or not, so that no two swing by more than 20.
+        # Every pixel 9 levels up or down, so that the mean colour stays and no two swing by more
+        # than 20.
         pixels = random.Random(seed).randbytes(SIZE[0] * SIZE[1])
         lift = Image.frombytes("L", SIZE, pixels).point(lambda value: 18 * (value % 2))
-        return ImageChops.add(image, lift.convert("RGB"))
+        return ImageChops.add(image, lift.convert("RGB"), offset=-9)
 
     def live_picture_of(name):
+        if taa and fault.startswith("black-") and name.startswith(fault.removeprefix("black-")):
+            return black(name)
+        stands_for = stood_in_for(name) if taa else name
+        if stands_for != name:
+            return live_picture_of(stands_for)
         image = noise(view_of(name))
         if name.startswith(("pan-", "orbit-")):
             image = as_the_camera_stands(image, name)
+        image = with_the_view_before(image, name)
         if fault == "soft":
             image = image.filter(ImageFilter.GaussianBlur(2))
         if fault == "tinted":
@@ -277,6 +340,7 @@ FAKE_GAME = textwrap.dedent(
         if fault in SKY_OFF and taa and name.startswith("opening"):
             image = off_in_the_sky(image, SKY_OFF[fault])
         if not taa:
+            raise_pixels(image, name)
             return image
         seed = f"{view_of(name)} {name}" if fault != "frozen" else view_of(name)
         # TAA that has not settled yet: more noise everywhere, and far more in one tile of a corner.
@@ -285,14 +349,17 @@ FAKE_GAME = textwrap.dedent(
         if settling:
             box = (20, 10, 30, 20)
             image.paste(jittered(image, f"settling {seed}", 12).crop(box), box)
-        if name == "opening-2":
-            raise_pixels(image)
+        if fault == "noisy-still" and name.endswith("-still"):
+            image = jittered(image, f"noise {seed}", 16)
+        image = lifted(image, name)
+        raise_pixels(image, name)
+        flashing_patch(image, name)
         if fault == "warm-city" and name.startswith("opening"):
             box = (88, 19, 238, 106)
             image.paste(image.crop(box).point(lambda value: value + 10), box)
         if name.startswith("opening"):
             for box in flickering_stairs():
-                image.paste(jittered(image, f"{box} {seed}", 20).crop(box), box)
+                image.paste(jittered(image, f"{box} {seed}", 9).crop(box), box)
         if fault in STONE_OFF and name == "at-222":
             image.paste(image.crop(STONE).point(lambda value: value + STONE_OFF[fault]), STONE)
         # One tile's worth of every still shimmers, as a roof edge would.
@@ -427,6 +494,15 @@ def calls_under(root):
     return [json.loads(line) for line in calls.read_text().splitlines()]
 
 
+def make_taa_the_default(case):
+    source = case.tree / ANTIALIASING_SOURCE
+    text = source.read_text()
+    moved = text.replace("    #[default]\n    Smaa,\n    Taa,\n",
+                         "    Smaa,\n    #[default]\n    Taa,\n")
+    case.assertNotEqual(moved, text, "the source marks SMAA as the default")
+    source.write_text(moved)
+
+
 class WalkTaaCase(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -436,9 +512,9 @@ class WalkTaaCase(unittest.TestCase):
         self.release = self.root / "release"
         self.env = make_checkout(self.root, FAKE_GAME + FAKE_EXIT)
 
-    def walk(self, **changes):
+    def walk(self, script=WALK, **changes):
         return subprocess.run(
-            ["bash", str(WALK)],
+            ["bash", str(script)],
             cwd=self.tree,
             env={**self.env, **changes},
             capture_output=True,
@@ -461,6 +537,12 @@ class WalkTaaCase(unittest.TestCase):
     def assert_fails(self, result, reason):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(reason, result.stderr)
+
+    def assert_fails_for_that_alone(self, result, reason):
+        """Every reason the pictures' judge gives matches the pattern."""
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        reasons = result.stderr.splitlines()[0].removeprefix("walk-taa: ").split("; ")
+        self.assertEqual([each for each in reasons if not re.search(reason, each)], [], reasons)
 
 
 class TheQueueTest(unittest.TestCase):
@@ -791,19 +873,20 @@ class TheLivePicturesTest(WalkTaaCase):
 
         for pattern in (r"sky differs by 0\.[0-4]\d levels", r"water differs by 0\.[0-4]\d levels",
                         r"opening holds 1\.0\d of SMAA's", r"pan: moved the view by 1\d\.\d\d levels",
-                        r"orbit: as it ends, .* over the picture .* in the worst tile"):
+                        r"orbit: at rest, .* over the picture .* in the worst tile"):
             self.assertRegex(output, pattern)
 
     def test_every_measured_number_says_what_it_leaves_unproven(self):
         output = self.good_walk().stdout
 
         measured = [line for line in output.splitlines()
-                    if re.search(r" changed | differs? by | holds | moved the view | as it ends| stills of "
+                    if re.search(r" changed | differs? by | holds | moved the view | at rest, | stills of "
                                  r"| swing | mean colour,", line)]
         # 4 Rock City pairs, 3 colours, 4 stills' sharpness, the held view's difference and swing,
-        # its swing over 20 levels, the known stairs fault's 4 boxes and stone, the sky and city, 2
-        # moves' two lines and 2 live pairs.
-        self.assertEqual(len(measured), 27, output)
+        # its swing over 20 levels, its worst tile over 8 and 20, the 4 views' colours by tile, the
+        # known stairs fault's 4 boxes over 8 and 20 and its stone, the sky and city, 2 moves' two
+        # lines, settled picture against SMAA's and settled pair over 8 and 20, and 2 live pairs.
+        self.assertEqual(len(measured), 43, output)
         for line in measured:
             self.assertRegex(line, "unproven|no limit yet|does not prove")
 
@@ -857,7 +940,7 @@ class TheLivePicturesTest(WalkTaaCase):
         self.assert_fails(result, "the pan smears over the picture")
         self.assertNotIn("smears in a tile", result.stderr)
 
-    SMEAR = (r"{move}: as it ends, the TAA picture is ([\d.]+) from the settled one.*and ([\d.]+) in "
+    SMEAR = (r"{move}: at rest, the TAA picture is ([\d.]+) from the settled one.*and ([\d.]+) in "
              r"the worst tile.*judged on still (\d) of 4 under TAA and (\d) under SMAA")
 
     def test_a_picture_at_rest_is_the_second_still_that_shows_the_settled_camera(self):
@@ -875,13 +958,100 @@ class TheLivePicturesTest(WalkTaaCase):
         self.assertEqual(under_taa, 2)
 
     def test_a_hitch_before_the_last_steps_does_not_fail_a_good_run(self):
-        for fault, still in (("short-hitch", 3), ("hitch", 4)):
-            with self.subTest(fault=fault):
-                moved, _, under_taa, under_smaa = self.printed(
-                    self.SMEAR.format(move="orbit"), FAKE_FAULT=f"live-taa:{fault}")
+        moved, _, under_taa, under_smaa = self.printed(
+            self.SMEAR.format(move="orbit"), FAKE_FAULT="live-taa:short-hitch")
 
-                self.assertEqual((under_taa, under_smaa), (still, 2))
-                self.assertLess(moved, 1.0)
+        self.assertEqual((under_taa, under_smaa), (3, 2))
+        self.assertLess(moved, 1.0)
+
+    def test_a_hitch_across_two_stills_fails_as_still_moving_or_smeared(self):
+        self.assert_live_fault_fails("live-taa:hitch", "under TAA: still moving, or smeared")
+
+    def test_a_strong_ghost_is_not_waited_away(self):
+        result = self.walk(FAKE_FAULT="live-taa:ghost-fades-late")
+
+        self.assert_fails_for_that_alone(result, "after the pan under TAA: still moving, or smeared")
+
+    def test_a_still_far_off_that_fits_nowhere_better_is_not_at_rest(self):
+        result = self.walk(FAKE_FAULT="live-taa:lift-pan-after-by-15")
+
+        self.assert_fails_for_that_alone(result, "after the pan under TAA: still moving, or smeared")
+
+    def test_a_tile_just_over_the_smear_limit_fails(self):
+        result = self.walk(FAKE_FAULT="live-taa:tile-lift-pan-after-by-9")
+
+        self.assert_fails_for_that_alone(result, "the pan smears in a tile")
+
+    def test_a_tile_just_under_the_smear_limit_passes(self):
+        _, worst, _, _ = self.printed(self.SMEAR.format(move="pan"),
+                                      FAKE_FAULT="live-taa:tile-lift-pan-after-by-8")
+
+        self.assertTrue(6.5 < worst < 7.0, worst)
+
+    def test_a_ghost_that_never_fades_fails_against_smaas_settled_picture(self):
+        result = self.walk(FAKE_FAULT="live-taa:ghost-stays")
+
+        self.assert_fails_for_that_alone(result, "the pan's settled picture under TAA")
+
+    def test_black_pictures_after_a_move_fail(self):
+        for move in ("pan", "orbit"):
+            with self.subTest(move=move):
+                result = self.walk(FAKE_FAULT=f"live-taa:black-{move}")
+
+                self.assert_fails_for_that_alone(result, f"the {move}'s settled picture under TAA")
+
+    def test_a_turned_camera_in_every_taa_picture_of_a_move_fails_against_smaas(self):
+        result = self.walk(FAKE_FAULT="live-taa:turned-all")
+
+        self.assert_fails_for_that_alone(
+            result, "the pan's settled picture under TAA shows another camera than SMAA's")
+
+    def test_a_settled_picture_6_levels_off_smaas_fails_and_4_passes(self):
+        result = self.walk(FAKE_FAULT="live-taa:lift-pan-by-6")
+
+        self.assert_fails_for_that_alone(result, r"the pan's settled picture under TAA is [56]\.\d\d levels")
+        self.good_walk(FAKE_FAULT="live-taa:lift-pan-by-4")
+
+    def test_one_opening_picture_four_times_fails(self):
+        result = self.walk(FAKE_FAULT="live-taa:repeated-opening")
+
+        self.assert_fails_for_that_alone(result, "TAA's opening.* and opening-.* are pixel for pixel")
+
+    def test_a_repeated_still_of_a_move_fails(self):
+        for first, second in (("pan-after-1", "pan-after-2"), ("pan-settled", "pan-still"),
+                              ("orbit-after-3", "orbit-after-4")):
+            with self.subTest(second=second):
+                result = self.walk(FAKE_FAULT=f"live-taa:same-{second}-as-{first}")
+
+                self.assert_fails_for_that_alone(
+                    result, f"TAA's {first} and {second} are pixel for pixel the same")
+
+    def test_noise_between_the_two_settled_pictures_fails(self):
+        result = self.walk(FAKE_FAULT="live-taa:noisy-still")
+
+        self.assert_fails_for_that_alone(result, "(pan|orbit)'s two settled pictures")
+        for move in ("pan", "orbit"):
+            self.assertIn(f"the {move}'s two settled pictures", result.stderr)
+
+    def test_the_settled_pair_is_held_to_half_a_percent_and_a_tenth(self):
+        # Of 57,600 pixels.
+        for move in ("pan", "orbit"):
+            for count, levels in ((289, 14), (58, 40)):
+                with self.subTest(move=move, levels=levels):
+                    fault = f"raise-outside-{count}-by-{levels}-in-{move}-still"
+                    result = self.walk(FAKE_FAULT=f"live-taa:{fault}")
+
+                    over = 8 if levels == 14 else 20
+                    self.assert_fails_for_that_alone(
+                        result, f"the {move}'s two settled pictures.*by more than {over} levels")
+                    self.good_walk(FAKE_FAULT=f"live-taa:{fault.replace(str(count), str(count - 1))}")
+
+    def test_smaas_own_move_may_not_make_room_for_a_smear(self):
+        # 20,000 and 14,000 of 57,600 pixels by 1 level: 0.35 and 0.24 levels over the picture.
+        result = self.walk(FAKE_FAULT="live-smaa:raise-outside-20000-by-1-in-pan-after")
+
+        self.assert_fails_for_that_alone(result, "SMAA's own pictures after the pan differ")
+        self.good_walk(FAKE_FAULT="live-smaa:raise-outside-14000-by-1-in-pan-after")
 
     def test_a_camera_that_rests_too_late_fails_and_says_so(self):
         self.assert_live_fault_fails(
@@ -924,21 +1094,24 @@ class TheLivePicturesTest(WalkTaaCase):
     def test_a_calm_held_view_passes_with_no_pixel_swinging(self):
         self.assertEqual(self.printed(self.SWINGING), [0.0, 0.0])
 
-    def test_a_few_swinging_pixels_are_within_the_limit(self):
-        under_taa, _ = self.printed(self.SWINGING, FAKE_FAULT="live-taa:shimmer")
+    def test_a_patch_of_shimmer_is_within_the_views_share_and_fails_in_its_tile(self):
+        result = self.walk(FAKE_FAULT="live-taa:shimmer")
 
+        self.assert_fails_for_that_alone(result, "flickers under TAA in a tile")
+        under_taa = float(re.search(self.SWINGING, result.stdout)[1])
         self.assertTrue(0 < under_taa <= 0.5, under_taa)
 
-    def mean_colours(self, part, **changes):
+    def mean_colours(self, part, output):
         """The mean colour of the opening view's part under TAA and under SMAA."""
         line = (rf"opening {part}: mean colour, red/green/blue, under TAA ([\d.]+)/([\d.]+)/([\d.]+), "
                 r"under SMAA ([\d.]+)/([\d.]+)/([\d.]+)")
-        numbers = self.printed(line, **changes)
+        numbers = [float(number) for number in re.search(line, output).groups()]
         return numbers[:3], numbers[3:]
 
     def test_the_sky_and_the_city_of_the_opening_view_are_measured_apart(self):
-        city_taa, city_smaa = self.mean_colours("city", FAKE_FAULT="live-taa:warm-city")
-        sky_taa, sky_smaa = self.mean_colours("sky", FAKE_FAULT="live-taa:warm-city")
+        output = self.walk(FAKE_FAULT="live-taa:warm-city").stdout
+        city_taa, city_smaa = self.mean_colours("city", output)
+        sky_taa, sky_smaa = self.mean_colours("sky", output)
 
         for under_taa, under_smaa in zip(city_taa, city_smaa):
             self.assertAlmostEqual(under_taa - under_smaa, 10, delta=0.5)
@@ -948,9 +1121,42 @@ class TheLivePicturesTest(WalkTaaCase):
     def test_a_shimmering_tile_shows_in_the_stills_and_is_not_called_smear(self):
         line = r"in the worst tile TAA ([\d.]+), SMAA"
 
-        (worst,) = self.printed(line, FAKE_FAULT="live-taa:shimmer")
+        result = self.walk(FAKE_FAULT="live-taa:shimmer")
 
-        self.assertGreater(worst, 8)
+        self.assertGreater(float(re.search(line, result.stdout)[1]), 8)
+        self.assertNotIn("smears", result.stderr)
+
+
+class TheColourOfTheViewsTest(WalkTaaCase):
+    def assert_colour_fails(self, fault, reason):
+        self.assert_fails_for_that_alone(self.walk(FAKE_FAULT=f"live-taa:{fault}"), reason)
+
+    def test_the_middle_of_the_city_10_levels_brighter_fails(self):
+        self.assert_colour_fails("warm-city", "opening: mean colour")
+
+    def test_a_close_view_20_levels_brighter_all_over_fails(self):
+        self.assert_colour_fails("lift-at-40-by-20", "at-40: mean colour")
+
+    def test_a_view_3_levels_off_as_a_whole_fails_and_1_passes(self):
+        self.assert_colour_fails("lift-at-40-by-3", r"at-40: mean colour .* over the view, over 2\.00")
+        self.good_walk(FAKE_FAULT="live-taa:lift-at-40-by-1")
+
+    def test_a_tile_6_levels_off_fails_and_4_passes(self):
+        for shot in ("opening", "canal", "at-40"):
+            with self.subTest(shot=shot):
+                self.assert_colour_fails(f"tile-lift-{shot}-by-6",
+                                         f"{shot}: mean colour .* in the tile at 1600:320, over 5\\.00")
+                self.good_walk(FAKE_FAULT=f"live-taa:tile-lift-{shot}-by-4")
+
+    def test_the_222_m_view_has_a_cap_of_12_and_a_half_levels(self):
+        self.assert_colour_fails("tile-lift-at-222-by-13", r"at-222: mean colour .*, over 12\.50")
+        self.good_walk(FAKE_FAULT="live-taa:tile-lift-at-222-by-12")
+
+    def test_the_222_m_cap_is_gone_once_taa_is_the_default(self):
+        make_taa_the_default(self)
+
+        self.assert_colour_fails("tile-lift-at-222-by-6", r"at-222: mean colour .*, over 5\.00")
+        self.good_walk(FAKE_FAULT="live-taa:tile-lift-at-222-by-4")
 
 
 class TheHeldViewOutsideTheStairsTest(WalkTaaCase):
@@ -983,10 +1189,55 @@ class TheHeldViewOutsideTheStairsTest(WalkTaaCase):
         self.assertEqual(self.shares_of_a_good_walk("raise-outside-57-by-40"), [0.1, 0.1])
 
 
+class TheTilesOfTheHeldViewTest(WalkTaaCase):
+    """A tile of the fake picture has 100 pixels."""
+
+    def assert_tile_fails(self, fault, levels):
+        result = self.walk(FAKE_FAULT=f"live-taa:{fault}")
+
+        self.assert_fails_for_that_alone(
+            result, f"flickers under TAA in a tile.*swing by more than {levels} levels")
+
+    def test_over_8_percent_of_a_tile_swinging_fails_and_8_percent_passes(self):
+        self.assert_tile_fails("raise-tile-9-by-14", 8)
+        self.good_walk(FAKE_FAULT="live-taa:raise-tile-8-by-14")
+
+    def test_over_3_percent_of_a_tile_swinging_hard_fails_and_3_percent_passes(self):
+        self.assert_tile_fails("raise-tile-4-by-40", 20)
+        self.good_walk(FAKE_FAULT="live-taa:raise-tile-3-by-40")
+
+    def test_a_flashing_patch_fails(self):
+        for levels in (8, 20):
+            self.assert_tile_fails("flashing-patch", f"({levels}|8|20)")
+
+    def test_a_tile_that_a_box_cuts_counts_by_its_pixels_outside(self):
+        # 5 of the 60 pixels that the hall stairs' box leaves of this tile.
+        self.assert_tile_fails("raise-cut-5-by-14", 8)
+
+    def walk_with_the_great_stair_at(self, box, **changes):
+        for name in ("walk_taa.sh", "walk_flags.sh"):
+            write(self.root / "copy" / name, WALK.with_name(name).read_text())
+        script = self.root / "copy/walk_taa.sh"
+        text = script.read_text()
+        moved = text.replace("(1258, 540, 1312, 845)", box)
+        self.assertNotEqual(moved, text)
+        script.write_text(moved)
+        return self.walk(script, **changes)
+
+    def test_a_tile_with_under_a_quarter_outside_the_boxes_is_left_out(self):
+        fault = "live-taa:raise-foot-5-by-40"
+
+        left_out = self.walk_with_the_great_stair_at("(1600, 320, 1680, 384)", FAKE_FAULT=fault)
+        counted = self.walk_with_the_great_stair_at("(1600, 320, 1680, 376)", FAKE_FAULT=fault)
+
+        self.assertEqual(left_out.returncode, 0, left_out.stderr)
+        self.assert_fails(counted, "flickers under TAA in a tile")
+
+
 def stair_boxes():
     """The stair boxes as the walk's source lists them."""
-    found = re.search(r"^STAIR_FLIGHTS = (\{.*?^\})", WALK.read_text(), re.MULTILINE | re.DOTALL)
-    return {name: box for name, (box, _) in ast.literal_eval(found[1]).items()}
+    found = re.search(r"^STAIR_BOXES = (\{.*?^\})", WALK.read_text(), re.MULTILINE | re.DOTALL)
+    return {name: box for name, (box, *_) in ast.literal_eval(found[1]).items()}
 
 
 class TheStairBoxesTest(unittest.TestCase):
@@ -1010,18 +1261,10 @@ class TheKnownStairsFaultTest(WalkTaaCase):
         self.assertIsNotNone(found, output)
         return [float(number) for number in found.groups()]
 
-    def make_taa_the_default(self):
-        source = self.tree / ANTIALIASING_SOURCE
-        text = source.read_text()
-        moved = text.replace("    #[default]\n    Smaa,\n    Taa,\n",
-                             "    Smaa,\n    #[default]\n    Taa,\n")
-        self.assertNotEqual(moved, text, "the source marks SMAA as the default")
-        source.write_text(moved)
-
     def test_a_good_walk_prints_each_part_with_its_cap(self):
         output = self.good_walk().stdout
 
-        self.assertEqual(output.count("KNOWN STAIRS FAULT"), 5, output)
+        self.assertEqual(output.count("KNOWN STAIRS FAULT"), 9, output)
         for flight, cap in self.CAPS.items():
             rule = f"cap {cap:.3f}%, tolerated while TAA is not the default"
             self.assertEqual(self.numbers(self.FLICKER.format(flight=flight, rule=rule), output),
@@ -1068,13 +1311,34 @@ class TheKnownStairsFaultTest(WalkTaaCase):
         self.assertEqual(self.numbers(pattern, output), [4.887, 0.0])
 
     def test_the_great_stair_inside_its_cap_fails_while_taa_is_the_default(self):
-        self.make_taa_the_default()
+        make_taa_the_default(self)
 
         result = self.walk(FAKE_FAULT="live-taa:raise-great-13-by-14")
 
         self.assert_fails(result, "known stairs fault: great stair: ")
         self.assertIn("over 0.500%", result.stderr)
         self.assertEqual(result.stderr.count("known stairs fault"), 1, result.stderr)
+
+    # Each box: its pixels just over and just under the cap over 20 levels, of 88, 90, 72 and 266.
+    GLARING = {"hall stairs": (20, 19, "22.000%"), "west side flights": (10, 9, "11.000%"),
+               "east side flights": (8, 7, "11.000%"), "great stair": (3, 2, "1.000%")}
+
+    def test_stair_pixels_flashing_hard_fail_over_their_second_cap(self):
+        for box, (over, under, cap) in self.GLARING.items():
+            with self.subTest(box=box):
+                place = box.split()[0]
+                result = self.walk(FAKE_FAULT=f"live-taa:raise-{place}-{over}-by-40")
+
+                self.assert_fails_for_that_alone(
+                    result, f"known stairs fault: {box}: .*more than 20 levels.*over {cap}")
+                self.good_walk(FAKE_FAULT=f"live-taa:raise-{place}-{under}-by-40")
+
+    def test_a_tenth_percent_is_the_second_limit_once_taa_is_the_default(self):
+        make_taa_the_default(self)
+
+        result = self.walk(FAKE_FAULT="live-taa:raise-great-1-by-40")
+
+        self.assert_fails_for_that_alone(result, "great stair: .*more than 20 levels.*over 0.100%")
 
     def test_stone_over_its_cap_fails(self):
         result = self.walk(FAKE_FAULT="live-taa:stone-6-off")
@@ -1083,7 +1347,7 @@ class TheKnownStairsFaultTest(WalkTaaCase):
         self.assertIn("over 4.50 levels", result.stderr)
 
     def test_flicker_inside_the_caps_fails_while_taa_is_the_default(self):
-        self.make_taa_the_default()
+        make_taa_the_default(self)
 
         result = self.walk(FAKE_FAULT="live-taa:stairs-flicker")
 
@@ -1093,7 +1357,7 @@ class TheKnownStairsFaultTest(WalkTaaCase):
         self.assertIn("TAA is the default, so the fault is not tolerated", result.stdout)
 
     def test_stone_inside_its_cap_fails_while_taa_is_the_default(self):
-        self.make_taa_the_default()
+        make_taa_the_default(self)
 
         result = self.walk(FAKE_FAULT="live-taa:stone-3-off")
 
@@ -1101,7 +1365,7 @@ class TheKnownStairsFaultTest(WalkTaaCase):
         self.assertIn("over 1.00 levels", result.stderr)
 
     def test_calm_stairs_pass_while_taa_is_the_default(self):
-        self.make_taa_the_default()
+        make_taa_the_default(self)
 
         self.good_walk()
 

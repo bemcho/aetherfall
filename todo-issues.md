@@ -983,15 +983,18 @@ meets none of these cases.
     job d5247f83, none under SMAA.
   - Too bright at 222 m: TAA swallows the thin dark risers of the main stair. Its stone was 3.69
     levels from SMAA's in job d5247f83, and against a truth picture TAA was 3.20 too bright, SMAA
-    1.45.
+    1.45. It is not the main stair alone: at 222 m the side stairs, window bars and plants are up
+    to 8 levels off SMAA's too (80 px tiles).
 - **Evidence:** `aetherfall.worktrees/reports/taa-todays-light`: `stairs-4s-normal-size.mp4`,
-  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`.
-- **The walk meanwhile:** `tools/walk_taa.sh` tolerates both as its known stairs fault, under caps
-  and only while TAA is not the default: four boxes, the three flights and the great stair. Outside
-  them the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20; d5247f83's
-  stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with three boxes,
-  against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and the 1.0 % are
-  measured again before TAA may become the default.
+  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`,
+  `WALK-LIMITS.md`.
+- **The walk meanwhile:** `tools/walk_taa.sh` tolerates these as its known stairs fault, under caps
+  and only while TAA is not the default: four boxes (the three flights and the great stair), each
+  capped over 8 and over 20 levels, the main stair's stone, and 12.5 levels a tile at 222 m.
+  Outside the boxes the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20;
+  d5247f83's stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with
+  three boxes, against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and
+  the 1.0 % are measured again before TAA may become the default.
 - **Where:** `crates/aetherfall/src/graphics/antialiasing.rs`, `tools/walk_taa.sh`.
 - **Found:** 22/12/2026, task `taa-todays-light`.
 - **Suggested fix:**
