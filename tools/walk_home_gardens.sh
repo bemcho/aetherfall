@@ -265,6 +265,7 @@ fi
 PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" "$timed_size" <<'PY'
 import csv
 from datetime import datetime
+from itertools import groupby
 import json
 import math
 from pathlib import Path
@@ -339,6 +340,10 @@ AFTER_MARK_S = 0.5
 BEFORE_MARK_S = 0.25
 # A median of fewer frames is not trusted.
 MIN_FRAMES = 200
+# The game traces the last GPU time again while no new one comes, so one value in more frames than
+# this in a row means that the timing stopped. The 1097 traces of all walks kept on 22/12/2026 hold a
+# value for 31 frames at most (the gardens' timed ones for 11); 60 is under a third of MIN_FRAMES.
+HELD_FRAMES_MAX = 60
 # The trace's clock is tied to the log's by its first and its last frame; both have to agree.
 CLOCKS_AGREE_S = 0.2
 
@@ -347,8 +352,8 @@ CLOCKS_AGREE_S = 0.2
 NOMINAL_BOOST_MHZ = 2572
 # Graphics clocks further apart than this give times that are only estimates of a cost.
 CLOCK_SPREAD_MAX = 0.03
-# With fewer samples in a counted span its clock is not known.
-SAMPLES_PER_SECOND_MIN = 1
+# A counted span with a longer stretch without a sample, at its ends too, has no known clock.
+SAMPLE_GAP_MAX_S = 1.0
 
 
 class CardSample(NamedTuple):
@@ -382,10 +387,17 @@ def samples_between(samples, first, last):
     return tuple(sample for sample in samples if first <= sample.at <= last)
 
 
+def covers(samples, first, last):
+    """Whether these samples of the span from first to last stand all over it."""
+    times = [first, *(sample.at for sample in samples), last]
+    return all(round(later - earlier, 3) <= SAMPLE_GAP_MAX_S
+               for earlier, later in zip(times, times[1:]))
+
+
 def clock_over(samples, first, last):
-    """The median clocks from first to last; None with fewer than a sample a second."""
+    """The median clocks from first to last; None where the samples do not cover that span."""
     inside = samples_between(samples, first, last)
-    if not inside or len(inside) < math.floor((last - first) * SAMPLES_PER_SECOND_MIN):
+    if not covers(inside, first, last):
         return None
     return CardClock(median(sample.graphics_mhz for sample in inside),
                      median(sample.memory_mhz for sample in inside))
@@ -703,6 +715,13 @@ def traced_rows(run):
                 for row in csv.DictReader(trace)]
 
 
+def require_new_gpu_times(run, view, gpu):
+    held = max(sum(1 for _ in equal) for _, equal in groupby(gpu))
+    if held > HELD_FRAMES_MAX:
+        fail(f"run {run} held one gpu_ms for {held} frames in the {view} view, more than "
+             f"{HELD_FRAMES_MAX}: no new GPU time came")
+
+
 def view_times(run):
     """The time of each view of a timed run, with the card beside it."""
     text, rows = log_of(run), traced_rows(run)
@@ -712,6 +731,7 @@ def view_times(run):
     for view, gpu in view_frames(spans, start, rows).items():
         if len(gpu) < MIN_FRAMES:
             fail(f"run {run} has only {len(gpu)} frames in the {view} view, fewer than {MIN_FRAMES}")
+        require_new_gpu_times(run, view, gpu)
         times[view] = ViewTime(median(gpu), clock_over(samples, *spans[view]),
                                samples_between(samples, *spans[view]))
     return times

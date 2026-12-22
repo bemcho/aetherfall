@@ -204,10 +204,13 @@ kind_of_run = next((kind for kind in ("low", "high") if kind in run), "off")
 # What the card does in a run unless the test says otherwise: the graphics and memory clock in MHz
 # and the memory in use in MiB, a sample every half second. With "ms" a frame's GPU time is that in
 # both views; "more_ms" is added to what the run would cost; with "dip_mhz" every eighth sample has
-# that graphics clock.
+# that graphics clock; with "nearer_mhz" the clock changes to it as the wheel turns; with
+# "dies_s" the sampler writes nothing from that many seconds after the wheel.
 card = ({"mhz": 1800, "mem": 7001, "every": 0.5, "used": {"off": 2000, "low": 2200, "high": 2500}[kind_of_run]}
         | json.loads(os.environ["CARD"]).get(run, {}))
 MOVING_MS, NAMES_SHOWN_MS = 500.0, 300.0
+# How many frames in a row of each long view keep one GPU time, as when no new one comes.
+HELD_FRAMES = json.loads(os.environ["HELD"]).get(run, 0)
 
 
 def gpu_ms(view):
@@ -228,13 +231,16 @@ def play_timed():
     frame_s = 0.1 if fault == f"slow-frames-{run}" else FRAME_S
     rows, elapsed, view, names, seen = [], FIRST_FRAME_S, "opening", True, 0
     changed_at, arrives_at = FIRST_FRAME_S, FIRST_FRAME_S
+    turned_at = None
 
     def frames(seconds):
         nonlocal elapsed
-        for _ in range(max(1, round(seconds / frame_s))):
+        held = HELD_FRAMES if seconds >= 9 else 0
+        for index in range(max(1, round(seconds / frame_s))):
             ms = MOVING_MS if elapsed < arrives_at else NAMES_SHOWN_MS if names else gpu_ms(view)
             # A real card never takes the same time twice in a row for long.
-            rows.append((elapsed, round(ms + (-0.01, 0.0, 0.01)[len(rows) % 3], 2)))
+            ms = round(ms + (-0.01, 0.0, 0.01)[len(rows) % 3], 2)
+            rows.append((elapsed, 7.77 if 100 <= index < 100 + held else ms))
             elapsed += frame_s
 
     def press(line):
@@ -256,7 +262,7 @@ def play_timed():
             names = not names
             press(f"City names: {'Shown' if names else 'Hidden'}")
         elif step == "scroll:2":
-            changed_at, arrives_at = elapsed, elapsed + 0.7
+            changed_at, arrives_at, turned_at = elapsed, elapsed + 0.7, elapsed
             view = "opening" if wheel_missed else "nearer"
         elif kind == "sleep":
             frames(float(rest))
@@ -279,17 +285,22 @@ def play_timed():
                                           for at, line in events))
     (out / "frames.csv").write_text("frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms\n" + "".join(
         f"{index},{at:.4f},1800,,,{ms}\n" for index, (at, ms) in enumerate(rows)))
-    write_card_plan(elapsed)
+    write_card_plan(turned_at, elapsed)
 
 
-def write_card_plan(until):
+def write_card_plan(turned_at, until):
     """What the fake nvidia-smi writes when the walk stops it, the last line cut short."""
     every = card["every"]
     count = int((until - FIRST_FRAME_S) / every) if every else 0
     lines = []
     for index in range(count):
-        at = datetime.fromtimestamp(TRACE_START + FIRST_FRAME_S + index * every)
+        elapsed = FIRST_FRAME_S + index * every
+        if "dies_s" in card and elapsed >= turned_at + card["dies_s"]:
+            break
+        at = datetime.fromtimestamp(TRACE_START + elapsed)
         mhz = card["dip_mhz"] if "dip_mhz" in card and index % 8 == 0 else card["mhz"]
+        if "nearer_mhz" in card and elapsed >= turned_at:
+            mhz = card["nearer_mhz"]
         lines.append(f"{at:%Y/%m/%d %H:%M:%S.%f}"[:-3] + f", {mhz}, {card['mem']}, {card['used']}\n")
     (tree / "card-plan").write_text("".join(lines) + "2026/12/22 10:00:")
     # A game takes seconds to start, so the walk's sampler is running before there is a frame.
@@ -474,8 +485,9 @@ class WalkHomeGardens(unittest.TestCase):
         sampler.chmod(0o755)
 
     def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None,
-             tint=1.0, drawn=None):
+             tint=1.0, drawn=None, held=None):
         environment = os.environ | {
+            "HELD": json.dumps(held or {}),
             "TINT": str(tint),
             "DRAWN": json.dumps(drawn or {}),
             "CRAWL": json.dumps(crawl or {}),
@@ -793,6 +805,23 @@ class WalkHomeGardens(unittest.TestCase):
                 self.assertIn("cost at 2572 MHz not known", line)
         self.assert_measured({"gpu-high": {"every": 1}})
 
+    def test_each_view_is_measured_with_the_clock_of_its_own_seconds(self):
+        card = {"gpu-high": {"nearer_mhz": 870}}
+        self.assert_measured(card)
+        self.assert_estimate(card, "870 to 1800 MHz", view="nearer")
+
+    def test_a_sampler_that_stops_halfway_through_a_view_leaves_its_clock_unknown(self):
+        card = {"gpu-high": {"dies_s": 14}}
+        self.assert_measured(card)
+        self.assert_estimate(card, "a run has too few clock samples", view="nearer")
+
+    def test_a_gpu_time_that_stands_still_fails_the_run(self):
+        self.walk_through(held={"gpu-high": 60})
+        for name, frames in (("gpu-high", 61), ("gpu-off-golden", 1000)):
+            with self.subTest(run=name, frames=frames):
+                self.assert_breaks_the_timing_with(name, "", f"run {name} held one gpu_ms for",
+                                                   held={name: frames})
+
     def test_the_graphics_clocks_lowest_median_and_highest_are_printed(self):
         line = self.assert_measured({"gpu-high": {"dip_mhz": 1200}})
         self.assertIn("Off 1800/1800/1800, High 1200/1800/1800", line)
@@ -958,6 +987,24 @@ class TheCardsClock(unittest.TestCase):
         outside = [sample(30.0, 9999, 810, 900)]
         self.assertEqual(self.judge["clock_over"](samples + outside, 2.0, 10.0), (2000, 7001))
         self.assertIsNone(self.judge["clock_over"](samples[::4], 2.0, 10.0))
+
+    def clock_without(self, *silent):
+        """The clock of the span from 2 to 10 s, sampled twice a second except in the silent
+        stretches, each open at both ends."""
+        sample = self.judge["CardSample"]
+        samples = [sample(at / 2, 1800, 7001, 900) for at in range(40)
+                   if not any(start < at / 2 < end for start, end in silent)]
+        return self.judge["clock_over"](samples, 2.0, 10.0)
+
+    def test_the_samples_must_cover_the_whole_span_without_a_gap_over_a_second(self):
+        for where, second, longer in (
+            ("in the middle", (5.0, 6.0), (5.0, 6.5)),
+            ("at the start", (1.0, 3.0), (1.0, 3.5)),
+            ("at the end", (9.0, 11.0), (8.5, 11.0)),
+        ):
+            with self.subTest(where=where):
+                self.assertEqual(self.clock_without(second), (1800, 7001))
+                self.assertIsNone(self.clock_without(longer))
 
     def test_lines_cut_short_or_without_numbers_are_no_samples(self):
         with tempfile.TemporaryDirectory() as scratch:
