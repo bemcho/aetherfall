@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 
 use super::{
     layout::{Refusal, fixtures},
-    planting::GardenDecoration,
+    planting::{GardenDecoration, SpeciesMeshes},
     swap::{Fitted, GardenBytes},
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
     warming::PipelineSample,
@@ -1104,6 +1104,85 @@ fn a_close_mesh_is_loaded_at_ultra_alone() {
         refused_error(&app),
         GardenError::DoesNotLoad { first, .. } if first.ends_with(&absent)
     ));
+}
+
+/// The close species' handles, while the gardens hold them.
+fn close_species(app: &App) -> &SpeciesMeshes {
+    let key = (Tier::Close, fixtures::CLOSE_SPECIES.to_owned());
+    &app.world().resource::<GardenSpecies>().0[&key]
+}
+
+#[test]
+fn a_close_file_that_arrives_after_ultra_is_left_changes_nothing() {
+    let scratch = Scratch::new("gardens-ultra-left-loading");
+    let folder = release_with_close_models(&scratch);
+    let close = close_file();
+    let source = Source {
+        held: &[&close],
+        ..Source::default()
+    };
+    let (mut app, reader) = city_with_gardens(&folder, source);
+    fit(&mut app);
+    choose(&mut app, GardenChoice::Ultra);
+    assert_stays_unswapped(&mut app);
+    // Kept so that the load still ends once the gardens have let go.
+    let late = close_species(&app).mesh.clone();
+
+    choose(&mut app, GardenChoice::High);
+    fit(&mut app);
+    reader.let_go(&close);
+    run_until(&mut app, "the late close mesh", |app| {
+        app.world()
+            .resource::<AssetServer>()
+            .load_state(&late)
+            .is_loaded()
+    });
+
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert!(garden_root_shown(&mut app));
+        assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    }
+    assert_eq!(app.world().resource::<GardenSpecies>().close_count(), 0);
+    assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA - 1);
+}
+
+/// Whether the mesh and the map are each in `Assets`.
+fn stored(app: &App, mesh: AssetId<Mesh>, map: AssetId<Image>) -> (bool, bool) {
+    let world = app.world();
+    (
+        world.resource::<Assets<Mesh>>().contains(mesh),
+        world.resource::<Assets<Image>>().contains(map),
+    )
+}
+
+#[test]
+fn leaving_ultra_takes_the_close_mesh_and_its_map_out_of_the_assets() {
+    let scratch = Scratch::new("gardens-ultra-left-assets");
+    let folder = release_with_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    choose(&mut app, GardenChoice::Ultra);
+    fit(&mut app);
+    let close = close_species(&app);
+    let material = app
+        .world()
+        .resource::<Assets<GardenMaterial>>()
+        .get(&close.material)
+        .expect("the close material");
+    let mesh = close.mesh.id();
+    let map = material
+        .base
+        .base_color_texture
+        .as_ref()
+        .expect("a map")
+        .id();
+    assert_eq!(stored(&app, mesh, map), (true, true), "held at Ultra");
+
+    fit_anew(&mut app, GardenChoice::High);
+
+    run_until(&mut app, "the end of the close mesh and map", |app| {
+        stored(app, mesh, map) == (false, false)
+    });
 }
 
 /// Chooses `choice` and runs until its gardens are fitted and told of.
