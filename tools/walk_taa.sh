@@ -38,16 +38,18 @@
 #
 # Live Home in today's light (golden light off), Gardens and Workshop steam High, four runs:
 #   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Four stills of the opening
-#       view, then 222 m, the canal and 40 m, and a slow pan and orbit at the canal, each pictured as
-#       the drag ends, again once settled and once more. Judged, and each number printed:
+#       view, then 222 m, the canal and 40 m, and a slow pan and orbit at the canal, each followed by
+#       four stills 0.5 s apart, then the settled picture and one more. Judged, and each number
+#       printed:
 #       - colour: the mean of an even box of sand, stone and water differs by 1 level at most, and
 #         that of the sky, in the two lower corners of the opening view, by 2 levels a channel.
 #       - sharpness: every TAA still holds more fine detail than SMAA's still blurred by 1 px.
 #       - the pan and the orbit changed the view: under SMAA by a real amount, and under TAA by half
 #         as much or more.
-#       - smear: under TAA, the picture as a move ends is no further from the settled one than
-#         SMAA's two are apart plus TAA's own two settled ones are, but for a small allowance, over
-#         the whole picture and in the worst of its tiles.
+#       - rest: the camera comes to rest within a move's four stills, under both.
+#       - smear: under TAA, the move's picture is no further from the settled one than SMAA's two
+#         are apart plus TAA's own two settled ones are, but for an allowance, over the whole
+#         picture and in the worst of its tiles.
 #       - shimmer: under TAA, at most 0.5 % of the pixels swing by more than 8 levels across the
 #         four stills of the held opening view. SMAA's share is printed beside it.
 #     Printed and not judged: how much the four stills differ, under TAA and under SMAA, over the
@@ -61,18 +63,37 @@
 # under neither: nothing tonemaps the sky cards in either. With HDR under TAA the sky was 5 to 15
 # levels off (reports/taa-todays-light/colours, 22/12/2026), which the sky's limit is there to see.
 # Each must log its antialiasing, TAA its pass, and every live run must be in today's light.
-# Every limit needs a first real run: the colour one (in the moving Rock City stills of walk
-# f5193099 water and paving differed by up to 1.3 levels, and on a build of a5af7795, 16 bits
-# without HDR, a city box of another view by up to 1.7), the sharpness one (taken from the f5193099
-# stills, in the golden light: TAA held 1.29 times the blurred still's detail or more), the sky's
-# (set by the lead; that build's sky differed by 0.3 levels a channel at most, at noon, dusk and
-# night), and the moves' and smear's (no run has pictured a move's end). The walk prints so beside
-# each number.
+# A move's picture is one taken 0.5 s or more after the camera came to rest, not one a set time
+# after the drag: in the first run (job d5247f83, 22/12/2026) a hitch held the last steps of the
+# orbit's drag back, and the still taken as it ended showed a turned camera. The walker only sends
+# input and takes pictures, and the game logs nothing as a drag's camera stops, so the judge finds it
+# among the four stills: the first that shows the settled picture's camera when the still before it
+# does too. None fails, and so does a settled picture and the one after it showing two cameras.
+# Two stills show one camera when each of eight patches, in the corners and in the middle of each
+# edge, fits best where it is and is at most 12 levels off, both in full, trying 2 px each way, and
+# at a quarter of the size, where that is 8 px. On that run's PNG stills: TAA's at-rest and settled
+# pictures, 1.4 levels apart, fit unmoved in every patch; turned by 1 px at the side edges six of the
+# eight move; the turned orbit still and real moves move all eight. A turn of half a pixel is not
+# seen here: it is left to the smear limits.
+# The smear limits, 2.0 over the picture and 7.0 in the worst tile, come from that run's videos
+# (reports/taa-todays-light/rest.py), against the settled picture: the pan read 1.50 and 6.7 as it
+# came to rest, 1.10 and 4.9 after 0.5 s, 0.97 and 4.3 after 1 s; the orbit 1.81 and 7.0, 1.34 and
+# 5.3, 1.19 and 4.5. Its PNG stills, which the walk judges, read 1.36 and about 4 for the pan. The
+# walk takes SMAA's and TAA's own differences off first (1.14 and 4.03 for that pan). They miss: what
+# fades within 0.5 s of rest; a ghost of a tenth up to 4 px off (2.0 and 6.3, laid on that pan's
+# still; a quarter fails from 2 px off, and at 1 px off it passes); a trail much smaller than a tile.
+# The other limits: the colour one (in the moving Rock City stills of walk f5193099 water and paving
+# differed by up to 1.3 levels), the sharpness one (taken from the f5193099 stills, in the golden
+# light: TAA held 1.29 times the blurred still's detail or more), the sky's (set by the lead) and the
+# view's (a lost drag). Job d5247f83 read: sky 0.4 levels, sand 0.7, water 0.3 and stone 3.7, over its
+# limit; TAA 0.63 to 0.83 of SMAA's detail, the blurred still 0.46 to 0.62; each move 50 levels or
+# more. No walk has passed yet, and the walk prints so beside each number.
 # The shimmer limit comes from 24 filmed frames of a held view with drift taken out
 # (reports/taa-todays-light/flicker, 22/12/2026, other views than this one): TAA with 8 bits a
 # colour swung 4.9 to 5.9 % of the pixels, TAA with HDR, and so 16 bits, 0.15 % and SMAA 0.07 % or
 # less. On a build of a5af7795, 16 bits without HDR swung 0.11 % at 222 m and 0.10 % at 60 m. Four
-# stills give a pixel fewer chances to swing, so passing does not prove a calm picture.
+# stills give a pixel fewer chances to swing, so passing does not prove a calm picture. Job d5247f83
+# read 0.57 %, over the limit.
 # Trails, crawl and the orbit itself are for people, in the videos: the walk does not judge them.
 walk_omit_flag --reduce-motion
 set -eu
@@ -141,12 +162,16 @@ live_to_canal='at:1280:720 drag:2:-851:0:0.5:0.2 scroll:3 sleep:0.5
 at:1280:720 drag:3:0:-33:0.5:0.2 sleep:4'
 # Four stills of one view held still: how much they differ is the picture's own shimmer.
 held_stills='shot:opening sleep:0.7 shot:opening-2 sleep:0.7 shot:opening-3 sleep:0.7 shot:opening-4'
-# A slow pan and a slow orbit of 30 degrees, each pictured as the drag ends, again once the picture
-# settled and once more, so that a move's smear is told from TAA's shimmer.
+# A slow pan and a slow orbit of 30 degrees, each followed by four stills 0.5 s apart, among which
+# the judge finds the camera at rest, then by the settled picture and one more, so that a move's
+# smear is told from TAA's shimmer.
 live_orbit='at:1280:720 drag:3:65:0:3:0.2'
-live_moves="at:1280:720 drag:2:-200:0:3:0.2 shot:pan-after sleep:3 shot:pan-settled
-sleep:0.7 shot:pan-still
-$live_orbit shot:orbit-after sleep:3 shot:orbit-settled sleep:0.7 shot:orbit-still"
+live_moves="at:1280:720 drag:2:-200:0:3:0.2
+shot:pan-after-1 sleep:0.5 shot:pan-after-2 sleep:0.5 shot:pan-after-3 sleep:0.5 shot:pan-after-4
+sleep:3 shot:pan-settled sleep:0.7 shot:pan-still
+$live_orbit
+shot:orbit-after-1 sleep:0.5 shot:orbit-after-2 sleep:0.5 shot:orbit-after-3 sleep:0.5 shot:orbit-after-4
+sleep:3 shot:orbit-settled sleep:0.7 shot:orbit-still"
 declare -A live_steps=(
     [held]="$held_stills $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
         scroll:9 sleep:3 shot:at-40"
@@ -364,9 +389,22 @@ SKY_LEVELS_MAX = 2.0
 SOFT_BLUR_PX = 1.0
 # Across and down: tiles of 80 px in a 2560x1440 picture.
 TILES = (32, 18)
-# A ghost of a tenth everywhere adds 1.5 levels or more to a city view, a full one in a tile 14.
-WHOLE_SMEAR_LEVELS_MAX = 0.75
-TILE_SMEAR_LEVELS_MAX = 3.0
+WHOLE_SMEAR_LEVELS_MAX = 2.0
+TILE_SMEAR_LEVELS_MAX = 7.0
+# The stills after a move's drag.
+AFTER_STILLS = 4
+# The patches that tell whether two stills show one camera: each this share of the width and height,
+# this far inside the picture, which is more than a patch is tried off its place.
+PATCHES_ACROSS, PATCHES_DOWN = 10, 9
+PATCH_INSET_PX = 8
+REACH_PX = 2
+# Two stills are compared as they are, where 1 px shows, and reduced, where the same reach spans this
+# many times as far.
+SCALES = (1, 4)
+# A patch moved when it fits elsewhere with less than this share of the difference it has in place, or
+# differs in place by more levels than TAA's settling does.
+FITS_ELSEWHERE_SHARE = 0.8
+FAR_LEVELS = 12.0
 VIEW_MOVED_LEVELS_MIN = 5.0
 TAA_MOVED_SHARE_MIN = 0.5
 SWING_LEVELS = 8
@@ -377,7 +415,7 @@ APART = {
     "sky": ((40, 1090, 340, 1230), (2260, 1100, 2540, 1400)),
     "city": ((700, 150, 1900, 850),),
 }
-UNPROVEN = "unproven until a first real run"
+UNPROVEN = "unproven until a walk has passed"
 
 smaa, taa, moving = sys.argv[1:]
 failures = []
@@ -509,10 +547,65 @@ def judge_view_moved(move, before):
         failures.append(f"the {move} left the TAA picture as it was")
 
 
+def edge_patches(width, height):
+    """The boxes in the corners and in the middle of each edge, where a turn moves a picture most."""
+    across, down = width // PATCHES_ACROSS, height // PATCHES_DOWN
+    lefts = (PATCH_INSET_PX, (width - across) // 2, width - across - PATCH_INSET_PX)
+    tops = (PATCH_INSET_PX, (height - down) // 2, height - down - PATCH_INSET_PX)
+    return [(left, top, left + across, top + down) for top in tops for left in lefts
+            if (left, top) != (lefts[1], tops[1])]
+
+
+def patch_moved(first, second, box):
+    """Whether the first still's patch lies elsewhere in the second, or is not there at all."""
+    patch = first.crop(box)
+    left, top, right, bottom = box
+
+    def apart(x, y):
+        return difference(patch, second.crop((left + x, top + y, right + x, bottom + y)))
+
+    in_place = apart(0, 0)
+    reach = range(-REACH_PX, REACH_PX + 1)
+    return (in_place > FAR_LEVELS
+            or min(apart(x, y) for x in reach for y in reach) < FITS_ELSEWHERE_SHARE * in_place)
+
+
+def same_camera(first, second):
+    boxes = edge_patches(*first.size)
+    for scale in SCALES:
+        reduced = first.reduce(scale), second.reduce(scale)
+        if any(patch_moved(*reduced, tuple(edge // scale for edge in box)) for box in boxes):
+            return False
+    return True
+
+
+class NotAtRest(Exception):
+    """A move's stills show no moment from which its camera can be judged."""
+
+
+def rested_still(run, antialiasing, move):
+    """The number and picture of the move's still taken 0.5 s or more after the camera came to rest:
+    the first that shows the settled camera when the still before it does too."""
+    settled = picture(run, f"{move}-settled")
+    if not same_camera(settled, picture(run, f"{move}-still")):
+        raise NotAtRest(f"the camera still moved under {antialiasing} when the {move}'s settled pictures were taken")
+    was_at_rest = False
+    for number in range(1, AFTER_STILLS + 1):
+        still = picture(run, f"{move}-after-{number}")
+        at_rest = same_camera(still, settled)
+        if was_at_rest and at_rest:
+            return number, still
+        was_at_rest = at_rest
+    raise NotAtRest(f"the camera never came to rest after the {move} under {antialiasing}: no two of its "
+                    f"{AFTER_STILLS} stills in a row show the settled camera")
+
+
 def judge_smear(move):
     """What is left of the change after a move once SMAA's and TAA's own shimmer are taken off."""
-    after, settled, still = (picture(taa, f"{move}-{moment}") for moment in ("after", "settled", "still"))
-    smaa_pair = [picture(smaa, f"{move}-{moment}") for moment in ("after", "settled")]
+    number, after = rested_still(taa, "TAA", move)
+    smaa_number, smaa_after = rested_still(smaa, "SMAA", move)
+    settled, still = (picture(taa, f"{move}-{moment}") for moment in ("settled", "still"))
+    smaa_pair = [smaa_after, picture(smaa, f"{move}-settled")]
     moved, smaa_moved, shimmer = (difference(after, settled), difference(*smaa_pair),
                                   difference(settled, still))
     whole = moved - smaa_moved - shimmer
@@ -524,8 +617,8 @@ def judge_smear(move):
     print(f"walk-taa: {move}: as it ends, the TAA picture is {moved:.2f} from the settled one (SMAA's two "
           f"{smaa_moved:.2f}, TAA's shimmer {shimmer:.2f}): {whole:.2f} beyond them over the picture (limit "
           f"{WHOLE_SMEAR_LEVELS_MAX:.2f}) and {worst:.2f} in the worst tile, at {at} (limit "
-          f"{TILE_SMEAR_LEVELS_MAX:.2f}); limits {UNPROVEN}; a trail that fades before the picture, "
-          "0.2 s or more after the move, is not seen")
+          f"{TILE_SMEAR_LEVELS_MAX:.2f}); limits {UNPROVEN}; judged on still {number} of {AFTER_STILLS} "
+          f"under TAA and {smaa_number} under SMAA; a trail that fades within 0.5 s of rest is not seen")
     if whole > WHOLE_SMEAR_LEVELS_MAX:
         failures.append(f"the {move} smears over the picture: {whole:.2f} over {WHOLE_SMEAR_LEVELS_MAX:.2f}")
     if worst > TILE_SMEAR_LEVELS_MAX:
@@ -536,7 +629,10 @@ def judge_moves():
     before = "canal"
     for move in ("pan", "orbit"):
         judge_view_moved(move, before)
-        judge_smear(move)
+        try:
+            judge_smear(move)
+        except NotAtRest as problem:
+            failures.append(str(problem))
         before = f"{move}-settled"
 
 

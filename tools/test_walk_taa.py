@@ -31,6 +31,7 @@ PAIRS = ["steam", "water-near", "garden-wind", "cloud-sea"]
 FAKE_GAME = textwrap.dedent(
     r"""
     import json
+    import math
     import os
     from pathlib import Path
     import random
@@ -145,20 +146,23 @@ FAKE_GAME = textwrap.dedent(
                 image.putpixel(tuple(changes[key]), (255, 255, 255))
         return image
 
-    # A live still is noise seeded by what the camera sees: the same in every run, one picture as a
-    # drag ends and once settled, and another for every other view or moment. Its contrast makes a
-    # picture 2 px off differ by some 14 levels, as a city picture 12 px off does.
+    # A live still is noise seeded by what the camera sees: the same in every run, one picture after
+    # a drag and once settled, and another for every other view or moment. Its grain is 2 px, as
+    # neighbouring pixels of a city picture are alike, so that one 1 px off differs by less than the
+    # walk's level limit for a patch in place, and only the fit beside it tells.
     SIZE = (320, 180)
 
     def noise(view):
-        pixels = random.Random(view).randbytes(SIZE[0] * SIZE[1])
-        return Image.frombytes("L", SIZE, pixels).point(lambda value: 100 + value // 6).convert("RGB")
+        half = (SIZE[0] // 2, SIZE[1] // 2)
+        pixels = random.Random(view).randbytes(half[0] * half[1])
+        grain = Image.frombytes("L", half, pixels).point(lambda value: 100 + value // 4)
+        return grain.resize(SIZE, Image.Resampling.BILINEAR).convert("RGB")
 
     def view_of(name):
         if fault == "frozen" and name == "water-near-2":
             name = "water-near-1"
         if name.startswith(("pan-", "orbit-")):
-            view = name.rpartition("-")[0]
+            view = name.partition("-")[0]
         else:
             view = "opening" if name.startswith("opening-") else name
         return "canal" if fault == "stuck" and view == "pan" else view
@@ -169,18 +173,40 @@ FAKE_GAME = textwrap.dedent(
         off = Image.frombytes("L", SIZE, pixels).point(lambda value: value % (2 * levels + 1))
         return ImageChops.add(image, off.convert("RGB"), offset=-levels)
 
-    # The share of the picture's width, from its left edge, that a full ghost covers.
-    GHOST_WIDTHS = {"ghost-tenth": 0.1, "ghost-strip": 0.02}
+    # The share of the picture's width that a full ghost covers, from column 60, between the patches
+    # that tell the camera. The strip is one of the walk's 32 tiles across.
+    GHOST_WIDTHS = {"ghost-tenth": 0.1, "ghost-strip": 1 / 32}
 
     def ghosted(image):
-        # The picture as a move ends, with the one of 2 px earlier still showing.
+        # The picture after a move, with the one of 2 px earlier still showing.
         earlier = ImageChops.offset(image, 2, 0)
-        if fault == "weak-ghost":
-            return Image.blend(image, earlier, 0.1)
+        if fault == "ghost-quarter":
+            return Image.blend(image, earlier, 0.25)
         if fault in GHOST_WIDTHS:
-            box = (0, 0, round(GHOST_WIDTHS[fault] * SIZE[0]), SIZE[1])
+            left = 60
+            box = (left, 0, left + round(GHOST_WIDTHS[fault] * SIZE[0]), SIZE[1])
             image.paste(earlier.crop(box), box)
         return image
+
+    def rolled(image, px, radius):
+        # The camera turned about the middle so that a point `radius` px out moves by `px`.
+        return image.rotate(math.degrees(px / radius), resample=Image.Resampling.BICUBIC)
+
+    # The stills after a move that still show the camera short of where it stops.
+    SHORT_STILLS = {"hitch": "12", "short-hitch": "1", "late-rest": "123", "hazy-short": "1234"}
+
+    def as_the_camera_stands(image, name):
+        moment = name.partition("-")[2]
+        if not moment.startswith("after-"):
+            return ImageChops.offset(image, 6, 0) if fault == "restless" and moment == "still" else image
+        if moment[-1] in SHORT_STILLS.get(fault, ""):
+            return ImageChops.offset(image, 6, 0)
+        if fault == "turned-corners":
+            # The corners of the picture move 5 px, those of its patches 3 to 5, the middle not at all.
+            return rolled(image, 5, math.hypot(*SIZE) / 2)
+        if fault == "turned-1px":
+            return rolled(image, 1, SIZE[0] / 2)
+        return ghosted(image)
 
     # How far TAA's sky is off SMAA's, red/green/blue, in even and in odd columns.
     SKY_OFF = {
@@ -201,18 +227,26 @@ FAKE_GAME = textwrap.dedent(
 
     def live_picture_of(name):
         image = noise(view_of(name))
-        if name.endswith("-after"):
-            image = ghosted(image)
+        if name.startswith(("pan-", "orbit-")):
+            image = as_the_camera_stands(image, name)
         if fault == "soft":
             image = image.filter(ImageFilter.GaussianBlur(2))
         if fault == "tinted":
             image = image.point(lambda value: value + 3)
+        # Half the contrast, so that 6 px off is within the level limit for a patch in place.
+        if fault == "hazy-short":
+            image = image.point(lambda value: 100 + (value - 100) // 2)
         if fault in SKY_OFF and taa and name.startswith("opening"):
             image = off_in_the_sky(image, SKY_OFF[fault])
         if not taa:
             return image
         seed = f"{view_of(name)} {name}" if fault != "frozen" else view_of(name)
-        image = jittered(image, seed, 1)
+        # TAA that has not settled yet: more noise everywhere, and far more in one tile of a corner.
+        settling = fault == "settling" and "-after-" in name
+        image = jittered(image, seed, 3 if settling else 1)
+        if settling:
+            box = (20, 10, 30, 20)
+            image.paste(jittered(image, f"settling {seed}", 12).crop(box), box)
         # A patch of the held view flickers far over the limit, as TAA with too few bits does.
         if fault == "flicker" and name.startswith("opening"):
             box = (0, 0, 32, 20)
@@ -667,17 +701,21 @@ class TheLiveRunsTest(WalkTaaCase):
         self.assertEqual([step[5:] for step in between_them if step.startswith("shot:")], stills)
         self.assertEqual({step.split(":")[0] for step in between_them}, {"shot", "sleep"})
 
-    def test_a_slow_pan_and_orbit_are_pictured_as_they_end_and_settled(self):
+    def test_a_slow_pan_and_orbit_are_followed_by_stills_until_long_settled(self):
         steps = self.live_runs()["live-taa"]["steps"]
 
         for move in ("pan", "orbit"):
-            after = steps.index(f"shot:{move}-after")
+            first = steps.index(f"shot:{move}-after-1")
             with self.subTest(move=move):
-                self.assertTrue(steps[after - 1].startswith("drag:"), steps[after - 1])
-                self.assertGreaterEqual(float(steps[after - 1].split(":")[4]), 3)
-                self.assertEqual(steps[after + 2], f"shot:{move}-settled")
-                self.assertEqual(steps[after + 4], f"shot:{move}-still")
-        turned = rig_at(steps, "orbit-after").yaw - rig_at(steps, "canal").yaw
+                self.assertTrue(steps[first - 1].startswith("drag:"), steps[first - 1])
+                self.assertGreaterEqual(float(steps[first - 1].split(":")[4]), 3)
+                self.assertEqual(
+                    steps[first : first + 11],
+                    [f"shot:{move}-after-1", "sleep:0.5", f"shot:{move}-after-2", "sleep:0.5",
+                     f"shot:{move}-after-3", "sleep:0.5", f"shot:{move}-after-4", "sleep:3",
+                     f"shot:{move}-settled", "sleep:0.7", f"shot:{move}-still"],
+                )
+        turned = rig_at(steps, "orbit-after-1").yaw - rig_at(steps, "canal").yaw
         self.assertAlmostEqual(math.degrees(abs(turned)), 30, delta=1)
 
     def test_the_moving_run_pictures_the_canal_the_plants_and_a_pan_under_way(self):
@@ -770,11 +808,56 @@ class TheLivePicturesTest(WalkTaaCase):
         self.assert_fails(result, "the pan smears in a tile")
         self.assertNotIn("smears over the picture", result.stderr)
 
-    def test_a_weak_ghost_everywhere_fails_over_the_whole_picture(self):
-        result = self.walk(FAKE_FAULT="live-taa:weak-ghost")
+    def test_a_quarter_ghost_of_the_edges_everywhere_fails_over_the_whole_picture(self):
+        result = self.walk(FAKE_FAULT="live-taa:ghost-quarter")
 
         self.assert_fails(result, "the pan smears over the picture")
         self.assertNotIn("smears in a tile", result.stderr)
+
+    SMEAR = (r"{move}: as it ends, the TAA picture is ([\d.]+) from the settled one.*and ([\d.]+) in "
+             r"the worst tile.*judged on still (\d) of 4 under TAA and (\d) under SMAA")
+
+    def test_a_picture_at_rest_is_the_second_still_that_shows_the_settled_camera(self):
+        _, _, under_taa, under_smaa = self.printed(self.SMEAR.format(move="pan"))
+
+        self.assertEqual((under_taa, under_smaa), (2, 2))
+
+    def test_taa_still_settling_is_a_camera_at_rest_and_passes(self):
+        moved, worst, under_taa, _ = self.printed(self.SMEAR.format(move="orbit"),
+                                                  FAKE_FAULT="live-taa:settling")
+
+        # Job d5247f83 read 1.81 and 7.0 as the orbit came to rest.
+        self.assertTrue(1.6 <= moved <= 2.0, moved)
+        self.assertTrue(5.0 <= worst <= 7.0, worst)
+        self.assertEqual(under_taa, 2)
+
+    def test_a_hitch_before_the_last_steps_does_not_fail_a_good_run(self):
+        for fault, still in (("short-hitch", 3), ("hitch", 4)):
+            with self.subTest(fault=fault):
+                moved, _, under_taa, under_smaa = self.printed(
+                    self.SMEAR.format(move="orbit"), FAKE_FAULT=f"live-taa:{fault}")
+
+                self.assertEqual((under_taa, under_smaa), (still, 2))
+                self.assertLess(moved, 1.0)
+
+    def test_a_camera_that_rests_too_late_fails_and_says_so(self):
+        self.assert_live_fault_fails(
+            "live-taa:late-rest", "the camera never came to rest after the pan under TAA")
+
+    def test_a_camera_turned_a_little_at_the_edges_fails(self):
+        for fault in ("turned-corners", "turned-1px"):
+            for run, edges in (("live-taa", "TAA"), ("live-smaa", "SMAA")):
+                with self.subTest(fault=fault, run=run):
+                    self.assert_live_fault_fails(
+                        f"{run}:{fault}", f"the camera never came to rest after the orbit under {edges}")
+
+    def test_a_camera_6_px_short_in_a_hazy_picture_is_not_at_rest(self):
+        self.assert_live_fault_fails(
+            "live-taa:hazy-short", "the camera never came to rest after the pan under TAA")
+
+    def test_settled_pictures_of_two_cameras_fail(self):
+        self.assert_live_fault_fails(
+            "live-taa:restless", "the camera still moved under TAA when the pan's settled pictures")
 
     def test_a_lost_drag_fails_under_taa_though_no_two_taa_pictures_are_alike(self):
         self.assert_live_fault_fails("live-taa:stuck", "the pan left the TAA picture as it was")
