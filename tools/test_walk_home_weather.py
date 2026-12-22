@@ -30,7 +30,7 @@ PLUME_PICTURES = ("day-off", "plume-clouds-low", "day-high")
 STILL_RUNS = [*DAY_RUNS, "plume-clouds-low"]
 LARGE_STILL_RUNS = [f"{run}-1440" for run in STILL_RUNS]
 LOOK_RUNS = ["tour", "rock", "rock-taa", *STILL_RUNS, *LARGE_STILL_RUNS, "clip"]
-PLAIN_VIEW_RUNS = ["views-off-1440", "views-high-1440"]
+PLAIN_VIEW_RUNS = ["views-off-1440", "views-low-1440", "views-high-1440"]
 GOLDEN_VIEW_RUNS = ["views-off-golden-1440", "views-high-golden-1440"]
 VIEW_RUNS = [*PLAIN_VIEW_RUNS, *GOLDEN_VIEW_RUNS]
 RUNS = LOOK_RUNS + VIEW_RUNS
@@ -75,7 +75,7 @@ LIGHTS = [
 ]
 CLOUDS = {
     "tour": "high", "rock": "high", "rock-taa": "high", "clip": "high",
-    "views-off-1440": "off", "views-high-1440": "high",
+    "views-off-1440": "off", "views-low-1440": "low", "views-high-1440": "high",
     "views-off-golden-1440": "off", "views-high-golden-1440": "high",
     **{f"{view}{size}": quality
        for view, quality in (("day-off", None), ("day-clouds-low", "low"), ("day-high", "high"),
@@ -222,7 +222,10 @@ def faults_of(walks):
 # give one run's opening and low day pictures a march's texels blended linearly, standing on the
 # march's own columns and rows or between them. FAKE_SKY gives the day-edge pictures a textured sky,
 # 9 darker with clouds. FAKE_PLUMES puts a white patch where the plumes stand on the day-opening of
-# the steam runs.
+# the steam runs. The day-edge and plume pictures carry in the city's box the fine detail of
+# FAKE_STILLS/day-detail.png over their colour, the same in every run, so they stand at one camera;
+# FAKE_TURNED=run:shot moves that detail sideways by one lost motion of a turn (7 px of a 1280-wide
+# picture).
 FAKE_WALKER = textwrap.dedent(
     r'''
     #!/usr/bin/env python3
@@ -244,6 +247,14 @@ FAKE_WALKER = textwrap.dedent(
         across = Image.frombytes("L", (width, 1), profile(width, scale, phase)).resize(size, Image.Resampling.NEAREST)
         down = Image.frombytes("L", (1, height), profile(height, scale, phase)).resize(size, Image.Resampling.NEAREST)
         return ImageChops.add(across, down).convert("RGB")
+
+    def seen_from_one_camera(picture, turned):
+        detail = Image.open(Path(os.environ["FAKE_STILLS"]) / "day-detail.png").resize(picture.size, Image.Resampling.NEAREST)
+        factor = picture.width // 1280
+        detail = ImageChops.offset(detail, 7 * factor if turned else 0, 0)
+        city = tuple(factor * side for side in (320, 280, 960, 520))
+        picture.paste(Image.blend(picture, detail, 0.5).crop(city), city[:2])
+        return picture
 
     def sky(size, darker):
         row = bytes(100 - darker + 20 * (x // 4 % 2) for x in range(size[0]))
@@ -327,6 +338,8 @@ FAKE_WALKER = textwrap.dedent(
                 picture = texels(size, scale, scale // 2)
             if run in os.environ.get("FAKE_BENT", "").split(","):
                 picture = texels(size, scale, 0)
+        if shot in ("day-edge", "plume"):
+            picture = seen_from_one_camera(picture, f"{run}:{shot}" in os.environ.get("FAKE_TURNED", "").split(","))
         if shot == "day-edge" and os.environ.get("FAKE_SKY"):
             picture = sky(size, 0 if clouds is None else 9)
         if shot == "day-opening" and os.environ.get("FAKE_PLUMES") and rows["game.steam"] == "high":
@@ -790,6 +803,7 @@ class Launches(unittest.TestCase):
         install_fakes(root, FAKE_WALKER, UNWANTED_SMI)
         plain = WALKS.declare({})
         make_stills(root / "stills", {run: CLOUDS[run] for run in VIEW_RUNS}, faults_of(WALKS.fakes.values()))
+        city_of("day detail").save(root / "stills/day-detail.png")
         cls.walked = WALKS.run(WALK, root)
         cls.result, cls.records, cls.directory_of_plain = cls.walked[plain]
 
@@ -966,7 +980,8 @@ class Launches(unittest.TestCase):
         self.assertNotIn("views-off-golden-1440:", walk.result.stderr)
 
     def test_one_camera_passes_with_clouds_and_people_elsewhere_and_across_the_two_lights(self):
-        for run, partner in (("views-high-1440", "views-off-1440"), ("views-off-golden-1440", "views-off-1440"),
+        for run, partner in (("views-low-1440", "views-off-1440"), ("views-high-1440", "views-off-1440"),
+                             ("views-off-golden-1440", "views-off-1440"),
                              ("views-high-golden-1440", "views-off-golden-1440")):
             with self.subTest(run=run):
                 self.assertRegex(self.result.stdout,
@@ -983,6 +998,7 @@ class Launches(unittest.TestCase):
     # A lost wheel line (zoom90) or notch (zoom81) in one still of one run: the run, the view, and
     # the partner it is told by.
     LOST_WHEEL = {
+        "Low, a line": ("views-low-1440", "far", "zoom90", "views-off-1440"),
         "High, a notch": ("views-high-1440", "at-222m", "zoom81", "views-off-1440"),
         "golden Off, a notch": ("views-off-golden-1440", "low", "zoom81", "views-off-1440"),
         "golden High, a line": ("views-high-golden-1440", "at-40m", "zoom90", "views-off-golden-1440"),
@@ -1003,6 +1019,32 @@ class Launches(unittest.TestCase):
     def test_a_wheel_that_did_nothing_in_every_run_fails_the_walk(self, walk):
         self.assert_fails_for(walk, "views-off-1440: the camera did not move from opening to at-222m",
                               "views-off-golden-1440: the camera did not move from opening to at-222m")
+
+    def test_the_day_and_plume_pictures_prove_their_camera_against_offs_at_both_sizes(self):
+        for size in ("", "-1440"):
+            for run, shots in (("day-clouds-low", "day-edge [0-9.]+"),
+                               ("day-high", "day-edge [0-9.]+, plume [0-9.]+"),
+                               ("plume-clouds-low", "plume [0-9.]+")):
+                with self.subTest(run=run + size):
+                    self.assertRegex(self.result.stdout,
+                                     rf"{run}{size} against day-off{size}, city detail shared: {shots}\n")
+
+    # A still that one lost motion of a turn moved: the run and the shot.
+    TURNED = {
+        "High's day-edge": ("day-high", "day-edge"),
+        "Low's day-edge at 1440": ("day-clouds-low-1440", "day-edge"),
+        "High's plume at 1440": ("day-high-1440", "plume"),
+        "Low's plume": ("plume-clouds-low", "plume"),
+    }
+
+    @WALKS.walking_each({name: {"FAKE_TURNED": ":".join(case)} for name, case in TURNED.items()})
+    def test_a_day_or_plume_still_turned_from_offs_camera_fails_the_walk(self, name, walk):
+        run, shot = self.TURNED[name]
+        off = "day-off-1440" if run.endswith("-1440") else "day-off"
+        self.assert_fails_for(walk, f"{run}: {shot} is not from {off}'s camera")
+
+    def test_the_walk_says_a_stutter_in_the_clip_is_not_the_clouds(self):
+        self.assertIn("a stutter in the clip proves nothing about the clouds", self.result.stdout)
 
     # The queue's own variables: the walk asks none of them whether it is alone on the card.
     @WALKS.walking_each({name: claim for name, claim in {

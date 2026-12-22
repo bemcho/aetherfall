@@ -11,7 +11,7 @@
 # the city's look is on, in Rock City and in the golden runs (TAA in rock-taa and those, else SMAA);
 # live Home with the golden light off draws with MSAA whatever it says. City stone and the render
 # scale are left at the game's defaults (Strong, 1x).
-# Sixteen launches. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
+# Seventeen launches. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -33,12 +33,14 @@
 #            up at the clouds above (day-low), and, after F1 has hidden the windows, that view again
 #            (day-edge): the roofs and the Weigh House's thin rings before the clouds. These are the
 #            stills to compare the clouds' look on. More than the clouds can differ: Low and High
-#            also turn HDR on, which recolours the sky and the city water, and two low pictures can
-#            be a few pixels apart (the low view, below). Each Low and High picture must differ from
-#            Off's in the sky and cloud boxes. That bar proves only that the two differ: HDR alone
-#            may pass it, and on day-low a shift alone can. The first drawn frame in the log is what
-#            shows the march drew. High's and Low's day-opening must differ too: both are HDR, so
-#            only the march can make them.
+#            also turn HDR on, which recolours the sky and the city water. Each Low and High picture
+#            must differ from Off's in the sky and cloud boxes. That bar proves only that the two
+#            differ: HDR alone may pass it, and on day-low a shift alone can. The first drawn frame
+#            in the log is what shows the march drew. High's and Low's day-opening must differ too:
+#            both are HDR, so only the march can make them.
+#            - A turn can lose a motion (the drags' holds, below), so day-edge, which is day-low's
+#              camera, and plume prove theirs against day-off's of the same size: see
+#              DAY_CAMERA_SHOTS.
 #            - day-off has no Clouds line: its log shows that the default draws no clouds (Off
 #              against no line read 0.00 on walk d5c0d48).
 #            - day-high first takes two pictures 3 s apart on the held start card (held-a,
@@ -59,8 +61,8 @@
 #  views-*-1440
 #            five views with the windows and names hidden, at 2560x1440 with Workshop steam High:
 #            opening (970 m), at-222m, at-40m, far (1,164 m) and low (619 m, tilted to the 12-degree
-#            limit). views-off and views-high in the plain light; views-off-golden and
-#            views-high-golden the same under the golden light in Home, held at that light's noon.
+#            limit). views-off, views-low and views-high in the plain light; views-off-golden and
+#            views-high-golden under the golden light in Home, held at that light's noon.
 #            A wheel notch can be lost, so the stills prove their cameras: see CAMERA_PARTNERS. The
 #            golden runs prove their light in their logs and stills: see check_golden_light.
 #
@@ -136,7 +138,7 @@ WEATHER_LARGE_SIZE=2560x1440
 # Clouds Off, Low and High on the two cloud views, and the steam's plumes.
 WEATHER_STILL_RUNS=(day-off day-clouds-low day-high plume-clouds-low)
 # The same five views without the windows, in the plain light and then under the golden light.
-WEATHER_VIEW_RUNS=(views-off-1440 views-high-1440 views-off-golden-1440 views-high-golden-1440)
+WEATHER_VIEW_RUNS=(views-off-1440 views-low-1440 views-high-1440 views-off-golden-1440 views-high-golden-1440)
 WEATHER_RUNS=(tour rock rock-taa "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STILL_RUNS[@]/%/-1440}" clip
     "${WEATHER_VIEW_RUNS[@]}")
 # How long every drag holds the pointer still after the press and again before the release (above).
@@ -181,7 +183,7 @@ weather_centre_of() {
 weather_clouds() {
     case ${1%-1440} in
         tour | rock | rock-taa | day-high | clip | views-high | views-high-golden) printf 'high\n' ;;
-        day-clouds-low | plume-clouds-low) printf 'low\n' ;;
+        day-clouds-low | plume-clouds-low | views-low) printf 'low\n' ;;
         views-off | views-off-golden) printf 'off\n' ;;
         day-off) ;;
         *) fail "no run named $1" ;;
@@ -638,8 +640,8 @@ def check_views_differ(pictures, run):
                             f" {share:.2f}")
 
 
-def check_same_camera(pictures, run, partner, least):
-    shares = {view: shared_detail(pictures[partner][view], taken) for view, taken in pictures[run].items()}
+def check_same_camera(pictures, run, partner, views, least):
+    shares = {view: shared_detail(pictures[partner][view], pictures[run][view]) for view in views}
     listed = ", ".join(f"{view} {share:.2f}" for view, share in shares.items())
     print(f"home-weather: {run} against {partner}, city detail shared: {listed}")
     for view, share in shares.items():
@@ -654,7 +656,7 @@ def check_cameras(pictures, reference_runs, partners):
     for run in reference_runs:
         check_views_differ(pictures, run)
     for run, (partner, least) in partners.items():
-        check_same_camera(pictures, run, partner, least)
+        check_same_camera(pictures, run, partner, pictures[run], least)
 
 
 def check_golden_light(pictures, off, off_golden, high, high_golden):
@@ -729,16 +731,27 @@ REQUIRED_LINES = {
     "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
 }
 FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
-PLAIN_VIEW_RUNS = ("views-off-1440", "views-high-1440")
+PLAIN_VIEW_RUNS = ("views-off-1440", "views-low-1440", "views-high-1440")
 GOLDEN_VIEW_RUNS = ("views-off-golden-1440", "views-high-golden-1440")
 expect_golden_light(PLAIN_VIEW_RUNS, GOLDEN_VIEW_RUNS)
 # Each views run's partner, and the least detail their stills of one view may share.
 CAMERA_PARTNERS = {
+    "views-low-1440": ("views-off-1440", SAME_CAMERA_MIN),
     "views-high-1440": ("views-off-1440", SAME_CAMERA_MIN),
     "views-off-golden-1440": ("views-off-1440", SAME_CAMERA_ACROSS_LIGHTS_MIN),
     "views-high-golden-1440": ("views-off-golden-1440", SAME_CAMERA_MIN),
 }
 REFERENCE_RUNS = ("views-off-1440", "views-off-golden-1440")
+# The pictures taken after a turn that must stand at day-off's camera of the same size.
+DAY_CAMERA_SHOTS = {
+    "day-clouds-low": ("day-edge",),
+    "day-high": ("day-edge", "plume"),
+    "plume-clouds-low": ("plume",),
+}
+# To be confirmed on the first walk: no day-edge or plume picture is kept. Kept day-low stills, the
+# same camera with the windows shown, share 0.67 of their city detail at one camera, 0.24 and 0.06
+# with one of them moved 2 and 7 px, and 0.22 in a walk before the drags held still.
+SAME_DAY_CAMERA_MIN = 0.4
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
@@ -890,6 +903,11 @@ def print_sky_darkening(pictures, run):
           f" (mean over {len(found)} blocks)")
 
 
+def check_day_cameras(pictures, suffix):
+    for run, shots in DAY_CAMERA_SHOTS.items():
+        check_same_camera(pictures, run + suffix, "day-off" + suffix, shots, SAME_DAY_CAMERA_MIN)
+
+
 def check_clip():
     path = out("clip") / "home-weather-clip.mp4"
     if not path.is_file() or not path.stat().st_size:
@@ -936,13 +954,14 @@ try:
         for run in CLOUDY_DAY_RUNS:
             check_day_shows_clouds(pictures, run + suffix, "day-off" + suffix)
             check_woven_dots(pictures, run + suffix)
+        check_day_cameras(pictures, suffix)
     for run in CLOUDY_DAY_RUNS:
         print_sky_darkening(pictures, run)
     check_clip()
 
     check_cameras(pictures, REFERENCE_RUNS, CAMERA_PARTNERS)
-    (off, high), (off_golden, high_golden) = PLAIN_VIEW_RUNS, GOLDEN_VIEW_RUNS
-    check_golden_light(pictures, off, off_golden, high, high_golden)
+    off_golden, high_golden = GOLDEN_VIEW_RUNS
+    check_golden_light(pictures, "views-off-1440", off_golden, "views-high-1440", high_golden)
 except (OSError, ValueError, KeyError) as error:
     failures.append(str(error))
 
@@ -980,10 +999,11 @@ main() {
         'home-weather: fault only, dots on the march'\''s own columns and rows: the speckle numbers are printed, not judged.' \
         'home-weather: Open the pictures to judge the look. Compare day-off, day-clouds-low and day-high (day-opening,' \
         'home-weather: day-low, day-edge) and the plumes (plume in day-off, plume-clouds-low and day-high), each also at' \
-        'home-weather: 2560x1440 (*-1440); the views-* runs set Off beside High at five distances, in the plain and the' \
-        'home-weather: golden light; rock and rock-taa set SMAA beside TAA; the clip shows the clouds in motion' \
-        'home-weather: (walk-home-weather-clip/home-weather-clip.mp4).' \
-        'home-weather: Clouds also turn HDR on, which recolours the sky and water; the low views may be a few px apart.'
+        'home-weather: 2560x1440 (*-1440); the views-* runs set Off beside Low and High at five distances in the plain' \
+        'home-weather: light, and Off beside High in the golden light; rock and rock-taa set SMAA beside TAA; the clip' \
+        'home-weather: shows the clouds in motion (walk-home-weather-clip/home-weather-clip.mp4). Other walks may share' \
+        'home-weather: the card: a stutter in the clip proves nothing about the clouds.' \
+        'home-weather: Clouds also turn HDR on, which recolours the sky and water.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
