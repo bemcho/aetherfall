@@ -124,6 +124,11 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   attributing this to warm-up. Test short warm-up traces and decide whether
   to separate their sample check from the six measured pairs. Retain the
   1.00 ms budget, 0.50 ms spread limit and all six measured pairs.
+  On 22/12/2026, during the r5a delivery (1356943), it held twice more: in `73f51f46` beside walks 57 and 58, and in
+  `37f9bffc` as the only walk, while something outside the queue drew and the GPU clock rose. It passed alone in
+  `c39325b0`. The GPU lock covers managed walks only, so it cannot prevent the second case. Log the GPU clock of each
+  window beside its median, so that a hold names its cause, and keep an inconclusive run apart from a budget failure:
+  today both end the walk with the same exit code.
 - **Release references.** `tools/city_layout_rc09.py` expects 225,806 measured
   cells for the original release. R4 has 225,527. Keep the old control and
   select the floor profile by release before using the refit tool on R4.
