@@ -209,24 +209,31 @@ assert stored.get("display.size") == value("-S"), "the run's size"
 
 
 def require_stills_after_waits():
-    """In a large run's plain light each still waits until the picture stands. Under TAA nothing
-    settles, so a still comes some seconds after the camera last changed."""
-    rested = 0.0
+    """`settle:` accepts two alike captures less than a second apart, and a card shared with other
+    games can take longer than that to show a camera move. So a wait comes first, after a wheel turn
+    or an arrival and before every still of a large run. Under TAA nothing settles, so a still comes
+    some seconds after the camera last changed."""
+    large = value("-S") == "2560x1440"
+    # A measurement has the card to itself.
+    wait_s = 0 if run.startswith("gpu-") else 2 if large else 1
+    # A large run's first still waits as well.
+    rested = 0.0 if large else math.inf
     for step in steps:
         kind, _, rest = step.partition(":")
         if kind == "sleep":
             rested += float(rest)
-        elif step.startswith(("key:F1:", "scroll:")):
+        elif (step.startswith(("scroll:", r"waitlog:Home\sarrived"))
+              or (large and step.startswith("key:F1:"))):
             rested = 0.0
         elif kind == "settle":
             assert not golden, "no two captures are alike under TAA, so this never settles"
-        elif kind == "shot":
+            assert rested >= wait_s, f"{step} can keep the picture from before the camera moved"
+        elif kind == "shot" and large:
             assert golden, f"{step}: a still in plain light is taken by the settle step"
             assert rested >= 3, f"{step} is taken before TAA's history can fill"
 
 
-if value("-S") == "2560x1440":
-    require_stills_after_waits()
+require_stills_after_waits()
 
 '''
 
@@ -328,7 +335,7 @@ for step in steps:
         draw_new_plants(draw, shot, 12 if moves else 0)
     if shot == "grove-still" and fault == "still-moves":
         draw.rectangle((1100, 100, 1250, 300), fill=(255, 255, 255))
-    if shot == "return" and fault == "return-differs":
+    if shot == "return" and fault in ("return-differs", f"return-differs-{run}"):
         draw.rectangle((1100, 400, 1250, 600), fill=(255, 255, 255))
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
@@ -522,6 +529,11 @@ class WalkHomeGardens(GardensTree):
 
     def test_a_return_picture_that_is_not_the_gardens_fails(self):
         self.assert_fails("return-differs", "the first picture after the return")
+
+    def test_a_stored_off_that_comes_back_from_battle_to_another_picture_fails(self):
+        run = self.assert_fails("return-differs-off-line",
+                                "a stored Off does not come back from battle as it was")
+        self.assertIn("off-line-return and off-line-before", run.stderr)
 
     def test_gardens_that_fit_after_home_shows_fail(self):
         # The picture can be taken late enough to look right: the log order still tells.

@@ -159,11 +159,7 @@ echo "$$ $*" >> "$PWQ_TREE/card-calls"
 : > "$PWQ_TREE/card-ready"
 wait $!
 '''
-SAMPLER_QUERY = ("-i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used "
-                 "--format=csv,noheader,nounits -lms 500")
-
-
-SAMPLER_QUERY = ("-i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used "
+SAMPLER_QUERY =("-i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used "
                  "--format=csv,noheader,nounits -lms 500")
 
 
@@ -264,6 +260,16 @@ class SpeedGardens(walk_test.GardensTree):
         ):
             with self.subTest(fault=fault):
                 run = self.assert_fails(fault, message)
+                self.assertNotIn("home-gardens: cost", run.stdout)
+                self.assertNotIn("cover at", run.stdout)
+
+    def test_a_small_run_of_a_quality_without_plants_gives_no_figure(self):
+        # Its timed run would draw none either, and the two would agree.
+        for name in ("low", "high"):
+            with self.subTest(run=name):
+                run = self.assert_fails(f"no-plants-{name}",
+                                        f"no new plant shows in run {name}: {name}-opening and "
+                                        "bare-opening")
                 self.assertNotIn("home-gardens: cost", run.stdout)
                 self.assertNotIn("cover at", run.stdout)
 

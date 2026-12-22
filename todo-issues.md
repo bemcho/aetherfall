@@ -759,10 +759,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   the 1280x720 run's and the bare one's) on the first integration walk, then queue it. The same
   holds for `tools/speed/gardens.sh`, on the owner's word.
   Its still pictures wait with the walker's `settle:` step, which times out if anything in them
-  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`: on a shared card a
-  2560x1440 frame may take longer than the 0.5 s between the two captures of `settle:`, which would
-  keep a still from before the camera moved. If a still shows that, give those steps a longer
-  interval.
+  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`, and on a shared card
+  a camera move may take longer to show than the 0.5 s between two captures of `settle:`, so a
+  wait goes first (1 s, and 2 s at 2560x1440). The waits are unproven with the game: if a still
+  shows the view from before a move, lengthen its wait.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
@@ -964,7 +964,9 @@ meets none of these cases.
   code stand in both walks, so a fix to one can miss the other.
 - **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
-- **Suggested fix:** Move them into one sourced shell file and one Python module under `tools/`.
+- **Suggested fix:** Source `speed_record_card` and `speed_stop_card_log` from
+  `tools/speed/speed.sh`, and move the Python into one module under `tools/`. `speed.sh` records
+  the memory clock as well, so the walks' parsing of `card.csv` changes with it.
 
 ## What the TAA walk and tests do not prove
 
@@ -1037,5 +1039,6 @@ meets none of these cases.
   clocks within 3 % and one memory step and otherwise an estimate with its reason, conversion to
   2572 MHz, the card's memory, and a failure for a GPU time that stands still. Two sources to take
   it from: `tools/speed/gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to `ViewTime`
-  knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. `record_card`
-  and `stop_card_log` go into a sourced shell file (the entry "Two walks copy the card figures").
+  knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. For
+  `record_card` and `stop_card_log`, `tools/speed/speed.sh` has the card log (the entry "Two walks
+  copy the card figures").

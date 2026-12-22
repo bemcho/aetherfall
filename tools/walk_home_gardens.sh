@@ -13,15 +13,17 @@ export LC_ALL=C
 # over) and from bare (the new plants show), and High from bare where the release's layout puts
 # the plants. With High stored the gardens are in Home's first picture, at launch and on a return
 # from battle: the log fits them before the loading cover lifts, and the first picture after the
-# return is the one taken before leaving. A stored Off goes to battle and back as well, and its
-# gardens stay untouched. Workshop steam is Off in every run, so no plume moves in a compared
-# picture.
+# return is the one taken before leaving. A stored Off goes to battle and back as well: its
+# gardens stay untouched, and it comes back to the same picture. Workshop steam is Off in every
+# run, so no plume moves in a compared picture.
 # Five runs have a 2560x1440 window and look at the opening view (970 m) and the view two wheel
 # notches nearer (636 m), windows and names hidden: Off, Low and High in Home's plain light, then
 # Off and High under the golden light with TAA.
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
-# taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
-# captures are alike, so those two take their stills after fixed waits.
+# taken by the walker's settle step, once two captures are alike. Its captures are less than a second
+# apart, and on a card shared with other games a camera move can take longer to show, so a wait goes
+# first. Under the golden light's TAA no two captures are alike, so those two take their stills after
+# fixed waits.
 # Every large run proves its camera and its plants by its stills, which have the window's size, and
 # fits what the 1280x720 run of its quality fitted. A quality's nearer still differs from Off's
 # enough not to have Off's plants (which new ones it has is not looked at) and too little to be
@@ -98,17 +100,17 @@ city_ready='waitlog:Home:\snew\scity\sready:180'
 fitted='waitlog:Home\sgardens:\sfitted\s:180'
 # The windows and the name chips would cover the plants.
 clear_table='key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
-overview='settle:opening scroll:7 settle:at222 scroll:-7 sleep:1'
+overview='settle:opening scroll:7 sleep:1 settle:at222 scroll:-7 sleep:1'
 # Ivory and Wisteria flower over the Tally Wall (a pick from 2,400 m, at the pixel that
 # test_walk_home_gardens.py projects, then 40 m), Grove Wisteria at the North Row stop, a grove by the west edge lodge and an orchard from the north rotunda,
 # six notches out (about 141 m).
 ivory='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:618:341 sleep:0.3 drag:1:0:0:0.2'
-ivory+=' waitlog:Home\sarrived\stally_wall\s:30 at:640:360 scroll:10 settle:ivory'
-wisteria='key:KP_Add:0.2 waitlog:Home\sarrived\snorth_row\s:30 settle:wisteria'
+ivory+=' waitlog:Home\sarrived\stally_wall\s:30 at:640:360 scroll:10 sleep:1 settle:ivory'
+wisteria='key:KP_Add:0.2 waitlog:Home\sarrived\snorth_row\s:30 sleep:1 settle:wisteria'
 grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s:30'
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
-orchard+=' at:640:360 scroll:-6 settle:orchard'
-tour="$overview $ivory $wisteria $grove settle:grove"
+orchard+=' at:640:360 scroll:-6 sleep:1 settle:orchard'
+tour="$overview $ivory $wisteria $grove sleep:1 settle:grove"
 # F9 to battle and back. The Home camera opens at the same view again; the picture is taken as
 # soon as the loading cover is gone, without waiting for it to settle.
 round_trip='settle:before key:F9:0.2 waitlog:Battle\sshown\safter:30 sleep:1'
@@ -210,7 +212,8 @@ large_steps() {
 
 # A large run in plain light: its name and the stored Gardens value.
 visit_large() {
-    play_or_fail "$1" "$city" "$2" off "$(large_steps settle:opening settle:nearer)" "$large_size"
+    play_or_fail "$1" "$city" "$2" off \
+        "$(large_steps 'sleep:2 settle:opening' 'sleep:2 settle:nearer')" "$large_size"
 }
 
 # The same under the golden light, where nothing settles: the waits let the camera arrive and TAA's
@@ -593,6 +596,8 @@ def check_return():
     require_other(returned, ("off", "opening"), "the return shows the old plants")
     require_same(returned, ("high-return", "before"),
                  "the first picture after the return is not the one from before it")
+    require_same(("off-line", "return"), ("off-line", "before"),
+                 "a stored Off does not come back from battle as it was")
 
 
 def check_pictures():

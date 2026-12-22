@@ -19,8 +19,8 @@ export LC_ALL=C
 # clocks down and then needs more ms for the same work, so a cost is measured only where the
 # graphics clocks lie within 3 % and the memory clock is one step.
 # A timed run proves its camera and its plants by the walk's checks of its large runs, against short
-# 1280x720 runs of the same quality that are made here first. The two plain Off runs also have to
-# reach the same nearer view.
+# 1280x720 runs of the same quality that are made here first; those of Low and High have to show
+# plants. The two plain Off runs also have to reach the same nearer view.
 
 speed=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 . "$speed/speed.sh"
@@ -219,6 +219,9 @@ def check_reference_runs():
     require_no_gardens("off")
     for run in ("low", "high", "bare"):
         require_fitted_gardens(run, 1)
+    # A timed run is compared with these, so a fit line is not enough: both could lack the plants.
+    for run in ("low", "high"):
+        require_other((run, "opening"), ("bare", "opening"), f"no new plant shows in run {run}")
 
 
 def cover_times_ms(run):
