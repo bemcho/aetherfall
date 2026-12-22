@@ -998,3 +998,34 @@ meets none of these cases.
 - **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
 - **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
 - **Fix:** "SMAA or TAA (graphics.rs)".
+
+## The other timing walks compare GPU times without the card's clock
+
+- **What and how it shows:** On the private display the card clocks down under a light load and
+  then needs more ms for the same work: 870, 1305 and 1762 MHz at Render scale 1x, 1.5x and 2x
+  (job `90e14c94ecfa44038a2ec6eb39ebf7ee`, walks 61 and 63). The lighter side of a comparison
+  reads too slow, so a cost comes out too small, and it can pass a budget it breaks. Older verdicts
+  have no clock on record and are not proven until repeated: gardens 1.21 and 0.39 ms, water
+  0.30 ms, steam 0.12 to 0.27 ms.
+- **Where, what each compares, and whether it knows the clock:**
+  - `tools/walk_home_steam.sh` (walk 60): Off, High and Off again in three runs, three views,
+    judged against 0.6 ms. No clock.
+  - `tools/walk_city_buildings.sh` (walk 59): water shown and hidden in six adjacent pairs of one
+    run, judged against 1.00 ms. No clock; the load changes with the water, and its own entry
+    above reports falling clocks. It is also the water timing until a step-3 water walk exists,
+    which needs the same.
+  - `tools/walk_city_stone.sh` (by hand): strong stone and off in adjacent pairs of one run, two
+    views, judged against 0.5 ms. `nvidia-smi` samples only memory there. No clock.
+  - `tools/walk_render_scale.sh` (walk 61): 1x, 1.5x and 2x. Prints the graphics clock beside each
+    median, not the memory clock. Judges nothing.
+  - `tools/walk_taa.sh` (walk 63): SMAA 1x, TAA 1x and TAA 1.5x. Prints the graphics clock, not
+    the memory clock. Judges nothing.
+  - `tools/walk_home_look.sh` (the light walk, on `task/look-live-home`): light on and off, median
+    of each whole run. No clock, no limit. `tools/walk_home_frames.sh` prints times the same way.
+- **Found:** 22/12/2026, task `gardens-timing-crossfade`.
+- **Suggested fix:** One helper, `tools/gpu_timing.py`, used by all of them: clock samples per
+  counted span (at least one a second), medians, times judged only with graphics clocks within 3 %
+  and one memory step, conversion to 2572 MHz for estimates, and the words PASS, FAIL and HOLD.
+  Take it out of `tools/walk_home_gardens.sh`, where the block from `NOMINAL_BOOST_MHZ` to
+  `clock_doubt` knows nothing about the gardens, with `record_card` and `stop_card_log` in a sourced
+  shell file (the entry "Two walks copy the card figures"; now three walks do).
