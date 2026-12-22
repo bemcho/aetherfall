@@ -15,6 +15,7 @@
 //! at its local -Z. The shader reads which it is from the sign of the species' height.
 
 use super::layout::SpeciesBounds;
+use crate::home::art::water::WatchedShader;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::MeshVertexBufferLayoutRef,
@@ -42,6 +43,13 @@ pub(super) const SHADER_PATH: &str = "shaders/garden_motion.wesl";
 /// or is lost. An app without a renderer has none.
 #[derive(Resource)]
 pub(super) struct GardenShader(pub(super) Handle<Shader>);
+
+/// The plants' shader, for the watch of its pipelines.
+pub(super) struct Plants;
+
+impl WatchedShader for Plants {
+    const PATH: &'static str = SHADER_PATH;
+}
 
 /// The study's default wind strength (its preview's slider, 0 to 2).
 pub(super) const BREEZE: f32 = 1.0;
@@ -321,7 +329,10 @@ pub(super) const SWAY_SHARE: f32 = 0.51;
 
 #[cfg(test)]
 mod tests {
-    use bevy::{asset::uuid_handle, render::render_resource::VertexState};
+    use bevy::{
+        asset::{AssetPath, uuid_handle},
+        render::render_resource::VertexState,
+    };
 
     use super::super::planting::swaying_bounds;
     use super::*;
@@ -565,6 +576,16 @@ mod tests {
         }
         assert!(matches!(GardenWind::fragment_shader(), ShaderRef::Default));
         assert!(GardenWind::enable_shadows() && GardenWind::enable_prepass());
+    }
+
+    #[test]
+    fn the_watched_shader_is_the_one_the_plants_are_drawn_with() {
+        let watched = AssetPath::from(Plants::PATH);
+
+        assert!(matches!(
+            GardenWind::vertex_shader(),
+            ShaderRef::Path(path) if path == watched
+        ));
     }
 
     /// `garden_motion.wesl`'s motion in Rust, for plants that no walker brushes.

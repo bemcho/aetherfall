@@ -44,7 +44,10 @@ use super::{
 use crate::{
     home::{
         HomeScene,
-        art::city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
+        art::{
+            city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
+            water::ShaderReport,
+        },
         districts::DistrictBlocks,
         driver::{ChosenMonth, HomeGame, HomeLook},
         hud_alerts::HomeAlerts,
@@ -2123,4 +2126,37 @@ fn every_garden_plant_wears_its_surface_matte() {
             plant.name
         );
     }
+}
+
+#[test]
+fn a_broken_plant_shader_is_told_of_once_like_files_that_cannot_be_used() {
+    let scratch = Scratch::new("gardens-shader-notice");
+    let folder = fixture_release(&scratch);
+    let (mut app, _) = live_app_checked(&scratch, folder, NO_GARDENS_ROW);
+    let reason = "told of on the bar".to_owned();
+
+    app.world()
+        .resource::<ShaderWatch<Plants>>()
+        .publish(ShaderReport::Failed(reason.clone()));
+    let log = logged_by(&scratch, || (0..3).for_each(|_| app.update()));
+
+    assert_eq!(refusal_of(&app), Some(Refusal::Invalid));
+    let error = GardenError::BrokenShader { reason };
+    let refused_for_this = format!("gardens unavailable reason=invalid: {error}\n");
+    assert_eq!(log.matches(&refused_for_this).count(), 1, "{log}");
+    let line = unavailable_line(&app, "invalid");
+    assert_eq!(on_the_bar(&app, &line).len(), 1);
+}
+
+#[test]
+fn a_test_build_reads_no_installed_gardens() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+
+    add(&mut app);
+
+    assert!(matches!(
+        app.world().resource::<GardenFolder>().0,
+        Err(GardenError::MissingFolder(_))
+    ));
 }

@@ -29,8 +29,9 @@
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
-//!   city's release, a file that then does not load (the plants' shader among them) or a
-//!   replacement without a flower it must keep logs one line,
+//!   city's release, a file that then does not load (the plants' shader among them), a plants'
+//!   shader that cannot be built (also once the gardens stand) or a replacement without a flower
+//!   it must keep logs one line,
 //!   `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
 //!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
 //!   player in one plain line, while Low, High or Ultra is chosen. A city with no gardens folder
@@ -93,7 +94,7 @@ use self::{
     swap::{CloseLoad, Fitted, GardenScenes, Superseded},
     tiers::ViewLines,
     warming::{PipelineSample, Warmth},
-    wind::{BREEZE, GardenMaterial, GardenShader, SHADER_PATH, WindClock, add_wind_clock},
+    wind::{BREEZE, GardenMaterial, GardenShader, Plants, SHADER_PATH, WindClock, add_wind_clock},
 };
 use crate::{
     AppState,
@@ -101,6 +102,7 @@ use crate::{
         art::{
             city::{self, CityRoot, FirstPictureHold},
             sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
+            water::ShaderWatch,
         },
         driver::HomeGame,
         hud_alerts::HomeAlerts,
@@ -301,6 +303,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
+    ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
@@ -372,6 +375,7 @@ fn add_planting(app: &mut App) {
             (
                 measure_the_picture.after(CameraUpdateSystems),
                 planting::range_the_plants_anew.run_if(resource_changed::<ViewLines>),
+                swap::refuse_a_broken_shader.run_if(gardens_standing),
                 warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
