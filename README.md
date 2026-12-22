@@ -1,5 +1,9 @@
 # Aetherfall
 
+![Rock City, a garden city of pale stone and bronze on a floating island, with two waterfalls falling into storm clouds](assets/art/splash/rock-city.png)
+
+*Rock City, the reference artwork that the city in the game is modelled on.*
+
 Aetherfall is a real-time strategy game fought across floating islands. It opens
 on live Home, where you run the Tidewardens' Month at the Table. Its battle
 preview pits the Ironcrown against the Tidewardens on Cinder Strait. The Rock
