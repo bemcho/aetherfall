@@ -101,13 +101,13 @@ const STONE_FAMILIES: [(&str, Laying); 8] = [
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// The stone whose colour map is embedded in its model, by the material's name in the release. The
-/// canal's maps repeat the shared families; the grain, the rock under the trees and the island's
-/// sunwarmed rift have no regular blocks. The compass floor is one stone under two names,
-/// `Limestone` in the detail tier and `Limestone.001` in the distance tier. Left out are the compass
-/// pavement, whose one map holds painted brass with the paving and brass stays as it is, and the
-/// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
-/// materials.
-const EMBEDDED_STONE: [(&str, Laying); 11] = [
+/// canal's maps repeat the shared families; the grain and the rock under the trees have no regular
+/// blocks. The compass floor is one stone under two names, `Limestone` in the detail tier and
+/// `Limestone.001` in the distance tier. The island's sunwarmed rift is not here: it wears the
+/// shared `bank-rock` map. Left out are the compass pavement, whose one map holds painted brass with
+/// the paving and brass stays as it is, and the release's other embedded maps: metal, plants, earth,
+/// silt, steam and one baked model of mixed materials.
+const EMBEDDED_STONE: [(&str, Laying); 10] = [
     ("Canal | Sunstone", blocks(6, 12)),
     ("Canal | Tide", blocks(6, 12)),
     ("Canal | Crown", blocks(4, 4)),
@@ -118,10 +118,7 @@ const EMBEDDED_STONE: [(&str, Laying); 11] = [
     ("RC17 | stone", Laying::Unbroken),
     ("RC17 | basalt", Laying::Unbroken),
     ("RC17 | coping", Laying::Unbroken),
-    ("Sunwarmed rift", Laying::Unbroken),
 ];
-/// Materials that are a variant of an embedded stone and are laid as it is.
-const ALIASES: [(&str, &str); 1] = [("Sunwarmed rift | bank", "Sunwarmed rift")];
 /// The one model whose canal materials wear an irregular quarry sheet instead of the families.
 const QUARRY_MODEL: &str = "cliff.glb";
 
@@ -803,10 +800,6 @@ fn embedded_map_laying(model: &Path, name: &str) -> Option<Laying> {
     if !is_in(model, MODEL_FOLDERS) {
         return None;
     }
-    let name = ALIASES
-        .iter()
-        .find_map(|&(alias, stone)| (alias == name).then_some(stone))
-        .unwrap_or(name);
     let &(_, laying) = EMBEDDED_STONE.iter().find(|(stone, _)| *stone == name)?;
     let quarried = model.file_name().is_some_and(|file| file == QUARRY_MODEL);
     Some(if quarried { Laying::Unbroken } else { laying })
@@ -1875,7 +1868,6 @@ mod tests {
             ("Canal | Ochre", Some(blocks(4, 4))),
             ("Canal | Sunstone", Some(blocks(6, 12))),
             ("Meridian | Compass pavement", None),
-            ("Sunwarmed rift", Some(Laying::Unbroken)),
         ]
         .map(|(name, laying)| (name.to_owned(), laying));
 
@@ -1891,6 +1883,37 @@ mod tests {
             island.sort_by(|(first, _), (second, _)| first.cmp(second));
 
             assert_eq!(island, expected, "{tier}");
+        }
+    }
+
+    #[test]
+    fn the_installed_islands_rift_is_laid_unbroken_through_the_shared_bank_rock_map() {
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
+        };
+
+        for tier in MODEL_FOLDERS {
+            let island = colour_maps(&city, &city.join(tier).join("island.glb"));
+            for material in ["Sunwarmed rift", "Sunwarmed rift | bank"] {
+                let rift: Vec<_> = island.iter().filter(|(name, _)| name == material).collect();
+                assert!(!rift.is_empty(), "no {material} in {tier}");
+                for (name, map) in rift {
+                    assert_eq!(map.label(), None, "{material} in {tier}: a shared map");
+                    assert!(
+                        file_name(map).starts_with("bank-rock-colour."),
+                        "{material} in {tier}: {map}"
+                    );
+                    assert_eq!(
+                        map_laying(map, Some(name)),
+                        Some(Laying::Unbroken),
+                        "{material} in {tier}"
+                    );
+                }
+            }
         }
     }
 
