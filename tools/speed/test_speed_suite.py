@@ -18,8 +18,6 @@ TOOLS = SPEED.parent
 REPO = TOOLS.parent
 SCRIPT_PATH = re.compile(r"tools/[\w./-]+\.(?:sh|py)")
 TIMING = re.compile(r"gpu_ms|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS")
-# Walks that still time, each with who removes it.
-STILL_TIMING = {"walk_home_weather.sh": "agent2"}
 # Walks that read the frame trace for what the game did, not for what it cost.
 TRACE_READERS = {
     "walk_firefight.sh",       # the ticks of the frames and what was seen at them
@@ -57,18 +55,11 @@ class PlaytestTimesNothing(unittest.TestCase):
         self.assertTrue(scripts)
         for name in sorted(scripts):
             script = Path(name).name
-            if script in STILL_TIMING:
-                continue
             allowed = {"frames.csv"} if script in TRACE_READERS else set()
             with self.subTest(name):
                 self.assertEqual(timing_terms(REPO / name) - allowed, set())
 
     def test_every_exception_is_still_needed(self):
-        for script, owner in STILL_TIMING.items():
-            if (TOOLS / script).exists():
-                with self.subTest(script, removed_by=owner):
-                    self.assertTrue(timing_terms(TOOLS / script),
-                                    "nothing times any more: take it out of STILL_TIMING")
         for script in TRACE_READERS:
             with self.subTest(script):
                 self.assertIn("frames.csv", timing_terms(TOOLS / script),
