@@ -192,10 +192,13 @@ else:
 if fault != f"lightless-{run}":
     others.append(f"Home golden light: {'On' if lit else 'Off'}")
     log.insert(1, others[-1])
-if lit:
-    log.append("City look antialiasing: Taa")
-    if fault != f"dark-{run}":
-        log.append("City look TAA pass drawn")
+chosen = "Smaa" if stored.get("game.gfx_aa") == "smaa" else "Taa"
+if fault != f"unsmoothed-{run}":
+    log.append(f"City look antialiasing: {chosen}")
+if fault == f"resmoothed-{run}":
+    log.append(f"City look antialiasing: { {'Smaa': 'Taa', 'Taa': 'Smaa'}[chosen]}")
+if chosen == "Taa" and fault != f"dark-{run}":
+    log.append("City look TAA pass drawn")
 returns = "key:F9:0.2" in steps
 old_on_return = returns and fault == "old-on-return"
 if returns:
@@ -688,14 +691,13 @@ class WalkHomeGardens(GardensTree):
                                  f"home-gardens: Dark Factory walk {run_name} failed before it had "
                                  f"its still {still}")
 
-    def test_only_the_golden_runs_store_the_golden_light_on_with_taa(self):
+    def test_the_golden_runs_store_the_golden_light_on_with_taa_and_the_others_off_with_smaa(self):
         self.run_through()
         for line in PICTURE_RUNS:
             name = line.split()[0]
-            light = "on" if name in GOLDEN_RUNS else "off"
+            light, row = ("on", "taa") if name in GOLDEN_RUNS else ("off", "smaa")
             self.assertIn(f"game.gfx_home_look = {light}", self.settings_of(name), name)
-            self.assertEqual("game.gfx_aa = taa" in self.settings_of(name), name in GOLDEN_RUNS,
-                             name)
+            self.assertIn(f"game.gfx_aa = {row}", self.settings_of(name), name)
 
     def test_a_large_run_drawn_in_the_wrong_light_fails(self):
         for name, fault, message in (
@@ -707,6 +709,15 @@ class WalkHomeGardens(GardensTree):
         ):
             with self.subTest(run=name, fault=fault):
                 self.assert_fails(f"{fault}-{name}", message)
+
+    def test_a_large_run_smoothed_by_another_row_fails(self):
+        for name, fault, row in (
+            ("off-large", "unsmoothed", "SMAA"),
+            ("low-large", "resmoothed", "SMAA"),
+            ("high-golden", "resmoothed", "TAA"),
+        ):
+            with self.subTest(run=name, fault=fault):
+                self.assert_fails(f"{fault}-{name}", f"run {name} was not smoothed by {row} alone")
 
     def test_a_release_that_does_not_fit_the_city_stops_before_any_game_runs(self):
         shutil.copy(self.gardens / "flowering.json", self.gardens / "notes.json")
