@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from typing import NamedTuple
 import unittest
 
 import home_city_projection
@@ -36,7 +37,7 @@ FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/X
 WALKER_STEPS = FACTORY / "integrations/roadside/walk/steps.py"
 # The input steps xinput.py takes, as the walk uses them.
 INPUT_STEP = re.compile(
-    r"sleep:[0-9.]+|key:[A-Za-z0-9_]+:[0-9.]+|drag:[1-3]:-?[0-9]+:-?[0-9]+:[0-9.]+|at:[0-9]+:[0-9]+|scroll:-?[0-9]+"
+    r"sleep:[0-9.]+|key:[A-Za-z0-9_]+:[0-9.]+|drag:[1-3]:-?[0-9]+:-?[0-9]+:[0-9.]+:[0-9.]+|at:[0-9]+:[0-9]+|scroll:-?[0-9]+"
 )
 VIEW = "INFO aetherfall::home: Home view: live Home at tick 0 hash 00000000000000aa"
 ROCK_VIEW = VIEW.replace("live Home", "Rock City")
@@ -155,7 +156,10 @@ FAKE_WALKER = textwrap.dedent(
                 spans.append((float(os.environ["FAKE_STALL_S"]), None))
             if name == "sleep":
                 spans.append((float(value), pictured))
-            elif name in ("drag", "key"):
+            elif name == "drag":
+                moving, *still = value.split(":")[3:]
+                spans.append((float(moving) + 2 * sum(map(float, still)), None))
+            elif name == "key":
                 spans.append((float(value.split(":")[-1]), None))
             elif name == "shot":
                 spans.append((float(os.environ.get("FAKE_SHOT_S", "0.5")), None))
@@ -309,34 +313,60 @@ def pitch_limit(name):
     return float(re.search(rf"orbit\.{name} = ([0-9.]+)_f32\.to_radians\(\);", layout)[1])
 
 
-def motions_that_arrive(dy, seconds, lost_s):
-    """The pixels of a drag (xinput.py: 60 motions a second) that are not within `lost_s` of its
-    press or its release."""
-    count = max(1, int(seconds * 60))
-    lost = math.ceil(lost_s * 60)
-    return sum(round(dy * (index + 1) / count) - round(dy * index / count)
+class Drag(NamedTuple):
+    """A drag step (xinput.py): still for `hold_s` after the press, moving for `moving_s`, then
+    still for `hold_s` before the release."""
+    button: int
+    dx: int
+    dy: int
+    moving_s: float
+    hold_s: float
+
+    @classmethod
+    def of(cls, step):
+        button, dx, dy, moving_s, *hold_s = step.split(":")[1:]
+        return cls(int(button), int(dx), int(dy), float(moving_s), float(hold_s[0]) if hold_s else 0.0)
+
+    @property
+    def length_s(self):
+        return self.moving_s + 2 * self.hold_s
+
+
+def motions_that_arrive(pixels, drag, lost_s):
+    """The pixels of one axis of a drag (xinput.py: 60 motions a second) that are not within
+    `lost_s` of its press or its release."""
+    count = max(1, int(drag.moving_s * 60))
+    lost = math.ceil(max(0.0, lost_s - drag.hold_s) * 60)
+    return sum(round(pixels * (index + 1) / count) - round(pixels * index / count)
                for index in range(lost, count - lost))
+
+
+def waited_s(step):
+    """How long a sleep or a drag keeps the walk before its next step."""
+    if step.startswith("drag:"):
+        return Drag.of(step).length_s
+    return float(step.split(":")[1]) if step.startswith("sleep:") else 0.0
 
 
 def poses(run, lost_s=0.0):
     """The camera at each picture of a run, from its wheel and drag steps. The game drops the
-    motions of the frames that press and release the right button: `lost_s` at each end."""
+    motions of the frames that press and release a drag's button: `lost_s` at each end."""
     pose = dict(OPENING)
     taken = {}
     for step in steps_of(run):
         kind, _, value = step.partition(":")
         if kind == "scroll":
             pose["distance"] *= NOTCH ** int(value)
-        elif step.startswith("drag:2:"):
-            dx, dy = (int(part) for part in step.split(":")[2:4])
-            pose["east"] -= dx * PAN_PER_PIXEL * pose["distance"]
-            pose["south"] -= dy * PAN_PER_PIXEL * pose["distance"]
-        elif step.startswith("drag:3:"):
-            dx, dy = (int(part) for part in step.split(":")[2:4])
-            assert dx == 0, "the walk does not turn"
-            arrived = motions_that_arrive(dy, float(step.split(":")[4]), lost_s)
-            tilted = pose["pitch"] + math.degrees(TURN_RAD_PER_PIXEL * arrived)
-            pose["pitch"] = min(max(tilted, pitch_limit("min_pitch")), pitch_limit("max_pitch"))
+        elif kind == "drag":
+            drag = Drag.of(step)
+            right, down = (motions_that_arrive(pixels, drag, lost_s) for pixels in (drag.dx, drag.dy))
+            if drag.button == 2:
+                pose["east"] -= right * PAN_PER_PIXEL * pose["distance"]
+                pose["south"] -= down * PAN_PER_PIXEL * pose["distance"]
+            elif drag.button == 3:
+                assert drag.dx == 0, "the walk does not turn"
+                tilted = pose["pitch"] + math.degrees(TURN_RAD_PER_PIXEL * down)
+                pose["pitch"] = min(max(tilted, pitch_limit("min_pitch")), pitch_limit("max_pitch"))
         elif kind == "shot":
             taken[value] = dict(pose, up=ground_m(pose))
     return taken
@@ -457,6 +487,16 @@ def vertices(path):
             yield from struct.iter_unpack("<3f", blob[start:start + 12 * accessor["count"]])
 
 
+def judging_function(name):
+    """One function of the walk's judging script, by itself."""
+    script = WALK.read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    definition = next(node for node in ast.parse(script).body
+                      if isinstance(node, ast.FunctionDef) and node.name == name)
+    namespace = {}
+    exec(compile(ast.Module([definition], []), str(WALK), "exec"), namespace)
+    return namespace[name]
+
+
 class Plan(unittest.TestCase):
     def test_the_script_parses(self):
         self.assertEqual(bash('bash -n "$1"', "bash", str(WALK)).returncode, 0)
@@ -536,14 +576,22 @@ class Plan(unittest.TestCase):
                 pause, hide = steps.index("key:space:0.1"), steps.index("key:F1:0.2")
                 self.assertTrue(begin < day < pause < hide < steps.index("at:640:360"))
 
-    def test_the_tilt_is_the_same_whatever_a_slow_press_or_release_frame_swallows(self):
-        """Walk c6fc9318: the slower clouds run lost one motion more and stood 4 px off."""
+    def test_the_camera_is_the_same_whatever_a_slow_press_or_release_frame_swallows(self):
+        """Walk b66e99d3: the off run lost the pan's first step and stood 0.97 m further west."""
         for run in RUNS:
             exact = poses(run)
             slow = poses(run, lost_s=LOST_AT_EACH_END_S)
             for shot, pose in exact.items():
-                with self.subTest(run=run, shot=shot):
-                    self.assertAlmostEqual(slow[shot]["pitch"], pose["pitch"], places=6)
+                for part in ("distance", "pitch", "east", "south"):
+                    with self.subTest(run=run, shot=shot, part=part):
+                        self.assertAlmostEqual(slow[shot][part], pose[part], places=6)
+
+    def test_a_drag_is_judged_to_last_its_motion_and_a_hold_at_each_end(self):
+        seconds = judging_function("seconds")
+        for step, length_s in (("drag:2:-46:-201:3.0:0.2", 3.4), ("drag:2:-46:-201:3.0", 3.0),
+                               ("sleep:16", 16.0), ("shot:steep", 0.0), ("at:640:360", 0.0)):
+            with self.subTest(step=step):
+                self.assertAlmostEqual(seconds(step), length_s)
 
     def test_the_pictures_are_taken_at_their_distances_tilted_to_20_degrees_over_the_vats(self):
         taken = {**poses("still"), **poses("high")}
@@ -638,8 +686,7 @@ class Plan(unittest.TestCase):
                 steps = steps_of(run)
                 after = steps[steps.index(sourced('printf %s "$STEAM_PAN"')) + 1:]
                 first = next(index for index, step in enumerate(after) if step.startswith("shot:"))
-                waited = sum(float(step.split(":")[-1]) for step in after[:first]
-                             if step.startswith(("sleep:", "drag:")))
+                waited = sum(map(waited_s, after[:first]))
                 self.assertGreater(waited, settles_s)
 
     def test_no_box_that_judges_against_off_touches_an_old_vent_card(self):
