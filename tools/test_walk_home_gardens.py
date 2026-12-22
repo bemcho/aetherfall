@@ -179,7 +179,8 @@ size = "2560x1440" if big else "1280x720"
 assert value("-S") == size and stored.get("display.size") == size, "the run's size"
 TRACE_START = 1_750_000_000.0  # the wall second at which the trace's elapsed_s was 0
 FIRST_FRAME_S = 4.0
-FRAME_S = 0.025
+# What the private display takes for a frame at each size.
+FRAME_S = 0.060 if big else 0.017
 BASE_MS = {"opening": {"off": 4.0, "bare": 4.4, "high": 5.0},
            "nearer": {"off": 4.5, "bare": 5.0, "high": 5.7}}
 CLOCK_MHZ = {"off": 1200, "bare": 1300, "high": 1800}
@@ -215,7 +216,7 @@ def play_timed():
     """game.log, frames.csv and gpu.csv of a timed run, from its steps."""
     events = [(FIRST_FRAME_S, line) for line in log]
     events.append((FIRST_FRAME_S, "Home view: live Home at tick 1800 hash 43696610d6c33818"))
-    frame_s = 0.1 if fault in (f"slow-frames-{run}",) else FRAME_S
+    frame_s = 0.1 if fault == f"slow-frames-{run}" else FRAME_S
     rows, elapsed, view, names, moving, seen = [], FIRST_FRAME_S, "opening", True, False, 0
 
     def frames(seconds):

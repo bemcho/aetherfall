@@ -156,14 +156,18 @@ visit() {
 # A mark in the log, without a lasting change: the names come up and go again.
 mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sHidden:10'
 
+# Seconds each view is timed, by window size. The private display draws a 2560x1440 frame every 54
+# to 72 ms (1280x720: about 17 ms), and a median takes MIN_FRAMES of them.
+declare -A view_seconds=([1280x720]=9 [2560x1440]=18)
+
 # A timed run: its name, the city folder, the stored Gardens value and the window's size. Each view
 # is timed between two marks, after its picture has stood still, so the wheel's movement and the
 # other view lie outside. The settle steps leave one still of each view.
 time_views() {
     local name=$1 city_dir=$2 stored=$3 size=$4
-    local centre="$((${size%x*} / 2)):$((${size#*x} / 2))"
-    local steps="$clear_table at:$centre settle:opening sleep:4 $mark sleep:9 $mark"
-    steps+=" scroll:2 settle:nearer sleep:3 $mark sleep:9 $mark"
+    local centre="$((${size%x*} / 2)):$((${size#*x} / 2))" timed="sleep:${view_seconds[$size]}"
+    local steps="$clear_table at:$centre settle:opening sleep:4 $mark $timed $mark"
+    steps+=" scroll:2 settle:nearer sleep:3 $mark $timed $mark"
     visit "$name" "$city_dir" "$stored" "$steps" "$size"
 }
 
