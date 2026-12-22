@@ -79,7 +79,7 @@ city_ready='waitlog:Home:\snew\scity\sready:180'
 fitted='waitlog:Home\sgardens:\sfitted\s:180'
 # The windows and the name chips would cover the plants.
 clear_table='key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
-overview='settle:opening scroll:7 settle:222m scroll:-7 sleep:1'
+overview='settle:opening scroll:7 settle:at222 scroll:-7 sleep:1'
 # Ivory and Wisteria flower over the Tally Wall (a pick from 2,400 m, at the pixel that
 # test_walk_home_gardens.py projects, then 40 m), Grove Wisteria at the North Row stop, a grove by the west edge lodge and an orchard from the north rotunda,
 # six notches out (about 141 m).
@@ -348,7 +348,7 @@ def report_cover_times():
 
 
 def check_pictures():
-    for shot in ("opening", "222m"):
+    for shot in ("opening", "at222"):
         require_same(("off-line", shot), ("off", shot), "a stored Off is not today's picture")
     require_same(("absent", "opening"), ("off", "opening"),
                  "with no gardens folder the picture is not today's")
@@ -513,6 +513,6 @@ if __name__ == "__main__":
     check_placement()
     check_gpu()
     print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
-          "and orchard of off and high from the same camera, and the opening, 222m and grove (close) "
+          "and orchard of off and high from the same camera, and the opening, at222 and grove (close) "
           "of off, low and high.")
 PY
