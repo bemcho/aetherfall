@@ -369,7 +369,7 @@ fn gardens_switched_off_while_the_city_is_held_give_it_back_at_once() {
     let (mut app, _source) = launch(&scratch, held);
     run_into_the_hold(&mut app);
 
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     frames_until_the_city_shows(&mut app, UNHELD_FRAMES);
 
     assert_nothing_has_swapped(&mut app);
@@ -386,7 +386,7 @@ fn gardens_switched_to_low_while_the_city_is_held_keep_it_until_they_stand() {
     let (mut app, source) = launch(&scratch, held);
     run_into_the_hold(&mut app);
 
-    choose(&mut app, GardenQuality::Low);
+    choose(&mut app, GardenChoice::Low);
     run_into_the_hold(&mut app);
     source.let_go(INFILL_MAP);
     load_the_files(&mut app);
@@ -399,7 +399,7 @@ fn gardens_switched_to_low_while_the_city_is_held_keep_it_until_they_stand() {
 fn gardens_off_never_hold_the_city() {
     let scratch = Scratch::new("gardens-first-off");
     let (mut app, _source) = launch(&scratch, Source::default());
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     let unheld = |app: &mut App| {
         assert!(!app.world().resource::<FirstPictureHold>().0);
         city_shows(app)

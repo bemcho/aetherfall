@@ -1,11 +1,15 @@
 //! The owner's vegetation in Home (veg-01): the planting study's gardens, drawn as instanced plants
 //! with the study's wind.
 //!
-//! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low or High; with Off
-//!   nothing of the release is read, loaded or spawned (only the plants' shader is held), and
-//!   turning it Off lets go of the species already loaded.
-//!   Low draws the distance meshes alone, culled nearer and without wind; High draws both tiers
-//!   with the wind. An unknown value is warned once and is Off.
+//! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low, High or Ultra;
+//!   with Off nothing of the release is read, loaded or spawned (only the plants' shader is held),
+//!   and turning it Off lets go of the species already loaded.
+//!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
+//!   and distance tiers with the wind. An unknown value is warned once and is Off.
+//! - **Ultra** is High with more, from a release that has a close tier: the close meshes are
+//!   loaded, and held until Ultra is left (not drawn yet: `tiers.rs` still ranges Ultra as High),
+//!   and light passes through the leaves by the release's shares, with the back of a leaf shaded
+//!   by the sun's shadows. A release without a close tier is planted at Ultra exactly as at High.
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
@@ -90,6 +94,15 @@ const GARDENS_SETTING: &str = "gardens";
 
 /// The Gardens row's choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GardenChoice {
+    Off,
+    Low,
+    High,
+    Ultra,
+}
+
+/// The meshes and distance ranges a choice plants with (`tiers.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GardenQuality {
     Off,
     Low,
@@ -104,7 +117,7 @@ impl fmt::Display for UnknownGardens {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "the Gardens value {:?} is not off, low or high",
+            "the Gardens value {:?} is not off, low, high or ultra",
             self.0
         )
     }
@@ -112,43 +125,74 @@ impl fmt::Display for UnknownGardens {
 
 impl std::error::Error for UnknownGardens {}
 
-impl GardenQuality {
+impl GardenChoice {
+    /// The row's order.
+    const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Ultra];
+
     /// Off until the GPU budget walk measures the gardens: the Home look must not change for the
     /// other walks before then.
     const DEFAULT: Self = Self::Off;
 
-    /// The quality a stored `game.gardens` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
-        match value {
-            None => Ok(Self::DEFAULT),
-            Some("off") => Ok(Self::Off),
-            Some("low") => Ok(Self::Low),
-            Some("high") => Ok(Self::High),
-            Some(other) => Err(UnknownGardens(other.to_owned())),
+    /// The word the settings file stores for this choice.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Ultra => "ultra",
         }
     }
 
-    /// The meshes this quality draws.
-    fn tiers(self) -> &'static [Tier] {
+    /// The choice a stored `game.gardens` value names; a missing one is the default.
+    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
+        let Some(value) = value else {
+            return Ok(Self::DEFAULT);
+        };
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.word() == value)
+            .ok_or_else(|| UnknownGardens(value.to_owned()))
+    }
+
+    /// The quality the plants are placed and ranged at.
+    fn quality(self) -> GardenQuality {
+        match self {
+            Self::Off => GardenQuality::Off,
+            Self::Low => GardenQuality::Low,
+            Self::High | Self::Ultra => GardenQuality::High,
+        }
+    }
+
+    /// The meshes this choice loads and holds, where a species has them.
+    fn held_tiers(self) -> &'static [Tier] {
         match self {
             Self::Off => &[],
             Self::Low => &[Tier::Distance],
             Self::High => &Tier::EVERY_PLANT,
+            Self::Ultra => &Tier::ALL,
         }
     }
 
     /// How hard the wind blows: Low holds the plants still.
     fn breeze(self) -> f32 {
         match self {
-            Self::High => BREEZE,
+            Self::High | Self::Ultra => BREEZE,
             Self::Off | Self::Low => 0.0,
+        }
+    }
+
+    /// The share of light that passes through the leaves of `species`, in every tier of it.
+    fn leaf_light(self, release: &GardenRelease, species: &str) -> f32 {
+        match self {
+            Self::Ultra => release.leaf_light(species),
+            Self::Off | Self::Low | Self::High => 0.0,
         }
     }
 }
 
-/// The quality the Gardens row asks for this frame.
+/// What the Gardens row asks for this frame.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-struct GardenRow(GardenQuality);
+struct GardenRow(GardenChoice);
 
 /// Where this launch looks for the gardens. A test inserts its own before the game is built.
 #[derive(Resource, Clone, Debug)]
@@ -171,6 +215,8 @@ struct GardenState {
     told_unavailable: bool,
     /// The bytes the gardens hold, once logged in this visit to Home.
     weighed: Option<swap::GardenBytes>,
+    /// The choice whose fit the log has told last, until its files are let go.
+    told_fit: Option<GardenChoice>,
 }
 
 /// The gardens' `PostUpdate` chain: it sees the camera's look as this frame will draw it, and
@@ -219,14 +265,15 @@ pub(in crate::home) fn add(app: &mut App) {
 }
 
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
-/// and take it away again, at the quality `GardenRow` asks for.
+/// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
-    app.insert_resource(GardenRow(GardenQuality::DEFAULT))
+    app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
             warned_unknown: false,
             told_unavailable: false,
             weighed: None,
+            told_fit: None,
         })
         .init_resource::<GardenSpecies>()
         .init_resource::<GardenScenes>()
@@ -234,12 +281,15 @@ fn add_planting(app: &mut App) {
         // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
         .init_resource::<PipelineBacklog>()
         .init_resource::<FirstPictureHold>()
+        // The city writes them to the log with the graphics memory; twice adding is harmless.
+        .add_message::<city::MemoryMoment>()
         // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
             Update,
             (
                 swap::uproot_the_gardens.run_if(not(gardens_standing)),
                 drop_the_files.run_if(not(gardens_standing)),
+                drop_the_close_files,
             )
                 .chain(),
         )
@@ -260,7 +310,7 @@ fn add_planting(app: &mut App) {
                 adopt_the_surfaces,
             )
                 .chain()
-                .after(drop_the_files)
+                .after(drop_the_close_files)
                 .run_if(in_state(AppState::Home)),
         )
         .configure_sets(
@@ -278,6 +328,7 @@ fn add_planting(app: &mut App) {
             (
                 warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
+                swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
             )
                 .chain()
@@ -311,7 +362,7 @@ fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Gardens" row: Off, Low and High, Off by default.
+/// The Game tab's "Gardens" row: Off, Low, High and Ultra, Off by default.
 fn gardens_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
@@ -320,8 +371,11 @@ fn gardens_row(text: &HomeText) -> GameRow {
     GameRow {
         key: GARDENS_SETTING.to_owned(),
         label: text.line("gardens.quality_label").to_owned(),
-        choices: ["off", "low", "high"].map(choice).to_vec(),
-        default: "off".to_owned(),
+        choices: GardenChoice::ALL
+            .map(GardenChoice::word)
+            .map(choice)
+            .to_vec(),
+        default: GardenChoice::DEFAULT.word().to_owned(),
     }
 }
 
@@ -334,26 +388,26 @@ fn read_the_gardens_row(
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
-    let quality = GardenQuality::from_setting(value).unwrap_or_else(|unknown| {
+    let choice = GardenChoice::from_setting(value).unwrap_or_else(|unknown| {
         if !state.warned_unknown {
             state.warned_unknown = true;
             warn!(
                 "Home gardens: {unknown}; Gardens falls back to {:?}",
-                GardenQuality::DEFAULT
+                GardenChoice::DEFAULT
             );
         }
-        GardenQuality::DEFAULT
+        GardenChoice::DEFAULT
     });
-    row.set_if_neq(GardenRow(quality));
+    row.set_if_neq(GardenRow(choice));
 }
 
 fn gardens_wanted(row: Res<GardenRow>) -> bool {
-    row.0 != GardenQuality::Off
+    row.0 != GardenChoice::Off
 }
 
 /// The gardens are wanted and nothing has refused them.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
-    row.0 != GardenQuality::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+    row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
 }
 
 /// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
@@ -368,13 +422,17 @@ fn hold_the_first_picture(
 }
 
 /// Lets go of every species mesh, material and replacement scene, and of the samples that draw
-/// them; Low or High loads them again.
+/// them; a later choice loads them again.
 fn drop_the_files(
     mut commands: Commands,
+    mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
+    if state.told_fit.is_some() {
+        state.told_fit = None;
+    }
     for sample in &samples {
         commands.entity(sample).despawn();
     }
@@ -386,12 +444,32 @@ fn drop_the_files(
     }
 }
 
+/// Lets go of the close meshes once Ultra is left, and of the samples that draw them.
+fn drop_the_close_files(
+    mut commands: Commands,
+    row: Res<GardenRow>,
+    mut species: ResMut<GardenSpecies>,
+    samples: Query<(Entity, &PipelineSample)>,
+) {
+    if row.0 == GardenChoice::Ultra || species.close_count() == 0 {
+        return;
+    }
+    for (sample, _) in samples
+        .iter()
+        .filter(|(_, sample)| sample.draws(Tier::Close))
+    {
+        commands.entity(sample).despawn();
+    }
+    species.drop_close();
+}
+
 fn end_the_visit(mut state: ResMut<GardenState>) {
     state.told_unavailable = false;
     state.weighed = None;
+    state.told_fit = None;
 }
 
-/// While Low or High is asked for and the release is refused, puts one line on Home's alerts bar,
+/// While gardens are asked for and the release is refused, puts one line on Home's alerts bar,
 /// once a visit: the player can click it away like any alert. Off takes it off the bar.
 fn tell_why_the_gardens_are_missing(
     row: Res<GardenRow>,
@@ -408,7 +486,7 @@ fn tell_why_the_gardens_are_missing(
     };
     let line = text.line(&format!("gardens.unavailable.{}", error.refusal()));
     let listed = alerts.0.list().iter().position(|alert| alert.text == line);
-    if row.0 == GardenQuality::Off {
+    if row.0 == GardenChoice::Off {
         if let Some(index) = listed {
             alerts.0.take(index);
         }
@@ -472,14 +550,14 @@ fn refused(error: GardenError) -> ReleaseCheck {
     ReleaseCheck::Refused(error)
 }
 
-/// Takes away gardens planted at another quality than the row asks for, Off included.
+/// Takes away gardens planted for another choice than the row's, Off included.
 fn uproot_changed_gardens(
     mut commands: Commands,
     row: Res<GardenRow>,
     gardens: Query<(Entity, &GardenRoot)>,
 ) {
     for (entity, garden) in &gardens {
-        if garden.quality != row.0 {
+        if garden.choice != row.0 {
             commands.entity(entity).despawn();
         }
     }
@@ -497,8 +575,8 @@ struct Planting<'w, 's> {
     cities: Query<'w, 's, Entity, With<CityRoot>>,
 }
 
-/// Plants the checked release under the city root at the row's quality, asking first for the
-/// species meshes it draws, with the wind the row asks for.
+/// Plants the checked release under the city root as the row asks, asking first for the species
+/// meshes it holds, with the wind and the light through the leaves the row asks for.
 fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let Planting {
         state,

@@ -18,12 +18,13 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     gltf::GltfAssetLabel,
+    light::TransmittedShadowReceiver,
     prelude::*,
     render::storage::ShaderBuffer,
 };
 
 use super::{
-    GardenQuality,
+    GardenChoice, GardenQuality,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
     tiers::{SizeClass, projected_size, tier_ranges},
     wind::{GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
@@ -32,10 +33,10 @@ use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
 /// The side of a chunk's square cell, in metres.
 const CELL_M: f32 = 64.0;
-/// The gardens under the city root, planted at one quality.
+/// The gardens under the city root, planted for one choice of the row.
 #[derive(Component, Debug)]
 pub(super) struct GardenRoot {
-    pub(super) quality: GardenQuality,
+    pub(super) choice: GardenChoice,
 }
 
 /// The plants of one cell, under an entity at the cell's middle, and how far from that middle its
@@ -66,7 +67,16 @@ pub(super) struct SpeciesMeshes {
     /// The file's own surface, copied into `material` once it has loaded.
     pub(super) surface: Handle<StandardMaterial>,
     pub(super) material: Handle<GardenMaterial>,
+    /// The share of light through the leaves the material is to have.
+    leaf_light: f32,
     adopted: bool,
+}
+
+impl SpeciesMeshes {
+    /// Whether light passes through the leaves, which picks other render pipelines.
+    pub(super) fn lets_light_through(&self) -> bool {
+        self.leaf_light > 0.0
+    }
 }
 
 /// Every species mesh the gardens have asked for, by tier and species.
@@ -74,44 +84,64 @@ pub(super) struct SpeciesMeshes {
 pub(super) struct GardenSpecies(pub(super) BTreeMap<(Tier, String), SpeciesMeshes>);
 
 impl GardenSpecies {
-    /// The species of the tiers `quality` draws.
-    pub(super) fn drawn_at(
+    /// The species meshes `choice` holds.
+    pub(super) fn held_at(
         &self,
-        quality: GardenQuality,
+        choice: GardenChoice,
     ) -> impl Iterator<Item = (&(Tier, String), &SpeciesMeshes)> {
-        let tiers = quality.tiers();
+        let tiers = choice.held_tiers();
         self.0
             .iter()
             .filter(move |((tier, _), _)| tiers.contains(tier))
     }
 
-    /// Every species of the tiers `quality` draws wears its file's surface.
-    pub(super) fn dressed_for(&self, quality: GardenQuality) -> bool {
-        self.drawn_at(quality).all(|(_, meshes)| meshes.adopted)
+    /// Every species mesh `choice` holds wears its file's surface.
+    pub(super) fn dressed_for(&self, choice: GardenChoice) -> bool {
+        self.held_at(choice).all(|(_, meshes)| meshes.adopted)
+    }
+
+    /// How many species have their close mesh asked for.
+    pub(super) fn close_count(&self) -> usize {
+        self.0
+            .keys()
+            .filter(|(tier, _)| *tier == Tier::Close)
+            .count()
+    }
+
+    pub(super) fn drop_close(&mut self) {
+        self.0.retain(|(tier, _), _| *tier != Tier::Close);
+    }
+
+    fn lets_light_through(&self, tier: Tier, species: &str) -> bool {
+        self.0
+            .get(&(tier, species.to_owned()))
+            .is_some_and(SpeciesMeshes::lets_light_through)
     }
 }
 
-/// Asks for the species meshes of the tiers `quality` draws and sets their wind, timed by
-/// `clock`.
+/// Asks for the species meshes `choice` holds and sets their wind, timed by `clock`, and the
+/// light through their leaves.
 pub(super) fn request_species(
     release: &GardenRelease,
-    quality: GardenQuality,
+    choice: GardenChoice,
     clock: &Handle<ShaderBuffer>,
     server: &AssetServer,
     materials: &mut Assets<GardenMaterial>,
     species: &mut GardenSpecies,
 ) {
-    for &tier in quality.tiers() {
+    for &tier in choice.held_tiers() {
         for (name, bounds) in &release.species {
             let Some(bounds) = bounds.of(tier) else {
                 continue;
             };
-            let wind = WindUniform::new(bounds.height, quality.breeze());
+            let wind = WindUniform::new(bounds.height, choice.breeze());
             let meshes = species.0.entry((tier, name.clone())).or_insert_with(|| {
                 species_meshes(tier, name, wind, clock.clone(), server, materials)
             });
+            meshes.leaf_light = choice.leaf_light(release, name);
             if let Some(mut material) = materials.get_mut(&meshes.material) {
                 material.extension.wind = wind;
+                material.base.diffuse_transmission = meshes.leaf_light;
             }
         }
     }
@@ -136,6 +166,7 @@ fn species_meshes(
         ),
         surface: server.load(file.with_label(surface_label())),
         material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
+        leaf_light: 0.0,
         adopted: false,
     }
 }
@@ -154,8 +185,8 @@ fn surface_label() -> String {
     format!("{material}/std")
 }
 
-/// Copies each loaded species surface into its garden material; the plants of a species that
-/// has none stay hidden.
+/// Copies each loaded species surface into its garden material, with the light through its leaves;
+/// the plants of a species that has none stay hidden.
 pub(super) fn adopt_surfaces(
     species: &mut GardenSpecies,
     surfaces: &Assets<StandardMaterial>,
@@ -166,6 +197,7 @@ pub(super) fn adopt_surfaces(
             && let Some(mut material) = materials.get_mut(&meshes.material)
         {
             material.base = surface.clone();
+            material.base.diffuse_transmission = meshes.leaf_light;
             meshes.adopted = true;
         }
     }
@@ -280,26 +312,27 @@ pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     )
 }
 
-/// Spawns `release` at `quality` under the city root `city`. The species of its tiers must have
-/// been requested.
+/// Spawns `release` as `choice` asks under the city root `city`. The species it holds must have
+/// been requested. A plant whose leaves let light through takes the sun's shadows on their backs
+/// too.
 pub(super) fn plant(
     commands: &mut Commands,
     city: Entity,
     release: &GardenRelease,
-    quality: GardenQuality,
+    choice: GardenChoice,
     species: &GardenSpecies,
 ) {
     let root = commands
         .spawn((
             Name::new("Gardens"),
-            GardenRoot { quality },
+            GardenRoot { choice },
             ChildOf(city),
             Transform::IDENTITY,
             // Shown once the gardens are fitted into the city (`swap.rs`).
             Visibility::Hidden,
         ))
         .id();
-    for chunk in chunk_plans(release, quality) {
+    for chunk in chunk_plans(release, choice.quality()) {
         let chunk_entity = commands
             .spawn((
                 GardenChunk {
@@ -310,12 +343,22 @@ pub(super) fn plant(
                 Visibility::Inherited,
             ))
             .id();
-        let plants: Vec<PlantBundle> = chunk
+        let (lit_through, opaque): (Vec<_>, Vec<_>) = chunk
             .meshes
             .into_iter()
-            .filter_map(|planted| plant_bundle(chunk_entity, planted, species))
+            .partition(|planted| species.lets_light_through(planted.tier, planted.species));
+        let bundles = |meshes: Vec<PlantedMesh<'_>>| -> Vec<PlantBundle> {
+            meshes
+                .into_iter()
+                .filter_map(|planted| plant_bundle(chunk_entity, planted, species))
+                .collect()
+        };
+        commands.spawn_batch(bundles(opaque));
+        let shaded: Vec<_> = bundles(lit_through)
+            .into_iter()
+            .map(|bundle| (bundle, TransmittedShadowReceiver))
             .collect();
-        commands.spawn_batch(plants);
+        commands.spawn_batch(shaded);
     }
 }
 

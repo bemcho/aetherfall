@@ -55,7 +55,7 @@ use super::{
 use crate::{
     AetherfallPlugin,
     home::art::{
-        city::{GARDENS_FOLDER, GARDENS_SOURCE, GardenReplacement, ModuleDigest},
+        city::{GARDENS_FOLDER, GARDENS_SOURCE, GardenReplacement, MemoryMoment, ModuleDigest},
         water::StoneMaterial,
     },
     tests::Scratch,
@@ -216,6 +216,24 @@ pub(super) fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf
     folder
 }
 
+/// `release_with_models` with the close tier and its shares of light.
+fn release_with_close_models(scratch: &Scratch) -> PathBuf {
+    let folder = release_with_models(scratch, &[INFILL_COVER]);
+    let layout = fixtures::close_layout().to_string();
+    fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+    fixtures::write(&folder, &close_file(), &close_model());
+    fixtures::seal(&folder);
+    folder
+}
+
+fn close_file() -> String {
+    layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES)
+}
+
+fn close_model() -> Vec<u8> {
+    glb(&[fixtures::CLOSE_SPECIES], ColourMap::Inside(&ktx2()))
+}
+
 fn files_under(root: &Path, folder: &Path, files: &mut Vec<String>) {
     for entry in std::fs::read_dir(folder).expect("a folder").flatten() {
         let path = entry.path();
@@ -349,7 +367,7 @@ pub(super) fn city_with_gardens_in(
     app.finish();
     app.cleanup();
     stand_the_city(&mut app);
-    choose(&mut app, GardenQuality::High);
+    choose(&mut app, GardenChoice::High);
     (app, reader)
 }
 
@@ -392,8 +410,8 @@ impl GltfExtensionHandler for PbrStandIn {
     }
 }
 
-pub(super) fn choose(app: &mut App, quality: GardenQuality) {
-    app.world_mut().resource_mut::<GardenRow>().0 = quality;
+pub(super) fn choose(app: &mut App, choice: GardenChoice) {
+    app.world_mut().resource_mut::<GardenRow>().0 = choice;
 }
 
 pub(super) fn run_until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
@@ -465,12 +483,12 @@ fn the_originals_go_and_the_replacements_and_plants_come_and_off_swaps_back() {
     assert_eq!(shown_replacements(&mut app), REPLACED);
     assert!(app.world().resource::<GardenState>().weighed.is_some());
 
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     app.update();
     app.update();
     assert_the_city_is_as_it_was(&mut app);
 
-    choose(&mut app, GardenQuality::High);
+    choose(&mut app, GardenChoice::High);
     fit(&mut app);
     assert_eq!(hidden_modules(&mut app), SUPERSEDED);
 }
@@ -482,7 +500,7 @@ fn a_change_of_quality_replants_without_bringing_the_originals_back() {
     let (mut app, _source) = city_with_gardens(&folder, Source::default());
     fit(&mut app);
 
-    choose(&mut app, GardenQuality::Low);
+    choose(&mut app, GardenChoice::Low);
     app.update();
 
     assert_eq!(count::<GardenDecoration>(&mut app), fixtures::PLANTS.len());
@@ -619,7 +637,7 @@ fn files_that_arrive_after_off_leave_nothing_over() {
         .resource::<AssetServer>()
         .load(AssetPath::from(INFILL_MAP).with_source(GARDENS_SOURCE));
 
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     app.update();
     source.let_go(INFILL_MAP);
     run_until(&mut app, "the late map", |app| {
@@ -919,11 +937,11 @@ fn low_to_high_keeps_the_city_whole_until_the_detail_pipelines_are_quiet() {
     let scratch = Scratch::new("gardens-warm-low-to-high");
     let folder = release_with_models(&scratch, &[INFILL_COVER]);
     let (mut app, _source) = city_with_gardens(&folder, Source::default());
-    choose(&mut app, GardenQuality::Low);
+    choose(&mut app, GardenChoice::Low);
     fit(&mut app);
 
     compiling(&app, 1);
-    choose(&mut app, GardenQuality::High);
+    choose(&mut app, GardenChoice::High);
     let all_tiers = fixtures::SPECIES.len() * Tier::EVERY_PLANT.len();
     run_until(&mut app, "the detail samples", |app| {
         count::<PipelineSample>(app) == all_tiers
@@ -1030,9 +1048,141 @@ fn the_samples_leave_with_the_species_they_draw() {
     let (mut app, _source) = city_with_gardens(&folder, Source::default());
     fit(&mut app);
 
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     app.update();
     app.update();
 
     assert_eq!(count::<PipelineSample>(&mut app), 0);
+}
+
+fn samples(app: &mut App) -> BTreeSet<Entity> {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<PipelineSample>>()
+        .iter(world)
+        .collect()
+}
+
+/// Every species in the tiers each plant has, and the one close mesh.
+const EVERY_SAMPLE_AT_ULTRA: usize = fixtures::SPECIES.len() * Tier::EVERY_PLANT.len() + 1;
+
+#[test]
+fn to_and_from_ultra_every_sample_is_drawn_anew_and_the_city_waits_for_them() {
+    let scratch = Scratch::new("gardens-warm-ultra");
+    let folder = release_with_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    let mut before = samples(&mut app);
+    let ways = [
+        (GardenChoice::Ultra, EVERY_SAMPLE_AT_ULTRA),
+        (GardenChoice::High, EVERY_SAMPLE_AT_ULTRA - 1),
+    ];
+
+    for (choice, expected) in ways {
+        compiling(&app, 1);
+        choose(&mut app, choice);
+        run_until(&mut app, "the new samples", |app| {
+            let drawn = samples(app);
+            drawn.len() == expected && drawn.is_disjoint(&before)
+        });
+        assert_stays_unswapped(&mut app);
+
+        compiling(&app, 0);
+        fit(&mut app);
+        assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+        before = samples(&mut app);
+    }
+}
+
+#[test]
+fn a_close_mesh_is_loaded_at_ultra_alone() {
+    let scratch = Scratch::new("gardens-ultra-close-absent");
+    let folder = release_with_close_models(&scratch);
+    let absent = close_file();
+    let source = Source {
+        absent: &[&absent],
+        ..Source::default()
+    };
+    let (mut app, _source) = city_with_gardens(&folder, source);
+    fit(&mut app);
+
+    choose(&mut app, GardenChoice::Ultra);
+
+    assert_eq!(refusal(&mut app), Refusal::Invalid);
+    assert!(matches!(
+        refused_error(&app),
+        GardenError::DoesNotLoad { first, .. } if first.ends_with(&absent)
+    ));
+}
+
+/// Chooses `choice` and runs until its gardens are fitted and told of.
+fn fit_anew(app: &mut App, choice: GardenChoice) {
+    choose(app, choice);
+    app.update();
+    fit(app);
+}
+
+/// The quality and plant bytes of every fit marked for the memory log since the last call.
+fn fits_marked(app: &mut App) -> Vec<(&'static str, u64)> {
+    app.world_mut()
+        .resource_mut::<Messages<MemoryMoment>>()
+        .drain()
+        .filter_map(|moment| match moment {
+            MemoryMoment::GardensFitted {
+                quality,
+                plant_bytes,
+            } => Some((quality, plant_bytes)),
+            MemoryMoment::HomeShown => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_fitted_quality_is_marked_once_with_the_bytes_of_its_plants() {
+    let scratch = Scratch::new("gardens-memory-moments");
+    let folder = release_with_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    let high = fits_marked(&mut app);
+    app.update();
+    assert!(fits_marked(&mut app).is_empty(), "once a choice");
+
+    fit_anew(&mut app, GardenChoice::Ultra);
+    let ultra = fits_marked(&mut app);
+
+    let ([("high", high_bytes)], [("ultra", ultra_bytes)]) = (high.as_slice(), ultra.as_slice())
+    else {
+        panic!("{high:?} then {ultra:?}");
+    };
+    assert!(*high_bytes > 0);
+    assert!(ultra_bytes > high_bytes, "the close mesh and its map");
+}
+
+#[test]
+fn ultra_says_once_what_it_holds_and_does_not_draw() {
+    let cases: [(&str, fn(&Scratch) -> PathBuf, &str); 2] = [
+        (
+            "close",
+            release_with_close_models,
+            "Ultra holds the close meshes of 1 species, loaded and not drawn yet",
+        ),
+        (
+            "two-tiers",
+            |scratch| release_with_models(scratch, &[INFILL_COVER]),
+            "Ultra draws as High: this release has no close meshes",
+        ),
+    ];
+    for (name, release, line) in cases {
+        let scratch = Scratch::new(&format!("gardens-ultra-told-{name}"));
+        let folder = release(&scratch);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+        fit(&mut app);
+
+        let log = logged_by(&scratch, || {
+            fit_anew(&mut app, GardenChoice::Ultra);
+            app.update();
+        });
+
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+    }
 }

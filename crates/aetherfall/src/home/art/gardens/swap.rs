@@ -20,7 +20,7 @@ use bevy::{
 };
 
 use super::{
-    GardenQuality, GardenRow, GardenState, ReleaseCheck,
+    GardenChoice, GardenRow, GardenState, ReleaseCheck,
     layout::GardenError,
     planting::{GardenRoot, GardenSpecies},
     refused,
@@ -31,7 +31,7 @@ use super::{
 use crate::home::art::{
     city::{
         CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
-        HiddenByGardens, ModuleDigest, map_sampler,
+        HiddenByGardens, MemoryMoment, ModuleDigest, map_sampler,
     },
     water::StoneMaterial,
 };
@@ -299,13 +299,8 @@ impl Arrivals {
         }
     }
 
-    fn note_species(
-        &mut self,
-        files: &DrawnFiles,
-        species: &GardenSpecies,
-        quality: GardenQuality,
-    ) {
-        for (_, meshes) in species.drawn_at(quality) {
+    fn note_species(&mut self, files: &DrawnFiles, species: &GardenSpecies, choice: GardenChoice) {
+        for (_, meshes) in species.held_at(choice) {
             self.note_mesh(files, meshes.mesh.id());
             self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
         }
@@ -463,6 +458,51 @@ pub(super) fn fit_the_gardens(
         state.weighed = Some(bytes);
     }
     commands.entity(root).insert(Fitted);
+}
+
+/// Once for each choice whose gardens are fitted: says what Ultra holds that it does not draw, and
+/// marks the graphics memory's moment.
+pub(super) fn tell_the_fit(
+    mut state: ResMut<GardenState>,
+    files: DrawnFiles,
+    species: Res<GardenSpecies>,
+    fitted: Query<&GardenRoot, With<Fitted>>,
+    mut moments: MessageWriter<MemoryMoment>,
+) {
+    let Ok(garden) = fitted.single() else {
+        return;
+    };
+    let choice = garden.choice;
+    if state.told_fit == Some(choice) {
+        return;
+    }
+    state.told_fit = Some(choice);
+    if choice == GardenChoice::Ultra {
+        tell_what_ultra_holds(species.close_count());
+    }
+    moments.write(MemoryMoment::GardensFitted {
+        quality: choice.word(),
+        plant_bytes: plant_bytes(&files, &species, choice),
+    });
+}
+
+fn tell_what_ultra_holds(close_meshes: usize) {
+    if close_meshes == 0 {
+        info!("Home gardens: Ultra draws as High: this release has no close meshes");
+    } else {
+        info!(
+            "Home gardens: Ultra holds the close meshes of {close_meshes} species, loaded and \
+             not drawn yet"
+        );
+    }
+}
+
+/// The bytes of the plants' own meshes and textures, without the replacement modules'.
+fn plant_bytes(files: &DrawnFiles, species: &GardenSpecies, choice: GardenChoice) -> u64 {
+    let mut plants = Arrivals::default();
+    plants.note_species(files, species, choice);
+    let bytes = plants.bytes(files);
+    bytes.meshes + bytes.textures
 }
 
 /// Shows the fitted gardens and their replacements and hides the modules they supersede, all in

@@ -17,6 +17,7 @@ use bevy::{
     },
     ecs::schedule::ScheduleBuildError,
     input::ButtonState,
+    light::TransmittedShadowReceiver,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
@@ -288,7 +289,7 @@ pub(super) fn count<C: Component>(app: &mut App) -> usize {
     world.query_filtered::<(), With<C>>().iter(world).count()
 }
 
-fn row(app: &App) -> GardenQuality {
+fn row(app: &App) -> GardenChoice {
     app.world().resource::<GardenRow>().0
 }
 
@@ -328,6 +329,9 @@ struct PlantView {
     material: AssetId<GardenMaterial>,
     range: VisibilityRange,
     chunk: Entity,
+    transform: Transform,
+    /// The back of its leaves takes the sun's shadows.
+    shaded_behind: bool,
 }
 
 fn plants(app: &mut App) -> Vec<PlantView> {
@@ -339,15 +343,21 @@ fn plants(app: &mut App) -> Vec<PlantView> {
             &MeshMaterial3d<GardenMaterial>,
             &VisibilityRange,
             &ChildOf,
+            &Transform,
+            Has<TransmittedShadowReceiver>,
         )>()
         .iter(world)
-        .map(|(plant, mesh, material, range, parent)| PlantView {
-            name: plant.0.clone(),
-            mesh: mesh.id(),
-            material: material.id(),
-            range: range.clone(),
-            chunk: parent.parent(),
-        })
+        .map(
+            |(plant, mesh, material, range, parent, transform, shaded_behind)| PlantView {
+                name: plant.0.clone(),
+                mesh: mesh.id(),
+                material: material.id(),
+                range: range.clone(),
+                chunk: parent.parent(),
+                transform: *transform,
+                shaded_behind,
+            },
+        )
         .collect();
     views.sort_by(|a, b| a.name.cmp(&b.name));
     views
@@ -474,7 +484,7 @@ fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
 }
 
 #[test]
-fn the_gardens_row_offers_off_low_and_high_and_defaults_to_off() {
+fn the_gardens_row_offers_off_low_high_and_ultra_and_defaults_to_off() {
     let text = HomeText::builtin().expect("the home text");
     let row = gardens_row(&text);
     assert_eq!(row.key, "gardens");
@@ -491,30 +501,34 @@ fn the_gardens_row_offers_off_low_and_high_and_defaults_to_off() {
             ("off", text.line("gardens.quality.off")),
             ("low", text.line("gardens.quality.low")),
             ("high", text.line("gardens.quality.high")),
+            ("ultra", text.line("gardens.quality.ultra")),
         ]
     );
 
-    for (value, quality) in [
-        (None, GardenQuality::Off),
-        (Some("off"), GardenQuality::Off),
-        (Some("low"), GardenQuality::Low),
-        (Some("high"), GardenQuality::High),
+    for (value, choice) in [
+        (None, GardenChoice::Off),
+        (Some("off"), GardenChoice::Off),
+        (Some("low"), GardenChoice::Low),
+        (Some("high"), GardenChoice::High),
+        (Some("ultra"), GardenChoice::Ultra),
     ] {
-        assert_eq!(GardenQuality::from_setting(value), Ok(quality), "{value:?}");
+        assert_eq!(GardenChoice::from_setting(value), Ok(choice), "{value:?}");
     }
     assert_eq!(
-        GardenQuality::from_setting(Some("lush")),
+        GardenChoice::from_setting(Some("lush")),
         Err(UnknownGardens("lush".into()))
     );
-    assert_eq!(GardenQuality::Off.tiers(), &[] as &[Tier]);
-    assert_eq!(GardenQuality::Low.tiers(), &[Tier::Distance]);
-    assert_eq!(GardenQuality::High.tiers(), &Tier::EVERY_PLANT);
+    assert_eq!(GardenChoice::Off.held_tiers(), &[] as &[Tier]);
+    assert_eq!(GardenChoice::Low.held_tiers(), &[Tier::Distance]);
+    assert_eq!(GardenChoice::High.held_tiers(), &Tier::EVERY_PLANT);
+    assert_eq!(GardenChoice::Ultra.held_tiers(), &Tier::ALL);
     assert_eq!(
-        GardenQuality::Low.breeze(),
+        GardenChoice::Low.breeze(),
         0.0,
         "Low holds the plants still"
     );
-    assert!(GardenQuality::High.breeze() > 0.0);
+    assert!(GardenChoice::High.breeze() > 0.0);
+    assert_eq!(GardenChoice::Ultra.breeze(), GardenChoice::High.breeze());
 }
 
 #[test]
@@ -681,7 +695,11 @@ fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
 
 #[test]
 fn each_plant_shows_over_the_range_its_projected_size_gives_its_tier() {
-    for (quality, choice) in [(GardenQuality::High, "high"), (GardenQuality::Low, "low")] {
+    for (quality, choice) in [
+        (GardenQuality::High, "high"),
+        (GardenQuality::High, "ultra"),
+        (GardenQuality::Low, "low"),
+    ] {
         let scratch = Scratch::new(&format!("gardens-ranges-{choice}"));
         let mut app = planted_app(&scratch, choice);
         for plant in plants(&mut app) {
@@ -701,6 +719,121 @@ fn each_plant_shows_over_the_range_its_projected_size_gives_its_tier() {
             );
         }
     }
+}
+
+/// `planted_app` on a release that `write` puts in the folder.
+fn planted_app_on(scratch: &Scratch, choice: &str, write: impl FnOnce(&Path)) -> App {
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    write(&folder);
+    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, choice)]);
+    settle_the_check(&mut app);
+    dress_the_gardens(&mut app);
+    app
+}
+
+/// The fixture release of two tiers, with shares of light through its leaves.
+fn write_lit_release(folder: &Path) {
+    fixtures::write_release(folder);
+    let layout = fixtures::lit_layout().to_string();
+    fixtures::write(folder, "garden-layout.json", layout.as_bytes());
+    fixtures::seal(folder);
+}
+
+/// The species whose close mesh is asked for.
+fn close_meshes_held(app: &App) -> Vec<String> {
+    app.world()
+        .resource::<GardenSpecies>()
+        .0
+        .keys()
+        .filter(|(tier, _)| *tier == Tier::Close)
+        .map(|(_, species)| species.clone())
+        .collect()
+}
+
+/// The share of light through the leaves of each planted mesh's material, and whether the back of
+/// the leaves takes shadows, by species.
+fn light_through_the_plants(app: &mut App) -> BTreeSet<(&'static str, String, bool)> {
+    plants(app)
+        .iter()
+        .map(|plant| {
+            let ((_, species, ..), _) = fixture_of(&plant.name);
+            let share = the_garden_material(app, plant.material)
+                .base
+                .diffuse_transmission;
+            (species, share.to_string(), plant.shaded_behind)
+        })
+        .collect()
+}
+
+#[test]
+fn the_close_meshes_are_held_at_ultra_alone_and_let_go_when_it_is_left() {
+    let scratch = Scratch::new("gardens-ultra-close");
+    let mut app = planted_app_on(&scratch, "high", fixtures::write_close_release);
+    assert_eq!(close_meshes_held(&app), Vec::<String>::new());
+
+    choose_gardens(&mut app, "ultra");
+    assert_eq!(close_meshes_held(&app), [fixtures::CLOSE_SPECIES]);
+    assert_eq!(
+        plants(&mut app).len(),
+        2 * fixtures::PLANTS.len(),
+        "the close mesh is held, not planted"
+    );
+
+    choose_gardens(&mut app, "high");
+    assert_eq!(close_meshes_held(&app), Vec::<String>::new());
+}
+
+#[test]
+fn ultra_lets_each_species_share_of_light_through_and_high_none() {
+    let scratch = Scratch::new("gardens-ultra-light");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    let lit = BTreeSet::from([
+        ("cypress", fixtures::CYPRESS_LIGHT.to_string(), true),
+        ("dandelion", fixtures::DANDELION_LIGHT.to_string(), true),
+    ]);
+    let unlit = BTreeSet::from([
+        ("cypress", "0".to_owned(), false),
+        ("dandelion", "0".to_owned(), false),
+    ]);
+    assert_eq!(light_through_the_plants(&mut app), lit);
+
+    choose_gardens(&mut app, "high");
+    assert_eq!(light_through_the_plants(&mut app), unlit);
+
+    choose_gardens(&mut app, "ultra");
+    assert_eq!(light_through_the_plants(&mut app), lit);
+}
+
+#[test]
+fn a_release_of_two_tiers_is_planted_at_ultra_exactly_as_at_high() {
+    /// All that a planted mesh is drawn from.
+    type Drawn = (String, AssetId<Mesh>, AssetId<GardenMaterial>, f32, bool);
+    fn drawn(app: &mut App) -> (Vec<Drawn>, Vec<(Transform, VisibilityRange)>) {
+        plants(app)
+            .into_iter()
+            .map(|plant| {
+                let share = the_garden_material(app, plant.material)
+                    .base
+                    .diffuse_transmission;
+                let looks = (
+                    plant.name,
+                    plant.mesh,
+                    plant.material,
+                    share,
+                    plant.shaded_behind,
+                );
+                (looks, (plant.transform, plant.range))
+            })
+            .unzip()
+    }
+    let scratch = Scratch::new("gardens-ultra-two-tiers");
+    let mut app = planted_app_on(&scratch, "high", write_lit_release);
+    let high = drawn(&mut app);
+    assert_eq!(high.0.len(), 2 * fixtures::PLANTS.len());
+
+    choose_gardens(&mut app, "ultra");
+
+    assert!(drawn(&mut app) == high, "Ultra plants otherwise than High");
 }
 
 #[test]
