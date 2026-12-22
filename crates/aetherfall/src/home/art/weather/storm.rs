@@ -1,6 +1,7 @@
 //! How far Home's weather has gone from fair (0) to the storm (1): one number for everything that
 //! follows it. The cloud sea draws it (`sea.rs`), and nothing of the sky is needed to read it.
-//! It is 0 in play. `--agent-playtest` moves it by hand.
+//! It is 0 in play. `--agent-playtest` moves it by hand. [`SeaDrawn`] says whether the player sees
+//! that sky at all.
 
 use bevy::prelude::*;
 
@@ -17,6 +18,11 @@ impl Storm {
         self.0
     }
 }
+
+/// Whether the last finished frame showed the cloud sea. The render world writes it
+/// (`report_the_drawn_sea` in `weather.rs`).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::home) struct SeaDrawn(pub(in crate::home) bool);
 
 #[cfg(test)]
 mod tests {

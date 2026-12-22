@@ -119,16 +119,14 @@ mod clear_sky;
 mod sea;
 
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
-use self::{
-    clear_sky::SeaDrawn,
-    sea::{CloudSea, SEA_SHADER, SeaBindGroup, SeaResolution},
-};
+use self::sea::{CloudSea, SEA_SHADER, SeaBindGroup, SeaResolution};
 use super::{
     SkyDeckAltitude, SkyRoot,
     steam::{
         self, STEAM_SETTING, ShownCity, SteamMarch, SteamQuality, SteamUniform, SteamVents,
         UnknownSteam,
     },
+    storm::SeaDrawn,
 };
 use crate::{
     AppState,

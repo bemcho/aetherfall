@@ -2,18 +2,20 @@
 //! the fill in the shade, the Home camera's sky and [`TableLight`], which the Table glow follows;
 //! the Rock City preview, F3's too, keeps F4's fixed samples. With the look, the hour also colours
 //! the sun, the sky light and the haze, by the shares here (`art/look.rs`). It never turns the sun.
+//! While the cloud sea of Clouds Ultra is on the screen, its storm darkens the sun and the fill.
 //!
 //! Home spawns its own sun and camera and despawns them on exit, and the battle spawns its own,
 //! so leaving Home needs no restore and the global `ClearColor` is never written.
 
 use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY, tick_of_day};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::{
     HomeMode,
     art::{
         glow::{GlowInsert, TableLight},
         look::HomeLookSetting,
+        storm::{SeaDrawn, Storm},
     },
     driver::{HomeGame, HomeSystems},
     preview_light::{PreviewLight, PreviewSun},
@@ -38,6 +40,18 @@ const DAY_FILL_CD_M2: f32 = 400.0;
 /// The daylight fraction from which the fill is the day's: the judged dusk, tick 190 of the day,
 /// has all of it, and only below that does it fall to the night's.
 const DAY_FILL_FROM_FRACTION: f32 = 0.5;
+
+/// What the full storm takes of the sun and of the fill, and what its clouds give back from all
+/// round as a share of the fair light on level ground. In the opening picture the city then stands
+/// at 0.46 of its fair brightness at noon (storm B, the owner's choice of 22/12/2026), by a
+/// calculation from the trial's pictures, whose 0.70 and 0.195 gave 0.54.
+const STORM_TAKES: f32 = 0.755;
+const STORM_SPREADS: f32 = 0.16;
+/// The colour of what the clouds give back: slate, with a mean of 1.
+const STORM_LIGHT_RGB: Vec3 = Vec3::new(0.80, 0.96, 1.24);
+/// The least light on level ground in the full storm, in cd/m²: about half of a fair night's. By
+/// day the storm stays far above it. By night the streets can still be told apart at it.
+const LEAST_STORM_LIGHT_CD_M2: f32 = 260.0;
 
 /// The daylight as a share of full daylight, from `NIGHT_PM / DAY_PM` at night up to 1 by day:
 /// what scales the sun and the sky colour, and in Rock City the sky light and the haze.
@@ -128,6 +142,76 @@ fn fill_beside_shadows(tick_of_day: HomeTick) -> f32 {
     NIGHT_FILL_CD_M2 + (DAY_FILL_CD_M2 - NIGHT_FILL_CD_M2) * way_to_day
 }
 
+/// The sun and the camera's own fill as the weather leaves them.
+struct WeatheredLight {
+    sun_lux: f32,
+    fill: Option<AmbientLight>,
+}
+
+impl WeatheredLight {
+    fn fair(light: &SunAndFill) -> Self {
+        Self {
+            sun_lux: light.sun_lux,
+            fill: light.fill_cd_m2.map(|brightness| AmbientLight {
+                brightness,
+                ..default()
+            }),
+        }
+    }
+
+    /// The light of `fair` weather, `storm` of the way (0 to 1) into the full storm. The camera
+    /// needs a fill of its own for the clouds' colour, and `global_fill_cd_m2` is what it had in
+    /// the shade without one. `sun_height` is the sine of the sun's elevation.
+    fn in_storm(fair: &SunAndFill, global_fill_cd_m2: f32, sun_height: f32, storm: f32) -> Self {
+        if storm <= 0.0 {
+            return Self::fair(fair);
+        }
+        let own_fill = fair.fill_cd_m2.unwrap_or(global_fill_cd_m2);
+        let level = own_fill + fair.sun_lux * sun_height.max(0.0) / std::f32::consts::PI;
+        let left = 1.0 - STORM_TAKES;
+        let from_the_clouds = (level * STORM_SPREADS).max(LEAST_STORM_LIGHT_CD_M2 - level * left);
+        let kept = 1.0 - STORM_TAKES * storm;
+        let fill = own_fill * kept + STORM_LIGHT_RGB * from_the_clouds * storm;
+        let brightness = fill.max_element();
+        Self {
+            sun_lux: fair.sun_lux * kept,
+            fill: Some(AmbientLight {
+                color: Color::linear_rgb(
+                    fill.x / brightness,
+                    fill.y / brightness,
+                    fill.z / brightness,
+                ),
+                brightness,
+                ..default()
+            }),
+        }
+    }
+}
+
+/// The weather that lights the city.
+#[derive(SystemParam)]
+struct Weather<'w> {
+    storm: Res<'w, Storm>,
+    sea: Res<'w, SeaDrawn>,
+    global_fill: Res<'w, GlobalAmbientLight>,
+}
+
+impl Weather<'_> {
+    /// How far the storm has come (0 to 1) in the sky the player sees. Only the cloud sea has one.
+    fn storm_in_sight(&self) -> f32 {
+        if self.sea.0 { self.storm.share() } else { 0.0 }
+    }
+
+    fn on(&self, fair: &SunAndFill, sun_height: f32) -> WeatheredLight {
+        WeatheredLight::in_storm(
+            fair,
+            self.global_fill.brightness,
+            sun_height,
+            self.storm_in_sight(),
+        )
+    }
+}
+
 /// Live Home play: the clock owns the Home sun's strength, the Home camera's sky and the
 /// daylight.
 pub(crate) fn add_light(app: &mut App) {
@@ -135,6 +219,9 @@ pub(crate) fn add_light(app: &mut App) {
     // lights the Table by their defaults.
     app.init_resource::<SunShadows>()
         .init_resource::<HomeLookSetting>()
+        .init_resource::<Storm>()
+        .init_resource::<SeaDrawn>()
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(
             Update,
             (
@@ -152,8 +239,9 @@ fn light_the_table(
     game: Res<HomeGame>,
     setting: Res<SunShadows>,
     golden_light: Res<HomeLookSetting>,
+    weather: Weather,
     mut cameras: Query<(Entity, &mut Camera, &PreviewLight, Option<&AmbientLight>)>,
-    mut suns: Query<&mut DirectionalLight, With<PreviewSun>>,
+    mut suns: Query<(&mut DirectionalLight, &Transform), With<PreviewSun>>,
 ) {
     let Ok((entity, mut camera, original, carried_fill)) = cameras.single_mut() else {
         return;
@@ -162,8 +250,13 @@ fn light_the_table(
     let hour = tick_of_day(game.sim.tick());
     // This system runs in live Home only: F3's view has a light of its own.
     let view_light = ViewLight::of(HomeMode::Live, *golden_light, *setting);
-    let light = sun_and_fill(hour, full_sun_lux, view_light);
-    for mut sun in &mut suns {
+    let fair = sun_and_fill(hour, full_sun_lux, view_light);
+    let sun_height = suns
+        .iter()
+        .next()
+        .map_or(1.0, |(_, place)| -place.forward().y);
+    let light = weather.on(&fair, sun_height);
+    for (mut sun, _) in &mut suns {
         if sun.illuminance != light.sun_lux {
             sun.illuminance = light.sun_lux;
         }
@@ -172,22 +265,23 @@ fn light_the_table(
     if !matches!(camera.clear_color, ClearColorConfig::Custom(current) if current == sky) {
         camera.clear_color = ClearColorConfig::Custom(sky);
     }
-    fill_the_shade(&mut commands, entity, carried_fill, light.fill_cd_m2);
+    fill_the_shade(&mut commands, entity, carried_fill, light.fill);
 }
 
-/// Gives the camera a white fill of `wanted` cd/m², or takes its fill off.
+/// Gives the camera the `wanted` fill, or takes its fill off.
 fn fill_the_shade(
     commands: &mut Commands,
     camera: Entity,
     carried: Option<&AmbientLight>,
-    wanted: Option<f32>,
+    wanted: Option<AmbientLight>,
 ) {
+    let is_carried = |wanted: &AmbientLight| {
+        carried
+            .is_some_and(|fill| fill.brightness == wanted.brightness && fill.color == wanted.color)
+    };
     match wanted {
-        Some(brightness) if carried.is_none_or(|fill| fill.brightness != brightness) => {
-            commands.entity(camera).insert(AmbientLight {
-                brightness,
-                ..default()
-            });
+        Some(wanted) if !is_carried(&wanted) => {
+            commands.entity(camera).insert(wanted);
         }
         None if carried.is_some() => {
             commands.entity(camera).remove::<AmbientLight>();
@@ -218,7 +312,7 @@ mod tests {
             live_home_app,
             tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
-        tests::Scratch,
+        tests::{Scratch, tap},
     };
 
     const NIGHT_TICK: HomeTick = DUSK_TICK + DUSK_FADE_TICKS;
@@ -366,5 +460,159 @@ mod tests {
                 (ILLUMINANCE * fraction, NIGHT_SKY.mix(&SKY, fraction)),
             );
         }
+    }
+
+    /// The sine of the elevation of the sun Home spawns.
+    const SUN_HEIGHT: f32 = 0.811;
+    const GLOBAL_FILL_CD_M2: f32 = 80.0;
+    const VIEW_LIGHTS: [ViewLight; 3] =
+        [ViewLight::TodaysShaded, ViewLight::Todays, ViewLight::Look];
+
+    fn weathered(tick: HomeTick, view_light: ViewLight, storm: f32) -> WeatheredLight {
+        let fair = sun_and_fill(tick, 10_000.0, view_light);
+        WeatheredLight::in_storm(&fair, GLOBAL_FILL_CD_M2, SUN_HEIGHT, storm)
+    }
+
+    fn fill_rgb(light: &WeatheredLight) -> Vec3 {
+        light
+            .fill
+            .as_ref()
+            .map_or(Vec3::splat(GLOBAL_FILL_CD_M2), |fill| {
+                fill.color.to_linear().to_vec3() * fill.brightness
+            })
+    }
+
+    /// The mean of the three colours of the light on level ground, in cd/m².
+    fn on_the_ground(light: &WeatheredLight) -> f32 {
+        fill_rgb(light).element_sum() / 3.0 + light.sun_lux * SUN_HEIGHT / std::f32::consts::PI
+    }
+
+    #[test]
+    fn fair_weather_leaves_every_bit_of_the_light() {
+        for tick in 0..TICKS_PER_DAY {
+            for view_light in VIEW_LIGHTS {
+                let fair = sun_and_fill(tick, 10_000.0, view_light);
+                let light = weathered(tick, view_light, 0.0);
+                assert_eq!(light.sun_lux.to_bits(), fair.sun_lux.to_bits());
+                assert_eq!(
+                    light
+                        .fill
+                        .map(|fill| (fill.brightness.to_bits(), fill.color)),
+                    fair.fill_cd_m2.map(|fill| (fill.to_bits(), Color::WHITE)),
+                    "tick {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_city_only_darkens_as_the_storm_comes_and_never_jumps() {
+        const STEPS: u16 = 200;
+        for tick in [TICKS_PER_DAY / 2, 190, 195, NIGHT_TICK] {
+            for view_light in VIEW_LIGHTS {
+                let fair = on_the_ground(&weathered(tick, view_light, 0.0));
+                let mut before = fair;
+                for step in 1..=STEPS {
+                    let storm = f32::from(step) / f32::from(STEPS);
+                    let now = on_the_ground(&weathered(tick, view_light, storm));
+                    assert!(now < before, "tick {tick}, storm {storm}");
+                    assert!(before - now < fair * 0.01, "tick {tick}, storm {storm}");
+                    before = now;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_full_storm_leaves_the_days_share_and_the_nights_least_light() {
+        let at_noon = |storm| {
+            on_the_ground(&weathered(
+                TICKS_PER_DAY / 2,
+                ViewLight::TodaysShaded,
+                storm,
+            ))
+        };
+        let left = 1.0 - STORM_TAKES + STORM_SPREADS;
+        assert_close(at_noon(1.0), at_noon(0.0) * left);
+        for tick in 0..TICKS_PER_DAY {
+            let light = weathered(tick, ViewLight::TodaysShaded, 1.0);
+            assert!(
+                on_the_ground(&light) >= LEAST_STORM_LIGHT_CD_M2 * 0.999,
+                "tick {tick}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_storms_shade_is_cool() {
+        let shade = fill_rgb(&weathered(TICKS_PER_DAY / 2, ViewLight::TodaysShaded, 1.0));
+        assert!(shade.x < shade.y && shade.y < shade.z, "{shade}");
+    }
+
+    /// The storm by hand, and what the render world, which a headless app has not, would say of
+    /// the cloud sea.
+    fn set_the_weather(app: &mut App, storm: f32, is_sea_drawn: bool) {
+        app.insert_resource(Storm::at(storm));
+        app.insert_resource(SeaDrawn(is_sea_drawn));
+        app.update();
+    }
+
+    type LightInPlay = (u32, Option<(u32, Color)>);
+
+    /// The sun's strength, and the brightness and colour of the camera's own fill.
+    fn light_in_play(app: &mut App) -> LightInPlay {
+        let (_, sun_lux) = the_sun(app);
+        let world = app.world_mut();
+        let fill = world
+            .query_filtered::<Option<&AmbientLight>, With<PreviewLight>>()
+            .single(world)
+            .unwrap()
+            .map(|fill| (fill.brightness.to_bits(), fill.color));
+        (sun_lux.to_bits(), fill)
+    }
+
+    #[test]
+    fn the_storm_darkens_live_home_only_under_the_cloud_sea_and_gives_the_light_back() {
+        for golden_light in ["on", "off"] {
+            let scratch = Scratch::new(&format!("light-in-the-storm-{golden_light}"));
+            store_the_golden_light(&scratch, golden_light);
+            let mut app = live_home_app(&scratch, add_headless_visibility);
+            for tick in [TICKS_PER_DAY / 2, NIGHT_TICK] {
+                stand_the_clock_at(&mut app, tick);
+                let fair = light_in_play(&mut app);
+
+                // Clouds Off, Low and High, and Ultra before its maps are there.
+                set_the_weather(&mut app, 1.0, false);
+                assert_eq!(light_in_play(&mut app), fair, "tick {tick}, no sea");
+
+                set_the_weather(&mut app, 1.0, true);
+                let (stormy_sun, stormy_fill) = light_in_play(&mut app);
+                assert_close(
+                    f32::from_bits(stormy_sun),
+                    f32::from_bits(fair.0) * (1.0 - STORM_TAKES),
+                );
+                assert!(stormy_fill.is_some_and(|(_, color)| color != Color::WHITE));
+
+                set_the_weather(&mut app, 0.0, true);
+                assert_eq!(light_in_play(&mut app), fair, "tick {tick}, fair again");
+            }
+        }
+    }
+
+    #[test]
+    fn the_preview_and_the_way_back_to_home_carry_no_storm_too_many() {
+        let scratch = Scratch::new("light-in-the-storm-f3");
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        stand_the_clock_at(&mut app, TICKS_PER_DAY / 2);
+        set_the_weather(&mut app, 1.0, true);
+        let stormy = light_in_play(&mut app);
+
+        tap(&mut app, KeyCode::F3);
+        let (sun_lux, fill) = light_in_play(&mut app);
+        assert_eq!((f32::from_bits(sun_lux), fill), (10_000.0, None));
+
+        tap(&mut app, KeyCode::F3);
+        app.update();
+        assert_eq!(light_in_play(&mut app), stormy);
     }
 }

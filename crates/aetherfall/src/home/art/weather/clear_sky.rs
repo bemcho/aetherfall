@@ -22,7 +22,10 @@ use super::{
 };
 use crate::{
     AppState,
-    home::{art::storm::Storm, table_light_consumers},
+    home::{
+        art::storm::{SeaDrawn, Storm},
+        table_light_consumers,
+    },
 };
 
 pub(super) const CLEAR_SKY_SHADER: &str = "shaders/home_clear_sky.wesl";
@@ -240,11 +243,6 @@ impl ClearSkyUniform {
 }
 
 // ---- The card --------------------------------------------------------------------------------
-
-/// Whether the last finished frame showed the cloud sea. The render world writes it
-/// (`report_the_drawn_sea` in `weather.rs`).
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct SeaDrawn(pub(super) bool);
 
 /// Where the clear sky's card stands.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
