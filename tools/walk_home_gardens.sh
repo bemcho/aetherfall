@@ -148,8 +148,8 @@ grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
 orchard+=' at:640:360 scroll:-6 sleep:1 settle:orchard'
 tour="$overview $ivory $wisteria $grove sleep:1 settle:grove"
-# Three cypresses of the R7 release stand 30 to 37 m from the eye of this stop, near enough for
-# their close meshes, which none does in the views above.
+# Shrubs and herbs with close meshes stand from 30 m off the eye of this stop, near enough for
+# those meshes to show.
 exchange='key:semicolon:0.2 waitlog:Home\sarrived\sbuilding\sid=site-18-east-exchange\s:30'
 exchange+=' sleep:1 settle:exchange'
 # F9 to battle and back. The Home camera opens at the same view again; the picture is taken as
@@ -633,7 +633,8 @@ SWITCH_MARGIN = 0.03
 # Unproven: the first real run must set it, from the shares that the walk prints.
 CLOSE_MESH_SHARE_MIN = 0.05
 # camera.rs: the eye stands over the height map of the city (home/cover_map.rs). Where that lifts
-# the eye of a view off its orbit: the height, in metres over the city root, on release 2c4e6706-r8.
+# the eye of a view off its orbit: the height, in metres over the city root, on release 2c4e6706-r8,
+# the same with its gardens shown, sunk ("bare") or off.
 MAP_UNDER_EYE_M = {"orchard": 96.8}
 # The plants looked at in a view, the half side in pixels of the square around each (half the
 # plant's radius on screen, within these), and how far the square stays off the frame's edge.

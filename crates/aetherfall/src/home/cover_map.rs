@@ -2,6 +2,9 @@
 //! the city, or crown of a garden tree, with room over it, and a slope laid round every cell, so
 //! that the eye rises before it reaches a wall.
 //!
+//! Where the gardens are shown, what they hid is left out, and what they put in its place and the
+//! crowns of their trees are taken.
+//!
 //! Bevy's mesh ray casting cannot see the city, whose meshes `gt_stream` hands to the graphics card
 //! and drops from the main world, and `gt_collision` holds pillars and solids on the ground plane,
 //! not drawn faces. So the triangles are read, on a task, from the very files the standing parts
@@ -10,18 +13,19 @@
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
 
-use std::{f32::consts::TAU, fmt, time::Instant};
+use std::{cmp::Ordering, f32::consts::TAU, fmt, time::Instant};
 
 use bevy::{
     asset::AssetPath,
     camera::primitives::Aabb,
+    ecs::system::SystemParam,
     gltf::gltf,
     math::Affine3A,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
-use super::{art::turning::TurningParts, city_ready};
+use super::{art::city::HiddenByGardens, art::turning::TurningParts, city_ready};
 use crate::{AppState, convert::mix};
 
 const CELL_M: f32 = 0.5;
@@ -36,13 +40,14 @@ const SAMPLE_M: f32 = 0.35;
 const SLICE_M: f32 = CELL_M;
 /// The flat sides standing for the round of a swept space, outside it so that it is never too small.
 const SIDES: u16 = 32;
-/// The map goes this far past the outermost face, further than the slope of any wall reaches.
+/// The map goes this far past the outermost face. Past it nothing holds the eye: there the slope of
+/// anything less than 100 m tall is down at its foot again.
 const BEYOND_M: f32 = 50.0;
 /// More cells than this would mean a broken file, not a city.
 const MOST_CELLS: usize = 16_000_000;
 /// Words in the last part of a material's name for what the eye passes through: water, steam,
 /// shrubs, flowers and vines.
-const PASSED_THROUGH: [&str; 18] = [
+const PASSED_THROUGH: [&str; 19] = [
     "water",
     "spray",
     "steam",
@@ -51,6 +56,7 @@ const PASSED_THROUGH: [&str; 18] = [
     "wisteria",
     "lilac",
     "vine",
+    "ivy",
     "moss",
     "sedge",
     "sorrel",
@@ -203,15 +209,27 @@ fn cell_of(at: Vec3) -> IVec2 {
     (at.xz() / CELL_M).floor().as_ivec2()
 }
 
+/// What a map is made of: the standing parts of the city and the crowns of the shown garden trees.
+#[derive(Clone, Default, PartialEq)]
+struct Scenery {
+    parts: Vec<PartFile>,
+    trees: Vec<Triangle>,
+}
+
 /// The height map as far as it has been read.
 #[derive(Resource, Default)]
 pub(crate) struct CoverMap {
     standing: Option<HeightMap>,
-    reading: Option<Reading>,
-    /// The crowns of the garden trees planted now.
-    trees: Vec<Triangle>,
-    /// The crowns the last reading took, none before the first.
-    read_trees: Option<Vec<Triangle>>,
+    reading: Option<Task<Result<Read, CoverError>>>,
+    /// What stands now.
+    scenery: Scenery,
+    /// What the last reading took, none before the first.
+    read: Option<Scenery>,
+    /// Whether the gardens have spawned what they put in a part's place and not yet shown it.
+    gardens_arriving: bool,
+    /// What the gardens show and hide: the roots of their trees and of what they put in a part's
+    /// place.
+    switches: Vec<Entity>,
 }
 
 impl CoverMap {
@@ -220,25 +238,32 @@ impl CoverMap {
     }
 }
 
-struct Reading {
-    task: Task<Result<Read, CoverError>>,
-    started: Instant,
-}
-
 struct Read {
     map: HeightMap,
     triangles: usize,
+    seconds: f32,
 }
 
-/// Whether a part of this file goes into the map: the city's full-detail modules, less the
-/// understory's shrubs and the plumes.
+/// The module a part's file draws in full detail: a module of the city, or what the gardens put in
+/// its place.
+fn detail_module<'a>(path: &'a AssetPath) -> Option<&'a str> {
+    let folder = match path.source().as_str()? {
+        "city" => "modules/detail/",
+        "gardens" => "replacements/detail/",
+        _ => return None,
+    };
+    path.path().to_str()?.strip_prefix(folder)
+}
+
+fn is_replacement(path: &AssetPath) -> bool {
+    path.source().as_str() == Some("gardens") && detail_module(path).is_some()
+}
+
+/// Whether a part of this file goes into the map: the full-detail modules, less the understory's
+/// shrubs and the plumes.
 fn is_mapped_module(path: &AssetPath) -> bool {
-    let module = path
-        .path()
-        .to_str()
-        .and_then(|file| file.strip_prefix("modules/detail/"));
-    path.source().as_str() == Some("city")
-        && module.is_some_and(|name| !(name.starts_with("understory") || name.contains("plume")))
+    detail_module(path)
+        .is_some_and(|name| !(name.starts_with("understory") || name.contains("plume")))
 }
 
 /// Whether faces of this material hold the eye: masonry, metal, glass and trees do.
@@ -258,12 +283,14 @@ fn is_garden_tree(path: &AssetPath) -> bool {
             .is_some_and(|species| GARDEN_TREES.contains(&species))
 }
 
-/// A level square at the top of a tree's bounds, over its whole crown.
+/// A level square at the top of a tree's bounds, over its whole crown however the tree is turned.
 fn crown_top(bounds: &Aabb, placed: Affine3A) -> [Triangle; 2] {
     let centre = Vec3::from(bounds.center);
     let half = Vec3::from(bounds.half_extents);
     let top = placed.transform_point3(centre.with_y(centre.y + half.y));
-    let radius_m = placed.transform_vector3(Vec3::X * half.x).length();
+    let [east_m, south_m] =
+        [Vec3::X * half.x, Vec3::Z * half.z].map(|half| placed.transform_vector3(half).length());
+    let radius_m = east_m.max(south_m);
     let corner = |x: f32, z: f32| top + Vec3::new(x, 0.0, z) * radius_m;
     let (north_west, north_east) = (corner(-1.0, -1.0), corner(1.0, -1.0));
     let (south_west, south_east) = (corner(-1.0, 1.0), corner(1.0, 1.0));
@@ -489,17 +516,113 @@ fn add_primitive(
 }
 
 /// A standing part of the city: the file it was loaded from and where it stands.
+#[derive(Clone, PartialEq)]
 struct PartFile {
     path: AssetPath<'static>,
     placed: Affine3A,
 }
 
-fn part_file((root, placed): (&WorldAssetRoot, &GlobalTransform)) -> Option<PartFile> {
+/// What a standing part is told by.
+type Standing = (
+    Entity,
+    &'static WorldAssetRoot,
+    &'static GlobalTransform,
+    Option<&'static Visibility>,
+    Has<HiddenByGardens>,
+);
+
+/// The part as the map takes it: none where the gardens have hidden it, or have not yet shown what
+/// they put in another's place.
+fn part_file(
+    root: &WorldAssetRoot,
+    placed: &GlobalTransform,
+    shown: Option<&Visibility>,
+    hidden: bool,
+) -> Option<PartFile> {
     let path = root.0.path().filter(|path| is_mapped_module(path))?;
-    Some(PartFile {
+    let waits = is_replacement(path) && shown == Some(&Visibility::Hidden);
+    (!hidden && !waits).then(|| PartFile {
         path: path.without_label().into_owned(),
         placed: placed.affine(),
     })
+}
+
+/// The standing parts in one order, however the world holds them.
+fn standing_parts(standing: &Query<Standing>) -> Vec<PartFile> {
+    let mut parts: Vec<PartFile> = standing
+        .iter()
+        .filter_map(|(_, root, placed, shown, hidden)| part_file(root, placed, shown, hidden))
+        .collect();
+    parts.sort_by_cached_key(|part| part.path.to_string());
+    parts
+}
+
+/// The plant meshes and the roots they hang from: a plant under a cell, the cell under the root.
+#[derive(SystemParam)]
+struct Plants<'w, 's> {
+    meshes: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Mesh3d,
+            &'static Aabb,
+            &'static GlobalTransform,
+        ),
+    >,
+    parents: Query<'w, 's, &'static ChildOf>,
+    shown: Query<'w, 's, Ref<'static, Visibility>>,
+}
+
+impl Plants<'_, '_> {
+    fn root_of(&self, plant: Entity) -> Option<Entity> {
+        let cell = self.parents.get(plant).ok()?.parent();
+        Some(self.parents.get(cell).ok()?.parent())
+    }
+
+    /// The gardens keep their root hidden until they are fitted into the city.
+    fn is_shown(&self, root: Entity) -> bool {
+        self.shown
+            .get(root)
+            .is_ok_and(|shown| *shown != Visibility::Hidden)
+    }
+
+    /// The crowns of the shown garden trees, in one order, and the roots of all the trees.
+    fn trees(&self) -> (Vec<Triangle>, Vec<Entity>) {
+        let mut trees = Vec::new();
+        let mut roots = Vec::new();
+        for (plant, mesh, bounds, placed) in &self.meshes {
+            if !mesh.0.path().is_some_and(is_garden_tree) {
+                continue;
+            }
+            let Some(root) = self.root_of(plant) else {
+                continue;
+            };
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+            if self.is_shown(root) {
+                trees.extend(crown_top(bounds, placed.affine()));
+            }
+        }
+        // The same trees in another order are no change.
+        trees.sort_by(by_corners);
+        (trees, roots)
+    }
+
+    fn any_shown_or_hidden(&self, roots: &[Entity]) -> bool {
+        roots
+            .iter()
+            .any(|&root| self.shown.get(root).is_ok_and(|shown| shown.is_changed()))
+    }
+}
+
+/// Orders triangles by every coordinate, so that only equal ones are equal.
+fn by_corners(a: &Triangle, b: &Triangle) -> Ordering {
+    let coordinates = |face: &Triangle| face.map(|corner| corner.to_array());
+    coordinates(a)
+        .partial_cmp(&coordinates(b))
+        .unwrap_or(Ordering::Equal)
 }
 
 async fn read_file(server: &AssetServer, path: &AssetPath<'static>) -> Result<Vec<u8>, CoverError> {
@@ -529,6 +652,8 @@ async fn read_map(
     turning: TurningParts,
     mut triangles: Vec<Triangle>,
 ) -> Result<Read, CoverError> {
+    // Timed here: a battle holds the system that takes the map, not this task.
+    let started = Instant::now();
     for part in parts {
         let bytes = read_file(&server, &part.path).await?;
         add_faces(&bytes, part.placed, &turning, &mut triangles).ok_or_else(|| {
@@ -540,44 +665,80 @@ async fn read_map(
     Ok(Read {
         map: HeightMap::of(&triangles)?,
         triangles: triangles.len(),
+        seconds: started.elapsed().as_secs_f32(),
     })
 }
 
-/// Keeps the crowns of the garden trees now planted, for the map to take.
-fn note_the_trees(
-    mut cover: ResMut<CoverMap>,
-    spawned: Query<(), Added<Mesh3d>>,
-    mut despawned: RemovedComponents<Mesh3d>,
-    meshes: Query<(&Mesh3d, &Aabb, &GlobalTransform)>,
-) {
-    if despawned.read().count() == 0 && spawned.is_empty() {
-        return;
-    }
-    let mut trees: Vec<Triangle> = meshes
-        .iter()
-        .filter(|(mesh, ..)| mesh.0.path().is_some_and(is_garden_tree))
-        .flat_map(|(_, bounds, placed)| crown_top(bounds, placed.affine()))
-        .collect();
-    // The same trees in another order are no change.
-    trees.sort_by(|a, b| a[0].x.total_cmp(&b[0].x).then(a[0].z.total_cmp(&b[0].z)));
-    cover.trees = trees;
+/// What may change which parts stand and which trees are shown over them.
+#[derive(SystemParam)]
+struct Changes<'w, 's> {
+    state: Option<Res<'w, State<AppState>>>,
+    meshes: Query<'w, 's, (), Added<Mesh3d>>,
+    parts: Query<'w, 's, (), Added<WorldAssetRoot>>,
+    hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
+    meshes_gone: RemovedComponents<'w, 's, Mesh3d>,
+    parts_gone: RemovedComponents<'w, 's, WorldAssetRoot>,
+    given_back: RemovedComponents<'w, 's, HiddenByGardens>,
 }
 
-/// Reads the city once it stands, and again when other garden trees do.
+impl Changes<'_, '_> {
+    /// Whether anything did since this was last asked.
+    fn any(&mut self) -> bool {
+        // Every reader is drained, so that none tells its news a second time.
+        let gone = self.meshes_gone.read().count()
+            + self.parts_gone.read().count()
+            + self.given_back.read().count();
+        // A battle stops the systems here, its removals are forgotten, and Settings can still take
+        // the gardens away there.
+        let came_back = self.state.as_ref().is_some_and(|state| state.is_changed());
+        let came = !(self.meshes.is_empty() && self.parts.is_empty() && self.hidden.is_empty());
+        gone > 0 || came_back || came
+    }
+}
+
+/// Keeps what stands now and which trees are shown, for a map to take.
+fn note_the_scenery(
+    mut cover: ResMut<CoverMap>,
+    mut changes: Changes,
+    standing: Query<Standing>,
+    plants: Plants,
+) {
+    if !changes.any() && !plants.any_shown_or_hidden(&cover.switches) {
+        return;
+    }
+    let (trees, mut switches) = plants.trees();
+    let mut arriving = false;
+    for (entity, root, _, shown, _) in &standing {
+        if root.0.path().is_some_and(is_replacement) {
+            switches.push(entity);
+            arriving |= shown == Some(&Visibility::Hidden);
+        }
+    }
+    cover.gardens_arriving = arriving;
+    cover.switches = switches;
+    cover.scenery = Scenery {
+        parts: standing_parts(&standing),
+        trees,
+    };
+}
+
+/// Reads the city once it stands, and again when other parts or other garden trees do.
 fn start_reading(
     mut cover: ResMut<CoverMap>,
     server: Option<Res<AssetServer>>,
     turning: Res<TurningParts>,
-    standing: Query<(&WorldAssetRoot, &GlobalTransform)>,
 ) {
-    if cover.reading.is_some() || cover.read_trees.as_ref() == Some(&cover.trees) {
+    // While the gardens fit what they put in the parts' place, the last map holds.
+    let waits = cover.gardens_arriving && cover.standing.is_some();
+    if waits || cover.reading.is_some() || cover.read.as_ref() == Some(&cover.scenery) {
         return;
     }
     let Some(server) = server else {
         return;
     };
-    cover.read_trees = Some(cover.trees.clone());
-    let parts: Vec<PartFile> = standing.iter().filter_map(part_file).collect();
+    let scenery = cover.scenery.clone();
+    cover.read = Some(scenery.clone());
+    let Scenery { parts, trees } = scenery;
     if parts.is_empty() {
         warn!("Home camera map: the roof boxes stay, no standing part of the city is solid");
         return;
@@ -587,29 +748,25 @@ fn start_reading(
          the eye",
         parts.len()
     );
-    let task = AsyncComputeTaskPool::get().spawn(read_map(
-        server.clone(),
-        parts,
-        turning.clone(),
-        cover.trees.clone(),
-    ));
-    cover.reading = Some(Reading {
-        task,
-        started: Instant::now(),
-    });
+    let task =
+        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), parts, turning.clone(), trees));
+    cover.reading = Some(task);
 }
 
 fn finish_reading(mut cover: ResMut<CoverMap>) {
     let Some(reading) = &mut cover.reading else {
         return;
     };
-    let Some(read) = block_on(poll_once(&mut reading.task)) else {
+    let Some(read) = block_on(poll_once(reading)) else {
         return;
     };
-    let seconds = reading.started.elapsed().as_secs_f32();
     cover.reading = None;
     match read {
-        Ok(Read { map, triangles }) => {
+        Ok(Read {
+            map,
+            triangles,
+            seconds,
+        }) => {
             info!(
                 "Home camera map: {triangles} triangles, {} x {} cells, read and made in \
                  {seconds:.2} s",
@@ -621,11 +778,12 @@ fn finish_reading(mut cover: ResMut<CoverMap>) {
     }
 }
 
+/// `camera::add_camera` sets up the `CoverMap` this fills.
 pub(super) fn add(app: &mut App) {
-    app.init_resource::<CoverMap>().add_systems(
+    app.add_systems(
         Last,
         (
-            note_the_trees,
+            note_the_scenery,
             start_reading.run_if(city_ready),
             finish_reading,
         )
@@ -672,7 +830,7 @@ mod made {
         fn made_of(triangles: &[Triangle]) -> Self {
             Self {
                 standing: Some(HeightMap::of(triangles).expect("faces make a map")),
-                read_trees: Some(Vec::new()),
+                read: Some(Scenery::default()),
                 ..default()
             }
         }
@@ -720,7 +878,7 @@ mod made {
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
 
     use super::*;
 
@@ -796,6 +954,7 @@ mod tests {
             "Grove | Lilac",
             "Canal | Sedge",
             "RC17 | vine",
+            "R8 | Rooted ivy",
             "Water",
         ] {
             assert!(!holds_the_eye(material), "{material}");
@@ -808,12 +967,15 @@ mod tests {
         assert!(mapped("city://modules/detail/island.glb#Scene0"));
         assert!(mapped("city://modules/detail/grove-3-0.glb"));
         assert!(mapped("city://modules/detail/planting.glb"));
+        assert!(mapped("gardens://replacements/detail/grove-0-0.glb"));
         for path in [
             "city://modules/distance/island.glb",
             "city://modules/detail/understory.glb",
             "city://modules/detail/rc-73-upper-workshop-plume.glb",
             "city://water/canal.glb",
             "gardens://modules/detail/island.glb",
+            "gardens://replacements/distance/grove-0-0.glb",
+            "gardens://replacements/detail/understory.glb",
         ] {
             assert!(!mapped(path), "{path}");
         }
@@ -1172,17 +1334,162 @@ mod tests {
         app.world_mut().run_system_once(start_reading).unwrap();
         let cover = app.world().resource::<CoverMap>();
         assert!(cover.standing().is_none() && cover.reading.is_none());
-        assert_eq!(cover.read_trees, Some(Vec::new()));
+        assert!(cover.read.as_ref() == Some(&Scenery::default()));
+    }
+
+    /// A city of an island and a grove, and the gardens ready to take the grove's place: their
+    /// replacement, and a cypress under their root, both still hidden.
+    struct Gardens {
+        app: App,
+        grove: Entity,
+        replacement: Entity,
+        planting: Entity,
+    }
+
+    impl Gardens {
+        fn planted() -> Self {
+            let mut app = reading_app();
+            app.init_asset::<WorldAsset>()
+                .init_asset::<Mesh>()
+                .add_systems(Update, (note_the_scenery, start_reading).chain());
+            let server = app.world().resource::<AssetServer>().clone();
+            let part = |path: &'static str, shown: Visibility| {
+                (
+                    WorldAssetRoot(server.load(path)),
+                    GlobalTransform::IDENTITY,
+                    shown,
+                )
+            };
+            let world = app.world_mut();
+            world.spawn(part(
+                "city://modules/detail/island.glb#Scene0",
+                Visibility::Inherited,
+            ));
+            let grove = world
+                .spawn(part(
+                    "city://modules/detail/grove-0-0.glb#Scene0",
+                    Visibility::Inherited,
+                ))
+                .id();
+            let replacement = world
+                .spawn(part(
+                    "gardens://replacements/detail/grove-0-0.glb#Scene0",
+                    Visibility::Hidden,
+                ))
+                .id();
+            let planting = world.spawn(Visibility::Hidden).id();
+            let cell = world.spawn((ChildOf(planting), Visibility::Inherited)).id();
+            let cypress = server.load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
+            world.spawn((
+                ChildOf(cell),
+                Mesh3d(cypress),
+                Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE),
+                GlobalTransform::IDENTITY,
+            ));
+            Self {
+                app,
+                grove,
+                replacement,
+                planting,
+            }
+        }
+
+        /// What the gardens do in one frame when they show themselves.
+        fn show(&mut self) {
+            let world = self.app.world_mut();
+            for entity in [self.replacement, self.planting] {
+                world.entity_mut(entity).insert(Visibility::Inherited);
+            }
+            world.entity_mut(self.grove).insert(HiddenByGardens {
+                had: Visibility::Inherited,
+            });
+        }
+
+        /// What Gardens Off does.
+        fn uproot(&mut self) {
+            let world = self.app.world_mut();
+            for entity in [self.replacement, self.planting] {
+                world.entity_mut(entity).despawn();
+            }
+            world.entity_mut(self.grove).remove::<HiddenByGardens>();
+        }
+
+        /// What a reading that starts this frame takes: its files and how many faces of trees.
+        /// The reading is then finished.
+        fn reading(&mut self) -> Option<(Vec<String>, usize)> {
+            self.app.update();
+            let cover = self.app.world().resource::<CoverMap>();
+            cover.reading.as_ref()?;
+            let read = cover.read.as_ref().expect("a reading takes something");
+            let files = read
+                .parts
+                .iter()
+                .map(|part| part.path.to_string())
+                .collect();
+            let taken = (files, read.trees.len());
+            while self.app.world().resource::<CoverMap>().reading.is_some() {
+                self.app
+                    .world_mut()
+                    .run_system_once(finish_reading)
+                    .unwrap();
+                std::thread::yield_now();
+            }
+            Some(taken)
+        }
+
+        fn assert_reads(&mut self, files: [&str; 2], faces_of_trees: usize) {
+            let (read, trees) = self.reading().expect("a change is read");
+            assert_eq!(read, files);
+            assert_eq!(trees, faces_of_trees);
+            for _ in 0..3 {
+                assert_eq!(self.reading(), None, "read twice");
+            }
+        }
+    }
+
+    const ORIGINALS: [&str; 2] = [
+        "city://modules/detail/grove-0-0.glb",
+        "city://modules/detail/island.glb",
+    ];
+    const REPLACED: [&str; 2] = [
+        "city://modules/detail/island.glb",
+        "gardens://replacements/detail/grove-0-0.glb",
+    ];
+
+    #[test]
+    fn with_the_gardens_on_what_they_hide_is_left_out_and_back_when_they_go() {
+        let mut gardens = Gardens::planted();
+        gardens.assert_reads(ORIGINALS, 0);
+        gardens.show();
+        gardens.assert_reads(REPLACED, 2);
+        gardens.uproot();
+        gardens.assert_reads(ORIGINALS, 0);
+    }
+
+    #[test]
+    fn while_the_gardens_fit_the_last_map_holds_and_it_stays_until_the_next_one_stands() {
+        let mut gardens = Gardens::planted();
+        let last = CoverMap::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 8.0, 4.0])]).standing;
+        gardens.app.world_mut().resource_mut::<CoverMap>().standing = last;
+        assert_eq!(gardens.reading(), None);
+        gardens.show();
+        gardens.assert_reads(REPLACED, 2);
+        // That reading found no files, so the last map is still the one that stands.
+        assert!(
+            gardens
+                .app
+                .world()
+                .resource::<CoverMap>()
+                .standing()
+                .is_some()
+        );
     }
 
     #[test]
     fn a_map_that_cannot_be_read_stands_nowhere() {
         let mut app = reading_app();
         let task = AsyncComputeTaskPool::get().spawn(async { Err(CoverError::Nothing) });
-        app.world_mut().resource_mut::<CoverMap>().reading = Some(Reading {
-            task,
-            started: Instant::now(),
-        });
+        app.world_mut().resource_mut::<CoverMap>().reading = Some(task);
         while app.world().resource::<CoverMap>().reading.is_some() {
             app.world_mut().run_system_once(finish_reading).unwrap();
             std::thread::yield_now();
@@ -1223,10 +1530,19 @@ mod tests {
     fn the_installed_halls_and_sphere_stay_under_the_map_as_they_turn() {
         let home = std::env::var_os("HOME").unwrap_or_default();
         let city = std::path::Path::new(&home).join(TURNING_RELEASE);
+        // Written past the capture of the test harness, so that a passing run shows it too.
+        let tell = |line: fmt::Arguments| {
+            use std::io::Write;
+            writeln!(std::io::stderr(), "installed city test: {line}").expect("stderr is open");
+        };
         if !city.is_dir() {
-            eprintln!("skipped: no sealed release at {}", city.display());
+            tell(format_args!(
+                "NOT RUN, no sealed release at {}",
+                city.display()
+            ));
             return;
         }
+        tell(format_args!("RUNNING on {}", city.display()));
         let turning = TurningParts::shipped();
         let mut faces = Vec::new();
         let mut nodes = Vec::new();
