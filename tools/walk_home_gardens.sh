@@ -21,8 +21,8 @@ export LC_ALL=C
 # new meshes in every pass, less the old plants they replace), High less bare the cost of the pixels
 # they cover, overdraw included. A view's frames are those between two marks in the log, made with
 # L while the picture stands still. The budget is judged for each view at 1280x720; 2560x1440 is
-# reported and not judged. The card's clock stands beside each time, as a lightly loaded card
-# clocks down.
+# reported and not judged, but a broken run there still fails the walk, after 1280x720's lines. The
+# card's clock stands beside each time, as a lightly loaded card clocks down.
 # A still picture is taken by the walker's settle step, once two captures are alike.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
@@ -127,9 +127,10 @@ choose_gardens() {
 }
 
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
-# all), the steps after the city is ready and the window's size.
-visit() {
-    local name=$1 city_dir=$2 stored=$3 steps="$city_ready $4" size=${5:-1280x720}
+# all), the steps after the city is ready and the window's size. A walker that fails leaves the
+# file walker-failed in the run's folder, for whoever judges the run.
+play() {
+    local name=$1 city_dir=$2 stored=$3 steps="$city_ready $4" size=$5
     local tag="home-gardens-$name"
     local out="$base/walk-$tag"
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
@@ -138,7 +139,7 @@ visit() {
     [[ $name != gpu-* ]] || card_clock=(-g)
 
     rm -rf -- "$out/data"
-    rm -f -- "$out/game.log" "$out/frames.csv" "$out/gpu.csv" "$out/$tag"-*.png
+    rm -f -- "$out/game.log" "$out/frames.csv" "$out/gpu.csv" "$out/walker-failed" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
@@ -150,7 +151,13 @@ visit() {
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" -T 600 \
         -r 'Home shown after' -f "${card_clock[@]}" -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
-        fail "Dark Factory walk $name failed"
+        : > "$out/walker-failed"
+}
+
+# An untimed run, at the default size: its failure ends the walk at once.
+visit() {
+    play "$1" "$2" "$3" "$4" 1280x720
+    [ ! -e "$base/walk-home-gardens-$1/walker-failed" ] || fail "Dark Factory walk $1 failed"
 }
 
 # A mark in the log, without a lasting change: the names come up and go again.
@@ -168,7 +175,7 @@ time_views() {
     local centre="$((${size%x*} / 2)):$((${size#*x} / 2))" timed="sleep:${view_seconds[$size]}"
     local steps="$clear_table at:$centre settle:opening sleep:4 $mark $timed $mark"
     steps+=" scroll:2 settle:nearer sleep:3 $mark $timed $mark"
-    visit "$name" "$city_dir" "$stored" "$steps" "$size"
+    play "$name" "$city_dir" "$stored" "$steps" "$size"
 }
 
 gardens_has_the_gpu_alone() {
@@ -289,8 +296,12 @@ class ViewTime(NamedTuple):
     clock_mhz: float | None
 
 
+class WalkFailure(Exception):
+    """Why the walk fails."""
+
+
 def fail(message):
-    sys.exit(f"home-gardens: {message}")
+    raise WalkFailure(message)
 
 
 def run_folder(run):
@@ -351,28 +362,25 @@ def fit_line():
             f"replaced={len(detail) - omitted} omitted={omitted} mesh_bytes=")
 
 
+def require_no_gardens(run):
+    text = log_of(run)
+    if "Home gardens: fitted" in text or "gardens unavailable" in text:
+        fail(f"the gardens were touched with Gardens Off in run {run}")
+
+
+def require_fitted_gardens(run, visits):
+    text = log_of(run)
+    if "gardens unavailable" in text:
+        fail(f"the gardens were refused in run {run}")
+    if text.count(fit_line()) != visits:
+        fail(f"run {run} did not log exactly once a visit to Home: {fit_line()}")
+
+
 def check_logs():
-    expected = fit_line()
-    off_runs = ["off", "off-line", "off-return", "off-motion"]
-    fitted_runs = [("low", 1), ("high", 1), ("high-return", 2), ("bare", 1), ("high-motion", 1)]
-    # The budget compares the timed runs, so each must have had its gardens or none.
-    if gpu_share == "alone":
-        for runs in TIMED_RUNS.values():
-            for name, run in runs.items():
-                if name in TIMED_WITHOUT_GARDENS:
-                    off_runs.append(run)
-                else:
-                    fitted_runs.append((run, 1))
-    for run in off_runs:
-        text = log_of(run)
-        if "Home gardens: fitted" in text or "gardens unavailable" in text:
-            fail(f"the gardens were touched with Gardens Off in run {run}")
-    for run, visits in fitted_runs:
-        text = log_of(run)
-        if "gardens unavailable" in text:
-            fail(f"the gardens were refused in run {run}")
-        if text.count(expected) != visits:
-            fail(f"run {run} did not log exactly once a visit to Home: {expected}")
+    for run in ("off", "off-line", "off-return", "off-motion"):
+        require_no_gardens(run)
+    for run, visits in (("low", 1), ("high", 1), ("high-return", 2), ("bare", 1), ("high-motion", 1)):
+        require_fitted_gardens(run, visits)
     text = log_of("absent")
     if "Home: gardens unavailable reason=missing" not in text or "gardens: fitted" in text:
         fail("the absent folder was not reported as missing")
@@ -382,7 +390,7 @@ def check_logs():
         settings = (run_folder(run) / "data/aetherfall/settings.txt").read_text()
         if f"game.gardens = {run}" not in settings.splitlines():
             fail(f"Settings did not store Gardens {run}")
-    print(re.search(re.escape(expected) + r".*", log_of("high"))[0])
+    print(re.search(re.escape(fit_line()) + r".*", log_of("high"))[0])
 
 
 def check_first_pictures():
@@ -644,48 +652,78 @@ def view_verdict(off, high, off_again):
     return budget_verdict(off.median_ms, high.median_ms, off_again.median_ms)
 
 
-def check_wheel():
-    """The settled pictures of a timed run's two views differ: the wheel reached the Table."""
-    for runs in TIMED_RUNS.values():
-        for run in runs.values():
-            require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table")
+def check_timed_run(name, run):
+    """A timed run ran to its end, with the gardens it should have: the budget compares them."""
+    if (run_folder(run) / "walker-failed").exists():
+        fail(f"Dark Factory walk {run} failed")
+    if name in TIMED_WITHOUT_GARDENS:
+        require_no_gardens(run)
+    else:
+        require_fitted_gardens(run, 1)
+
+
+def check_wheel(runs):
+    """The settled pictures of each run's two views differ: the wheel reached the Table."""
+    for run in runs.values():
+        require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table")
+
+
+def measure(runs):
+    """What the views of one size's runs cost, once every run is checked."""
+    for name, run in runs.items():
+        check_timed_run(name, run)
+    check_wheel(runs)
+    return {name: view_times(run) for name, run in runs.items()}
+
+
+def judge_size(size, runs):
+    """Prints one size's numbers and verdicts, and returns the judged verdicts that are no PASS."""
+    times = measure(runs)
+    for view in TIMED_VIEWS:
+        print_times(size, view, times)
+    not_passed = []
+    for view in TIMED_VIEWS:
+        verdict = view_verdict(times["Off"][view], times["High"][view], times["Off again"][view])
+        line = f"Gardens budget {size} {view} {verdict}"
+        if size != JUDGED_SIZE:
+            print(f"home-gardens: {line} (reported, not judged)")
+            continue
+        print(f"home-gardens: {line}")
+        if not verdict.startswith("PASS"):
+            not_passed.append(line)
+    return not_passed
 
 
 def check_gpu():
     if gpu_share != "alone":
         print("home-gardens: GPU not measured, the walk does not have it to itself")
         return
-    check_wheel()
-    measured = {size: {name: view_times(run) for name, run in runs.items()}
-                for size, runs in TIMED_RUNS.items()}
-    for size, runs in measured.items():
-        for view in TIMED_VIEWS:
-            print_times(size, view, runs)
-    over = []
-    for size, runs in measured.items():
-        for view in TIMED_VIEWS:
-            verdict = view_verdict(runs["Off"][view], runs["High"][view], runs["Off again"][view])
-            line = f"Gardens budget {size} {view} {verdict}"
-            if size != JUDGED_SIZE:
-                print(f"home-gardens: {line} (reported, not judged)")
-                continue
-            print(f"home-gardens: {line}")
-            if not verdict.startswith("PASS"):
-                over.append(line)
-    if over:
-        fail("; ".join(over))
+    not_passed = []
+    # The judged size comes first in TIMED_RUNS, so a broken run of the other cannot hide it.
+    for size, runs in TIMED_RUNS.items():
+        try:
+            not_passed += judge_size(size, runs)
+        except WalkFailure as broken:
+            fail("; ".join([*not_passed, f"at {size}: {broken}"]))
+    if not_passed:
+        fail("; ".join(not_passed))
 
 
 if __name__ == "__main__":
     base, gardens, city_layout = map(Path, sys.argv[1:4])
     gpu_share = sys.argv[4]
-    check_logs()
-    check_pictures()
-    check_return()
-    check_first_pictures()
-    report_cover_times()
-    check_placement()
-    check_gpu()
+    try:
+        check_logs()
+        check_pictures()
+        check_return()
+        check_first_pictures()
+        report_cover_times()
+        check_placement()
+        check_gpu()
+    except WalkFailure as failure:
+        # The numbers already printed come before the reason in a shared log.
+        sys.stdout.flush()
+        sys.exit(f"home-gardens: {failure}")
     print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
           "and orchard of off and high from the same camera, the opening, at222 and grove (close) "
           "of off, low and high, and the timed opening and nearer of gpu-high and gpu-high-1440.")

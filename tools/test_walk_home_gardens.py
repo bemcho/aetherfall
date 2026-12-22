@@ -65,7 +65,7 @@ reduced = "--reduce-motion" in flags
 fault = os.environ.get("FAULT", "")
 with (tree / "calls").open("a") as calls:
     print(run, value("-S"), "reduced" if reduced else "moving", file=calls)
-if fault == f"walker-{run}":
+if fault == f"walker-{run}" or (fault, run) == ("gpu-over-and-broken-1440", "gpu-off-1440"):
     sys.exit(7)
 subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value("-i")],
                stdout=subprocess.DEVNULL, check=True)
@@ -196,6 +196,8 @@ def gpu_ms(view):
         ms = off + 3
     if (fault, run, view) == ("gpu-over-nearer", "gpu-high", "nearer"):
         ms = off + 3
+    if (fault, run) == ("gpu-over-and-broken-1440", "gpu-high"):
+        ms = off + 3
     if (fault, run) == ("gpu-cheap", "gpu-high"):
         ms = 1.0
     if fault == "off-unsteady":
@@ -254,7 +256,7 @@ def play_timed():
         elif kind not in ("at", "settle"):
             raise AssertionError(f"the fake game does not know {step}")
         frames(0.2)
-    if (fault, run) == ("extra-mark", "gpu-high"):
+    if fault == f"extra-mark-{run}":
         press("City names: Shown")
     saved_at = rows[-1][0] + (5.0 if (fault, run) == ("clock-jump", "gpu-high") else 0.0)
     if (fault, run) != ("no-save-line", "gpu-high"):
@@ -404,6 +406,20 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertIn(message, run.stderr, fault)
         return run
 
+    def assert_breaks_the_timing(self, name, fault, message):
+        """A broken run of the judged size gives no verdict. One of the reported size fails the walk
+        only after the judged size's numbers and verdicts. The failure names the size."""
+        run = self.assert_fails(fault, message)
+        size = dict(TIMED_RUNS)[name]
+        self.assertIn(f"at {size}: ", run.stderr, fault)
+        if size == "1280x720":
+            self.assertNotIn("Gardens budget", run.stdout, fault)
+        else:
+            for view in ("opening", "nearer"):
+                self.assertIn(f"gpu 1280x720 {view} split: ", run.stdout, fault)
+                self.assertIn(f"Gardens budget 1280x720 {view} PASS", run.stdout, fault)
+            self.assertNotIn(f"Gardens budget {size}", run.stdout, fault)
+
     def release_snapshot(self):
         return sorted((path.relative_to(self.installed).as_posix(), path.read_bytes())
                       for path in self.installed.rglob("*") if path.is_file())
@@ -518,24 +534,37 @@ class WalkHomeGardens(unittest.TestCase):
 
     def test_a_timed_run_without_the_gardens_it_should_have_fails(self):
         # Refused gardens cost nothing, which must not read as a kept budget.
-        faults = [("unfitted-gpu-high", "run gpu-high did not log exactly once"),
-                  ("refused-gpu-off", "the gardens were touched with Gardens Off in run gpu-off")]
+        faults = [("gpu-high", "unfitted", "run gpu-high did not log exactly once"),
+                  ("gpu-off", "refused", "the gardens were touched with Gardens Off in run gpu-off")]
         for name, _ in TIMED_RUNS:
             if "off" in name:
-                faults.append((f"touched-{name}",
+                faults.append((name, "touched",
                                f"the gardens were touched with Gardens Off in run {name}"))
             else:
-                faults.append((f"refused-{name}", f"the gardens were refused in run {name}"))
-        for fault, message in faults:
-            with self.subTest(fault=fault):
-                run = self.assert_fails(fault, message)
-                self.assertNotIn("Gardens budget", run.stdout)
+                faults.append((name, "refused", f"the gardens were refused in run {name}"))
+        for name, kind, message in faults:
+            with self.subTest(run=name, fault=kind):
+                self.assert_breaks_the_timing(name, f"{kind}-{name}", message)
 
     def test_an_error_in_a_timed_run_fails(self):
-        for run_name, _ in TIMED_RUNS:
-            with self.subTest(run=run_name):
-                run = self.assert_fails(f"error-{run_name}", "an error or a panic")
-                self.assertNotIn("Gardens budget", run.stdout)
+        for name, _ in TIMED_RUNS:
+            with self.subTest(run=name):
+                self.assert_breaks_the_timing(name, f"error-{name}", "an error or a panic")
+
+    def test_a_timed_run_that_breaks_off_fails_the_walk_and_names_its_size(self):
+        for name, fault, message in (
+            ("gpu-high", "walker-gpu-high", "Dark Factory walk gpu-high failed"),
+            ("gpu-off-1440", "walker-gpu-off-1440", "Dark Factory walk gpu-off-1440 failed"),
+            ("gpu-off-again-1440", "walker-gpu-off-again-1440",
+             "Dark Factory walk gpu-off-again-1440 failed"),
+            ("gpu-high-1440", "extra-mark-gpu-high-1440", "cannot tell its views apart"),
+        ):
+            with self.subTest(fault=fault):
+                self.assert_breaks_the_timing(name, fault, message)
+
+    def test_a_broken_2560x1440_run_keeps_the_judged_failure_in_the_message(self):
+        run = self.assert_fails("gpu-over-and-broken-1440", "Dark Factory walk gpu-off-1440 failed")
+        self.assertIn("Gardens budget 1280x720 opening FAIL", run.stderr)
 
     def test_a_disturbed_gpu_timing_is_inconclusive_and_never_over_budget(self):
         for fault, message in (
@@ -591,7 +620,7 @@ class WalkHomeGardens(unittest.TestCase):
         for fault, message in (
             ("clock-jump", "cannot tie the trace to the log"),
             ("no-save-line", "cannot tie the trace to the log"),
-            ("extra-mark", "cannot tell its views apart"),
+            ("extra-mark-gpu-high", "cannot tell its views apart"),
         ):
             with self.subTest(fault=fault):
                 run = self.assert_fails(fault, message)
