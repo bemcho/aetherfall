@@ -23,6 +23,7 @@ use bevy::{
     },
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
+    math::Vec3A,
     prelude::*,
     render::storage::ShaderBuffer,
 };
@@ -31,7 +32,7 @@ use super::{
     GardenChoice,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
     tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
-    wind::{GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
+    wind::{BREEZE, GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
 };
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
@@ -480,6 +481,38 @@ pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     )
 }
 
+/// The farthest a tree bends in the wind the gardens stand in, as a share of its height:
+/// `garden_motion.wesl`'s strongest gust, 2.4, times its 0.022 for plants of 3.8 m or more. A lower
+/// tree bends up to 0.4 m further, within the room the camera keeps over every crown.
+const TREE_BEND_SHARE: f32 = 2.4 * 0.022 * BREEZE;
+
+/// A tree's bounds as far as it bends in that wind. `swaying` is what `swaying_bounds` made for a
+/// mesh of this `scale`, no other box: it leaves room for the most the shader can push any plant,
+/// right for culling, but about a tree's own height wide.
+pub(in crate::home) fn bending_tree_bounds(swaying: &Aabb, scale: Vec3) -> Aabb {
+    let height = 2.0 * swaying.half_extents.y;
+    let spare = (SWAY_SHARE - TREE_BEND_SHARE) * height * scale.y / scale.x;
+    debug_assert!(
+        spare < swaying.half_extents.x,
+        "not a box of swaying_bounds: {swaying:?}"
+    );
+    Aabb {
+        half_extents: swaying.half_extents - Vec3A::new(spare, 0.0, spare),
+        ..*swaying
+    }
+}
+
+/// The box the gardens give a tree's mesh of this `radius`, one unit tall.
+#[cfg(test)]
+pub(in crate::home) fn swaying_tree_box(radius: f32, scale: Vec3) -> Aabb {
+    let bounds = SpeciesBounds {
+        radius,
+        base: 0.0,
+        height: 1.0,
+    };
+    swaying_bounds(&bounds, scale)
+}
+
 /// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
 /// A mesh not requested is left out. A plant whose leaves let light through takes the sun's shadows
 /// on their backs too, where [`ULTRA_SHADES_LEAF_BACKS`].
@@ -738,6 +771,24 @@ mod tests {
         assert!((aabb.half_extents.x - half_width).abs() < 1e-5, "{aabb:?}");
         assert!((aabb.half_extents.z - half_width).abs() < 1e-5);
         assert!((aabb.min().y - 0.002).abs() < 1e-6 && (aabb.max().y - 1.002).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bending_tree_is_its_crown_and_a_twentieth_of_its_height_wide_on_each_side() {
+        let bounds = SpeciesBounds {
+            radius: 0.15,
+            base: 0.002,
+            height: 1.0,
+        };
+        let scale = Vec3::new(20.0, 15.0, 20.0);
+        let swaying = swaying_bounds(&bounds, scale);
+        let bending = bending_tree_bounds(&swaying, scale);
+        let half_width_m = 20.0 * bending.half_extents.x;
+        // 3 m of crown, and 0.0528 of 15 m.
+        assert!((half_width_m - 3.792).abs() < 1e-3, "{half_width_m}");
+        assert_eq!(bending.half_extents.x, bending.half_extents.z);
+        assert_eq!(bending.half_extents.y, swaying.half_extents.y);
+        assert_eq!(bending.center, swaying.center);
     }
 
     #[test]
