@@ -79,7 +79,7 @@ const LOW_PLANTS: [&str; 4] = [
     "Promenade | Myrtle",
     "Rim | Ivory",
 ];
-const GARDEN_TREES: [&str; 4] = ["cypress", "holm-oak", "tree_big", "tree_small"];
+const GARDEN_TREES: [&str; 3] = ["cypress", "holm-oak", "olive"];
 /// The neighbours a sweep row by row has already passed, the knight's moves among them so that the
 /// slope runs round.
 const PASSED: [IVec2; 8] = [
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn of_the_gardens_only_the_four_trees_hold_the_eye() {
+    fn of_the_gardens_only_the_trees_hold_the_eye() {
         let is_tree = |path: &'static str| is_garden_tree(&AssetPath::parse(path));
         for species in GARDEN_TREES {
             let path = format!("gardens://species/detail/{species}.glb#Mesh0/Primitive0");
