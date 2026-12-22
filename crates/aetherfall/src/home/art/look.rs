@@ -643,8 +643,9 @@ mod tests {
         app.update();
     }
 
-    /// The row of the edges as a player who chose TAA has it in the Settings file.
-    const TAA_CHOSEN: &str = "game.gfx_aa = taa\n";
+    /// The Settings file of a player who chose TAA and took the sun shadows off, so that live Home
+    /// without the look stands in today's light.
+    const TAA_CHOSEN: &str = "game.gfx_aa = taa\ngame.gfx_sun_shadows = off\n";
 
     fn store_the_golden_light_under_taa(scratch: &Scratch, value: &str) {
         let lines = format!("{TAA_CHOSEN}game.{HOME_LOOK_SETTING} = {value}\n");
