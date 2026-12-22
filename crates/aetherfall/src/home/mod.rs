@@ -21,6 +21,7 @@ mod art {
     )]
     mod layout;
     pub(super) mod look;
+    pub(super) mod metal;
     pub(super) mod motion;
     #[cfg(test)]
     #[expect(
@@ -341,6 +342,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
+    art::metal::add(app);
     art::turning::add(app);
 }
 
