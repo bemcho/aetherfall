@@ -599,13 +599,16 @@ const STEAM_SUNLIGHT: vec3<f32> = vec3<f32>(0.62, 0.54, 0.45);
 // By night the steam is lit towards these shares of its own day light: from the moon and the sky
 // the cool one, and by the mouths, from the lit halls below, the warm one, which is gone at
 // STEAM_HEARTH_TO of the height. The night's light has the day's own shading and each share is
-// below 1, so no point is ever brighter than by day.
-const STEAM_MOON_SHARE: vec3<f32> = vec3<f32>(0.31, 0.37, 0.46);
-const STEAM_HEARTH_SHARE: vec3<f32> = vec3<f32>(0.38, 0.33, 0.29);
+// below 1, so no point is ever brighter than by day. The shares are the owner's softer night,
+// picked from the game's pictures (22/12/2026). The hour's own light stays wherever it is the
+// brighter: at every point for the first two thirds of the way into the night, and to its end in
+// the blue of the shaded steam by the mouths.
+const STEAM_MOON_SHARE: vec3<f32> = vec3<f32>(0.2, 0.24, 0.3);
+const STEAM_HEARTH_SHARE: vec3<f32> = vec3<f32>(0.25, 0.215, 0.19);
 const STEAM_HEARTH_TO: f32 = 0.2;
 // The camera's tonemapper (TonyMcMapface) on the steam's near-grey colours, as a cubic, and flat
 // past STEAM_SHOWN_MAX. It stands in where no tonemapping pass follows. On the steam's own colours
-// it is within 4 display levels of the tonemapper's table by day and within 5 at dawn, dusk and
+// it is within 4 display levels of the tonemapper's table at every hour and within 3 at full
 // night. The brighter steam from above (`thinning`) goes past STEAM_SHOWN_MAX: up to 17 levels off,
 // on steam that covers less than half.
 const STEAM_SHOWN_LINEAR: f32 = 1.047;

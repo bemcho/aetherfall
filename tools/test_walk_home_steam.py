@@ -504,6 +504,12 @@ class Plan(unittest.TestCase):
         self.assertEqual([vent[5] for vent in vents()], [90.0, 84.0, 90.0, 84.0])
         self.assertEqual(SHADER_VALUES["SPREAD"], 7.0)
 
+    def test_the_night_is_the_softer_one_the_owner_chose(self):
+        """Night B of the game's own pictures (22/12/2026)."""
+        for name, share in (("MOON", "0.2, 0.24, 0.3"), ("HEARTH", "0.25, 0.215, 0.19")):
+            with self.subTest(share=name):
+                self.assertIn(f"const STEAM_{name}_SHARE: vec3<f32> = vec3<f32>({share});", SHADER)
+
     def test_the_walkers_parser_takes_every_runs_steps(self):
         self.assertTrue(WALKER_STEPS.is_file(), f"the walk needs the DF walker: {WALKER_STEPS}")
         for run in RUNS:
@@ -973,7 +979,7 @@ class Launches(unittest.TestCase):
         self.assert_judged(True, FAKE_NIGHT_STEAM_LIGHT="21")
 
     def test_a_dawn_as_bright_as_the_night_passes(self):
-        """Dawn is half way into the night, where the steam is about as bright as at its end."""
+        """Dawn and Night are each compared with Original, never with each other."""
         self.assert_judged(True, FAKE_DAWN_LIGHT="80")
 
     def test_cards_that_were_not_hidden_fail_the_walk_with_the_steam_on_or_off(self):
