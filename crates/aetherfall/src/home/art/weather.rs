@@ -4138,40 +4138,32 @@ mod tests {
         }
     }
 
-    /// A pixel's place among the texels of a march at `downscale`, as `upsample` computes it. At
-    /// full resolution a pixel is its own texel, and `upsample` computes none.
+    /// A pixel's place among the texels of a march at `downscale`, as `upsample` computes it.
     fn place(pixel: u32, downscale: u32) -> f32 {
-        if downscale == 1 {
-            return pixel as f32;
-        }
-        (pixel as f32 + 0.5 - (0.5 * downscale as f32 + 0.5)) / downscale as f32
-    }
-
-    /// The texels a pixel's clouds are read from, with their weights, as `upsample` picks them.
-    fn cloud_texels(pixel: UVec2, downscale: u32, texels: UVec2) -> Vec<(IVec2, f32)> {
-        let at = Vec2::new(place(pixel.x, downscale), place(pixel.y, downscale));
-        if downscale == 1 {
-            return vec![(at.as_ivec2(), 1.0)];
-        }
-        one_tile(at, texels)
+        let sampled = (0.5 * downscale as f32).floor() + 0.5;
+        (pixel as f32 + 0.5 - sampled) / downscale as f32
     }
 
     #[test]
-    fn at_full_resolution_a_pixel_reads_only_the_texel_it_marched() {
-        for size in [UVec2::new(64, 65), UVec2::new(67, 66)] {
-            let texels = low_res_size(size, 1);
-            assert_eq!(texels, size, "a texel for each pixel");
-            for pixel in [UVec2::ZERO, UVec2::ONE, UVec2::new(9, 10), size - 1] {
-                let read = cloud_texels(pixel, 1, texels);
-                assert_eq!(read, [(pixel.as_ivec2(), 1.0)], "{pixel} of {size}");
-            }
+    fn at_full_resolution_a_pixel_stands_on_the_texel_it_marched() {
+        let size = UVec2::new(64, 65);
+        assert_eq!(low_res_size(size, 1), size, "a texel for each pixel");
+        for pixel in [0, 1, 9, 63] {
+            assert_eq!(place(pixel, 1), pixel as f32);
         }
+        // Its steam is that texel's own, and its clouds blend the tile about it.
+        let at = Vec2::new(place(9, 1), place(10, 1));
+        assert_eq!(four_texels(at)[0], (IVec2::new(9, 10), 1.0));
+        let clouds = one_tile(at, size);
+        assert_eq!(clouds.len(), 9);
+        assert_eq!(clouds[4], (IVec2::new(9, 10), 0.25));
     }
 
     #[test]
     fn the_screens_edges_take_a_quarter_from_each_start_too() {
-        // The first and last columns and rows of even and odd windows, at High's and Low's scale.
-        for downscale in [2, 4] {
+        // The first and last columns and rows of even and odd windows, at Ultra's, High's and Low's
+        // scale.
+        for downscale in [1, 2, 4] {
             for size in [64, 65, 66, 67] {
                 let texels = low_res_size(UVec2::splat(size), downscale);
                 for pixel in [0, 1, 2, 3, size - 3, size - 2, size - 1] {
@@ -4304,23 +4296,10 @@ mod tests {
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
     const TEXEL_PLACE_SOURCE: &str = r"    let scale = weather.low_res.z;
-    let texel = (position.xy - vec2<f32>(0.5 * scale + 0.5)) / scale;";
-
-    const FULL_RESOLUTION_SOURCE: &str = r"    if weather.low_res.z == 1.0 {
-        return marched_at(vec2<i32>(full));
-    }";
-
-    const MARCHED_AT_SOURCE: &str = r"fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
-    return over(textureLoad(marched_steam, pixel, 0), textureLoad(marched, pixel, 0));
-}
-@else
-fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
-    return textureLoad(marched, pixel, 0);
-}";
+    let texel = (position.xy - vec2<f32>(floor(0.5 * scale) + 0.5)) / scale;";
 
     /// The shaders' lines that the mirrors repeat with their literals: the clouds' tile of starts,
-    /// the two windows, a tap's weight, a pixel's place among the texels and what it reads at full
-    /// resolution.
+    /// the two windows, a tap's weight and a pixel's place among the texels.
     #[test]
     fn the_shaders_keep_the_filters_numbers() {
         let march = shader_source(MARCH_SHADER);
@@ -4332,8 +4311,6 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
             TEXEL_PLACE_SOURCE,
-            FULL_RESOLUTION_SOURCE,
-            MARCHED_AT_SOURCE,
         ] {
             assert!(upsample.contains(lines), "{lines}");
         }
