@@ -47,17 +47,26 @@
 #       - smear: under TAA, the picture as a move ends is no further from the settled one than
 #         SMAA's two are apart plus TAA's own two settled ones are, but for a small allowance, over
 #         the whole picture and in the worst of its tiles.
+#       - shimmer: under TAA, at most 0.5 % of the pixels swing by more than 8 levels across the
+#         four stills of the held opening view. SMAA's share is printed beside it.
 #     Printed and not judged: how much the four stills differ, under TAA and under SMAA, over the
-#     picture and in the worst tile: a flickering roof edge shows there.
+#     picture and in the worst tile (a flickering roof edge shows there), and the mean colour of
+#     the sky and of the city in the opening view, under both.
 #   live-moving: TAA, motion on: the canal's water and the plants in the wind as pairs, a pan under
 #       way. A pair that is pixel for pixel the same fails. TAA's jitter alone makes two pictures
 #       differ, so a passing pair does not show that water or plants moved: judge them by eye.
-#   live-clouds: TAA with Clouds High, the frame with HDR: the opening view and 222 m, to look at.
+#   live-clouds: TAA with Clouds High: the opening view and 222 m, to look at.
+# Under TAA live Home draws with HDR and under SMAA without (Clouds Off): Bevy then tonemaps the
+# sky cards under TAA alone, so the sky's colour limit may fail on that difference.
 # Each must log its antialiasing, TAA its pass, and every live run must be in today's light.
 # Every limit needs a first real run: the colour one (in the moving Rock City stills of walk
 # f5193099 water and paving differed by up to 1.3 levels), the sharpness one (taken from those
 # stills, in the golden light: TAA held 1.29 times the blurred still's detail or more), and the
 # moves' and smear's (no run has pictured a move's end). The walk prints so beside each number.
+# The shimmer limit comes from 24 filmed frames of a held view with drift taken out
+# (reports/taa-todays-light/flicker, 22/12/2026, other views than this one): TAA with 8 bits a
+# colour swung 4.9 to 5.9 % of the pixels, TAA with HDR 0.15 % and SMAA 0.07 % or less. Four stills
+# give a pixel fewer chances to swing, so passing does not prove a calm picture.
 # Trails, crawl and the orbit itself are for people, in the videos: the walk does not judge them.
 walk_omit_flag --reduce-motion
 set -eu
@@ -353,6 +362,14 @@ WHOLE_SMEAR_LEVELS_MAX = 0.75
 TILE_SMEAR_LEVELS_MAX = 3.0
 VIEW_MOVED_LEVELS_MIN = 5.0
 TAA_MOVED_SHARE_MIN = 0.5
+SWING_LEVELS = 8
+SWINGING_SHARE_MAX = 0.005
+# Of the opening view, as left, top, right and bottom of a 2560x1440 picture: the sky in the two
+# lower corners, beside the grey district blocks, and the middle of the city.
+APART = {
+    "sky": ((40, 1090, 340, 1230), (2260, 1100, 2540, 1400)),
+    "city": ((700, 150, 1900, 850),),
+}
 UNPROVEN = "unproven until a first real run"
 
 smaa, taa, moving = sys.argv[1:]
@@ -429,6 +446,41 @@ def report_held_view():
           f"SMAA {tile_smaa:.2f} levels (no limit yet: nothing fails on these)")
 
 
+def swinging_share(run):
+    """The share of the pixels whose brightness spans over SWING_LEVELS across the held stills."""
+    lightest, *others = (picture(run, shot).convert("L") for shot in HELD_STILLS)
+    darkest = lightest
+    for still in others:
+        lightest, darkest = ImageChops.lighter(lightest, still), ImageChops.darker(darkest, still)
+    spans = ImageChops.subtract(lightest, darkest).histogram()
+    return sum(spans[SWING_LEVELS + 1:]) / sum(spans)
+
+
+def judge_held_view_swing():
+    under_taa, under_smaa = swinging_share(taa), swinging_share(smaa)
+    print(f"walk-taa: the held opening view: {under_taa:.3%} of the pixels swing by more than "
+          f"{SWING_LEVELS} levels under TAA across its stills (limit {SWINGING_SHARE_MAX:.3%}) and "
+          f"{under_smaa:.3%} under SMAA; the limit comes from 24 filmed frames, so passing does not "
+          "prove a calm picture")
+    if under_taa > SWINGING_SHARE_MAX:
+        failures.append(f"the held view flickers under TAA: {under_taa:.3%} over {SWINGING_SHARE_MAX:.3%}")
+
+
+def mean_colour(run, boxes):
+    """The mean of each channel over the boxes of the opening view, each pixel counting once."""
+    means = [even_mean(run, "opening", box) for box in boxes]
+    areas = [(right - left) * (bottom - top) for left, top, right, bottom in boxes]
+    return [sum(mean[channel] * area for mean, area in zip(means, areas)) / sum(areas) for channel in range(3)]
+
+
+def report_sky_and_city():
+    for part, boxes in APART.items():
+        under_taa, under_smaa = ("/".join(f"{level:.1f}" for level in mean_colour(run, boxes))
+                                 for run in (taa, smaa))
+        print(f"walk-taa: opening {part}: mean colour, red/green/blue, under TAA {under_taa}, under SMAA "
+              f"{under_smaa} (no limit yet; the boxes are placed by one kept picture)")
+
+
 def judge_view_moved(move, before):
     """A drag that the game lost leaves the view as it was, which would also pass for no smear."""
     under_smaa, under_taa = (difference(picture(run, before), picture(run, f"{move}-settled"))
@@ -486,6 +538,8 @@ def judge_life():
 judge_colours()
 judge_sharpness()
 report_held_view()
+judge_held_view_swing()
+report_sky_and_city()
 judge_moves()
 judge_life()
 if failures:

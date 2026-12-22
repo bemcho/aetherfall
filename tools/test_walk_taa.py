@@ -193,6 +193,13 @@ FAKE_GAME = textwrap.dedent(
             return image
         seed = f"{view_of(name)} {name}" if fault != "frozen" else view_of(name)
         image = jittered(image, seed, 1)
+        # A patch of the held view flickers far over the limit, as TAA with too few bits does.
+        if fault == "flicker" and name.startswith("opening"):
+            box = (0, 0, 32, 20)
+            image.paste(jittered(image, f"flicker {seed}", 20).crop(box), box)
+        if fault == "warm-city" and name.startswith("opening"):
+            box = (88, 19, 238, 106)
+            image.paste(image.crop(box).point(lambda value: value + 10), box)
         # One tile's worth of every still shimmers, as a roof edge would.
         if fault == "shimmer":
             box = (100, 100, 110, 110)
@@ -686,10 +693,11 @@ class TheLivePicturesTest(WalkTaaCase):
         output = self.good_walk().stdout
 
         measured = [line for line in output.splitlines()
-                    if re.search(r" changed | differs? by | holds | moved the view | as it ends| stills of ", line)]
-        # 4 Rock City pairs, 4 colours, 4 stills' sharpness, the held view, 2 moves' two lines and
-        # 2 live pairs.
-        self.assertEqual(len(measured), 19, output)
+                    if re.search(r" changed | differs? by | holds | moved the view | as it ends| stills of "
+                                 r"| swing | mean colour,", line)]
+        # 4 Rock City pairs, 4 colours, 4 stills' sharpness, the held view's difference and swing,
+        # its sky and city, 2 moves' two lines and 2 live pairs.
+        self.assertEqual(len(measured), 22, output)
         for line in measured:
             self.assertRegex(line, "unproven|no limit yet|does not prove")
 
@@ -747,6 +755,39 @@ class TheLivePicturesTest(WalkTaaCase):
         over_taa, over_smaa, tile_taa, tile_smaa = self.printed(line)
         self.assertEqual((over_smaa, tile_smaa), (0.0, 0.0))
         self.assertTrue(0 < over_taa <= tile_taa < 2, (over_taa, tile_taa))
+
+    SWINGING = r"([\d.]+)% of the pixels swing by more than 8 levels under TAA.*and ([\d.]+)% under SMAA"
+
+    def test_a_calm_held_view_passes_with_no_pixel_swinging(self):
+        self.assertEqual(self.printed(self.SWINGING), [0.0, 0.0])
+
+    def test_a_few_swinging_pixels_are_within_the_limit(self):
+        under_taa, _ = self.printed(self.SWINGING, FAKE_FAULT="live-taa:shimmer")
+
+        self.assertTrue(0 < under_taa <= 0.5, under_taa)
+
+    def test_a_held_view_that_flickers_under_taa_fails(self):
+        result = self.walk(FAKE_FAULT="live-taa:flicker")
+
+        self.assert_fails(result, "the held view flickers under TAA")
+        under_taa = float(re.search(self.SWINGING, result.stdout)[1])
+        self.assertGreater(under_taa, 0.5)
+
+    def mean_colours(self, part, **changes):
+        """The mean colour of the opening view's part under TAA and under SMAA."""
+        line = (rf"opening {part}: mean colour, red/green/blue, under TAA ([\d.]+)/([\d.]+)/([\d.]+), "
+                r"under SMAA ([\d.]+)/([\d.]+)/([\d.]+)")
+        numbers = self.printed(line, **changes)
+        return numbers[:3], numbers[3:]
+
+    def test_the_sky_and_the_city_of_the_opening_view_are_measured_apart(self):
+        city_taa, city_smaa = self.mean_colours("city", FAKE_FAULT="live-taa:warm-city")
+        sky_taa, sky_smaa = self.mean_colours("sky", FAKE_FAULT="live-taa:warm-city")
+
+        for under_taa, under_smaa in zip(city_taa, city_smaa):
+            self.assertAlmostEqual(under_taa - under_smaa, 10, delta=0.5)
+        for under_taa, under_smaa in zip(sky_taa, sky_smaa):
+            self.assertAlmostEqual(under_taa - under_smaa, 0, delta=0.5)
 
     def test_a_shimmering_tile_shows_in_the_stills_and_is_not_called_smear(self):
         line = r"in the worst tile TAA ([\d.]+), SMAA"
