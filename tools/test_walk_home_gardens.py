@@ -437,10 +437,10 @@ class WalkHomeGardens(unittest.TestCase):
             "gpu 1280x720 nearer: Off 4.50 ms (p90 4.50, ",
             "gpu 2560x1440 opening: Off 8.00 ms (p90 8.00, ",
             "gpu 2560x1440 nearer: Off 8.50 ms (p90 8.50, ",
-            "gpu 1280x720 opening split: plants' geometry 0.40 ms (bare less Off), "
-            "their pixels 0.60 ms (High less bare)",
-            "gpu 1280x720 nearer split: plants' geometry 0.50 ms (bare less Off), "
-            "their pixels 0.70 ms (High less bare)",
+            "gpu 1280x720 opening split: new geometry less the old plants 0.40 ms (bare less Off), "
+            "drawing the new plants' surfaces 0.60 ms (High less bare)",
+            "gpu 1280x720 nearer split: new geometry less the old plants 0.50 ms (bare less Off), "
+            "drawing the new plants' surfaces 0.70 ms (High less bare)",
             "Gardens budget 1280x720 opening PASS: the gardens cost 1.00 ms of the 1.5 ms budget",
             "Gardens budget 1280x720 nearer PASS: the gardens cost 1.20 ms of the 1.5 ms budget",
             "Gardens budget 2560x1440 opening PASS: the gardens cost 1.00 ms of the 1.5 ms budget "

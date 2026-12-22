@@ -17,9 +17,10 @@ export LC_ALL=C
 # The GPU is timed only when the walk has it to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in
 # pwq.json, or PWQ_WALK_SLOTS=1). Each timed run measures the opening view (970 m) and the view two
 # wheel notches nearer (636 m), windows and names hidden. Off, High and Off again run at 1280x720
-# and at 2560x1440, and "bare" at 1280x720: bare less Off is the cost of the plants' geometry (the
-# new meshes in every pass, less the old plants they replace), High less bare the cost of the pixels
-# they cover, overdraw included. A view's frames are those between two marks in the log, made with
+# and at 2560x1440, and "bare" at 1280x720: bare less Off is the new geometry less the old plants
+# (the new meshes in every pass, less the old plants' geometry and pixels), High less bare the
+# drawing of the new plants' surfaces (overdraw included, and what only a plant of full size costs
+# to set up and to shadow). A view's frames are those between two marks in the log, made with
 # L while the picture stands still. The budget is judged for each view at 1280x720; 2560x1440 is
 # reported and not judged, but a broken run there still fails the walk, after 1280x720's lines. The
 # card's clock stands beside each time, as a lightly loaded card clocks down.
@@ -641,8 +642,9 @@ def print_times(size, view, runs):
           f"Off difference {abs(again - off):.2f} ms, High less Off {high - off_mean:.2f} ms")
     if "bare" in runs:
         bare = runs["bare"][view].median_ms
-        print(f"home-gardens: gpu {size} {view} split: plants' geometry {bare - off_mean:.2f} ms (bare less Off), "
-              f"their pixels {high - bare:.2f} ms (High less bare)")
+        print(f"home-gardens: gpu {size} {view} split: new geometry less the old plants "
+              f"{bare - off_mean:.2f} ms (bare less Off), drawing the new plants' surfaces "
+              f"{high - bare:.2f} ms (High less bare)")
 
 
 def view_verdict(off, high, off_again):
