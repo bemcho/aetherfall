@@ -33,21 +33,12 @@ speed_water_steps() {
     [[ $1 != plain ]] || speed_water_hold Hidden off-again
 }
 
-speed_water_settings() {
-    printf '%s\n' 'display.mode = windowed' "display.size = $SPEED_WATER_SIZE" 'display.vsync = off'
-    case $1 in
-        plain) printf 'game.gfx_home_look = off\n' ;;
-        golden) printf '%s\n' 'game.gfx_home_look = on' 'game.gfx_aa = taa' ;;
-        *) speed_fail "no light named $1" ;;
-    esac
-}
-
 # speed_water_time LIGHT: one launch; its folder is left in `out`.
 speed_water_time() {
     speed_water_steps "$1"
     prepare_launch
     mkdir -p -- "$out/data/aetherfall"
-    speed_water_settings "$1" >"$out/data/aetherfall/settings.txt"
+    speed_timed_settings "$1" >"$out/data/aetherfall/settings.txt"
     speed_record_card "$out/card.csv"
     play_launch "$SPEED_WATER_SIZE" -f || speed_fail "the walker failed in $out"
     speed_stop_card_log

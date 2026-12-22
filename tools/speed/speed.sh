@@ -14,6 +14,16 @@ speed_require_the_card() {
         speed_fail 'a measurement needs the graphics card to itself: run it with pwq speed'
 }
 
+# The settings lines of a timed run at 2560x1440 with vsync off, in the plain or the golden light.
+speed_timed_settings() {
+    printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off'
+    case $1 in
+        plain) printf 'game.gfx_home_look = off\n' ;;
+        golden) printf '%s\n' 'game.gfx_home_look = on' 'game.gfx_aa = taa' ;;
+        *) speed_fail "no light named $1" ;;
+    esac
+}
+
 # The card's clocks and the memory in use on it, by any program, twice a second until stopped:
 # timestamp, graphics clock, memory clock, memory used, without a header or units.
 speed_card_log=''

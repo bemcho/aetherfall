@@ -28,14 +28,11 @@ speed_steam_quality() {
 }
 
 speed_steam_settings() {
-    local quality
+    local quality light=plain
     quality=$(speed_steam_quality "$1")
-    printf '%s\n' "game.steam = $quality" 'display.mode = windowed' "display.size = $SPEED_STEAM_SIZE" \
-        'display.vsync = off'
-    case $1 in
-        *-golden) printf '%s\n' 'game.gfx_home_look = on' 'game.gfx_aa = taa' ;;
-        *) printf 'game.gfx_home_look = off\n' ;;
-    esac
+    [[ $1 != *-golden ]] || light=golden
+    printf 'game.steam = %s\n' "$quality"
+    speed_timed_settings "$light"
 }
 
 speed_steam_view() {
