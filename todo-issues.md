@@ -408,6 +408,25 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   become ordinary support and the list empties.
 - **Owner:** Agent 4.
 
+## RC-11 street tools: a forged network link passes, and the release loader has no unit test
+
+- **What:** Since the street tools take any release, the network folder is checked by its own
+  `SHA256SUMS`, its parents and its city, no longer by one fixed digest. With one link added that
+  the survey had refused for obstruction (E131 S130 to E132 S130) and every digest redone, the
+  continuity preflight still ended with exit 0. The likely real case is a network left over from
+  an older tool version. `locate_faces`, `studied_blocks`, `city_faces`, `adopt_city` and
+  `require_protected` have no unit test; only runs on real releases cover them.
+- **Where:** `tools/resolve_city_street_layers.py` `network_files`; `tools/rebuild_city_streets.py`.
+- **Found:** 22/12/2026, independent review of task `city-streets-chain-agnostic`.
+- **Fix:** Record the SHA-256 of `rebuild_city_streets.py` in the city record of `release.json` and
+  compare it in `network_files`. Add one synthetic release test with an absent and a repeated
+  quay landing.
+- **Small, same tools:** with `--city`, `sections.json` still carries the RC-09 study inventory
+  digest; the stairs and approaches products are equal for every release but not pinned; a
+  listed but missing file raises `FileNotFoundError` without naming the release folder; a bad
+  `--write` path is refused only after the whole computation (about 3 minutes for the network).
+- **Owner:** Agent 4.
+
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 
 - **What:** A paving face no higher than a safe step above `heights.bin` is a walkable top the
