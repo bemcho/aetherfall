@@ -2,20 +2,25 @@
 //! measures in battle only, so its level in Home would stay at its start whatever preset the player
 //! chose: in Home the size follows the preset, elsewhere the measured level.
 
-use bevy::{light::DirectionalLightShadowMap, prelude::*};
-use gt_gpu::{
-    DEFAULT_LADDER, GovernorSystems, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityPin,
+use bevy::{
+    light::{DirectionalLightShadowMap, SimulationLightSystems},
+    prelude::*,
 };
+use gt_gpu::{DEFAULT_LADDER, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityPin};
 
 use crate::AppState;
 
-/// The governor, without its own sizing of the shadow maps, and the system that sizes them after it.
+/// The governor, without its own sizing of the shadow maps, and the system that sizes them before
+/// Bevy builds the cascades from the size.
 pub(crate) fn add_governor(app: &mut App, args: Vec<String>) {
     app.add_plugins(GpuGovernorPlugin {
         size_shadow_maps: false,
         ..GpuGovernorPlugin::from_args(args, AppState::Match)
     })
-    .add_systems(PostUpdate, size_the_shadow_maps.after(GovernorSystems));
+    .add_systems(
+        PostUpdate,
+        size_the_shadow_maps.before(SimulationLightSystems::UpdateDirectionalLightCascades),
+    );
 }
 
 /// The width and height of each shadow cascade's map, in texels. A pinned level counts everywhere.
@@ -51,6 +56,8 @@ fn size_the_shadow_maps(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::schedule::Schedules;
+    use gt_gpu::GovernorSystems;
     use gt_settings::SetPreset;
 
     use super::*;
@@ -147,6 +154,39 @@ mod tests {
         app.update();
         enter(&mut app, AppState::Home);
         map_size(&app)
+    }
+
+    #[test]
+    fn the_size_is_set_before_bevy_builds_the_cascades() {
+        /// The map size as a system of Bevy's cascade set read it.
+        #[derive(Resource, Default)]
+        struct SeenByTheCascades(usize);
+
+        let scratch = Scratch::new("shadow-before-cascades");
+        let mut app = app_with_settings(&scratch, "", &[]);
+        app.init_resource::<SeenByTheCascades>().add_systems(
+            PostUpdate,
+            (|map: Res<DirectionalLightShadowMap>, mut seen: ResMut<SeenByTheCascades>| {
+                seen.0 = map.size;
+            })
+            .in_set(SimulationLightSystems::UpdateDirectionalLightCascades),
+        );
+        app.update();
+        enter(&mut app, AppState::Home);
+
+        let world = app.world();
+        let map_id = world
+            .component_id::<DirectionalLightShadowMap>()
+            .expect("the map is registered");
+        let post_update = world.resource::<Schedules>().get(PostUpdate);
+        let unordered = post_update
+            .expect("the schedule")
+            .graph()
+            .conflicting_systems()
+            .iter()
+            .any(|(.., over)| over.contains(&map_id));
+        assert!(!unordered, "nothing orders the sizing and the cascade set");
+        assert_eq!(world.resource::<SeenByTheCascades>().0, 4096);
     }
 
     #[test]

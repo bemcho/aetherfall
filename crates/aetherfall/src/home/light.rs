@@ -10,6 +10,7 @@ use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY, tick_of_day};
 use bevy::prelude::*;
 
 use super::{
+    HomeMode,
     art::{
         glow::{GlowInsert, TableLight},
         look::HomeLookSetting,
@@ -17,7 +18,7 @@ use super::{
     driver::{HomeGame, HomeSystems},
     preview_light::{PreviewLight, PreviewSun},
     previewing,
-    sun_shadows::SunShadows,
+    sun_shadows::{SunShadows, ViewLight},
 };
 
 pub const NIGHT_PM: u32 = 150;
@@ -83,11 +84,14 @@ pub(super) fn noon_share(tick_of_day: HomeTick) -> f32 {
 }
 
 pub(super) fn daylight_look(tick_of_day: HomeTick, illuminance: f32, sky: Color) -> (f32, Color) {
-    let share = daylight_share(daylight_pm(tick_of_day));
     (
         sun_lux(tick_of_day, illuminance),
-        NIGHT_SKY.mix(&sky, share),
+        daylight_sky(tick_of_day, sky),
     )
+}
+
+fn daylight_sky(tick_of_day: HomeTick, sky: Color) -> Color {
+    NIGHT_SKY.mix(&sky, daylight_share(daylight_pm(tick_of_day)))
 }
 
 fn sun_lux(tick_of_day: HomeTick, full_sun_lux: f32) -> f32 {
@@ -98,21 +102,22 @@ fn sun_lux(tick_of_day: HomeTick, full_sun_lux: f32) -> f32 {
 /// which it may not.
 pub(in crate::home) struct SunAndFill {
     pub sun_lux: f32,
-    pub fill_cd_m2: f32,
+    /// The camera's own fill. `None` leaves the shade to Bevy's global ambient light in today's
+    /// light, and to the sky light under the look.
+    pub fill_cd_m2: Option<f32>,
 }
 
-/// Live Home's light in today's colours at a tick of the day. Without shadows the fill is Bevy's
-/// global one, which the camera needs no light of its own for.
+/// Live Home's sun and fill at a tick of the day, in the light its view stands in.
 pub(in crate::home) fn sun_and_fill(
     tick_of_day: HomeTick,
     full_sun_lux: f32,
-    shadows: SunShadows,
+    view_light: ViewLight,
 ) -> SunAndFill {
     SunAndFill {
         sun_lux: sun_lux(tick_of_day, full_sun_lux),
-        fill_cd_m2: match shadows {
-            SunShadows::On => fill_beside_shadows(tick_of_day),
-            SunShadows::Off => GlobalAmbientLight::default().brightness,
+        fill_cd_m2: match view_light {
+            ViewLight::TodaysShaded => Some(fill_beside_shadows(tick_of_day)),
+            ViewLight::Look | ViewLight::Todays => None,
         },
     }
 }
@@ -155,19 +160,19 @@ fn light_the_table(
     };
     let (full_sun_lux, full_sky) = original.original();
     let hour = tick_of_day(game.sim.tick());
-    let shadows = setting.under(*golden_light);
-    let light = sun_and_fill(hour, full_sun_lux, shadows);
+    // This system runs in live Home only: F3's view has a light of its own.
+    let view_light = ViewLight::of(HomeMode::Live, *golden_light, *setting);
+    let light = sun_and_fill(hour, full_sun_lux, view_light);
     for mut sun in &mut suns {
         if sun.illuminance != light.sun_lux {
             sun.illuminance = light.sun_lux;
         }
     }
-    let (_, sky) = daylight_look(hour, full_sun_lux, full_sky);
+    let sky = daylight_sky(hour, full_sky);
     if !matches!(camera.clear_color, ClearColorConfig::Custom(current) if current == sky) {
         camera.clear_color = ClearColorConfig::Custom(sky);
     }
-    let fill = (shadows == SunShadows::On).then_some(light.fill_cd_m2);
-    fill_the_shade(&mut commands, entity, carried_fill, fill);
+    fill_the_shade(&mut commands, entity, carried_fill, light.fill_cd_m2);
 }
 
 /// Gives the camera a white fill of `wanted` cd/m², or takes its fill off.
@@ -305,7 +310,9 @@ mod tests {
     }
 
     fn fill_at(tick: HomeTick) -> f32 {
-        sun_and_fill(tick, 10_000.0, SunShadows::On).fill_cd_m2
+        sun_and_fill(tick, 10_000.0, ViewLight::TodaysShaded)
+            .fill_cd_m2
+            .expect("a fill beside the shadows")
     }
 
     #[test]
@@ -334,10 +341,12 @@ mod tests {
     #[test]
     fn the_shadows_change_the_fill_and_never_the_sun() {
         for tick in 0..TICKS_PER_DAY {
-            let with = sun_and_fill(tick, 10_000.0, SunShadows::On);
-            let without = sun_and_fill(tick, 10_000.0, SunShadows::Off);
-            assert_eq!(with.sun_lux, without.sun_lux, "tick {tick}");
-            assert_eq!(without.fill_cd_m2, 80.0, "tick {tick}");
+            let shaded = sun_and_fill(tick, 10_000.0, ViewLight::TodaysShaded);
+            for view_light in [ViewLight::Todays, ViewLight::Look] {
+                let without = sun_and_fill(tick, 10_000.0, view_light);
+                assert_eq!(shaded.sun_lux, without.sun_lux, "tick {tick}");
+                assert_eq!(without.fill_cd_m2, None, "tick {tick}");
+            }
         }
     }
 

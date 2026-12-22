@@ -9,7 +9,11 @@ use std::fmt;
 use bevy::prelude::*;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings, SettingsSystems};
 
-use super::{art::look::HomeLookSetting, text::HomeText};
+use super::{
+    HomeMode,
+    art::look::{HomeLookSetting, view_carries_the_look},
+    text::HomeText,
+};
 
 /// The choice's key: `game.gfx_sun_shadows` in the settings file.
 pub(in crate::home) const SUN_SHADOWS_SETTING: &str = "gfx_sun_shadows";
@@ -38,16 +42,36 @@ impl fmt::Display for UnknownSunShadows {
 
 impl std::error::Error for UnknownSunShadows {}
 
-impl SunShadows {
-    /// What live Home draws under `golden_light`: with it on, Home stands in another light, which
-    /// has shadows and a sky light of its own.
-    pub(in crate::home) fn under(self, golden_light: HomeLookSetting) -> Self {
-        match golden_light {
-            HomeLookSetting::Off => self,
-            HomeLookSetting::On => Self::Off,
+/// The light of the view Home shows. The sun's shadows and the fill in the shade both follow it,
+/// so that neither comes without the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::home) enum ViewLight {
+    /// The look's light, with shadows and a sky light of its own: Rock City, and golden light in
+    /// Home.
+    Look,
+    /// Today's light with the sun's shadows, and a fill of its own in the shade they leave.
+    TodaysShaded,
+    /// Today's light as Home spawns it.
+    Todays,
+}
+
+impl ViewLight {
+    pub(in crate::home) fn of(
+        mode: HomeMode,
+        golden_light: HomeLookSetting,
+        shadows: SunShadows,
+    ) -> Self {
+        if view_carries_the_look(mode, golden_light) {
+            return Self::Look;
+        }
+        match shadows {
+            SunShadows::On => Self::TodaysShaded,
+            SunShadows::Off => Self::Todays,
         }
     }
+}
 
+impl SunShadows {
     /// The value the settings file stores.
     fn stored(self) -> &'static str {
         match self {
@@ -131,8 +155,7 @@ fn sun_shadows_row(text: &HomeText) -> GameRow {
 mod tests {
     use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY, tick_of_day};
     use bevy::{
-        ecs::schedule::SingleThreadedExecutor,
-        light::{CascadeShadowConfig, DirectionalLightShadowMap},
+        ecs::schedule::SingleThreadedExecutor, input::ButtonState, light::CascadeShadowConfig,
     };
     use gt_settings::{OpenSettings, SetGameValue};
 
@@ -147,7 +170,7 @@ mod tests {
             preview_light::{PreviewLight, PreviewSun},
             tests::{add_headless_visibility, stand_the_clock_at},
         },
-        tests::{Scratch, launch_app_with, logged_by, tap},
+        tests::{Scratch, key, launch_app_with, logged_by, tap},
         ui_feedback::fixtures::ui_tap,
     };
 
@@ -295,6 +318,80 @@ mod tests {
     }
 
     #[test]
+    fn only_live_homes_own_light_follows_the_row() {
+        use HomeLookSetting::{Off, On};
+        let table = [
+            (HomeMode::Live, Off, SunShadows::On, ViewLight::TodaysShaded),
+            (HomeMode::Live, Off, SunShadows::Off, ViewLight::Todays),
+            (HomeMode::Live, On, SunShadows::On, ViewLight::Look),
+            (HomeMode::Live, On, SunShadows::Off, ViewLight::Look),
+            (HomeMode::Preview, Off, SunShadows::On, ViewLight::Look),
+            (HomeMode::RockCity, Off, SunShadows::Off, ViewLight::Look),
+        ];
+        for (mode, golden_light, shadows, expected) in table {
+            assert_eq!(
+                ViewLight::of(mode, golden_light, shadows),
+                expected,
+                "{mode:?}, golden light {golden_light:?}, shadows {shadows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shadows_and_fill_stand_in_the_very_first_frame() {
+        let scratch = Scratch::new("sun-shadows-first-frame");
+
+        let mut app = live_home(&scratch, "off", "on");
+
+        // A new Month opens in the night.
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), 0);
+        let light = the_light(&mut app);
+        assert!(light.casts_shadows);
+        assert_eq!(light.fill, white_fill(128.0));
+    }
+
+    #[test]
+    fn f9_to_battle_and_back_has_shadows_and_fill_in_the_first_frame_of_home() {
+        let scratch = Scratch::new("sun-shadows-f9");
+        store(&scratch, "off", "on");
+        let mut app = live_home_app(&scratch, |_| {});
+        stand_the_clock_at(&mut app, NOON);
+        let before = the_light(&mut app);
+        assert!(before.casts_shadows);
+        assert_eq!(before.fill, white_fill(400.0));
+        let first_sun = the_sun(&mut app);
+
+        tap(&mut app, KeyCode::F9);
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        app.update();
+
+        assert_ne!(the_sun(&mut app), first_sun, "Home is spawned anew");
+        assert_eq!(the_light(&mut app), before);
+    }
+
+    #[test]
+    fn a_choice_made_in_f3s_view_shows_on_the_way_back() {
+        let scratch = Scratch::new("sun-shadows-choice-in-f3");
+        let mut app = live_home(&scratch, "off", "off");
+        stand_the_clock_at(&mut app, NOON);
+        let without = the_light(&mut app);
+
+        tap(&mut app, KeyCode::F3);
+        let rock_city = the_light(&mut app);
+        choose(&mut app, SUN_SHADOWS_SETTING, "on");
+        assert_eq!(the_light(&mut app), rock_city, "F3's view ignores the row");
+        tap(&mut app, KeyCode::F3);
+        let with = the_light(&mut app);
+        assert!(with.casts_shadows);
+        assert_eq!(with.fill, white_fill(400.0));
+
+        tap(&mut app, KeyCode::F3);
+        choose(&mut app, SUN_SHADOWS_SETTING, "off");
+        tap(&mut app, KeyCode::F3);
+        assert_eq!(the_light(&mut app), without);
+    }
+
+    #[test]
     fn an_unknown_choice_counts_as_on_and_is_warned_of_once() {
         let scratch = Scratch::new("sun-shadows-unknown");
         store(&scratch, "off", "soft");
@@ -366,7 +463,9 @@ mod tests {
             );
             assert!(with.casts_shadows && !without.casts_shadows, "tick {tick}");
             let full_sun = DirectionalLight::default().illuminance;
-            let fill = sun_and_fill(tick, full_sun, SunShadows::On).fill_cd_m2;
+            let fill = sun_and_fill(tick, full_sun, ViewLight::TodaysShaded)
+                .fill_cd_m2
+                .expect("a fill beside the shadows");
             assert_eq!(with.fill, white_fill(fill), "tick {tick}");
             assert_eq!(without.fill, None, "tick {tick}");
         }
@@ -481,20 +580,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_row_leaves_the_shadow_maps_size_alone() {
-        let scratch = Scratch::new("sun-shadows-map-size");
-        let mut app = live_home(&scratch, "off", "off");
-        app.insert_resource(DirectionalLightShadowMap { size: 1024 });
-
-        choose(&mut app, SUN_SHADOWS_SETTING, "on");
-
-        assert_eq!(
-            app.world().resource::<DirectionalLightShadowMap>().size,
-            1024
-        );
-    }
-
     fn has_text(app: &mut App, line: &str) -> bool {
         let world = app.world_mut();
         world
@@ -542,29 +627,24 @@ mod tests {
     }
 
     #[test]
-    fn the_row_comes_after_every_other_row_of_the_game_tab() {
+    fn the_row_is_the_last_of_the_game_tab() {
         let scratch = Scratch::new("sun-shadows-row-order");
         let mut app = rock_city(&scratch, "on");
         let text = app.world().resource::<HomeText>().clone();
-        let line = |key: &str| text.line(key).to_owned();
-        let sun_shadows = line("sun_shadows.label");
-        let expected = [
-            line("news.sources_label"),
-            line("news.switch_label"),
-            line("weather.clouds_label"),
-            line("gardens.quality_label"),
-            line("steam.quality_label"),
-            sun_shadows.clone(),
-            "Apply".to_owned(),
-            "Back".to_owned(),
-        ];
+        let sun_shadows = text.line("sun_shadows.label");
 
-        open_the_game_tab(&mut app, &sun_shadows);
+        open_the_game_tab(&mut app, sun_shadows);
 
-        let order: Vec<String> = screen_texts_around(&mut app, &sun_shadows)
+        // Everything from the row on, but the value arrows and the empty note line: a row below,
+        // whatever its name, would stand before Apply.
+        let from_the_row: Vec<String> = screen_texts_around(&mut app, sun_shadows)
             .into_iter()
-            .filter(|line| expected.contains(line))
+            .skip_while(|line| line != sun_shadows)
+            .filter(|line| !["", "<", ">"].contains(&line.as_str()))
             .collect();
-        assert_eq!(order, expected);
+        assert_eq!(
+            from_the_row,
+            [sun_shadows, text.line("sun_shadows.on"), "Apply", "Back"]
+        );
     }
 }

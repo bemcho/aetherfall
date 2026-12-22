@@ -19,10 +19,10 @@ use super::{
     HomeMode,
     art::{
         glow::{GlowInsert, TableLight, UpdateGlow},
-        look::{Daylight, HomeLookSetting, ViewDaylight, view_carries_the_look},
+        look::{Daylight, HomeLookSetting, ViewDaylight},
     },
     light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
-    sun_shadows::SunShadows,
+    sun_shadows::{SunShadows, ViewLight},
 };
 
 const MODIFIERS: [KeyCode; 8] = [
@@ -63,16 +63,14 @@ enum SunView {
 }
 
 impl SunView {
-    fn of(carries_the_look: bool, daylight: Daylight, shadows: SunShadows) -> Self {
-        if carries_the_look {
-            return Self::City {
+    fn of(light: ViewLight, daylight: Daylight) -> Self {
+        match light {
+            ViewLight::Look => Self::City {
                 elevation: daylight.sun_elevation,
                 tint: daylight.sun_tint,
-            };
-        }
-        match shadows {
-            SunShadows::On => Self::SpawnedWithShadows,
-            SunShadows::Off => Self::Spawned,
+            },
+            ViewLight::TodaysShaded => Self::SpawnedWithShadows,
+            ViewLight::Todays => Self::Spawned,
         }
     }
 }
@@ -471,8 +469,8 @@ fn fit_the_sun_to_the_view(
     else {
         return;
     };
-    let carries_the_look = view_carries_the_look(*mode, *setting);
-    let view = SunView::of(carries_the_look, view_daylight.now(), *shadows);
+    let light = ViewLight::of(*mode, *setting, *shadows);
+    let view = SunView::of(light, view_daylight.now());
     let is_fitted = look
         .fitted
         .as_ref()
@@ -947,7 +945,11 @@ mod tests {
         let scratch = Scratch::new("preview-live-home-fill-extraction");
         let mut app = live_home_app(&scratch, |_| {});
         let camera = preview_camera(app.world_mut());
-        let mut render_world = World::new();
+        // What `add` hands a renderer, in a renderer's stand-in.
+        let mut registered = App::new();
+        registered.insert_sub_app(RenderApp, bevy::app::SubApp::new());
+        add(&mut registered);
+        let render_world = registered.sub_app_mut(RenderApp).world_mut();
         let drawn = app.world().get::<AmbientLight>(camera).unwrap().clone();
         let render_camera = render_world.spawn(drawn).id();
         app.world_mut()
@@ -962,9 +964,7 @@ mod tests {
         let mut main = MainWorld::default();
         std::mem::swap(&mut *main, app.world_mut());
         render_world.insert_resource(main);
-        render_world
-            .run_system_once(clear_removed_preview_ambient)
-            .unwrap();
+        render_world.run_schedule(ExtractSchedule);
 
         assert!(render_world.get::<AmbientLight>(render_camera).is_none());
     }

@@ -189,8 +189,7 @@ const HOME_DUSK: Daylight = Daylight {
 };
 
 /// Live Home at night: blue moonlight, and a sky light strong enough that shaded stone is no darker
-/// than without the look, where the sun casts no shadow. The sun's strength is the clock's, as by
-/// day.
+/// than in today's light with the sun shadows off. The sun's strength is the clock's, as by day.
 const HOME_NIGHT: Daylight = Daylight {
     sun_tint: Color::srgb(0.62, 0.74, 1.0),
     sky: SkyColours {
