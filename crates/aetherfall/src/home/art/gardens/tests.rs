@@ -174,6 +174,7 @@ fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
 fn live_gardens_app(scratch: &Scratch) -> App {
     let mut app = live_app_reading(scratch, fixture_release(scratch));
     stand_the_city(&mut app);
+    app.update();
     settle_the_check(&mut app);
     dress_the_gardens(&mut app);
     app
@@ -282,9 +283,9 @@ fn set_gardens(app: &mut App, choice: &str) {
 
 fn choose_gardens(app: &mut App, choice: &str) {
     set_gardens(app, choice);
-    // The row may be read a frame after the message, and the loads start a frame after that.
-    // Their source does not exist: each file is handed over in the frame it is asked for, before
-    // its failed load can report, which would refuse the gardens.
+    // The files have no source here: they are handed over in the frame that asked for them, before
+    // a failed load can report and refuse the gardens. That is the frame above by the systems'
+    // order; the loop is a margin of one more.
     for _ in 0..2 {
         hand_over_the_files(app);
         app.update();

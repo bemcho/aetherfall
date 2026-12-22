@@ -31,8 +31,8 @@ use bevy::{
 
 pub(super) const SHADER_PATH: &str = "shaders/garden_motion.wesl";
 
-/// The material's shader, held from startup so that nothing asks for a pipeline of it before it is
-/// there (`swap.rs`). An app without a renderer has none.
+/// The material's shader, kept so that `swap.rs` can see whether it has loaded, is still on its way
+/// or is lost. An app without a renderer has none.
 #[derive(Resource)]
 pub(super) struct GardenShader(pub(super) Handle<Shader>);
 
