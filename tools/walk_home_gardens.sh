@@ -30,11 +30,14 @@ export LC_ALL=C
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
 # taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
 # captures are alike, so those two take their stills after fixed waits.
-# Every timed run proves its camera and its plants by its stills, which have the window's size. The
-# two plain Off runs reach the same nearer view. A quality's nearer still differs from Off's enough
-# to have other plants and too little to be another camera, so a lost wheel notch fails. A plain
+# Every timed run proves its camera and its plants by its stills, which have the window's size, and
+# fits what the untimed run of its quality fitted. The two plain Off runs reach the same nearer
+# view. A quality's nearer still differs from Off's enough not to have Off's plants (which new ones
+# it has is not looked at) and too little to be another camera, so a lost wheel notch fails. A plain
 # run's opening, brought down to the untimed runs' size, is nearer the untimed run of its quality
 # than the city without new plants. The golden Off run differs from the plain one, by its light.
+# Golden High's opening differs from golden Off's where High has new plants on ground that Off
+# shows bare.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -323,7 +326,15 @@ OTHER_CAMERA_SHARE = 0.3
 # The share of pixels by which the golden light has to show, and a quality's plants under it: more
 # than TAA's crawl (below), which OTHER is not. Unproven until a first real run.
 GOLDEN_OTHER = 0.02
-# The untimed run that shows the plants each plain timed run should have.
+# Where the untimed High opening has new plants on ground that Off shows bare, the share of pixels
+# by which golden High's opening differs from golden Off's. Unproven until a first real run: of the
+# half-size pictures of four kept jobs at 100, 70 and 50 % contrast, 28 to 63 % of these pixels
+# changed with the plants and 4 to 22 % without them.
+GOLDEN_PLANTS_SHARE_MIN = 0.25
+# Fewer such pixels, as a share of the picture, are too few to judge. The four jobs' openings have
+# 0.37 to 0.92 %.
+NEW_PLANT_GROUND_MIN = 0.001
+# The untimed run that shows the plants each timed run should have.
 UNTIMED_TWINS = {"Off": "off", "Low": "low", "High": "high", "Off again": "off"}
 # The share of a golden run's pixels that the wheel has to change. TAA makes its held picture
 # crawl, so OTHER is too little there. Measured with CHANNEL on kept pictures of walk_taa
@@ -495,6 +506,13 @@ def fit_line():
     omitted = sum(entry["action"] == "omit" for entry in detail)
     return (f"Home gardens: fitted plants={len(layout['plants'])} "
             f"replaced={len(detail) - omitted} omitted={omitted} mesh_bytes=")
+
+
+def require_the_fit_of(untimed, run):
+    """The timed run fitted the untimed run's quality: the whole lines are equal."""
+    fits = [re.findall(re.escape(fit_line()) + r".*", log_of(name)) for name in (untimed, run)]
+    if fits[0] != fits[1]:
+        fail(f"run {run} did not fit what run {untimed} fitted: {fits[1][0]} instead of {fits[0][0]}")
 
 
 def require_no_gardens(run):
@@ -828,6 +846,7 @@ def check_timed_run(name, run):
         require_no_gardens(run)
     else:
         require_fitted_gardens(run, 1)
+        require_the_fit_of(UNTIMED_TWINS[name], run)
 
 
 def check_window(run):
@@ -849,12 +868,16 @@ def require_wheel(run, share_min):
     require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table", share_min)
 
 
+def shrunk_opening(run, size):
+    return picture(run, "opening").resize(size, Image.BOX)
+
+
 def require_the_view_of(untimed, run):
     """The timed run opened where the untimed run did, and with its plants. The two differ in size
     and antialiasing, so the question is which the timed picture is nearer: that run's opening, or
     the one with no new plant in sight."""
     twin = picture(untimed, "opening")
-    shown = picture(run, "opening").resize(twin.size, Image.BOX)
+    shown = shrunk_opening(run, twin.size)
     apart = share_of(differing(shown, twin))
     if apart >= OTHER_CAMERA_SHARE:
         fail(f"run {run} did not open on the view of run {untimed}: they differ in {apart:.2%}")
@@ -865,13 +888,35 @@ def require_the_view_of(untimed, run):
 
 
 def require_other_plants_nearer(off, run, share_min):
-    """The quality's nearer still shows the camera of Off's, with other plants."""
+    """The quality's nearer still shows the camera of Off's, and not Off's plants."""
     share = changed((run, "nearer"), (off, "nearer"))
     stills = f"{run}-nearer and {off}-nearer differ in {share:.2%}"
     if share < share_min:
         fail(f"{stills}, too little for new plants")
     if share >= OTHER_CAMERA_SHARE:
         fail(f"{stills}, too much for one camera: a lost wheel notch or another view")
+
+
+def new_plant_ground():
+    """In white, where the untimed High opening differs from the city without new plants and Off's
+    does not: new plants on ground that Off shows bare."""
+    bare = ("bare", "opening")
+    planted = changed_pixels(("high", "opening"), bare)
+    return ImageChops.subtract(planted, changed_pixels(("off", "opening"), bare))
+
+
+def require_golden_plants(off, run):
+    ground = new_plant_ground()
+    pixels = ground.histogram()[255]
+    if pixels < NEW_PLANT_GROUND_MIN * ground.width * ground.height:
+        fail(f"too few pixels to judge the plants of run {run}: in {pixels} of them the untimed High "
+             "opening has new plants on ground that Off shows bare")
+    moved = differing(shrunk_opening(run, ground.size), shrunk_opening(off, ground.size))
+    share = ImageChops.darker(moved, ground).histogram()[255] / pixels
+    if share < GOLDEN_PLANTS_SHARE_MIN:
+        fail(f"the plants of run {run} are missing: where High's new plants stand, its opening "
+             f"differs from {off}'s in only {share:.2%} of the pixels, less than "
+             f"{GOLDEN_PLANTS_SHARE_MIN:.0%}")
 
 
 def check_runs(runs, require_light):
@@ -908,6 +953,7 @@ def report_golden_light():
         require_other((off, view), (PLAIN_RUNS["Off"], view),
                       "the golden light is not in the picture", GOLDEN_OTHER)
     require_other_plants_nearer(off, GOLDEN_RUNS["High"], GOLDEN_OTHER)
+    require_golden_plants(off, GOLDEN_RUNS["High"])
     print_costs("golden", times_of(GOLDEN_RUNS))
 
 

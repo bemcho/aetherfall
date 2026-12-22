@@ -15,6 +15,8 @@ import sys
 import tempfile
 import unittest
 
+from PIL import Image, ImageDraw
+
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import home_city_projection as city_projection  # noqa: E402
@@ -141,9 +143,12 @@ elif quality != "off":
     if fault == "double":
         old = True
     count = len(plants) + (fault == "wrong-counts")
+    # Each quality has meshes of its own; a run can draw the other one's.
+    drawn_as = {f"drew-high-{run}": "high", f"drew-low-{run}": "low"}.get(fault, quality)
     if fault != "no-fit-line":
         lines.append(f"Home gardens: fitted plants={count} replaced=1 omitted=1 "
-                     "mesh_bytes=10 texture_bytes=20")
+                     f"mesh_bytes={ {'low': 41, 'high': 71}[drawn_as]} "
+                     f"texture_bytes={20 + (fault == f'other-textures-{run}')}")
 elif fault == "off-touched":
     lines.append("Home gardens: fitted plants=2 replaced=1 omitted=1 mesh_bytes=1 texture_bytes=1")
 if fault == f"refused-{run}":
@@ -674,6 +679,36 @@ class WalkHomeGardens(unittest.TestCase):
             with self.subTest(run=name, fault=kind):
                 self.assert_breaks_the_timing(name, f"{kind}-{name}", message)
 
+    def test_a_timed_run_that_fitted_another_quality_than_its_untimed_run_fails(self):
+        for name, kind, untimed in (("gpu-low", "drew-high", "low"),
+                                    ("gpu-high", "drew-low", "high"),
+                                    ("gpu-high-golden", "drew-low", "high"),
+                                    ("gpu-high", "other-textures", "high")):
+            with self.subTest(run=name, fault=kind):
+                self.assert_breaks_the_timing(
+                    name, f"{kind}-{name}", f"run {name} did not fit what run {untimed} fitted")
+
+    def test_golden_high_without_its_plants_fails(self):
+        # The old trees are gone, so its nearer still differs from golden Off's all the same.
+        self.assert_breaks_the_timing("gpu-high-golden", "no-plants-gpu-high-golden",
+                                      "the plants of run gpu-high-golden are missing")
+
+    def test_golden_high_needs_a_quarter_of_the_new_plants_pixels(self):
+        self.walk_through(drawn={"gpu-high-golden": 0.26})
+        self.assert_breaks_the_timing_with(
+            "gpu-high-golden", "", "the plants of run gpu-high-golden are missing",
+            drawn={"gpu-high-golden": 0.24})
+
+    def test_too_few_new_plant_pixels_to_judge_golden_high_is_a_failure_of_its_own(self):
+        # The plain runs agree with each other on either side of 0.1 % of the picture.
+        def planted(share):
+            return {"high": share, "gpu-high": share}
+
+        self.walk_through(drawn=planted(0.0075))
+        self.assert_breaks_the_timing_with(
+            "gpu-high-golden", "", "too few pixels to judge the plants of run gpu-high-golden",
+            drawn=planted(0.005))
+
     def test_an_error_in_a_timed_run_fails(self):
         for name in TIMED_RUNS + GOLDEN_RUNS:
             with self.subTest(run=name):
@@ -965,6 +1000,37 @@ class TheTimedViewsFrames(unittest.TestCase):
         frames = judge["view_frames"](judge["view_spans"]("gpu-high", log),
                                       judge["trace_start_s"]("gpu-high", log, rows), rows)
         self.assertEqual(frames, {"opening": [1.0] * 34, "nearer": [2.0] * 34})
+
+
+class TheGoldenPlants(unittest.TestCase):
+    """The golden light's plant proof on pictures made by hand, where the new plants stand partly
+    where the old ones stood, as in the game."""
+
+    OLD, NEW = (0, 0, 40, 40), (20, 0, 60, 40)
+
+    def picture(self, run, size, *blocks):
+        image = Image.new("RGB", size, (90, 90, 90))
+        scale = size[0] // 100
+        for box, colour in blocks:
+            ImageDraw.Draw(image).rectangle([side * scale for side in box], fill=colour)
+        folder = self.base / f"walk-home-gardens-{run}"
+        folder.mkdir(exist_ok=True)
+        image.save(folder / f"home-gardens-{run}-opening.png")
+
+    def test_old_trees_that_are_gone_do_not_stand_for_new_plants(self):
+        judge = the_walks_judge()
+        old, new = (self.OLD, (200, 40, 40)), (self.NEW, (40, 200, 40))
+        with tempfile.TemporaryDirectory() as scratch:
+            self.base = judge["base"] = Path(scratch)
+            self.picture("off", (100, 100), old)
+            self.picture("bare", (100, 100))
+            self.picture("high", (100, 100), new)
+            self.picture("gpu-off-golden", (200, 200), old)
+            self.picture("gpu-high-golden", (200, 200), new)
+            judge["require_golden_plants"]("gpu-off-golden", "gpu-high-golden")
+            self.picture("gpu-high-golden", (200, 200))
+            with self.assertRaisesRegex(judge["WalkFailure"], "are missing"):
+                judge["require_golden_plants"]("gpu-off-golden", "gpu-high-golden")
 
 
 class TheCardsClock(unittest.TestCase):
