@@ -19,6 +19,9 @@
 //! - **Low to High** draws the detail samples. The old trees stand while the detail files load and
 //!   their pipelines are made, then High swaps in in one frame.
 //! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.
+//! - **To or from Ultra**, light through the leaves turns on or off in the species' materials,
+//!   which picks other pipelines: their samples are drawn anew, and the old trees stand until
+//!   those are quiet.
 //! - **A new look of the camera** (F3, Clouds, or anything else that changes what a pipeline is
 //!   made for) gives the city back, and swaps again once it is quiet. A look the launch has seen
 //!   before is a short return of the old trees. The city is back in that very frame.
@@ -43,7 +46,7 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
 
 use super::{
-    GardenQuality,
+    GardenChoice,
     layout::Tier,
     planting::{GardenSpecies, SpeciesMeshes},
     swap::Fitted,
@@ -61,9 +64,18 @@ const SAMPLE_END_M: Range<f32> = 1.0e6..2.0e6;
 /// render world asks for the samples' pipelines and reports them.
 const MOST_QUIET_PER_FRAME_S: f32 = 0.1;
 
-/// The sample of one species in one tier.
+/// The sample of one species in one tier, as its surface was when the sample was drawn.
 #[derive(Component)]
-pub(super) struct PipelineSample(pub(super) (Tier, String));
+pub(super) struct PipelineSample {
+    of: (Tier, String),
+    lets_light_through: bool,
+}
+
+impl PipelineSample {
+    pub(super) fn draws(&self, tier: Tier) -> bool {
+        self.of.0 == tier
+    }
+}
 
 /// Whether the samples have been drawn through the camera's present look until no pipeline was
 /// compiling.
@@ -107,22 +119,27 @@ impl Warmth {
 /// The species the gardens have asked for, the samples drawn of them and how warm those are.
 #[derive(SystemParam)]
 pub(super) struct SampledSpecies<'w, 's> {
-    pub(super) species: Res<'w, GardenSpecies>,
+    /// The fit takes the close meshes it gives up out of them (`swap.rs`).
+    pub(super) species: ResMut<'w, GardenSpecies>,
     warmth: ResMut<'w, Warmth>,
-    drawn: Query<'w, 's, &'static PipelineSample>,
+    drawn: Query<'w, 's, (Entity, &'static PipelineSample)>,
     city: Option<Res<'w, NewCity>>,
 }
 
 impl SampledSpecies<'_, '_> {
-    /// Whether every species `quality` shows has its pipelines for the camera's look. Draws the
+    /// Whether every species `choice` holds has its pipelines for the camera's look. Draws the
     /// samples that are missing, once the city's own picture is complete, which starts the quiet
     /// time again. The species' files must have arrived.
-    pub(super) fn warmed(&mut self, commands: &mut Commands, quality: GardenQuality) -> bool {
-        let drawn: BTreeSet<&(Tier, String)> = self.drawn.iter().map(|sample| &sample.0).collect();
+    pub(super) fn warmed(&mut self, commands: &mut Commands, choice: GardenChoice) -> bool {
+        let drawn: BTreeSet<(&(Tier, String), bool)> = self
+            .drawn
+            .iter()
+            .map(|(_, sample)| (&sample.of, sample.lets_light_through))
+            .collect();
         let mut missing = self
             .species
-            .drawn_at(quality)
-            .filter(|(key, _)| !drawn.contains(key))
+            .held_at(choice)
+            .filter(|(key, meshes)| !drawn.contains(&(*key, meshes.lets_light_through())))
             .peekable();
         if missing.peek().is_none() {
             return self.warmth.warm;
@@ -131,6 +148,10 @@ impl SampledSpecies<'_, '_> {
             return false;
         }
         for (key, meshes) in missing {
+            // A sample drawn of this mesh with its surface as it was stands for nothing now.
+            for (stale, _) in self.drawn.iter().filter(|(_, sample)| sample.of == *key) {
+                commands.entity(stale).despawn();
+            }
             commands.spawn(sample(key, meshes));
         }
         self.warmth.start_over();
@@ -142,7 +163,10 @@ fn sample(key: &(Tier, String), meshes: &SpeciesMeshes) -> impl Bundle + use<> {
     let (tier, species) = key;
     (
         Name::new(format!("{species} {} sample", tier.name())),
-        PipelineSample(key.clone()),
+        PipelineSample {
+            of: key.clone(),
+            lets_light_through: meshes.lets_light_through(),
+        },
         HeldForFirstPicture,
         Mesh3d(meshes.mesh.clone()),
         MeshMaterial3d(meshes.material.clone()),

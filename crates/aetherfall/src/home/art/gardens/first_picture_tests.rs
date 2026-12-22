@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use bevy::{
     asset::io::{AssetSourceBuilder, AssetSourceId},
-    ecs::schedule::SingleThreadedExecutor,
     shader::{Shader, ShaderLoader},
-    time::TimeUpdateStrategy,
 };
 use gt_gpu::WarmUpRules;
 
@@ -16,9 +14,10 @@ use super::{
     planting::GardenDecoration,
     swap_tests::{
         HeldReader, INFILL_MAP, REPLACED, SUPERSEDED, Source, TEST_FRAME,
-        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, compiling,
-        files_loaded_but_the_maps_of, fit, garden_root_shown, logged_by, refusal, refused_error,
-        release_with_models, run_until, samples_drawn,
+        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, close_file,
+        compiling, files_loaded_but_the_close_meshes, files_loaded_but_the_maps_of, fit,
+        garden_root_shown, logged_by, refusal, refused_error, release_with_close_models,
+        release_with_models, run_until, samples_drawn, set_frame_time,
     },
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements},
     warming::PipelineSample,
@@ -76,12 +75,6 @@ fn launch_with_shader(
     app.insert_resource(GardenShader(shader));
     stand_in::stream_into(&mut app, &scratch.0.join("city"));
     (app, reader)
-}
-
-/// Stops or restarts game time. Files load on other threads in real time, so a test that waits
-/// for them must not let the city's limits run on meanwhile.
-fn set_frame_time(app: &mut App, frame: Duration) {
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
 }
 
 /// Lets the gardens read their release and load every file, in no game time.
@@ -152,10 +145,6 @@ fn run_into_the_hold(app: &mut App) {
 
 /// How often the city says that it gave up its hold while `run` plays.
 fn give_ups_logged_by(scratch: &Scratch, app: &mut App, run: impl FnOnce(&mut App)) -> usize {
-    // The line must come on this thread, where `logged_by` listens.
-    app.edit_schedule(Update, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
     let log = logged_by(scratch, || run(app));
     log.matches(city::HOLD_GIVEN_UP_LINE).count()
 }
@@ -243,6 +232,36 @@ fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
     assert_nothing_has_swapped(&mut app);
     source.let_go(INFILL_MAP);
     fit(&mut app);
+    assert_the_gardens_stand(&mut app);
+}
+
+#[test]
+fn a_late_close_file_is_given_up_before_the_citys_hold_when_all_else_is_quick() {
+    let scratch = Scratch::new("gardens-first-close-late");
+    let folder = release_with_close_models(&scratch);
+    let close = close_file();
+    let held = Source {
+        held: &[&close],
+        ..default()
+    };
+    let (mut app, _source) = city_with_gardens(&folder, held);
+    stand_in::stream_into(&mut app, &scratch.0.join("city"));
+    app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
+    choose(&mut app, GardenChoice::Ultra);
+    set_frame_time(&mut app, Duration::ZERO);
+    run_until(&mut app, "every file but the close mesh", |app| {
+        files_loaded_but_the_close_meshes(app)
+    });
+    set_frame_time(&mut app, TEST_FRAME);
+
+    let give_ups = give_ups_logged_by(&scratch, &mut app, |app| {
+        frames_until_the_city_shows(app, cap_frames() + UNHELD_FRAMES);
+    });
+
+    assert_eq!(
+        give_ups, 0,
+        "the close mesh is given up before the city's hold"
+    );
     assert_the_gardens_stand(&mut app);
 }
 
@@ -366,7 +385,7 @@ fn gardens_switched_off_while_the_city_is_held_give_it_back_at_once() {
     let (mut app, _source) = launch(&scratch, held);
     run_into_the_hold(&mut app);
 
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     frames_until_the_city_shows(&mut app, UNHELD_FRAMES);
 
     assert_nothing_has_swapped(&mut app);
@@ -383,7 +402,7 @@ fn gardens_switched_to_low_while_the_city_is_held_keep_it_until_they_stand() {
     let (mut app, source) = launch(&scratch, held);
     run_into_the_hold(&mut app);
 
-    choose(&mut app, GardenQuality::Low);
+    choose(&mut app, GardenChoice::Low);
     run_into_the_hold(&mut app);
     source.let_go(INFILL_MAP);
     load_the_files(&mut app);
@@ -396,7 +415,7 @@ fn gardens_switched_to_low_while_the_city_is_held_keep_it_until_they_stand() {
 fn gardens_off_never_hold_the_city() {
     let scratch = Scratch::new("gardens-first-off");
     let (mut app, _source) = launch(&scratch, Source::default());
-    choose(&mut app, GardenQuality::Off);
+    choose(&mut app, GardenChoice::Off);
     let unheld = |app: &mut App| {
         assert!(!app.world().resource::<FirstPictureHold>().0);
         city_shows(app)
