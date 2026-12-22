@@ -10,10 +10,13 @@
 //!   at walkway height would, and a camera at walkway height sees the study's own distances and
 //!   colours.
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
-//!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low or
-//!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
-//!   High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
+//!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low, High
+//!   or Ultra, for the workshop steam while its own row is on and the city shows. The steam's row
+//!   is High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
 //!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
+//! - **Ultra** draws one sea of clouds in place of all those layers (`sea.rs`,
+//!   `assets/shaders/home_cloud_sea.wesl`), in this pass and with its steam and targets. The
+//!   layers' guard and light shares have no part in it.
 //! - **Cost.** Not proven, and nothing judges it: `tools/speed/clouds.sh`, which runs only when the
 //!   owner asks, reports the `gpu_ms` over Off at 2560x1440 (owner, 22/12/2026), and calls a line
 //!   an estimate when it cannot vouch for it, as when the card's clock, which follows the load,
@@ -51,9 +54,9 @@
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
 //!   logged.
 //! - **No silent failure.** When the Clouds row asks for weather that cannot draw (no single
-//!   camera, no depth prepass, no `Hdr` for the clouds, no billows) or holds an unknown value, a
-//!   warning says so once a Home visit. The render world logs the first frame it draws in each
-//!   visit.
+//!   camera, no depth prepass, no `Hdr` for the clouds, no billows or sea maps) or holds an
+//!   unknown value, a warning says so once a Home visit. The render world logs the first frame
+//!   it draws in each visit.
 //! - **`gt_*`.** None fits: `gt_atmos`'s fog pass is a full-resolution ground fog with a fixed
 //!   six-entry bind group and its own clock, and is not a dependency here; the template has no
 //!   other render-pass helper. Bevy's volumetric fog and FXAA are the patterns followed.
@@ -86,14 +89,14 @@ use bevy::{
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
         render_resource::{
-            BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindingResource,
-            BlendComponent, BlendFactor, BlendOperation, BlendState, CachedRenderPipelineId,
-            ColorTargetState, ColorWrites, DynamicBindGroupEntries, DynamicUniformBuffer, Extent3d,
-            FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment,
-            RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
-            ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
-            StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-            TextureUsages, TextureView,
+            BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+            BindingResource, BlendComponent, BlendFactor, BlendOperation, BlendState,
+            CachedRenderPipelineId, ColorTargetState, ColorWrites, DynamicBindGroupEntries,
+            DynamicUniformBuffer, Extent3d, FragmentState, LoadOp, Operations, PipelineCache,
+            RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+            RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
+            SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
+            TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
             binding_types::{
                 sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled,
                 uniform_buffer,
@@ -109,6 +112,10 @@ use bevy::{
 };
 use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, settings_closed};
 
+#[path = "weather/sea.rs"]
+mod sea;
+
+use self::sea::{CloudSea, SEA_SHADER, SeaBindGroup, SeaResolution};
 use super::{
     SkyDeckAltitude, SkyRoot,
     steam::{
@@ -194,6 +201,8 @@ enum CloudQuality {
     Off,
     Low,
     High,
+    /// One sea of clouds in place of the layers (`sea.rs`).
+    Ultra,
 }
 
 /// A stored `game.clouds` value that names no quality.
@@ -204,7 +213,7 @@ impl fmt::Display for UnknownClouds {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "the Clouds value {:?} is not off, low or high",
+            "the Clouds value {:?} is not off, low, high or ultra",
             self.0
         )
     }
@@ -223,11 +232,13 @@ impl CloudQuality {
             Some("off") => Ok(Self::Off),
             Some("low") => Ok(Self::Low),
             Some("high") => Ok(Self::High),
+            Some("ultra") => Ok(Self::Ultra),
             Some(other) => Err(UnknownClouds(other.to_owned())),
         }
     }
 
-    fn budget(self) -> Option<MarchBudget> {
+    /// What one frame marches; Ultra's sea is marched at the resolution `sea`.
+    fn budget(self, sea: SeaResolution) -> Option<MarchBudget> {
         match self {
             Self::Off => None,
             Self::Low => Some(MarchBudget {
@@ -246,6 +257,7 @@ impl CloudQuality {
                 ring_steps: 48,
                 shell_steps: 32,
             }),
+            Self::Ultra => Some(sea.budget()),
         }
     }
 }
@@ -487,6 +499,7 @@ enum NoDraw {
     NotHdr,
     NoLinearTarget,
     BillowsNotResident,
+    SeaNotResident,
 }
 
 impl fmt::Display for NoDraw {
@@ -497,6 +510,7 @@ impl fmt::Display for NoDraw {
             Self::NotHdr => "the Home camera has no Hdr, so nothing would tonemap the clouds",
             Self::NoLinearTarget => "the Home camera's target does not blend in linear light",
             Self::BillowsNotResident => "the billows volume is not on the GPU",
+            Self::SeaNotResident => "the cloud sea's maps are not on the GPU",
         })
     }
 }
@@ -509,6 +523,7 @@ pub(in crate::home::art) struct HomeCameraRiding;
 pub(super) fn add(app: &mut App) {
     add_clouds_setting(app);
     steam::add(app);
+    sea::add(app);
     app.init_resource::<WeatherClock>()
         .init_resource::<WeatherVisit>()
         .add_systems(OnEnter(AppState::Home), begin_a_visit)
@@ -565,7 +580,7 @@ fn register_clouds_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Clouds" row: Off, Low and High, Off by default.
+/// The Game tab's "Clouds" row: Off, Low, High and Ultra, Off by default.
 fn clouds_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
@@ -574,7 +589,7 @@ fn clouds_row(text: &HomeText) -> GameRow {
     GameRow {
         key: CLOUDS_SETTING.to_owned(),
         label: text.line("weather.clouds_label").to_owned(),
-        choices: ["off", "low", "high"].map(choice).to_vec(),
+        choices: ["off", "low", "high", "ultra"].map(choice).to_vec(),
         default: "off".to_owned(),
     }
 }
@@ -689,6 +704,7 @@ pub(super) struct PassRequest<'w, 's> {
     sky: Query<'w, 's, (), With<SkyRoot>>,
     city: ShownCity<'w, 's>,
     vents: Option<Res<'w, SteamVents>>,
+    sea: Option<Res<'w, SeaResolution>>,
 }
 
 /// What the pass is to draw, and the stored row values it could not read.
@@ -754,9 +770,10 @@ impl PassRequest<'_, '_> {
             SteamQuality::from_setting(self.stored(STEAM_SETTING)),
             SteamQuality::DEFAULT,
         );
+        let sea = self.sea.as_deref().copied().unwrap_or_default();
         Wanted {
             clouds: clouds
-                .budget()
+                .budget(sea)
                 .map(|budget| (clouds, budget))
                 .filter(|_| self.sky_shows()),
             steam: self
@@ -896,9 +913,10 @@ fn give_back_hdr(commands: &mut Commands, camera: Entity, bloom: bool) {
     }
 }
 
-/// Back to what the camera had: no weather, and no `Hdr` unless someone else needs it.
+/// Back to what the camera had: no weather, no cloud sea, and no `Hdr` unless someone else needs
+/// it.
 fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHolders) {
-    commands.entity(camera).remove::<HomeWeather>();
+    commands.entity(camera).remove::<(HomeWeather, CloudSea)>();
     if holders.weather {
         give_back_hdr(commands, camera, holders.bloom);
     }
@@ -921,22 +939,25 @@ fn leave_every_camera(mut commands: Commands, cameras: RiddenCameras) {
     }
 }
 
-/// The region guard: how much of each layer the march draws from where the camera stands now.
+/// The region guard: how much of each layer the march draws from where the camera stands now. The
+/// cloud sea is drawn from anywhere.
 fn follow_the_camera(
     mut visit: ResMut<WeatherVisit>,
     mut weathers: Query<(&GlobalTransform, &mut HomeWeather)>,
 ) {
     for (transform, mut weather) in &mut weathers {
-        let clouds = weather.clouds.is_some();
-        let weights = if clouds {
-            guard_weights(transform.translation() - weather.origin)
-        } else {
-            LayerWeights::NONE
+        let weights = match weather.clouds {
+            None => LayerWeights::NONE,
+            Some((CloudQuality::Ultra, _)) => LayerWeights::FULL,
+            Some(_) => guard_weights(transform.translation() - weather.origin),
         };
         if weather.weights != weights {
             weather.weights = weights;
         }
-        if clouds && weights != LayerWeights::FULL && visit.first_time(VisitLine::Fading) {
+        if weather.clouds.is_some()
+            && weights != LayerWeights::FULL
+            && visit.first_time(VisitLine::Fading)
+        {
             info!(
                 "Home weather: the camera left the clear centre; fading {}",
                 weights.faded_names().join(", ")
@@ -1110,6 +1131,31 @@ impl SteamTexels {
         match self {
             Self::Shared => Vec::new(),
             Self::Apart => vec!["STEAM_APART".into()],
+        }
+    }
+}
+
+/// Whose clouds the pass draws: the study's layers, or Ultra's one sea, which has a march of its
+/// own and a second bind group in both passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CloudWorld {
+    Layers,
+    Sea,
+}
+
+impl CloudWorld {
+    fn of(weather: &ExtractedWeather) -> Self {
+        match weather.clouds {
+            Some((CloudQuality::Ultra, _)) => Self::Sea,
+            _ => Self::Layers,
+        }
+    }
+
+    /// The upsample marches the sea for the pixels no texel stands for under `CLOUD_SEA`.
+    fn shader_defs(self) -> Vec<ShaderDefVal> {
+        match self {
+            Self::Layers => Vec::new(),
+            Self::Sea => vec!["CLOUD_SEA".into()],
         }
     }
 }
@@ -1310,7 +1356,10 @@ struct WeatherPipelines {
     multi: WeatherLayouts,
     fullscreen: FullscreenShader,
     march_shader: Handle<Shader>,
+    sea_shader: Handle<Shader>,
     upsample_shader: Handle<Shader>,
+    /// Group 1 of both passes at Ultra.
+    sea: BindGroupLayoutDescriptor,
 }
 
 impl WeatherPipelines {
@@ -1327,12 +1376,38 @@ impl WeatherPipelines {
         entry: &'static str,
         samples: DepthSamples,
         steam: SteamTexels,
+        world: CloudWorld,
     ) -> FragmentState {
         FragmentState {
             shader: shader.clone(),
-            shader_defs: [samples.shader_defs(), steam.shader_defs()].concat(),
+            shader_defs: [
+                samples.shader_defs(),
+                steam.shader_defs(),
+                world.shader_defs(),
+            ]
+            .concat(),
             entry_point: Some(entry.into()),
             ..default()
+        }
+    }
+
+    /// The shader that marches `world`, and its entry point.
+    fn march(&self, world: CloudWorld) -> (&Handle<Shader>, &'static str) {
+        match world {
+            CloudWorld::Layers => (&self.march_shader, "march"),
+            CloudWorld::Sea => (&self.sea_shader, "march_sea"),
+        }
+    }
+
+    /// The bind groups of a pass whose own is `pass`.
+    fn groups(
+        &self,
+        pass: &BindGroupLayoutDescriptor,
+        world: CloudWorld,
+    ) -> Vec<BindGroupLayoutDescriptor> {
+        match world {
+            CloudWorld::Layers => vec![pass.clone()],
+            CloudWorld::Sea => vec![pass.clone(), self.sea.clone()],
         }
     }
 }
@@ -1342,10 +1417,12 @@ enum WeatherPipelineKey {
     March {
         samples: DepthSamples,
         steam: SteamTexels,
+        world: CloudWorld,
     },
     Upsample {
         samples: DepthSamples,
         steam: SteamTexels,
+        world: CloudWorld,
         target_format: TextureFormat,
     },
 }
@@ -1364,7 +1441,11 @@ impl SpecializedRenderPipeline for WeatherPipelines {
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         let (label, layout, fragment) = match key {
-            WeatherPipelineKey::March { samples, steam } => {
+            WeatherPipelineKey::March {
+                samples,
+                steam,
+                world,
+            } => {
                 let mut targets = vec![
                     march_target(RADIANCE_FORMAT),
                     march_target(MARCH_DEPTH_FORMAT),
@@ -1372,35 +1453,37 @@ impl SpecializedRenderPipeline for WeatherPipelines {
                 if steam == SteamTexels::Apart {
                     targets.push(march_target(RADIANCE_FORMAT));
                 }
+                let (shader, entry) = self.march(world);
                 (
                     "home_weather_march",
-                    self.layouts(samples).march.clone(),
+                    self.groups(&self.layouts(samples).march, world),
                     FragmentState {
                         targets,
-                        ..self.fragment(&self.march_shader, "march", samples, steam)
+                        ..self.fragment(shader, entry, samples, steam, world)
                     },
                 )
             }
             WeatherPipelineKey::Upsample {
                 samples,
                 steam,
+                world,
                 target_format,
             } => (
                 "home_weather_upsample",
-                self.layouts(samples).upsample(steam).clone(),
+                self.groups(self.layouts(samples).upsample(steam), world),
                 FragmentState {
                     targets: vec![Some(ColorTargetState {
                         format: target_format,
                         blend: Some(COMPOSITE),
                         write_mask: ColorWrites::ALL,
                     })],
-                    ..self.fragment(&self.upsample_shader, "upsample", samples, steam)
+                    ..self.fragment(&self.upsample_shader, "upsample", samples, steam, world)
                 },
             ),
         };
         RenderPipelineDescriptor {
             label: Some(label.into()),
-            layout: vec![layout],
+            layout,
             vertex: self.fullscreen.to_vertex_state(),
             fragment: Some(fragment),
             ..default()
@@ -1410,6 +1493,7 @@ impl SpecializedRenderPipeline for WeatherPipelines {
 
 fn add_render(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<HomeWeather>::default());
+    sea::add_render(app);
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -1444,7 +1528,9 @@ fn init_weather_pipelines(
         multi: WeatherLayouts::new(DepthSamples::Multi),
         fullscreen: fullscreen.clone(),
         march_shader: server.load(MARCH_SHADER),
+        sea_shader: server.load(SEA_SHADER),
         upsample_shader: server.load(UPSAMPLE_SHADER),
+        sea: sea::bind_group_layout(),
     });
 }
 
@@ -1458,10 +1544,15 @@ fn prepare_weather_pipelines(
     for (entity, view, msaa, weather) in &views {
         let samples = DepthSamples::of(msaa);
         let steam = SteamTexels::of(weather);
+        let world = CloudWorld::of(weather);
         let march = specialized.specialize(
             &cache,
             &pipelines,
-            WeatherPipelineKey::March { samples, steam },
+            WeatherPipelineKey::March {
+                samples,
+                steam,
+                world,
+            },
         );
         let upsample = specialized.specialize(
             &cache,
@@ -1469,6 +1560,7 @@ fn prepare_weather_pipelines(
             WeatherPipelineKey::Upsample {
                 samples,
                 steam,
+                world,
                 target_format: view.target_format,
             },
         );
@@ -1615,6 +1707,8 @@ struct ViewReadiness {
     clouds: bool,
     depth_prepass: bool,
     billows_resident: bool,
+    /// Ultra waits for its maps.
+    sea_missing: bool,
 }
 
 impl ViewReadiness {
@@ -1626,6 +1720,8 @@ impl ViewReadiness {
             Some(NoDraw::NoDepthPrepass)
         } else if !self.billows_resident {
             Some(NoDraw::BillowsNotResident)
+        } else if self.sea_missing {
+            Some(NoDraw::SeaNotResident)
         } else {
             None
         }
@@ -1679,24 +1775,32 @@ impl FirstDrawn {
     }
 }
 
+type WatchedViews<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ExtractedView,
+        &'static ExtractedCamera,
+        &'static ExtractedWeather,
+        Option<&'static ViewPrepassTextures>,
+        Has<SeaBindGroup>,
+    ),
+>;
+
 /// Warns once a visit when a view asks for the weather but the pass cannot draw on it: the
 /// draw itself sees no view without a prepass, and returns quietly on the others.
 fn watch_the_weather(
-    views: Query<(
-        &ExtractedView,
-        &ExtractedCamera,
-        &ExtractedWeather,
-        Option<&ViewPrepassTextures>,
-    )>,
+    views: WatchedViews,
     images: Res<RenderAssets<GpuImage>>,
     mut watch: Local<DrawWatch>,
 ) {
-    for (view, camera, weather, prepass) in &views {
+    for (view, camera, weather, prepass, has_sea) in &views {
         let readiness = ViewReadiness {
             picture: ViewPicture::of(view.target_format, camera),
             clouds: weather.clouds.is_some(),
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
+            sea_missing: CloudWorld::of(weather) == CloudWorld::Sea && !has_sea,
         };
         if let Some(reason) = watch.observe(weather.visit, readiness.blocker(), Instant::now()) {
             warn!("Home weather: {} cannot draw: {reason}", weather.asked());
@@ -1741,6 +1845,7 @@ type WeatherView<'w, 's> = ViewQuery<
         &'static ViewWeatherPipelines,
         &'static ViewWeatherTargets,
         &'static ViewWeatherUniform,
+        Option<&'static SeaBindGroup>,
     ),
 >;
 
@@ -1752,6 +1857,8 @@ struct WeatherFrame<'a> {
     uniform_offset: u32,
     depth: &'a TextureView,
     targets: &'a ViewWeatherTargets,
+    /// Only for [`CloudWorld::Sea`].
+    sea: Option<&'a BindGroup>,
 }
 
 /// The march into the low-resolution targets, then the depth-aware upsample into the view's target.
@@ -1765,19 +1872,27 @@ fn draw_home_weather(
     mut frames: DrawnFrames,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, prepass, weather, view_pipelines, targets, uniform) = view.into_inner();
+    let (camera, target, prepass, weather, view_pipelines, targets, uniform, sea) =
+        view.into_inner();
     let clouds = weather.clouds.is_some();
     let picture = ViewPicture::of(target.main_texture_format(), camera);
     if CompositeTarget::refusal(picture, clouds).is_some() {
         return;
     }
-    let (Some(march), Some(upsample), Some(depth), Some(binding), Some(billows)) = (
-        cache.get_render_pipeline(view_pipelines.march),
-        cache.get_render_pipeline(view_pipelines.upsample),
-        prepass.depth_only_view(),
-        uniforms.binding(),
-        weather.billows.and_then(|id| images.get(id)),
-    ) else {
+    let parts = || {
+        Some((
+            cache.get_render_pipeline(view_pipelines.march)?,
+            cache.get_render_pipeline(view_pipelines.upsample)?,
+            prepass.depth_only_view()?,
+            uniforms.binding()?,
+            weather.billows.and_then(|id| images.get(id))?,
+            match CloudWorld::of(weather) {
+                CloudWorld::Layers => None,
+                CloudWorld::Sea => Some(&sea?.0),
+            },
+        ))
+    };
+    let Some((march, upsample, depth, binding, billows, sea)) = parts() else {
         return;
     };
     let frame = WeatherFrame {
@@ -1787,6 +1902,7 @@ fn draw_home_weather(
         uniform_offset: uniform.offset,
         depth,
         targets,
+        sea,
     };
 
     let diagnostics = ctx.diagnostic_recorder();
@@ -1868,6 +1984,9 @@ fn record_march(
         });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &group, &[frame.uniform_offset]);
+    if let Some(sea) = frame.sea {
+        pass.set_bind_group(1, sea, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -1910,6 +2029,9 @@ fn record_upsample(
         });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &group, &[frame.uniform_offset]);
+    if let Some(sea) = frame.sea {
+        pass.set_bind_group(1, sea, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -2215,6 +2337,8 @@ mod shader_mirror {
         Nearest(usize),
         /// No weather: radiance 0, transmittance 1.
         Clear,
+        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`.
+        CloudsBeforeIt,
         /// The nearest tap, weighed by the share of its steam that lies before the pixel.
         BehindSteam { tap: usize, share: f32 },
     }
@@ -2228,7 +2352,7 @@ mod shader_mirror {
     /// `gather` and `cloud_pick`, for a pixel at view depth `depth`.
     pub(super) fn cloud_pick(depth: f32, taps: &[Tap]) -> UpsamplePick {
         match gather(depth, taps) {
-            Gathered::InFrontOfAll { .. } => UpsamplePick::Clear,
+            Gathered::InFrontOfAll { .. } => UpsamplePick::CloudsBeforeIt,
             Gathered::Shared(pick) => pick,
         }
     }
@@ -2503,15 +2627,15 @@ mod tests {
     }
 
     #[test]
-    fn the_quality_row_maps_off_low_and_high_to_their_budgets() {
-        assert_eq!(CloudQuality::Off.budget(), None);
-        let low = CloudQuality::Low.budget().unwrap();
+    fn the_quality_row_maps_each_choice_to_its_budget() {
+        assert_eq!(CloudQuality::Off.budget(SeaResolution::Full), None);
+        let low = CloudQuality::Low.budget(SeaResolution::Full).unwrap();
         assert_eq!(
             (low.downscale, low.sun_steps),
             (4, 4),
             "quarter-res, 4 sun steps"
         );
-        let high = CloudQuality::High.budget().unwrap();
+        let high = CloudQuality::High.budget(SeaResolution::Full).unwrap();
         assert_eq!(
             (high.downscale, high.sun_steps),
             (2, 6),
@@ -2525,10 +2649,15 @@ mod tests {
         ] {
             assert!(primary(low) > 0 && primary(low) < primary(high));
         }
+        for resolution in [SeaResolution::Full, SeaResolution::Half] {
+            let ultra = CloudQuality::Ultra.budget(resolution);
+            assert_eq!(ultra, Some(resolution.budget()), "the sea has its own");
+        }
         for (value, quality) in [
             ("off", CloudQuality::Off),
             ("low", CloudQuality::Low),
             ("high", CloudQuality::High),
+            ("ultra", CloudQuality::Ultra),
         ] {
             assert_eq!(CloudQuality::from_setting(Some(value)), Ok(quality));
         }
@@ -2561,7 +2690,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_row_offers_off_low_and_high_from_the_home_text() {
+    fn the_clouds_row_offers_off_low_high_and_ultra_from_the_home_text() {
         let scratch = Scratch::new("weather-row");
         let mut app = rock_city_app(&scratch, None);
         let text = app.world().resource::<HomeText>().clone();
@@ -2588,6 +2717,7 @@ mod tests {
                 ("off", text.line("weather.clouds.off")),
                 ("low", text.line("weather.clouds.low")),
                 ("high", text.line("weather.clouds.high")),
+                ("ultra", text.line("weather.clouds.ultra")),
             ]
         );
     }
@@ -2645,7 +2775,65 @@ mod tests {
         );
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Low);
-        assert_eq!(Some(weather.budget()), CloudQuality::Low.budget());
+        assert_eq!(
+            Some(weather.budget()),
+            CloudQuality::Low.budget(SeaResolution::Full)
+        );
+    }
+
+    fn seas(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), (With<CloudSea>, With<HomeWeather>)>()
+            .iter(world)
+            .count()
+    }
+
+    #[test]
+    fn the_cloud_sea_rides_with_ultra_alone() {
+        let scratch = Scratch::new("weather-ultra");
+        let mut app = rock_city_app(&scratch, Some("high"));
+        app.update();
+        assert_eq!(seas(&mut app), 0);
+
+        choose_clouds(&mut app, "ultra");
+        let weather = the_weather(&mut app);
+        assert_eq!(weather.quality(), CloudQuality::Ultra);
+        assert_eq!(weather.budget(), SeaResolution::default().budget());
+        assert_eq!(seas(&mut app), 1);
+
+        choose_clouds(&mut app, "low");
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Low);
+        assert_eq!(seas(&mut app), 0);
+    }
+
+    #[test]
+    fn the_cloud_sea_leaves_with_the_sky() {
+        let scratch = Scratch::new("weather-ultra-f6");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        assert_eq!(seas(&mut app), 1);
+
+        tap(&mut app, KeyCode::F6);
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&CloudSea>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn no_guard_fades_the_cloud_sea_however_far_out_the_camera_stands() {
+        let scratch = Scratch::new("weather-ultra-guard");
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.update();
+        let camera = active_perspective_camera(&mut app);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_translation(ZOOMED_OUT_EYE * 1.5));
+        app.world_mut()
+            .run_system_cached(follow_the_camera)
+            .expect("the guard runs");
+        assert_eq!(the_weather(&mut app).weights(), LayerWeights::FULL);
+        assert_eq!(logged(&app, VisitLine::Fading), 0);
     }
 
     #[test]
@@ -2922,6 +3110,7 @@ mod tests {
             clouds: true,
             depth_prepass: true,
             billows_resident: true,
+            sea_missing: false,
         };
         assert_eq!(ready.blocker(), None);
         let steam_alone = ViewReadiness {
@@ -2975,6 +3164,13 @@ mod tests {
                     ..ready
                 },
                 NoDraw::BillowsNotResident,
+            ),
+            (
+                ViewReadiness {
+                    sea_missing: true,
+                    ..ready
+                },
+                NoDraw::SeaNotResident,
             ),
         ];
         for (readiness, reason) in cases {
@@ -3167,13 +3363,13 @@ mod tests {
     }
 
     #[test]
-    fn a_rail_in_front_of_a_slightly_farther_surface_gets_no_weather() {
+    fn a_rail_in_front_of_a_slightly_farther_surface_gets_only_the_clouds_before_it() {
         // A deck-edge rail 100 m away against the cliff 1.1 to 1.3 times farther below: the taps
         // keep bilateral weight, but their weather lies behind the rail.
         for far in [1.11, 1.2, 1.3] {
             let tap_depths = [0.0, 5.0, 2.0, 0.0].map(|beyond| 100.0 * far + beyond);
             let pick = cloud_pick(100.0, &taps(tap_depths, [0.25; 4]));
-            assert_eq!(pick, UpsamplePick::Clear, "{far} times farther");
+            assert_eq!(pick, UpsamplePick::CloudsBeforeIt, "{far} times farther");
         }
         // Within the bound the surface still blends.
         let pick = cloud_pick(100.0, &taps([105.0; 4], [0.25; 4]));
@@ -3219,6 +3415,7 @@ mod tests {
             let key = WeatherPipelineKey::March {
                 samples: DepthSamples::Single,
                 steam,
+                world: CloudWorld::Layers,
             };
             let fragment = pipelines
                 .specialize(key)
@@ -3234,6 +3431,37 @@ mod tests {
         assert_eq!(formats(SteamTexels::Shared), shared);
         let apart = [RADIANCE_FORMAT, MARCH_DEPTH_FORMAT, RADIANCE_FORMAT];
         assert_eq!(formats(SteamTexels::Apart), apart);
+    }
+
+    #[test]
+    fn the_cloud_sea_has_its_own_march_and_a_second_bind_group_in_both_passes() {
+        let scratch = Scratch::new("sea-pipelines");
+        let (mut app, _) = city_app(&scratch, &[]);
+        let pipelines = shader_less_pipelines(&mut app);
+        for (world, entry, groups) in [
+            (CloudWorld::Layers, "march", 1),
+            (CloudWorld::Sea, "march_sea", 2),
+        ] {
+            let samples = DepthSamples::Single;
+            let steam = SteamTexels::Shared;
+            let march = pipelines.specialize(WeatherPipelineKey::March {
+                samples,
+                steam,
+                world,
+            });
+            let upsample = pipelines.specialize(WeatherPipelineKey::Upsample {
+                samples,
+                steam,
+                world,
+                target_format: HDR_FORMAT,
+            });
+            assert_eq!(
+                (march.layout.len(), upsample.layout.len()),
+                (groups, groups)
+            );
+            let march = march.fragment.expect("a fragment stage");
+            assert_eq!(march.entry_point.as_deref(), Some(entry));
+        }
     }
 
     #[test]
@@ -3299,9 +3527,34 @@ mod tests {
         }
     }
 
-    /// A pixel's place among the texels of a march at `downscale`, as `upsample` computes it.
+    /// A pixel's place among the texels of a march at `downscale`, as `upsample` computes it. At
+    /// full resolution a pixel is its own texel, and `upsample` computes none.
     fn place(pixel: u32, downscale: u32) -> f32 {
+        if downscale == 1 {
+            return pixel as f32;
+        }
         (pixel as f32 + 0.5 - (0.5 * downscale as f32 + 0.5)) / downscale as f32
+    }
+
+    /// The texels a pixel's clouds are read from, with their weights, as `upsample` picks them.
+    fn cloud_texels(pixel: UVec2, downscale: u32, texels: UVec2) -> Vec<(IVec2, f32)> {
+        let at = Vec2::new(place(pixel.x, downscale), place(pixel.y, downscale));
+        if downscale == 1 {
+            return vec![(at.as_ivec2(), 1.0)];
+        }
+        one_tile(at, texels)
+    }
+
+    #[test]
+    fn at_full_resolution_a_pixel_reads_only_the_texel_it_marched() {
+        for size in [UVec2::new(64, 65), UVec2::new(67, 66)] {
+            let texels = low_res_size(size, 1);
+            assert_eq!(texels, size, "a texel for each pixel");
+            for pixel in [UVec2::ZERO, UVec2::ONE, UVec2::new(9, 10), size - 1] {
+                let read = cloud_texels(pixel, 1, texels);
+                assert_eq!(read, [(pixel.as_ivec2(), 1.0)], "{pixel} of {size}");
+            }
+        }
     }
 
     #[test]
@@ -3352,9 +3605,9 @@ mod tests {
     }
 
     #[test]
-    fn a_pixel_in_front_of_all_of_its_tile_gets_no_cloud() {
+    fn a_pixel_in_front_of_all_of_its_tile_gets_only_the_clouds_before_it() {
         let taps = level_taps(&one_tile(Vec2::new(3.25, 6.5), WIDE), 320.0);
-        assert_eq!(cloud_pick(40.0, &taps), UpsamplePick::Clear);
+        assert_eq!(cloud_pick(40.0, &taps), UpsamplePick::CloudsBeforeIt);
     }
 
     #[test]
@@ -3381,7 +3634,7 @@ mod tests {
                 share: *share,
             })
             .collect();
-        assert_eq!(cloud_pick(100.0, &taps), UpsamplePick::Clear);
+        assert_eq!(cloud_pick(100.0, &taps), UpsamplePick::CloudsBeforeIt);
     }
 
     #[test]
@@ -3442,8 +3695,21 @@ mod tests {
     const TEXEL_PLACE_SOURCE: &str = r"    let scale = weather.low_res.z;
     let texel = (position.xy - vec2<f32>(0.5 * scale + 0.5)) / scale;";
 
+    const FULL_RESOLUTION_SOURCE: &str = r"    if weather.low_res.z == 1.0 {
+        return marched_at(vec2<i32>(full));
+    }";
+
+    const MARCHED_AT_SOURCE: &str = r"fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
+    return over(textureLoad(marched_steam, pixel, 0), textureLoad(marched, pixel, 0));
+}
+@else
+fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
+    return textureLoad(marched, pixel, 0);
+}";
+
     /// The shaders' lines that the mirrors repeat with their literals: the clouds' tile of starts,
-    /// the two windows, a tap's weight and a pixel's place among the texels.
+    /// the two windows, a tap's weight, a pixel's place among the texels and what it reads at full
+    /// resolution.
     #[test]
     fn the_shaders_keep_the_filters_numbers() {
         let march = shader_source(MARCH_SHADER);
@@ -3455,6 +3721,8 @@ mod tests {
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
             TEXEL_PLACE_SOURCE,
+            FULL_RESOLUTION_SOURCE,
+            MARCHED_AT_SOURCE,
         ] {
             assert!(upsample.contains(lines), "{lines}");
         }
@@ -3524,6 +3792,7 @@ mod tests {
             &shader_source(MARCH_SHADER),
             DepthSamples::Single,
             SteamTexels::Shared,
+            CloudWorld::Layers,
         )
         .expect("the march shader");
         let module = naga::front::wgsl::parse_str(&wgsl).expect("the compiled WGSL");
@@ -3590,6 +3859,7 @@ mod tests {
             &shader_source(MARCH_SHADER),
             DepthSamples::Single,
             SteamTexels::Shared,
+            CloudWorld::Layers,
         )
         .expect("the march shader");
         let module = naga::front::wgsl::parse_str(&wgsl).expect("the compiled WGSL");
@@ -3769,7 +4039,9 @@ mod tests {
             multi: WeatherLayouts::new(DepthSamples::Multi),
             fullscreen: FullscreenShader::from_world(app.world_mut()),
             march_shader: Handle::default(),
+            sea_shader: Handle::default(),
             upsample_shader: Handle::default(),
+            sea: sea::bind_group_layout(),
         }
     }
 
@@ -3779,6 +4051,7 @@ mod tests {
         let key = WeatherPipelineKey::Upsample {
             samples: DepthSamples::Multi,
             steam: SteamTexels::Shared,
+            world: CloudWorld::Layers,
             target_format: format,
         };
         let fragment = pipelines
@@ -4256,13 +4529,21 @@ mod tests {
     }
 
     #[test]
-    fn both_shaders_validate_on_the_desktop_def_set() {
-        for shader in [MARCH_SHADER, UPSAMPLE_SHADER] {
+    fn every_shader_validates_on_the_desktop_def_set() {
+        for (shader, worlds) in [
+            (MARCH_SHADER, &[CloudWorld::Layers][..]),
+            (SEA_SHADER, &[CloudWorld::Sea][..]),
+            (UPSAMPLE_SHADER, &[CloudWorld::Layers, CloudWorld::Sea][..]),
+        ] {
             let source = shader_source(shader);
-            for samples in [DepthSamples::Single, DepthSamples::Multi] {
-                for steam in [SteamTexels::Shared, SteamTexels::Apart] {
-                    if let Err(error) = shader_check::validate(shader, &source, samples, steam) {
-                        panic!("{shader} ({samples:?}, {steam:?}): {error}");
+            for &world in worlds {
+                for samples in [DepthSamples::Single, DepthSamples::Multi] {
+                    for steam in [SteamTexels::Shared, SteamTexels::Apart] {
+                        let checked =
+                            shader_check::validate(shader, &source, samples, steam, world);
+                        if let Err(error) = checked {
+                            panic!("{shader} ({samples:?}, {steam:?}, {world:?}): {error}");
+                        }
                     }
                 }
             }
@@ -4279,6 +4560,7 @@ mod tests {
             &broken,
             DepthSamples::Single,
             SteamTexels::Shared,
+            CloudWorld::Layers,
         );
         assert!(checked.is_err());
     }
@@ -4355,10 +4637,10 @@ mod tests {
         );
     }
 
-    /// The two weather shaders compiled offline the way Bevy's shader cache compiles a `.wesl`
+    /// The weather shaders compiled offline the way Bevy's shader cache compiles a `.wesl`
     /// asset: conditional translation with the pipeline's shader defs as feature flags, the
-    /// upsample's import of the march module resolved from the assets, then naga's validator.
-    /// It proves that they build, not that they look right or that the GPU accepts them.
+    /// imports of the march's and the sea's modules resolved from the assets, then naga's
+    /// validator. It proves that they build, not that they look right or that the GPU accepts them.
     mod shader_check {
         use std::{borrow::Cow, collections::BTreeSet};
 
@@ -4368,7 +4650,9 @@ mod tests {
             syntax::{ModulePath, PathOrigin},
         };
 
-        use super::{DepthSamples, MARCH_SHADER, SteamTexels, shader_source};
+        use super::{
+            CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER, SteamTexels, shader_source,
+        };
 
         /// The defs Bevy's pipeline cache adds for a desktop device (see `water.rs`): the
         /// storage-buffer flags. The weather reads no storage buffer, so they only have to pass.
@@ -4387,13 +4671,14 @@ mod tests {
         }
 
         /// Compiles `source` (the asset at `path`) for a depth prepass of `samples` and the
-        /// steam's texels `steam`, validates it and returns the WGSL. The march module is there to
-        /// import, as in the game.
+        /// steam's texels `steam`, with the clouds of `world`, validates it and returns the WGSL.
+        /// The march's and the sea's modules are there to import, as in the game.
         pub(super) fn validate(
             path: &str,
             source: &str,
             samples: DepthSamples,
             steam: SteamTexels,
+            world: CloudWorld,
         ) -> Result<String, String> {
             let mut options = CompileOptions {
                 imports: true,
@@ -4412,12 +4697,15 @@ mod tests {
                 .features
                 .flags
                 .insert("STEAM_APART".into(), (steam == SteamTexels::Apart).into());
+            options
+                .features
+                .flags
+                .insert("CLOUD_SEA".into(), (world == CloudWorld::Sea).into());
             let root = asset_module(path);
             let mut resolver = VirtualResolver::new();
-            resolver.add_module(
-                asset_module(MARCH_SHADER),
-                Cow::Owned(shader_source(MARCH_SHADER)),
-            );
+            for module in [MARCH_SHADER, SEA_SHADER] {
+                resolver.add_module(asset_module(module), Cow::Owned(shader_source(module)));
+            }
             resolver.add_module(root.clone(), Cow::Borrowed(source));
 
             let wgsl = wesl::compile(&root, &options, &resolver)

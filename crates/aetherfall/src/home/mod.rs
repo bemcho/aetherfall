@@ -32,6 +32,8 @@ mod art {
     mod pilot;
     pub(super) mod registration;
     pub(super) mod sky;
+    #[path = "weather/storm.rs"]
+    pub(super) mod storm;
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
