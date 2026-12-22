@@ -5,6 +5,8 @@
 // so no tile pattern stays on the screen (`one_tile`). The steam blends the four texels around the
 // pixel. Where both are drawn, each is read from a target of its own (STEAM_APART) and the steam
 // is laid over the clouds, so it looks as it does without them.
+// At full resolution, which only the cloud sea has, nothing is blended: a pixel reads the texel
+// it marched.
 // The pipeline blends the result into the view's picture: colour = radiance + scene *
 // transmittance. Where the clouds or the Rock City look put `Hdr` on the camera, that is linear
 // light before tonemapping; else the steam alone goes into the picture, sRGB or TAA's 16 bits, in
@@ -177,9 +179,23 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
 }
 
+// What the march wrote for `pixel` at full resolution, the steam over the clouds.
+@if(STEAM_APART)
+fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
+    return over(textureLoad(marched_steam, pixel, 0), textureLoad(marched, pixel, 0));
+}
+@else
+fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
+    return textureLoad(marched, pixel, 0);
+}
+
 @fragment
 fn upsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let full = vec2<u32>(position.xy);
+    // At full resolution each pixel marched its own ray: there is nothing to blend.
+    if weather.low_res.z == 1.0 {
+        return marched_at(vec2<i32>(full));
+    }
     let full_size = textureDimensions(depth_texture);
     let ndc = pixel_ndc(full, full_size);
     let surface = textureLoad(depth_texture, vec2<i32>(full), 0);

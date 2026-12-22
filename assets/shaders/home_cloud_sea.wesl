@@ -210,7 +210,7 @@ fn drift() -> vec2<f32> {
 
 // The mip whose texels are as wide as what a texel of the picture spans here. `spot` is that width in metres.
 fn mip(spot: f32, texel: f32) -> f32 {
-    return max(0.0, log2(spot / texel));
+    return max(0.0, log2(max(spot, 1.0e-6) / texel));
 }
 
 // The volume of heads, repeating every `tile` metres.
@@ -819,7 +819,8 @@ fn texel_angle(rows: f32) -> f32 {
     return 2.0 * weather.view_from_clip[1][1] / rows;
 }
 
-// The still tile that the composite averages out; with TAA each frame moves it on.
+// The still tile, which the composite averages out at half resolution and leaves in the picture at full; with TAA
+// each frame moves it on.
 fn sea_jitter(texel: vec2<u32>) -> f32 {
     return fract(tile_jitter(texel) + sea.air.y);
 }
