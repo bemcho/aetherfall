@@ -825,3 +825,75 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-stone-r6`, listing the embedded maps of both releases.
 - **Fix:** Add `Limestone.001`, or have 3d_assets give both tiers one name, and let the test
   look for every listed stone in both tiers. Take it with the stone's default and Settings row.
+
+## Render scale does not go back to 1x when graphics memory runs out
+
+- **What and how it shows:** The saved 1.5x or 2x stays, with no Keep or Revert question, so the
+  next start can fail the same way before the player reaches Settings. 2x at 2560x1440 adds about
+  0.5 to 1.0 GiB of screen textures (1.3 GiB in all in live Home with Clouds High, calculated,
+  not measured).
+- **Where:** `crates/aetherfall/src/present.rs`. A fallback was tried in `96c9403c` and taken out
+  in `2e45a02a`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`, reviews 1 to 3.
+- **Suggested fix:** Its own slice (GFX slice 3). Do not restore `96c9403c` as it was: it
+  swallowed an out-of-memory error raised while the city was still loading. The failed buffer
+  stayed, `gt_stream` counted the part as loaded, and the game quit later on a wgpu validation
+  error (review 3, finding 1). Pass the error on while the city is `Idle`, `Checking`, `Maps` or
+  `Streaming`, and settle it in the fallback only when it is `Warming`, `Shown` or `Failed`, or
+  there is no city. Test with `NewCity::awaiting()` at 2x.
+
+## The Home camera is pressed against the Weigh House roof
+
+- **What and how it shows:** At the Weigh House (east 15, focus from south -215 to -175, 40 m)
+  the eye is so close to the roof that stone fills the picture, in city r5a and r6 alike. A 40 m
+  orbit near roofs is also lifted in the middle of a sweep.
+- **Where:** `clear_roofs` and `roof_floor` in `crates/aetherfall/src/camera.rs` keep the eye
+  `ROOF_CLEARANCE_M` (2 m) over a roof box. Pictures: `cmp-weigh-house-from-south-*.jpg` in
+  `aetherfall.worktrees/reports/r6-pictures/same-camera-1280`.
+- **Found:** 22/12/2026, comparing city r5a and r6.
+- **Suggested fix:** A greater clearance, or a shorter distance along the view, whichever a small
+  trial shows calmer.
+
+## The weather pass grows with the render scale
+
+- **What and how it shows:** The Home weather marches at a half or a quarter of the 3D picture,
+  not of the window, so above 1x its march and composite cost about 2.25 times (1.5x) or 4 times
+  (2x) as much. With High at 2x it marches one texel for each window pixel. Read from the code,
+  not measured. The workshop steam uses the same pass and is High by default, and its 0.6 ms
+  budget is set for 1x.
+- **Where:** `low_res_size` and the `downscale` budgets in
+  `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 22/12/2026, task `gfx-05-render-scale-r6`.
+- **Suggested fix:** Measure `gpu_ms` in live Home at 1x and 2x first. If it is too dear, have
+  the divisor follow the window: multiply it by the render scale and round up.
+
+## Render scale 1.5x does not average the picture exactly
+
+- **What and how it shows:** 2x is an exact average of four picture pixels. At 1.5x one linear
+  sample weighs four picture pixels 9/16, 3/16, 3/16 and 1/16 where an area average would use
+  4/9, 2/9, 2/9 and 1/9, so thin edges can still vary a little as the camera moves.
+- **Where:** `new_image` and `shown_picture` in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`.
+- **Suggested fix:** Judge the `move-15x` video of `tools/walk_render_scale.sh`. Only if the
+  crawl matters, draw the shown picture with a filter of its own.
+
+## Render scale: what the walk and the tests do not prove
+
+- **What and how it shows:** `tools/walk_render_scale.sh` picks no building at 1.5x, cannot see a
+  single wrong frame when the scale changes, and prints the colour difference of 1x and 2x
+  without judging it. Its moves run in live Home (4x MSAA) and are compared by eye only, since
+  drags do not land alike in every run. No move runs in Rock City, so edge crawl and GPU time
+  above 1x with its SMAA look are not seen. No test asserts that an unknown value or the texture
+  limit warns once, or that nothing is marked changed at 1x.
+- **Where:** `tools/walk_render_scale.sh`, the tests in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`, review 1.
+- **Suggested fix:** Judge the walk's stills and videos by eye at each run. Add the two tests
+  with the next change to `present.rs`.
+
+## The Render scale row is missing in battle-only launches
+
+- **What and how it shows:** `--skip-menu` and scenario starts load no Home texts, so Settings
+  has no Render scale row there, as it has no Clouds row. A saved scale still applies.
+- **Where:** `register_scale_row` in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, `gfx-05-render-scale`.
+- **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.

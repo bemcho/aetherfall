@@ -25,8 +25,8 @@
 #  clip      Steam High, the clock running, recorded and not judged by pictures. -V records the
 #            game's window at 30 frames a second into walk-home-steam-clip/home-steam-clip.mp4,
 #            the last 10 s at 338 m. It needs ffmpeg with libx264, and the walker fails on an
-#            empty file. A run of its own: in walk b51507f4 only the recording run stood 5 to 10
-#            px off the others, a drag motion lost.
+#            empty file. A run of its own: recording can slow the game's frames, and no judged
+#            run should carry that.
 #  gpu-off, gpu-high, gpu-off-again
 #            three views in turn with --trace-frames (-f), each pictured (present, steep, closest: to
 #            see the framing) and then held for 16 s:
@@ -55,18 +55,19 @@
 # its focus 200 m south of the city root. The focus stands on the ground under it (camera.rs,
 # TableGround): 19.95 m over the root at the opening and 5.39 m at the vats, by the installed
 # heights.bin. It eases there at 4 a second and is within 0.01 m at the latest 1.9 s after the
-# pan ends; the wheel, the tilt and the sleep before whole-a take 3.5 s. The vats stand 305 to
-# 320 m east, two 67 to 72 m south and two 38 to 43 m north, their mouths 44 to 48 m over the root.
+# pan ends; the wheel, the two tilts and the sleep before whole-a take over 8 s. The vats stand
+# 305 to 320 m east, two 67 to 72 m south and two 38 to 43 m north, their mouths 44 to 48 m over
+# the root.
 #  - A middle-drag moves the focus 0.001 x the distance a pixel, 0.97 m at 970 m: drag:2:-323:175
 #    puts it 313 m east and 30 m south.
 #  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 4 give 418 m,
 #    7 give 222 m, 9 give 146 m.
 #  - A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at 0.004 each, as walk
-#    b51507f4's pictures show). The game drops the motion of the frame that presses the button and
-#    of the frame that releases it, so how far one drag turns depends on the frame rate: in walk
-#    c6fc9318 the slower clouds run stood 4 px off. So the tilt goes through a limit: 150 px up stops
-#    at 12 degrees with 45 px to spare, then 19 px down, spread over 4 s so that no motion falls in
-#    the first or last 0.1 s, turn to 20.7 degrees, where walk c6fc9318's still pictures stood.
+#    b51507f4's pictures show). The game drops the motion of the frame that releases a drag's
+#    button, and for a right-drag also of the frame that presses it. So every drag holds still for
+#    STEAM_DRAG_HOLD_S after the press and before the release, and keeps every step. The tilt goes through a limit: 150 px up stops at 12 degrees
+#    with 45 px to spare, then 19 px down turn to 20.7 degrees, where walk c6fc9318's still
+#    pictures stood.
 #  - The eye is then 313 m east: 347 m south and 125 m up at 338 m, 238 and 84 m at 222 m, 166
 #    and 57 m at 146 m, at least 95 m from the nearest mouth.
 #  - The steep view tilts on to 86 degrees with a drag of 170 px down (142 px reach the limit), then
@@ -96,8 +97,7 @@
 #    cards      222 m (555,28,792,294), everything the cards covered
 # The moving plume changes its steam box by 4 to 7 between the two pictures of a pair (offline).
 # At 146 m the south cards reach over the top of the screen and no box there is judged.
-# The pans lose nothing: the game drops no motion of the middle button. All this is arithmetic:
-# open the pictures to check the framing.
+# All this is arithmetic: open the pictures to check the framing.
 #
 # First, the cameras. Every two pictures that are compared must agree in the control box, to 0.5
 # on one drawing path and to 3 across the two (HDR tonemaps the city after its edges are smoothed).
@@ -131,15 +131,18 @@ STEAM_LOOK_RUNS=(high off still rock clouds clip)
 STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-off gpu-high gpu-off-again)
 # This walk's command in pwq.json's verify phase, counted from zero.
 STEAM_RUN_INDEX=60
-STEAM_PAN='drag:2:-323:175:6.0'
-# Down past the tilt's lower limit, then up from it by a drag too slow to lose a motion.
-STEAM_TILT='drag:3:0:-150:1.5'
-STEAM_TILT_BACK='drag:3:0:19:4.0'
+# A drag holds the pointer still this long after the press and again before the release: the game
+# drops the motion of the release frame, and for a right-drag also of the press frame.
+STEAM_DRAG_HOLD_S=0.2
+STEAM_PAN="drag:2:-323:175:6.0:$STEAM_DRAG_HOLD_S"
+# Down past the tilt's lower limit, then up from it: the limit, not the first drag, sets the tilt.
+STEAM_TILT="drag:3:0:-150:1.5:$STEAM_DRAG_HOLD_S"
+STEAM_TILT_BACK="drag:3:0:19:4.0:$STEAM_DRAG_HOLD_S"
 # From the present view to the steep one: on to the tilt's limit, then over the south vats.
-STEAM_STEEP_TILT='drag:3:0:170:2.0'
-STEAM_STEEP_PAN='drag:2:-46:-201:3.0'
+STEAM_STEEP_TILT="drag:3:0:170:2.0:$STEAM_DRAG_HOLD_S"
+STEAM_STEEP_PAN="drag:2:-46:-201:3.0:$STEAM_DRAG_HOLD_S"
 # From the steep view to the closest one, after two notches in.
-STEAM_CLOSEST_PAN='drag:2:-63:-21:2.0'
+STEAM_CLOSEST_PAN="drag:2:-63:-21:2.0:$STEAM_DRAG_HOLD_S"
 # How long a gpu run holds each of its views.
 STEAM_VIEW_HOLD_S=16
 
@@ -536,7 +539,15 @@ def check_light(pictures):
 
 def seconds(step):
     """How long a sleep or a drag takes; the other steps have no known length."""
-    return float(step.rsplit(":", 1)[1]) if step.startswith(("sleep:", "drag:")) else 0.0
+    kind, *fields = step.split(":")
+    if kind == "sleep":
+        return float(fields[0])
+    if kind == "drag":
+        # drag:BUTTON:DX:DY:SECONDS[:HOLD_S], still for HOLD_S before and after it moves.
+        moving_s = float(fields[3])
+        hold_s = float(fields[4]) if len(fields) > 4 else 0.0
+        return moving_s + 2 * hold_s
+    return 0.0
 
 
 def step_seconds(start, end):

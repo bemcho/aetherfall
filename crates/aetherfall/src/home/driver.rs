@@ -1277,7 +1277,7 @@ fn log_home_events(mut events: MessageReader<HomeEventMsg>) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use af_cards::testkit::test_pack;
     use af_home::{
@@ -2263,17 +2263,35 @@ mod tests {
         }
     }
 
+    /// How long a test waits for the save writer.
+    const WRITER_LIMIT: Duration = Duration::from_secs(10);
+
+    const WRITER_STILL_BUSY: &str = "the save writer is still busy";
+
+    /// Waits for the write in flight, if there is one, to end; it does not take up the result.
+    fn wait_for_the_write_in_flight(writer: &SaveWriter, deadline: Instant) {
+        let Some((_, task)) = &writer.in_flight else {
+            return;
+        };
+        while !task.is_finished() {
+            assert!(Instant::now() < deadline, "{WRITER_STILL_BUSY}");
+            std::thread::yield_now();
+        }
+    }
+
     /// Updates the app until the writer has no write in flight or queued, failing if it never
     /// gets there.
     fn until_the_writer_is_idle(app: &mut App) {
-        for _ in 0..200 {
-            if writer(app).idle() {
-                return;
-            }
+        until_the_writer_is_idle_within(app, WRITER_LIMIT);
+    }
+
+    fn until_the_writer_is_idle_within(app: &mut App, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !writer(app).idle() {
+            assert!(Instant::now() < deadline, "{WRITER_STILL_BUSY}");
+            wait_for_the_write_in_flight(writer(app), deadline);
             app.update();
-            std::thread::yield_now();
         }
-        panic!("the save writer is still busy");
     }
 
     /// Waits for the write in flight to end, then calls `start_next` as the next frame's
@@ -2281,12 +2299,20 @@ mod tests {
     fn start_next_after_the_write(
         writer: &mut SaveWriter,
     ) -> Option<(SaveJob, Result<(), String>)> {
-        if let Some((_, task)) = &writer.in_flight {
-            while !task.is_finished() {
-                std::thread::yield_now();
-            }
-        }
+        wait_for_the_write_in_flight(writer, Instant::now() + WRITER_LIMIT);
         writer.start_next()
+    }
+
+    #[test]
+    #[should_panic(expected = "the save writer is still busy")]
+    fn waiting_for_the_writer_gives_up_on_a_write_that_never_ends() {
+        let scratch = Scratch::new("home-save-never-ends");
+        let mut app = home_app(&scratch, &[]);
+        let job = game(&app).save_job();
+        app.world_mut()
+            .resource_mut::<SaveWriter>()
+            .dispatch_after(job, std::future::pending());
+        until_the_writer_is_idle_within(&mut app, Duration::from_millis(20));
     }
 
     fn alert_texts(app: &App) -> Vec<String> {
@@ -2765,13 +2791,7 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("The Table could not be saved: could not write save"))
         };
-        for _ in 0..200 {
-            if failed(&app) {
-                break;
-            }
-            app.update();
-            std::thread::yield_now();
-        }
+        until_the_writer_is_idle(&mut app);
         assert!(failed(&app), "{:?}", alert_texts(&app));
         let tick = game(&app).sim.tick();
         reach_tick(&mut app, tick + 2);
