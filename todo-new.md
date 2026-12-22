@@ -123,6 +123,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Real waterfall, what stays open (agent4, 23/12/2026)
+
+- [ ] **[agent4]** **The city archive R8c brings the waterfall's maps.** `water/fall/` with its five KTX2 files, named in `parts.json` and `SHA256SUMS`; then pin R8c in `home/art/city.rs`. S. Until then the Game tab has no Real waterfall row, the city keeps its painted fall and the log says `Home waterfall: today's fall, for the real one has no maps`. `pwq verify` → all four games of `tools/walk_home_waterfall.sh` run; without the maps it plays `without-maps` alone.
+- [ ] **[agent4]** **Move Apply in the look walk with R8c.** `tools/walk_home_look.sh`, `settings_apply=1280:532`. S. Real waterfall becomes the Game tab's last row, so Apply stands one row (50 px) lower: `1280:582`, calculated. Change it in the commit that pins R8c, not before. needs: the maps.
+- [ ] **[agent4]** **Check the waterfall walk's boxes and limits on its first pictures.** `tools/check_home_waterfall.py`. S. The camera, both boxes and every limit are calculated or guessed; no walk has run yet. needs: the maps, or `AETHERFALL_CITY_WALK_DIR`.
+- [ ] **[agent4]** **The loading cover does not wait for the real waterfall.** `scene/cover.rs`, `home/picture.rs`. S. Home can open on the painted fall and change to the real one when its maps are loaded and its pipelines compiled. Wanted: with the row On the cover waits for `Home waterfall: stands`, or for its refusal. `pwq test` → the cover stays until either is told.
+
 ### Home loading cover
 
 - [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
