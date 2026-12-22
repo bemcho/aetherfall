@@ -419,7 +419,7 @@ class Rig:
         """Takes the step's own input. A held key pans only while the walk sleeps."""
         kind, *values = step.split(":")
         if kind == "scroll":
-            self.distance = min(max(self.distance * 0.9 ** (2 * int(values[0])), 40.0), 2400.0)
+            self.distance = min(max(self.distance * 0.9 ** (2 * int(values[0])), 5.0), 2400.0)
         elif kind == "drag":
             button, dx, dy = (int(value) for value in values[:3])
             if button == 2:
@@ -812,7 +812,7 @@ class TheLiveRunsTest(WalkTaaCase):
 
         self.assertEqual(rig_at(steps, "opening").distance, 970.0)
         self.assertAlmostEqual(rig_at(steps, "at-222").distance, 222, delta=1)
-        self.assertEqual(rig_at(steps, "at-40").distance, 40.0)
+        self.assertAlmostEqual(rig_at(steps, "at-40").distance, 41.1, delta=0.1)
         canal = rig_at(steps, "canal")
         self.assertAlmostEqual(canal.east, 189, delta=1)
         self.assertAlmostEqual(canal.south, 200, delta=1)
@@ -852,6 +852,7 @@ class TheLiveRunsTest(WalkTaaCase):
         self.assertAlmostEqual(canal.east, 189, delta=1)
         self.assertTrue(-74 <= garden.east <= -62 and 89 <= garden.south <= 121, vars(garden))
         self.assertEqual(steps[steps.index("shot:pan-moving") - 2], "down:Left")
+        self.assertAlmostEqual(rig_at(steps, "pan-moving").distance, 41, delta=1)
 
     def test_every_live_run_keeps_a_video_and_stays_short(self):
         for name, run in self.live_runs().items():

@@ -183,7 +183,8 @@ shot:garden-wind-1 sleep:2 shot:garden-wind-2'
 sky='scroll:-30 sleep:0.5 at:1280:720 drag:3:0:-65:0.5:0.2 sleep:4
 shot:cloud-sea-1 sleep:3 shot:cloud-sea-2'
 # Last, the fast case: a short key pan, pictured while the key is held.
-pan='scroll:8 sleep:2 down:Left sleep:1 shot:pan-moving up:Left sleep:1'
+key_pan='sleep:2 down:Left sleep:1 shot:pan-moving up:Left sleep:1'
+pan="scroll:8 $key_pan"
 steps="$start $owner $steam $water $garden $sky $pan"
 # Each pair of stills, with the part of the picture its subject fills: the cloud sea and the falls
 # lie at the sides, around the city; the other subjects were dragged to the middle.
@@ -212,8 +213,8 @@ shot:orbit-after-1 sleep:0.5 shot:orbit-after-2 sleep:0.5 shot:orbit-after-3 sle
 sleep:3 shot:orbit-settled sleep:0.7 shot:orbit-still"
 declare -A live_steps=(
     [held]="$held_stills $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
-        scroll:9 sleep:3 shot:at-40"
-    [moving]="$live_to_222 $live_to_canal shot:water-near-1 sleep:2 shot:water-near-2 $garden $pan
+        scroll:5 sleep:3 shot:at-40"
+    [moving]="$live_to_222 $live_to_canal shot:water-near-1 sleep:2 shot:water-near-2 $garden scroll:1 $key_pan
         $live_orbit sleep:1"
     [clouds]="shot:opening $live_to_222 shot:at-222"
 )
