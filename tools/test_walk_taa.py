@@ -181,6 +181,23 @@ FAKE_GAME = textwrap.dedent(
             image.paste(earlier.crop(box), box)
         return image
 
+    # How far TAA's sky is off SMAA's, red/green/blue, in even and in odd columns.
+    SKY_OFF = {
+        "sky-1.5-levels": ((1, 1, 1), (2, 2, 2)),
+        "sky-red-3-levels": ((3, 0, 0), (3, 0, 0)),
+    }
+    # The two lower corners of the opening view, where the walk takes the sky's colour.
+    SKY_CORNERS = ((0, 130, 50, 180), (270, 130, 320, 180))
+
+    def off_in_the_sky(image, off):
+        columns = Image.new("RGB", SIZE)
+        for x in range(SIZE[0]):
+            columns.paste(off[x % 2], (x, 0, x + 1, SIZE[1]))
+        shifted = ImageChops.add(image, columns)
+        for box in SKY_CORNERS:
+            image.paste(shifted.crop(box), box)
+        return image
+
     def live_picture_of(name):
         image = noise(view_of(name))
         if name.endswith("-after"):
@@ -189,6 +206,8 @@ FAKE_GAME = textwrap.dedent(
             image = image.filter(ImageFilter.GaussianBlur(2))
         if fault == "tinted":
             image = image.point(lambda value: value + 3)
+        if fault in SKY_OFF and taa and name.startswith("opening"):
+            image = off_in_the_sky(image, SKY_OFF[fault])
         if not taa:
             return image
         seed = f"{view_of(name)} {name}" if fault != "frozen" else view_of(name)
@@ -720,6 +739,18 @@ class TheLivePicturesTest(WalkTaaCase):
 
     def test_another_colour_under_taa_fails(self):
         self.assert_live_fault_fails("live-taa:tinted", "sky differs by 3.")
+
+    def test_the_sky_may_be_further_off_than_a_surface_of_the_city(self):
+        apart = self.printed(r"sky differs by ([\d.]+) levels.*limit 2\.00",
+                             FAKE_FAULT="live-taa:sky-1.5-levels")
+
+        self.assertAlmostEqual(apart[0], 1.5, delta=0.1)
+
+    def test_one_channel_of_the_sky_over_its_limit_fails(self):
+        result = self.walk(FAKE_FAULT="live-taa:sky-red-3-levels")
+
+        self.assert_fails(result, "sky differs by ")
+        self.assertNotIn("sand differs", result.stderr)
 
     def test_a_soft_still_under_taa_fails(self):
         self.assert_live_fault_fails("live-taa:soft", "opening is softer than SMAA's blurred")

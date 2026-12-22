@@ -40,7 +40,8 @@
 #   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Four stills of the opening
 #       view, then 222 m, the canal and 40 m, and a slow pan and orbit at the canal, each pictured as
 #       the drag ends, again once settled and once more. Judged, and each number printed:
-#       - colour: the mean of an even box of sky, sand, stone and water differs by 1 level at most.
+#       - colour: the mean of an even box of sand, stone and water differs by 1 level at most, and
+#         that of the sky, in the two lower corners of the opening view, by 2 levels a channel.
 #       - sharpness: every TAA still holds more fine detail than SMAA's still blurred by 1 px.
 #       - the pan and the orbit changed the view: under SMAA by a real amount, and under TAA by half
 #         as much or more.
@@ -51,22 +52,25 @@
 #         four stills of the held opening view. SMAA's share is printed beside it.
 #     Printed and not judged: how much the four stills differ, under TAA and under SMAA, over the
 #     picture and in the worst tile (a flickering roof edge shows there), and the mean colour of
-#     the sky and of the city in the opening view, under both.
+#     the sky and of the city in the opening view, under both (only the sky's difference is judged).
 #   live-moving: TAA, motion on: the canal's water and the plants in the wind as pairs, a pan under
 #       way. A pair that is pixel for pixel the same fails. TAA's jitter alone makes two pictures
 #       differ, so a passing pair does not show that water or plants moved: judge them by eye.
 #   live-clouds: TAA with Clouds High: the opening view and 222 m, to look at.
-# Under TAA live Home draws with HDR and under SMAA without (Clouds Off): Bevy then tonemaps the
-# sky cards under TAA alone, so the sky's colour limit may fail on that difference.
+# With Clouds Off live Home draws into 16 bits a colour under TAA and into 8 under SMAA, with HDR
+# under neither: nothing tonemaps the sky cards in either. With HDR under TAA the sky was 5 to 15
+# levels off (reports/taa-todays-light/colours, 22/12/2026), which the sky's limit is there to see.
 # Each must log its antialiasing, TAA its pass, and every live run must be in today's light.
 # Every limit needs a first real run: the colour one (in the moving Rock City stills of walk
 # f5193099 water and paving differed by up to 1.3 levels), the sharpness one (taken from those
-# stills, in the golden light: TAA held 1.29 times the blurred still's detail or more), and the
-# moves' and smear's (no run has pictured a move's end). The walk prints so beside each number.
+# stills, in the golden light: TAA held 1.29 times the blurred still's detail or more), the sky's
+# (set by the lead; no run has measured TAA's 16 bits without HDR), and the moves' and smear's (no
+# run has pictured a move's end). The walk prints so beside each number.
 # The shimmer limit comes from 24 filmed frames of a held view with drift taken out
 # (reports/taa-todays-light/flicker, 22/12/2026, other views than this one): TAA with 8 bits a
-# colour swung 4.9 to 5.9 % of the pixels, TAA with HDR 0.15 % and SMAA 0.07 % or less. Four stills
-# give a pixel fewer chances to swing, so passing does not prove a calm picture.
+# colour swung 4.9 to 5.9 % of the pixels, TAA with HDR, and so 16 bits, 0.15 % and SMAA 0.07 % or
+# less. 16 bits without HDR have not been filmed. Four stills give a pixel fewer chances to swing,
+# so passing does not prove a calm picture.
 # Trails, crawl and the orbit itself are for people, in the videos: the walk does not judge them.
 walk_omit_flag --reduce-motion
 set -eu
@@ -343,9 +347,9 @@ import sys
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
-# An even surface of one still each, as left, top, right and bottom of a 2560x1440 picture.
+# An even surface of one still each, as left, top, right and bottom of a 2560x1440 picture. The
+# sky is judged by APART's boxes.
 EVEN_BOXES = {
-    "sky": ("opening", (2260, 1100, 2540, 1400)),
     "sand": ("at-222", (2340, 1220, 2540, 1340)),
     "stone": ("at-222", (1225, 1000, 1375, 1150)),
     "water": ("canal", (1700, 1000, 1900, 1200)),
@@ -354,6 +358,7 @@ STILLS = ("opening", "at-222", "canal", "at-40")
 HELD_STILLS = ("opening", "opening-2", "opening-3", "opening-4")
 MOVING_PAIRS = ("water-near", "garden-wind")
 COLOUR_LEVELS_MAX = 1.0
+SKY_LEVELS_MAX = 2.0
 SOFT_BLUR_PX = 1.0
 # Across and down: tiles of 80 px in a 2560x1440 picture.
 TILES = (32, 18)
@@ -413,13 +418,26 @@ def even_mean(run, shot, box):
     return ImageStat.Stat(crop).mean
 
 
+def mean_colour(run, shot, boxes):
+    """The mean of each channel over the boxes of one still, each pixel counting once."""
+    means = [even_mean(run, shot, box) for box in boxes]
+    areas = [(right - left) * (bottom - top) for left, top, right, bottom in boxes]
+    return [sum(mean[channel] * area for mean, area in zip(means, areas)) / sum(areas) for channel in range(3)]
+
+
+def judge_colour(surface, shot, boxes, levels_max):
+    """The channel furthest apart between SMAA's mean colour of the boxes and TAA's."""
+    apart = max(abs(a - b) for a, b in zip(mean_colour(smaa, shot, boxes), mean_colour(taa, shot, boxes)))
+    print(f"walk-taa: {surface} differs by {apart:.2f} levels between SMAA and TAA "
+          f"(limit {levels_max:.2f}, {UNPROVEN})")
+    if apart > levels_max:
+        failures.append(f"{surface} differs by {apart:.2f} levels")
+
+
 def judge_colours():
+    judge_colour("sky", "opening", APART["sky"], SKY_LEVELS_MAX)
     for surface, (shot, box) in EVEN_BOXES.items():
-        apart = max(abs(a - b) for a, b in zip(even_mean(smaa, shot, box), even_mean(taa, shot, box)))
-        print(f"walk-taa: {surface} differs by {apart:.2f} levels between SMAA and TAA "
-              f"(limit {COLOUR_LEVELS_MAX:.2f}, {UNPROVEN})")
-        if apart > COLOUR_LEVELS_MAX:
-            failures.append(f"{surface} differs by {apart:.2f} levels")
+        judge_colour(surface, shot, [box], COLOUR_LEVELS_MAX)
 
 
 def judge_sharpness():
@@ -466,19 +484,13 @@ def judge_held_view_swing():
         failures.append(f"the held view flickers under TAA: {under_taa:.3%} over {SWINGING_SHARE_MAX:.3%}")
 
 
-def mean_colour(run, boxes):
-    """The mean of each channel over the boxes of the opening view, each pixel counting once."""
-    means = [even_mean(run, "opening", box) for box in boxes]
-    areas = [(right - left) * (bottom - top) for left, top, right, bottom in boxes]
-    return [sum(mean[channel] * area for mean, area in zip(means, areas)) / sum(areas) for channel in range(3)]
-
-
 def report_sky_and_city():
     for part, boxes in APART.items():
-        under_taa, under_smaa = ("/".join(f"{level:.1f}" for level in mean_colour(run, boxes))
+        under_taa, under_smaa = ("/".join(f"{level:.1f}" for level in mean_colour(run, "opening", boxes))
                                  for run in (taa, smaa))
         print(f"walk-taa: opening {part}: mean colour, red/green/blue, under TAA {under_taa}, under SMAA "
-              f"{under_smaa} (no limit yet; the boxes are placed by one kept picture)")
+              f"{under_smaa} (the sky's difference is judged, the city's has no limit yet; the boxes "
+              "are placed by one kept picture)")
 
 
 def judge_view_moved(move, before):
