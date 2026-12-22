@@ -74,11 +74,14 @@ none of the four.
     y the leaf flutter, as the study's garden-motion.wgsl reads them). No other GLB may stand in
     `species/`.
     The bounds tell the game which way the wind bends a species: one with more than a fifth of its
-    height below its origin hangs from there, and is built with the rock behind it, at -Z.
+    height below its origin hangs from there, and is built with the rock behind it, at -Z. No mesh
+    lies wholly below its origin with a gap (`base` under `-height`): the game's bounds of a
+    swaying plant would not hold it.
     A GLB may hold its images or name them by `uri`, as `maps/<file>`: a listed file of the folder
     `maps/` beside it, `species/<tier>/maps/`, which the species of that tier share. No other `uri`
-    is taken. The game reads the maps of `species/close/` only at Ultra, all of them before any
-    close mesh, and a bad, missing or unlisted one costs every species its close mesh.
+    is taken, and no folder stands in `maps/`. The game reads the maps of `species/close/` only at
+    Ultra, all of them before any close mesh, and a bad, missing or unlisted one costs every species
+    its close mesh.
 
 `subtractions.json`
     {"<tier>": [
@@ -163,6 +166,7 @@ def check(folder: Path, city: Path | None = None) -> str:
         register = read_register(Path(os.path.abspath(city)), problems)
     sums = read_sums(folder, problems)
     check_listed_files(folder, sums, problems)
+    check_map_folders(folder, problems)
     layout = read_json(folder, LAYOUT, problems)
     subtractions = read_json(folder, SUBTRACTIONS, problems)
     flowering = read_json(folder, FLOWERING, problems)
@@ -238,6 +242,18 @@ def check_listed_files(folder: Path, sums: dict[str, str], problems: list[str]) 
     for required in (LAYOUT, SUBTRACTIONS, FLOWERING):
         if required not in present:
             problems.append(f"{required}: missing")
+
+
+def check_map_folders(folder: Path, problems: list[str]) -> None:
+    """A `maps/` beside species holds files only: the game takes every entry of the close
+    meshes' one for a map, so even an empty folder there costs them. `check_listed_files` refuses
+    a file without a line."""
+    for tier in (CLOSE, *TIERS):
+        maps = folder / "species" / tier / "maps"
+        for entry in sorted(maps.iterdir()) if maps.is_dir() else ():
+            if not entry.is_file():
+                problems.append(f"{entry.relative_to(folder).as_posix()}: not a file, "
+                                f"and maps/ holds listed files only")
 
 
 def read_json(folder: Path, name: str, problems: list[str]):
@@ -351,6 +367,9 @@ def check_species_tier(folder: Path, name: str, tier: str, tiers, sums: dict[str
         and positive(bounds.get("height"))
     ):
         problems.append(f"{LAYOUT}: species: {name}.{tier} needs a positive radius and height and a base")
+    elif as_f32(bounds["base"]) < -as_f32(bounds["height"]):
+        problems.append(f"{LAYOUT}: species: {name}.{tier} lies wholly below its origin with a gap: "
+                        f"base {bounds['base']} is under -height {bounds['height']}")
     check_glb(folder, f"species/{tier}/{name}.glb", sums, problems)
 
 

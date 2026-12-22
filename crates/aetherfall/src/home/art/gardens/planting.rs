@@ -434,7 +434,8 @@ pub(super) fn plant_transform(plant: &Plant, tier: Tier, middle: Vec3) -> Option
 
 /// The mesh's bounds widened by the farthest the wind can push its free end: `SWAY_SHARE` of the
 /// plant's height in metres, in the mesh's horizontal units. The wind bends a point toward the
-/// height of the root and never past it, so the height stays. `scale` is the plant's mesh scale.
+/// height of the root and never past it, so the height stays, for a mesh that does not end below
+/// its root (the layout checker refuses one). `scale` is the plant's mesh scale.
 pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     let sway = SWAY_SHARE * bounds.height * scale.y / scale.x;
     let half_width = bounds.radius + sway;

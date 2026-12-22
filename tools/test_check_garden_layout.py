@@ -3,6 +3,7 @@
 from pathlib import Path
 import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -189,6 +190,20 @@ class CheckGardenLayoutTests(unittest.TestCase):
     def test_a_file_changed_after_sealing_fails_its_checksum(self):
         self.release.write("species/detail/cypress.glb", glb(meshes=1) + b"    ")
         self.assertIn("species/detail/cypress.glb: SHA-256 differs from SHA256SUMS", self.problems())
+
+    def test_a_species_mesh_may_reach_up_to_its_origin_and_not_end_below_it(self):
+        def hang(tier, base):
+            self.release.edit_json("garden-layout.json", lambda value: value["species"]["cypress"].update(
+                {tier: {"radius": 0.5, "base": base, "height": 1.0}}))
+
+        for tier in ("detail", "distance"):
+            with self.subTest(tier=tier):
+                hang(tier, -1.0)
+                check(self.release.folder)
+
+                hang(tier, -1.001)
+                self.assertIn(f"species: cypress.{tier} lies wholly below its origin", self.problems())
+                hang(tier, -1.0)
 
     def test_an_unlisted_file_fails(self):
         self.release.write("notes.txt", b"draft")
@@ -600,6 +615,21 @@ class SharedMapTests(unittest.TestCase):
 
         self.release.seal()
         self.assertIn("species/close/maps/leaf.ktx2 is not listed in SHA256SUMS", self.problems())
+
+    def test_a_folder_among_the_maps_fails_empty_or_with_listed_files(self):
+        for tier in ("close", "detail", "distance"):
+            with self.subTest(tier=tier):
+                fault = f"species/{tier}/maps/sub: not a file"
+                (self.release.folder / f"species/{tier}/maps/sub").mkdir(parents=True)
+                self.release.seal()
+                self.assertIn(fault, self.problems())
+
+                self.release.write(f"species/{tier}/maps/sub/leaf.ktx2", b"a leaf")
+                self.release.seal()
+                self.assertIn(fault, self.problems())
+
+                shutil.rmtree(self.release.folder / f"species/{tier}/maps")
+                self.release.seal()
 
     def test_a_buffer_named_by_uri_outside_the_maps_fails(self):
         self.release.write("species/detail/maps/leaf.ktx2", b"a leaf")
