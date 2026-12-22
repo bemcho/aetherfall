@@ -830,7 +830,7 @@ meets none of these cases.
   not of the window, so above 1x its march and composite cost about 2.25 times (1.5x) or 4 times
   (2x) as much. With High at 2x it marches one texel for each window pixel. Read from the code,
   not measured. The workshop steam (`task/fx07-workshop-steam`) uses the same pass and is High
-  by default, and its 0.6 ms budget is measured at 1x only.
+  by default, and its 0.6 ms budget is set for 1x and not yet measured.
 - **Where:** `low_res_size` and the `downscale` budgets in
   `crates/aetherfall/src/home/art/weather.rs`.
 - **Found:** 22/12/2026, task `gfx-05-render-scale-r6`.
@@ -851,8 +851,10 @@ meets none of these cases.
 
 - **What and how it shows:** `tools/walk_render_scale.sh` picks no building at 1.5x, cannot see a
   single wrong frame when the scale changes, and prints the colour difference of 1x and 2x
-  without judging it. No test asserts that an unknown value or the texture limit warns once, or
-  that nothing is marked changed at 1x.
+  without judging it. Its moves run in live Home (4x MSAA) and are compared by eye only, since
+  drags do not land alike in every run. No move runs in Rock City, so edge crawl and GPU time
+  above 1x with its SMAA look are not seen. No test asserts that an unknown value or the texture
+  limit warns once, or that nothing is marked changed at 1x.
 - **Where:** `tools/walk_render_scale.sh`, the tests in `crates/aetherfall/src/present.rs`.
 - **Found:** 22/12/2026, `gfx-05-render-scale`, review 1.
 - **Suggested fix:** Judge the walk's stills and videos by eye at each run. Add the two tests
