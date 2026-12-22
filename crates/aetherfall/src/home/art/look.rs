@@ -161,28 +161,28 @@ pub(in crate::home) const ROCK_CITY_DAYLIGHT: Daylight = Daylight {
 
 /// Live Home at noon: a high sun, nearly white and a little warm; blue overhead and pale at the
 /// horizon, so the canal stays teal; a fill that keeps shaded streets readable but plainly shaded;
-/// a pale haze. By an offline estimate, not a picture, the palest stone in the sun stays near 230
-/// of 255.
+/// a pale haze. The owner chose this strength on 22/12/2026 from pictures of three: a stronger sun
+/// and sky light bleached the paving and flattened the shade.
 pub(in crate::home) const HOME_DAYLIGHT: Daylight = Daylight {
-    sun_elevation: 50.0_f32.to_radians(),
-    sun_tint: Color::srgb(1.0, 0.95, 0.87),
+    sun_elevation: 48.0_f32.to_radians(),
+    sun_tint: Color::srgb(1.0, 0.93, 0.83),
     sky: SkyColours {
-        zenith: Vec3::new(0.19, 0.40, 0.70),
-        horizon: Vec3::new(0.60, 0.72, 0.80),
-        nadir: Vec3::new(0.42, 0.37, 0.30),
+        zenith: Vec3::new(0.18, 0.34, 0.60),
+        horizon: Vec3::new(0.56, 0.64, 0.70),
+        nadir: Vec3::new(0.38, 0.33, 0.27),
     },
-    sky_light_cd_m2: 1_800.0,
+    sky_light_cd_m2: 1_500.0,
     haze: Color::srgb(0.70, 0.72, 0.76),
 };
 
 /// Live Home as the day ends and as it begins: Rock City's gold in the sun, the sky and the haze,
-/// under a sky light nearly twice as strong. With Rock City's own strength the shaded street was
+/// under a sky light over half as strong again. With Rock City's own strength the shaded street was
 /// darkest as dusk began and brightened into the night; with this one its level stone falls from
 /// noon through dusk to night. Shaded walls stay about as bright until dusk begins.
 const HOME_DUSK: Daylight = Daylight {
     sun_tint: ROCK_CITY_DAYLIGHT.sun_tint,
     sky: ROCK_CITY_DAYLIGHT.sky,
-    sky_light_cd_m2: 2_300.0,
+    sky_light_cd_m2: 1_950.0,
     haze: ROCK_CITY_DAYLIGHT.haze,
     ..HOME_DAYLIGHT
 };
@@ -193,11 +193,11 @@ const HOME_DUSK: Daylight = Daylight {
 const HOME_NIGHT: Daylight = Daylight {
     sun_tint: Color::srgb(0.62, 0.74, 1.0),
     sky: SkyColours {
-        zenith: Vec3::new(0.09, 0.16, 0.40),
-        horizon: Vec3::new(0.20, 0.32, 0.58),
-        nadir: Vec3::new(0.10, 0.13, 0.22),
+        zenith: Vec3::new(0.08, 0.14, 0.34),
+        horizon: Vec3::new(0.18, 0.28, 0.50),
+        nadir: Vec3::new(0.09, 0.11, 0.18),
     },
-    sky_light_cd_m2: 2_700.0,
+    sky_light_cd_m2: 2_500.0,
     haze: Color::srgb(0.24, 0.30, 0.44),
     ..HOME_DAYLIGHT
 };
