@@ -3,7 +3,7 @@
 set -eu
 export LC_ALL=C
 . "$(dirname "$0")/walk_flags.sh"
-# Home gardens walk (veg-01). pwq verify supplies the playtest binary. Not yet in pwq.json.
+# Home gardens walk (veg-01). pwq verify supplies the playtest binary.
 # It turns Gardens to Low and High through Settings, and looks from one set of cameras at the
 # Table with Gardens Off, Low and High, with a gardens release whose plants are sunk to nothing
 # ("bare": the old plants gone and no new one in sight) and with no gardens folder at all.
@@ -13,8 +13,16 @@ export LC_ALL=C
 # from battle: the log fits them before the loading cover lifts, and the first picture after the
 # return is the one taken before leaving. The loading cover's times with High and with Off are
 # printed side by side. Workshop steam is Off in every run, so no plume moves in a compared
-# picture. The GPU is measured only when the walk has it to itself (PWQ_GPU_EXCLUSIVE=1, from
-# gpu_exclusive in pwq.json, or PWQ_WALK_SLOTS=1).
+# picture.
+# The GPU is timed only when the walk has it to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in
+# pwq.json, or PWQ_WALK_SLOTS=1). Each timed run measures the opening view (970 m) and the view two
+# wheel notches nearer (636 m), windows and names hidden. Off, High and Off again run at 1280x720
+# and at 2560x1440, and "bare" at 1280x720: bare less Off is the cost of the plants' geometry (the
+# new meshes in every pass, less the old plants they replace), High less bare the cost of the pixels
+# they cover, overdraw included. A view's frames are those between two marks in the log, made with
+# L while the picture stands still. The budget is judged for each view at 1280x720; 2560x1440 is
+# reported and not judged. The card's clock stands beside each time, as a lightly loaded card
+# clocks down.
 # A still picture is taken by the walker's settle step, once two captures are alike.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
@@ -119,27 +127,44 @@ choose_gardens() {
 }
 
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
-# all) and the steps after the city is ready.
+# all), the steps after the city is ready and the window's size.
 visit() {
-    local name=$1 city_dir=$2 stored=$3 steps="$city_ready $4"
+    local name=$1 city_dir=$2 stored=$3 steps="$city_ready $4" size=${5:-1280x720}
     local tag="home-gardens-$name"
     local out="$base/walk-$tag"
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
+    local -a card_clock=()
+    # -g records the card's clock in gpu.csv, for the timed runs.
+    [[ $name != gpu-* ]] || card_clock=(-g)
 
     rm -rf -- "$out/data"
-    rm -f -- "$out/game.log" "$out/frames.csv" "$out/$tag"-*.png
+    rm -f -- "$out/game.log" "$out/frames.csv" "$out/gpu.csv" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
-    printf '%s\n' 'display.mode = windowed' 'display.size = 1280x720' 'display.vsync = off' \
+    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         'game.steam = off' > "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
 
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
         RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-        "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 600 \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" \
+        "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" -T 600 \
+        -r 'Home shown after' -f "${card_clock[@]}" -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
         fail "Dark Factory walk $name failed"
+}
+
+# A mark in the log, without a lasting change: the names come up and go again.
+mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sHidden:10'
+
+# A timed run: its name, the city folder, the stored Gardens value and the window's size. Each view
+# is timed between two marks, after its picture has stood still, so the wheel's movement and the
+# other view lie outside. The settle steps leave one still of each view.
+time_views() {
+    local name=$1 city_dir=$2 stored=$3 size=$4
+    local centre="$((${size%x*} / 2)):$((${size#*x} / 2))"
+    local steps="$clear_table at:$centre settle:opening sleep:4 $mark sleep:9 $mark"
+    steps+=" scroll:2 settle:nearer sleep:3 $mark sleep:9 $mark"
+    visit "$name" "$city_dir" "$stored" "$steps" "$size"
 }
 
 gardens_has_the_gpu_alone() {
@@ -172,19 +197,25 @@ moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
 gpu=shared
 if gardens_has_the_gpu_alone; then
     gpu=alone
-    visit gpu-off "$city" '' 'sleep:20 shot:gpu'
-    visit gpu-high "$city" high 'sleep:20 shot:gpu'
-    visit gpu-off-again "$city" '' 'sleep:20 shot:gpu'
+    time_views gpu-off "$city" '' 1280x720
+    time_views gpu-high "$city" high 1280x720
+    time_views gpu-bare "$releases/bare/city" high 1280x720
+    time_views gpu-off-again "$city" '' 1280x720
+    time_views gpu-off-1440 "$city" '' 2560x1440
+    time_views gpu-high-1440 "$city" high 2560x1440
+    time_views gpu-off-again-1440 "$city" '' 2560x1440
 fi
 
 PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" <<'PY'
 import csv
+from datetime import datetime
 import json
 import math
 from pathlib import Path
 import re
 from statistics import median
 import sys
+from typing import NamedTuple
 
 from PIL import Image, ImageChops
 
@@ -222,8 +253,34 @@ SHOWING_SHARE = 0.5
 BUDGET_MS = 1.5
 OFF_DIFFERENCE_MAX_MS = 0.3
 COST_MIN_MS = -0.3
-# The GPU times of the last seconds of a run, when the opening view has settled.
-GPU_WINDOW_S = 10.0
+# The views a timed run measures, and the timed runs of each window size. The budget is judged at
+# the first size; the other is reported.
+TIMED_VIEWS = ("opening", "nearer")
+JUDGED_SIZE = "1280x720"
+TIMED_RUNS = {
+    JUDGED_SIZE: {"Off": "gpu-off", "High": "gpu-high", "bare": "gpu-bare",
+                  "Off again": "gpu-off-again"},
+    "2560x1440": {"Off": "gpu-off-1440", "High": "gpu-high-1440",
+                  "Off again": "gpu-off-again-1440"},
+}
+# A timed run's "City names" lines: the table cleared, then a mark (on and off) before and after
+# each view, and where among them each view's opening mark ends.
+MARKS = ("Hidden",) + ("Shown", "Hidden") * 4
+VIEW_OPENS_AT = {"opening": 2, "nearer": 6}
+# Frames left out after the mark that opens a view and before the one that closes it.
+AFTER_MARK_S = 0.5
+BEFORE_MARK_S = 0.25
+# A median of fewer frames is not trusted.
+MIN_FRAMES = 200
+# The trace's clock is tied to the log's by its first and its last frame; both have to agree.
+CLOCKS_AGREE_S = 0.2
+
+
+class ViewTime(NamedTuple):
+    median_ms: float
+    p90_ms: float
+    frames: int
+    clock_mhz: float | None
 
 
 def fail(message):
@@ -459,18 +516,6 @@ def check_placement():
             fail(f"the new plants do not stand where the layout puts them in {view}")
 
 
-def steady_gpu_ms(run):
-    """The median and the 90th percentile of the GPU times at the end of a run."""
-    with (run_folder(run) / "frames.csv").open(newline="") as trace:
-        rows = [(float(row["elapsed_s"]), float(row["gpu_ms"]))
-                for row in csv.DictReader(trace) if row["gpu_ms"]]
-    if not rows:
-        fail(f"no GPU time was traced in run {run}")
-    end = rows[-1][0]
-    steady = sorted(gpu for elapsed, gpu in rows if elapsed >= end - GPU_WINDOW_S)
-    return median(steady), steady[math.ceil(len(steady) * 90 / 100) - 1]
-
-
 def budget_verdict(off, high, off_again):
     """PASS, FAIL or HOLD with its reason, from the three median gpu_ms."""
     # Rounded so that a value on a limit is not moved past it by float arithmetic.
@@ -488,18 +533,137 @@ def budget_verdict(off, high, off_again):
     return f"PASS: the gardens cost {cost:.2f} ms of the {BUDGET_MS} ms budget"
 
 
+def logged(text, pattern):
+    """The wall-clock second and the match of each log line that holds the pattern."""
+    return [(datetime.fromisoformat(line["at"]).timestamp(), line)
+            for line in re.finditer(rf"(?m)^(?P<at>\S+Z) .*?{pattern}", text)]
+
+
+def trace_start_s(run, text, rows):
+    """The wall-clock second at which the trace's elapsed_s was 0.
+
+    The first traced frame is the one Home opened in, which the log names, and the last is the one
+    the game saved and quit in."""
+    opened = logged(text, r"Home view: ")
+    saved = logged(text, r"Home \d+: saved ")
+    if not (opened and saved and rows):
+        fail(f"cannot tie the trace to the log in run {run}: a line or every frame is missing")
+    start, end = opened[0][0] - rows[0][0], saved[-1][0] - rows[-1][0]
+    if abs(end - start) > CLOCKS_AGREE_S:
+        fail(f"cannot tie the trace to the log in run {run}: its first and last frame disagree "
+             f"by {end - start:.2f} s")
+    return start
+
+
+def view_spans(run, text):
+    """The wall-clock seconds between which each view stood still."""
+    marks = logged(text, r"City names: (?P<names>Shown|Hidden)")
+    seen = tuple(line["names"] for _, line in marks)
+    if seen != MARKS:
+        fail(f"run {run} cannot tell its views apart: its City names lines are {', '.join(seen)}")
+    return {view: (marks[at][0] + AFTER_MARK_S, marks[at + 1][0] - BEFORE_MARK_S)
+            for view, at in VIEW_OPENS_AT.items()}
+
+
+def view_frames(run, text, rows):
+    """The GPU times of each view's own frames, from rows of (elapsed_s, gpu_ms or None)."""
+    start = trace_start_s(run, text, rows)
+    return {view: [gpu for elapsed, gpu in rows
+                   if gpu is not None and first <= start + elapsed <= last]
+            for view, (first, last) in view_spans(run, text).items()}
+
+
+def traced_rows(run):
+    with (run_folder(run) / "frames.csv").open(newline="") as trace:
+        return [(float(row["elapsed_s"]), float(row["gpu_ms"]) if row["gpu_ms"] else None)
+                for row in csv.DictReader(trace)]
+
+
+def card_clocks(run):
+    """(wall-clock second, MHz) from the walker's gpu.csv, in the machine's local time."""
+    path = run_folder(run) / "gpu.csv"
+    if not path.is_file():
+        return []
+    clocks = []
+    for row in path.read_text().splitlines()[1:]:
+        cells = [cell.strip() for cell in row.split(",")]
+        if len(cells) == 3 and cells[2].endswith(" MHz"):
+            at = datetime.strptime(cells[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
+            clocks.append((at, int(cells[2].removesuffix(" MHz"))))
+    return clocks
+
+
+def view_times(run):
+    """What each view of a timed run cost."""
+    text = log_of(run)
+    frames = view_frames(run, text, traced_rows(run))
+    spans, clocks = view_spans(run, text), card_clocks(run)
+    times = {}
+    for view, gpu in frames.items():
+        if not gpu:
+            fail(f"no GPU time was traced in the {view} view of run {run}")
+        first, last = spans[view]
+        during = [mhz for at, mhz in clocks if first <= at <= last]
+        ordered = sorted(gpu)
+        times[view] = ViewTime(median(ordered), ordered[math.ceil(len(ordered) * 90 / 100) - 1],
+                               len(ordered), median(during) if during else None)
+    return times
+
+
+def print_times(size, view, runs):
+    """One view's numbers at one size, and the split where the geometry-only run was timed."""
+    parts = []
+    for name, times in runs.items():
+        timed = times[view]
+        clock = "clock not recorded" if timed.clock_mhz is None else f"{timed.clock_mhz:.0f} MHz"
+        parts.append(f"{name} {timed.median_ms:.2f} ms (p90 {timed.p90_ms:.2f}, {timed.frames} frames, {clock})")
+    off, high, again = (runs[name][view].median_ms for name in ("Off", "High", "Off again"))
+    off_mean = (off + again) / 2
+    print(f"home-gardens: gpu {size} {view}: {', '.join(parts)}, "
+          f"Off difference {abs(again - off):.2f} ms, High less Off {high - off_mean:.2f} ms")
+    if "bare" in runs:
+        bare = runs["bare"][view].median_ms
+        print(f"home-gardens: gpu {size} {view} split: plants' geometry {bare - off_mean:.2f} ms (bare less Off), "
+              f"their pixels {high - bare:.2f} ms (High less bare)")
+
+
+def view_verdict(off, high, off_again):
+    fewest = min(timed.frames for timed in (off, high, off_again))
+    if fewest < MIN_FRAMES:
+        return f"HOLD: inconclusive, a run has only {fewest} frames in this view, fewer than {MIN_FRAMES}"
+    return budget_verdict(off.median_ms, high.median_ms, off_again.median_ms)
+
+
+def check_wheel():
+    """The settled pictures of a timed run's two views differ: the wheel reached the Table."""
+    for runs in TIMED_RUNS.values():
+        for run in runs.values():
+            require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table")
+
+
 def check_gpu():
     if gpu_share != "alone":
         print("home-gardens: GPU not measured, the walk does not have it to itself")
         return
-    (off, off_p90), (high, high_p90), (again, again_p90) = (
-        steady_gpu_ms(run) for run in ("gpu-off", "gpu-high", "gpu-off-again"))
-    print(f"home-gardens: gpu medians: Off {off:.2f} ms (p90 {off_p90:.2f}), High {high:.2f} ms (p90 {high_p90:.2f}),"
-          f" Off again {again:.2f} ms (p90 {again_p90:.2f}), Off difference {abs(again - off):.2f} ms")
-    verdict = f"Gardens budget {budget_verdict(off, high, again)}"
-    if not verdict.startswith("Gardens budget PASS"):
-        fail(verdict)
-    print(f"home-gardens: {verdict}")
+    check_wheel()
+    measured = {size: {name: view_times(run) for name, run in runs.items()}
+                for size, runs in TIMED_RUNS.items()}
+    for size, runs in measured.items():
+        for view in TIMED_VIEWS:
+            print_times(size, view, runs)
+    over = []
+    for size, runs in measured.items():
+        for view in TIMED_VIEWS:
+            verdict = view_verdict(runs["Off"][view], runs["High"][view], runs["Off again"][view])
+            line = f"Gardens budget {size} {view} {verdict}"
+            if size != JUDGED_SIZE:
+                print(f"home-gardens: {line} (reported, not judged)")
+                continue
+            print(f"home-gardens: {line}")
+            if not verdict.startswith("PASS"):
+                over.append(line)
+    if over:
+        fail("; ".join(over))
 
 
 if __name__ == "__main__":
@@ -513,6 +677,6 @@ if __name__ == "__main__":
     check_placement()
     check_gpu()
     print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
-          "and orchard of off and high from the same camera, and the opening, at222 and grove (close) "
-          "of off, low and high.")
+          "and orchard of off and high from the same camera, the opening, at222 and grove (close) "
+          "of off, low and high, and the timed opening and nearer of gpu-high and gpu-high-1440.")
 PY

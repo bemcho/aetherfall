@@ -2,6 +2,7 @@
 
 Run: python3 -B tools/test_walk_home_gardens.py"""
 
+from datetime import datetime, timezone
 from itertools import product
 import json
 import os
@@ -32,16 +33,22 @@ VIEWS = {
 }
 # Where the test's plants stand around each focus, in metres east and south.
 AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
+# The timed runs in order: Off and High at each size, the geometry-only "bare" at the first.
+TIMED_RUNS = (("gpu-off", "1280x720"), ("gpu-high", "1280x720"), ("gpu-bare", "1280x720"),
+              ("gpu-off-again", "1280x720"), ("gpu-off-1440", "2560x1440"),
+              ("gpu-high-1440", "2560x1440"), ("gpu-off-again-1440", "2560x1440"))
 
 # The fake reads what the walk set up (the city folder, the gardens beside it, the stored setting
 # and the keys pressed) and draws each shot the steps ask for. Old plants, new plants and the
 # ground are blocks of colour; in the grove and orchard views each new plant is a square where the
 # layout puts it, on the flat test city.
 FAKE_WALKER = r'''#!/usr/bin/env python3
+from datetime import datetime, timezone
 import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -114,6 +121,12 @@ elif quality != "off":
     release = json.loads((gardens / "garden-layout.json").read_bytes())
     plants = release["plants"]
     sunk = all(max(scale) < 0.001 for plant in plants for scale in plant["scale"].values())
+    if sunk:
+        # A plant's visibility range comes from its radius and height (tiers.rs): the stand-in
+        # keeps both, so it submits the meshes the real release submits.
+        installed = json.loads(Path(os.environ["INSTALLED_LAYOUT"]).read_bytes())["plants"]
+        assert [(p["radius"], p["height"]) for p in plants] == [
+            (p["radius"], p["height"]) for p in installed], "the bare stand-in changed the ranges"
     old, new = False, not sunk
     if fault in ("invisible-plants", f"invisible-{quality}"):
         new = False
@@ -156,6 +169,107 @@ if returns:
     log += ["Battle shown after 100 ms",
             *home_entry(old_on_return or fault == "late-fit-on-return")]
 (out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in log))
+
+# A timed run is played step by step against a clock: the game logs what the keys do at their
+# times, and every frame is traced with the GPU time of what it shows.
+timed = run.startswith("gpu-")
+big = run.endswith("-1440")
+size = "2560x1440" if big else "1280x720"
+assert value("-S") == size and stored.get("display.size") == size, "the run's size"
+TRACE_START = 1_750_000_000.0  # the wall second at which the trace's elapsed_s was 0
+FIRST_FRAME_S = 4.0
+FRAME_S = 0.025
+BASE_MS = {"opening": {"off": 4.0, "bare": 4.4, "high": 5.0},
+           "nearer": {"off": 4.5, "bare": 5.0, "high": 5.7}}
+CLOCK_MHZ = {"off": 1200, "bare": 1300, "high": 1800}
+MOVING_MS, NAMES_SHOWN_MS = 500.0, 300.0
+kind_of_run = "high" if "high" in run else "bare" if "bare" in run else "off"
+
+
+def gpu_ms(view):
+    """A frame's GPU time in a view at rest; the second size costs 4 ms more in every run."""
+    off = BASE_MS[view]["off"]
+    ms = BASE_MS[view][kind_of_run]
+    if (fault, run) == ("gpu-over", "gpu-high") or (fault, run) == ("gpu-over-1440", "gpu-high-1440"):
+        ms = off + 3
+    if (fault, run, view) == ("gpu-over-nearer", "gpu-high", "nearer"):
+        ms = off + 3
+    if (fault, run) == ("gpu-cheap", "gpu-high"):
+        ms = 1.0
+    if fault == "off-unsteady":
+        ms = {"gpu-off": 2.0, "gpu-high": 40.0, "gpu-off-again": 30.0}.get(run, ms)
+    if (fault, run) == ("off-within-noise", "gpu-off-again"):
+        ms = off + 0.3
+    if (fault, run) == ("off-unsteady-1440", "gpu-off-again-1440"):
+        ms = off + 3
+    return ms + 4 if big else ms
+
+
+def stamp(elapsed):
+    at = datetime.fromtimestamp(TRACE_START + elapsed, timezone.utc)
+    return at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def play_timed():
+    """game.log, frames.csv and gpu.csv of a timed run, from its steps."""
+    events = [(FIRST_FRAME_S, line) for line in log]
+    events.append((FIRST_FRAME_S, "Home view: live Home at tick 1800 hash 43696610d6c33818"))
+    frame_s = 0.1 if fault in (f"slow-frames-{run}",) else FRAME_S
+    rows, elapsed, view, names, moving, seen = [], FIRST_FRAME_S, "opening", True, False, 0
+
+    def frames(seconds):
+        nonlocal elapsed
+        for _ in range(max(1, round(seconds / frame_s))):
+            ms = MOVING_MS if moving else NAMES_SHOWN_MS if names else gpu_ms(view)
+            rows.append((elapsed, ms))
+            elapsed += frame_s
+
+    def press(line):
+        events.append((elapsed, line))
+
+    for step in steps:
+        kind, _, rest = step.partition(":")
+        if kind == "waitlog":
+            pattern = rest.rpartition(":")[0]
+            found = [index for index, (_, line) in enumerate(events)
+                     if index >= seen and re.search(pattern, line)]
+            assert found, f"{step} never comes in run {run}"
+            seen = found[0] + 1
+            continue
+        if step.startswith("key:F1:"):
+            press("Home windows: Hidden")
+        elif step.startswith("key:L:"):
+            names = not names
+            press(f"City names: {'Shown' if names else 'Hidden'}")
+        elif step == "scroll:2":
+            moving = True
+        elif kind == "sleep":
+            frames(float(rest))
+        elif kind == "settle" and moving:
+            frames(1.0)  # the camera is on its way
+            moving = False
+            view = "opening" if (fault, run) == ("wheel-missed", "gpu-off") else "nearer"
+        elif kind not in ("at", "settle"):
+            raise AssertionError(f"the fake game does not know {step}")
+        frames(0.2)
+    if (fault, run) == ("extra-mark", "gpu-high"):
+        press("City names: Shown")
+    saved_at = rows[-1][0] + (5.0 if (fault, run) == ("clock-jump", "gpu-high") else 0.0)
+    if (fault, run) != ("no-save-line", "gpu-high"):
+        events.append((saved_at, "Home 1800: saved save.ron hash 43696610d6c33818"))
+    (out / "game.log").write_text("".join(f"{stamp(at)}  INFO aetherfall: {line}\n"
+                                          for at, line in events))
+    (out / "frames.csv").write_text("frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms\n" + "".join(
+        f"{index},{at:.4f},1800,,,{ms}\n" for index, (at, ms) in enumerate(rows)))
+    if "-g" in args[:args.index("--")]:
+        samples = range(int(FIRST_FRAME_S), int(elapsed) + 1, 2)
+        (out / "gpu.csv").write_text("timestamp, pstate, clocks.current.graphics [MHz]\n" + "".join(
+            f"{datetime.fromtimestamp(TRACE_START + at).strftime('%Y/%m/%d %H:%M:%S.%f')[:-3]}, "
+            f"P0, {CLOCK_MHZ[kind_of_run]} MHz\n" for at in samples))
+
+
+if timed:
+    play_timed()
 
 VIEWS = json.loads(os.environ["VIEWS"])
 
@@ -213,16 +327,9 @@ for step in steps:
         draw.rectangle((1100, 400, 1250, 600), fill=(255, 255, 255))
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
+    if shot == "nearer" and (fault, run) != ("wheel-missed", "gpu-off"):
+        draw.rectangle((200, 400, 500, 650), fill=(40, 40, 200))
     image.save(out / f"{tag}-{shot}.png")
-
-gpu = 5.0 if new else 4.0
-gpu = {"gpu-over": 7.0, "gpu-cheap": 1.0}.get(fault, gpu) if run == "gpu-high" else gpu
-if fault == "off-unsteady":
-    gpu = {"gpu-off": 2.0, "gpu-high": 40.0, "gpu-off-again": 30.0}.get(run, gpu)
-if fault == "off-within-noise" and run == "gpu-off-again":
-    gpu = 4.3
-rows = "".join(f"{index},{index / 2},1800,,,{gpu}\n" for index in range(40))
-(out / "frames.csv").write_text("frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms\n" + rows)
 '''
 
 
@@ -253,6 +360,7 @@ class WalkHomeGardens(unittest.TestCase):
         cells = city_projection.HEIGHT_COLUMNS * city_projection.HEIGHT_ROWS
         (self.city / "heights.bin").write_bytes(bytes(2 * cells))
         self.gardens = release.folder
+        self.layout = release.folder / "garden-layout.json"
         self.installed = installed
         self.tree = root / "tree"
         fixture = self.tree / "data/home/saves/board_day8.ron"
@@ -279,6 +387,7 @@ class WalkHomeGardens(unittest.TestCase):
             "EXPECTED_CITY": str(self.city),
             "VIEWS": json.dumps(VIEWS),
             "ROWS_AFTER_STEAM": rows_after_steam,
+            "INSTALLED_LAYOUT": str(self.layout),
             "FAULT": fault,
         }
         return subprocess.run(["bash", str(WALK)], env=environment, capture_output=True,
@@ -305,10 +414,30 @@ class WalkHomeGardens(unittest.TestCase):
                       run.stdout)
         for view in VIEWS:
             self.assertRegex(run.stdout, rf"placement {view}: (\d+) of \1 projected plants show")
-        self.assertIn("gpu medians: Off 4.00 ms (p90 4.00), High 5.00 ms (p90 5.00), "
-                      "Off again 4.00 ms (p90 4.00), Off difference 0.00 ms", run.stdout)
-        self.assertIn("Gardens budget PASS: the gardens cost 1.00 ms of the 1.5 ms budget",
-                      run.stdout)
+        for line in (
+            "gpu 1280x720 opening: Off 4.00 ms (p90 4.00, ",
+            "gpu 1280x720 nearer: Off 4.50 ms (p90 4.50, ",
+            "gpu 2560x1440 opening: Off 8.00 ms (p90 8.00, ",
+            "gpu 2560x1440 nearer: Off 8.50 ms (p90 8.50, ",
+            "gpu 1280x720 opening split: plants' geometry 0.40 ms (bare less Off), "
+            "their pixels 0.60 ms (High less bare)",
+            "gpu 1280x720 nearer split: plants' geometry 0.50 ms (bare less Off), "
+            "their pixels 0.70 ms (High less bare)",
+            "Gardens budget 1280x720 opening PASS: the gardens cost 1.00 ms of the 1.5 ms budget",
+            "Gardens budget 1280x720 nearer PASS: the gardens cost 1.20 ms of the 1.5 ms budget",
+            "Gardens budget 2560x1440 opening PASS: the gardens cost 1.00 ms of the 1.5 ms budget "
+            "(reported, not judged)",
+            "Gardens budget 2560x1440 nearer PASS: the gardens cost 1.20 ms of the 1.5 ms budget "
+            "(reported, not judged)",
+        ):
+            self.assertIn(line, run.stdout)
+        self.assertRegex(run.stdout, r"High 5\.00 ms \(p90 5\.00, \d{3} frames, 1800 MHz\)")
+        self.assertRegex(run.stdout, r"bare 4\.40 ms \(p90 4\.40, \d{3} frames, 1300 MHz\)")
+        for name, _ in TIMED_RUNS:
+            stills = sorted(path.name for path in
+                            (self.tree / f"target/playtest/walk-home-gardens-{name}").glob("*.png"))
+            self.assertEqual(stills, [f"home-gardens-{name}-nearer.png",
+                                      f"home-gardens-{name}-opening.png"])
         self.assertEqual(self.release_snapshot(), before)
         self.assertFalse((self.tree / "target/playtest/walk-home-gardens-releases").exists())
         self.assertEqual(self.runs(), [
@@ -316,9 +445,8 @@ class WalkHomeGardens(unittest.TestCase):
                 ("off", "reduced"), ("off-line", "reduced"), ("low", "reduced"),
                 ("high", "reduced"), ("high-return", "reduced"), ("off-return", "reduced"),
                 ("bare", "reduced"), ("absent", "reduced"),
-                ("off-motion", "moving"), ("high-motion", "moving"),
-                ("gpu-off", "reduced"), ("gpu-high", "reduced"), ("gpu-off-again", "reduced"))
-        ])
+                ("off-motion", "moving"), ("high-motion", "moving"))
+        ] + [f"{name} {size} reduced" for name, size in TIMED_RUNS])
 
     def test_rows_after_gardens_leave_the_keyboard_path_alone(self):
         run = self.walk(rows_after_steam="another-row")
@@ -377,7 +505,9 @@ class WalkHomeGardens(unittest.TestCase):
             ("no-message", "the player was not told"),
             ("still-moves", "something moves under Reduce Motion"),
             ("no-wind", "the plants do not sway with Clouds Off"),
-            ("gpu-over", "Gardens budget FAIL: the gardens cost 3.00 ms, over the 1.5 ms budget"),
+            ("gpu-over", "Gardens budget 1280x720 opening FAIL: the gardens cost 3.00 ms, "
+                         "over the 1.5 ms budget"),
+            ("wheel-missed", "the wheel did not reach the Table"),
             ("error-high", "an error or a panic"),
             ("walker-bare", "Dark Factory walk bare failed"),
         ):
@@ -395,13 +525,13 @@ class WalkHomeGardens(unittest.TestCase):
         ):
             with self.subTest(fault=fault):
                 run = self.assert_fails(fault, message)
-                self.assertNotIn("Gardens budget PASS", run.stdout)
+                self.assertNotIn("Gardens budget", run.stdout)
 
     def test_an_error_in_a_timed_run_fails(self):
-        for run_name in ("gpu-off", "gpu-high", "gpu-off-again"):
+        for run_name, _ in TIMED_RUNS:
             with self.subTest(run=run_name):
                 run = self.assert_fails(f"error-{run_name}", "an error or a panic")
-                self.assertNotIn("Gardens budget PASS", run.stdout)
+                self.assertNotIn("Gardens budget", run.stdout)
 
     def test_a_disturbed_gpu_timing_is_inconclusive_and_never_over_budget(self):
         for fault, message in (
@@ -409,25 +539,70 @@ class WalkHomeGardens(unittest.TestCase):
             ("off-unsteady", "the two Off medians differ by 28.00 ms, more than 0.3 ms"),
         ):
             with self.subTest(fault=fault):
-                run = self.assert_fails(fault, "Gardens budget HOLD: inconclusive")
+                run = self.assert_fails(fault, "Gardens budget 1280x720 opening HOLD: inconclusive")
                 self.assertIn(message, run.stderr)
                 self.assertNotIn("over the 1.5 ms budget", run.stdout + run.stderr)
 
     def test_off_medians_0_3_ms_apart_are_still_measured(self):
         run = self.walk("off-within-noise")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("the gardens cost 0.85 ms of the 1.5 ms budget", run.stdout)
+        self.assertIn("1280x720 opening PASS: the gardens cost 0.85 ms of the 1.5 ms budget",
+                      run.stdout)
+
+    def test_a_view_over_budget_only_two_notches_nearer_fails_the_walk(self):
+        run = self.assert_fails("gpu-over-nearer",
+                                "Gardens budget 1280x720 nearer FAIL: the gardens cost 3.00 ms")
+        self.assertNotIn("opening FAIL", run.stdout + run.stderr)
+
+    def test_over_budget_at_2560x1440_alone_does_not_fail_the_walk(self):
+        run = self.walk("gpu-over-1440")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for view in ("opening", "nearer"):
+            self.assertIn(f"Gardens budget 2560x1440 {view} FAIL: the gardens cost 3.00 ms, over "
+                          "the 1.5 ms budget (reported, not judged)", run.stdout)
+
+    def test_disturbed_off_runs_at_2560x1440_are_printed_as_inconclusive(self):
+        run = self.walk("off-unsteady-1440")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertRegex(run.stdout, r"Gardens budget 2560x1440 opening HOLD: inconclusive, the two "
+                                     r"Off medians differ by 3\.00 ms.*\(reported, not judged\)")
+
+    def test_every_number_is_printed_before_a_budget_failure(self):
+        run = self.assert_fails("gpu-over", "1280x720 opening FAIL")
+        for size in ("1280x720", "2560x1440"):
+            for view in ("opening", "nearer"):
+                self.assertIn(f"gpu {size} {view}: Off ", run.stdout)
+                self.assertIn(f"Gardens budget {size} {view} ", run.stdout)
+        for view in ("opening", "nearer"):
+            self.assertIn(f"gpu 1280x720 {view} split: ", run.stdout)
+
+    def test_a_view_with_too_few_frames_is_inconclusive(self):
+        self.assert_fails("slow-frames-gpu-high",
+                          "1280x720 opening HOLD: inconclusive, a run has only")
+        run = self.walk("slow-frames-gpu-high-1440")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("2560x1440 opening HOLD: inconclusive, a run has only", run.stdout)
+
+    def test_a_timed_run_whose_views_cannot_be_told_apart_fails(self):
+        for fault, message in (
+            ("clock-jump", "cannot tie the trace to the log"),
+            ("no-save-line", "cannot tie the trace to the log"),
+            ("extra-mark", "cannot tell its views apart"),
+        ):
+            with self.subTest(fault=fault):
+                run = self.assert_fails(fault, message)
+                self.assertNotIn("Gardens budget", run.stdout)
 
     def test_the_gpu_is_left_alone_when_other_walks_share_it(self):
         run = self.walk("gpu-over", slots="3")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("GPU not measured, the walk does not have it to itself", run.stdout)
-        self.assertNotIn("gpu-off 1280x720 reduced", self.runs())
+        self.assertFalse([call for call in self.runs() if call.startswith("gpu-")])
 
     def test_a_walk_with_the_gpu_to_itself_is_measured_whatever_the_slots(self):
         run = self.walk(slots="3", exclusive="1")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("Gardens budget PASS", run.stdout)
+        self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
 
     def test_the_cover_times_with_and_without_the_gardens_stand_side_by_side(self):
         run = self.walk()
@@ -461,6 +636,34 @@ class TheWalksViews(unittest.TestCase):
             east, south, yaw, pitch = map(int, found.groups())
             focus, known_yaw, known_pitch, _ = VIEWS[view]
             self.assertEqual((focus, known_yaw, known_pitch), ((east, south), yaw, pitch), stop)
+
+
+class TheTimedViewsFrames(unittest.TestCase):
+    """Which traced frames count for a view, from a log and a trace written by hand."""
+
+    TRACE_START = 1_750_000_000.0
+    # The wall-clock second, after the trace's start, of each "City names" line.
+    MARKS = ((8, "Hidden"), (10, "Shown"), (11, "Hidden"), (20, "Shown"), (21, "Hidden"),
+             (25, "Shown"), (26, "Hidden"), (35, "Shown"), (36, "Hidden"))
+
+    def log(self):
+        def line(at, text):
+            stamp = datetime.fromtimestamp(self.TRACE_START + at, timezone.utc)
+            return f"{stamp:%Y-%m-%dT%H:%M:%S.%fZ}  INFO aetherfall: {text}\n"
+
+        marks = "".join(line(at, f"City names: {names}") for at, names in self.MARKS)
+        return (line(4, "Home view: live Home at tick 1800 hash 0") + marks
+                + line(40, "Home 1800: saved save.ron hash 0"))
+
+    def test_frames_of_the_camera_moving_and_of_the_other_view_are_never_counted(self):
+        # A frame every quarter second: 11 to 20 is the opening, 26 to 35 the nearer view, the
+        # wheel turns at 22 and everything else is some other picture.
+        def shown(at):
+            return 1.0 if 11.5 <= at <= 19.75 else 2.0 if 26.5 <= at <= 34.75 else 900.0
+
+        rows = [(quarter / 4, shown(quarter / 4)) for quarter in range(16, 161)]
+        frames = the_walks_judge()["view_frames"]("gpu-high", self.log(), rows)
+        self.assertEqual(frames, {"opening": [1.0] * 34, "nearer": [2.0] * 34})
 
 
 class TheWalkOnTheInstalledCity(unittest.TestCase):
