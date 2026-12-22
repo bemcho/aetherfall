@@ -663,8 +663,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the measured weather cost is
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A under
-  SMAA with the golden light off, which is what the plain runs store. Under TAA, the default, the
-  picture has 16 bits without the clouds too, so there they add no larger target. Under the golden
+  SMAA with the golden light off, which is what the plain runs store. Under TAA the picture has
+  16 bits without the clouds too, so there they add no larger target. Under the golden
   light (`gpu-off-golden` has `Hdr` already) the cost is without both. `tools/speed/clouds.sh`
   reports costs, only with the card claimed for it. The claim does not keep another lane's job or
   another program off the card, so rerun a surprising number before you believe it.
@@ -971,6 +971,34 @@ meets none of these cases.
 - **Found:** 22/12/2026, review of `finish-pipelines-at-quit`.
 - **Suggested fix:** End it with `AppExit::from_code(2)`, so that it returns through `App::run`.
 
+## TAA on the stairs
+
+- **What and how it shows:** Two faults keep SMAA the default of "Antialiasing"; TAA stays a
+  choice. Neither picture has been changed.
+  - Flicker at 970 m, the held opening view: short dark bars appear, vanish and jump on the stair
+    flights, where a step is about one pixel. Over 240 filmed frames at 2560x1440, 28.9 % of the
+    pixels of the hall stairs, 10.5 % of the west side flights and 11.1 % of the east ones swung
+    by over 20 levels under TAA, and 0.0, 0.3 and 0.2 % under SMAA.
+  - Too bright at 222 m: TAA swallows the thin dark risers of the main stair. Its stone was 3.69
+    levels from SMAA's in job d5247f83, and against a truth picture TAA was 3.20 too bright, SMAA
+    1.45.
+- **Evidence:** `aetherfall.worktrees/reports/taa-todays-light`: `stairs-4s-normal-size.mp4`,
+  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`.
+- **The walk meanwhile:** `tools/walk_taa.sh` tolerates both as its known stairs fault, under caps
+  and only while TAA is not the default. Outside the three flights' boxes the held view of
+  d5247f83's stills still swings 0.505 % of its pixels (limit 0.500 %), so a run that reads the
+  same fails. 438 of those 18,539 pixels are on the main stair between the side flights, which no
+  box names; without them it would read 0.495 %.
+- **Where:** `crates/aetherfall/src/graphics/antialiasing.rs`, `tools/walk_taa.sh`.
+- **Found:** 22/12/2026, task `taa-todays-light`.
+- **Suggested fix:**
+  - Flicker: far stairs as smooth ramps (`aetherfall.worktrees/briefs/stairs-far-ramps.md`). The
+    game never draws the city's far models today, so it needs that level change in code as well.
+  - Too bright: cause open, agent3 looks into it
+    (`aetherfall.worktrees/briefs/taa-thin-lines.md`). Sharpening does not cure it (+3.08 to
+    +2.87).
+  - When both are cured: make TAA the default, and the walk's known-fault part goes.
+
 ## TAA can trail the sky's islands and waterfalls
 
 - **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
@@ -1042,14 +1070,15 @@ meets none of these cases.
 - **Changed since, not run with the game:** a move's picture is now taken once the camera has come
   to rest, among four stills, and held to 2.0 and 7.0. That was tried on the run's PNG stills and
   video frames and on a fake game. The walk's header lists what those limits miss. The stone and
-  flicker limits are as they were, so a run that reads the same fails on them again.
+  the stair flights' flicker are now the walk's known stairs fault, under caps ("TAA on the
+  stairs"). The held view outside the flights keeps its limit, and d5247f83's stills are over it.
 - **Still unproven:** whether four stills 0.5 s apart are enough on a slow or shared card. The walk
   draws far fewer frames a second than the owner's screen, so trails and history weights differ. It
   does not switch TAA on from the Settings row, pictures no scale of 2x, and cannot compare pixels
   between runs. The Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this
   walk. The boxes for the sky's and the city's mean colour were placed on one kept picture. The new
   Rust tests of TAA's 16 bits a colour without `Hdr` and of the steam's reading of it have not run,
-  nor been seen to fail.
+  nor been seen to fail; nor have the tests changed for the SMAA default.
 - **Measured outside the walk:** a build of a5af7795, 22/12/2026,
   `aetherfall.worktrees/reports/taa-todays-light` (`colours/result-16bit*.txt`,
   `flicker/result-16bit.txt`). In 24 filmed frames of a still view 0.11 % of the pixels swung by
@@ -1059,9 +1088,9 @@ meets none of these cases.
   `graphics.rs`, `home/art/weather.rs` and `home/art/gardens/tests.rs`;
   `graphics/antialiasing.rs`.
 - **Found:** 22/12/2026, tasks `gfx-04-taa-r6` and `taa-todays-light`.
-- **Suggested fix:** Run `check` and `test`, settle the stone and flicker limits on evidence, then
-  run the walk. Judge `owner-*` first, and have the owner switch to TAA in Settings on their own
-  screen. `graphics-tab` of the render scale walk shows the row.
+- **Suggested fix:** Run `check` and `test`, settle the held view's flicker outside the stair
+  flights on evidence, then run the walk. Judge `owner-*` first, and have the owner switch to TAA
+  in Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
 
 ## The render scale walk's test does not count the Down steps
 
@@ -1071,6 +1100,17 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
 - **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
   compare them with the walk's Down keys.
+
+## The render scale walk's header says its runs draw with TAA
+
+- **What and how it shows:** The header says live Home and Rock City smooth edges with TAA unless
+  SMAA is chosen, and that no run chooses. SMAA is the default since `task/taa-todays-light`, so
+  every run now draws with SMAA and the walk pictures TAA at no render scale. `walk_taa.sh` still
+  runs TAA at 1x and 1.5x.
+- **Where:** the header of `tools/walk_render_scale.sh`.
+- **Found:** 22/12/2026, task `taa-todays-light` (the file was closed to it).
+- **Suggested fix:** Say that the runs store no choice and so draw with the default. Store
+  `game.gfx_aa` if a run must show TAA.
 
 ## Home's cover says "city border" also when it waits for the stone
 
@@ -1150,7 +1190,7 @@ meets none of these cases.
   stone reports would end as a broken run.
 - **Where:** `tools/speed/cost.py`, `check_log`; its callers `tools/speed/buildings.sh`, `steam.sh`
   and `stone.sh`. `speed_timed_settings plain` in `tools/speed/speed.sh` stores no `game.gfx_aa`,
-  so such a run draws with TAA.
+  so such a run draws with the default, SMAA.
 - **Found:** 22/12/2026, task `taa-todays-light` part B (`cost.py` was closed to it). Read from the
   code; no timed run was made.
 - **Suggested fix:** in plain light require the line the run's Antialiasing row asks for and forbid
@@ -1180,9 +1220,9 @@ meets none of these cases.
 
 ## The stone shader is not checked with TAA's motion vectors in the main pass
 
-- **What and how it shows:** Home's camera draws under TAA by default, so the main pass is built
-  with `MOTION_VECTOR_PREPASS`. The stone's main pass is compiled without it, so a shader that
-  breaks only with that definition would pass the tests.
+- **What and how it shows:** Under TAA Home's camera has a motion vector prepass, so the main pass
+  is built with `MOTION_VECTOR_PREPASS`. The stone's main pass is compiled without it, so a shader
+  that breaks only with that definition would pass the tests.
 - **Where:** `VIEWS` in the shader tests of `crates/aetherfall/src/home/art/stone.rs`.
 - **Found:** 22/12/2026, review 1 of `taa-todays-light` (M4).
 - **Suggested fix:** Compile `each_build` with and without the definition, as `MAIN_PASS_MOTION`
