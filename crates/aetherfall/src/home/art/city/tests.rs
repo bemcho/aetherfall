@@ -1104,44 +1104,54 @@ fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     }
 }
 
-/// Release 2c4e6706 as first installed: its placement and register, which R4c must not stand for.
+/// Release 2c4e6706 as first installed: its placement and register, which R5a must not stand for.
 const ORIGINAL_PLACEMENT_PIN: &str =
     "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
 const ORIGINAL_REGISTER_PIN: &str =
     "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
-/// The retired R2: its folder, placement, register and floor, which R4c must not stand for.
+/// The retired R2: its folder, placement, register and floor, which R5a must not stand for.
 const R2_FOLDER: &str = "release-2c4e6706-r2/city";
 const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
 const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
 const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
-/// The retired R4: its folder, placement and register, which R4c must not stand for.
+/// The retired R4: its folder, placement and register, which R5a must not stand for.
 const R4_FOLDER: &str = "release-2c4e6706-r4/city";
 const R4_PLACEMENT_PIN: &str = "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba";
 const R4_REGISTER_PIN: &str = "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5";
-/// The retired R4a: its folder, placement and register, which R4c must not stand for.
+/// The retired R4a: its folder, placement and register, which R5a must not stand for.
 const R4A_FOLDER: &str = "release-2c4e6706-r4a/city";
 const R4A_PLACEMENT_PIN: &str = "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8";
 const R4A_REGISTER_PIN: &str = "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89";
+/// The retired R4c: its folder, placement and register, which R5a must not stand for.
+const R4C_FOLDER: &str = "release-2c4e6706-r4c/city";
+const R4C_PLACEMENT_PIN: &str = "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0";
+const R4C_REGISTER_PIN: &str = "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9";
+/// R5a with PNG maps, which was never installed: the compressed release was made from it.
+const PNG_R5A_FOLDER: &str = "release-2c4e6706-r5a/city";
+const PNG_R5A_PLACEMENT_PIN: &str =
+    "87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d";
+const PNG_R5A_REGISTER_PIN: &str =
+    "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278";
 
 #[test]
-fn the_installed_release_is_r4c_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r4c/city");
+fn the_installed_release_is_compressed_r5a_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r5a-ktx2/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0"
+        "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9"
+        "967480e4d7cd3b0e023f610271daee8842cba972917b62b1dc2d245dc4cab97e"
     );
     assert_eq!(
         INSTALLED.table_pin, "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620",
-        "R4c keeps R4a's table"
+        "R5a keeps R4c's table"
     );
     assert_eq!(
         INSTALLED.heights_pin, "fb6d055cd8e64945fa4adea05795f1af537df6482478ff75cd94be83b814edd4",
-        "R4c keeps R4a's heights"
+        "R5a keeps R4c's heights"
     );
     let water = INSTALLED
         .art
@@ -1153,7 +1163,7 @@ fn the_installed_release_is_r4c_in_its_own_folder_with_one_flow_pin() {
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
         ),
-        "R4c keeps R4a's water"
+        "R5a keeps R4c's water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1166,7 +1176,7 @@ fn the_installed_release_is_r4c_in_its_own_folder_with_one_flow_pin() {
 }
 
 #[test]
-fn r4c_never_stands_for_the_original_release_the_retired_r2_r4_and_r4a_or_the_control() {
+fn compressed_r5a_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
@@ -1180,6 +1190,12 @@ fn r4c_never_stands_for_the_original_release_the_retired_r2_r4_and_r4a_or_the_co
     assert_ne!(INSTALLED.folder_in_data, R4A_FOLDER);
     assert_ne!(INSTALLED.art.placement_pin, R4A_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, R4A_REGISTER_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R4C_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R4C_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R4C_REGISTER_PIN);
+    assert_ne!(INSTALLED.folder_in_data, PNG_R5A_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, PNG_R5A_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, PNG_R5A_REGISTER_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
