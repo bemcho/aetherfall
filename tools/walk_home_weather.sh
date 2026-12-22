@@ -53,7 +53,7 @@
 #  *-1440    the three day runs and plume-clouds-low again at 2560x1440 (day-high-1440 holds nothing).
 #  clip      Clouds High at 2560x1440, the clock running, recorded at 30 frames a second
 #            (walk-home-weather-clip/home-weather-clip.mp4, needs ffmpeg with libx264): the low
-#            view, windows hidden, then a slow turn of 27 degrees in 8 s and back.
+#            view, windows hidden, then a slow turn of 55 degrees in 8 s and back.
 #
 # The woven dots. A march texel starts its steps where its place says, so a composite that shows a
 # texel's own pixel alone, between pixels that blend it with its neighbours, leaves dots on every
@@ -113,19 +113,20 @@
 #
 # The low view looks along the clouds, as the owner's study does: their tops turn warm on view
 # rays less than about 20 degrees down. The tour is 3 notches in from 1,164 m (619 m), rock 2 in
-# from 970 m (636 m). The low view turns 76 degrees, so the eye stands about 600 m east and
-# 350 m south of the city root, 140 m over it, looking west towards the weather's sun past the
-# city's south edge. The city's parts reach 494 m east, so the eye is outside it, and within
-# 711 m of the root, where the weather keeps its rim ring whole.
+# from 970 m (636 m). A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at
+# 0.004 each, walk_home_steam.sh), so the low view turns 151 degrees: the eye stands about 300 m
+# east and 350 m north of the city root, 150 m over it, looking south-south-west across the city,
+# and within 711 m of the root, where the weather keeps its rim ring whole. The workshop vats
+# stand at the left of the picture.
 #
-# It takes two right-drags (weather_low_view). The tilt goes first and alone: 280 px up is 64 degrees,
-# past the 48 from the opening's 60 to the 12-degree limit, so it clamps there. The turn follows
+# It takes two right-drags (weather_low_view). The tilt goes first and alone: 280 px up is far
+# past the 48 degrees from the opening's 60 to the 12-degree limit, so it clamps there. The turn follows
 # alone: 330 px in 5.5 s, which xinput.py sends as 330 motions of 1 px, 60 a second. The game
 # drops the motion of the frame that presses the button (gt_camera) and of the frame that
 # releases it (camera.rs end_rotation), so a launch turns a little short of 330 px, and two
-# launches can stop apart. Each lost motion is 0.23 degrees of yaw, about 3.5 px at the
+# launches can stop apart. Each lost motion is 0.46 degrees of yaw, about 7 px at the
 # picture's centre in the far sky and clouds. At the 21 ms frames of job 26f79a8c a launch loses 1 to
-# 3, so two launches end up to 2 apart: 0.46 degrees, 7 px. Longer frames lose more, about one
+# 3, so two launches end up to 2 apart: 0.92 degrees, 14 px. Longer frames lose more, about one
 # motion for every 17 ms of frame at each end. This is arithmetic, not measured on pictures.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu

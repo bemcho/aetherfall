@@ -1,14 +1,15 @@
 // The Home weather's full-resolution composite (home/art/weather.rs). Each pixel blends marched
 // texels of home_weather.wesl near it, weighted by their place and by how close their view depth
-// is to its own, so clouds keep the edges of rails and silhouettes (`pick`). With clouds it
-// blends exactly one tile of their jitter, a window three texels a side, so no tile pattern stays
-// on the screen (`one_tile`). The steam blends the four texels around the pixel. Where both are
-// drawn, each is read from a target of its own (STEAM_APART) and the steam is laid over the
-// clouds, so it looks as it does without them.
+// is to its own, so clouds keep the edges of rails and silhouettes (`cloud_pick`, `steam_pick`).
+// With clouds it blends exactly one tile of their jitter, a window of two or three texels a side,
+// so no tile pattern stays on the screen (`one_tile`). The steam blends the four texels around the
+// pixel. Where both are drawn, each is read from a target of its own (STEAM_APART) and the steam
+// is laid over the clouds, so it looks as it does without them.
 // The pipeline blends the result into the view's target: colour = radiance + scene *
 // transmittance. Where the clouds or the Rock City look bring an HDR target, that is linear light
 // before tonemapping; the steam alone goes into the sRGB target, in display colour.
-// weather.rs mirrors the windows and `pick`, and keeps every `const NAME: f32` here equal to its own.
+// weather.rs mirrors the windows and both picks, and keeps every `const NAME: f32` here equal to
+// its own.
 
 // The uniform, the depth prepass and the depth helpers live with the march.
 import super::home_weather::{

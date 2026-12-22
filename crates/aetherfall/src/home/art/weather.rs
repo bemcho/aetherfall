@@ -14,19 +14,20 @@
 //!   High, for the workshop steam while its own row is on and the city shows. The steam's row is
 //!   High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
 //!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
-//! - **Cost.** The budget walk (`tools/walk_home_weather.sh`, job 26f79a8c) measured
-//!   `gpu_ms` over Off at 1280x720: High 1.20 ms (budget 1.5), Low 0.15 ms (budget 0.8). The
-//!   share includes the HDR target and its tonemapping pass. It was measured before the clouds'
-//!   tile filter, which reads more texels in the composite.
+//! - **Cost.** Budgets at 1280x720 over Off: High 1.5 ms, Low 0.8 ms of `gpu_ms`, not proven. The
+//!   walks that read them (High 1.20 to 1.48 ms, Low 0.15 ms) recorded no clock of the card, which
+//!   follows the load, and ran before the clouds' tile filter, which reads more texels in the
+//!   composite. `tools/walk_home_weather.sh` judges them at matching clocks only.
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass (`sky.rs` adds one, for the sky or for this pass, where the
 //!   camera has none; the Rock City look brings its own) and writes a quarter- or half-resolution
-//!   pair: radiance and transmittance, and the view depth it marched to. The upsample blends
-//!   texels by depth into the view's target: scene * transmittance + radiance. The clouds start
-//!   their steps in a 2x2 tile of four and are blended over exactly one tile, three texels a
-//!   side, so their edges are smooth; the steam keeps its own jitter and four texels. Where both
-//!   are drawn the march writes the steam into a third target of its own ([`SteamTexels`]).
+//!   set of targets: radiance and transmittance, and the view depth it marched to. The upsample
+//!   blends texels by depth into the view's target: scene * transmittance + radiance. The clouds
+//!   start their steps in a 2x2 tile of four and are blended over exactly one tile, two or three
+//!   texels a side, so their edges are smooth; the steam keeps its own jitter and four texels.
+//!   Where both are drawn the march writes the steam into a third target of its own
+//!   ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show. [`WeatherHdr`] marks an `Hdr` the weather added; only that one
 //!   comes off again, and not while bloom (the Rock City look) still needs it. The tonemapper is
@@ -161,8 +162,9 @@ const STUDY_DAY_SHARE: f32 = 1.0;
 /// not shorten it.
 const GRACE: Duration = Duration::from_secs(3);
 
-/// The march's pair of low-resolution targets: linear radiance with transmittance, and the view
-/// depth of the surface each texel marched to (the upsample's edge test).
+/// The march's low-resolution targets: linear radiance with transmittance, and the view depth of
+/// the surface each texel marched to (the upsample's edge test). The steam's own, beside the
+/// clouds, is a second of the first format.
 const RADIANCE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const MARCH_DEPTH_FORMAT: TextureFormat = TextureFormat::R32Float;
 /// Bevy's HDR main texture.
@@ -1738,7 +1740,7 @@ fn parts_or_blocked<Parts>(parts: Option<Parts>, steam_drawn: &DrawnRequest) -> 
     parts
 }
 
-/// The march into the low-resolution pair, then the depth-aware upsample into the view's target.
+/// The march into the low-resolution targets, then the depth-aware upsample into the view's target.
 /// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
     view: WeatherView,
@@ -1822,7 +1824,7 @@ impl DrawnFrames<'_, '_> {
     }
 }
 
-/// The march: every texel of the low-resolution pair, from the depth prepass and the billows.
+/// The march: every texel of the low-resolution targets, from the depth prepass and the billows.
 fn record_march(
     ctx: &mut RenderContext,
     frame: &WeatherFrame,

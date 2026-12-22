@@ -621,7 +621,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Fix:** Add a side section view, or shade the top view by height so cut-away levels show.
 - **Owner:** Agent 2.
 
-## Home weather: the walk's picture bars and a stale comment (FX-06)
+## Home weather: the walk's picture bars are first guesses (FX-06)
 
 - **Decided (owner, 22/12/2026):** Clouds is Off for new players, and their sky is today's sky.
   With Clouds Low or High the days are brighter: `DAY_SUN_SHARE` 2.0 and `DAY_AMBIENT_SHARE` 3.0,
@@ -632,19 +632,18 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   (`home_weather.wesl`): in full sun it is 4.4 times the study's, not 3.
 - **What:** The walk's picture bars are still the first guesses. Job
   26f79a8c9f684506b37190410900589d (`df4dbc0`) measured High against Off at 16.17
-  (`WEATHER_SHOWS_MEAN_MIN` 0.5), High against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2) and Off
-  against no Clouds line at 0.00 (`OFF_LOOK_MEAN_MAX` 1.6).
-- **Where:** `tools/walk_home_weather.sh`; `data/home/text.ron:281`.
+  (`WEATHER_SHOWS_MEAN_MIN` 0.5) and High against Low at 0.37 (`HIGH_LOW_MEAN_MIN` 0.2), both on
+  the start card's cloud regions. The walk now compares the day pictures in their sky and cloud
+  boxes, where nothing has been read.
+- **Where:** `tools/walk_home_weather.sh`.
 - **Found:** 21/12/2026, task `fx06-home-weather`.
 - **`day-low` tolerance:** the game drops the drag motion that shares a frame with the button's
-  press or release. The walk turns in motions of 1 px, so each lost one is 0.23 degrees of yaw,
-  about 3.5 px at the picture's centre in the far sky. At that job's 21 ms frames two launches
-  end at most 2 motions apart (0.46 degrees, 7 px); longer frames lose more. This is
+  press or release. The walk turns in motions of 1 px, so each lost one is 0.46 degrees of yaw,
+  about 7 px at the picture's centre in the far sky. At that job's 21 ms frames two launches
+  end at most 2 motions apart (0.92 degrees, 14 px); longer frames lose more. This is
   arithmetic, not measured on pictures. The walk's 0.5 bar cannot tell such a shift, or HDR,
   from clouds: `day-high`'s first drawn frame in its log is what shows the march drew.
-- **Stale comment:** `data/home/text.ron:281` still says "Off until measured". It is measured,
-  and Off is decided. Reword it when that file is next in scope.
-- **Suggested fix:** Raise the bars from a run's printed differences, and reword the comment.
+- **Suggested fix:** Raise the bars from a run's printed differences.
 - **Owner:** Agent 2.
 
 ## Home weather: split `weather.rs` (FX-06 follow-up)
@@ -672,7 +671,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A, and
-  High's 1.20 ms and Low's 0.15 ms include it. The walk takes and holds these to the budget only
+  High's 1.20 ms and Low's 0.15 ms include it (not proven: read with no clock of the card). The walk takes and holds these to the budget only
   with the GPU to itself, which `gpu_exclusive` in `pwq.json` or a focused run gives it. Neither
   keeps another lane's job or another program off the card. Contention during `gpu-high` can fail a good build, and during `gpu-off` can pass a
   build over budget, so rerun a surprising number before you believe it.
@@ -711,45 +710,68 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   guess (walk `d5c0d48` read 20.47 at the opening and 8.92 at the low view).
 - **Owner:** Agent 2.
 
-## Home weather: High's GPU budget has little or no room for the tile filter
+## Home weather: High's GPU budget may have no room for the tile filter, and may not be judged
 
 - **What and how it shows:** Before the tile filter the budget walk read High at 1.21 and 1.48 ms
-  over Off (walks `c84c0a9` and `d5c0d48`), against 1.5 ms. The composite now loads 18 texels a
-  pixel with clouds, where it loaded 8, and 26 with clouds and steam. Not measured since: the
-  clouds walk's `gpu-high` may read FAIL.
+  over Off (walks `c84c0a9` and `d5c0d48`), against 1.5 ms. Both recorded no clock of the card, so
+  neither is proven. The composite now loads about 12.5 texels a pixel with clouds (it loaded 8),
+  about 20.5 with clouds and steam. The walk now holds the verdict when the graphics clocks of
+  Off and High lie more than 3 % apart. The clock follows the load, so it may HOLD on every run.
 - **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; `BUDGET_MS`
-  in `tools/walk_home_weather.sh`.
+  and `CLOCK_SPREAD_MAX` in `tools/walk_home_weather.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
-- **Suggested fix:** Read the walk first. If High is over, cut loads before touching the filter
-  (beside the clouds the steam's four depths repeat four of the clouds' nine); the budget is the
-  owner's.
+- **Suggested fix:** Read the walk first. If it holds on the clock, the lead fixes the card's clock
+  for a quiet window (`nvidia-smi -lgc`, needs root). If High is over, cut loads before touching
+  the filter (beside the clouds the steam's four depths repeat ones the clouds read); the budget
+  is the owner's.
 
 ## Home weather: Clouds Low marches at High's resolution while the steam is High
 
 - **What and how it shows:** The pass takes the finer divisor of what the clouds and the steam
   ask for, and Workshop steam is High by default. So a player with Clouds Low marches the clouds
-  at half resolution, not a quarter, with Low's step counts. The walk's `gpu-low` runs have the
-  steam Off, so Low's 0.8 ms budget is not measured in the default settings.
+  at half resolution, not a quarter, with Low's step counts. The walk judges `gpu-low` with the
+  steam Off, so Low's 0.8 ms budget is not measured in the default settings;
+  `gpu-low-steam-1440` prints that cost at 2560x1440 without judging it.
 - **Where:** `HomeWeather::downscale` in `crates/aetherfall/src/home/art/weather.rs`;
   `weather_steam` in `tools/walk_home_weather.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
-- **Suggested fix:** Measure Low with steam High once. If it is over, either accept it as the
+- **Suggested fix:** Read `gpu-low-steam-1440`. If it is too dear, either accept it as the
   owner's call or march the two at their own resolutions.
 
 ## Home weather: what the smooth-clouds walk and study do not prove
 
 - **The woven-dots bar** (0.25) has read no smooth picture of the game, only the old clouds, Off
-  and the study's offline pictures. It sees the march's columns and rows only.
-- **Ripples that stay:** the study's level view of the bank, seen edge-on, keeps faint horizontal
-  ripples after the filter that its converged march does not have (`level-1440-tile2.png` in the
-  study's folder). The filter cannot remove them; look for them in the low views.
-- **The plume framing** of the walk's `plume-*` runs is arithmetic; no picture was taken.
-- **A toggle may blink:** the march has other pipelines when clouds and steam show together, so
-  turning Clouds on or off beside the steam compiles them, and the steam may vanish for those
-  frames. Read from the code.
-- **Where:** `tools/walk_home_weather.sh`; `SteamTexels` in
+  and the study's offline pictures. It sees the march's own columns and rows only: the same jagged
+  picture moved one pixel passes. The speckle number beside it is printed, not judged, and on
+  `day-low` the sky's own detail reads as high as the old jagged clouds.
+- **Ripples and stripes that may stay:** the study's level view of the bank, seen edge-on, keeps
+  faint horizontal ripples after the filter that its converged march does not have
+  (`level-1440-tile2.png` in the study's folder). On a surface seen at a low angle the depth
+  weights also thin out the tile's outer rows: 5 degrees down on a flat one the outer rows' starts
+  get 43 % at High and 35 % at Low (2560x1440), 35 % and 23 % at 1280x720 (review 1's arithmetic).
+  Look for stripes in the `day-low` pictures.
+- **The plume framing** of the walk's `plume` pictures is arithmetic; no picture was taken. In
+  `day-off` and `day-high` it follows a turn back from the low view, so it may be a few pixels off.
+- **A toggle beside the steam blinks:** the march has other pipelines when clouds and steam show
+  together, and they compile in the background. Until both are ready the pass draws nothing, so
+  the vats show their card wisps for those frames, then the steam returns. In live Home a toggle
+  did this before too (`Hdr` changes the target's format); in Rock City it is new. The pipelines
+  are cached, so it should happen once a session for each kind. Read from the code.
+- **Where:** `tools/walk_home_weather.sh`; `SteamTexels` and `parts_or_blocked` in
   `crates/aetherfall/src/home/art/weather.rs`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+
+## Walks: a right-drag turns 0.008 rad a walk pixel, not 0.004
+
+- **What and how it shows:** The walk's display gives two device counts a pixel, at gt_camera's
+  0.004 rad each (`tools/walk_home_steam.sh`; the steam vents projected into the weather walk's
+  low view match its picture at 0.008 only). Comments and camera arithmetic in other walks take
+  0.004, so their stated angles and eye places are wrong by half.
+- **Where:** `tools/walk_taa.sh` and `tools/test_walk_taa.py`, `tools/walk_city_visit.sh`,
+  `tools/walk_home_new_city.sh`, `tools/walk_city_stone.sh`.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
+- **Suggested fix:** Check each against a kept picture and correct the arithmetic; the drags
+  themselves stay, since their pictures were judged as taken.
 
 ## Home gardens (veg-01 stage 2): follow-ups before the default flips
 

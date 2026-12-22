@@ -44,6 +44,8 @@ LOW_VIEWS = (("tour", "low"), ("rock", "low"), ("rock-taa", "low"), *((run, "day
 # The runs that picture Clouds Low or High, and the log lines their first picture waits on.
 PICTURE_RUNS = ("tour", "day-clouds-low", "day-high", "plume-clouds-low", "clip", "day-high-1440",
                 "plume-clouds-low-1440")
+# A right-drag turns this far a walk pixel: two device counts a pixel at gt_camera's 0.004 each.
+RADIANS_PER_WALK_PX = 0.008
 # xinput.py, the walker's input tool, sends a drag as this many relative motions a second.
 XINPUT_STEPS_PER_SECOND = 60
 # The low view's turn: the most one motion may move the pointer, so that a motion the game drops
@@ -252,8 +254,8 @@ def camera_at_each_shot(run):
             distance = min(max(distance * 0.9 ** (2 * int(value)), 40.0), 2400.0)
         elif step.startswith("drag:3:"):
             dx, dy = (int(part) for part in step.split(":")[2:4])
-            yaw -= math.degrees(0.004 * dx)
-            pitch = min(max(pitch + math.degrees(0.004 * dy), 12.0), 86.0)
+            yaw -= math.degrees(RADIANS_PER_WALK_PX * dx)
+            pitch = min(max(pitch + math.degrees(RADIANS_PER_WALK_PX * dy), 12.0), 86.0)
         elif step == "key:F9:0.2":
             presses += 1
             if presses == 2:
@@ -428,19 +430,20 @@ class Plan(unittest.TestCase):
         """The stop clamps the zoom, so the way out does not come back to 970 m."""
         self.assertAlmostEqual(camera_at_each_shot("tour")["orbit"][0], 1164.9, places=1)
 
-    def test_the_low_view_is_at_the_tilt_limit_outside_the_city_and_inside_the_rim_ring(self):
+    def test_the_low_view_is_at_the_tilt_limit_north_of_the_root_and_inside_the_rim_ring(self):
         for run, shot in LOW_VIEWS:
             with self.subTest(run=run):
                 distance, yaw, pitch = camera_at_each_shot(run)[shot]
                 east, south = eye_from_the_city_root(distance, yaw, pitch)
                 self.assertEqual(pitch, 12.0)
                 self.assertTrue(600.0 < distance < 640.0, distance)
-                self.assertGreater(east, 494.0, "the city's parts reach 494 m east")
+                self.assertAlmostEqual(yaw, 151.3, places=1)
+                self.assertLess(south, 0.0, "it looks back south across the city")
                 self.assertLess(math.hypot(east, south), 0.9 * 790.0, "the ring starts to fade")
 
     def test_the_low_view_keeps_its_tilt_when_a_quarter_of_the_drag_is_lost(self):
         dy = int(sourced('printf "%s" "$WEATHER_LOW_TILT"').split(":")[3])
-        self.assertLessEqual(60.0 + math.degrees(0.004 * dy * 0.75), 12.0)
+        self.assertLessEqual(60.0 + math.degrees(RADIANS_PER_WALK_PX * dy * 0.75), 12.0)
 
     def test_the_low_view_tilts_first_and_then_turns_in_steps_of_at_most_1_px(self):
         """A motion the game drops costs the tilt nothing, past its limit, and the turn one step."""
