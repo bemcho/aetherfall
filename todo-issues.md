@@ -983,15 +983,19 @@ meets none of these cases.
     job d5247f83, none under SMAA.
   - Too bright at 222 m: TAA swallows the thin dark risers of the main stair. Its stone was 3.69
     levels from SMAA's in job d5247f83, and against a truth picture TAA was 3.20 too bright, SMAA
-    1.45.
+    1.45. The side stairs, window bars and plants at 222 m also differ from SMAA's by up to 8
+    levels (80 px tiles), but that is no fault of TAA's: pixel by pixel TAA is nearer the truth
+    there than SMAA (`aetherfall.worktrees/reports/taa-memory/four-places-today.txt`).
 - **Evidence:** `aetherfall.worktrees/reports/taa-todays-light`: `stairs-4s-normal-size.mp4`,
-  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`.
-- **The walk meanwhile:** `tools/walk_taa.sh` tolerates both as its known stairs fault, under caps
-  and only while TAA is not the default: four boxes, the three flights and the great stair. Outside
-  them the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20; d5247f83's
-  stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with three boxes,
-  against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and the 1.0 % are
-  measured again before TAA may become the default.
+  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`,
+  `WALK-LIMITS.md`.
+- **The walk meanwhile:** `tools/walk_taa.sh` tolerates these as its known stairs fault, under caps
+  and only while TAA is not the default: four boxes (the three flights and the great stair), each
+  capped over 8, 20 and 60 levels, the main stair's stone, and 12.5 levels a tile at 222 m.
+  Outside the boxes the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20;
+  d5247f83's stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with
+  three boxes, against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and
+  the 1.0 % are measured again before TAA may become the default.
 - **Where:** `crates/aetherfall/src/graphics/antialiasing.rs`, `tools/walk_taa.sh`.
 - **Found:** 22/12/2026, task `taa-todays-light`.
 - **Suggested fix:**
@@ -1071,9 +1075,11 @@ meets none of these cases.
   the drag's last steps showed: a turned picture, not a smear (14.63 and 45.00). The pan read 1.14
   and 4.03, over the old smear limits of 0.75 and 3.00. Sky, sand, water, sharpness and both moves
   themselves passed.
-- **Changed since, not run with the game:** a move's picture is now taken once the camera has come
-  to rest, among four stills, and held to 2.0 and 7.0. That was tried on the run's PNG stills and
-  video frames and on a fake game. The walk's header lists what those limits miss. The stone and
+  Job d6d8645e (805760ab, 22/12/2026) passed, with four stills a move held to 2.0 and 7.0.
+- **Changed since, not run with the game:** each still of a move, the settled pictures by tile, one
+  colour in the moving run, a cap over 60 levels for the stairs, and wider caps over 8 and 20. All
+  were tried on both jobs' kept stills and videos and on a fake game. The walk's header has the
+  numbers and what the limits miss. "at-40" stands at 41 m since the camera comes as near as 5 m. The stone and
   the stairs' flicker are now the walk's known stairs fault, under caps ("TAA on the stairs"). The
   held view outside their boxes has limits of its own, which d5247f83's stills meet.
 - **Still unproven:** whether four stills 0.5 s apart are enough on a slow or shared card. The walk
