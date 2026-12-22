@@ -14,6 +14,8 @@ import unittest
 
 WALK = Path(__file__).resolve().with_name("walk_taa.sh")
 REPO = WALK.parent.parent
+# Where the walk reads the default of the Antialiasing row from.
+ANTIALIASING_SOURCE = Path("crates/aetherfall/src/graphics/antialiasing.rs")
 RUNS = ["smaa-1x", "taa-1x", "taa-15x"]
 # Live Home in today's light: the run, its antialiasing, its clouds and what it holds still.
 LIVE_RUNS = {
@@ -225,6 +227,19 @@ FAKE_GAME = textwrap.dedent(
             image.paste(shifted.crop(box), box)
         return image
 
+    # The boxes of the known stairs fault on this picture: the three flights of the opening view,
+    # and the stone of the main stair at 222 m.
+    FLIGHTS = {"hall": (155, 50, 166, 58), "west": (149, 75, 154, 93), "east": (168, 75, 172, 93)}
+    STONE = (153, 125, 172, 144)
+    STONE_OFF = {"stone-3-off": 3, "stone-6-off": 6}
+
+    def flickering_stairs():
+        if fault == "stairs-flicker":
+            # The two upper rows of every flight.
+            return [(left, top, right, top + 2) for left, top, right, _ in FLIGHTS.values()]
+        flight = FLIGHTS.get(fault.removesuffix("-flight-flickers"))
+        return [flight] if flight else []
+
     def live_picture_of(name):
         image = noise(view_of(name))
         if name.startswith(("pan-", "orbit-")):
@@ -254,6 +269,11 @@ FAKE_GAME = textwrap.dedent(
         if fault == "warm-city" and name.startswith("opening"):
             box = (88, 19, 238, 106)
             image.paste(image.crop(box).point(lambda value: value + 10), box)
+        if name.startswith("opening"):
+            for box in flickering_stairs():
+                image.paste(jittered(image, f"{box} {seed}", 20).crop(box), box)
+        if fault in STONE_OFF and name == "at-222":
+            image.paste(image.crop(STONE).point(lambda value: value + STONE_OFF[fault]), STONE)
         # One tile's worth of every still shimmers, as a roof edge would.
         if fault == "shimmer":
             box = (100, 100, 110, 110)
@@ -362,6 +382,7 @@ def make_checkout(root, walker):
     `root`; returns the environment a TAA launcher needs."""
     write(root / "tree/target/playtest/aetherfall", "", executable=True)
     write(root / "tree/data/home/saves/board_day8.ron", "month")
+    write(root / "tree" / ANTIALIASING_SOURCE, (REPO / ANTIALIASING_SOURCE).read_text())
     write(root / "factory/integrations/roadside/walk/walk.sh",
           f"#!{sys.executable}\n{walker}", executable=True)
     write(root / "release/city/parts.json", "{}")
@@ -758,9 +779,10 @@ class TheLivePicturesTest(WalkTaaCase):
         measured = [line for line in output.splitlines()
                     if re.search(r" changed | differs? by | holds | moved the view | as it ends| stills of "
                                  r"| swing | mean colour,", line)]
-        # 4 Rock City pairs, 4 colours, 4 stills' sharpness, the held view's difference and swing,
-        # its sky and city, 2 moves' two lines and 2 live pairs.
-        self.assertEqual(len(measured), 22, output)
+        # 4 Rock City pairs, 3 colours, 4 stills' sharpness, the held view's difference and swing,
+        # the known stairs fault's 3 flights and stone, the sky and city, 2 moves' two lines and 2
+        # live pairs.
+        self.assertEqual(len(measured), 25, output)
         for line in measured:
             self.assertRegex(line, "unproven|no limit yet|does not prove")
 
@@ -889,7 +911,8 @@ class TheLivePicturesTest(WalkTaaCase):
     def test_a_held_view_that_flickers_under_taa_fails(self):
         result = self.walk(FAKE_FAULT="live-taa:flicker")
 
-        self.assert_fails(result, "the held view flickers under TAA")
+        self.assert_fails(result, "the held view flickers under TAA outside the stair flights")
+        self.assertNotIn("known stairs fault", result.stderr)
         under_taa = float(re.search(self.SWINGING, result.stdout)[1])
         self.assertGreater(under_taa, 0.5)
 
@@ -915,6 +938,98 @@ class TheLivePicturesTest(WalkTaaCase):
         (worst,) = self.printed(line, FAKE_FAULT="live-taa:shimmer")
 
         self.assertGreater(worst, 8)
+
+
+class TheKnownStairsFaultTest(WalkTaaCase):
+    CAPS = {"hall stairs": 33.0, "west side flights": 20.0, "east side flights": 19.0}
+    FLICKER = (r"KNOWN STAIRS FAULT, {flight}: ([\d.]+)% of its pixels swing by more than 8 levels "
+               r"under TAA across the held stills, ([\d.]+)% under SMAA \({rule}")
+    STONE = r"KNOWN STAIRS FAULT, main stair stone: differs by ([\d.]+) levels.*\({rule}"
+    TOLERATED = "cap .*, tolerated while TAA is not the default"
+
+    def numbers(self, pattern, output):
+        found = re.search(pattern, output)
+        self.assertIsNotNone(found, output)
+        return [float(number) for number in found.groups()]
+
+    def make_taa_the_default(self):
+        source = self.tree / ANTIALIASING_SOURCE
+        text = source.read_text()
+        moved = text.replace("    #[default]\n    Smaa,\n    Taa,\n",
+                             "    Smaa,\n    #[default]\n    Taa,\n")
+        self.assertNotEqual(moved, text, "the source marks SMAA as the default")
+        source.write_text(moved)
+
+    def test_a_good_walk_prints_each_part_with_its_cap(self):
+        output = self.good_walk().stdout
+
+        self.assertEqual(output.count("KNOWN STAIRS FAULT"), 4, output)
+        for flight, cap in self.CAPS.items():
+            rule = f"cap {cap:.3f}%, tolerated while TAA is not the default"
+            self.assertEqual(self.numbers(self.FLICKER.format(flight=flight, rule=rule), output),
+                             [0.0, 0.0])
+        self.numbers(self.STONE.format(rule="cap 4.50 levels, tolerated"), output)
+
+    def test_flicker_inside_the_caps_passes_and_is_not_counted_in_the_rest_of_the_view(self):
+        output = self.good_walk(FAKE_FAULT="live-taa:stairs-flicker").stdout
+
+        for flight, cap in self.CAPS.items():
+            with self.subTest(flight=flight):
+                pattern = self.FLICKER.format(flight=flight, rule=self.TOLERATED)
+                under_taa, _ = self.numbers(pattern, output)
+                self.assertTrue(0.5 < under_taa <= cap, under_taa)
+        self.assertEqual(self.numbers(TheLivePicturesTest.SWINGING, output), [0.0, 0.0])
+
+    def test_stone_inside_its_cap_passes(self):
+        output = self.good_walk(FAKE_FAULT="live-taa:stone-3-off").stdout
+
+        (apart,) = self.numbers(self.STONE.format(rule=self.TOLERATED), output)
+        self.assertTrue(1.0 < apart <= 4.5, apart)
+
+    def test_a_flight_over_its_cap_fails_by_its_name_alone(self):
+        for flight in self.CAPS:
+            with self.subTest(flight=flight):
+                fault = f"{flight.split()[0]}-flight-flickers"
+                result = self.walk(FAKE_FAULT=f"live-taa:{fault}")
+
+                self.assert_fails(result, f"known stairs fault: {flight}: ")
+                self.assertEqual(result.stderr.count("known stairs fault"), 1, result.stderr)
+
+    def test_stone_over_its_cap_fails(self):
+        result = self.walk(FAKE_FAULT="live-taa:stone-6-off")
+
+        self.assert_fails(result, "known stairs fault: main stair stone")
+        self.assertIn("over 4.50 levels", result.stderr)
+
+    def test_flicker_inside_the_caps_fails_while_taa_is_the_default(self):
+        self.make_taa_the_default()
+
+        result = self.walk(FAKE_FAULT="live-taa:stairs-flicker")
+
+        for flight in self.CAPS:
+            self.assert_fails(result, f"known stairs fault: {flight}: ")
+        self.assertIn("over 0.500%", result.stderr)
+        self.assertIn("TAA is the default, so the fault is not tolerated", result.stdout)
+
+    def test_stone_inside_its_cap_fails_while_taa_is_the_default(self):
+        self.make_taa_the_default()
+
+        result = self.walk(FAKE_FAULT="live-taa:stone-3-off")
+
+        self.assert_fails(result, "known stairs fault: main stair stone")
+        self.assertIn("over 1.00 levels", result.stderr)
+
+    def test_calm_stairs_pass_while_taa_is_the_default(self):
+        self.make_taa_the_default()
+
+        self.good_walk()
+
+    def test_a_source_that_marks_no_default_fails_before_any_run(self):
+        source = self.tree / ANTIALIASING_SOURCE
+        source.write_text(source.read_text().replace("    #[default]\n", ""))
+
+        self.assert_fails(self.walk(), "no default antialiasing in ")
+        self.assertEqual(self.runs(), [])
 
 
 class TheFilesTest(WalkTaaCase):
