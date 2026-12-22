@@ -19,6 +19,21 @@ grave rc-80-west-edge-lodge -431 -172 -90 30"""
 CANAL = "Home arrived canal yaw=0 pitch=30 x=185 y=165 distance=40"
 # What KP_0 makes of the water at the canal, which starts shown.
 TOGGLES = ["Hidden", "Shown", "Hidden"]
+# The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
+# reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
+SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "
+                "card_mib=16311")
+QUIT_MEMORY = SHOWN_MEMORY.replace("home-shown use_mib", "quit peak_mib")
+EARLY = " reading=may-be-before-the-moment"
+BAD_MEMORY = {
+    "memory-trailing": SHOWN_MEMORY + " extra",
+    "memory-early-quit": QUIT_MEMORY + EARLY,
+    "memory-wrong-amount": SHOWN_MEMORY.replace("use_mib", "peak_mib"),
+    "memory-no-number": SHOWN_MEMORY.replace("1745", "many"),
+    "memory-other-moment": SHOWN_MEMORY.replace("home-shown", "gardens-fitted quality=off plants_mib=0"),
+}
+MEMORY_LINES = {"memory": [SHOWN_MEMORY, SHOWN_MEMORY + EARLY, QUIT_MEMORY],
+                **{case: [line] for case, line in BAD_MEMORY.items()}}
 
 
 def water_steps():
@@ -43,7 +58,7 @@ def fake(args):
     assert value("-S") == "1280x720" and value("-r") == "Home shown after"
     assert "--continue" in args and "--home" in args and "--reduce-motion" not in args
     assert "-f" not in args[:args.index("--")], "the walk traces no frames"
-    assert (out / "data/aetherfall/settings.txt").read_text() == "game.gfx_aa = smaa\n"
+    assert (out / "data/aetherfall/settings.txt").read_text() == "game.gfx_aa = smaa\ngame.gardens = off\n"
     steps = value("-i").split()
     digest = "43696610d6c33818"
     lines = ["Agent playtest quit shortcut: F12", f"Home 1800: loaded {save} hash {digest}",
@@ -80,6 +95,7 @@ def fake(args):
         lines[12] = lines[12].replace("detail", "distance")
     if case == "fallback":
         lines.append("Home: city unavailable reason=missing")
+    lines += MEMORY_LINES.get(case, [])
     (out / "game.log").write_text("\n".join(lines))
     for i, name in enumerate(shots + ["canal", "canal-hidden"]):
         image = Image.new("RGB", (1280, 720))
@@ -138,7 +154,7 @@ class BuildingWalk(unittest.TestCase):
             walker.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
             (tree / fixture).write_bytes((TOOLS.parent / fixture).read_bytes())
             for case in ("good", "load", "distance", "tier", "quit", "order", "extra", "fallback", "blank", "repeat",
-                         "stale", "no-mark", "water-unchanged", "drift"):
+                         "stale", "no-mark", "water-unchanged", *MEMORY_LINES, "drift"):
                 if case == "drift":
                     (tree / fixture).write_text("wrong")
                 env = dict(os.environ, PWQ_TREE=tmp, PWQ_OUT=tmp, PWQ_GPU_TARGET="90",
@@ -146,7 +162,9 @@ class BuildingWalk(unittest.TestCase):
                 result = subprocess.run(["bash", TOOLS / "walk_city_buildings.sh"], cwd=tree,
                                         env=env, text=True, capture_output=True)
                 with self.subTest(case=case):
-                    self.assertEqual(result.returncode == 0, case == "good", result.stderr)
+                    self.assertEqual(result.returncode == 0, case in ("good", "memory"), result.stderr)
+                    if case in BAD_MEMORY:
+                        self.assertIn("expected ordered live view", result.stderr)
                     if case == "good":
                         self.assertRegex(result.stdout, r"canal: hiding the water changed 60\d{3} pixels")
                     if case == "no-mark":

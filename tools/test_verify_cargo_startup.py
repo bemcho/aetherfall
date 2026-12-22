@@ -139,7 +139,7 @@ class CargoStartupTests(unittest.TestCase):
         cls.frames = Path(directory.name)
         write_frame(cls.frames / "startup.png")
         write_frame(cls.frames / "settings.png", faces=(
-            (705, 40, 75, 32), (705, 96, 510, 38), (705, 308, 510, 44),
+            (705, 36, 75, 32), (705, 90, 510, 38), (705, 324, 510, 44),
         ))
         write_frame(cls.frames / "pause.png", faces=((720, 470, 480, 40),))
         write_frame(cls.frames / "small.png", width=1919)
@@ -198,7 +198,7 @@ class CargoStartupTests(unittest.TestCase):
                 steps = (out / "steps.txt").read_text().splitlines()
                 self.assertEqual([step for step in steps if not step.startswith("sleep:")], [
                     "shot:startup", "key:Escape:0.1", "key:Up:0.1", "key:Up:0.1", "key:Return:0.1",
-                    "shot:settings", "key:Escape:0.1", "key:Escape:0.1", "key:F9:0.2",
+                    "at:4:4", "shot:settings", "key:Escape:0.1", "key:Escape:0.1", "key:F9:0.2",
                     r"waitlog:Game\sready:30",
                 ])
                 for name in ("startup", "settings"):

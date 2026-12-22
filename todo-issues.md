@@ -815,11 +815,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   and on every return from battle. A hitch is a speed figure: no walk traces frames for it, and
   `tools/speed/gardens.sh` traces no return from battle. Trace one there when the owner asks for
   speed, and spread the spawn over frames if it shows.
-- **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
-  not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
-  Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
-  `flow_problem` does for the city's water. A minimised window may also count quiet time while
-  drawing nothing (untested).
+- **A minimised window may count quiet time** (22/12/2026, review 2) while it draws nothing
+  (untested).
+- **The speed suite leaves Ultra out** (22/12/2026): `tools/speed/gardens.sh` times Off, Low and
+  High, not Ultra, the default. Add the run when the owner asks for speed.
 - **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
   0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the 2560x1440 runs `OTHER_CAMERA_SHARE`
   0.3, `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with
@@ -910,12 +909,13 @@ meets none of these cases.
 - **What and how it shows:** At the Weigh House (east 15, focus from south -215 to -175, 40 m)
   the eye is so close to the roof that stone fills the picture, in city r5a and r6 alike. A 40 m
   orbit near roofs is also lifted in the middle of a sweep.
-- **Where:** `clear_roofs` and `roof_floor` in `crates/aetherfall/src/camera.rs` keep the eye
-  `ROOF_CLEARANCE_M` (2 m) over a roof box. Pictures: `cmp-weigh-house-from-south-*.jpg` in
+- **Where:** the eye keeps over the height map of `crates/aetherfall/src/home/cover_map.rs`;
+  `roof_floor` (2 m over a roof box) holds it only until the map stands. Pictures:
+  `cmp-weigh-house-from-south-*.jpg` in
   `aetherfall.worktrees/reports/r6-pictures/same-camera-1280`.
 - **Found:** 22/12/2026, comparing city r5a and r6.
-- **Suggested fix:** A greater clearance, or a shorter distance along the view, whichever a small
-  trial shows calmer.
+- **Suggested fix:** Take the same pictures with the map; delete this entry if stone no longer
+  fills them.
 
 ## The weather pass grows with the render scale
 
@@ -983,15 +983,19 @@ meets none of these cases.
     job d5247f83, none under SMAA.
   - Too bright at 222 m: TAA swallows the thin dark risers of the main stair. Its stone was 3.69
     levels from SMAA's in job d5247f83, and against a truth picture TAA was 3.20 too bright, SMAA
-    1.45.
+    1.45. The side stairs, window bars and plants at 222 m also differ from SMAA's by up to 8
+    levels (80 px tiles), but that is no fault of TAA's: pixel by pixel TAA is nearer the truth
+    there than SMAA (`aetherfall.worktrees/reports/taa-memory/four-places-today.txt`).
 - **Evidence:** `aetherfall.worktrees/reports/taa-todays-light`: `stairs-4s-normal-size.mp4`,
-  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`.
-- **The walk meanwhile:** `tools/walk_taa.sh` tolerates both as its known stairs fault, under caps
-  and only while TAA is not the default: four boxes, the three flights and the great stair. Outside
-  them the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20; d5247f83's
-  stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with three boxes,
-  against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and the 1.0 % are
-  measured again before TAA may become the default.
+  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`,
+  `WALK-LIMITS.md`.
+- **The walk meanwhile:** `tools/walk_taa.sh` tolerates these as its known stairs fault, under caps
+  and only while TAA is not the default: four boxes (the three flights and the great stair), each
+  capped over 8, 20 and 60 levels, the main stair's stone, and 12.5 levels a tile at 222 m.
+  Outside the boxes the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20;
+  d5247f83's stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with
+  three boxes, against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and
+  the 1.0 % are measured again before TAA may become the default.
 - **Where:** `crates/aetherfall/src/graphics/antialiasing.rs`, `tools/walk_taa.sh`.
 - **Found:** 22/12/2026, task `taa-todays-light`.
 - **Suggested fix:**
@@ -1071,9 +1075,11 @@ meets none of these cases.
   the drag's last steps showed: a turned picture, not a smear (14.63 and 45.00). The pan read 1.14
   and 4.03, over the old smear limits of 0.75 and 3.00. Sky, sand, water, sharpness and both moves
   themselves passed.
-- **Changed since, not run with the game:** a move's picture is now taken once the camera has come
-  to rest, among four stills, and held to 2.0 and 7.0. That was tried on the run's PNG stills and
-  video frames and on a fake game. The walk's header lists what those limits miss. The stone and
+  Job d6d8645e (805760ab, 22/12/2026) passed, with four stills a move held to 2.0 and 7.0.
+- **Changed since, not run with the game:** each still of a move, the settled pictures by tile, one
+  colour in the moving run, a cap over 60 levels for the stairs, and wider caps over 8 and 20. All
+  were tried on both jobs' kept stills and videos and on a fake game. The walk's header has the
+  numbers and what the limits miss. "at-40" stands at 41 m since the camera comes as near as 5 m. The stone and
   the stairs' flicker are now the walk's known stairs fault, under caps ("TAA on the stairs"). The
   held view outside their boxes has limits of its own, which d5247f83's stills meet.
 - **Still unproven:** whether four stills 0.5 s apart are enough on a slow or shared card. The walk
@@ -1437,3 +1443,21 @@ meets none of these cases.
 - **Where:** `tools/walk_rock_banners.sh` (also used by `tools/walk_rock_motion.sh`).
 - **Found:** 22/12/2026, review of `city-blocks-hidden`.
 - **Suggested fix:** Read two edges of something that stays, such as the Table's rim.
+
+## A driver that refuses a finished pipeline quits the game
+
+- **What and how it shows:** Bevy 0.20.1 marks a pipeline as failed only when the shader text or its
+  module is refused. `create_render_pipeline` has no such check, so the driver's error goes to
+  `recover_from_out_of_memory`, which quits. True of every shader of the game.
+- **Where:** `recover_from_out_of_memory` in the template's `gt_stream`.
+- **Found:** 22/12/2026, review 2 of `gardens-default`.
+- **Suggested fix:** Check the pipeline's creation too, in the template or in Bevy, and treat it as
+  failed.
+
+## A clouds speed test flaked once under load
+
+- **What and how it shows:** `test_another_memory_clock_step_is_an_estimate` failed once while the
+  machine was busy, and passed afterwards.
+- **Where:** `tools/speed/test_clouds.py`.
+- **Found:** 22/12/2026, task `gardens-default`.
+- **Suggested fix:** The cause is not known. Repeat the test under load and read what it compares.

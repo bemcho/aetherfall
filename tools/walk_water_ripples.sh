@@ -114,8 +114,9 @@ visit() {
     # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
     # every frame, so still water would pass as rippling.
     # With vsync off a picture of moving water can hold two frames, split by a line across the window.
+    # Gardens Off: Ultra, the default, plants swaying leaves, so still water would pass as rippling.
     printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = on' 'game.gfx_aa = smaa' \
-        >"$out/data/aetherfall/settings.txt"
+        'game.gardens = off' >"$out/data/aetherfall/settings.txt"
     if [ "$look" != as-is ]; then
         printf 'game.gfx_home_look = %s\n' "$look" >>"$out/data/aetherfall/settings.txt"
         golden_light=$look

@@ -21,6 +21,7 @@ mod readout;
 mod scene;
 pub mod script;
 mod select;
+mod settings_help;
 mod shadow_size;
 mod show;
 mod splash;
@@ -270,6 +271,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         AetherfallPlugin::add_city_flow(app);
         AetherfallPlugin::add_city_stone(app, &flags);
     }
+    settings_help::add(app, &flags);
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);

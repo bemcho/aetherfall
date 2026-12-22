@@ -10,7 +10,7 @@ use bevy::{
     render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     transform::TransformSystems,
 };
-use gt_camera::OrbitCameraPlace;
+use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, settings_closed};
 
 use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_at_frame_start};
@@ -198,7 +198,7 @@ fn add_samples(app: &mut App) {
     app.add_systems(
         PostUpdate,
         cycle_light
-            .after(OrbitCameraPlace)
+            .after(OrbitCameraSystems)
             .before(TransformSystems::Propagate)
             .before(UpdateGlow)
             .before(VisibilitySystems::VisibilityPropagate)

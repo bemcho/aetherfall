@@ -9,14 +9,14 @@ use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowRef};
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
-    OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys, edge_direction,
-    response,
+    OrbitCameraPan, OrbitCameraPlace, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
+    edge_direction, response,
 };
 use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
-use crate::home::{driver::HomeLook, layout::TableLayout};
+use crate::home::{HomeMode, cover_map::CoverMap, driver::HomeLook, layout::TableLayout};
 use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
@@ -50,6 +50,25 @@ const ROOF_APPROACH_M: f32 = 15.0;
 const FOCUS_HEIGHT_RATE: f32 = 4.0;
 /// The gap at which the Home focus has reached the ground.
 const FOCUS_HEIGHT_REACHED_M: f32 = 0.01;
+/// The fastest the Home focus rises or sinks, in orbit distances per second.
+const FOCUS_HEIGHT_SPEED: f32 = 0.7;
+/// How fast the Home picture follows the wheel, per second, on the logarithm of the distance.
+const WHEEL_RATE: f32 = 6.0;
+/// The gap, as a share of the distance, at which the picture has reached the wheel.
+const WHEEL_ARRIVED: f32 = 0.001;
+/// How far ahead along its own movement the Home eye starts to climb.
+const LOOK_AHEAD_S: f32 = 0.8;
+const LOOKS: u8 = 12;
+/// How far, in seconds, the speed the eye looks ahead with trails a steady movement.
+const SPEED_LAG_S: f32 = 0.1;
+const CLIMB_RATE: f32 = 12.0;
+const SINK_RATE: f32 = 5.0;
+/// How fast, in radians per second, climbing and coming down may turn the Home view.
+const TURN_RATE: f32 = 1.0;
+const RISE_ARRIVED_M: f32 = 0.01;
+/// A close view whose eye the builtin Table's roofs have to lift.
+#[cfg(test)]
+const PROBE_M: f32 = 40.0;
 const EDGE_PX: f32 = 8.0;
 const WHEEL_FACTOR: f32 = 0.9;
 pub(crate) const NEAR_M: f32 = 0.03;
@@ -251,7 +270,9 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
         // Home spawns its own camera with the shared default controls.
         app.add_systems(PostUpdate, disable_edge_pan.before(OrbitCameraSystems));
     }
-    app.insert_resource(CameraBounds::strait());
+    app.insert_resource(CameraBounds::strait())
+        .init_resource::<CoverMap>()
+        .add_message::<LookAt>();
     app.add_systems(
         OnEnter(AppState::Match),
         move |mut commands: Commands, decks: Res<DeckRects>, mut bounds: ResMut<CameraBounds>| {
@@ -325,8 +346,21 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     )
     .add_systems(
         PostUpdate,
-        clear_roofs
-            .in_set(OrbitCameraFloor)
+        (
+            forget_the_eye_at_a_cut,
+            // Across the rig's mouse step the orbit's distance changes by the wheel alone.
+            note_the_distance
+                .in_set(OrbitCameraSystems)
+                .before(OrbitCameraMouse),
+            note_the_wheel
+                .in_set(OrbitCameraSystems)
+                .after(OrbitCameraMouse)
+                .before(OrbitCameraPan),
+            place_home_eye
+                .in_set(OrbitCameraSystems)
+                .after(OrbitCameraPlace),
+        )
+            .chain()
             .run_if(in_state(AppState::Home)),
     )
     .add_systems(
@@ -531,7 +565,8 @@ struct TableGround<'w> {
 
 impl TableGround<'_> {
     /// The height of the focus this frame: on the ground with Reduce Motion, else closer to it.
-    fn focus_height(&self, [x, height, z]: [f32; 3]) -> f32 {
+    fn focus_height(&self, orbit: &Orbit) -> f32 {
+        let [x, height, z] = orbit.focus;
         let look = self
             .look
             .as_ref()
@@ -540,13 +575,14 @@ impl TableGround<'_> {
         if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
             ground
         } else {
-            ease_height(height, ground, self.time.delta_secs())
+            let dt = self.time.delta_secs();
+            ease_height(height, ground, FOCUS_HEIGHT_SPEED * orbit.distance * dt, dt)
         }
     }
 }
 
-fn ease_height(from: f32, to: f32, dt: f32) -> f32 {
-    let next = from + (to - from) * response(FOCUS_HEIGHT_RATE, dt);
+fn ease_height(from: f32, to: f32, most_m: f32, dt: f32) -> f32 {
+    let next = from + ((to - from) * response(FOCUS_HEIGHT_RATE, dt)).clamp(-most_m, most_m);
     if (to - next).abs() < FOCUS_HEIGHT_REACHED_M {
         to
     } else {
@@ -580,7 +616,7 @@ fn lock_view(
                 hold_table_angles(&mut orbit);
             }
             (FocusAlt::TableGround, _) => {
-                orbit.focus[1] = ground.focus_height(orbit.focus);
+                orbit.focus[1] = ground.focus_height(&orbit);
                 hold_table_angles(&mut orbit);
             }
             (FocusAlt::NearestDeck, Some(state)) => {
@@ -635,14 +671,6 @@ fn clear_deck(surfaces: Query<(&DeckSurface, &Transform)>, mut cameras: Query<&m
     }
 }
 
-/// Lifts the Home eye over the buildings, whose roofs it would orbit into from close up.
-fn clear_roofs(look: Res<HomeLook>, mut cameras: Query<&mut OrbitView>) {
-    for mut view in &mut cameras {
-        let [x, _, z] = view.eye();
-        keep_above(&mut view, roof_floor(&look.table, [x, z]), ROOF_CLEARANCE_M);
-    }
-}
-
 /// Keeps the eye `clearance_m` above `floor`, or exactly on its orbit where there is none.
 fn keep_above(view: &mut OrbitView, floor: Option<f32>, clearance_m: f32) {
     view.clearance = floor.map(|_| clearance_m);
@@ -663,20 +691,251 @@ fn roof_floor(table: &TableLayout, at_m: [f32; 2]) -> Option<f32> {
         .max_by(f32::total_cmp)
 }
 
-/// Exercise the same eye position, roof easing and clearance as the live Home camera.
+/// Exercise the same eye position, roof easing and clearance as the live Home camera while the
+/// city's own height map is not read.
 #[cfg(test)]
 pub(crate) fn assert_close_view_clear(table: &TableLayout, name: &str, at: [i32; 2]) {
     let mut orbit = crate::home::layout::table_orbit(table);
     let [x, z] = at.map(|m| m as f32);
     orbit.focus = [x, table.ground_height_m([x, z]), z];
-    orbit.distance = orbit.min_distance;
-    assert_eq!(orbit.distance, 40.0);
+    orbit.distance = PROBE_M;
     let [x, y, z] = orbit.eye();
     let floor = roof_floor(table, [x, z]).expect("the probe must exercise a roof");
     assert!(
         y >= floor + ROOF_CLEARANCE_M,
         "{name} at {at:?}: eye {y} m over ({x}, {z}) must clear roof floor {floor} m"
     );
+}
+
+/// What the Home eye carries from frame to frame.
+#[derive(Component, Default)]
+pub(crate) struct HomeEye {
+    before_wheel_m: Option<f32>,
+    /// The logarithm of the shown distance over the orbit's.
+    zoom_lag: f32,
+    last: Option<Stood>,
+}
+
+#[cfg(test)]
+impl HomeEye {
+    /// An eye that has risen over something and still follows the wheel.
+    pub(crate) fn risen() -> Self {
+        Self {
+            before_wheel_m: None,
+            zoom_lag: 0.5,
+            last: Some(Stood {
+                focus: Vec3::ZERO,
+                place: Vec3::ZERO,
+                back: Vec3::Y,
+                rise_m: 10.0,
+                speed: Speed::default(),
+            }),
+        }
+    }
+
+    pub(crate) fn remembers_nothing(&self) -> bool {
+        self.before_wheel_m.is_none() && self.zoom_lag == 0.0 && self.last.is_none()
+    }
+}
+
+/// Where the Home eye stood a frame ago.
+#[derive(Clone, Copy)]
+struct Stood {
+    focus: Vec3,
+    /// The eye's place on its orbit.
+    place: Vec3,
+    /// From the focus to the orbit's eye, per metre of distance.
+    back: Vec3,
+    rise_m: f32,
+    speed: Speed,
+}
+
+/// The speed of the eye's pan and turn, smoothed by two equal low passes in a row. A mouse reports
+/// less often than most screens draw, and the speed of one frame alone, now zero and now twice too
+/// high, would shake the picture.
+#[derive(Clone, Copy, Default)]
+struct Speed {
+    passes: [Vec3; 2],
+}
+
+impl Speed {
+    /// The speed after the eye moved `moved_m` in `dt` seconds. Of a steady movement it is the
+    /// same however the time is cut into frames.
+    fn after(self, moved_m: Vec3, dt: f32) -> Self {
+        if dt <= 0.0 {
+            return self;
+        }
+        let rate = 2.0 / SPEED_LAG_S;
+        let keep = 1.0 - response(rate, dt);
+        let steady = moved_m / dt;
+        let [first, second] = self.passes.map(|pass| pass - steady);
+        Self {
+            passes: [
+                steady + first * keep,
+                steady + (second + first * (rate * dt)) * keep,
+            ],
+        }
+    }
+
+    fn metres_per_s(self) -> Vec3 {
+        self.passes[1]
+    }
+}
+
+/// The orbit of the Home eye this frame.
+#[derive(Clone, Copy)]
+struct Orbiting {
+    focus: Vec3,
+    eye: Vec3,
+    back: Vec3,
+    zoom_lag: f32,
+}
+
+impl Orbiting {
+    /// The eye's place on the orbit, `seconds` from now, as the picture closes in on the wheel.
+    fn place_in(self, seconds: f32) -> Vec3 {
+        let lag = self.zoom_lag * (1.0 - response(WHEEL_RATE, seconds));
+        self.eye + (self.eye - self.focus) * lag.exp_m1()
+    }
+}
+
+/// The metres the eye stands over its place on the orbit, so that it stays over `floor`: it climbs
+/// ahead of what it moves toward at `velocity` and comes down behind it, turning the view no faster
+/// than `TURN_RATE`. Where only that limit and the floor disagree, the floor wins, unless the eye
+/// has not moved: then the floor is a new map, and the eye climbs to it as to anything ahead, no
+/// lower meanwhile than the old floor held it there. With no `from`, the frame before, it stands
+/// on the floor at once.
+fn rise(
+    orbit: Orbiting,
+    from: Option<Stood>,
+    velocity: Vec3,
+    floor: impl Fn(Vec3) -> Option<f32>,
+    dt: f32,
+) -> f32 {
+    let short = |at: Vec3| floor(at).map_or(0.0, |floor_m| floor_m - at.y);
+    let place = orbit.place_in(0.0);
+    let least = short(place).max(0.0);
+    let Some(last) = from else {
+        return least;
+    };
+    let speed = climbing_speed(orbit.focus, place + Vec3::Y * last.rise_m);
+    // What the way ahead asks for, less what can still be climbed before the eye is there.
+    let wanted = (1..=LOOKS)
+        .map(|look| f32::from(look) * LOOK_AHEAD_S / f32::from(LOOKS))
+        .map(|seconds| short(orbit.place_in(seconds) + velocity * seconds) - speed * seconds)
+        .fold(least, f32::max);
+    let held_m = if place == last.place {
+        least.min(last.rise_m)
+    } else {
+        least
+    };
+    eased_rise(last.rise_m, wanted, speed * dt, dt).max(held_m)
+}
+
+/// The metres a second the eye may climb or come down and still turn the view by `TURN_RATE`.
+fn climbing_speed(focus: Vec3, eye: Vec3) -> f32 {
+    let reach_m = focus.distance(eye).max(0.5);
+    // Almost straight over the focus a climb hardly turns the view, so the level part has a floor.
+    let level_m = focus.xz().distance(eye.xz()).max(0.3 * reach_m);
+    TURN_RATE * reach_m * reach_m / level_m
+}
+
+/// How far the pan and the turn moved the eye since `last`. The wheel's way is known, so it is not
+/// guessed here.
+fn moved_since(orbit: Orbiting, last: Stood) -> Vec3 {
+    let shown_m = orbit.focus.distance(orbit.place_in(0.0));
+    orbit.focus - last.focus + (orbit.back - last.back) * shown_m
+}
+
+fn eased_rise(from: f32, to: f32, most_m: f32, dt: f32) -> f32 {
+    let rate = if from < to { CLIMB_RATE } else { SINK_RATE };
+    let next = from + ((to - from) * response(rate, dt)).clamp(-most_m, most_m);
+    if (to - next).abs() < RISE_ARRIVED_M {
+        to
+    } else {
+        next
+    }
+}
+
+fn note_the_distance(mut cameras: Query<(&OrbitCamera, &mut HomeEye)>) {
+    for (camera, mut eye) in &mut cameras {
+        eye.before_wheel_m = Some(camera.0.distance);
+    }
+}
+
+/// Leaves the picture where it was as the wheel moves the orbit, for `place_home_eye` to follow.
+fn note_the_wheel(mut cameras: Query<(&OrbitCamera, &mut HomeEye)>) {
+    for (camera, mut eye) in &mut cameras {
+        if let Some(before_m) = eye.before_wheel_m.take() {
+            eye.zoom_lag += (before_m / camera.0.distance).ln();
+        }
+    }
+}
+
+/// Places the Home eye: straight over its place on the orbit, over the city's height map, or over
+/// the roof boxes while there is none.
+fn place_home_eye(
+    time: Res<Time>,
+    reduced: Option<Res<ReduceMotion>>,
+    look: Res<HomeLook>,
+    cover: Res<CoverMap>,
+    mut cameras: Query<(&OrbitCamera, &OrbitView, &mut HomeEye, &mut Transform)>,
+) {
+    let dt = time.delta_secs();
+    let reduced = reduced.is_some_and(|reduced| reduced.on());
+    for (camera, view, mut eye, mut transform) in &mut cameras {
+        let lag = eye.zoom_lag * (1.0 - response(WHEEL_RATE, dt));
+        eye.zoom_lag = if reduced || lag.abs() < WHEEL_ARRIVED {
+            0.0
+        } else {
+            lag
+        };
+        let [focus, on_orbit] = [view.focus(), view.eye()].map(Vec3::from_array);
+        let orbit = Orbiting {
+            focus,
+            eye: on_orbit,
+            back: (on_orbit - focus) / camera.0.distance,
+            zoom_lag: eye.zoom_lag,
+        };
+        let speed = eye.last.map_or_else(Speed::default, |last| {
+            last.speed.after(moved_since(orbit, last), dt)
+        });
+        let rise_m = match cover.standing() {
+            Some(map) => {
+                let from = eye.last.filter(|_| !reduced);
+                let velocity = speed.metres_per_s();
+                rise(orbit, from, velocity, |at| map.height_m(at), dt)
+            }
+            None => {
+                let over_the_roofs = |at: Vec3| {
+                    roof_floor(&look.table, [at.x, at.z]).map(|roof_m| roof_m + ROOF_CLEARANCE_M)
+                };
+                rise(orbit, None, Vec3::ZERO, over_the_roofs, dt)
+            }
+        };
+        eye.last = Some(Stood {
+            focus,
+            place: orbit.place_in(0.0),
+            back: orbit.back,
+            rise_m,
+            speed,
+        });
+        let at = orbit.place_in(0.0) + Vec3::Y * rise_m;
+        transform.set_if_neq(Transform::from_translation(at).looking_at(focus, Vec3::Y));
+    }
+}
+
+/// A look elsewhere, or another Home view, is a cut: the eye does not travel there.
+fn forget_the_eye_at_a_cut(
+    mut looks: MessageReader<LookAt>,
+    mode: Res<HomeMode>,
+    mut cameras: Query<&mut HomeEye>,
+) {
+    if looks.read().count() > 0 || mode.is_changed() {
+        for mut eye in &mut cameras {
+            *eye = HomeEye::default();
+        }
+    }
 }
 
 fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) -> Option<f32> {
@@ -901,6 +1160,11 @@ mod tests {
     }
 
     fn wheel(app: &mut App, lines: f32) {
+        write_wheel(app, lines);
+        app.update();
+    }
+
+    fn write_wheel(app: &mut App, lines: f32) {
         app.world_mut().write_message(MouseWheel {
             unit: MouseScrollUnit::Line,
             x: 0.0,
@@ -908,7 +1172,6 @@ mod tests {
             window: Entity::PLACEHOLDER,
             phase: TouchPhase::Moved,
         });
-        app.update();
     }
 
     fn hold_key(app: &mut App, code: KeyCode) {
@@ -1006,7 +1269,7 @@ mod tests {
         world.remove_resource::<DeckRects>();
         let mut cameras = world.query::<&mut OrbitCamera>();
         for (focus, distance, clamped_focus, clamped_distance) in [
-            ([5_000.0, 0.0, 5_000.0], 10.0, [600.0, 1_600.0, 400.0], 40.0),
+            ([5_000.0, 0.0, 5_000.0], 1.0, [600.0, 1_600.0, 400.0], 5.0),
             (
                 [-5_000.0, 0.0, -5_000.0],
                 3_000.0,
@@ -1033,14 +1296,75 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_stops_at_40_and_2400_m_at_home() {
+    fn the_wheel_stops_at_5_and_2400_m_at_home() {
         let scratch = Scratch::new("camera-table-zoom");
         let mut app = home_app(&scratch);
-        for (lines, limit_m) in [(100.0, 40.0), (-100.0, 2_400.0)] {
+        for (lines, limit_m) in [(100.0, 5.0), (-100.0, 2_400.0)] {
             wheel(&mut app, lines);
             let view = orbit(&mut app);
             assert_eq!(view.distance, limit_m);
             assert_eq!(view.pitch, PITCH_DEG.to_radians());
+        }
+    }
+
+    /// The distance from the eye to a corner of the near plane of a picture `aspect` wide.
+    fn near_corner_m(lens: &PerspectiveProjection, aspect: f32) -> f32 {
+        let half_height = (0.5 * lens.fov).tan();
+        lens.near * Vec3::new(half_height * aspect, half_height, 1.0).length()
+    }
+
+    /// The least distance the city's map keeps between the eye and a face: the way to a lone point
+    /// at the far corner of its cell, from the nearest place on or over the map.
+    fn least_room_m() -> f32 {
+        let tip = Vec3::new(0.499, 0.0, 0.499);
+        let low = tip - Vec3::splat(0.001);
+        let cover = CoverMap::of_boxes(&[(low.into(), tip.into())]);
+        let map = cover.standing().unwrap();
+        let steps = -150..=150_i16;
+        steps
+            .clone()
+            .flat_map(|east| steps.clone().map(move |south| (east, south)))
+            .map(|(east, south)| {
+                let off = Vec2::new(f32::from(east), f32::from(south)) * 0.005;
+                let at = tip + Vec3::new(off.x, 0.0, off.y);
+                let over_m = (map.height_m(at).unwrap() - tip.y).max(0.0);
+                Vec3::new(off.x, over_m, off.y).length()
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    // A smaller near plane is no way out: Bevy's ambient shading shifts its depth by a fixed step,
+    // which grows in metres as the near plane shrinks and takes the shade from the foot of walls.
+    #[test]
+    fn the_home_near_plane_stays_inside_the_maps_least_room_at_both_zoom_limits() {
+        let scratch = Scratch::new("camera-table-near");
+        let room_m = least_room_m();
+        let mut app = home_app(&scratch);
+        for lines in [100.0, -100.0] {
+            wheel(&mut app, lines);
+            let world = app.world_mut();
+            let mut lenses = world.query_filtered::<&Projection, With<OrbitCamera>>();
+            let Projection::Perspective(lens) = lenses.single(world).unwrap() else {
+                panic!("expected a perspective Home camera");
+            };
+            assert_eq!(lens.near, STRATEGY_NEAR_M);
+            assert!(near_corner_m(lens, 32.0 / 9.0) < room_m, "{room_m} m");
+        }
+    }
+
+    #[test]
+    fn a_home_drag_pans_in_proportion_to_the_zoom() {
+        let scratch = Scratch::new("camera-table-pan-rate");
+        let mut app = home_app(&scratch);
+        for lines in [100.0, -100.0] {
+            wheel(&mut app, lines);
+            let before = orbit(&mut app);
+            mouse(&mut app, MouseButton::Middle, ButtonState::Pressed);
+            drag_frame(&mut app);
+            let moved_m = before.focus[0] - orbit(&mut app).focus[0];
+            assert!((moved_m / before.distance - 0.04).abs() < 0.0001);
+            mouse(&mut app, MouseButton::Middle, ButtonState::Released);
+            app.update();
         }
     }
 
@@ -2098,5 +2422,544 @@ mod tests {
         let view = orbit(&mut app);
         assert_eq!(view.focus, [0.0, 340.0, 205.0]);
         assert_eq!(view.distance, 400.0);
+    }
+
+    /// The Home eye over made-up walls, and over the installed city.
+    mod home_eye {
+        use std::{f32::consts::FRAC_PI_2, path::PathBuf};
+
+        use super::*;
+        use crate::home::layout::parse_city_table;
+
+        const FRAMES_PER_SECOND: f32 = 60.0;
+        const FRAME_S: f32 = 1.0 / FRAMES_PER_SECOND;
+        /// What the player sees: in none of these scenes does the picture turn faster, a pan's or
+        /// a quarter turn's own turning included. The aim is `TURN_RATE`, 57 degrees a second;
+        /// where a wall asks for more the floor wins. The worst measured is the wheel over a wall,
+        /// 115 degrees a second (a Python copy of the scenes, 22/12/2026). A pan that comes in the
+        /// mouse's own reports is left out: it turns the picture faster, one report at a time.
+        const MOST_PICTURE_TURN_DEG_PER_S: f32 = 120.0;
+        /// Thin along x, 12 m over the builtin Table's deck.
+        const WALL: ([f32; 3], [f32; 3]) = ([-0.1, 1_600.0, 270.0], [0.1, 1_612.0, 330.0]);
+        const HOUSE: ([f32; 3], [f32; 3]) = ([-5.0, 1_600.0, 290.0], [5.0, 1_614.0, 310.0]);
+
+        #[derive(Clone, Copy, Debug)]
+        struct Pose {
+            distance_m: f32,
+            yaw_deg: f32,
+            pitch_deg: f32,
+        }
+
+        const LOW_30: Pose = Pose {
+            distance_m: 30.0,
+            yaw_deg: 90.0,
+            pitch_deg: 12.0,
+        };
+
+        impl Pose {
+            /// Level, from the focus to the eye of the orbit.
+            fn reach(self) -> Vec2 {
+                let orbit = Orbit {
+                    focus: [0.0; 3],
+                    yaw: self.yaw_deg.to_radians(),
+                    pitch: self.pitch_deg.to_radians(),
+                    distance: self.distance_m,
+                    ..default()
+                };
+                Vec3::from(orbit.eye()).xz()
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        struct Shot {
+            eye: Transform,
+            orbit: Orbit,
+        }
+
+        impl Shot {
+            /// How far the eye stands over its orbit.
+            fn risen_m(self) -> f32 {
+                self.eye.translation.y - self.orbit.eye()[1]
+            }
+        }
+
+        fn shot(app: &mut App) -> Shot {
+            let world = app.world_mut();
+            let mut cameras = world.query::<(&Transform, &OrbitCamera)>();
+            let (eye, camera) = cameras.single(world).unwrap();
+            Shot {
+                eye: *eye,
+                orbit: camera.0,
+            }
+        }
+
+        fn set_orbit(app: &mut App, view: Orbit) {
+            let world = app.world_mut();
+            let mut cameras = world.query::<&mut OrbitCamera>();
+            cameras.single_mut(world).unwrap().0 = view;
+        }
+
+        fn framed_home_app(scratch: &Scratch) -> App {
+            let mut app = home_app(scratch);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME_S,
+            )));
+            app
+        }
+
+        fn walled_app(scratch: &Scratch, walls: &[([f32; 3], [f32; 3])]) -> App {
+            let mut app = framed_home_app(scratch);
+            app.insert_resource(CoverMap::of_boxes(walls));
+            app
+        }
+
+        /// Cuts the view to `pose` round `focus`.
+        fn stand(app: &mut App, pose: Pose, focus: Vec2) {
+            let look = app.world().resource::<HomeLook>();
+            let ground_m = look.table.ground_height_m(focus.to_array());
+            let mut view = orbit(app);
+            view.focus = [focus.x, ground_m, focus.y];
+            view.distance = pose.distance_m;
+            view.yaw = pose.yaw_deg.to_radians();
+            view.pitch = pose.pitch_deg.to_radians();
+            set_orbit(app, view);
+            let world = app.world_mut();
+            let mut eyes = world.query::<&mut HomeEye>();
+            *eyes.single_mut(world).unwrap() = HomeEye::default();
+            app.update();
+        }
+
+        /// Cuts the view to `pose` with its eye over `at`.
+        fn stand_the_eye(app: &mut App, pose: Pose, at: Vec2) {
+            stand(app, pose, at - pose.reach());
+        }
+
+        /// The shots before and after each frame, `input` acting ahead of each.
+        fn film(app: &mut App, frames: u16, mut input: impl FnMut(&mut App, u16)) -> Vec<Shot> {
+            let mut shots = vec![shot(app)];
+            for frame in 0..frames {
+                input(app, frame);
+                app.update();
+                shots.push(shot(app));
+            }
+            shots
+        }
+
+        /// Moves the focus level by `metres`, as a pan does.
+        fn shift(app: &mut App, metres: Vec2) {
+            let mut view = orbit(app);
+            view.focus[0] += metres.x;
+            view.focus[2] += metres.y;
+            set_orbit(app, view);
+        }
+
+        /// Moves the focus as a held pan key does in one frame.
+        fn pan(app: &mut App, velocity: Vec2) {
+            shift(app, velocity * FRAME_S);
+        }
+
+        /// How far the picture's eye looks down at its focus.
+        fn tilt_deg(shot: Shot) -> f32 {
+            let back = shot.eye.translation - Vec3::from(shot.orbit.focus);
+            back.y.atan2(back.xz().length()).to_degrees()
+        }
+
+        /// How often the tilt goes from rising to sinking or back.
+        fn reversals(shots: &[Shot]) -> usize {
+            let ways: Vec<bool> = shots
+                .windows(2)
+                .map(|pair| tilt_deg(pair[1]) - tilt_deg(pair[0]))
+                .filter(|step_deg| step_deg.abs() > 0.02)
+                .map(|step_deg| step_deg > 0.0)
+                .collect();
+            ways.windows(2).filter(|pair| pair[0] != pair[1]).count()
+        }
+
+        fn assert_over_the_map(app: &App, shots: &[Shot]) {
+            let map = app.world().resource::<CoverMap>().standing().unwrap();
+            for (frame, shot) in shots.iter().enumerate() {
+                let eye = shot.eye.translation;
+                let floor_m = map.height_m(eye).unwrap_or(f32::MIN);
+                assert!(
+                    eye.y >= floor_m - 1e-3,
+                    "frame {frame}: {eye} under {floor_m}"
+                );
+            }
+        }
+
+        /// The picture never turns faster than the limit: its whole rotation, roll and heading
+        /// too.
+        fn assert_calm(shots: &[Shot]) {
+            let most_rad = MOST_PICTURE_TURN_DEG_PER_S.to_radians() * FRAME_S;
+            for (frame, pair) in shots.windows(2).enumerate() {
+                let [before, now] = [pair[0], pair[1]];
+                let eye = now.eye.translation;
+                let turned = before.eye.rotation.angle_between(now.eye.rotation);
+                assert!(
+                    turned <= most_rad + 1e-3,
+                    "frame {frame}: turned {turned} rad at {eye}"
+                );
+            }
+        }
+
+        /// The eye is never under the map, and the picture stays calm.
+        fn assert_over_the_map_and_calm(app: &App, shots: &[Shot]) {
+            assert_over_the_map(app, shots);
+            assert_calm(shots);
+        }
+
+        /// Away from the builtin Table's roofs, and the same wall 6 m taller.
+        const FAR_WALL: ([f32; 3], [f32; 3]) = ([-0.1, 1_600.0, 120.0], [0.1, 1_612.0, 180.0]);
+        const TALL_WALL: ([f32; 3], [f32; 3]) = ([-0.1, 1_600.0, 120.0], [0.1, 1_618.0, 180.0]);
+        const BY_THE_FAR_WALL: Vec2 = Vec2::new(-2.0, 150.0);
+
+        /// Puts `wall`'s map under an eye that stands still, and waits until it has climbed: from
+        /// where it stood, never lower, calmly, to over the new map. Until then it may be under it.
+        fn assert_climbs_onto(app: &mut App, wall: ([f32; 3], [f32; 3])) {
+            app.insert_resource(CoverMap::of_boxes(&[wall]));
+            let shots = film(app, 120, |_, _| {});
+            assert_calm(&shots);
+            for pair in shots.windows(2) {
+                assert!(pair[1].eye.translation.y >= pair[0].eye.translation.y - 1e-3);
+            }
+            assert_over_the_map(app, &shots[shots.len() - 1..]);
+        }
+
+        #[test]
+        fn a_map_that_arrives_under_a_standing_eye_is_climbed_to() {
+            let scratch = Scratch::new("camera-eye-arrival");
+            let mut app = framed_home_app(&scratch);
+            stand_the_eye(&mut app, LOW_30, BY_THE_FAR_WALL);
+            assert_eq!(shot(&mut app).risen_m(), 0.0);
+            assert_climbs_onto(&mut app, FAR_WALL);
+        }
+
+        #[test]
+        fn a_map_that_replaces_another_under_a_standing_eye_is_climbed_to() {
+            let scratch = Scratch::new("camera-eye-replaced");
+            let mut app = walled_app(&scratch, &[FAR_WALL]);
+            stand_the_eye(&mut app, LOW_30, BY_THE_FAR_WALL);
+            assert_climbs_onto(&mut app, TALL_WALL);
+        }
+
+        #[test]
+        fn an_eye_that_moves_stands_over_a_new_map_at_once() {
+            let scratch = Scratch::new("camera-eye-replaced-moving");
+            let mut app = walled_app(&scratch, &[FAR_WALL]);
+            stand_the_eye(&mut app, LOW_30, BY_THE_FAR_WALL);
+            app.insert_resource(CoverMap::of_boxes(&[TALL_WALL]));
+            let shots = film(&mut app, 1, |app, _| pan(app, Vec2::X));
+            assert_over_the_map(&app, &shots[1..]);
+        }
+
+        #[test]
+        fn the_eye_climbs_before_a_thin_wall_along_a_pan_and_comes_down_behind_it() {
+            let scratch = Scratch::new("camera-eye-wall");
+            let mut app = walled_app(&scratch, &[WALL]);
+            stand_the_eye(&mut app, LOW_30, Vec2::new(-30.0, 300.0));
+            let shots = film(&mut app, 240, |app, frame| {
+                if frame < 120 {
+                    pan(app, Vec2::X * LOW_30.distance_m);
+                }
+            });
+            assert_over_the_map_and_calm(&app, &shots);
+            let map = app.world().resource::<CoverMap>().standing().unwrap();
+            let rose = shots.iter().find(|shot| shot.risen_m() > 0.1).unwrap();
+            let asked_m = map.height_m(rose.eye.translation).unwrap();
+            assert!(
+                asked_m <= rose.orbit.eye()[1],
+                "it rose only once {asked_m} m asked"
+            );
+            assert!(shots.iter().any(|shot| shot.eye.translation.y >= 1_613.0));
+            assert!(shots.last().unwrap().risen_m() < 0.05);
+            for pair in shots.windows(2) {
+                let step_m = pair[1].eye.translation.y - pair[0].eye.translation.y;
+                assert!(step_m.abs() <= 1.2, "a step of {step_m} m");
+            }
+        }
+
+        #[test]
+        fn a_pan_into_a_house_and_back_goes_over_it_and_never_spins_the_picture() {
+            let scratch = Scratch::new("camera-eye-house");
+            let mut app = walled_app(&scratch, &[HOUSE]);
+            for (distance_m, pitch_deg) in [(5.0, 35.0), (12.0, 35.0), (33.3, 12.0), (5.0, 86.0)] {
+                let pose = Pose {
+                    distance_m,
+                    yaw_deg: 90.0,
+                    pitch_deg,
+                };
+                stand_the_eye(&mut app, pose, Vec2::new(-13.0, 300.0));
+                let there = (13.0 / distance_m * FRAMES_PER_SECOND) as u16;
+                let shots = film(&mut app, 2 * there + 120, |app, frame| {
+                    if frame < there {
+                        pan(app, Vec2::X * distance_m);
+                    } else if (there + 60..2 * there + 60).contains(&frame) {
+                        pan(app, Vec2::NEG_X * distance_m);
+                    }
+                });
+                assert_over_the_map_and_calm(&app, &shots);
+                let highest = shots.iter().map(|shot| shot.eye.translation.y);
+                assert!(
+                    highest.fold(f32::MIN, f32::max) >= 1_615.0 - 0.01,
+                    "{pose:?}"
+                );
+            }
+        }
+
+        // A mouse reports less often than a fast screen draws: here on every second or fifth
+        // frame.
+        #[test]
+        fn a_pan_that_moves_on_some_frames_climbs_over_a_house_once_and_comes_down_once() {
+            let pose = Pose {
+                distance_m: 15.0,
+                yaw_deg: 90.0,
+                pitch_deg: 30.0,
+            };
+            for (frames_per_second, every) in [(144_u16, 2_u16), (144, 5), (240, 2), (240, 5)] {
+                let scratch = Scratch::new(&format!("camera-eye-{frames_per_second}-{every}"));
+                let mut app = walled_app(&scratch, &[HOUSE]);
+                let frame_s = 1.0 / f32::from(frames_per_second);
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                    frame_s,
+                )));
+                stand_the_eye(&mut app, pose, Vec2::new(-30.0, 300.0));
+                let moved_m = Vec2::X * 20.0 * frame_s * f32::from(every);
+                let panning = 3 * frames_per_second;
+                let shots = film(&mut app, panning + 2 * frames_per_second, |app, frame| {
+                    if frame < panning && frame % every == every - 1 {
+                        shift(app, moved_m);
+                    }
+                });
+                assert_over_the_map(&app, &shots);
+                let highest = shots.iter().map(|shot| shot.eye.translation.y);
+                assert!(highest.fold(f32::MIN, f32::max) >= 1_615.0 - 0.01);
+                assert_eq!(
+                    reversals(&shots),
+                    1,
+                    "every {every}th frame of {frames_per_second} a second"
+                );
+            }
+        }
+
+        #[test]
+        fn the_wheel_brings_the_eye_over_a_wall_and_past_40_m_without_a_jump() {
+            let scratch = Scratch::new("camera-eye-wheel-wall");
+            let mut app = framed_home_app(&scratch);
+            let pose = Pose {
+                distance_m: 60.0,
+                ..LOW_30
+            };
+            let focus = Vec2::new(0.0, 300.0);
+            stand(&mut app, pose, focus);
+            // Halfway between the focus and the eye, so that zooming in crosses it.
+            let x = pose.reach().x / 2.0;
+            app.insert_resource(CoverMap::of_boxes(&[(
+                [x - 0.1, 1_600.0, 270.0],
+                [x + 0.1, 1_625.0, 330.0],
+            )]));
+            app.update();
+            let shots = film(&mut app, 420, |app, frame| {
+                if frame % 10 == 0 && frame < 240 {
+                    write_wheel(app, 1.0);
+                }
+            });
+            assert_over_the_map_and_calm(&app, &shots);
+            assert_eq!(shots.last().unwrap().orbit.distance, MIN_ZOOM_M);
+            assert!(shots.last().unwrap().risen_m() < 0.05);
+            for pair in shots.windows(2) {
+                let step_m = pair[1].eye.translation.distance(pair[0].eye.translation);
+                assert!(step_m <= 2.0, "a step of {step_m} m");
+            }
+        }
+
+        #[test]
+        fn the_picture_closes_in_on_the_wheel_over_frames_while_the_orbit_takes_it_at_once() {
+            let scratch = Scratch::new("camera-eye-wheel-eased");
+            let mut app = framed_home_app(&scratch);
+            let from = shot(&mut app);
+            write_wheel(&mut app, -5.0);
+            let shots = film(&mut app, 120, |_, _| {});
+            let to = shots[1].orbit;
+            assert!(to.distance > from.orbit.distance);
+            let shown = |shot: &Shot| shot.eye.translation.distance(Vec3::from(shot.orbit.focus));
+            assert!(shown(&shots[1]) < from.orbit.distance * 1.1);
+            for pair in shots.windows(2) {
+                assert!(shown(&pair[1]) >= shown(&pair[0]) - 1e-3);
+                assert!(shown(&pair[1]) <= shown(&pair[0]) * 1.06);
+            }
+            assert_eq!(shots[120].eye.translation, Vec3::from(to.eye()));
+        }
+
+        #[test]
+        fn a_distance_the_wheel_did_not_set_is_shown_at_once() {
+            let scratch = Scratch::new("camera-eye-posed");
+            let mut app = framed_home_app(&scratch);
+            let pose = |mut cameras: Query<&mut OrbitCamera>| {
+                for mut camera in &mut cameras {
+                    camera.0.distance = 500.0;
+                }
+            };
+            app.add_systems(
+                PostUpdate,
+                pose.after(OrbitCameraAdjust).before(OrbitCameraPlace),
+            );
+            app.update();
+            let now = shot(&mut app);
+            assert_eq!(now.orbit.distance, 500.0);
+            assert_eq!(now.eye.translation, Vec3::from(now.orbit.eye()));
+        }
+
+        #[test]
+        fn with_reduce_motion_the_eye_stands_on_the_map_and_the_wheel_applies_at_once() {
+            let scratch = Scratch::new("camera-eye-reduced");
+            let mut app = walled_app(&scratch, &[WALL]);
+            app.insert_resource(ReduceMotion {
+                setting: true,
+                forced: false,
+            });
+            stand_the_eye(&mut app, LOW_30, Vec2::new(-10.0, 300.0));
+            let shots = film(&mut app, 40, |app, frame| {
+                if frame == 20 {
+                    write_wheel(app, 1.0);
+                }
+                pan(app, Vec2::X * LOW_30.distance_m);
+            });
+            let map = app.world().resource::<CoverMap>().standing().unwrap();
+            for shot in &shots[1..] {
+                let on_orbit = Vec3::from(shot.orbit.eye());
+                let eye = shot.eye.translation;
+                assert!(eye.xz().abs_diff_eq(on_orbit.xz(), 1e-3), "{eye}");
+                let floor_m = map.height_m(on_orbit).unwrap_or(f32::MIN);
+                assert!((eye.y - on_orbit.y.max(floor_m)).abs() < 1e-3, "{eye}");
+            }
+        }
+
+        #[test]
+        fn a_look_elsewhere_is_a_cut_for_the_eye_and_the_zoom() {
+            let scratch = Scratch::new("camera-eye-cut");
+            let mut app = walled_app(&scratch, &[WALL]);
+            stand_the_eye(&mut app, LOW_30, Vec2::new(-2.0, 300.0));
+            assert!(shot(&mut app).risen_m() > 2.0);
+            app.world_mut().write_message(LookAt {
+                x_m: 200.0,
+                y_m: 200.0,
+                distance_m: 300.0,
+            });
+            app.update();
+            let now = shot(&mut app);
+            assert_eq!(now.eye.translation, Vec3::from(now.orbit.eye()));
+        }
+
+        #[test]
+        fn once_the_map_stands_the_roof_boxes_hold_the_eye_no_more() {
+            let scratch = Scratch::new("camera-eye-no-boxes");
+            let far_off = ([500.0, 1_600.0, -300.0], [501.0, 1_601.0, -299.0]);
+            let mut app = walled_app(&scratch, &[far_off]);
+            let weigh_house = builtin_table().place_box(TablePlace::WeighHouse).centre_m;
+            let pose = Pose {
+                distance_m: 40.0,
+                yaw_deg: 0.0,
+                pitch_deg: PITCH_DEG,
+            };
+            stand_the_eye(&mut app, pose, IVec2::from(weigh_house).as_vec2());
+            assert_eq!(shot(&mut app).risen_m(), 0.0);
+        }
+
+        #[test]
+        fn the_focus_climbs_a_jump_no_faster_than_the_close_view_can_bear() {
+            let scratch = Scratch::new("camera-eye-ground");
+            let mut app = home_app_at_a_jump(&scratch);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME_S,
+            )));
+            let close = Pose {
+                distance_m: MIN_ZOOM_M,
+                yaw_deg: 0.0,
+                pitch_deg: 35.0,
+            };
+            stand(&mut app, close, Vec2::new(-5.0, 200.0));
+            let shots = film(&mut app, 420, |app, frame| {
+                if frame == 0 {
+                    let mut view = orbit(app);
+                    view.focus[0] = 5.0;
+                    set_orbit(app, view);
+                }
+            });
+            let most_m = 0.7 * MIN_ZOOM_M * FRAME_S;
+            for pair in shots.windows(2) {
+                let step_m = pair[1].orbit.focus[1] - pair[0].orbit.focus[1];
+                assert!((0.0..=most_m + 1e-3).contains(&step_m), "{step_m} m");
+            }
+            assert_eq!(shots[420].orbit.focus[1], 1_613.0);
+        }
+
+        /// What the player does at one of the review's places.
+        #[derive(Clone, Copy, Debug)]
+        enum Input {
+            /// A pan key held for 3 s, toward this, then 2 s of waiting.
+            Pan(Vec2),
+            /// The wheel in at 5 lines a second.
+            Wheel,
+            /// A quarter turn in 1 s.
+            Turn,
+        }
+
+        impl Input {
+            fn act(self, app: &mut App, frame: u16) {
+                match self {
+                    Self::Pan(toward) if frame < 180 => {
+                        let speed = orbit(app).distance;
+                        pan(app, toward * speed);
+                    }
+                    Self::Wheel if frame.is_multiple_of(12) && frame < 240 => write_wheel(app, 1.0),
+                    Self::Turn if frame < 60 => {
+                        let mut view = orbit(app);
+                        view.yaw += FRAC_PI_2 / FRAMES_PER_SECOND;
+                        set_orbit(app, view);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        /// Review 3 of this task: focus, zoom, yaw, tilt and input.
+        const REVIEWED: [([f32; 2], f32, f32, f32, Input); 7] = [
+            ([-417.5, -199.5], 33.3, 180.0, 60.0, Input::Pan(Vec2::Y)),
+            ([-43.5, 110.5], 10.0, -90.0, 35.0, Input::Pan(Vec2::NEG_Y)),
+            ([-316.5, -302.5], 5.0, 180.0, 35.0, Input::Pan(Vec2::NEG_Y)),
+            ([1.5, -4.5], 33.3, 180.0, 60.0, Input::Pan(Vec2::X)),
+            ([29.0, -97.0], 41.1, -90.0, 35.0, Input::Wheel),
+            ([-53.5, 69.5], 5.0, 90.0, 35.0, Input::Turn),
+            ([366.5, -305.5], 5.0, 180.0, 60.0, Input::Pan(Vec2::NEG_X)),
+        ];
+
+        fn folder_from(variable: &str) -> Option<PathBuf> {
+            std::env::var_os(variable).map(PathBuf::from)
+        }
+
+        #[test]
+        #[ignore = "slow: reads and maps an installed city release"]
+        fn at_the_reviewed_places_the_eye_keeps_over_the_installed_city_and_never_spins() {
+            let city = folder_from("AETHERFALL_CITY_DIR").expect("AETHERFALL_CITY_DIR");
+            let layout = folder_from("AETHERFALL_CITY_LAYOUT_DIR").unwrap_or_else(|| city.clone());
+            let table = std::fs::read_to_string(layout.join("table_city.ron")).unwrap();
+            let heights = std::fs::read(layout.join("heights.bin")).unwrap();
+            let table = parse_city_table(&table, &heights).unwrap();
+            let scratch = Scratch::new("camera-eye-city");
+            let mut app = framed_home_app(&scratch);
+            app.insert_resource(CoverMap::of_installed_city(&city, table.root_height_m()))
+                .insert_resource(CameraBounds::table(&table));
+            app.world_mut().resource_mut::<HomeLook>().table = table;
+            for (focus, distance_m, yaw_deg, pitch_deg, input) in REVIEWED {
+                let pose = Pose {
+                    distance_m,
+                    yaw_deg,
+                    pitch_deg,
+                };
+                stand(&mut app, pose, Vec2::from(focus));
+                let shots = film(&mut app, 300, |app, frame| input.act(app, frame));
+                assert_over_the_map_and_calm(&app, &shots);
+            }
+        }
     }
 }
