@@ -28,17 +28,17 @@
 #  rock-taa  rock's opening view (original) and low view (low) again with TAA, to set beside rock's.
 #  day-off, day-clouds-low, day-high
 #            Clouds Off, Low and High under Reduce Motion, with the same input: Begin, wait for the
-#            hash line of tick 60 (light.rs DAWN_TICKS: full daylight), then the opening view down
-#            on the clouds below (day-opening), rock's low view up at the clouds above (day-low),
-#            and, after F1 has hidden the windows, that view again (day-edge): the roofs and the
-#            Weigh House's thin rings before the clouds. These are the stills to compare the clouds'
-#            look on. More than the clouds can differ: Low and High also turn HDR on, which
-#            recolours the sky and the city water, and two low pictures can be a few pixels apart
-#            (the low view, below). Each Low and High picture must differ from Off's in the sky and
-#            cloud boxes. That bar proves only that the two differ: HDR alone may pass it, and on
-#            day-low a shift alone can. The first drawn frame in the log is what shows the march
-#            drew. High's and Low's day-opening must differ too: both are HDR, so only the march
-#            can make them.
+#            hash line of tick 60 (light.rs DAWN_TICKS: full daylight), hold the Home clock there
+#            (below), then the opening view down on the clouds below (day-opening), rock's low view
+#            up at the clouds above (day-low), and, after F1 has hidden the windows, that view again
+#            (day-edge): the roofs and the Weigh House's thin rings before the clouds. These are the
+#            stills to compare the clouds' look on. More than the clouds can differ: Low and High
+#            also turn HDR on, which recolours the sky and the city water, and two low pictures can
+#            be a few pixels apart (the low view, below). Each Low and High picture must differ from
+#            Off's in the sky and cloud boxes. That bar proves only that the two differ: HDR alone
+#            may pass it, and on day-low a shift alone can. The first drawn frame in the log is what
+#            shows the march drew. High's and Low's day-opening must differ too: both are HDR, so
+#            only the march can make them.
 #            - day-off has no Clouds line: its log shows that the default draws no clouds (Off
 #              against no line read 0.00 on walk d5c0d48).
 #            - day-high first takes two pictures 3 s apart on the held start card (held-a,
@@ -78,12 +78,21 @@
 # 0.95, so clear sky), how much darker the mean luminance is than Off's.
 #
 #  gpu-off, gpu-low, gpu-high, gpu-off-again, gpu-off-golden, gpu-high-golden
-#            the costs, at 2560x1440 with Workshop steam High, the owner's defaults: after Begin and
-#            full daylight, F1 hides windows and names, and five views are each held and then
-#            pictured while --trace-frames (-f) runs: opening (970 m), at-222m, at-40m, far
-#            (1,164 m) and low (619 m, tilted to the 12-degree limit). Clouds Off, Low and High, Off
-#            again; then Off and High with the golden light on. With the steam High, Low marches at
-#            half resolution.
+#            the costs, at 2560x1440 with Workshop steam High, the owner's defaults, and vsync off:
+#            after Begin, full daylight and the clock held there, F1 hides windows and names, and
+#            five views are each held and then pictured while --trace-frames (-f) runs: opening (970
+#            m), at-222m, at-40m, far (1,164 m) and low (619 m, tilted to the 12-degree limit).
+#            Clouds Off, Low and High, Off again; then Off and High with the golden light on. With
+#            the steam High, Low marches at half resolution.
+#
+# The held daylight. Full daylight lasts 30 s from tick 60 (light.rs), and under the golden light
+# the colour already moves from tick 60 to 90 and again from tick 150. So every run whose pictures
+# or costs are set beside another's (day-*, plume-*, gpu-*) presses Space after tick 60: the Month
+# stands, and the light with it, so the golden runs stand in the dawn's gold, not in that light's
+# noon. Only the start card's held-a and held-b come before that, at tick 1, where the card holds
+# the Month. The pause holds the Home clock, and the walkers, whose pace follows its speed; the
+# weather, the steam, the wind, the sky and the water run on app time (Reduce Motion holds some of
+# them in the day and plume runs).
 #
 # The costs. Nothing is judged: a cost is reported for the owner to decide from. One line per view
 # and quality (Low, High, and High under the golden light, counted from its own Off): the medians of
@@ -92,7 +101,7 @@
 # 2572), and the card's used memory, the whole card's, other programs included. It ends in
 # "measured", or in "estimate" with why: median graphics clocks more than 3 % apart, another memory
 # clock step, fewer than a clock sample a second, or the view's two Off runs more than 0.3 ms apart.
-# The golden line has one Off run, so nothing shows whether that one drifted.
+# The golden line has one Off run, so nothing shows whether that one drifted: it says "one Off run".
 # The card is sampled twice a second (card.csv); the stills' file times place the views in the trace.
 # A wheel notch can be lost, so each view's still proves its camera: see CAMERA_PARTNERS. A golden run
 # proves its light in its log and its stills: see check_golden_light. A run that fails either fails
@@ -122,13 +131,15 @@
 #
 # It takes two right-drags (weather_low_view). The tilt goes first and alone: 280 px up is far
 # past the 48 degrees from the opening's 60 to the 12-degree limit, so it clamps there. The turn follows
-# alone: 330 px in 5.5 s, which xinput.py sends as 330 motions of 1 px, 60 a second. The game
-# drops the motion of the frame that presses the button (gt_camera) and of the frame that
-# releases it (camera.rs end_rotation), so a launch turns a little short of 330 px, and two
-# launches can stop apart. Each lost motion is 0.46 degrees of yaw, about 7 px at the
-# picture's centre in the far sky and clouds. At the 21 ms frames of job 26f79a8c a launch loses 1 to
-# 3, so two launches end up to 2 apart: 0.92 degrees, 14 px. Longer frames lose more, about one
-# motion for every 17 ms of frame at each end. This is arithmetic, not measured on pictures.
+# alone: 330 px in 5.5 s, which xinput.py sends as 330 motions of 1 px, 60 a second.
+#
+# Every drag holds the pointer still for 0.2 s after the press and again before the release
+# (xinput.py's last field), as walk_home_steam.sh does. The game drops the motion of the frame that
+# presses the button (gt_camera) and of the frame that releases it (camera.rs end_rotation), and
+# those frames then carry none: two launches turn alike unless a frame runs past 0.2 s. Without the
+# holds each end of a turn lost about one motion (0.46 degrees of yaw, 7 px at the picture's centre
+# in the far sky) for every 17 ms of frame: two kept Clouds Off pictures of one low view shared 0.19
+# of their city detail, the opening's 1.00.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
@@ -143,17 +154,19 @@ WEATHER_LOOK_RUNS=(tour rock rock-taa "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STIL
 # with the golden light on.
 WEATHER_TIMED_RUNS=(gpu-off gpu-low gpu-high gpu-off-again gpu-off-golden gpu-high-golden)
 WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" "${WEATHER_TIMED_RUNS[@]}")
+# How long every drag holds the pointer still after the press and again before the release (above).
+WEATHER_DRAG_HOLD_S=0.2
 # The low view's two right-drags, in the order weather_low_view makes them.
-WEATHER_LOW_TILT='drag:3:0:-280:0.8'
-WEATHER_LOW_TURN='drag:3:-330:0:5.5'
-WEATHER_LOW_TURN_BACK='drag:3:330:0:5.5'
-# The focus from the opening to the vats (walk_home_steam.sh), with a hold that keeps every step.
-WEATHER_PLUME_PAN='drag:2:-323:175:6.0:0.2'
+WEATHER_LOW_TILT="drag:3:0:-280:0.8:$WEATHER_DRAG_HOLD_S"
+WEATHER_LOW_TURN="drag:3:-330:0:5.5:$WEATHER_DRAG_HOLD_S"
+WEATHER_LOW_TURN_BACK="drag:3:330:0:5.5:$WEATHER_DRAG_HOLD_S"
+# The focus from the opening to the vats (walk_home_steam.sh).
+WEATHER_PLUME_PAN="drag:2:-323:175:6.0:$WEATHER_DRAG_HOLD_S"
 # How long a timed view is held before its still. Its frames are timed inside the hold.
 WEATHER_VIEW_HOLD='sleep:5'
 # The clip's slow turn and back.
-WEATHER_CLIP_TURN='drag:3:-120:0:8.0:0.2'
-WEATHER_CLIP_TURN_BACK='drag:3:120:0:8.0:0.2'
+WEATHER_CLIP_TURN="drag:3:-120:0:8.0:$WEATHER_DRAG_HOLD_S"
+WEATHER_CLIP_TURN_BACK="drag:3:120:0:8.0:$WEATHER_DRAG_HOLD_S"
 
 fail() {
     printf 'home-weather: %s\n' "$*" >&2
@@ -224,7 +237,8 @@ weather_home_light() {
 }
 
 # A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
-# only where a run pictures the plumes or is timed. The day-off runs have no Clouds line.
+# only where a run pictures the plumes or is timed. The day-off runs have no Clouds line. The timed
+# runs turn vsync off, as the other timing walks do: a held-back frame rate would idle the card.
 weather_settings() {
     local clouds size
     clouds=$(weather_clouds "$1")
@@ -233,6 +247,7 @@ weather_settings() {
         "$(weather_steam "$1")" "$(weather_antialiasing "$1")" "$(weather_home_light "$1")"
     [[ -z $clouds ]] || printf 'game.clouds = %s\n' "$clouds"
     [[ $size == "$WEATHER_SIZE" ]] || printf 'display.mode = windowed\ndisplay.size = %s\n' "$size"
+    ! weather_traces_frames "$1" || printf 'display.vsync = off\n'
 }
 
 # The runs that hold the clouds still use the walk's still flags; the others let them drift.
@@ -305,7 +320,7 @@ weather_low_view() {
 
 # The timed path, windows and names hidden, with the pointer at CENTRE: each view is held and then
 # pictured. Every input is a wheel step or a tilt that stops at its limit, so two runs stand in the
-# same places; a turn would not (see the low view above).
+# same places even if a frame outlasts a drag's hold; a turn might not (see the low view above).
 weather_timed_views() {
     local centre=$1 hold=$WEATHER_VIEW_HOLD
     printf '%s' "at:$centre $hold shot:opening" \
@@ -329,20 +344,22 @@ weather_plume_after_low_view() {
 }
 
 weather_steps() {
-    local start_card centre
+    local start_card centre hold=$WEATHER_DRAG_HOLD_S
     start_card=$(weather_start_card "$1")
     centre=$(weather_centre "$1")
     local begin='key:Return:0.1 waitlog:Home\s60\shash\s:45'
     local hide_windows='key:F1:0.2 waitlog:Home\swindows:\sHidden$:30'
+    # Full daylight, held there for the runs that are set beside each other (above).
+    local hold_the_daylight="$begin key:space:0.1 waitlog:Home\\sspeed:\\spaused\$:15"
     local preview='waitlog:Home\sview:\sRock\sCity\sat\stick\s:60'
     case ${1%-1440} in
         tour)
             printf '%s' "$start_card sleep:2 shot:opening sleep:2 shot:opening-later $begin" \
-                ' at:640:360 drag:2:-240:0:0.5 at:640:360 sleep:1 shot:pan' \
-                ' drag:2:240:0:0.5 at:640:360 scroll:7 sleep:1 shot:at-222m' \
+                " at:640:360 drag:2:-240:0:0.5:$hold at:640:360 sleep:1 shot:pan" \
+                " drag:2:240:0:0.5:$hold at:640:360 scroll:7 sleep:1 shot:at-222m" \
                 ' scroll:9 sleep:1 shot:at-40m' \
-                ' scroll:-16 sleep:1 drag:3:280:0:0.8 sleep:1 shot:orbit' \
-                ' at:640:360 drag:3:-280:0:0.8 sleep:1 shot:orbit-back' \
+                " scroll:-16 sleep:1 drag:3:280:0:0.8:$hold sleep:1 shot:orbit" \
+                " at:640:360 drag:3:-280:0:0.8:$hold sleep:1 shot:orbit-back" \
                 ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:1 shot:weather-off' \
                 ' key:F6:0.2 waitlog:Home\ssky\senabled:15 sleep:1 shot:weather-on' \
                 " $(weather_low_view "$centre" 3 low)" \
@@ -363,12 +380,12 @@ weather_steps() {
         day-off | day-clouds-low | day-high)
             local held=''
             [[ $1 != day-high ]] || held=' sleep:2 shot:held-a sleep:3 shot:held-b'
-            printf '%s' "$start_card$held $begin sleep:1 shot:day-opening" \
+            printf '%s' "$start_card$held $hold_the_daylight sleep:1 shot:day-opening" \
                 " $(weather_low_view "$centre" 2 day-low) $hide_windows sleep:1 shot:day-edge"
             [[ $(weather_steam "$1") == off ]] || printf ' %s' "$(weather_plume_after_low_view "$centre")"
             ;;
         plume-clouds-low)
-            printf '%s' "$start_card $begin $hide_windows $(weather_plume_view "$centre")"
+            printf '%s' "$start_card $hold_the_daylight $hide_windows $(weather_plume_view "$centre")"
             ;;
         clip)
             printf '%s' "$start_card $begin $(weather_low_view "$centre" 2 clip-start)" \
@@ -376,7 +393,7 @@ weather_steps() {
                 ' sleep:1 shot:clip-end'
             ;;
         gpu-*)
-            printf '%s' "$start_card $begin $hide_windows $(weather_timed_views "$centre")"
+            printf '%s' "$start_card $hold_the_daylight $hide_windows $(weather_timed_views "$centre")"
             ;;
         *) fail "no run named $1" ;;
     esac
@@ -555,12 +572,22 @@ VIEW_END_BEFORE_STILL_S = 2.0
 VIEW_MIN_FRAMES = 20
 # A cost is an estimate when the two Off runs of a view are farther apart than this.
 OFF_DIFFERENCE_MAX_MS = 0.3
-# Each cost line: what it is of, the quality's name, its run and the Off runs it is counted from.
 PLAIN_OFF_RUNS = ("gpu-off", "gpu-off-again")
+
+
+class Cost(NamedTuple):
+    """A cost line of each view: what it is of, and the runs it is counted from."""
+
+    title: str
+    quality_name: str
+    run: str
+    off_runs: tuple
+
+
 COSTS = (
-    ("Low", "Low", "gpu-low", PLAIN_OFF_RUNS),
-    ("High", "High", "gpu-high", PLAIN_OFF_RUNS),
-    ("High, golden light", "High", "gpu-high-golden", ("gpu-off-golden",)),
+    Cost("Low", "Low", "gpu-low", PLAIN_OFF_RUNS),
+    Cost("High", "High", "gpu-high", PLAIN_OFF_RUNS),
+    Cost("High, golden light", "High", "gpu-high-golden", ("gpu-off-golden",)),
 )
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
@@ -966,27 +993,28 @@ def card_memory(quality_name, samples, off_samples):
             " (whole card, other programs included)")
 
 
-def cost_line(quality_name, quality_timed, offs):
+def cost_line(cost, view, offs):
     """One view's cost of a quality over the Off runs, which are by run name."""
-    quality_run, view = quality_timed
     off_ms = [off.median_ms for off in offs.values()]
-    clocks = {run: card_clock(found.card, VIEW_WINDOW_S) for run, found in {**offs, quality_run: view}.items()}
+    clocks = {run: card_clock(found.card, VIEW_WINDOW_S) for run, found in {**offs, cost.run: view}.items()}
     reasons = [reason] if (reason := unlike_clocks(clocks)) else []
     apart = round(max(off_ms) - min(off_ms), 6)
     if apart > OFF_DIFFERENCE_MAX_MS:
         reasons.append(f"the two Off runs are {apart:.2f} ms apart, more than {OFF_DIFFERENCE_MAX_MS} ms")
     word = f"estimate ({'; '.join(reasons)})" if reasons else "measured"
+    if len(offs) == 1:
+        word += ", one Off run"
     if None in clocks.values():
         at_one_clock = "no cost at one clock"
     else:
-        converted = over_off(at_nominal_clock(view.median_ms, clocks[quality_run]),
+        converted = over_off(at_nominal_clock(view.median_ms, clocks[cost.run]),
                              [at_nominal_clock(off.median_ms, clocks[run]) for run, off in offs.items()])
         at_one_clock = f"cost at {NOMINAL_BOOST_MHZ} MHz {converted:.2f} ms"
     off_samples = [sample for off in offs.values() for sample in off.card]
-    return (f"Off {fmean(off_ms):.2f} ms, {quality_name} {view.median_ms:.2f} ms,"
+    return (f"Off {fmean(off_ms):.2f} ms, {cost.quality_name} {view.median_ms:.2f} ms,"
             f" cost {over_off(view.median_ms, off_ms):.2f} ms, {word}; graphics clock MHz lowest/median/highest:"
-            f" Off {clock_range(off_samples)}, {quality_name} {clock_range(view.card)}; {at_one_clock};"
-            f" {card_memory(quality_name, view.card, off_samples)}")
+            f" Off {clock_range(off_samples)}, {cost.quality_name} {clock_range(view.card)}; {at_one_clock};"
+            f" {card_memory(cost.quality_name, view.card, off_samples)}")
 
 
 def broken(runs):
@@ -996,17 +1024,16 @@ def broken(runs):
 
 def print_costs(views):
     """A line for each view and quality. A cost from a broken run would be a lie: none is printed."""
-    timed_runs = dict.fromkeys(run for _, _, quality_run, offs in COSTS for run in (*offs, quality_run))
+    timed_runs = dict.fromkeys(run for cost in COSTS for run in (*cost.off_runs, cost.run))
     timed = {run: timed_views(run, views) for run in timed_runs}
-    for title, quality_name, quality_run, off_runs in COSTS:
-        spoilt = broken((quality_run, *off_runs))
+    for cost in COSTS:
+        spoilt = broken((cost.run, *cost.off_runs))
         if spoilt:
-            print(f"home-weather: cost of {title} not printed: {', '.join(spoilt)} broken")
+            print(f"home-weather: cost of {cost.title} not printed: {', '.join(spoilt)} broken")
             continue
         for view in views:
-            line = cost_line(quality_name, (quality_run, timed[quality_run][view]),
-                             {run: timed[run][view] for run in off_runs})
-            print(f"home-weather: cost {view}, {title}: {line}")
+            line = cost_line(cost, timed[cost.run][view], {run: timed[run][view] for run in cost.off_runs})
+            print(f"home-weather: cost {view}, {cost.title}: {line}")
 
 
 try:

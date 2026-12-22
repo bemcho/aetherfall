@@ -32,6 +32,10 @@ LOOK_RUNS = ["tour", "rock", "rock-taa", *STILL_RUNS, *LARGE_STILL_RUNS, "clip"]
 GOLDEN_RUNS = ["gpu-off-golden", "gpu-high-golden"]
 TIMED_RUNS = ["gpu-off", "gpu-low", "gpu-high", "gpu-off-again", *GOLDEN_RUNS]
 RUNS = LOOK_RUNS + TIMED_RUNS
+# The runs whose pictures or costs are set beside another run's, and the pictures they may take
+# before the light is held: on the start card, which holds the Month itself.
+COMPARED_RUNS = [*STILL_RUNS, *LARGE_STILL_RUNS, *TIMED_RUNS]
+START_CARD_SHOTS = {"held-a", "held-b"}
 STEAM_RUNS = [*PLUME_PICTURES, *(f"{run}-1440" for run in PLUME_PICTURES), *TIMED_RUNS]
 LARGE_RUNS = [*LARGE_STILL_RUNS, "clip", *TIMED_RUNS]
 # The timed views in the path's order, and the poses the path takes them from.
@@ -419,7 +423,7 @@ def camera_at_each_shot(run):
 
 def motions(drag):
     """The relative motions xinput.py sends for a drag step, as (dx, dy) pairs."""
-    _, _, dx, dy, seconds = drag.split(":")
+    _, _, dx, dy, seconds, _hold_s = drag.split(":")
     count = max(1, int(float(seconds) * XINPUT_STEPS_PER_SECOND))
 
     def share(total, index):
@@ -513,18 +517,34 @@ class Plan(unittest.TestCase):
         drags = [step.split(":") for step in turn if step.startswith("drag:3:")]
         self.assertEqual([(int(drag[2]), float(drag[4])) for drag in drags], [(-120, 8.0), (120, 8.0)])
 
-    def test_the_day_runs_picture_nothing_before_full_daylight(self):
+    def test_the_compared_runs_picture_and_time_only_in_full_daylight_held_still(self):
+        """Full daylight begins at tick 60, and Space, pressed as that tick is logged, stops the Home
+        clock there. Nothing after it may run the clock again."""
         time = (REPO / "crates/af_home/src/time.rs").read_text()
         light = (REPO / "crates/aetherfall/src/home/light.rs").read_text()
         self.assertIn("DAWN_TICKS: HomeTick = TICKS_PER_DAY / 4;", light)
         dawn = int(re.search(r"TICKS_PER_DAY: HomeTick = (\d+);", time)[1]) // 4
-        for run in DAY_RUNS:
+        for run in COMPARED_RUNS:
             with self.subTest(run=run):
                 steps = sourced("weather_steps", run).split()
-                steps = steps[:steps.index("shot:day-opening")]
-                self.assertIn("key:Return:0.1", steps)
-                after_begin = steps[steps.index("key:Return:0.1") + 1:]
-                self.assertTrue(waits_pass(after_begin, [f"Home {dawn} hash 00000000000000aa"]))
+                begin = steps.index("key:Return:0.1")
+                full_daylight, pause, paused = steps[begin + 1:begin + 4]
+                self.assertTrue(waits_pass([full_daylight], [f"Home {dawn} hash 00000000000000aa"]))
+                self.assertEqual(pause, "key:space:0.1")
+                self.assertTrue(waits_pass([paused], ["Home speed: paused"]))
+                self.assertFalse(waits_pass([paused], ["Home speed: 1x"]))
+                keys_after = {step for step in steps[begin + 4:] if step.startswith(("key:", "down:", "click:"))}
+                self.assertLessEqual(keys_after, {"key:F1:0.2"})
+                shots_before = {step.removeprefix("shot:") for step in steps[:begin] if step.startswith("shot:")}
+                self.assertLessEqual(shots_before, START_CARD_SHOTS)
+
+    def test_every_drag_holds_still_after_its_press_and_before_its_release(self):
+        """The game drops the motion of the frame in which the button changes, so without a hold one
+        launch turns less than another."""
+        drags = [step.split(":") for run in RUNS for step in sourced("weather_steps", run).split()
+                 if step.startswith("drag:")]
+        self.assertTrue(drags)
+        self.assertEqual([drag for drag in drags if drag[5:] != ["0.2"]], [])
 
     def test_verify_runs_the_walk_in_a_group_of_its_own_with_the_gpu_to_itself(self):
         verify = json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]
@@ -570,7 +590,8 @@ class Plan(unittest.TestCase):
         first_shot = steps.index("shot:opening")
         for before in ("key:Return:0.1", "key:F1:0.2"):
             self.assertLess(steps.index(before), first_shot)
-        self.assertTrue(waits_pass(steps, [VIEW, CARD, "Home 60 hash 00000000000000aa", "Home windows: Hidden"]))
+        lines = [VIEW, CARD, "Home 60 hash 00000000000000aa", "Home speed: paused", "Home windows: Hidden"]
+        self.assertTrue(waits_pass(steps, lines))
 
     def test_the_timed_views_are_at_970_222_40_1164_and_619_m(self):
         poses = camera_at_each_shot("gpu-off")
@@ -581,7 +602,8 @@ class Plan(unittest.TestCase):
                 self.assertEqual(tuple(round(value, 1) for value in poses[view]), pose)
 
     def test_no_input_of_the_timed_path_turns_or_pans(self):
-        """A drag's lost motions would leave two runs at different places; a tilt stops at its limit."""
+        """A frame longer than a drag's hold would cost a turn or a pan a step, and leave two runs at
+        different places; a tilt stops at its limit."""
         steps = sourced("weather_steps", "gpu-off").split()
         drags = [step.split(":") for step in steps if step.startswith("drag:")]
         self.assertEqual([(drag[1], int(drag[2])) for drag in drags], [("3", 0)])
@@ -786,7 +808,7 @@ class Launches(unittest.TestCase):
     def test_every_run_launches_once_in_order(self):
         self.assertEqual(list(self.records), RUNS)
 
-    def test_each_run_sets_its_own_clouds_steam_gardens_antialiasing_light_and_size(self):
+    def test_each_run_sets_its_own_clouds_steam_gardens_antialiasing_light_size_and_vsync(self):
         self.assertEqual(sorted(CLOUDS), sorted(RUNS))
         for run, clouds in CLOUDS.items():
             with self.subTest(run=run):
@@ -798,6 +820,8 @@ class Launches(unittest.TestCase):
                 expected += [] if clouds is None else [f"game.clouds = {clouds}"]
                 if run in LARGE_RUNS:
                     expected += ["display.mode = windowed", "display.size = 2560x1440"]
+                if run in TIMED_RUNS:
+                    expected += ["display.vsync = off"]
                 self.assertEqual(self.records[run]["settings"].splitlines(), expected)
 
     def test_every_run_at_its_size_with_the_sky_on(self):
@@ -927,9 +951,9 @@ class Launches(unittest.TestCase):
             "High": "Off 2.00 ms, High 3.10 ms, cost 1.10 ms, measured; graphics clock MHz lowest/median/highest:"
                     " Off 1305/1305/1305, High 1305/1305/1305; cost at 2572 MHz 0.56 ms; card memory Off 3000 MiB,"
                     " High 3200 MiB, difference +200 MiB (whole card, other programs included)",
-            "High, golden light": "Off 5.00 ms, High 6.50 ms, cost 1.50 ms, measured; graphics clock MHz"
-                                  " lowest/median/highest: Off 1305/1305/1305, High 1305/1305/1305; cost at 2572 MHz"
-                                  " 0.76 ms; card memory Off 3500 MiB, High 3800 MiB, difference +300 MiB (whole"
+            "High, golden light": "Off 5.00 ms, High 6.50 ms, cost 1.50 ms, measured, one Off run; graphics clock"
+                                  " MHz lowest/median/highest: Off 1305/1305/1305, High 1305/1305/1305; cost at 2572"
+                                  " MHz 0.76 ms; card memory Off 3500 MiB, High 3800 MiB, difference +300 MiB (whole"
                                   " card, other programs included)",
         }
         for title, line in expected.items():
@@ -1083,7 +1107,7 @@ class Launches(unittest.TestCase):
             line = self.cost_lines(walk, title)["opening"]
             self.assertEqual("estimate (the two Off runs are 0.50 ms apart, more than 0.3 ms)" in line,
                              name == "0.5 apart", line)
-        self.assertIn(", measured;", self.cost_lines(walk, "High, golden light")["opening"])
+        self.assertIn(", measured, one Off run;", self.cost_lines(walk, "High, golden light")["opening"])
 
     @walking(FAKE_GAP="gpu-high:at-40m")
     def test_a_view_with_too_few_frames_fails_the_walk_and_its_cost_is_not_printed(self, walk):
