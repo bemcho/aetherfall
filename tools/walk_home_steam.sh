@@ -2,36 +2,38 @@
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # FX-07: the workshop vats' steam (the Settings row "Workshop steam": Off, Low, High).
 # Launches at 1280x720, each with its own settings file and walk directory (the walker gives each
-# its own XDG data): live Home with its own save, and one of the Rock City preview. Clouds stay
-# Off in every run (no line), and the sky stays on. Seven launches when the walk has the GPU to
-# itself (PWQ_WALK_SLOTS=1, a focused run), else four: the three gpu-* runs and the budget are
-# skipped and reported as NOT MEASURED.
+# its own XDG data): live Home with its own save, and one of the Rock City preview. The sky stays
+# on. Clouds stay Off (no line) in every run but `clouds`. Nine launches when the walk has the GPU
+# to itself (PWQ_WALK_SLOTS=1, a focused run), about 7 to 8 minutes; else six, about 5 minutes: the
+# three gpu-* runs and the budget are skipped and reported as NOT MEASURED. (Walk b51507f4 took
+# 341 s for seven launches.)
 #
 #  high      Steam High, the clock running. After Begin and full daylight the Month is paused
 #            (Space: the steam's clock is not the Month's) and the windows hidden (F1). Two
-#            pictures 8 s apart at 338 m (whole-a, whole-b: both south plumes from mouth to top),
-#            two 4 s apart at 222 m (at222-a, at222-b) and at 146 m (close-a, close-b: to look
-#            at, not judged), then back at 222 m F6 takes the sky away (sky-off). The walker
-#            records this run (-V, below).
+#            pictures 8 s apart at 338 m (whole-a, whole-b), one from 418 m (tops: the plumes to
+#            their tops, to look at), two 4 s apart at 222 m (at222-a, at222-b) and at 146 m
+#            (close-a, close-b: to look at), then back at 222 m F6 takes the sky away (sky-off).
 #  off       the same input with Steam Off: the pictures High is compared with. The whole-a
 #            pictures of off and high are the before and after, from one camera.
-#  still     Steam High under Reduce Motion: the same three pairs, which must hold.
+#  still     Steam High under Reduce Motion: the same three pairs; the two judged ones must hold.
+#            Then, back at 222 m, F3 to the Rock City preview and back (back).
 #  rock      Steam High under Reduce Motion in the Rock City preview (--rock-city): F4 works
 #            only there, live Home's clock owns the light. Original, Dawn, Night, Original.
+#  clouds    Steam High with Clouds High under Reduce Motion: the steam on the HDR path, one
+#            picture at 222 m to compare with `still`, which draws it without HDR.
+#  clip      Steam High, the clock running, recorded and not judged by pictures. -V records the
+#            game's window at 30 frames a second into walk-home-steam-clip/home-steam-clip.mp4,
+#            the last 10 s at 338 m. It needs ffmpeg with libx264, and the walker fails on an
+#            empty file. A run of its own: in walk b51507f4 only the recording run stood 5 to 10
+#            px off the others, a drag motion lost.
 #  gpu-off, gpu-high, gpu-off-again
 #            the close view, the costly one, held for 20 s with --trace-frames (-f): the median
 #            and p90 gpu_ms of the last 12 s of each. High's cost is its median over the mean of
-#            the two Off medians, held to 0.6 ms. It holds the HDR target and its tonemapping
-#            pass too. Only when the walk has the GPU to itself. One walk slot limits this job
-#            only: another lane's job or another program may use the GPU beside these. So the
-#            budget is HOLD: inconclusive, and the walk fails, when the two Off medians differ by
-#            more than 0.3 ms or High costs less than -0.3 ms: repeat the walk alone. A
-#            disturbance inside High alone still reads as a higher cost.
-#
-# -V (high only) records the game's window at 30 frames a second, from its first frame to the last
-# step, into walk-home-steam-high/home-steam-high.mp4; the 8 s at 338 m show the drift. It needs
-# ffmpeg with libx264, and the walker fails on an empty file. It changes no input and no picture,
-# but encoding costs CPU, so no gpu-* run takes it.
+#            the two Off medians, held to 0.6 ms. Only when the walk has the GPU to itself. One
+#            walk slot limits this job only: another lane's job or another program may use the GPU
+#            beside these. So the budget is HOLD: inconclusive, and the walk fails, when the two
+#            Off medians differ by more than 0.3 ms or High costs less than -0.3 ms: repeat the
+#            walk alone. A disturbance inside High alone still reads as a higher cost.
 #
 # The camera (gt_camera, home/art). The Table opens at 970 m and 60 degrees down, looking north,
 # its focus 200 m south of the city root. The focus stands on the ground under it (camera.rs,
@@ -41,48 +43,60 @@
 # 320 m east, two 67 to 72 m south and two 38 to 43 m north, their mouths 44 to 48 m over the root.
 #  - A middle-drag moves the focus 0.001 x the distance a pixel, 0.97 m at 970 m: drag:2:-323:175
 #    puts it 313 m east and 30 m south.
-#  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 2 more 222 m,
-#    2 more 146 m.
-#  - A right-drag turns 0.004 rad a pixel: 87 px up tilts from 60 to 40 degrees.
-#  - The eye is then 313 m east: 289 m south and 223 m up at 338 m, 200 and 148 m at 222 m, 142
-#    and 99 m at 146 m, at least 69 m from the nearest plume's axis, whose bound reaches at most
-#    34 m from it.
-#  - The south mouths project to (620,350) and (660,344) at 338 m, (607,343) and (674,333) at
-#    222 m. The steam leans up and to the right, downwind. At 338 m the south plumes end on
-#    screen, at (724,24) and (735,128).
+#  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 4 give 418 m,
+#    7 give 222 m, 9 give 146 m.
+#  - A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at 0.004 each, as walk
+#    b51507f4's pictures show): 87 px up tilts from 60 to 20 degrees.
+#  - The eye is then 313 m east: 348 m south and 121 m up at 338 m, 239 and 81 m at 222 m, 167
+#    and 55 m at 146 m, at least 95 m from the nearest mouth.
+#  - The south mouths project to (620,292) and (661,292) at 338 m, (608,245) and (673,246) at
+#    222 m. The steam bends up and to the right, downwind; its tops are over the screen's top at
+#    338 m and on screen at 418 m.
 # The old vent cards, over their whole loop (the bounds of the installed plume modules), cover on
 # screen, as left,top,right,bottom, south pair then north pair:
-#    338 m  (591,218,718,390) (642,253,730,371)  (598,73,695,204) (637,102,705,193)
-#    222 m  (548,113,787,411) (644,177,801,378)  (575,-67,725,128) (636,-20,738,115)
-#    146 m  (420,-121,991,459) (647,16,979,394)  (540,-267,772,21) (634,-191,787,7)
-# No card reaches a box below, so what differs there is not the cards' doing:
-#    steam      338 m (650,15,770,65), above the north cards
-#               222 m (745,20,815,100), right of the north cards and above the south ones
-#    placement  338 m (795,40,835,105), 222 m (875,10,915,110): just east of the plumes, where
-#               the march puts no steam
-#    control    338 m (40,120,300,380), 222 m (40,380,300,640): left of the vats, no steam and
-#               no moving water (which shows in the 222 m box at 338 m)
+#    338 m  (594,170,714,320) (642,206,726,311)  (602,130,690,236) (637,157,700,233)
+#    222 m  (557,45,773,290)  (644,106,789,277)  (584,33,714,181)  (636,74,726,178)
+# The boxes, 338 m and 222 m:
+#    steam      (650,30,700,110) and (660,2,740,30), above the cards: a plume is over its centre
+#               at every time
+#    placement  (805,30,845,130) and (850,30,890,130), just east of the plumes: at their widest
+#               and farthest sway they stay 1.4 of their radius off
+#    sky        (400,20,540,110) and (380,10,520,90), west of the plumes, 1.7 radii off
+#    control    (40,240,290,350) and (40,380,300,640), the city left of the vats: no steam, no
+#               moving water (which shows from y 360 down in the 338 m view)
+#    colour     222 m (590,190,625,230), in the plume over the south mouths, the city behind it
+#    cards      222 m (557,33,790,290), everything the cards covered
+# The moving plume changes its steam box by 4 to 7 between the two pictures of a pair (offline).
 # At 146 m the south cards reach over the top of the screen and no box there is judged.
 # The drags move 1 px a motion or so, because the game drops the motion of the frame that presses
 # a button and of the one that releases it. All this is arithmetic: open the pictures to check
 # the framing.
 #
-# Judged at 338 and 222 m, each box's numbers printed on every walk: in the steam box High differs
-# from Off by 4 more than in the control box (which shows what the HDR target alone changes), at
-# 222 m also with F6 off; High changes there between the two pictures of a pair by 1.5 more than
-# Off does; under Reduce Motion it holds; in the placement box High differs from Off by at most
-# 1.5 more than in the control box, so steam drawn east of its plumes fails (steam drawn well
-# west or high leaves the 222 m steam box empty; a shift south may pass: see the pictures).
+# First, the cameras. Every two pictures that are compared must agree in the control box, to 0.5
+# on one drawing path and to 3 across the two (HDR tonemaps the city after its edges are smoothed).
+# Else the walk ends in "HOLD: the two cameras differ" and judges no picture. Then, every number
+# printed on every walk:
+#  - the steam box of High differs from Off by 4 more than the control box, at 222 m also with F6
+#    off, and so does `still` after F3 back;
+#  - the sky box of High differs from Off by at most 1.5;
+#  - High changes its steam box between the two pictures of a pair by 1.5 more than Off does; under
+#    Reduce Motion it holds;
+#  - in the placement box High differs from Off by at most 1.5 more than in the control box, so
+#    steam drawn east of its plumes fails (steam drawn well west or high leaves the 222 m steam box
+#    empty; a shift north or south may pass: see the pictures);
+#  - after F3 there and back the cards box is as before: the cards do not show beside the steam;
+#  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
+#    differs there from Off by 15 or more.
 # F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
-# Logs: High says once that the steam is on with 4 vents and that it hid vent cards; Off says
-# neither; no run draws clouds; no error, panic, shader failure, weather warning or missing card.
-# The thresholds are first guesses.
+# Logs: a High run says once that the steam is on with 4 vents and that it hid vent cards; Off
+# says neither; only `clouds` draws clouds; no error, panic, shader failure, weather warning or
+# missing card. The thresholds are first guesses.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
 
 STEAM_SIZE=1280x720
-STEAM_LOOK_RUNS=(high off still rock)
+STEAM_LOOK_RUNS=(high off still rock clouds clip)
 STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-off gpu-high gpu-off-again)
 # This walk's command in pwq.json's verify phase, counted from zero.
 STEAM_RUN_INDEX=60
@@ -110,16 +124,26 @@ steam_selected_runs() {
 # The Steam value of a run's settings file.
 steam_quality() {
     case $1 in
-        high | still | rock | gpu-high) printf 'high\n' ;;
+        high | still | rock | clouds | clip | gpu-high) printf 'high\n' ;;
         off | gpu-off | gpu-off-again) printf 'off\n' ;;
         *) fail "no run named $1" ;;
     esac
 }
 
+# A run's settings file: its Steam row, and for `clouds` the Clouds row.
+steam_settings() {
+    local quality
+    quality=$(steam_quality "$1")
+    printf 'game.steam = %s\n' "$quality"
+    if [[ $1 == clouds ]]; then
+        printf 'game.clouds = high\n'
+    fi
+}
+
 # The runs that hold the steam still use the walk's still flags; the others let it move.
 steam_flags() {
     case $1 in
-        still | rock) printf '%s\n' "${walk_still_flags[@]}" ;;
+        still | rock | clouds) printf '%s\n' "${walk_still_flags[@]}" ;;
         *)
             local flag
             for flag in "${walk_still_flags[@]}"; do
@@ -168,24 +192,32 @@ steam_to_the_vats() {
     printf '%s' "at:640:360 $STEAM_PAN at:640:360 scroll:5 at:640:360 $STEAM_TILT at:640:360"
 }
 
+# From 222 m: F3 to the Rock City preview, which draws the steam on the look's HDR, and back.
+steam_there_and_back() {
+    printf '%s' 'key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat:15 sleep:2' \
+        ' key:F3:0.2 waitlog:Home\sview:\slive\sHome\sat:15 sleep:2 shot:back'
+}
+
 steam_steps() {
     local start
     start="$(steam_start "$1") $(steam_to_the_vats)"
-    local pairs='sleep:2 shot:whole-a sleep:8 shot:whole-b'
-    pairs+=' scroll:2 sleep:2 shot:at222-a sleep:4 shot:at222-b'
-    pairs+=' scroll:2 sleep:2 shot:close-a sleep:4 shot:close-b'
+    local pairs='sleep:2 shot:whole-a sleep:8 shot:whole-b scroll:-1 sleep:2 shot:tops'
+    pairs+=' scroll:3 sleep:2 shot:at222-a sleep:4 shot:at222-b'
+    pairs+=' scroll:2 sleep:2 shot:close-a sleep:4 shot:close-b scroll:-2'
     case $1 in
         high | off)
             printf '%s' "$start $pairs" \
-                ' scroll:-2 key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:2 shot:sky-off'
+                ' key:F6:0.2 waitlog:Home\ssky\sdisabled:15 sleep:2 shot:sky-off'
             ;;
-        still) printf '%s' "$start $pairs" ;;
+        still) printf '%s' "$start $pairs $(steam_there_and_back)" ;;
         rock)
             printf '%s' "$start scroll:2 sleep:2 shot:original" \
                 ' key:F4:0.2 waitlog:Home\slight\sdawn$:15 sleep:1 shot:dawn' \
                 ' key:F4:0.2 waitlog:Home\slight\snight$:15 sleep:1 shot:night' \
                 ' key:F4:0.2 waitlog:Home\slight\soriginal$:15 sleep:1 shot:original-again'
             ;;
+        clouds) printf '%s' "$start scroll:2 sleep:2 shot:at222-a" ;;
+        clip) printf '%s' "$start sleep:10" ;;
         gpu-*) printf '%s' "$start scroll:4 sleep:20" ;;
         *) fail "no run named $1" ;;
     esac
@@ -207,7 +239,7 @@ steam_out() {
 # What the walker records besides the pictures: a clip of the drift, or a frame trace.
 steam_recording() {
     case $1 in
-        high) printf '%s\n' -V ;;
+        clip) printf '%s\n' -V ;;
         gpu-*) printf '%s\n' -f ;;
     esac
 }
@@ -219,7 +251,7 @@ steam_launch() {
     rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/home-steam-$run"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     quality=$(steam_quality "$run")
-    (umask 077 && printf 'game.steam = %s\n' "$quality" > "$settings")
+    (umask 077 && steam_settings "$run" > "$settings")
     mapfile -t flags < <(steam_flags "$run")
     mapfile -t view < <(steam_view_flags "$run" "$save")
     mapfile -t recording < <(steam_recording "$run")
@@ -251,20 +283,27 @@ from PIL import Image, ImageChops, ImageStat
 
 tree, frames_check, *run_shots = sys.argv[1:]
 SIZE = (1280, 720)
-# The judged views' boxes (the header's arithmetic): where the steam is, just east of the plumes
-# where none is, and a part of the city with no steam and no moving water.
-PLUME_REGION = {"whole": (650, 15, 770, 65), "at222": (745, 20, 815, 100)}
-PLACEMENT_REGION = {"whole": (795, 40, 835, 105), "at222": (875, 10, 915, 110)}
-CONTROL_REGION = {"whole": (40, 120, 300, 380), "at222": (40, 380, 300, 640)}
+# The boxes of the two judged views (the header's arithmetic).
+PLUME_REGION = {"whole": (650, 30, 700, 110), "at222": (660, 2, 740, 30)}
+PLACEMENT_REGION = {"whole": (805, 30, 845, 130), "at222": (850, 30, 890, 130)}
+SKY_REGION = {"whole": (400, 20, 540, 110), "at222": (380, 10, 520, 90)}
+CONTROL_REGION = {"whole": (40, 240, 290, 350), "at222": (40, 380, 300, 640)}
+COLOUR_REGION = {"at222": (590, 190, 625, 230)}
+CARDS_REGION = {"at222": (557, 33, 790, 290)}
 VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b": "at222",
-           "sky-off": "at222", "original": "at222", "dawn": "at222", "night": "at222",
-           "original-again": "at222"}
+           "sky-off": "at222", "back": "at222", "original": "at222", "dawn": "at222",
+           "night": "at222", "original-again": "at222"}
 # Mean absolute difference over the three channels. First guesses, to be raised or lowered from
-# the first run's printed values and pictures.
+# the walk's printed values and pictures.
+CAMERA_CONTROL_MAX = 0.5
+CAMERA_ACROSS_PATHS_MAX = 3.0
 SHOWS_MEAN_MIN = 4.0
+SKY_MEAN_MAX = 1.5
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6
 MISPLACED_OVER_CONTROL_MAX = 1.5
+PATHS_MEAN_MAX = 6.0
+PATHS_TELL_MIN = 15.0
 LIGHT_CHANGE_MEAN_MIN = 4.0
 BUDGET_MS = 0.6
 # The two Off runs bracket High. Medians further apart than this, or High this far below them,
@@ -272,11 +311,26 @@ BUDGET_MS = 0.6
 OFF_DIFFERENCE_MAX_MS = 0.3
 COST_MIN_MS = -0.3
 TRACE_TAIL_S = 12.0
-SHOWN_SHOTS = ("whole-a", "at222-a", "sky-off")
+# Every two pictures the walk compares across a run or an F3: (run, shot, run, shot, control max).
+CAMERA_PAIRS = (
+    ("high", "whole-a", "off", "whole-a", CAMERA_CONTROL_MAX),
+    ("high", "at222-a", "off", "at222-a", CAMERA_CONTROL_MAX),
+    ("high", "sky-off", "off", "sky-off", CAMERA_CONTROL_MAX),
+    ("still", "whole-a", "off", "whole-a", CAMERA_CONTROL_MAX),
+    ("still", "at222-a", "off", "at222-a", CAMERA_CONTROL_MAX),
+    ("still", "back", "still", "at222-a", CAMERA_CONTROL_MAX),
+    ("clouds", "at222-a", "still", "at222-a", CAMERA_ACROSS_PATHS_MAX),
+)
+# (run, shot, the Off shot it must differ from)
+SHOWN_SHOTS = (("high", "whole-a", "whole-a"), ("high", "at222-a", "at222-a"),
+               ("high", "sky-off", "sky-off"), ("still", "back", "at222-a"))
+SKY_SHOTS = ("whole-a", "at222-a")
 MOVING_PAIRS = (("whole-a", "whole-b"), ("at222-a", "at222-b"))
 LIGHT_PAIRS = (("original", "dawn"), ("dawn", "night"), ("night", "original-again"))
-HIGH_RUNS = ("high", "still", "rock", "gpu-high")
+HIGH_RUNS = ("high", "still", "rock", "clouds", "clip", "gpu-high")
+CLOUD_RUNS = ("clouds",)
 STEAM_ON = "Home steam: on quality=High vents=4"
+CLOUDS_ON = "Home weather: first frame drawn"
 CARDS_HID = re.compile(r"Home steam: hid ([0-9]+) vent cards")
 error_level = re.compile(r"(^|\s)ERROR\s")
 game_error = re.compile(
@@ -303,10 +357,6 @@ def picture(run, shot):
         return image.convert("RGB")
 
 
-def region_of(shot):
-    return PLUME_REGION[VIEW_OF[shot]]
-
-
 def mean_difference(before, after, box):
     difference = ImageChops.difference(before.crop(box), after.crop(box))
     return sum(ImageStat.Stat(difference).mean) / 3
@@ -320,8 +370,11 @@ def check_log(run):
             failures.append(f"{run}: an error in {log}: {line}")
         if pass_warning.search(line):
             failures.append(f"{run}: a steam warning in {log}: {line}")
-        if "Home weather: first frame drawn" in line:
-            failures.append(f"{run}: clouds were drawn with the Clouds row off: {line}")
+    clouds = sum(CLOUDS_ON in line for line in lines)
+    if run in CLOUD_RUNS and clouds != 1:
+        failures.append(f"{run}: expected one '{CLOUDS_ON}' line, saw {clouds}")
+    if run not in CLOUD_RUNS and clouds:
+        failures.append(f"{run}: clouds were drawn with the Clouds row off")
     on = sum(STEAM_ON in line for line in lines)
     hidden = [int(found[1]) for found in map(CARDS_HID.search, lines) if found]
     print(f"home-steam: {run}: {on} 'steam on' line(s), vent cards hidden {hidden}")
@@ -334,31 +387,52 @@ def check_log(run):
         failures.append(f"{run}: Steam Off logged steam")
 
 
+def difference_in(pictures, region, first, second):
+    """The mean difference of two (run, shot) pictures in the first's box of `region`."""
+    (run, shot), (other, other_shot) = first, second
+    return mean_difference(pictures[run][shot], pictures[other][other_shot], region[VIEW_OF[shot]])
+
+
+def cameras_agree(pictures):
+    """Whether every compared pair stands on one camera; else each that does not is reported."""
+    apart = []
+    for run, shot, other, other_shot, limit in CAMERA_PAIRS:
+        control = difference_in(pictures, CONTROL_REGION, (run, shot), (other, other_shot))
+        print(f"home-steam: camera: {run} {shot} against {other} {other_shot}: control box {control:.2f}")
+        if control > limit:
+            apart.append(f"{run} {shot} against {other} {other_shot}: control box {control:.2f} > {limit}")
+    if apart:
+        failures.append(f"HOLD: the two cameras differ ({'; '.join(apart)}); no picture was judged")
+    return not apart
+
+
 def check_steam_shows(pictures):
-    for shot in SHOWN_SHOTS:
-        high, off = pictures["high"][shot], pictures["off"][shot]
-        view = VIEW_OF[shot]
-        shows, control, misplaced = (mean_difference(high, off, region[view])
+    for run, shot, off_shot in SHOWN_SHOTS:
+        pair = (run, shot), ("off", off_shot)
+        shows, control, misplaced = (difference_in(pictures, region, *pair)
                                      for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION))
-        print(f"home-steam: {shot}: High against Off: plume box {shows:.2f}, control box {control:.2f},"
+        print(f"home-steam: {shot}: {run} against Off: plume box {shows:.2f}, control box {control:.2f},"
               f" placement box {misplaced:.2f}")
         if shows - control < SHOWS_MEAN_MIN:
-            failures.append(f"high: the steam does not show in {shot}: {shows:.2f} (needs {SHOWS_MEAN_MIN}"
+            failures.append(f"{run}: the steam does not show in {shot}: {shows:.2f} (needs {SHOWS_MEAN_MIN}"
                             f" over the control's {control:.2f})")
         if misplaced - control > MISPLACED_OVER_CONTROL_MAX:
-            failures.append(f"high: the steam is in the wrong place in {shot}: {misplaced:.2f} east of the plumes"
-                            f" (at most {MISPLACED_OVER_CONTROL_MAX} over the control's {control:.2f})")
+            failures.append(f"{run}: the steam is in the wrong place in {shot}: {misplaced:.2f} east of the"
+                            f" plumes (at most {MISPLACED_OVER_CONTROL_MAX} over the control's {control:.2f})")
 
 
-def change_between(pictures, run, before, after):
-    return mean_difference(pictures[run][before], pictures[run][after], region_of(before))
+def check_sky(pictures):
+    for shot in SKY_SHOTS:
+        sky = difference_in(pictures, SKY_REGION, ("high", shot), ("off", shot))
+        print(f"home-steam: {shot}: sky box, High against Off {sky:.2f}")
+        if sky > SKY_MEAN_MAX:
+            failures.append(f"high: the sky is not as with Steam Off in {shot}: {sky:.2f} > {SKY_MEAN_MAX}")
 
 
 def check_motion(pictures):
     for before, after in MOVING_PAIRS:
-        moved = change_between(pictures, "high", before, after)
-        without = change_between(pictures, "off", before, after)
-        held = change_between(pictures, "still", before, after)
+        moved, without, held = (difference_in(pictures, PLUME_REGION, (run, before), (run, after))
+                                for run in ("high", "off", "still"))
         print(f"home-steam: {before} -> {after}: moved {moved:.2f}, Off {without:.2f}, under Reduce Motion {held:.2f}")
         if moved - without < MOVES_OVER_OFF_MIN:
             failures.append(f"high: the steam did not move from {before} to {after}: {moved:.2f} (needs"
@@ -368,9 +442,30 @@ def check_motion(pictures):
                             f" {held:.2f} > {HELD_MEAN_MAX}")
 
 
-def check_light(frames):
+def check_back(pictures):
+    """F3 there and back under Reduce Motion: the picture is the one from before."""
+    changed = difference_in(pictures, CARDS_REGION, ("still", "back"), ("still", "at222-a"))
+    print(f"home-steam: F3 there and back: cards box {changed:.2f}")
+    if changed > HELD_MEAN_MAX:
+        failures.append(f"still: the vats are not as before F3 there and back (do cards show beside the"
+                        f" steam?): {changed:.2f} > {HELD_MEAN_MAX}")
+
+
+def check_paths(pictures):
+    """The steam's colour with HDR (`clouds`) and without (`still`), measured in the plume."""
+    told = difference_in(pictures, COLOUR_REGION, ("still", "at222-a"), ("off", "at222-a"))
+    apart = difference_in(pictures, COLOUR_REGION, ("clouds", "at222-a"), ("still", "at222-a"))
+    print(f"home-steam: colour box: the two paths differ by {apart:.2f}, steam from Off by {told:.2f}")
+    if told < PATHS_TELL_MIN:
+        failures.append(f"still: the colour box does not tell steam from the city: {told:.2f} < {PATHS_TELL_MIN}")
+    if apart > PATHS_MEAN_MAX:
+        failures.append(f"clouds: the steam's colour differs between the two drawing paths:"
+                        f" {apart:.2f} > {PATHS_MEAN_MAX}")
+
+
+def check_light(pictures):
     for before, after in LIGHT_PAIRS:
-        change = mean_difference(frames[before], frames[after], region_of(before))
+        change = difference_in(pictures, PLUME_REGION, ("rock", before), ("rock", after))
         print(f"home-steam: rock: {before} -> {after} mean difference {change:.2f}")
         if change < LIGHT_CHANGE_MEAN_MIN:
             failures.append(f"rock: F4 did not change the light from {before} to {after}:"
@@ -427,9 +522,9 @@ try:
     pictures = {run: {shot: picture(run, shot) for shot in names.split(",") if shot} for run, names in shots.items()}
     for run in shots:
         check_log(run)
-    check_steam_shows(pictures)
-    check_motion(pictures)
-    check_light(pictures["rock"])
+    if cameras_agree(pictures):
+        for check in (check_steam_shows, check_sky, check_motion, check_back, check_paths, check_light):
+            check(pictures)
     if "gpu-off" in shots:
         check_gpu_budget()
 except (OSError, ValueError, KeyError, IndexError) as error:
@@ -458,9 +553,9 @@ main() {
         steam_launch "$tree" "$walk" "$run"
     done
     steam_judge "$tree" "${runs[@]}"
-    printf '%s\n' 'home-steam: the steam shows with Clouds Off and with F6 off, moves, and holds under Reduce Motion.' \
-        'home-steam: before and after: whole-a of off and of high. The drift: walk-home-steam-high/home-steam-high.mp4.' \
-        'home-steam: open the whole, at222, close, sky-off and rock pictures to judge the look and the framing.'
+    printf '%s\n' 'home-steam: the steam shows with and without HDR and leaves the sky alone, moves, and holds under Reduce Motion.' \
+        'home-steam: before and after: whole-a of off and of high. The drift: walk-home-steam-clip/home-steam-clip.mp4.' \
+        'home-steam: open the whole, tops, at222, close, sky-off, back and rock pictures to judge the look and the framing.'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
