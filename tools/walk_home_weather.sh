@@ -3,14 +3,14 @@
 # FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
 # Each launch has its own settings file under its own walk directory (the walker gives each its own
 # XDG data): live Home with its own save, and two of the Rock City preview. The sky stays on: no
-# --no-sky. Every settings file names Workshop steam, Gardens (Off: they move) and the antialiasing
-# (SMAA; TAA in rock-taa only), which counts in Rock City; live Home draws with MSAA whatever it says.
-# It also names the coming Home light (game.gfx_home_look, not in this build, which keeps an unknown
-# key): off for the pictures, which are compared with one another, and on for the timed runs, since
-# the budget counts with it.
-# Nineteen launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
-# in pwq.json, or PWQ_WALK_SLOTS=1), else twelve: the seven gpu-* runs and the budget are skipped and
-# reported as NOT MEASURED. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
+# --no-sky. Every settings file names Workshop steam, Gardens (Off: they move), the antialiasing and
+# the golden light in Home (game.gfx_home_look). The golden light is Off, the game's default, in
+# every run but the two *-golden ones, which name TAA too. The antialiasing counts only where the
+# city's look is on, in Rock City and in the golden runs (TAA in rock-taa and those, else SMAA);
+# live Home with the golden light off draws with MSAA whatever it says.
+# Eighteen launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
+# in pwq.json, or PWQ_WALK_SLOTS=1), else twelve: the six timed gpu-* runs are skipped, and no cost
+# is reported. 1280x720, except the runs named *-1440, clip and gpu-*, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -76,28 +76,25 @@
 # over the 16 px blocks of day-edge's top band where Low or High keeps Off's structure (correlation
 # 0.95, so clear sky), how much darker the mean luminance is than Off's.
 #
-#  gpu-off, gpu-high, gpu-low, gpu-off-again
-#            the same camera path and settings after Begin with --trace-frames (-f). Printed: the
-#            median and p90 gpu_ms of each and the difference of the two Off medians. High's and
-#            Low's cost, their median over the mean of the two Off medians, is held to 1.5 ms and
-#            0.8 ms (1280x720) as PASS or FAIL. Only when the walk has the GPU to itself: beside
-#            other walks the times mean nothing. One walk slot limits this job only: another
-#            lane's job or another program may use the GPU beside these. So the whole result is
-#            HOLD: inconclusive, and the walk fails, when the two Off medians differ by more than
-#            0.3 ms or High or Low costs less than -0.3 ms: repeat the walk alone. A disturbance
-#            inside High or Low alone still reads as a higher cost.
-#  gpu-off-steam-1440, gpu-high-steam-1440, gpu-low-steam-1440
-#            where the owner plays: the same path at 2560x1440 with Workshop steam High, its default,
-#            under Clouds Off, High and Low. With that steam Low marches at half resolution. Printed
-#            beside this Off and not judged: no budget is set for this size.
+#  gpu-off, gpu-low, gpu-high, gpu-off-again, gpu-off-golden, gpu-high-golden
+#            the costs, at 2560x1440 with Workshop steam High, the owner's defaults: after Begin and
+#            full daylight, F1 hides windows and names, and five views are each held and then
+#            pictured while --trace-frames (-f) runs: opening (970 m), at-222m, at-40m, far
+#            (1,164 m) and low (619 m, tilted to the 12-degree limit). Clouds Off, Low and High, Off
+#            again; then Off and High with the golden light on. With the steam High, Low marches at
+#            half resolution.
 #
-# The card's clock. It follows the load, so the lighter Off is clocked lower, reads dearer and makes
-# a cost look small. Each gpu-* run samples the graphics and memory clock twice a second (card.csv)
-# and prints, over the seconds of its counted frames, the medians beside its gpu_ms, and that time
-# at one clock (ms * MHz / 2572). A budget is PASS or FAIL only when the graphics clocks of High or
-# Low and of both Offs lie within 3 % and the memory clock is the same step. Else, or with fewer
-# than a sample a second, it is HOLD and the walk fails; the cost at one clock is then printed as
-# an estimate.
+# The costs. Nothing is judged: a cost is reported for the owner to decide from. One line per view
+# and quality (Low, High, and High under the golden light, counted from its own Off): the medians of
+# gpu_ms of Off and of the quality over each view's last VIEW_WINDOW_S, their difference, the
+# graphics clock's lowest, median and highest of both, the difference at one clock (ms * MHz /
+# 2572), and the card's used memory, the whole card's, other programs included. It ends in
+# "measured", or in "estimate" with why: median graphics clocks more than 3 % apart, another memory
+# clock step, fewer than a clock sample a second, or the view's two Off runs more than 0.3 ms apart.
+# The golden line has one Off run, so nothing shows whether that one drifted.
+# The card is sampled twice a second (card.csv); the stills' file times place the views in the trace.
+# One walk slot limits this job only: another lane's job or another program may use the GPU beside
+# these.
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
@@ -138,14 +135,18 @@ WEATHER_LARGE_SIZE=2560x1440
 # Clouds Off, Low and High on the two cloud views, and the steam's plumes.
 WEATHER_STILL_RUNS=(day-off day-clouds-low day-high plume-clouds-low)
 WEATHER_LOOK_RUNS=(tour rock rock-taa "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STILL_RUNS[@]/%/-1440}" clip)
-WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-off gpu-high gpu-low gpu-off-again
-    gpu-off-steam-1440 gpu-high-steam-1440 gpu-low-steam-1440)
+# The timed runs, in launch order: the two Off runs stand around Low and High; then Off and High
+# with the golden light on.
+WEATHER_TIMED_RUNS=(gpu-off gpu-low gpu-high gpu-off-again gpu-off-golden gpu-high-golden)
+WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" "${WEATHER_TIMED_RUNS[@]}")
 # The low view's two right-drags, in the order weather_low_view makes them.
 WEATHER_LOW_TILT='drag:3:0:-280:0.8'
 WEATHER_LOW_TURN='drag:3:-330:0:5.5'
 WEATHER_LOW_TURN_BACK='drag:3:330:0:5.5'
 # The focus from the opening to the vats (walk_home_steam.sh), with a hold that keeps every step.
 WEATHER_PLUME_PAN='drag:2:-323:175:6.0:0.2'
+# How long a timed view is held before its still. Its frames are timed inside the hold.
+WEATHER_VIEW_HOLD='sleep:5'
 # The clip's slow turn and back.
 WEATHER_CLIP_TURN='drag:3:-120:0:8.0:0.2'
 WEATHER_CLIP_TURN_BACK='drag:3:120:0:8.0:0.2'
@@ -173,7 +174,7 @@ weather_selected_runs() {
 # The window's size in this run.
 weather_size() {
     case $1 in
-        *-1440 | clip) printf '%s\n' "$WEATHER_LARGE_SIZE" ;;
+        *-1440 | clip | gpu-*) printf '%s\n' "$WEATHER_LARGE_SIZE" ;;
         *) printf '%s\n' "$WEATHER_SIZE" ;;
     esac
 }
@@ -188,9 +189,9 @@ weather_centre() {
 # The Clouds line of a run's settings file; the day-off runs have none.
 weather_clouds() {
     case ${1%-1440} in
-        tour | rock | rock-taa | day-high | clip | gpu-high | gpu-high-steam) printf 'high\n' ;;
-        day-clouds-low | plume-clouds-low | gpu-low | gpu-low-steam) printf 'low\n' ;;
-        gpu-off | gpu-off-again | gpu-off-steam) printf 'off\n' ;;
+        tour | rock | rock-taa | day-high | clip | gpu-high | gpu-high-golden) printf 'high\n' ;;
+        day-clouds-low | plume-clouds-low | gpu-low) printf 'low\n' ;;
+        gpu-off | gpu-off-again | gpu-off-golden) printf 'off\n' ;;
         day-off) ;;
         *) fail "no run named $1" ;;
     esac
@@ -198,28 +199,28 @@ weather_clouds() {
 
 weather_steam() {
     case $1 in
-        day-off | day-off-1440 | day-high | day-high-1440 | plume-* | gpu-*-steam-1440) printf 'high\n' ;;
+        day-off | day-off-1440 | day-high | day-high-1440 | plume-* | gpu-*) printf 'high\n' ;;
         *) printf 'off\n' ;;
     esac
 }
 
 weather_antialiasing() {
     case $1 in
-        rock-taa) printf 'taa\n' ;;
+        rock-taa | gpu-*-golden) printf 'taa\n' ;;
         *) printf 'smaa\n' ;;
     esac
 }
 
-# The new Home light: the pictures go without it, the timed runs with it.
+# The golden light in Home, which is Off unless the player turns it on.
 weather_home_light() {
     case $1 in
-        gpu-*) printf 'on\n' ;;
+        gpu-*-golden) printf 'on\n' ;;
         *) printf 'off\n' ;;
     esac
 }
 
 # A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
-# only where a run pictures or times it. The day-off runs have no Clouds line.
+# only where a run pictures the plumes or is timed. The day-off runs have no Clouds line.
 weather_settings() {
     local clouds size
     clouds=$(weather_clouds "$1")
@@ -264,7 +265,8 @@ WEATHER_FIRST_DRAWN='Home\sweather:\sfirst\sframe\sdrawn'
 
 # The runs that wait on the start card for Clouds Low or High to draw before their pictures. The
 # rock runs picture the clouds too, but have no start card and wait for their first frame in their
-# own steps; the GPU runs take no pictures and keep one camera path with Off.
+# own steps; the timed runs' first picture comes some 20 s later, and they keep one camera path with
+# Off.
 weather_pictures_clouds() {
     case ${1%-1440} in
         tour | day-clouds-low | day-high | plume-clouds-low | clip)
@@ -295,6 +297,18 @@ weather_low_view() {
     local centre=$1 notches=$2 shot=$3
     printf '%s' "at:$centre scroll:$notches $WEATHER_LOW_TILT" \
         " at:$centre $WEATHER_LOW_TURN sleep:1 shot:$shot"
+}
+
+# The timed path, windows and names hidden, with the pointer at CENTRE: each view is held and then
+# pictured. Every input is a wheel step or a tilt that stops at its limit, so two runs stand in the
+# same places; a turn would not (see the low view above).
+weather_timed_views() {
+    local centre=$1 hold=$WEATHER_VIEW_HOLD
+    printf '%s' "at:$centre $hold shot:opening" \
+        " scroll:7 $hold shot:at-222m" \
+        " scroll:9 $hold shot:at-40m" \
+        " scroll:-16 $hold shot:far" \
+        " scroll:3 $WEATHER_LOW_TILT $hold shot:low"
 }
 
 # From the opening, windows hidden, to the plume and its picture, with the pointer at CENTRE.
@@ -358,8 +372,7 @@ weather_steps() {
                 ' sleep:1 shot:clip-end'
             ;;
         gpu-*)
-            printf '%s' "$start_card sleep:1 $begin sleep:3 at:$centre scroll:7 sleep:3 scroll:9 sleep:3" \
-                ' scroll:-16 sleep:3 drag:3:280:0:2.0 sleep:3 drag:3:-280:0:2.0 sleep:3'
+            printf '%s' "$start_card $begin $hide_windows $(weather_timed_views "$centre")"
             ;;
         *) fail "no run named $1" ;;
     esac
@@ -374,11 +387,11 @@ weather_shots() {
     return 0
 }
 
-# The card's graphics and memory clock into FILE, twice a second until stopped, as walk_taa.sh
-# samples it.
+# The card's graphics and memory clock and its used memory into FILE, twice a second until
+# stopped.
 weather_card_log=''
 weather_record_card() {
-    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem --format=csv,noheader,nounits \
+    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem,memory.used --format=csv,noheader,nounits \
         -lms 500 > "$1" &
     weather_card_log=$!
 }
@@ -421,7 +434,7 @@ weather_launch() {
     weather_stop_card_log
 }
 
-# The pictures and logs of the launched runs, judged together; with the gpu-* runs, the budget too.
+# The pictures and logs of the launched runs, judged together; with the gpu-* runs, their costs.
 weather_judge() {
     local tree=$1 run shots=()
     shift
@@ -497,14 +510,20 @@ REQUIRED_LINES = {
     "rock-taa": ("City look antialiasing: Taa", TAA_DRAWN),
 }
 FORBIDDEN_LINES = {"rock": (TAA_DRAWN,)}
-BUDGET_MS = {"High": 1.5, "Low": 0.8}
-# One rule for the GPU budget of all walks: Off is measured before and after.
+# A timed view's frames are those of the VIEW_WINDOW_S that end VIEW_END_BEFORE_STILL_S before its
+# still was written: after the camera has come to rest, and before the capture can stall the game.
+VIEW_WINDOW_S = 2.5
+VIEW_END_BEFORE_STILL_S = 2.0
+VIEW_MIN_FRAMES = 20
+# A cost is an estimate when the two Off runs of a view are farther apart than this.
 OFF_DIFFERENCE_MAX_MS = 0.3
-COST_MIN_MS = -0.3
-# In launch order: the two Off runs stand around High and Low.
-GPU_RUNS = ("gpu-off", "gpu-high", "gpu-low", "gpu-off-again")
-# Off, High and Low at the owner's size and steam.
-OWNER_RUNS = ("gpu-off-steam-1440", "gpu-high-steam-1440", "gpu-low-steam-1440")
+# Each cost line: what it is of, the quality's name, its run and the Off runs it is counted from.
+PLAIN_OFF_RUNS = ("gpu-off", "gpu-off-again")
+COSTS = (
+    ("Low", "Low", "gpu-low", PLAIN_OFF_RUNS),
+    ("High", "High", "gpu-high", PLAIN_OFF_RUNS),
+    ("High, golden light", "High", "gpu-high-golden", ("gpu-off-golden",)),
+)
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
@@ -534,8 +553,12 @@ def out(run):
     return Path(tree) / "target/playtest" / f"walk-home-weather-{run}"
 
 
+def still(run, shot):
+    return out(run) / f"home-weather-{run}-{shot}.png"
+
+
 def picture(run, shot):
-    path = out(run) / f"home-weather-{run}-{shot}.png"
+    path = still(run, shot)
     with Image.open(path, formats=("PNG",)) as image:
         if image.size != sizes[run]:
             raise ValueError(f"{path}: expected {sizes[run][0]}x{sizes[run][1]}, got {image.size}")
@@ -737,33 +760,37 @@ NOMINAL_BOOST_MHZ = 2572  # the card's nominal boost, the one clock times are co
 CLOCK_SPREAD_MAX = 0.03
 
 
+class CardSample(NamedTuple):
+    taken_s: float
+    graphics_mhz: int
+    memory_mhz: int
+    used_mib: int
+
+
 class CardClock(NamedTuple):
     graphics_mhz: float
     memory_mhz: float
-    samples: int
 
 
 def card_samples(path):
-    """(wall-clock second, graphics MHz, memory MHz) of each whole line that nvidia-smi wrote for
-    timestamp,clocks.gr,clocks.mem as csv,noheader,nounits; none without the file."""
+    """Each whole line that nvidia-smi wrote for timestamp,clocks.gr,clocks.mem,memory.used as
+    csv,noheader,nounits; none without the file."""
     if not path.is_file():
         return []
     samples = []
     for line in path.read_text().splitlines(keepends=True):
         fields = [field.strip() for field in line.split(",")]
-        if len(fields) == 3 and line.endswith("\n") and all(field.isdigit() for field in fields[1:]):
+        if len(fields) == 4 and line.endswith("\n") and all(field.isdigit() for field in fields[1:]):
             taken = datetime.strptime(fields[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            samples.append((taken, int(fields[1]), int(fields[2])))
+            samples.append(CardSample(taken, *map(int, fields[1:])))
     return samples
 
 
-def card_clock(samples, first_s, last_s):
-    """The median clocks from first_s to last_s; None with fewer than a sample a second."""
-    during = [(graphics, memory) for taken, graphics, memory in samples if first_s <= taken <= last_s]
-    if len(during) < max(1, math.floor(last_s - first_s)):
+def card_clock(samples, seconds):
+    """The median clocks of the samples of a span; None with fewer than a sample a second."""
+    if len(samples) < max(1, math.floor(seconds)):
         return None
-    graphics, memory = zip(*during)
-    return CardClock(median(graphics), median(memory), len(during))
+    return CardClock(median(s.graphics_mhz for s in samples), median(s.memory_mhz for s in samples))
 
 
 def at_nominal_clock(ms, clock):
@@ -786,134 +813,98 @@ def unlike_clocks(clocks):
 
 
 # This walk's own again.
-class TimedRun(NamedTuple):
+class TimedView(NamedTuple):
     median_ms: float
-    p90_ms: float
-    clock: CardClock | None
+    card: list  # the card's samples over the view's frames
 
 
-def timed_run(run):
-    """A run's GPU times and the card's clocks over the seconds of the frames they are from; None
-    when its trace failed."""
+def timed_views(run, views):
+    """Each view's GPU time and card samples, by view; a view with too few frames is left out."""
     path = out(run) / "frames.csv"
     report = subprocess.run([sys.executable, "-B", frames_check, str(path)], capture_output=True, text=True)
     print((report.stdout or report.stderr).strip())
     if report.returncode != 0:
         failures.append(f"{run}: the frame trace {path} failed its check")
-        return None
+        return {}
     with path.open(encoding="utf-8", newline="") as trace:
         rows = list(csv.DictReader(trace))
     # The game writes the trace's last row as it quits, so the file's time places its seconds.
     start_s = path.stat().st_mtime - float(rows[-1]["elapsed_s"])
-    counted = [row for row in rows if row["gpu_ms"]]
-    times = sorted(float(row["gpu_ms"]) for row in counted)
-    first_s, last_s = (start_s + float(row["elapsed_s"]) for row in (counted[0], counted[-1]))
-    clock = card_clock(card_samples(out(run) / "card.csv"), first_s, last_s)
-    return TimedRun(median(times), times[math.ceil(len(times) * 90 / 100) - 1], clock)
+    frames = [(start_s + float(row["elapsed_s"]), float(row["gpu_ms"])) for row in rows if row["gpu_ms"]]
+    samples = card_samples(out(run) / "card.csv")
+    found = {}
+    for view in views:
+        last_s = still(run, view).stat().st_mtime - VIEW_END_BEFORE_STILL_S
+        first_s = last_s - VIEW_WINDOW_S
+        times = [ms for taken_s, ms in frames if first_s <= taken_s <= last_s]
+        if len(times) < VIEW_MIN_FRAMES:
+            failures.append(f"{run}: {view} has {len(times)} frames with a GPU time, fewer than {VIEW_MIN_FRAMES}")
+            continue
+        found[view] = TimedView(median(times), [s for s in samples if first_s <= s.taken_s <= last_s])
+    return found
 
 
-def print_clock(run, timed):
-    if timed.clock is None:
-        print(f"home-weather: {run}: card clock not recorded, {timed.median_ms:.2f} ms")
-        return
-    print(f"home-weather: {run}: card {timed.clock.graphics_mhz:.0f} MHz graphics, {timed.clock.memory_mhz:.0f} MHz"
-          f" memory ({timed.clock.samples} samples), {timed.median_ms:.2f} ms is"
-          f" {at_nominal_clock(timed.median_ms, timed.clock):.2f} ms at {NOMINAL_BOOST_MHZ} MHz")
-
-
-def cost_over_off(ms, off_ms, off_again_ms):
+def over_off(value, off_values):
     # Rounded so that a value on a limit is not moved past it by float arithmetic.
-    return round(ms - (off_ms + off_again_ms) / 2, 6) + 0.0
+    return round(value - fmean(off_values), 6) + 0.0
 
 
-def clock_hold(quality, timed, off, again):
-    """The HOLD for runs whose clocks do not let their times be compared; None when they do."""
-    compared = {"Off": off, quality: timed, "Off again": again}
-    reason = unlike_clocks({name: run.clock for name, run in compared.items()})
-    if reason is None:
-        return None
-    if any(run.clock is None for run in compared.values()):
-        raw = cost_over_off(timed.median_ms, off.median_ms, again.median_ms)
-        return f"HOLD: inconclusive, {reason}; no estimate without the clocks, the raw {raw:.2f} ms is not judged"
-    converted = [at_nominal_clock(run.median_ms, run.clock) for run in (timed, off, again)]
-    return (f"HOLD: inconclusive, {reason}; estimated cost {cost_over_off(*converted):.2f} ms at"
-            f" {NOMINAL_BOOST_MHZ} MHz (an estimate, not judged)")
+def clock_range(samples):
+    if not samples:
+        return "not sampled"
+    graphics = [s.graphics_mhz for s in samples]
+    return f"{min(graphics)}/{median(graphics):.0f}/{max(graphics)}"
 
 
-def disturbances(off, off_again, costs):
-    """Why the times cannot be judged; none when the machine held still."""
-    # Rounded so that a value on a limit is not moved past it by float arithmetic.
-    difference = round(abs(off_again - off), 6)
-    reasons = []
-    if difference > OFF_DIFFERENCE_MAX_MS:
-        reasons.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
-    reasons += [f"{quality} measured {cost:.2f} ms against Off, below {COST_MIN_MS} ms"
-                for quality, cost in costs.items() if cost < COST_MIN_MS]
-    return reasons
+def card_memory(quality_name, samples, off_samples):
+    if not samples or not off_samples:
+        return "card memory not sampled"
+    used, off_used = (median(s.used_mib for s in found) for found in (samples, off_samples))
+    return (f"card memory Off {off_used:.0f} MiB, {quality_name} {used:.0f} MiB, difference {used - off_used:+.0f} MiB"
+            " (whole card, other programs included)")
 
 
-def budget_verdict(cost, budget):
-    if cost > budget:
-        return f"FAIL: the clouds cost {cost:.2f} ms, over the {budget} ms budget"
-    return f"PASS: the clouds cost {cost:.2f} ms of the {budget} ms budget"
+def cost_line(quality_name, timed, offs):
+    """One view's cost of a quality over the Off runs, which are by run name."""
+    name, view = timed
+    off_ms = [off.median_ms for off in offs.values()]
+    clocks = {run: card_clock(found.card, VIEW_WINDOW_S) for run, found in {**offs, name: view}.items()}
+    reasons = [reason] if (reason := unlike_clocks(clocks)) else []
+    apart = round(max(off_ms) - min(off_ms), 6)
+    if apart > OFF_DIFFERENCE_MAX_MS:
+        reasons.append(f"the two Off runs are {apart:.2f} ms apart, more than {OFF_DIFFERENCE_MAX_MS} ms")
+    word = f"estimate ({'; '.join(reasons)})" if reasons else "measured"
+    if None in clocks.values():
+        at_one_clock = "no cost at one clock"
+    else:
+        converted = over_off(at_nominal_clock(view.median_ms, clocks[name]),
+                             [at_nominal_clock(off.median_ms, clocks[run]) for run, off in offs.items()])
+        at_one_clock = f"cost at {NOMINAL_BOOST_MHZ} MHz {converted:.2f} ms"
+    off_samples = [sample for off in offs.values() for sample in off.card]
+    return (f"Off {fmean(off_ms):.2f} ms, {quality_name} {view.median_ms:.2f} ms,"
+            f" cost {over_off(view.median_ms, off_ms):.2f} ms, {word}; graphics clock MHz lowest/median/highest:"
+            f" Off {clock_range(off_samples)}, {quality_name} {clock_range(view.card)}; {at_one_clock};"
+            f" {card_memory(quality_name, view.card, off_samples)}")
 
 
-def report_verdict(subject, verdict):
-    line = f"{subject}: {verdict}"
-    print(f"home-weather: {line}")
-    if not verdict.startswith("PASS"):
-        failures.append(line)
+def broken(runs):
+    """Those of the runs that the walk has a failure for."""
+    return [run for run in runs if any(failure.startswith(f"{run}: ") for failure in failures)]
 
 
-def check_gpu_budget():
-    measured = [timed_run(run) for run in GPU_RUNS]
-    if None in measured:
-        return
-    off, high, low, again = measured
-    print(f"home-weather: gpu medians: Off {off.median_ms:.2f} ms (p90 {off.p90_ms:.2f}),"
-          f" High {high.median_ms:.2f} ms (p90 {high.p90_ms:.2f}), Low {low.median_ms:.2f} ms (p90 {low.p90_ms:.2f}),"
-          f" Off again {again.median_ms:.2f} ms (p90 {again.p90_ms:.2f}),"
-          f" Off difference {abs(again.median_ms - off.median_ms):.2f} ms")
-    for run, timed in zip(GPU_RUNS, measured):
-        print_clock(run, timed)
-    costs = {}
-    for quality, timed in (("High", high), ("Low", low)):
-        held = clock_hold(quality, timed, off, again)
-        if held:
-            report_verdict(f"Clouds budget, {quality}", held)
-        else:
-            costs[quality] = cost_over_off(timed.median_ms, off.median_ms, again.median_ms)
-    if not costs:
-        return
-    disturbed = disturbances(off.median_ms, again.median_ms, costs)
-    if disturbed:
-        report_verdict("Clouds budget", f"HOLD: inconclusive, {'; '.join(disturbed)};"
-                       " the machine was disturbed, repeat this walk alone")
-        return
-    for quality, cost in costs.items():
-        report_verdict(f"Clouds budget, {quality}", budget_verdict(cost, BUDGET_MS[quality]))
-
-
-def print_where_the_owner_plays():
-    """Printed and never judged: no budget is set for this size."""
-    measured = [timed_run(run) for run in OWNER_RUNS]
-    if None in measured:
-        return
-    off, high, low = measured
-    print(f"home-weather: where the owner plays (2560x1440, Workshop steam High), not judged: gpu medians:"
-          f" Off {off.median_ms:.2f} ms (p90 {off.p90_ms:.2f}), High {high.median_ms:.2f} ms (p90 {high.p90_ms:.2f}),"
-          f" Low, at half resolution with the steam, {low.median_ms:.2f} ms (p90 {low.p90_ms:.2f})")
-    for run, timed in zip(OWNER_RUNS, measured):
-        print_clock(run, timed)
-    for quality, timed in (("High", high), ("Low", low)):
-        line = f"{quality} less Off: {cost_over_off(timed.median_ms, off.median_ms, off.median_ms):.2f} ms"
-        if off.clock and timed.clock:
-            converted = [at_nominal_clock(run.median_ms, run.clock) for run in (timed, off, off)]
-            line += f", {cost_over_off(*converted):.2f} ms at {NOMINAL_BOOST_MHZ} MHz"
-        reason = unlike_clocks({"Off": off.clock, quality: timed.clock})
-        if reason:
-            line += f" (an estimate only: {reason})"
-        print(f"home-weather: where the owner plays: {line}")
+def print_costs(views):
+    """A line for each view and quality. A cost from a broken run would be a lie: none is printed."""
+    timed_runs = dict.fromkeys(run for _, _, quality_run, offs in COSTS for run in (*offs, quality_run))
+    timed = {run: timed_views(run, views) for run in timed_runs}
+    for title, quality_name, quality_run, off_runs in COSTS:
+        spoilt = broken((quality_run, *off_runs))
+        if spoilt:
+            print(f"home-weather: cost of {title} not printed: {', '.join(spoilt)} broken")
+            continue
+        for view in views:
+            line = cost_line(quality_name, (quality_run, timed[quality_run][view]),
+                             {run: timed[run][view] for run in off_runs})
+            print(f"home-weather: cost {view}, {title}: {line}")
 
 
 try:
@@ -969,8 +960,7 @@ try:
     check_clip()
 
     if "gpu-off" in shots:
-        check_gpu_budget()
-        print_where_the_owner_plays()
+        print_costs(shots["gpu-off"].split(","))
 except (OSError, ValueError, KeyError) as error:
     failures.append(str(error))
 
@@ -991,7 +981,7 @@ main() {
     trap weather_stop_card_log EXIT
     mapfile -t runs < <(weather_selected_runs)
     if ! weather_has_the_gpu_alone; then
-        printf 'home-weather: GPU budget NOT MEASURED, other walks may share the GPU (PWQ_WALK_SLOTS=%s); measure it by running this walk alone\n' \
+        printf 'home-weather: no costs, other walks may share the GPU (PWQ_WALK_SLOTS=%s); run this walk alone to have them\n' \
             "${PWQ_WALK_SLOTS:-unset}"
     fi
     for run in "${runs[@]}"; do
