@@ -45,7 +45,7 @@ use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 mod stone;
 pub(in crate::home) use stone::StoneMaterial;
 #[cfg(test)]
-pub(in crate::home) use stone::test_stone_material;
+pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};
 
 pub(super) const SHADER_PATH: &str = "shaders/city_flow.wesl";
 /// With `--agent-playtest`, hides and shows the flowing water so a walk can time the frames

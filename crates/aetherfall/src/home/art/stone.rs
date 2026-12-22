@@ -770,6 +770,18 @@ pub(in crate::home) fn test_stone_material() -> StoneMaterial {
     weathered_copy(&StandardMaterial::default(), variation)
 }
 
+/// A marked mesh's material, which binds `incoming` as its second map.
+#[cfg(test)]
+pub(in crate::home) fn test_bordered_stone_material(incoming: Handle<Image>) -> StoneMaterial {
+    let mut material = test_stone_material();
+    material.extension.seam = Some(Seam {
+        side: Side::Paving,
+        city_root: Vec3::ZERO,
+    });
+    material.extension.incoming = Some(incoming);
+    material
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::PathBuf, time::Duration};

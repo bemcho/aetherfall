@@ -161,7 +161,7 @@ pub(crate) fn picture_prepared(
             (
                 "StoneMaterial",
                 handle.0.id().untyped(),
-                material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
+                material.map(|m| textures_ready && stone_textures_uploaded(m, &uploaded)),
             )
         } else {
             ("unknown material on mesh", mesh.0.id().untyped(), None)
@@ -177,6 +177,15 @@ pub(crate) fn picture_prepared(
         ("textures", textures_ready),
         ("new city", !city::awaited(world)),
     ]
+}
+
+/// The plain material's textures and, on a marked mesh, the border's second map.
+fn stone_textures_uploaded(
+    material: &StoneMaterial,
+    uploaded: impl Fn(AssetId<Image>) -> bool,
+) -> bool {
+    let second = material.extension.second_map();
+    textures_uploaded(&material.base, &uploaded) && second.is_none_or(|map| uploaded(map.id()))
 }
 
 fn textures_uploaded(
@@ -387,6 +396,33 @@ mod tests {
         assert_eq!(check(&mut world, true, true), (vec![], vec![]));
         world.resource_mut::<Assets<StoneMaterial>>().remove(id);
         assert_eq!(check(&mut world, true, true), waiting);
+    }
+
+    #[test]
+    fn a_marked_mesh_is_waited_for_until_its_second_map_is_uploaded() {
+        use crate::home::art::water::{test_bordered_stone_material, test_stone_material};
+
+        let second = bevy::asset::uuid_handle!("0b7a3f52-1d1e-4f0a-9a57-2f6c1f0f8d11");
+        let ready = |stone: StoneMaterial| {
+            let mut world = World::new();
+            let mut materials = Assets::<StoneMaterial>::default();
+            let handle = materials.add(stone);
+            world.insert_resource(materials);
+            world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+            let second_is_missing = |image: AssetId<Image>| image != second.id();
+            let ready = picture_prepared(
+                &mut world,
+                second_is_missing,
+                |_| true,
+                |_| true,
+                &mut Vec::new(),
+            );
+            ready.into_iter().all(|(_, ready)| ready)
+        };
+
+        let marked = test_bordered_stone_material(second.clone());
+        assert!(!ready(marked), "a marked mesh needs its second map");
+        assert!(ready(test_stone_material()), "an unmarked one has none");
     }
 
     #[test]
