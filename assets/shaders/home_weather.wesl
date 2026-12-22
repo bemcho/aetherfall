@@ -3,7 +3,9 @@
 // far-cliff mist, the rim cumulus ring and the upper shell, with the study's winds.
 // Live camera rays replace its fixed camera, Bevy's depth prepass replaces its distance pass,
 // and the result stays linear: radiance in rgb and transmittance in alpha, composited by
-// home_weather_upsample.wesl into the HDR target before tonemapping.
+// home_weather_upsample.wesl into the view's target: the HDR one, before tonemapping, where the
+// clouds or the Rock City look bring it, else the sRGB one, where the steam alone is drawn and
+// tonemaps its own colour here.
 // Positions are the study's: metres, Y up, from the city root (`origin_time.xyz` in world).
 //
 // Distances. The study measured its fades and march caps from a camera at walkway height.
@@ -476,9 +478,9 @@ fn upper_shell(ray: Ray, time: f32, jitter: f32) -> vec4<f32> {
 
 // The vats' steam: one bounded plume above each vent of `weather.steam` (steam.rs). It climbs at
 // STEAM_RISE_MS while the bank's wind carries it, so its axis bends downwind, more the higher it
-// gets: about 25 m at the top of a 100 m plume. Gusts and two slow swings ride up it with the
-// puffs, so the outline itself waves. Everything moves on the weather clock alone. It takes no
-// distance fog: from far off it stands clearer than the city around it (todo-issues.md).
+// gets: about 30 m on average at the top of a 100 m plume. Gusts and two slow swings ride up it
+// with the puffs, so the outline itself waves. Everything moves on the weather clock alone. It
+// takes no distance fog: from far off it stands clearer than the city around it (todo-issues.md).
 const STEAM_RISE_MS: f32 = 4.2;
 // The radius grows from the mouth's by this much of it over the plume's height.
 const STEAM_SPREAD: f32 = 2.2;

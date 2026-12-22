@@ -3181,8 +3181,9 @@ mod tests {
         for (case, mut app, expected) in cases {
             let camera = active_perspective_camera(&mut app);
             assert_eq!(weather_cameras(&mut app), [camera], "{case}");
-            assert_eq!(view_format(&app, camera), expected, "{case}");
-            let target = upsample_target(&mut app, expected);
+            let format = view_format(&app, camera);
+            assert_eq!(format, expected, "{case}");
+            let target = upsample_target(&mut app, format);
             assert_eq!(target.format, expected, "{case}");
             assert_eq!(target.blend, Some(COMPOSITE), "{case}");
         }
