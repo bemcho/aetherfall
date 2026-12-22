@@ -141,11 +141,11 @@ settings_panel_visible() {
         split($2, box, /[x+]/)
         w = box[1]; h = box[2]; left = box[3]; top = box[4]
         if (h < 28 || h > 58 || $4 < 0.65 * w * h) next
-        # Display, Mode and Apply start at y=40, 96 and 308 at 1920x1080.
+        # Display, Mode and Apply start at y=36, 90 and 324 at 1920x1080.
         if (left < 35 || left > 55) next
         if (w >= 60 && w <= 110 && top >= 30 && top <= 50) tab = 1
         if (w >= 480 && top >= 86 && top <= 106) mode = 1
-        if (w >= 480 && top >= 298 && top <= 318) apply = 1
+        if (w >= 480 && top >= 314 && top <= 334) apply = 1
       }
       END {
         if (!tab || !mode || !apply) exit 1
