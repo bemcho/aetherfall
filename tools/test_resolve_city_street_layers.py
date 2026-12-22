@@ -55,6 +55,21 @@ class Pairing(unittest.TestCase):
         self.refused(self.network("city", city={"sums": "other city"}), "another release city")
         self.refused(self.network("tree", street_tree="0"), "street-tree.json")
 
+    def test_a_network_from_another_version_of_the_survey_is_refused(self):
+        self.files["city"] = {"sums": "this city", "tool": "current"}
+        stale = self.network("tool", city={"sums": "this city", "tool": "older"})
+        self.refused(stale, "another version of rebuild_city_streets.py")
+        unrecorded = self.network("none", city={"sums": "this city"})
+        self.refused(unrecorded, "another version of rebuild_city_streets.py")
+
+    def test_a_network_made_with_another_garden_list_is_refused(self):
+        self.files["gardens"] = l.s.GardenMask(frozenset({1}), ("a", "b"))
+        l.network_files(self.network("same", gardens=["a", "b"]), self.files, self.stages)
+        self.refused(self.network("fewer", gardens=["a"]), "another garden list")
+        self.refused(self.network("without"), "another garden list")
+        del self.files["gardens"]
+        self.refused(self.network("unasked", gardens=["a"]), "another garden list")
+
     def test_a_tampered_network_is_refused(self):
         network = self.network("network")
         (network.path/"coverage.json").write_bytes(b"[]")
@@ -85,6 +100,91 @@ class PriorConflicts(unittest.TestCase):
         self.assertEqual(l.prior_kind([], {"0": []}), "supports_changed")
 
 
+def stacked(*heights):
+    """One dry tier pair per height in metres, as the survey offers them."""
+    return [(y, y) for y in heights]
+
+
+class ReviewedLayers(unittest.TestCase):
+    """The two cells whose upper layer the floor review chose."""
+
+    def setUp(self):
+        self.cells = [l.bank.index(c.east_south) for c in l.REVIEWED_LAYERS]
+        self.options = {self.cells[0]: stacked(.84, 13.34), self.cells[1]: stacked(13.31, .81)}
+        self.release = {"city": {}}
+
+    def nodes(self, files=None, buried=(), aliases=()):
+        surveyed = set(), {}, self.options, {}
+        return l.reviewed_nodes(self.release if files is None else files, surveyed, buried, aliases)
+
+    def test_the_two_cells_of_the_review(self):
+        self.assertEqual([(c.east_south, c.height_cm) for c in l.REVIEWED_LAYERS],
+                         [((255, 221), 1334), ((255, 222), 1331)])
+        self.assertTrue(all(c.reason for c in l.REVIEWED_LAYERS))
+
+    def test_a_release_city_takes_the_layer_at_the_reviewed_height(self):
+        self.assertEqual(self.nodes(), {self.cells[0]: 1, self.cells[1]: 0})
+
+    def test_the_study_takes_no_reviewed_layer(self):
+        self.assertEqual(self.nodes(files={}), {})
+
+    def test_both_tiers_must_lie_within_a_centimetre(self):
+        for pair, chosen in (((13.349, 13.331), True), ((13.34, 13.352), False),
+                             ((13.328, 13.34), False)):
+            self.options[self.cells[0]] = [pair]
+            with self.subTest(pair):
+                if chosen:
+                    self.assertEqual(self.nodes()[self.cells[0]], 0)
+                else:
+                    with self.assertRaisesRegex(ValueError, "E255 S221"):
+                        self.nodes()
+
+    def test_no_layer_or_two_layers_there_are_refused_with_what_was_found(self):
+        k = self.cells[0]
+        for options, found in ((stacked(.84, 9.5), r"\[84, 84\].*\[950, 950\]"),
+                               (stacked(13.34, 13.345), r"\[1334, 1334\]"),
+                               ([], "no dry layer")):
+            self.options[k] = options
+            with self.subTest(found), self.assertRaisesRegex(
+                    ValueError, "E255 S221: expected one layer at 1334 cm.*"+found):
+                self.nodes()
+
+    def test_a_buried_or_coincident_support_is_no_layer_of_its_own(self):
+        k = self.cells[0]
+        self.options[k] = stacked(13.34, 13.345, 13.335)
+        nodes = self.nodes(buried={(k, 0): {}}, aliases={(k, 2): 1})
+        self.assertEqual(nodes[k], 1)
+
+    def test_a_chosen_layer_settles_its_own_cell_and_no_other_conflict(self):
+        # Cells 2 and 6 are each reached on two layers from fixed cells 1 and 4.
+        edges = [((1, 0), (2, 0)), ((4, 0), (2, 1)), ((2, 0), (3, 0)), ((2, 1), (5, 0)),
+                 ((1, 0), (6, 0)), ((4, 0), (6, 1))]
+        for order in (edges, edges[::-1]):
+            chosen, conflicts, dependent, links = l.resolve({1, 4}, order, {2: 0})
+            self.assertEqual(chosen, {2: 0, 3: 0})
+            self.assertEqual((set(conflicts), dependent), ({6}, [5]))
+            self.assertEqual(links, [(1, 2), (2, 3)])
+
+    def test_a_chosen_layer_reached_only_through_another_conflict_is_not_taken(self):
+        edges = [((1, 0), (6, 0)), ((4, 0), (6, 1)), ((6, 0), (2, 0))]
+        chosen, conflicts, dependent, _ = l.resolve({1, 4}, edges, {2: 0})
+        self.assertEqual((chosen, set(conflicts), dependent), ({}, {6}, [2]))
+
+    def test_a_chosen_layer_that_does_not_reach_the_main_stair_is_refused(self):
+        k = self.cells[0]
+        l.require_reviewed_layers({k: 1}, {k: 1}, {k: l.ROOT})
+        l.require_reviewed_layers({k: 0}, {}, {k: l.ROOT})
+        for chosen, roots in (({}, {}), ({k: 1}, {k: k}), ({k: 0}, {k: l.ROOT})):
+            with self.assertRaisesRegex(ValueError, "E255 S221.*does not reach the main stair"):
+                l.require_reviewed_layers({k: 1}, chosen, roots)
+
+
+class StudyLabel(unittest.TestCase):
+    def test_sections_name_the_release_city_they_were_surveyed_from(self):
+        self.assertEqual(l.surveyed_inventory({"city": {"sums": "city sums"}}), "city sums")
+        self.assertEqual(l.surveyed_inventory({}), l.s.INVENTORY)
+
+
 class CommandLine(unittest.TestCase):
     def refused(self, *argv):
         errors = StringIO()
@@ -98,6 +198,16 @@ class CommandLine(unittest.TestCase):
 
     def test_relative_paths_are_refused(self):
         self.assertIn("absolute path required", self.refused("/crowns", "comparison"))
+        self.assertIn("absolute path required", self.refused("/crowns", "/c",
+                                                             "--garden-cells", "g.json"))
+
+    def test_a_bad_output_is_refused_before_any_input_is_read(self):
+        argv = ["/crowns", "/c", "--bank", "/b", "--stairs", "/s", "--approaches", "/a",
+                "--network", "/n", "--write", "/nowhere/deep/out"]
+        with patch.object(l, "comparison") as previous:
+            with self.assertRaisesRegex(ValueError, "missing parent folder"):
+                l.main(argv)
+        previous.assert_not_called()
 
 
 class Layers(unittest.TestCase):

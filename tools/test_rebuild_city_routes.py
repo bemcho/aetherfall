@@ -348,6 +348,21 @@ class Roots(unittest.TestCase):
                 r.continuity_tree(continuity, b"floor", b"other placement")
 
 
+class SurveyStone(unittest.TestCase):
+    """The support check walks on the stone the continuity was surveyed with."""
+
+    def test_the_lift_paving_supports_a_release_city_continuity_only(self):
+        lift = flat(-.5, 1.5, 0, 1.0, "portico-and-approach/Lift | Paving")
+        for record, supported in ((dict(city={}), True), ({}, False)):
+            with self.subTest(record), tempfile.TemporaryDirectory() as tmp:
+                folder = release_folder(tmp, "continuity",
+                                        {"release.json": r.bank.dump(record)})
+                stone = r.continuity_stone(r.release_root(folder))
+                link = cell(0, 0), cell(1, 0)
+                self.assertEqual(link in r.support_spans([lift], {link: (1.0, 1.0)}, stone),
+                                 supported)
+
+
 class Checks(unittest.TestCase):
     def test_a_box_is_recomputed_at_the_new_placement(self):
         old = [dict(id="compass", bounds=dict(min=[0, 0, 0], max=[2, 5, 2]))]
@@ -726,7 +741,7 @@ class IntegerSteps(unittest.TestCase):
         candidates = r.limit_pairs(tree, floor)
         self.assertEqual(sorted(candidates), [(cell(0, z), cell(1, z)) for z in (0, 3, 6)],
                          "a 37 cm step and a forbidden pair are no candidates")
-        overrides = r.support_recheck(lambda: iter(faces), candidates, floor)
+        overrides = r.support_recheck(lambda: iter(faces), candidates, floor, r.s.STONE)
         self.assertEqual(sorted(overrides.supported), [(cell(0, 0), cell(1, 0))])
         row = overrides.supported[(cell(0, 0), cell(1, 0))]
         self.assertIn("0.36000061", row["continuity_reason"])
