@@ -838,3 +838,14 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-stone-r6`, listing the embedded maps of both releases.
 - **Fix:** Add `Limestone.001`, or have 3d_assets give both tiers one name, and let the test
   look for every listed stone in both tiers. Take it with the stone's default and Settings row.
+
+## The saved games tests count frames while the autosave is written
+
+- **What and how it shows:** `until_the_autosave_is_written` gives up after 200 updates however
+  fast they pass, while the write runs on the `IoTaskPool` that all tests of the binary share.
+  Under load it can panic with "the autosave of tick N was not written". Not yet seen failing.
+- **Where:** `crates/aetherfall/src/home/saved_games.rs`, its `tests` module (two callers).
+- **Found:** 22/12/2026, task `test-waits-driver-echo`, which repaired the same loops in
+  `home/driver.rs`.
+- **Fix:** Wait for the writer's task with a limit in real time, as `until_the_writer_is_idle`
+  in `home/driver.rs` does, and share that helper between the two test modules.

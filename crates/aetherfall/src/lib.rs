@@ -453,6 +453,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn base_app(scratch: &Scratch, args: &[&str]) -> App {
+        base_app_on(App::new(), scratch, args)
+    }
+
+    /// `base_app` built on `app`, which may bring asset sources of its own: those have to be
+    /// registered before `AssetPlugin`.
+    pub(crate) fn base_app_on(mut app: App, scratch: &Scratch, args: &[&str]) -> App {
         let settings = scratch.0.join("settings.txt");
         let mut argv = vec![
             GAME_ID.to_owned(),
@@ -461,7 +467,6 @@ pub(crate) mod tests {
         ];
         argv.extend(args.iter().map(|arg| (*arg).to_owned()));
 
-        let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, TransformPlugin))
             .add_message::<bevy::window::WindowEvent>()
             .add_plugins(AssetPlugin::default())
