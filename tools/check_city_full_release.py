@@ -1,5 +1,5 @@
-"""Read-only integrity check for f09a4544 (default), --version 2c4e6706 or
---version 2c4e6706-r6-ktx2."""
+"""Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
+2c4e6706-r6-ktx2 or --version 2c4e6706-r7-ktx2."""
 
 import argparse
 from array import array
@@ -28,6 +28,8 @@ REVIEW = "review.json"
 CHECKPOINTS = "water/checkpoints.json"
 SUMS = "SHA256SUMS"
 CITY_FILES = 430
+# Every RC-09 release pairs this many parts, each with a detail and a distance model.
+RC_PARTS = 191
 PINS = {
     SUMS: "f9f831b96b8e67751fcbfc5fc63aee22dc8d3f830240ce0ff86dfa05103699a2",
     ASSEMBLY: "1b05610f88fbc52319e8859285e0a76e501820568c31c86caff56a27652e6d3f",
@@ -59,8 +61,9 @@ RC09 = {
     "water/checkpoints.json": "faa31ef85e7d35c555db093b0fb4a30eed088ae02ef82cbdd9dda7f19d3d32e4",
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
-# The installed compressed R6 by the pins of its own bytes. Its history is told on INSTALLED in
-# crates/aetherfall/src/home/art/city.rs.
+# The compressed releases by the pins of their own bytes: the retired R6 and the installed R7,
+# which differs from it in its placement, maps, register, island, street-slopes-and-retaining-edges
+# and SHA256SUMS. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
     "threshold/placement.json": "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
@@ -73,6 +76,15 @@ R6_KTX2_CANAL = MappingProxyType({
     "island": "2d56203970e14f415aad0d32c92394e8ee5c6bda09f743d254daa63ce4f6a852",
     "rc-70-quays": "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550",
 })
+R7_KTX2_PINS = MappingProxyType({
+    **R6_KTX2_PINS,
+    "threshold/placement.json": "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf",
+    "modules/maps.json": "bdea2700a08d2afb84e2c09104760b02a1cea5dd49ea409b7e3a197875b244f3",
+})
+R7_KTX2_CANAL = MappingProxyType({
+    **R6_KTX2_CANAL,
+    "island": "d160a202b08a004ff3bdd44f45fc101493fdecd4618cd71cb5c70e783842812a",
+})
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
 STEAM_MODELS = frozenset(
@@ -83,8 +95,8 @@ EXCLUSIONS = [
     "distance/*", "detail/understory", "water/*", "spray", "drifting leaves",
     "decorative planting and moss",
 ]
-R6_KTX2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
-                      "detail/rc-73-upper-workshop-plume")
+KTX2_EXCLUSIONS = (*EXCLUSIONS, "detail/rc-67-lower-workshop-plume",
+                   "detail/rc-73-upper-workshop-plume")
 UNITS = "metres, east/up/south. Add translation once. No scale or rotation."
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
@@ -125,6 +137,14 @@ class Version(NamedTuple):
     model_audit: Callable    # (raw GLB, name, what map_audit returned for each map name)
     map_audit: Callable      # (raw map, name): its format, where the models must match it
     table_audit: Callable    # (raw table, placement rows, IDs excluded from picking)
+    map_count: int           # the shared maps modules/maps.json lists
+
+    @property
+    def file_count(self):
+        """Every file of the release, SHA256SUMS included: its manifest lists all the others."""
+        beside_the_pins = (RC_REGISTER, RC_README, TABLE, SUMS)
+        return (len(TIERS) * RC_PARTS + self.map_count + len(self.pins)
+                + len(beside_the_pins))
 
 
 def unaudited(*_):
@@ -135,7 +155,7 @@ def original():
     """Release 2c4e6706 as first reviewed. Read at call time, so tests may pin their own."""
     return Version("2c4e6706", RC09, RC_REGISTER_PIN, RC_REGISTER_SIZE, RC_README_PIN, RC_TABLE,
                    DISTANCE_BOUNDS, tuple(EXCLUSIONS), RC_CANAL, None,
-                   unaudited, unaudited, unaudited)
+                   unaudited, unaudited, unaudited, 37)
 
 
 def require(condition, message):
@@ -740,7 +760,8 @@ def excluded_parts(exclusions):
     return {entry.removeprefix("detail/") for entry in exclusions if entry.startswith("detail/")}
 
 
-def rc_files(city):
+def rc_files(city, version=None):
+    version = version or original()
     city = Path(city).absolute()
     require(city.resolve(strict=True) == city, "unsafe city path")
     dirs = {"modules", "modules/maps", "modules/detail", "modules/distance",
@@ -753,7 +774,7 @@ def rc_files(city):
             key = item.relative_to(city).as_posix()
             require(not item.is_symlink(), f"symlink {key}")
             if key not in dirs:
-                require(item.is_file() and len(files) < 429, f"unexpected {key}")
+                require(item.is_file() and len(files) < version.file_count, f"unexpected {key}")
                 files[key] = item
     return files
 
@@ -793,13 +814,14 @@ def rc_payloads(paths, version=None):
     retired = {*RETIRED, "east-threshold", "rc-06-east-plaza-wall-and-steps",
                "rc-11-west-plaza-wall", "rc-21-inner-terrace-edge",
                "rc-27-weigh-house-steps", "rc-64-inner-terrace-fragment", "south-stairs"}
-    require(len(ids) == len(rows) == 191 and ids.keys().isdisjoint(retired | {"flow", "water"}),
+    require(len(ids) == len(rows) == RC_PARTS
+            and ids.keys().isdisjoint(retired | {"flow", "water"}),
             "RC-09 paired inventory")
     for name, pin in version.canal.items():
         require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
     pins = dict(version.pins)
     maps = decode(data[MAPS])
-    require(len(maps) == 37, "map count")
+    require(len(maps) == version.map_count, "map count")
     map_formats = {}
     for name, spec in maps.items():
         key = "modules/maps/" + name
@@ -860,7 +882,7 @@ def check_rc09(city, *, candidate=None, version=None):
     """Check a complete release of `version` (the original 2c4e6706 by default), or preflight
     the exact 2a stage in memory."""
     version = version or original()
-    paths = rc_files(city)
+    paths = rc_files(city, version)
     require(SUMS in paths, "incomplete RC-09 release: missing checksums")
     if candidate is None:
         require(TABLE in paths, "incomplete RC-09 release: missing table")
@@ -890,9 +912,16 @@ R6_KTX2 = Version("2c4e6706-r6-ktx2", R6_KTX2_PINS,
                   "ff1b21985ef2ead356ba27dfb3a7a7b43918a8ca72c231d5dcd6bde743cb165a",
                   158967, RC_README_PIN, RC_TABLE,
                   "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2",
-                  R6_KTX2_EXCLUSIONS, R6_KTX2_CANAL,
+                  KTX2_EXCLUSIONS, R6_KTX2_CANAL,
                   "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873",
-                  ktx2_model, ktx2_map, roofs_on_placement)
+                  ktx2_model, ktx2_map, roofs_on_placement, 37)
+R7_KTX2 = R6_KTX2._replace(
+    name="2c4e6706-r7-ktx2", pins=R7_KTX2_PINS,
+    register="6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9",
+    canal=R7_KTX2_CANAL,
+    sums="d063ae5f5cc1b1c4f6da033f9795c293138bfb532f682de6bb2e3a4821ffa1ce",
+    map_count=38)
+COMPRESSED = MappingProxyType({version.name: version for version in (R6_KTX2, R7_KTX2)})
 
 
 def main():
@@ -903,15 +932,15 @@ def main():
     parser.add_argument("--require-west-stair-access", action="store_true",
                         help="require the measured crossing and offline access to main_stair "
                              "from the endpoint with the smaller east coordinate")
-    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", "2c4e6706-r6-ktx2"),
+    parser.add_argument("--version", choices=("f09a4544", "2c4e6706", *COMPRESSED),
                         default="f09a4544")
     args = parser.parse_args()
     try:
-        if args.version == "2c4e6706-r6-ktx2":
+        if args.version in COMPRESSED:
             require(not (args.require_stair_access or args.require_west_stair_access),
                     "no RC-09 crossing evidence")
-            sums = check_rc09(args.city, version=R6_KTX2)
-            print(f"Offline integrity OK: 2c4e6706-r6-ktx2, SHA256SUMS {sums}. 191 paired rows, "
+            sums = check_rc09(args.city, version=COMPRESSED[args.version])
+            print(f"Offline integrity OK: {args.version}, SHA256SUMS {sums}. 191 paired rows, "
                   "each file by its own registered bytes; every embedded, external and map "
                   "image of both tiers a KTX2 in the format of its role with every mip level "
                   "(a steam plume colour image may be PNG); each shared map declared in the "

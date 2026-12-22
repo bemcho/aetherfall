@@ -23,7 +23,7 @@ class WalkFlagsTests(unittest.TestCase):
         env = {"PWQ_TREE": tree, "BEVY_ASSET_ROOT": tree, "HOME": f"{private}/home",
                "XDG_DATA_HOME": f"{private}/data", "XDG_CONFIG_HOME": f"{private}/config"}
         home = pwd.getpwuid(os.getuid()).pw_dir
-        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r6-look02-ktx2/city"
+        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r7-map38-ktx2/city"
         for overrides, art, layout in [
             ({}, city, city),
             ({"AETHERFALL_CITY_WALK_DIR": "/other art"}, "/other art", city),
@@ -44,7 +44,7 @@ class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
-        default = "/player home/.local/share/aetherfall/release-2c4e6706-r6-look02-ktx2/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r7-map38-ktx2/city"
         scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
                    "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
@@ -113,6 +113,7 @@ class WalkFlagsTests(unittest.TestCase):
                 self.assertRegex(source, r'(?m)^\s*\. ".*?/walk_flags\.sh"$')
                 self.assertIn('"${walk_still_flags[@]}"', source)
                 live = script.name.startswith("walk_home_") and script.name not in (
-                    "walk_home_default.sh", "walk_home_steam.sh", "walk_home_weather.sh")
+                    "walk_home_default.sh", "walk_home_look.sh", "walk_home_steam.sh",
+                    "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
                                  live or script.name in ("walk_frame_rate.sh", "walk_splash.sh"))

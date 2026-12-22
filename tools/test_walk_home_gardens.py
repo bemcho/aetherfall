@@ -962,7 +962,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r6-look02-ktx2"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r7-map38-ktx2"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

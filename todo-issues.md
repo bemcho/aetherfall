@@ -124,6 +124,11 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   attributing this to warm-up. Test short warm-up traces and decide whether
   to separate their sample check from the six measured pairs. Retain the
   1.00 ms budget, 0.50 ms spread limit and all six measured pairs.
+  On 22/12/2026, during the r5a delivery (1356943), it held twice more: in `73f51f46` beside walks 57 and 58, and in
+  `37f9bffc` as the only walk, while something outside the queue drew and the GPU clock rose. It passed alone in
+  `c39325b0`. The GPU lock covers managed walks only, so it cannot prevent the second case. Log the GPU clock of each
+  window beside its median, so that a hold names its cause, and keep an inconclusive run apart from a budget failure:
+  today both end the walk with the same exit code.
 - **Release references.** `tools/city_layout_rc09.py` expects 225,806 measured
   cells for the original release. R4 has 225,527. Keep the old control and
   select the floor profile by release before using the refit tool on R4.
@@ -754,8 +759,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
   `home/art/stone.rs` caches one `StoneMaterial` per plain source and drops it only on the next
-  change of the stone's look, so the replacement modules' textures stay loaded until then. Fix in
-  `stone.rs`: drop a cached material when its source asset goes.
+  change of the stone's look, so the replacement modules' textures stay loaded until then. City
+  stone is on by default since `ea504935`, so this meets every player who switches Gardens off.
+  Fix in `stone.rs`: drop a cached material when its source asset goes.
 - **`digest_tests` in `city.rs` repeats `streaming_app`** (22/12/2026): move the test into
   `city/tests.rs`.
 - **Owner:** Agent 2.
@@ -813,19 +819,6 @@ meets none of these cases.
   `tools/test_city_label_distribution.py` keeps passing if `widgets.rs` changes the format.
   Fix: assert that `widgets.rs` holds `Name chip: {name} at`.
 
-## City stone leaves the far compass plain
-
-- **What and how it shows:** With City stone on (medium or strong) the compass is weathered near
-  and plain far, so its stone changes where the detail model gives way to the distance model.
-  Read from the files, not yet seen in the game. City stone is off by default.
-- **Where:** `EMBEDDED_STONE` in `crates/aetherfall/src/home/art/stone.rs` lists `Limestone`, the
-  material's name in `modules/detail/compass.glb`. `modules/distance/compass.glb` calls it
-  `Limestone.001`. Releases r5a and r6 alike.
-  `every_named_embedded_stone_is_in_the_installed_release` reads the detail tier only.
-- **Found:** 22/12/2026, task `city-stone-r6`, listing the embedded maps of both releases.
-- **Fix:** Add `Limestone.001`, or have 3d_assets give both tiers one name, and let the test
-  look for every listed stone in both tiers. Take it with the stone's default and Settings row.
-
 ## Render scale does not go back to 1x when graphics memory runs out
 
 - **What and how it shows:** The saved 1.5x or 2x stays, with no Keep or Revert question, so the
@@ -881,7 +874,7 @@ meets none of these cases.
 
 - **What and how it shows:** `tools/walk_render_scale.sh` picks no building at 1.5x, cannot see a
   single wrong frame when the scale changes, and prints the colour difference of 1x and 2x
-  without judging it. Its moves run in live Home (4x MSAA) and are compared by eye only, since
+  without judging it. Its moves run in live Home and are compared by eye only, since
   drags do not land alike in every run. No move runs in Rock City, so edge crawl and GPU time
   above 1x with its SMAA look are not seen. No test asserts that an unknown value or the texture
   limit warns once, or that nothing is marked changed at 1x.
@@ -898,30 +891,16 @@ meets none of these cases.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
 
-## Live Home has no TAA
+## Live Home has no TAA with its golden light off
 
-- **What and how it shows:** The Antialiasing row counts in the Rock City view only (F3 and
-  `--rock-city`). The view a launch opens, live Home, keeps 4x MSAA, so shading and texture
-  detail can still crawl there under a moving camera. TAA was scoped to Rock City (`gfx-04-taa`);
-  Bevy's TAA needs MSAA off, and live Home's `Hdr` and depth prepass still belong to `sky.rs` and
-  `weather.rs`.
-- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`, the module note of
-  `crates/aetherfall/src/graphics.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Needed:** Round 2 of GFX slice 2 (live Home states its needs to `graphics.rs`), then a live
-  Home TAA plan: MSAA off, depth and motion prepasses, jitter and mip bias. It replaces the 4x
-  MSAA look of the player's own view, so the owner decides it. The motion gaps below apply.
-
-## TAA softens swaying plants
-
-- **What and how it shows:** The gardens' motion vector leaves the sway out, so TAA averages
-  moving leaves with where they were: swaying plants should look softer under TAA than under SMAA,
-  with a standing camera too. Read from the code, not seen.
-- **Where:** `assets/shaders/garden_motion.wesl`, the `previous_world_position` block (about line
-  138); the wind's clock in `crates/aetherfall/src/home/art/gardens/wind.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Suggested fix:** Judge `garden-wind` and its video in `tools/walk_taa.sh` first. If it shows,
-  bind the last frame's wind time too and sway the previous position with it.
+- **What and how it shows:** With "Golden light in Home" on, live Home draws with the
+  chosen antialiasing as the Rock City view does. With it off, the default, live Home keeps 4x
+  MSAA, so shading and texture detail can still crawl there under a moving camera, and the
+  Antialiasing row counts in the Rock City view only.
+- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`; narrowed by `look-live-home`.
+- **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
+  off, the prepasses, jitter and mip bias.
 
 ## TAA can trail the sky's islands and waterfalls
 
@@ -991,13 +970,32 @@ meets none of these cases.
 - **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
   Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
 
-## `look.rs` still says the look brings SMAA
+## The render scale walk's test does not count the Down steps
 
-- **What and how it shows:** The module note names SMAA as the look's edge smoothing; it is SMAA
-  or TAA now.
-- **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
-- **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
-- **Fix:** "SMAA or TAA (graphics.rs)".
+- **What and how it shows:** `apply_2x` steps down a fixed number of Settings rows to Apply. A new
+  Graphics row moves Apply, the walk then presses Return on another row, and the test still passes.
+- **Where:** `tools/walk_render_scale.sh` (`apply_2x`), `tools/test_walk_render_scale.py`.
+- **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
+- **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
+  compare them with the walk's Down keys.
+
+## Home's cover says "city border" also when it waits for the stone
+
+- **What and how it shows:** The cover's list of missing things says `city border` while the stone's
+  shader loads or its pipelines wait, also in a city without a border. The log then points at the
+  wrong part.
+- **Where:** `border_pending` in `crates/aetherfall/src/home/art/stone.rs`, its label in
+  `crates/aetherfall/src/home/picture.rs`.
+- **Found:** 22/12/2026, review of `city-stone-default-strong`.
+- **Fix:** Name both after the stone, for example `stone_pending` and `city stone`.
+
+## The stone walk's header promises too much about still pictures
+
+- **What and how it shows:** It says that a standing camera gives the same picture twice without the
+  look. The water and the steam still move, so two pictures can differ in a few pixels.
+- **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
+- **Found:** 22/12/2026, review of `city-stone-default-strong`.
+- **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
 
 ## The other timing walks compare GPU times without the card's clock
 
@@ -1020,7 +1018,7 @@ meets none of these cases.
     median, not the memory clock. Judges nothing.
   - `tools/walk_taa.sh` (walk 63): SMAA 1x, TAA 1x and TAA 1.5x. Prints the graphics clock, not
     the memory clock. Judges nothing.
-  - `tools/walk_home_look.sh` (the light walk, on `task/look-live-home`): light on and off, median
+  - `tools/walk_home_look.sh` (the light walk): light on and off, median
     of each whole run. No clock, no limit. `tools/walk_home_frames.sh` prints times the same way.
 - **Found:** 22/12/2026, task `gardens-timing-crossfade`.
 - **Suggested fix:** One helper, `tools/gpu_timing.py`, used by all of them: clock samples per

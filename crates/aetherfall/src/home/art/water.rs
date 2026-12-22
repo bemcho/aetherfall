@@ -43,9 +43,9 @@ use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 // Moves to `home/mod.rs` once that file is free.
 #[path = "stone.rs"]
 mod stone;
-pub(in crate::home) use stone::StoneMaterial;
+pub(in crate::home) use stone::{StoneMaterial, border_pending};
 #[cfg(test)]
-pub(in crate::home) use stone::test_stone_material;
+pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};
 
 pub(super) const SHADER_PATH: &str = "shaders/city_flow.wesl";
 /// With `--agent-playtest`, hides and shows the flowing water so a walk can time the frames
@@ -218,6 +218,8 @@ impl FlowReadings<'_, '_> {
 /// are watched: a pipeline that cannot be built leaves its meshes undrawn.
 pub(in crate::home) trait WatchedShader: 'static {
     const PATH: &'static str;
+    /// Shaders without a path in that folder whose pipelines are watched with it.
+    const FURTHER: &'static [Handle<Shader>] = &[];
 }
 
 /// The flow's shader.
@@ -341,6 +343,11 @@ fn is_shader(path: Option<&AssetPath>, wanted: &'static str) -> bool {
     path.is_some_and(|path| *path == AssetPath::from(wanted))
 }
 
+/// Whether a pipeline with this fragment shader is one of `S`'s.
+fn is_watched<S: WatchedShader>(shader: &Handle<Shader>) -> bool {
+    is_shader(shader.path(), S::PATH) || S::FURTHER.contains(shader)
+}
+
 fn fragment_shader(descriptor: &PipelineDescriptor) -> Option<&Handle<Shader>> {
     let fragment = match descriptor {
         PipelineDescriptor::RenderPipelineDescriptor(pipeline) => pipeline.fragment.as_ref(),
@@ -359,10 +366,7 @@ fn watch_shader<S: WatchedShader>(
     let watched = cache
         .pipelines()
         .enumerate()
-        .filter(|(_, pipeline)| {
-            fragment_shader(&pipeline.descriptor)
-                .is_some_and(|shader| is_shader(shader.path(), S::PATH))
-        })
+        .filter(|(_, pipeline)| fragment_shader(&pipeline.descriptor).is_some_and(is_watched::<S>))
         .map(|(id, pipeline)| (id, &pipeline.state));
     watch.publish(unresolved.report(watched));
 }

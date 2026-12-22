@@ -42,7 +42,6 @@ use bevy::{
     world_serialization::WorldSerializationPlugin,
 };
 use gt_gpu::{PipelineBacklog, WarmUpRules};
-use gt_surface::SurfaceDetail;
 use serde_json::{Value, json};
 
 use super::{
@@ -336,6 +335,12 @@ pub(super) fn city_with_gardens_in(
     .insert_resource(GardenFolder(Ok(folder.to_owned())));
     add_wind_clock(&mut app);
     add_planting(&mut app);
+    // All tests share one task pool, and a thread that waits there runs systems of other apps:
+    // their lines would land in the log that `logged_by` takes on that thread. So each of these
+    // apps runs `PostUpdate`, where the gardens log, on its own thread.
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
     app.world()
         .resource::<GltfExtensionHandlers>()
         .0
@@ -546,10 +551,10 @@ fn nothing_changes_until_the_last_file_arrives_and_then_everything_does_in_one_f
     assert_eq!(shown_replacements(&mut app), REPLACED);
 }
 
-/// `city_with_gardens` under the weathered stone, which takes the replacements' stone meshes.
+/// `city_with_gardens` under the weathered stone as a launch without a settings file has it, which
+/// takes the replacements' stone meshes.
 fn city_with_stone(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
     let (mut app, reader) = city_with_gardens(folder, source);
-    app.insert_resource(SurfaceDetail::Procedural);
     let flags = crate::args::parse(&[]).expect("no flags");
     AetherfallPlugin::add_city_stone(&mut app, &flags);
     (app, reader)
@@ -977,10 +982,6 @@ fn each_wait_past_the_limit_is_warned_of_once() {
     let scratch = Scratch::new("gardens-warm-warnings");
     let folder = release_with_models(&scratch, &[INFILL_COVER]);
     let (mut app, _source) = city_with_gardens(&folder, Source::default());
-    // The warning must come on this thread, where `logged_by` listens.
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
     let camera = app.world_mut().spawn(Camera3d::default()).id();
     compiling(&app, 1);
     samples_drawn(&mut app);
