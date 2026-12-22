@@ -213,20 +213,17 @@ fn light_the_painted_islands(
 }
 
 /// The painted shelves give way to those in the weather while the sea is drawn, and
-/// [`OutlyingIslands`] counts only then. New shelves stay hidden in their first frame, and the painted
-/// ones stand in for them.
+/// [`OutlyingIslands`] counts only then.
 pub(super) fn show_the_islands(
     drawn: Res<SeaDrawn>,
     islands: Res<OutlyingIslands>,
     roots: Query<&Children, With<SkyRoot>>,
     mut painted_shelves: Query<&mut Visibility, PaintedShelves>,
-    mut shelves: Query<(&mut Visibility, Ref<ShelvesInWeather>), Without<PaintedIsland>>,
+    mut shelves: Query<&mut Visibility, (With<ShelvesInWeather>, Without<PaintedIsland>)>,
     mut cards: Query<&mut Visibility, With<PaintedIsland>>,
 ) {
-    let are_new = shelves.iter().any(|(_, mark)| mark.is_added());
     let is_weather_drawn = drawn.0 && !shelves.is_empty();
     let is_switched_off = is_weather_drawn && *islands == OutlyingIslands::Hidden;
-    let is_replaced = is_switched_off || (is_weather_drawn && !are_new);
     let hidden_if = |hidden| {
         if hidden {
             Visibility::Hidden
@@ -236,11 +233,11 @@ pub(super) fn show_the_islands(
     };
     for child in roots.iter().flat_map(|children| children.iter()) {
         if let Ok(mut visibility) = painted_shelves.get_mut(child) {
-            visibility.set_if_neq(hidden_if(is_replaced));
+            visibility.set_if_neq(hidden_if(is_weather_drawn));
         }
     }
-    for (mut visibility, _) in &mut shelves {
-        visibility.set_if_neq(hidden_if(is_switched_off || are_new));
+    for mut visibility in &mut shelves {
+        visibility.set_if_neq(hidden_if(is_switched_off));
     }
     for mut visibility in &mut cards {
         visibility.set_if_neq(hidden_if(is_switched_off));

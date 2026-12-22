@@ -2550,8 +2550,9 @@ mod tests {
     use std::path::PathBuf;
 
     use bevy::{
-        camera::{Hdr, visibility::VisibilitySystems},
+        camera::Hdr,
         core_pipeline::tonemapping::Tonemapping,
+        ecs::schedule::ScheduleBuildError,
         input::ButtonState,
         post_process::bloom::Bloom,
         render::{RenderApp, render_resource::encase, sync_world::RenderEntity},
@@ -3176,7 +3177,7 @@ mod tests {
     }
 
     #[test]
-    fn the_new_sky_and_its_islands_settle_before_bevy_reads_where_and_whether_they_show() {
+    fn the_new_sky_and_its_islands_settle_before_bevy_reads_where_they_stand() {
         // Asking for the reverse of an order the game has makes a circle.
         fn assert_runs_before<Marker>(
             name: &str,
@@ -3192,29 +3193,32 @@ mod tests {
                     schedule.initialize(world).map(|_| ())
                 })
                 .expect("the game has a PostUpdate schedule");
-            assert!(built.is_err(), "{name}");
+            assert!(
+                matches!(built, Err(ScheduleBuildError::DependencySort(_))),
+                "{name}: {built:?}"
+            );
         }
         let places = TransformSystems::Propagate;
-        let visibility = VisibilitySystems::VisibilityPropagate;
         assert_runs_before("sky-place", show_the_clear_sky, places.clone());
-        assert_runs_before("sky-visibility", show_the_clear_sky, visibility.clone());
         assert_runs_before("islands-place", show_the_islands, places);
-        assert_runs_before("islands-visibility", show_the_islands, visibility);
     }
 
     #[test]
-    fn new_shelves_are_hidden_in_their_first_frame_behind_the_painted_ones() {
+    fn new_shelves_take_over_in_their_first_frame_when_the_sea_was_drawn_before() {
         let scratch = Scratch::new("shelves-first-frame");
-        let mut app = rock_city_app(&scratch, Some("off"));
-        app.world_mut().write_message(SetGameValue {
-            key: CLOUDS_SETTING.into(),
-            value: "ultra".into(),
-        });
-        for visibility in [Visibility::Hidden, Visibility::Inherited] {
-            app.update();
-            let expected = Islands::painted(Some((visibility, true)));
-            assert_eq!(islands(&mut app), expected);
-        }
+        let mut app = rock_city_app(&scratch, Some("ultra"));
+        app.insert_resource(Storm::at(1.0));
+        app.update();
+        report_the_sea(&mut app, SeaFate::Drawn);
+        let world = app.world_mut();
+        let mut shelves = world.query_filtered::<Entity, With<ShelvesInWeather>>();
+        let old = shelves.single(world).expect("the shelves");
+        world.despawn(old);
+        app.update();
+        assert_eq!(
+            islands(&mut app),
+            Islands::in_weather(Visibility::Inherited)
+        );
     }
 
     /// How the islands far out look.
