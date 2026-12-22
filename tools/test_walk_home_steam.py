@@ -867,16 +867,17 @@ class Launches(unittest.TestCase):
             self.assertEqual(message in result.stderr, message in failing, result.stderr)
 
     def test_steam_as_thin_as_the_rejected_one_fails_the_walk(self):
-        """Walk b51507f4's steam over Off: 20 at 338 m, 8 at 222 m, 25 in the colour box."""
-        self.assert_judged(False, ("does not show in whole-a", "does not show in at222-a", "colour box does not tell"),
+        """Walk b51507f4's steam over Off: 20 at 338 m, 8 at 222 m, 25 in the colour box. At 338 m
+        a plume is too narrow to tell its thickness: 222 m rejects it."""
+        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"),
                            FAKE_WHOLE_LEVEL="80", FAKE_AT222_LEVEL="68")
 
     def test_each_thickness_bar_is_judged_on_its_own(self):
-        """The fake's city is 60: the bars are 28 at 338 m, 14 at 222 m and 30 in the colour box."""
-        self.assert_judged(False, ("does not show in whole-a",), FAKE_WHOLE_LEVEL="86")
-        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"), FAKE_AT222_LEVEL="72")
+        """The fake's city is 60: the bars are 4 at 338 m, 20 at 222 m and 30 in the colour box."""
+        self.assert_judged(False, ("does not show in whole-a",), FAKE_WHOLE_LEVEL="63")
+        self.assert_judged(False, ("does not show in at222-a", "colour box does not tell"), FAKE_AT222_LEVEL="79")
         self.assert_judged(False, ("colour box does not tell",), FAKE_AT222_LEVEL="88")
-        self.assert_judged(True, FAKE_WHOLE_LEVEL="90", FAKE_AT222_LEVEL="92")
+        self.assert_judged(True, FAKE_WHOLE_LEVEL="65", FAKE_AT222_LEVEL="92")
 
     def test_the_closing_lines_say_that_only_the_clip_shows_the_outline_move(self):
         self.assertIn("Only the clip shows that the outline moves", self.result.stdout)

@@ -62,7 +62,7 @@
 # The north hall's flywheel turns behind the south mouths: (606,275,636,306) at 338 m and
 # (590,237,634,282) at 222 m. So the judged boxes stand above it, where the north chimneys' steam
 # rises past the tops of the south plumes.
-# The boxes, 338 m and 222 m, ALL ONLY CALCULATED (no walk has pictured these chimneys):
+# The boxes, 338 m and 222 m, calculated, then checked on pictures of these two views:
 #    steam      (616,214,626,224) and (616,134,626,146): a plume is over its centre at every time
 #    placement  (688,210,708,230) and (712,108,736,132), just east of the plumes: at their widest
 #               and farthest sway they stay 1.2 of their radius off
@@ -73,14 +73,14 @@
 #               turning part, no moving water (which shows from y 360 down in the 338 m view)
 #    colour     222 m (618,136,624,144), in the plume over the north chimneys
 #    chimneys   222 m (555,28,792,294), all four chimneys and their plumes
-# All this is arithmetic: open the pictures to check the framing.
+# The walk's own drags have not been run over these chimneys: open its pictures to check the framing.
 # At 146 m no box is judged.
 #
 # First, the cameras. Every two pictures that are compared must agree in the control box, to 0.5
 # on one drawing path and to 3 across the two (HDR tonemaps the city after its edges are smoothed).
 # Else the walk ends in "HOLD: the two cameras differ" and judges no picture. Then, every number
 # printed on every walk:
-#  - the steam box of High differs from Off by 28 (338 m) or 14 (222 m) more than the control box,
+#  - the steam box of High differs from Off by 4 (338 m) or 20 (222 m) more than the control box,
 #    at 222 m also with F6 off, and so does `still` after F3 back;
 #  - the sky box of High differs from Off by at most 1.5;
 #  - High changes its steam box between the two pictures of a pair by 1.5 more than Off does; under
@@ -96,8 +96,11 @@
 # clouds; no error, panic, shader failure or weather warning. Every run, Off too, hides 46 vent
 # cards, the installed modules' count (23 in each of the two workshop plume modules); the game logs
 # a count as each module arrives.
-# The bars of 28, 14 and 30 were set for the old vats' thick steam and are NOT calibrated for the
-# chimneys' thin one; the other thresholds are first guesses. Only the clip shows that the outline
+# The bars of 4, 20 and 30 stand between no steam (0 in every box) and the chimneys' steam at its
+# weakest in 20 s of capture film (22/12/2026): 10 at 338 m, 40 at 222 m, 57 in the colour box, and
+# 7, 31 and 27 with the camera 2 px off. A plume is 10 px wide at 338 m, so that view only tells
+# whether steam is there; 222 m judges how thick it is.
+# The other thresholds are first guesses. Only the clip shows that the outline
 # moves: a box changes between two pictures when its inside alone does. No picture judges that no
 # card of the old vats shows: the logged count of hidden cards does, and the off pictures to look at.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
@@ -404,7 +407,7 @@ VIEW_OF = {"whole-a": "whole", "whole-b": "whole", "at222-a": "at222", "at222-b"
 # printed values and pictures.
 CAMERA_CONTROL_MAX = 0.5
 CAMERA_ACROSS_PATHS_MAX = 3.0
-SHOWS_MEAN_MIN = {"whole": 28.0, "at222": 14.0}
+SHOWS_MEAN_MIN = {"whole": 4.0, "at222": 20.0}
 SKY_MEAN_MAX = 1.5
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6

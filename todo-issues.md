@@ -1421,17 +1421,14 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-r8-pin`.
 - **Suggested fix:** Read the release once for the whole class, or check a few modules of it.
 
-## The steam walk's chimney boxes have met no picture
+## The steam walk's close views still aim at the old vats
 
-- **What and how it shows:** The boxes and bars of `tools/walk_home_steam.sh` for R8's chimneys
-  are calculated. The bars come from the old vats' thicker steam, so a first run may fail on them.
-  The steep and closest views still aim where the south vats stood, and
+- **What and how it shows:** The steep and closest views still aim where the south vats stood, and
   `tools/speed/test_steam.py` pins those positions, so `tools/speed/steam.sh` no longer fills the
   screen with plumes there.
 - **Where:** `tools/walk_home_steam.sh`, `tools/speed/steam.sh`, `tools/speed/test_steam.py`.
 - **Found:** 22/12/2026, task `city-r8-pin`.
-- **Suggested fix:** Run the walk, open its pictures and set the boxes and bars from them; aim
-  the two close views at the south chimneys in all three files.
+- **Suggested fix:** Aim the two close views at the south chimneys in all three files.
 
 ## The rock walks' camera check needs a grey district block
 
