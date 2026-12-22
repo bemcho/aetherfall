@@ -124,7 +124,7 @@ const VAULT_LIFT_M: f32 = 2200.0;
 // Home's camera looks at places inside this box, a half to each side, and never flatter than this slope (the
 // layout's `bounds_m` and the orbit's `min_pitch`).
 const SIGHT_BOX_M: vec2<f32> = vec2<f32>(600.0, 400.0);
-const LOWEST_SIGHT: f32 = 0.2126;
+const LOWEST_SIGHT: f32 = 0.2125;
 // The veils between the clouds end here, and wisps and mist keep between two heights.
 const VEIL_TOP_M: f32 = -170.0;
 const WISP_TOP_M: f32 = -40.0;
