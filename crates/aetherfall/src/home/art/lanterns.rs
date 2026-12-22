@@ -2,14 +2,20 @@
 //!
 //! - **What.** The city's part `stair-lanterns` holds three meshes for a lantern (near, middle, far)
 //!   and a bracket, all at the same spot. A mesh is known by the name its model gives it.
-//! - **How.** Bevy's `VisibilityRange` with a narrow crossfade. A lantern smaller than full size
-//!   switches nearer by as much. The far level has no end, so a lantern stays in the city view.
-//! - **Shadows.** The ranges of the camera that looks count for the sun's shadows too. The shadow
-//!   pass does not dither, so inside a crossfade band both levels throw their whole shadow.
+//! - **How.** Bevy's abrupt `VisibilityRange`: each switch happens at one distance, so exactly one
+//!   level draws. A lantern smaller than full size switches nearer by as much. The far level and the
+//!   bracket have no end, so a lantern stays in the city view.
+//! - **No fade.** A crossfade dithers, and Home's depth prepass does not dither opaque materials:
+//!   where the main pass leaves out a pixel of the nearer level, that level's depth still hides the
+//!   one behind, which tears holes. `gardens/wind.rs` cures this for the plants only.
+//! - **Shadows.** One level throws each shadow. For the sun, the CPU picks meshes by the camera
+//!   that looks, but on the GPU Bevy 0.20.1 does not find that camera and measures from its shadow
+//!   LOD origin. The two must be one place: at 1x Bevy takes Home's camera by itself, and above 1x
+//!   `present.rs` keeps `ShadowLodOrigin` on it.
 //! - **When.** In the frame a mesh arrives, before anything is checked for visibility.
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 
-use std::{collections::BTreeSet, ops::Range};
+use std::collections::BTreeSet;
 
 use bevy::{
     camera::visibility::{VisibilityRange, VisibilitySystems},
@@ -22,8 +28,6 @@ use bevy::{
 /// far one. A first choice: pictures decide both.
 const MIDDLE_FROM_M: f32 = 45.0;
 const FAR_FROM_M: f32 = 160.0;
-/// The share of a switch distance its crossfade spans on either side.
-const SWITCH_MARGIN: f32 = 0.03;
 const NAME_PREFIX: &str = "stair-lantern-";
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -35,7 +39,7 @@ enum LanternMesh {
     Near,
     Middle,
     Far,
-    /// It has one level only and is too small to be seen from far off.
+    /// It has one level only, large enough to be seen from far off, so it always draws.
     Bracket,
 }
 
@@ -58,26 +62,17 @@ impl LanternMesh {
 
     /// The range this mesh shows in for a lantern `size` times the full one.
     fn range(self, size: f32) -> VisibilityRange {
-        let from_the_camera = 0.0..0.0;
-        let without_end = f32::MAX..f32::MAX;
-        let to_middle = crossfade_at(MIDDLE_FROM_M * size);
-        let to_far = crossfade_at(FAR_FROM_M * size);
-        let (start_margin, end_margin) = match self {
-            Self::Near => (from_the_camera, to_middle),
+        let to_middle = MIDDLE_FROM_M * size;
+        let to_far = FAR_FROM_M * size;
+        let without_end = f32::MAX;
+        let (from_m, to_m) = match self {
+            Self::Near => (0.0, to_middle),
             Self::Middle => (to_middle, to_far),
             Self::Far => (to_far, without_end),
-            Self::Bracket => (from_the_camera, to_far),
+            Self::Bracket => (0.0, without_end),
         };
-        VisibilityRange {
-            start_margin,
-            end_margin,
-            use_aabb: false,
-        }
+        VisibilityRange::abrupt(from_m, to_m)
     }
-}
-
-fn crossfade_at(distance_m: f32) -> Range<f32> {
-    distance_m * (1.0 - SWITCH_MARGIN)..distance_m * (1.0 + SWITCH_MARGIN)
 }
 
 /// How large a lantern stands, as a share of the full one.
@@ -136,7 +131,15 @@ fn range_the_lanterns(
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
+    use bevy::{
+        camera::visibility::{VisibilityRangePlugin, VisibleEntityRanges},
+        transform::TransformPlugin,
+    };
+
     use super::*;
+    use crate::home::tests::add_headless_visibility;
 
     const CITY_MESHES: [(&str, LanternMesh); 7] = [
         ("stair-lantern-near", LanternMesh::Near),
@@ -147,6 +150,7 @@ mod tests {
         ("stair-lantern-head-far", LanternMesh::Far),
         ("stair-lantern-bracket", LanternMesh::Bracket),
     ];
+    const LEVELS: [LanternMesh; 3] = [LanternMesh::Near, LanternMesh::Middle, LanternMesh::Far];
     const CANAL_SIZE: f32 = 0.58;
     const NEAR_ENOUGH: f32 = 1e-3;
 
@@ -162,6 +166,19 @@ mod tests {
         app.world_mut().spawn(mesh).id()
     }
 
+    /// The lantern system among the Bevy plugins it is ordered against in the game.
+    fn app_with_bevys_visibility() -> App {
+        let mut app = lantern_app();
+        app.add_plugins((
+            AssetPlugin::default(),
+            TransformPlugin,
+            VisibilityRangePlugin,
+        ))
+        .init_asset::<Mesh>();
+        add_headless_visibility(&mut app);
+        app
+    }
+
     /// Bevy's range has no `Debug`, so ranges are compared by their two margins.
     fn margins(range: &VisibilityRange) -> [Range<f32>; 2] {
         [range.start_margin.clone(), range.end_margin.clone()]
@@ -172,37 +189,46 @@ mod tests {
     }
 
     #[test]
-    fn the_levels_meet_in_one_crossfade_each_and_the_far_one_has_no_end() {
-        let [near, middle, far] =
-            [LanternMesh::Near, LanternMesh::Middle, LanternMesh::Far].map(|mesh| mesh.range(1.0));
+    fn each_switch_happens_at_one_distance_and_the_far_level_has_no_end() {
+        let ranges = LEVELS.map(|level| level.range(1.0));
+        let near_to = MIDDLE_FROM_M..MIDDLE_FROM_M;
+        let far_from = FAR_FROM_M..FAR_FROM_M;
+        let no_end = f32::MAX..f32::MAX;
 
-        assert_eq!(near.start_margin, 0.0..0.0);
-        assert_eq!(near.end_margin, middle.start_margin);
-        assert_eq!(middle.end_margin, far.start_margin);
-        assert!(near.end_margin.end < middle.end_margin.start);
-        assert_eq!(far.end_margin, f32::MAX..f32::MAX);
-        assert!(!far.is_culled(100_000.0));
+        assert!(ranges.iter().all(VisibilityRange::is_abrupt));
+        assert_eq!(
+            ranges.map(|range| margins(&range)),
+            [
+                [0.0..0.0, near_to.clone()],
+                [near_to, far_from.clone()],
+                [far_from, no_end],
+            ]
+        );
     }
 
     #[test]
-    fn each_switch_fades_around_its_distance() {
-        let middle = LanternMesh::Middle.range(1.0);
+    fn exactly_one_level_draws_at_every_distance_the_switches_included() {
+        for size in [1.0, CANAL_SIZE] {
+            let around_the_switches = [MIDDLE_FROM_M * size, FAR_FROM_M * size]
+                .into_iter()
+                .flat_map(|switch_m| [switch_m.next_down(), switch_m, switch_m.next_up()]);
 
-        for (band, at_m) in [
-            (middle.start_margin, MIDDLE_FROM_M),
-            (middle.end_margin, FAR_FROM_M),
-        ] {
-            assert!(band.start < at_m && at_m < band.end, "{band:?}");
-            assert!((band.end - band.start) < at_m * 0.1, "{band:?}");
+            for distance_m in around_the_switches.chain([0.0, 100_000.0]) {
+                let drawn = LEVELS
+                    .into_iter()
+                    .filter(|level| !level.range(size).is_culled(distance_m))
+                    .count();
+                assert_eq!(drawn, 1, "size {size} at {distance_m} m");
+            }
         }
     }
 
     #[test]
-    fn the_bracket_ends_where_the_far_level_begins() {
+    fn the_bracket_draws_at_every_distance() {
         let bracket = LanternMesh::Bracket.range(1.0);
 
-        assert_eq!(bracket.start_margin, 0.0..0.0);
-        assert_eq!(bracket.end_margin, LanternMesh::Far.range(1.0).start_margin);
+        assert!(bracket.is_abrupt());
+        assert_eq!(margins(&bracket), [0.0..0.0, f32::MAX..f32::MAX]);
     }
 
     #[test]
@@ -247,6 +273,33 @@ mod tests {
 
         let expected = margins(&LanternMesh::Near.range(CANAL_SIZE));
         assert_eq!(margins_on(&app, canal), Some(expected));
+    }
+
+    /// Guards the system's place in the frame: before the transforms are propagated the lantern
+    /// reads as full size, and after Bevy's range check its range comes too late.
+    #[test]
+    fn bevys_range_check_judges_a_small_lantern_by_its_own_size_in_its_first_frame() {
+        // Past the canal lantern's switch to its far level, short of a full-size lantern's.
+        const CAMERA_AT_M: f32 = 120.0;
+        let mut app = app_with_bevys_visibility();
+        let camera = (
+            Camera::default(),
+            Transform::from_xyz(0.0, 0.0, CAMERA_AT_M),
+        );
+        let camera = app.world_mut().spawn(camera).id();
+        let small = Transform::from_scale(Vec3::splat(CANAL_SIZE));
+        let lantern = app.world_mut().spawn((small, Visibility::default())).id();
+        let [near, far] = ["stair-lantern-near", "stair-lantern-far"].map(|name| {
+            let name = GltfMeshName(name.to_owned());
+            let mesh = (name, Transform::IDENTITY, ChildOf(lantern));
+            app.world_mut().spawn(mesh).id()
+        });
+
+        app.update();
+
+        let in_range = app.world().resource::<VisibleEntityRanges>();
+        assert!(!in_range.entity_is_in_range_of_view(near, camera));
+        assert!(in_range.entity_is_in_range_of_view(far, camera));
     }
 
     #[test]
