@@ -109,19 +109,21 @@ fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: ve
 
 // A hanging plant's free end moves this far, in metres, for a unit of gust, a unit of breeze and a
 // plant one metre long; a longer one moves further, by the square root of its length.
-const HANGING_SWAY: f32 = 0.075;
+const HANGING_SWAY: f32 = 0.063;
 // A hanging plant shorter than this, in metres, moves as one of this length does, share for share.
 const HANGING_SHORTEST_M: f32 = 0.25;
 // The seconds by which the gusts are later for each metre across a hanging plant's free end, so
 // that its shoots do not swing as one board.
 const HANGING_LAG_S_PER_M: f32 = 0.35;
 
-// `push` with no part toward what a plant hangs before: its part along `outward`, a unit vector,
-// becomes its square over the push's length, which is never negative, keeps a push straight out
-// and turns a push straight in to nothing, without a stop or a jump between.
+// `push` with no part toward what a plant hangs before. Its part along `outward`, a unit vector,
+// is taken away where it points in; where it points out it becomes its square over the push's
+// length. So a push straight out stays, one straight in ends as nothing and one along what the
+// plant hangs before is left as it is, without a stop or a jump between.
 fn off_the_rock(push: vec2<f32>, outward: vec2<f32>) -> vec2<f32> {
     let outward_part = dot(push, outward);
-    let folded = outward_part * outward_part / max(0.000001, length(push));
+    let away = max(0.0, outward_part);
+    let folded = away * away / max(0.000001, length(push));
     return push + (folded - outward_part) * outward;
 }
 
