@@ -31,6 +31,11 @@ export LC_ALL=C
 # nearer the opening of its quality there than the city without new plants. The golden Off run
 # differs from the plain one, by its light. Golden High's opening differs from golden Off's where
 # High has new plants on ground that Off shows bare.
+# A release with close meshes has two runs of Ultra more. "ultra" turns it on through Settings, goes
+# to battle and back and looks at the views of High, and both look at the East Exchange stop, where
+# the two have to differ near the camera. "ultra-large" is a large run in plain light like High's.
+# Both have to draw every close mesh, ranged for the lines of their window. A release without close
+# meshes draws Ultra as High, so these two runs are skipped, with a line that says so.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -111,6 +116,10 @@ grove='key:grave:0.2 waitlog:Home\sarrived\sbuilding\sid=rc-80-west-edge-lodge\s
 orchard='key:period:0.2 waitlog:Home\sarrived\sbuilding\sid=site-21-north-rotunda\s:30'
 orchard+=' at:640:360 scroll:-6 sleep:1 settle:orchard'
 tour="$overview $ivory $wisteria $grove sleep:1 settle:grove"
+# Three cypresses of the R7 release stand 30 to 37 m from the eye of this stop, near enough for
+# their close meshes, which none does in the views above.
+exchange='key:semicolon:0.2 waitlog:Home\sarrived\sbuilding\sid=site-18-east-exchange\s:30'
+exchange+=' sleep:1 settle:exchange'
 # F9 to battle and back. The Home camera opens at the same view again; the picture is taken as
 # soon as the loading cover is gone, without waiting for it to settle.
 round_trip='settle:before key:F9:0.2 waitlog:Battle\sshown\safter:30 sleep:1'
@@ -223,11 +232,24 @@ visit_large_golden() {
         "$(large_steps 'sleep:4 shot:opening' 'sleep:4 shot:nearer')" "$large_size"
 }
 
+# Whether the release has close meshes: Ultra draws as High from one without.
+has_close_meshes() {
+    python3 -B -c 'import json, sys
+sys.exit("close" not in json.load(open(sys.argv[1]))["tiers"])' "$gardens/garden-layout.json"
+}
+
+run_ultra_pictures() {
+    visit ultra "$city" '' "$(choose_gardens 3) $clear_table $round_trip $tour $orchard $exchange"
+    visit_large ultra-large ultra
+}
+
 run_pictures() {
+    local near_view=''
+    ! has_close_meshes || near_view=" $exchange"
     visit off "$city" '' "$clear_table $tour $orchard"
     visit off-line "$city" off "$clear_table $overview $round_trip"
     visit low "$city" '' "$(choose_gardens 1) $clear_table $tour $orchard"
-    visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard"
+    visit high "$city" '' "$(choose_gardens 2) $clear_table $tour sleep:2 shot:grove-still $orchard$near_view"
     visit high-return "$city" high "$clear_table $round_trip"
     # A stored quality is fitted before the city is ready, so these runs have no fit to wait for.
     visit bare "$releases/bare/city" high "$clear_table $tour $orchard"
@@ -247,6 +269,13 @@ run_pictures() {
     visit_large high-large high
     visit_large_golden off-golden ''
     visit_large_golden high-golden high
+
+    if [ -n "$near_view" ]; then
+        run_ultra_pictures
+    else
+        printf 'home-gardens: the release has no close meshes: %s\n' \
+            'the runs ultra and ultra-large are skipped'
+    fi
 }
 
 # The judging code that the walk and the speed measurement share. It only defines.
@@ -362,10 +391,10 @@ def fit_line():
 
 
 def require_the_fit_of(small, run):
-    """The large run fitted what the 1280x720 run of its quality fitted: the whole lines are
-    equal."""
+    """The large run fitted what the 1280x720 run of its quality fitted, at each of its visits: the
+    whole lines are equal."""
     fits = [re.findall(re.escape(fit_line()) + r".*", log_of(name)) for name in (small, run)]
-    if fits[0] != fits[1]:
+    if set(fits[0]) != set(fits[1]):
         fail(f"run {run} did not fit what run {small} fitted: {fits[1][0]} instead of {fits[0][0]}")
 
 
@@ -564,6 +593,13 @@ SHOWING_SHARE = 0.5
 
 # The large runs in plain light and the Gardens value of each.
 LARGE_PLAIN_RUNS = {"off-large": "off", "low-large": "low", "high-large": "high"}
+ULTRA_LARGE_RUNS = {"ultra-large": "ultra"}
+
+
+def close_species():
+    """The species whose plants Ultra draws from a close mesh; none in a release without them."""
+    layout = json.loads((gardens / "garden-layout.json").read_bytes())
+    return [name for name, meshes in layout["species"].items() if "close" in meshes]
 
 
 def check_logs():
@@ -583,12 +619,21 @@ def check_logs():
     print(re.search(re.escape(fit_line()) + r".*", log_of("high"))[0])
 
 
+def first_picture_marks(run):
+    """The fits and lifted loading covers of a run, in the order the game logged them."""
+    return re.findall(r"Home (gardens: fitted|shown after)", log_of(run))
+
+
+def require_fits_under_the_covers(run, marks, covers):
+    """Each of so many loading covers lifted over fitted gardens."""
+    if marks != ["gardens: fitted", "shown after"] * covers:
+        fail(f"the gardens were not in the first picture of run {run}: {', '.join(marks)}")
+
+
 def check_first_pictures():
     """With a quality stored, each of Home's loading covers lifts over fitted gardens."""
     for run, visits in (("high-return", 2), ("bare", 1), ("high-motion", 1)):
-        marks = re.findall(r"Home (gardens: fitted|shown after)", log_of(run))
-        if marks != ["gardens: fitted", "shown after"] * visits:
-            fail(f"the gardens were not in the first picture of run {run}: {', '.join(marks)}")
+        require_fits_under_the_covers(run, first_picture_marks(run), visits)
 
 
 def check_return():
@@ -718,6 +763,58 @@ def check_large_pictures():
     check_golden_runs("off-golden", "high-golden", "off-large")
 
 
+def require_close_meshes_drawn(run, lines):
+    """Ultra had every close mesh of the release and ranged its plants for a picture `lines` high."""
+    text = log_of(run)
+    if "Home: garden close mesh unavailable" in text:
+        fail(f"run {run} lost a close mesh")
+    drawn = (f"Home gardens: Ultra draws the close meshes of {len(close_species())} species, "
+             f"ranged for {lines} lines")
+    if drawn not in text:
+        fail(f"run {run} did not log: {drawn}")
+
+
+def check_ultra_logs():
+    require_fitted_gardens("ultra", 2)
+    require_close_meshes_drawn("ultra", projection.SIZE[1])
+    require_close_meshes_drawn("ultra-large", int(large_size.split("x")[1]))
+    settings = (run_folder("ultra") / "data/aetherfall/settings.txt").read_text()
+    if "game.gardens = ultra" not in settings.splitlines():
+        fail("Settings did not store Gardens ultra")
+    print(re.search(re.escape(fit_line()) + r".*", log_of("ultra"))[0])
+
+
+def check_ultra_first_pictures():
+    """Ultra turned on in Settings is in the first picture of the return, and a stored one in the
+    first picture of the launch."""
+    require_fits_under_the_covers("ultra", first_picture_marks("ultra")[-2:], 1)
+    require_fits_under_the_covers("ultra-large", first_picture_marks("ultra-large"), 1)
+
+
+def check_ultra_pictures():
+    require_other(("ultra", "opening"), ("off", "opening"), "the opening did not change")
+    returned = ("ultra", "return")
+    require_other(returned, ("off", "opening"), "the return shows the old plants")
+    require_same(returned, ("ultra", "before"),
+                 "the first picture after the return is not the one from before it")
+    for shot in CLOSE:
+        require_other(("ultra", shot), ("off", shot), "the city was not taken over")
+        require_other(("ultra", shot), ("bare", shot), "no plant shows where the old ones stood")
+    apart = changed(("ultra", "opening"), ("high", "opening"))
+    if apart >= OTHER_CAMERA_SHARE:
+        fail(f"run ultra did not open on the view of run high: they differ in {apart:.2%}")
+    require_other(("ultra", "exchange"), ("high", "exchange"),
+                  "Ultra does not differ from High near the camera")
+
+
+def check_ultra():
+    check_ultra_logs()
+    check_ultra_pictures()
+    check_ultra_first_pictures()
+    check_plain_runs(ULTRA_LARGE_RUNS)
+    require_new_plants_nearer("off-large", ULTRA_LARGE_RUNS)
+
+
 def judge_the_walk():
     check_logs()
     check_pictures()
@@ -725,10 +822,13 @@ def judge_the_walk():
     check_first_pictures()
     check_placement()
     check_large_pictures()
+    if close_species():
+        check_ultra()
     print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
           "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
           "and grove (close) of off, low and high, and the opening and nearer of low-large, "
-          "high-large and high-golden.")
+          "high-large and high-golden. From a release with close meshes also exchange of high and "
+          "ultra, and the opening and nearer of ultra-large.")
 
 
 if __name__ == "__main__":
