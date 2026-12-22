@@ -317,9 +317,17 @@ load = f"Home 1800: loaded {save} hash {digest}"
 records = [line for line in lines if re.match(r"Home \d", line)]
 if records not in ([load], [load, f"Home 1800: saved {save} hash {digest}"]):
     sys.exit(f"{log}: expected pinned load and optional matching quit save, saw {records}")
+# The game's graphics memory lines, written when the city shows and at quit. Their figures differ
+# from run to run, so a line of exactly one of these two forms is no event of this walk.
+MEMORY_LINE = re.compile(
+    r"Home: graphics memory moment="
+    r"(?:home-shown use_mib=[0-9]+ first_budget_mib=[0-9]+ card_mib=[0-9]+"
+    r"(?: reading=may-be-before-the-moment)?"
+    r"|quit peak_mib=[0-9]+ first_budget_mib=[0-9]+ card_mib=[0-9]+)"
+)
 events = [line for line in lines if line.startswith(
     ("Home view", "Home:", "Home windows", "Home picked", "Home fly", "Home arrived")
-)]
+) and not MEMORY_LINE.fullmatch(line)]
 if events != events_wanted:
     sys.exit(f"{log}: expected ordered live view and arrivals, saw {events}")
 if is_large and f"window={size[0]}x{size[1]}" not in text:

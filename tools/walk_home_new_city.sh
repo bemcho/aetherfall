@@ -242,9 +242,17 @@ if records not in ([load], [load, saved]):
 shown = [line for line in lines if line.startswith("Home shown")]
 if len(shown) != 1 or not re.fullmatch(r"Home shown after \d+ ms", shown[0]):
     sys.exit(f"{log}: expected one Home opening")
+# The game's graphics memory lines, written when the city shows and at quit. Their figures differ
+# from run to run, so a line of exactly one of these two forms is no event of this walk.
+MEMORY_LINE = re.compile(
+    r"Home: graphics memory moment="
+    r"(?:home-shown use_mib=[0-9]+ first_budget_mib=[0-9]+ card_mib=[0-9]+"
+    r"(?: reading=may-be-before-the-moment)?"
+    r"|quit peak_mib=[0-9]+ first_budget_mib=[0-9]+ card_mib=[0-9]+)"
+)
 events = [line for line in lines if line.startswith(
     ("Home view", "Home:", "Home windows", "Home picked", "Home fly", "Home arrived")
-)]
+) and not MEMORY_LINE.fullmatch(line)]
 if events != sys.argv[5:] or lines.index(load) > lines.index("Home windows: Hidden"):
     sys.exit(f"{log}: expected ordered live view, picks, flights and arrivals, saw {events}")
 print(f"Loaded and live Home at tick 1800 hash {digest}")
