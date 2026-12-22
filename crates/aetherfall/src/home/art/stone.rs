@@ -1491,6 +1491,39 @@ mod tests {
         assert_eq!(layings("rc-70-quays.glb", "Canal | Silt"), [None]);
     }
 
+    #[test]
+    fn every_embedded_map_of_the_installed_island_is_listed_with_its_laying() {
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
+        };
+        let expected = [
+            ("Canal | Crown", Some(blocks(4, 4))),
+            ("Canal | Ochre", Some(blocks(4, 4))),
+            ("Canal | Sunstone", Some(blocks(6, 12))),
+            ("Meridian | Compass pavement", None),
+            ("Sunwarmed rift", Some(Laying::Unbroken)),
+        ]
+        .map(|(name, laying)| (name.to_owned(), laying));
+
+        for tier in MODEL_FOLDERS {
+            let mut island: Vec<_> = colour_maps_in(&city, tier)
+                .into_iter()
+                .filter(|(_, map)| map.label().is_some() && file_name(map) == "island.glb")
+                .map(|(name, map)| {
+                    let laying = map_laying(&map, Some(&name));
+                    (name, laying)
+                })
+                .collect();
+            island.sort_by(|(first, _), (second, _)| first.cmp(second));
+
+            assert_eq!(island, expected, "{tier}");
+        }
+    }
+
     /// The shader as Bevy would build it: see `shader_build` in water.rs.
     mod shader {
         use gt_surface::SHADER_LIBRARY;
