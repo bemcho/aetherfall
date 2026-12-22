@@ -1327,6 +1327,7 @@ mod tests {
                     let size = CLOUDS[seed as usize].size_m;
                     Some(Vec3::new(size, 1.0, size))
                 }
+                LayerKind::Clear => panic!("the painted sky draws the computed one"),
             };
             if let Some(scale) = authored_scale {
                 assert!(pose.scale().abs_diff_eq(scale, 0.01), "{kind:?} {seed}");
