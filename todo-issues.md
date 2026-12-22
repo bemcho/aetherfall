@@ -623,7 +623,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 ## Home weather: decide the Clouds default (FX-06)
 
-- **What:** The Clouds row defaults to Off until the owner decides. The GPU budget is met: walk 60
+- **What:** The Clouds row defaults to Off until the owner decides. The GPU budget is met: the weather walk
   (job 26f79a8c9f684506b37190410900589d, `df4dbc0`) measured `gpu_ms` over Off at 1280x720 of
   1.20 ms for High (budget 1.5) and 0.15 ms for Low (budget 0.8).
 - **Where:** `crates/aetherfall/src/home/art/weather.rs` (`CloudQuality::DEFAULT`).
@@ -648,7 +648,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   study's, not 3.
 - **`day-low` tolerance:** the game drops the drag motion that shares a frame with the button's
   press or release. The walk turns in motions of 1 px, so each lost one is 0.23 degrees of yaw,
-  about 3.5 px at the picture's centre in the far sky. At walk 60's 21 ms frames two launches
+  about 3.5 px at the picture's centre in the far sky. At that job's 21 ms frames two launches
   end at most 2 motions apart (0.46 degrees, 7 px); longer frames lose more. This is
   arithmetic, not measured on pictures. The walk's 0.5 bar cannot tell such a shift, or HDR,
   from clouds: `day-high`'s first drawn frame in its log is what shows the march drew.
@@ -682,10 +682,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the walk's weather share is
   the march plus the HDR target and its tonemapping pass. That is the real cost of option A, and
   High's 1.20 ms and Low's 0.15 ms include it. The walk takes and holds these to the budget only
-  with the GPU to itself (`PWQ_WALK_SLOTS=1`, `pwq focused-verify --run-indices 60`). A full
-  verify skips the `gpu-*` runs, so it says nothing about the cost. One slot limits that job
-  only: another lane's job counts the running walks against its own limit and may start one
-  beside it. Contention during `gpu-high` can fail a good build, and during `gpu-off` can pass a
+  with the GPU to itself, which `gpu_exclusive` in `pwq.json` or a focused run gives it. Neither
+  keeps another lane's job or another program off the card. Contention during `gpu-high` can fail a good build, and during `gpu-off` can pass a
   build over budget, so rerun a surprising number before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
@@ -700,7 +698,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   cameras keep the study's distances and colours exactly. At the opening the bank shows around
   the island and past the far edge. It is only 140-400 m past its entry there, so its aerial mix
   is 0 and its warm factor stays at the floor (0.055) except near the frame's top: expect
-  slate-blue billows with little warm light, unlike the study's distant warm tops. Walk 60 drew
+  slate-blue billows with little warm light, unlike the study's distant warm tops. That walk drew
   that, and the supervisor judged it from above as matching the study. The mist is
   marched but hidden: over the deck its window starts only 0-20 m before the surface, and over
   the void it lies behind the opaque bank. The ring shows faintly in the top corners (review 2,
@@ -715,7 +713,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   the ring is in; at 2,400 m both are out.
 - **Orthographic cameras** get per-pixel ray origins, but the weather rides only the
   perspective Home camera (the depth prepass is the sky's), so that path is untested.
-- **Unverified:** the `low` pictures of the walk (tour and rock) were added after walk 60 and
+- **Unverified:** the `low` pictures of the walk (tour and rock) were added after that job and
   have not been taken. A march that draws nothing in `rock` would still pass the walk (its
   first-frame line is logged whatever is drawn, and the city alone passes the F4 and view
   limits), so open its pictures. The `day-off` and `day-high` runs have not been taken either;

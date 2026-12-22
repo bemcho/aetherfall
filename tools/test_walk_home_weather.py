@@ -69,14 +69,14 @@ FAKE_WALKER = textwrap.dedent(
     checkout = options[options.index("-c") + 1]
     steps = options[options.index("-i") + 1].split()
     out = Path(checkout) / "target/playtest" / f"walk-{tag}"
-    settings = out / "data/aetherfall/settings.txt"
-    clouds = settings.read_text() if settings.exists() else None
+    settings = (out / "data/aetherfall/settings.txt").read_text()
+    clouds = dict(line.split(" = ") for line in settings.splitlines()).get("game.clouds")
     with open(os.environ["FAKE_RECORD"], "a") as record:
-        record.write(json.dumps({"tag": tag, "options": options, "game": game, "settings": clouds}) + "\n")
+        record.write(json.dumps({"tag": tag, "options": options, "game": game, "settings": settings}) + "\n")
     view = "Rock City" if "--rock-city" in game else "live Home"
     lines = ["INFO gt_playtest: Agent playtest quit shortcut: F12", "INFO aetherfall: Home shown after 900 ms",
              f"INFO aetherfall::home: Home view: {view} at tick 0 hash 00000000000000aa"]
-    quality = {"game.clouds = high\n": "High", "game.clouds = low\n": "Low"}.get(clouds)
+    quality = {"high": "High", "low": "Low"}.get(clouds)
     def drawn(clock):
         return f"INFO aetherfall::home::art::weather: Home weather: first frame drawn quality={quality} clock={clock:.2f}s"
     if quality and not os.environ.get("FAKE_NOTHING_DRAWN"):
@@ -104,19 +104,18 @@ FAKE_WALKER = textwrap.dedent(
         if shot == "opening-later" and os.environ.get("FAKE_NO_DRIFT"):
             key = "opening"
         if shot.startswith("still-"):
-            low_as_high = os.environ.get("FAKE_LOW_LIKE_HIGH") and clouds == "game.clouds = low\n"
-            key = "still:" + ("off" if clouds in (None, "game.clouds = off\n") else
-                              "game.clouds = high\n" if low_as_high else clouds)
+            low_as_high = os.environ.get("FAKE_LOW_LIKE_HIGH") and clouds == "low"
+            key = "still:" + ("off" if clouds in (None, "off") else "high" if low_as_high else clouds)
             if shot == "still-b" and os.environ.get("FAKE_STILLS_MOVE"):
                 key += ":moved"
         if shot.startswith("day-"):
             unchanged = os.environ.get("FAKE_DAY_UNCHANGED") == shot
-            key = shot + (":game.clouds = off\n" if unchanged else f":{clouds}")
+            key = shot + (":off" if unchanged else f":{clouds}")
         colour = tuple(hashlib.sha256(key.encode()).digest()[:3])
         Image.new("RGB", (1280, 720), colour).save(out / f"{tag}-{shot}.png")
     if "-f" in options:
         high = float(os.environ.get("FAKE_HIGH_GPU_MS", "3.1"))
-        gpu = {"game.clouds = high\n": high, "game.clouds = low\n": 2.4}.get(clouds, 2.0)
+        gpu = {"high": high, "low": 2.4}.get(clouds, 2.0)
         rows = ["frame_index,elapsed_s,tick,gpu_ms"]
         rows += [f"{i},{i * 0.05:.4f},{2 + i},{gpu:.2f}" for i in range(120)]
         (out / "frames.csv").write_text("\n".join(rows) + "\n")
@@ -231,10 +230,11 @@ class Plan(unittest.TestCase):
                 after_begin = steps[steps.index("key:Return:0.1") + 1:]
                 self.assertTrue(waits_pass(after_begin, [f"Home {dawn} hash 00000000000000aa"]))
 
-    def test_the_budget_note_names_this_walks_run_index(self):
-        commands = json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]["run"]
-        index = int(sourced('printf "%s" "$WEATHER_RUN_INDEX"'))
-        self.assertIn(WALK.name, commands[index])
+    def test_verify_runs_the_walk_in_a_group_of_its_own_with_the_gpu_to_itself(self):
+        verify = json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]
+        index = verify["run"].index(f'sh "$PWQ_TREE/tools/{WALK.name}"')
+        self.assertIn([index, index], verify["walk_groups"])
+        self.assertIn(index, verify["gpu_exclusive"])
 
     def test_the_tour_takes_every_picture_the_brief_asks_for_in_order(self):
         self.assertEqual(sourced("weather_shots", "tour").split(), TOUR_SHOTS)
@@ -381,17 +381,18 @@ class Launches(unittest.TestCase):
         cls.directory.cleanup()
 
     @classmethod
-    def walk(cls, slots="1", **fake):
-        record = cls.root / f"record-{slots}-{'-'.join(fake)}.jsonl"
+    def walk(cls, slots="1", exclusive=None, **fake):
+        record = cls.root / f"record-{slots}-{exclusive}-{'-'.join(fake)}.jsonl"
         record.unlink(missing_ok=True)
         env = dict(os.environ)
         env.update(
             PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
             DF_FACTORY=str(cls.root / "factory"), FAKE_RECORD=str(record), **fake,
         )
-        env.pop("PWQ_WALK_SLOTS", None)
-        if slots is not None:
-            env["PWQ_WALK_SLOTS"] = slots
+        for name, value in (("PWQ_WALK_SLOTS", slots), ("PWQ_GPU_EXCLUSIVE", exclusive)):
+            env.pop(name, None)
+            if value is not None:
+                env[name] = value
         result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
         records = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
         return result, {entry["tag"].removeprefix("home-weather-"): entry for entry in records}
@@ -402,11 +403,12 @@ class Launches(unittest.TestCase):
     def test_every_run_launches_once_in_order(self):
         self.assertEqual(list(self.records), RUNS)
 
-    def test_each_run_reads_its_own_clouds_line(self):
+    def test_each_run_reads_its_own_clouds_line_with_steam_and_gardens_off(self):
         for run, clouds in CLOUDS.items():
             with self.subTest(run=run):
-                expected = None if clouds is None else f"game.clouds = {clouds}\n"
-                self.assertEqual(self.records[run]["settings"], expected)
+                expected = ["game.steam = off", "game.gardens = off"]
+                expected += [] if clouds is None else [f"game.clouds = {clouds}"]
+                self.assertEqual(self.records[run]["settings"].splitlines(), expected)
 
     def test_every_run_at_1280x720_with_the_sky_on(self):
         for run, entry in self.records.items():
@@ -470,7 +472,12 @@ class Launches(unittest.TestCase):
                 notes = [line for line in result.stdout.splitlines() if "budget" in line]
                 self.assertEqual(len(notes), 1, notes)
                 self.assertIn("GPU budget NOT MEASURED", notes[0])
-                self.assertIn("pwq focused-verify --run-indices 60", notes[0])
+                self.assertIn("running this walk alone", notes[0])
+
+    def test_a_walk_the_queue_gave_the_gpu_measures_among_eight_slots(self):
+        result, records = self.walk(slots="8", exclusive="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(records), RUNS)
 
     def test_a_walk_alone_on_the_gpu_prints_no_skip_note(self):
         self.assertNotIn("NOT MEASURED", self.result.stdout)

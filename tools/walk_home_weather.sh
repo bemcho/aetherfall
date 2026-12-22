@@ -3,8 +3,10 @@
 # FX-06: the owner's fog and clouds in live Home (the Settings row "Clouds": Off, Low, High).
 # Launches at 1280x720, each with its own settings file under its own walk directory (the walker
 # gives each its own XDG data): live Home with its own save, and one of the Rock City preview.
-# The sky stays on: no --no-sky. Eleven launches when the walk has the GPU to itself
-# (PWQ_WALK_SLOTS=1, a focused run), else eight: the three gpu-* runs and the budget are skipped.
+# The sky stays on: no --no-sky. Workshop steam and Gardens are Off in every run, so neither moves
+# in a compared picture or sits in a measured time. Eleven launches when the walk has the GPU to
+# itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive in pwq.json, or PWQ_WALK_SLOTS=1), else eight:
+# the three gpu-* runs and the budget are skipped.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
 #            pictures 2 s apart (opening, opening-later); Begin; a middle-drag pan, 222 m, the 40 m
@@ -41,9 +43,9 @@
 #            the same camera path after Begin with --trace-frames (-f): the median gpu_ms of each
 #            and the weather's share against Off, held to the budget (High 1.5 ms, Low 0.8 ms at
 #            1280x720). Only when the walk has the GPU to itself: beside other walks the times
-#            mean nothing. One walk slot limits this job only. Another lane's job counts the
-#            running walks against its own limit and may start one beside these, so rerun a
-#            surprising number before you believe it.
+#            mean nothing. One walk slot limits this job only. Another lane's job or another
+#            program may use the GPU beside these, so rerun a surprising number before you
+#            believe it.
 #
 # Every log must hold no error, no panic, no shader or pipeline failure and no weather warning
 # (an unknown Clouds value, or weather that cannot draw). Each visit to Home with Clouds Low or
@@ -69,7 +71,7 @@
 # drops the motion of the frame that presses the button (gt_camera) and of the frame that
 # releases it (camera.rs end_rotation), so a launch turns a little short of 330 px, and two
 # launches can stop apart. Each lost motion is 0.23 degrees of yaw, about 3.5 px at the
-# picture's centre in the far sky and clouds. At the 21 ms frames of walk 60 a launch loses 1 to
+# picture's centre in the far sky and clouds. At the 21 ms frames of job 26f79a8c a launch loses 1 to
 # 3, so two launches end up to 2 apart: 0.46 degrees, 7 px. Longer frames lose more, about one
 # motion for every 17 ms of frame at each end. This is arithmetic, not measured on pictures.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
@@ -79,8 +81,6 @@ export LC_ALL=C
 WEATHER_SIZE=1280x720
 WEATHER_LOOK_RUNS=(tour rock stills stills-low look-off baseline day-off day-high)
 WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-high gpu-low gpu-off)
-# This walk's command in pwq.json's verify phase, counted from zero.
-WEATHER_RUN_INDEX=60
 # The low view's two right-drags, in the order weather_low_view makes them.
 WEATHER_LOW_TILT='drag:3:0:-280:0.8'
 WEATHER_LOW_TURN='drag:3:-330:0:5.5'
@@ -90,10 +90,10 @@ fail() {
     exit 1
 }
 
-# The queue gives a focused run one walk slot. With more, other walks share the GPU. One slot
-# limits this job only, so it does not prove the GPU free (see the gpu-* runs above).
+# The queue sets the first for a walk listed in gpu_exclusive, and one walk slot for a focused
+# run. Neither proves the GPU free (see the gpu-* runs above).
 weather_has_the_gpu_alone() {
-    [[ ${PWQ_WALK_SLOTS:-} == 1 ]]
+    [[ ${PWQ_GPU_EXCLUSIVE:-} == 1 || ${PWQ_WALK_SLOTS:-} == 1 ]]
 }
 
 # The runs this walk launches, one per line.
@@ -114,6 +114,15 @@ weather_clouds() {
         baseline) ;;
         *) fail "no run named $1" ;;
     esac
+}
+
+# A run's settings file. The steam (High by default) and the gardens' plants both move, so both
+# are Off; the baseline has no Clouds line.
+weather_settings() {
+    local clouds
+    clouds=$(weather_clouds "$1")
+    printf 'game.steam = off\ngame.gardens = off\n'
+    [[ -z $clouds ]] || printf 'game.clouds = %s\n' "$clouds"
 }
 
 # The runs that hold the clouds still use the walk's still flags; the others let them drift.
@@ -239,9 +248,7 @@ weather_launch() {
     rm -f -- "$settings" "$save" "$out/game.log" "$out/frames.csv" "$out/home-weather-$run"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     clouds=$(weather_clouds "$run")
-    if [[ -n $clouds ]]; then
-        (umask 077 && printf 'game.clouds = %s\n' "$clouds" > "$settings")
-    fi
+    (umask 077 && weather_settings "$run" > "$settings")
     mapfile -t flags < <(weather_flags "$run")
     mapfile -t view < <(weather_view_flags "$run" "$save")
     if weather_traces_frames "$run"; then
@@ -502,8 +509,8 @@ main() {
     [ -x "$walk" ] || fail "the DF walker is unavailable at $walk"
     mapfile -t runs < <(weather_selected_runs)
     if ! weather_has_the_gpu_alone; then
-        printf 'home-weather: GPU budget NOT MEASURED, other walks may share the GPU (PWQ_WALK_SLOTS=%s); measure it with: pwq focused-verify --run-indices %s\n' \
-            "${PWQ_WALK_SLOTS:-unset}" "$WEATHER_RUN_INDEX"
+        printf 'home-weather: GPU budget NOT MEASURED, other walks may share the GPU (PWQ_WALK_SLOTS=%s); measure it by running this walk alone\n' \
+            "${PWQ_WALK_SLOTS:-unset}"
     fi
     for run in "${runs[@]}"; do
         weather_launch "$tree" "$walk" "$run"
