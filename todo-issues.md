@@ -427,6 +427,21 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   bed list for `retire` and `via`; or have 3d_assets issue one bed list of all garden cells.
 - **Owner:** Agent 2.
 
+## RC-11 street survey: the lift deck differs from the reviewed floor at 41 cells
+
+- **What:** With `portico-and-approach/Lift | Paving` as walking stone, the R5a survey differs
+  from the reviewed floor (`heights-expected.bin`, `90901594`) at 41 cells besides the 37 slope
+  tops, all in E -57..-50, S 284..292. The paving covers 52 cells, not only the four reviewed
+  ones. At 38 of the 41 it lies 2 to 21 cm above the `island/Warm paving` the reviewed floor
+  records, so the survey takes the deck. At (-57, 291), (-55, 292) and (-54, 292) it is the only
+  surface, where the reviewed floor has none. The continuity cannot publish until this is settled.
+- **Where:** `tools/rebuild_city_streets.py` `walking_stone`; evidence in
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-street-floor-decisions/logs/probe-lift.csv`.
+- **Found:** 22/12/2026, task `city-street-floor-decisions`.
+- **Fix:** A decision: either the reviewed floor takes the deck heights at these cells, or the
+  paving counts only at the four reviewed cells (the floor then stays under the deck).
+- **Owner:** DF-orc-1, with 3d_assets for the floor.
+
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 
 - **What:** A paving face no higher than a safe step above `heights.bin` is a walkable top the
