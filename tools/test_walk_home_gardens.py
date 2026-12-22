@@ -2,6 +2,7 @@
 
 Run: python3 -B tools/test_walk_home_gardens.py"""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import product
 import json
@@ -695,6 +696,38 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
                 camera = judge["view_camera"](layout_files, view)
                 windows = judge["windows_of"](camera, roofs, plants)
                 self.assertEqual(len(windows), judge["PLACED_PLANTS"])
+
+
+# Most of a case's time is spent in the walk's own processes, and every case builds a scratch tree of
+# its own, so they can run side by side.
+CASES_AT_ONCE = 8
+
+
+def cases_of(suite):
+    for test in suite:
+        yield from cases_of(test) if isinstance(test, unittest.TestSuite) else (test,)
+
+
+def run_apart(case):
+    result = unittest.TestResult()
+    case.run(result)
+    return result
+
+
+class AtOnce(unittest.TestSuite):
+    """Runs its cases side by side, each into a result of its own, and gathers them."""
+
+    def run(self, result, debug=False):
+        with ThreadPoolExecutor(CASES_AT_ONCE) as pool:
+            for apart in pool.map(run_apart, self):
+                result.testsRun += apart.testsRun
+                for outcome in ("errors", "failures", "skipped", "unexpectedSuccesses"):
+                    getattr(result, outcome).extend(getattr(apart, outcome))
+        return result
+
+
+def load_tests(loader, tests, pattern):
+    return AtOnce(cases_of(tests))
 
 
 if __name__ == "__main__":
