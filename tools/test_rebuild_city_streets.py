@@ -1,5 +1,5 @@
 """Synthetic regressions for the private citywide paired survey."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -56,6 +56,13 @@ class Faces(unittest.TestCase):
         for faces in (marked(range(9)), altered, block[:3], np.concatenate((block, block))):
             with self.assertRaisesRegex(ValueError, "paving: expected the study's 4 faces once"):
                 s.find_block(faces, block, "paving")
+
+    def test_a_block_that_lost_a_face_names_the_first_one_out_of_place(self):
+        block = marked(range(100, 104))
+        repainted = np.concatenate((marked(range(3)), block[:2], block[3:]))
+        with self.assertRaisesRegex(ValueError, r"found 0; the study's face 2 of the block, at "
+                                    r"E102.17 S50.33 height 0.00, is not in its place"):
+            s.find_block(repainted, block, "paving")
 
     def test_geometry_reads_the_works_and_landing_where_this_release_has_them(self):
         island = marked(range(500))
@@ -131,6 +138,111 @@ class City(unittest.TestCase):
                 s.city_water(self.city("wet", **{"water/flow.glb": b"new"}))
 
 
+PAVED, RIFT, EARTH = "island/Warm paving", "island/Sunwarmed rift", "island/Bank earth"
+
+
+def slab(east, south, y=0.):
+    """A 0.2 m triangle, its plan starting at the given metres from the main stair's cell."""
+    x, z = s.position(s.ROOT)
+    return np.array([[east, y, south], [east, y, south+.2], [east+.2, y, south]]) + [x, 0, z]
+
+
+class ProtectedWindows(unittest.TestCase):
+    """A release city keeps the study's faces where they are; far from floor it may show rock."""
+
+    def setUp(self):
+        x, z = s.position(s.ROOT)
+        window = [x-20, x+20, z-20, z+20]
+        self.study = [(PAVED, slab(5, 5)), (PAVED, slab(8, 5)), (RIFT, slab(5, 8))]
+        self.floored = np.zeros(s.N, bool)
+        self.floored[s.ROOT] = True
+        self.controls = {f"detail/{w}": dict(window=window, triangles=len(self.study))
+                         for w in s.WINDOWS}
+
+    def patched(self, city):
+        """Each synthetic island model's path names its faces."""
+        models = {"city": city, "study": self.study}
+
+        def triangles(raw, part, tier):
+            return [(name, face[None]) for name, face in models[raw]]
+
+        return (patch.object(s.stairs, "checked", lambda path, digest: path.name),
+                patch.object(s.stairs.prior, "triangles", triangles))
+
+    def check(self, city, require=None):
+        part = dict(detail=dict(sha256=""))
+        files, faces = self.patched(city)
+        with files, faces:
+            arguments = (Path("/r"), self.controls, "detail", part, "city", part, "study")
+            if require is None:
+                return s.require_city_protected(*arguments, self.floored)
+            return require(*arguments)
+
+    def repainted(self, *surfaces):
+        return [(surfaces[i] if i < len(surfaces) else name, face)
+                for i, (name, face) in enumerate(self.study)]
+
+    def refused(self, city, message):
+        with self.assertRaisesRegex(ValueError, message):
+            self.check(city)
+
+    def test_no_rock_surface_is_walking_stone(self):
+        support = {s.BACKING, s.BRASS, s.QUAY} | s.COMPASS
+        for record in ({}, RELEASE_CITY):
+            stone = s.walking_stone(record).surfaces | support
+            for surface in s.ROCK:
+                self.assertNotIn(surface, stone)
+        self.assertEqual(s.ROCK, (RIFT, EARTH))
+
+    def test_paving_far_from_floor_may_show_rock_and_is_counted(self):
+        self.assertEqual(sum(self.check(self.study).values()), 0)
+        self.assertEqual(sum(self.check(self.repainted(RIFT, EARTH)).values()), 2)
+
+    def test_the_study_itself_is_still_held_byte_for_byte(self):
+        self.check(self.study, s.require_protected)
+        with self.assertRaisesRegex(ValueError, "protected bank"):
+            self.check(self.repainted(RIFT), s.require_protected)
+
+    def test_a_moved_added_or_missing_face_is_refused(self):
+        moved = [(PAVED, slab(5.01, 5)), *self.study[1:]]
+        where = r"protected bank detail: the face positions differ from the study's: face at E"
+        self.refused(moved, where + r".* height .*, (no face -> island/Warm paving|island/Warm "
+                     r"paving -> no face); 1 more")
+        self.refused(self.study[1:], where + ".*island/Warm paving -> no face; 0 more")
+        self.refused(self.study + [(PAVED, slab(9, 9))], "no face -> island/Warm paving; 0 more")
+
+    def test_only_paving_may_change_and_only_to_rock(self):
+        where = "protected bank detail: only island/Warm paving may change, and only to rock: "
+        x, z = s.position(s.ROOT)
+        face = rf"face at E{x+5+.2/3:.2f} S{z+5+.2/3:.2f} height 0.00, "
+        self.refused(self.repainted("island/Garden", "island/Garden"),
+                     where + face + "island/Warm paving -> island/Garden; 1 more")
+        self.refused(self.repainted(PAVED, PAVED, EARTH),
+                     where + ".*island/Sunwarmed rift -> island/Bank earth; 0 more")
+        self.refused(self.repainted(PAVED, PAVED, PAVED),
+                     "island/Sunwarmed rift -> island/Warm paving")
+
+    def test_paving_within_reach_of_a_floored_cell_may_not_change(self):
+        x, z = s.position(s.ROOT)
+        where = (f"protected bank detail: repainted paving lies within 0.85 m of the floored cell "
+                 f"E{x} S{z}: face at E.*, island/Warm paving -> island/Sunwarmed rift; 0 more")
+        for east, south in ((.85, 0), (0, .85), (-.94, -.94), (.84, .84)):
+            self.study = [(PAVED, slab(east, south))]
+            self.controls = {key: dict(row, triangles=1) for key, row in self.controls.items()}
+            with self.subTest(at=(east, south)):
+                self.refused(self.repainted(RIFT), where)
+        for east, south in ((.86, 0), (0, .86), (-1.06, 0), (-1.05, -1.05)):
+            self.study = [(PAVED, slab(east, south))]
+            with self.subTest(clear=(east, south)):
+                self.assertEqual(sum(self.check(self.repainted(RIFT)).values()), 1)
+
+    def test_the_plan_of_a_face_not_its_box_must_reach_the_cell(self):
+        x, z = s.position(s.ROOT)
+        long = np.array([[2., 0, 0], [0, 0, 2.], [2.1, 0, 0]]) + [x, 0, z]
+        self.assertFalse(s.near_floor(long[None], self.floored))
+        self.assertEqual(s.near_floor((long - [.4, 0, .4])[None], self.floored), {0: s.ROOT})
+
+
 def synthetic_triangles(rows):
     """Stands in for the model reader: each synthetic model's bytes name its surfaces."""
     return lambda raw, part, tier: rows[raw.decode()]
@@ -164,6 +276,98 @@ class Located(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "detail quay: expected the .* landing once"):
                 self.located(quay)
 
+    def test_an_absent_landing_names_the_face_it_looked_for(self):
+        with self.assertRaisesRegex(ValueError, r"found \[\]; the landing's first face is at "
+                                    r"E200.17 S50.33 height 0.00"):
+            self.located([marked(range(9))])
+
+
+class Adoption(unittest.TestCase):
+    """A release city put where the study was: the parts around the mesh reading."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name).resolve()
+
+    def test_the_studied_blocks_are_read_at_the_studys_ordinals(self):
+        paving, floor = marked(range(9)), marked(range(20, 29))
+        rows = {"island.glb": [("island/Warm paving", paving)], "quay.glb": [(s.QUAY, floor)]}
+        placement = s.dump(dict(parts=[part("island")]))
+        listing = {"modules/detail/island.glb": "digest"}
+        modules = {"modules/detail/rc-70-quays.glb": "quay.glb"}
+        before = {"rc-70-quays": part("rc-70-quays")}
+        pinned = {"detail": s.Faces(range(5, 9), 0, 2)}
+
+        def read(path, digest):
+            return placement if path.name == "placement.json" else path.name.encode()
+
+        with patch.object(s, "checked", read), patch.object(
+                s, "triangles", synthetic_triangles(rows)), patch.dict(s.STUDY_FACES, pinned):
+            works, landing = s.studied_blocks(self.tmp, listing, before, modules, "detail")
+            np.testing.assert_array_equal(works, paving[5:])
+            np.testing.assert_array_equal(landing, floor[2:4])
+            rows["island.glb"] = [("island/Warm paving", paving[:8])]
+            with self.assertRaisesRegex(ValueError, "study works"):
+                s.studied_blocks(self.tmp, listing, before, modules, "detail")
+
+    def test_each_tiers_windows_are_checked_before_its_faces_are_located(self):
+        rows, modules = [part("island")], {f"modules/{t}/island.glb": t+".glb" for t in s.TIERS}
+        city, floored = s.bank.Root(Path("/city"), "sums", {}), np.zeros(s.N, bool)
+        calls = []
+
+        def windows(root, controls, tier, part, path, before, before_path, floor):
+            calls.append((tier, path, before_path, floor is floored))
+            return {}
+
+        with patch.object(s.bank, "inventory", return_value={"verification.json": "v"}), \
+                patch.object(s, "checked", return_value=s.dump(dict(controls={}))), \
+                patch.object(s, "require_city_protected", windows), \
+                patch.object(s, "studied_blocks", return_value=("works", "landing")), \
+                patch.object(s, "locate_faces", lambda city, rows, tier, *blocks: (tier, blocks)), \
+                redirect_stdout(StringIO()):
+            faces = s.city_faces(self.tmp, city, rows, {"island": part("island")}, modules, floored)
+        self.assertEqual(calls, [(t, Path(f"/city/modules/{t}/island.glb"), t+".glb", True)
+                                 for t in s.TIERS])
+        self.assertEqual(faces, {t: (t, ("works", "landing")) for t in s.TIERS})
+
+    def adopt(self, translation=(0, 0, 0)):
+        """adopt_city on a synthetic one-part city, its mesh reading replaced."""
+        heights = np.full(s.N, s.bank.MISSING, "<i2")
+        heights[s.ROOT] = 7
+        placement = s.dump(dict(parts=[part(translation=translation)]))
+        models = {f"modules/{t}/wall.glb": MODEL for t in s.TIERS}
+        folder = release_folder(self.tmp, f"city{translation[0]}", dict(models, **{
+            "modules/maps/stone.png": b"png", "water/flow.glb": b"flow",
+            "heights.bin": heights.tobytes(), s.PLACEMENT_FILE: placement,
+            "release-x/parts.json": s.dump(dict(placement_sha256=s.sha(placement)))}))
+        files = {"placement.json": s.dump(dict(parts=[part()])),
+                 "release.json": s.dump(dict(resolver=dict(modules={}, lists={})))}
+        seen = []
+
+        def faces(root, city, rows, before, modules, floored):
+            seen.append(np.flatnonzero(floored).tolist())
+            return FACES
+
+        with patch.dict(s.bank.PINS, {s.bank.FLOW: s.sha(b"flow")}), \
+                patch.object(s, "city_faces", faces), \
+                patch.object(s, "covered_passage", return_value=[3]):
+            s.adopt_city(self.tmp, files, s.bank.release_root(folder))
+        return files, seen, heights
+
+    def test_an_adopted_city_brings_its_floor_models_and_record(self):
+        files, seen, heights = self.adopt()
+        self.assertEqual(seen, [[s.ROOT]], "the windows are judged on the city's floor")
+        self.assertEqual(files["heights"], heights.tobytes())
+        self.assertEqual(s.decode(files["resolver"])["modules"]["modules/detail/wall.glb"],
+                         "modules/detail/wall.glb")
+        self.assertEqual(files["city"]["lift_passage_covered"], [3])
+        self.assertEqual(files["city"]["floor"], s.sha(heights.tobytes()))
+
+    def test_a_city_with_a_moved_part_is_not_adopted(self):
+        with self.assertRaisesRegex(ValueError, "part moved"):
+            self.adopt((1, 0, 0))
+
 
 class ReleaseRecords(unittest.TestCase):
     """What release.json names beyond the reference study."""
@@ -180,8 +384,29 @@ class ReleaseRecords(unittest.TestCase):
         listing = {"heights.bin": "h", "parts.json": "r"}
         city = s.bank.Root(Path("/city"), "sums", listing)
         record = s.city_record(city, "parts.json", b"placement", {}, [5, 9])
-        self.assertEqual(record["tool"], s.sha(Path(s.__file__).read_bytes()))
+        self.assertEqual(record["tool"], s.tool_digest())
         self.assertEqual(record["lift_passage_covered"], [5, 9])
+
+    def test_the_tool_digest_covers_every_tool_module_it_imports(self):
+        names = [path.name for path in s.tool_files()]
+        for name in ("rebuild_city_streets.py", "rebuild_city_approaches.py", "city_gardens.py",
+                     "rebuild_city_bank.py", "rebuild_city_stairs.py"):
+            self.assertIn(name, names)
+        self.assertEqual(names, sorted(set(names)))
+        self.assertFalse([name for name in names if name.startswith(("test_", "resolve_"))])
+
+    def test_a_change_in_any_covered_file_changes_the_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry, imported, other = (Path(tmp)/name for name in ("entry.py", "near.py", "far.py"))
+            entry.write_text("import os\nimport near\n")
+            imported.write_text("from far import STONE\n")
+            other.write_text("STONE = 1\n")
+            self.assertEqual(s.tool_files(entry), [entry, other, imported])
+            digests = {s.tool_digest(entry)}
+            for path in (entry, imported, other):
+                path.write_text(path.read_text()+"#\n")
+                digests.add(s.tool_digest(entry))
+            self.assertEqual(len(digests), 4)
 
 
 class LiftPaving(unittest.TestCase):
@@ -234,6 +459,10 @@ class LiftPassage(unittest.TestCase):
 
     A, B = s.ROOT, s.ROOT+1
 
+    def survey_named(self, name, *extra):
+        with patch(f"{__name__}.PASSAGE", name):
+            return self.survey(*extra)
+
     def survey(self, *extra, passage=None, city=True):
         """The covered cells and the floor heights of a passage along A and B, with extra faces
         given as (tiers, surface, faces)."""
@@ -243,7 +472,7 @@ class LiftPassage(unittest.TestCase):
             rows = [(PASSAGE, passage)] + [(name, tri) for tiers, name, tri in extra
                                           if tier in tiers]
             for i, (name, tri) in enumerate(rows):
-                if not floors or name in s.walking_stone(files).surfaces:
+                if not floors or name.removesuffix(".001") in s.walking_stone(files).surfaces:
                     yield name, 0, i, tri
 
         files = {"faces": FACES,
@@ -280,6 +509,26 @@ class LiftPassage(unittest.TestCase):
             with self.subTest(height):
                 rock = (s.TIERS, "island/Rock", over_cell(self.B, height))
                 self.assertEqual(self.survey(rock, passage=short)[0], covered)
+
+    def test_a_downward_island_face_covers_too(self):
+        underside = (s.TIERS, "island/Rock", over_cell(self.B, 9)[:, ::-1])
+        self.assertEqual(self.survey(underside), ([self.B], {self.A: 0}))
+
+    def test_a_numbered_passage_surface_is_the_passage(self):
+        hill = (s.TIERS, "island/Rock", over_cell(self.B, 9))
+        self.assertEqual(self.survey_named(PASSAGE+".001", hill), ([self.B], {self.A: 0}))
+
+    def test_each_level_of_the_passage_is_judged_at_its_own_height(self):
+        deep = (s.TIERS, PASSAGE, along_row(self.B, -.1, .2, y=-50))
+        rock = (s.TIERS, "island/Rock", over_cell(self.B, -20))
+        short = along_row(self.A, -.1, .2)
+        self.assertEqual(self.survey(deep, rock, passage=short)[0], [self.B])
+
+    def test_a_cell_reached_between_centres_is_judged_by_the_paving_that_reaches_it(self):
+        deep = along_row(self.A, -.1, .7, y=-50)  # Short of B's centre, far under the other level.
+        high = (s.TIERS, PASSAGE, along_row(self.A+20*s.W, -.1, .2))
+        rock = (s.TIERS, "island/Rock", over_cell(self.B, -20))
+        self.assertEqual(self.survey(high, rock, passage=deep)[0], [self.B])
 
     def test_the_passage_carries_only_the_open_half_of_a_link(self):
         active = np.zeros(s.N, bool)

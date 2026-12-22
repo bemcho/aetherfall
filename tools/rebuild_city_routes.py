@@ -9,7 +9,8 @@ CROWNS is the archive's master-fit crowns folder (the threshold routes, the cana
 tree and the lateral study, pinned by history). CITY is an unpacked release city root and
 CONTINUITY the layer-continuity output made on the same floor; each is verified through its
 own SHA256SUMS and every digest is recorded in release.json. A city floor or placement that
-differs from the continuity's is refused. GARDENS is a garden cell list (owner task RC-17)
+differs from the continuity's is refused, as is a release city's continuity whose record names
+another city or another version of the street tools. GARDENS is a garden cell list (owner task RC-17)
 on the same grid, origin and pitch (refused otherwise); its path, digest, release and parent
 are recorded. A new garden file is one rerun of the same command.
 
@@ -210,6 +211,20 @@ def continuity_tree(continuity, heights, placement):
     return tree
 
 
+def require_survey_record(release, city_sums, placement, heights):
+    """A release city's continuity records the survey that made it: by these street tools, from
+    this city, on this placement and floor. The study's continuity records no city."""
+    record = release.get("city")
+    if record is None:
+        return
+    for field, value, cause in (
+            ("tool", s.tool_digest(), "by another version of the street tools"),
+            ("sums", city_sums, "from another release city"),
+            ("placement", bank.sha(placement), "on another placement"),
+            ("floor", bank.sha(heights), "on another floor")):
+        require(record.get(field) == value, f"continuity was surveyed {cause}")
+
+
 # Geometry, detail tier only.
 
 def model_name(part, tier):
@@ -282,7 +297,7 @@ def walking_paving(hit, cell, stone):
     return paving(hit[2]) and not stone.refuses(hit[2], cell)
 
 
-def probe(source, cells, floor, stone=s.walking_stone({})):
+def probe(source, cells, floor, stone):
     """Split every face above a cell's floor Y. A face whose top lies within a safe step of Y is
     a near-floor surface: the highest paving one raises the floor to it, and a non-paving one
     (a paving the walking stone refuses counts as one) above that is left for review; neither is
@@ -353,7 +368,7 @@ def patch_row(k, floor, top):
                 material=material, surface_m=round(top[1], 4), heights_bin_m=int(floor[k])/100)
 
 
-def floor_data_gaps(source, old, floor, stone=s.walking_stone({})):
+def floor_data_gaps(source, old, floor, stone):
     """Floorless tree cells with an uncovered paving top within a step of the street height:
     the stone is there and heights.bin misses it (a floor-data gap), with its top, part and
     material. Stone under an object (a pedestal on the paving) is no gap."""
@@ -1567,6 +1582,7 @@ def load(crowns, city_path, continuity_path, gardens=Gardens()):
     city, continuity = release_root(city_path), release_root(continuity_path)
     heights, placement = city.read("heights.bin"), city.read(PLACEMENT)
     tree = continuity_tree(continuity, heights, placement)
+    require_survey_record(decode(continuity.read("release.json")), city.sums, placement, heights)
     register_name, register = city_register(city, bank.sha(placement))
     sampled = np.frombuffer(heights, "<i2").astype(np.int64)
     require(sampled.size == N, "city floor size")

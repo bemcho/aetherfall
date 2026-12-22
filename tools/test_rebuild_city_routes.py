@@ -7,7 +7,8 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -25,6 +26,9 @@ def street(parent, x, z, metres):
 
 def pair(a, b):
     return (min(a, b), max(a, b))
+
+
+STUDY = r.s.walking_stone({})
 
 
 class World:
@@ -166,7 +170,7 @@ class Rebuild(unittest.TestCase):
         w.old = {k: [row[0], row[1], 17000, row[3]] for k, row in w.old.items()}
         deck = np.array([[[1.5, 1.7, -1], [3.5, 1.7, -1], [1.5, 1.7, 1]]], float)
         survey = r.probe([("west-stairs/Travertine", 0, 0, deck)], {w.root, w.a, w.b, w.c},
-                         w.floor)
+                         w.floor, STUDY)
         self.assertEqual(survey.covered, {}, "a surface 0.33 m above the floor is no cover")
         self.assertEqual((sorted(survey.surfaces), survey.tops), ([w.b], {w.b: 170}))
         w.floor, w.mismatches, _ = r.floor_patch(w.floor, survey)
@@ -185,7 +189,7 @@ class Rebuild(unittest.TestCase):
         w.floored(w.b, cm=70)
         deck = np.array([[[1.5, 1.0, -1], [3.5, 1.0, -1], [1.5, 1.0, 1]]], float)
         survey = r.probe([("deck/Paving", 0, 0, deck), ("roof/Slate", 0, 0, deck + [0, 2.1, 0])],
-                         {w.a, w.b}, w.floor)
+                         {w.a, w.b}, w.floor, STUDY)
         self.assertEqual(survey.tops, {w.b: 100})
         self.assertEqual([h[2] for h in survey.covered[w.b]], ["roof/Slate"],
                          "2.40 m above heights.bin but 2.10 m above the deck")
@@ -348,6 +352,90 @@ class Roots(unittest.TestCase):
                 r.continuity_tree(continuity, b"floor", b"other placement")
 
 
+class SurveyRecord(unittest.TestCase):
+    """A release city's continuity is taken only for that city, as these tools survey it."""
+
+    def record(self, **changed):
+        record = dict(tool=r.s.tool_digest(), sums="city", placement=r.bank.sha(b"placement"),
+                      floor=r.bank.sha(b"floor"), lift_passage_covered=[])
+        return dict(city=dict(record, **changed))
+
+    def check(self, release):
+        r.require_survey_record(release, "city", b"placement", b"floor")
+
+    def test_the_matching_record_and_the_studys_continuity_are_taken(self):
+        self.check(self.record())
+        self.check({})
+
+    def test_another_tool_city_placement_or_floor_is_refused_by_name(self):
+        for field, message in (("tool", "another version of the street tools"),
+                               ("sums", "another release city"),
+                               ("placement", "another placement"), ("floor", "another floor")):
+            with self.subTest(field), self.assertRaisesRegex(
+                    ValueError, "continuity was surveyed (by|from|on) "+message):
+                self.check(self.record(**{field: "older"}))
+
+    def test_an_older_release_continuity_is_named_not_a_key_error(self):
+        older = dict(city=dict(sums="city"))
+        with self.assertRaisesRegex(ValueError, "another version of the street tools"):
+            self.check(older)
+
+
+class Loading(unittest.TestCase):
+    """What load hands to the measured world."""
+
+    def load(self, release):
+        heights = np.full(r.N, 0, "<i2").tobytes()
+        files = {"release.json": r.bank.dump(release)}
+        city = SimpleNamespace(sums="city", listing={"register": "digest"},
+                               read=lambda name: heights if name == "heights.bin"
+                               else r.bank.dump(dict(parts=[])))
+        continuity = SimpleNamespace(sums="c", listing={"street-tree.json": "t"},
+                                     read=files.__getitem__)
+        roots = {Path("/city"): city, Path("/continuity"): continuity}
+        world = MagicMock()
+        nav = dict(streets={}, bindings={})
+        tree = dict(prior_evidence=dict(screened_ids=[]))
+        with patch.object(r, "release_root", roots.__getitem__), \
+                patch.object(r, "continuity_tree", return_value=tree), \
+                patch.object(r, "city_register", return_value=("register", dict(parts=[]))), \
+                patch.object(r, "load_lateral", return_value=(
+                    {"study.json": {}, "approaches.json": {}}, {"approaches.json": "a"})), \
+                patch.object(r, "load_legacy", return_value=(dict(routes={}), nav)), \
+                patch.object(r, "lateral_ids"), patch.object(r, "lateral_mask"), \
+                patch.object(r, "part_boxes"), patch.object(r, "approach_ends"), \
+                patch.object(r, "measured_world", world):
+            r.load(Path("/crowns"), Path("/city"), Path("/continuity"))
+        return world.call_args.args[-1]
+
+    def test_the_world_is_measured_on_the_continuitys_stone(self):
+        record = dict(tool=r.s.tool_digest(), sums="city",
+                      placement=r.bank.sha(r.bank.dump(dict(parts=[]))),
+                      floor=r.bank.sha(np.full(r.N, 0, "<i2").tobytes()),
+                      lift_passage_covered=[5])
+        self.assertEqual(self.load(dict(city=record)), r.s.walking_stone(dict(city=record)))
+        self.assertEqual(self.load({}), r.s.walking_stone({}))
+
+
+class MeasuredStone(unittest.TestCase):
+    """The probe and the floor-data gaps are told the walking stone."""
+
+    def test_a_covered_passage_neither_raises_the_floor_nor_leaves_a_gap(self):
+        w = World()
+        w.floor[w.c] = r.MISSING
+        passage = [flat(.5, 3.5, 0, 1.2, CoveredPassage.PASSAGE)]
+        tree = dict(bindings={}, neighbours=[], streets={}, forbidden=[],
+                    prior_evidence=dict(physical=[]))
+        old = {w.c: w.old[w.c]}
+        for covered, raised, gaps in (((), {w.a, w.b}, [w.c]), ((w.a, w.b, w.c), set(), [])):
+            stone = r.s.walking_stone(dict(city=dict(lift_passage_covered=list(covered))))
+            with self.subTest(covered), patch.object(
+                    r, "detail_source", lambda city, parts, box: iter(passage)):
+                world = r.measured_world(None, [], tree, w.floor, old, r.Gardens(), set(), stone)
+                self.assertEqual((set(world.mismatches) & {w.a, w.b}, sorted(world.stone)),
+                                 (raised, gaps))
+
+
 class SurveyStone(unittest.TestCase):
     """The support check walks on the stone the continuity was surveyed with."""
 
@@ -442,7 +530,7 @@ class Checks(unittest.TestCase):
         low = np.array([[[1.5, 2.5, -1], [3.5, 2.5, -1], [1.5, 2.5, 1]]], float)
         high = low + [0, 2, 0]
         cells = {w.a, w.b}
-        covered = r.probe([("arch", 0, 0, low), ("roof", 0, 0, high)], cells, w.floor).covered
+        covered = r.probe([("arch", 0, 0, low), ("roof", 0, 0, high)], cells, w.floor, STUDY).covered
         self.assertEqual(sorted(covered), [w.b])
         self.assertEqual([c[2] for c in covered[w.b]], ["arch"])
         w.covered = covered
@@ -613,7 +701,7 @@ class Gardens(unittest.TestCase):
         w.gardens = frozenset({w.b})
         cells = r.floored_cells(w.floor, w.gardens)
         self.assertNotIn(w.b, cells)
-        survey = r.probe([flat(1.5, 2.5, 0, 1.2, "deck/Paving")], cells | {w.a}, w.floor)
+        survey = r.probe([flat(1.5, 2.5, 0, 1.2, "deck/Paving")], cells | {w.a}, w.floor, STUDY)
         self.assertNotIn(w.b, survey.tops)
         self.assertNotIn(w.b, r.floor_patch(w.floor, survey)[1])
         w.floor[w.b] = r.MISSING
@@ -704,7 +792,7 @@ class FloorPatchAndRegrade(unittest.TestCase):
         survey = r.probe([flat(1.5, 2.5, 0, 1.2, "grove-2-1/Canopy | Pine"),
                           flat(2.5, 3.5, 0, 1.1, "street/Warm paving"),
                           flat(2.5, 3.5, 0, 1.3, "great-stair/Houses | Bronze")],
-                         {w.b, w.c}, w.floor)
+                         {w.b, w.c}, w.floor, STUDY)
         self.assertEqual((survey.tops, survey.covered), ({w.c: 110}, {}))
         floor, rows, review = r.floor_patch(w.floor, survey)
         self.assertEqual((floor[w.b], floor[w.c]), (100, 110), "the canopy is never floor")
@@ -744,7 +832,7 @@ class IntegerSteps(unittest.TestCase):
                 roof = deck + [0, ceiling-deck_y, 0]
                 survey = r.probe([("weigh-house/Meridian | Limestone", 0, 0, deck),
                                   ("weigh-house/Meridian | Limestone", 0, 1, roof)],
-                                 {w.b}, w.floor)
+                                 {w.b}, w.floor, STUDY)
                 self.assertEqual(survey.tops, {w.b: 5760})
                 self.assertEqual(w.b in survey.covered, covered)
 
@@ -758,7 +846,7 @@ class IntegerSteps(unittest.TestCase):
         self.assertFalse(r.at_step_limit((LOW, LOW), (over, over), 146, 183))
         w = World()
         survey = r.probe([flat(1.5, 2.5, 0, HIGH, "deck/Paving")], {w.b}, np.where(
-            np.arange(r.N) == w.b, 146, w.floor))
+            np.arange(r.N) == w.b, 146, w.floor), STUDY)
         self.assertEqual(survey.tops, {w.b: 182}, "a 36 cm surface is a floor mismatch")
 
     def test_a_continuity_no_support_at_the_step_limit_is_overridden_and_others_kept(self):
@@ -806,11 +894,11 @@ class IntegerSteps(unittest.TestCase):
         w = World()
         w.floor[w.c] = r.MISSING
         stone = flat(2.5, 3.5, 0, 1.0, "street/Warm paving")
-        gaps = r.floor_data_gaps([stone], w.old, w.floor)
+        gaps = r.floor_data_gaps([stone], w.old, w.floor, STUDY)
         self.assertEqual(gaps, {w.c: dict(top_m=1.0, top_cm=100, part="street",
                                           material="Warm paving", street_m=1.0)})
         pedestal = flat(2.5, 3.5, 0, 1.6, "lantern/Travertine")
-        self.assertEqual(r.floor_data_gaps([stone, pedestal], w.old, w.floor), {},
+        self.assertEqual(r.floor_data_gaps([stone, pedestal], w.old, w.floor, STUDY), {},
                          "stone under a pedestal is no gap")
         w.stone = gaps
         needs = r.Needs(bindings=[w.c])

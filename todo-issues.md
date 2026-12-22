@@ -462,27 +462,49 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   slab overlap the deck by a millimetre. Do not loosen the tool.
 - **Owner:** DF-orc-1, with 3d_assets for the floor.
 
-## City street tools: open points of the floor decision review
+## City street tools: a hand-edited network still passes
 
-- **What:** Review of `b69792b`, 22/12/2026, passed with these left:
-  1. `rebuild_city_routes.py` `continuity_tree` compares floor and placement only, so a continuity
-     with another city's sums, an old tool digest or an empty covered list is accepted.
-  2. An older release-city continuity stops the routes tool with a bare
-     `KeyError: 'lift_passage_covered'`.
-  3. Nine rules have no failing test: the walking stone passed to `probe`, `floor_data_gaps`, `links`
-     and `verify_geometry` and from the routes tool's `load`; the garden lists from the layers tool's
-     `main`; and in `covered_passage` a passage with two levels, a downward island face and a `.001`
-     surface. The default `stone=s.walking_stone({})` hides a forgotten argument.
-  4. A network edited by hand passes when its tool digest is kept and its sums are redone.
-     `adopt_city`, `city_faces`, `studied_blocks` and `require_protected` have no unit test.
-  5. `covered_passage` judges a cell that the paving reaches only between centres at the highest
-     paving anywhere. No cell of r5a or r6 is affected.
-  6. The tool digest covers one file; a change in `rebuild_city_approaches.py` (stone list) or
-     `city_gardens.py` does not mark a network as old.
-- **Found:** 22/12/2026, task `city-street-floor-decisions`.
-- **Fix:** Compare the record's tool, placement and floor with a named error, make `stone` a required
-  argument, add the missing tests and digest all imported tool files.
+- **What:** A network edited by hand passes the layers tool when its tool digest is kept and its sums
+  are redone; a continuity edited the same way passes the routes tool (for example an emptied covered
+  list). Only stale bindings, candidate coverage and added cells are derived again.
+- **Found:** 22/12/2026, review of `b69792b`; left open by task `city-protected-windows-r6`.
+- **Fix:** Derive the network's links again in the layers tool (a second survey, about 3 minutes), or
+  state that the output folders are trusted.
 - **Owner:** Agent 4; the routes tool with Agent 2.
+
+## City street tools: open points of the protected windows review
+
+- **What:** Review of `89cd053`, 22/12/2026, passed with these left:
+  1. A city that repaints paving and also drops those cells from its own `heights.bin` passes every
+     tool. r6 does not: its floor is the reviewed `2f2b9d76`. Until fixed, compare that digest by hand.
+  2. `tool_digest` covers `check_city_full_release.py` and `check_city_buildings.py`, so every new
+     release pin makes finished networks and continuities "old" although the survey is the same.
+  3. The routes tool accepts a continuity made by an older `resolve_city_street_layers.py`: the record
+     holds only the network's digest.
+  4. No test fails when only the first protected window is checked, when the calls of
+     `require_survey_record` or of the floor check in the layers tool's `main` are removed, or when
+     `covered_passage` takes the paving's lowest corner.
+  5. A failed write of the `--floor-differences` file hides the refusal and its counts, and the option
+     is ignored without `--city`.
+  6. `resolve_city_street_layers.py:213` repeats `TIER_TOLERANCE` as `.05`; the `near_floor` docstring
+     says "first such cell" and means any.
+- **Found:** 22/12/2026, task `city-protected-windows-r6`; details in the review report of that task.
+- **Fix:** Take the reviewed floor's digest as an input, move the release pins out of the modules the
+  survey imports, record the layers tool's digest, add the tests, raise the refusal in any case.
+- **Owner:** Agent 4.
+
+## Walk timings cannot show a frame cost below about 1 ms
+
+- **What:** In a walk a frame takes about 30 ms, of which Bevy's GPU passes are 1 to 5 ms. The mean
+  frame differs by up to 1 ms between equal runs, so `frame` and CPU numbers cannot prove a small
+  cost. The GPU times of equal runs differ by 0.01 to 0.12 ms. The likely cause is the copy of each
+  picture to the walk's private display; that was not measured.
+- **Where:** `--trace-frames` and every walk that times frames.
+- **Found:** 22/12/2026, task `draw-order-probe`, job `e88394315cac43119f9381d157bd89d3`: the stable
+  draw order costs 0.105 ms GPU in the battle; its frame cost stayed inconclusive.
+- **Suggested fix:** Let the trace also write the time from the start of the main loop to the end of
+  the render work before presenting, for the main and the render thread, and judge costs by that.
+- **Owner:** Agent 4. Low priority.
 
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 

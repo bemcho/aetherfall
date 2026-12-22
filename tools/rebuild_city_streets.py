@@ -5,16 +5,18 @@
 
 All paths are absolute. BANK, STAIRS and APPROACHES are the earlier stages' folders. Without
 --city the survey reads the RC-09 study in the crowns. CITY is an unpacked release city root:
-its models replace the study's, checked against the same protections, its lift paving is
+its models replace the study's. In the protected windows it keeps every face where the study
+has it, and may repaint paving as rock away from its floor. Its lift paving is
 walking stone (the lift passage's only where no island face lies above it), and its digests
 are recorded in release.json. FILE is a garden cell list (city_gardens): no cell in any
 given list is floor."""
 import argparse
+import ast
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from io import BytesIO
 import os
-from itertools import pairwise
+from itertools import pairwise, zip_longest
 from math import ceil
 from pathlib import Path
 import struct
@@ -46,6 +48,15 @@ LIFT_PAVING = "portico-and-approach/Lift | Paving"
 # A release city's lift passage floor (lead decision, 22/12/2026) runs on into the hill and
 # under upper streets. It is walking stone only where it is the top walking level.
 PASSAGE_PAVING = "concourse-and-lower-passage/Lift | Paving"
+# The study measured these windows of the island.
+WINDOWS = ("bank", "side-stairs", "great-stair", "south-flights")
+# In them a release city may repaint paving as rock (city-protected-windows-r6, 22/12/2026).
+# No rock surface is walking stone.
+PAVED = "island/Warm paving"
+ROCK = ("island/Sunwarmed rift", "island/Bank earth")
+CLEARANCE = .85  # Metres per axis: half a floor cell and the walker's 0.35 m radius.
+NO_FACE = "no face"
+TIER_TOLERANCE = .05  # Metres the two tiers' floor may differ.
 GAPS = {(447804, 448789), (447805, 448790), (447806, 448791),
         (448790, 449775), (449776, 450761)}
 
@@ -135,15 +146,82 @@ def walking_stone(record):
                         frozenset(record["city"]["lift_passage_covered"]))
 
 
-def require_protected(root, controls, tier, part, path, before, before_path):
-    """The island keeps every face of the four protected windows the study measured."""
-    for label in ("bank", "side-stairs", "great-stair", "south-flights"):
+def protected_patches(root, controls, tier, part, path, before, before_path):
+    """Each protected window's name, its faces on the given island and those the study had."""
+    for label in WINDOWS:
         row = controls[tier+"/"+label]
         x, u, z, v = row["window"]
         box = ([x, z], [u, v])
-        patch = stairs.bank_patch(root, part, tier, path, box)
-        require(patch.total() == row["triangles"] and patch ==
-                stairs.bank_patch(root, before, tier, before_path, box), "protected "+label)
+        study = stairs.bank_patch(root, before, tier, before_path, box)
+        require(study.total() == row["triangles"], "protected "+label)
+        yield label, stairs.bank_patch(root, part, tier, path, box), study
+
+
+def require_protected(root, controls, tier, part, path, before, before_path):
+    """The island keeps every face of the four protected windows the study measured."""
+    for label, patch, study in protected_patches(root, controls, tier, part, path, before,
+                                                 before_path):
+        require(patch == study, "protected "+label)
+
+
+@dataclass(frozen=True)
+class Change:
+    """A face position of a protected window where the island's surface is not the study's."""
+    face: bytes  # The three corners as nine float64 world coordinates.
+    old: str
+    new: str
+
+    @property
+    def corners(self):
+        return np.frombuffer(self.face).reshape(3, 3)
+
+
+def changed_faces(patch, study):
+    """A window's differences from the study's faces, paired by position."""
+    surfaces = defaultdict(lambda: ([], []))
+    for side, faces in enumerate((study-patch, patch-study)):
+        for surface, face in sorted(faces.elements()):
+            surfaces[face][side].append(surface)
+    return [Change(face, old, new) for face, (gone, come) in sorted(surfaces.items())
+            for old, new in zip_longest(gone, come, fillvalue=NO_FACE)]
+
+
+def place(corners):
+    east, height, south = corners.mean(0)
+    return f"E{east:.2f} S{south:.2f} height {height:.2f}"
+
+
+def refuse_window(label, tier, why, broken):
+    """Refuses a protected window that has a change breaking a rule, naming the first."""
+    if broken:
+        first = broken[0]
+        raise ValueError(f"protected {label} {tier}: {why}: face at {place(first.corners)}, "
+                         f"{first.old} -> {first.new}; {len(broken)-1} more")
+
+
+def require_clear_of_floor(label, tier, changes, floored):
+    near = near_floor(np.array([change.corners for change in changes]), floored)
+    if near:
+        east, south = position(near[min(near)])
+        refuse_window(label, tier, f"repainted paving lies within {CLEARANCE} m of the floored "
+                      f"cell E{east} S{south}", [changes[i] for i in sorted(near)])
+
+
+def require_city_protected(root, controls, tier, part, path, before, before_path, floored):
+    """A release city keeps every face position of the protected windows. Its paving may change
+    to rock where no floored cell is within reach. Returns the repainted faces, counted once."""
+    repainted = Counter()
+    for label, patch, study in protected_patches(root, controls, tier, part, path, before,
+                                                 before_path):
+        changes = changed_faces(patch, study)
+        refuse_window(label, tier, "the face positions differ from the study's",
+                      [c for c in changes if NO_FACE in (c.old, c.new)])
+        refuse_window(label, tier, f"only {PAVED} may change, and only to rock",
+                      [c for c in changes if c.old != PAVED or c.new not in ROCK])
+        if changes:
+            require_clear_of_floor(label, tier, changes, floored)
+        repainted |= Counter((c.face, c.new) for c in changes)  # Windows overlap.
+    return repainted
 
 
 def repin(root, files):
@@ -250,10 +328,20 @@ def block_starts(faces, block):
     return [int(i) for i in heads if np.array_equal(faces[i:i+len(block)], block)]
 
 
+def out_of_place(faces, block):
+    """Names the first of the block's faces that does not follow its longest run in faces."""
+    run = 0
+    for head in np.flatnonzero((faces == block[0]).all((1, 2))):
+        same = (faces[head:head+len(block)] == block[:len(faces)-head]).all((1, 2))
+        run = max(run, len(same) if same.all() else int(same.argmin()))
+    return f"; the study's face {run} of the block, at {place(block[run])}, is not in its place"
+
+
 def find_block(faces, block, name):
     starts = block_starts(faces, block) if len(faces) >= len(block) else []
     require(len(starts) == 1,
-            f"{name}: expected the study's {len(block)} faces once, found {len(starts)}")
+            f"{name}: expected the study's {len(block)} faces once, found {len(starts)}"
+            + ("" if starts else out_of_place(faces, block)))
     return starts[0]
 
 
@@ -273,7 +361,8 @@ def locate_faces(city, rows, tier, works, landing):
     start = find_block(paving, works, tier+" island paving")
     found = [(i, at) for i, faces in primitives("rc-70-quays", QUAY)
              for at in block_starts(faces, landing)]
-    require(len(found) == 1, f"{tier} quay: expected the study's landing once, found {found}")
+    require(len(found) == 1, f"{tier} quay: expected the study's landing once, found {found}"
+            + ("" if found else f"; the landing's first face is at {place(landing[0])}"))
     return Faces(range(start, start+len(works)), *found[0])
 
 
@@ -292,8 +381,8 @@ def studied_blocks(root, listing, before, modules, tier):
     return works, landing
 
 
-def city_faces(root, city, rows, before, modules):
-    """Where each tier of the release holds the named faces, its protected island unchanged."""
+def city_faces(root, city, rows, before, modules, floored):
+    """Where each tier of the release holds the named faces, its protected windows accepted."""
     study = root/STUDY
     listing = bank.inventory(study, INVENTORY)
     controls = decode(checked(study/"verification.json", listing["verification.json"]))["controls"]
@@ -301,18 +390,49 @@ def city_faces(root, city, rows, before, modules):
     faces = {}
     for t in TIERS:
         rel = f"modules/{t}/island.glb"
-        require_protected(root, controls, t, island, city.path/rel, before["island"], modules[rel])
+        repainted = require_city_protected(root, controls, t, island, city.path/rel,
+                                           before["island"], modules[rel], floored)
+        print(f"protected windows {t}: {sum(repainted.values())} paving faces repainted as rock",
+              flush=True)
         faces[t] = locate_faces(city, rows, t, *studied_blocks(root, listing, before, modules, t))
     return faces
 
 
+def tool_files(entry=Path(__file__)):
+    """entry and every module of its folder that it imports, directly or through another."""
+    found, pending = set(), [entry]
+    while pending:
+        path = pending.pop()
+        if path in found:
+            continue
+        found.add(path)
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            imported = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                        [node.module] if isinstance(node, ast.ImportFrom) else [])
+            pending += [local for name in imported
+                        if (local := path.with_name(f"{name}.py")).is_file()]
+    return sorted(found)
+
+
+def tool_digest(entry=Path(__file__)):
+    """One digest over the survey's tool files: a change in any of them outdates a survey."""
+    return sha("".join(f"{sha(path.read_bytes())}  {path.name}\n"
+                       for path in tool_files(entry)).encode())
+
+
 def city_record(city, register, placement, faces, covered):
-    return dict(tool=sha(Path(__file__).read_bytes()), lift_passage_covered=covered,
+    return dict(tool=tool_digest(), lift_passage_covered=covered,
                 sums=city.sums, placement=sha(placement), floor=city.listing["heights.bin"],
                 register_name=register, register=city.listing[register],
                 faces={t: dict(works=[f.works.start, f.works.stop],
                                landing=[f.quay_primitive, f.quay_first])
                        for t, f in faces.items()})
+
+
+def floored_in(heights):
+    floor = np.frombuffer(heights, "<i2")
+    require(floor.size == N, "city floor size")
+    return floor != bank.MISSING
 
 
 def adopt_city(root, files, city):
@@ -325,11 +445,12 @@ def adopt_city(root, files, city):
     modules, maps = city_models(city, rows)
     water = city_water(city)
     resolver = decode(files["release.json"])["resolver"]
-    faces = city_faces(root, city, rows, before, resolver["modules"])
+    heights = city.read("heights.bin")
+    faces = city_faces(root, city, rows, before, resolver["modules"], floored_in(heights))
     resolver.update(modules=modules, maps=maps, water={bank.FLOW: water}, manifest=city.sums)
     resolver["lists"][STUDY] = INVENTORY
     files.update({"placement.json": placement, "resolver": dump(resolver), "faces": faces,
-                  "city_path": city.path, "heights": city.read("heights.bin")})
+                  "city_path": city.path, "heights": heights})
     files["city"] = city_record(city, register, placement, faces, covered_passage(root, files))
 
 
@@ -458,6 +579,24 @@ def raster(faces, east=0., south=0., margin=0., west=0.):
         yield (low[f, 1]+row)*W + low[f, 0]+col, f
 
 
+def near_floor(faces, floored):
+    """The faces whose plan comes within CLEARANCE, per axis, of a floored cell's centre, each
+    with the first such cell. Heights do not count."""
+    near = {}
+    for ids, f in raster(faces, margin=CLEARANCE):
+        ids, f = ids[floored[ids]], f[floored[ids]]
+        centre = np.column_stack((ids % W + bank.WEST, ids // W + bank.NORTH))
+        plan = faces[f][:, :, ::2]-centre[:, None]
+        # The boxes overlap already: only an edge of the triangle can still separate the two.
+        normals = (np.roll(plan, -1, axis=1)-plan)[:, :, ::-1]*[1, -1]
+        along = np.einsum("nec,nvc->nev", normals, plan)
+        reach = CLEARANCE*np.abs(normals).sum(2)+EPS
+        touching = ((along.min(2) <= reach) & (along.max(2) >= -reach)).all(1)
+        for face, cell in zip(f[touching].tolist(), ids[touching].tolist()):
+            near.setdefault(face, cell)
+    return near
+
+
 def weights(tri, ids, dx=0, dz=0):
     a, b, c = tri.transpose(1, 0, 2)
     u, v = b-a, c-a
@@ -526,24 +665,23 @@ def raise_to(heights, faces):
 def covered_passage(root, files):
     """The cells by the lift passage where an island face lies above its floor, in either tier.
     The floor is the passage paving's top at the cell's centre, or, where the paving reaches
-    the cell only between centres, the paving's highest point."""
+    the cell only between centres, the highest point of the paving faces that reach it."""
     paving, island = np.full(N, -np.inf), np.full(N, -np.inf)
-    by_passage = np.zeros(N, bool)  # The cells a link along the paving can start or end at.
-    highest = -np.inf
+    # The highest paving within a metre: the cells a link along it can start or end at.
+    reaching = np.full(N, -np.inf)
     for tier in TIERS:
         for surface, _, _, faces in geometry(root, files, tier, False):
             name = surface.removesuffix(".001")
             if name == PASSAGE_PAVING:
                 flat = faces[upward(faces)]
                 if len(flat):
-                    highest = max(highest, flat[:, :, 1].max())
-                    for ids, _ in raster(flat, margin=1):
-                        by_passage[ids] = True
+                    for ids, f in raster(flat, margin=1):
+                        np.maximum.at(reaching, ids, flat[f, :, 1].max(1))
                     raise_to(paving, flat)
             elif name.startswith("island/"):
                 raise_to(island, faces[projected(faces)])
-    floor = np.where(np.isfinite(paving), paving, highest)
-    return np.flatnonzero(by_passage & (island > floor+1e-5)).tolist()
+    floor = np.where(np.isfinite(paving), paving, reaching)
+    return np.flatnonzero(np.isfinite(reaching) & (island > floor+1e-5)).tolist()
 
 
 def material(hit):
@@ -614,7 +752,7 @@ def paired(hits, old, candidates, pinned):
             y, name, p, f = value
             row[t] = dict(y=y, surface=name, primitive=p, triangle=f)
         else:
-            if abs(row["detail"]["y"]-row["distance"]["y"]) > .05:
+            if abs(row["detail"]["y"]-row["distance"]["y"]) > TIER_TOLERANCE:
                 refused[k] = "tier mismatch"
             else:
                 heights[:, k] = [row[t]["y"] for t in TIERS]
