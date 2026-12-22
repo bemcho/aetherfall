@@ -43,6 +43,7 @@ These keys work with Pause and Settings closed.
 | Input | Action |
 |---|---|
 | F1 | Hide every Home window, or show them back as they were. Also works in live Home. |
+| F2 | Show or hide the six district blocks and their names. They start hidden. |
 | F3 | In a game that opened on live Home, show the Rock City preview or return to Home. Does nothing after `--rock-city`. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |
@@ -157,6 +158,18 @@ across launches. This command keeps preview settings in the build directory.
 ```sh
 cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.txt"
 ```
+
+**Settings → Game → Sun shadows** is on by default. In live Home it lets
+buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
+gives even light without shadows. It has no effect while Golden light in Home
+(Graphics tab) is on, since that light has its own shadows, and it does not
+change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
+the log says `Home sun shadows: On` or `Off`.
+
+In Home and Rock City the size of the shadow maps follows the graphics preset:
+4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024
+for Low. In battle it follows the GPU quality level as measured. A level pinned
+with `--gpu-quality` counts everywhere.
 
 ## Battle controls
 

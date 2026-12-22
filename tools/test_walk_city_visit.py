@@ -22,7 +22,7 @@ CITY_SHOTS = (
     "city-opening", "city-opening-names-off", "city-opening-dawn", "city-opening-night",
     "city-opening-original-again", "city-222m", "city-222m-dawn", "city-222m-night",
     "city-222m-original-again", "city-40m", "city-40m-dawn", "city-5m", "city-2400m",
-    "city-2400m-f2", "city-orbit", "city-orbit-dawn",
+    "city-2400m-districts-on", "city-orbit", "city-orbit-dawn",
 ) + LABEL_SHOTS
 PREVIEW_SHOTS = (
     "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
@@ -32,6 +32,9 @@ SHOWN = "New Rock City shown: 191 parts"
 MAP_LINE = r"Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)"
 SHOWN_OR_MAP = rf"waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$|{MAP_LINE}):300"
 READY_OR_MAP = rf"waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|{MAP_LINE}):60"
+
+BLOCKS_SHOWN_WAIT = r"waitlog:(?:^|:\s)District\sblocks:\sShown$:30"
+BLOCKS_HIDDEN_WAIT = r"waitlog:(?:^|:\s)District\sblocks:\sHidden$:30"
 
 FAKE_WALK = r"""
 import json
@@ -141,17 +144,8 @@ def draw_opening(frame, name):
     # The hint, news edge and Library rim share the chip fill but aren't chips.
     for box in ((17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
         frame.paste(CHIP_FILL, box)
-    # Fanned: the bottom edges stand 8 px over the anchors (105, 651) and (640, 619). In F3 The
-    # Roots keeps the spot live Home's Docket pushed it to, about 100 px right of its anchor.
-    roots = (161, 640, 245, 664) if is_preview else (64, 620, 146, 644)
-    stillworks = (585, 588, 695, 612)
-    stray = (290, 600, 370, 624)
-    if fault != "no-roots":
-        frame.paste(CHIP_FILL, stray if fault == "replace-roots" and not hidden else roots)
-    if fault != "no-stillworks":
-        frame.paste(CHIP_FILL, stray if fault == "replace-stillworks" and hidden else stillworks)
-    if fault == "extra-district":
-        frame.paste(CHIP_FILL, stray)
+    if fault == "district-label-shown":
+        frame.paste(CHIP_FILL, (585, 588, 695, 612))
 
     names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0,
                    "fourteen-names": 14}.get(fault, 13)
@@ -169,7 +163,7 @@ def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
     fill = view_colour(name) if is_preview else light_fill(name)
-    if mode == "sky-moved" and name == "city-2400m-f2":
+    if mode == "sky-moved" and name == "city-2400m-districts-on":
         fill = (fill[0] + 60, fill[1], fill[2])
     with Image.new("RGB", size, fill) as frame:
         if name.endswith("-original-again") and mode in RESTORE_PATCH:
@@ -177,12 +171,12 @@ def capture(name, index):
             frame.paste((level, 0, 0), (0, 0, int(size[0] * share * 2), size[1] // 2))
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
-        # The district blocks: flat grey, 60,000 pixels, or the colour the fog gives them. F2
-        # switches them.
+        # The district blocks: flat grey, 60,000 pixels, or the colour the fog gives them. F2 brings
+        # them.
         block = (120, 100, 90) if mode == "fogged-blocks" else (51, 51, 51)
         blocks_shown = {
-            "city-2400m": mode not in ("no-blocks", "hidden-first"),
-            "city-2400m-f2": mode in ("districts-stay", "hidden-first"),
+            "city-2400m": mode in ("blocks-from-the-start", "f2-hides"),
+            "city-2400m-districts-on": mode not in ("no-blocks", "f2-hides"),
         }
         if blocks_shown.get(name):
             frame.paste(block, (100, 100, 400, 300))
@@ -259,6 +253,7 @@ if mode == "xsettings-error":
     emit("error setting XSETTINGS", level="ERROR")
 shot_count = 0
 offset = 0
+blocks_logged = "Shown" if mode == "f2-hides" else "Hidden"
 for step in steps:
     if step == "key:F3:0.2":
         assert is_preview
@@ -269,6 +264,9 @@ for step in steps:
         if mode == "preview-reload":
             emit(SHOWN_LINE)
             emit("Home shown after 4000 ms")
+    elif step == "key:F2:0.2":
+        blocks_logged = "Hidden" if blocks_logged == "Shown" else "Shown"
+        emit(f"District blocks: {blocks_logged}")
     elif step.startswith("waitlog:"):
         pattern, timeout = step[len("waitlog:"):].rsplit(":", 1)
         assert float(timeout) > 0
@@ -377,6 +375,8 @@ class NewRockCityWalkTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("zero steps, writes and renames through F12", run.stdout)
         self.assertNotIn("old city", run.stdout)
+        self.assertIn("F2 showed the district blocks and hid them again", run.stdout)
+        self.assertIn("L hid all thirteen names; no district name was shown", run.stdout)
         city, tag = self.outputs("city-visit")
         self.assertEqual(
             {path.name for path in city.glob("*.png")},
@@ -407,8 +407,8 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "scroll:12", "sleep:1", "shot:city-5m",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
-                "key:F2:0.2", "sleep:1", "shot:city-2400m-f2",
-                "key:F2:0.2", "sleep:1",
+                "key:F2:0.2", BLOCKS_SHOWN_WAIT, "sleep:1", "shot:city-2400m-districts-on",
+                "key:F2:0.2", BLOCKS_HIDDEN_WAIT, "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
                 "key:F4:0.2", "sleep:1", "shot:city-orbit-dawn",
                 "key:F4:0.2", "sleep:1",
@@ -605,10 +605,11 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
 
-    def test_fails_unless_f2_switched_the_district_blocks(self):
+    def test_fails_unless_f2_showed_the_district_blocks(self):
         for mode, diagnostic in (
-            ("no-blocks", "F2 did not switch the district blocks"),
-            ("districts-stay", "F2 did not switch the district blocks"),
+            ("no-blocks", "F2 did not show the district blocks"),
+            ("blocks-from-the-start", "F2 did not show the district blocks"),
+            ("f2-hides", "waitlog timed out waiting for (?:^|:\\s)District\\sblocks:\\sShown$"),
             ("sky-moved", "F2 changed more than the district blocks"),
         ):
             with self.subTest(mode=mode):
@@ -617,10 +618,6 @@ class NewRockCityWalkTest(unittest.TestCase):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
-
-    def test_f2_may_show_the_blocks_as_well_as_hide_them(self):
-        run = self.run_walk("hidden-first")
-        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_f2_check_does_not_depend_on_the_colour_of_the_blocks(self):
         # The sunset fog turns the blocks' flat grey (51) into another colour.
@@ -644,27 +641,25 @@ class NewRockCityWalkTest(unittest.TestCase):
                     self.assertIn("F4 did not give the original light back from", run.stderr)
                     self.assertRegex(run.stderr, r"-city-(opening|222m)\.png to .*-original-again\.png")
 
-    def test_each_view_requires_thirteen_names_to_disappear_and_two_districts_to_remain(self):
+    def test_each_view_requires_thirteen_names_that_all_disappear(self):
         for view in ("city-opening", "city-preview"):
             for fault, shown, left in (
-                ("no-names", 2, 2),
-                ("twelve-names", 14, 2),
-                ("fourteen-names", 16, 2),
-                ("names-stay", 15, 15),
-                ("one-stays", 15, 3),
-                ("one-slab", 2, 2),
-                # A delta of thirteen alone would accept all three of these.
-                ("no-roots", 14, 1),
-                ("no-stillworks", 14, 1),
-                ("extra-district", 16, 3),
+                ("no-names", 0, 0),
+                ("twelve-names", 12, 0),
+                ("fourteen-names", 14, 0),
+                ("names-stay", 13, 13),
+                ("one-stays", 13, 1),
+                ("one-slab", 0, 0),
+                # A delta of thirteen alone would accept this one.
+                ("district-label-shown", 14, 1),
             ):
                 with self.subTest(view=view, fault=fault):
                     run = self.run_walk(f"{view}-{fault}")
                     self.assertNotEqual(run.returncode, 0)
                     self.assertIn("Expected L to hide exactly 13 place names", run.stderr)
                     self.assertIn(
-                        f"{shown} chips in {view} (expected 15), "
-                        f"{left} in {view}-names-off (expected 2)", run.stderr,
+                        f"{shown} chips in {view} (expected 13), "
+                        f"{left} in {view}-names-off (expected 0)", run.stderr,
                     )
 
     def test_fails_unless_the_game_counts_every_name_placed_and_none_touching(self):
@@ -677,18 +672,6 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(message, run.stderr)
                 self.assertIn("The label fan failed its own count in", run.stderr)
-
-    def test_stray_chip_cannot_replace_a_district_even_with_correct_counts(self):
-        for view in ("city-opening", "city-preview"):
-            for fault, district, shot in (
-                ("replace-roots", "The Roots", view),
-                ("replace-stillworks", "The Stillworks", view + "-names-off"),
-            ):
-                with self.subTest(view=view, fault=fault):
-                    run = self.run_walk(f"{view}-{fault}")
-                    self.assertNotEqual(run.returncode, 0)
-                    self.assertIn(f"Expected one chip for {district}", run.stderr)
-                    self.assertIn(f"-{shot}.png, found 0", run.stderr)
 
     def test_art_and_layout_default_to_the_installed_city(self):
         # Check the defaults without depending on the owner's installed files.

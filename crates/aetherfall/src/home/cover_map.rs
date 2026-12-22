@@ -47,10 +47,11 @@ const BEYOND_M: f32 = 50.0;
 const MOST_CELLS: usize = 16_000_000;
 /// Words in the last part of a material's name for what the eye passes through: water, steam,
 /// shrubs, flowers and vines.
-const PASSED_THROUGH: [&str; 19] = [
+const PASSED_THROUGH: [&str; 20] = [
     "water",
     "spray",
     "steam",
+    "vapour",
     "bloom",
     "flower",
     "wisteria",
@@ -982,6 +983,7 @@ mod tests {
             "Grove | Lilac",
             "Canal | Sedge",
             "RC17 | vine",
+            "Vapour | Condensation",
             "R8 | Rooted ivy",
             "Promenade | Myrtle",
             "Rim | Ivory",
@@ -1553,13 +1555,12 @@ mod tests {
             .collect()
     }
 
-    /// The sealed release the halls and the sphere turn in.
-    const TURNING_RELEASE: &str = ".local/share/aetherfall/release-2c4e6706-r8/city";
-
     #[test]
     fn the_installed_halls_and_sphere_stay_under_the_map_as_they_turn() {
         let home = std::env::var_os("HOME").unwrap_or_default();
-        let city = std::path::Path::new(&home).join(TURNING_RELEASE);
+        let city = std::path::Path::new(&home)
+            .join(".local/share/aetherfall")
+            .join(crate::home::art::city::INSTALLED.folder_in_data);
         // Written past the capture of the test harness, so that a passing run shows it too.
         let tell = |line: fmt::Arguments| {
             use std::io::Write;
@@ -1590,8 +1591,8 @@ mod tests {
             add_faces(&bytes, placed, &turning, &mut faces).unwrap();
             nodes.extend(turning_nodes(&bytes, placed, &turning));
         }
-        // Both halls' 13 parts and the three rings; R8's cage is turned once the table lists it.
-        assert!(nodes.len() >= 29, "{} turning nodes", nodes.len());
+        // Both halls' 13 parts, the sphere's three rings and its cage.
+        assert_eq!(nodes.len(), 30, "turning nodes");
         let map = HeightMap::of(&faces).unwrap();
         for (axis, origin, faces) in nodes {
             for turn in a_whole_turn(*axis, 15) {

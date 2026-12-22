@@ -60,6 +60,7 @@ pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_off
 mod scene;
 pub(crate) mod script;
 mod sounds;
+mod sun_shadows;
 pub mod text;
 mod views;
 
@@ -227,7 +228,7 @@ fn conceal_walkers(mut roots: Query<&mut Visibility, With<OldCity>>) {
 
 /// Registers the Table scene, the sealed case, the hall labels, Trial kite state, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
-/// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
+/// walkers, the F1 key that hides the windows, the F2 key that shows the district blocks and the
 /// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
 /// the start card's Enter key and, where it writes its save, the player's save slots.
 pub fn add_home(app: &mut App, flags: &Flags) -> bool {
@@ -345,6 +346,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::gardens::add(app);
     art::look::add(app);
     cover_map::add(app);
+    sun_shadows::add(app);
     art::metal::add(app);
     art::hall_lights::add(app);
     art::turning::add(app);
