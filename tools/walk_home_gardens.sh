@@ -21,21 +21,22 @@ export LC_ALL=C
 # (the new meshes in every pass, less the old plants' geometry and pixels), High less bare the
 # drawing of the new plants' surfaces (overdraw included, and what only a plant of full size costs
 # to set up and to shadow). A view's frames are those between two marks in the log, made with
-# L while the picture stands still. The budget is judged for each view at 1280x720; 2560x1440 is
-# reported and not judged, but a broken run there still fails the walk, after 1280x720's lines.
+# L while the picture stands still. The budget counts in Home's plain light, today's default: it is
+# judged for each view at 1280x720; 2560x1440 is reported and not judged, but a broken run there
+# still fails the walk, after 1280x720's lines. Off and High run once more at 2560x1440 with the
+# golden light on: their times are printed with their clocks and never judged, but a broken run, or
+# one that did not draw the light, fails the walk.
 # A lightly loaded card clocks down and then needs more ms for the same work. So nvidia-smi records
 # the graphics and memory clock twice a second, and each time is printed with the median clocks of
 # its own counted seconds and converted to one clock. Times are compared, and the budget judged, only
 # where the graphics clocks lie within 3 % and the memory clock is one step; otherwise the line is a
-# HOLD, with an estimate from the converted times where every clock is known. A HOLD at 1280x720
-# fails the walk.
-# Every run whose pictures are compared stores the Home light off (game.gfx_home_look), so a still is
-# taken by the walker's settle step, once two captures are alike. The timed runs store it on, as the
-# budget counts with the light; under its TAA no two captures are alike, so their stills follow fixed
-# waits and are compared within a tolerance for the crawl. A build without the light keeps the unknown
-# key and ignores it, and the walk says which it was. The game's window and the stills of a timed run
-# have its size, and the two Off runs of a size reach the same nearer view, so a wheel notch lost in
-# one of them fails.
+# HOLD, with an estimate from the converted times where every clock is known.
+# A HOLD at 1280x720 fails the walk.
+# Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
+# taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
+# captures are alike, so those two take their stills after fixed waits. The game's window and the
+# stills of a timed run have its size, and the two Off runs of a size reach the same nearer view, so
+# a wheel notch lost in one of them fails.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -194,20 +195,34 @@ mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sH
 # to 72 ms (1280x720: about 17 ms), and a median takes MIN_FRAMES of them.
 declare -A view_seconds=([1280x720]=9 [2560x1440]=18)
 
-# A timed run: its name, the city folder, the stored Gardens value and the window's size. Each view
-# is timed between two marks, after a wait in which the camera arrives and TAA's history fills, so
-# the wheel's movement and the other view lie outside. One still of each view is taken in that wait,
-# a second before the mark, so that the capture is not timed.
-time_views() {
-    local name=$1 city_dir=$2 stored=$3 size=$4
-    local centre="$((${size%x*} / 2)):$((${size#*x} / 2))" timed="sleep:${view_seconds[$size]}"
-    local steps="$clear_table at:$centre sleep:4 shot:opening sleep:1 $mark $timed $mark"
-    steps+=" scroll:2 sleep:4 shot:nearer sleep:1 $mark $timed $mark"
+# The steps that time the two views in a window of size $1. $2 and $3 bring the opening and the
+# nearer view to a stand and photograph it; each view is then timed between two marks.
+timed_steps() {
+    local centre="$((${1%x*} / 2)):$((${1#*x} / 2))" timed="sleep:${view_seconds[$1]}"
+    printf '%s' "$clear_table at:$centre $2 $mark $timed $mark scroll:2 $3 $mark $timed $mark"
+}
+
+# A timed run: its name, the city folder, the stored Gardens value and golden light, the window's
+# size and the two views' steps.
+time_run() {
+    local name=$1 city_dir=$2 stored=$3 light=$4 size=$5
     local out="$base/walk-home-gardens-$name"
     mkdir -p -- "$out"
     record_card "$out/card.csv"
-    play "$name" "$city_dir" "$stored" on "$steps" "$size"
+    play "$name" "$city_dir" "$stored" "$light" "$(timed_steps "$size" "$6" "$7")" "$size"
     stop_card_log
+}
+
+# A run in plain light: its name, the city folder, the stored Gardens value and the window's size.
+# The game has only just loaded when the opening view stands, so it warms up before it is counted.
+time_views() {
+    time_run "$1" "$2" "$3" off "$4" 'settle:opening sleep:4' 'settle:nearer'
+}
+
+# The same under the golden light, where nothing settles: the waits let the camera arrive and TAA's
+# history fill, and each still is taken a second before the mark, so that the capture is not timed.
+time_golden_views() {
+    time_run "$1" "$2" "$3" on "$4" 'sleep:4 shot:opening sleep:1' 'sleep:4 shot:nearer sleep:1'
 }
 
 gardens_has_the_gpu_alone() {
@@ -247,6 +262,8 @@ if gardens_has_the_gpu_alone; then
     time_views gpu-off-1440 "$city" '' 2560x1440
     time_views gpu-high-1440 "$city" high 2560x1440
     time_views gpu-off-again-1440 "$city" '' 2560x1440
+    time_golden_views gpu-off-golden-1440 "$city" '' 2560x1440
+    time_golden_views gpu-high-golden-1440 "$city" high 2560x1440
 fi
 
 PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" <<'PY'
@@ -272,12 +289,6 @@ SAME = 0.001
 OTHER = 0.005
 # The share by which High must move more than Off between two pictures of the same camera.
 SWAY = 0.002
-# The share of changed pixels that two stills of one view of the timed runs stay within while the
-# Home light's TAA makes the picture crawl, and that the wheel passes. Measured with CHANNEL on kept
-# pictures of walk_taa (22/12/2026, 2560x1440, the same TAA, SSAO and bloom): a held view changes
-# 0.4 %, a moving subject up to 1.8 %, one wheel notch 54 to 59 %. The walk's own opening still of
-# 1280x720, zoomed by one notch, changes 67 %.
-CRAWL_SHARE_MAX = 0.1
 CLOSE = ("ivory", "wisteria", "grove", "orchard")
 
 # The views whose plants are looked for where the layout puts them: the focus (east, south), the
@@ -312,6 +323,15 @@ TIMED_RUNS = {
     "2560x1440": {"Off": "gpu-off-1440", "High": "gpu-high-1440",
                   "Off again": "gpu-off-again-1440"},
 }
+# The runs under the golden light, whose times are printed and never judged.
+GOLDEN_SIZE = "2560x1440"
+GOLDEN_RUNS = {"Off": "gpu-off-golden-1440", "High": "gpu-high-golden-1440"}
+# The share of a golden run's pixels that the wheel has to change. TAA makes its held picture
+# crawl, so OTHER is too little there. Measured with CHANNEL on kept pictures of walk_taa
+# (22/12/2026, 2560x1440, the same TAA, SSAO and bloom): a held view changes 0.4 %, a moving subject
+# up to 1.8 %, one wheel notch 54 to 59 %. The walk's own opening still of 1280x720, zoomed by one
+# notch, changes 67 %.
+GOLDEN_WHEEL_SHARE_MIN = 0.1
 # The timed runs with Gardens Off; every other one is played with the gardens.
 TIMED_WITHOUT_GARDENS = ("Off", "Off again")
 # A timed run's "City names" lines: the table cleared, then a mark (on and off) before and after
@@ -435,9 +455,9 @@ def changed(first, second):
     return share_of(changed_pixels(first, second))
 
 
-def require_same(first, second, meaning, share_max=SAME):
+def require_same(first, second, meaning):
     share = changed(first, second)
-    if share > share_max:
+    if share > SAME:
         fail(f"{meaning}: {'-'.join(first)} and {'-'.join(second)} differ in {share:.2%}")
 
 
@@ -786,37 +806,32 @@ def view_verdict(off, high, off_again):
             f"{cost_ms(*estimate):.2f} ms of the {BUDGET_MS} ms budget; fix the card's clock and repeat")
 
 
-def light_in(run):
-    """Whether a run was drawn under the Home light; None in a build without it. The game logs the
-    stored choice once it has read it, and TAA's first pass once the light's camera drew one."""
+def golden_light_logged(run):
+    """The golden light choice the game logged last ("On" or "Off", None without one), and whether
+    it was drawn: TAA's first pass is logged only under it."""
     text = log_of(run)
     chosen = re.findall(r"(?m)Home golden light: (On|Off)$", text)
-    if not chosen:
-        return None
-    return chosen[-1] == "On" and "City look TAA pass drawn" in text
+    return (chosen[-1] if chosen else None), "City look TAA pass drawn" in text
+
+
+def require_plain_light(run):
+    if golden_light_logged(run) != ("Off", False):
+        fail(f"run {run} was not drawn in plain light, which the budget counts with")
+
+
+def require_golden_light(run):
+    if golden_light_logged(run) != ("On", True):
+        fail(f"run {run} did not draw the golden light")
 
 
 def check_timed_run(name, run):
-    """A timed run ran to its end, with the light the budget counts with and the gardens it should
-    have: the budget compares them."""
+    """A timed run ran to its end, with the gardens it should have: times are compared."""
     if (run_folder(run) / "walker-failed").exists():
         fail(f"Dark Factory walk {run} failed")
     if name in TIMED_WITHOUT_GARDENS:
         require_no_gardens(run)
     else:
         require_fitted_gardens(run, 1)
-    if light_in(run) is False:
-        fail(f"run {run} was not drawn under the Home light, which the budget counts with")
-
-
-def light_words(runs):
-    """What the logs of checked timed runs say about the Home light."""
-    lights = {light_in(run) for run in runs.values()}
-    if len(lights) > 1:
-        fail(f"only some of the runs {', '.join(runs.values())} log the Home light")
-    if None in lights:
-        return "the Home light is not in this build, so the times are without it"
-    return "the Home light was on in every timed run"
 
 
 def check_window(run, size):
@@ -833,34 +848,43 @@ def check_stills(run, size):
             fail(f"the {view} still of run {run} is {width}x{height}, not {size}")
 
 
-def check_wheel(runs):
-    """The wheel reached the Table in every run, and by as much in both Off runs."""
-    for run in runs.values():
-        require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table",
-                      CRAWL_SHARE_MAX)
-    require_same((runs["Off"], "nearer"), (runs["Off again"], "nearer"),
-                 "the two Off runs did not reach the same nearer view", CRAWL_SHARE_MAX)
+def require_wheel(run, share_min):
+    require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table", share_min)
+
+
+def check_runs(size, runs, require_light):
+    for name, run in runs.items():
+        check_timed_run(name, run)
+        require_light(run)
+        check_window(run, size)
+        check_stills(run, size)
+
+
+def times_of(runs):
+    return {name: view_times(run) for name, run in runs.items()}
 
 
 def measure(size, runs):
-    """What the views of one size's runs cost, once every run is checked."""
-    for name, run in runs.items():
-        check_timed_run(name, run)
-        check_window(run, size)
-        check_stills(run, size)
-    check_wheel(runs)
-    return {name: view_times(run) for name, run in runs.items()}
+    """What the views of one size's runs in plain light cost, once every run is checked: the wheel
+    reached the Table in every run, and by as much in both Off runs."""
+    check_runs(size, runs, require_plain_light)
+    for run in runs.values():
+        require_wheel(run, OTHER)
+    require_same((runs["Off"], "nearer"), (runs["Off again"], "nearer"),
+                 "the two Off runs did not reach the same nearer view")
+    return times_of(runs)
 
 
 def judge_size(size, runs):
     """Prints one size's numbers and verdicts, and returns the judged verdicts that are no PASS."""
     times = measure(size, runs)
-    print(f"home-gardens: gpu {size}: {light_words(runs)}")
+    print(f"home-gardens: gpu {size}: plain light, the golden light off in every run")
     for view in TIMED_VIEWS:
         print_times(size, view, times)
     not_passed = []
     for view in TIMED_VIEWS:
-        verdict = view_verdict(times["Off"][view], times["High"][view], times["Off again"][view])
+        timed = tuple(times[name][view] for name in ("Off", "High", "Off again"))
+        verdict = view_verdict(*timed)
         line = f"Gardens budget {size} {view} {verdict}"
         if size != JUDGED_SIZE:
             print(f"home-gardens: {line} (reported, not judged)")
@@ -871,17 +895,33 @@ def judge_size(size, runs):
     return not_passed
 
 
+def report_golden_light():
+    """Prints what the gardens cost under the golden light, once both runs are checked."""
+    check_runs(GOLDEN_SIZE, GOLDEN_RUNS, require_golden_light)
+    for run in GOLDEN_RUNS.values():
+        require_wheel(run, GOLDEN_WHEEL_SHARE_MIN)
+    times = times_of(GOLDEN_RUNS)
+    for view in TIMED_VIEWS:
+        off, high = times["Off"][view], times["High"][view]
+        cost = difference_words([off, high], lambda without, gardens_on: gardens_on - without)
+        print(f"home-gardens: golden light {GOLDEN_SIZE} {view}: {run_words('Off', off)}, "
+              f"{run_words('High', high)}, High less Off {cost} (reported, not judged)")
+
+
 def check_gpu():
     if gpu_share != "alone":
         print("home-gardens: GPU not measured, the walk does not have it to itself")
         return
     not_passed = []
-    # The judged size comes first in TIMED_RUNS, so a broken run of the other cannot hide it.
-    for size, runs in TIMED_RUNS.items():
-        try:
+    # The judged size comes first in TIMED_RUNS, so a broken run later on cannot hide it.
+    try:
+        for size, runs in TIMED_RUNS.items():
+            part = f"at {size}"
             not_passed += judge_size(size, runs)
-        except WalkFailure as broken:
-            fail("; ".join([*not_passed, f"at {size}: {broken}"]))
+        part = "under the golden light"
+        report_golden_light()
+    except WalkFailure as broken:
+        fail("; ".join([*not_passed, f"{part}: {broken}"]))
     if not_passed:
         fail("; ".join(not_passed))
 
@@ -901,7 +941,8 @@ if __name__ == "__main__":
         # The numbers already printed come before the reason in a shared log.
         sys.stdout.flush()
         sys.exit(f"home-gardens: {failure}")
-    print(f"home-gardens: passed. Judge by eye in {base}/walk-home-gardens-*: ivory, wisteria, grove "
-          "and orchard of off and high from the same camera, the opening, at222 and grove (close) "
-          "of off, low and high, and the timed opening and nearer of gpu-high and gpu-high-1440.")
+    print(f"home-gardens: the pictures and logs passed. Judge by eye in {base}/walk-home-gardens-*: "
+          "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
+          "and grove (close) of off, low and high, and the timed opening and nearer of gpu-high, "
+          "gpu-high-1440 and gpu-high-golden-1440.")
 PY
