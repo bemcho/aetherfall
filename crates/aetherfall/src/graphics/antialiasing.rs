@@ -1,7 +1,8 @@
 //! Which antialiasing Home's camera draws with, in Rock City and in live Home, in either of its
-//! lights: the stored `game.gfx_aa` choice, made in Settings, Graphics. SMAA works on one finished
-//! picture. TAA, the default, averages several frames: edges crawl much less under a
-//! moving camera, but the picture is a little softer and can leave trails.
+//! lights: the stored `game.gfx_aa` choice, made in Settings, Graphics. SMAA, the default, works on
+//! one finished picture. TAA averages several frames: edges crawl much less under a moving camera,
+//! but the picture is a little softer and can leave trails. It is not the default because the far
+//! stair flights flicker under it and lose their thin dark risers.
 //!
 //! TAA also needs a picture of 16 bits a colour, which it is given in the renderer
 //! ([`add_taa_picture_format`]). That changes the format alone. Whether Bevy tonemaps the picture
@@ -35,8 +36,8 @@ const TAA_PICTURE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Antialiasing {
-    Smaa,
     #[default]
+    Smaa,
     Taa,
 }
 
@@ -303,9 +304,9 @@ mod tests {
     use crate::tests::{Scratch, launch_app_with};
 
     #[test]
-    fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_taa() {
+    fn the_stored_values_name_smaa_and_taa_and_a_missing_one_is_smaa() {
         let table = [
-            (None, Antialiasing::Taa),
+            (None, Antialiasing::Smaa),
             (Some("smaa"), Antialiasing::Smaa),
             (Some("taa"), Antialiasing::Taa),
         ];
@@ -324,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_an_unknown_value_reports_it_once_and_gives_taa_after() {
+    fn reading_an_unknown_value_reports_it_once_and_gives_smaa_after() {
         let scratch = Scratch::new("antialiasing-one-warning");
         let line = format!("game.{ANTIALIASING_SETTING} = fxaa\n");
         std::fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
@@ -338,7 +339,7 @@ mod tests {
             Err(UnknownAntialiasing("fxaa".to_owned()))
         );
         for _ in 0..2 {
-            assert_eq!(reader.read(settings), Ok(Antialiasing::Taa));
+            assert_eq!(reader.read(settings), Ok(Antialiasing::Smaa));
         }
     }
 }

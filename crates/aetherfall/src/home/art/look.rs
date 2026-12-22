@@ -557,7 +557,7 @@ mod tests {
             light::{DUSK_FADE_TICKS, NIGHT_PM},
             live_home_app,
             preview_light::PreviewSun,
-            tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
+            tests::{add_headless_visibility, stand_the_clock_at},
         },
         tests::{Scratch, key, launch_app_with, tap},
     };
@@ -605,9 +605,9 @@ mod tests {
         ROCK_CITY_DAYLIGHT.dimmed(1.0)
     }
 
-    /// Every part of the look, with the sky light and the haze of `daylight`, and TAA, the
-    /// default antialiasing. The values of bloom, SSAO and TAA are pinned in `graphics.rs`, whose
-    /// one system gives them to every view.
+    /// Every part of the look, with the sky light and the haze of `daylight`, and TAA, which these
+    /// tests store. The values of bloom, SSAO and TAA are pinned in `graphics.rs`, whose one system
+    /// gives them to every view.
     fn assert_carries_the_whole_look(app: &App, camera: Entity, daylight: Daylight) {
         let entity = app.world().entity(camera);
 
@@ -643,8 +643,16 @@ mod tests {
         app.update();
     }
 
+    /// The row of the edges as a player who chose TAA has it in the Settings file.
+    const TAA_CHOSEN: &str = "game.gfx_aa = taa\n";
+
+    fn store_the_golden_light_under_taa(scratch: &Scratch, value: &str) {
+        let lines = format!("{TAA_CHOSEN}game.{HOME_LOOK_SETTING} = {value}\n");
+        fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+    }
+
     fn live_home_with_the_choice(scratch: &Scratch, value: &str) -> App {
-        store_the_golden_light(scratch, value);
+        store_the_golden_light_under_taa(scratch, value);
         live_home_app(scratch, add_headless_visibility)
     }
 
@@ -724,7 +732,7 @@ mod tests {
         assert!((elevation(&sun) - daylight.sun_elevation).abs() < 1e-4);
     }
 
-    /// The camera and the sun of live Home in today's light: TAA, the default antialiasing, over
+    /// The camera and the sun of live Home in today's light: TAA, which these tests store, over
     /// Bevy's colours and the sun Home spawns.
     fn assert_todays_light(app: &mut App, camera: Entity) {
         assert_eq!(
@@ -844,7 +852,7 @@ mod tests {
     #[test]
     fn rock_city_carries_the_look_with_the_choice_off() {
         let scratch = Scratch::new("city-look-rock-city-off");
-        store_the_golden_light(&scratch, "off");
+        store_the_golden_light_under_taa(&scratch, "off");
         let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         app.update();
         app.update();
@@ -856,7 +864,7 @@ mod tests {
     #[test]
     fn an_unknown_choice_counts_as_off_and_is_warned_of_once() {
         let scratch = Scratch::new("city-look-unknown-choice");
-        store_the_golden_light(&scratch, "dim");
+        store_the_golden_light_under_taa(&scratch, "dim");
         let save = scratch.0.join("home-save.ron");
         let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
         let mut app = launch_app_with(&scratch, &flags, add_headless_visibility);
@@ -905,7 +913,8 @@ mod tests {
             return;
         }
         let scratch = Scratch::new("city-look-switch-clouds");
-        fs::write(scratch.0.join("settings.txt"), "game.clouds = high\n").expect("a settings file");
+        let lines = format!("{TAA_CHOSEN}game.clouds = high\n");
+        fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         app.update();
         let camera = the_home_camera(&mut app);
@@ -1015,6 +1024,8 @@ mod tests {
     #[test]
     fn live_home_without_a_stored_choice_is_without_the_look_from_its_first_frame() {
         let scratch = Scratch::new("city-look-live-home");
+        // The look's choice is the one left out.
+        fs::write(scratch.0.join("settings.txt"), TAA_CHOSEN).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
 

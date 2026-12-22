@@ -62,7 +62,7 @@ const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.5;
 const SSAO_RADIUS_M: f32 = 5.0;
 const SSAO_OBJECT_THICKNESS_M: f32 = 1.5;
 
-/// SMAA's preset. Home draws with MSAA off, so SMAA or TAA, the default, smooths the edges.
+/// SMAA's preset. Home draws with MSAA off, so SMAA or TAA smooths the edges.
 const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 
 /// The CPU time of the span Bevy's TAA opens inside its own render pass, after it has found its
@@ -389,7 +389,7 @@ mod tests {
         AppState,
         home::live_home_app,
         pause::MatchPhase,
-        tests::{Scratch, key, launch_app_with, mouse, tap},
+        tests::{Scratch, base_app, key, launch_app_with, mouse, tap},
     };
 
     /// Stands for the sky's marker in a bare app.
@@ -432,14 +432,17 @@ mod tests {
         store_settings(scratch, "");
     }
 
-    fn set_clouds(scratch: &Scratch, choice: &str) {
-        store_settings(scratch, &format!("game.clouds = {choice}\n"));
-    }
-
     fn set_antialiasing(scratch: &Scratch, choice: &str) {
         store_settings(
             scratch,
             &format!("game.{ANTIALIASING_SETTING} = {choice}\n"),
+        );
+    }
+
+    fn set_clouds_under_taa(scratch: &Scratch, clouds: &str) {
+        store_settings(
+            scratch,
+            &format!("game.clouds = {clouds}\ngame.{ANTIALIASING_SETTING} = taa\n"),
         );
     }
 
@@ -545,8 +548,18 @@ mod tests {
     }
 
     #[test]
-    fn the_rock_city_camera_without_a_stored_choice_carries_taa_with_its_exact_values() {
+    fn the_rock_city_camera_without_a_stored_choice_carries_smaa() {
+        let scratch = Scratch::new("graphics-no-choice");
+        let (app, camera) = rock_city_app(&scratch);
+
+        assert_eq!(carried(&app, camera), rock_city_with_smaa());
+        assert_nothing_of_taa(&app, camera);
+    }
+
+    #[test]
+    fn the_rock_city_camera_under_taa_carries_it_with_its_exact_values() {
         let scratch = Scratch::new("graphics-taa");
+        set_antialiasing(&scratch, "taa");
         let (app, camera) = rock_city_app(&scratch);
 
         assert_eq!(carried(&app, camera), rock_city_with_taa());
@@ -557,12 +570,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_antialiasing_value_draws_with_taa() {
+    fn an_unknown_antialiasing_value_draws_with_smaa() {
         let scratch = Scratch::new("graphics-unknown-aa");
         set_antialiasing(&scratch, "fxaa");
         let (app, camera) = rock_city_app(&scratch);
 
-        assert_eq!(carried(&app, camera), rock_city_with_taa());
+        assert_eq!(carried(&app, camera), rock_city_with_smaa());
+        assert_nothing_of_taa(&app, camera);
     }
 
     #[test]
@@ -571,11 +585,11 @@ mod tests {
         let (mut app, camera) = rock_city_app(&scratch);
 
         for _ in 0..2 {
+            apply_antialiasing(&mut app, "taa");
+            assert_eq!(carried(&app, camera), rock_city_with_taa());
             apply_antialiasing(&mut app, "smaa");
             assert_eq!(carried(&app, camera), rock_city_with_smaa());
             assert_nothing_of_taa(&app, camera);
-            apply_antialiasing(&mut app, "taa");
-            assert_eq!(carried(&app, camera), rock_city_with_taa());
         }
     }
 
@@ -846,20 +860,20 @@ mod tests {
         let camera = the_camera(&mut app);
 
         for _ in 0..2 {
-            apply_antialiasing(&mut app, "smaa");
-            assert_eq!(carried(&app, camera), live_home_with_smaa());
-            assert_nothing_of_taa(&app, camera);
             apply_antialiasing(&mut app, "taa");
             assert_eq!(carried(&app, camera), live_home_with_taa());
             assert!(history_is_reset(&app, camera));
             use_the_history(&mut app, camera);
+            apply_antialiasing(&mut app, "smaa");
+            assert_eq!(carried(&app, camera), live_home_with_smaa());
+            assert_nothing_of_taa(&app, camera);
         }
     }
 
     #[test]
     fn live_home_without_a_sky_is_smoothed_just_the_same() {
         let scratch = Scratch::new("graphics-no-sky");
-        turn_the_golden_light_off(&scratch);
+        set_antialiasing(&scratch, "taa");
         let save = scratch.0.join("home-save.ron");
         let flags = [
             "--home",
@@ -879,7 +893,7 @@ mod tests {
     #[test]
     fn live_home_under_the_clouds_has_hdr_too() {
         let scratch = Scratch::new("graphics-weather");
-        set_clouds(&scratch, "high");
+        set_clouds_under_taa(&scratch, "high");
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
@@ -945,7 +959,8 @@ mod tests {
     #[test]
     fn a_switch_of_the_edges_or_the_clouds_reaches_the_renderer_and_f9_is_left_alone() {
         let scratch = Scratch::new("graphics-drawn-switches");
-        let (mut app, camera) = drawn_live_home(&scratch, "game.gfx_home_look = off\n");
+        let lines = format!("game.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n");
+        let (mut app, camera) = drawn_live_home(&scratch, &lines);
         let steps = [
             (ANTIALIASING_SETTING, "smaa", a_picture(EIGHT_BITS, false)),
             (ANTIALIASING_SETTING, "taa", a_picture(SIXTEEN_BITS, false)),
@@ -974,7 +989,9 @@ mod tests {
 
     #[test]
     fn only_a_camera_with_taa_is_given_16_bits() {
-        let mut app = App::new();
+        let scratch = Scratch::new("graphics-drawn-bare");
+        set_antialiasing(&scratch, "taa");
+        let mut app = base_app(&scratch, &[]);
         renderer::attach(&mut app);
         add::<SkyAsks>(&mut app);
         let cameras = [
@@ -1050,7 +1067,7 @@ mod tests {
     #[test]
     fn f3_changes_the_camera_in_the_frame_it_is_pressed() {
         let scratch = Scratch::new("graphics-f3-same-frame");
-        turn_the_golden_light_off(&scratch);
+        set_antialiasing(&scratch, "taa");
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
@@ -1121,7 +1138,7 @@ mod tests {
     #[test]
     fn the_plan_the_sky_and_the_weather_never_write_against_each_other() {
         let scratch = Scratch::new("graphics-owners");
-        turn_the_golden_light_off(&scratch);
+        set_antialiasing(&scratch, "taa");
         let mut app = live_home_app(&scratch, watch_the_camera_writes);
         app.update();
         let clouds_alone = live_home_under_the_clouds(Antialiasing::Taa);
@@ -1171,7 +1188,7 @@ mod tests {
     #[test]
     fn another_size_of_the_picture_starts_a_new_history() {
         let scratch = Scratch::new("graphics-taa-size");
-        turn_the_golden_light_off(&scratch);
+        set_antialiasing(&scratch, "taa");
         let mut app = live_home_app(&scratch, |_| {});
         let camera = the_camera(&mut app);
         draw_at(&mut app, camera, 2560, 1440);
@@ -1191,7 +1208,7 @@ mod tests {
     #[test]
     fn another_light_of_the_picture_starts_a_new_history() {
         let scratch = Scratch::new("graphics-taa-light");
-        turn_the_golden_light_off(&scratch);
+        set_antialiasing(&scratch, "taa");
         let mut app = live_home_app(&scratch, |_| {});
         app.update();
         let camera = the_camera(&mut app);
@@ -1275,7 +1292,7 @@ mod tests {
     #[test]
     fn a_frame_without_a_change_writes_nothing() {
         let scratch = Scratch::new("graphics-quiet-rock-city");
-        set_clouds(&scratch, "high");
+        set_clouds_under_taa(&scratch, "high");
         let mut app = launch_app_with(&scratch, &["--rock-city"], watch_the_writes);
         app.update();
         app.update();
@@ -1283,7 +1300,7 @@ mod tests {
         assert_quiet_frames(&mut app, camera);
 
         let scratch = Scratch::new("graphics-quiet-live-home");
-        set_clouds(&scratch, "high");
+        set_clouds_under_taa(&scratch, "high");
         let mut app = live_home_app(&scratch, watch_the_writes);
         app.update();
         let camera = the_camera(&mut app);
@@ -1324,7 +1341,7 @@ mod tests {
     #[test]
     fn one_apply_of_the_golden_light_off_and_clouds_on_draws_the_clouds_row_at_once() {
         let scratch = Scratch::new("graphics-apply-light-and-clouds");
-        turn_the_golden_light_off(&scratch);
+        set_antialiasing(&scratch, "taa");
         let mut app = live_home_app(&scratch, watch_the_writes);
         app.update();
         let camera = the_camera(&mut app);
@@ -1347,7 +1364,7 @@ mod tests {
     #[test]
     fn one_apply_of_smaa_and_clouds_off_writes_each_component_once() {
         let scratch = Scratch::new("graphics-apply-smaa-and-clouds");
-        set_clouds(&scratch, "high");
+        set_clouds_under_taa(&scratch, "high");
         let mut app = live_home_app(&scratch, watch_the_camera_writes);
         app.update();
         let camera = the_camera(&mut app);
@@ -1370,9 +1387,18 @@ mod tests {
         app
     }
 
+    /// `owner_app` for a player who chose TAA.
+    fn owner_app_under_taa(scratch: &Scratch) -> App {
+        set_antialiasing(scratch, "taa");
+        let mut app = base_app(scratch, &[]);
+        add::<SkyAsks>(&mut app);
+        app
+    }
+
     /// The row left on a Home camera with `extra` once the look came and went.
     fn row_after_the_look(extra: impl Bundle) -> CameraPlan {
-        let mut app = owner_app();
+        let scratch = Scratch::new("graphics-look-leaves");
+        let mut app = owner_app_under_taa(&scratch);
         let camera = app
             .world_mut()
             .spawn((Camera3d::default(), HomeScene, CityLook, extra))

@@ -13,7 +13,7 @@ use af_home::{
     sim::{HomeSetup, HomeSim},
 };
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing,
+    anti_alias::{smaa::Smaa, taa::TemporalAntiAliasing},
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
         Hdr, RenderTargetInfo,
@@ -1674,12 +1674,10 @@ fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() 
     let scratch = Scratch::new("gardens-antialiasing-switch");
     let mut app = live_gardens_app(&scratch);
     assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
-    assert!(
-        home_camera_has::<TemporalAntiAliasing>(&mut app),
-        "TAA is the default"
-    );
+    assert!(home_camera_has::<Smaa>(&mut app), "SMAA is the default");
 
-    for (edges, taa) in [("smaa", false), ("taa", true)] {
+    // TAA first, so that each choice changes the camera.
+    for (edges, taa) in [("taa", true), ("smaa", false)] {
         switch_and_see_the_gardens_come_back::<TemporalAntiAliasing>(
             &mut app, "gfx_aa", edges, taa,
         );

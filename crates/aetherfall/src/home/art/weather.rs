@@ -3833,6 +3833,7 @@ mod tests {
     #[test]
     fn only_the_clouds_and_the_look_bring_hdr_and_the_composite_takes_the_views_format() {
         let steam: &[(&str, &str)] = &[(STEAM_SETTING, "high")];
+        let taa: &[(&str, &str)] = &[(STEAM_SETTING, "high"), (ANTIALIASING_KEY, "taa")];
         let clouds: &[(&str, &str)] = &[(CLOUDS_SETTING, "high"), (STEAM_SETTING, "off")];
         let both = [(CLOUDS_SETTING, "high"), (STEAM_SETTING, "high")];
         let smaa: &[(&str, &str)] = &[(STEAM_SETTING, "high"), (ANTIALIASING_KEY, "smaa")];
@@ -3841,8 +3842,8 @@ mod tests {
             .map(|case| Scratch::new(&format!("steam-format-{case}")));
         let cases = [
             (
-                "steam only",
-                live_city_app(&scratches[0], steam),
+                "steam only, TAA",
+                live_city_app(&scratches[0], taa),
                 HDR_FORMAT,
             ),
             (

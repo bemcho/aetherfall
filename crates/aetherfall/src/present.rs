@@ -1023,7 +1023,7 @@ mod tests {
     /// The antialiasing row is registered by `graphics`; its place on the tab is set against this
     /// module's row, so it is proven here.
     #[test]
-    fn the_antialiasing_row_is_under_render_scale_and_apply_stores_smaa() {
+    fn the_antialiasing_row_is_under_render_scale_and_apply_stores_taa() {
         let scratch = Scratch::new("present-antialiasing-row");
         let mut app = present_app(&scratch, "", 1.0);
         add_antialiasing_row(&mut app);
@@ -1032,9 +1032,9 @@ mod tests {
         app.update();
         open_graphics_tab(&mut app);
         assert!(shows(&mut app, "Antialiasing"));
-        assert!(shows(&mut app, "TAA"), "the default is shown");
+        assert!(shows(&mut app, "SMAA"), "the default is shown");
 
-        // Past Render scale, one step round to SMAA, down to Apply.
+        // Past Render scale, one step round to TAA, down to Apply.
         for key in [
             KeyCode::ArrowDown,
             KeyCode::ArrowDown,
@@ -1046,7 +1046,7 @@ mod tests {
         }
 
         let saved = std::fs::read_to_string(scratch.0.join("settings.txt")).unwrap();
-        assert!(saved.lines().any(|line| line == "game.gfx_aa = smaa"));
+        assert!(saved.lines().any(|line| line == "game.gfx_aa = taa"));
         assert!(
             !saved.lines().any(|line| line.starts_with("game.gfx_scale")),
             "Render scale stays as it was"
