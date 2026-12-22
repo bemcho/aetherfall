@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The Home weather walk's launches and captures, read through a fake walker: no game runs."""
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import json
 import math
 import os
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from typing import NamedTuple
 import unittest
 
 TOOLS = Path(__file__).resolve().parent
@@ -496,18 +499,59 @@ class Plan(unittest.TestCase):
                 self.assertIn(f"waitlog:{wait}", steps)
 
 
+class Walk(NamedTuple):
+    """One run of the walk against the fake walker: what it said, what it launched, where."""
+    result: subprocess.CompletedProcess
+    records: dict
+    directory: Path
+
+
+# Every walk the tests read, filled in as the tests are declared, so that they all run side by side
+# before the first test: one walk takes seconds, and there are dozens.
+DECLARED_WALKS = {}
+WALKS_AT_ONCE = min(10, os.cpu_count() or 1)
+
+
+def declared(fake):
+    """The key of the walk with this fake environment, declared so that it runs."""
+    key = tuple(sorted(fake.items()))
+    DECLARED_WALKS[key] = fake
+    return key
+
+
+def walking(**fake):
+    """Hands the test the walk made with this fake environment."""
+    key = declared(fake)
+
+    def decorate(test):
+        @functools.wraps(test)
+        def run(self):
+            test(self, self.walked[key])
+        return run
+    return decorate
+
+
+def walking_each(cases):
+    """Hands the test one walk for each named fake environment."""
+    keys = {name: declared(fake) for name, fake in cases.items()}
+
+    def decorate(test):
+        @functools.wraps(test)
+        def run(self):
+            for name, key in keys.items():
+                with self.subTest(case=name):
+                    test(self, name, self.walked[key])
+        return run
+    return decorate
+
+
 class Launches(unittest.TestCase):
-    """The walk against the fake walker; the shared run has the GPU to itself."""
+    """The walk against the fake walker; the plain walk has the GPU to itself."""
 
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
         root = Path(cls.directory.name)
-        cls.tree = root / "tree"
-        binary = cls.tree / "target/playtest/aetherfall"
-        binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\nexit 0\n")
-        binary.chmod(0o755)
         walker = root / "factory/integrations/roadside/walk/walk.sh"
         walker.parent.mkdir(parents=True)
         walker.write_text(FAKE_WALKER)
@@ -517,21 +561,34 @@ class Launches(unittest.TestCase):
         smi.write_text(FAKE_SMI)
         smi.chmod(0o755)
         cls.root = root
-        cls.result, cls.records = cls.walk()
+        plain = declared({})
+        with ThreadPoolExecutor(WALKS_AT_ONCE) as pool:
+            walks = pool.map(cls.walk, range(len(DECLARED_WALKS)), DECLARED_WALKS.values())
+            cls.walked = dict(zip(DECLARED_WALKS, walks))
+        cls.result, cls.records, cls.directory_of_plain = cls.walked[plain]
 
     @classmethod
     def tearDownClass(cls):
         cls.directory.cleanup()
 
     @classmethod
-    def walk(cls, slots="1", exclusive=None, **fake):
-        record = cls.root / f"record-{slots}-{exclusive}-{'-'.join(fake)}.jsonl"
-        record.unlink(missing_ok=True)
-        Path(f"{record}.smi").unlink(missing_ok=True)
+    def walk(cls, number, fake):
+        """A walk in a directory of its own, so that walks can run side by side."""
+        fake = dict(fake)
+        slots, exclusive = fake.pop("slots", "1"), fake.pop("exclusive", None)
+        directory = cls.root / f"walk-{number}"
+        tree = directory / "tree"
+        binary = tree / "target/playtest/aetherfall"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        record = directory / "record.jsonl"
+        if fake.pop("FAKE_SMI_STAYS", None):
+            fake["FAKE_SMI_PIDS"] = str(directory / "smi-pids")
         env = dict(os.environ)
         env.update(
             PATH=f"{cls.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
-            PWQ_TREE=str(cls.tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(cls.root / "out"),
+            PWQ_TREE=str(tree), PWQ_GPU_TARGET="90", PWQ_OUT=str(directory / "out"),
             DF_FACTORY=str(cls.root / "factory"), WALKER_STEPS=str(WALKER_STEPS),
             FAKE_RECORD=str(record), **fake,
         )
@@ -541,7 +598,7 @@ class Launches(unittest.TestCase):
                 env[name] = value
         result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
         records = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
-        return result, {entry["tag"].removeprefix("home-weather-"): entry for entry in records}
+        return Walk(result, {entry["tag"].removeprefix("home-weather-"): entry for entry in records}, directory)
 
     def test_the_walk_passes_on_plausible_evidence(self):
         self.assertEqual(self.result.returncode, 0, self.result.stderr)
@@ -581,7 +638,7 @@ class Launches(unittest.TestCase):
                 game = entry["game"]
                 self.assertEqual(game[-6:-1], ["--home", "--new", "--age-seed", "1", "--home-save"])
                 save = Path(game[-1])
-                self.assertEqual(save, self.tree / f"target/playtest/walk-home-weather-{run}/save.ron")
+                self.assertEqual(save, self.directory_of_plain / f"tree/target/playtest/walk-home-weather-{run}/save.ron")
                 self.assertNotIn("--rock-city", game)
 
     def test_the_rock_runs_start_the_preview_with_no_live_home_flag(self):
@@ -608,8 +665,9 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertEqual("-V" in entry["options"], run == "clip")
 
-    def test_missing_video_antialiasing_and_steam_each_fail_the_walk(self):
-        result, _ = self.walk(slots="8", FAKE_NO_VIDEO="1", FAKE_NO_ANTIALIASING="1", FAKE_NO_STEAM="1")
+    @walking(slots="8", FAKE_NO_VIDEO="1", FAKE_NO_ANTIALIASING="1", FAKE_NO_STEAM="1")
+    def test_missing_video_antialiasing_and_steam_each_fail_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         for failure in ("clip: no video",
                         "rock: no 'City look antialiasing: Smaa' line",
@@ -618,27 +676,30 @@ class Launches(unittest.TestCase):
             with self.subTest(failure=failure):
                 self.assertIn(failure, result.stderr)
 
-    def test_a_timed_run_at_the_owners_size_must_log_its_steam(self):
-        result, _ = self.walk(FAKE_NO_STEAM="1")
+    @walking(FAKE_NO_STEAM="1")
+    def test_a_timed_run_at_the_owners_size_must_log_its_steam(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("gpu-high-steam-1440: no 'Home steam: on quality=High vents=4' line", result.stderr)
 
-    def test_taa_in_the_smaa_rock_run_fails_the_walk(self):
-        result, _ = self.walk(slots="8", FAKE_TAA_ALWAYS="1")
+    @walking(slots="8", FAKE_TAA_ALWAYS="1")
+    def test_taa_in_the_smaa_rock_run_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rock: a 'City look TAA pass drawn' line", result.stderr)
 
-    def test_woven_dots_in_a_low_or_high_day_picture_fail_the_walk(self):
-        runs = ("day-clouds-low", "day-high", "day-clouds-low-1440", "day-high-1440")
-        result, _ = self.walk(slots="8", FAKE_WOVEN=",".join(runs))
+    @walking(slots="8", FAKE_WOVEN="day-clouds-low,day-high,day-clouds-low-1440,day-high-1440")
+    def test_woven_dots_in_a_low_or_high_day_picture_fail_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
-        for run in runs:
+        for run in ("day-clouds-low", "day-high", "day-clouds-low-1440", "day-high-1440"):
             for shot in ("day-opening", "day-low"):
                 with self.subTest(run=run, shot=shot):
                     self.assertRegex(result.stderr, rf"{run}: the clouds show woven dots in {shot}: \+[1-9]")
 
-    def test_a_blend_that_bends_between_the_texels_passes_and_clouds_off_is_not_judged(self):
-        result, _ = self.walk(slots="8", FAKE_BENT="day-clouds-low,day-high-1440", FAKE_WOVEN="day-off")
+    @walking(slots="8", FAKE_BENT="day-clouds-low,day-high-1440", FAKE_WOVEN="day-off")
+    def test_a_blend_that_bends_between_the_texels_passes_and_clouds_off_is_not_judged(self, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
         for run in ("day-clouds-low", "day-high-1440"):
             with self.subTest(run=run):
@@ -651,8 +712,9 @@ class Launches(unittest.TestCase):
                     with self.subTest(run=run + size, shot=shot):
                         self.assertIn(f"{run}{size}: {shot} speckle 0.00 (Clouds {clouds})", self.result.stdout)
 
-    def test_dots_off_the_checked_phase_pass_the_check_and_show_in_the_speckle_number(self):
-        result, _ = self.walk(slots="8", FAKE_BENT="day-high,day-high-1440")
+    @walking(slots="8", FAKE_BENT="day-high,day-high-1440")
+    def test_dots_off_the_checked_phase_pass_the_check_and_show_in_the_speckle_number(self, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
         for run in ("day-high", "day-high-1440"):
             with self.subTest(run=run):
@@ -663,8 +725,9 @@ class Launches(unittest.TestCase):
         self.assertIn("That check sees one", self.result.stdout)
         self.assertIn("fault only, dots on the march's own columns and rows", self.result.stdout)
 
-    def test_how_much_darker_the_clear_sky_is_is_printed(self):
-        result, _ = self.walk(slots="8", FAKE_SKY="1")
+    @walking(slots="8", FAKE_SKY="1")
+    def test_how_much_darker_the_clear_sky_is_is_printed(self, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
         for run in ("day-clouds-low", "day-high"):
             self.assertIn(f"{run}: the clear sky is 9.0 of 255 darker than with Clouds Off (mean over 640 blocks)",
@@ -683,14 +746,15 @@ class Launches(unittest.TestCase):
         self.assertIn("Clouds budget, Low: PASS: the clouds cost 0.40 ms of the 0.8 ms budget",
                       self.result.stdout)
 
-    def test_the_cost_is_counted_from_the_mean_of_the_two_off_medians(self):
-        result, _ = self.walk(FAKE_GPU_OFF_AGAIN_MS="2.2")
+    @walking(FAKE_GPU_OFF_AGAIN_MS="2.2")
+    def test_the_cost_is_counted_from_the_mean_of_the_two_off_medians(self, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Clouds budget, High: PASS: the clouds cost 1.00 ms of the 1.5 ms budget", result.stdout)
 
-    def assert_held_on_the_clock(self, quality, reason, estimate, **fake):
+    def assert_held_on_the_clock(self, walk, quality, reason, estimate):
         """The quality's budget is HOLD for the card's clock, never a pass, and the walk fails."""
-        result, _ = self.walk(**fake)
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         held = [line for line in result.stderr.splitlines() if f"Clouds budget, {quality}: HOLD" in line]
         self.assertEqual(len(held), 1, result.stderr)
@@ -699,44 +763,45 @@ class Launches(unittest.TestCase):
         for verdict in ("PASS:", "FAIL:"):
             self.assertNotIn(f"Clouds budget, {quality}: {verdict}", result.stdout + result.stderr)
 
-    def test_the_same_work_at_two_clocks_is_held_and_estimated_as_no_cost(self):
+    @walking(FAKE_GPU_OFF_MS="6.0", FAKE_GPU_OFF_AGAIN_MS="6.0", FAKE_GPU_OFF_MHZ="870",
+             FAKE_GPU_OFF_AGAIN_MHZ="870", FAKE_GPU_HIGH_MS="4.0", FAKE_GPU_LOW_MS="4.0")
+    def test_the_same_work_at_two_clocks_is_held_and_estimated_as_no_cost(self, walk):
         """6.00 ms at 870 MHz and 4.00 ms at 1305 MHz are the same 5220 kilocycles."""
         for quality in ("High", "Low"):
             with self.subTest(quality=quality):
                 self.assert_held_on_the_clock(
-                    quality, "the graphics clocks lie more than 3% apart", "estimated cost 0.00 ms at 2572 MHz",
-                    FAKE_GPU_OFF_MS="6.0", FAKE_GPU_OFF_AGAIN_MS="6.0", FAKE_GPU_OFF_MHZ="870",
-                    FAKE_GPU_OFF_AGAIN_MHZ="870", FAKE_GPU_HIGH_MS="4.0", FAKE_GPU_LOW_MS="4.0")
+                    walk, quality, "the graphics clocks lie more than 3% apart", "estimated cost 0.00 ms at 2572 MHz")
 
-    def test_a_cost_hidden_by_the_clocks_shows_in_the_estimate(self):
+    @walking(FAKE_GPU_OFF_MS="5.71", FAKE_GPU_OFF_AGAIN_MS="5.71", FAKE_GPU_OFF_MHZ="870",
+             FAKE_GPU_OFF_AGAIN_MHZ="870", FAKE_GPU_HIGH_MS="7.19")
+    def test_a_cost_hidden_by_the_clocks_shows_in_the_estimate(self, walk):
         """Walk d5c0d48's 1.48 ms passed; with Off clocked lower the cost is over budget."""
         self.assert_held_on_the_clock(
-            "High", "Off 870 MHz, High 1305 MHz, Off again 870 MHz", "estimated cost 1.72 ms",
-            FAKE_GPU_OFF_MS="5.71", FAKE_GPU_OFF_AGAIN_MS="5.71", FAKE_GPU_OFF_MHZ="870",
-            FAKE_GPU_OFF_AGAIN_MHZ="870", FAKE_GPU_HIGH_MS="7.19")
+            walk, "High", "Off 870 MHz, High 1305 MHz, Off again 870 MHz", "estimated cost 1.72 ms")
 
-    def test_clocks_2_percent_apart_are_judged_and_4_percent_are_not(self):
-        result, _ = self.walk(FAKE_GPU_HIGH_MHZ="1331")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Clouds budget, High: PASS:", result.stdout)
-        self.assert_held_on_the_clock("High", "more than 3% apart", "estimate", FAKE_GPU_HIGH_MHZ="1357")
+    @walking_each({"2 percent": {"FAKE_GPU_HIGH_MHZ": "1331"}, "4 percent": {"FAKE_GPU_HIGH_MHZ": "1357"}})
+    def test_clocks_2_percent_apart_are_judged_and_4_percent_are_not(self, name, walk):
+        if name == "4 percent":
+            self.assert_held_on_the_clock(walk, "High", "more than 3% apart", "estimate")
+            return
+        self.assertEqual(walk.result.returncode, 0, walk.result.stderr)
+        self.assertIn("Clouds budget, High: PASS:", walk.result.stdout)
 
-    def test_one_held_quality_leaves_the_other_judged(self):
-        result, _ = self.walk(FAKE_GPU_HIGH_MHZ="1700")
+    @walking(FAKE_GPU_HIGH_MHZ="1700")
+    def test_one_held_quality_leaves_the_other_judged(self, walk):
+        result = walk.result
         self.assertIn("Clouds budget, High: HOLD", result.stderr)
         self.assertIn("Clouds budget, Low: PASS:", result.stdout)
 
-    def test_another_memory_clock_step_is_held(self):
-        self.assert_held_on_the_clock("Low", "the memory clock changed its step", "estimate",
-                                      FAKE_GPU_LOW_MEM_MHZ="810")
+    @walking(FAKE_GPU_LOW_MEM_MHZ="810")
+    def test_another_memory_clock_step_is_held(self, walk):
+        self.assert_held_on_the_clock(walk, "Low", "the memory clock changed its step", "estimate")
 
-    def test_no_clock_samples_or_fewer_than_one_a_second_are_held(self):
-        for spacing in ("0", "4"):
-            with self.subTest(spacing=spacing):
-                self.assert_held_on_the_clock(
-                    "High", "fewer than one clock sample a second in High",
-                    "no estimate without the clocks, the raw 1.10 ms is not judged",
-                    FAKE_GPU_HIGH_SAMPLE_S=spacing)
+    @walking_each({spacing: {"FAKE_GPU_HIGH_SAMPLE_S": spacing} for spacing in ("0", "4")})
+    def test_no_clock_samples_or_fewer_than_one_a_second_are_held(self, spacing, walk):
+        self.assert_held_on_the_clock(
+            walk, "High", "fewer than one clock sample a second in High",
+            "no estimate without the clocks, the raw 1.10 ms is not judged")
 
     def test_each_timed_run_prints_its_clocks_and_its_time_at_one_clock(self):
         self.assertRegex(self.result.stdout,
@@ -744,7 +809,7 @@ class Launches(unittest.TestCase):
                          r" 3\.10 ms is 1\.57 ms at 2572 MHz")
 
     def test_only_the_timed_runs_sample_the_card_twice_a_second(self):
-        record = self.root / "record-1-None-.jsonl.smi"
+        record = self.directory_of_plain / "record.jsonl.smi"
         sampled = [json.loads(line) for line in record.read_text().splitlines()]
         self.assertEqual(sorted(entry["run"] for entry in sampled), sorted(TIMED_RUNS))
         for entry in sampled:
@@ -752,19 +817,18 @@ class Launches(unittest.TestCase):
             self.assertIn("--query-gpu=timestamp,clocks.gr,clocks.mem", arguments)
             self.assertEqual(arguments[arguments.index("-lms") + 1], "500")
 
-    def test_the_card_sampler_is_stopped_after_its_run(self):
-        pids = self.root / "smi-pids"
-        pids.unlink(missing_ok=True)
-        result, _ = self.walk(FAKE_SMI_PIDS=str(pids))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        started = [int(pid) for pid in pids.read_text().split()]
+    @walking(FAKE_SMI_STAYS="1")
+    def test_the_card_sampler_is_stopped_after_its_run(self, walk):
+        self.assertEqual(walk.result.returncode, 0, walk.result.stderr)
+        started = [int(pid) for pid in (walk.directory / "smi-pids").read_text().split()]
         self.assertEqual(len(started), len(TIMED_RUNS))
         for pid in started:
             with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
 
-    def test_where_the_owner_plays_is_printed_and_never_judged(self):
-        result, _ = self.walk(FAKE_GPU_HIGH_STEAM_1440_MS="40.0")
+    @walking(FAKE_GPU_HIGH_STEAM_1440_MS="40.0")
+    def test_where_the_owner_plays_is_printed_and_never_judged(self, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("where the owner plays (2560x1440, Workshop steam High), not judged: gpu medians: Off 4.00 ms"
                       " (p90 5.00), High 40.00 ms (p90 41.00), Low, at half resolution with the steam, 5.00 ms"
@@ -773,21 +837,23 @@ class Launches(unittest.TestCase):
         self.assertIn("where the owner plays: Low less Off: 1.00 ms, 0.51 ms at 2572 MHz\n", result.stdout)
         self.assertEqual(sum("Clouds budget" in line for line in result.stdout.splitlines()), 2)
 
-    def test_unlike_clocks_mark_the_owners_numbers_as_an_estimate(self):
-        result, _ = self.walk(FAKE_GPU_OFF_STEAM_1440_MHZ="870")
+    @walking(FAKE_GPU_OFF_STEAM_1440_MHZ="870")
+    def test_unlike_clocks_mark_the_owners_numbers_as_an_estimate(self, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("(an estimate only: the graphics clocks lie more than 3% apart: Off 870 MHz, High 1305 MHz)",
                       result.stdout)
 
-    def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
-        result, _ = self.walk(FAKE_GPU_HIGH_MS="4.0")
+    @walking(FAKE_GPU_HIGH_MS="4.0")
+    def test_a_walk_alone_on_the_gpu_fails_over_budget(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Clouds budget, High: FAIL: the clouds cost 2.00 ms, over the 1.5 ms budget",
                       result.stderr)
 
-    def assert_inconclusive(self, reasons, **fake):
+    def assert_inconclusive(self, walk, reasons):
         """A disturbed timing fails the walk, and never as a pass or as over budget."""
-        result, _ = self.walk(**fake)
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         held = [line for line in result.stderr.splitlines() if "HOLD: inconclusive" in line]
         self.assertEqual(len(held), 1, result.stderr)
@@ -798,75 +864,73 @@ class Launches(unittest.TestCase):
             self.assertNotIn(verdict, result.stdout + result.stderr)
         self.assertIn("gpu medians: Off ", result.stdout)
 
-    def test_the_numbers_of_job_02e049fc_are_inconclusive(self):
+    @walking(FAKE_GPU_OFF_MS="9.48", FAKE_GPU_HIGH_MS="6.88", FAKE_GPU_OFF_AGAIN_MS="5.60")
+    def test_the_numbers_of_job_02e049fc_are_inconclusive(self, walk):
         """Another program started on the GPU just as gpu-off began; the walk passed it."""
-        self.assert_inconclusive(
-            ["the two Off medians differ by 3.88 ms, more than 0.3 ms",
-             "High measured -0.66 ms against Off, below -0.3 ms"],
-            FAKE_GPU_OFF_MS="9.48", FAKE_GPU_HIGH_MS="6.88", FAKE_GPU_OFF_AGAIN_MS="5.60")
+        self.assert_inconclusive(walk, ["the two Off medians differ by 3.88 ms, more than 0.3 ms",
+                                        "High measured -0.66 ms against Off, below -0.3 ms"])
 
-    def test_high_or_low_below_two_steady_off_medians_is_inconclusive(self):
-        for name, value in (("High", "FAKE_GPU_HIGH_MS"), ("Low", "FAKE_GPU_LOW_MS")):
-            with self.subTest(name=name):
-                self.assert_inconclusive([f"{name} measured -0.60 ms against Off, below -0.3 ms"],
-                                         **{value: "1.4"})
+    @walking_each({"High": {"FAKE_GPU_HIGH_MS": "1.4"}, "Low": {"FAKE_GPU_LOW_MS": "1.4"}})
+    def test_high_or_low_below_two_steady_off_medians_is_inconclusive(self, name, walk):
+        self.assert_inconclusive(walk, [f"{name} measured -0.60 ms against Off, below -0.3 ms"])
 
-    def test_a_disturbed_second_off_is_inconclusive_however_dear_high_reads(self):
-        self.assert_inconclusive(["the two Off medians differ by 0.50 ms, more than 0.3 ms"],
-                                 FAKE_GPU_OFF_AGAIN_MS="2.5", FAKE_GPU_HIGH_MS="4.5")
+    @walking(FAKE_GPU_OFF_AGAIN_MS="2.5", FAKE_GPU_HIGH_MS="4.5")
+    def test_a_disturbed_second_off_is_inconclusive_however_dear_high_reads(self, walk):
+        self.assert_inconclusive(walk, ["the two Off medians differ by 0.50 ms, more than 0.3 ms"])
 
-    def test_a_second_off_with_no_trace_fails_the_walk_with_no_verdict(self):
-        result, _ = self.walk(FAKE_NO_TRACE="gpu-off-again")
+    @walking(FAKE_NO_TRACE="gpu-off-again")
+    def test_a_second_off_with_no_trace_fails_the_walk_with_no_verdict(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("gpu-off-again: the frame trace", result.stderr)
         for verdict in ("PASS:", "FAIL:", "HOLD:"):
             self.assertNotIn(verdict, result.stdout + result.stderr)
 
-    def test_a_walk_that_shares_the_gpu_skips_the_budget_and_never_reports_it_passed(self):
-        """The full walk in setUpClass left frame traces behind: none may be judged here."""
-        for slots in ("8", "2", "", "many", None):
-            with self.subTest(slots=slots):
-                result, records = self.walk(slots=slots, FAKE_GPU_HIGH_MS="4.0")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(list(records), LOOK_RUNS)
-                for verdict in ("PASS:", "FAIL:", "HOLD:", "gpu medians"):
-                    self.assertNotIn(verdict, result.stdout)
-                notes = [line for line in result.stdout.splitlines() if "budget" in line]
-                self.assertEqual(len(notes), 1, notes)
-                self.assertIn("GPU budget NOT MEASURED", notes[0])
-                self.assertIn("running this walk alone", notes[0])
-
-    def test_a_walk_the_queue_gave_the_gpu_measures_among_eight_slots(self):
-        result, records = self.walk(slots="8", exclusive="1")
+    @walking_each({repr(slots): {"slots": slots, "FAKE_GPU_HIGH_MS": "4.0"} for slots in ("8", "2", "", "many", None)})
+    def test_a_walk_that_shares_the_gpu_skips_the_budget_and_never_reports_it_passed(self, _slots, walk):
+        result = walk.result
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(list(records), RUNS)
+        self.assertEqual(list(walk.records), LOOK_RUNS)
+        for verdict in ("PASS:", "FAIL:", "HOLD:", "gpu medians"):
+            self.assertNotIn(verdict, result.stdout)
+        notes = [line for line in result.stdout.splitlines() if "budget" in line]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("GPU budget NOT MEASURED", notes[0])
+        self.assertIn("running this walk alone", notes[0])
+
+    @walking(slots="8", exclusive="1")
+    def test_a_walk_the_queue_gave_the_gpu_measures_among_eight_slots(self, walk):
+        self.assertEqual(walk.result.returncode, 0, walk.result.stderr)
+        self.assertEqual(list(walk.records), RUNS)
 
     def test_a_walk_alone_on_the_gpu_prints_no_skip_note(self):
         self.assertNotIn("NOT MEASURED", self.result.stdout)
 
-    def test_a_walk_that_shares_the_gpu_still_judges_the_pictures_and_logs(self):
-        result, _ = self.walk(slots="8", FAKE_STILLS_MOVE="1")
+    @walking(slots="8", FAKE_STILLS_MOVE="1")
+    def test_a_walk_that_shares_the_gpu_still_judges_the_pictures_and_logs(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Reduce Motion did not hold the clouds", result.stderr)
 
-    def test_a_day_picture_that_high_did_not_change_fails_the_walk(self):
-        for slots in ("1", "8"):
-            for shot in DAY_SHOTS:
-                with self.subTest(slots=slots, shot=shot):
-                    result, _ = self.walk(slots=slots, FAKE_DAY_UNCHANGED=shot)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(f"day-high: Clouds High drew nothing visible in {shot}", result.stderr)
-                    self.assertIn(f"day-clouds-low: Clouds Low drew nothing visible in {shot}", result.stderr)
+    @walking_each({(slots, shot): {"slots": slots, "FAKE_DAY_UNCHANGED": shot}
+                   for slots in ("1", "8") for shot in DAY_SHOTS})
+    def test_a_day_picture_that_high_did_not_change_fails_the_walk(self, case, walk):
+        result, shot = walk.result, case[1]
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"day-high: Clouds High drew nothing visible in {shot}", result.stderr)
+        self.assertIn(f"day-clouds-low: Clouds Low drew nothing visible in {shot}", result.stderr)
 
-    def test_a_plume_cannot_stand_in_for_a_march_that_draws_nothing(self):
+    @walking(slots="8", FAKE_PLUMES="1", FAKE_LOW_LIKE_HIGH="1")
+    def test_a_plume_cannot_stand_in_for_a_march_that_draws_nothing(self, walk):
         """day-high pictures the plumes and day-clouds-low does not: High and Low are told apart in
         the sky boxes, which the plumes do not reach."""
-        result, _ = self.walk(slots="8", FAKE_PLUMES="1", FAKE_LOW_LIKE_HIGH="1")
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("High and Low look alike", result.stderr)
 
-    def test_clouds_that_move_under_reduce_motion_fail_the_walk(self):
-        result, _ = self.walk(FAKE_STILLS_MOVE="1")
+    @walking(FAKE_STILLS_MOVE="1")
+    def test_clouds_that_move_under_reduce_motion_fail_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Reduce Motion did not hold the clouds", result.stderr)
 
@@ -881,55 +945,62 @@ class Launches(unittest.TestCase):
         self.assertIn("home-weather: tour: the weather clock ran 22.50 s between the two visits' first frames",
                       self.result.stdout)
 
-    def test_a_weather_clock_that_did_not_run_between_the_visits_fails_the_walk(self):
-        result, _ = self.walk(FAKE_CLOCK_HELD="1")
+    @walking(FAKE_CLOCK_HELD="1")
+    def test_a_weather_clock_that_did_not_run_between_the_visits_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("tour: the weather clock did not run", result.stderr)
 
-    def test_a_run_with_no_first_drawn_frame_fails_the_walk(self):
-        result, _ = self.walk(FAKE_NOTHING_DRAWN="1")
+    @walking(FAKE_NOTHING_DRAWN="1")
+    def test_a_run_with_no_first_drawn_frame_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("gpu-high: expected 1 of quality High", result.stderr)
 
-    def test_a_visit_back_to_home_with_no_first_drawn_frame_fails_the_walk(self):
-        result, _ = self.walk(FAKE_DRAWN_ONCE="1")
+    @walking(FAKE_DRAWN_ONCE="1")
+    def test_a_visit_back_to_home_with_no_first_drawn_frame_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("tour: expected 2 of quality High", result.stderr)
 
-    def test_a_weather_warning_in_the_log_fails_the_walk(self):
-        result, _ = self.walk(FAKE_CANNOT_DRAW="1")
+    @walking(FAKE_CANNOT_DRAW="1")
+    def test_a_weather_warning_in_the_log_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("a weather warning", result.stderr)
 
-    def test_clouds_that_do_not_drift_while_the_clock_runs_fail_the_walk(self):
-        result, _ = self.walk(FAKE_NO_DRIFT="1")
+    @walking(FAKE_NO_DRIFT="1")
+    def test_clouds_that_do_not_drift_while_the_clock_runs_fail_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("the clouds did not drift", result.stderr)
 
-    def test_f4_that_does_not_change_the_preview_light_fails_the_walk(self):
-        result, _ = self.walk(FAKE_F4_DEAD="1")
+    @walking(FAKE_F4_DEAD="1")
+    def test_f4_that_does_not_change_the_preview_light_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rock: F4 did not change the light from original to dawn", result.stderr)
 
-    def test_a_low_view_that_did_not_move_fails_the_walk(self):
-        for run, before in (("tour", "weather-on"), ("rock", "original-again")):
-            with self.subTest(run=run):
-                result, _ = self.walk(FAKE_LOW_STUCK=run)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"{run}: the view did not move from {before} to low", result.stderr)
+    @walking_each({run: {"FAKE_LOW_STUCK": run} for run in ("tour", "rock")})
+    def test_a_low_view_that_did_not_move_fails_the_walk(self, run, walk):
+        before = {"tour": "weather-on", "rock": "original-again"}[run]
+        self.assertNotEqual(walk.result.returncode, 0)
+        self.assertIn(f"{run}: the view did not move from {before} to low", walk.result.stderr)
 
-    def test_low_that_looks_like_high_fails_the_walk(self):
-        result, _ = self.walk(FAKE_LOW_LIKE_HIGH="1")
+    @walking(FAKE_LOW_LIKE_HIGH="1")
+    def test_low_that_looks_like_high_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("High and Low look alike", result.stderr)
 
-    def test_a_shader_error_in_the_log_fails_the_walk(self):
-        result, _ = self.walk(FAKE_SHADER_ERROR="1")
+    @walking(FAKE_SHADER_ERROR="1")
+    def test_a_shader_error_in_the_log_fails_the_walk(self, walk):
+        result = walk.result
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("failed to process shader", result.stderr)
 
     def test_the_walk_refuses_to_run_outside_grouped_verify(self):
-        env = dict(os.environ, PWQ_TREE=str(self.tree))
+        env = dict(os.environ, PWQ_TREE=str(self.directory_of_plain / "tree"))
         env.pop("PWQ_GPU_TARGET", None)
         result = subprocess.run(["bash", str(WALK)], capture_output=True, text=True, check=False, env=env)
         self.assertNotEqual(result.returncode, 0)
