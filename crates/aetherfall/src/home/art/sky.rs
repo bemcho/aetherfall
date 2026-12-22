@@ -13,6 +13,10 @@
 //! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky. The
 //! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
 //! the city, not the sky.
+//!
+//! The cards do not tonemap their own colour. On a camera with `Hdr` (the look or the weather's
+//! clouds) Bevy tonemaps them with the whole picture. Without it, in today's light under SMAA and
+//! under TAA alike, they reach the screen as their shader gives them.
 
 #[path = "archipelago.rs"]
 mod archipelago;
@@ -157,8 +161,8 @@ struct SkyAssets<'w> {
     images: Option<Res<'w, Assets<Image>>>,
 }
 
-/// Tracks the sky's own prepass so cameras can keep a pre-existing prepass. The Rock City look
-/// reads it to leave a prepass the sky still needs when the look goes.
+/// Tracks the sky's own prepass so cameras can keep a pre-existing prepass. The graphics owner
+/// plans a prepass on Home's camera before the sky looks, and takes this mark off such a camera.
 #[derive(Component)]
 pub(super) struct SkyDepthPrepass;
 

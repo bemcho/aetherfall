@@ -13,6 +13,7 @@ use af_home::{
     sim::{HomeSetup, HomeSim},
 };
 use bevy::{
+    anti_alias::{smaa::Smaa, taa::TemporalAntiAliasing},
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
         Hdr, RenderTargetInfo,
@@ -1613,24 +1614,45 @@ fn at_the_places(app: &mut App) -> AtThePlaces {
     }
 }
 
-fn home_camera_is_hdr(app: &mut App) -> bool {
+fn home_camera_has<C: Component>(app: &mut App) -> bool {
     let world = app.world_mut();
     world
-        .query_filtered::<Has<Hdr>, With<Camera3d>>()
+        .query_filtered::<Has<C>, With<Camera3d>>()
         .iter(world)
-        .any(|hdr| hdr)
+        .any(|has| has)
 }
 
-/// Runs one frame at a time until the Home camera's `Hdr` is `wanted`.
-fn step_until_the_camera_is_hdr(app: &mut App, wanted: bool) {
-    for _ in 0..WARM_FRAMES {
+/// Chooses `value` in the row `key`, which gives or takes the camera's `C`: the originals show
+/// in the very frame the camera changes, and the gardens swap in again.
+fn switch_and_see_the_gardens_come_back<C: Component>(
+    app: &mut App,
+    key: &str,
+    value: &str,
+    wanted: bool,
+) {
+    app.world_mut().write_message(SetGameValue {
+        key: key.into(),
+        value: value.into(),
+    });
+    let changed = (0..WARM_FRAMES).any(|_| {
         app.update();
-        if home_camera_is_hdr(app) == wanted {
-            return;
+        let changed = home_camera_has::<C>(app) == wanted;
+        if !changed {
+            at_the_places(app);
         }
-        at_the_places(app);
-    }
-    panic!("the Home camera's Hdr never became {wanted}");
+        changed
+    });
+    assert!(changed, "{key} {value}: the Home camera never changed");
+    assert_eq!(
+        at_the_places(app),
+        AtThePlaces::Originals,
+        "{key} {value}: no pipeline of the gardens is made for this camera yet"
+    );
+    let back = (0..WARM_FRAMES).any(|_| {
+        app.update();
+        at_the_places(app) == AtThePlaces::Gardens
+    });
+    assert!(back, "{key} {value}: the gardens swap in again");
 }
 
 #[test]
@@ -1638,24 +1660,28 @@ fn a_clouds_switch_shows_the_originals_in_the_frame_the_camera_changes() {
     let scratch = Scratch::new("gardens-clouds-switch");
     let mut app = live_gardens_app(&scratch);
     assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
-    assert!(!home_camera_is_hdr(&mut app), "Clouds starts Off");
+    assert!(!home_camera_has::<Hdr>(&mut app), "Clouds starts Off");
 
     for (clouds, hdr) in [("high", true), ("off", false)] {
-        app.world_mut().write_message(SetGameValue {
-            key: "clouds".into(),
-            value: clouds.into(),
-        });
-        step_until_the_camera_is_hdr(&mut app, hdr);
-        assert_eq!(
-            at_the_places(&mut app),
-            AtThePlaces::Originals,
-            "Clouds {clouds}: no pipeline of the gardens is made for this camera yet"
+        switch_and_see_the_gardens_come_back::<Hdr>(&mut app, "clouds", clouds, hdr);
+    }
+}
+
+/// With Clouds Off a switch of the edges leaves `Hdr` alone, and TAA still draws into another
+/// format, which needs pipelines of its own.
+#[test]
+fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() {
+    let scratch = Scratch::new("gardens-antialiasing-switch");
+    let mut app = live_gardens_app(&scratch);
+    assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
+    assert!(home_camera_has::<Smaa>(&mut app), "SMAA is the default");
+
+    // TAA first, so that each choice changes the camera.
+    for (edges, taa) in [("taa", true), ("smaa", false)] {
+        switch_and_see_the_gardens_come_back::<TemporalAntiAliasing>(
+            &mut app, "gfx_aa", edges, taa,
         );
-        let back = (0..WARM_FRAMES).any(|_| {
-            app.update();
-            at_the_places(&mut app) == AtThePlaces::Gardens
-        });
-        assert!(back, "Clouds {clouds}: the gardens swap in again");
+        assert!(!home_camera_has::<Hdr>(&mut app), "{edges}: no Hdr");
     }
 }
 

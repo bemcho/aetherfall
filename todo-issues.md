@@ -652,20 +652,22 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 ## Home weather: known limits after review round 2 (FX-06)
 
-- **N1, the whole frame is recoloured:** while the weather shows, live Home renders to `Hdr`,
-  so the tonemapping pass also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`)
-  and `city_flow.wesl`. Clouds Low or High, and F6, shift the sky's colours too, not only add
-  clouds. With the golden light in Home on, the frame is `Hdr` already. This was the lead's option A. Show it to the owner in the before/after pictures; if
-  rejected, composite before tonemapping in the LDR path instead.
+- **N1, the whole frame is recoloured:** where live Home renders to `Hdr`, the tonemapping pass
+  also tonemaps the untonemapped `SkyMaterial` (`table_clouds.wgsl`). In today's light only the
+  weather brings `Hdr`, under SMAA and TAA alike, so Clouds Low or High, and F6, shift the sky's
+  colours too, not only add clouds. With the golden light in Home on, the frame is `Hdr` already.
+  This was the lead's option A. Show it to the owner in the before/after pictures; if rejected,
+  composite before tonemapping in the LDR path instead.
 - **N11, a blink on toggles:** each `Hdr` toggle (the Clouds row, F6, F3) re-specialises every
   mesh pipeline, which compiles asynchronously, so a few frames may draw nothing. The walk's
   1 s sleeps hide it. The pipelines stay in Bevy's `PipelineCache` after leaving Home.
 - **N12, the GPU share includes HDR:** `gpu-off` has no `Hdr`, so the measured weather cost is
-  the march plus the HDR target and its tonemapping pass. That is the real cost of option A with
-  the golden light off. Under the golden light (`gpu-off-golden` has `Hdr` already) the cost is
-  without it. `tools/speed/clouds.sh` reports costs, only with the card claimed for it. The claim
-  does not keep another lane's job or another program off the card, so rerun a surprising number
-  before you believe it.
+  the march plus the HDR target and its tonemapping pass. That is the real cost of option A under
+  SMAA with the golden light off, which is what the plain runs store. Under TAA the picture has
+  16 bits without the clouds too, so there they add no larger target. Under the golden
+  light (`gpu-off-golden` has `Hdr` already) the cost is without both. `tools/speed/clouds.sh`
+  reports costs, only with the card claimed for it. The claim does not keep another lane's job or
+  another program off the card, so rerun a surprising number before you believe it.
 - **N14, the study's sun:** Home has a sun (`PreviewSun`, high and white in live Home, gold at
   30 degrees in the Rock City look, 12 degrees at dawn). The weather keeps the study's low
   dusk sun (about 10 degrees, `SUN` in `home_weather.wesl`), because its colours and the
@@ -775,8 +777,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   0.004 rad each (`tools/walk_home_steam.sh`; the steam vents projected into the weather walk's
   low view match its picture at 0.008 only). Comments and camera arithmetic in other walks take
   0.004, so their stated angles and eye places are wrong by half.
-- **Where:** `tools/walk_taa.sh` and `tools/test_walk_taa.py`, `tools/walk_city_visit.sh`,
-  `tools/walk_home_new_city.sh`, `tools/walk_city_stone.sh`.
+- **Where:** `tools/walk_city_visit.sh`, `tools/walk_home_new_city.sh`, `tools/walk_city_stone.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
 - **Suggested fix:** Check each against a kept picture and correct the arithmetic; the drags
   themselves stay, since their pictures were judged as taken.
@@ -960,17 +961,6 @@ meets none of these cases.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
 
-## Live Home has no TAA with its golden light off
-
-- **What and how it shows:** With "Golden light in Home" on, live Home draws with the
-  chosen antialiasing as the Rock City view does. With it off, the default, live Home keeps 4x
-  MSAA, so shading and texture detail can still crawl there under a moving camera, and the
-  Antialiasing row counts in the Rock City view only.
-- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`; narrowed by `look-live-home`.
-- **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
-  off, the prepasses, jitter and mip bias.
-
 ## A refused replay ends the game without waiting for the driver
 
 - **What and how it shows:** `refuse_to_start` ends with `std::process::exit(2)` after the city has loaded, so it
@@ -980,6 +970,38 @@ meets none of these cases.
   is refused.
 - **Found:** 22/12/2026, review of `finish-pipelines-at-quit`.
 - **Suggested fix:** End it with `AppExit::from_code(2)`, so that it returns through `App::run`.
+
+## TAA on the stairs
+
+- **What and how it shows:** Two faults keep SMAA the default of "Antialiasing"; TAA stays a
+  choice. Neither picture has been changed.
+  - Flicker at 970 m, the held opening view: short dark bars appear, vanish and jump on the stair
+    flights, where a step is about one pixel. Over 240 filmed frames at 2560x1440, 28.9 % of the
+    pixels of the hall stairs, 10.5 % of the west side flights and 11.1 % of the east ones swung
+    by over 20 levels under TAA, and 0.0, 0.3 and 0.2 % under SMAA. The great stair between the
+    side flights does the same far less: 3.05 % of its box swung over 8 levels across the stills of
+    job d5247f83, none under SMAA.
+  - Too bright at 222 m: TAA swallows the thin dark risers of the main stair. Its stone was 3.69
+    levels from SMAA's in job d5247f83, and against a truth picture TAA was 3.20 too bright, SMAA
+    1.45.
+- **Evidence:** `aetherfall.worktrees/reports/taa-todays-light`: `stairs-4s-normal-size.mp4`,
+  `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`.
+- **The walk meanwhile:** `tools/walk_taa.sh` tolerates both as its known stairs fault, under caps
+  and only while TAA is not the default: four boxes, the three flights and the great stair. Outside
+  them the held view may swing 1.0 % of its pixels over 8 levels and 0.1 % over 20; d5247f83's
+  stills read 0.494 % and 0.027 %. The 1.0 % was set after that job read 0.505 % with three boxes,
+  against a limit of 0.5 % that came from films at 222 and 60 m. All four boxes and the 1.0 % are
+  measured again before TAA may become the default.
+- **Where:** `crates/aetherfall/src/graphics/antialiasing.rs`, `tools/walk_taa.sh`.
+- **Found:** 22/12/2026, task `taa-todays-light`.
+- **Suggested fix:**
+  - Flicker: far stairs as smooth ramps (`aetherfall.worktrees/briefs/stairs-far-ramps.md`). The
+    game never draws the city's far models today, so it needs that level change in code as well.
+  - Too bright: cause open, agent3 looks into it
+    (`aetherfall.worktrees/briefs/taa-thin-lines.md`). Sharpening does not cure it (+3.08 to
+    +2.87).
+  - When both are cured: measure all four boxes and the 1.0 % again, then make TAA the default,
+    and the walk's known-fault part goes.
 
 ## TAA can trail the sky's islands and waterfalls
 
@@ -998,8 +1020,13 @@ meets none of these cases.
 - **What and how it shows:** Steam and weather clouds are composited into the picture before TAA
   and take the motion of whatever lies behind them; canal ripples move in the shader, and their
   motion vector is the camera's only. With a standing camera TAA gives a new frame as little as
-  1.5% weight, held only by the clip to the neighbouring pixels, so soft billows and fine ripples
-  should look calmer and a little late. Read from the code, not seen.
+  1.5% weight in 16 bits, which today's light now has too, against about 9% in 8 bits, held only by
+  the clip to the neighbouring pixels, so soft billows and fine ripples should look calmer and a
+  little late.
+- **Seen:** 22/12/2026 in live Home at 1x, films of a build of a5af7795 with a standing camera
+  (`aetherfall.worktrees/reports/taa-todays-light/motion/lag.txt`). Over a third of a second the
+  canal's foam changed 95 % as much as under SMAA, open water 84 % and steam 88 %; the steam held
+  29 % less fine detail. By eye a little softer, not late.
 - **Where:** the pass order in `crates/aetherfall/src/home/art/weather.rs` (after `MainPass`,
   before `EarlyPostProcess`), `assets/shaders/city_flow.wesl`.
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`.
@@ -1016,13 +1043,20 @@ meets none of these cases.
 - **Suggested fix:** Compare `taa-1x` and `taa-15x` of `tools/walk_taa.sh`. If it shows, set the
   bias to -1 plus the base-2 logarithm of the render scale.
 
-## Switching the antialiasing in Rock City may blank the city for a moment
+## Switching the antialiasing in Rock City or live Home may blank city and old trees for a moment
 
 - **What and how it shows:** Every mesh needs another pipeline when TAA goes on or off. Bevy makes
   them in the background and skips a mesh until its own is ready, so on a cold shader cache the
-  city may be missing behind the Settings dialog for a moment. The gardens wait for their own
-  pipelines (`gardens/warming.rs`); the city, its stone and its water do not. Read from the code,
-  not seen. F3 itself changes the pipelines in the same way.
+  city may be missing behind the Settings dialog for a moment, in Rock City and in live Home. The
+  gardens wait for their own pipelines (`gardens/warming.rs`) and show the old trees meanwhile; the
+  old trees, the city, its stone and its water do not wait, so they may be missing too. F3 itself
+  changes the pipelines in the same way (read from the code, not seen).
+- **Seen:** 22/12/2026 in live Home, films at 30 pictures a second of a build of a5af7795
+  (`aetherfall.worktrees/reports/taa-todays-light/motion`, `sheet-switch-ultra.jpg`). The first
+  switch from SMAA to TAA left the whole picture, dialog included, black for about 0.07 s with
+  Gardens High and 0.15 s with Ultra; the city came back in pieces and stood complete after about
+  0.25 s and 0.5 s, and its colours settled over about 3 s more. Back to SMAA nothing went black;
+  the old trees stood in for the gardens for about 0.5 s. How cold the shader cache was is unknown.
 - **Where:** `apply_the_difference` in `crates/aetherfall/src/graphics.rs`; `show_the_root` in
   `crates/aetherfall/src/home/art/city.rs`.
 - **Found:** 22/12/2026, review of `gfx-04-taa-r6`.
@@ -1031,15 +1065,36 @@ meets none of these cases.
 
 ## What the TAA walk and tests do not prove
 
-- **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
-  computed from the camera's rules, not checked against pictures. It draws far fewer frames a
-  second than the owner's screen, so trails and history weights differ. It does not switch TAA on
-  from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
-  Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
-- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
-  Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
+- **What has run:** `tools/walk_taa.sh` once with the game, job d5247f83 (0973ab80, 22/12/2026).
+  It failed. Live stone differed by 3.69 levels between SMAA and TAA (limit 1.00), the held opening
+  view swung 0.574 % of its pixels (limit 0.500 %), and the orbit's still was taken 0.1 s before
+  the drag's last steps showed: a turned picture, not a smear (14.63 and 45.00). The pan read 1.14
+  and 4.03, over the old smear limits of 0.75 and 3.00. Sky, sand, water, sharpness and both moves
+  themselves passed.
+- **Changed since, not run with the game:** a move's picture is now taken once the camera has come
+  to rest, among four stills, and held to 2.0 and 7.0. That was tried on the run's PNG stills and
+  video frames and on a fake game. The walk's header lists what those limits miss. The stone and
+  the stairs' flicker are now the walk's known stairs fault, under caps ("TAA on the stairs"). The
+  held view outside their boxes has limits of its own, which d5247f83's stills meet.
+- **Still unproven:** whether four stills 0.5 s apart are enough on a slow or shared card. The walk
+  draws far fewer frames a second than the owner's screen, so trails and history weights differ. It
+  does not switch TAA on from the Settings row, pictures no scale of 2x, and cannot compare pixels
+  between runs. The Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this
+  walk. The boxes for the sky's and the city's mean colour were placed on one kept picture. The new
+  Rust tests of TAA's 16 bits a colour without `Hdr` and of the steam's reading of it have not run,
+  nor been seen to fail; nor have the tests changed for the SMAA default.
+- **Measured outside the walk:** a build of a5af7795, 22/12/2026,
+  `aetherfall.worktrees/reports/taa-todays-light` (`colours/result-16bit*.txt`,
+  `flicker/result-16bit.txt`). In 24 filmed frames of a still view 0.11 % of the pixels swung by
+  more than 8 levels at 222 m and 0.10 % at 60 m. TAA against SMAA, the sky differed by 0.3 levels a
+  channel at most at noon, dusk and night, a steam plume by 0.1 and a city box in the middle by 1.7.
+- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`,
+  `graphics.rs`, `home/art/weather.rs` and `home/art/gardens/tests.rs`;
+  `graphics/antialiasing.rs`.
+- **Found:** 22/12/2026, tasks `gfx-04-taa-r6` and `taa-todays-light`.
+- **Suggested fix:** Run `check` and `test`, then run the walk. Judge `owner-*` first, and have
+  the owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
+  shows the row.
 
 ## The render scale walk's test does not count the Down steps
 
@@ -1049,6 +1104,17 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
 - **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
   compare them with the walk's Down keys.
+
+## The render scale walk's header says its runs draw with TAA
+
+- **What and how it shows:** The header says live Home and Rock City smooth edges with TAA unless
+  SMAA is chosen, and that no run chooses. SMAA is the default since `task/taa-todays-light`, so
+  every run now draws with SMAA and the walk pictures TAA at no render scale. `walk_taa.sh` still
+  runs TAA at 1x and 1.5x.
+- **Where:** the header of `tools/walk_render_scale.sh`.
+- **Found:** 22/12/2026, task `taa-todays-light` (the file was closed to it).
+- **Suggested fix:** Say that the runs store no choice and so draw with the default. Store
+  `game.gfx_aa` if a run must show TAA.
 
 ## Home's cover says "city border" also when it waits for the stone
 
@@ -1119,3 +1185,167 @@ meets none of these cases.
 - **Where:** `tools/speed/cost.py`.
 - **Found:** 22/12/2026, task `walks-without-timing`.
 - **Suggested fix:** Check them at the first `pwq speed` that the owner asks for.
+
+## The speed reports refuse live Home's antialiasing line in plain light
+
+- **What and how it shows:** since `task/taa-todays-light` live Home in plain light logs
+  `City look antialiasing: Smaa` or `Taa`. `check_log` still forbids that line, and `City look TAA
+  pass drawn`, when the golden light is off, so every plain timed run of the buildings, steam and
+  stone reports would end as a broken run.
+- **Where:** `tools/speed/cost.py`, `check_log`; its callers `tools/speed/buildings.sh`, `steam.sh`
+  and `stone.sh`. `speed_timed_settings plain` in `tools/speed/speed.sh` stores no `game.gfx_aa`,
+  so such a run draws with the default, SMAA.
+- **Found:** 22/12/2026, task `taa-todays-light` part B (`cost.py` was closed to it). Read from the
+  code; no timed run was made.
+- **Suggested fix:** in plain light require the line the run's Antialiasing row asks for and forbid
+  the other, with `City look TAA pass drawn` under TAA alone. Say which row a plain timed run
+  stores.
+
+## The sky's depth prepass has nothing left to add
+
+- **What and how it shows:** The camera plan gives Home's camera a depth prepass under both
+  antialiasing choices and takes the sky's mark off it, so `sync_depth_prepass` adds a prepass
+  only for it to be taken over. Dead weight, with its mark, its release system and `SkyMark` in
+  the graphics owner. Read from the code.
+- **Where:** `sync_depth_prepass`, `SkyDepthPrepass` and `release_depth_prepass` in
+  `crates/aetherfall/src/home/art/sky.rs`; `SkyMark` in `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, review 1 of `taa-todays-light` (M6).
+- **Suggested fix:** Check that no active Home `Camera3d` goes unplanned (one without `HomeScene`
+  and `CityLook`), then remove them and the sky's tests of them.
+
+## The stone shader is not checked with TAA's motion vectors in the main pass
+
+- **What and how it shows:** Under TAA Home's camera has a motion vector prepass, so the main pass
+  is built with `MOTION_VECTOR_PREPASS`. The stone's main pass is compiled without it, so a shader
+  that breaks only with that definition would pass the tests.
+- **Where:** `VIEWS` in the shader tests of `crates/aetherfall/src/home/art/stone.rs`.
+- **Found:** 22/12/2026, review 1 of `taa-todays-light` (M4).
+- **Suggested fix:** Compile `each_build` with and without the definition, as `MAIN_PASS_MOTION`
+  does in `crates/aetherfall/src/home/art/water.rs`.
+
+## One Apply of golden light off and clouds on writes `Hdr` twice
+
+- **What and how it shows:** The plan takes `Hdr` off with the look in `Update`, and the weather
+  puts it back in `PostUpdate`. No wrong frame is drawn, but the pipelines see a removal and an
+  insert. Read from the code.
+- **Where:** `apply_camera_plans` in `crates/aetherfall/src/graphics.rs`, `settle_hdr` in
+  `crates/aetherfall/src/home/art/weather.rs`.
+- **Found:** 22/12/2026, review 1 of `taa-todays-light` (M2).
+- **Suggested fix:** Let the plan read the weather's wish for HDR, not only the mark that the
+  weather sets later in the frame.
+
+## The near cloud sheet can pass 1.0 in TAA's 16 bits
+
+- **What and how it shows:** By day the near cloud sheet's rim gives up to 1.11 in red. An 8-bit
+  picture cuts that before the blend, TAA's 16 bits only after it, so those rim pixels may be 1
+  or 2 levels redder under TAA than under SMAA. Calculated from the shader, not seen. Home's other
+  blended surfaces cannot pass 1.0 without `Hdr`.
+- **Where:** `cloud_plane` in `assets/shaders/table_clouds.wgsl`, `SkyMaterial::specialize` in
+  `crates/aetherfall/src/home/art/sky.rs`.
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 3 (the shader was closed to it).
+- **Suggested fix:** Cut the cloud colour at 1.0 where the pipeline's key has
+  `TONEMAP_IN_SHADER`, that is where the camera has no `Hdr`.
+
+## A switch under TAA may miss the UI, or above 1x the whole picture, for a few frames
+
+- **What and how it shows:** At 1x TAA draws the UI into the camera's 16 bits. Above 1x the
+  presenter, without `Hdr`, draws it in 8 bits, so with other pipelines. The 3D picture is then an
+  `ImageNode` of that presenter and waits for them too, so on a cold shader cache the first switch
+  of the Render scale from 1x under TAA may miss the UI and the whole picture while they compile.
+  Two other switches change the UI's format as well: SMAA to TAA or back at 1x, with the Settings
+  dialog on screen, and the first F9 into battle. SMAA to TAA has been seen to do it (the entry on
+  switching the antialiasing has the numbers); the others are read from the code, not seen.
+- **Where:** `keep_the_presenter` in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, task `taa-todays-light`, repair 3 and its review 2 (N1).
+- **Suggested fix:** Switch these by hand under TAA with a cold shader cache first. If the Render
+  scale blinks, let `keep_the_presenter` count `Has<TemporalAntiAliasing>` of the scene camera
+  beside `Has<Hdr>`: the presenter does not tonemap, so no colour changes; about 30 MB more at
+  2560x1440. That does not cover the other two switches.
+
+## A TAA history reset is lost while TAA's own pipeline compiles
+
+- **What and how it shows:** A reset lasts one frame. If TAA's pipeline for a picture tonemapped
+  afterwards, or not, is still compiling then, Bevy's pass returns early and the reset does nothing.
+  Clouds on or off under TAA in today's light changes that but not the format, so the old history is
+  used again though its colours were encoded otherwise: on a cold shader cache the brightness may
+  drift for a moment. Read from the code, not seen.
+- **Where:** `reset_the_history_of_another_picture` in `crates/aetherfall/src/graphics.rs`;
+  `extract_taa_settings` and the TAA pass in Bevy 0.20.1's `bevy_anti_alias`, `taa/mod.rs`.
+- **Found:** 22/12/2026, review 2 of `taa-todays-light` (N4).
+- **Suggested fix:** Switch the clouds by hand under TAA with a cold shader cache first. If it
+  shows, keep the reset set until the pass has drawn.
+
+## Replacement GLBs' uris are not checked
+
+- **What and how it shows:** A replacement may name a file that is not there or not listed; the
+  checker passes it, and by the code the game then refuses all the gardens.
+- **Where:** `tools/check_garden_layout.py` (`check_uris` runs for species GLBs only).
+- **Found:** 22/12/2026, review 1 of `task/gardens-hanging-wind`, which passed a release with
+  `../../nowhere/leaf.ktx2`; older than that branch.
+- **Suggested fix:** A replacement's uri must resolve to a listed file inside the bundle (the
+  sealed bundle uses `../maps/...`, so the species rule does not fit).
+
+## The game draws an unlisted detail or distance map unread
+
+- **What and how it shows:** `read_release` checks only files listed in `SHA256SUMS`, so an image
+  that a species GLB names in `species/detail/maps/` or `species/distance/maps/` is loaded even
+  without a line. The checker refuses such a release. Read from the code, not reproduced.
+- **Where:** `check_pins` in `crates/aetherfall/src/home/art/gardens/layout.rs`.
+- **Found:** 22/12/2026, task `gardens-hanging-wind`.
+- **Suggested fix:** Apply the unlisted-file rule of `check_close_maps` to those two folders when
+  the release is read.
+
+## Two species may name one map with different colour roles or samplers
+
+- **What and how it shows:** The game holds one image per path, so by the code the first load
+  decides how both see it, and nothing checks that they agree. Not reproduced.
+- **Where:** `tools/check_garden_layout.py`, the species loading in
+  `crates/aetherfall/src/home/art/gardens/planting.rs`.
+- **Found:** 22/12/2026, review 1 of `task/gardens-hanging-wind`.
+- **Suggested fix:** The checker refuses a map that two GLBs of one tier use with different
+  colour spaces or samplers.
+
+## A late close map is logged under its mesh's name
+
+- **What and how it shows:** When the maps are late, the log's `file=` field still names the
+  species mesh; only the text after it names `species/close/maps/`.
+- **Where:** `crates/aetherfall/src/home/art/gardens.rs`.
+- **Found:** 22/12/2026, task `gardens-hanging-wind` (the file was closed to it).
+- **Suggested fix:** Log the folder as the file.
+
+## After leaving Home at Ultra, a late close mesh can be blamed on the maps
+
+- **What and how it shows:** Leaving Home has the maps read again but keeps the close meshes
+  already asked for. If a species is still unasked, a time-out then names the maps for both, and a
+  map that goes bad between visits takes no held mesh away. Only the log is wrong. Read only.
+- **Where:** `CloseLoad::restart_the_wait` and `late_file` in
+  `crates/aetherfall/src/home/art/gardens/swap.rs`.
+- **Found:** 22/12/2026, review 2 of `gardens-hanging-wind` (N4).
+- **Suggested fix:** Read the maps again only where no mesh is held from the last visit.
+
+## Small points for the next gardens branch (storm wind)
+
+- **N1:** `contact_push` is not among the shader functions compared with the CPU mirror, which
+  leaves the walkers' push out because `contact_gain` is 0. A push at gain 0 would pass the tests
+  and move every plant. Add its text to the comparison (`gardens/wind.rs`).
+- **N2:** `swaying_bounds` in `gardens/planting.rs` says "for a mesh that does not end below its
+  root (the layout checker refuses one)", which reads as if every ivy were refused. Say "for a mesh
+  that reaches up to its root".
+- **N3:** "A bad close file" in `gardens.rs` has three gaps: an undeclared mesh is logged only if
+  `SHA256SUMS` lists it, late maps also cost every species its close mesh, and sharing maps is
+  optional.
+- **N5:** a listed file named `species/close/maps` passes `tools/check_garden_layout.py`, and the
+  game cannot open it as a folder.
+- **Found:** 22/12/2026, review 2 of `gardens-hanging-wind`.
+
+## The last row above the lower panel is too dark under TAA
+
+- **What and how it shows:** In the opening view of live Home at 2560x1440, row 1181, the last one
+  above the dark panel, reads 132 to 142 of 255 under TAA and changes from still to still; the row
+  above it reads 152. SMAA reads 152 in both. It is one pixel high, beside a dark panel, so hardly
+  seen. Likely TAA's sampling across the edge of the view's rectangle; not proven.
+- **Evidence:** the four opening stills of job d5247f83 (`live-smaa` and `live-taa`).
+- **Where:** the edge of the Home view above the lower panel; the code at fault is not found yet.
+- **Found:** 22/12/2026, task `taa-todays-light`.
+- **Suggested fix:** Find out whether the view ends there or the panel is drawn over it, then clamp
+  TAA's samples to the view.

@@ -269,10 +269,8 @@ class Launches(unittest.TestCase):
         self.assert_fails_for(walk,
                               "gpu-high-golden: no 'Home golden light: On' line",
                               "gpu-high-golden: a 'Home golden light: Off' line",
-                              "gpu-high-golden: no 'City look TAA pass drawn' line",
                               "gpu-off: no 'Home golden light: Off' line",
-                              "gpu-off: a 'Home golden light: On' line",
-                              "gpu-off: a 'City look antialiasing:' line")
+                              "gpu-off: a 'Home golden light: On' line")
         for title in ("Low", "High", "High, golden light"):
             self.assertEqual(self.cost_lines(walk, title), {})
 

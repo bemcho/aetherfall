@@ -448,7 +448,9 @@ play() {
         "$out"/slot-*-saved.txt "$slot_loaded" "$autosave_kept" "$after_load" "$started" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")" "$slots"
     cp -- "$staged" "$save"
-    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
+    # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+    # one view are alike.
+    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" 'game.gfx_aa = smaa' >"$settings"
     : >"$started"
 
     place_the_windows

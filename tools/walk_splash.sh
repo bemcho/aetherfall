@@ -122,8 +122,10 @@ start() {
     label=$1
     size=$2
     : > "$XAUTHORITY"
+    # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+    # one view are alike.
     printf '%s\n' 'display.mode = windowed' "display.size = $size" \
-        'display.reduce_motion = off' "$news" > "$settings"
+        'display.reduce_motion = off' "$news" 'game.gfx_aa = smaa' > "$settings"
     # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     home="waitlog:^Home\scapture\sunlocked$:30 sleep:0.5 shot:$label-home"
     if [ "$label" = skip ]; then

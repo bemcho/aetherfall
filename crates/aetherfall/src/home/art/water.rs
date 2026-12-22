@@ -650,13 +650,15 @@ mod shader_build {
         "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
     ];
 
-    /// Live Home's camera without the look: it tonemaps in the shader with TonyMcMapface
-    /// (`look.rs`), dithers and draws with 4x MSAA, as Bevy's mesh pipeline names these.
+    /// Live Home's camera without the look, as Bevy's mesh pipeline names its parts:
+    /// single-sampled, with a depth prepass and no normal prepass, SMAA or TAA smoothing its
+    /// edges. Without the weather's HDR it tonemaps in the shader with TonyMcMapface
+    /// (`look.rs`) and dithers.
     pub(super) const PLAIN_VIEW: &[&str] = &[
         "TONEMAP_IN_SHADER",
         "TONEMAP_METHOD_TONY_MC_MAPFACE",
         "DEBAND_DITHER",
-        "MULTISAMPLED",
+        "DEPTH_PREPASS",
     ];
 
     /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
@@ -1361,9 +1363,18 @@ mod tests {
             );
         }
 
+        /// Live Home with the HDR the weather asks for: it tonemaps in a pass of its own.
+        const WEATHER_HDR_VIEW: &[&str] = &["DEPTH_PREPASS"];
+        /// The main pass under TAA, which has a motion vector prepass.
+        const MAIN_PASS_MOTION: &[&str] = &["MOTION_VECTOR_PREPASS"];
+
         #[test]
-        fn the_flow_shader_compiles_on_the_lighting_path_for_a_plain_camera() {
-            assert_on_the_lighting_path(shader_build::PLAIN_VIEW);
+        fn the_flow_shader_compiles_on_the_lighting_path_for_live_home() {
+            for picture in [shader_build::PLAIN_VIEW, WEATHER_HDR_VIEW] {
+                for antialiasing in [&[][..], MAIN_PASS_MOTION] {
+                    assert_on_the_lighting_path(&[picture, antialiasing].concat());
+                }
+            }
         }
 
         #[test]
