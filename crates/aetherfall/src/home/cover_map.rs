@@ -12,6 +12,8 @@
 //!
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
+//!
+//! Of a lantern's levels (`art/lanterns.rs`), which stand in one place, one alone is read.
 
 use std::{cmp::Ordering, f32::consts::TAU, fmt, time::Instant};
 
@@ -25,7 +27,10 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
-use super::{art::city::HiddenByGardens, art::turning::TurningParts, city_ready};
+use super::{
+    art::city::HiddenByGardens, art::lanterns::is_in_the_height_map, art::turning::TurningParts,
+    city_ready,
+};
 use crate::{AppState, convert::mix};
 
 const CELL_M: f32 = 0.5;
@@ -447,7 +452,10 @@ impl Model<'_> {
         standing: Affine3A,
         triangles: &mut Vec<Triangle>,
     ) -> Option<()> {
-        for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
+        let mesh = node
+            .mesh()
+            .filter(|mesh| mesh.name().is_none_or(is_in_the_height_map));
+        for primitive in mesh.into_iter().flat_map(|mesh| mesh.primitives()) {
             add_primitive(&primitive, self.binary, standing, triangles)?;
         }
         for child in node.children() {
@@ -1054,11 +1062,15 @@ mod tests {
     /// A GLB of these `nodes`, the first its root. Mesh 0 is one triangle with its corners at the
     /// origin, 1 m east and 1 m up, drawn twice: as masonry and as a shrub.
     fn glb_of(nodes: &str) -> Vec<u8> {
+        glb_with_mesh_named("wall", nodes)
+    }
+
+    fn glb_with_mesh_named(mesh_name: &str, nodes: &str) -> Vec<u8> {
         let mut json = r#"{
             "asset": {"version": "2.0"},
             "scene": 0, "scenes": [{"nodes": [0]}],
             "nodes": NODES,
-            "meshes": [{"primitives": [
+            "meshes": [{"name": "MESH_NAME", "primitives": [
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 1}
             ]}],
@@ -1075,6 +1087,7 @@ mod tests {
             "buffers": [{"byteLength": 44}]
         }"#
         .replace("NODES", nodes)
+        .replace("MESH_NAME", mesh_name)
         .into_bytes();
         json.resize(json.len().next_multiple_of(4), b' ');
         let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
@@ -1108,6 +1121,20 @@ mod tests {
             [10.0, 1_601.0, 0.0],
         ];
         assert_eq!(triangles, [expected.map(Vec3::from)]);
+    }
+
+    #[test]
+    fn of_a_lanterns_levels_the_far_one_alone_is_read() {
+        let faces_of = |mesh_name: &str| {
+            let glb = glb_with_mesh_named(mesh_name, r#"[{"mesh": 0}]"#);
+            let mut faces = Vec::new();
+            add_faces(&glb, Affine3A::IDENTITY, &nothing_turns(), &mut faces).unwrap();
+            faces.len()
+        };
+
+        assert_eq!(faces_of("stair-lantern-near"), 0);
+        assert_eq!(faces_of("stair-lantern-middle"), 0);
+        assert_eq!(faces_of("stair-lantern-far"), 1);
     }
 
     #[test]

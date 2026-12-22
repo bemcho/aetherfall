@@ -13,6 +13,7 @@ mod art {
     pub(super) mod gardens;
     pub(super) mod glow;
     pub(super) mod hall_lights;
+    pub(super) mod lanterns;
     #[cfg_attr(
         not(test),
         expect(
@@ -357,6 +358,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::metal::add(app);
     art::hall_lights::add(app);
     art::turning::add(app);
+    art::lanterns::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
