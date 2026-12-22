@@ -245,7 +245,7 @@ struct GardenSwap;
 pub(in crate::home) fn add(app: &mut App) {
     add_gardens_setting(app);
     if !app.world().contains_resource::<GardenFolder>() {
-        app.insert_resource(GardenFolder(discover_gardens_folder()));
+        app.insert_resource(GardenFolder(folder_to_read()));
     }
     if app.is_plugin_added::<PbrPlugin>() {
         app.add_plugins(MaterialPlugin::<GardenMaterial>::default());
@@ -287,6 +287,15 @@ pub(in crate::home) fn add(app: &mut App) {
         PostUpdate,
         note_whether_the_plants_sway.after(VisibilitySystems::VisibilityPropagate),
     );
+}
+
+/// The gardens folder this build reads. A test names its own: what is installed on the machine
+/// that runs the tests must not decide them, now that the default plants it.
+fn folder_to_read() -> Result<PathBuf, GardenError> {
+    if cfg!(test) {
+        return Err(GardenError::MissingFolder(PathBuf::from("no test folder")));
+    }
+    discover_gardens_folder()
 }
 
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
