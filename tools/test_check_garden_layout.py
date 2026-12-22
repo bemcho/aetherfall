@@ -29,6 +29,18 @@ def glb(attributes=("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1"), meshes=1)
     return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
 
 
+def module_glb(nodes=(), materials=()):
+    """A city module's GLB with only the names a flowering cover may be found by."""
+    gltf = {
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": name} for name in nodes],
+        "materials": [{"name": name} for name in materials],
+    }
+    body = json.dumps(gltf).encode()
+    body += b" " * (-len(body) % 4)
+    return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
+
+
 def plant(ident, species, east=1.0):
     return {
         "id": ident,
@@ -246,27 +258,14 @@ class CheckGardenLayoutTests(unittest.TestCase):
         self.release.edit_json("flowering.json", lambda value: value["keep"].append({"cover": "Citron"}))
         self.assertIn("keep[1] needs a module and a cover", self.problems())
 
-    def write_city_placement(self, *modules):
-        path = Path(self.scratch.name) / "threshold/placement.json"
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps({"parts": [{"id": module} for module in modules]}))
-
     def test_a_misspelt_flowering_module_fails(self):
         self.release.edit_json("flowering.json", lambda value: value["keep"][0].update(module="grvoe"))
-        unknown = "keep[0]: module 'grvoe' is named by no subtraction and is no module of the city"
-        self.assertIn(unknown, self.problems())
-        self.write_city_placement("grove", "island")
-        self.assertIn(unknown, self.problems())
+        self.assertIn("keep[0]: module 'grvoe' is named by no subtraction", self.problems())
 
-    def test_a_flowering_module_only_the_city_knows_passes(self):
-        self.write_city_placement("grove", "island")
-        self.release.edit_json("flowering.json", lambda value: value["keep"][0].update(module="island"))
-        self.assertIn("1 flowering covers kept", check(self.release.folder))
-
-    def test_an_unreadable_city_placement_is_reported(self):
-        self.write_city_placement("grove")
-        (Path(self.scratch.name) / "threshold/placement.json").write_text("{}")
-        self.assertIn("threshold/placement.json: needs a parts list", self.problems())
+    def test_a_lone_surrogate_fails_as_the_game_refuses_it(self):
+        self.release.write("flowering.json", rb'{"keep": [{"module": "grove", "cover": "\ud800"}]}')
+        self.release.seal()
+        self.assertIn("flowering.json: not JSON", self.problems())
 
     def test_malformed_json_fails(self):
         self.release.write("garden-layout.json", b"{ not json")
@@ -290,6 +289,157 @@ class CheckGardenLayoutTests(unittest.TestCase):
                              capture_output=True, text=True, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(run.stdout.startswith("garden release ok: 2 plants"))
+
+
+class City:
+    """A synthetic city beside a gardens release, which is fitted to it; tests break one thing each."""
+
+    MODULES = {
+        "garden-1": module_glb(),
+        "grove": module_glb(materials=["Wisteria"]),
+        "island": module_glb(nodes=["Citron"]),
+    }
+
+    def __init__(self, root: Path, release: Release):
+        self.folder = root / "city"
+        self.release = release
+        self.rows = []
+        for module, data in self.MODULES.items():
+            row = {"id": module}
+            for tier in ("detail", "distance"):
+                file = self.folder / "modules" / tier / f"{module}.glb"
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(data + tier.encode().ljust(8))
+                row[tier] = {"sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+                             "file": f"../modules/{tier}/{module}.glb"}
+            self.rows.append(row)
+        self.register = self.folder / "release-2c4e6706/parts.json"
+        self.register.parent.mkdir()
+        self.register.write_text(json.dumps({"parts": self.rows}))
+        self.fit()
+
+    def fit(self):
+        rows = {row["id"]: row for row in self.rows}
+
+        def originals(subtractions):
+            for tier, entries in subtractions.items():
+                for entry in entries:
+                    entry["original_sha256"] = rows[entry["module"]][tier]["sha256"]
+
+        digest = hashlib.sha256(self.register.read_bytes()).hexdigest()
+        self.release.edit_json("garden-layout.json", lambda value: value.update(city=digest))
+        self.release.edit_json("subtractions.json", originals)
+
+
+class CheckAgainstCityTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = Path(self.scratch.name)
+        self.release = Release(self.root)
+        self.city = City(self.root, self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder, self.city.folder)
+        return "\n".join(raised.exception.problems)
+
+    def keep(self, module, cover):
+        self.release.edit_json("flowering.json",
+                               lambda value: value["keep"][0].update(module=module, cover=cover))
+
+    def run_tool(self, *arguments):
+        return subprocess.run([sys.executable, "-B", str(TOOL), *map(str, arguments)],
+                              capture_output=True, text=True, check=False)
+
+    def test_a_release_fitted_to_the_city_passes_and_says_so(self):
+        digest = hashlib.sha256(self.city.register.read_bytes()).hexdigest()
+        summary = check(self.release.folder, self.city.folder)
+        self.assertTrue(summary.endswith(f"fitted to city {digest[:8]}"), summary)
+
+    def test_a_city_without_its_register_fails(self):
+        self.city.register.unlink()
+        self.assertIn("no city register release-2c4e6706/parts.json", self.problems())
+
+    def test_a_register_that_is_not_a_parts_list_is_reported(self):
+        for text in ("{ not json", "{}", '{"parts": [1]}'):
+            with self.subTest(text=text):
+                self.city.register.write_text(text)
+                self.assertIn("release-2c4e6706/parts.json: not a parts register", self.problems())
+
+    def test_gardens_fitted_to_another_city_are_refused(self):
+        self.release.edit_json("garden-layout.json", lambda value: value.update(city="a" * 64))
+        self.assertIn("garden-layout.json: city is not the digest of the city's", self.problems())
+
+    def test_an_original_sha256_that_is_not_the_registered_file_of_that_tier_is_refused(self):
+        for tier, other in (("detail", "distance"), ("distance", "detail")):
+            for index, module in enumerate(("garden-1", "grove")):
+                with self.subTest(tier=tier, module=module):
+                    self.city.fit()
+                    self.release.edit_json("subtractions.json", lambda value: value[tier][index].update(
+                        original_sha256=value[other][index]["original_sha256"]))
+                    self.assertIn(f"{tier}[{index}]: original_sha256 is not that of the city's "
+                                  f"{tier} {module}", self.problems())
+
+    def test_a_subtracted_module_the_city_does_not_have_is_refused(self):
+        for tier in ("detail", "distance"):
+            with self.subTest(tier=tier):
+                self.city.fit()
+                self.release.edit_json("subtractions.json",
+                                       lambda value: value[tier][0].update(module="gardn-1"))
+                self.assertIn(f"{tier}[0]: the city has no module 'gardn-1'", self.problems())
+                self.release.edit_json("subtractions.json",
+                                       lambda value: value[tier][0].update(module="garden-1"))
+
+    def test_a_flowering_module_the_city_does_not_have_is_refused(self):
+        self.keep("grvoe", "Wisteria")
+        self.assertIn("keep[0]: module 'grvoe' is named by no subtraction and is no module of the city",
+                      self.problems())
+
+    def test_a_flowering_module_only_the_city_knows_passes(self):
+        self.keep("island", "Citron")
+        self.assertIn("1 flowering covers kept", check(self.release.folder, self.city.folder))
+
+    def test_a_cover_the_module_does_not_show_is_refused(self):
+        self.keep("grove", "Wistera")
+        self.assertIn("keep[0]: the city's grove shows no cover 'Wistera'", self.problems())
+
+    def test_a_module_file_the_city_lacks_is_reported(self):
+        (self.city.folder / "modules/detail/grove.glb").unlink()
+        self.assertIn("release-2c4e6706/parts.json: grove has no detail file in the city", self.problems())
+
+    def test_a_module_file_that_is_no_glb_is_reported(self):
+        (self.city.folder / "modules/detail/grove.glb").write_bytes(b"grove")
+        self.assertIn("grove.glb: not a GLB", self.problems())
+
+    def test_a_symlink_anywhere_in_the_gardens_is_refused(self):
+        for name in ("flowering.json", "species/detail", "species/detail/cypress.glb"):
+            with self.subTest(name=name):
+                path = self.release.folder / name
+                elsewhere = path.rename(self.root / path.name)
+                path.symlink_to(elsewhere, target_is_directory=elsewhere.is_dir())
+                self.assertIn(f"{name}: a symlink", self.problems())
+                path.unlink()
+                elsewhere.rename(path)
+
+    def test_a_gardens_folder_that_is_a_symlink_is_refused(self):
+        elsewhere = self.release.folder.rename(self.root / "elsewhere")
+        self.release.folder.symlink_to(elsewhere, target_is_directory=True)
+        self.assertIn(f"{self.release.folder}: a symlink", self.problems())
+
+    def test_the_command_line_takes_the_city_as_its_second_argument(self):
+        run = self.run_tool(self.release.folder, self.city.folder)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("fitted to city", run.stdout)
+        self.release.edit_json("garden-layout.json", lambda value: value.update(city="a" * 64))
+        run = self.run_tool(self.release.folder, self.city.folder)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("check_garden_layout: garden-layout.json: city is not", run.stderr)
+
+    def test_the_command_line_refuses_a_third_argument(self):
+        self.assertEqual(self.run_tool(self.release.folder, self.city.folder, "more").returncode, 2)
 
 
 if __name__ == "__main__":
