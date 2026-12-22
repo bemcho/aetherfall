@@ -340,8 +340,11 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 preview::seed_rock_city.run_if(city_ready),
             );
         }
-        HomeMode::Live | HomeMode::Preview if flags.agent_playtest => add_rock_city_key(app),
-        HomeMode::Live | HomeMode::Preview => {}
+        HomeMode::Live | HomeMode::Preview => {
+            if flags.agent_playtest {
+                add_rock_city_key(app);
+            }
+        }
     }
     art::glow::add_glow(app);
     art::surface::add(app);

@@ -310,7 +310,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--speed N` | Set a simulation speed multiplier from 1 to 64. Defaults to 1. |
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
-| `--agent-playtest` | Enable F12 to quit, log playtest diagnostics and prevent news fetches and browser launches. |
+| `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
 | `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
 | `--no-sky-flashes` | Disable distant lightning. |
