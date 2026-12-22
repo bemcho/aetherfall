@@ -990,7 +990,11 @@ meets none of these cases.
   motion vector is the camera's only. With a standing camera TAA gives a new frame as little as
   1.5% weight in 16 bits, which today's light now has too, against about 9% in 8 bits, held only by
   the clip to the neighbouring pixels, so soft billows and fine ripples should look calmer and a
-  little late. Read from the code, not seen.
+  little late.
+- **Seen:** 22/12/2026 in live Home at 1x, films of a build of a5af7795 with a standing camera
+  (`aetherfall.worktrees/reports/taa-todays-light/motion/lag.txt`). Over a third of a second the
+  canal's foam changed 95 % as much as under SMAA, open water 84 % and steam 88 %; the steam held
+  29 % less fine detail. By eye a little softer, not late.
 - **Where:** the pass order in `crates/aetherfall/src/home/art/weather.rs` (after `MainPass`,
   before `EarlyPostProcess`), `assets/shaders/city_flow.wesl`.
 - **Found:** 22/12/2026, task `gfx-04-taa-r6`.
@@ -1013,8 +1017,14 @@ meets none of these cases.
   them in the background and skips a mesh until its own is ready, so on a cold shader cache the
   city may be missing behind the Settings dialog for a moment, in Rock City and in live Home. The
   gardens wait for their own pipelines (`gardens/warming.rs`) and show the old trees meanwhile; the
-  old trees, the city, its stone and its water do not wait, so they may be missing too. Read from
-  the code, not seen. F3 itself changes the pipelines in the same way.
+  old trees, the city, its stone and its water do not wait, so they may be missing too. F3 itself
+  changes the pipelines in the same way (read from the code, not seen).
+- **Seen:** 22/12/2026 in live Home, films at 30 pictures a second of a build of a5af7795
+  (`aetherfall.worktrees/reports/taa-todays-light/motion`, `sheet-switch-ultra.jpg`). The first
+  switch from SMAA to TAA left the whole picture, dialog included, black for about 0.07 s with
+  Gardens High and 0.15 s with Ultra; the city came back in pieces and stood complete after about
+  0.25 s and 0.5 s, and its colours settled over about 3 s more. Back to SMAA nothing went black;
+  the old trees stood in for the gardens for about 0.5 s. How cold the shader cache was is unknown.
 - **Where:** `apply_the_difference` in `crates/aetherfall/src/graphics.rs`; `show_the_root` in
   `crates/aetherfall/src/home/art/city.rs`.
 - **Found:** 22/12/2026, review of `gfx-04-taa-r6`.
@@ -1201,7 +1211,8 @@ meets none of these cases.
   `ImageNode` of that presenter and waits for them too, so on a cold shader cache the first switch
   of the Render scale from 1x under TAA may miss the UI and the whole picture while they compile.
   Two other switches change the UI's format as well: SMAA to TAA or back at 1x, with the Settings
-  dialog on screen, and the first F9 into battle. Read from the code, not seen.
+  dialog on screen, and the first F9 into battle. SMAA to TAA has been seen to do it (the entry on
+  switching the antialiasing has the numbers); the others are read from the code, not seen.
 - **Where:** `keep_the_presenter` in `crates/aetherfall/src/present.rs`.
 - **Found:** 22/12/2026, task `taa-todays-light`, repair 3 and its review 2 (N1).
 - **Suggested fix:** Switch these by hand under TAA with a cold shader cache first. If the Render
