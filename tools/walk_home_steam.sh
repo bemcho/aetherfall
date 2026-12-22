@@ -173,11 +173,14 @@ steam_quality() {
     esac
 }
 
-# A run's settings file: its Steam row, and for `clouds` the Clouds row.
+# A run's settings file: its Steam row, live Home's golden light off, and for `clouds` the Clouds
+# row. The boxes and limits were calibrated on live Home's plain daylight, and `still` is the path
+# without HDR: the golden light would tint the one and add HDR to the other.
 steam_settings() {
     local quality
     quality=$(steam_quality "$1")
     printf 'game.steam = %s\n' "$quality"
+    printf 'game.gfx_home_look = off\n'
     if [[ $1 == clouds ]]; then
         printf 'game.clouds = high\n'
     fi

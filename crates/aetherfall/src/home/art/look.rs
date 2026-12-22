@@ -63,9 +63,9 @@ const TONEMAPPER: Tonemapping = Tonemapping::TonyMcMapface;
 /// The sky light's source cubemap: square, a power of two (the generator requires it), and
 /// 64 px is plenty for light that is filtered to a blur.
 const SKY_LIGHT_FACE_PX: u32 = 64;
-/// The steps of one change of the sky light's colours, as from the night's to the sunset's. Each
-/// step is a cubemap of its own, made once when the hour first reaches it, so the hour only swaps
-/// the one the camera holds and never rewrites texels.
+/// The steps of one change of the sky light, as from the night's to the dusk's. Each step of its
+/// colours is a cubemap of its own, made once when the hour first reaches it, so the hour only
+/// swaps the one the camera holds and never rewrites texels.
 const SKY_BLEND_STEPS: f32 = 32.0;
 /// How fast the gradient leaves the horizon colour: below 1 the zenith colour arrives early, so
 /// the upward faces get the overhead colour and only the sideways ones the horizon band.
@@ -81,9 +81,8 @@ pub(in crate::home) struct SkyColours {
 }
 
 impl SkyColours {
-    /// The colours `share` of the way to `other`, in [`SKY_BLEND_STEPS`].
-    fn towards(self, other: Self, share: f32) -> Self {
-        let share = (share * SKY_BLEND_STEPS).round() / SKY_BLEND_STEPS;
+    /// The colours `share` of the way to `other`.
+    fn mix(self, other: Self, share: f32) -> Self {
         Self {
             zenith: self.zenith.lerp(other.zenith, share),
             horizon: self.horizon.lerp(other.horizon, share),
@@ -104,13 +103,16 @@ pub(in crate::home) struct Daylight {
 }
 
 impl Daylight {
-    /// This light `share` of the way to `other`, under this light's own sun height.
+    /// This light `share` of the way to `other`, under this light's own sun height. The sky
+    /// light's colours and strength go in the same [`SKY_BLEND_STEPS`]: a strength that moved on
+    /// between two steps of the colours would brighten the shade and drop it again.
     fn towards(self, other: Self, share: f32) -> Self {
+        let step = (share * SKY_BLEND_STEPS).round() / SKY_BLEND_STEPS;
         Self {
             sun_elevation: self.sun_elevation,
             sun_tint: self.sun_tint.mix(&other.sun_tint, share),
-            sky: self.sky.towards(other.sky, share),
-            sky_light_cd_m2: self.sky_light_cd_m2 * (1.0 - share) + other.sky_light_cd_m2 * share,
+            sky: self.sky.mix(other.sky, step),
+            sky_light_cd_m2: self.sky_light_cd_m2 * (1.0 - step) + other.sky_light_cd_m2 * step,
             haze: self.haze.mix(&other.haze, share),
         }
     }
@@ -173,6 +175,18 @@ pub(in crate::home) const HOME_DAYLIGHT: Daylight = Daylight {
     haze: Color::srgb(0.70, 0.72, 0.76),
 };
 
+/// Live Home as the day ends and as it begins: Rock City's gold in the sun, the sky and the haze,
+/// under a sky light nearly twice as strong. With Rock City's own strength the shaded street was
+/// darkest as dusk began and brightened into the night; with this one it falls from noon through
+/// dusk to night.
+const HOME_DUSK: Daylight = Daylight {
+    sun_tint: ROCK_CITY_DAYLIGHT.sun_tint,
+    sky: ROCK_CITY_DAYLIGHT.sky,
+    sky_light_cd_m2: 2_300.0,
+    haze: ROCK_CITY_DAYLIGHT.haze,
+    ..HOME_DAYLIGHT
+};
+
 /// Live Home at night: blue moonlight, and a sky light strong enough that shaded stone is no darker
 /// than without the look, where the sun casts no shadow. The sun's strength is the clock's, as by
 /// day.
@@ -188,10 +202,10 @@ const HOME_NIGHT: Daylight = Daylight {
     ..HOME_DAYLIGHT
 };
 
-/// Live Home's light at a tick of the day: from the night to the sunset's gold, and on to noon's.
+/// Live Home's light at a tick of the day: from the night to the dusk's gold, and on to noon's.
 pub(in crate::home) fn home_daylight_at(tick_of_day: HomeTick) -> Daylight {
     HOME_NIGHT
-        .towards(ROCK_CITY_DAYLIGHT, gold_share(tick_of_day))
+        .towards(HOME_DUSK, gold_share(tick_of_day))
         .towards(HOME_DAYLIGHT, noon_share(tick_of_day))
 }
 
@@ -531,20 +545,17 @@ mod tests {
             light::{DUSK_FADE_TICKS, NIGHT_PM},
             live_home_app,
             preview_light::PreviewSun,
-            tests::add_headless_visibility,
+            tests::{add_headless_visibility, stand_the_clock_at},
         },
         tests::{Scratch, key, launch_app_with, tap},
     };
-    use af_home::{
-        testkit,
-        time::{DUSK_TICK, TICKS_PER_DAY},
-    };
+    use af_home::time::{DUSK_TICK, TICKS_PER_DAY};
     use bevy::{
-        anti_alias::smaa::Smaa,
+        anti_alias::{smaa::Smaa, taa::TemporalAntiAliasing},
         camera::Hdr,
         core_pipeline::{
             core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED,
-            prepass::{DepthPrepass, NormalPrepass},
+            prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         },
         ecs::schedule::SingleThreadedExecutor,
         input::ButtonState,
@@ -552,7 +563,10 @@ mod tests {
         log::tracing_subscriber::{self, util::SubscriberInitExt},
         pbr::ScreenSpaceAmbientOcclusion,
         post_process::bloom::Bloom,
-        render::view::Msaa,
+        render::{
+            camera::{MipBias, TemporalJitter},
+            view::Msaa,
+        },
     };
     use gt_camera::{Orbit, OrbitCamera};
     use gt_settings::SetGameValue;
@@ -579,8 +593,9 @@ mod tests {
         ROCK_CITY_DAYLIGHT.dimmed(1.0)
     }
 
-    /// Every part of the look, with the sky light and the haze of `daylight`. The values of bloom,
-    /// SSAO and SMAA are pinned in `graphics.rs`, whose one system gives them to every view.
+    /// Every part of the look, with the sky light and the haze of `daylight`, and TAA, the
+    /// default antialiasing. The values of bloom, SSAO and TAA are pinned in `graphics.rs`, whose
+    /// one system gives them to every view.
     fn assert_carries_the_whole_look(app: &App, camera: Entity, daylight: Daylight) {
         let entity = app.world().entity(camera);
 
@@ -590,7 +605,7 @@ mod tests {
         assert!(entity.contains::<Hdr>());
         assert!(entity.contains::<DepthPrepass>() && entity.contains::<NormalPrepass>());
         assert!(entity.contains::<Bloom>() && entity.contains::<ScreenSpaceAmbientOcclusion>());
-        assert!(entity.contains::<Smaa>());
+        assert!(entity.contains::<TemporalAntiAliasing>());
         let sky = entity
             .get::<GeneratedEnvironmentMapLight>()
             .expect("a sky light");
@@ -634,6 +649,13 @@ mod tests {
             ("Bloom", entity.contains::<Bloom>()),
             ("SSAO", entity.contains::<ScreenSpaceAmbientOcclusion>()),
             ("SMAA", entity.contains::<Smaa>()),
+            ("TAA", entity.contains::<TemporalAntiAliasing>()),
+            ("temporal jitter", entity.contains::<TemporalJitter>()),
+            ("mip bias", entity.contains::<MipBias>()),
+            (
+                "motion vector prepass",
+                entity.contains::<MotionVectorPrepass>(),
+            ),
             ("HDR", entity.contains::<Hdr>()),
             ("depth prepass", entity.contains::<DepthPrepass>()),
             ("normal prepass", entity.contains::<NormalPrepass>()),
@@ -1016,13 +1038,7 @@ mod tests {
             .query_filtered::<Entity, With<Camera3d>>()
             .single(world)
             .unwrap();
-        let entity = world.entity(battle);
-        assert!(!entity.contains::<CityLook>());
-        assert!(!entity.contains::<Bloom>());
-        assert!(!entity.contains::<ScreenSpaceAmbientOcclusion>());
-        assert!(!entity.contains::<Smaa>());
-        assert!(!entity.contains::<GeneratedEnvironmentMapLight>());
-        assert!(!entity.contains::<DistanceFog>());
+        assert_eq!(camera_effects(&app, battle), Vec::<&str>::new());
 
         key(&mut app, KeyCode::F9, ButtonState::Pressed);
         app.update();
@@ -1175,17 +1191,6 @@ mod tests {
         }
     }
 
-    /// Stands live Home's clock, paused, at `tick` of a Month begun on day 1, and draws the frame.
-    fn stand_the_clock_at(app: &mut App, tick: HomeTick) {
-        let mut sim = testkit::home();
-        testkit::start_day1(&mut sim);
-        testkit::run_to_tick(&mut sim, tick);
-        let mut game = app.world_mut().resource_mut::<HomeGame>();
-        game.sim = sim;
-        game.speed = HomeSpeed::Paused;
-        app.update();
-    }
-
     fn live_home_at(scratch: &Scratch, choice: &str, tick: HomeTick) -> App {
         let mut app = live_home_with_the_choice(scratch, choice);
         stand_the_clock_at(&mut app, tick);
@@ -1272,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn dusk_reaches_the_gold_of_the_sunset_under_homes_own_sun() {
+    fn dusk_reaches_the_gold_of_the_sunset_under_a_stronger_sky_light() {
         let scratch = Scratch::new("city-look-dusk-gold");
         let mut app = live_home_at(&scratch, "on", NOON);
         let noon = the_sun(&mut app);
@@ -1284,13 +1289,12 @@ mod tests {
 
         assert_eq!(dusk.color, ROCK_CITY_DAYLIGHT.sun_tint);
         assert_eq!(dusk.place, noon.place, "the hour does not turn the sun");
-        assert_eq!(
-            entity
-                .get::<GeneratedEnvironmentMapLight>()
-                .unwrap()
-                .intensity,
-            ROCK_CITY_DAYLIGHT.sky_light_cd_m2
-        );
+        let strength = entity
+            .get::<GeneratedEnvironmentMapLight>()
+            .unwrap()
+            .intensity;
+        assert_eq!(strength, HOME_DUSK.sky_light_cd_m2);
+        assert!(strength > ROCK_CITY_DAYLIGHT.sky_light_cd_m2);
         assert_eq!(
             entity.get::<DistanceFog>().unwrap().color.to_linear(),
             ROCK_CITY_DAYLIGHT.haze.to_linear()
@@ -1313,6 +1317,12 @@ mod tests {
         values
     }
 
+    /// The most of its range that a value of the light may change in one tick. The fastest change
+    /// is the dusk's, 20 ticks long. It is eased, so its middle tick takes 1.5 even ticks' worth,
+    /// 0.075 of the change, which the sky's steps round up to three of 32. A fourth step leaves
+    /// room for the tint and the haze, which mix in sRGB and are measured here in linear.
+    const STEEPEST_TICK_SHARE: f32 = 4.0 / SKY_BLEND_STEPS;
+
     #[test]
     fn homes_light_changes_without_a_jump_through_a_whole_day() {
         let day: Vec<Vec<f32>> = (0..TICKS_PER_DAY)
@@ -1327,7 +1337,7 @@ mod tests {
             for (tick, (hour, next)) in day.iter().zip(next_hours).enumerate() {
                 let step = (next[value] - hour[value]).abs();
                 assert!(
-                    step <= range / 8.0 + 1e-5,
+                    step <= range * STEEPEST_TICK_SHARE + 1e-5,
                     "value {value} jumps by {step} of {range} after tick {tick}"
                 );
             }
@@ -1343,14 +1353,14 @@ mod tests {
             sky_lights.of(home_daylight_at(tick).sky, &mut images);
         }
 
-        // One run of steps from the night to the gold and one from the gold to noon.
+        // One run of steps from the night to the dusk and one from the dusk to noon.
         assert!(images.len() <= 65, "{} cubemaps", images.len());
     }
 
     /// The cosine-weighted mean radiance the cubemap throws on a level surface facing up.
     fn radiance_from_above(texels: &[u8]) -> Vec3 {
         let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
-        for (index, bytes) in texels.chunks_exact(4).enumerate() {
+        for (index, bytes) in texels.as_chunks::<4>().0.iter().enumerate() {
             let index = index as u32;
             let face = index / (SKY_LIGHT_FACE_PX * SKY_LIGHT_FACE_PX);
             let in_face = index % (SKY_LIGHT_FACE_PX * SKY_LIGHT_FACE_PX);
@@ -1366,11 +1376,20 @@ mod tests {
         sum / weight
     }
 
+    /// The luminance of a level slab of the city's pale stone under `light`, in cd/m².
+    fn on_stone(light: Vec3) -> f32 {
+        const STONE: Vec3 = Vec3::new(0.27, 0.20, 0.135);
+        const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+        (STONE * light).dot(LUMINANCE)
+    }
+
+    fn ambient_light() -> Vec3 {
+        Vec3::splat(GlobalAmbientLight::default().brightness)
+    }
+
     /// The luminance a level slab of the city's pale stone gets in the shade of a building: the
     /// sky light and the ambient light, and the sun too where the sun casts no shadow.
     fn light_on_shaded_stone(app: &mut App) -> f32 {
-        const STONE: Vec3 = Vec3::new(0.27, 0.20, 0.135);
-        const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
         let camera = the_home_camera(app);
         let sun = the_sun(app);
         let world = app.world_mut();
@@ -1379,7 +1398,7 @@ mod tests {
             .single(world)
             .unwrap()
             .illuminance;
-        let mut light = Vec3::splat(GlobalAmbientLight::default().brightness);
+        let mut light = ambient_light();
         if !sun.casts_shadows {
             let on_the_ground = illuminance * elevation(&sun).sin() / std::f32::consts::PI;
             light += sun.color.to_linear().to_vec3() * on_the_ground;
@@ -1388,7 +1407,41 @@ mod tests {
             let intensity = sky.intensity;
             light += radiance_from_above(&sky_light_texels(app, camera)) * intensity;
         }
-        (STONE * light).dot(LUMINANCE)
+        on_stone(light)
+    }
+
+    /// The shaded stone's luminance in live Home's light at a tick of the day.
+    fn shade_at(tick: HomeTick) -> f32 {
+        let daylight = home_daylight_at(tick);
+        let texels = sky_cubemap(daylight.sky).data.expect("texels");
+        on_stone(ambient_light() + radiance_from_above(&texels) * daylight.sky_light_cd_m2)
+    }
+
+    /// A thousandth: less than a tenth of one level of an 8-bit picture at the shade's brightness,
+    /// so it forgives rounding and nothing that shows.
+    const SHADE_RISE_TOLERANCE: f32 = 0.001;
+
+    /// Each tick is held against the darkest before it, so that small rises cannot add up.
+    fn assert_the_shade_never_brightens(ticks: impl Iterator<Item = HomeTick>) {
+        let mut darkest = f32::MAX;
+        for tick in ticks {
+            let shade = shade_at(tick);
+            assert!(
+                shade <= darkest * (1.0 + SHADE_RISE_TOLERANCE),
+                "tick {tick}: the shade rises to {shade} after {darkest}"
+            );
+            darkest = darkest.min(shade);
+        }
+    }
+
+    #[test]
+    fn the_shaded_stone_never_brightens_from_noon_into_the_night() {
+        assert_the_shade_never_brightens(NOON..=NIGHT);
+    }
+
+    #[test]
+    fn the_shaded_stone_never_darkens_from_the_night_up_to_noon() {
+        assert_the_shade_never_brightens((0..=NOON).rev());
     }
 
     #[test]

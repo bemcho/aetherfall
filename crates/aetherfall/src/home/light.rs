@@ -51,10 +51,14 @@ pub fn daylight_pm(tick_of_day: HomeTick) -> u32 {
 }
 
 /// How far the light has gone from the night's to the sunset's gold (0 to 1) at a tick of the
-/// day. It leaves the night early in the dawn and holds the gold late into the dusk.
+/// day: the way of the daylight, eased, so that the change neither starts nor stops with a jolt.
 pub(super) fn gold_share(tick_of_day: HomeTick) -> f32 {
-    let night_left = 1.0 - daylight_fraction(daylight_pm(tick_of_day));
-    1.0 - night_left * night_left
+    eased(daylight_fraction(daylight_pm(tick_of_day)))
+}
+
+/// Smoothstep: 0 and 1 stay where they are, and the change is flat at both.
+fn eased(share: f32) -> f32 {
+    share * share * (3.0 - 2.0 * share)
 }
 
 /// How far the gold has cleared to noon's light (0 to 1) at a tick of the day. The morning mirrors
@@ -122,26 +126,16 @@ fn dim_the_glow(game: Res<HomeGame>, mut table_light: ResMut<TableLight>) {
 
 #[cfg(test)]
 mod tests {
-    use af_home::testkit;
-
     use super::*;
     use crate::{
-        home::{driver::HomeSpeed, live_home_app, tests::add_headless_visibility},
+        home::{
+            live_home_app,
+            tests::{add_headless_visibility, stand_the_clock_at},
+        },
         tests::Scratch,
     };
 
     const NIGHT_TICK: HomeTick = DUSK_TICK + DUSK_FADE_TICKS;
-
-    /// Stands the Home clock, paused, at `tick` of a Month begun on day 1, and draws the frame.
-    fn stand_the_clock_at(app: &mut App, tick: HomeTick) {
-        let mut sim = testkit::home();
-        testkit::start_day1(&mut sim);
-        testkit::run_to_tick(&mut sim, tick);
-        let mut game = app.world_mut().resource_mut::<HomeGame>();
-        game.sim = sim;
-        game.speed = HomeSpeed::Paused;
-        app.update();
-    }
 
     fn assert_close(actual: f32, expected: f32) {
         assert!(
@@ -180,12 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn the_gold_leaves_the_night_early_and_clears_to_noon_between_the_golden_hours() {
+    fn the_gold_follows_the_daylight_and_clears_to_noon_between_the_golden_hours() {
         assert_eq!(gold_share(NIGHT_TICK), 0.0);
         assert_eq!(gold_share(DAWN_TICKS), 1.0);
         assert_eq!(gold_share(DUSK_TICK), 1.0);
-        // Half of the daylight gone, three quarters of the gold still there.
-        assert!((gold_share(DUSK_TICK + DUSK_FADE_TICKS / 2) - 0.75).abs() < 0.01);
+        assert!((gold_share(DUSK_TICK + DUSK_FADE_TICKS / 2) - 0.5).abs() < 0.01);
         assert_eq!(noon_share(DAWN_TICKS), 0.0);
         assert_eq!(noon_share(DUSK_TICK), 0.0);
         assert_eq!(noon_share(NIGHT_TICK), 0.0);
@@ -195,6 +188,22 @@ mod tests {
                 noon_share(DAWN_TICKS + after_dawn),
                 noon_share(DUSK_TICK - after_dawn),
                 "the morning mirrors the evening"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dusks_change_ends_as_gently_as_it_begins() {
+        let change_after = |tick| gold_share(tick) - gold_share(tick + 1);
+        let even_tick = 1.0 / DUSK_FADE_TICKS as f32;
+
+        assert!(change_after(DUSK_TICK) < even_tick / 5.0);
+        assert!(change_after(NIGHT_TICK - 1) < even_tick / 5.0);
+        for elapsed in 0..=DUSK_FADE_TICKS {
+            let both = gold_share(DUSK_TICK + elapsed) + gold_share(NIGHT_TICK - elapsed);
+            assert!(
+                (both - 1.0).abs() < 0.005,
+                "{elapsed} ticks from an end: {both}"
             );
         }
     }

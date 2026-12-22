@@ -9,8 +9,9 @@ use super::antialiasing::Antialiasing;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum View {
     Battle,
+    /// Live Home without the look.
     LiveHome,
-    /// The look's own statement: the Home camera that carries it.
+    /// The look's own statement: the Home camera that carries it, in Rock City and in live Home.
     RockCity,
 }
 
@@ -39,7 +40,7 @@ pub(super) struct CameraPlan {
     pub(super) taa: bool,
 }
 
-/// The antialiasing choice counts in Rock City only.
+/// The antialiasing choice counts only for a camera with the look.
 pub(super) fn plan(view: View, antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
     match view {
         View::Battle => CameraPlan::default(),
@@ -48,7 +49,7 @@ pub(super) fn plan(view: View, antialiasing: Antialiasing, needs: Needs) -> Came
     }
 }
 
-/// Live Home draws as Bevy does, plus what the sky and the weather pass read.
+/// Live Home without the look draws as Bevy does, plus what the sky and the weather pass read.
 fn live_home(needs: Needs) -> CameraPlan {
     CameraPlan {
         hdr: needs.weather_pass,

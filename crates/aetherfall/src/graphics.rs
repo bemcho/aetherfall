@@ -67,7 +67,8 @@ const EDGE_SMOOTHING: SmaaPreset = SmaaPreset::High;
 /// queries, and `RenderDiagnosticsPlugin` (the GPU governor adds it) brings it to the main world.
 const TAA_PASS_TIME: DiagnosticPath = DiagnosticPath::const_new("render/taa/elapsed_cpu");
 
-/// The look's statement of need: its camera shows Rock City.
+/// The look's statement of need: Rock City's camera always carries it, live Home's while the
+/// player's golden light is on.
 #[derive(Component)]
 pub(crate) struct CityLook;
 
@@ -145,7 +146,7 @@ impl<SkyNeed: Component> PlannedCameraItem<'_, '_, SkyNeed> {
         }
     }
 
-    /// Whether `wanted` gives Rock City's edges to another antialiasing than the camera has.
+    /// Whether `wanted` gives the look's edges to another antialiasing than the camera has.
     fn changes_antialiasing(&self, wanted: CameraPlan) -> bool {
         (wanted.smaa || wanted.taa) && (self.smaa, self.taa) != (wanted.smaa, wanted.taa)
     }
@@ -162,7 +163,7 @@ fn apply_camera_plans<SkyNeed: Component>(
 ) {
     let antialiasing = reader.read(settings.as_deref()).unwrap_or_else(|unknown| {
         warn!(
-            "Rock City graphics: {unknown}; it falls back to {:?}",
+            "City look graphics: {unknown}; it falls back to {:?}",
             Antialiasing::default()
         );
         Antialiasing::default()
@@ -172,7 +173,7 @@ fn apply_camera_plans<SkyNeed: Component>(
         let wanted = plan(camera.view(), antialiasing, camera.needs());
         if camera.changes_antialiasing(wanted) {
             // `tools/walk_taa.sh` reads this line to know which picture it filmed.
-            info!("Rock City antialiasing: {antialiasing:?}");
+            info!("City look antialiasing: {antialiasing:?}");
         }
         apply_the_difference(&mut entity, &camera, wanted);
         reconcile(
@@ -326,7 +327,7 @@ fn report_the_first_taa_pass(
     if awaited.is_answered_by(measured) {
         awaited.0 = None;
         // `tools/walk_taa.sh` requires this line under TAA and refuses it under SMAA.
-        info!("Rock City TAA pass drawn");
+        info!("City look TAA pass drawn");
     }
 }
 

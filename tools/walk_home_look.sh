@@ -6,8 +6,9 @@
 # the canal again at dusk and at night. The hours run shoots the opening view at noon, dusk and night,
 # and goes to Rock City with F3 and back. pwq verify supplies the playtest binary and runs this walk
 # grouped. The pictures are judged by eye: the walk proves only where, when and with which setting
-# each was taken, that the setting clearly changes every live Home picture and leaves Rock City as it
-# was, that Rock City is not live Home's noon, and prints the median gpu_ms of each run with no limit.
+# each was taken, that the setting clearly changes every live Home picture and leaves Rock City the
+# same with it on and off (not the same as in an earlier build), and that Rock City is not live
+# Home's noon. It prints the median gpu_ms of each whole run, pauses and F3 included, with no limit.
 set -eu
 export LC_ALL=C
 . "$(dirname "$0")/walk_flags.sh"
@@ -174,7 +175,9 @@ from PIL import Image, ImageChops, ImageStat
 TICKS_PER_DAY = 240
 DUSK_FADING = range(181, 200)
 NIGHT = range(200, TICKS_PER_DAY)
-# Mean channel difference, of 255, from which two pictures count as differently lit.
+# Mean channel difference, of 255, from which two pictures count as differently lit. Not yet
+# measured at night: by an offline estimate the lit and shaded surfaces differ by 15 to 30 there,
+# as the moonlight is blue and the plain sun white.
 LIT_DIFFERENTLY = 3.0
 NOON_VIEWS = ("paving", "weigh-house", "roof", "garden", "canal-edge", "house-street")
 DUSK_VIEWS = ("house-street-dusk", "canal-edge-dusk")

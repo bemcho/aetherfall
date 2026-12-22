@@ -49,8 +49,8 @@ const PREPASS: &[&str] = &[
     "VISIBILITY_RANGE_DITHER",
 ];
 
-/// Live Home's prepass under the sky (`sky.rs` adds the `DepthPrepass` alone): depth and nothing
-/// else.
+/// Live Home's prepass under the sky with its golden light off (`sky.rs` adds the `DepthPrepass`
+/// alone): depth and nothing else.
 const DEPTH_ONLY: &[&str] = &[
     "PREPASS_PIPELINE",
     "VIEW_PROJECTION_PERSPECTIVE",

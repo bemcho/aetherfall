@@ -832,8 +832,9 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     assert_eq!(app.should_exit(), Some(AppExit::Success));
 }
 
-/// Puts the live Home sim at `tick` of day 1, past the start card, with the clock paused there.
-fn set_home_tick(app: &mut App, tick: af_home::time::HomeTick) {
+/// Stands the Home clock, paused, at `tick` of a Month begun on day 1, past the start card, and
+/// draws the frame.
+pub(super) fn stand_the_clock_at(app: &mut App, tick: af_home::time::HomeTick) {
     let mut sim = af_home::testkit::home();
     af_home::testkit::start_day1(&mut sim);
     af_home::testkit::run_to_tick(&mut sim, tick);
@@ -866,14 +867,14 @@ fn leaving_home_despawns_the_table() {
 fn night_is_darker_than_work_on_the_table() {
     let scratch = Scratch::new("home-light-night");
     let mut app = live_home_app(&scratch, add_headless_visibility);
-    set_home_tick(&mut app, 100);
+    stand_the_clock_at(&mut app, 100);
     let (work_illuminance, work_sky) = lighting(&mut app);
     let (original_illuminance, original_sky) = original_lighting();
     let (illuminance, sky) = daylight_look(100, f32::from_bits(original_illuminance), original_sky);
     assert_eq!((work_illuminance, work_sky), (illuminance.to_bits(), sky));
     assert_eq!(app.world().resource::<TableLight>().daylight_pm, 1_000);
 
-    set_home_tick(&mut app, 200);
+    stand_the_clock_at(&mut app, 200);
     let (night_illuminance, night_sky) = lighting(&mut app);
     assert!(f32::from_bits(night_illuminance) < f32::from_bits(work_illuminance));
     assert_ne!(night_sky, work_sky);
@@ -898,7 +899,7 @@ fn leaving_home_restores_the_battle_light_and_clear_colour() {
 
     tap(&mut app, KeyCode::F9);
     assert_eq!(scene(&app), AppState::Home);
-    set_home_tick(&mut app, 200);
+    stand_the_clock_at(&mut app, 200);
     assert_ne!(lighting(&mut app), battle);
     assert_eq!(app.world().resource::<ClearColor>().0, global_clear);
 
@@ -912,7 +913,7 @@ fn leaving_home_restores_the_battle_light_and_clear_colour() {
 fn f4_leaves_the_clock_driven_light_alone_in_live_home_play() {
     let scratch = Scratch::new("home-light-f4-live");
     let mut app = live_home_app(&scratch, |_| {});
-    set_home_tick(&mut app, 100);
+    stand_the_clock_at(&mut app, 100);
     let work = lighting(&mut app);
     tap(&mut app, KeyCode::F4);
     assert_eq!(lighting(&mut app), work);
@@ -958,7 +959,7 @@ fn sun_and_fill(app: &mut App) -> (Transform, Color, bool, bool) {
 fn f3_shows_rock_city_over_a_month_that_stands_still_and_returns_to_it() {
     let scratch = Scratch::new("f3-round-trip");
     let mut app = live_home_app(&scratch, add_headless_visibility);
-    set_home_tick(&mut app, 200);
+    stand_the_clock_at(&mut app, 200);
     let night = lighting(&mut app);
     let sun = sun_and_fill(&mut app);
     assert_ne!(night, original_lighting());
@@ -998,7 +999,7 @@ fn f3_then_battle_and_back_ends_on_live_home_with_the_same_month() {
     let scratch = Scratch::new("f3-battle");
     let mut app = live_home_app(&scratch, |_| {});
     assert_no_legacy_effects(app.world_mut());
-    set_home_tick(&mut app, 100);
+    stand_the_clock_at(&mut app, 100);
     let before = month(&app);
 
     tap(&mut app, KeyCode::F3);
