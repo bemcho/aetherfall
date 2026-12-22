@@ -43,6 +43,8 @@
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
 //!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
 //!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
+//! - **A glow** in a species file (its emissive) is out by day, rises at dusk and is the file's own
+//!   by night, as the city's lamps do (`lamp_share` of `art/glow.rs`).
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
 //!   hold it as they hold the clouds. Each frame also has the time of the frame drawn before, so
 //!   the motion vectors hold the sway.
@@ -76,6 +78,7 @@ use std::{fmt, path::PathBuf};
 
 use af_home::time::{Day, day_of};
 use bevy::{
+    asset::AssetEventSystems,
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
     ecs::system::SystemParam,
     pbr::{MaterialPlugin, PbrPlugin},
@@ -99,14 +102,17 @@ use self::{
 use crate::{
     AppState,
     home::{
+        TableLight,
         art::{
             city::{self, CityRoot, FirstPictureHold},
+            glow::lamp_share,
             sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
             water::ShaderWatch,
         },
         driver::HomeGame,
         hud_alerts::HomeAlerts,
         hud_model::{Alert, AlertKind},
+        table_light_consumers,
         text::HomeText,
     },
 };
@@ -393,6 +399,15 @@ fn add_planting(app: &mut App) {
         .add_systems(
             PostUpdate,
             hold_the_first_picture.after(swap::show_the_gardens),
+        )
+        // After every adoption in `Update`, so that no surface is drawn with another hour's glow,
+        // and before this frame's material changes are published.
+        .add_systems(
+            PostUpdate,
+            light_the_plants
+                .in_set(table_light_consumers())
+                .before(AssetEventSystems)
+                .run_if(resource_exists::<TableLight>),
         );
 }
 
@@ -775,6 +790,15 @@ fn adopt_the_surfaces(
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
     planting::adopt_surfaces(&mut species, &surfaces, &mut materials);
+}
+
+/// Lights the plants' glow as the hour's daylight asks.
+fn light_the_plants(
+    light: Res<TableLight>,
+    species: Res<GardenSpecies>,
+    mut materials: ResMut<Assets<GardenMaterial>>,
+) {
+    planting::light_the_glow(&species, lamp_share(light.daylight_pm), &mut materials);
 }
 
 /// Notes the lines of the picture the active 3D camera draws into: the window's pixels times the
