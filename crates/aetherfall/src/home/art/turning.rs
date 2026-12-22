@@ -361,7 +361,7 @@ mod tests {
             .parts
             .into_iter()
             .filter_map(|part| {
-                let radius_m = part.node.strip_prefix("orbit-")?.parse().unwrap();
+                let radius_m: f32 = part.node.strip_prefix("orbit-")?.parse().unwrap();
                 Some((radius_m, part))
             })
             .collect();
