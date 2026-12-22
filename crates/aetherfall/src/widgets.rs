@@ -2093,14 +2093,23 @@ pub(crate) mod ui_fixtures {
     /// for the server's own loads of them: one that ended later would replace the font under the
     /// same id, and `bevy_text` gives a replacement no family alias, so text would lose its font.
     pub(crate) fn load_theme_fonts(app: &mut App) {
+        load_theme_fonts_waiting(app, nap);
+    }
+
+    /// `load_theme_fonts`, calling `wait` between two looks at a font the server is still loading.
+    fn load_theme_fonts_waiting(app: &mut App, mut wait: impl FnMut()) {
         let world = app.world_mut();
         let fonts = theme_fonts(world);
         for font in &fonts {
-            finish_server_load(world, font);
+            finish_server_load(world, font, &mut wait);
         }
         for font in &fonts {
             insert_if_missing(world, font);
         }
+    }
+
+    fn nap() {
+        thread::sleep(Duration::from_millis(1));
     }
 
     fn theme_fonts(world: &World) -> [Handle<Font>; 4] {
@@ -2119,7 +2128,7 @@ pub(crate) mod ui_fixtures {
 
     /// Applies the server's finished loads until it is no longer loading `font`. No frame of the
     /// app passes, because tests count them.
-    fn finish_server_load(world: &mut World, font: &Handle<Font>) {
+    fn finish_server_load(world: &mut World, font: &Handle<Font>, wait: &mut impl FnMut()) {
         let deadline = Instant::now() + FONT_LOAD_LIMIT;
         loop {
             handle_internal_asset_events(world);
@@ -2135,7 +2144,7 @@ pub(crate) mod ui_fixtures {
                 "the asset server is still loading the font {:?}",
                 font.path()
             );
-            thread::sleep(Duration::from_millis(1));
+            wait();
         }
     }
 
@@ -2243,14 +2252,9 @@ pub(crate) mod ui_fixtures {
     }
 
     mod tests {
-        use std::{
-            path::Path,
-            sync::{
-                Arc,
-                atomic::{AtomicBool, Ordering},
-            },
-            thread,
-            time::{Duration, Instant},
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
         };
 
         use bevy::{
@@ -2267,7 +2271,6 @@ pub(crate) mod ui_fixtures {
             ui_theme::add_ui_theme,
         };
 
-        const GATE_DELAY: Duration = Duration::from_millis(50);
         const GATE_LIMIT: Duration = Duration::from_secs(10);
 
         /// The game's asset files, none of which is read before `open` is set.
@@ -2337,18 +2340,10 @@ pub(crate) mod ui_fixtures {
             app
         }
 
-        fn open_shortly(open: &Arc<AtomicBool>) -> thread::JoinHandle<()> {
-            let open = open.clone();
-            thread::spawn(move || {
-                thread::sleep(GATE_DELAY);
-                open.store(true, Ordering::Release);
-            })
-        }
-
         /// The size of a line in a theme font that is written after the server's loads have ended.
         fn size_of_a_new_line(app: &mut App) -> Vec2 {
             for font in theme_fonts(app.world()) {
-                finish_server_load(app.world_mut(), &font);
+                finish_server_load(app.world_mut(), &font, &mut nap);
             }
             app.update();
             let font = app.world().resource::<UiTheme>().font(UiFont::Body, 24.);
@@ -2371,11 +2366,14 @@ pub(crate) mod ui_fixtures {
             let scratch = Scratch::new("fonts-late");
             let open = Arc::new(AtomicBool::new(false));
             let mut late = themed_app(&scratch, &open);
-            let opener = open_shortly(&open);
-            load_theme_fonts(&mut late);
-            // A font put in by hand before the server's own would be registered here.
+            load_theme_fonts_waiting(&mut late, || {
+                open.store(true, Ordering::Release);
+                nap();
+            });
+            // A helper that did not wait comes here with the gate shut: its fonts are registered
+            // now, and the server's replace them later.
             late.update();
-            opener.join().unwrap();
+            open.store(true, Ordering::Release);
 
             assert_eq!(size_of_a_new_line(&mut late), expected);
         }

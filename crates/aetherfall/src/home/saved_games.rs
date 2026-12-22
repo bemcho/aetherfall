@@ -838,7 +838,7 @@ fn show_the_outcome(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use af_cards::pack::builtin_slice;
     use af_home::{
@@ -1053,17 +1053,21 @@ mod tests {
         sim.state_hash()
     }
 
+    /// How long a test waits for the autosave.
+    const AUTOSAVE_LIMIT: Duration = Duration::from_secs(10);
+
     /// Runs the app until the save file holds the Month as it stands now.
     fn until_the_autosave_is_written(app: &mut App) {
         let (path, tick) = (game(app).save_path.clone(), game(app).sim.tick());
-        for _ in 0..200 {
-            if read_save(&path).is_ok_and(|file| file.state.tick == tick) {
-                return;
-            }
+        let deadline = Instant::now() + AUTOSAVE_LIMIT;
+        while !read_save(&path).is_ok_and(|file| file.state.tick == tick) {
+            assert!(
+                Instant::now() < deadline,
+                "the autosave of tick {tick} was not written"
+            );
             app.update();
             std::thread::yield_now();
         }
-        panic!("the autosave of tick {tick} was not written");
     }
 
     #[test]
