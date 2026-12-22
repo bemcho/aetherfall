@@ -256,14 +256,14 @@ fn dress_the_gardens(app: &mut App) {
     warm_the_pipelines(app);
 }
 
-/// Runs frames until every close file being checked has answered, handing the files over as they
-/// are asked for, before a failed load can report.
+/// Runs frames until every close file being checked has answered. What has been asked for is
+/// handed over before each frame, in which its failed load could report.
 fn settle_the_close_checks(app: &mut App) {
     let deadline = Instant::now() + CHECK_DEADLINE;
     while !app.world().resource::<CloseLoad>().checks.is_empty() {
         assert!(Instant::now() < deadline, "a close check never answered");
-        app.update();
         hand_over_the_files(app);
+        app.update();
     }
 }
 
@@ -1589,8 +1589,16 @@ fn ultra_names_once_the_close_file_it_cannot_use_until_ultra_is_left() {
     assert_eq!(on_the_bar(&app, &line).len(), 0, "clicked away");
 }
 
-fn go_to_battle_and_back(app: &mut App, _scratch: &Scratch) {
+fn enter_battle(app: &mut App) {
     tap(app, KeyCode::F9);
+    assert_eq!(
+        *app.world().resource::<State<AppState>>().get(),
+        AppState::Match
+    );
+}
+
+fn go_to_battle_and_back(app: &mut App, _scratch: &Scratch) {
+    enter_battle(app);
     tap(app, KeyCode::F9);
     app.update();
 }
@@ -1651,7 +1659,7 @@ fn ultras_line_outlives_a_battle_a_loaded_month_and_a_new_one_without_doubling()
         assert_eq!(on_the_bar(&app, &line).len(), 1, "{way}");
     }
 
-    tap(&mut app, KeyCode::F9);
+    enter_battle(&mut app);
     set_gardens(&mut app, "high");
     tap(&mut app, KeyCode::F9);
     app.update();
