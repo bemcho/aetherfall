@@ -228,7 +228,7 @@ fn report_parts(
         .iter()
         .filter_map(|(_, parent)| siblings.get(parent.parent()).ok())
         .flat_map(|children| names.iter_many(children))
-        .map(|name| name.as_str())
+        .filter_map(|name| name.ok().map(Name::as_str))
         .filter(|name| !table.knows(name))
         .collect();
     if !unknown.is_empty() {
