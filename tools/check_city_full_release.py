@@ -28,6 +28,8 @@ REVIEW = "review.json"
 CHECKPOINTS = "water/checkpoints.json"
 SUMS = "SHA256SUMS"
 CITY_FILES = 430
+# Every RC-09 release pairs this many parts, each with a detail and a distance model.
+RC_PARTS = 191
 PINS = {
     SUMS: "f9f831b96b8e67751fcbfc5fc63aee22dc8d3f830240ce0ff86dfa05103699a2",
     ASSEMBLY: "1b05610f88fbc52319e8859285e0a76e501820568c31c86caff56a27652e6d3f",
@@ -125,6 +127,14 @@ class Version(NamedTuple):
     model_audit: Callable    # (raw GLB, name, what map_audit returned for each map name)
     map_audit: Callable      # (raw map, name): its format, where the models must match it
     table_audit: Callable    # (raw table, placement rows, IDs excluded from picking)
+    map_count: int           # the shared maps modules/maps.json lists
+
+    @property
+    def file_count(self):
+        """Every file of the release, SHA256SUMS included: its manifest lists all the others."""
+        beside_the_pins = (RC_REGISTER, RC_README, TABLE, SUMS)
+        return (len(TIERS) * RC_PARTS + self.map_count + len(self.pins)
+                + len(beside_the_pins))
 
 
 def unaudited(*_):
@@ -135,7 +145,7 @@ def original():
     """Release 2c4e6706 as first reviewed. Read at call time, so tests may pin their own."""
     return Version("2c4e6706", RC09, RC_REGISTER_PIN, RC_REGISTER_SIZE, RC_README_PIN, RC_TABLE,
                    DISTANCE_BOUNDS, tuple(EXCLUSIONS), RC_CANAL, None,
-                   unaudited, unaudited, unaudited)
+                   unaudited, unaudited, unaudited, 37)
 
 
 def require(condition, message):
@@ -740,7 +750,8 @@ def excluded_parts(exclusions):
     return {entry.removeprefix("detail/") for entry in exclusions if entry.startswith("detail/")}
 
 
-def rc_files(city):
+def rc_files(city, version=None):
+    version = version or original()
     city = Path(city).absolute()
     require(city.resolve(strict=True) == city, "unsafe city path")
     dirs = {"modules", "modules/maps", "modules/detail", "modules/distance",
@@ -753,7 +764,7 @@ def rc_files(city):
             key = item.relative_to(city).as_posix()
             require(not item.is_symlink(), f"symlink {key}")
             if key not in dirs:
-                require(item.is_file() and len(files) < 429, f"unexpected {key}")
+                require(item.is_file() and len(files) < version.file_count, f"unexpected {key}")
                 files[key] = item
     return files
 
@@ -793,13 +804,14 @@ def rc_payloads(paths, version=None):
     retired = {*RETIRED, "east-threshold", "rc-06-east-plaza-wall-and-steps",
                "rc-11-west-plaza-wall", "rc-21-inner-terrace-edge",
                "rc-27-weigh-house-steps", "rc-64-inner-terrace-fragment", "south-stairs"}
-    require(len(ids) == len(rows) == 191 and ids.keys().isdisjoint(retired | {"flow", "water"}),
+    require(len(ids) == len(rows) == RC_PARTS
+            and ids.keys().isdisjoint(retired | {"flow", "water"}),
             "RC-09 paired inventory")
     for name, pin in version.canal.items():
         require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
     pins = dict(version.pins)
     maps = decode(data[MAPS])
-    require(len(maps) == 37, "map count")
+    require(len(maps) == version.map_count, "map count")
     map_formats = {}
     for name, spec in maps.items():
         key = "modules/maps/" + name
@@ -860,7 +872,7 @@ def check_rc09(city, *, candidate=None, version=None):
     """Check a complete release of `version` (the original 2c4e6706 by default), or preflight
     the exact 2a stage in memory."""
     version = version or original()
-    paths = rc_files(city)
+    paths = rc_files(city, version)
     require(SUMS in paths, "incomplete RC-09 release: missing checksums")
     if candidate is None:
         require(TABLE in paths, "incomplete RC-09 release: missing table")
@@ -892,7 +904,7 @@ R6_KTX2 = Version("2c4e6706-r6-ktx2", R6_KTX2_PINS,
                   "2a2956c3f0c1e9f54b1bcb7703a697e39a4900ee43e53705e84b68c2741df2e2",
                   R6_KTX2_EXCLUSIONS, R6_KTX2_CANAL,
                   "5890c0dd8ecdc581ad649185359a39ff4f216719415d44e386fab1e35cc01873",
-                  ktx2_model, ktx2_map, roofs_on_placement)
+                  ktx2_model, ktx2_map, roofs_on_placement, 37)
 
 
 def main():
