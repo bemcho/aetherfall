@@ -15,6 +15,9 @@
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
 //!   city and with F2's district blocks, and leave with Home.
+//! - **Home's first picture** has them. They are planted and warmed while the city is made ready
+//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
+//!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
 //!   hold it as they hold the clouds.
 //! - **What the gardens take out of the city** (`subtractions.rs`) is a pure plan. `swap.rs`
@@ -27,6 +30,9 @@
 //!   per-species mesh and material handles shared by thousands of instances. Bevy supplies the
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
+#[cfg(test)]
+#[path = "gardens/first_picture_tests.rs"]
+mod first_picture_tests;
 #[path = "gardens/layout.rs"]
 mod layout;
 #[path = "gardens/planting.rs"]
@@ -67,7 +73,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 use self::{
     layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
     planting::{GardenChunk, GardenRoot, GardenSpecies},
-    swap::{GardenScenes, Superseded},
+    swap::{Fitted, GardenScenes, Superseded},
     warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, WindClock, add_wind_clock},
 };
@@ -75,7 +81,7 @@ use super::weather::WeatherClock;
 use crate::{
     AppState,
     home::{
-        art::city::{self, CityRoot},
+        art::city::{self, CityRoot, FirstPictureHold},
         text::HomeText,
     },
 };
@@ -211,6 +217,7 @@ fn add_planting(app: &mut App) {
         .init_resource::<Warmth>()
         // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
         .init_resource::<PipelineBacklog>()
+        .init_resource::<FirstPictureHold>()
         // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
             Update,
@@ -233,7 +240,7 @@ fn add_planting(app: &mut App) {
                 )
                     .chain()
                     .run_if(gardens_standing)
-                    .run_if(city::ready),
+                    .run_if(city::drawn),
                 adopt_the_surfaces,
             )
                 .chain()
@@ -258,6 +265,11 @@ fn add_planting(app: &mut App) {
         .add_systems(
             OnExit(AppState::Home),
             (swap::uproot_the_gardens, end_the_visit),
+        )
+        // In every state: Home's entry asks before the first frame there.
+        .add_systems(
+            PostUpdate,
+            hold_the_first_picture.after(swap::show_the_gardens),
         );
 }
 
@@ -320,6 +332,17 @@ fn gardens_wanted(row: Res<GardenRow>) -> bool {
 /// The gardens are wanted and nothing has refused them.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
     row.0 != GardenQuality::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
+fn hold_the_first_picture(
+    row: Res<GardenRow>,
+    state: Res<GardenState>,
+    fitted: Query<(), With<Fitted>>,
+    mut hold: ResMut<FirstPictureHold>,
+) {
+    let missing = gardens_standing(row, state) && fitted.is_empty();
+    hold.set_if_neq(FirstPictureHold(missing));
 }
 
 /// Lets go of every species mesh, material and replacement scene, and of the samples that draw

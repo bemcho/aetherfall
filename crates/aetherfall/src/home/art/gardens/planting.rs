@@ -28,7 +28,7 @@ use super::{
     tiers::{SizeClass, projected_size, tier_ranges},
     wind::{GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
 };
-use crate::home::art::city::GARDENS_SOURCE;
+use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
 /// The side of a chunk's square cell, in metres.
 const CELL_M: f32 = 64.0;
@@ -304,6 +304,7 @@ pub(super) fn plant(
 type PlantBundle = (
     Name,
     GardenDecoration,
+    HeldForFirstPicture,
     ChildOf,
     Mesh3d,
     MeshMaterial3d<GardenMaterial>,
@@ -323,6 +324,7 @@ fn plant_bundle(
     Some((
         Name::new(planted.name),
         GardenDecoration,
+        HeldForFirstPicture,
         ChildOf(chunk),
         Mesh3d(meshes.mesh.clone()),
         MeshMaterial3d(meshes.material.clone()),

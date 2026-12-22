@@ -12,7 +12,8 @@
 //! range. The samples stay as long as the species they draw.
 //!
 //! The gardens are fitted (`swap.rs`) only once no pipeline has been compiling for the city's own
-//! quiet time. Later in a visit:
+//! quiet time. No sample is drawn before the city's own picture is complete: a pipeline of the
+//! gardens that never finishes then cannot keep the city from showing. Later in a visit:
 //! - **Low to High** draws the detail samples. The old trees stand while the detail files load and
 //!   their pipelines are made, then High swaps in in one frame.
 //! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.
@@ -46,7 +47,10 @@ use super::{
     planting::{GardenSpecies, SpeciesMeshes},
     swap::Fitted,
 };
-use crate::AppState;
+use crate::{
+    AppState,
+    home::art::city::{self, HeldForFirstPicture, NewCity},
+};
 
 /// How small a sample stands: a metre of mesh is a tenth of a millimetre.
 const SAMPLE_SCALE: f32 = 1e-4;
@@ -105,12 +109,13 @@ pub(super) struct SampledSpecies<'w, 's> {
     pub(super) species: Res<'w, GardenSpecies>,
     warmth: ResMut<'w, Warmth>,
     drawn: Query<'w, 's, &'static PipelineSample>,
+    city: Option<Res<'w, NewCity>>,
 }
 
 impl SampledSpecies<'_, '_> {
     /// Whether every species `quality` shows has its pipelines for the camera's look. Draws the
-    /// samples that are missing, which starts the quiet time again. The species' files must have
-    /// arrived.
+    /// samples that are missing, once the city's own picture is complete, which starts the quiet
+    /// time again. The species' files must have arrived.
     pub(super) fn warmed(&mut self, commands: &mut Commands, quality: GardenQuality) -> bool {
         let drawn: BTreeSet<&(Tier, String)> = self.drawn.iter().map(|sample| &sample.0).collect();
         let mut missing = self
@@ -120,6 +125,9 @@ impl SampledSpecies<'_, '_> {
             .peekable();
         if missing.peek().is_none() {
             return self.warmth.warm;
+        }
+        if !city::own_picture_complete(self.city.as_ref().map(Res::clone)) {
+            return false;
         }
         for (key, meshes) in missing {
             commands.spawn(sample(key, meshes));
@@ -134,6 +142,7 @@ fn sample(key: &(Tier, String), meshes: &SpeciesMeshes) -> impl Bundle + use<> {
     (
         Name::new(format!("{species} {} sample", tier.name())),
         PipelineSample(key.clone()),
+        HeldForFirstPicture,
         Mesh3d(meshes.mesh.clone()),
         MeshMaterial3d(meshes.material.clone()),
         Transform::from_scale(Vec3::splat(SAMPLE_SCALE)),

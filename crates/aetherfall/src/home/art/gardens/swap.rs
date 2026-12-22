@@ -15,7 +15,7 @@ use bevy::{
     image::ImageSamplerDescriptor,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    world_serialization::{WorldInstance, WorldInstanceSpawner},
+    world_serialization::{WorldInstance, WorldInstanceReady, WorldInstanceSpawner},
 };
 
 use super::{
@@ -28,8 +28,8 @@ use super::{
 };
 use crate::home::{
     art::city::{
-        CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HiddenByGardens, ModuleDigest,
-        map_sampler,
+        CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
+        HiddenByGardens, ModuleDigest, map_sampler,
     },
     districts::DistrictBlocks,
 };
@@ -152,19 +152,33 @@ pub(super) fn take_over_the_city(
             }
             Some(ModuleAction::Replace { file, keep_covers }) => {
                 commands.entity(entity).insert(Superseded);
-                commands.spawn((
-                    ChildOf(city),
-                    module.clone(),
-                    GardenReplacement {
-                        keep_covers: keep_covers.clone(),
-                    },
-                    WorldAssetRoot(loader.replacement(&module.0, file)),
-                    *transform,
-                    Visibility::Hidden,
-                ));
+                commands
+                    .spawn((
+                        ChildOf(city),
+                        module.clone(),
+                        GardenReplacement {
+                            keep_covers: keep_covers.clone(),
+                        },
+                        WorldAssetRoot(loader.replacement(&module.0, file)),
+                        *transform,
+                        Visibility::Hidden,
+                    ))
+                    .observe(leave_to_the_hold);
             }
             Some(ModuleAction::Keep) | None => {}
         }
+    }
+}
+
+/// Keeps Home's loading cover from waiting for what a replacement's scene draws: the city holds for
+/// the gardens, and gives up in time when a file of theirs never arrives.
+fn leave_to_the_hold(
+    ready: On<WorldInstanceReady>,
+    children: Query<&Children>,
+    mut commands: Commands,
+) {
+    for part in children.iter_descendants(ready.entity) {
+        commands.entity(part).try_insert(HeldForFirstPicture);
     }
 }
 

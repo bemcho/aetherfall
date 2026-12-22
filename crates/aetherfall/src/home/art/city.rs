@@ -237,6 +237,9 @@ enum Phase {
     Streaming,
     /// Draw under the splash or Home cover until shaders are quiet.
     Warming(WarmUp),
+    /// The city's own picture is complete under Home's loading cover, and someone is still
+    /// preparing their part of it (`FirstPictureHold`). Ends at the warm-up's time cap.
+    Holding(WarmUp),
     Shown,
     /// Terminal until restart.
     Failed,
@@ -258,6 +261,7 @@ impl Phase {
             Self::Maps(_) => "loading the shared maps",
             Self::Streaming => "loading the parts",
             Self::Warming(_) => "warming up the shaders",
+            Self::Holding(_) => "waiting for the rest of the first picture",
             Self::Shown => "shown",
             Self::Failed => "failed",
         }
@@ -282,6 +286,9 @@ pub(crate) struct NewCity {
     /// Seconds the flow shader has been retried without a break, which
     /// `FLOW_SHADER_RETRY_LIMIT_S` ends.
     shader_retry_s: f32,
+    /// The city has been held on this visit to Home, which it is once at most: a hold it gave up
+    /// on must not start again while the cover is still lifting.
+    held_this_visit: bool,
 }
 
 /// What one frame learned of the streaming.
@@ -293,8 +300,27 @@ struct Progress {
     pipelines_waiting: usize,
     /// The release's flowing water, which must stand bound before the city shows.
     flow: FlowProgress,
+    /// Someone is still preparing their part of the picture under Home's loading cover.
+    held: bool,
     delta_s: f32,
 }
+
+impl Progress {
+    /// Nothing of the city, its water or any shader is still on its way.
+    fn quiet(&self) -> bool {
+        self.settled && self.pipelines_waiting == 0 && self.flow.settled()
+    }
+}
+
+/// Set while someone still has something to put into Home's first picture. The city, drawn under
+/// the loading cover, waits for it, at most for its warm-up's time cap.
+#[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct FirstPictureHold(pub(super) bool);
+
+/// On a mesh Home's loading cover does not wait for: its owner holds the city through
+/// `FirstPictureHold` instead, which gives up in time.
+#[derive(Component)]
+pub(in crate::home) struct HeldForFirstPicture;
 
 /// The made-up city of `files::fixtures`: its register, no pins and no water.
 #[cfg(test)]
@@ -344,6 +370,7 @@ impl NewCity {
             shared_maps: Vec::new(),
             waited_s: 0.0,
             shader_retry_s: 0.0,
+            held_this_visit: false,
         }
     }
 
@@ -361,9 +388,17 @@ impl NewCity {
         matches!(self.phase, Phase::Shown)
     }
 
-    /// The root is drawn: the city shows, or its shaders compile under the cover.
+    /// The root is drawn: the city shows, or it is made ready under the cover.
     fn draws(&self) -> bool {
-        matches!(self.phase, Phase::Warming(_) | Phase::Shown)
+        matches!(
+            self.phase,
+            Phase::Warming(_) | Phase::Holding(_) | Phase::Shown
+        )
+    }
+
+    /// Every part, shader and sheet of water of the city's own is ready.
+    fn own_picture_complete(&self) -> bool {
+        matches!(self.phase, Phase::Holding(_) | Phase::Shown)
     }
 
     fn awaited(&self) -> bool {
@@ -372,17 +407,23 @@ impl NewCity {
 
     /// The flowing water's scene, once the files of a release that has water passed the check.
     pub(super) fn flow_scene(&self) -> Option<AssetPath<'static>> {
-        let checked = matches!(
-            self.phase,
-            Phase::Streaming | Phase::Warming(_) | Phase::Shown
-        );
-        (checked && self.art.water.is_some()).then(|| city_asset(files::FLOW_SCENE))
+        (self.streams() && self.art.water.is_some()).then(|| city_asset(files::FLOW_SCENE))
     }
 
-    /// Counts one frame of waiting. The city fails when the limit has run out.
+    /// The checked files are loading or resident.
+    fn streams(&self) -> bool {
+        matches!(self.phase, Phase::Streaming) || self.draws()
+    }
+
+    /// Counts one frame of waiting. The city fails when the limit has run out, unless its own
+    /// picture is complete: then it shows without what held it.
     fn wait(&mut self, delta_s: f32, writer: Option<&mut SaveWriter>) {
         self.waited_s += delta_s;
         if self.waited_s >= WAIT_LIMIT_S {
+            if self.own_picture_complete() {
+                self.show();
+                return;
+            }
             self.fail(
                 &CityProblem::TooSlow {
                     phase: self.phase.name(),
@@ -492,7 +533,7 @@ impl NewCity {
             return;
         }
         match self.phase {
-            Phase::Warming(_) | Phase::Shown if progress.missing > 0 => {
+            Phase::Warming(_) | Phase::Holding(_) | Phase::Shown if progress.missing > 0 => {
                 self.fail(
                     &CityProblem::Incomplete {
                         missing: progress.missing,
@@ -502,6 +543,11 @@ impl NewCity {
                 );
             }
             Phase::Warming(_) => self.warm_up(progress),
+            Phase::Holding(_) => self.wait_for_the_holder(progress),
+            // Shown before Home was entered, as under the splash: Home's cover can still wait.
+            Phase::Shown if progress.held && !self.held_this_visit => {
+                self.hold(WarmUp::default());
+            }
             Phase::Streaming if progress.settled => {
                 self.finish_streaming(progress, writer);
             }
@@ -537,17 +583,45 @@ impl NewCity {
     /// shader is still on its way: a city shown then would be half drawn. Binding the water's
     /// sheets queues their pipelines, so the same quiet time covers them.
     fn warm_up(&mut self, progress: &Progress) {
-        let quiet = progress.settled && progress.pipelines_waiting == 0 && progress.flow.settled();
         let Phase::Warming(warm_up) = &mut self.phase else {
             return;
         };
         let rules = WarmUpRules::default();
-        warm_up.step(progress.delta_s, !quiet, rules);
-        if warm_up.settled() >= rules.settle_s {
-            info!("{SHOWN_LINE}: {} parts", self.parts.len());
-            self.waited_s = 0.0;
-            self.phase = Phase::Shown;
+        warm_up.step(progress.delta_s, !progress.quiet(), rules);
+        if warm_up.settled() < rules.settle_s {
+            return;
         }
+        let warm_up = *warm_up;
+        if progress.held {
+            self.hold(warm_up);
+        } else {
+            self.show();
+        }
+    }
+
+    fn hold(&mut self, warm_up: WarmUp) {
+        self.held_this_visit = true;
+        self.phase = Phase::Holding(warm_up);
+    }
+
+    /// The hold ends when its owner is done and all is quiet again. At the warm-up's time cap it
+    /// ends whatever still compiles: the city's own picture was complete before the hold.
+    fn wait_for_the_holder(&mut self, progress: &Progress) {
+        let Phase::Holding(warm_up) = &mut self.phase else {
+            return;
+        };
+        let rules = WarmUpRules::default();
+        warm_up.step(progress.delta_s, !progress.quiet(), rules);
+        let done = !progress.held && progress.quiet();
+        if done || warm_up.shown() >= rules.max_s {
+            self.show();
+        }
+    }
+
+    fn show(&mut self) {
+        info!("{SHOWN_LINE}: {} parts", self.parts.len());
+        self.waited_s = 0.0;
+        self.phase = Phase::Shown;
     }
 
     fn finish_streaming(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
@@ -566,6 +640,16 @@ impl NewCity {
 
 pub(crate) fn ready(city: Option<Res<NewCity>>) -> bool {
     city.is_none_or(|city| city.shows())
+}
+
+/// The city is drawn, under the loading cover or shown: what it carries can be prepared.
+pub(super) fn drawn(city: Option<Res<NewCity>>) -> bool {
+    city.is_none_or(|city| city.draws())
+}
+
+/// The city's own picture is complete: a shader that compiles from now on is not the city's.
+pub(super) fn own_picture_complete(city: Option<Res<NewCity>>) -> bool {
+    city.is_none_or(|city| city.own_picture_complete())
 }
 
 pub(in crate::home) fn stopped(city: Option<Res<NewCity>>) -> bool {
@@ -634,8 +718,6 @@ pub(in crate::home) fn add(app: &mut App) {
             .before(crate::home::driver::DriveSaves),
     )
     .add_systems(Startup, warm_up_camera)
-    .add_systems(OnExit(AppState::Home), hide_root)
-    .add_systems(OnEnter(AppState::Home), warm_on_return.before(HomeCover))
     .add_systems(
         Update,
         begin_checking
@@ -643,6 +725,7 @@ pub(in crate::home) fn add(app: &mut App) {
             .run_if(in_state(AppState::Loading)),
     )
     .add_systems(Last, report_ready.run_if(in_state(AppState::Home)));
+    add_visit_systems(app);
     if !app.world().contains_resource::<StreamedModels>() {
         install_streaming(app);
     }
@@ -650,6 +733,12 @@ pub(in crate::home) fn add(app: &mut App) {
         app,
         in_state(AppState::Loading).or_else(in_state(AppState::Home)),
     );
+}
+
+/// The city over a visit to Home: hidden on leaving, warmed again on coming back.
+fn add_visit_systems(app: &mut App) {
+    app.add_systems(OnExit(AppState::Home), hide_root)
+        .add_systems(OnEnter(AppState::Home), warm_on_return.before(HomeCover));
 }
 
 /// gt_stream reports GPU loss in First. Check before state transitions, slot
@@ -838,7 +927,7 @@ fn install_streaming(app: &mut App) {
 }
 
 fn add_streaming_systems<Marker>(app: &mut App, in_home: impl SystemCondition<Marker>) {
-    app.add_systems(
+    app.init_resource::<FirstPictureHold>().add_systems(
         Update,
         (
             limit_the_wait,
@@ -862,10 +951,7 @@ fn city_asset(path: &'static str) -> AssetPath<'static> {
 }
 
 fn streaming(city: Res<NewCity>) -> bool {
-    matches!(
-        city.phase,
-        Phase::Streaming | Phase::Warming(_) | Phase::Shown
-    )
+    city.streams()
 }
 
 fn failed(city: Res<NewCity>) -> bool {
@@ -881,6 +967,7 @@ fn hide_root(mut roots: Query<&mut Visibility, With<CityRoot>>) {
 }
 
 fn warm_on_return(mut city: ResMut<NewCity>, roots: Query<&Visibility, With<CityRoot>>) {
+    city.held_this_visit = false;
     if city.shows() && matches!(roots.single(), Ok(Visibility::Hidden)) {
         city.phase = Phase::Warming(WarmUp::default());
     }
@@ -897,7 +984,7 @@ fn limit_the_wait(
     materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
-        if city.waited_s + time.delta_secs() >= WAIT_LIMIT_S {
+        if city.waited_s + time.delta_secs() >= WAIT_LIMIT_S && !city.own_picture_complete() {
             instances.log_wait(&city.parts, &models);
             if let (Some(server), Some(materials)) = (server, materials) {
                 log_pending_assets(&city.parts, &server, &materials);
@@ -1165,6 +1252,8 @@ fn stream_city(
         backlog,
         time,
         flow: water,
+        hold,
+        covers,
     } = frame;
     let Ok(root) = roots.single() else {
         return;
@@ -1212,19 +1301,22 @@ fn stream_city(
             settled,
             pipelines_waiting: backlog.pending(),
             flow,
+            held: hold.0 && !covers.is_empty(),
             delta_s: time.delta_secs(),
         },
         writer.map(ResMut::into_inner),
     );
 }
 
-/// What this frame says about the parts, the shaders, the water and the clock.
+/// What this frame says about the parts, the shaders, the water, the first picture and the clock.
 #[derive(SystemParam)]
 struct FrameReadings<'w, 's> {
     models: Res<'w, StreamedModels>,
     backlog: Res<'w, PipelineBacklog>,
     time: Res<'w, Time<Real>>,
     flow: FlowReadings<'w, 's>,
+    hold: Res<'w, FirstPictureHold>,
+    covers: Query<'w, 's, (), HomeLoadingCover>,
 }
 
 fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<CityRoot>>) {
@@ -1235,6 +1327,38 @@ fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<City
     };
     for mut root in &mut roots {
         root.set_if_neq(visibility);
+    }
+}
+
+/// A city for the gardens' tests: the made-up city, streaming under the city's own systems.
+#[cfg(test)]
+pub(super) mod stand_in {
+    use super::*;
+    use crate::home::{layout::builtin_table, text::HomeText};
+
+    /// Streams the made-up city written into `folder`, with every part's scene on the card.
+    pub(in crate::home::art) fn stream_into(app: &mut App, folder: &Path) {
+        files::fixtures::write_city(folder);
+        let parts = files::check_fixture(folder).expect("the made-up city");
+        let scene = app
+            .world_mut()
+            .resource_mut::<Assets<WorldAsset>>()
+            .add(WorldAsset::new(World::new()));
+        let mut city = NewCity::fixture(Ok(folder.to_owned()));
+        let mut models = StreamedModels::new(1 << 30);
+        city.start_streaming(parts, &mut models);
+        for part in &city.parts {
+            models.insert_resident(part.path, scene.clone());
+        }
+        app.insert_resource(city)
+            .insert_resource(models)
+            .init_resource::<PipelineBacklog>()
+            .insert_resource(HomeLook {
+                table: builtin_table(),
+                text: HomeText::builtin().expect("the home text"),
+            });
+        add_visit_systems(app);
+        add_streaming_systems(app, in_state(AppState::Home));
     }
 }
 

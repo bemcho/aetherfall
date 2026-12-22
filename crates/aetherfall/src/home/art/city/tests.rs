@@ -1606,3 +1606,229 @@ fn a_flow_shader_import_that_resolves_in_time_lets_the_city_show() {
         "each retry is timed from its own start, not added to an earlier one"
     );
 }
+
+/// Frames in which a quiet city warms up and any hold of it takes effect.
+const QUIET_FRAMES: usize = 10;
+
+/// A launch whose parts are all on the card, its warm-up not yet begun.
+fn landed_city(scratch: &Scratch) -> App {
+    let mut app = streaming_app(scratch, HomeMode::RockCity, PLENTY);
+    land(&mut app, 0..PARTS.len());
+    app
+}
+
+/// Someone is, or is no longer, preparing their part of Home's first picture.
+fn hold_the_first_picture(app: &mut App, held: bool) {
+    app.insert_resource(FirstPictureHold(held));
+}
+
+/// A return from battle: Home's exit hides the city and its entry warms it again.
+fn come_back(app: &mut App) {
+    app.world_mut().run_system_cached(hide_root).unwrap();
+    app.world_mut().run_system_cached(warm_on_return).unwrap();
+}
+
+fn assert_holding(app: &mut App) {
+    assert!(
+        matches!(city(app).phase, Phase::Holding(_)),
+        "{}",
+        city(app).phase.name()
+    );
+    assert!(
+        !city(app).shows() && awaited(app.world()),
+        "the cover stays"
+    );
+    assert_eq!(covers(app), 1);
+    assert_eq!(root_visibility(app), Some(Visibility::Visible));
+}
+
+/// Runs a warming city beside a warm-up of its own kind fed the same frames: the city must show
+/// in the very frame that one settles, and go there straight from warming.
+fn assert_shows_as_a_plain_warm_up_would(app: &mut App) {
+    let rules = WarmUpRules::default();
+    let mut plain = WarmUp::default();
+    let busy = [
+        false, false, true, true, false, false, false, false, false, false,
+    ];
+    for (frame, busy) in busy.into_iter().enumerate() {
+        app.world()
+            .resource::<PipelineBacklog>()
+            .publish(usize::from(busy));
+        app.update();
+        plain.step(0.1, busy, rules);
+        if plain.settled() >= rules.settle_s {
+            assert!(matches!(city(app).phase, Phase::Shown), "frame {frame}");
+            return;
+        }
+        assert!(
+            matches!(city(app).phase, Phase::Warming(_)),
+            "frame {frame}"
+        );
+        assert_eq!(covers(app), 1, "frame {frame}");
+    }
+    panic!("the city never showed");
+}
+
+#[test]
+fn with_nobody_preparing_the_city_warms_and_shows_frame_for_frame_as_before() {
+    let scratch = Scratch::new("city-first-picture-nobody");
+    let mut app = landed_city(&scratch);
+    run(&mut app, 2);
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+
+    assert_shows_as_a_plain_warm_up_would(&mut app);
+    lift_the_cover(&mut app);
+    come_back(&mut app);
+    assert_shows_as_a_plain_warm_up_would(&mut app);
+}
+
+#[test]
+fn a_warming_city_waits_for_whoever_still_prepares_the_first_picture() {
+    let scratch = Scratch::new("city-first-picture-launch");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+
+    run(&mut app, QUIET_FRAMES);
+    assert_holding(&mut app);
+
+    hold_the_first_picture(&mut app, false);
+    app.update();
+    assert!(matches!(city(&app).phase, Phase::Shown));
+    assert!(!awaited(app.world()), "the cover may lift");
+}
+
+#[test]
+fn a_return_to_home_is_held_too() {
+    let scratch = Scratch::new("city-first-picture-return");
+    let mut app = shown_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+    come_back(&mut app);
+
+    run(&mut app, QUIET_FRAMES);
+    assert_holding(&mut app);
+
+    hold_the_first_picture(&mut app, false);
+    app.update();
+    assert!(matches!(city(&app).phase, Phase::Shown));
+}
+
+#[test]
+fn a_city_shown_before_home_is_held_while_homes_loading_cover_stands() {
+    let scratch = Scratch::new("city-first-picture-under-the-cover");
+    let mut app = shown_city(&scratch);
+    app.world_mut().commands().queue(HomeCover::raise);
+    app.world_mut().flush();
+    hold_the_first_picture(&mut app, true);
+
+    app.update();
+    assert_holding(&mut app);
+
+    hold_the_first_picture(&mut app, false);
+    app.update();
+    assert!(matches!(city(&app).phase, Phase::Shown));
+}
+
+#[test]
+fn a_city_shown_with_no_cover_is_left_alone() {
+    let scratch = Scratch::new("city-first-picture-no-cover");
+    let mut app = shown_city(&scratch);
+
+    hold_the_first_picture(&mut app, true);
+    run(&mut app, QUIET_FRAMES);
+
+    assert!(matches!(city(&app).phase, Phase::Shown));
+    assert_eq!(
+        covers(&mut app),
+        0,
+        "no cover is raised over a running Home"
+    );
+}
+
+#[test]
+fn the_hold_ends_at_the_warm_ups_time_cap_and_the_city_opens_whole() {
+    let scratch = Scratch::new("city-first-picture-cap");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+    run(&mut app, QUIET_FRAMES);
+    assert_holding(&mut app);
+    // What the holder draws never finishes compiling.
+    app.world().resource::<PipelineBacklog>().publish(1);
+    let cap_frames = (WarmUpRules::default().max_s * 10.0) as usize;
+
+    run_watched(&mut app, cap_frames - QUIET_FRAMES - 5);
+    assert_holding(&mut app);
+
+    run_watched(&mut app, QUIET_FRAMES);
+    assert!(
+        matches!(city(&app).phase, Phase::Shown),
+        "it gave up waiting"
+    );
+    assert_eq!(placed(&mut app).len(), PARTS.len(), "and opened whole");
+    run_watched(&mut app, QUIET_FRAMES);
+    assert!(
+        matches!(city(&app).phase, Phase::Shown),
+        "a cover that has not lifted yet does not hold it again"
+    );
+}
+
+#[test]
+fn the_citys_own_limit_opens_a_held_city_instead_of_failing_it() {
+    let scratch = Scratch::new("city-first-picture-limit");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+    run(&mut app, QUIET_FRAMES);
+    app.world_mut().resource_mut::<NewCity>().waited_s = WAIT_LIMIT_S - 0.05;
+
+    app.update();
+
+    assert!(
+        matches!(city(&app).phase, Phase::Shown),
+        "{:?}",
+        city(&app).failure
+    );
+}
+
+#[test]
+fn a_part_lost_while_the_city_is_held_still_fails_it() {
+    let scratch = Scratch::new("city-first-picture-loss");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+    run(&mut app, QUIET_FRAMES);
+
+    card_with(&mut app, [0, 1]);
+    app.update();
+
+    assert!(matches!(city(&app).phase, Phase::Failed));
+}
+
+#[test]
+fn a_held_city_keeps_its_flowing_water() {
+    let mut city = NewCity::new(Err(CityProblem::NoDataFolder));
+    city.phase = Phase::Holding(WarmUp::default());
+    assert!(city.flow_scene().is_some());
+}
+
+#[test]
+fn what_the_city_carries_is_prepared_once_drawn_and_sampled_once_its_own_picture_is_complete() {
+    let mut app = App::new();
+    let cases = [
+        (Phase::Streaming, false, false),
+        (Phase::Warming(WarmUp::default()), true, false),
+        (Phase::Holding(WarmUp::default()), true, true),
+        (Phase::Shown, true, true),
+        (Phase::Failed, false, false),
+    ];
+    for (phase, is_drawn, is_complete) in cases {
+        let name = phase.name();
+        let mut city = NewCity::awaiting();
+        city.phase = phase;
+        app.insert_resource(city);
+        let world = app.world_mut();
+        assert_eq!(world.run_system_cached(drawn).unwrap(), is_drawn, "{name}");
+        assert_eq!(
+            world.run_system_cached(own_picture_complete).unwrap(),
+            is_complete,
+            "{name}"
+        );
+    }
+}

@@ -62,12 +62,12 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// Frames given to a gardens that must not change, after everything else has arrived.
 const QUIET_FRAMES: usize = 10;
 /// The time one frame of these tests takes.
-const TEST_FRAME: Duration = Duration::from_millis(100);
+pub(super) const TEST_FRAME: Duration = Duration::from_millis(100);
 /// The map the replaced `infill` binds, in the folder beside its own.
-const INFILL_MAP: &str = "replacements/maps/ashlar.ktx2";
+pub(super) const INFILL_MAP: &str = "replacements/maps/ashlar.ktx2";
 /// The modules the fixture release supersedes: `planting` stays for its flower.
-const SUPERSEDED: [&str; 3] = ["garden-09-cypress", "grove-0-0", "infill"];
-const REPLACED: [&str; 2] = ["grove-0-0", "infill"];
+pub(super) const SUPERSEDED: [&str; 3] = ["garden-09-cypress", "grove-0-0", "infill"];
+pub(super) const REPLACED: [&str; 2] = ["grove-0-0", "infill"];
 
 /// A 1x1 sRGB KTX2 image.
 fn ktx2() -> Vec<u8> {
@@ -169,7 +169,7 @@ fn container(mut text: Vec<u8>, mut binary: Vec<u8>) -> Vec<u8> {
 
 /// The fixture release with real models: the species with a KTX2 map inside, the replacements
 /// with the given materials of `infill` and a KTX2 map beside them.
-fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf {
+pub(super) fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf {
     let folder = scratch.0.join(GARDENS_FOLDER);
     fixtures::write_release(&folder);
     let map = ktx2();
@@ -226,14 +226,14 @@ fn files_under(root: &Path, folder: &Path, files: &mut Vec<String>) {
 
 /// What the gardens' source does not serve at once.
 #[derive(Default)]
-struct Source<'a> {
-    absent: &'a [&'a str],
-    held: &'a [&'a str],
+pub(super) struct Source<'a> {
+    pub(super) absent: &'a [&'a str],
+    pub(super) held: &'a [&'a str],
 }
 
 /// Serves a release from memory, answering for a held file only once it is let go.
 #[derive(Clone)]
-struct HeldReader {
+pub(super) struct HeldReader {
     files: MemoryAssetReader,
     held: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
@@ -261,7 +261,7 @@ impl HeldReader {
         self.held.lock().expect("the held files").contains(path)
     }
 
-    fn let_go(&self, file: &str) {
+    pub(super) fn let_go(&self, file: &str) {
         self.held
             .lock()
             .expect("the held files")
@@ -295,7 +295,7 @@ impl AssetReader for HeldReader {
 
 /// A city with the fixture's modules and the gardens' systems over the real glTF loader, with the
 /// Gardens row on High.
-fn city_with_gardens(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
+pub(super) fn city_with_gardens(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
     let reader = HeldReader::serving(folder, &source);
     let served = reader.clone();
     let mut app = App::new();
@@ -374,11 +374,11 @@ impl GltfExtensionHandler for PbrStandIn {
     }
 }
 
-fn choose(app: &mut App, quality: GardenQuality) {
+pub(super) fn choose(app: &mut App, quality: GardenQuality) {
     app.world_mut().resource_mut::<GardenRow>().0 = quality;
 }
 
-fn run_until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
+pub(super) fn run_until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
     let deadline = Instant::now() + DEADLINE;
     while !done(app) {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -386,11 +386,11 @@ fn run_until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) 
     }
 }
 
-fn fit(app: &mut App) {
+pub(super) fn fit(app: &mut App) {
     run_until(app, "the fit", |app| count::<Fitted>(app) > 0);
 }
 
-fn refusal(app: &mut App) -> Refusal {
+pub(super) fn refusal(app: &mut App) -> Refusal {
     run_until(app, "a refusal", |app| {
         matches!(
             app.world().resource::<GardenState>().release,
@@ -427,7 +427,7 @@ fn assert_the_city_is_as_it_was(app: &mut App) {
     assert!(app.world().resource::<GardenScenes>().0.is_empty());
 }
 
-fn garden_root_shown(app: &mut App) -> bool {
+pub(super) fn garden_root_shown(app: &mut App) -> bool {
     let world = app.world_mut();
     world
         .query_filtered::<&Visibility, With<GardenRoot>>()
@@ -619,12 +619,12 @@ fn a_species_with_a_ktx2_map_loads_and_wears_it() {
 }
 
 /// Says `waiting` render pipelines are still compiling, as the render world would.
-fn compiling(app: &App, waiting: usize) {
+pub(super) fn compiling(app: &App, waiting: usize) {
     app.world().resource::<PipelineBacklog>().publish(waiting);
 }
 
 /// Nothing of the gardens shows and the city stands whole, whatever is planted behind the scenes.
-fn assert_nothing_has_swapped(app: &mut App) {
+pub(super) fn assert_nothing_has_swapped(app: &mut App) {
     assert!(!garden_root_shown(app));
     assert_eq!(hidden_modules(app), Vec::<String>::new());
     assert_eq!(shown_replacements(app), Vec::<String>::new());
@@ -637,7 +637,7 @@ fn assert_stays_unswapped(app: &mut App) {
     }
 }
 
-fn samples_drawn(app: &mut App) {
+pub(super) fn samples_drawn(app: &mut App) {
     run_until(app, "the samples", |app| count::<PipelineSample>(app) > 0);
 }
 
