@@ -1110,14 +1110,6 @@ meets none of these cases.
   the part of the cloud that lies before its surface.
 - **Owner:** Agent 2.
 
-## Eleven walks record a frame trace that nobody reads
-
-- **What and how it shows:** They pass `-f` to the walker, so the game writes `frames.csv` with GPU times. No
-  check reads it. It judges nothing and costs little.
-- **Where:** `UNREAD_TRACES` in `tools/speed/test_speed_suite.py` names them.
-- **Found:** 22/12/2026, review of `walks-without-timing`.
-- **Suggested fix:** Drop `-f` from each, with the fake walker of `tools/test_walk_home_saves.py`, and the set.
-
 ## The thresholds of the speed suite are not measured
 
 - **What and how it shows:** `SAME_CAMERA_MIN`, `SAME_CAMERA_ACROSS_LIGHTS_MIN` and `DRAWN_SHARE_MIN` are
@@ -1127,3 +1119,12 @@ meets none of these cases.
 - **Where:** `tools/speed/cost.py`.
 - **Found:** 22/12/2026, task `walks-without-timing`.
 - **Suggested fix:** Check them at the first `pwq speed` that the owner asks for.
+
+## The water ripple walk is not in the playtest
+
+- **What and how it shows:** The header of `tools/walk_water_ripples.sh` says that pwq verify runs it. No command
+  in `pwq.json` names it, so the full playtest `bc8760f9` passed without it.
+- **Where:** `tools/walk_water_ripples.sh`; the `verify` list, `walk_groups` and the README's walk list.
+- **Found:** 22/12/2026, reading the pictures of the full playtest of integration `408e4dd8`.
+- **Suggested fix:** Add the walk as a group of its own, or say in its header that it runs by hand.
+- **Owner:** Agent 2.
