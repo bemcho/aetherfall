@@ -79,6 +79,20 @@ capture rock-city 1920x1080
                 if status:
                     self.assertIn("was black (window not yet presented), twice", result.stderr)
 
+    def test_each_start_stores_smaa(self):
+        walk = Path(__file__).with_name("walk_splash.sh").read_text()
+        start = walk[walk.index("start() {"):walk.index("\ncapture rock-city")]
+        script = """
+set -eu
+out=$1 tag=test settings=$1/settings.txt XAUTHORITY=$1/xauthority
+news='game.news_from_web = off' walk=false tree=$1 launcher=launch quit=quit
+""" + start + """
+start rock-city 1920x1080
+"""
+        with tempfile.TemporaryDirectory() as out:
+            subprocess.run(["bash", "-c", script, "test", out], capture_output=True, check=False)
+            self.assertIn("game.gfx_aa = smaa", Path(out, "settings.txt").read_text().splitlines())
+
     def test_skip_waits_for_picture_and_home(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
         checker = walk.split("<<'PY'\n")[-1].split("\nPY\n")[0]
