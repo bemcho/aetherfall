@@ -9,8 +9,9 @@
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
-//!   city's release, a file that then does not load (the plants' shader and what it imports among
-//!   them) or a replacement without a flower it must keep logs one line, `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
+//!   city's release, a file that then does not load (the plants' shader among them) or a
+//!   replacement without a flower it must keep logs one line,
+//!   `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
 //!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
 //!   player in one plain line, while Low or High is chosen.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m

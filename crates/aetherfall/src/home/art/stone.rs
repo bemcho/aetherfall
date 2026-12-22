@@ -14,7 +14,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use bevy::{
-    asset::{AssetApp, AssetEventSystems, AssetPath},
+    asset::{AssetApp, AssetEventSystems, AssetPath, LoadState},
     diagnostic::FrameCount,
     ecs::system::SystemParam,
     gltf::GltfMaterialName,
@@ -34,12 +34,7 @@ use gt_settings::settings_closed;
 use gt_surface::{SurfaceDetail, SurfaceKey, SurfacePlugin};
 
 use super::{ShaderReport, ShaderWatch, WatchedShader, add_shader_watch};
-use crate::{
-    AetherfallPlugin, AppState,
-    args::Flags,
-    home::art::shader_arrival::{ShaderArrival, shader_arrival},
-    pause::pause_closed,
-};
+use crate::{AetherfallPlugin, AppState, args::Flags, pause::pause_closed};
 
 const SHADER_PATH: &str = "shaders/city_stone.wesl";
 
@@ -344,36 +339,30 @@ fn note_arrival(
 struct ShaderState<'w> {
     shader: Option<Res<'w, StoneShader>>,
     server: Option<Res<'w, AssetServer>>,
-    shaders: Option<Res<'w, Assets<Shader>>>,
     watch: Res<'w, ShaderWatch<Stone>>,
 }
 
 impl ShaderState<'_> {
-    fn arrival(&self) -> Option<ShaderArrival> {
+    fn load_state(&self) -> Option<LoadState> {
         let shader = self.shader.as_ref()?;
-        Some(shader_arrival(
-            self.server.as_ref()?,
-            self.shaders.as_ref()?,
-            &shader.0,
-        ))
+        Some(self.server.as_ref()?.load_state(shader.0.id()))
     }
 
     fn not_loaded_yet(&self) -> bool {
-        self.arrival()
-            .is_some_and(|arrival| arrival != ShaderArrival::Ready)
+        self.load_state().is_some_and(|state| !state.is_loaded())
     }
 
     fn broken(&self) -> Option<String> {
-        broken_shader(self.watch.report(), self.arrival())
+        broken_shader(self.watch.report(), self.load_state())
     }
 }
 
 /// Why the stone shader can never be built, if it cannot. A pipeline that Bevy still retries is not
-/// a reason: a library the shader imports may still be on its way.
-fn broken_shader(report: ShaderReport, arrival: Option<ShaderArrival>) -> Option<String> {
-    match (report, arrival) {
+/// a reason, so an import that never arrives leaves the stone undrawn; only a playtest turns it on.
+fn broken_shader(report: ShaderReport, load: Option<LoadState>) -> Option<String> {
+    match (report, load) {
         (ShaderReport::Failed(reason), _) => Some(reason),
-        (_, Some(ShaderArrival::Lost { reason, .. })) => Some(reason),
+        (_, Some(LoadState::Failed(error))) => Some(error.to_string()),
         _ => None,
     }
 }
@@ -1320,7 +1309,7 @@ mod tests {
         let retrying = ShaderReport::Retrying("import".into());
         assert_eq!(broken_shader(retrying, None), None);
         assert_eq!(
-            broken_shader(ShaderReport::Clear, Some(ShaderArrival::Waiting)),
+            broken_shader(ShaderReport::Clear, Some(LoadState::Loading)),
             None
         );
     }

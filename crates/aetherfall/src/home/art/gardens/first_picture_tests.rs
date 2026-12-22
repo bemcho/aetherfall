@@ -29,11 +29,9 @@ use crate::{
     tests::Scratch,
 };
 
-/// The file `SHADER_IMPORTING` imports, beside the plants' shader.
-const IMPORTED_FILE: &str = "shaders/garden_bend.wesl";
-const SHADER_IMPORTING: &str = "import super::garden_bend::bend;\n\
-    @vertex\nfn vertex() -> @builtin(position) vec4<f32> { return bend(); }\n";
-const IMPORTED: &str = "fn bend() -> vec4<f32> { return vec4<f32>(); }\n";
+/// Any shader that loads: these apps draw nothing with it.
+const SHADER: &str =
+    "@vertex\nfn vertex() -> @builtin(position) vec4<f32> { return vec4<f32>(); }\n";
 
 /// The longest a quiet city takes to show on a return with the gardens: its own quiet time, the
 /// samples' quiet time and a few frames between them.
@@ -95,7 +93,7 @@ fn load_the_files(app: &mut App) {
     set_frame_time(app, TEST_FRAME);
 }
 
-/// Waits, in no game time, for the plants' shader and what it imports.
+/// Waits, in no game time, for the plants' shader.
 fn load_the_shader(app: &mut App) {
     set_frame_time(app, Duration::ZERO);
     run_until(app, "the shader", |app| {
@@ -103,7 +101,8 @@ fn load_the_shader(app: &mut App) {
         let shader = &world.resource::<GardenShader>().0;
         world
             .resource::<AssetServer>()
-            .is_loaded_with_dependencies(shader)
+            .load_state(shader)
+            .is_loaded()
     });
     set_frame_time(app, TEST_FRAME);
 }
@@ -337,18 +336,10 @@ fn a_missing_plant_shader_refuses_the_gardens() {
 }
 
 #[test]
-fn a_missing_import_of_the_plant_shader_refuses_the_gardens() {
-    let scratch = Scratch::new("gardens-first-no-import");
-    let (mut app, _source) = launch_with_shader(&scratch, &[(SHADER_PATH, SHADER_IMPORTING)], &[]);
-
-    assert_refused_at_launch_and_on_a_return(&scratch, &mut app, "/shaders/garden_bend");
-}
-
-#[test]
-fn no_sample_is_drawn_and_no_plant_shows_before_the_shader_and_its_import_are_in() {
-    let scratch = Scratch::new("gardens-first-late-import");
-    let files = [(SHADER_PATH, SHADER_IMPORTING), (IMPORTED_FILE, IMPORTED)];
-    let (mut app, shader_files) = launch_with_shader(&scratch, &files, &[IMPORTED_FILE]);
+fn no_sample_is_drawn_and_no_plant_shows_before_the_shader_is_in() {
+    let scratch = Scratch::new("gardens-first-late-shader");
+    let (mut app, shader_files) =
+        launch_with_shader(&scratch, &[(SHADER_PATH, SHADER)], &[SHADER_PATH]);
     load_the_files(&mut app);
 
     for _ in 0..UNHELD_FRAMES {
@@ -358,7 +349,7 @@ fn no_sample_is_drawn_and_no_plant_shows_before_the_shader_and_its_import_are_in
     assert_eq!(count::<PipelineSample>(&mut app), 0);
     assert_nothing_has_swapped(&mut app);
 
-    shader_files.let_go(IMPORTED_FILE);
+    shader_files.let_go(SHADER_PATH);
     load_the_shader(&mut app);
     fit(&mut app);
     assert_the_gardens_stand(&mut app);

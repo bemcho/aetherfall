@@ -29,7 +29,6 @@ mod art {
     )]
     mod pilot;
     pub(super) mod registration;
-    pub(super) mod shader_arrival;
     pub(super) mod sky;
     pub(super) mod surface;
     pub(super) mod water;

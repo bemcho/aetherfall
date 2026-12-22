@@ -34,7 +34,6 @@ use crate::home::{
             CityModule, CityRoot, GARDENS_SOURCE, GardenReplacement, HeldForFirstPicture,
             HiddenByGardens, ModuleDigest, map_sampler,
         },
-        shader_arrival::{ShaderArrival, shader_arrival},
         water::StoneMaterial,
     },
     districts::DistrictBlocks,
@@ -252,17 +251,10 @@ impl Arrivals {
         false
     }
 
-    /// The plants' shader with what it imports: no sample may be drawn without them.
+    /// The plants' shader: no sample may be drawn before it is here.
     fn note_shader(&mut self, files: &DrawnFiles) {
-        let (Some(shader), Some(shaders)) = (&files.shader, &files.shaders) else {
-            return;
-        };
-        match shader_arrival(&files.server, shaders, &shader.0) {
-            ShaderArrival::Waiting => self.waiting = true,
-            ShaderArrival::Lost { file, .. } => {
-                self.lost.insert(file);
-            }
-            ShaderArrival::Ready => {}
+        if let (Some(shader), Some(shaders)) = (&files.shader, &files.shaders) {
+            self.note(shaders, &files.server, shader.0.id());
         }
     }
 
