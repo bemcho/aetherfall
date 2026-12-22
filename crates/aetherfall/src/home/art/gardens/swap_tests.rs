@@ -868,6 +868,28 @@ fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() 
     }
 }
 
+/// TAA moves its jitter every frame, and only having one picks other pipelines.
+#[test]
+fn a_moving_jitter_keeps_the_gardens() {
+    let scratch = Scratch::new("gardens-warm-moving-jitter");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let camera = app
+        .world_mut()
+        .spawn((Camera3d::default(), TemporalJitter::default()))
+        .id();
+    fit(&mut app);
+
+    for offset in [Vec2::new(0.25, -0.25), Vec2::new(-0.125, 0.375)] {
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(TemporalJitter { offset });
+        app.update();
+        assert!(garden_root_shown(&mut app), "jitter {offset}");
+        assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    }
+}
+
 #[test]
 fn an_unchanged_look_keeps_the_gardens_through_other_compiles() {
     let scratch = Scratch::new("gardens-warm-other-compiles");
