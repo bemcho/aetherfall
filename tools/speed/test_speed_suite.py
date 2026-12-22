@@ -1,7 +1,10 @@
-"""The frame of the speed suite: it refuses without the card to itself, and runs what it is asked."""
+"""The frame of the speed suite: it refuses without the card to itself and runs what it is asked,
+and the playtest leaves every timing to it."""
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +14,18 @@ import unittest
 SPEED = Path(__file__).resolve().parent
 FRAME = ("speed.sh", "run_all.sh")
 MEASUREMENTS = sorted(path for path in SPEED.glob("*.sh") if path.name not in FRAME)
+TOOLS = SPEED.parent
+REPO = TOOLS.parent
+SCRIPT_PATH = re.compile(r"tools/[\w./-]+\.(?:sh|py)")
+TIMING = re.compile(r"gpu_ms|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS")
+# Walks that still time, each with who removes it.
+STILL_TIMING = {"walk_home_gardens.sh": "agent2", "walk_home_weather.sh": "agent2"}
+# Walks that read the frame trace for what the game did, not for what it cost.
+TRACE_READERS = {
+    "walk_firefight.sh",       # the ticks of the frames and what was seen at them
+    "walk_home_skeleton.sh",   # the trace switch writes a file
+    "walk_vigil.sh",           # keeps the trace with the evidence
+}
 
 
 ALONE = {"PWQ_GPU_TARGET": "90", "PWQ_GPU_EXCLUSIVE": "1"}
@@ -25,6 +40,39 @@ def environment(folder, claim):
 def run(script, *names, folder, claim):
     return subprocess.run(["bash", script, *names], env=environment(folder, claim), cwd=folder,
                           capture_output=True, text=True, timeout=30)
+
+
+def timing_terms(script):
+    """What a script says about timing, its removal of an old trace aside."""
+    commands = script.read_text().replace("\\\n", " ").splitlines()
+    return {term for command in commands if not command.lstrip().startswith("rm ")
+            for term in TIMING.findall(command)}
+
+
+class PlaytestTimesNothing(unittest.TestCase):
+    def test_no_script_of_the_verify_phase_times_or_watches_the_card(self):
+        phases = json.loads((REPO / "pwq.json").read_text())["phases"]
+        scripts = {name for command in phases["verify"]["run"]
+                   for name in SCRIPT_PATH.findall(command)}
+        self.assertTrue(scripts)
+        for name in sorted(scripts):
+            script = Path(name).name
+            if script in STILL_TIMING:
+                continue
+            allowed = {"frames.csv"} if script in TRACE_READERS else set()
+            with self.subTest(name):
+                self.assertEqual(timing_terms(REPO / name) - allowed, set())
+
+    def test_every_exception_is_still_needed(self):
+        for script, owner in STILL_TIMING.items():
+            if (TOOLS / script).exists():
+                with self.subTest(script, removed_by=owner):
+                    self.assertTrue(timing_terms(TOOLS / script),
+                                    "nothing times any more: take it out of STILL_TIMING")
+        for script in TRACE_READERS:
+            with self.subTest(script):
+                self.assertIn("frames.csv", timing_terms(TOOLS / script),
+                              "reads no trace any more: take it out of TRACE_READERS")
 
 
 class SpeedSuite(unittest.TestCase):
