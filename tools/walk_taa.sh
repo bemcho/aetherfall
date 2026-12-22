@@ -18,7 +18,8 @@
 # - Motion is on: of the walk flags that hold the picture still, --reduce-motion is left out (it
 #   holds the water, the clouds, the falls, the steam and the wind). --no-sky-flashes stays, so that
 #   a random lightning flash does not differ between the runs. The sky is shown, as to the owner.
-# - Clouds, Gardens and Workshop steam are High.
+# - Clouds, Gardens and Workshop steam are High. The log's "fitted" line is live Home's: F3 fits the
+#   gardens again without a line of its own, so judge the plants after F3 by the garden-wind stills.
 #
 # The input is the same in all runs; the phase of the clouds, water, steam and wind is not, and no
 # pixel of one run can be compared with another's. The walk draws far fewer frames a second than the
@@ -131,7 +132,7 @@ check_log() {
         fail "Rock City also drew with another antialiasing in $log"
     fi
     check_taa_pass "$log" "$antialiasing"
-    if grep -Eq 'city unavailable|gardens unavailable|cannot draw|loading cover expired|requires MSAA to be disabled|(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log" ||
+    if grep -Eq 'city unavailable|gardens unavailable|cannot draw|loading cover expired|still compiling|requires MSAA to be disabled|(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log" ||
         grep -Eiq 'device lost|wgpu (validation )?error|out ?of ?memory' "$log"; then
         fail "a refusal, an error or a panic in $log"
     fi

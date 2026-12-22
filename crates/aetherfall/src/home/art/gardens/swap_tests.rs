@@ -21,7 +21,7 @@ use bevy::{
         visibility::{NoFrustumCulling, VisibilityRange},
     },
     core_pipeline::{
-        prepass::{DepthPrepass, NormalPrepass},
+        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::Tonemapping,
     },
     ecs::schedule::SingleThreadedExecutor,
@@ -35,7 +35,7 @@ use bevy::{
     log::tracing_subscriber::{self, util::SubscriberInitExt},
     mesh::MeshPlugin,
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
-    render::{render_resource::TextureFormat, view::Msaa},
+    render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
     state::app::StatesPlugin,
     tasks::futures_lite::future::yield_now,
     time::TimeUpdateStrategy,
@@ -818,7 +818,7 @@ fn a_sample_of_every_species_and_tier_is_drawn_unseen_through_the_camera() {
 #[test]
 fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() {
     type NewLook = fn(&mut EntityWorldMut);
-    let looks: [(&str, NewLook); 8] = [
+    let looks: [(&str, NewLook); 10] = [
         ("HDR", |camera| {
             camera.insert(Hdr);
         }),
@@ -830,6 +830,12 @@ fn a_new_look_of_the_camera_gives_the_city_back_until_its_pipelines_are_quiet() 
         }),
         ("a normal prepass", |camera| {
             camera.insert(NormalPrepass);
+        }),
+        ("a motion vector prepass", |camera| {
+            camera.insert(MotionVectorPrepass);
+        }),
+        ("a temporal jitter", |camera| {
+            camera.insert(TemporalJitter::default());
         }),
         ("SSAO", |camera| {
             camera.insert(ScreenSpaceAmbientOcclusion::default());

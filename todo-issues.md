@@ -958,6 +958,19 @@ meets none of these cases.
 - **Suggested fix:** Compare `taa-1x` and `taa-15x` of `tools/walk_taa.sh`. If it shows, set the
   bias to -1 plus the base-2 logarithm of the render scale.
 
+## Switching the antialiasing in Rock City may blank the city for a moment
+
+- **What and how it shows:** Every mesh needs another pipeline when TAA goes on or off. Bevy makes
+  them in the background and skips a mesh until its own is ready, so on a cold shader cache the
+  city may be missing behind the Settings dialog for a moment. The gardens wait for their own
+  pipelines (`gardens/warming.rs`); the city, its stone and its water do not. Read from the code,
+  not seen. F3 itself changes the pipelines in the same way.
+- **Where:** `apply_the_difference` in `crates/aetherfall/src/graphics.rs`; `show_the_root` in
+  `crates/aetherfall/src/home/art/city.rs`.
+- **Found:** 22/12/2026, review of `gfx-04-taa-r6`.
+- **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
+  shows, keep a cover up until the pipelines are quiet, as at the first picture.
+
 ## Two walks copy the card figures
 
 - **What and how it shows:** `record_card`, `stop_card_log` and the `card_samples` and card-figure

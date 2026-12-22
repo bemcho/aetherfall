@@ -542,6 +542,7 @@ class TheRefusalsTest(WalkTaaCase):
 
     def test_a_refusal_in_the_log_fails(self):
         for line in ("WARN Home: gardens unavailable reason=missing: no layout",
+                     "WARN Home gardens: shader pipelines are still compiling after 30 s",
                      "wgpu validation error: a bad binding"):
             with self.subTest(line=line):
                 self.assert_fails(self.walk(FAKE_LOG_LINE=line), "a refusal, an error or a panic")
