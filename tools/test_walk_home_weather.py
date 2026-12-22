@@ -24,9 +24,11 @@ LARGE_STILL_RUNS = [f"{run}-1440" for run in STILL_RUNS]
 LOOK_RUNS = ["tour", "rock", "rock-taa", "stills", "stills-low", "look-off", "baseline",
              *STILL_RUNS, *LARGE_STILL_RUNS, "clip"]
 GPU_RUNS = ["gpu-off", "gpu-high", "gpu-low", "gpu-off-again"]
-TIMED_RUNS = GPU_RUNS
-RUNS = LOOK_RUNS + GPU_RUNS
-LARGE_RUNS = [*LARGE_STILL_RUNS, "clip"]
+OWNER_RUNS = ["gpu-off-steam-1440", "gpu-high-steam-1440", "gpu-low-steam-1440"]
+TIMED_RUNS = GPU_RUNS + OWNER_RUNS
+RUNS = LOOK_RUNS + TIMED_RUNS
+STEAM_RUNS = [*PLUME_RUNS, *(f"{run}-1440" for run in PLUME_RUNS), *OWNER_RUNS]
+LARGE_RUNS = [*LARGE_STILL_RUNS, "clip", *OWNER_RUNS]
 ROCK_RUNS = ("rock", "rock-taa")
 DAY_SHOTS = ["day-opening", "day-low", "day-edge"]
 OPENING_POSE = (970.0, 0.0, 60.0)
@@ -59,6 +61,7 @@ CLOUDS = {
     "tour": "high", "rock": "high", "rock-taa": "high", "stills": "high", "stills-low": "low",
     "gpu-high": "high", "gpu-low": "low", "look-off": "off", "gpu-off": "off",
     "gpu-off-again": "off", "baseline": None, "clip": "high",
+    "gpu-off-steam-1440": "off", "gpu-high-steam-1440": "high", "gpu-low-steam-1440": "low",
     **{f"{view}{size}": quality
        for view, quality in (("day-off", "off"), ("day-clouds-low", "low"), ("day-high", "high"),
                              ("plume-off", "off"), ("plume-clouds-low", "low"), ("plume-high", "high"))
@@ -179,7 +182,8 @@ FAKE_WALKER = textwrap.dedent(
             picture = sky(size, 0 if clouds == "off" else 9)
         picture.save(out / f"{tag}-{shot}.png", compress_level=1)
     if "-f" in options and run != os.environ.get("FAKE_NO_TRACE"):
-        default = {"gpu-high": "3.1", "gpu-low": "2.4"}.get(run, "2.0")
+        default = {"gpu-high": "3.1", "gpu-low": "2.4", "gpu-off-steam-1440": "4.0",
+                   "gpu-high-steam-1440": "6.5", "gpu-low-steam-1440": "5.0"}.get(run, "2.0")
         gpu = float(os.environ.get(f"FAKE_{run.upper().replace('-', '_')}_MS", default))
         rows = ["frame_index,elapsed_s,tick,gpu_ms"]
         rows += [f"{i},{i * 0.05:.4f},{2 + i},{gpu + (i >= 100):.2f}" for i in range(120)]
@@ -401,8 +405,10 @@ class Plan(unittest.TestCase):
                 self.assertEqual(sourced("weather_shots", run).split(), ["still-a"])
 
     def test_the_gpu_runs_share_one_camera_path_and_take_no_picture(self):
-        paths = {sourced("weather_steps", run) for run in GPU_RUNS}
+        """The owner's size moves only the pointer to its own middle."""
+        paths = {sourced("weather_steps", run).replace("at:1280:720", "at:640:360") for run in TIMED_RUNS}
         self.assertEqual(len(paths), 1)
+        self.assertIn("at:1280:720", sourced("weather_steps", "gpu-high-steam-1440"))
         self.assertEqual(sourced("weather_shots", "gpu-high"), "")
 
     def test_the_stills_and_the_look_pair_are_taken_on_the_held_start_card(self):
@@ -542,7 +548,7 @@ class Launches(unittest.TestCase):
         self.assertEqual(sorted(CLOUDS), sorted(RUNS))
         for run, clouds in CLOUDS.items():
             with self.subTest(run=run):
-                steam = "high" if run.startswith("plume-") else "off"
+                steam = "high" if run in STEAM_RUNS else "off"
                 antialiasing = "taa" if run == "rock-taa" else "smaa"
                 expected = [f"game.steam = {steam}", "game.gardens = off", f"game.gfx_aa = {antialiasing}"]
                 expected += [] if clouds is None else [f"game.clouds = {clouds}"]
@@ -589,7 +595,7 @@ class Launches(unittest.TestCase):
     def test_only_the_gpu_runs_trace_frames(self):
         for run, entry in self.records.items():
             with self.subTest(run=run):
-                self.assertEqual("-f" in entry["options"], run.startswith("gpu-"))
+                self.assertEqual("-f" in entry["options"], run in TIMED_RUNS)
 
     def test_only_the_clip_records_video(self):
         for run, entry in self.records.items():
@@ -605,6 +611,11 @@ class Launches(unittest.TestCase):
                         "plume-off: no 'Home steam: on quality=High vents=4' line"):
             with self.subTest(failure=failure):
                 self.assertIn(failure, result.stderr)
+
+    def test_a_timed_run_at_the_owners_size_must_log_its_steam(self):
+        result, _ = self.walk(FAKE_NO_STEAM="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gpu-high-steam-1440: no 'Home steam: on quality=High vents=4' line", result.stderr)
 
     def test_taa_in_the_smaa_rock_run_fails_the_walk(self):
         result, _ = self.walk(slots="8", FAKE_TAA_ALWAYS="1")
@@ -726,6 +737,22 @@ class Launches(unittest.TestCase):
         for pid in started:
             with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
+
+    def test_where_the_owner_plays_is_printed_and_never_judged(self):
+        result, _ = self.walk(FAKE_GPU_HIGH_STEAM_1440_MS="40.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("where the owner plays (2560x1440, Workshop steam High), not judged: gpu medians: Off 4.00 ms"
+                      " (p90 5.00), High 40.00 ms (p90 41.00), Low, at half resolution with the steam, 5.00 ms"
+                      " (p90 6.00)", result.stdout)
+        self.assertIn("where the owner plays: High less Off: 36.00 ms, 18.27 ms at 2572 MHz\n", result.stdout)
+        self.assertIn("where the owner plays: Low less Off: 1.00 ms, 0.51 ms at 2572 MHz\n", result.stdout)
+        self.assertEqual(sum("Clouds budget" in line for line in result.stdout.splitlines()), 2)
+
+    def test_unlike_clocks_mark_the_owners_numbers_as_an_estimate(self):
+        result, _ = self.walk(FAKE_GPU_OFF_STEAM_1440_MHZ="870")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(an estimate only: the graphics clocks lie more than 3% apart: Off 870 MHz, High 1305 MHz)",
+                      result.stdout)
 
     def test_a_walk_alone_on_the_gpu_fails_over_budget(self):
         result, _ = self.walk(FAKE_GPU_HIGH_MS="4.0")

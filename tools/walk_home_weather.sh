@@ -5,8 +5,8 @@
 # XDG data): live Home with its own save, and two of the Rock City preview. The sky stays on: no
 # --no-sky. Every settings file names Workshop steam, Gardens (Off: they move) and the antialiasing
 # (SMAA; TAA in rock-taa only), which counts in Rock City; live Home draws with MSAA whatever it says.
-# Twenty-four launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
-# in pwq.json, or PWQ_WALK_SLOTS=1), else twenty: the four gpu-* runs and the budget are skipped and
+# Twenty-seven launches when the walk has the GPU to itself (PWQ_GPU_EXCLUSIVE=1, from gpu_exclusive
+# in pwq.json, or PWQ_WALK_SLOTS=1), else twenty: the seven gpu-* runs and the budget are skipped and
 # reported as NOT MEASURED. 1280x720, except the runs named *-1440 and clip, at 2560x1440.
 #
 #  tour      Clouds High, the clock running. On the start card (the Month held at tick 1) two
@@ -77,6 +77,10 @@
 #            HOLD: inconclusive, and the walk fails, when the two Off medians differ by more than
 #            0.3 ms or High or Low costs less than -0.3 ms: repeat the walk alone. A disturbance
 #            inside High or Low alone still reads as a higher cost.
+#  gpu-off-steam-1440, gpu-high-steam-1440, gpu-low-steam-1440
+#            where the owner plays: the same path at 2560x1440 with Workshop steam High, its default,
+#            under Clouds Off, High and Low. With that steam Low marches at half resolution. Printed
+#            beside this Off and not judged: no budget is set for this size.
 #
 # The card's clock. It follows the load, so the lighter Off is clocked lower, reads dearer and makes
 # a cost look small. Each gpu-* run samples the graphics and memory clock twice a second (card.csv)
@@ -125,7 +129,8 @@ WEATHER_LARGE_SIZE=2560x1440
 WEATHER_STILL_RUNS=(day-off day-clouds-low day-high plume-off plume-clouds-low plume-high)
 WEATHER_LOOK_RUNS=(tour rock rock-taa stills stills-low look-off baseline
     "${WEATHER_STILL_RUNS[@]}" "${WEATHER_STILL_RUNS[@]/%/-1440}" clip)
-WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-off gpu-high gpu-low gpu-off-again)
+WEATHER_RUNS=("${WEATHER_LOOK_RUNS[@]}" gpu-off gpu-high gpu-low gpu-off-again
+    gpu-off-steam-1440 gpu-high-steam-1440 gpu-low-steam-1440)
 # The low view's two right-drags, in the order weather_low_view makes them.
 WEATHER_LOW_TILT='drag:3:0:-280:0.8'
 WEATHER_LOW_TURN='drag:3:-330:0:5.5'
@@ -173,9 +178,9 @@ weather_centre() {
 # The Clouds line of a run's settings file; the baseline has none.
 weather_clouds() {
     case ${1%-1440} in
-        tour | rock | rock-taa | stills | day-high | plume-high | clip | gpu-high) printf 'high\n' ;;
-        stills-low | day-clouds-low | plume-clouds-low | gpu-low) printf 'low\n' ;;
-        look-off | day-off | plume-off | gpu-off | gpu-off-again) printf 'off\n' ;;
+        tour | rock | rock-taa | stills | day-high | plume-high | clip | gpu-high | gpu-high-steam) printf 'high\n' ;;
+        stills-low | day-clouds-low | plume-clouds-low | gpu-low | gpu-low-steam) printf 'low\n' ;;
+        look-off | day-off | plume-off | gpu-off | gpu-off-again | gpu-off-steam) printf 'off\n' ;;
         baseline) ;;
         *) fail "no run named $1" ;;
     esac
@@ -183,7 +188,7 @@ weather_clouds() {
 
 weather_steam() {
     case $1 in
-        plume-*) printf 'high\n' ;;
+        plume-* | gpu-*-steam-1440) printf 'high\n' ;;
         *) printf 'off\n' ;;
     esac
 }
@@ -322,7 +327,7 @@ weather_steps() {
                 ' sleep:1 shot:clip-end'
             ;;
         gpu-*)
-            printf '%s' "$start_card sleep:1 $begin sleep:3 at:640:360 scroll:7 sleep:3 scroll:9 sleep:3" \
+            printf '%s' "$start_card sleep:1 $begin sleep:3 at:$centre scroll:7 sleep:3 scroll:9 sleep:3" \
                 ' scroll:-16 sleep:3 drag:3:280:0:2.0 sleep:3 drag:3:-280:0:2.0 sleep:3'
             ;;
         *) fail "no run named $1" ;;
@@ -390,7 +395,7 @@ weather_judge() {
     local tree=$1 run shots=()
     shift
     for run in "$@"; do
-        shots+=("$run:$(weather_size "$run"):$(weather_clouds "$run")=$(weather_shots "$run" | paste -sd, -)")
+        shots+=("$run:$(weather_size "$run"):$(weather_clouds "$run"):$(weather_steam "$run")=$(weather_shots "$run" | paste -sd, -)")
     done
     python3 -B - "$tree" "$(dirname "${BASH_SOURCE[0]}")/check_home_frames.py" "${shots[@]}" <<'PY'
 import csv
@@ -464,6 +469,8 @@ OFF_DIFFERENCE_MAX_MS = 0.3
 COST_MIN_MS = -0.3
 # In launch order: the two Off runs stand around High and Low.
 GPU_RUNS = ("gpu-off", "gpu-high", "gpu-low", "gpu-off-again")
+# Off, High and Low at the owner's size and steam.
+OWNER_RUNS = ("gpu-off-steam-1440", "gpu-high-steam-1440", "gpu-low-steam-1440")
 # How far the weather clock must run between the tour's two first drawn frames. The tour's sleeps
 # alone between them pass 15 s, so 5 s shows the clock ran without depending on frame timing.
 TOUR_CLOCK_MIN_S = 5.0
@@ -579,7 +586,7 @@ def check_pairs(run, frames, pairs, minimum, what):
 
 def check_required_lines(run, lines):
     text = "\n".join(lines)
-    required = REQUIRED_LINES.get(run, ()) + ((STEAM_DRAWN,) if run.startswith("plume-") else ())
+    required = REQUIRED_LINES.get(run, ()) + ((STEAM_DRAWN,) if steam[run] == "high" else ())
     failures.extend(f"{run}: no '{line}' line in its log" for line in required if line not in text)
     failures.extend(f"{run}: a '{line}' line in its log" for line in FORBIDDEN_LINES.get(run, ()) if line in text)
 
@@ -830,11 +837,33 @@ def check_gpu_budget():
         report_verdict(f"Clouds budget, {quality}", budget_verdict(cost, BUDGET_MS[quality]))
 
 
+def print_where_the_owner_plays():
+    """Printed and never judged: no budget is set for this size."""
+    measured = [timed_run(run) for run in OWNER_RUNS]
+    if None in measured:
+        return
+    off, high, low = measured
+    print(f"home-weather: where the owner plays (2560x1440, Workshop steam High), not judged: gpu medians:"
+          f" Off {off.median_ms:.2f} ms (p90 {off.p90_ms:.2f}), High {high.median_ms:.2f} ms (p90 {high.p90_ms:.2f}),"
+          f" Low, at half resolution with the steam, {low.median_ms:.2f} ms (p90 {low.p90_ms:.2f})")
+    for run, timed in zip(OWNER_RUNS, measured):
+        print_clock(run, timed)
+    for quality, timed in (("High", high), ("Low", low)):
+        line = f"{quality} less Off: {cost_over_off(timed.median_ms, off.median_ms, off.median_ms):.2f} ms"
+        if off.clock and timed.clock:
+            converted = [at_nominal_clock(run.median_ms, run.clock) for run in (timed, off, off)]
+            line += f", {cost_over_off(*converted):.2f} ms at {NOMINAL_BOOST_MHZ} MHz"
+        reason = unlike_clocks({"Off": off.clock, quality: timed.clock})
+        if reason:
+            line += f" (an estimate only: {reason})"
+        print(f"home-weather: where the owner plays: {line}")
+
+
 try:
-    shots, sizes, clouds = {}, {}, {}
+    shots, sizes, clouds, steam = {}, {}, {}, {}
     for entry in run_shots:
         head, names = entry.split("=", 1)
-        run, size, setting = head.split(":")
+        run, size, setting, steam[run] = head.split(":")
         clouds[run] = setting
         sizes[run] = tuple(int(side) for side in size.split("x"))
         shots[run] = names
@@ -889,6 +918,7 @@ try:
 
     if "gpu-off" in shots:
         check_gpu_budget()
+        print_where_the_owner_plays()
 except (OSError, ValueError, KeyError) as error:
     failures.append(str(error))
 
