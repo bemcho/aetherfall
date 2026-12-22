@@ -56,8 +56,9 @@ pub(in crate::home) const HOME_LOOK_SETTING: &str = "gfx_home_look";
 /// changes the least. The painting has both (deep contrast, saturated gold), so the two to try
 /// next are `Tonemapping::AcesFitted` (more contrast; bright reds and greens turn orange, close to
 /// the painting's gold) and `Tonemapping::AgX` (neutral and desaturating, so the less likely).
-/// Bloom needs an HDR target, and with one Bevy tonemaps the whole picture, the custom sky cards
-/// (`table_clouds.wgsl`) too, where before only the lit city meshes were tonemapped.
+/// Bloom needs an HDR target, and so does TAA (`graphics.rs`). With one Bevy tonemaps the whole
+/// picture, the custom sky cards (`table_clouds.wgsl`) too, where without one only the lit meshes
+/// are tonemapped.
 const TONEMAPPER: Tonemapping = Tonemapping::TonyMcMapface;
 
 /// The sky light's source cubemap: square, a power of two (the generator requires it), and
@@ -724,8 +725,8 @@ mod tests {
         assert!((elevation(&sun) - daylight.sun_elevation).abs() < 1e-4);
     }
 
-    /// The camera and the sun of live Home in today's light: TAA, the default antialiasing, over
-    /// Bevy's colours and the sun Home spawns.
+    /// The camera and the sun of live Home in today's light: TAA, the default antialiasing, with
+    /// its HDR target, Bevy's tonemapper and the sun Home spawns.
     fn assert_todays_light(app: &mut App, camera: Entity) {
         assert_eq!(
             camera_effects(app, camera),
@@ -734,6 +735,7 @@ mod tests {
                 "temporal jitter",
                 "mip bias",
                 "motion vector prepass",
+                "HDR",
                 "depth prepass",
             ]
         );
@@ -905,7 +907,9 @@ mod tests {
             return;
         }
         let scratch = Scratch::new("city-look-switch-clouds");
-        fs::write(scratch.0.join("settings.txt"), "game.clouds = high\n").expect("a settings file");
+        // Under SMAA, so that the clouds and the look alone bring the HDR.
+        let rows = "game.clouds = high\ngame.gfx_aa = smaa\n";
+        fs::write(scratch.0.join("settings.txt"), rows).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         app.update();
         let camera = the_home_camera(&mut app);

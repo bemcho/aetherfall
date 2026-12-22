@@ -8,8 +8,10 @@
 //! it, and the log says when TAA has drawn.
 //!
 //! The weather (`weather.rs`) puts its `Hdr` on itself, in the frame it needs it, and states the
-//! need with [`WeatherNeedsHdr`], so the plan never takes that `Hdr` from it. The sky (`sky.rs`)
-//! adds a depth prepass only to a camera without one, and a planned camera always has one.
+//! need with [`WeatherNeedsHdr`], so the plan never takes that `Hdr` from it. The other way round,
+//! [`PictureNeedsHdr`] tells the weather that the look or TAA needs the `Hdr` too. The sky
+//! (`sky.rs`) adds a depth prepass only to a camera without one, and a planned camera always has
+//! one.
 
 mod antialiasing;
 mod plan;
@@ -40,7 +42,7 @@ use gt_settings::Settings;
 
 use self::{
     antialiasing::{Antialiasing, AntialiasingReader},
-    plan::{CameraPlan, Needs, View, plan},
+    plan::{CameraPlan, Needs, View, needs_hdr_without_weather, plan},
 };
 use crate::{driver::LookAt, home::HomeScene};
 
@@ -75,9 +77,14 @@ const TAA_PASS_TIME: DiagnosticPath = DiagnosticPath::const_new("render/taa/elap
 pub(crate) struct CityLook;
 
 /// The weather's statement of need: its clouds composite onto an HDR target. The weather puts the
-/// `Hdr` on with this mark and takes both off together, unless the look still holds the `Hdr`.
+/// `Hdr` on with this mark and takes both off together, unless the picture still needs the `Hdr`.
 #[derive(Component)]
 pub(crate) struct WeatherNeedsHdr;
+
+/// The graphics owner's statement: the camera's picture needs `Hdr` whether or not the weather
+/// does, for the look or for TAA.
+#[derive(Component)]
+pub(crate) struct PictureNeedsHdr;
 
 /// The system that applies the plans. The look states its need before it. The sky and the weather
 /// run later in the frame.
@@ -108,7 +115,7 @@ pub(crate) fn add<SkyMark: Component>(app: &mut App) {
                 report_the_first_taa_pass,
             ),
         )
-        // Once the cameras have their sizes and the weather's `Hdr` is on.
+        // Once the cameras have their sizes and the weather has stated its need.
         .add_systems(Last, reset_the_history_of_another_picture);
 }
 
@@ -118,6 +125,7 @@ struct PlannedCamera<SkyMark: Component> {
     city_look: Has<CityLook>,
     home: Has<HomeScene>,
     weather_needs_hdr: Has<WeatherNeedsHdr>,
+    picture_needs_hdr: Has<PictureNeedsHdr>,
     sky_mark: Has<SkyMark>,
     msaa: Option<&'static Msaa>,
     hdr: Has<Hdr>,
@@ -180,6 +188,11 @@ fn apply_camera_plans<SkyMark: Component>(
             info!("City look antialiasing: {antialiasing:?}");
         }
         apply_the_difference(&mut entity, &camera, wanted);
+        reconcile(
+            &mut entity,
+            camera.picture_needs_hdr,
+            needs_hdr_without_weather(camera.view(), antialiasing).then_some(PictureNeedsHdr),
+        );
     }
 }
 
@@ -300,23 +313,28 @@ fn reset_the_history_at_a_cut(
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Picture {
     size: Option<UVec2>,
-    hdr: bool,
+    clouds: bool,
     city_look: bool,
 }
 
-/// A window resize, another render scale, the look coming or going and the weather's `Hdr` leave
+/// A window resize, another render scale, the look or the weather's clouds coming or going leave
 /// a history that is not of this picture, though the view may not have moved.
 fn reset_the_history_of_another_picture(
-    mut cameras: Query<(&Camera, Has<Hdr>, Has<CityLook>, &mut TemporalAntiAliasing)>,
+    mut cameras: Query<(
+        &Camera,
+        Has<WeatherNeedsHdr>,
+        Has<CityLook>,
+        &mut TemporalAntiAliasing,
+    )>,
     mut drawn: Local<Option<Picture>>,
 ) {
-    let Ok((camera, hdr, city_look, mut taa)) = cameras.single_mut() else {
+    let Ok((camera, clouds, city_look, mut taa)) = cameras.single_mut() else {
         *drawn = None;
         return;
     };
     let picture = Picture {
         size: camera.physical_target_size(),
-        hdr,
+        clouds,
         city_look,
     };
     if drawn
@@ -869,18 +887,68 @@ mod tests {
         assert_eq!(carried(&app, camera), live_home_with_taa());
     }
 
+    const BOTH_ANTIALIASINGS: [(&str, Antialiasing); 2] =
+        [("taa", Antialiasing::Taa), ("smaa", Antialiasing::Smaa)];
+
     #[test]
     fn live_home_under_the_clouds_has_hdr_too() {
-        let scratch = Scratch::new("graphics-weather");
+        for (choice, antialiasing) in BOTH_ANTIALIASINGS {
+            let scratch = Scratch::new(&format!("graphics-weather-{choice}"));
+            store_settings(
+                &scratch,
+                &format!("game.clouds = high\ngame.{ANTIALIASING_SETTING} = {choice}\n"),
+            );
+            let mut app = live_home_app(&scratch, |_| {});
+            app.update();
+            let camera = the_camera(&mut app);
+
+            assert_eq!(
+                carried(&app, camera),
+                live_home_under_the_clouds(antialiasing),
+                "{choice}"
+            );
+        }
+    }
+
+    /// How often `Hdr` was put on or taken off the camera since the writes were last cleared.
+    fn hdr_writes(app: &App) -> usize {
+        let writes = &app.world().resource::<CameraWrites>().0;
+        writes
+            .iter()
+            .filter(|(_, component)| *component == std::any::type_name::<Hdr>())
+            .count()
+    }
+
+    #[test]
+    fn hdr_stays_while_taa_or_the_clouds_need_it_and_leaves_with_both() {
+        let scratch = Scratch::new("graphics-hdr-holders");
         set_clouds(&scratch, "high");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_app(&scratch, |app| {
+            watch_the_camera_writes(app);
+            watch_the_writes(app);
+        });
         app.update();
         let camera = the_camera(&mut app);
+        // Each choice, whether the camera then has `Hdr`, and how often that was written.
+        let steps = [
+            ("clouds", "off", true, 0),
+            ("clouds", "high", true, 0),
+            (ANTIALIASING_SETTING, "smaa", true, 0),
+            (ANTIALIASING_SETTING, "taa", true, 0),
+            (ANTIALIASING_SETTING, "smaa", true, 0),
+            ("clouds", "off", false, 1),
+            (ANTIALIASING_SETTING, "taa", true, 1),
+            (ANTIALIASING_SETTING, "smaa", false, 1),
+        ];
 
-        assert_eq!(
-            carried(&app, camera),
-            live_home_under_the_clouds(Antialiasing::Taa)
-        );
+        for (setting, value, hdr, written) in steps {
+            app.world_mut().resource_mut::<CameraWrites>().0.clear();
+            choose(&mut app, setting, value);
+            assert_eq!(carried(&app, camera).hdr, hdr, "{setting} {value}");
+            app.update();
+            assert_eq!(hdr_writes(&app), written, "{setting} {value}");
+            assert_quiet_frames(&mut app, camera);
+        }
     }
 
     #[test]
@@ -985,38 +1053,41 @@ mod tests {
 
     #[test]
     fn the_plan_the_sky_and_the_weather_never_write_against_each_other() {
-        let scratch = Scratch::new("graphics-owners");
-        turn_the_golden_light_off(&scratch);
-        let mut app = live_home_app(&scratch, watch_the_camera_writes);
-        app.update();
-        let clouds_alone = live_home_under_the_clouds(Antialiasing::Taa);
-        let golden = rock_city_with_taa();
-        // Each Settings choice, and the row live Home then carries.
-        let choices = [
-            ("clouds", "high", clouds_alone),
-            ("gfx_home_look", "on", golden),
-            ("clouds", "off", golden),
-            ("gfx_home_look", "off", live_home_with_taa()),
-            ("gfx_home_look", "on", golden),
-            ("clouds", "high", golden),
-            ("gfx_home_look", "off", clouds_alone),
-            ("clouds", "off", live_home_with_taa()),
-        ];
+        for (choice, antialiasing) in BOTH_ANTIALIASINGS {
+            let scratch = Scratch::new(&format!("graphics-owners-{choice}"));
+            set_antialiasing(&scratch, choice);
+            let mut app = live_home_app(&scratch, watch_the_camera_writes);
+            app.update();
+            let today = plan(View::LiveHome, antialiasing, Needs::default());
+            let clouds_alone = live_home_under_the_clouds(antialiasing);
+            let golden = plan(View::RockCity, antialiasing, Needs::default());
+            // Each Settings choice, and the row live Home then carries.
+            let choices = [
+                ("clouds", "high", clouds_alone),
+                ("gfx_home_look", "on", golden),
+                ("clouds", "off", golden),
+                ("gfx_home_look", "off", today),
+                ("gfx_home_look", "on", golden),
+                ("clouds", "high", golden),
+                ("gfx_home_look", "off", clouds_alone),
+                ("clouds", "off", today),
+            ];
 
-        for (setting, value, live_home) in choices {
-            let step = format!("{setting} {value}");
-            let row = row_after_single_writes(&mut app, |app| choose(app, setting, value));
-            assert_eq!(row, live_home, "{step}");
+            for (setting, value, live_home) in choices {
+                let step = format!("{choice}: {setting} {value}");
+                let row = row_after_single_writes(&mut app, |app| choose(app, setting, value));
+                assert_eq!(row, live_home, "{step}");
 
-            let row = row_after_single_writes(&mut app, press_f3);
-            assert_eq!(row, rock_city_with_taa(), "{step}, F3");
-            let row = row_after_single_writes(&mut app, press_f3);
-            assert_eq!(row, live_home, "{step}, F3 back");
+                let row = row_after_single_writes(&mut app, press_f3);
+                assert_eq!(row, golden, "{step}, F3");
+                let row = row_after_single_writes(&mut app, press_f3);
+                assert_eq!(row, live_home, "{step}, F3 back");
 
-            let row = row_after_single_writes(&mut app, press_f9);
-            assert_eq!(row, plain(), "{step}, F9");
-            let row = row_after_single_writes(&mut app, press_f9);
-            assert_eq!(row, live_home, "{step}, F9 back");
+                let row = row_after_single_writes(&mut app, press_f9);
+                assert_eq!(row, plain(), "{step}, F9");
+                let row = row_after_single_writes(&mut app, press_f9);
+                assert_eq!(row, live_home, "{step}, F9 back");
+            }
         }
     }
 
@@ -1184,13 +1255,15 @@ mod tests {
         }
     }
 
-    /// The plan takes `Hdr` off with the look and the weather puts it back later in the same
-    /// frame, so this Apply cannot promise a single write: only the frame's row and quiet after.
+    /// Under TAA the `Hdr` stays through it, so each component is written once.
     #[test]
     fn one_apply_of_the_golden_light_off_and_clouds_on_draws_the_clouds_row_at_once() {
         let scratch = Scratch::new("graphics-apply-light-and-clouds");
         turn_the_golden_light_off(&scratch);
-        let mut app = live_home_app(&scratch, watch_the_writes);
+        let mut app = live_home_app(&scratch, |app| {
+            watch_the_camera_writes(app);
+            watch_the_writes(app);
+        });
         app.update();
         let camera = the_camera(&mut app);
         choose(&mut app, "gfx_home_look", "on");
@@ -1198,14 +1271,12 @@ mod tests {
         assert_eq!(carried(&app, camera), rock_city_with_taa());
         use_the_history(&mut app, camera);
 
-        choose_together(&mut app, &[("gfx_home_look", "off"), ("clouds", "high")]);
+        let row = row_after_single_writes(&mut app, |app| {
+            choose_together(app, &[("gfx_home_look", "off"), ("clouds", "high")]);
+        });
 
-        assert_eq!(
-            carried(&app, camera),
-            live_home_under_the_clouds(Antialiasing::Taa)
-        );
+        assert_eq!(row, live_home_under_the_clouds(Antialiasing::Taa));
         assert!(history_is_reset(&app, camera));
-        app.update();
         assert_quiet_frames(&mut app, camera);
     }
 

@@ -31,11 +31,13 @@
 //!   the march writes the steam into a third target of its own ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
-//!   then keeps the `Hdr` when the look that shares it leaves. Both come off together, the `Hdr`
-//!   not while bloom (the look) still needs it. The tonemapper is never changed. The steam alone
-//!   adds no `Hdr`, which would have Bevy tonemap the sky's materials too: it blends into the
-//!   view's own sRGB target ([`CompositeTarget`]), where no tonemapping follows, so the shader
-//!   gives it display colour.
+//!   then keeps the `Hdr` when the look or TAA that shares it leaves. Both come off together, the
+//!   `Hdr` not while the graphics owner says with [`PictureNeedsHdr`] that the look or TAA still
+//!   needs it. The tonemapper is never changed. The steam alone adds no `Hdr`, which would have
+//!   Bevy tonemap the sky's materials too. It takes the camera's picture as it is
+//!   ([`CompositeTarget`], from the view's format): under TAA or the look the HDR target, tonemapped
+//!   afterwards, and otherwise the view's own sRGB target, where no tonemapping follows, so the
+//!   shader gives it display colour.
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
@@ -75,7 +77,6 @@ use bevy::{
     },
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     pbr::PbrPlugin,
-    post_process::bloom::Bloom,
     prelude::*,
     render::{
         GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
@@ -116,7 +117,7 @@ use super::{
 };
 use crate::{
     AppState,
-    graphics::WeatherNeedsHdr,
+    graphics::{PictureNeedsHdr, WeatherNeedsHdr},
     home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
     pause::pause_closed,
 };
@@ -609,7 +610,7 @@ struct HomeCamera {
     carries_weather: Has<HomeWeather>,
     hdr: Has<Hdr>,
     needs_hdr: Has<WeatherNeedsHdr>,
-    bloom: Has<Bloom>,
+    picture_needs_hdr: Has<PictureNeedsHdr>,
 }
 
 type HomeCameras<'w, 's> = Query<'w, 's, HomeCamera, With<Camera3d>>;
@@ -646,12 +647,12 @@ fn camera_facts(cameras: &HomeCameras) -> Vec<CameraFacts> {
         .collect()
 }
 
-/// Who holds a camera's `Hdr`: the weather's stated need, and the look's bloom, which needs the
-/// HDR target too.
+/// Who holds a camera's `Hdr`: the weather's stated need, and the picture's own, which the
+/// graphics owner states for the look and for TAA.
 #[derive(Clone, Copy)]
 struct HdrHolders {
     weather: bool,
-    bloom: bool,
+    picture: bool,
 }
 
 /// What a fresh weather takes from the world when it first rides a camera.
@@ -864,23 +865,23 @@ fn strip_other_cameras(commands: &mut Commands, cameras: &HomeCameras, rider: Op
         if home.carries_weather && Some(home.entity) != rider {
             let holders = HdrHolders {
                 weather: home.needs_hdr,
-                bloom: home.bloom,
+                picture: home.picture_needs_hdr,
             };
             take_the_weather_off(commands, home.entity, holders);
         }
     }
 }
 
-/// Brings `Hdr` where `wanted` needs it and the camera has none (the look takes its own off when
-/// it goes), and states that need even where the look's `Hdr` is already there. Takes both back
-/// where it no longer does.
+/// Brings `Hdr` where `wanted` needs it and the camera has none (the graphics owner takes the
+/// look's or TAA's off when that goes), and states that need even where their `Hdr` is already
+/// there. Takes both back where it no longer does.
 fn settle_hdr(commands: &mut Commands, cameras: &HomeCameras, camera: Entity, wanted: &Wanted) {
     let Ok(home) = cameras.get(camera) else {
         return;
     };
     if !wanted.needs_hdr() {
         if home.needs_hdr {
-            give_back_hdr(commands, camera, home.bloom);
+            give_back_hdr(commands, camera, home.picture_needs_hdr);
         }
         return;
     }
@@ -892,12 +893,12 @@ fn settle_hdr(commands: &mut Commands, cameras: &HomeCameras, camera: Entity, wa
     }
 }
 
-/// Takes off the weather's need and the `Hdr` with it, unless bloom holds it: it requires the HDR
-/// target, so the look owns it now.
-fn give_back_hdr(commands: &mut Commands, camera: Entity, bloom: bool) {
+/// Takes off the weather's need and the `Hdr` with it, unless the picture needs it by itself: the
+/// graphics owner holds it then.
+fn give_back_hdr(commands: &mut Commands, camera: Entity, picture_needs_it: bool) {
     let mut entity = commands.entity(camera);
     entity.remove::<WeatherNeedsHdr>();
-    if !bloom {
+    if !picture_needs_it {
         entity.remove::<Hdr>();
     }
 }
@@ -906,14 +907,14 @@ fn give_back_hdr(commands: &mut Commands, camera: Entity, bloom: bool) {
 fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHolders) {
     commands.entity(camera).remove::<HomeWeather>();
     if holders.weather {
-        give_back_hdr(commands, camera, holders.bloom);
+        give_back_hdr(commands, camera, holders.picture);
     }
 }
 
 type RiddenCameras<'w, 's> = Query<
     'w,
     's,
-    (Entity, Has<WeatherNeedsHdr>, Has<Bloom>),
+    (Entity, Has<WeatherNeedsHdr>, Has<PictureNeedsHdr>),
     Or<(With<HomeWeather>, With<WeatherNeedsHdr>)>,
 >;
 
@@ -923,10 +924,10 @@ fn leave_every_camera(
     mut screen: ResMut<SteamScreen>,
 ) {
     screen.ask_for(None);
-    for (camera, needs_hdr, has_bloom) in &cameras {
+    for (camera, needs_hdr, picture_needs_hdr) in &cameras {
         let holders = HdrHolders {
             weather: needs_hdr,
-            bloom: has_bloom,
+            picture: picture_needs_hdr,
         };
         take_the_weather_off(&mut commands, camera, holders);
     }
@@ -2337,15 +2338,31 @@ mod tests {
         std::fs::read_to_string(asset(path)).expect("the shader file")
     }
 
-    /// A test's Settings file with the Clouds row set to `choice`, or without the row, and live
-    /// Home's golden light off, so that its camera has no `Hdr` of its own.
-    fn clouds_settings(scratch: &Scratch, choice: Option<&str>) {
-        let clouds = choice.map_or_else(String::new, |choice| format!("game.clouds = {choice}\n"));
-        let lines = format!("game.gfx_home_look = off\n{clouds}");
+    /// The graphics owner's Antialiasing row.
+    const ANTIALIASING_KEY: &str = "gfx_aa";
+
+    /// The rows under which only the weather brings live Home an `Hdr`: the golden light off, and
+    /// SMAA, since TAA, the default, holds one of its own. A test of the weather's own rule stores
+    /// them.
+    const WEATHER_ALONE: [(&str, &str); 2] = [("gfx_home_look", "off"), (ANTIALIASING_KEY, "smaa")];
+
+    /// A test's Settings file with the given game rows.
+    fn write_rows(scratch: &Scratch, rows: &[(&str, &str)]) {
+        let lines: String = rows
+            .iter()
+            .map(|(key, value)| format!("game.{key} = {value}\n"))
+            .collect();
         std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
 
-    /// The Rock City preview (the look's bloom brings its own `Hdr`) with the Clouds row set.
+    /// [`WEATHER_ALONE`] with the Clouds row set to `choice`, or without the row.
+    fn clouds_settings(scratch: &Scratch, choice: Option<&str>) {
+        let clouds = choice.map(|choice| (CLOUDS_SETTING, choice));
+        let rows: Vec<_> = WEATHER_ALONE.into_iter().chain(clouds).collect();
+        write_rows(scratch, &rows);
+    }
+
+    /// The Rock City preview (the look brings its own `Hdr`) with the Clouds row set.
     fn rock_city_app(scratch: &Scratch, choice: Option<&str>) -> App {
         clouds_settings(scratch, choice);
         let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
@@ -2354,7 +2371,7 @@ mod tests {
         app
     }
 
-    /// Live Home (the look stored off, so no `Hdr` of its own) with the Clouds row set.
+    /// Live Home under [`WEATHER_ALONE`] with the Clouds row set.
     fn live_app(scratch: &Scratch, choice: &str) -> App {
         clouds_settings(scratch, Some(choice));
         let mut app = live_home_app(scratch, |_| {});
@@ -3609,14 +3626,9 @@ mod tests {
 
     // ---- The workshop steam ------------------------------------------------------------------
 
-    /// A test's Settings file with the given game rows.
+    /// [`WEATHER_ALONE`] with the given game rows.
     fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
-        let lines: String = [("gfx_home_look", "off")]
-            .iter()
-            .chain(rows)
-            .map(|(key, value)| format!("game.{key} = {value}\n"))
-            .collect();
-        std::fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
+        write_rows(scratch, &[&WEATHER_ALONE[..], rows].concat());
     }
 
     /// The rows of a player who switched the steam off; with no row it is High.
@@ -3757,7 +3769,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_clouds_and_the_look_bring_hdr_and_the_composite_takes_the_views_format() {
+    fn under_smaa_only_the_clouds_and_the_look_bring_hdr_and_the_composite_takes_the_format() {
         let steam: &[(&str, &str)] = &[(STEAM_SETTING, "high")];
         let clouds: &[(&str, &str)] = &[(CLOUDS_SETTING, "high"), (STEAM_SETTING, "off")];
         let both = [(CLOUDS_SETTING, "high"), (STEAM_SETTING, "high")];
@@ -3803,6 +3815,76 @@ mod tests {
             assert_eq!(carried(&app), [true; 2]);
             choose_clouds(&mut app, "off");
             assert!(the_weather(&mut app).steam.is_some());
+        }
+    }
+
+    fn choose_antialiasing(app: &mut App, choice: &str) {
+        app.world_mut().write_message(SetGameValue {
+            key: ANTIALIASING_KEY.into(),
+            value: choice.into(),
+        });
+        app.update();
+        app.update();
+    }
+
+    /// Live Home with no Antialiasing row stored, so under TAA, and `rows` set, under a city of
+    /// its own.
+    fn live_city_app_under_the_default(scratch: &Scratch, rows: &[(&str, &str)]) -> App {
+        write_rows(scratch, &[&[("gfx_home_look", "off")][..], rows].concat());
+        let mut app = live_home_app(scratch, |_| {});
+        app.update();
+        show_a_city(&mut app);
+        app
+    }
+
+    #[test]
+    fn under_taa_the_clouds_and_f6_never_take_its_hdr() {
+        let scratch = Scratch::new("weather-hdr-taa");
+        let rows = [(CLOUDS_SETTING, "high"), (STEAM_SETTING, "high")];
+        let mut app = live_city_app_under_the_default(&scratch, &rows);
+        let camera = active_perspective_camera(&mut app);
+        assert!(app.world().entity(camera).contains::<Hdr>());
+        count_handovers(&mut app);
+
+        choose_clouds(&mut app, "off");
+        tap(&mut app, KeyCode::F6);
+        tap(&mut app, KeyCode::F6);
+        choose_clouds(&mut app, "high");
+        // Nothing left to draw: the pass leaves the camera altogether.
+        choose_steam(&mut app, "off");
+        choose_clouds(&mut app, "off");
+        assert!(weather_cameras(&mut app).is_empty());
+
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<Hdr>() && !entity.contains::<WeatherNeedsHdr>());
+        assert_eq!(*app.world().resource::<Handovers>(), Handovers::default());
+    }
+
+    /// The steam's colour follows the target of the frame, which Bevy picks by the camera's `Hdr`,
+    /// not the Clouds row: under TAA the steam alone is tonemapped once, by Bevy's pass.
+    #[test]
+    fn steam_alone_gives_the_colour_the_cameras_hdr_asks_for_with_clouds_off() {
+        let scratch = Scratch::new("steam-follows-hdr");
+        let mut app = live_city_app_under_the_default(&scratch, &[(STEAM_SETTING, "high")]);
+        let camera = active_perspective_camera(&mut app);
+        let down = Vec3::NEG_Y;
+        let cases = [
+            ("taa", CompositeTarget::Hdr),
+            ("smaa", CompositeTarget::Display),
+            ("taa", CompositeTarget::Hdr),
+        ];
+        for (antialiasing, target) in cases {
+            choose_antialiasing(&mut app, antialiasing);
+            let weather = the_weather(&mut app);
+            assert_eq!(weather.clouds, None, "{antialiasing}");
+            let march = weather.steam.expect("the steam");
+            let format = view_format(&app, camera);
+            assert_eq!(CompositeTarget::of(format), Some(target), "{antialiasing}");
+            assert_eq!(
+                steam_for(Some(march), format, down),
+                march.uniform.for_view(down, target),
+                "{antialiasing}"
+            );
         }
     }
 

@@ -13,6 +13,10 @@
 //! The Home weather (`weather.rs`, Settings row "Clouds") shows and hides with the sky. The
 //! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
 //! the city, not the sky.
+//!
+//! The cards do not tonemap their own colour. On a camera with `Hdr` (TAA, the look or the
+//! weather's clouds) Bevy tonemaps them with the whole picture; without it they reach the screen
+//! as their shader gives them.
 
 #[path = "archipelago.rs"]
 mod archipelago;
