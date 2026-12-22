@@ -169,7 +169,9 @@ pub(in crate::home) fn add(app: &mut App) {
         (
             tag_turning_parts,
             turn_the_parts,
-            report_parts.run_if(home_first_shows_the_city()),
+            compare_with_the_city
+                .pipe(report_parts)
+                .run_if(home_first_shows_the_city()),
         )
             .chain()
             .before(TransformSystems::Propagate)
@@ -186,16 +188,21 @@ fn home_first_shows_the_city() -> impl SystemCondition<()> {
         .and_then(run_once)
 }
 
-/// Models arrive whenever their module has loaded, so parts are tagged as their names appear.
+/// Models arrive whenever their module has loaded, so parts are tagged as their names appear. A
+/// drawn piece is a child of its node and can carry the same name: only the node turns.
 fn tag_turning_parts(
     mut commands: Commands,
     table: Res<TurningParts>,
-    names: Query<(Entity, &Name), Added<Name>>,
+    names: Query<(Entity, &Name, &Transform), (Added<Name>, Without<Mesh3d>)>,
 ) {
-    for (entity, name) in &names {
-        if let Some(turning) = table.of_node(name) {
-            commands.entity(entity).insert(turning);
+    for (entity, name, transform) in &names {
+        let Some(turning) = table.of_node(name) else {
+            continue;
+        };
+        if transform.rotation != Quat::IDENTITY {
+            warn!("City turning parts: {name} has a rotation of its own, which is lost");
         }
+        commands.entity(entity).insert(turning);
     }
 }
 
@@ -208,30 +215,55 @@ fn turn_the_parts(clock: Res<WeatherClock>, mut parts: Query<(&Turning, &mut Tra
     }
 }
 
-/// Compares the table with the city that is shown.
-fn report_parts(
+/// How the table and the city that is shown fit together.
+#[derive(Debug, Default, PartialEq)]
+struct Comparison {
+    turning: usize,
+    /// In the table, not in the city.
+    missing: Vec<String>,
+    /// Beside a turning node, not in the table.
+    unknown: BTreeSet<String>,
+}
+
+fn compare_with_the_city(
     table: Res<TurningParts>,
     parts: Query<(&Name, &ChildOf), With<Turning>>,
     siblings: Query<&Children>,
     names: Query<&Name>,
-) {
+) -> Comparison {
     let turning: BTreeSet<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
     if turning.is_empty() {
-        info!("City turning parts: this release has none");
-        return;
+        return Comparison::default();
     }
-    info!("City turning parts: {} turn", turning.len());
-    let missing = table.missing(&turning);
-    if !missing.is_empty() {
-        warn!("City turning parts: not in the city: {missing:?}");
-    }
-    let unknown: BTreeSet<&str> = parts
+    let missing = table.missing(&turning).into_iter().map(str::to_owned);
+    let unknown = parts
         .iter()
         .filter_map(|(_, parent)| siblings.get(parent.parent()).ok())
         .flat_map(|children| names.iter_many(children))
         .filter_map(|name| name.ok().map(Name::as_str))
         .filter(|name| !table.knows(name))
-        .collect();
+        .map(str::to_owned);
+    Comparison {
+        turning: turning.len(),
+        missing: missing.collect(),
+        unknown: unknown.collect(),
+    }
+}
+
+fn report_parts(In(found): In<Comparison>) {
+    let Comparison {
+        turning,
+        missing,
+        unknown,
+    } = found;
+    if turning == 0 {
+        info!("City turning parts: this release has none");
+        return;
+    }
+    info!("City turning parts: {turning} turn");
+    if !missing.is_empty() {
+        warn!("City turning parts: not in the city: {missing:?}");
+    }
     if !unknown.is_empty() {
         warn!("City turning parts: not in turning.ron, so they stand still: {unknown:?}");
     }
@@ -241,11 +273,11 @@ fn report_parts(
 mod tests {
     use std::f32::consts::{FRAC_PI_2, PI, TAU as TURN};
 
-    use bevy::state::app::StatesPlugin;
+    use bevy::{ecs::system::RunSystemOnce, state::app::StatesPlugin};
 
     use super::*;
     use crate::{
-        home::live_home_app,
+        home::{art::city::NewCity, live_home_app},
         tests::{Scratch, tap},
     };
 
@@ -339,6 +371,10 @@ mod tests {
             refusal(&format!("{good}, {good}")),
             "turning.ron: two parts are named \"wheel\""
         );
+        assert_eq!(
+            refusal(&good.replace("start_deg: 0.0", "start_deg: inf")),
+            "turning.ron: wheel: start_deg is not a finite number"
+        );
     }
 
     #[test]
@@ -385,6 +421,8 @@ mod tests {
         assert!(elapsed > Duration::ZERO);
         assert_ne!(rotation(&app, first), Quat::IDENTITY);
         assert_eq!(rotation(&app, first), rotation(&app, late));
+        let drawn = app.world().get::<GlobalTransform>(late).unwrap().rotation();
+        assert!(drawn.abs_diff_eq(rotation(&app, late), NEAR), "{drawn}");
         let other = stream_in(&mut app, "south-works");
         assert_eq!(rotation(&app, other), Quat::IDENTITY);
     }
@@ -409,11 +447,65 @@ mod tests {
         assert_ne!(rotation(&app, wheel), held);
     }
 
+    /// What the report finds in a city whose one module has these nodes, each with a drawn piece.
+    fn found_in_a_city_of(nodes: &[&str]) -> Comparison {
+        let mut world = World::new();
+        world.insert_resource(TurningParts::parse(TURNING_RON).unwrap());
+        let module = world.spawn_empty().id();
+        for node in nodes {
+            let piece = (
+                Name::new(format!("{node}.Works | Bronze")),
+                Transform::default(),
+                Mesh3d::default(),
+            );
+            world.spawn((
+                Name::new((*node).to_owned()),
+                Transform::default(),
+                ChildOf(module),
+                children![piece],
+            ));
+        }
+        world.run_system_once(tag_turning_parts).unwrap();
+        world.run_system_once(compare_with_the_city).unwrap()
+    }
+
+    #[test]
+    fn the_report_names_what_stands_still_beside_a_turning_part() {
+        let found = found_in_a_city_of(&["south-works", "south-flywheel", "south-gear"]);
+
+        let rows = TurningParts::parse(TURNING_RON).unwrap().parts.len();
+        assert_eq!(found.turning, 1);
+        assert_eq!(found.missing.len(), rows - 1);
+        assert!(!found.missing.contains(&"south-flywheel".to_owned()));
+        assert_eq!(found.unknown, BTreeSet::from(["south-gear".to_owned()]));
+    }
+
+    #[test]
+    fn a_release_without_turning_parts_is_no_fault() {
+        let found = found_in_a_city_of(&["south-works"]);
+
+        assert_eq!(found, Comparison::default());
+    }
+
+    #[test]
+    fn a_drawn_piece_with_its_nodes_name_does_not_turn_as_well() {
+        let mut world = World::new();
+        world.insert_resource(TurningParts::parse(TURNING_RON).unwrap());
+        let name = || (Name::new("south-flywheel"), Transform::default());
+        let piece = world.spawn((name(), Mesh3d::default())).id();
+        let node = world.spawn(name()).id();
+
+        world.run_system_once(tag_turning_parts).unwrap();
+
+        assert!(world.get::<Turning>(node).is_some());
+        assert!(world.get::<Turning>(piece).is_none());
+    }
+
     #[derive(Resource, Default)]
     struct Reports(u32);
 
     #[test]
-    fn the_report_waits_for_home_when_the_city_is_shown_under_the_splash() {
+    fn the_report_waits_for_home_and_for_the_city_and_comes_once() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin))
             .init_state::<AppState>()
@@ -427,7 +519,12 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<Reports>().0, 0);
 
+        app.insert_resource(NewCity::awaiting());
         app.insert_state(AppState::Home);
+        app.update();
+        assert_eq!(app.world().resource::<Reports>().0, 0);
+
+        app.insert_resource(NewCity::showing());
         app.update();
         app.update();
         assert_eq!(app.world().resource::<Reports>().0, 1);

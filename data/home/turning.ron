@@ -2,7 +2,8 @@
 // rings of the sphere on the Weigh House.
 //
 // A part is an own node of its module's model, in both tiers, with its origin on its axis; the
-// other nodes of that model stand still. Measured and cut by the city's makers.
+// other nodes of that model stand still. The node has no rotation of its own in the model, because
+// the game sets it. Measured and cut by the city's makers.
 //   axis       the line the part turns about, in the module's axes (+X east, +Y up, +Z south)
 //   turn_s     seconds for one whole turn
 //   way        Forward turns counter-clockwise seen from the axis' tip, Back the other way round
