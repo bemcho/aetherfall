@@ -350,7 +350,8 @@ def waited_s(step):
 
 def poses(run, lost_s=0.0):
     """The camera at each picture of a run, from its wheel and drag steps. The game drops the
-    motions of the frames that press and release a drag's button: `lost_s` at each end."""
+    motions of the frame that releases a drag's button, and for a right-drag also of the one that
+    presses it. This drops both for every drag, the harder case: `lost_s` at each end."""
     pose = dict(OPENING)
     taken = {}
     for step in steps_of(run):
@@ -577,7 +578,8 @@ class Plan(unittest.TestCase):
                 self.assertTrue(begin < day < pause < hide < steps.index("at:640:360"))
 
     def test_the_camera_is_the_same_whatever_a_slow_press_or_release_frame_swallows(self):
-        """Walk b66e99d3: the off run lost the pan's first step and stood 0.97 m further west."""
+        """Walk b66e99d3: the off run lost one step of the pan, by the game's code its last, and
+        stood 0.97 m further west."""
         for run in RUNS:
             exact = poses(run)
             slow = poses(run, lost_s=LOST_AT_EACH_END_S)
@@ -585,6 +587,13 @@ class Plan(unittest.TestCase):
                 for part in ("distance", "pitch", "east", "south"):
                     with self.subTest(run=run, shot=shot, part=part):
                         self.assertAlmostEqual(slow[shot][part], pose[part], places=6)
+
+    def test_every_drag_holds_longer_than_a_slow_frame(self):
+        """The tilts would pass the test above without a hold: a limit or a slow start covers them."""
+        for run in RUNS:
+            for step in (step for step in steps_of(run) if step.startswith("drag:")):
+                with self.subTest(run=run, step=step):
+                    self.assertGreater(Drag.of(step).hold_s, LOST_AT_EACH_END_S)
 
     def test_a_drag_is_judged_to_last_its_motion_and_a_hold_at_each_end(self):
         seconds = judging_function("seconds")

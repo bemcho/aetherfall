@@ -63,9 +63,9 @@
 #  - A wheel notch is two lines at 0.9 each: 5 notches give 970 x 0.9^10 = 338 m, 4 give 418 m,
 #    7 give 222 m, 9 give 146 m.
 #  - A right-drag turns 0.008 rad a walk pixel (two device counts a pixel at 0.004 each, as walk
-#    b51507f4's pictures show). The game drops the motion of the frame in which a drag's button
-#    changes, so every drag holds still for STEAM_DRAG_HOLD_S after the press and before the
-#    release, and keeps every step. The tilt goes through a limit: 150 px up stops at 12 degrees
+#    b51507f4's pictures show). The game drops the motion of the frame that releases a drag's
+#    button, and for a right-drag also of the frame that presses it. So every drag holds still for
+#    STEAM_DRAG_HOLD_S after the press and before the release, and keeps every step. The tilt goes through a limit: 150 px up stops at 12 degrees
 #    with 45 px to spare, then 19 px down turn to 20.7 degrees, where walk c6fc9318's still
 #    pictures stood.
 #  - The eye is then 313 m east: 347 m south and 125 m up at 338 m, 238 and 84 m at 222 m, 166
@@ -132,7 +132,7 @@ STEAM_RUNS=("${STEAM_LOOK_RUNS[@]}" gpu-off gpu-high gpu-off-again)
 # This walk's command in pwq.json's verify phase, counted from zero.
 STEAM_RUN_INDEX=60
 # A drag holds the pointer still this long after the press and again before the release: the game
-# drops the motion of the frame in which the button changes.
+# drops the motion of the release frame, and for a right-drag also of the press frame.
 STEAM_DRAG_HOLD_S=0.2
 STEAM_PAN="drag:2:-323:175:6.0:$STEAM_DRAG_HOLD_S"
 # Down past the tilt's lower limit, then up from it: the limit, not the first drag, sets the tilt.
