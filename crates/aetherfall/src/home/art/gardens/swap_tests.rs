@@ -337,7 +337,7 @@ pub(super) fn city_with_gardens_in(
     add_planting(&mut app);
     // All tests share one task pool, and a thread that waits there runs systems of other apps:
     // their lines would land in the log that `logged_by` takes on that thread. So each of these
-    // apps runs `PostUpdate`, where the gardens log, on its own thread.
+    // apps runs `PostUpdate`, where the gardens warn of a long wait, on its own thread.
     app.edit_schedule(PostUpdate, |schedule| {
         schedule.set_executor(SingleThreadedExecutor::new());
     });
