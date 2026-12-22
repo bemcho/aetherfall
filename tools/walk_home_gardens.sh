@@ -308,7 +308,7 @@ run_pictures() {
         run_ultra_pictures
     else
         printf 'home-gardens: the release has no close meshes: %s\n' \
-            'the runs ultra and ultra-large are skipped'
+            'the runs ultra, ultra-copies and ultra-large are skipped'
     fi
 }
 
@@ -835,10 +835,12 @@ def check_close_plants():
         moved = changed_pixels(("ultra", "exchange"), (other, "exchange"))
         shares = [share_of(moved.crop(box)) for box in windows]
         found = ", ".join(f"{share:.2%}" for share in shares)
-        print(f"home-gardens: close plants in exchange: ultra and {other} differ in {found}")
-        if min(shares) < share_min:
-            fail(f"{meaning}: around one of them ultra-exchange and {other}-exchange differ in only "
-                 f"{min(shares):.2%}")
+        print(f"home-gardens: close plants in exchange: ultra and {other} differ in {found}; "
+              f"at least {share_min:.0%} is asked for, unproven until a first real run")
+        least, box = min(zip(shares, windows))
+        if least < share_min:
+            fail(f"{meaning}, or another plant or a shadow hides one: in the square {box} "
+                 f"ultra-exchange and {other}-exchange differ in only {least:.2%}")
 
 
 def check_large_pictures():

@@ -510,7 +510,7 @@ class GardensTree(unittest.TestCase):
 class WalkHomeGardens(GardensTree):
     def test_a_release_without_close_meshes_skips_the_ultra_runs_and_says_so(self):
         run = self.run_through()
-        self.assertIn("the runs ultra and ultra-large are skipped", run.stdout)
+        self.assertIn("the runs ultra, ultra-copies and ultra-large are skipped", run.stdout)
         self.assertEqual(tuple(self.runs()), PICTURE_RUNS)
         self.assertNotIn("exchange", self.stills_of("high"))
 
