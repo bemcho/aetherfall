@@ -248,7 +248,8 @@ fn add_planting(app: &mut App) {
                 swap::show_the_gardens,
             )
                 .chain()
-                // The sky's depth prepass is the last change to the camera's look in a frame.
+                // After the sky's depth prepass. The weather's `Hdr` change comes later in
+                // `PostUpdate` and is seen a frame late until part B orders the two.
                 .after(super::sync_depth_prepass)
                 .after(TransformSystems::Propagate)
                 .before(VisibilitySystems::VisibilityPropagate)

@@ -24,6 +24,7 @@ use bevy::{
         prepass::{DepthPrepass, NormalPrepass},
         tonemapping::Tonemapping,
     },
+    ecs::schedule::SingleThreadedExecutor,
     gltf::{
         GltfMaterial, GltfPlugin,
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
@@ -31,6 +32,7 @@ use bevy::{
     },
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     light::{EnvironmentMapLight, NotShadowCaster},
+    log::tracing_subscriber::{self, util::SubscriberInitExt},
     mesh::MeshPlugin,
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{render_resource::TextureFormat, view::Msaa},
@@ -47,7 +49,7 @@ use super::{
     planting::GardenDecoration,
     swap::Fitted,
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
-    warming::{PipelineSample, Warmth},
+    warming::PipelineSample,
     *,
 };
 use crate::{
@@ -795,24 +797,96 @@ fn low_to_high_keeps_the_city_whole_until_the_detail_pipelines_are_quiet() {
     assert_eq!(hidden_modules(&mut app), SUPERSEDED);
 }
 
-#[test]
-fn a_backlog_that_never_empties_is_reported_and_leaves_the_city_whole() {
-    let scratch = Scratch::new("gardens-warm-never");
-    let folder = release_with_models(&scratch, &[INFILL_COVER]);
-    let (mut app, _source) = city_with_gardens(&folder, Source::default());
-    compiling(&app, 1);
-    samples_drawn(&mut app);
-    app.update();
-    assert!(!app.world().resource::<Warmth>().reported);
-
+/// Runs the game for longer than a wait may take before the log says so.
+fn run_past_the_limit(app: &mut App) {
     let limit = WarmUpRules::default().max_s;
     let frames = (limit / TEST_FRAME.as_secs_f32()) as usize + QUIET_FRAMES;
     for _ in 0..frames {
         app.update();
     }
+}
 
-    assert!(app.world().resource::<Warmth>().reported);
+/// What `run` logs on the calling thread.
+fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
+    let path = scratch.0.join("captured.txt");
+    // With a single subscriber, tracing lets whichever thread logs a line first decide whether
+    // it is on, so a parallel test could turn it off here. A second one makes it ask them all.
+    let _second_subscriber = tracing_subscriber::registry().set_default();
+    let _capture = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&path).expect("a log file"))
+        .set_default();
+    run();
+    std::fs::read_to_string(&path).expect("the log")
+}
+
+fn long_wait_warnings(log: &str) -> usize {
+    log.matches("shader pipelines are still compiling").count()
+}
+
+#[test]
+fn a_backlog_past_the_limit_keeps_the_city_whole_until_it_empties() {
+    let scratch = Scratch::new("gardens-warm-past-limit");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    compiling(&app, 1);
+    samples_drawn(&mut app);
+
+    run_past_the_limit(&mut app);
     assert_nothing_has_swapped(&mut app);
+
+    compiling(&app, 0);
+    fit(&mut app);
+    assert!(garden_root_shown(&mut app));
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    assert_eq!(shown_replacements(&mut app), REPLACED);
+}
+
+#[test]
+fn each_wait_past_the_limit_is_warned_of_once() {
+    let scratch = Scratch::new("gardens-warm-warnings");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    // The warning must come on this thread, where `logged_by` listens.
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
+    let camera = app.world_mut().spawn(Camera3d::default()).id();
+    compiling(&app, 1);
+    samples_drawn(&mut app);
+
+    let first_wait = logged_by(&scratch, || {
+        run_past_the_limit(&mut app);
+        run_past_the_limit(&mut app);
+    });
+    assert_eq!(long_wait_warnings(&first_wait), 1, "{first_wait}");
+
+    compiling(&app, 0);
+    fit(&mut app);
+    compiling(&app, 1);
+    app.world_mut().entity_mut(camera).insert(Hdr);
+    let second_wait = logged_by(&scratch, || run_past_the_limit(&mut app));
+    assert_eq!(long_wait_warnings(&second_wait), 1, "{second_wait}");
+}
+
+#[test]
+fn a_sample_is_small_from_the_frame_it_is_spawned() {
+    let scratch = Scratch::new("gardens-warm-spawn");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    compiling(&app, 1);
+
+    samples_drawn(&mut app);
+
+    // No transform propagation runs here, as in the frame of the spawn in the game, where it has
+    // run already: a sample has the global transform it was spawned with.
+    let world = app.world_mut();
+    let mut samples =
+        world.query_filtered::<(&Transform, &GlobalTransform), With<PipelineSample>>();
+    assert!(samples.iter(world).next().is_some());
+    for (local, global) in samples.iter(world) {
+        assert_eq!(*global, GlobalTransform::from(*local));
+    }
 }
 
 #[test]

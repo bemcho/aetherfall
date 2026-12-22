@@ -17,8 +17,9 @@
 //!   their pipelines are made, then High swaps in in one frame.
 //! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.
 //! - **A new look of the camera** (F3, Clouds, or anything else that changes what a pipeline is
-//!   made for) gives the city back in that very frame, and swaps again once it is quiet. A look
-//!   the launch has seen before is a short return of the old trees.
+//!   made for) gives the city back, and swaps again once it is quiet. A look the launch has seen
+//!   before is a short return of the old trees. The city is back in that very frame, except for
+//!   the weather's `Hdr` change (Clouds), which is seen a frame late until part B orders the two.
 
 use std::{collections::BTreeSet, ops::Range};
 
@@ -67,7 +68,7 @@ pub(super) struct Warmth {
     quiet: WarmUp,
     warm: bool,
     /// The log has said that this wait is longer than the city's own would be.
-    pub(super) reported: bool,
+    reported: bool,
 }
 
 impl Warmth {
@@ -136,6 +137,8 @@ fn sample(key: &(Tier, String), meshes: &SpeciesMeshes) -> impl Bundle + use<> {
         Mesh3d(meshes.mesh.clone()),
         MeshMaterial3d(meshes.material.clone()),
         Transform::from_scale(Vec3::splat(SAMPLE_SCALE)),
+        // Spawned after transform propagation: without it the sample is full size for a frame.
+        GlobalTransform::from_scale(Vec3::splat(SAMPLE_SCALE)),
         Visibility::Visible,
         VisibilityRange {
             start_margin: 0.0..0.0,
@@ -191,8 +194,8 @@ impl CameraLook {
 }
 
 /// Watches the camera's look and, while it holds, counts the quiet frames of the samples drawn
-/// through it. A new look needs new pipelines: the gardens are unfitted in that very frame, which
-/// gives the city back until those are made.
+/// through it. A new look needs new pipelines: the gardens are unfitted in the frame the look is
+/// seen, which gives the city back until those are made.
 pub(super) fn keep_warm(
     mut commands: Commands,
     mut warmth: ResMut<Warmth>,
