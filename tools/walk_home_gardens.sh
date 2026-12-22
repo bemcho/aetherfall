@@ -290,12 +290,17 @@ def fit_line():
 
 def check_logs():
     expected = fit_line()
-    for run in ("off", "off-line", "off-return", "off-motion"):
+    off_runs = ["off", "off-line", "off-return", "off-motion"]
+    fitted_runs = [("low", 1), ("high", 1), ("high-return", 2), ("bare", 1), ("high-motion", 1)]
+    # The budget compares the timed runs, so High must have had its gardens and Off none.
+    if gpu_share == "alone":
+        off_runs += ["gpu-off", "gpu-off-again"]
+        fitted_runs.append(("gpu-high", 1))
+    for run in off_runs:
         text = log_of(run)
         if "Home gardens: fitted" in text or "gardens unavailable" in text:
             fail(f"the gardens were touched with Gardens Off in run {run}")
-    for run, visits in (("low", 1), ("high", 1), ("high-return", 2), ("bare", 1),
-                        ("high-motion", 1)):
+    for run, visits in fitted_runs:
         text = log_of(run)
         if "gardens unavailable" in text:
             fail(f"the gardens were refused in run {run}")

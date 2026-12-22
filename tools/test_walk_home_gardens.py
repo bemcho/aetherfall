@@ -121,6 +121,12 @@ elif quality != "off":
                      "mesh_bytes=10 texture_bytes=20")
 elif fault == "off-touched":
     lines.append("Home gardens: fitted plants=2 replaced=1 omitted=1 mesh_bytes=1 texture_bytes=1")
+if fault == f"refused-{run}":
+    lines, old, new = ["Home: gardens unavailable reason=invalid: a file does not load"], True, False
+if fault == f"touched-{run}":
+    lines.append("Home gardens: fitted plants=2 replaced=1 omitted=1 mesh_bytes=1 texture_bytes=1")
+if fault == f"unfitted-{run}":
+    lines = [line for line in lines if not line.startswith("Home gardens: fitted")]
 if fault == f"error-{run}":
     lines.append("x  ERROR bevy: broken")
 fits = [line for line in lines if line.startswith("Home gardens: fitted")]
@@ -370,6 +376,25 @@ class WalkHomeGardens(unittest.TestCase):
         ):
             with self.subTest(fault=fault):
                 self.assert_fails(fault, message)
+
+    def test_a_timed_run_without_the_gardens_it_should_have_fails(self):
+        # Refused gardens cost nothing, which must not read as a kept budget.
+        for fault, message in (
+            ("refused-gpu-high", "the gardens were refused in run gpu-high"),
+            ("refused-gpu-off", "the gardens were touched with Gardens Off in run gpu-off"),
+            ("touched-gpu-off-again",
+             "the gardens were touched with Gardens Off in run gpu-off-again"),
+            ("unfitted-gpu-high", "run gpu-high did not log exactly once"),
+        ):
+            with self.subTest(fault=fault):
+                run = self.assert_fails(fault, message)
+                self.assertNotIn("Gardens budget PASS", run.stdout)
+
+    def test_an_error_in_a_timed_run_fails(self):
+        for run_name in ("gpu-off", "gpu-high", "gpu-off-again"):
+            with self.subTest(run=run_name):
+                run = self.assert_fails(f"error-{run_name}", "an error or a panic")
+                self.assertNotIn("Gardens budget PASS", run.stdout)
 
     def test_a_disturbed_gpu_timing_is_inconclusive_and_never_over_budget(self):
         for fault, message in (
