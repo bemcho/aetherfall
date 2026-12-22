@@ -6,6 +6,10 @@ The code of Aetherfall is under the [MIT License](LICENSE). This file covers the
 assets instead: the models, textures, pictures, icons, music and
 sounds under `assets/`.
 
+It also covers the city files that are shared separately from this repository
+(`aetherfall-city-r8.zip`): the models, textures and layout of the city and its
+gardens.
+
 This includes the original [Rock City residents](assets/models/residents/SOURCES.md)
 and their animations.
 
@@ -30,6 +34,9 @@ To ask, open an issue in this repository.
   under the MIT License.
 - **Fonts:** Space Grotesk, Inter and IBM Plex Mono are under the SIL Open Font
   License 1.1. Their licence files lie in `assets/fonts/`.
+- **Scans in the city files:** some stone and metal surfaces are made from scans
+  by [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com).
+  Those scans are free for any use (CC0).
 - **Third-party parts:** the FluidR3 sounds used in some music are under the MIT
   License, see `assets/audio/SOURCES.md`. Any other file whose `SOURCES.md` names
   another author keeps that author's terms.
