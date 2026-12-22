@@ -437,6 +437,12 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 - [ ] **[agent3]** **M029 Match day 46 outcomes, R owns scores and restart.** `home/visuals/summary_card.rs`. `pwq verify` → home-close-win and home-close-loss screenshot vs SummaryCard.dc.html. M18 T7 · 7 Summary. M. needs: R133.
 
+### Sun shadows, follow-ups (agent3, 2026-12-22)
+
+- [ ] **[agent3]** **The Sun shadows row has no tooltip.** `Cargo.toml`, `Cargo.lock`, `home/sun_shadows.rs`, `data/home/text.ron`. S. The pinned `gt_settings` has no tooltip for a row. Wanted, on the row: "Buildings, trees and lamps cast shadows in the sun, and the shade stays readable. No effect while Golden light in Home is on: that light has its own shadows." On: "Shadows and a softer shade." Off: "Even light without shadows." needs: a template tag with `RowHelps` (`ea86f27`) and the pin bumped to it.
+- [ ] **[agent3]** **Read what the sun shadows cost in memory.** S. By the sum, not measured, at 4096 texels (Auto, High, Extended): On takes 256 MiB and Off 64 MiB, because Bevy keeps one layer with shadows off, so On against Off is 192 MiB more. Off itself grows from 16 MiB (2048 texels before) to 64 MiB, and Rock City and golden light from 32 to 128 MiB. `pwq verify` → live Home at 2560x1440, the `graphics memory` log line with the row On against Off, within the 14 GB line. No speed measurement until the owner asks for one.
+- [ ] **[agent3]** **The first sun-shadow cascade follows the zoom. Do it right after `home-zoom-5m`.** `home/preview_light.rs` (`todays_cascades`). S. First cascade, texel / offset / blur each side, calculated for a 45° view at 16:9: 90 m at 4096 (now) 37/95/93 mm; 90 m at 2048 75/190/187 mm; 90 m at 1024 149/380/374 mm; 12 m at 4096 (proposed) 5/13/13 mm. Wanted: the first bound 1.6 times the camera distance, from 12 m up to 1,300 m, as `shadow_cascades` in `scene.rs` follows the zoom in battle. needs: `home-zoom-5m`.
+
 ### Settings look moves into the template (agent3, 2026-12-17)
 
 - [ ] **[agent3]** **Move the whole-row height, the sign for more, the centred rows and the fixed top edge of Settings into `gt_settings`.** Then take the new template revision and delete `ui_theme/whole_rows.rs`. S. needs: the owner's yes to the look of `ui-settings-spacing`, and that branch in main.

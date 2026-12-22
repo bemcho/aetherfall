@@ -41,6 +41,7 @@ pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
 pub mod covenant_scene;
+pub(crate) mod cover_map;
 mod crowd;
 mod districts;
 pub mod ground;
@@ -59,6 +60,7 @@ pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_off
 mod scene;
 pub(crate) mod script;
 mod sounds;
+mod sun_shadows;
 pub mod text;
 mod views;
 
@@ -343,6 +345,8 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
+    cover_map::add(app);
+    sun_shadows::add(app);
     art::metal::add(app);
     art::hall_lights::add(app);
     art::turning::add(app);
@@ -396,6 +400,7 @@ fn spawn_home(
         OrbitCamera(layout::table_orbit(&look.table)),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
+        camera::HomeEye::default(),
         HomeScene,
     ));
     commands.spawn((

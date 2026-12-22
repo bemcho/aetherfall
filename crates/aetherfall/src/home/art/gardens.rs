@@ -1,11 +1,12 @@
 //! The owner's vegetation in Home (veg-01): the planting study's gardens, drawn as instanced plants
 //! with the study's wind.
 //!
-//! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low, High or Ultra;
-//!   with Off nothing of the release is read, loaded or spawned (only the plants' shader is held),
-//!   and turning it Off lets go of the species already loaded.
+//! - **Ultra by default** (owner, 22/12/2026). The Settings row "Gardens" (`game.gardens`) is Off,
+//!   Low, High or Ultra, and a stored value wins over the default. With Off nothing of the release
+//!   is read, loaded or spawned (only the plants' shader is held), and turning it Off lets go of
+//!   the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
-//!   and distance tiers with the wind. An unknown value is warned once and is Off.
+//!   and distance tiers with the wind. An unknown value is warned once and is the default.
 //! - **Ultra** is High with more, from a release that has a close tier: the close files are checked
 //!   and loaded when it is chosen, and held until it is left. A species whose close mesh can be had
 //!   draws it where its plants stand large on screen, and Ultra's distances follow the lines of the
@@ -28,11 +29,13 @@
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
-//!   city's release, a file that then does not load (the plants' shader among them) or a
-//!   replacement without a flower it must keep logs one line,
+//!   city's release, a file that then does not load (the plants' shader among them), a plants'
+//!   shader that cannot be built (also once the gardens stand) or a replacement without a flower
+//!   it must keep logs one line,
 //!   `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
 //!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
-//!   player in one plain line, while Low, High or Ultra is chosen.
+//!   player in one plain line, while Low, High or Ultra is chosen. A city with no gardens folder
+//!   beside it is only logged unless the settings store that choice themselves.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
@@ -91,7 +94,7 @@ use self::{
     swap::{CloseLoad, Fitted, GardenScenes, Superseded},
     tiers::ViewLines,
     warming::{PipelineSample, Warmth},
-    wind::{BREEZE, GardenMaterial, GardenShader, SHADER_PATH, WindClock, add_wind_clock},
+    wind::{BREEZE, GardenMaterial, GardenShader, Plants, SHADER_PATH, WindClock, add_wind_clock},
 };
 use crate::{
     AppState,
@@ -99,6 +102,7 @@ use crate::{
         art::{
             city::{self, CityRoot, FirstPictureHold},
             sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
+            water::ShaderWatch,
         },
         driver::HomeGame,
         hud_alerts::HomeAlerts,
@@ -145,9 +149,8 @@ impl GardenChoice {
     /// The row's order.
     const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Ultra];
 
-    /// Off until the GPU budget walk measures the gardens: the Home look must not change for the
-    /// other walks before then.
-    const DEFAULT: Self = Self::Off;
+    /// The choice of a player whose settings name none.
+    const DEFAULT: Self = Self::Ultra;
 
     /// The word the settings file stores for this choice.
     fn word(self) -> &'static str {
@@ -220,6 +223,8 @@ enum ReleaseCheck {
 #[derive(Resource)]
 struct GardenState {
     release: ReleaseCheck,
+    /// The settings name a quality themselves: the default does not stand in for one.
+    quality_stored: bool,
     /// An unknown Gardens value has been reported.
     warned_unknown: bool,
     /// The player has been told, on this visit to Home, why the gardens are not there.
@@ -242,7 +247,7 @@ struct GardenSwap;
 pub(in crate::home) fn add(app: &mut App) {
     add_gardens_setting(app);
     if !app.world().contains_resource::<GardenFolder>() {
-        app.insert_resource(GardenFolder(discover_gardens_folder()));
+        app.insert_resource(GardenFolder(folder_to_read()));
     }
     if app.is_plugin_added::<PbrPlugin>() {
         app.add_plugins(MaterialPlugin::<GardenMaterial>::default());
@@ -286,12 +291,23 @@ pub(in crate::home) fn add(app: &mut App) {
     );
 }
 
+/// The gardens folder this build reads. A test names its own: what is installed on the machine
+/// that runs the tests must not decide them, now that the default plants it.
+fn folder_to_read() -> Result<PathBuf, GardenError> {
+    if cfg!(test) {
+        return Err(GardenError::MissingFolder(PathBuf::from("no test folder")));
+    }
+    discover_gardens_folder()
+}
+
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
+    ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
+            quality_stored: false,
             warned_unknown: false,
             told_unavailable: false,
             weighed: None,
@@ -359,6 +375,7 @@ fn add_planting(app: &mut App) {
             (
                 measure_the_picture.after(CameraUpdateSystems),
                 planting::range_the_plants_anew.run_if(resource_changed::<ViewLines>),
+                swap::refuse_a_broken_shader.run_if(gardens_standing),
                 warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
@@ -395,7 +412,7 @@ fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Gardens" row: Off, Low, High and Ultra, Off by default.
+/// The Game tab's "Gardens" row: Off, Low, High and Ultra, with `GardenChoice::DEFAULT` marked.
 fn gardens_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
@@ -421,7 +438,12 @@ fn read_the_gardens_row(
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
-    let choice = GardenChoice::from_setting(value).unwrap_or_else(|unknown| {
+    let named = GardenChoice::from_setting(value);
+    let quality_stored = value.is_some() && named.is_ok();
+    if state.quality_stored != quality_stored {
+        state.quality_stored = quality_stored;
+    }
+    let choice = named.unwrap_or_else(|unknown| {
         if !state.warned_unknown {
             state.warned_unknown = true;
             warn!(
@@ -517,7 +539,8 @@ fn end_the_visit(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
 }
 
 /// While gardens are asked for and the release is refused, puts one line on Home's alerts bar,
-/// once a visit: the player can click it away like any alert. Off takes it off the bar.
+/// once a visit: the player can click it away like any alert. Off takes it off the bar. Gardens
+/// that were never installed are not missed by a player who stored no quality.
 fn tell_why_the_gardens_are_missing(
     row: Res<GardenRow>,
     text: Res<HomeText>,
@@ -532,7 +555,8 @@ fn tell_why_the_gardens_are_missing(
         return;
     };
     let line = text.line(&format!("gardens.unavailable.{}", error.refusal()));
-    if row.0 == GardenChoice::Off {
+    let never_installed = matches!(error, GardenError::MissingFolder(_));
+    if row.0 == GardenChoice::Off || (never_installed && !state.quality_stored) {
         take_off_the_bar(&mut alerts, line);
         state.told_unavailable = false;
     } else if !state.told_unavailable {

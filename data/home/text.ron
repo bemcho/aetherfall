@@ -296,7 +296,8 @@
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
     "weather.clouds.low": (text: "Low", draft: true, source: "FX-06"),
     "weather.clouds.high": (text: "High", draft: true, source: "FX-06"),
-    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Off until measured.
+    "weather.clouds.ultra": (text: "Ultra", draft: true, source: "FX-06"),
+    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Ultra by default.
     "gardens.quality_label": (text: "Gardens", draft: true, source: "veg-01"),
     "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
     "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
@@ -316,6 +317,10 @@
     "steam.quality.off": (text: "Off", draft: true, source: "FX-07"),
     "steam.quality.low": (text: "Low", draft: true, source: "FX-07"),
     "steam.quality.high": (text: "High", draft: true, source: "FX-07"),
+    // The Settings row of live Home's own sun shadows (Game tab), for while Golden light in Home is off.
+    "sun_shadows.label": (text: "Sun shadows", draft: true, source: "owner 2026-12-22"),
+    "sun_shadows.on": (text: "On", draft: true, source: "owner 2026-12-22"),
+    "sun_shadows.off": (text: "Off", draft: true, source: "owner 2026-12-22"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),

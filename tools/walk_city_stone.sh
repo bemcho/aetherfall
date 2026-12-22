@@ -29,7 +29,8 @@
 # Every run stores game.gfx_home_look = off, a live Home without screen-space occlusion, and
 # game.gfx_aa = smaa itself, so the default does not matter and TAA plays no part: these pictures
 # show no damp, and nothing of the look changes between two of them. The water and the steam still
-# move, so two pictures from a standing camera can differ in a few pixels.
+# move, so two pictures from a standing camera can differ in a few pixels. Every run also stores
+# game.gardens = off: Ultra, the default, plants over the stone and its plants sway.
 # The Weigh House's south front has no preset. The walk reaches it from street_ne by wheel, middle
 # drag and right drag, from the layout's numbers (centre 9,-108, size 209x227 m: the front is near
 # 9,5). Check that picture's framing.
@@ -249,7 +250,8 @@ new_run() {
 # reads its settings there.
 store_settings() {
     mkdir -p "$out/data/aetherfall"
-    printf '%s\n' 'game.gfx_home_look = off' 'game.gfx_aa = smaa' "$@" > "$out/data/aetherfall/settings.txt"
+    printf '%s\n' 'game.gfx_home_look = off' 'game.gfx_aa = smaa' 'game.gardens = off' "$@" \
+        > "$out/data/aetherfall/settings.txt"
 }
 # What the comparing runs start from: KP_1 steps on from the state the stone is in.
 stored_off='game.gfx_city_stone = off'
@@ -315,9 +317,17 @@ load = f"Home 1800: loaded {save} hash {digest}"
 records = [line for line in lines if re.match(r"Home \d", line)]
 if records not in ([load], [load, f"Home 1800: saved {save} hash {digest}"]):
     sys.exit(f"{log}: expected pinned load and optional matching quit save, saw {records}")
+# The game's graphics memory lines, written when the city shows and at quit. Their figures differ
+# from run to run, so a line of exactly one of these two forms is no event of this walk.
+MEMORY_LINE = re.compile(
+    r"Home: graphics memory moment="
+    r"(?:home-shown use_mib=[0-9]+ first_budget_mib=[0-9]+ card_mib=[0-9]+"
+    r"(?: reading=may-be-before-the-moment)?"
+    r"|quit peak_mib=[0-9]+ first_budget_mib=[0-9]+ card_mib=[0-9]+)"
+)
 events = [line for line in lines if line.startswith(
     ("Home view", "Home:", "Home windows", "Home picked", "Home fly", "Home arrived")
-)]
+) and not MEMORY_LINE.fullmatch(line)]
 if events != events_wanted:
     sys.exit(f"{log}: expected ordered live view and arrivals, saw {events}")
 if is_large and f"window={size[0]}x{size[1]}" not in text:

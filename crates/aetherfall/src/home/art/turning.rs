@@ -1,5 +1,5 @@
-//! The parts of the city that turn: the wheels of the engine halls and the rings of the sphere on
-//! the Weigh House (`data/home/turning.ron`).
+//! The parts of the city that turn: the wheels of the engine halls, and the rings and the cage of
+//! the sphere on the Weigh House (`data/home/turning.ron`).
 //!
 //! - **What turns.** An own node of a city module's model, known by its name. Its origin lies on
 //!   its axis, so only its rotation changes and nothing is spawned or moved for it.
@@ -125,7 +125,7 @@ impl Turning {
 
 /// The table: each turning node, and the modules they belong to.
 #[derive(Resource, Clone, Debug, PartialEq)]
-struct TurningParts {
+pub(in crate::home) struct TurningParts {
     parts: Vec<(String, Turning)>,
     modules: Vec<String>,
 }
@@ -149,6 +149,12 @@ impl TurningParts {
         part.map(|(_, turning)| *turning)
     }
 
+    /// The axis the node turns about, in the frame its model holds it in; none for a node that
+    /// stands still. A node turns by its name alone, whichever module's model it is in.
+    pub(in crate::home) fn axis_of(&self, node: &str) -> Option<Dir3> {
+        self.of_node(node).map(|turning| turning.axis)
+    }
+
     /// The parts of the table that are not among the `turning` nodes.
     fn missing<'a>(&'a self, turning: &BTreeSet<&str>) -> Vec<&'a str> {
         let nodes = self.parts.iter().map(|(node, _)| node.as_str());
@@ -158,6 +164,31 @@ impl TurningParts {
     /// Whether the table accounts for a node of a turning module.
     fn knows(&self, name: &str) -> bool {
         self.of_node(name).is_some() || self.modules.iter().any(|module| module == name)
+    }
+}
+
+#[cfg(test)]
+impl TurningParts {
+    /// The table the game ships.
+    pub(in crate::home) fn shipped() -> Self {
+        Self::parse(TURNING_RON).expect("the shipped table parses")
+    }
+
+    /// A table of one module whose nodes turn about these axes.
+    pub(in crate::home) fn about(axes: &[(&str, Vec3)]) -> Self {
+        let parts = axes.iter().map(|&(node, axis)| {
+            let turning = Turning {
+                axis: Dir3::new(axis).expect("the axis has a direction"),
+                turn: Duration::from_secs(10),
+                way: Way::Forward,
+                start_turns: 0.0,
+            };
+            (node.to_owned(), turning)
+        });
+        Self {
+            parts: parts.collect(),
+            modules: Vec::new(),
+        }
     }
 }
 
@@ -311,10 +342,13 @@ mod tests {
             part("north-flywheel").angle(Duration::ZERO),
             part("south-flywheel").angle(Duration::ZERO)
         );
-        for (node, turning) in &shipped.parts {
-            let is_ring = node.starts_with("orbit-");
-            let expected_s = if is_ring { 60.0..=180.0 } else { 1.0..=12.0 };
-            assert!(expected_s.contains(&turning.turn.as_secs_f32()), "{node}");
+        let file: TurningFile = ron::from_str(TURNING_RON).unwrap();
+        for module in &file.modules {
+            let is_sphere = module.name == "armillary";
+            let expected_s = if is_sphere { 60.0..=180.0 } else { 1.0..=12.0 };
+            for part in &module.parts {
+                assert!(expected_s.contains(&part.turn_s), "{}", part.node);
+            }
         }
     }
 

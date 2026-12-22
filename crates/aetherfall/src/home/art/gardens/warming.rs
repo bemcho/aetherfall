@@ -15,7 +15,9 @@
 //! quiet time. No sample is drawn before the city's own picture is complete, so a slow pipeline of
 //! the gardens cannot keep that picture back. One that can never finish still would on the next
 //! visit, as Bevy keeps it waiting for the whole launch: so no sample is drawn either before the
-//! plants' shader has loaded. It imports only libraries built into the game. Later in a visit:
+//! plants' shader has loaded. It imports only libraries built into the game. A pipeline that cannot
+//! be built leaves the backlog and would pass for quiet: `swap.rs` refuses the gardens first. Later
+//! in a visit:
 //! - **Low to High** draws the detail samples. The old trees stand while the detail files load and
 //!   their pipelines are made, then High swaps in in one frame.
 //! - **High to Low** needs nothing new, so the Low plants swap in the frame they are planted.

@@ -29,7 +29,9 @@ launcher="$out/launch-table-pilot"
 started="$out/.capture-start"
 trap 'rm -f -- "$launcher" "$started"' 0
 mkdir -p -- "${settings%/*}"
-printf '%s\n' 'display.mode = windowed' "display.size = $size" > "$settings"
+# Gardens Off: these pictures are compared with those of earlier revisions, and Ultra, the default,
+# plants over the Table.
+printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gardens = off' > "$settings"
 
 # The walker supplies one flag. Start the game itself on the Rock City preview and
 # log its exit so the input script can wait before any walker fallback key.

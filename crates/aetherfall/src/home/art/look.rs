@@ -189,8 +189,7 @@ const HOME_DUSK: Daylight = Daylight {
 };
 
 /// Live Home at night: blue moonlight, and a sky light strong enough that shaded stone is no darker
-/// than without the look, where the sun casts no shadow. The sun's strength is the clock's, as by
-/// day.
+/// than in today's light with the sun shadows off. The sun's strength is the clock's, as by day.
 const HOME_NIGHT: Daylight = Daylight {
     sun_tint: Color::srgb(0.62, 0.74, 1.0),
     sky: SkyColours {
@@ -643,8 +642,9 @@ mod tests {
         app.update();
     }
 
-    /// The row of the edges as a player who chose TAA has it in the Settings file.
-    const TAA_CHOSEN: &str = "game.gfx_aa = taa\n";
+    /// The Settings file of a player who chose TAA and took the sun shadows off, so that live Home
+    /// without the look stands in today's light.
+    const TAA_CHOSEN: &str = "game.gfx_aa = taa\ngame.gfx_sun_shadows = off\n";
 
     fn store_the_golden_light_under_taa(scratch: &Scratch, value: &str) {
         let lines = format!("{TAA_CHOSEN}game.{HOME_LOOK_SETTING} = {value}\n");
@@ -1538,8 +1538,8 @@ mod tests {
         let [width, depth] = deck.size_m.map(|metres| metres as f32);
         let far_corner = orbit.distance + width.hypot(depth) / 2.0;
 
-        // The 222 m and the closest views show no ground the haze reaches.
-        for near in [222.0, orbit.min_distance] {
+        // The views from 222 m down to the closest show no ground the haze reaches.
+        for near in [222.0, 40.0, orbit.min_distance] {
             assert!(
                 reach(near) < FOG_START_M,
                 "the {near} m view reaches {} m, into the haze from {FOG_START_M} m",

@@ -382,7 +382,7 @@ def poses_of(steps):
     for step in steps.split():
         kind, _, value = step.partition(":")
         if kind == "scroll":
-            distance = min(max(distance * 0.9 ** (2 * int(value)), 40.0), 2400.0)
+            distance = min(max(distance * 0.9 ** (2 * int(value)), 5.0), 2400.0)
         elif step.startswith("drag:3:"):
             dx, dy = (int(part) for part in step.split(":")[2:4])
             yaw -= math.degrees(RADIANS_PER_WALK_PX * dx)
@@ -599,10 +599,10 @@ class Plan(unittest.TestCase):
         lines = [VIEW, CARD, "Home 60 hash 00000000000000aa", "Home speed: paused", "Home windows: Hidden"]
         self.assertTrue(waits_pass(steps, lines))
 
-    def test_the_views_are_at_970_222_40_1164_and_619_m(self):
+    def test_the_views_are_at_970_222_41_1198_and_636_m(self):
         poses = camera_at_each_shot("views-off-1440")
-        expected = {"opening": (970.0, 0.0, 60.0), "at-222m": (221.9, 0.0, 60.0), "at-40m": (40.0, 0.0, 60.0),
-                    "far": (1164.9, 0.0, 60.0), "low": (619.1, 0.0, 12.0)}
+        expected = {"opening": (970.0, 0.0, 60.0), "at-222m": (221.9, 0.0, 60.0), "at-40m": (41.1, 0.0, 60.0),
+                    "far": (1197.5, 0.0, 60.0), "low": (636.4, 0.0, 12.0)}
         for view, pose in expected.items():
             with self.subTest(view=view):
                 self.assertEqual(tuple(round(value, 1) for value in poses[view]), pose)
@@ -625,15 +625,15 @@ class Plan(unittest.TestCase):
         steps = sourced("weather_steps", "day-high")
         self.assertIn(HELD_STEPS, steps.partition(" key:Return:0.1 ")[0])
 
-    def test_the_tour_reaches_222_m_the_40_m_stop_and_back_to_the_opening(self):
+    def test_the_tour_reaches_222_m_and_41_m_and_goes_back_out(self):
         steps = sourced("weather_steps", "tour")
         self.assertIn("scroll:7 sleep:1 shot:at-222m", steps)
-        self.assertIn("scroll:9 sleep:1 shot:at-40m", steps)
+        self.assertIn("scroll:8 sleep:1 shot:at-40m", steps)
         self.assertIn("scroll:-16", steps)
 
-    def test_the_tour_leaves_the_40_m_stop_for_about_1164_m(self):
-        """The stop clamps the zoom, so the way out does not come back to 970 m."""
-        self.assertAlmostEqual(camera_at_each_shot("tour")["orbit"][0], 1164.9, places=1)
+    def test_the_tour_goes_one_notch_past_the_opening_to_about_1198_m(self):
+        """No view reaches a zoom limit, so 15 of the 16 notches out undo the way in."""
+        self.assertAlmostEqual(camera_at_each_shot("tour")["orbit"][0], 970.0 / 0.81, places=1)
 
     def test_the_low_view_is_at_the_tilt_limit_north_of_the_root_and_inside_the_rim_ring(self):
         for run, shot in LOW_VIEWS:

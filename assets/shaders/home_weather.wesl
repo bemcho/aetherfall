@@ -878,6 +878,52 @@ fn steam_share(ndc: vec2<f32>, surface: f32) -> f32 {
     return 0.0;
 }
 
+// What a pixel nearer than every marched texel gets of their clouds: how much of its view the bank and the mist
+// cover before its own surface, so a vine that hangs into the bank fades into it and a rail above it stays clear.
+// Both are counted at the mean density of their height, since the composite has no texture of the clouds' shapes.
+// The far towers and the upper cloud lie behind every such surface.
+fn cloud_before(ndc: vec2<f32>, surface: f32) -> f32 {
+    let ray = camera_ray(ndc);
+    let end = surface_distance(ray, ndc, surface);
+    let through_mist = 1.0 - weather.layer_weights.y * mean_mist_cover(ray, mist_reach(ray, end));
+    let through_bank = 1.0 - weather.layer_weights.x * mean_bank_cover(ray, bank_reach(ray, end));
+    return 1.0 - through_mist * through_bank;
+}
+
+// The bank's cover on `reach`, at the mean of `bank_density` over each height (within 0.015 a metre).
+fn mean_bank_cover(ray: Ray, reach: vec2<f32>) -> f32 {
+    if !spans(reach) {
+        return 0.0;
+    }
+    let entry = scene_entry(ray, WALKWAY_TOP_M);
+    let ds = (reach.y - reach.x) / 8.0;
+    var optical = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let t = reach.x + (f32(i) + 0.5) * ds;
+        let y = ray.eye.y + ray.direction.y * t;
+        optical += 0.174 * smoothstep(-0.25, 0.37, (-y - 111.0) * 0.012) * smoothstep(78.0, 92.0, -y)
+            * (1.0 - smoothstep(BANK_FADE_START_M, BANK_REACH_M, t - entry)) * ds;
+    }
+    return 1.0 - exp(-optical);
+}
+
+// The mist's cover on `reach`, at the mean of `cliff_mist`'s density over each height.
+fn mean_mist_cover(ray: Ray, reach: vec2<f32>) -> f32 {
+    if !spans(reach) {
+        return 0.0;
+    }
+    let entry = reach.x - MIST_FADE_START_M;
+    let ds = (reach.y - reach.x) / 8.0;
+    var optical = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let t = reach.x + (f32(i) + 0.5) * ds;
+        let y = ray.eye.y + ray.direction.y * t;
+        optical += 0.0045 * smoothstep(0.32, 0.92, 0.48 - (y + 20.0) * 0.002)
+            * smoothstep(MIST_FADE_START_M, MIST_FADE_END_M, t - entry) * ds;
+    }
+    return 1.0 - exp(-optical);
+}
+
 // ---- The march ------------------------------------------------------------------------------
 
 // Where each texel starts its steps, as a share of a step. Both patterns are fixed: no temporal

@@ -40,6 +40,9 @@ const CELL_M: f32 = 64.0;
 /// Ultra shades the back of a leaf that lets light through by the sun's shadows, in every tier, so
 /// that a switch changes no light. The owner judges it from pictures.
 pub(super) const ULTRA_SHADES_LEAF_BACKS: bool = true;
+/// The reflectance of every garden plant, in place of its file's 0.4 to 0.5, at which the ambient
+/// and sun gloss lies on the leaves as a grey veil.
+pub(super) const PLANT_REFLECTANCE: f32 = 0.2;
 
 /// The gardens under the city root, planted for one choice of the row.
 #[derive(Component, Debug)]
@@ -309,8 +312,8 @@ fn surface_label() -> String {
     format!("{material}/std")
 }
 
-/// Copies each loaded species surface into its garden material, with the light through its leaves;
-/// the plants of a species that has none stay hidden.
+/// Copies each loaded species surface into its garden material, made matte and with the light
+/// through its leaves; the plants of a species that has none stay hidden.
 pub(super) fn adopt_surfaces(
     species: &mut GardenSpecies,
     surfaces: &Assets<StandardMaterial>,
@@ -321,6 +324,7 @@ pub(super) fn adopt_surfaces(
             && let Some(mut material) = materials.get_mut(&meshes.material)
         {
             material.base = surface.clone();
+            material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
             meshes.adopted = true;
         }

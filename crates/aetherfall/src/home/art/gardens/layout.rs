@@ -298,6 +298,10 @@ pub(super) enum GardenError {
     NotInTime {
         file: String,
     },
+    /// The plants' shader is there and a pipeline of it cannot be built.
+    BrokenShader {
+        reason: String,
+    },
 }
 
 impl GardenError {
@@ -314,7 +318,8 @@ impl GardenError {
             | Self::Plan(_)
             | Self::DoesNotLoad { .. }
             | Self::LostCover { .. }
-            | Self::NotInTime { .. } => Refusal::Invalid,
+            | Self::NotInTime { .. }
+            | Self::BrokenShader { .. } => Refusal::Invalid,
         }
     }
 
@@ -364,6 +369,9 @@ impl fmt::Display for GardenError {
             ),
             Self::NotInTime { file } => {
                 write!(formatter, "the gardens file {file} did not load in time")
+            }
+            Self::BrokenShader { reason } => {
+                write!(formatter, "the plants' shader cannot be built: {reason}")
             }
         }
     }
@@ -1153,7 +1161,7 @@ mod tests {
         let data = Path::new("/data/aetherfall");
         assert_eq!(
             gardens_folder(&data.join(INSTALLED.folder_in_data)),
-            data.join("release-2c4e6706-r7-map38-ktx2/gardens")
+            data.join("release-2c4e6706-r8/gardens")
         );
     }
 
