@@ -4,6 +4,8 @@ use bevy::{asset::AssetEventSystems, prelude::*};
 
 use crate::home::light::daylight_fraction;
 
+mod city_lamps;
+
 const DAY_GLOW: f32 = 0.35;
 /// The darkness (0 by day, 1 at full night) at which a lamp burns in full: lamps are lit before
 /// the night is there.
@@ -54,6 +56,7 @@ pub(crate) fn add_glow(app: &mut App) {
         PostUpdate,
         update_glow.in_set(UpdateGlow).before(AssetEventSystems),
     );
+    city_lamps::add(app);
 }
 
 fn update_glow(
