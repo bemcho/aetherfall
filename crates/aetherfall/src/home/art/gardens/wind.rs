@@ -46,10 +46,12 @@ const CONTACT_GAIN: f32 = 0.0;
 const NO_BODY: Vec3 = Vec3::new(0.0, -100_000.0, 0.0);
 /// The held bodies' heading; any unit vector does.
 const NO_HEADING: Vec2 = Vec2::X;
-/// The longest step of the clock that still counts as one frame's motion, in seconds.
-/// By default `Time<Virtual>` counts at most 250 ms of a frame (its `max_delta`), so even a long
-/// hitch stays well under this. A longer step, like a backward one, is a leap of the clock: it is
-/// not one frame's motion, so the vectors report none.
+/// The longest step of the clock that still counts as one frame's motion, in seconds. A longer
+/// step, like a backward one, is a leap of the clock: it is not one frame's motion, so the vectors
+/// report none. At `--speed 1` `Time<Virtual>` counts at most 250 ms of a frame (its `max_delta`),
+/// so even a long hitch stays well under this. `--speed` multiplies the step, and that cap with it
+/// (`driver.rs`): from about 32 at 60 frames a second, and sooner at a lower rate, an ordinary
+/// frame is a leap and the vectors report no sway.
 const LEAP_S: f32 = 0.5;
 
 /// A species surface with the wind.
@@ -61,7 +63,7 @@ pub(super) struct GardenWind {
     pub(super) wind: WindUniform,
     /// `WindClock`'s buffer, the same one for every species.
     #[storage(101, read_only)]
-    pub(super) seconds: Handle<ShaderBuffer>,
+    pub(super) times: Handle<ShaderBuffer>,
 }
 
 /// What `garden_motion.wesl` reads, in its field order.
@@ -146,10 +148,7 @@ pub(super) fn garden_material(
 ) -> GardenMaterial {
     ExtendedMaterial {
         base: surface,
-        extension: GardenWind {
-            wind,
-            seconds: clock,
-        },
+        extension: GardenWind { wind, times: clock },
     }
 }
 
@@ -520,8 +519,8 @@ mod tests {
             .resource::<Assets<ShaderBuffer>>()
             .get(&clock.buffer)
             .expect("the clock's buffer");
-        let words = WindTimes::still(clock.seconds).words();
-        assert_eq!(buffer.buffer_size(), size_of_val(&words) as u64);
+        let words = buffer.cast_slice::<f32>().expect("a buffer made with data");
+        assert_eq!(words, WindTimes::still(clock.seconds).words());
     }
 
     #[test]
