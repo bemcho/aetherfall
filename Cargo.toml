@@ -51,9 +51,13 @@ codegen-units = 16
 # --- Dev build: dynamic linking and file watching are enabled by `cargo dev`. ---
 [profile.dev]
 opt-level = 1
+# Files and lines for backtraces, no variables: with full debug info two test links at once
+# ran the machine out of memory.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 # Optimize the app and simulation while keeping development builds parallel.
 [profile.dev.package.aetherfall]
