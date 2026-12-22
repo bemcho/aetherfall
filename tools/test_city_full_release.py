@@ -267,7 +267,7 @@ class FullRelease(unittest.TestCase):
         for raw in (model([], transform=True), model([{"uri": "../maps/../bad.png"}]),
                     model([], extent=2)):
             with self.assertRaises(ValueError):
-                release.rc_model(raw, row, "detail", set())
+                release.rc_model(raw, row, "detail", set(), release.mesh_boxes)
 
     def test_complete_distinct_tier_bounds(self):
         self.seal()
@@ -710,7 +710,8 @@ COLOUR_SLOTS = ("baseColorTexture", "emissiveTexture")
 
 
 def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
-               accessor_max=None, triangles=1, external_mime=None, materials=None):
+               accessor_max=None, triangles=1, external_mime=None, materials=None,
+               nodes=None, accessor_min=None, scenes=None, scene=0):
     """A GLB whose POSITION accessor reads real vertices from its buffer."""
     vertices = vertices or [(0, 0, 0), (extent, 0, 0), (0, extent, extent)]
     blob = struct.pack(f"<{3 * len(vertices)}f", *itertools.chain(*vertices))
@@ -725,9 +726,12 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
         views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(embedded)})
         images.append({"bufferView": 1, "mimeType": mime})
         blob += embedded
+    nodes = [{"mesh": 0}] if nodes is None else nodes
     doc = {
         "asset": {"version": "2.0"},
-        "nodes": [{"mesh": 0}],
+        "nodes": nodes,
+        "scenes": scenes or [{"nodes": list(range(len(nodes)))}],
+        "scene": scene,
         "buffers": [{"byteLength": len(blob)}],
         "bufferViews": views,
         "images": images,
@@ -736,7 +740,7 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": len(vertices),
-             "min": [0, 0, 0], "max": accessor_max or [extent] * 3},
+             "min": accessor_min or [0, 0, 0], "max": accessor_max or [extent] * 3},
             {"count": 3 * triangles},
         ],
     }
@@ -745,6 +749,34 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
     blob += b"\0" * (-len(blob) % 4)
     header = struct.pack("<4sIII4s", b"glTF", 2, 28 + len(raw) + len(blob), len(raw), b"JSON")
     return header + raw + struct.pack("<I4s", len(blob), b"BIN\0") + blob
+
+
+def west_of_origin(extent, *nodes, **doc):
+    """A part whose vertices lie one metre west, for nodes that move them back."""
+    return positioned(extent, vertices=[(-1, 0, 0), (extent - 1, 0, 0), (-1, extent, extent)],
+                      accessor_min=[-1, 0, 0], accessor_max=[extent - 1, extent, extent],
+                      nodes=list(nodes), **doc)
+
+
+def back(name, translation=(1, 0, 0)):
+    """A node that stands a `west_of_origin` mesh on the bounds of an unplaced part."""
+    return {"name": name, "mesh": 0, "translation": list(translation)}
+
+
+def stood(extent):
+    """A part that stands on the bounds of an unplaced part of `extent` by its node's place."""
+    return west_of_origin(extent, back("wheel"))
+
+
+def standing_part(part):
+    """Both tiers of `part`, each standing its mesh by a node translation."""
+    return {f"modules/{tier}/{part}.glb": stood(extent) for tier, extent in TIER_EXTENTS}
+
+
+def sized_maps(size):
+    """The shared maps with the first grown to `size` bytes: room after its levels."""
+    maps = compressed_maps()
+    return maps | {"map-0.ktx2": maps["map-0.ktx2"] + bytes(size - len(maps["map-0.ktx2"]))}
 
 
 def roof_row(part, translation, extent=1, foot=None, alt=None):
@@ -831,12 +863,13 @@ class SyntheticCity(unittest.TestCase):
         self.root = Path(temp.name).resolve()
 
     def build(self, *, rc04=None, registered_rc04=None, maps=None, bindings=None, first=None,
-              models=None, roofs=None, exclusions=None, sums=None):
+              models=None, roofs=None, exclusions=None, sums=None, form=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
         `bindings` replaces what maps.json declares for a map, `first` replaces the tiers of the
-        part that binds every map, and `models` replaces part files by path."""
+        part that binds every map, and `models` replaces part files by path. `form` is the Version
+        whose rules judge the city (R6's by default)."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -888,8 +921,6 @@ class SyntheticCity(unittest.TestCase):
             distance[key] = {"min": translation, "max": [v + 2 for v in translation]}
             rows.append(row)
         flow = put(release.FLOW, positioned(1, triangles=134984))
-        # The shared water policy reads the flow pin of the f09a4544 table, as the real R6 does.
-        self.enterContext(patch.dict(release.PINS, {release.FLOW: flow["sha256"]}))
         water = put(release.WATER, {
             "asset": dict(flow, file="flow.glb", translation=[0, 0, 0], triangles=134984,
                           external=[], embedded=[]),
@@ -917,7 +948,9 @@ class SyntheticCity(unittest.TestCase):
                                     "    roofs: [\n" + "\n".join(roofs) + "\n    ],\n)\n")
                     .encode())
         put(release.SUMS, release.checksum_bytes(dict(pins)))
-        return release.R6_KTX2._replace(
+        form = form or release.R6_KTX2
+        return form._replace(
+            map_count=form.map_count or len(maps),
             pins={k: pins[k] for k in (release.PLACEMENT, release.FLOW, release.MAPS,
                                        release.WATER, release.CHECKPOINTS, "heights.bin")},
             register=register["sha256"], register_size=register["bytes"],
@@ -925,7 +958,7 @@ class SyntheticCity(unittest.TestCase):
             distance_bounds=digest(json.dumps(distance, sort_keys=True).encode()),
             canal={"island": rows[1]["detail"]["sha256"],
                    "rc-70-quays": rows[0]["detail"]["sha256"]},
-            exclusions=exclusions or R6_EXCLUSIONS, sums=sums or pins[release.SUMS])
+            exclusions=tuple(exclusions or R6_EXCLUSIONS), sums=sums or pins[release.SUMS])
 
     def refuse(self, reason, version=None):
         version = version or self.build()
@@ -979,7 +1012,6 @@ class R6Ktx2Release(SyntheticCity):
         water["asset"].update(sha256=digest(flow), bytes=len(flow))
         raw = json.dumps(water).encode()
         (self.city / release.WATER).write_bytes(raw)
-        self.enterContext(patch.dict(release.PINS, {release.FLOW: digest(flow)}))
         self.refuse("POSITION extrema", version._replace(pins=dict(
             version.pins, **{release.FLOW: digest(flow), release.WATER: digest(raw)})))
 
@@ -1371,6 +1403,320 @@ class FileLimits(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, "size limit"):
                                 release.read(path, digest(bytes(size)))
+
+
+class Load(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.plain = Path(temp.name) / "plain.json"
+        self.plain.write_bytes(b"12345")
+
+    def test_a_link_to_a_plain_file_is_refused(self):
+        link = self.plain.with_name("link.json")
+        link.symlink_to(self.plain)
+        with self.assertRaisesRegex(ValueError, "unsafe file"):
+            release.load(link)
+
+    def test_a_file_that_changes_length_while_it_is_read_is_refused(self):
+        for case, found in (("grown", b"123456"), ("shrunk", b"1234")):
+            with self.subTest(case=case), \
+                    patch.object(Path, "open", return_value=io.BytesIO(found)), \
+                    self.assertRaisesRegex(ValueError, "size mismatch"):
+                release.load(self.plain)
+
+
+class CrossingEvidence(unittest.TestCase):
+    def test_no_rc09_version_takes_a_stair_access_flag(self):
+        for version in ("2c4e6706", "2c4e6706-r6-ktx2", "2c4e6706-r7-ktx2"):
+            for flag in ("--require-stair-access", "--require-west-stair-access"):
+                argv = ["check", "city", "--version", version, flag]
+                with self.subTest(version=version, flag=flag), patch("sys.argv", argv), \
+                        patch.object(release, "check_rc09") as check, \
+                        patch("sys.stderr", new_callable=io.StringIO) as errors:
+                    self.assertEqual(release.main(), 1)
+                    self.assertIn("no RC-09 crossing evidence", errors.getvalue())
+                    check.assert_not_called()
+
+
+def with_line_last(sums, name):
+    """SHA256SUMS with the line of `name` moved to its end."""
+    lines = sums.splitlines(keepends=True)
+    moved = [line for line in lines if line.endswith(f"  {name}\n".encode())]
+    return b"".join([line for line in lines if line not in moved] + moved)
+
+
+class R8Form(SyntheticCity):
+    """R8 adds three looser rules to R7's form: larger shared maps, nodes that stand their mesh
+    by a translation, and bounds that count that place."""
+
+    PART = "part-3"
+
+    def build_r8(self, **changes):
+        return self.build(form=release.R8_FORM, **changes)
+
+    def accept(self, version):
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+
+    def placed(self, tier, *nodes):
+        extent = dict(TIER_EXTENTS)[tier]
+        return {f"modules/{tier}/{self.PART}.glb": positioned(extent, nodes=list(nodes))}
+
+    def build_r7(self, **changes):
+        changes.setdefault("maps", compressed_maps(38))
+        return self.build(form=release.R7_KTX2, **changes)
+
+    def test_a_node_may_stand_its_mesh_away_by_translation(self):
+        self.accept(self.build_r8(models=standing_part(self.PART)))
+
+    def test_r7_refuses_a_placed_node_that_fits_its_bounds(self):
+        for tier, extent in TIER_EXTENTS:
+            models = {f"modules/{tier}/{self.PART}.glb": stood(extent)}
+            with self.subTest(tier=tier):
+                self.refuse("unexpected node transform", self.build_r7(models=models))
+
+    def test_rotation_scale_matrix_and_children_are_still_refused(self):
+        for key, value in (("rotation", [0, 0, 0, 1]), ("scale", [1, 1, 1]),
+                           ("matrix", [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+                           ("children", [])):
+            for tier, _ in TIER_EXTENTS:
+                with self.subTest(key=key, tier=tier):
+                    self.refuse("unexpected node transform", self.build_r8(
+                        models=self.placed(tier, {"mesh": 0, key: value})))
+
+    def test_a_node_moved_off_the_detail_bounds_is_refused(self):
+        self.refuse("min bounds", self.build_r8(
+            models=self.placed("detail", {"mesh": 0, "translation": [1, 0, 0]})))
+
+    def test_a_node_moved_off_the_distance_bounds_is_refused(self):
+        """Both tiers place it alike, and only the distance model leaves its bounds there."""
+        self.refuse("distance bounds", self.build_r8(models={
+            f"modules/detail/{self.PART}.glb": stood(1),
+            **self.placed("distance", back("wheel"))}))
+
+    def test_a_box_of_another_length_is_refused(self):
+        for corner in ([0, 0, 0, 0], [0, 0]):
+            box = {"min": corner, "max": [1, 1, 1]}
+            with self.subTest(corner=corner), self.assertRaises(ValueError):
+                release.moved(box, [0, 0, 0])
+
+    def test_a_node_whose_mesh_is_no_number_is_refused(self):
+        self.refuse("nodes and meshes do not match",
+                    self.build_r8(models=self.placed("detail", {"mesh": False})))
+
+    def test_every_node_stands_in_the_default_scene(self):
+        two = [back("wheel"), back("hub")]
+        for case, doc in (("left out", {"scenes": [{"nodes": [0]}]}),
+                          ("listed twice", {"scenes": [{"nodes": [0, 0]}]}),
+                          ("in another scene", {"scenes": [{"nodes": [0, 1]}, {"nodes": []}],
+                                                "scene": 1})):
+            for tier, extent in TIER_EXTENTS:
+                models = {f"modules/{tier}/{self.PART}.glb": west_of_origin(extent, *two, **doc)}
+                with self.subTest(case=case, tier=tier):
+                    self.refuse("default scene", self.build_r8(models=models))
+
+    def test_the_flow_stands_in_the_default_scene_too(self):
+        version = self.build_r8()
+        flow = positioned(1, triangles=134984, scenes=[{"nodes": []}])
+        self.refuse("default scene", self.with_flow(version, flow))
+
+    def test_r7_does_not_read_the_scenes(self):
+        version = self.build_r7(models={f"modules/detail/{self.PART}.glb":
+                                        positioned(1, scenes=[{"nodes": []}])})
+        self.accept(version)
+
+    def test_a_translation_that_is_no_vector_is_refused(self):
+        for value in ([1, 0], [1, 0, "0"], [float("inf"), 0, 0], None):
+            with self.subTest(value=value):
+                self.refuse("invalid vector", self.build_r8(
+                    models=self.placed("detail", {"mesh": 0, "translation": value})))
+
+    def test_a_node_without_a_mesh_is_refused(self):
+        for tier, _ in TIER_EXTENTS:
+            with self.subTest(tier=tier):
+                self.refuse("node without mesh", self.build_r8(
+                    models=self.placed(tier, {"mesh": 0}, {"name": "empty"})))
+
+    def test_a_mesh_no_node_places_and_a_node_of_no_mesh_are_refused(self):
+        for case, nodes in (("unused", []), ("past the end", [{"mesh": 0}, {"mesh": 1}]),
+                            ("from the end", [{"mesh": 0}, {"mesh": -1}])):
+            for tier, _ in TIER_EXTENTS:
+                with self.subTest(case=case, tier=tier):
+                    self.refuse("nodes and meshes do not match",
+                                self.build_r8(models=self.placed(tier, *nodes)))
+
+    def test_a_caller_naming_no_form_gets_the_strict_one(self):
+        """The street tools call geometry() for a model and its registered entry alone."""
+        doc = {"nodes": [{"mesh": 0, "translation": [1, 0, 0]}], "meshes": []}
+        with self.assertRaisesRegex(ValueError, "unexpected node transform"):
+            release.geometry(doc, {"file": "part", "triangles": 1})
+
+    def with_flow(self, version, flow):
+        """`version` pinned on the city with `flow` as its water model."""
+        (self.city / release.FLOW).write_bytes(flow)
+        water = json.loads((self.city / release.WATER).read_bytes())
+        water["asset"].update(sha256=digest(flow), bytes=len(flow))
+        raw = json.dumps(water).encode()
+        (self.city / release.WATER).write_bytes(raw)
+        return version._replace(pins=dict(
+            version.pins, **{release.FLOW: digest(flow), release.WATER: digest(raw)}))
+
+    def test_the_flow_has_no_bounds_so_its_node_may_not_move(self):
+        version = self.build_r8()
+        flow = positioned(1, triangles=134984, nodes=[{"mesh": 0, "translation": [1, 0, 0]}])
+        self.refuse("unexpected node transform", self.with_flow(version, flow))
+
+    def test_a_shared_map_may_hold_24_mib_and_no_more(self):
+        self.accept(self.build_r8(maps=sized_maps(24 * 1024**2)))
+        self.refuse("size limit .*map-0.ktx2", self.build_r8(maps=sized_maps(24 * 1024**2 + 1)))
+
+    def test_r7_refuses_a_shared_map_over_8_mib(self):
+        maps = compressed_maps(38)
+        maps["map-0.ktx2"] += bytes(8 * 1024**2)
+        self.refuse("size limit .*map-0.ktx2", self.build_r7(maps=maps))
+
+    def test_only_r8_holds_the_looser_rules_and_its_form_holds_no_pins(self):
+        older = (release.original(), release.R6_KTX2, release.R7_KTX2)
+        for version in older:
+            with self.subTest(version=version.name):
+                self.assertEqual((version.map_limit, version.part_boxes, version.tier_places),
+                                 (8 * 1024**2, release.mesh_boxes, release.unaudited))
+                self.assertIsNot(version.model_audit, release.r8_model)
+        form = release.R8_FORM
+        self.assertEqual((form.name, form.map_limit, form.part_boxes),
+                         ("2c4e6706-r8-draft", 24 * 1024**2, release.node_boxes))
+        self.assertEqual((form.tier_places, form.model_audit),
+                         (release.node_places, release.r8_model))
+        for field in ("pins", "register", "register_size", "readme", "table", "distance_bounds",
+                      "canal", "sums", "map_count"):
+            with self.subTest(field=field):
+                self.assertIsNone(getattr(form, field))
+        for field in ("exclusions", "map_audit", "table_audit"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(form, field), getattr(release.R7_KTX2, field))
+
+
+class R8Draft(SyntheticCity):
+    """`--version 2c4e6706-r8-draft` takes its pins from the city's own bytes and judges the rest
+    by R8's form. It approves nothing."""
+
+    DRAFT = "2c4e6706-r8-draft"
+
+    def build_draft(self, **changes):
+        changes.setdefault("maps", sized_maps(9 * 1024**2))
+        changes.setdefault("models", standing_part("part-3"))
+        return self.build(form=release.R8_FORM, **changes)
+
+    def check_draft(self):
+        return release.check_rc09(self.city, version=release.draft_version(self.city))
+
+    def refuse_draft(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.check_draft()
+
+    def run_main(self, *options):
+        argv = ["check", str(self.city), "--version", self.DRAFT, *options]
+        with patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out, \
+                patch("sys.stderr", new_callable=io.StringIO) as errors:
+            return release.main(), out.getvalue(), errors.getvalue()
+
+    def rewrite_sums(self, change):
+        path = self.city / release.SUMS
+        path.write_bytes(change(path.read_bytes()))
+
+    def build_tiers(self, detail, distance):
+        """A draft whose turning part stands `detail` and `distance` nodes in its two tiers."""
+        self.build_draft(models={
+            f"modules/{tier}/part-3.glb": west_of_origin(extent, *nodes)
+            for (tier, extent), nodes in zip(TIER_EXTENTS, (detail, distance))})
+
+    def test_the_tiers_of_a_part_place_the_same_named_nodes(self):
+        both = [back("wheel"), back("hub")]
+        for case, distance in (
+                ("translations dropped", [{"name": "wheel", "mesh": 0},
+                                          {"name": "hub", "mesh": 0}]),
+                ("one node moved", [back("wheel", (1, 500, 0)), back("hub")]),
+                ("a node missing", [back("wheel")]),
+                ("a node renamed", [back("cog"), back("hub")]),
+                ("a name lost", [{"mesh": 0, "translation": [1, 0, 0]}, back("hub")]),
+                ("places swapped", [back("wheel"), back("hub", (1, 500, 0))])):
+            with self.subTest(case=case):
+                self.build_tiers(both, distance)
+                self.refuse_draft("nodes differ between the tiers part-3")
+
+    def test_the_marks_an_export_gives_a_tier_are_no_part_of_a_name(self):
+        self.build_tiers([back("Bed"), back("detail | edge"), back("masonry | detail")],
+                         [back("masonry | distance"), back("Bed.001"), back("distance | edge")])
+        self.check_draft()
+
+    def test_the_draft_takes_its_pins_from_the_city(self):
+        pinned = self.build_draft()
+        draft = release.draft_version(self.city)
+        self.assertEqual(draft, pinned._replace(sums=None))
+        self.assertEqual(release.check_rc09(self.city, version=draft), pinned.sums)
+
+    def test_the_command_says_draft_and_prints_the_pins_it_found(self):
+        pinned = self.build_draft()
+        status, out, _ = self.run_main()
+        self.assertEqual(status, 0)
+        verdict, found = out.split("\n", 1)
+        self.assertIn(f"{self.DRAFT}: draft, not pinned, no approval", verdict)
+        self.assertEqual(json.loads(found), {
+            "pins": pinned.pins, "register": pinned.register,
+            "register_size": pinned.register_size, "readme": pinned.readme,
+            "table": pinned.table, "distance_bounds": pinned.distance_bounds,
+            "canal": pinned.canal, "sums": pinned.sums, "map_count": pinned.map_count})
+
+    def test_the_verdict_says_what_is_recorded_and_not_judged(self):
+        self.build_draft()
+        verdict = self.run_main()[1].split("\n", 1)[0]
+        self.assertIn("Recorded, not judged: the floor grid (heights.bin), the water checkpoints, "
+                      "the README and the distance bounds beyond the places of their nodes.",
+                      verdict)
+
+    def test_the_draft_has_no_crossing_evidence(self):
+        self.build_draft()
+        status, out, errors = self.run_main("--require-stair-access")
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("no RC-09 crossing evidence", errors)
+
+    def test_right_lines_out_of_name_order_are_named(self):
+        pinned = self.build_draft()
+        self.rewrite_sums(lambda sums: with_line_last(sums, release.MAPS))
+        reason = "lines are right but not in plain name order.*modules/maps.json"
+        self.refuse_draft(reason)
+        self.refuse(reason, pinned)
+
+    def test_wrong_lines_are_a_mismatch_in_any_order(self):
+        self.build_draft()
+        self.rewrite_sums(lambda sums: with_line_last(sums, release.MAPS).replace(b"a", b"b", 1))
+        self.refuse_draft("SHA256 mismatch .*SHA256SUMS")
+
+    def test_the_draft_still_holds_each_file_to_the_register(self):
+        self.build_draft()
+        (self.city / RC04).write_bytes(embedded_ktx2(ktx2(BC7_DATA), "occlusionTexture"))
+        self.refuse_draft("mismatch")
+
+    def test_the_draft_judges_by_the_r8_form(self):
+        turned = positioned(2, nodes=[{"mesh": 0, "rotation": [0, 0, 0, 1]}])
+        for reason, changes in (
+                ("size limit", {"maps": sized_maps(24 * 1024**2 + 1)}),
+                ("unexpected node transform",
+                 {"models": {"modules/distance/part-3.glb": turned}}),
+                ("min bounds", {"models": {"modules/detail/part-3.glb": positioned(
+                    1, nodes=[{"mesh": 0, "translation": [1, 0, 0]}])}}),
+                ("colour space", {"bindings": {"map-0.ktx2": {"baseColorTexture": "linear"}}}),
+                ("table roof part-5", {"roofs": [roof_row("part-5", [9, 1, -8])]})):
+            with self.subTest(reason=reason):
+                self.build_draft(**changes)
+                self.refuse_draft(reason)
+
+    def test_the_draft_opens_no_path_a_part_id_leads_elsewhere(self):
+        self.build_draft()
+        placement = json.loads((self.city / release.PLACEMENT).read_bytes())
+        placement["parts"][0]["id"] = "../../elsewhere"
+        (self.city / release.PLACEMENT).write_bytes(json.dumps(placement).encode())
+        self.refuse_draft("unsafe part id")
 
 
 def data_home():

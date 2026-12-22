@@ -41,7 +41,10 @@ use super::{ShaderReport, ShaderWatch, WatchedShader, add_shader_watch};
 use crate::{
     AetherfallPlugin, AppState,
     args::Flags,
-    home::art::city::{self, StrandedPipelines},
+    home::art::{
+        city::{self, StrandedPipelines},
+        metal::still_plain,
+    },
     pause::pause_closed,
 };
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
@@ -86,8 +89,8 @@ const fn blocks(columns: u8, rows: u8) -> Laying {
 }
 
 /// The map families that are stone or paving, with their blocks as the maps draw them. The `roof`
-/// family is copper.
-const STONE_FAMILIES: [(&str, Laying); 8] = [
+/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone.
+const STONE_FAMILIES: [(&str, Laying); 10] = [
     ("ashlar", blocks(6, 12)),
     ("worn-ashlar", blocks(4, 8)),
     ("flags", blocks(7, 8)),
@@ -96,6 +99,8 @@ const STONE_FAMILIES: [(&str, Laying); 8] = [
     ("rift", Laying::Unbroken),
     ("basalt", Laying::Unbroken),
     ("bank-rock", Laying::Unbroken),
+    ("hall-stone", Laying::Unbroken),
+    ("hall-slate", Laying::Unbroken),
 ];
 
 /// The folders of the models whose own maps are looked at.
@@ -440,8 +445,53 @@ impl ShaderState<'_> {
         self.load_state().is_some_and(|state| !state.is_loaded())
     }
 
-    fn broken(&self) -> Option<Breakage> {
-        broken_shader(self.watch.report(), self.load_state(), self.retry.0)
+    fn give_up_if_broken(
+        &self,
+        backlog: Option<&PipelineBacklog>,
+        commands: &mut Commands,
+    ) -> Option<String> {
+        let report = self.watch.report();
+        report.give_up_if_broken(self.load_state(), self.retry.0, backlog, commands)
+    }
+}
+
+// Home's other materials leave a broken shader as the stone does. The watch of a shader is the
+// water's own, and the stone, a module of the water, hands it on.
+impl<S: WatchedShader> ShaderWatch<S> {
+    /// Shares one watch of the shader between the main and the render world.
+    pub(in crate::home) fn add_to(app: &mut App) {
+        add_shader_watch::<S>(app);
+    }
+}
+
+impl ShaderReport {
+    /// The seconds of unbroken retrying: `so_far` and this frame's.
+    pub(in crate::home) fn retried_s(&self, so_far: f32, frame_s: f32) -> f32 {
+        match self {
+            Self::Retrying(_) => so_far + frame_s,
+            Self::Clear | Self::Failed(_) => 0.0,
+        }
+    }
+
+    /// Gives the shader up if it can never be built, and returns why. The pipelines of a stuck
+    /// shader are stranded, so that nobody waits for them.
+    pub(in crate::home) fn give_up_if_broken(
+        self,
+        load: Option<LoadState>,
+        retried_s: f32,
+        backlog: Option<&PipelineBacklog>,
+        commands: &mut Commands,
+    ) -> Option<String> {
+        let reason = match broken_shader(self, load, retried_s)? {
+            Breakage::Failed(reason) => reason,
+            Breakage::Stuck(reason) => {
+                // All else has had the limit's time to build, so what still waits is stuck.
+                let stranded = backlog.map_or(0, PipelineBacklog::pending);
+                commands.insert_resource(StrandedPipelines(stranded));
+                reason
+            }
+        };
+        Some(reason)
     }
 }
 
@@ -477,28 +527,18 @@ fn time_the_retry(
     time: Res<Time<Real>>,
     mut retry: ResMut<ShaderRetry>,
 ) {
-    retry.0 = match watch.report() {
-        ShaderReport::Retrying(_) => retry.0 + time.delta_secs(),
-        ShaderReport::Clear | ShaderReport::Failed(_) => 0.0,
-    };
+    retry.0 = watch.report().retried_s(retry.0, time.delta_secs());
 }
 
 /// Whether a noted mesh still wears plain what the stone material is to replace, so that Home's
 /// cover waits for it: a marked material's border, and while the stone is on a stone map. A shader
 /// given up on notes no mesh.
 pub(in crate::home) fn border_pending(world: &World) -> bool {
-    let waits = |&mesh: &Entity| {
-        let name = world.get::<GltfMaterialName>(mesh);
-        let name = name.map(|name| name.0.as_str());
-        world
-            .get::<MeshMaterial3d<StandardMaterial>>(mesh)
-            .is_some_and(|MeshMaterial3d(source)| {
-                border::is_marked(source, name) || is_to_be_weathered(world, source, name)
-            })
-    };
-    world
-        .get_resource::<Arrivals>()
-        .is_some_and(|arrivals| arrivals.0.iter().any(waits))
+    world.get_resource::<Arrivals>().is_some_and(|arrivals| {
+        still_plain(world, &arrivals.0, |source, name| {
+            border::is_marked(source, name) || is_to_be_weathered(world, source, name)
+        })
+    })
 }
 
 /// Whether the stone is on and `source` shows stone.
@@ -567,17 +607,8 @@ fn give_up_on_a_broken_shader(
     mut arrivals: ResMut<Arrivals>,
     backlog: Option<Res<PipelineBacklog>>,
 ) {
-    let Some(breakage) = shader.broken() else {
+    let Some(reason) = shader.give_up_if_broken(backlog.as_deref(), &mut commands) else {
         return;
-    };
-    let reason = match breakage {
-        Breakage::Failed(reason) => reason,
-        Breakage::Stuck(reason) => {
-            // All else has had the limit's time to build, so what still waits is stuck.
-            let stranded = backlog.map_or(0, |backlog| backlog.pending());
-            commands.insert_resource(StrandedPipelines(stranded));
-            reason
-        }
     };
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
@@ -1016,6 +1047,8 @@ mod tests {
             "city://modules/maps/old-brass-colour.ktx2",
             "city://modules/maps/glass-colour.ktx2",
             "city://modules/maps/quarry-colour.ktx2",
+            "city://modules/maps/hall-bronze-colour.ktx2",
+            "city://modules/maps/hall-plate-colour.ktx2",
             "city://modules/maps/ashlar-normal.ktx2",
             "city://modules/maps/ashlar-mr.ktx2",
             "city://modules/maps/ashlar-colour.jpg",
@@ -1049,6 +1082,8 @@ mod tests {
                 ("rift", 0, 0),
                 ("basalt", 0, 0),
                 ("bank-rock", 0, 0),
+                ("hall-stone", 0, 0),
+                ("hall-slate", 0, 0),
             ]
         );
         // Every second row is shifted, so an odd number would break the courses between repeats.
@@ -2088,6 +2123,61 @@ mod tests {
             assert!(source.contains("vec3<f32>(in.uv, 1.0)"));
             assert!(source.contains("let p = in.world_position.xyz;"));
             assert!(source.contains("world_noise(p, WIDE_M"));
+        }
+
+        /// The halls' metal, a shader of `metal.rs`, checked here: only the water's modules,
+        /// the stone among them, can build a shader.
+        mod hall_metal {
+            use bevy::reflect::{TypeInfo, Typed};
+
+            use super::{CITY_MESH, VIEWS, shader_build};
+            use crate::home::art::metal::{SHADER_PATH, Surroundings};
+
+            /// With and without the fade between a model's detail and distance tiers.
+            const FADES: [&[&str]; 2] = [&[], &["VISIBILITY_RANGE_DITHER"]];
+
+            #[test]
+            fn the_metal_adds_the_surroundings_to_the_lit_path_for_every_camera() {
+                let shader = shader_build::source(SHADER_PATH);
+                for view in VIEWS {
+                    for fade in FADES {
+                        let wgsl = shader_build::compile(
+                            SHADER_PATH,
+                            &shader,
+                            &[CITY_MESH, view, fade],
+                            &[],
+                        )
+                        .unwrap_or_else(|error| panic!("{view:?} {fade:?}: {error}"));
+                        for function in [
+                            "apply_pbr_lighting",
+                            "surroundings_on",
+                            "main_pass_post_lighting_processing",
+                        ] {
+                            assert!(wgsl.contains(function), "the metal skips {function}");
+                        }
+                    }
+                }
+                assert!(
+                    shader.contains("* surroundings.strength"),
+                    "the shine is not applied"
+                );
+            }
+
+            #[test]
+            fn the_shader_reads_the_surroundings_in_the_order_the_material_sends_them() {
+                let source = shader_build::source(SHADER_PATH);
+                let TypeInfo::Struct(uniform) = Surroundings::type_info() else {
+                    panic!("Surroundings is a struct");
+                };
+
+                assert_eq!(
+                    shader_build::wgsl_fields(&source, "Surroundings"),
+                    uniform.field_names()
+                );
+                assert!(source.contains(
+                    "@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> surroundings: Surroundings;"
+                ));
+            }
         }
     }
 }

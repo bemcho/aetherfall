@@ -7,16 +7,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use af_home::ids::BenchId;
+use af_home::{
+    data::HomeData,
+    ids::BenchId,
+    sim::{HomeSetup, HomeSim},
+};
 use bevy::{
+    anti_alias::{smaa::Smaa, taa::TemporalAntiAliasing},
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
-        Hdr,
+        Hdr, RenderTargetInfo,
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
-    ecs::schedule::ScheduleBuildError,
+    ecs::{change_detection::Tick, schedule::ScheduleBuildError},
     input::ButtonState,
+    light::TransmittedShadowReceiver,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
@@ -25,11 +31,14 @@ use bevy::{
 use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
-    layout::{Refusal, fixtures},
-    planting::GardenDecoration,
-    swap::GardenBytes,
-    swap_tests::{REPLACED, SUPERSEDED, garden_root_shown},
-    tiers::{SizeClass, projected_size, tier_ranges},
+    layout::{self, Refusal, fixtures},
+    planting::{GardenDecoration, ULTRA_SHADES_LEAF_BACKS},
+    swap::{CloseLoad, GardenBytes},
+    swap_tests::{
+        REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
+        run_until,
+    },
+    tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
     *,
 };
 use crate::{
@@ -37,7 +46,7 @@ use crate::{
         HomeScene,
         art::city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
         districts::DistrictBlocks,
-        driver::HomeLook,
+        driver::{ChosenMonth, HomeGame, HomeLook},
         hud_alerts::HomeAlerts,
         input::test_view,
         layout::Place,
@@ -162,8 +171,10 @@ fn gardens_app_with(
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .insert_resource(GardenFolder(Ok(folder)));
+        run_the_logging_schedules_on_this_thread(app);
         prepare(app);
     });
+    give_the_close_files_all_the_time(&mut app);
     app.update();
     stand_the_city(&mut app);
     app.update();
@@ -176,18 +187,32 @@ fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
         scratch,
         &[(GARDENS_SETTING, "high"), ("gfx_home_look", "off")],
     );
-    live_home_app(scratch, |app| {
+    let mut app = live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .init_resource::<HoverMap>()
             .insert_resource(GardenFolder(Ok(folder)));
-    })
+        run_the_logging_schedules_on_this_thread(app);
+    });
+    give_the_close_files_all_the_time(&mut app);
+    app
+}
+
+/// A close file is checked on another thread in real time, while the test's frames pass in none:
+/// no limit may run out meanwhile.
+fn give_the_close_files_all_the_time(app: &mut App) {
+    app.insert_resource(CloseWaitLimit(f32::INFINITY));
 }
 
 /// Live Home with the gardens on High, fitted into a made-up city.
 fn live_gardens_app(scratch: &Scratch) -> App {
-    let mut app = live_app_reading(scratch, fixture_release(scratch));
+    live_gardens_app_on(scratch, fixture_release(scratch))
+}
+
+/// `live_gardens_app` on the release in `folder`.
+fn live_gardens_app_on(scratch: &Scratch, folder: PathBuf) -> App {
+    let mut app = live_app_reading(scratch, folder);
     stand_the_city(&mut app);
     app.update();
     settle_the_check(&mut app);
@@ -227,8 +252,20 @@ fn settle_the_check(app: &mut App) {
 
 /// Hands every requested file over and warms the pipelines of what they draw.
 fn dress_the_gardens(app: &mut App) {
+    settle_the_close_checks(app);
     hand_over_the_files(app);
     warm_the_pipelines(app);
+}
+
+/// Runs frames until every close file being checked has answered. What has been asked for is
+/// handed over before each frame, in which its failed load could report.
+fn settle_the_close_checks(app: &mut App) {
+    let deadline = Instant::now() + CHECK_DEADLINE;
+    while !app.world().resource::<CloseLoad>().checks.is_empty() {
+        assert!(Instant::now() < deadline, "a close check never answered");
+        hand_over_the_files(app);
+        app.update();
+    }
 }
 
 /// Hands every requested file over, as the glTF loader would: each species its mesh and
@@ -288,7 +325,7 @@ pub(super) fn count<C: Component>(app: &mut App) -> usize {
     world.query_filtered::<(), With<C>>().iter(world).count()
 }
 
-fn row(app: &App) -> GardenQuality {
+fn row(app: &App) -> GardenChoice {
     app.world().resource::<GardenRow>().0
 }
 
@@ -328,6 +365,9 @@ struct PlantView {
     material: AssetId<GardenMaterial>,
     range: VisibilityRange,
     chunk: Entity,
+    transform: Transform,
+    /// The back of its leaves takes the sun's shadows.
+    shaded_behind: bool,
 }
 
 fn plants(app: &mut App) -> Vec<PlantView> {
@@ -339,15 +379,21 @@ fn plants(app: &mut App) -> Vec<PlantView> {
             &MeshMaterial3d<GardenMaterial>,
             &VisibilityRange,
             &ChildOf,
+            &Transform,
+            Has<TransmittedShadowReceiver>,
         )>()
         .iter(world)
-        .map(|(plant, mesh, material, range, parent)| PlantView {
-            name: plant.0.clone(),
-            mesh: mesh.id(),
-            material: material.id(),
-            range: range.clone(),
-            chunk: parent.parent(),
-        })
+        .map(
+            |(plant, mesh, material, range, parent, transform, shaded_behind)| PlantView {
+                name: plant.0.clone(),
+                mesh: mesh.id(),
+                material: material.id(),
+                range: range.clone(),
+                chunk: parent.parent(),
+                transform: *transform,
+                shaded_behind,
+            },
+        )
         .collect();
     views.sort_by(|a, b| a.name.cmp(&b.name));
     views
@@ -474,7 +520,7 @@ fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
 }
 
 #[test]
-fn the_gardens_row_offers_off_low_and_high_and_defaults_to_off() {
+fn the_gardens_row_offers_off_low_high_and_ultra_and_defaults_to_off() {
     let text = HomeText::builtin().expect("the home text");
     let row = gardens_row(&text);
     assert_eq!(row.key, "gardens");
@@ -491,30 +537,34 @@ fn the_gardens_row_offers_off_low_and_high_and_defaults_to_off() {
             ("off", text.line("gardens.quality.off")),
             ("low", text.line("gardens.quality.low")),
             ("high", text.line("gardens.quality.high")),
+            ("ultra", text.line("gardens.quality.ultra")),
         ]
     );
 
-    for (value, quality) in [
-        (None, GardenQuality::Off),
-        (Some("off"), GardenQuality::Off),
-        (Some("low"), GardenQuality::Low),
-        (Some("high"), GardenQuality::High),
+    for (value, choice) in [
+        (None, GardenChoice::Off),
+        (Some("off"), GardenChoice::Off),
+        (Some("low"), GardenChoice::Low),
+        (Some("high"), GardenChoice::High),
+        (Some("ultra"), GardenChoice::Ultra),
     ] {
-        assert_eq!(GardenQuality::from_setting(value), Ok(quality), "{value:?}");
+        assert_eq!(GardenChoice::from_setting(value), Ok(choice), "{value:?}");
     }
     assert_eq!(
-        GardenQuality::from_setting(Some("lush")),
+        GardenChoice::from_setting(Some("lush")),
         Err(UnknownGardens("lush".into()))
     );
-    assert_eq!(GardenQuality::Off.tiers(), &[] as &[Tier]);
-    assert_eq!(GardenQuality::Low.tiers(), &[Tier::Distance]);
-    assert_eq!(GardenQuality::High.tiers(), &Tier::ALL);
+    assert_eq!(GardenChoice::Off.held_tiers(), &[] as &[Tier]);
+    assert_eq!(GardenChoice::Low.held_tiers(), &[Tier::Distance]);
+    assert_eq!(GardenChoice::High.held_tiers(), &Tier::EVERY_PLANT);
+    assert_eq!(GardenChoice::Ultra.held_tiers(), &Tier::ALL);
     assert_eq!(
-        GardenQuality::Low.breeze(),
+        GardenChoice::Low.breeze(),
         0.0,
         "Low holds the plants still"
     );
-    assert!(GardenQuality::High.breeze() > 0.0);
+    assert!(GardenChoice::High.breeze() > 0.0);
+    assert_eq!(GardenChoice::Ultra.breeze(), GardenChoice::High.breeze());
 }
 
 #[test]
@@ -553,7 +603,7 @@ fn the_gardens_choice_persists_and_replants_at_the_new_quality() {
         file.lines().any(|line| line.trim() == "game.gardens = low"),
         "{file}"
     );
-    assert_eq!(row(&app), GardenQuality::Low);
+    assert_eq!(row(&app), GardenChoice::Low);
     let low = plants(&mut app);
     assert_eq!(
         low.len(),
@@ -579,7 +629,7 @@ fn an_unknown_gardens_value_is_warned_once_and_is_off() {
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(row(&app), GardenQuality::Off);
+    assert_eq!(row(&app), GardenChoice::Off);
     assert!(app.world().resource::<GardenState>().warned_unknown);
     assert!(matches!(
         app.world().resource::<GardenState>().release,
@@ -596,7 +646,7 @@ fn off_reads_loads_and_spawns_nothing() {
     for _ in 0..5 {
         app.update();
     }
-    assert_eq!(row(&app), GardenQuality::Off, "Off is the default");
+    assert_eq!(row(&app), GardenChoice::Off, "Off is the default");
     assert!(matches!(
         app.world().resource::<GardenState>().release,
         ReleaseCheck::NotAsked
@@ -664,7 +714,10 @@ fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
             .or_default()
             .insert((plant.mesh, plant.material));
     }
-    assert_eq!(handles.len(), fixtures::SPECIES.len() * Tier::ALL.len());
+    assert_eq!(
+        handles.len(),
+        fixtures::SPECIES.len() * Tier::EVERY_PLANT.len()
+    );
     for (key, shared) in &handles {
         assert_eq!(shared.len(), 1, "{key:?} draws with one mesh and material");
     }
@@ -676,27 +729,278 @@ fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
     );
 }
 
+/// Every planted mesh shows over the range `choice` gives its plant's size and tier in a picture
+/// `lines` high, the plants of the species in `close` with a close mesh.
+fn assert_the_plants_are_ranged(
+    app: &mut App,
+    choice: GardenChoice,
+    lines: ViewLines,
+    close: &[&str],
+) {
+    for plant in plants(app) {
+        let ((_, species, _, _, height, radius), tier) = fixture_of(&plant.name);
+        let finest = if close.contains(&species) {
+            Finest::Close
+        } else {
+            Finest::Detail
+        };
+        let class = SizeClass::of(projected_size(radius, height));
+        let (_, expected) = tier_ranges(choice, lines, finest, class)
+            .into_iter()
+            .find(|(known, _)| *known == tier)
+            .unwrap_or_else(|| panic!("{choice:?}: {} draws no {tier:?}", plant.name));
+        assert!(
+            plant.range == expected,
+            "{choice:?} {}: {} is not {}",
+            plant.name,
+            describe(&plant.range),
+            describe(&expected)
+        );
+    }
+}
+
 #[test]
 fn each_plant_shows_over_the_range_its_projected_size_gives_its_tier() {
-    for (quality, choice) in [(GardenQuality::High, "high"), (GardenQuality::Low, "low")] {
+    for (ranged_as, choice) in [
+        (GardenChoice::High, "high"),
+        (GardenChoice::High, "ultra"),
+        (GardenChoice::Low, "low"),
+    ] {
         let scratch = Scratch::new(&format!("gardens-ranges-{choice}"));
         let mut app = planted_app(&scratch, choice);
-        for plant in plants(&mut app) {
-            let ((_, _, _, _, height, radius), tier) = fixture_of(&plant.name);
-            let class = SizeClass::of(projected_size(radius, height));
-            let ranges = tier_ranges(quality, class);
-            let (_, expected) = ranges
-                .iter()
-                .find(|(known, _)| *known == tier)
-                .unwrap_or_else(|| panic!("{choice}: {} draws no {tier:?}", plant.name));
-            assert!(
-                plant.range == *expected,
-                "{choice} {}: {} is not {}",
-                plant.name,
-                describe(&plant.range),
-                describe(expected)
-            );
-        }
+        assert_the_plants_are_ranged(&mut app, ranged_as, ViewLines::L720, &[]);
+    }
+}
+
+/// Makes every 3D camera draw into a picture `height_px` high, and runs the frame that sees it.
+fn draw_a_picture(app: &mut App, height_px: u32) {
+    let world = app.world_mut();
+    let mut cameras = world.query_filtered::<&mut Camera, With<Camera3d>>();
+    for mut camera in cameras.iter_mut(world) {
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(height_px * 16 / 9, height_px),
+            scale_factor: 1.0,
+        });
+    }
+    app.update();
+}
+
+/// Each planted mesh, when its range was last written, and the range.
+fn ranges_written(app: &mut App) -> Vec<(Entity, Tick, VisibilityRange)> {
+    let world = app.world_mut();
+    let planted: Vec<Entity> = world
+        .query_filtered::<Entity, With<GardenDecoration>>()
+        .iter(world)
+        .collect();
+    planted
+        .into_iter()
+        .map(|plant| {
+            let entity = world.entity(plant);
+            let ticks = entity
+                .get_change_ticks::<VisibilityRange>()
+                .expect("a range");
+            let range = entity.get::<VisibilityRange>().expect("a range").clone();
+            (plant, ticks.changed, range)
+        })
+        .collect()
+}
+
+/// Each chunk reaches as far from its middle as the farthest of its plants still draws.
+fn assert_the_chunks_reach_their_plants(app: &mut App) {
+    let mut farthest: BTreeMap<Entity, f32> = BTreeMap::new();
+    for plant in plants(app) {
+        let reach = farthest.entry(plant.chunk).or_default();
+        *reach = reach.max(plant.transform.translation.length() + plant.range.end_margin.end);
+    }
+    for (chunk, reach) in farthest {
+        let told = app
+            .world()
+            .get::<GardenChunk>(chunk)
+            .expect("a chunk")
+            .reach_m;
+        assert!((told - reach).abs() < 1e-3, "{told} m, not {reach} m");
+    }
+}
+
+#[test]
+fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
+    let scratch = Scratch::new("gardens-ultra-lines");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    let close = [fixtures::CLOSE_SPECIES];
+    draw_a_picture(&mut app, 720);
+    assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, ViewLines::L720, &close);
+    let small = ranges_written(&mut app);
+
+    draw_a_picture(&mut app, 700);
+    assert!(
+        ranges_written(&mut app) == small,
+        "a step that stays writes nothing"
+    );
+
+    for (height, lines) in [(1440, ViewLines::L1440), (2160, ViewLines::L2160)] {
+        draw_a_picture(&mut app, height);
+        assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, lines, &close);
+        assert_the_chunks_reach_their_plants(&mut app);
+    }
+    let large = ranges_written(&mut app);
+    let planted = |ranges: &[(Entity, Tick, VisibilityRange)]| -> BTreeSet<Entity> {
+        ranges.iter().map(|(plant, ..)| *plant).collect()
+    };
+    assert_eq!(planted(&large), planted(&small), "nothing is planted anew");
+    assert!(large != small, "the ranges follow the lines of the picture");
+}
+
+/// A minimized window can report a picture of no size.
+#[test]
+fn a_picture_of_no_height_writes_no_range() {
+    let scratch = Scratch::new("gardens-ultra-no-height");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    draw_a_picture(&mut app, 2160);
+    let large = ranges_written(&mut app);
+
+    draw_a_picture(&mut app, 0);
+
+    assert!(ranges_written(&mut app) == large, "written anew");
+}
+
+#[test]
+fn high_and_low_keep_their_ranges_on_a_taller_picture() {
+    for (ranged_as, choice) in [(GardenChoice::High, "high"), (GardenChoice::Low, "low")] {
+        let scratch = Scratch::new(&format!("gardens-taller-{choice}"));
+        let mut app = planted_app(&scratch, choice);
+        let before = ranges_written(&mut app);
+
+        draw_a_picture(&mut app, 2160);
+
+        assert!(ranges_written(&mut app) == before, "{choice}: written anew");
+        assert_the_plants_are_ranged(&mut app, ranged_as, ViewLines::L720, &[]);
+    }
+}
+
+/// `planted_app` on a release that `write` puts in the folder.
+fn planted_app_on(scratch: &Scratch, choice: &str, write: impl FnOnce(&Path)) -> App {
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    write(&folder);
+    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, choice)]);
+    settle_the_check(&mut app);
+    dress_the_gardens(&mut app);
+    app
+}
+
+/// The fixture release of two tiers, with shares of light through its leaves.
+fn write_lit_release(folder: &Path) {
+    fixtures::write_release(folder);
+    let layout = fixtures::lit_layout().to_string();
+    fixtures::write(folder, "garden-layout.json", layout.as_bytes());
+    fixtures::seal(folder);
+}
+
+/// The species whose close mesh is asked for.
+fn close_meshes_held(app: &App) -> Vec<String> {
+    app.world()
+        .resource::<GardenSpecies>()
+        .0
+        .keys()
+        .filter(|(tier, _)| *tier == Tier::Close)
+        .map(|(_, species)| species.clone())
+        .collect()
+}
+
+/// The share of light through the leaves of each planted mesh's material, and whether the back of
+/// the leaves takes shadows, by species.
+fn light_through_the_plants(app: &mut App) -> BTreeSet<(&'static str, String, bool)> {
+    plants(app)
+        .iter()
+        .map(|plant| {
+            let ((_, species, ..), _) = fixture_of(&plant.name);
+            let share = the_garden_material(app, plant.material)
+                .base
+                .diffuse_transmission;
+            (species, share.to_string(), plant.shaded_behind)
+        })
+        .collect()
+}
+
+#[test]
+fn the_close_meshes_are_planted_at_ultra_alone_and_let_go_when_it_is_left() {
+    let scratch = Scratch::new("gardens-ultra-close");
+    let mut app = planted_app_on(&scratch, "high", fixtures::write_close_release);
+    assert_eq!(close_meshes_held(&app), Vec::<String>::new());
+
+    choose_gardens(&mut app, "ultra");
+    assert_eq!(close_meshes_held(&app), [fixtures::CLOSE_SPECIES]);
+    let with_close = fixtures::PLANTS
+        .iter()
+        .filter(|plant| plant.1 == fixtures::CLOSE_SPECIES)
+        .count();
+    assert_eq!(
+        plants(&mut app).len(),
+        2 * fixtures::PLANTS.len() + with_close
+    );
+
+    choose_gardens(&mut app, "high");
+    assert_eq!(close_meshes_held(&app), Vec::<String>::new());
+    assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
+}
+
+#[test]
+fn ultra_lets_each_species_share_of_light_through_and_high_none() {
+    let scratch = Scratch::new("gardens-ultra-light");
+    let mut app = planted_app_on(&scratch, "ultra", fixtures::write_close_release);
+    let shaded = ULTRA_SHADES_LEAF_BACKS;
+    let lit = BTreeSet::from([
+        ("cypress", fixtures::CYPRESS_LIGHT.to_string(), shaded),
+        ("dandelion", fixtures::DANDELION_LIGHT.to_string(), shaded),
+    ]);
+    let unlit = BTreeSet::from([
+        ("cypress", "0".to_owned(), false),
+        ("dandelion", "0".to_owned(), false),
+    ]);
+    assert_eq!(light_through_the_plants(&mut app), lit);
+
+    choose_gardens(&mut app, "high");
+    assert_eq!(light_through_the_plants(&mut app), unlit);
+
+    choose_gardens(&mut app, "ultra");
+    assert_eq!(light_through_the_plants(&mut app), lit);
+}
+
+#[test]
+fn a_release_of_two_tiers_is_planted_at_ultra_exactly_as_at_high() {
+    /// All that a planted mesh is drawn from.
+    type Drawn = (String, AssetId<Mesh>, AssetId<GardenMaterial>, f32, bool);
+    fn drawn(app: &mut App) -> (Vec<Drawn>, Vec<(Transform, VisibilityRange)>) {
+        plants(app)
+            .into_iter()
+            .map(|plant| {
+                let share = the_garden_material(app, plant.material)
+                    .base
+                    .diffuse_transmission;
+                let looks = (
+                    plant.name,
+                    plant.mesh,
+                    plant.material,
+                    share,
+                    plant.shaded_behind,
+                );
+                (looks, (plant.transform, plant.range))
+            })
+            .unzip()
+    }
+    let scratch = Scratch::new("gardens-ultra-two-tiers");
+    let mut app = planted_app_on(&scratch, "high", write_lit_release);
+    let high = drawn(&mut app);
+    assert_eq!(high.0.len(), 2 * fixtures::PLANTS.len());
+
+    choose_gardens(&mut app, "ultra");
+
+    assert!(drawn(&mut app) == high, "Ultra plants otherwise than High");
+    for height in [1440, 2160] {
+        draw_a_picture(&mut app, height);
+        assert!(
+            drawn(&mut app) == high,
+            "Ultra plants otherwise than High at {height} lines"
+        );
     }
 }
 
@@ -754,6 +1058,7 @@ fn the_gardens_hang_from_the_city_root_and_place_each_plant_in_deck_metres() {
         let elevation = match tier {
             Tier::Detail => 1.0,
             Tier::Distance => 1.02,
+            Tier::Close => panic!("{name}: the fixture release has no close mesh"),
         };
         let expected = Vec3::new(east, CITY_ALTITUDE_M + elevation, south);
         let found = transform.translation();
@@ -811,7 +1116,10 @@ fn the_all_near_assemblies_are_never_loaded() {
         .values()
         .flat_map(|meshes| [meshes.mesh.id().untyped(), meshes.surface.id().untyped()])
         .collect();
-    assert_eq!(ids.len(), 2 * fixtures::SPECIES.len() * Tier::ALL.len());
+    assert_eq!(
+        ids.len(),
+        2 * fixtures::SPECIES.len() * Tier::EVERY_PLANT.len()
+    );
     for id in ids {
         let path = server.get_path(id).expect("a loaded path").to_string();
         assert!(
@@ -852,7 +1160,12 @@ fn the_gardens_show_once_their_files_are_there_and_f2_leaves_them_alone() {
         );
     }
 
-    for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
+    let at_the_start = *app.world().resource::<DistrictBlocks>();
+    let after_f2 = match at_the_start {
+        DistrictBlocks::Shown => DistrictBlocks::Hidden,
+        DistrictBlocks::Hidden => DistrictBlocks::Shown,
+    };
+    for blocks in [after_f2, at_the_start] {
         tap(&mut app, KeyCode::F2);
         assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks);
         assert_eq!(root_visibility(&mut app), Visibility::Inherited);
@@ -873,6 +1186,33 @@ fn low_holds_the_plants_still_and_high_lets_the_wind_blow() {
             assert_eq!(wind.model_height, fixtures::MESH_HEIGHT);
         }
     }
+}
+
+#[test]
+fn a_species_that_hangs_below_its_origin_is_given_the_wind_of_one() {
+    let scratch = Scratch::new("gardens-hanging-species");
+    let hanging = |folder: &Path| {
+        fixtures::write_release(folder);
+        let mut layout = fixtures::layout();
+        for tier in ["detail", "distance"] {
+            layout["species"]["dandelion"][tier]["base"] = (-fixtures::MESH_HEIGHT).into();
+        }
+        fixtures::write(folder, "garden-layout.json", layout.to_string().as_bytes());
+        fixtures::seal(folder);
+    };
+    let mut app = planted_app_on(&scratch, "high", hanging);
+
+    let heights: BTreeSet<(String, bool)> = plants(&mut app)
+        .into_iter()
+        .map(|plant| {
+            let wind = the_garden_material(&app, plant.material).extension.wind;
+            let id = plant.name.split(' ').next().expect("`<id> <tier>`");
+            (id.to_owned(), wind.model_height < 0.0)
+        })
+        .collect();
+
+    let hangs = fixtures::PLANTS.map(|(id, species, ..)| (id.to_owned(), species == "dandelion"));
+    assert_eq!(heights, BTreeSet::from(hangs));
 }
 
 #[test]
@@ -1243,7 +1583,7 @@ fn the_gardens_weigh_each_mesh_and_texture_once_even_without_its_pixels() {
     dress_the_gardens(&mut app);
 
     // A cuboid has 24 vertices of 32 bytes and 36 indices of 4.
-    let cuboids = fixtures::SPECIES.len() * Tier::ALL.len();
+    let cuboids = fixtures::SPECIES.len() * Tier::EVERY_PLANT.len();
     assert_eq!(
         app.world().resource::<GardenState>().weighed,
         Some(GardenBytes {
@@ -1274,24 +1614,45 @@ fn at_the_places(app: &mut App) -> AtThePlaces {
     }
 }
 
-fn home_camera_is_hdr(app: &mut App) -> bool {
+fn home_camera_has<C: Component>(app: &mut App) -> bool {
     let world = app.world_mut();
     world
-        .query_filtered::<Has<Hdr>, With<Camera3d>>()
+        .query_filtered::<Has<C>, With<Camera3d>>()
         .iter(world)
-        .any(|hdr| hdr)
+        .any(|has| has)
 }
 
-/// Runs one frame at a time until the Home camera's `Hdr` is `wanted`.
-fn step_until_the_camera_is_hdr(app: &mut App, wanted: bool) {
-    for _ in 0..WARM_FRAMES {
+/// Chooses `value` in the row `key`, which gives or takes the camera's `C`: the originals show
+/// in the very frame the camera changes, and the gardens swap in again.
+fn switch_and_see_the_gardens_come_back<C: Component>(
+    app: &mut App,
+    key: &str,
+    value: &str,
+    wanted: bool,
+) {
+    app.world_mut().write_message(SetGameValue {
+        key: key.into(),
+        value: value.into(),
+    });
+    let changed = (0..WARM_FRAMES).any(|_| {
         app.update();
-        if home_camera_is_hdr(app) == wanted {
-            return;
+        let changed = home_camera_has::<C>(app) == wanted;
+        if !changed {
+            at_the_places(app);
         }
-        at_the_places(app);
-    }
-    panic!("the Home camera's Hdr never became {wanted}");
+        changed
+    });
+    assert!(changed, "{key} {value}: the Home camera never changed");
+    assert_eq!(
+        at_the_places(app),
+        AtThePlaces::Originals,
+        "{key} {value}: no pipeline of the gardens is made for this camera yet"
+    );
+    let back = (0..WARM_FRAMES).any(|_| {
+        app.update();
+        at_the_places(app) == AtThePlaces::Gardens
+    });
+    assert!(back, "{key} {value}: the gardens swap in again");
 }
 
 #[test]
@@ -1299,24 +1660,28 @@ fn a_clouds_switch_shows_the_originals_in_the_frame_the_camera_changes() {
     let scratch = Scratch::new("gardens-clouds-switch");
     let mut app = live_gardens_app(&scratch);
     assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
-    assert!(!home_camera_is_hdr(&mut app), "Clouds starts Off");
+    assert!(!home_camera_has::<Hdr>(&mut app), "Clouds starts Off");
 
     for (clouds, hdr) in [("high", true), ("off", false)] {
-        app.world_mut().write_message(SetGameValue {
-            key: "clouds".into(),
-            value: clouds.into(),
-        });
-        step_until_the_camera_is_hdr(&mut app, hdr);
-        assert_eq!(
-            at_the_places(&mut app),
-            AtThePlaces::Originals,
-            "Clouds {clouds}: no pipeline of the gardens is made for this camera yet"
+        switch_and_see_the_gardens_come_back::<Hdr>(&mut app, "clouds", clouds, hdr);
+    }
+}
+
+/// With Clouds Off a switch of the edges leaves `Hdr` alone, and TAA still draws into another
+/// format, which needs pipelines of its own.
+#[test]
+fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() {
+    let scratch = Scratch::new("gardens-antialiasing-switch");
+    let mut app = live_gardens_app(&scratch);
+    assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
+    assert!(home_camera_has::<Smaa>(&mut app), "SMAA is the default");
+
+    // TAA first, so that each choice changes the camera.
+    for (edges, taa) in [("taa", true), ("smaa", false)] {
+        switch_and_see_the_gardens_come_back::<TemporalAntiAliasing>(
+            &mut app, "gfx_aa", edges, taa,
         );
-        let back = (0..WARM_FRAMES).any(|_| {
-            app.update();
-            at_the_places(&mut app) == AtThePlaces::Gardens
-        });
-        assert!(back, "Clouds {clouds}: the gardens swap in again");
+        assert!(!home_camera_has::<Hdr>(&mut app), "{edges}: no Hdr");
     }
 }
 
@@ -1359,6 +1724,188 @@ fn on_the_bar(app: &App, line: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(index, alert)| (alert.text == line).then_some(index))
         .collect()
+}
+
+/// The alerts bar's line about `files` that Ultra lacks.
+fn close_line_naming(app: &App, files: &str) -> String {
+    app.world()
+        .resource::<HomeText>()
+        .line("gardens.close_unavailable")
+        .replace("{file}", files)
+}
+
+fn run_until_on_the_bar(app: &mut App, line: &str) {
+    run_until(app, "the alert", |app| !on_the_bar(app, line).is_empty());
+    app.update();
+}
+
+/// Live Home at High on the close fixture without its close file.
+fn live_app_without_the_close_file(scratch: &Scratch) -> App {
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    std::fs::remove_file(folder.join(file)).expect("the close file goes");
+    let mut app = live_app_reading(scratch, folder);
+    settle_the_check(&mut app);
+    app.update();
+    app
+}
+
+#[test]
+fn ultra_names_once_the_close_file_it_cannot_use_until_ultra_is_left() {
+    let scratch = Scratch::new("gardens-close-notice");
+    let mut app = live_app_without_the_close_file(&scratch);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    let line = close_line_naming(&app, &file);
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "High is told nothing");
+    assert_eq!(refusal_of(&app), None);
+
+    for visit in ["first", "again"] {
+        set_gardens(&mut app, "ultra");
+        run_until_on_the_bar(&mut app, &line);
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{visit}: Ultra");
+
+        set_gardens(&mut app, "high");
+        app.update();
+        assert_eq!(on_the_bar(&app, &line).len(), 0, "{visit}: left");
+    }
+
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+    let clicked = on_the_bar(&app, &line)[0];
+    app.world_mut().resource_mut::<HomeAlerts>().0.take(clicked);
+    app.update();
+    app.update();
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "clicked away");
+}
+
+fn enter_battle(app: &mut App) {
+    tap(app, KeyCode::F9);
+    assert_eq!(
+        *app.world().resource::<State<AppState>>().get(),
+        AppState::Match
+    );
+}
+
+fn go_to_battle_and_back(app: &mut App, _scratch: &Scratch) {
+    enter_battle(app);
+    tap(app, KeyCode::F9);
+    app.update();
+}
+
+fn enter_home(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Home);
+    app.update();
+    app.update();
+}
+
+/// Chooses a Month to load, as Pause's Load game does.
+fn load_a_month(app: &mut App, scratch: &Scratch) {
+    let setup = HomeSetup {
+        age_seed: 0,
+        fast_from_start: false,
+    };
+    let data = HomeData::builtin().expect("the built-in data");
+    let sim = HomeSim::new(data, &setup, None).expect("a Month");
+    let path = scratch.0.join("loaded-save.ron");
+    app.world_mut().insert_resource(ChosenMonth { sim, path });
+    enter_home(app);
+}
+
+/// Home entered from the menu without a Month starts a new one.
+fn start_a_new_month(app: &mut App, _scratch: &Scratch) {
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Menu);
+    app.update();
+    app.world_mut().remove_resource::<HomeGame>();
+    enter_home(app);
+}
+
+#[test]
+fn ultras_line_outlives_a_battle_a_loaded_month_and_a_new_one_without_doubling() {
+    type Leave = fn(&mut App, &Scratch);
+    let scratch = Scratch::new("gardens-close-notice-visits");
+    let mut app = live_app_without_the_close_file(&scratch);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    let line = close_line_naming(&app, &file);
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+    let ways: [(&str, Leave); 3] = [
+        ("a battle", go_to_battle_and_back),
+        ("a loaded Month", load_a_month),
+        ("a new Month", start_a_new_month),
+    ];
+
+    for (way, leave) in ways {
+        leave(&mut app, &scratch);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home,
+            "{way}"
+        );
+        assert_eq!(on_the_bar(&app, &line).len(), 1, "{way}");
+    }
+
+    enter_battle(&mut app);
+    set_gardens(&mut app, "high");
+    tap(&mut app, KeyCode::F9);
+    app.update();
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "Ultra left in battle");
+}
+
+#[test]
+fn several_bad_close_files_share_one_line() {
+    let scratch = Scratch::new("gardens-close-notice-several");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_two_close_release(&folder);
+    let species = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    let files = species.map(|species| layout::species_file(Tier::Close, species));
+    for file in &files {
+        std::fs::remove_file(folder.join(file)).expect("the close file goes");
+    }
+    let mut app = live_app_reading(&scratch, folder);
+    settle_the_check(&mut app);
+    let both = app
+        .world()
+        .resource::<HomeText>()
+        .line("gardens.close_more_files")
+        .replace("{file}", &files[0])
+        .replace("{more}", "1");
+    let line = close_line_naming(&app, &both);
+
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+    app.update();
+
+    let alerts = app.world().resource::<HomeAlerts>().0.list();
+    let about_close = alerts
+        .iter()
+        .filter(|alert| alert.text.contains("species/close/"))
+        .count();
+    assert_eq!(about_close, 1, "{alerts:?}");
+}
+
+#[test]
+fn a_close_mesh_lost_while_fitting_is_named_too() {
+    let scratch = Scratch::new("gardens-close-notice-fitting");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let mut app = live_gardens_app_on(&scratch, folder);
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    let line = close_line_naming(&app, &file);
+
+    // The file matches its line, and no test hands its mesh over: the load fails.
+    set_gardens(&mut app, "ultra");
+    run_until_on_the_bar(&mut app, &line);
+
+    let ReleaseCheck::Ready(release) = &app.world().resource::<GardenState>().release else {
+        panic!("the gardens are refused");
+    };
+    let why = &release.lost_close()[fixtures::CLOSE_SPECIES];
+    assert!(why.to_string().contains("does not load"), "{why}");
 }
 
 #[test]

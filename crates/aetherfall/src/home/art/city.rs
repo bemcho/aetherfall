@@ -6,10 +6,13 @@
 //! The city has its own asset source outside Bevy's default assets folder.
 
 mod files;
+mod graphics_memory;
 mod hide;
 mod names;
 #[cfg(test)]
 mod tests;
+
+pub(super) use self::graphics_memory::MemoryMoment;
 
 use std::{
     collections::BTreeMap,
@@ -788,6 +791,7 @@ pub(in crate::home) fn add(app: &mut App) {
             .run_if(in_state(AppState::Loading)),
     )
     .add_systems(Last, report_ready.run_if(in_state(AppState::Home)));
+    graphics_memory::add(app);
     add_visit_systems(app);
     if !app.world().contains_resource::<StreamedModels>() {
         install_streaming(app);

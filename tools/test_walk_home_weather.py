@@ -298,8 +298,10 @@ FAKE_WALKER = textwrap.dedent(
     light = rows["game.gfx_home_look"].title()
     light = dict(entry.split(":") for entry in os.environ.get("FAKE_LIGHT", "").split(",") if entry).get(run, light)
     lines.append(f"INFO aetherfall::home::art::look: Home golden light: {light}")
-    if ("--rock-city" in game or light == "On") and not os.environ.get("FAKE_NO_ANTIALIASING"):
-        antialiasing = {"taa": "Taa"}.get(rows.get("game.gfx_aa"), "Smaa")
+    if not os.environ.get("FAKE_NO_ANTIALIASING"):
+        antialiasing = "Smaa" if rows.get("game.gfx_aa") == "smaa" else "Taa"
+        antialiasing = dict(entry.split(":") for entry in os.environ.get("FAKE_ANTIALIASING", "").split(",")
+                            if entry).get(run, antialiasing)
         lines.append(f"INFO aetherfall::graphics: City look antialiasing: {antialiasing}")
         if antialiasing == "Taa" or os.environ.get("FAKE_TAA_ALWAYS"):
             lines.append("INFO aetherfall::graphics: City look TAA pass drawn")
@@ -955,10 +957,16 @@ class Launches(unittest.TestCase):
         self.assert_fails_for(walk,
                               "views-high-golden-1440: no 'Home golden light: On' line",
                               "views-high-golden-1440: a 'Home golden light: Off' line",
-                              "views-high-golden-1440: no 'City look TAA pass drawn' line",
                               "views-off-1440: no 'Home golden light: Off' line",
-                              "views-off-1440: a 'Home golden light: On' line",
-                              "views-off-1440: a 'City look antialiasing:' line")
+                              "views-off-1440: a 'Home golden light: On' line")
+
+    @WALKS.walking(FAKE_ANTIALIASING="views-off-1440:Taa,views-off-golden-1440:Smaa")
+    def test_a_view_run_smoothed_by_the_other_row_fails_the_walk(self, walk):
+        self.assert_fails_for(walk,
+                              "views-off-1440: no 'City look antialiasing: Smaa' line",
+                              "views-off-1440: a 'City look antialiasing: Taa' line",
+                              "views-off-golden-1440: no 'City look antialiasing: Taa' line",
+                              "views-off-golden-1440: a 'City look antialiasing: Smaa' line")
 
     @WALKS.walking(FAKE_NO_ANTIALIASING="1")
     def test_a_golden_run_without_its_antialiasing_lines_fails_the_walk(self, walk):

@@ -742,7 +742,7 @@ class Launches(unittest.TestCase):
             with self.subTest(run=run):
                 clouds = "game.clouds = high\n" if run == "clouds" else ""
                 self.assertEqual(self.records[run]["settings"],
-                                 f"game.steam = {steam}\ngame.gfx_home_look = off\n{clouds}")
+                                 f"game.steam = {steam}\ngame.gfx_home_look = off\ngame.gfx_aa = smaa\n{clouds}")
 
     def test_every_run_at_1280x720_with_the_sky_on(self):
         for run, entry in self.records.items():

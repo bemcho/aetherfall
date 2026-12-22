@@ -1,11 +1,30 @@
 //! The owner's vegetation in Home (veg-01): the planting study's gardens, drawn as instanced plants
 //! with the study's wind.
 //!
-//! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low or High; with Off
-//!   nothing of the release is read, loaded or spawned (only the plants' shader is held), and
-//!   turning it Off lets go of the species already loaded.
-//!   Low draws the distance meshes alone, culled nearer and without wind; High draws both tiers
-//!   with the wind. An unknown value is warned once and is Off.
+//! - **Off by default.** The Settings row "Gardens" (`game.gardens`) is Off, Low, High or Ultra;
+//!   with Off nothing of the release is read, loaded or spawned (only the plants' shader is held),
+//!   and turning it Off lets go of the species already loaded.
+//!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
+//!   and distance tiers with the wind. An unknown value is warned once and is Off.
+//! - **Ultra** is High with more, from a release that has a close tier: the close files are checked
+//!   and loaded when it is chosen, and held until it is left. A species whose close mesh can be had
+//!   draws it where its plants stand large on screen, and Ultra's distances follow the lines of the
+//!   picture drawn (`tiers.rs`). The plants are planted anew once every such mesh is asked for, and
+//!   when one is lost. Light passes through the leaves by the release's shares, with the back of a
+//!   leaf shaded by the sun's shadows. A release without a close tier is planted at Ultra exactly
+//!   as at High.
+//! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
+//!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
+//!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
+//!   (`GardenRelease::has_usable_close`) for the launch, but a late file is tried once more when
+//!   Ultra is chosen again, with the read still under way for it if there is one. A line names the
+//!   file and the reason,
+//!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
+//!   and while Ultra is chosen one line on the alerts bar says what it lacks. A mesh in
+//!   `species/close/` that no species declares is logged once and ignored.
+//! - **The close meshes share their maps** (`species/close/maps/`), which are checked before any of
+//!   those meshes is loaded. A map that is missing, differs from its line or has none costs every
+//!   species its close mesh.
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
@@ -13,7 +32,7 @@
 //!   replacement without a flower it must keep logs one line,
 //!   `Home: gardens unavailable reason=<missing|pin|invalid|other-city>: <detail>`,
 //!   and the city stands whole for the rest of the launch. Live Home's alerts bar says so to the
-//!   player in one plain line, while Low or High is chosen.
+//!   player in one plain line, while Low, High or Ultra is chosen.
 //! - **The plants** (`planting.rs`): one entity per plant and tier under the city root, in 64 m
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
@@ -54,7 +73,7 @@ use std::{fmt, path::PathBuf};
 
 use af_home::time::{Day, day_of};
 use bevy::{
-    camera::visibility::VisibilitySystems,
+    camera::{CameraUpdateSystems, visibility::VisibilitySystems},
     ecs::system::SystemParam,
     pbr::{MaterialPlugin, PbrPlugin},
     prelude::*,
@@ -65,9 +84,12 @@ use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 use self::{
-    layout::{GardenError, GardenRelease, Tier, discover_gardens_folder, read_release},
-    planting::{GardenChunk, GardenRoot, GardenSpecies},
-    swap::{Fitted, GardenScenes, Superseded},
+    layout::{
+        GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
+    },
+    planting::{GardenChunk, GardenRoot, GardenSpecies, MeshRequests},
+    swap::{CloseLoad, Fitted, GardenScenes, Superseded},
+    tiers::ViewLines,
     warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, GardenShader, SHADER_PATH, WindClock, add_wind_clock},
 };
@@ -87,13 +109,20 @@ use crate::{
 
 /// The Settings row's key: `game.gardens` in the settings file.
 const GARDENS_SETTING: &str = "gardens";
+/// How long checking and loading the close files may keep the gardens waiting once every other file
+/// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
+/// under the warm-up's time cap, at which Home's first picture stops waiting for the gardens, but
+/// does not promise them that picture: the other files and the samples' pipelines take their own
+/// time of the cap.
+const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GardenQuality {
+enum GardenChoice {
     Off,
     Low,
     High,
+    Ultra,
 }
 
 /// A stored `game.gardens` value that names no quality.
@@ -104,7 +133,7 @@ impl fmt::Display for UnknownGardens {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "the Gardens value {:?} is not off, low or high",
+            "the Gardens value {:?} is not off, low, high or ultra",
             self.0
         )
     }
@@ -112,47 +141,73 @@ impl fmt::Display for UnknownGardens {
 
 impl std::error::Error for UnknownGardens {}
 
-impl GardenQuality {
+impl GardenChoice {
+    /// The row's order.
+    const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Ultra];
+
     /// Off until the GPU budget walk measures the gardens: the Home look must not change for the
     /// other walks before then.
     const DEFAULT: Self = Self::Off;
 
-    /// The quality a stored `game.gardens` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
-        match value {
-            None => Ok(Self::DEFAULT),
-            Some("off") => Ok(Self::Off),
-            Some("low") => Ok(Self::Low),
-            Some("high") => Ok(Self::High),
-            Some(other) => Err(UnknownGardens(other.to_owned())),
+    /// The word the settings file stores for this choice.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Ultra => "ultra",
         }
     }
 
-    /// The meshes this quality draws.
-    fn tiers(self) -> &'static [Tier] {
+    /// The choice a stored `game.gardens` value names; a missing one is the default.
+    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
+        let Some(value) = value else {
+            return Ok(Self::DEFAULT);
+        };
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.word() == value)
+            .ok_or_else(|| UnknownGardens(value.to_owned()))
+    }
+
+    /// The meshes this choice loads and holds, where a species has them.
+    fn held_tiers(self) -> &'static [Tier] {
         match self {
             Self::Off => &[],
             Self::Low => &[Tier::Distance],
-            Self::High => &Tier::ALL,
+            Self::High => &Tier::EVERY_PLANT,
+            Self::Ultra => &Tier::ALL,
         }
     }
 
     /// How hard the wind blows: Low holds the plants still.
     fn breeze(self) -> f32 {
         match self {
-            Self::High => BREEZE,
+            Self::High | Self::Ultra => BREEZE,
             Self::Off | Self::Low => 0.0,
+        }
+    }
+
+    /// The share of light that passes through the leaves of `species`, in every tier of it.
+    fn leaf_light(self, release: &GardenRelease, species: &str) -> f32 {
+        match self {
+            Self::Ultra => release.leaf_light(species),
+            Self::Off | Self::Low | Self::High => 0.0,
         }
     }
 }
 
-/// The quality the Gardens row asks for this frame.
+/// What the Gardens row asks for this frame.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-struct GardenRow(GardenQuality);
+struct GardenRow(GardenChoice);
 
 /// Where this launch looks for the gardens. A test inserts its own before the game is built.
 #[derive(Resource, Clone, Debug)]
 struct GardenFolder(Result<PathBuf, GardenError>);
+
+/// `CLOSE_WAIT_LIMIT_S`, in seconds; a test that waits for its own loads sets another.
+#[derive(Resource, Clone, Copy, Debug)]
+struct CloseWaitLimit(f32);
 
 /// How far the release check has come. It runs once a launch.
 enum ReleaseCheck {
@@ -171,6 +226,12 @@ struct GardenState {
     told_unavailable: bool,
     /// The bytes the gardens hold, once logged in this visit to Home.
     weighed: Option<swap::GardenBytes>,
+    /// The choice whose fit the log has told last, until its files are let go.
+    told_fit: Option<GardenChoice>,
+    /// The alerts bar's line about the close meshes Ultra lacks, while it applies.
+    close_line: Option<String>,
+    /// That line has been put on the bar on this visit to Home.
+    told_close: bool,
 }
 
 /// The gardens' `PostUpdate` chain: it sees the camera's look as this frame will draw it, and
@@ -198,14 +259,21 @@ pub(in crate::home) fn add(app: &mut App) {
     )
     .add_systems(
         Update,
-        tell_why_the_gardens_are_missing
+        (
+            tell_why_the_gardens_are_missing,
+            tell_which_close_files_ultra_lacks,
+        )
             .after(read_the_gardens_row)
             .run_if(resource_exists::<HomeText>)
             .run_if(in_state(AppState::Home)),
     );
     app.add_systems(
         PostUpdate,
-        (follow_the_weather_clock, cull_far_chunks)
+        (
+            follow_the_weather_clock,
+            // A range rewritten this frame moves its chunk's reach.
+            cull_far_chunks.after(planting::range_the_plants_anew),
+        )
             .after(TransformSystems::Propagate)
             .before(VisibilitySystems::VisibilityPropagate)
             .run_if(in_state(AppState::Home)),
@@ -219,27 +287,37 @@ pub(in crate::home) fn add(app: &mut App) {
 }
 
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
-/// and take it away again, at the quality `GardenRow` asks for.
+/// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
-    app.insert_resource(GardenRow(GardenQuality::DEFAULT))
+    app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
             warned_unknown: false,
             told_unavailable: false,
             weighed: None,
+            told_fit: None,
+            close_line: None,
+            told_close: false,
         })
+        .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
+        .init_resource::<CloseLoad>()
         .init_resource::<GardenSpecies>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
+        .init_resource::<ViewLines>()
         // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
         .init_resource::<PipelineBacklog>()
         .init_resource::<FirstPictureHold>()
+        // The city writes them to the log with the graphics memory; twice adding is harmless.
+        .add_message::<city::MemoryMoment>()
         // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
             Update,
             (
                 swap::uproot_the_gardens.run_if(not(gardens_standing)),
                 drop_the_files.run_if(not(gardens_standing)),
+                restart_the_close_try.run_if(not(ultra_chosen)),
+                drop_the_close_files.run_if(not(ultra_chosen)),
             )
                 .chain(),
         )
@@ -249,6 +327,9 @@ fn add_planting(app: &mut App) {
                 (ask_for_the_release, finish_the_check)
                     .chain()
                     .run_if(gardens_wanted),
+                swap::load_the_close_files
+                    .run_if(gardens_standing)
+                    .run_if(ultra_chosen),
                 uproot_changed_gardens,
                 (
                     swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
@@ -260,7 +341,7 @@ fn add_planting(app: &mut App) {
                 adopt_the_surfaces,
             )
                 .chain()
-                .after(drop_the_files)
+                .after(drop_the_close_files)
                 .run_if(in_state(AppState::Home)),
         )
         .configure_sets(
@@ -276,8 +357,11 @@ fn add_planting(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                measure_the_picture.after(CameraUpdateSystems),
+                planting::range_the_plants_anew.run_if(resource_changed::<ViewLines>),
                 warming::keep_warm,
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
+                swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
             )
                 .chain()
@@ -311,7 +395,7 @@ fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Gardens" row: Off, Low and High, Off by default.
+/// The Game tab's "Gardens" row: Off, Low, High and Ultra, Off by default.
 fn gardens_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
@@ -320,8 +404,11 @@ fn gardens_row(text: &HomeText) -> GameRow {
     GameRow {
         key: GARDENS_SETTING.to_owned(),
         label: text.line("gardens.quality_label").to_owned(),
-        choices: ["off", "low", "high"].map(choice).to_vec(),
-        default: "off".to_owned(),
+        choices: GardenChoice::ALL
+            .map(GardenChoice::word)
+            .map(choice)
+            .to_vec(),
+        default: GardenChoice::DEFAULT.word().to_owned(),
     }
 }
 
@@ -334,26 +421,30 @@ fn read_the_gardens_row(
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
-    let quality = GardenQuality::from_setting(value).unwrap_or_else(|unknown| {
+    let choice = GardenChoice::from_setting(value).unwrap_or_else(|unknown| {
         if !state.warned_unknown {
             state.warned_unknown = true;
             warn!(
                 "Home gardens: {unknown}; Gardens falls back to {:?}",
-                GardenQuality::DEFAULT
+                GardenChoice::DEFAULT
             );
         }
-        GardenQuality::DEFAULT
+        GardenChoice::DEFAULT
     });
-    row.set_if_neq(GardenRow(quality));
+    row.set_if_neq(GardenRow(choice));
 }
 
 fn gardens_wanted(row: Res<GardenRow>) -> bool {
-    row.0 != GardenQuality::Off
+    row.0 != GardenChoice::Off
+}
+
+fn ultra_chosen(row: Res<GardenRow>) -> bool {
+    row.0 == GardenChoice::Ultra
 }
 
 /// The gardens are wanted and nothing has refused them.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
-    row.0 != GardenQuality::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+    row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
 }
 
 /// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
@@ -368,13 +459,17 @@ fn hold_the_first_picture(
 }
 
 /// Lets go of every species mesh, material and replacement scene, and of the samples that draw
-/// them; Low or High loads them again.
+/// them; a later choice loads them again.
 fn drop_the_files(
     mut commands: Commands,
+    mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
+    if state.told_fit.is_some() {
+        state.told_fit = None;
+    }
     for sample in &samples {
         commands.entity(sample).despawn();
     }
@@ -386,12 +481,42 @@ fn drop_the_files(
     }
 }
 
-fn end_the_visit(mut state: ResMut<GardenState>) {
-    state.told_unavailable = false;
-    state.weighed = None;
+/// While Ultra is not chosen: its next choice has the whole limit, and a close file that was only
+/// late is owed another try.
+fn restart_the_close_try(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
+    load.restart_the_wait();
+    if let ReleaseCheck::Ready(release) = &mut state.release {
+        release.retry_late_close();
+    }
 }
 
-/// While Low or High is asked for and the release is refused, puts one line on Home's alerts bar,
+/// While Ultra is not chosen: lets go of the close meshes and of the samples that draw them.
+fn drop_the_close_files(
+    mut commands: Commands,
+    mut species: ResMut<GardenSpecies>,
+    samples: Query<(Entity, &PipelineSample)>,
+) {
+    if species.close_count() == 0 {
+        return;
+    }
+    for (sample, _) in samples
+        .iter()
+        .filter(|(_, sample)| sample.draws(Tier::Close))
+    {
+        commands.entity(sample).despawn();
+    }
+    species.drop_close();
+}
+
+fn end_the_visit(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
+    load.restart_the_wait();
+    state.told_unavailable = false;
+    state.weighed = None;
+    state.told_fit = None;
+    state.told_close = false;
+}
+
+/// While gardens are asked for and the release is refused, puts one line on Home's alerts bar,
 /// once a visit: the player can click it away like any alert. Off takes it off the bar.
 fn tell_why_the_gardens_are_missing(
     row: Res<GardenRow>,
@@ -407,26 +532,97 @@ fn tell_why_the_gardens_are_missing(
         return;
     };
     let line = text.line(&format!("gardens.unavailable.{}", error.refusal()));
-    let listed = alerts.0.list().iter().position(|alert| alert.text == line);
-    if row.0 == GardenQuality::Off {
-        if let Some(index) = listed {
-            alerts.0.take(index);
-        }
+    if row.0 == GardenChoice::Off {
+        take_off_the_bar(&mut alerts, line);
         state.told_unavailable = false;
     } else if !state.told_unavailable {
         state.told_unavailable = true;
-        if listed.is_none() {
-            let day = day_of(game.sim.tick());
-            raise_the_line(&mut alerts, line.to_owned(), day);
-        }
+        raise_the_line_once(&mut alerts, line, day_of(game.sim.tick()));
     }
 }
 
-/// An alert of the HUD's prompt kind with no place to fly to, logged as Home logs its alerts.
-fn raise_the_line(alerts: &mut HomeAlerts, text: String, day: Day) {
+/// While Ultra is chosen and lacks a close mesh, puts one line about it on Home's alerts bar, once
+/// a visit: the player can click it away, and it comes back with the next visit or Month. Leaving
+/// Ultra takes it off the bar.
+fn tell_which_close_files_ultra_lacks(
+    row: Res<GardenRow>,
+    text: Res<HomeText>,
+    game: Option<Res<HomeGame>>,
+    alerts: Option<ResMut<HomeAlerts>>,
+    mut state: ResMut<GardenState>,
+) {
+    let (Some(game), Some(mut alerts)) = (game, alerts) else {
+        return;
+    };
+    let state = &mut *state;
+    let line = match &state.release {
+        ReleaseCheck::Ready(release) if row.0 == GardenChoice::Ultra => close_line(release, &text),
+        _ => None,
+    };
+    if state.close_line != line {
+        if let Some(stale) = &state.close_line {
+            take_off_the_bar(&mut alerts, stale);
+        }
+        state.close_line = line;
+        state.told_close = false;
+    }
+    if let Some(line) = &state.close_line
+        && !state.told_close
+    {
+        state.told_close = true;
+        raise_the_line_once(&mut alerts, line, day_of(game.sim.tick()));
+    }
+}
+
+/// The one line for every close mesh the release has lost: the first file by species, and how many
+/// more there are.
+fn close_line(release: &GardenRelease, text: &HomeText) -> Option<String> {
+    let mut lost = release.lost_close().keys();
+    let first = species_file(Tier::Close, lost.next()?);
+    let more = lost.count();
+    let files = if more == 0 {
+        first
+    } else {
+        text.line("gardens.close_more_files")
+            .replace("{file}", &first)
+            .replace("{more}", &more.to_string())
+    };
+    Some(
+        text.line("gardens.close_unavailable")
+            .replace("{file}", &files),
+    )
+}
+
+/// Gives up the close mesh of `species` for what is wrong with its file, and says so in the log.
+fn give_up_close(release: &mut GardenRelease, species: &str, why: GardenError) {
+    log_lost_close(species, &why);
+    release.lose_close(species, why);
+}
+
+fn log_lost_close(species: &str, why: &GardenError) {
+    warn!(
+        "Home: garden close mesh unavailable file={} reason={}: {why}",
+        species_file(Tier::Close, species),
+        why.refusal()
+    );
+}
+
+/// Takes the alert that says `line` off the bar. The bar counts as changed only if it was there.
+fn take_off_the_bar(alerts: &mut ResMut<HomeAlerts>, line: &str) {
+    if let Some(index) = alerts.0.list().iter().position(|alert| alert.text == line) {
+        alerts.0.take(index);
+    }
+}
+
+/// Unless the bar has `line`, raises it as an alert of the HUD's prompt kind with no place to fly
+/// to, logged as Home logs its alerts.
+fn raise_the_line_once(alerts: &mut HomeAlerts, line: &str, day: Day) {
+    if alerts.0.list().iter().any(|alert| alert.text == line) {
+        return;
+    }
     let alert = Alert {
         kind: AlertKind::Prompt,
-        text,
+        text: line.to_owned(),
         place: None,
         day,
     };
@@ -458,9 +654,23 @@ fn finish_the_check(mut state: ResMut<GardenState>) {
         return;
     };
     state.release = match checked {
-        Ok(release) => ReleaseCheck::Ready(release),
+        Ok(release) => {
+            log_what_the_check_left_out(&release);
+            ReleaseCheck::Ready(release)
+        }
         Err(error) => refused(error),
     };
+}
+
+/// Says what the release check passed over: the close meshes without a line, and the files of the
+/// close meshes' folder that no species declares.
+fn log_what_the_check_left_out(release: &GardenRelease) {
+    for (species, why) in release.lost_close() {
+        log_lost_close(species, why);
+    }
+    for file in release.stray_close() {
+        warn!("Home: garden file ignored file={file}: no species declares it");
+    }
 }
 
 /// The refused check, after logging why.
@@ -472,14 +682,23 @@ fn refused(error: GardenError) -> ReleaseCheck {
     ReleaseCheck::Refused(error)
 }
 
-/// Takes away gardens planted at another quality than the row asks for, Off included.
+/// Takes away gardens planted for another choice than the row's, Off included, or with other close
+/// meshes than are now to be planted (`planting.rs`): what took them away plants them anew in the
+/// same frame.
 fn uproot_changed_gardens(
     mut commands: Commands,
     row: Res<GardenRow>,
+    state: Res<GardenState>,
+    species: Res<GardenSpecies>,
     gardens: Query<(Entity, &GardenRoot)>,
 ) {
+    let close = match &state.release {
+        ReleaseCheck::Ready(release) => species.close_to_plant(release),
+        ReleaseCheck::NotAsked | ReleaseCheck::Checking(_) | ReleaseCheck::Refused(_) => None,
+    };
     for (entity, garden) in &gardens {
-        if garden.quality != row.0 {
+        let other_close = close.as_ref().is_some_and(|close| *close != garden.close);
+        if garden.choice != row.0 || other_close {
             commands.entity(entity).despawn();
         }
     }
@@ -494,11 +713,12 @@ struct Planting<'w, 's> {
     server: Res<'w, AssetServer>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
+    lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
 }
 
-/// Plants the checked release under the city root at the row's quality, asking first for the
-/// species meshes it draws, with the wind the row asks for.
+/// Plants the checked release under the city root as the row asks, asking first for the species
+/// meshes it holds, with the wind and the light through the leaves the row asks for.
 fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let Planting {
         state,
@@ -507,20 +727,22 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         server,
         mut materials,
         mut species,
+        lines,
         cities,
     } = planting;
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
     };
-    planting::request_species(
+    MeshRequests {
         release,
-        row.0,
-        &wind.buffer,
-        &server,
-        &mut materials,
-        &mut species,
-    );
-    planting::plant(&mut commands, city, release, row.0, &species);
+        choice: row.0,
+        clock: &wind.buffer,
+        server: &server,
+        materials: &mut materials,
+        species: &mut species,
+    }
+    .every_species_meshes();
+    planting::plant(&mut commands, city, release, row.0, *lines, &species);
 }
 
 fn adopt_the_surfaces(
@@ -529,6 +751,21 @@ fn adopt_the_surfaces(
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
     planting::adopt_surfaces(&mut species, &surfaces, &mut materials);
+}
+
+/// Notes the lines of the picture the active 3D camera draws into: the window's pixels times the
+/// render scale, or a film's frame (`present.rs`). Without a camera or its size, or with a picture
+/// of no height (a minimized window), the last stay.
+fn measure_the_picture(cameras: Query<&Camera, With<Camera3d>>, mut lines: ResMut<ViewLines>) {
+    let drawn = cameras
+        .iter()
+        .filter(|camera| camera.is_active)
+        .find_map(Camera::physical_viewport_size);
+    if let Some(size) = drawn
+        && size.y > 0
+    {
+        lines.set_if_neq(ViewLines::of(size.y));
+    }
 }
 
 /// Hands the weather clock's time to the gardens' shared buffer while their wind blows.

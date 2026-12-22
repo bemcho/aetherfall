@@ -448,7 +448,9 @@ play() {
         "$out"/slot-*-saved.txt "$slot_loaded" "$autosave_kept" "$after_load" "$started" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")" "$slots"
     cp -- "$staged" "$save"
-    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
+    # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
+    # one view are alike.
+    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" 'game.gfx_aa = smaa' >"$settings"
     : >"$started"
 
     place_the_windows
@@ -458,7 +460,7 @@ play() {
     copier=$!
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
-        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
         --home --continue --home-save "$save" --speed 4 ||
         fail "expected the walk to reach its end; the walker's last line names the step, the game log is $log"
     stop_copier

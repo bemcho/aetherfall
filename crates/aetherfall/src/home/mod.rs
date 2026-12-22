@@ -12,6 +12,7 @@ mod art {
     pub(super) mod city;
     pub(super) mod gardens;
     pub(super) mod glow;
+    pub(super) mod hall_lights;
     #[cfg_attr(
         not(test),
         expect(
@@ -21,6 +22,7 @@ mod art {
     )]
     mod layout;
     pub(super) mod look;
+    pub(super) mod metal;
     pub(super) mod motion;
     #[cfg(test)]
     #[expect(
@@ -31,6 +33,7 @@ mod art {
     pub(super) mod registration;
     pub(super) mod sky;
     pub(super) mod surface;
+    pub(super) mod turning;
     pub(super) mod water;
 }
 #[cfg(test)]
@@ -340,6 +343,9 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
+    art::metal::add(app);
+    art::hall_lights::add(app);
+    art::turning::add(app);
 }
 
 /// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a

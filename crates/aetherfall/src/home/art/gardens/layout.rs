@@ -4,7 +4,23 @@
 //! release before shipping it. That tool is stricter on purpose: it also refuses what this reader
 //! never looks at, such as an unlisted file or the inside of a species GLB. Every file the game
 //! reads is pinned by `SHA256SUMS`: a file that differs from its line is a pin mismatch. The check
-//! reads every listed file, tens of megabytes, so it runs off the main thread.
+//! reads every listed file outside `species/close/`, tens of megabytes, so it runs off the main
+//! thread.
+//!
+//! The detail and distance tiers are every species' and every plant's. A release may also have a
+//! close tier, for the species that have a close mesh, and may give a species the share of light
+//! that passes through its leaves. What is half there refuses the release.
+//!
+//! The check opens no file of `species/close/`: Low and High never wait for one. It holds each close
+//! mesh to its line in `SHA256SUMS`, and Ultra reads the file against it (`check_close_file`,
+//! `swap.rs`). A close mesh without a line, or whose file fails later, does not refuse the release:
+//! that species alone loses its close mesh (`GardenRelease::has_usable_close`). A file there that
+//! no species declares is ignored.
+//!
+//! The close meshes may name their images in `species/close/maps/`, which they share. Ultra reads
+//! those files against their lines before it asks for any close mesh (`check_close_maps`). Which
+//! mesh names which file is not known, so a map that is bad, missing or without a line costs every
+//! species its close mesh.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,39 +46,56 @@ const FORMAT: u32 = 1;
 /// A species may not take the name of the study's all-near inspection assemblies.
 const ASSEMBLY_PREFIX: &str = "gardens-";
 
-/// The two meshes of every species: the close one and the far one.
+/// The meshes of a species, nearest first: the close one, for a plant that stands large on screen,
+/// which not every species has; the detail one and the distance one, which every species has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Tier {
+    Close,
     Detail,
     Distance,
 }
 
 impl Tier {
-    pub(super) const ALL: [Self; 2] = [Self::Detail, Self::Distance];
+    /// Every tier there is, and the tier list of a release with a close tier.
+    pub(super) const ALL: [Self; 3] = [Self::Close, Self::Detail, Self::Distance];
+    /// The tiers every species and plant has, and the tier list of a release without a close one.
+    pub(super) const EVERY_PLANT: [Self; 2] = [Self::Detail, Self::Distance];
 
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Close => "close",
             Self::Detail => "detail",
             Self::Distance => "distance",
         }
     }
 }
 
-/// One value for each tier, as the release's files give them.
+/// One value for each tier, as the release's files give them: `close` only where there is a close
+/// mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub(super) struct PerTier<T> {
+    pub(super) close: Option<T>,
     pub(super) detail: T,
     pub(super) distance: T,
 }
 
 impl<T> PerTier<T> {
-    pub(super) fn of(&self, tier: Tier) -> &T {
+    /// The value of `tier`; `None` for the close tier where there is no close mesh.
+    pub(super) fn of(&self, tier: Tier) -> Option<&T> {
         match tier {
-            Tier::Detail => &self.detail,
-            Tier::Distance => &self.distance,
+            Tier::Close => self.close.as_ref(),
+            Tier::Detail => Some(&self.detail),
+            Tier::Distance => Some(&self.distance),
         }
     }
+}
+
+/// What the release takes out of the city, for each of the city's two tiers.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Subtractions {
+    pub(super) detail: Vec<Subtraction>,
+    pub(super) distance: Vec<Subtraction>,
 }
 
 /// A species mesh's bounds in its own units: the farthest point from its Y axis, its lowest Y
@@ -72,6 +105,18 @@ pub(super) struct SpeciesBounds {
     pub(super) radius: f32,
     pub(super) base: f32,
     pub(super) height: f32,
+}
+
+/// A mesh hangs when more than this share of its height lies below its origin. The releases'
+/// upright plants dip less than a tenth of theirs; their mats with hanging bunches reach a third
+/// and more, their ivy all of it.
+const HANGING_DEPTH_SHARE: f32 = 0.2;
+
+impl SpeciesBounds {
+    /// Whether the plant holds on at its origin and hangs below it, rather than growing up.
+    pub(super) fn hangs(&self) -> bool {
+        -self.base > HANGING_DEPTH_SHARE * self.height
+    }
 }
 
 /// One plant of the release: metres from the city deck, X east, Y up, Z south.
@@ -101,6 +146,9 @@ struct LayoutFile {
     species: BTreeMap<String, PerTier<SpeciesBounds>>,
     counts: PerTier<BTreeMap<String, usize>>,
     plants: Vec<Plant>,
+    /// Species to the share of light that passes through its leaves, 0 to 1.
+    #[serde(default)]
+    diffuse_transmission: BTreeMap<String, f32>,
 }
 
 #[derive(Deserialize)]
@@ -113,8 +161,79 @@ struct FloweringFile {
 pub(super) struct GardenRelease {
     pub(super) species: BTreeMap<String, PerTier<SpeciesBounds>>,
     pub(super) plants: Vec<Plant>,
-    pub(super) subtractions: PerTier<Vec<Subtraction>>,
+    pub(super) subtractions: Subtractions,
     pub(super) flowering: Vec<FloweringCover>,
+    diffuse_transmission: BTreeMap<String, f32>,
+    /// The `SHA256SUMS` line of each close mesh that has one, by species.
+    close_pins: BTreeMap<String, String>,
+    /// The `SHA256SUMS` line of each listed map of the close meshes, by file.
+    close_map_pins: BTreeMap<String, String>,
+    /// The listed files of the close meshes' folder that no species declares, its maps aside.
+    stray_close: Vec<String>,
+    /// The species whose close mesh is given up, each with why.
+    lost_close: BTreeMap<String, GardenError>,
+    /// The species whose late close file has been given its second try.
+    retried_close: BTreeSet<String>,
+}
+
+impl GardenRelease {
+    /// Whether any species of the release has a close mesh, usable or not.
+    pub(super) fn has_close_tier(&self) -> bool {
+        self.species.values().any(|bounds| bounds.close.is_some())
+    }
+
+    /// Whether `species` has a close mesh that can be used: the one answer to which species Ultra
+    /// draws from a close mesh.
+    pub(super) fn has_usable_close(&self, species: &str) -> bool {
+        self.close_pins.contains_key(species) && !self.lost_close.contains_key(species)
+    }
+
+    /// The `SHA256SUMS` line of the close mesh of `species`, if it has one.
+    pub(super) fn close_pin(&self, species: &str) -> Option<&str> {
+        self.close_pins.get(species).map(String::as_str)
+    }
+
+    /// The `SHA256SUMS` line of each listed map of the close meshes, by file.
+    pub(super) fn close_map_pins(&self) -> &BTreeMap<String, String> {
+        &self.close_map_pins
+    }
+
+    /// The listed files of the close meshes' folder that no species declares, its maps aside.
+    pub(super) fn stray_close(&self) -> &[String] {
+        &self.stray_close
+    }
+
+    /// Gives up the close mesh of `species` for what is wrong with its file. The first reason
+    /// stays.
+    pub(super) fn lose_close(&mut self, species: &str, why: GardenError) {
+        self.lost_close.entry(species.to_owned()).or_insert(why);
+    }
+
+    /// The species whose close mesh is given up, each with why.
+    pub(super) fn lost_close(&self) -> &BTreeMap<String, GardenError> {
+        &self.lost_close
+    }
+
+    /// Takes back each close mesh that was given up only because its file was late, once a
+    /// species.
+    pub(super) fn retry_late_close(&mut self) {
+        let retried = &mut self.retried_close;
+        self.lost_close.retain(|species, why| {
+            !matches!(why, GardenError::NotInTime { .. }) || !retried.insert(species.clone())
+        });
+    }
+
+    /// The share of light that Ultra lets through the leaves of `species`, 0 to 1. A release
+    /// without a close tier gives none, so that Ultra plants it exactly as High does.
+    pub(super) fn leaf_light(&self, species: &str) -> f32 {
+        if !self.has_close_tier() {
+            return 0.0;
+        }
+        self.diffuse_transmission
+            .get(species)
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 /// What a refusal says in the log: `Home: gardens unavailable reason=<word>`.
@@ -174,6 +293,11 @@ pub(super) enum GardenError {
         module: String,
         cover: String,
     },
+    /// A close mesh's file, or the folder of the close meshes' maps, that kept the gardens
+    /// waiting for too long.
+    NotInTime {
+        file: String,
+    },
 }
 
 impl GardenError {
@@ -189,7 +313,8 @@ impl GardenError {
             | Self::Invalid { .. }
             | Self::Plan(_)
             | Self::DoesNotLoad { .. }
-            | Self::LostCover { .. } => Refusal::Invalid,
+            | Self::LostCover { .. }
+            | Self::NotInTime { .. } => Refusal::Invalid,
         }
     }
 
@@ -237,6 +362,9 @@ impl fmt::Display for GardenError {
                 formatter,
                 "the replacement of {module} does not show its cover {cover:?}"
             ),
+            Self::NotInTime { file } => {
+                write!(formatter, "the gardens file {file} did not load in time")
+            }
         }
     }
 }
@@ -253,7 +381,8 @@ pub(super) fn species_file(tier: Tier, species: &str) -> String {
     format!("species/{}/{species}.glb", tier.name())
 }
 
-/// Reads and checks the whole release in `folder`; the first problem found refuses it.
+/// Reads and checks the release in `folder`, all but the close meshes' files; the first problem
+/// found refuses it, but for a close mesh without a line, which the release records.
 pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> {
     if !folder.is_dir() {
         return Err(GardenError::MissingFolder(folder.to_owned()));
@@ -262,13 +391,14 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     for required in [LAYOUT, SUBTRACTIONS, FLOWERING] {
         listed(&sums, required)?;
     }
-    for (file, sha256) in &sums {
-        check_pinned(folder, file, sha256)?;
-    }
+    check_pins(folder, &sums)?;
     let layout: LayoutFile = read_json(folder, LAYOUT)?;
-    let subtractions: PerTier<Vec<Subtraction>> = read_json(folder, SUBTRACTIONS)?;
+    let subtractions: Subtractions = read_json(folder, SUBTRACTIONS)?;
     let flowering: FloweringFile = read_json(folder, FLOWERING)?;
     check_layout(&layout, &sums)?;
+    let (close_pins, lost_close) = pin_close_meshes(&layout.species, &sums);
+    let stray_close = stray_close_files(&layout.species, &sums);
+    let close_map_pins = pin_close_maps(&sums);
     check_subtractions(&subtractions, &sums)?;
     check_flowering(&flowering.keep)?;
     Ok(GardenRelease {
@@ -276,7 +406,115 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
         plants: layout.plants,
         subtractions,
         flowering: flowering.keep,
+        diffuse_transmission: layout.diffuse_transmission,
+        close_pins,
+        close_map_pins,
+        stray_close,
+        lost_close,
+        retried_close: BTreeSet::new(),
     })
+}
+
+/// The folder of the close meshes, relative to the gardens folder.
+fn close_folder() -> String {
+    format!("species/{}/", Tier::Close.name())
+}
+
+/// The folder of the images that the close meshes name, relative to the gardens folder.
+pub(super) fn close_maps_folder() -> String {
+    format!("{}maps/", close_folder())
+}
+
+/// The lines of `sums` for the close meshes' maps.
+fn pin_close_maps(sums: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let maps = close_maps_folder();
+    sums.iter()
+        .filter(|(file, _)| file.starts_with(&maps))
+        .map(|(file, sha256)| (file.clone(), sha256.clone()))
+        .collect()
+}
+
+/// Reads every map of the close meshes against its line in `pins`, and refuses a file of their
+/// folder that has none: a mesh that names it would draw it unread.
+pub(super) fn check_close_maps(
+    folder: &Path,
+    pins: &BTreeMap<String, String>,
+) -> Result<(), GardenError> {
+    pins.iter()
+        .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))?;
+    let maps = close_maps_folder();
+    let entries = match fs::read_dir(folder.join(&maps)) {
+        Ok(entries) => entries,
+        // A release whose close meshes hold their images has no such folder.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(&maps, &error)),
+    };
+    for entry in entries {
+        let name = entry.map_err(|error| io_error(&maps, &error))?.file_name();
+        listed(pins, &format!("{maps}{}", name.to_string_lossy()))?;
+    }
+    Ok(())
+}
+
+/// Reads every listed file against its line, but for those of the close meshes' folder.
+fn check_pins(folder: &Path, sums: &BTreeMap<String, String>) -> Result<(), GardenError> {
+    let close_folder = close_folder();
+    sums.iter()
+        .filter(|(file, _)| !file.starts_with(&close_folder))
+        .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))
+}
+
+/// Reads the whole close mesh's file of `species` against its line `sha256`.
+pub(super) fn check_close_file(
+    folder: &Path,
+    species: &str,
+    sha256: &str,
+) -> Result<(), GardenError> {
+    check_pinned(folder, &species_file(Tier::Close, species), sha256)
+}
+
+/// The species that declare a close mesh.
+fn with_close(species: &BTreeMap<String, PerTier<SpeciesBounds>>) -> impl Iterator<Item = &String> {
+    species
+        .iter()
+        .filter(|(_, bounds)| bounds.close.is_some())
+        .map(|(name, _)| name)
+}
+
+/// The line of each close mesh in `sums`, and why the close meshes without one are given up.
+fn pin_close_meshes(
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+    sums: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, BTreeMap<String, GardenError>) {
+    let mut pins = BTreeMap::new();
+    let mut lost = BTreeMap::new();
+    for name in with_close(species) {
+        match listed(sums, &species_file(Tier::Close, name)) {
+            Ok(sha256) => {
+                pins.insert(name.clone(), sha256.to_owned());
+            }
+            Err(unlisted) => {
+                lost.insert(name.clone(), unlisted);
+            }
+        }
+    }
+    (pins, lost)
+}
+
+/// The listed files of the close meshes' folder that are neither a declared close mesh nor a map.
+fn stray_close_files(
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+    sums: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let (close_folder, maps) = (close_folder(), close_maps_folder());
+    let meshes: BTreeSet<String> = with_close(species)
+        .map(|name| species_file(Tier::Close, name))
+        .collect();
+    sums.keys()
+        .filter(|file| file.starts_with(&close_folder) && !file.starts_with(&maps))
+        .filter(|file| !meshes.contains(*file))
+        .cloned()
+        .collect()
 }
 
 /// `SHA256SUMS`: one `<sha256>  <path>` line per file, `*` and a leading `./` accepted.
@@ -375,17 +613,65 @@ fn check_layout(layout: &LayoutFile, sums: &BTreeMap<String, String>) -> Result<
         return refuse(format!("format {} is not {FORMAT}", layout.format));
     }
     check_city(&layout.city)?;
-    if layout.tiers != Tier::ALL {
+    let close_tier = layout.tiers == Tier::ALL;
+    if !close_tier && layout.tiers != Tier::EVERY_PLANT {
         return refuse(format!(
-            "tiers are {:?}, not detail and distance",
+            "tiers are {:?}, not detail and distance, with or without close before them",
             layout.tiers
         ));
     }
-    check_species(&layout.species, sums)?;
+    check_species(&layout.species, close_tier, sums)?;
     let tally = check_plants(&layout.plants, &layout.species)?;
+    let counted = counts_by_tier(tally, &layout.species, close_tier);
     for tier in Tier::ALL {
-        if *layout.counts.of(tier) != tally {
+        if layout.counts.of(tier) != counted.of(tier) {
             return refuse(format!("the {} counts differ from the plants", tier.name()));
+        }
+    }
+    check_leaf_light(&layout.diffuse_transmission, &layout.species)
+}
+
+/// What `counts` must say of a release whose plants number `tally` by species.
+fn counts_by_tier(
+    tally: BTreeMap<String, usize>,
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+    close_tier: bool,
+) -> PerTier<BTreeMap<String, usize>> {
+    let has_close = |name: &str| {
+        species
+            .get(name)
+            .is_some_and(|bounds| bounds.close.is_some())
+    };
+    let close = close_tier.then(|| {
+        tally
+            .iter()
+            .filter(|(name, _)| has_close(name))
+            .map(|(name, &count)| (name.clone(), count))
+            .collect()
+    });
+    PerTier {
+        close,
+        detail: tally.clone(),
+        distance: tally,
+    }
+}
+
+fn check_leaf_light(
+    shares: &BTreeMap<String, f32>,
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+) -> Result<(), GardenError> {
+    for (name, share) in shares {
+        let refuse = |reason: &str| {
+            Err(GardenError::invalid(
+                LAYOUT,
+                format!("diffuse_transmission of {name:?}: {reason}"),
+            ))
+        };
+        if !species.contains_key(name) {
+            return refuse("no such species in the species list");
+        }
+        if !(0.0..=1.0).contains(share) {
+            return refuse("the share is not within 0 to 1");
         }
     }
     Ok(())
@@ -408,8 +694,11 @@ fn check_city(fitted: &str) -> Result<(), GardenError> {
     }
 }
 
+/// Every species has its detail and distance meshes, and a release with a close tier, and no
+/// other, has close meshes.
 fn check_species(
     species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+    close_tier: bool,
     sums: &BTreeMap<String, String>,
 ) -> Result<(), GardenError> {
     if species.is_empty() {
@@ -422,20 +711,38 @@ fn check_species(
                 format!("{name:?} is not a species name"),
             ));
         }
+        if bounds.close.is_some() && !close_tier {
+            return Err(GardenError::invalid(
+                LAYOUT,
+                format!("{name} has close bounds and tiers lists no close"),
+            ));
+        }
         for tier in Tier::ALL {
-            let SpeciesBounds {
+            let Some(&SpeciesBounds {
                 radius,
                 base,
                 height,
-            } = *bounds.of(tier);
+            }) = bounds.of(tier)
+            else {
+                continue;
+            };
             if !(positive(radius) && base.is_finite() && positive(height)) {
                 return Err(GardenError::invalid(
                     LAYOUT,
                     format!("{name} {} has no positive radius and height", tier.name()),
                 ));
             }
-            listed(sums, &species_file(tier, name))?;
+            // A close mesh without a line is given up, not refused (`pin_close_meshes`).
+            if tier != Tier::Close {
+                listed(sums, &species_file(tier, name))?;
+            }
         }
+    }
+    if close_tier && species.values().all(|bounds| bounds.close.is_none()) {
+        return Err(GardenError::invalid(
+            LAYOUT,
+            "tiers lists close and no species has a close mesh",
+        ));
     }
     Ok(())
 }
@@ -476,10 +783,20 @@ fn check_plants(
         if plant.id.is_empty() || !ids.insert(plant.id.as_str()) {
             return refuse("its id is empty or repeats");
         }
-        if !species.contains_key(&plant.species) {
+        let Some(bounds) = species.get(&plant.species) else {
             return refuse(&format!(
                 "species {} is not in the species list",
                 plant.species
+            ));
+        };
+        let has_close = bounds.close.is_some();
+        if plant.elevation.close.is_some() != has_close || plant.scale.close.is_some() != has_close
+        {
+            return refuse(&format!(
+                "a close elevation and scale belong to a plant exactly when its species has a \
+                 close mesh, which {} {}",
+                plant.species,
+                if has_close { "has" } else { "has not" }
             ));
         }
         if !plant_numbers_valid(plant) {
@@ -493,22 +810,36 @@ fn check_plants(
 fn plant_numbers_valid(plant: &Plant) -> bool {
     let place = [plant.east, plant.south, plant.yaw]
         .into_iter()
-        .chain(Tier::ALL.map(|tier| *plant.elevation.of(tier)))
+        .chain(
+            Tier::ALL
+                .into_iter()
+                .filter_map(|tier| plant.elevation.of(tier).copied()),
+        )
         .all(f32::is_finite);
     let sizes = [plant.height, plant.radius]
         .into_iter()
-        .chain(Tier::ALL.into_iter().flat_map(|tier| *plant.scale.of(tier)))
+        .chain(
+            Tier::ALL
+                .into_iter()
+                .filter_map(|tier| plant.scale.of(tier))
+                .flatten()
+                .copied(),
+        )
         .all(positive);
     place && sizes
 }
 
 fn check_subtractions(
-    subtractions: &PerTier<Vec<Subtraction>>,
+    subtractions: &Subtractions,
     sums: &BTreeMap<String, String>,
 ) -> Result<(), GardenError> {
-    for tier in Tier::ALL {
+    let tiers = [
+        (Tier::Detail, &subtractions.detail),
+        (Tier::Distance, &subtractions.distance),
+    ];
+    for (tier, entries) in tiers {
         let mut modules = BTreeSet::new();
-        for subtraction in subtractions.of(tier) {
+        for subtraction in entries {
             let refuse = |reason: &str| {
                 Err(GardenError::invalid(
                     SUBTRACTIONS,
@@ -522,7 +853,15 @@ fn check_subtractions(
                 return refuse("original_sha256 is not set to a lowercase SHA-256");
             }
             if let Some((file, sha256)) = subtraction.replacement() {
-                let pinned = inside_folder(file).and_then(|file| sums.get(&file));
+                let file = inside_folder(file);
+                // The check reads no file there, so none may stand in for a module.
+                if file
+                    .as_ref()
+                    .is_some_and(|file| file.starts_with(&close_folder()))
+                {
+                    return refuse("the replacement stands among the close meshes");
+                }
+                let pinned = file.and_then(|file| sums.get(&file));
                 if pinned.is_none_or(|pinned| pinned != sha256) {
                     return refuse("the replacement is not listed in SHA256SUMS with its hash");
                 }
@@ -594,6 +933,82 @@ pub(super) mod fixtures {
         })
     }
 
+    /// The species of the close fixture that has a close mesh; the other has none.
+    pub(in crate::home) const CLOSE_SPECIES: &str = "cypress";
+    /// The species that only `two_close_layout` gives a close mesh.
+    pub(in crate::home) const OTHER_SPECIES: &str = "dandelion";
+    /// The shares of light through the leaves that the fixtures give.
+    pub(in crate::home) const CYPRESS_LIGHT: f32 = 0.085;
+    pub(in crate::home) const DANDELION_LIGHT: f32 = 0.25;
+
+    /// `layout` with a share of light through the leaves of each species, as a release of two
+    /// tiers may give them.
+    pub(in crate::home) fn lit_layout() -> Value {
+        let mut layout = layout();
+        layout["diffuse_transmission"] =
+            json!({"cypress": CYPRESS_LIGHT, "dandelion": DANDELION_LIGHT});
+        layout
+    }
+
+    /// `lit_layout` with a close tier, which `CLOSE_SPECIES` alone has a mesh of.
+    pub(in crate::home) fn close_layout() -> Value {
+        let mut layout = lit_layout();
+        layout["tiers"] = json!(["close", "detail", "distance"]);
+        give_close(&mut layout, CLOSE_SPECIES);
+        layout
+    }
+
+    /// `close_layout` with a close mesh of `OTHER_SPECIES` too.
+    pub(in crate::home) fn two_close_layout() -> Value {
+        let mut layout = close_layout();
+        give_close(&mut layout, OTHER_SPECIES);
+        layout
+    }
+
+    /// Gives `species`, which has two plants, its close mesh in a layout with a close tier.
+    fn give_close(layout: &mut Value, species: &str) {
+        layout["species"][species]["close"] = layout["species"][species]["detail"].clone();
+        layout["counts"]["close"][species] = json!(2);
+        for plant in layout["plants"].as_array_mut().expect("a list") {
+            if plant["species"] == species {
+                plant["elevation"]["close"] = json!(1.01);
+                plant["scale"]["close"] = plant["scale"]["detail"].clone();
+            }
+        }
+    }
+
+    /// `write_release` with the close tier of `close_layout`.
+    pub(in crate::home) fn write_close_release(folder: &Path) {
+        write_release(folder);
+        write(
+            folder,
+            "garden-layout.json",
+            close_layout().to_string().as_bytes(),
+        );
+        write(
+            folder,
+            &format!("species/close/{CLOSE_SPECIES}.glb"),
+            format!("{CLOSE_SPECIES} close").as_bytes(),
+        );
+        seal(folder);
+    }
+
+    /// `write_release` with the close tier of `two_close_layout`.
+    pub(in crate::home) fn write_two_close_release(folder: &Path) {
+        write_close_release(folder);
+        write(
+            folder,
+            "garden-layout.json",
+            two_close_layout().to_string().as_bytes(),
+        );
+        write(
+            folder,
+            &format!("species/close/{OTHER_SPECIES}.glb"),
+            format!("{OTHER_SPECIES} close").as_bytes(),
+        );
+        seal(folder);
+    }
+
     pub(in crate::home) fn subtractions() -> Value {
         let tier = |name: &str| {
             json!([
@@ -663,6 +1078,18 @@ pub(super) mod fixtures {
         std::fs::write(path, bytes).expect("a fixture file");
     }
 
+    /// Takes the line of `file` out of `SHA256SUMS`.
+    pub(in crate::home) fn unlist(folder: &Path, file: &str) {
+        let path = folder.join("SHA256SUMS");
+        let sums = std::fs::read_to_string(&path).expect("the sums");
+        let kept: String = sums
+            .lines()
+            .filter(|line| !line.ends_with(file))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(path, kept).expect("the sums");
+    }
+
     /// Lists every file of `folder` but `SHA256SUMS` in its `SHA256SUMS`.
     pub(in crate::home) fn seal(folder: &Path) {
         let mut lines = Vec::new();
@@ -691,7 +1118,7 @@ pub(super) mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::{fixtures::*, *};
     use crate::{
@@ -767,7 +1194,354 @@ mod tests {
         assert_eq!(release.flowering.len(), 2);
         let first = &release.plants[0];
         assert_eq!((first.east, first.south), (10.0, 20.0));
-        assert_eq!(*first.elevation.of(Tier::Distance), 1.02);
+        assert_eq!(first.elevation.of(Tier::Distance), Some(&1.02));
+        assert_eq!(first.elevation.of(Tier::Close), None, "no close tier");
+        assert!(
+            SPECIES
+                .iter()
+                .all(|species| release.leaf_light(species) == 0.0)
+        );
+    }
+
+    fn close_release_in(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(name);
+        let folder = scratch.0.join(GARDENS_FOLDER);
+        write_close_release(&folder);
+        (scratch, folder)
+    }
+
+    fn edit_close_layout(folder: &Path, change: impl FnOnce(&mut Value)) {
+        let mut value = close_layout();
+        change(&mut value);
+        write(folder, LAYOUT, value.to_string().as_bytes());
+        seal(folder);
+    }
+
+    #[test]
+    fn a_release_with_a_close_tier_gives_a_close_mesh_to_the_species_that_have_one() {
+        let (_scratch, folder) = close_release_in("gardens-layout-close");
+        let release = read_release(&folder).expect("the close fixture");
+
+        assert!(release.species[CLOSE_SPECIES].close.is_some());
+        assert!(release.species["dandelion"].close.is_none());
+        let cypress = &release.plants[0];
+        assert_eq!(cypress.elevation.of(Tier::Close), Some(&1.01));
+        assert_eq!(
+            cypress.scale.of(Tier::Close),
+            cypress.scale.of(Tier::Detail)
+        );
+        assert_eq!(release.leaf_light(CLOSE_SPECIES), CYPRESS_LIGHT);
+        assert_eq!(release.leaf_light("dandelion"), DANDELION_LIGHT);
+    }
+
+    #[test]
+    fn a_release_of_two_tiers_reads_its_shares_of_light_and_lets_none_through() {
+        let (_scratch, folder) = release_in("gardens-layout-two-tiers-lit");
+        write(&folder, LAYOUT, lit_layout().to_string().as_bytes());
+        seal(&folder);
+        let release = read_release(&folder).expect("a release of two tiers");
+
+        assert_eq!(release.leaf_light(CLOSE_SPECIES), 0.0);
+        assert_eq!(release.leaf_light("dandelion"), 0.0);
+    }
+
+    #[test]
+    fn a_close_tier_that_is_half_there_is_refused() {
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change, &str); 10] = [
+            (
+                "tiers-without-close",
+                |layout| layout["tiers"] = json!(["detail", "distance"]),
+                "tiers lists no close",
+            ),
+            (
+                "no-species",
+                |layout| {
+                    let cypress = layout["species"][CLOSE_SPECIES].as_object_mut().unwrap();
+                    cypress.remove("close");
+                },
+                "no species has a close mesh",
+            ),
+            (
+                "tiers-out-of-order",
+                |layout| layout["tiers"] = json!(["detail", "distance", "close"]),
+                "tiers are",
+            ),
+            (
+                "plant-without-scale",
+                |layout| {
+                    let scale = layout["plants"][0]["scale"].as_object_mut().unwrap();
+                    scale.remove("close");
+                },
+                "which cypress has",
+            ),
+            (
+                "plant-without-elevation",
+                |layout| {
+                    let elevation = layout["plants"][0]["elevation"].as_object_mut().unwrap();
+                    elevation.remove("close");
+                },
+                "which cypress has",
+            ),
+            (
+                "plant-without-species",
+                |layout| layout["plants"][1]["scale"]["close"] = json!([1.0, 1.0]),
+                "which dandelion has not",
+            ),
+            (
+                "a-scale-of-nothing",
+                |layout| layout["plants"][0]["scale"]["close"] = json!([0.0, 1.0]),
+                "not a finite positive number",
+            ),
+            (
+                "no-close-counts",
+                |layout| {
+                    let counts = layout["counts"].as_object_mut().unwrap();
+                    counts.remove("close");
+                },
+                "close counts",
+            ),
+            (
+                "share-above-one",
+                |layout| layout["diffuse_transmission"]["cypress"] = json!(1.01),
+                "not within 0 to 1",
+            ),
+            (
+                "share-of-no-species",
+                |layout| layout["diffuse_transmission"]["pine"] = json!(0.1),
+                "no such species",
+            ),
+        ];
+        for (name, change, reason) in cases {
+            let (_scratch, folder) = close_release_in(&format!("gardens-layout-half-{name}"));
+            edit_close_layout(&folder, change);
+            let error = refusal(&folder);
+            assert!(error.to_string().contains(reason), "{name}: {error}");
+            assert_eq!(error.refusal(), Refusal::Invalid, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_share_below_nothing_and_close_counts_without_the_tier_are_refused() {
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change, &str); 2] = [
+            (
+                "share-below-zero",
+                |layout| layout["diffuse_transmission"] = json!({"cypress": -0.1}),
+                "not within 0 to 1",
+            ),
+            (
+                "close-counts",
+                |layout| layout["counts"]["close"] = json!({"cypress": 2}),
+                "close counts",
+            ),
+        ];
+        for (name, change, reason) in cases {
+            let (_scratch, folder) = release_in(&format!("gardens-layout-two-tiers-{name}"));
+            edit_layout(&folder, change);
+            let error = refusal(&folder);
+            assert!(error.to_string().contains(reason), "{name}: {error}");
+        }
+    }
+
+    /// The close fixture with a close mesh of both species.
+    fn two_close_release_in(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(name);
+        let folder = scratch.0.join(GARDENS_FOLDER);
+        write_two_close_release(&folder);
+        (scratch, folder)
+    }
+
+    fn assert_names_the_fault(why: &GardenError, reason: Refusal, words: &str) {
+        assert_eq!(why.refusal(), reason, "{why}");
+        assert!(why.to_string().contains(words), "{why}");
+    }
+
+    #[test]
+    fn the_release_is_read_without_its_close_files_which_are_checked_on_their_own() {
+        type Spoil = fn(&Path, &str);
+        let cases: [(&str, Spoil, Refusal, &str); 2] = [
+            (
+                "missing",
+                |folder, file| std::fs::remove_file(folder.join(file)).expect("the file goes"),
+                Refusal::Missing,
+                "is missing",
+            ),
+            (
+                "pin",
+                |folder, file| write(folder, file, b"changed after sealing"),
+                Refusal::Pin,
+                "differs from",
+            ),
+        ];
+        for (name, spoil, reason, words) in cases {
+            let (_scratch, folder) = two_close_release_in(&format!("gardens-layout-bad-{name}"));
+            spoil(&folder, &species_file(Tier::Close, OTHER_SPECIES));
+
+            let release = read_release(&folder).expect("a bad close file is not read");
+
+            assert!(release.lost_close().is_empty(), "{name}");
+            let check = |species: &str| {
+                let sha256 = release.close_pin(species).expect("a line");
+                check_close_file(&folder, species, sha256)
+            };
+            assert_eq!(check(CLOSE_SPECIES), Ok(()), "{name}");
+            let why = check(OTHER_SPECIES).expect_err("the spoiled file");
+            assert_names_the_fault(&why, reason, words);
+        }
+    }
+
+    #[test]
+    fn a_close_mesh_without_a_line_is_given_up_and_refuses_nothing() {
+        let (_scratch, folder) = two_close_release_in("gardens-layout-bad-unlisted");
+        unlist(&folder, &species_file(Tier::Close, OTHER_SPECIES));
+
+        let release = read_release(&folder).expect("a close mesh without a line refuses nothing");
+
+        assert!(release.has_usable_close(CLOSE_SPECIES));
+        assert!(!release.has_usable_close(OTHER_SPECIES));
+        let lost: Vec<&String> = release.lost_close().keys().collect();
+        assert_eq!(lost, [OTHER_SPECIES]);
+        let why = &release.lost_close()[OTHER_SPECIES];
+        assert_names_the_fault(why, Refusal::Invalid, "not listed");
+    }
+
+    #[test]
+    fn a_late_close_file_is_given_one_more_try_and_no_other_fault_is() {
+        let (_scratch, folder) = two_close_release_in("gardens-layout-retry");
+        let mut release = read_release(&folder).expect("the fixture release");
+        let late = || GardenError::NotInTime {
+            file: species_file(Tier::Close, CLOSE_SPECIES),
+        };
+        release.lose_close(CLOSE_SPECIES, late());
+        release.lose_close(
+            OTHER_SPECIES,
+            GardenError::PinMismatch {
+                file: species_file(Tier::Close, OTHER_SPECIES),
+            },
+        );
+
+        release.retry_late_close();
+
+        assert!(release.has_usable_close(CLOSE_SPECIES));
+        assert!(!release.has_usable_close(OTHER_SPECIES));
+
+        release.lose_close(CLOSE_SPECIES, late());
+        release.retry_late_close();
+
+        assert!(!release.has_usable_close(CLOSE_SPECIES), "one try more");
+    }
+
+    #[test]
+    fn a_file_of_the_close_folder_that_no_species_declares_is_ignored() {
+        let stray = "species/close/pine.glb";
+        let (_scratch, folder) = close_release_in("gardens-layout-stray");
+        write(&folder, stray, b"a pine");
+        seal(&folder);
+        write(&folder, stray, b"changed after sealing");
+
+        let release = read_release(&folder).expect("a stray close file refuses nothing");
+
+        assert_eq!(release.stray_close(), [stray]);
+        assert!(release.lost_close().is_empty());
+        assert!(release.has_usable_close(CLOSE_SPECIES));
+    }
+
+    #[test]
+    fn a_map_of_the_close_meshes_is_pinned_and_no_stray() {
+        let map = format!("{}leaf.ktx2", close_maps_folder());
+        let (_scratch, folder) = close_release_in("gardens-layout-close-map");
+        write(&folder, &map, b"a leaf");
+        seal(&folder);
+        write(&folder, &map, b"changed after sealing");
+
+        let release = read_release(&folder).expect("Low and High read no close map");
+
+        assert_eq!(release.stray_close(), Vec::<String>::new());
+        assert_eq!(release.close_map_pins().keys().collect::<Vec<_>>(), [&map]);
+        let why = check_close_maps(&folder, release.close_map_pins()).expect_err("a bad map");
+        assert_names_the_fault(&why, Refusal::Pin, "differs from");
+    }
+
+    #[test]
+    fn the_close_maps_are_whole_only_when_each_is_there_as_listed_and_no_other() {
+        type Spoil = fn(&Path, &str);
+        let cases: [(&str, Spoil, Refusal, &str); 3] = [
+            (
+                "missing",
+                |folder, map| std::fs::remove_file(folder.join(map)).expect("the map goes"),
+                Refusal::Missing,
+                "is missing",
+            ),
+            (
+                "pin",
+                |folder, map| write(folder, map, b"changed after sealing"),
+                Refusal::Pin,
+                "differs from",
+            ),
+            ("unlisted", unlist, Refusal::Invalid, "not listed"),
+        ];
+        for (name, spoil, reason, words) in cases {
+            let map = format!("{}leaf.ktx2", close_maps_folder());
+            let (_scratch, folder) = close_release_in(&format!("gardens-layout-maps-{name}"));
+            write(&folder, &map, b"a leaf");
+            seal(&folder);
+            let sealed = read_release(&folder).expect("the fixture release");
+            assert_eq!(
+                check_close_maps(&folder, sealed.close_map_pins()),
+                Ok(()),
+                "{name}"
+            );
+            spoil(&folder, &map);
+
+            let release = read_release(&folder).expect("a bad close map refuses nothing");
+
+            let why = check_close_maps(&folder, release.close_map_pins()).expect_err(name);
+            assert_names_the_fault(&why, reason, words);
+        }
+    }
+
+    #[test]
+    fn close_meshes_that_hold_their_images_have_no_maps_to_check() {
+        let (_scratch, folder) = close_release_in("gardens-layout-no-maps");
+        let release = read_release(&folder).expect("the close fixture");
+
+        assert!(release.close_map_pins().is_empty());
+        assert_eq!(check_close_maps(&folder, release.close_map_pins()), Ok(()));
+    }
+
+    #[test]
+    fn a_species_hangs_when_much_of_its_mesh_is_below_its_origin() {
+        let hangs = |base, height| {
+            SpeciesBounds {
+                radius: 0.5,
+                base,
+                height,
+            }
+            .hangs()
+        };
+        // Ivy, ivy with a cushion on the edge, and a mat with bunches under it.
+        assert!(hangs(-1.0, 1.0) && hangs(-0.93, 1.0) && hangs(-0.35, 1.0));
+        // Plants on their soil, a strip with leaves below it, and one that floats.
+        assert!(!hangs(0.0, 1.0) && !hangs(-0.082, 1.0) && !hangs(0.036, 1.0));
+    }
+
+    #[test]
+    fn a_replacement_among_the_close_meshes_is_invalid() {
+        let (_scratch, folder) = close_release_in("gardens-layout-close-replacement");
+        let mut value = subtractions();
+        value["detail"][2]["replacement"] = species_file(Tier::Close, CLOSE_SPECIES).into();
+        value["detail"][2]["replacement_sha256"] =
+            sha256(format!("{CLOSE_SPECIES} close").as_bytes()).into();
+        write(&folder, SUBTRACTIONS, value.to_string().as_bytes());
+        seal(&folder);
+
+        let error = refusal(&folder);
+
+        assert!(
+            error.to_string().contains("among the close meshes"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -834,13 +1608,7 @@ mod tests {
     #[test]
     fn a_species_file_left_out_of_the_sums_is_invalid() {
         let (_scratch, folder) = release_in("gardens-layout-unlisted");
-        let sums = std::fs::read_to_string(folder.join(SUMS)).unwrap();
-        let kept: String = sums
-            .lines()
-            .filter(|line| !line.ends_with("species/detail/dandelion.glb"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        std::fs::write(folder.join(SUMS), kept).unwrap();
+        unlist(&folder, "species/detail/dandelion.glb");
         let error = refusal(&folder);
         assert!(error.to_string().contains("not listed"), "{error}");
         assert_eq!(error.refusal(), Refusal::Invalid);

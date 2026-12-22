@@ -455,7 +455,8 @@ launcher="$out/launch-rock-banners"
 started="$out/capture-start"
 trap 'rm -f -- "$launcher"' 0
 mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/state"
-# TAA, the default, moves the picture a little every frame, and this walk judges stillness.
+# The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
+# every frame, and this walk judges stillness.
 printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' "$motion_setting" > "$settings"
 : > "$out/xauthority"
 install -m 700 -- "$script" "$launcher"
