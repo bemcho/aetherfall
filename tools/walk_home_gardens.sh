@@ -31,7 +31,12 @@ export LC_ALL=C
 # its own counted seconds and converted to one clock. Times are compared, and the budget judged, only
 # where the graphics clocks lie within 3 % and the memory clock is one step; otherwise the line is a
 # HOLD, with an estimate from the converted times where every clock is known.
-# A HOLD at 1280x720 fails the walk.
+# AETHERFALL_GARDENS_BUDGET says what an unmeasured budget does to the walk. Not set, as in an
+# ordinary verify, which cannot fix the clock: after a HOLD for the clock, or on a shared GPU, the
+# walk exits 0 and its last line says that the budget was NOT MEASURED. "required", for a measuring
+# window: both fail the walk. Any other value is refused. In both, a FAIL at matching clocks, a
+# broken or disturbed run and a run without clock samples fail the walk. A queued walk does not
+# receive the variable yet (todo-issues.md).
 # Every run but the two golden ones stores the golden light off (game.gfx_home_look), so a still is
 # taken by the walker's settle step, once two captures are alike. Under the golden light's TAA no two
 # captures are alike, so those two take their stills after fixed waits. The game's window and the
@@ -46,6 +51,10 @@ fail() {
 }
 
 [ "$#" -eq 0 ] || fail 'the gardens walk takes no arguments'
+if [[ -n ${AETHERFALL_GARDENS_BUDGET+set} && $AETHERFALL_GARDENS_BUDGET != required ]]; then
+    fail "AETHERFALL_GARDENS_BUDGET is '$AETHERFALL_GARDENS_BUDGET': set it to 'required' or not at all"
+fi
+budget=${AETHERFALL_GARDENS_BUDGET:-optional}
 tools=$(cd "$(dirname "$0")" && pwd -P)
 tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
 cd "$tree"
@@ -266,7 +275,7 @@ if gardens_has_the_gpu_alone; then
     time_golden_views gpu-high-golden-1440 "$city" high 2560x1440
 fi
 
-PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" <<'PY'
+PYTHONPATH="$tools" python3 -B - "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$gpu" "$budget" <<'PY'
 import csv
 from datetime import datetime
 import json
@@ -875,13 +884,23 @@ def measure(size, runs):
     return times_of(runs)
 
 
+def held_by_the_clock(off, high, off_again):
+    """Whether only the card's clock keeps a view from being judged: the runs are whole and their
+    clocks known, but too far apart to compare."""
+    timed = (off, high, off_again)
+    clocks = [time.clock for time in timed]
+    return (min(time.frames for time in timed) >= MIN_FRAMES and None not in clocks
+            and clock_doubt(clocks) is not None)
+
+
 def judge_size(size, runs):
-    """Prints one size's numbers and verdicts, and returns the judged verdicts that are no PASS."""
+    """Prints one size's numbers and verdicts. Returns the judged lines that fail any walk, and by
+    view those that only the card's clock holds."""
     times = measure(size, runs)
     print(f"home-gardens: gpu {size}: plain light, the golden light off in every run")
     for view in TIMED_VIEWS:
         print_times(size, view, times)
-    not_passed = []
+    failed, held = [], {}
     for view in TIMED_VIEWS:
         timed = tuple(times[name][view] for name in ("Off", "High", "Off again"))
         verdict = view_verdict(*timed)
@@ -890,9 +909,11 @@ def judge_size(size, runs):
             print(f"home-gardens: {line} (reported, not judged)")
             continue
         print(f"home-gardens: {line}")
-        if not verdict.startswith("PASS"):
-            not_passed.append(line)
-    return not_passed
+        if held_by_the_clock(*timed):
+            held[view] = line
+        elif not verdict.startswith("PASS"):
+            failed.append(line)
+    return failed, held
 
 
 def report_golden_light():
@@ -908,27 +929,45 @@ def report_golden_light():
               f"{run_words('High', high)}, High less Off {cost} (reported, not judged)")
 
 
-def check_gpu():
-    if gpu_share != "alone":
-        print("home-gardens: GPU not measured, the walk does not have it to itself")
-        return
-    not_passed = []
+def time_the_gpu():
+    """Times every size, then the golden light. Returns what judge_size does, for all sizes; a
+    broken run fails the walk with the judged lines that came before it."""
+    failed, held = [], {}
     # The judged size comes first in TIMED_RUNS, so a broken run later on cannot hide it.
     try:
         for size, runs in TIMED_RUNS.items():
             part = f"at {size}"
-            not_passed += judge_size(size, runs)
+            size_failed, size_held = judge_size(size, runs)
+            failed += size_failed
+            held |= size_held
         part = "under the golden light"
         report_golden_light()
     except WalkFailure as broken:
-        fail("; ".join([*not_passed, f"{part}: {broken}"]))
-    if not_passed:
-        fail("; ".join(not_passed))
+        fail("; ".join([*failed, *held.values(), f"{part}: {broken}"]))
+    return failed, held
+
+
+def check_gpu():
+    """Why the budget was not measured, where the walk may still pass; None where it was."""
+    if gpu_share != "alone":
+        unmeasured = "the walk does not have the GPU to itself"
+        print("home-gardens: GPU not measured, the walk does not have it to itself")
+        if budget_mode == "required":
+            fail(f"the budget is required, and {unmeasured}")
+        return unmeasured
+    failed, held = time_the_gpu()
+    if budget_mode == "required":
+        failed += held.values()
+    if failed:
+        fail("; ".join(failed))
+    if held:
+        return f"HOLD for the card's clock at {JUDGED_SIZE}, view {' and '.join(held)}"
+    return None
 
 
 if __name__ == "__main__":
     base, gardens, city_layout = map(Path, sys.argv[1:4])
-    gpu_share = sys.argv[4]
+    gpu_share, budget_mode = sys.argv[4:6]
     try:
         check_logs()
         check_pictures()
@@ -936,7 +975,7 @@ if __name__ == "__main__":
         check_first_pictures()
         report_cover_times()
         check_placement()
-        check_gpu()
+        unmeasured = check_gpu()
     except WalkFailure as failure:
         # The numbers already printed come before the reason in a shared log.
         sys.stdout.flush()
@@ -945,4 +984,6 @@ if __name__ == "__main__":
           "ivory, wisteria, grove and orchard of off and high from the same camera, the opening, at222 "
           "and grove (close) of off, low and high, and the timed opening and nearer of gpu-high, "
           "gpu-high-1440 and gpu-high-golden-1440.")
+    if unmeasured:
+        print(f"home-gardens: THE GARDENS BUDGET WAS NOT MEASURED ({unmeasured}); this is no pass of it.")
 PY

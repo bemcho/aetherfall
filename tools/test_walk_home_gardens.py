@@ -461,8 +461,12 @@ class WalkHomeGardens(unittest.TestCase):
         sampler.write_text(FAKE_NVIDIA_SMI)
         sampler.chmod(0o755)
 
-    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None):
-        environment = os.environ | {
+    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None,
+             budget=None):
+        inherited = {key: value for key, value in os.environ.items()
+                     if key != "AETHERFALL_GARDENS_BUDGET"}
+        asked = {} if budget is None else {"AETHERFALL_GARDENS_BUDGET": budget}
+        environment = inherited | asked | {
             "CRAWL": json.dumps(crawl or {}),
             "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}",
             "CARD": json.dumps(card or {}),
@@ -683,6 +687,55 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertIn("1280x720 opening PASS: the gardens cost 0.85 ms of the 1.5 ms budget",
                       run.stdout)
 
+    def assert_not_measured(self, run, why):
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines()[-1],
+                         f"home-gardens: THE GARDENS BUDGET WAS NOT MEASURED ({why}); "
+                         "this is no pass of it.")
+
+    def test_a_measured_budget_is_passed_in_both_modes_without_a_word_of_doubt(self):
+        for budget in (None, "required"):
+            with self.subTest(budget=budget):
+                run = self.walk(budget=budget)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
+                self.assertNotIn("NOT MEASURED", run.stdout)
+
+    def test_a_failure_at_matching_clocks_fails_both_modes(self):
+        for budget in (None, "required"):
+            with self.subTest(budget=budget):
+                self.assert_fails("gpu-over", "1280x720 opening FAIL", budget=budget)
+
+    def test_a_broken_or_disturbed_run_fails_without_the_budget_being_required_too(self):
+        for options, message in (
+            ({"fault": "off-unsteady"}, "the two Off medians differ"),
+            ({"fault": "slow-frames-gpu-high"}, "a run has only"),
+            ({"card": {"gpu-high": {"every": 0}}}, "a run has no clock samples"),
+            # Too few frames are a broken run, whatever the clocks say on top.
+            ({"fault": "slow-frames-gpu-high", "card": {"gpu-high": {"mhz": 870}}},
+             "a run has only"),
+        ):
+            with self.subTest(options=options):
+                run = self.walk(**options)
+                self.assertNotEqual(run.returncode, 0, run.stdout)
+                self.assertIn(message, run.stderr)
+                self.assertNotIn("NOT MEASURED", run.stdout)
+
+    def test_a_shared_gpu_is_not_measured_and_fails_a_required_budget(self):
+        self.assert_not_measured(self.walk(slots="3"), "the walk does not have the GPU to itself")
+        run = self.walk(slots="3", budget="required")
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        self.assertIn("the budget is required, and the walk does not have the GPU to itself",
+                      run.stderr)
+
+    def test_an_unknown_budget_mode_is_refused_before_any_game_runs(self):
+        for value in ("", "yes", "Required", "optional"):
+            with self.subTest(value=value):
+                run = self.walk(budget=value)
+                self.assertNotEqual(run.returncode, 0, run.stdout)
+                self.assertIn(f"AETHERFALL_GARDENS_BUDGET is '{value}'", run.stderr)
+                self.assertFalse((self.tree / "calls").exists())
+
     def test_the_golden_light_is_timed_and_printed_with_its_clocks(self):
         run = self.walk(card={"gpu-high-golden-1440": {"mhz": 1836}})
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -693,7 +746,7 @@ class WalkHomeGardens(unittest.TestCase):
                                      r"\(reported, not judged\)")
         self.assertIn("golden light 2560x1440 nearer: Off 10.50 ms", run.stdout)
 
-    def test_neither_a_high_cost_nor_a_hold_under_the_golden_light_fails_the_walk(self):
+    def test_neither_a_high_cost_nor_a_hold_under_the_golden_light_fails_a_walk(self):
         for options, words in (
             ({"fault": "golden-over"}, "High less Off 3.00 ms (reported"),
             ({"card": {"gpu-high-golden-1440": {"mhz": 870}}}, "(HOLD: estimate at 2572 MHz)"),
@@ -701,10 +754,12 @@ class WalkHomeGardens(unittest.TestCase):
              "High less Off HOLD: a run has no clock samples"),
             ({"fault": "slow-frames-gpu-high-golden-1440"}, "High less Off 1.00 ms (reported"),
         ):
-            with self.subTest(options=options):
-                run = self.walk(**options)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertIn(words, run.stdout)
+            for budget in (None, "required"):
+                with self.subTest(options=options, budget=budget):
+                    run = self.walk(budget=budget, **options)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertIn(words, run.stdout)
+                    self.assertNotIn("NOT MEASURED", run.stdout)
 
     def test_a_broken_golden_light_run_fails_the_walk_after_the_judged_lines(self):
         for fault, message in (
@@ -789,14 +844,21 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
 
     def assert_held(self, card, *messages):
-        """A HOLD at the judged size fails the walk and is neither a PASS nor a FAIL."""
+        """A HOLD for the card's clock at the judged size is neither a PASS nor a FAIL: it fails a
+        walk that requires the budget, and any other says in its last line that it was not measured."""
         run = self.walk(card=card)
-        self.assertNotEqual(run.returncode, 0, run.stdout)
-        self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", run.stderr)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", run.stdout)
         self.assertNotRegex(run.stdout, r"Gardens budget 1280x720 opening (PASS|FAIL)")
+        self.assertRegex(run.stdout.splitlines()[-1],
+                         r"BUDGET WAS NOT MEASURED \(HOLD for the card's clock at 1280x720, view "
+                         r"opening and nearer\); this is no pass of it")
         for message in messages:
             self.assertIn(message, run.stdout)
-        return run
+        required = self.walk(card=card, budget="required")
+        self.assertNotEqual(required.returncode, 0, required.stdout)
+        self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", required.stderr)
+        self.assertNotIn("NOT MEASURED", required.stdout)
 
     def test_the_same_work_at_different_clocks_is_held_and_costs_about_nothing(self):
         # 2 ms of work at 2572 MHz takes longer on the lightly loaded Off runs' card.
@@ -827,16 +889,19 @@ class WalkHomeGardens(unittest.TestCase):
     def test_a_memory_clock_of_another_step_is_held(self):
         self.assert_held({"gpu-high": {"mem": 810}}, "the memory clocks, 810 and 7001 MHz, differ")
 
-    def test_a_run_without_clock_samples_is_held_and_never_passes(self):
+    def test_a_run_without_clock_samples_is_held_and_fails_the_walk(self):
         # No samples at all, and one every two seconds, as the walker's own log has.
         for every in (0, 2):
             with self.subTest(every=every):
-                run = self.assert_held({"gpu-high": {"every": every}},
-                                       "a run has no clock samples, or fewer than one a second",
-                                       "High 5.00 ms (p90 5.00, ", "clock not recorded",
-                                       "High less Off HOLD: a run has no clock samples",
-                                       "split: HOLD: a run has no clock samples")
+                run = self.walk(card={"gpu-high": {"every": every}})
+                self.assertNotEqual(run.returncode, 0, run.stdout)
+                self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", run.stderr)
                 self.assertNotIn("the gardens cost", run.stderr)
+                for message in ("a run has no clock samples, or fewer than one a second",
+                                "High 5.00 ms (p90 5.00, ", "clock not recorded",
+                                "High less Off HOLD: a run has no clock samples",
+                                "split: HOLD: a run has no clock samples"):
+                    self.assertIn(message, run.stdout)
 
     def test_a_sample_a_second_is_enough(self):
         run = self.walk(card={"gpu-high": {"every": 1}})
