@@ -78,11 +78,10 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 ```
 
-Then get the source. The new city is on the `integration` branch until it
-reaches `main`:
+Then get the source:
 
 ```sh
-git clone -b integration https://github.com/bemcho/aetherfall.git
+git clone https://github.com/bemcho/aetherfall.git
 cd aetherfall
 ```
 
