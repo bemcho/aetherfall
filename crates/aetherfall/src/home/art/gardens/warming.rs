@@ -31,14 +31,14 @@ use bevy::{
         visibility::{NoFrustumCulling, VisibilityRange},
     },
     core_pipeline::{
-        prepass::{DepthPrepass, NormalPrepass},
+        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::Tonemapping,
     },
     ecs::system::SystemParam,
     light::EnvironmentMapLight,
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion},
     prelude::*,
-    render::view::Msaa,
+    render::{camera::TemporalJitter, view::Msaa},
 };
 use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
 
@@ -169,6 +169,8 @@ struct CameraLook {
     hdr: bool,
     depth_prepass: bool,
     normal_prepass: bool,
+    motion_vector_prepass: bool,
+    temporal_jitter: bool,
     ssao: bool,
     sky_light: bool,
     fog: bool,
@@ -182,6 +184,8 @@ pub(super) struct LookingCamera {
     hdr: Has<Hdr>,
     depth_prepass: Has<DepthPrepass>,
     normal_prepass: Has<NormalPrepass>,
+    motion_vector_prepass: Has<MotionVectorPrepass>,
+    temporal_jitter: Has<TemporalJitter>,
     ssao: Has<ScreenSpaceAmbientOcclusion>,
     sky_light: Has<EnvironmentMapLight>,
     fog: Has<DistanceFog>,
@@ -195,6 +199,8 @@ impl CameraLook {
             hdr: camera.hdr,
             depth_prepass: camera.depth_prepass,
             normal_prepass: camera.normal_prepass,
+            motion_vector_prepass: camera.motion_vector_prepass,
+            temporal_jitter: camera.temporal_jitter,
             ssao: camera.ssao,
             sky_light: camera.sky_light,
             fog: camera.fog,
