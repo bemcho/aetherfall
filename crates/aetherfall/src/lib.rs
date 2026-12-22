@@ -393,6 +393,7 @@ pub(crate) mod tests {
         time::Duration,
     };
 
+    use bevy::app::OnAppExitSystems;
     use bevy::asset::{
         AssetPlugin,
         io::{AssetReaderError, AssetSourceId, file::FileAssetReader},
@@ -400,10 +401,12 @@ pub(crate) mod tests {
     use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input::{ButtonState, InputPlugin};
+    use bevy::log::tracing_subscriber::{self, util::SubscriberInitExt};
     use bevy::state::app::StatesPlugin;
     use bevy::text::FontLoader;
     use bevy::time::TimeUpdateStrategy;
     use bevy::transform::TransformPlugin;
+    use bevy::window::ExitSystems;
     use gt_camera::OrbitCamera;
     use gt_gpu::GpuFrameTime;
 
@@ -547,6 +550,34 @@ pub(crate) mod tests {
         app.world_mut()
             .write_message(bevy::window::WindowEvent::KeyboardInput(event.clone()));
         app.world_mut().write_message(event);
+    }
+
+    /// What `run` logs on the calling thread.
+    pub(crate) fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
+        let path = scratch.0.join("captured.txt");
+        // With a single subscriber, tracing lets whichever thread logs a line first decide whether
+        // it is on, so a parallel test could turn it off here. A second one makes it ask them all.
+        let _second_subscriber = tracing_subscriber::registry().set_default();
+        let _capture = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&path).expect("a log file"))
+            .set_default();
+        run();
+        std::fs::read_to_string(&path).expect("the log")
+    }
+
+    /// Sends `AppExit` where `bevy_window` sends a closed window's: in `Last`'s `ExitSystems`,
+    /// which `WindowPlugin` orders before `OnAppExitSystems`. A test app has no window plugin,
+    /// so the order is configured here as `WindowPlugin` does.
+    pub(crate) fn close_the_window_in_last(app: &mut App) {
+        app.configure_sets(Last, OnAppExitSystems.after(ExitSystems))
+            .add_systems(
+                Last,
+                (|mut exits: MessageWriter<AppExit>| {
+                    exits.write(AppExit::Success);
+                })
+                .in_set(ExitSystems),
+            );
     }
 
     pub(crate) fn tap(app: &mut App, key_code: KeyCode) {

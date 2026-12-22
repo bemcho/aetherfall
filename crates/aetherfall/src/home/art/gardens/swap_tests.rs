@@ -32,7 +32,6 @@ use bevy::{
     },
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     light::{EnvironmentMapLight, NotShadowCaster},
-    log::tracing_subscriber::{self, util::SubscriberInitExt},
     mesh::MeshPlugin,
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
@@ -60,6 +59,8 @@ use crate::{
     },
     tests::Scratch,
 };
+
+pub(super) use crate::tests::logged_by;
 
 /// How long a test waits for loads, which run off the main thread.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -960,20 +961,6 @@ fn run_past_the_limit(app: &mut App) {
     for _ in 0..frames {
         app.update();
     }
-}
-
-/// What `run` logs on the calling thread.
-pub(super) fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
-    let path = scratch.0.join("captured.txt");
-    // With a single subscriber, tracing lets whichever thread logs a line first decide whether
-    // it is on, so a parallel test could turn it off here. A second one makes it ask them all.
-    let _second_subscriber = tracing_subscriber::registry().set_default();
-    let _capture = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(std::fs::File::create(&path).expect("a log file"))
-        .set_default();
-    run();
-    std::fs::read_to_string(&path).expect("the log")
 }
 
 fn long_wait_warnings(log: &str) -> usize {

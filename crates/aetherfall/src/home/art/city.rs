@@ -1066,7 +1066,8 @@ mod graphics_memory {
         app.add_message::<MemoryMoment>()
             .init_resource::<MemoryLog>()
             .add_systems(Update, tell_that_home_shows.after(CityUpdate))
-            .add_systems(Last, write_memory_lines);
+            // A closed window's `AppExit` comes in `Last` too, and no update follows it.
+            .add_systems(Last, write_memory_lines.after(bevy::app::OnAppExitSystems));
     }
 
     /// Notes each time Home comes into view: the city shows and no loading cover is up.
@@ -1109,7 +1110,13 @@ mod graphics_memory {
 
     #[cfg(test)]
     mod tests {
+        use bevy::{ecs::schedule::SingleThreadedExecutor, state::app::StatesPlugin};
+
         use super::*;
+        use crate::{
+            home::{driver::HomeLook, layout::builtin_table, text::HomeText},
+            tests::{Scratch, close_the_window_in_last, logged_by},
+        };
 
         const GIB: u64 = 1 << 30;
         const SILENCE: &str = "Home: graphics memory is not reported by the driver";
@@ -1191,6 +1198,45 @@ mod graphics_memory {
             );
         }
 
+        /// The city's systems as the game wires them, over a made-up city that is not asked for
+        /// in the menu, with the driver's first reading taken in.
+        fn city_app_with_a_reading() -> App {
+            let mut models = StreamedModels::new(GIB);
+            models.note_usage(2 * GIB, 5 * GIB);
+            let taken = models.apply_reading(first().expect("a reading"), None, 0.0);
+            assert!(taken, "nothing uploads");
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, StatesPlugin))
+                .insert_state(AppState::Menu)
+                .insert_resource(NewCity::awaiting())
+                .insert_resource(HomeLook {
+                    table: builtin_table(),
+                    text: HomeText::builtin().expect("the built-in text"),
+                })
+                .insert_resource(models);
+            super::super::add(&mut app);
+            // The line must come on this thread, where `logged_by` listens.
+            app.edit_schedule(Last, |schedule| {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            });
+            app
+        }
+
+        #[test]
+        fn closing_the_window_writes_the_peak_through_the_citys_own_wiring() {
+            let scratch = Scratch::new("city-memory-window-close");
+            let mut app = city_app_with_a_reading();
+            app.update();
+
+            close_the_window_in_last(&mut app);
+            // The app ends after this update.
+            let log = logged_by(&scratch, || app.update());
+
+            let quit = "Home: graphics memory moment=quit peak_mib=2048 first_budget_mib=5120 \
+                        card_mib=6144";
+            assert_eq!(log.matches(quit).count(), 1, "{log}");
+        }
+
         fn noted(app: &mut App) -> usize {
             app.world_mut()
                 .resource_mut::<Messages<MemoryMoment>>()
@@ -1208,7 +1254,7 @@ mod graphics_memory {
         #[test]
         fn home_is_noted_each_time_it_comes_into_view() {
             let mut app = App::new();
-            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            app.add_plugins((MinimalPlugins, StatesPlugin))
                 .insert_state(AppState::Home)
                 .insert_resource(NewCity::showing())
                 .add_message::<MemoryMoment>()
