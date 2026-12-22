@@ -118,9 +118,10 @@
 # 7, 31 and 27 with the camera 2 px off. The 90 m steam has not been measured, and the tall boxes
 # never were: they take the bar of 4. The 338 m view only tells whether steam is there; 222 m
 # judges how thick it is.
-# Night's 20 is from that calculation; the other thresholds are first guesses. Only the clip shows that the outline
-# moves: a box changes between two pictures when its inside alone does. No picture judges that no
-# card of the old vats shows: the logged count of hidden cards does, and the off pictures to look at.
+# Night's 20 is from that calculation; the other thresholds are first guesses. Only the clip shows
+# that the outline moves: a box changes between two pictures when its inside alone does. No picture
+# judges that no card of the old vats shows: the logged count of hidden cards does, and the off
+# pictures to look at.
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 set -eu
 export LC_ALL=C
