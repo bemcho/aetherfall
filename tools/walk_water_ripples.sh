@@ -46,6 +46,7 @@ shader_hashes=$(hash_shaders)
 while read -r sha name; do
     printf 'water-ripples: shader assets/shaders/%s sha256 %s\n' "$name" "$sha"
 done <<<"$shader_hashes"
+echo 'water-ripples: the hashes are of the files in this tree; the game holds the prepass shader it was built with'
 
 if ! grep -rqw gfx_home_look "$tree/crates"; then
     [ -z "${WATER_WALK_HOME_LOOK:-}" ] || fail 'this tree has no game.gfx_home_look to switch'

@@ -941,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_flow_shader_asset_is_watched() {
+    fn a_shader_file_is_known_by_its_exact_asset_path() {
         assert!(is_shader(Some(&AssetPath::from(SHADER_PATH)), SHADER_PATH));
         for other in [
             AssetPath::from("shaders/city_flowing.wesl"),
@@ -1338,6 +1338,10 @@ mod tests {
             for wgsl in [main_pass, prepass(&[NORMALS])] {
                 assert!(wgsl.contains("sheet_normal"));
             }
+            assert!(
+                !shader_source().contains("fn sheet_normal"),
+                "the main pass must not have a surface of its own"
+            );
         }
 
         /// The compiled shader lights the water with Bevy's PBR functions. Unused declarations
