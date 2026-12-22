@@ -170,7 +170,9 @@ mod tests {
         assert!((40..60).all(|tick| share_at(tick) > share_at(tick + 1)));
         let first_step = share_at(181) - share_at(180);
         let middle_step = share_at(184) - share_at(183);
+        let last_step = share_at(187) - share_at(186);
         assert!(first_step < middle_step / 2.0);
+        assert!(last_step < middle_step / 2.0);
     }
 
     #[test]
