@@ -10,10 +10,9 @@
 # same with it on and off (not the same as in an earlier build), and that Rock City is not live
 # Home's noon. What the look costs is measured by tools/speed/look.sh.
 #
-# The walk has the card to itself (gpu_exclusive in pwq.json): the two drags to the Weigh House hold
-# nothing at their ends, and the game drops the motion of the frame that presses or releases a
-# drag's button. Beside other games, at fewer frames a second, more would be lost, and the pictures
-# with the setting on and off would not share a camera.
+# The two drags to the Weigh House rest 0.2 s after the press and before the release: the game drops
+# the motion of the frame that presses or releases a button, and beside other games a frame is long.
+# So the pictures with the setting on and off share a camera without the card to the walk alone.
 set -eu
 export LC_ALL=C
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
@@ -114,8 +113,8 @@ steps+=' sleep:2 shot:paving'
 # degrees. From the street_ne stop: 14 notches out (764 m), a middle drag that lays the focus there
 # (0.001 of the distance a pixel), 12 notches in, and a right drag 35 degrees down (0.004 rad a
 # pixel).
-steps+=' at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1 at:1280:720 scroll:12 sleep:1'
-steps+=' drag:3:0:-153:0.5 sleep:2 shot:weigh-house'
+steps+=' at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1:0.2 at:1280:720 scroll:12 sleep:1'
+steps+=' drag:3:0:-153:0.5:0.2 sleep:2 shot:weigh-house'
 steps+=' key:semicolon:0.2'
 wait_for 'Home arrived building id=site-18-east-exchange tier=detail yaw=0 pitch=50 x=368 y=31 distance=40'
 steps+=' sleep:2 shot:roof key:apostrophe:0.2'

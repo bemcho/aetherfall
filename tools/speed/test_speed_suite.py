@@ -19,7 +19,7 @@ REPO = TOOLS.parent
 SCRIPT_PATH = re.compile(r"tools/[\w./-]+\.(?:sh|py)")
 TIMING = re.compile(r"gpu_ms|nvidia-smi|frames\.csv|PWQ_GPU_EXCLUSIVE|PWQ_WALK_SLOTS")
 # Walks that still time, each with who removes it.
-STILL_TIMING = {"walk_home_gardens.sh": "agent2", "walk_home_weather.sh": "agent2"}
+STILL_TIMING = {"walk_home_weather.sh": "agent2"}
 # Walks that read the frame trace for what the game did, not for what it cost.
 TRACE_READERS = {
     "walk_firefight.sh",       # the ticks of the frames and what was seen at them

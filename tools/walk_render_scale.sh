@@ -65,10 +65,11 @@ $battle_and_back $smaller_and_back"
 
 # Twelve wheel notches go from 970 m to 77 m over the main stair, where the eye stays far above
 # every roof box. Then three equal short right-drags, with a still before and after each.
+# Each rests 0.2 s at both ends, where the game drops the motion of a frame, so none is lost.
 orbit='scroll:12 sleep:5 shot:move-0
-at:1280:720 drag:3:60:0:4 sleep:0.5 shot:move-1
-at:1280:720 drag:3:60:0:4 sleep:0.5 shot:move-2
-at:1280:720 drag:3:60:0:4 sleep:0.5 shot:move-3'
+at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-1
+at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-2
+at:1280:720 drag:3:60:0:4:0.2 sleep:0.5 shot:move-3'
 
 # A fresh output folder with its own settings file, so no run sees another's Render scale.
 new_run() {

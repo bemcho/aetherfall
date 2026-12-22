@@ -93,8 +93,8 @@ class FakeGame:
         self.arrive("KP_Divide", "street_ne x=120 y=-223")
         self.inputs("sleep:2")
         self.shot("paving")
-        self.inputs("at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1 at:1280:720 scroll:12 sleep:1")
-        self.inputs("drag:3:0:-153:0.5 sleep:2")
+        self.inputs("at:1280:720 scroll:-14 sleep:1 drag:2:157:-331:1:0.2 at:1280:720 scroll:12 sleep:1")
+        self.inputs("drag:3:0:-153:0.5:0.2 sleep:2")
         self.shot("weigh-house")
         for key, place, name in (
                 ("semicolon", "building id=site-18-east-exchange tier=detail yaw=0 pitch=50 x=368 y=31", "roof"),

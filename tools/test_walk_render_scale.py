@@ -199,7 +199,7 @@ class WalkRenderScaleTests(unittest.TestCase):
             steps = run["walker"][run["walker"].index("-i") + 1]
             order = [steps.index(part) for part in (
                 r"new\scity\sready", "key:F1", r"Home\swindows:\sHidden", "key:L",
-                r"City\snames:\sHidden", "scroll:12", "shot:move-0", "drag:3:60:0:4",
+                r"City\snames:\sHidden", "scroll:12", "shot:move-0", "drag:3:60:0:4:0.2",
                 "shot:move-3")]
             self.assertEqual(order, sorted(order), steps)
 

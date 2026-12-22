@@ -113,22 +113,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   and measure more motion phases before changing the vote. Check a camera
   shift over two rows, where the crop shortens to stay above Pause. Keep
   Pause and Reduce Motion still and check direction separately in video.
-- **Walk 59.** In `tools/walk_city_buildings.sh` the discarded warm-up still
-  needs 30 timed frames. In solo run `75209beb` about 1 GiB was released in
-  the first pair and GPU clocks fell in the second. Pair one cost 0.15 ms versus
-  0.24–0.285 ms for the other five pairs. R4 run `484fed06` held at 1.35 ms
-  spread while sharing the GPU. Solo `f69dc4df` still held at 0.72 ms with
-  one game, P0 and steady clocks. Hidden medians were 3.24–3.25 ms. In
-  shown window six the three full seconds after settling scored 2.80, 3.52
-  and 2.80 ms. Investigate the two timing bands in the frame trace before
-  attributing this to warm-up. Test short warm-up traces and decide whether
-  to separate their sample check from the six measured pairs. Retain the
-  1.00 ms budget, 0.50 ms spread limit and all six measured pairs.
-  On 22/12/2026, during the r5a delivery (1356943), it held twice more: in `73f51f46` beside walks 57 and 58, and in
-  `37f9bffc` as the only walk, while something outside the queue drew and the GPU clock rose. It passed alone in
-  `c39325b0`. The GPU lock covers managed walks only, so it cannot prevent the second case. Log the GPU clock of each
-  window beside its median, so that a hold names its cause, and keep an inconclusive run apart from a budget failure:
-  today both end the walk with the same exit code.
 - **Release references.** `tools/city_layout_rc09.py` expects 225,806 measured
   cells for the original release. R4 has 225,527. Keep the old control and
   select the floor profile by release before using the refit tool on R4.
@@ -719,9 +703,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **Found** while building `home/art/gardens.rs` on 22/12/2026 (task `veg-01-home-gardens`,
   stage 2). The gardens are wired, Off by default, and nothing has run on a GPU yet.
-- **GPU budget:** High at or under 1.5 ms over Off at the opening (the walk holds it, only when
-  it has the GPU to itself); Low at or under 0.8 ms, which no walk checks. 1280x720. Split the
-  cost per pass with GPU-02. Only then flip the Gardens default from Off.
+- **GPU cost:** reported, not judged (owner, 22/12/2026). `tools/speed/gardens.sh` prints what Low
+  and High cost over Off at 2560x1440 (gpu_ms and graphics memory, High also under the golden
+  light). It runs only when the owner says so. Split the cost per pass with GPU-02. The Gardens
+  default stays Off until the owner has decided from those numbers.
 - **First GPU pictures must show:** live Home (not `--rock-city`) with the sky open and Gardens
   High, inside a crossfade band. Look for clear-colour holes, and for speckle on swaying plants:
   Bevy does not mark positions `@invariant`, so equal depth in the prepass and the main pass is
@@ -744,17 +729,24 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `has_text` from `weather.rs`, and `gardens/swap_tests.rs` `logged_by` repeats the one in
   `home/driver.rs`. Fix: one shared test module for each.
 - **One-frame spawn:** `plant_the_gardens` spawns every plant in one frame, on the first planting
-  and on every return from battle. Look for the hitch in a walk's `frames.csv`; spread the spawn
-  over frames if it shows.
+  and on every return from battle. A hitch is a speed figure: no walk traces frames for it, and
+  `tools/speed/gardens.sh` traces no return from battle. Trace one there when the owner asks for
+  speed, and spread the spawn over frames if it shows.
 - **A failed plant shader leaves no plants** (22/12/2026, review 2): Bevy drops a shader that does
   not compile from the backlog, so the gardens swap in with the old trees gone and no plants; only
   Bevy's ERROR says so. A condition for Gardens on by default: refuse the gardens on it, as
   `flow_problem` does for the city's water. A minimised window may also count quiet time while
   drawing nothing (untested).
 - **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
-  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5) on the first integration walk, then queue it.
+  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the 2560x1440 runs `OTHER_CAMERA_SHARE`
+  0.3, `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with
+  the 1280x720 run's and the bare one's) on the first integration walk, then queue it. The same
+  holds for `tools/speed/gardens.sh`, on the owner's word.
   Its still pictures wait with the walker's `settle:` step, which times out if anything in them
-  still moves under Reduce Motion.
+  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`, and on a shared card
+  a camera move may take longer to show than the 0.5 s between two captures of `settle:`, so a
+  wait goes first (1 s, and 2 s at 2560x1440). The waits are unproven with the game: if a still
+  shows the view from before a move, lengthen its wait.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
@@ -902,17 +894,6 @@ meets none of these cases.
 - **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
   off, the prepasses, jitter and mip bias.
 
-## TAA softens swaying plants
-
-- **What and how it shows:** The gardens' motion vector leaves the sway out, so TAA averages
-  moving leaves with where they were: swaying plants should look softer under TAA than under SMAA,
-  with a standing camera too. Read from the code, not seen.
-- **Where:** `assets/shaders/garden_motion.wesl`, the `previous_world_position` block (about line
-  138); the wind's clock in `crates/aetherfall/src/home/art/gardens/wind.rs`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
-- **Suggested fix:** Judge `garden-wind` and its video in `tools/walk_taa.sh` first. If it shows,
-  bind the last frame's wind time too and sway the previous position with it.
-
 ## TAA can trail the sky's islands and waterfalls
 
 - **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
@@ -961,14 +942,6 @@ meets none of these cases.
 - **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
   shows, keep a cover up until the pipelines are quiet, as at the first picture.
 
-## Two walks copy the card figures
-
-- **What and how it shows:** `record_card`, `stop_card_log` and the `card_samples` and card-figure
-  code stand in both walks, so a fix to one can miss the other.
-- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
-- **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
-- **Suggested fix:** Move them into one sourced shell file and one Python module under `tools/`.
-
 ## What the TAA walk and tests do not prove
 
 - **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
@@ -1000,10 +973,22 @@ meets none of these cases.
 - **Found:** 22/12/2026, review of `city-stone-default-strong`.
 - **Fix:** Name both after the stone, for example `stone_pending` and `city stone`.
 
-## The stone walk's header promises too much about still pictures
+## The gardens measurement has its own copy of the card's arithmetic
 
-- **What and how it shows:** It says that a standing camera gives the same picture twice without the
-  look. The water and the steam still move, so two pictures can differ in a few pixels.
-- **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
-- **Found:** 22/12/2026, review of `city-stone-default-strong`.
-- **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
+- **What and how it shows:** `tools/speed/gardens.sh` reads the card log, checks the clocks and converts to
+  2572 MHz by its own code. The other measurements share `tools/speed/card.py` and `tools/speed/cost.py`, so a fix
+  to one can miss the other. The clouds measurement is being moved in the same way.
+- **Where:** `tools/speed/gardens.sh`, from `NOMINAL_BOOST_MHZ` on.
+- **Found:** 22/12/2026, task `walks-without-timing`.
+- **Suggested fix:** Let gardens and clouds import `card.py` and `cost.py`, and take over there what theirs does
+  better: every second of a span covered by a clock sample, and a failure for a GPU time that stands still.
+
+## The thresholds of the speed suite are not measured
+
+- **What and how it shows:** `SAME_CAMERA_MIN`, `SAME_CAMERA_ACROSS_LIGHTS_MIN` and `DRAWN_SHARE_MIN` are
+  estimates. A good run may be refused, for example the steam's closest view, which can fill the screen. The suite
+  has run only against stand-ins. Costs from before 22/12/2026 have no clock on record (gardens 1.21 and 0.39 ms,
+  water 0.30 ms, steam 0.12 to 0.27 ms) and are not proven until repeated.
+- **Where:** `tools/speed/cost.py`.
+- **Found:** 22/12/2026, task `walks-without-timing`.
+- **Suggested fix:** Check them at the first `pwq speed` that the owner asks for.
