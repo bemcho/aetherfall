@@ -22,8 +22,12 @@ export LC_ALL=C
 # drawing of the new plants' surfaces (overdraw included, and what only a plant of full size costs
 # to set up and to shadow). A view's frames are those between two marks in the log, made with
 # L while the picture stands still. The budget is judged for each view at 1280x720; 2560x1440 is
-# reported and not judged, but a broken run there still fails the walk, after 1280x720's lines. The
-# card's clock stands beside each time, as a lightly loaded card clocks down.
+# reported and not judged, but a broken run there still fails the walk, after 1280x720's lines.
+# A lightly loaded card clocks down and then needs more ms for the same work. So nvidia-smi records
+# the graphics and memory clock twice a second, and each time is printed with the median clocks of
+# its own counted seconds and converted to one clock. Times are compared, and the budget judged, only
+# where the graphics clocks lie within 3 % and the memory clock is one step; otherwise the line is a
+# HOLD with an estimate from the converted times, which at 1280x720 fails the walk.
 # A still picture is taken by the walker's settle step, once two captures are alike. The game's
 # window and the stills of a timed run have its size, and the two Off runs of a size reach the same
 # nearer view, so a wheel notch lost in one of them fails.
@@ -57,7 +61,7 @@ printf 'home-gardens: release %s, SHA256SUMS %s\n' "$gardens" \
 # must not follow the links and copy the city.
 stage_stand_ins() {
     rm -rf -- "$releases"
-    trap 'rm -rf -- "$releases"' EXIT
+    trap clean_up EXIT
     mkdir -p -- "$releases/bare/gardens" "$releases/absent"
     ln -s -- "$city" "$releases/bare/city"
     ln -s -- "$city" "$releases/absent/city"
@@ -82,6 +86,24 @@ sums = [line for line in (installed / sums_name).read_text().splitlines()
 sums.append(f"{hashlib.sha256(data).hexdigest()}  {layout_name}")
 (bare / sums_name).write_text("\n".join(sums) + "\n")
 PY
+}
+
+# The card's graphics and memory clock, twice a second into the file $1 until stopped.
+card_log=''
+record_card() {
+    nvidia-smi -i 0 --query-gpu=timestamp,clocks.gr,clocks.mem --format=csv,noheader,nounits \
+        -lms 500 > "$1" &
+    card_log=$!
+}
+stop_card_log() {
+    [ -n "$card_log" ] || return 0
+    kill "$card_log" 2>/dev/null || true
+    wait "$card_log" 2>/dev/null || true
+    card_log=''
+}
+clean_up() {
+    stop_card_log
+    rm -rf -- "$releases"
 }
 
 # Steps. Every wheel notch is two winit lines of a factor 0.9: scroll:7 goes from the opening
@@ -139,7 +161,7 @@ play() {
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
 
     rm -rf -- "$out/data"
-    rm -f -- "$out/game.log" "$out/frames.csv" "$out/gpu.csv" "$out/walker-failed" "$out/$tag"-*.png
+    rm -f -- "$out/game.log" "$out/frames.csv" "$out/walker-failed" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
@@ -176,8 +198,11 @@ time_views() {
     local centre="$((${size%x*} / 2)):$((${size#*x} / 2))" timed="sleep:${view_seconds[$size]}"
     local steps="$clear_table at:$centre settle:opening sleep:4 $mark $timed $mark"
     steps+=" scroll:2 settle:nearer sleep:3 $mark $timed $mark"
-    # -g records the card's clock in gpu.csv.
-    play "$name" "$city_dir" "$stored" "$steps" "$size" -g
+    local out="$base/walk-home-gardens-$name"
+    mkdir -p -- "$out"
+    record_card "$out/card.csv"
+    play "$name" "$city_dir" "$stored" "$steps" "$size"
+    stop_card_log
 }
 
 gardens_has_the_gpu_alone() {
@@ -291,11 +316,69 @@ MIN_FRAMES = 200
 CLOCKS_AGREE_S = 0.2
 
 
+# The card's clock beside a GPU time. Nothing from here to the end of clock_doubt knows the gardens,
+# so that it can move to tools/gpu_timing.py as it stands (todo-issues.md).
+
+# The card's nominal boost clock: a time is converted to it to estimate across clocks.
+NOMINAL_BOOST_MHZ = 2572
+# Graphics clocks further apart than this give times that are not compared.
+CLOCK_SPREAD_MAX = 0.03
+# With fewer samples in a counted span its clock is not known.
+SAMPLES_PER_SECOND_MIN = 1
+
+
+class CardClock(NamedTuple):
+    graphics_mhz: float
+    memory_mhz: float
+
+
+def card_samples(path):
+    """(wall-clock second, graphics MHz, memory MHz) of each line that `nvidia-smi
+    --query-gpu=timestamp,clocks.gr,clocks.mem --format=csv,noheader,nounits` wrote, in the
+    machine's local time; a line cut short or without numbers is left out."""
+    if not path.is_file():
+        return []
+    samples = []
+    for line in path.read_text().splitlines(keepends=True):
+        cells = [cell.strip() for cell in line.split(",")]
+        if line.endswith("\n") and len(cells) == 3 and cells[1].isdigit() and cells[2].isdigit():
+            taken = datetime.strptime(cells[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
+            samples.append((taken, int(cells[1]), int(cells[2])))
+    return samples
+
+
+def clock_over(samples, first, last):
+    """The median clocks from first to last; None with fewer than a sample a second."""
+    inside = [(graphics, memory) for at, graphics, memory in samples if first <= at <= last]
+    if not inside or len(inside) < math.floor((last - first) * SAMPLES_PER_SECOND_MIN):
+        return None
+    graphics, memory = zip(*inside)
+    return CardClock(median(graphics), median(memory))
+
+
+def at_nominal_ms(ms, clock):
+    return ms * clock.graphics_mhz / NOMINAL_BOOST_MHZ
+
+
+def clock_doubt(clocks):
+    """Why times taken at these clocks are not compared; None where they can be."""
+    if None in clocks:
+        return "a run has no clock samples, or fewer than one a second"
+    graphics = [clock.graphics_mhz for clock in clocks]
+    if max(graphics) > min(graphics) * (1 + CLOCK_SPREAD_MAX):
+        return (f"the graphics clocks, {min(graphics):.0f} to {max(graphics):.0f} MHz, are more "
+                f"than {CLOCK_SPREAD_MAX:.0%} apart")
+    memory = sorted({clock.memory_mhz for clock in clocks})
+    if len(memory) > 1:
+        return f"the memory clocks, {' and '.join(f'{mhz:.0f}' for mhz in memory)} MHz, differ"
+    return None
+
+
 class ViewTime(NamedTuple):
     median_ms: float
     p90_ms: float
     frames: int
-    clock_mhz: float | None
+    clock: CardClock | None
 
 
 class WalkFailure(Exception):
@@ -536,11 +619,17 @@ def check_placement():
             fail(f"the new plants do not stand where the layout puts them in {view}")
 
 
+def cost_ms(off, high, off_again):
+    """High less the mean of the two Off times."""
+    # Rounded so that a value on a limit is not moved past it by float arithmetic; adding zero
+    # turns a rounded -0.0 into 0.0.
+    return round(high - (off + off_again) / 2, 6) + 0.0
+
+
 def budget_verdict(off, high, off_again):
     """PASS, FAIL or HOLD with its reason, from the three median gpu_ms."""
-    # Rounded so that a value on a limit is not moved past it by float arithmetic.
     difference = round(abs(off_again - off), 6)
-    cost = round(high - (off + off_again) / 2, 6)
+    cost = cost_ms(off, high, off_again)
     disturbed = []
     if difference > OFF_DIFFERENCE_MAX_MS:
         disturbed.append(f"the two Off medians differ by {difference:.2f} ms, more than {OFF_DIFFERENCE_MAX_MS} ms")
@@ -599,60 +688,83 @@ def traced_rows(run):
                 for row in csv.DictReader(trace)]
 
 
-def card_clocks(run):
-    """(wall-clock second, MHz) from the walker's gpu.csv, in the machine's local time."""
-    path = run_folder(run) / "gpu.csv"
-    if not path.is_file():
-        return []
-    clocks = []
-    for row in path.read_text().splitlines()[1:]:
-        cells = [cell.strip() for cell in row.split(",")]
-        if len(cells) == 3 and cells[2].endswith(" MHz"):
-            at = datetime.strptime(cells[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()
-            clocks.append((at, int(cells[2].removesuffix(" MHz"))))
-    return clocks
-
-
 def view_times(run):
     """What each view of a timed run cost."""
     text, rows = log_of(run), traced_rows(run)
     start = trace_start_s(run, text, rows)
-    spans, clocks = view_spans(run, text), card_clocks(run)
+    spans, samples = view_spans(run, text), card_samples(run_folder(run) / "card.csv")
     times = {}
     for view, gpu in view_frames(spans, start, rows).items():
         if not gpu:
             fail(f"no GPU time was traced in the {view} view of run {run}")
-        first, last = spans[view]
-        during = [mhz for at, mhz in clocks if first <= at <= last]
         ordered = sorted(gpu)
         times[view] = ViewTime(median(ordered), ordered[math.ceil(len(ordered) * 90 / 100) - 1],
-                               len(ordered), median(during) if during else None)
+                               len(ordered), clock_over(samples, *spans[view]))
     return times
+
+
+def compared_ms(timed):
+    """The times to compare and the mark their result carries: the measured ones where their clocks
+    allow it, else the ones converted to one clock, as an estimate; none where a clock is unknown."""
+    doubt = clock_doubt([time.clock for time in timed])
+    if doubt is None:
+        return [time.median_ms for time in timed], ""
+    if any(time.clock is None for time in timed):
+        return None, f"HOLD: {doubt}"
+    return ([at_nominal_ms(time.median_ms, time.clock) for time in timed],
+            f" (HOLD: estimate at {NOMINAL_BOOST_MHZ} MHz)")
+
+
+def difference_words(timed, difference):
+    times, mark = compared_ms(timed)
+    return mark if times is None else f"{difference(*times):.2f} ms{mark}"
+
+
+def split_words(off, bare, high, again):
+    times, mark = compared_ms([off, bare, high, again])
+    if times is None:
+        return mark
+    off_ms, bare_ms, high_ms, again_ms = times
+    return (f"new geometry less the old plants {cost_ms(off_ms, bare_ms, again_ms):.2f} ms "
+            f"(bare less Off), drawing the new plants' surfaces {high_ms - bare_ms:.2f} ms "
+            f"(High less bare){mark}")
+
+
+def run_words(name, timed):
+    if timed.clock is None:
+        clock = "clock not recorded"
+    else:
+        clock = (f"{timed.clock.graphics_mhz:.0f}/{timed.clock.memory_mhz:.0f} MHz, "
+                 f"{at_nominal_ms(timed.median_ms, timed.clock):.2f} ms at {NOMINAL_BOOST_MHZ} MHz")
+    return f"{name} {timed.median_ms:.2f} ms (p90 {timed.p90_ms:.2f}, {timed.frames} frames, {clock})"
 
 
 def print_times(size, view, runs):
     """One view's numbers at one size, and the split where the geometry-only run was timed."""
-    parts = []
-    for name, times in runs.items():
-        timed = times[view]
-        clock = "clock not recorded" if timed.clock_mhz is None else f"{timed.clock_mhz:.0f} MHz"
-        parts.append(f"{name} {timed.median_ms:.2f} ms (p90 {timed.p90_ms:.2f}, {timed.frames} frames, {clock})")
-    off, high, again = (runs[name][view].median_ms for name in ("Off", "High", "Off again"))
-    off_mean = (off + again) / 2
-    print(f"home-gardens: gpu {size} {view}: {', '.join(parts)}, "
-          f"Off difference {abs(again - off):.2f} ms, High less Off {high - off_mean:.2f} ms")
+    parts = ", ".join(run_words(name, times[view]) for name, times in runs.items())
+    off, high, again = (runs[name][view] for name in ("Off", "High", "Off again"))
+    off_difference = difference_words([off, again], lambda first, second: abs(second - first))
+    cost = difference_words([off, high, again], cost_ms)
+    print(f"home-gardens: gpu {size} {view}: {parts}, Off difference {off_difference}, "
+          f"High less Off {cost}")
     if "bare" in runs:
-        bare = runs["bare"][view].median_ms
-        print(f"home-gardens: gpu {size} {view} split: new geometry less the old plants "
-              f"{bare - off_mean:.2f} ms (bare less Off), drawing the new plants' surfaces "
-              f"{high - bare:.2f} ms (High less bare)")
+        print(f"home-gardens: gpu {size} {view} split: "
+              f"{split_words(off, runs['bare'][view], high, again)}")
 
 
 def view_verdict(off, high, off_again):
-    fewest = min(timed.frames for timed in (off, high, off_again))
+    timed = (off, high, off_again)
+    fewest = min(time.frames for time in timed)
     if fewest < MIN_FRAMES:
         return f"HOLD: inconclusive, a run has only {fewest} frames in this view, fewer than {MIN_FRAMES}"
-    return budget_verdict(off.median_ms, high.median_ms, off_again.median_ms)
+    doubt = clock_doubt([time.clock for time in timed])
+    if doubt is None:
+        return budget_verdict(*(time.median_ms for time in timed))
+    times, _ = compared_ms(timed)
+    if times is None:
+        return f"HOLD: inconclusive, {doubt}"
+    return (f"HOLD: inconclusive, {doubt}; estimate at {NOMINAL_BOOST_MHZ} MHz: the gardens cost "
+            f"{cost_ms(*times):.2f} ms of the {BUDGET_MS} ms budget; fix the card's clock and repeat")
 
 
 def check_timed_run(name, run):

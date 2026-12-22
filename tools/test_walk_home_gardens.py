@@ -52,6 +52,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 from PIL import Image, ImageDraw
 
@@ -186,13 +187,17 @@ FIRST_FRAME_S = 4.0
 FRAME_S = 0.060 if big else 0.017
 BASE_MS = {"opening": {"off": 4.0, "bare": 4.4, "high": 5.0},
            "nearer": {"off": 4.5, "bare": 5.0, "high": 5.7}}
-CLOCK_MHZ = {"off": 1200, "bare": 1300, "high": 1800}
+# What the card does in a run unless the test says otherwise: the graphics and memory clock in MHz,
+# a sample every half second, and (with "ms") a frame's GPU time in both views.
+card = {"mhz": 1800, "mem": 7001, "every": 0.5} | json.loads(os.environ["CARD"]).get(run, {})
 MOVING_MS, NAMES_SHOWN_MS = 500.0, 300.0
 kind_of_run = "high" if "high" in run else "bare" if "bare" in run else "off"
 
 
 def gpu_ms(view):
     """A frame's GPU time in a view at rest; the second size costs 4 ms more in every run."""
+    if "ms" in card:
+        return card["ms"]
     off = BASE_MS[view]["off"]
     ms = BASE_MS[view][kind_of_run]
     if (fault, run) == ("gpu-over", "gpu-high") or (fault, run) == ("gpu-over-1440", "gpu-high-1440"):
@@ -268,11 +273,24 @@ def play_timed():
                                           for at, line in events))
     (out / "frames.csv").write_text("frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms\n" + "".join(
         f"{index},{at:.4f},1800,,,{ms}\n" for index, (at, ms) in enumerate(rows)))
-    if "-g" in args[:args.index("--")]:
-        samples = range(int(FIRST_FRAME_S), int(elapsed) + 1, 2)
-        (out / "gpu.csv").write_text("timestamp, pstate, clocks.current.graphics [MHz]\n" + "".join(
-            f"{datetime.fromtimestamp(TRACE_START + at).strftime('%Y/%m/%d %H:%M:%S.%f')[:-3]}, "
-            f"P0, {CLOCK_MHZ[kind_of_run]} MHz\n" for at in samples))
+    write_card_plan(elapsed)
+
+
+def write_card_plan(until):
+    """What the fake nvidia-smi writes when the walk stops it, the last line cut short."""
+    every = card["every"]
+    count = int((until - FIRST_FRAME_S) / every) if every else 0
+    lines = []
+    for index in range(count):
+        at = datetime.fromtimestamp(TRACE_START + FIRST_FRAME_S + index * every)
+        lines.append(f"{at:%Y/%m/%d %H:%M:%S.%f}"[:-3] + f", {card['mhz']}, {card['mem']}\n")
+    (tree / "card-plan").write_text("".join(lines) + "2026/12/22 10:00:")
+    # A game takes seconds to start, so the walk's sampler is running before there is a frame.
+    ready = tree / "card-ready"
+    deadline = time.monotonic() + float(os.environ.get("CARD_WAIT_S", "20"))
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    ready.unlink(missing_ok=True)
 
 
 if timed:
@@ -344,6 +362,18 @@ for step in steps:
     image.save(out / f"{tag}-{shot}.png", compress_level=1)
 '''
 
+# Records how it was asked and its process, then writes what the fake game planned once it is
+# stopped, as the real one writes while it runs.
+FAKE_NVIDIA_SMI = r'''#!/usr/bin/env bash
+trap 'kill $!; cat "$PWQ_TREE/card-plan"; exit 0' TERM
+sleep 60 >/dev/null 2>&1 &
+echo "$$ $*" >> "$PWQ_TREE/card-calls"
+: > "$PWQ_TREE/card-ready"
+wait $!
+'''
+SAMPLER_QUERY = ("-i 0 --query-gpu=timestamp,clocks.gr,clocks.mem "
+                 "--format=csv,noheader,nounits -lms 500")
+
 
 def plants_around_the_views():
     """Twelve plants around each of the two focuses."""
@@ -386,9 +416,16 @@ class WalkHomeGardens(unittest.TestCase):
         walker.write_text(FAKE_WALKER)
         walker.chmod(0o755)
         self.factory = root / "factory"
+        self.programs = root / "bin"
+        self.programs.mkdir()
+        sampler = self.programs / "nvidia-smi"
+        sampler.write_text(FAKE_NVIDIA_SMI)
+        sampler.chmod(0o755)
 
-    def walk(self, fault="", slots="1", exclusive="", rows_after_steam=""):
+    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None):
         environment = os.environ | {
+            "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}",
+            "CARD": json.dumps(card or {}),
             "PWQ_TREE": str(self.tree),
             "PWQ_WALK_SLOTS": slots,
             "PWQ_GPU_EXCLUSIVE": exclusive,
@@ -457,8 +494,10 @@ class WalkHomeGardens(unittest.TestCase):
             "(reported, not judged)",
         ):
             self.assertIn(line, run.stdout)
-        self.assertRegex(run.stdout, r"High 5\.00 ms \(p90 5\.00, \d{3} frames, 1800 MHz\)")
-        self.assertRegex(run.stdout, r"bare 4\.40 ms \(p90 4\.40, \d{3} frames, 1300 MHz\)")
+        self.assertRegex(run.stdout, r"High 5\.00 ms \(p90 5\.00, \d{3} frames, 1800/7001 MHz, "
+                                     r"3\.50 ms at 2572 MHz\)")
+        self.assertRegex(run.stdout, r"bare 4\.40 ms \(p90 4\.40, \d{3} frames, 1800/7001 MHz, "
+                                     r"3\.08 ms at 2572 MHz\)")
         for name, _ in TIMED_RUNS:
             stills = sorted(path.name for path in
                             (self.tree / f"target/playtest/walk-home-gardens-{name}").glob("*.png"))
@@ -661,6 +700,85 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("Gardens budget 1280x720 nearer PASS", run.stdout)
 
+    def assert_held(self, card, *messages):
+        """A HOLD at the judged size fails the walk and is neither a PASS nor a FAIL."""
+        run = self.walk(card=card)
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        self.assertIn("Gardens budget 1280x720 opening HOLD: inconclusive", run.stderr)
+        self.assertNotRegex(run.stdout, r"Gardens budget 1280x720 opening (PASS|FAIL)")
+        for message in messages:
+            self.assertIn(message, run.stdout)
+        return run
+
+    def test_the_same_work_at_different_clocks_is_held_and_costs_about_nothing(self):
+        # 2 ms of work at 2572 MHz takes longer on the lightly loaded Off runs' card.
+        slow, fast = ({"mhz": mhz, "ms": 2 * 2572 / mhz} for mhz in (870, 1762))
+        self.assert_held({"gpu-off": slow, "gpu-off-again": slow, "gpu-high": fast},
+                         "the graphics clocks, 870 to 1762 MHz, are more than 3% apart; estimate "
+                         "at 2572 MHz: the gardens cost 0.00 ms of the 1.5 ms budget",
+                         "High less Off 0.00 ms (HOLD: estimate at 2572 MHz)",
+                         "870/7001 MHz, 2.00 ms at 2572 MHz")
+
+    def test_a_cost_hidden_by_a_clock_difference_shows_in_the_estimate(self):
+        off, high = {"mhz": 870, "ms": 4.0}, {"mhz": 1762, "ms": 4.0}
+        self.assert_held({"gpu-off": off, "gpu-off-again": off, "gpu-high": high},
+                         "estimate at 2572 MHz: the gardens cost 1.39 ms",
+                         "Off difference 0.00 ms, High less Off 1.39 ms (HOLD: estimate")
+
+    def test_clocks_2_percent_apart_are_judged_and_4_percent_apart_are_not(self):
+        run = self.walk(card={"gpu-high": {"mhz": 1836}})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("1280x720 opening PASS: the gardens cost 1.00 ms", run.stdout)
+        self.assertIn("High less Off 1.00 ms\n", run.stdout)
+        self.assert_held({"gpu-high": {"mhz": 1872}}, "1800 to 1872 MHz, are more than 3% apart")
+
+    def test_the_two_off_runs_are_not_compared_across_clocks(self):
+        self.assert_held({"gpu-off-again": {"mhz": 1872, "ms": 4.0}},
+                         "Off difference 0.11 ms (HOLD: estimate at 2572 MHz)")
+
+    def test_a_memory_clock_of_another_step_is_held(self):
+        self.assert_held({"gpu-high": {"mem": 810}}, "the memory clocks, 810 and 7001 MHz, differ")
+
+    def test_a_run_without_clock_samples_is_held_and_never_passes(self):
+        # No samples at all, and one every two seconds, as the walker's own log has.
+        for every in (0, 2):
+            with self.subTest(every=every):
+                run = self.assert_held({"gpu-high": {"every": every}},
+                                       "a run has no clock samples, or fewer than one a second",
+                                       "High 5.00 ms (p90 5.00, ", "clock not recorded",
+                                       "High less Off HOLD: a run has no clock samples",
+                                       "split: HOLD: a run has no clock samples")
+                self.assertNotIn("the gardens cost", run.stderr)
+
+    def test_a_sample_a_second_is_enough(self):
+        run = self.walk(card={"gpu-high": {"every": 1}})
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_a_held_2560x1440_view_is_reported_and_does_not_fail_the_walk(self):
+        run = self.walk(card={"gpu-high-1440": {"every": 0}})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertRegex(run.stdout, r"Gardens budget 2560x1440 opening HOLD: inconclusive, a run has "
+                                     r"no clock samples.*\(reported, not judged\)")
+
+    def test_the_split_is_an_estimate_when_the_bare_run_ran_at_another_clock(self):
+        run = self.walk(card={"gpu-bare": {"mhz": 1300}})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("1280x720 opening PASS", run.stdout)
+        # 4.4 ms at 1300 MHz is 2.22 ms at 2572, less than Off's 2.80.
+        self.assertIn("opening split: new geometry less the old plants -0.58 ms (bare less Off), "
+                      "drawing the new plants' surfaces 1.28 ms (High less bare) (HOLD: estimate at "
+                      "2572 MHz)", run.stdout)
+
+    def test_each_timed_run_has_the_card_sampled_and_the_sampler_stopped(self):
+        run = self.walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        calls = (self.tree / "card-calls").read_text().splitlines()
+        self.assertEqual([call.split(" ", 1)[1] for call in calls],
+                         [SAMPLER_QUERY] * len(TIMED_RUNS))
+        for call in calls:
+            with self.assertRaises(ProcessLookupError, msg=call):
+                os.kill(int(call.split()[0]), 0)
+
     def test_the_cover_times_with_and_without_the_gardens_stand_side_by_side(self):
         run = self.walk()
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -723,6 +841,36 @@ class TheTimedViewsFrames(unittest.TestCase):
         frames = judge["view_frames"](judge["view_spans"]("gpu-high", log),
                                       judge["trace_start_s"]("gpu-high", log, rows), rows)
         self.assertEqual(frames, {"opening": [1.0] * 34, "nearer": [2.0] * 34})
+
+
+class TheCardsClock(unittest.TestCase):
+    """The clock rules on samples written by hand."""
+
+    def setUp(self):
+        self.judge = the_walks_judge()
+
+    def doubt(self, *clocks):
+        card = self.judge["CardClock"]
+        return self.judge["clock_doubt"]([card(*clock) for clock in clocks])
+
+    def test_clocks_up_to_3_percent_apart_are_compared(self):
+        self.assertIsNone(self.doubt((1000, 7001), (1030, 7001), (1015, 7001)))
+        self.assertIsNotNone(self.doubt((1000, 7001), (1031, 7001)))
+
+    def test_the_clock_of_a_span_is_the_median_of_the_samples_inside_it(self):
+        samples = [(at / 2, 2000 if at % 4 else 1000, 7001) for at in range(40)]
+        outside = [(30.0, 9999, 810)]
+        self.assertEqual(self.judge["clock_over"](samples + outside, 2.0, 10.0), (2000, 7001))
+        self.assertIsNone(self.judge["clock_over"](samples[::4], 2.0, 10.0))
+
+    def test_lines_cut_short_or_without_numbers_are_no_samples(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "card.csv"
+            path.write_text("2026/12/22 10:00:00.000, [N/A], 7001\n"
+                            "2026/12/22 10:00:00.500, 1800, 7001\n"
+                            "2026/12/22 10:00:01.000, 1800, 70")
+            samples = self.judge["card_samples"](path)
+        self.assertEqual([sample[1:] for sample in samples], [(1800, 7001)])
 
 
 class TheWalkOnTheInstalledCity(unittest.TestCase):
