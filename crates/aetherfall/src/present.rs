@@ -11,6 +11,7 @@ use bevy::{
         error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy},
         render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState, TextureFormat},
         renderer::RenderDevice,
+        texture::TextureCache,
         view::Msaa,
     },
     window::{PrimaryWindow, WindowRef},
@@ -79,13 +80,25 @@ impl Default for LargestTexture {
     }
 }
 
-/// Set once the graphics card has run out of memory above 1x: the rest of the session stays at 1x.
+/// Seconds after the scale was given up in which more errors are the echo of the same shortage: the
+/// frame already on its way to the renderer still draws above 1x.
+const ECHO_SECONDS: f32 = 2.0;
+
+/// When the graphics card ran out of memory above 1x, in seconds of real time. The rest of the
+/// session stays at 1x.
 #[derive(Resource, Default)]
-struct GivenUp(bool);
+struct GivenUp(Option<f32>);
+
+impl GivenUp {
+    fn is_echoed_by(&self, ty: ErrorType, now: f32) -> bool {
+        matches!(ty, ErrorType::OutOfMemory | ErrorType::Validation)
+            && self.0.is_some_and(|at| now - at < ECHO_SECONDS)
+    }
+}
 
 type ErrorHandler = for<'a> fn(&'a RenderError, &'a mut World, &'a mut World) -> RenderErrorPolicy;
 
-/// The game's own handler, which runs after [`give_up_the_scale`].
+/// The game's own handler, for every error that [`give_up_the_scale`] does not settle.
 #[derive(Resource)]
 struct NextErrorHandler(ErrorHandler);
 
@@ -200,17 +213,25 @@ fn handle_errors_first(mut commands: Commands, mut handler: ResMut<RenderErrorHa
     handler.0 = give_up_the_scale;
 }
 
-/// Goes back to 1x when the graphics card runs out of memory above it, then lets the game's own
-/// handler decide. The saved choice stays, so the next start tries it again.
+/// Goes back to 1x when the graphics card runs out of memory above it, and keeps that error from
+/// the game's own handler: that one drops the city's parts, which ends a shown city. Every other
+/// error is the game's to handle. The saved choice stays, so the next start tries it again.
 fn give_up_the_scale(
     error: &RenderError,
     main_world: &mut World,
     render_world: &mut World,
 ) -> RenderErrorPolicy {
+    let now = main_world.resource::<Time<Real>>().elapsed_secs();
     let scaled = main_world.resource::<Picture>().0.is_some();
-    if scaled && matches!(error.ty, ErrorType::OutOfMemory) {
+    let mut given_up = main_world.resource_mut::<GivenUp>();
+    if scaled && given_up.0.is_none() && matches!(error.ty, ErrorType::OutOfMemory) {
         warn!("Render scale: the graphics card ran out of memory, using 1x until the next start");
-        main_world.resource_mut::<GivenUp>().0 = true;
+        given_up.0 = Some(now);
+    }
+    if given_up.is_echoed_by(error.ty, now) {
+        // It holds the frame's textures, the failed one too, and would give them out again.
+        render_world.insert_resource(TextureCache::default());
+        return RenderErrorPolicy::Ignore;
     }
     let next = main_world.resource::<NextErrorHandler>().0;
     next(error, main_world, render_world)
@@ -269,7 +290,7 @@ fn measure_the_window(
     if window.resolution.physical_size().min_element() == 0 {
         return;
     }
-    let scale = if given_up.0 {
+    let scale = if given_up.0.is_some() {
         RenderScale::Native
     } else {
         *chosen
@@ -863,34 +884,84 @@ mod tests {
         }
     }
 
-    #[test]
-    fn running_out_of_memory_goes_back_to_native_and_asks_the_game_s_handler() {
-        let scratch = Scratch::new("present-memory");
-        let mut app = present_app(&scratch, "game.gfx_scale = 2\n", 1.0);
-        app.insert_resource(RenderErrorHandler(|_, _, _| RenderErrorPolicy::Ignore));
+    /// The errors that reached the game's own handler.
+    #[derive(Resource, Default)]
+    struct Passed(Vec<ErrorType>);
+
+    fn record(error: &RenderError, main_world: &mut World, _: &mut World) -> RenderErrorPolicy {
+        main_world.resource_mut::<Passed>().0.push(error.ty);
+        RenderErrorPolicy::StopRendering
+    }
+
+    /// An app whose game handler is [`record`], after its first frame.
+    fn app_with_a_handler(scratch: &Scratch, settings_file: &str) -> (App, Entity) {
+        let mut app = present_app(scratch, settings_file, 1.0);
+        app.init_resource::<Passed>()
+            .insert_resource(RenderErrorHandler(record));
         let scene = scene_camera(&mut app);
         app.update();
-        let handler = app.world().resource::<RenderErrorHandler>().0;
-        let mut render_world = World::new();
+        (app, scene)
+    }
 
-        let other = error(ErrorType::Validation);
-        handler(&other, app.world_mut(), &mut render_world);
+    /// Reports an error as Bevy does, and says whether it reached the game's handler.
+    fn reaches_the_game(app: &mut App, ty: ErrorType) -> bool {
+        let handler = app.world().resource::<RenderErrorHandler>().0;
+        let before = app.world().resource::<Passed>().0.len();
+        let mut render_world = World::new();
+        let policy = handler(&error(ty), app.world_mut(), &mut render_world);
+        let reached = app.world().resource::<Passed>().0.len() > before;
+        assert_eq!(
+            matches!(policy, RenderErrorPolicy::Ignore),
+            !reached,
+            "the one that settles the error decides what follows"
+        );
+        assert_eq!(render_world.contains_resource::<TextureCache>(), !reached);
+        reached
+    }
+
+    #[test]
+    fn running_out_of_memory_above_native_goes_back_to_it_and_spares_the_city() {
+        let scratch = Scratch::new("present-memory");
+        let (mut app, scene) = app_with_a_handler(&scratch, "game.gfx_scale = 2\n");
+        let picture = image_target(&app, scene).unwrap().handle.id();
+
+        assert!(reaches_the_game(&mut app, ErrorType::Validation));
         app.update();
         assert!(image_target(&app, scene).is_some(), "not a lack of memory");
 
-        let policy = handler(
-            &error(ErrorType::OutOfMemory),
-            app.world_mut(),
-            &mut render_world,
-        );
+        assert!(!reaches_the_game(&mut app, ErrorType::OutOfMemory));
+        assert!(!reaches_the_game(&mut app, ErrorType::OutOfMemory));
+        assert!(!reaches_the_game(&mut app, ErrorType::Validation));
         app.update();
-        assert!(matches!(policy, RenderErrorPolicy::Ignore));
+        app.update();
         assert!(image_target(&app, scene).is_none());
+        assert!(!app.world().resource::<Assets<Image>>().contains(picture));
         assert_eq!(
             app.world().resource::<Settings>().game_value(SCALE_SETTING),
             Some("2"),
             "the choice stays saved"
         );
+    }
+
+    #[test]
+    fn errors_after_the_echo_are_the_game_s() {
+        let scratch = Scratch::new("present-memory-later");
+        let (mut app, _) = app_with_a_handler(&scratch, "game.gfx_scale = 2\n");
+        assert!(!reaches_the_game(&mut app, ErrorType::OutOfMemory));
+        app.update();
+
+        app.world_mut().resource_mut::<GivenUp>().0 = Some(-ECHO_SECONDS);
+
+        assert!(reaches_the_game(&mut app, ErrorType::OutOfMemory));
+        assert!(reaches_the_game(&mut app, ErrorType::Validation));
+    }
+
+    #[test]
+    fn running_out_of_memory_at_native_is_the_game_s() {
+        let scratch = Scratch::new("present-memory-native");
+        let (mut app, _) = app_with_a_handler(&scratch, "");
+
+        assert!(reaches_the_game(&mut app, ErrorType::OutOfMemory));
     }
 
     #[test]

@@ -78,8 +78,8 @@ click_roof='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:588:386 sleep:0.3 drag:1:
 waitlog:(?:^|:\s)Home\spicked\sbench_hall_1$:30 sleep:2 shot:picked'
 pick_1x_steps="$hide_ui $click_roof"
 # F9 to the battle and back, then a smaller window and back, all at 2x.
-battle_and_back='key:F9:0.2 waitlog:(?:^|:\s)Game\sready$:60 sleep:3 shot:battle-2x
-key:F9:0.2 waitlog:(?:^|:\s)Home\sview:\slive\sHome\s.*:60 sleep:3 shot:home-again-2x'
+battle_and_back='key:F9:0.2 waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30 sleep:1 shot:battle-2x
+key:F9:0.2 waitlog:(?:^|:\s)Home\sshown\safter\s[0-9]+\sms$:60 sleep:1 shot:home-again-2x'
 smaller_and_back='resize:roadside:960:540
 waitlog:Render\sscale:\s2x,\spicture\s1920x1080,\swindow\s960x540$:30 sleep:2
 resize:roadside:1280:720
@@ -268,4 +268,5 @@ move move-2x 2 5120x2880
 
 printf '%s\n' 'Render scale applied from Settings, and the same click picked bench_hall_1 at 1x and 2x.' \
     'Check the graphics-tab pictures at 1280x720 and 720x400, and city-1x against city-2x.' \
+    'Check battle-2x, home-again-2x and resized-2x: the whole window filled, sharp UI, no stretched picture.' \
     'Compare the move-* videos and stills: less edge crawl above 1x, the same colours, sharp UI.'
