@@ -60,7 +60,7 @@ const THIN_TO_DEG: f32 = 80.0;
 /// measures the optical depth of the thick heart before it stops, and how much brighter the
 /// steam is, so that it does not vanish into paving about as bright as itself.
 const ABOVE_DENSITY: f32 = 0.3;
-const ABOVE_LIGHT: f32 = 1.5;
+const ABOVE_LIGHT: f32 = 1.9;
 
 // ---- The vents -------------------------------------------------------------------------------
 
@@ -692,8 +692,8 @@ pub(super) mod shader_mirror {
     const STEAM_VEIL_FROM: f32 = 0.8;
     const STEAM_VEIL_KNEE: f32 = 3.0;
     const STEAM_VEIL_TO: f32 = 9.0;
-    pub(crate) const STEAM_VEIL_BODY: f32 = 0.21;
-    pub(crate) const STEAM_VEIL_CORE: f32 = 0.12;
+    pub(crate) const STEAM_VEIL_BODY: f32 = 0.4;
+    pub(crate) const STEAM_VEIL_CORE: f32 = 0.08;
     /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const TAU: f32 = std::f32::consts::TAU;
     const MIN_FALL: f32 = 0.00001;
@@ -1332,9 +1332,9 @@ mod tests {
     }
 
     #[test]
-    fn from_above_the_thin_edge_clears_and_the_heart_covers_about_a_third() {
+    fn from_above_the_thin_edge_clears_and_the_heart_covers_less_than_half() {
         let heart = STEAM_VEIL_BODY + STEAM_VEIL_CORE;
-        assert!((0.3..0.4).contains(&heart), "{heart}");
+        assert!((0.4..0.5).contains(&heart), "{heart}");
         assert_eq!(cover(0.5), 0.0);
         assert!((cover(3.0) - STEAM_VEIL_BODY).abs() < 1.0e-4);
         // A ray the march stopped on covers as much as any thicker one.

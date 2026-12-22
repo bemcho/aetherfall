@@ -574,8 +574,8 @@ const STEAM_SHOWN_MAX: f32 = 1.65;
 const STEAM_VEIL_FROM: f32 = 0.8;
 const STEAM_VEIL_KNEE: f32 = 3.0;
 const STEAM_VEIL_TO: f32 = 9.0;
-const STEAM_VEIL_BODY: f32 = 0.21;
-const STEAM_VEIL_CORE: f32 = 0.12;
+const STEAM_VEIL_BODY: f32 = 0.4;
+const STEAM_VEIL_CORE: f32 = 0.08;
 
 // A point of a plume: the extinction per metre, how much of a puff's crown it is (0 crevice, 1
 // crown) and how far it stands toward the sun's side of the axis (-1 to 1).
