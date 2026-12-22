@@ -647,7 +647,9 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   Clouds Off `day-low` pictures shared 0.19 of their city detail; no pair taken with them has been
   read yet, and a frame longer than 0.2 s can still cost a motion (0.46 degrees). The walk's 0.5
   bar cannot tell such a shift, or HDR, from clouds: `day-high`'s first drawn frame in its log is
-  what shows the march drew.
+  what shows the march drew. Since 22/12/2026 the walk also fails a `day-edge` or `plume` taken
+  from another camera than `day-off`'s (`SAME_DAY_CAMERA_MIN` 0.4). No such pair of the game has
+  been read: confirm the bar from the first walk's `city detail shared` lines.
 - **Suggested fix:** Raise the bars from a run's printed differences.
 - **Owner:** Agent 2.
 
@@ -772,7 +774,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   Look for stripes in the `day-low` pictures.
 - **The plume framing** of the walk's `plume` pictures is arithmetic; no picture was taken. In
   `day-off` and `day-high` it follows a turn back from the low view, which lands where the turn
-  began only if no frame outlasts a drag's 0.2 s hold.
+  began only if no frame outlasts a drag's 0.2 s hold. The walk compares the plume pictures' camera
+  with `day-off`'s, which does not show that `day-off`'s own framing is right.
 - **A toggle beside the steam blinks:** the march has other pipelines when clouds and steam show
   together, and they compile in the background. Until both are ready the pass draws nothing, so
   the vats show their card wisps for those frames, then the steam returns. In live Home a toggle
@@ -1035,7 +1038,7 @@ meets none of these cases.
 - **Suggested fix:** Switch the row by hand in Rock City with a cold shader cache first. If it
   shows, keep a cover up until the pipelines are quiet, as at the first picture.
 
-## Three walks copy the card figures
+## Two walks and a speed script copy the card figures
 
 - **What and how it shows:** The card sampler, its stop and the `card_samples` and card-figure
   code stand in three scripts, so a fix to one can miss the others. The clouds' copy also
@@ -1084,3 +1087,42 @@ meets none of these cases.
 - **Where:** `tools/walk_city_stone.sh`, the comment on `game.gfx_home_look = off`.
 - **Found:** 22/12/2026, review of `city-stone-default-strong`.
 - **Fix:** Say that nothing of the look changes between two pictures, and name what still moves.
+
+## The film camera's warm-up has no time limit and logs nothing
+
+- **What and how it shows:** A slow film looks like a dead one. No limit applies to the warm-up,
+  and nothing is logged during it: every warm-up frame resets `since`, so `PICTURE_TIMEOUT` cannot
+  fire. One run of the owner's cloud stills logged nothing of the film until it was stopped.
+- **Where:** `Film::roll_to` in `crates/aetherfall/src/capture.rs`.
+- **Evidence:** `aetherfall.worktrees/reports/clouds-before-after/hang-opening-dusk-new/log.txt`:
+  `Home ready` comes 1.004 s after `New Rock City shown`, the next logged step about 1 s later, and
+  no picture is in `film/`.
+- **Likely, not shown:** the window was covered or on another workspace, and with vsync it then
+  presents about one frame a second, so 300 warm-up frames take about 300 s. The film draws into an
+  image, but the game still presents its window.
+- **Found:** 22/12/2026, while taking the owner's cloud stills (`fx06-clouds-smooth`, review 3).
+- **Suggested fix:** Log the start of the warm-up and its progress every few seconds, and give it a
+  wall-clock limit. To prove the cause, cover the window of a run with a short warm-up, then repeat
+  with `display.vsync = off`.
+
+## Home weather: lines in the cloud sea and dots on hanging vines
+
+- **What and how it shows:** In stills of `28a9d5ff` at 2560x1440 with Clouds High: fine horizontal
+  lines in the cloud sea at flat views (walkway, cliff), and single reddish dots where vines hang
+  into the cloud. The old clouds show the dots too, more faintly.
+- **Where:** `aetherfall.worktrees/reports/clouds-before-after/edges.png` and `final/`.
+- **Lines, likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
+  where each ray meets the bank's top, up to 1,500 m away: tens of metres a step at a flat view,
+  where full density is opaque within a step and the noise has detail at 29 m. The first sample
+  that hits decides the pixel, and the sample places follow the screen row. The composite's tile
+  filter removes the 2x2 pattern only.
+- **Dots, likely cause:** `cloud_pick` in `assets/shaders/home_weather_upsample.wesl` gives no cloud
+  to a pixel nearer than every texel of its window (`FRONT_GAP_BOUND`). The march samples one pixel
+  of each 2x2 block, so a thin stem between samples keeps its own colour although cloud lies in
+  front of it. Steam has `steam_share` for this case, the clouds have nothing like it.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; causes
+  read from the shaders, neither tried.
+- **Suggested fix:** Lines: try more bank steps on one still to confirm, then shorten the steps where
+  the density starts, or fade noise finer than a step as `steam_keep` does. Dots: give such a pixel
+  the part of the cloud that lies before its surface.
+- **Owner:** Agent 2.
