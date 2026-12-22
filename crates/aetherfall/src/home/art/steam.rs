@@ -492,7 +492,7 @@ pub(super) mod shader_mirror {
     const STEAM_SHOWN_SQUARE: f32 = 0.671;
     const STEAM_SHOWN_CUBE: f32 = 0.177;
     const STEAM_SHOWN_MAX: f32 = 1.65;
-    pub(crate) const STEAM_BRIGHT_BEHIND: f32 = 0.5;
+    pub(crate) const STEAM_BRIGHT_BEHIND: f32 = 0.7;
     const STEAM_VEIL_FROM: f32 = 0.8;
     const STEAM_VEIL_KNEE: f32 = 3.0;
     const STEAM_VEIL_TO: f32 = 9.0;
@@ -1338,10 +1338,8 @@ mod tests {
     // The display curve stands for the tonemapper on both paths; how far it is from the
     // tonemapper is tested above.
 
-    /// Linear backgrounds from black to the one the blend is exact at.
-    const BEHIND_UP_TO_BRIGHT: [f32; 6] = [0.0, 0.05, 0.1, 0.2, 0.35, STEAM_BRIGHT_BEHIND];
-    /// Stone in the sun, brighter than that.
-    const BRIGHT_STONE: [f32; 2] = [0.7, 1.0];
+    /// Linear backgrounds from black to stone in the sun.
+    const BACKGROUNDS: [f32; 8] = [0.0, 0.05, 0.1, 0.2, 0.35, 0.5, STEAM_BRIGHT_BEHIND, 1.0];
 
     /// A column of one colour that lets `through` of what is behind it show.
     #[derive(Clone, Copy, Debug)]
@@ -1397,29 +1395,20 @@ mod tests {
             .fold(0.0, f32::max)
     }
 
-    /// The most `drawn` differs from the HDR path over `backgrounds`, `night` into the night.
-    fn furthest_from_hdr(night: f32, backgrounds: &[f32], drawn: fn(Column, f32) -> Vec3) -> f32 {
+    /// The most `drawn` differs from the HDR path over the backgrounds, `night` into the night.
+    fn furthest_from_hdr(night: f32, drawn: fn(Column, f32) -> Vec3) -> f32 {
         columns(night)
             .flat_map(|column| {
-                backgrounds.iter().map(move |&behind| {
-                    levels_apart(drawn(column, behind), column.with_hdr(behind))
-                })
+                BACKGROUNDS
+                    .map(|behind| levels_apart(drawn(column, behind), column.with_hdr(behind)))
             })
             .fold(0.0, f32::max)
     }
 
     #[test]
-    fn both_drawing_paths_agree_within_three_levels_from_black_to_a_bright_background() {
-        for night in [0.0, 1.0] {
-            let apart = furthest_from_hdr(night, &BEHIND_UP_TO_BRIGHT, Column::without_hdr);
-            assert!(apart <= 3.0, "{night}: {apart} levels apart");
-        }
-    }
-
-    #[test]
-    fn over_bright_stone_the_paths_stay_within_seven_levels_by_day_and_eleven_by_night() {
-        for (night, most) in [(0.0, 7.0), (1.0, 11.0)] {
-            let apart = furthest_from_hdr(night, &BRIGHT_STONE, Column::without_hdr);
+    fn both_drawing_paths_agree_within_five_levels_by_day_and_seven_by_night() {
+        for (night, most) in [(0.0, 5.0), (1.0, 7.0)] {
+            let apart = furthest_from_hdr(night, Column::without_hdr);
             assert!(apart <= most, "{night}: {apart} levels apart");
         }
     }
@@ -1427,11 +1416,7 @@ mod tests {
     #[test]
     fn samples_tonemapped_before_the_blend_would_be_far_darker_over_dark_things() {
         for (night, least) in [(0.0, 20.0), (1.0, 6.0)] {
-            let apart = furthest_from_hdr(
-                night,
-                &BEHIND_UP_TO_BRIGHT,
-                Column::tonemapped_before_the_blend,
-            );
+            let apart = furthest_from_hdr(night, Column::tonemapped_before_the_blend);
             assert!(apart >= least, "{night}: {apart} levels apart");
         }
     }

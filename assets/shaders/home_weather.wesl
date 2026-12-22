@@ -611,9 +611,9 @@ const STEAM_SHOWN_LINEAR: f32 = 1.047;
 const STEAM_SHOWN_SQUARE: f32 = 0.671;
 const STEAM_SHOWN_CUBE: f32 = 0.177;
 const STEAM_SHOWN_MAX: f32 = 1.65;
-// The linear brightness behind the steam at which `steam_for_display` is exact, besides black.
-// Most of the city lies under it: in 7 of 10 pixels of the walk's 222 m view no channel is above it.
-const STEAM_BRIGHT_BEHIND: f32 = 0.5;
+// The linear brightness behind the steam at which `steam_for_display` is exact, besides black: pale
+// stone, between the city's dark roofs and its paving in the sun, so that neither is far off.
+const STEAM_BRIGHT_BEHIND: f32 = 0.7;
 // From above, what the steam covers goes by the optical depth of the whole density along the ray,
 // not by its opacity, which is flat from about 3 on: nothing up to STEAM_VEIL_FROM, then
 // STEAM_VEIL_BODY of what lies behind by STEAM_VEIL_KNEE (the drifting puffs) and
@@ -840,11 +840,9 @@ fn steam_veil(front: vec4<f32>) -> vec4<f32> {
 // shows T(light + trans * behind), T its tonemapper. Here what is behind is tonemapped already, so
 // the light becomes T(light), and the transmittance the one that gives the same over
 // STEAM_BRIGHT_BEHIND too: one for the three channels, from their mean.
-// With the curve for T, the colours of a column's middle, mouth and crown are within 3 display
-// levels of the HDR path over greys from black to there, and up to 7 by day and 11 by night over
-// stone as bright as 1.0. Against the tonemapper's table over the city's own colours: within 8
-// where no channel is above STEAM_BRIGHT_BEHIND and within 12 up to 1.0; over glowing windows and
-// highlights, far further.
+// With the curve for T, the colours of a column's middle, mouth and crown are within 5 display
+// levels of the HDR path by day and within 7 by night, over greys from black to stone as bright as
+// 1.0. Over glowing windows and highlights they are further off.
 // `shader_mirror::steam_for_display` mirrors it.
 fn steam_for_display(front: vec4<f32>) -> vec4<f32> {
     if front.a >= 1.0 {
