@@ -305,16 +305,17 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 
 - **What:** With the feature, GPU threads race for each batch's place in the draw list
   (`atomicAdd`), so at equal depth another surface can win although nothing moved. The game
-  disables it, which keeps empty draws in the list. Instances within one draw still take their
-  places by `atomicAdd` (`mesh_preprocess.wesl:364-377`), so a tie between two instances of
-  one mesh can still flip.
+  disables it, which keeps empty draws in the list and makes wgpu validate every indirect draw.
+  Instances within one draw still take their places by `atomicAdd`
+  (`mesh_preprocess.wesl:364-377`), so a tie between two instances of one mesh can still flip.
 - **Where:** `render_settings` in `crates/aetherfall/src/main.rs`;
   `bevy_pbr-0.20.1/src/render/build_indirect_params.wesl:98-118`.
 - **Found:** 22/12/2026, walk 34, task `walk34-draw-order`.
-- **Suggested fix:** Try the feature again after a Bevy upgrade. Build with it on and run
-  walk 34, then compare still pictures: the paused `home-start` view of walk 34, 200 frames
-  a run, 6 runs with the feature and 6 without. Keep it on only if every run shows one colour
-  in every pixel, pixel (890, 32) included.
+- **Suggested fix:** Try the feature again after a Bevy upgrade. First repeat the probe of
+  commit `c41e68d` (`draw_order_probe.rs`, 1,024 pairs of coplanar quads in different meshes,
+  200 still frames): with the feature 199 of 199 later frames differed from the first, without
+  it none (job `34e0949a`). Keep the feature on only if no pair changes. The paused
+  `home-pause` view of walk 34 is a regression check, not a proof: it flips only in some runs.
 - **Owner:** Agent 4.
 
 ## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
