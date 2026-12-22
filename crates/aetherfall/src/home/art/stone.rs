@@ -1,7 +1,7 @@
-//! The city's weathered stone, a prototype that is off unless a playtest turns it on: old
-//! limestone, where each block has its own tone and warmth, wide patches lie across buildings and
-//! streets, and hollows are damp, so that the tiling maps stop reading as one tile stamped over the
-//! city (`city_stone.wesl`).
+//! The city's weathered stone: old limestone, where each block has its own tone and warmth, wide
+//! patches lie across buildings and streets, and hollows are damp, so that the tiling maps stop
+//! reading as one tile stamped over the city (`city_stone.wesl`). It is on, and Strong, unless the
+//! player's stored choice says otherwise (`setting`).
 //!
 //! A mesh of the city arrives with the glTF loader's `StandardMaterial`. While the detail is on, a
 //! mesh whose colour map is stone takes the one `StoneMaterial` of that source instead, so meshes
@@ -34,7 +34,7 @@ use bevy::{
     shader::{Shader, ShaderRef},
 };
 use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
-use gt_settings::settings_closed;
+use gt_settings::{Settings, settings_closed};
 use gt_surface::{SurfaceDetail, SurfaceKey, SurfacePlugin};
 
 use super::{ShaderReport, ShaderWatch, WatchedShader, add_shader_watch};
@@ -48,10 +48,13 @@ use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
 
 #[path = "stone/border.rs"]
 mod border;
+#[path = "stone/setting.rs"]
+mod setting;
 
 const SHADER_PATH: &str = "shaders/city_stone.wesl";
 
-/// With `--agent-playtest`, steps the weathered stone through off, medium and strong.
+/// With `--agent-playtest`, steps the weathered stone through off, medium and strong, from the
+/// state it is in and for this launch only.
 const STONE_KEY: KeyCode = KeyCode::Numpad1;
 /// With `--agent-playtest` and the stone on, drops and restores the noise's fade by pixel width:
 /// the control a shimmer comparison needs.
@@ -99,16 +102,19 @@ const STONE_FAMILIES: [(&str, Laying); 8] = [
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// The stone whose colour map is embedded in its model, by the material's name in the release. The
 /// canal's maps repeat the shared families; the grain, the rock under the trees and the island's
-/// sunwarmed rift have no regular blocks. Left out are the compass pavement, whose one map holds
-/// painted brass with the paving and brass stays as it is, and the release's other embedded maps:
-/// metal, plants, earth, silt, steam and one baked model of mixed materials.
-const EMBEDDED_STONE: [(&str, Laying); 10] = [
+/// sunwarmed rift have no regular blocks. The compass floor is one stone under two names,
+/// `Limestone` in the detail tier and `Limestone.001` in the distance tier. Left out are the compass
+/// pavement, whose one map holds painted brass with the paving and brass stays as it is, and the
+/// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
+/// materials.
+const EMBEDDED_STONE: [(&str, Laying); 11] = [
     ("Canal | Sunstone", blocks(6, 12)),
     ("Canal | Tide", blocks(6, 12)),
     ("Canal | Crown", blocks(4, 4)),
     ("Canal | Ochre", blocks(4, 4)),
     ("Canal | Floor", blocks(7, 8)),
     ("Limestone", Laying::Unbroken),
+    ("Limestone.001", Laying::Unbroken),
     ("RC17 | stone", Laying::Unbroken),
     ("RC17 | basalt", Laying::Unbroken),
     ("RC17 | coping", Laying::Unbroken),
@@ -155,9 +161,8 @@ const STRONG: Weathering = Weathering {
 };
 
 /// How strongly the weathering shows while the stone is on.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 enum StoneStrength {
-    #[default]
     Medium,
     Strong,
 }
@@ -358,9 +363,8 @@ impl AetherfallPlugin {
             app.init_asset::<StoneMaterial>();
         }
         add_shader_watch::<Stone>(app);
-        app.init_resource::<SurfaceDetail>()
-            .init_resource::<StoneStrength>()
-            .init_resource::<Arrivals>()
+        setting::add(app);
+        app.init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
             .init_resource::<ShaderRetry>()
@@ -371,6 +375,9 @@ impl AetherfallPlugin {
             (
                 time_the_retry.run_if(available()),
                 give_up_on_a_broken_shader.run_if(available()),
+                setting::follow_the_stored_choice
+                    .run_if(available())
+                    .run_if(resource_exists_and_changed::<Settings>),
                 follow_look.run_if(available()).run_if(look_changed),
                 swap_in_stone.run_if(available()),
                 border::release_incoming_maps.run_if(city::drawn),
@@ -479,19 +486,38 @@ fn time_the_retry(
     };
 }
 
-/// Whether a noted mesh still wears a marked material plain, so that Home's cover waits for its
-/// border. A shader given up on notes no mesh.
+/// Whether a noted mesh still wears plain what the stone material is to replace, so that Home's
+/// cover waits for it: a marked material's border, and while the stone is on a stone map. A shader
+/// given up on notes no mesh.
 pub(in crate::home) fn border_pending(world: &World) -> bool {
     let waits = |&mesh: &Entity| {
         let name = world.get::<GltfMaterialName>(mesh);
         let name = name.map(|name| name.0.as_str());
         world
             .get::<MeshMaterial3d<StandardMaterial>>(mesh)
-            .is_some_and(|material| border::is_marked(&material.0, name))
+            .is_some_and(|MeshMaterial3d(source)| {
+                border::is_marked(source, name) || is_to_be_weathered(world, source, name)
+            })
     };
     world
         .get_resource::<Arrivals>()
         .is_some_and(|arrivals| arrivals.0.iter().any(waits))
+}
+
+/// Whether the stone is on and `source` shows stone.
+fn is_to_be_weathered(
+    world: &World,
+    source: &Handle<StandardMaterial>,
+    name: Option<&str>,
+) -> bool {
+    let is_on = world
+        .get_resource::<SurfaceDetail>()
+        .is_some_and(|detail| *detail != SurfaceDetail::Classic);
+    is_on
+        && world
+            .get_resource::<Assets<StandardMaterial>>()
+            .and_then(|materials| materials.get(source))
+            .is_some_and(|material| laying_of(material, name).is_some())
 }
 
 /// The stone materials in use and the assets that hold them.
@@ -637,7 +663,11 @@ fn follow_look(
     if weathered.iter().all(|(.., bordered)| bordered) {
         arrivals.0 = meshes.iter().collect();
     }
-    commands.insert_resource(StoneWarmUp::default());
+    // A launch with the stone on is no switch on: the city's own warm-up waits for its pipelines,
+    // and a ready line here would come before the city has a mesh.
+    if !look.detail.is_added() {
+        commands.insert_resource(StoneWarmUp::default());
+    }
 }
 
 /// Logs once after each switch on, when the stone's pipelines are built: quiet for as long as the
@@ -869,13 +899,26 @@ mod tests {
     };
     use serde_json::Value;
 
-    use super::*;
+    use super::{setting::CityStone, *};
     use crate::tests::Scratch;
 
     const ASHLAR: &str = "modules/maps/ashlar-colour.ktx2";
 
-    /// The pieces the stone needs, wired by the plugin's own `add_city_stone`.
+    /// The pieces the stone needs, wired by the plugin's own `add_city_stone`, with the stone Off,
+    /// asked for by name: the plain city these tests start from.
     pub(super) fn stone_app(args: &[&str]) -> App {
+        let mut app = launched_stone_app(args);
+        choose(&mut app, CityStone::Off);
+        app
+    }
+
+    fn choose(app: &mut App, choice: CityStone) {
+        let (detail, strength) = choice.look();
+        app.insert_resource(detail).insert_resource(strength);
+    }
+
+    /// `stone_app` as a launch without a settings file leaves it.
+    fn launched_stone_app(args: &[&str]) -> App {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let flags = crate::args::parse(&args).expect("flags");
         let mut app = App::new();
@@ -1042,6 +1085,15 @@ mod tests {
             assert_eq!(laying_at(quays, Some(name)), None, "{name}");
         }
         assert_eq!(laying_at(quays, None), None, "a material without a name");
+        let far_compass = "city://modules/distance/compass.glb#Texture0";
+        assert_eq!(
+            laying_at(far_compass, Some("Limestone.001")),
+            laying_at(far_compass, Some("Limestone")),
+        );
+        assert_eq!(
+            laying_at(far_compass, Some("Limestone.001")),
+            Some(Laying::Unbroken)
+        );
         let elsewhere = "models/residents/resident.glb#Texture0";
         assert_eq!(laying_at(elsewhere, Some("Limestone")), None);
     }
@@ -1083,7 +1135,41 @@ mod tests {
     }
 
     #[test]
-    fn with_the_detail_off_the_city_arrives_and_nothing_changes() {
+    fn a_mesh_that_arrives_before_the_first_frame_wears_the_strong_stone_in_it() {
+        let mut app = launched_stone_app(&[]);
+        let ashlar = source(&mut app, ASHLAR);
+        let wall = mesh(&mut app, &ashlar);
+
+        app.update();
+
+        let stone = &weathered(&app, wall).extension;
+        assert_eq!(stone.detail, SurfaceDetail::Procedural);
+        assert_eq!(stone.strength, StoneStrength::Strong);
+        assert_eq!(plain_of(&app, wall), None);
+    }
+
+    #[test]
+    fn the_cover_waits_while_a_noted_stone_mesh_still_wears_plain() {
+        let mut app = launched_stone_app(&[]);
+        app.insert_resource(StoneShader(Handle::default()));
+        let garden = source(&mut app, "modules/maps/garden-colour.ktx2");
+        mesh(&mut app, &garden);
+        app.update();
+        assert!(!border_pending(app.world()), "no stone to wait for");
+
+        let ashlar = source(&mut app, ASHLAR);
+        let wall = mesh(&mut app, &ashlar);
+        app.update();
+        assert!(border_pending(app.world()), "while the shader loads");
+
+        app.world_mut().remove_resource::<StoneShader>();
+        app.update();
+        assert!(stone_of(&app, wall).is_some());
+        assert!(!border_pending(app.world()));
+    }
+
+    #[test]
+    fn with_the_stone_off_the_city_arrives_and_nothing_changes() {
         let mut app = stone_app(&[]);
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
@@ -1351,21 +1437,21 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_exist_only_with_agent_playtest() {
+    fn the_keys_exist_only_with_agent_playtest_and_start_from_the_strong_stone() {
         use StoneStrength::{Medium, Strong};
         use SurfaceDetail::{Classic, Procedural, Unfiltered};
 
-        let mut plain = stone_app(&[]);
-        assert_eq!(press(&mut plain, STONE_KEY), (Classic, Medium));
-        assert_eq!(press(&mut plain, UNFILTERED_KEY), (Classic, Medium));
+        let mut plain = launched_stone_app(&[]);
+        assert_eq!(press(&mut plain, STONE_KEY), (Procedural, Strong));
+        assert_eq!(press(&mut plain, UNFILTERED_KEY), (Procedural, Strong));
 
-        let mut played = stone_app(&["--agent-playtest"]);
-        assert_eq!(press(&mut played, UNFILTERED_KEY), (Classic, Medium));
-        assert_eq!(press(&mut played, STONE_KEY), (Procedural, Medium));
-        assert_eq!(press(&mut played, STONE_KEY), (Procedural, Strong));
+        let mut played = launched_stone_app(&["--agent-playtest"]);
         assert_eq!(press(&mut played, UNFILTERED_KEY), (Unfiltered, Strong));
         assert_eq!(press(&mut played, UNFILTERED_KEY), (Procedural, Strong));
         assert_eq!(press(&mut played, STONE_KEY), (Classic, Medium));
+        assert_eq!(press(&mut played, UNFILTERED_KEY), (Classic, Medium));
+        assert_eq!(press(&mut played, STONE_KEY), (Procedural, Medium));
+        assert_eq!(press(&mut played, STONE_KEY), (Procedural, Strong));
     }
 
     /// What `run` logs on the calling thread.
@@ -1400,10 +1486,11 @@ mod tests {
     #[test]
     fn each_press_logs_the_name_of_the_state() {
         let scratch = Scratch::new("city-stone-state-names");
-        let mut app = stone_app(&["--agent-playtest"]);
+        let mut app = launched_stone_app(&["--agent-playtest"]);
         log_on_this_thread(&mut app);
 
         let log = logged_by(&scratch, || {
+            press(&mut app, STONE_KEY);
             press(&mut app, STONE_KEY);
             press(&mut app, STONE_KEY);
             press(&mut app, UNFILTERED_KEY);
@@ -1417,7 +1504,10 @@ mod tests {
             .map(|(state, _)| state)
             .filter(|state| *state != "ready")
             .collect();
-        assert_eq!(states, ["medium", "strong", "strong unfiltered", "off"]);
+        assert_eq!(
+            states,
+            ["off", "medium", "strong", "strong unfiltered", "off"]
+        );
     }
 
     #[test]
@@ -1430,6 +1520,7 @@ mod tests {
         let backlog = PipelineBacklog::default();
         backlog.publish(1);
         app.insert_resource(backlog.clone());
+        app.update();
 
         let compiling = logged_by(&scratch, || {
             switch(&mut app, SurfaceDetail::Procedural);
@@ -1443,13 +1534,26 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_with_the_stone_on_announces_no_switch_on() {
+        let scratch = Scratch::new("city-stone-launch-quiet");
+        let mut app = launched_stone_app(&[]);
+        log_on_this_thread(&mut app);
+        let frame = Duration::from_millis(100);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+
+        let log = logged_by(&scratch, || (0..20).for_each(|_| app.update()));
+
+        assert!(!log.contains("City stone: ready"), "{log}");
+    }
+
+    #[test]
     fn a_broken_shader_leaves_the_plain_city_and_one_warning() {
         let scratch = Scratch::new("city-stone-broken-shader");
-        let mut app = stone_app(&["--agent-playtest"]);
+        let mut app = launched_stone_app(&["--agent-playtest"]);
         log_on_this_thread(&mut app);
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
-        switch(&mut app, SurfaceDetail::Procedural);
+        app.update();
         assert!(stone_of(&app, wall).is_some());
 
         app.world()
@@ -1482,7 +1586,7 @@ mod tests {
         let detail = *app.world().resource::<SurfaceDetail>();
         assert_eq!(detail, SurfaceDetail::Procedural, "the keys do nothing");
         let strength = *app.world().resource::<StoneStrength>();
-        assert_eq!(strength, StoneStrength::Medium, "the keys do nothing");
+        assert_eq!(strength, StoneStrength::Strong, "the keys do nothing");
         assert_eq!(noted(&app), 0);
     }
 
@@ -1713,17 +1817,32 @@ mod tests {
                 return;
             }
         };
-        let embedded: Vec<(String, AssetPath)> = colour_maps_in(&city, "modules/detail")
-            .into_iter()
-            .filter(|(_, map)| map.label().is_some())
-            .collect();
+        let embedded_in = |tier| -> Vec<(String, AssetPath)> {
+            colour_maps_in(&city, tier)
+                .into_iter()
+                .filter(|(_, map)| map.label().is_some())
+                .collect()
+        };
 
-        for (stone, _) in EMBEDDED_STONE {
-            assert!(
-                embedded.iter().any(|(name, _)| name == stone),
-                "no embedded {stone}"
-            );
+        let compass_floor = [
+            ("Limestone", MODEL_FOLDERS[0]),
+            ("Limestone.001", MODEL_FOLDERS[1]),
+        ];
+        for tier in MODEL_FOLDERS {
+            let embedded = embedded_in(tier);
+            let belongs = |stone: &str| {
+                compass_floor
+                    .iter()
+                    .all(|&(name, only)| name != stone || only == tier)
+            };
+            for (stone, _) in EMBEDDED_STONE.iter().filter(|(stone, _)| belongs(stone)) {
+                assert!(
+                    embedded.iter().any(|(name, _)| name == stone),
+                    "no embedded {stone} in {tier}"
+                );
+            }
         }
+        let embedded = embedded_in(MODEL_FOLDERS[0]);
         let layings = |model: &str, material: &str| {
             embedded
                 .iter()
