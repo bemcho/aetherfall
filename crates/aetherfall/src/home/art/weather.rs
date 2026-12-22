@@ -46,11 +46,14 @@
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
 //!   rule for whether the pass is needed: the rider and the `Hdr` follow it.
+//! - **The real waterfall** (`waterfall.rs`) is the third subject, with a pass of its own. It rides
+//!   with this one for the clouds, the steam, the clock and the light it shares with them.
 //! - **Clock and light.** The clouds, the steam and the gardens' wind move on [`WeatherClock`],
 //!   which runs while Home runs and keeps its time across F6, Clouds Off and On, the battle and
 //!   leaving Home. Pause, Settings and Reduce Motion hold it. The daylight (the Home clock's, or
 //!   F4's) takes the sun and the ambient light from their night shares to their day shares, and
-//!   night tints them blue. The workshop steam keeps the study's day.
+//!   night tints them blue. The workshop steam keeps the study's day, and toward dusk it takes the
+//!   colour of the evening sky, the one the waterfall's spray takes ([`evening_light`]).
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
 //!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
@@ -122,10 +125,14 @@ mod clear_sky;
 mod outlying;
 #[path = "weather/sea.rs"]
 mod sea;
+#[path = "waterfall.rs"]
+mod waterfall;
 
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
 pub(in crate::home) use self::outlying::LandMaterial;
 use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate, SeaResolution};
+pub(super) use self::waterfall::evening_light;
+use self::waterfall::{FallStage, HeldFall, HomeFall};
 use super::{
     SkyDeckAltitude, SkyRoot,
     steam::{
@@ -372,6 +379,8 @@ struct HomeWeather {
     clouds: Option<(CloudQuality, MarchBudget)>,
     /// The workshop steam to march; none while its row or the city asks for none.
     steam: Option<SteamMarch>,
+    /// The real waterfall; none while its row, its maps or the city ask for none.
+    fall: Option<FallStage>,
     /// The [`WeatherClock`]'s time: how long the clouds have drifted.
     clock: Duration,
     /// F4's way from night (0) to day (1).
@@ -433,6 +442,11 @@ impl HomeWeather {
         )
     }
 
+    /// 1 once the real waterfall stands, which has mist of its own: the cloud sea's gives way.
+    fn real_fall_share(&self) -> f32 {
+        f32::from(u8::from(self.fall == Some(FallStage::Stands)))
+    }
+
     /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for.
     fn downscale(&self) -> u32 {
         let clouds = self.clouds.map(|(_, budget)| budget.downscale);
@@ -446,8 +460,9 @@ impl HomeWeather {
             steam: self.steam,
             downscale: self.downscale(),
             time_s: self.time_s(),
-            light: self.light(),
+            light: self.light().with_w(self.real_fall_share()),
             steam_light: self.steam_light(),
+            evening: evening_light(self.daylight),
             weights: self.weights,
             origin: self.origin,
             billows: self.billows.as_ref().map(Handle::id),
@@ -592,6 +607,7 @@ pub(super) fn add(app: &mut App) {
     }
     if app.is_plugin_added::<PbrPlugin>() {
         add_render(app);
+        waterfall::add(app);
     }
 }
 
@@ -717,6 +733,7 @@ impl FreshWeather<'_> {
         HomeWeather {
             clouds: wanted.clouds,
             steam: wanted.steam,
+            fall: wanted.fall,
             clock: self.clock.0,
             daylight: 1.0,
             weights: LayerWeights::FULL,
@@ -738,19 +755,22 @@ pub(super) struct PassRequest<'w, 's> {
     city: ShownCity<'w, 's>,
     vents: Option<Res<'w, SteamVents>>,
     sea: Option<Res<'w, SeaResolution>>,
+    /// None in a headless app.
+    fall: Option<Res<'w, HeldFall>>,
 }
 
 /// What the pass is to draw, and the stored row values it could not read.
 struct Wanted {
     clouds: Option<(CloudQuality, MarchBudget)>,
     steam: Option<SteamMarch>,
+    fall: Option<FallStage>,
     unknown_clouds: Option<UnknownClouds>,
     unknown_steam: Option<UnknownSteam>,
 }
 
 impl Wanted {
     fn is_nothing(&self) -> bool {
-        self.clouds.is_none() && self.steam.is_none()
+        self.clouds.is_none() && self.steam.is_none() && self.fall.is_none()
     }
 
     /// The clouds' light is above what a display shows: they need the tonemapped HDR target.
@@ -763,7 +783,8 @@ impl Wanted {
         match (self.clouds.is_some(), self.steam.is_some()) {
             (true, true) => "the Clouds and Workshop steam rows are",
             (false, true) => "the Workshop steam row is",
-            _ => "the Clouds row is",
+            (true, false) => "the Clouds row is",
+            (false, false) => "the Real waterfall row is",
         }
     }
 }
@@ -813,6 +834,11 @@ impl PassRequest<'_, '_> {
                 .vents
                 .as_deref()
                 .and_then(|vents| vents.march(steam))
+                .filter(|_| self.city.shows()),
+            fall: self
+                .fall
+                .as_deref()
+                .and_then(HeldFall::stage)
                 .filter(|_| self.city.shows()),
             unknown_clouds,
             unknown_steam,
@@ -878,6 +904,9 @@ fn take_up(weather: &mut Mut<HomeWeather>, wanted: &Wanted) {
     }
     if weather.steam != wanted.steam {
         weather.steam = wanted.steam;
+    }
+    if weather.fall != wanted.fall {
+        weather.fall = wanted.fall;
     }
 }
 
@@ -946,10 +975,12 @@ fn give_back_hdr(commands: &mut Commands, camera: Entity, bloom: bool) {
     }
 }
 
-/// Back to what the camera had: no weather, no cloud sea, and no `Hdr` unless someone else needs
-/// it.
+/// Back to what the camera had: no weather, no cloud sea, no waterfall, and no `Hdr` unless someone
+/// else needs it.
 fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHolders) {
-    commands.entity(camera).remove::<(HomeWeather, CloudSea)>();
+    commands
+        .entity(camera)
+        .remove::<(HomeWeather, CloudSea, HomeFall)>();
     if holders.weather {
         give_back_hdr(commands, camera, holders.bloom);
     }
@@ -1107,6 +1138,7 @@ struct ExtractedWeather {
     time_s: f32,
     light: Vec4,
     steam_light: Vec4,
+    evening: Vec4,
     weights: LayerWeights,
     origin: Vec3,
     billows: Option<AssetId<Image>>,
@@ -1300,10 +1332,12 @@ struct WeatherUniform {
     world_from_view: Mat4,
     /// The city root in world space, and the presentation time in seconds.
     origin_time: Vec4,
-    /// Sun share, ambient share, night share, unused.
+    /// Sun share, ambient share, night share, and 1 once the real waterfall stands.
     light: Vec4,
     /// As `light`, for the workshop steam.
     steam_light: Vec4,
+    /// The colour the sky gives white mist, of luminance 1, and how much the hour is dusk.
+    evening: Vec4,
     /// Low-resolution width and height, the downscale, and 1 for an orthographic camera.
     low_res: Vec4,
     /// Primary steps of the bank, the mist, the ring and the shell.
@@ -1318,12 +1352,13 @@ struct WeatherUniform {
 
 impl WeatherUniform {
     #[cfg(test)]
-    const FIELDS: [&'static str; 10] = [
+    const FIELDS: [&'static str; 11] = [
         "view_from_clip",
         "world_from_view",
         "origin_time",
         "light",
         "steam_light",
+        "evening",
         "low_res",
         "steps",
         "sun_steps",
@@ -1346,6 +1381,7 @@ impl WeatherUniform {
             origin_time: weather.origin.extend(weather.time_s),
             light: weather.light,
             steam_light: weather.steam_light,
+            evening: weather.evening,
             low_res: Vec4::new(
                 low_res.x as f32,
                 low_res.y as f32,
@@ -1764,6 +1800,10 @@ fn prepare_weather_targets(
         let Some(full) = camera.physical_viewport_size else {
             continue;
         };
+        if weather.draws_nothing() {
+            commands.entity(entity).remove::<ViewWeatherTargets>();
+            continue;
+        }
         let size = low_res_size(full, weather.downscale);
         let radiance = low_res_target("home_weather_radiance", size, RADIANCE_FORMAT);
         let depth = low_res_target("home_weather_depth", size, MARCH_DEPTH_FORMAT);
@@ -1933,6 +1973,10 @@ fn watch_the_weather(
     mut watch: Local<DrawWatch>,
 ) {
     for (view, camera, weather, prepass, has_sea) in &views {
+        // The waterfall says itself what it lacks.
+        if weather.draws_nothing() && !weather.sea_waits {
+            continue;
+        }
         let readiness = ViewReadiness {
             picture: ViewPicture::of(view.target_format, camera),
             clouds: weather.clouds.is_some(),
@@ -5125,6 +5169,25 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             "STEAM_SUNLIGHT * weather.steam_light.x",
         ] {
             assert!(march.contains(read), "{read}");
+        }
+    }
+
+    #[test]
+    fn the_steam_takes_the_evenings_colour_and_the_real_waterfall_the_seas_mist() {
+        let scratch = Scratch::new("steam-evening");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut weather = the_weather(&mut app);
+        for daylight in [0.0, 0.3, 0.5, 1.0] {
+            weather.daylight = daylight;
+            assert_eq!(weather.extracted().evening, evening_light(daylight));
+        }
+        for (fall, share) in [
+            (None, 0.0),
+            (Some(FallStage::Awaited), 0.0),
+            (Some(FallStage::Stands), 1.0),
+        ] {
+            weather.fall = fall;
+            assert_eq!(weather.extracted().light.w, share, "{fall:?}");
         }
     }
 
