@@ -46,16 +46,16 @@
 #   live-clouds: TAA with Clouds High: the opening view and 222 m, to look at.
 #
 # RULES of the live runs, each with how its limit was set. "The run" is job d5247f83 (22/12/2026), the
-# one set of stills most were read on; no walk has passed yet. Readings and history:
-# aetherfall.worktrees/reports/taa-todays-light/WALK-LIMITS.md
+# one set of stills most were read on. Job d6d8645e passed with the rules before the repairs; no walk
+# has run with these. Readings and history: aetherfall.worktrees/reports/taa-todays-light/WALK-LIMITS.md
 # SMAA against TAA:
 #   - sand and water boxes: 1 level. Set from walk f5193099 (moving stills differed by 1.3 at most).
 #   - sky, in the two lower corners of the opening view: 2 levels a channel. Set by the lead.
 #   - mean colour of each 80 px tile of opening, at-222, canal and at-40: 5 levels. The run read 3.98,
 #     3.28 and 3.90 in opening, canal and at-40.
 #   - at-222 has a cap of 12.5 while TAA is not the default, then 5: the run read 8.17 there (plants;
-#     7.9 at the side stairs and window bars). There TAA is nearer the truth than SMAA, so before TAA
-#     becomes the default this limit is measured again, against a truth picture.
+#     7.9 at the side stairs and window bars). There TAA is nearer the truth than SMAA pixel by pixel,
+#     so before TAA becomes the default this limit is measured again, against a truth picture.
 #   - mean colour of each of those four stills as a whole: 2 levels. The run read 1.24 at most.
 #   - every TAA still holds more fine detail than SMAA's blurred by 1 px. Set on walk f5193099,
 #     in the golden light.
@@ -63,7 +63,7 @@
 #   - no two of its four stills are pixel for pixel the same: TAA's jitter alone makes them differ.
 #   - outside the four stair boxes at most 1.0 % of the pixels swing by more than 8 levels. Set AFTER
 #     the run read 0.505 % over the 0.5 % the walk had then (0.494 % with today's four boxes).
-#   - there at most 0.1 % swing by more than 20. Set before the first run, which read 0.027 %.
+#   - there at most 0.1 % swing by more than 20. Set AFTER the run read 0.027 %.
 #   - in each 80 px tile, counted by its pixels outside the boxes: 8 % over 8 levels and 3 % over 20.
 #     The run's worst read 3.69 and 0.95 %. A tile with under a quarter outside is left out.
 # A move (the pan, the orbit):
@@ -76,15 +76,20 @@
 #   - one camera: eight patches, in the corners and the middle of each edge, fit best where they are and
 #     are at most 12 levels off, in full and at a quarter of the size, trying 2 px each way. Set on the
 #     run's stills: 1.4 levels apart fits unmoved, a turn of 1 px at the side edges moves six of eight.
-#   - smear: the judged still is no further from the settled one than SMAA's two are apart plus TAA's two
-#     settled ones are, by 2.0 levels over the picture and 7.0 in the worst tile. Set on the run's videos.
+#   - smear: the judged still, and each after it up to the fourth, is no further from the settled one than
+#     SMAA's two are apart plus TAA's two settled ones are, by 2.0 levels over the picture and 7.0 in the
+#     worst tile. Set on the run's videos.
 #   - SMAA's two are at most 0.3 levels apart, as they are taken off. The run read 0.00.
 #   - TAA's settled picture shows SMAA's camera and is at most 5 levels from it. The run read 2.74 and
 #     2.84, and a ghost of a tenth laid on it 7.06.
 #   - TAA's two settled pictures: at most 0.5 % of the pixels over 8 levels and 0.1 % over 20. The run's
 #     worst read 0.036 and 0.005 %.
+#   - in each 80 px tile: both settled pictures are at most 5 levels of mean colour from SMAA's, and TAA's
+#     two swing over 8 levels in at most 8 % of it, over 20 in 3 %. Set 22/12/2026, AFTER d5247f83 and
+#     d6d8645e read at most 2.98 levels, 0.59 and 0.31 %.
 #   - no two of TAA's six stills of a move are pixel for pixel the same.
-# live-moving: the two pictures of a pair are not pixel for pixel the same.
+# live-moving: the two pictures of a pair are not pixel for pixel the same, and none of its five
+# pictures is of one colour, black or another.
 #
 # KNOWN STAIRS FAULT, judged apart and printed every run: TAA draws the stairs worse than SMAA.
 #   - flicker: in the held view short dark bars appear and vanish on the hall stairs and the side
@@ -96,6 +101,8 @@
 #     the run's 22.2, 13.4, 12.6 and 3.05. With TAA as the default 0.5 %.
 #   - over 20 levels: 22, 11, 11 and 1 %; half as much again for the flights' 14.2, 6.8 and 6.8, more
 #     for the great stair's 0.16. With TAA as the default 0.1 %.
+#   - over 60 levels: 1 %, whether or not TAA is the default. Set 22/12/2026, AFTER d5247f83 and
+#     d6d8645e read at most 0.56, 0.26, 0.14 and 0.00 %.
 #   - the main stair's stone: 4.5 levels, 0.8 over the run. With TAA as the default 1 level.
 # The boxes and the 1.0 % are measured again before TAA may become the default.
 #
@@ -103,17 +110,19 @@
 # the sky and one of the city.
 #
 # WHAT IT MISSES. Passing does not prove a calm or a right picture.
-#   - A smear in the first still after a drag alone, and one that fades within 0.5 s of rest.
+#   - A smear in the first still after a drag, and with it one of up to about 13 % in the second; one
+#     that fades within 0.5 s of rest.
 #   - Smear: a ghost of a tenth up to 4 px off, of a quarter at 1 px; a trail much smaller than a tile;
 #     noise under 8 levels between TAA's settled pictures, and a difference in one tile between SMAA's
 #     two, both taken off; a turn of half a pixel.
-#   - A ghost that never fades and stays within 5 levels of SMAA's picture.
+#   - A ghost that never fades and stays within 5 levels of SMAA's picture in every tile.
 #   - A flicker in a patch under 8 % of a tile (3 % over 20 levels), or four times that where four tiles
 #     meet; one inside the stair caps; one that four stills do not catch.
 #   - A shift of colour within the limits; a patch smaller than a tile counts only by its share.
 #   - A stale picture that differs from the last by a single pixel.
 #   - live-clouds and the Rock City TAA stills are only checked for being there. Trails, crawl and the
 #     orbit itself are for people, in the videos.
+#   - In live-moving, a picture partly black, or of a wrong colour or view.
 #
 # To judge kept pictures again, each of the first three a run's folder and file name prefix:
 #   bash -c '. tools/walk_taa.sh; judge_live_pictures SMAA TAA MOVING Smaa'
@@ -421,6 +430,9 @@ EVEN_BOXES = {
 STILLS = ("opening", "at-222", "canal", "at-40")
 HELD_STILLS = ("opening", "opening-2", "opening-3", "opening-4")
 MOVING_PAIRS = ("water-near", "garden-wind")
+MOVING_STILLS = (*(f"{scene}-{number}" for scene in MOVING_PAIRS for number in (1, 2)), "pan-moving")
+# A move's two pictures once settled.
+SETTLED_MOMENTS = ("settled", "still")
 COLOUR_LEVELS_MAX = 1.0
 SKY_LEVELS_MAX = 2.0
 SOFT_BLUR_PX = 1.0
@@ -452,13 +464,15 @@ VIEW_MOVED_LEVELS_MIN = 5.0
 TAA_MOVED_SHARE_MIN = 0.5
 SWING_LEVELS = 8
 GLARING_SWING_LEVELS = 20
+FLASHING_SWING_LEVELS = 60
 # Of one stair box, once TAA is the default.
 STAIR_SWINGING_SHARE_MAX = 0.005
 # Of the held opening view outside the stair boxes (the walk's header): the shares of its pixels that
 # may swing by more than SWING_LEVELS and by more than GLARING_SWING_LEVELS.
 HELD_VIEW_SWINGING_SHARE_MAX = 0.01
 HELD_VIEW_GLARING_SHARE_MAX = 0.001
-# Of each tile of the held view, by its pixels outside the stair boxes.
+# Of each tile of the held view, by its pixels outside the stair boxes, and of each tile between a
+# move's two settled pictures.
 TILE_SWINGING_SHARE_MAX = 0.08
 TILE_GLARING_SHARE_MAX = 0.03
 # A tile with less of it outside the boxes than this share is left out: too few pixels for a share.
@@ -482,6 +496,8 @@ STAIR_BOXES = {
 }
 # Of one stair box over GLARING_SWING_LEVELS, once TAA is the default.
 STAIR_GLARING_SHARE_MAX = 0.001
+# Of one stair box over FLASHING_SWING_LEVELS, whatever the default.
+STAIR_FLASHING_SHARE_MAX = 0.01
 STAIR_STONE = ("at-222", (1225, 1000, 1375, 1150))
 STAIR_STONE_LEVELS_MAX = 4.5
 # Of the opening view, as left, top, right and bottom of a 2560x1440 picture: the sky in the two
@@ -490,7 +506,7 @@ APART = {
     "sky": ((40, 1090, 340, 1230), (2260, 1100, 2540, 1400)),
     "city": ((700, 150, 1900, 850),),
 }
-UNPROVEN = "unproven until a walk has passed"
+UNPROVEN = "unproven: no walk has run with these rules"
 
 smaa, taa, moving, default = sys.argv[1:]
 stairs_tolerated = default != "Taa"
@@ -588,12 +604,18 @@ def tile_colour_limit(shot):
     return FAR_VIEW_TILE_COLOUR_CAP if shot == FAR_VIEW and stairs_tolerated else TILE_COLOUR_LEVELS_MAX
 
 
-def judge_view_colour(shot):
-    """Each tile's mean colour and the whole still's, SMAA against TAA."""
+def worst_tile_colour(shot):
+    """How far apart the mean colour of the worst tile of a still is between SMAA and TAA, and where
+    that tile begins."""
     under_smaa, under_taa = (tile_means(picture(run, shot)) for run in (smaa, taa))
     apart = [max(abs(a - b) for a, b in zip(*pair)) for pair in zip(under_smaa, under_taa)]
     worst = max(apart)
-    at = place(tile_boxes()[apart.index(worst)])
+    return worst, place(tile_boxes()[apart.index(worst)])
+
+
+def judge_view_colour(shot):
+    """Each tile's mean colour and the whole still's, SMAA against TAA."""
+    worst, at = worst_tile_colour(shot)
     whole = colour_apart(shot, [(0, 0, 2560, 1440)])
     limit = tile_colour_limit(shot)
     print(f"walk-taa: {shot}: mean colour differs by {whole:.2f} levels over the view (limit "
@@ -627,7 +649,8 @@ def judge_no_repeats(shots):
     """TAA's jitter makes every picture differ: two that do not are one stale or frozen picture."""
     for first, second in itertools.combinations(shots, 2):
         if ImageChops.difference(picture(taa, first), picture(taa, second)).getbbox() is None:
-            failures.append(f"TAA's {first} and {second} are pixel for pixel the same")
+            failures.append(f"TAA's {first} and {second} are pixel for pixel the same: a stale picture, or a "
+                            "freeze of over half a second between them")
 
 
 def report_held_view():
@@ -703,9 +726,13 @@ def tile_shares(mask, outside):
             yield white_and_all(cut(white, box))[0] / counted, box
 
 
+def worst_tile(mask, boxes):
+    """The largest white share of any tile's pixels outside the boxes, with the tile's box."""
+    return max(tile_shares(mask, outside_the_boxes(mask, boxes)), key=lambda tile: tile[0])
+
+
 def judge_held_view_tiles(levels, share_max):
-    swinging = swinging_pixels(held_stills(taa), levels)
-    worst, box = max(tile_shares(swinging, outside_the_boxes(swinging, stair_boxes())), key=lambda tile: tile[0])
+    worst, box = worst_tile(swinging_pixels(held_stills(taa), levels), stair_boxes())
     print(f"walk-taa: the held opening view's worst tile outside the stair boxes, at {place(box)}: {worst:.3%} "
           f"of its pixels swing by more than {levels} levels under TAA across its stills (limit "
           f"{share_max:.3%}; {UNPROVEN})")
@@ -739,6 +766,8 @@ def judge_known_stairs_fault():
     _, caps, glaring_caps = zip(*STAIR_BOXES.values())
     judge_stair_swing(SWING_LEVELS, caps, STAIR_SWINGING_SHARE_MAX)
     judge_stair_swing(GLARING_SWING_LEVELS, glaring_caps, STAIR_GLARING_SHARE_MAX)
+    judge_stair_swing(FLASHING_SWING_LEVELS, [STAIR_FLASHING_SHARE_MAX] * len(STAIR_BOXES),
+                      STAIR_FLASHING_SHARE_MAX)
     shot, box = STAIR_STONE
     apart = colour_apart(shot, [box])
     judge_stairs(f"main stair stone: differs by {apart:.2f} levels between SMAA and TAA",
@@ -841,9 +870,34 @@ def judge_settled_against_smaa(move):
         failures.append(f"the {move}'s settled picture under TAA shows another camera than SMAA's")
 
 
+def judge_settled_tile_colour(shot):
+    """A hole that stays is small in a mean over the whole picture, and not in its tile's."""
+    worst, at = worst_tile_colour(shot)
+    print(f"walk-taa: {shot}: mean colour differs by {worst:.2f} levels in the worst tile, at {at} (limit "
+          f"{TILE_COLOUR_LEVELS_MAX:.2f}), between SMAA and TAA; {UNPROVEN}")
+    if worst > TILE_COLOUR_LEVELS_MAX:
+        failures.append(f"{shot}: mean colour differs by {worst:.2f} levels in the tile at {at}, over "
+                        f"{TILE_COLOUR_LEVELS_MAX:.2f}")
+
+
+def settled_pair(move):
+    """TAA's two settled pictures of a move."""
+    return [picture(taa, f"{move}-{moment}") for moment in SETTLED_MOMENTS]
+
+
+def judge_settled_pair_tiles(move, levels, share_max):
+    """A patch that flashes is small in a share of the whole picture, and not in its tile's."""
+    # No box is left out: after a move the stairs are no longer where the held view has them.
+    worst, box = worst_tile(swinging_pixels(settled_pair(move), levels), [])
+    print(f"walk-taa: {move}: in the worst tile, at {place(box)}, {worst:.3%} of the pixels swing by more than "
+          f"{levels} levels between TAA's two settled pictures (limit {share_max:.3%}; {UNPROVEN})")
+    if worst > share_max:
+        failures.append(f"the {move}'s two settled pictures under TAA differ in a tile, at {place(box)}: "
+                        f"{worst:.3%} of its pixels by more than {levels} levels, over {share_max:.3%}")
+
+
 def judge_settled_pair(move, levels, share_max):
-    pair = [picture(taa, f"{move}-{moment}") for moment in ("settled", "still")]
-    found = share(swinging_pixels(pair, levels))
+    found = share(swinging_pixels(settled_pair(move), levels))
     print(f"walk-taa: {move}: {found:.3%} of the pixels swing by more than {levels} levels between TAA's two "
           f"settled pictures (limit {share_max:.3%}; {UNPROVEN})")
     if found > share_max:
@@ -851,30 +905,41 @@ def judge_settled_pair(move, levels, share_max):
                         f"than {levels} levels, over {share_max:.3%}")
 
 
-def judge_smear(move):
-    """What is left of the change after a move once SMAA's and TAA's own shimmer are taken off."""
-    number, after = rested_still(taa, "TAA", move)
-    smaa_number, smaa_after = rested_still(smaa, "SMAA", move)
-    settled, still = (picture(taa, f"{move}-{moment}") for moment in ("settled", "still"))
-    smaa_pair = [smaa_after, picture(smaa, f"{move}-settled")]
-    judge_smaa_own(move, difference(*smaa_pair))
+def judge_still_smear(move, number, smaa_pair, judged_on):
+    """What is left of the change in one of TAA's stills after a move once SMAA's and TAA's own
+    shimmer are taken off."""
+    after = picture(taa, f"{move}-after-{number}")
+    settled, still = settled_pair(move)
     moved, smaa_moved, shimmer = (difference(after, settled), difference(*smaa_pair),
                                   difference(settled, still))
     whole = moved - smaa_moved - shimmer
     tiles = [a - b - c for a, b, c in zip(tile_differences(after, settled), tile_differences(*smaa_pair),
                                           tile_differences(settled, still))]
     worst = max(tiles)
-    row, column = divmod(tiles.index(worst), TILES[0])
-    at = f"{column * 2560 // TILES[0]}:{row * 1440 // TILES[1]}"
-    print(f"walk-taa: {move}: at rest, the TAA picture is {moved:.2f} from the settled one (SMAA's two "
-          f"{smaa_moved:.2f}, TAA's shimmer {shimmer:.2f}): {whole:.2f} beyond them over the picture (limit "
-          f"{WHOLE_SMEAR_LEVELS_MAX:.2f}) and {worst:.2f} in the worst tile, at {at} (limit "
-          f"{TILE_SMEAR_LEVELS_MAX:.2f}); limits {UNPROVEN}; judged on still {number} of {AFTER_STILLS} "
-          f"under TAA and {smaa_number} under SMAA; a trail that fades within 0.5 s of rest is not seen")
+    at = place(tile_boxes()[tiles.index(worst)])
+    print(f"walk-taa: {move}: at rest, still {number} of {AFTER_STILLS}: the TAA picture is {moved:.2f} from "
+          f"the settled one (SMAA's two {smaa_moved:.2f}, TAA's shimmer {shimmer:.2f}): {whole:.2f} beyond them "
+          f"over the picture (limit {WHOLE_SMEAR_LEVELS_MAX:.2f}) and {worst:.2f} in the worst tile, at {at} "
+          f"(limit {TILE_SMEAR_LEVELS_MAX:.2f}); limits {UNPROVEN}; {judged_on}; a trail that fades within "
+          "0.5 s of rest is not seen")
     if whole > WHOLE_SMEAR_LEVELS_MAX:
-        failures.append(f"the {move} smears over the picture: {whole:.2f} over {WHOLE_SMEAR_LEVELS_MAX:.2f}")
+        failures.append(f"the {move} smears over the picture on still {number}: {whole:.2f} over "
+                        f"{WHOLE_SMEAR_LEVELS_MAX:.2f}")
     if worst > TILE_SMEAR_LEVELS_MAX:
-        failures.append(f"the {move} smears in a tile: {worst:.2f} over {TILE_SMEAR_LEVELS_MAX:.2f} at {at}")
+        failures.append(f"the {move} smears in a tile on still {number}: {worst:.2f} over "
+                        f"{TILE_SMEAR_LEVELS_MAX:.2f} at {at}")
+
+
+def judge_smear(move):
+    """Every TAA still from the one judged at rest to the last is held to the smear limits."""
+    rested, _ = rested_still(taa, "TAA", move)
+    smaa_rested, smaa_after = rested_still(smaa, "SMAA", move)
+    smaa_pair = [smaa_after, picture(smaa, f"{move}-settled")]
+    judge_smaa_own(move, difference(*smaa_pair))
+    judged_on = (f"judged on still {rested} of the first {LATEST_JUDGED_STILL} under TAA and {smaa_rested} "
+                 "under SMAA")
+    for number in range(rested, AFTER_STILLS + 1):
+        judge_still_smear(move, number, smaa_pair, judged_on)
 
 
 def judge_moves():
@@ -886,6 +951,10 @@ def judge_moves():
         judge_settled_against_smaa(move)
         judge_settled_pair(move, SWING_LEVELS, SETTLED_SWINGING_SHARE_MAX)
         judge_settled_pair(move, GLARING_SWING_LEVELS, SETTLED_GLARING_SHARE_MAX)
+        for moment in SETTLED_MOMENTS:
+            judge_settled_tile_colour(f"{move}-{moment}")
+        judge_settled_pair_tiles(move, SWING_LEVELS, TILE_SWINGING_SHARE_MAX)
+        judge_settled_pair_tiles(move, GLARING_SWING_LEVELS, TILE_GLARING_SHARE_MAX)
         try:
             judge_smear(move)
         except NotAtRest as problem:
@@ -893,7 +962,15 @@ def judge_moves():
         before = f"{move}-settled"
 
 
+def is_one_colour(image):
+    return all(low == high for low, high in image.getextrema())
+
+
 def judge_life():
+    # A black picture differs from the other of its pair too, and a real one is never of one colour.
+    for shot in MOVING_STILLS:
+        if is_one_colour(picture(moving, shot)):
+            failures.append(f"live {shot} is one colour, black or another")
     for scene in MOVING_PAIRS:
         first, second = (picture(moving, f"{scene}-{number}") for number in (1, 2))
         print(f"walk-taa: live {scene}: the two TAA pictures differ by {difference(first, second):.2f} "
