@@ -103,7 +103,10 @@ pub(super) fn request_species(
 ) {
     for &tier in quality.tiers() {
         for (name, bounds) in &release.species {
-            let wind = WindUniform::new(bounds.of(tier).height, quality.breeze());
+            let Some(bounds) = bounds.of(tier) else {
+                continue;
+            };
+            let wind = WindUniform::new(bounds.height, quality.breeze());
             let meshes = species.0.entry((tier, name.clone())).or_insert_with(|| {
                 species_meshes(tier, name, wind, clock.clone(), server, materials)
             });
@@ -229,13 +232,18 @@ fn chunk_plan<'a>(
     {
         let class = SizeClass::of(projected_size(plant.radius, plant.height));
         for (tier, range) in tier_ranges(quality, class) {
-            let transform = plant_transform(plant, tier, middle);
+            // The release check gives every planted tier its place and bounds.
+            let (Some(transform), Some(bounds)) =
+                (plant_transform(plant, tier, middle), bounds.of(tier))
+            else {
+                continue;
+            };
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
             meshes.push(PlantedMesh {
                 name: format!("{} {}", plant.id, tier.name()),
                 tier,
                 species: &plant.species,
-                aabb: swaying_bounds(bounds.of(tier), plant, tier),
+                aabb: swaying_bounds(bounds, transform.scale),
                 transform,
                 range,
             });
@@ -249,22 +257,22 @@ fn chunk_plan<'a>(
 }
 
 /// The plant's mesh of `tier` placed relative to `middle`: its root, its yaw about +Y and its
-/// tier's scale, horizontal on X and Z and vertical on Y.
-pub(super) fn plant_transform(plant: &Plant, tier: Tier, middle: Vec3) -> Transform {
-    let [horizontal, vertical] = *plant.scale.of(tier);
-    Transform {
-        translation: Vec3::new(plant.east, *plant.elevation.of(tier), plant.south) - middle,
+/// tier's scale, horizontal on X and Z and vertical on Y. `None` for a close mesh the plant has
+/// not got.
+pub(super) fn plant_transform(plant: &Plant, tier: Tier, middle: Vec3) -> Option<Transform> {
+    let [horizontal, vertical] = *plant.scale.of(tier)?;
+    Some(Transform {
+        translation: Vec3::new(plant.east, *plant.elevation.of(tier)?, plant.south) - middle,
         rotation: Quat::from_rotation_y(plant.yaw),
         scale: Vec3::new(horizontal, vertical, horizontal),
-    }
+    })
 }
 
 /// The mesh's bounds widened by the farthest the wind can push its top: `SWAY_SHARE` of the
 /// plant's height in metres, in the mesh's horizontal units. The wind never lifts a point and
-/// never lowers one under the root, so the height stays.
-pub(super) fn swaying_bounds(bounds: &SpeciesBounds, plant: &Plant, tier: Tier) -> Aabb {
-    let [horizontal, vertical] = *plant.scale.of(tier);
-    let sway = SWAY_SHARE * bounds.height * vertical / horizontal;
+/// never lowers one under the root, so the height stays. `scale` is the plant's mesh scale.
+pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
+    let sway = SWAY_SHARE * bounds.height * scale.y / scale.x;
     let half_width = bounds.radius + sway;
     Aabb::from_min_max(
         Vec3::new(-half_width, bounds.base, -half_width),
@@ -367,10 +375,12 @@ mod tests {
             height: 10.0,
             radius: 2.0,
             elevation: PerTier {
+                close: None,
                 detail: 3.0,
                 distance: 3.1,
             },
             scale: PerTier {
+                close: None,
                 detail: [4.0, 10.0],
                 distance: [4.2, 10.5],
             },
@@ -387,7 +397,10 @@ mod tests {
     #[test]
     fn a_plant_stands_at_its_root_with_its_yaw_and_tier_scale() {
         let plant = plant_at(10.0, 20.0);
-        let transform = plant_transform(&plant, Tier::Distance, Vec3::new(32.0, 0.0, 32.0));
+        let middle = Vec3::new(32.0, 0.0, 32.0);
+        assert_eq!(plant_transform(&plant, Tier::Close, middle), None);
+        let transform =
+            plant_transform(&plant, Tier::Distance, middle).expect("every plant has a distance");
         assert_eq!(transform.translation, Vec3::new(-22.0, 3.1, -12.0));
         assert_eq!(transform.scale, Vec3::new(4.2, 10.5, 4.2));
         // +X turns to -Z under a quarter turn about +Y, as glTF's rotation [0, sin, 0, cos] does.
@@ -406,7 +419,7 @@ mod tests {
             base: 0.002,
             height: 1.0,
         };
-        let aabb = swaying_bounds(&bounds, &plant_at(0.0, 0.0), Tier::Detail);
+        let aabb = swaying_bounds(&bounds, Vec3::new(4.0, 10.0, 4.0));
         // A 10 m plant sways up to 5.1 m at its top; the mesh is 4x wider than a metre unit.
         let half_width = 0.5 + 5.1 / 4.0;
         assert!((aabb.half_extents.x - half_width).abs() < 1e-5, "{aabb:?}");

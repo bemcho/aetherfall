@@ -508,7 +508,7 @@ fn the_gardens_row_offers_off_low_and_high_and_defaults_to_off() {
     );
     assert_eq!(GardenQuality::Off.tiers(), &[] as &[Tier]);
     assert_eq!(GardenQuality::Low.tiers(), &[Tier::Distance]);
-    assert_eq!(GardenQuality::High.tiers(), &Tier::ALL);
+    assert_eq!(GardenQuality::High.tiers(), &Tier::EVERY_PLANT);
     assert_eq!(
         GardenQuality::Low.breeze(),
         0.0,
@@ -664,7 +664,10 @@ fn every_instance_shares_one_mesh_and_material_per_species_and_tier() {
             .or_default()
             .insert((plant.mesh, plant.material));
     }
-    assert_eq!(handles.len(), fixtures::SPECIES.len() * Tier::ALL.len());
+    assert_eq!(
+        handles.len(),
+        fixtures::SPECIES.len() * Tier::EVERY_PLANT.len()
+    );
     for (key, shared) in &handles {
         assert_eq!(shared.len(), 1, "{key:?} draws with one mesh and material");
     }
@@ -811,7 +814,10 @@ fn the_all_near_assemblies_are_never_loaded() {
         .values()
         .flat_map(|meshes| [meshes.mesh.id().untyped(), meshes.surface.id().untyped()])
         .collect();
-    assert_eq!(ids.len(), 2 * fixtures::SPECIES.len() * Tier::ALL.len());
+    assert_eq!(
+        ids.len(),
+        2 * fixtures::SPECIES.len() * Tier::EVERY_PLANT.len()
+    );
     for id in ids {
         let path = server.get_path(id).expect("a loaded path").to_string();
         assert!(
@@ -1243,7 +1249,7 @@ fn the_gardens_weigh_each_mesh_and_texture_once_even_without_its_pixels() {
     dress_the_gardens(&mut app);
 
     // A cuboid has 24 vertices of 32 bytes and 36 indices of 4.
-    let cuboids = fixtures::SPECIES.len() * Tier::ALL.len();
+    let cuboids = fixtures::SPECIES.len() * Tier::EVERY_PLANT.len();
     assert_eq!(
         app.world().resource::<GardenState>().weighed,
         Some(GardenBytes {

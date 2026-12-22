@@ -390,6 +390,116 @@ class CheckGardenLayoutTests(unittest.TestCase):
         self.assertTrue(run.stdout.startswith("garden release ok: 2 plants"))
 
 
+def add_close_tier(release: Release):
+    """Gives the cypress, and no other species, a close mesh, and both species a share of light."""
+    release.write("species/close/cypress.glb", glb())
+
+    def change(value):
+        value["tiers"] = ["close", "detail", "distance"]
+        value["species"]["cypress"]["close"] = value["species"]["cypress"]["detail"]
+        value["counts"]["close"] = {"cypress": 1}
+        value["plants"][0]["elevation"]["close"] = 0.11
+        value["plants"][0]["scale"]["close"] = [1.5, 3.0]
+        value["diffuse_transmission"] = {"cypress": 0.085, "dandelion": 0}
+
+    release.edit_json("garden-layout.json", change)
+
+
+class CloseTierTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_close_tier(self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        return "\n".join(raised.exception.problems)
+
+    def edit(self, change):
+        self.release.edit_json("garden-layout.json", change)
+
+    def test_a_release_with_a_close_tier_passes_and_says_how_many_species_have_one(self):
+        self.assertIn("2 plants, 2 species, 1 with a close mesh, ", check(self.release.folder))
+
+    def test_close_bounds_without_the_tier_fail(self):
+        self.edit(lambda value: value.update(tiers=["detail", "distance"]))
+        self.assertIn("cypress has close bounds and tiers lists no close", self.problems())
+
+    def test_a_close_tier_that_no_species_has_fails(self):
+        self.edit(lambda value: value["species"]["cypress"].pop("close"))
+        self.assertIn("tiers lists close and no species has a close mesh", self.problems())
+
+    def test_tiers_out_of_order_fail(self):
+        self.edit(lambda value: value.update(tiers=["detail", "distance", "close"]))
+        self.assertIn("tiers are", self.problems())
+
+    def test_a_close_mesh_that_is_named_and_missing_fails(self):
+        (self.release.folder / "species/close/cypress.glb").unlink()
+        self.release.seal()
+        self.assertIn("species/close/cypress.glb: missing", self.problems())
+
+    def test_a_close_glb_of_a_species_without_close_bounds_fails(self):
+        self.release.write("species/close/dandelion.glb", glb())
+        self.release.seal()
+        self.assertIn("species/close/dandelion.glb: no species of the layout", self.problems())
+
+    def test_a_close_glb_without_the_wind_weights_fails(self):
+        self.release.write("species/close/cypress.glb", glb(("POSITION", "NORMAL", "TEXCOORD_0")))
+        self.release.seal()
+        self.assertIn("species/close/cypress.glb: lacks TEXCOORD_1", self.problems())
+
+    def test_a_plant_of_a_close_species_without_its_close_elevation_or_scale_fails(self):
+        for key in ("elevation", "scale"):
+            with self.subTest(key=key):
+                add_close_tier(self.release)
+                self.edit(lambda value: value["plants"][0][key].pop("close"))
+                self.assertIn("close needs an elevation and a positive", self.problems())
+
+    def test_a_close_scale_on_a_plant_of_a_species_without_a_close_mesh_fails(self):
+        self.edit(lambda value: value["plants"][1]["scale"].update(close=[1.0, 1.0]))
+        self.assertIn("a close elevation or scale, and dandelion has no close mesh", self.problems())
+
+    def test_close_counts_that_are_missing_or_wrong_fail(self):
+        for change in (lambda value: value["counts"].pop("close"),
+                       lambda value: value["counts"]["close"].update(dandelion=1)):
+            add_close_tier(self.release)
+            self.edit(change)
+            self.assertIn("counts.close is", self.problems())
+
+    def test_close_counts_without_the_tier_fail(self):
+        release = Release(Path(tempfile.mkdtemp(dir=self.scratch.name)))
+        release.edit_json("garden-layout.json",
+                          lambda value: value["counts"].update(close={"cypress": 1}))
+        with self.assertRaisesRegex(GardenReleaseInvalid, "counts.close without a close tier"):
+            check(release.folder)
+
+    def test_a_share_outside_0_to_1_fails(self):
+        for share in (-0.1, 1.01, "0.5", True, None):
+            with self.subTest(share=share):
+                self.edit(lambda value: value["diffuse_transmission"].update(cypress=share))
+                self.assertIn("'cypress' has a share that is not within 0 to 1", self.problems())
+
+    def test_shares_that_are_no_object_fail(self):
+        for shares in (None, [0.5]):
+            with self.subTest(shares=shares):
+                self.edit(lambda value: value.update(diffuse_transmission=shares))
+                self.assertIn("diffuse_transmission: not an object", self.problems())
+
+    def test_a_share_for_an_unknown_species_fails(self):
+        self.edit(lambda value: value["diffuse_transmission"].update(pine=0.1))
+        self.assertIn("'pine' is not in the species list", self.problems())
+
+    def test_a_release_of_two_tiers_may_give_shares_of_light(self):
+        release = Release(Path(tempfile.mkdtemp(dir=self.scratch.name)))
+        release.edit_json("garden-layout.json",
+                          lambda value: value.update(diffuse_transmission={"cypress": 1}))
+        self.assertIn("2 plants, 2 species, detail", check(release.folder))
+
+
 class City:
     """A synthetic city beside a gardens release, which is fitted to it; tests break one thing each."""
 

@@ -177,7 +177,7 @@ pub(super) fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf
     let folder = scratch.0.join(GARDENS_FOLDER);
     fixtures::write_release(&folder);
     let map = ktx2();
-    for tier in Tier::ALL {
+    for tier in Tier::EVERY_PLANT {
         for species in fixtures::SPECIES {
             fixtures::write(
                 &folder,
@@ -785,7 +785,10 @@ fn a_sample_of_every_species_and_tier_is_drawn_unseen_through_the_camera() {
     app.update();
 
     let wanted = species_draws(&app);
-    assert_eq!(wanted.len(), fixtures::SPECIES.len() * Tier::ALL.len());
+    assert_eq!(
+        wanted.len(),
+        fixtures::SPECIES.len() * Tier::EVERY_PLANT.len()
+    );
     let world = app.world_mut();
     let mut samples = world.query_filtered::<(
         &Mesh3d,
@@ -921,7 +924,7 @@ fn low_to_high_keeps_the_city_whole_until_the_detail_pipelines_are_quiet() {
 
     compiling(&app, 1);
     choose(&mut app, GardenQuality::High);
-    let all_tiers = fixtures::SPECIES.len() * Tier::ALL.len();
+    let all_tiers = fixtures::SPECIES.len() * Tier::EVERY_PLANT.len();
     run_until(&mut app, "the detail samples", |app| {
         count::<PipelineSample>(app) == all_tiers
     });

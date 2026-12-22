@@ -133,7 +133,7 @@ impl GardenQuality {
         match self {
             Self::Off => &[],
             Self::Low => &[Tier::Distance],
-            Self::High => &Tier::ALL,
+            Self::High => &Tier::EVERY_PLANT,
         }
     }
 
