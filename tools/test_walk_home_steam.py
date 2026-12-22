@@ -70,6 +70,7 @@ FAKE_WALKER = textwrap.dedent(
     CITY_MARKS = tuple((left, top, left + 5, bottom) for top, bottom in ((250, 340), (450, 600))
                        for left in range(100, 200, 10))
     SKY = (400, 20, 500, 90)
+    HORIZON = (800, 90, 1280, 130)
 
     argv = sys.argv[1:]
     split = argv.index("--")
@@ -121,6 +122,8 @@ FAKE_WALKER = textwrap.dedent(
             image.paste((city,) * 3, (left + moved_camera, top, right + moved_camera, bottom))
         if high and os.environ.get("FAKE_SKY_TINT"):
             image.paste((75 + light,) * 3, SKY)
+        if not held and os.environ.get("FAKE_HORIZON_DRIFTS"):
+            image.paste((70 + light,) * 3, HORIZON)
         if not high:
             image.paste((150 + light + (20 if second and not held else 0),) * 3, CARDS)
         elif not os.environ.get("FAKE_HIGH_ONLY_REMOVES_THE_CARDS") and not (
@@ -640,7 +643,7 @@ class Plan(unittest.TestCase):
                 self.assertGreater(waited, settles_s)
 
     def test_no_box_that_judges_against_off_touches_an_old_vent_card(self):
-        for name in ("PLUME_REGION", "PLACEMENT_REGION", "SKY_REGION", "CONTROL_REGION"):
+        for name in ("PLUME_REGION", "PLACEMENT_REGION", "HORIZON_REGION", "SKY_REGION", "CONTROL_REGION"):
             boxes = judged_boxes(name)
             for view, pose in view_poses().items():
                 for card, bounds in CARD_BOUNDS.items():
@@ -662,8 +665,15 @@ class Plan(unittest.TestCase):
                 self.assertGreater(radii_clear(pose, boxes[view]), 1.2)
                 self.assertLess(radii_clear(pose, boxes[view], east_m=20.0), 0.5)
 
-    def test_no_plume_ever_reaches_a_sky_or_a_control_box(self):
-        for name in ("SKY_REGION", "CONTROL_REGION"):
+    def test_the_horizon_boxes_share_the_placement_boxes_rows_and_miss_steam_20_m_east(self):
+        placement, horizon = judged_boxes("PLACEMENT_REGION"), judged_boxes("HORIZON_REGION")
+        for view, pose in view_poses().items():
+            with self.subTest(view=view):
+                self.assertEqual(horizon[view][1::2], placement[view][1::2])
+                self.assertGreater(radii_clear(pose, horizon[view], east_m=20.0), 1.2)
+
+    def test_no_plume_ever_reaches_a_sky_a_horizon_or_a_control_box(self):
+        for name in ("SKY_REGION", "HORIZON_REGION", "CONTROL_REGION"):
             boxes = judged_boxes(name)
             for view, pose in view_poses().items():
                 with self.subTest(box=name, view=view):
@@ -674,7 +684,7 @@ class Plan(unittest.TestCase):
         water = list(vertices(installed_city("AETHERFALL_CITY_DIR") / "water/flow.glb"))
         for view, pose in view_poses().items():
             seen = [project(pose, *vertex) for vertex in water if in_view(pose, *vertex)[2] > 1]
-            for name in ("PLUME_REGION", "PLACEMENT_REGION", "CONTROL_REGION"):
+            for name in ("PLUME_REGION", "PLACEMENT_REGION", "HORIZON_REGION", "CONTROL_REGION"):
                 left, top, right, bottom = judged_boxes(name)[view]
                 with self.subTest(box=name, view=view):
                     self.assertFalse(any(left <= x < right and top <= y < bottom for x, y in seen))
@@ -956,7 +966,8 @@ class Launches(unittest.TestCase):
             for shot, run in shots:
                 with self.subTest(shot=shot, code=result.returncode):
                     self.assertRegex(result.stdout, rf"{shot}: {run} against Off: plume box [0-9.]+, "
-                                                    r"control box [0-9.]+, placement box [0-9.]+")
+                                                    r"control box [0-9.]+, placement box [0-9.]+, "
+                                                    r"horizon box [0-9.]+")
             for line in ("camera: high whole-a against off whole-a: control box", "whole-a: sky box",
                          "whole-a -> whole-b: moved", "at222-a -> at222-b: moved", "there and back: cards box",
                          "colour box: the two paths differ by"):
@@ -982,11 +993,18 @@ class Launches(unittest.TestCase):
                                       FAKE_HDR_SHIFT="10", FAKE_STEAM_LEVEL="72")
 
     def test_steam_drawn_east_of_its_plumes_fails_the_walk(self):
-        result, _ = self.walk(FAKE_STEAM_EAST_PX="90")
-        self.assertNotEqual(result.returncode, 0)
-        for shot in ("whole-a", "at222-a", "sky-off", "back"):
-            self.assertIn(f"the steam is in the wrong place in {shot}", result.stderr)
-        self.assertNotIn("does not show", result.stderr)
+        for drifts in ("", "1"):
+            with self.subTest(drifts=drifts):
+                result, _ = self.walk(FAKE_STEAM_EAST_PX="90", FAKE_HORIZON_DRIFTS=drifts)
+                self.assertNotEqual(result.returncode, 0)
+                for shot in ("whole-a", "at222-a", "sky-off", "back"):
+                    self.assertIn(f"the steam is in the wrong place in {shot}", result.stderr)
+                self.assertNotIn("does not show", result.stderr)
+
+    def test_a_horizon_that_drifts_only_without_reduce_motion_is_not_steam(self):
+        result, _ = self.walk(FAKE_HORIZON_DRIFTS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"back: still against Off: .*placement box 4\.00, horizon box 4\.00")
 
     def test_high_that_only_removes_the_vent_cards_fails_the_walk(self):
         self.assert_fails("high: the steam does not show in whole-a", FAKE_HIGH_ONLY_REMOVES_THE_CARDS="1")

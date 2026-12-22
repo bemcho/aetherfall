@@ -688,16 +688,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Suggested fix:** correct the comment, and drop the clouds from the helper if nothing else needs
   them.
 
-## The workshop steam's look, walk thresholds and GPU cost are unmeasured
-
-- **Found** 22/12/2026 in FX-07, written without a build or a game run.
-- **Where:** `assets/shaders/home_weather.wesl` (the `STEAM_` constants), `tools/walk_home_steam.sh`
-  (regions, thresholds, camera steps).
-- **What is open:** open the walk's pictures and clip and tune the constants and thresholds. The
-  opacity was retuned on 22/12/2026 from a port of `steam_density`, not from a render. Measure the
-  budget (Steam High at most 0.6 ms over Off) with `pwq focused-verify --run-indices 60`; the denser
-  steam also takes more shadow probes.
-
 ## Thin things behind the workshop steam still show through while Clouds are on
 
 - **Found** 22/12/2026 in FX-07, from the walk's pictures (specks in the plume) and the fix for them.

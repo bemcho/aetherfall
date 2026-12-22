@@ -86,6 +86,9 @@
 #               at every time
 #    placement  (805,30,845,130) and (850,30,890,130), just east of the plumes: at their widest
 #               and farthest sway they stay 1.4 of their radius off
+#    horizon    (1000,30,1240,130), the same rows far east of any steam: the sky's band over the
+#               horizon drifts, and stands still under Reduce Motion, so `still` differs from Off
+#               along all of it
 #    sky        (400,20,540,110) and (380,10,520,90), west of the plumes, 1.7 radii off
 #    control    (40,240,290,350) and (40,380,300,640), the city left of the vats: no steam, no
 #               moving water (which shows from y 360 down in the 338 m view)
@@ -105,7 +108,7 @@
 #  - the sky box of High differs from Off by at most 1.5;
 #  - High changes its steam box between the two pictures of a pair by 1.5 more than Off does; under
 #    Reduce Motion it holds;
-#  - in the placement box High differs from Off by at most 1.5 more than in the control box, so
+#  - in the placement box High differs from Off by at most 1.5 more than in the horizon box, so
 #    steam drawn east of its plumes fails (steam drawn well west or high leaves the 222 m steam box
 #    empty; a shift north or south may pass: see the pictures);
 #  - after F3 there and back the cards box is as before: the cards do not show beside the steam;
@@ -331,6 +334,7 @@ SIZE = (1280, 720)
 # The boxes of the two judged views (the header's arithmetic).
 PLUME_REGION = {"whole": (650, 30, 700, 110), "at222": (660, 2, 740, 30)}
 PLACEMENT_REGION = {"whole": (805, 30, 845, 130), "at222": (850, 30, 890, 130)}
+HORIZON_REGION = {"whole": (1000, 30, 1240, 130), "at222": (1000, 30, 1240, 130)}
 SKY_REGION = {"whole": (400, 20, 540, 110), "at222": (380, 10, 520, 90)}
 CONTROL_REGION = {"whole": (40, 240, 290, 350), "at222": (40, 380, 300, 640)}
 COLOUR_REGION = {"at222": (590, 190, 625, 230)}
@@ -347,7 +351,7 @@ SHOWS_MEAN_MIN = {"whole": 28.0, "at222": 14.0}
 SKY_MEAN_MAX = 1.5
 MOVES_OVER_OFF_MIN = 1.5
 HELD_MEAN_MAX = 0.6
-MISPLACED_OVER_CONTROL_MAX = 1.5
+MISPLACED_OVER_HORIZON_MAX = 1.5
 PATHS_MEAN_MAX = 6.0
 PATHS_TELL_MIN = 30.0
 LIGHT_CHANGE_MEAN_MIN = 4.0
@@ -465,17 +469,18 @@ def cameras_agree(pictures):
 def check_steam_shows(pictures):
     for run, shot, off_shot in SHOWN_SHOTS:
         pair = (run, shot), ("off", off_shot)
-        shows, control, misplaced = (difference_in(pictures, region, *pair)
-                                     for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION))
+        shows, control, misplaced, horizon = (
+            difference_in(pictures, region, *pair)
+            for region in (PLUME_REGION, CONTROL_REGION, PLACEMENT_REGION, HORIZON_REGION))
         print(f"home-steam: {shot}: {run} against Off: plume box {shows:.2f}, control box {control:.2f},"
-              f" placement box {misplaced:.2f}")
+              f" placement box {misplaced:.2f}, horizon box {horizon:.2f}")
         needed = SHOWS_MEAN_MIN[VIEW_OF[shot]]
         if shows - control < needed:
             failures.append(f"{run}: the steam does not show in {shot}: {shows:.2f} (needs {needed}"
                             f" over the control's {control:.2f})")
-        if misplaced - control > MISPLACED_OVER_CONTROL_MAX:
+        if misplaced - horizon > MISPLACED_OVER_HORIZON_MAX:
             failures.append(f"{run}: the steam is in the wrong place in {shot}: {misplaced:.2f} east of the"
-                            f" plumes (at most {MISPLACED_OVER_CONTROL_MAX} over the control's {control:.2f})")
+                            f" plumes (at most {MISPLACED_OVER_HORIZON_MAX} over the horizon's {horizon:.2f})")
 
 
 def check_sky(pictures):
