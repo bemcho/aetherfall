@@ -3966,7 +3966,12 @@ mod tests {
             let camera = weather_cameras(&mut app);
             assert_eq!(camera.len(), 1, "{view}");
             let request = steam_request(&mut app);
-            for blocks in [DistrictBlocks::Hidden, DistrictBlocks::Shown] {
+            let at_the_start = *app.world().resource::<DistrictBlocks>();
+            let after_f2 = match at_the_start {
+                DistrictBlocks::Shown => DistrictBlocks::Hidden,
+                DistrictBlocks::Hidden => DistrictBlocks::Shown,
+            };
+            for blocks in [after_f2, at_the_start] {
                 tap(&mut app, KeyCode::F2);
                 app.update();
                 assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks, "{view}");
