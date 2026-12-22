@@ -1,8 +1,11 @@
-"""Offline approach evidence. Pass crowns to preflight, add --write for one publication."""
+"""Offline approach evidence:
+
+    rebuild_city_approaches.py CROWNS --bank BANK --stairs STAIRS [--write OUTPUT]
+
+All paths are absolute. BANK and STAIRS are the earlier stages' folders."""
 import argparse
 from collections import Counter, defaultdict
 from itertools import pairwise
-from pathlib import Path
 
 import numpy as np
 
@@ -13,9 +16,6 @@ import rebuild_city_stairs as stairs
 from check_city_full_release import TIERS, decode, require
 from rebuild_city_bank import checked, dump, index, position, sha
 
-OUTPUT = stairs.OUTPUT.with_name("city-stairs-v2-approaches-100e2156")
-PIN = "66dcab53b042fc7582f1dd4a1175b064a65d2bc69c09d5617a726599c0a860de"
-RELEASE = "bea32e3f2b5683b96d1e2de42f7fff838428c52fefde5ef16067ceb15e582711"
 FOLD = ([index((100, z)) for z in range(77, 102)]
         + [index((x, 101)) for x in range(99, 88, -1)]
         + [index((89, z)) for z in range(100, 76, -1)])
@@ -108,13 +108,16 @@ def probe(root, parts, modules, refs, routes, crossing):
     return bindings, evidence, diagnostic
 
 
-def inputs(root):
-    listing = bank.inventory(stairs.OUTPUT, PIN)
-    require(set(listing) == set(stairs.FILES[:-1]) and listing["release.json"] == RELEASE,
-            "release inventory")
-    files = {k: checked(stairs.OUTPUT/k, digest) for k, digest in listing.items()}
-    files["SHA256SUMS"] = checked(stairs.OUTPUT/"SHA256SUMS", PIN)
-    placement, parts, resolver, base, _, routes, source, records = stairs.inputs(root)
+def stairs_files(stairs_folder, bank_folder):
+    """The stairs stage's files, refused unless made from the given bank folder."""
+    files = bank.stage_files(stairs_folder, stairs.FILES)
+    bank.require_recorded(files, dict(bank_release=bank_folder.sums))
+    return files
+
+
+def inputs(root, bank_folder, stairs_folder):
+    files = stairs_files(stairs_folder, bank_folder)
+    placement, parts, resolver, base, _, routes, source, records = stairs.inputs(root, bank_folder)
     require(placement == files["placement.json"] and resolver == decode(files["release.json"])["resolver"],
             "resolver ancestry")
     stairs.verify_bank(root, base, parts, resolver, decode(base["street-tree.json"]))
@@ -206,8 +209,9 @@ def build(root, original, legacy, approach):
         "Retained prior records unchanged.", "Approaches use 17 probes on stone or paving, "
         "including Compass grout. Trim remains in both sweeps but cannot supply support."))
     # Preserve the source of each new parent separately from route order.
+    stairs_sums = sha(original["SHA256SUMS"])
     tree["approach_sources"] = dict(south=bank.PINS[bank.TREE], island=bank.LISTS[bank.GEO],
-                                    join=PIN, folded=PIN)
+                                    join=stairs_sums, folded=stairs_sums)
     tree["bindings"].update(bindings)
     parents = {position(int(k)): None if v[0] is None else position(v[0])
                for k, v in tree["streets"].items()}
@@ -221,7 +225,8 @@ def build(root, original, legacy, approach):
     files = {"placement.json": original["placement.json"], "floor.i16le": floor,
              "street-tree.json": dump(tree), "sections.json": dump(sections)}
     release["grid"].update(cells=len(points), holes=bank.COLUMNS*bank.ROWS-len(points))
-    release.update(stairs_inventory=PIN, stairs_release=RELEASE, floor=tree["floor"],
+    release.update(stairs_inventory=stairs_sums, stairs_release=sha(original["release.json"]),
+                   floor=tree["floor"],
                    street_tree=sha(files["street-tree.json"]), sections=sha(files["sections.json"]),
                    measurements=measurements(tree, routes), south_connected_to_root=JOIN[3],
                    bank_limitations=limits(release["bank_limitations"], tree, legacy, approach))
@@ -263,7 +268,8 @@ def readback(files, original, legacy, approach):
             and release["sections"] == sha(files["sections.json"])
             and release["floor"] == tree["floor"] == sha(files["floor.i16le"])
             and files["placement.json"] == original["placement.json"]
-            and release["stairs_inventory"] == PIN and release["stairs_release"] == RELEASE,
+            and release["stairs_inventory"] == sha(original["SHA256SUMS"])
+            and release["stairs_release"] == sha(original["release.json"]),
             "hash chain")
     for doc, before, changed in (
         (tree, old, {"bindings", "streets", "floor", "retired"}),
@@ -323,16 +329,18 @@ def readback(files, original, legacy, approach):
     print(release["bank_limitations"], files["SHA256SUMS"].decode(), sha(files["SHA256SUMS"]))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("crowns", type=Path)
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
-    context = inputs(args.crowns)
+    parser.add_argument("crowns", type=bank.absolute_path)
+    parser.add_argument("--bank", type=bank.absolute_path, required=True)
+    parser.add_argument("--stairs", type=bank.absolute_path, required=True)
+    parser.add_argument("--write", type=bank.absolute_path, metavar="OUTPUT")
+    args = parser.parse_args(argv)
+    context = inputs(args.crowns, bank.release_root(args.bank), bank.release_root(args.stairs))
     files = build(args.crowns, *context)
     readback(files, *context)
     if args.write:
-        with bank.directory(OUTPUT) as fd:
+        with bank.output_folder(args.write, [args.crowns, args.bank, args.stairs]) as fd:
             actual = stairs.publish(fd, files)
         require(files == actual, "disk mismatch")
         readback(actual, *context)
