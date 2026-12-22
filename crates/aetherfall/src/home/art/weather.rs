@@ -3348,6 +3348,67 @@ mod tests {
         assert_eq!(pick, UpsamplePick::Nearest(1));
     }
 
+    const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
+    let cell = pixel % 2u;
+    return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
+}";
+
+    const FOUR_TEXELS_SOURCE: &str = r"fn four_texels(texel: vec2<f32>) -> Window {
+    let along = fract(texel);
+    return Window(vec2<i32>(floor(texel)), vec2<i32>(2), 1.0 - along, 0.0, along);
+}";
+
+    const ONE_TILE_SOURCE: &str = r"fn one_tile(texel: vec2<f32>) -> Window {
+    let past = fract(texel + 0.5);
+    let first = vec2<i32>(floor(texel + 0.5)) - 1;
+    let third = past > vec2<f32>(0.0);
+    let size = select(vec2<i32>(2), vec2<i32>(3), third);
+    let texels = vec2<i32>(textureDimensions(marched));
+    let edge = clamp(first, vec2<i32>(0), texels - vec2<i32>(2));
+    let folded = first != clamp(first, vec2<i32>(0), texels - size);
+    return Window(
+        select(first, edge, folded),
+        select(size, vec2<i32>(2), folded),
+        select(0.5 * (1.0 - past), vec2<f32>(0.5), folded),
+        0.5,
+        select(select(vec2<f32>(0.5), 0.5 * past, third), vec2<f32>(0.5), folded),
+    );
+}";
+
+    const WINDOW_SHARE_SOURCE: &str = r"fn window_share(window: Window, offset: vec2<i32>) -> f32 {
+    let inner = select(vec2<f32>(window.between), window.low, offset == vec2<i32>(0));
+    let share = select(inner, window.high, offset == window.size - vec2<i32>(1));
+    return share.x * share.y;
+}";
+
+    const TAP_AND_WEIGHT_SOURCE: &str = r"            let offset = vec2<i32>(x, y);
+            let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
+            let value = textureLoad(source, tap, 0);
+            let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+            let gap = abs(signed_gap);
+            let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
+
+    const TEXEL_PLACE_SOURCE: &str = r"    let scale = weather.low_res.z;
+    let texel = (position.xy - vec2<f32>(0.5 * scale + 0.5)) / scale;";
+
+    /// The shaders' lines that the mirrors repeat with their literals: the clouds' tile of starts,
+    /// the two windows, a tap's weight and a pixel's place among the texels.
+    #[test]
+    fn the_shaders_keep_the_filters_numbers() {
+        let march = shader_source(MARCH_SHADER);
+        assert!(march.contains(TILE_JITTER_SOURCE), "{TILE_JITTER_SOURCE}");
+        let upsample = shader_source(UPSAMPLE_SHADER);
+        for lines in [
+            FOUR_TEXELS_SOURCE,
+            ONE_TILE_SOURCE,
+            WINDOW_SHARE_SOURCE,
+            TAP_AND_WEIGHT_SOURCE,
+            TEXEL_PLACE_SOURCE,
+        ] {
+            assert!(upsample.contains(lines), "{lines}");
+        }
+    }
+
     #[test]
     fn the_shaders_keep_the_rust_constants() {
         // Both ways: every listed constant has its value in the shader, and every `const NAME: f32`
