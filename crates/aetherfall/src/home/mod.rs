@@ -59,6 +59,7 @@ pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_off
 mod scene;
 pub(crate) mod script;
 mod sounds;
+mod sun_shadows;
 pub mod text;
 mod views;
 
@@ -343,6 +344,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add_names(app);
     art::gardens::add(app);
     art::look::add(app);
+    sun_shadows::add(app);
     art::metal::add(app);
     art::hall_lights::add(app);
     art::turning::add(app);
