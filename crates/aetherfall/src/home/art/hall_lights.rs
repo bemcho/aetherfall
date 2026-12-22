@@ -402,7 +402,19 @@ mod tests {
     ];
 
     fn home_at(scratch: &Scratch, tick: HomeTick) -> App {
-        let mut app = live_home_app(scratch, add_headless_visibility);
+        prepared_home_at(scratch, tick, add_headless_visibility)
+    }
+
+    /// `home_at` with the engine's own material registration, which publishes each change.
+    fn home_with_material_events_at(scratch: &Scratch, tick: HomeTick) -> App {
+        prepared_home_at(scratch, tick, |app| {
+            add_headless_visibility(app);
+            app.init_asset::<StandardMaterial>();
+        })
+    }
+
+    fn prepared_home_at(scratch: &Scratch, tick: HomeTick, prepare: impl FnOnce(&mut App)) -> App {
+        let mut app = live_home_app(scratch, prepare);
         // `logged_by` listens on this thread only, and a thread waiting on the shared pool runs
         // other apps' systems: every app here logs from its own thread.
         app.edit_schedule(PostUpdate, |schedule| {
@@ -844,7 +856,7 @@ mod tests {
     #[test]
     fn an_unchanged_hour_changes_neither_materials_nor_lights() {
         let scratch = Scratch::new("hall-lights-still-hour");
-        let mut app = home_at(&scratch, DUSK_TICK + DUSK_FADE_TICKS / 2);
+        let mut app = home_with_material_events_at(&scratch, DUSK_TICK + DUSK_FADE_TICKS / 2);
         let material = glowing_material(&mut app);
         hall(&mut app, "north-works", &material);
         app.update();
