@@ -10,7 +10,9 @@
 //!   march lays one over the other, the nearer entry first.
 //! - **By night.** The shader lights the steam from the moon and sky, cool, and by the mouths from
 //!   the lit halls, a little warm, by shares of its own day light below 1: seen against the dark
-//!   city and never brighter than by day. With no night the added light is exactly zero.
+//!   city and never brighter than by day. With no night the added light is exactly zero. The
+//!   shares are the owner's softer night: the hour's own light stays where it is the brighter,
+//!   which is everywhere for the first two thirds of the way into the night.
 //! - **From above.** A camera that looks far down would see the chimneys through the whole height
 //!   of their steam, so past the opening view's angle it thins with the camera's downward angle
 //!   ([`thinning`]).
@@ -502,8 +504,8 @@ pub(super) mod shader_mirror {
     /// The colours of the steam's light, and the shader's night tint.
     pub(crate) const STEAM_AMBIENT: Vec3 = Vec3::new(0.24, 0.255, 0.29);
     pub(crate) const STEAM_SUNLIGHT: Vec3 = Vec3::new(0.62, 0.54, 0.45);
-    pub(crate) const STEAM_MOON_SHARE: Vec3 = Vec3::new(0.31, 0.37, 0.46);
-    pub(crate) const STEAM_HEARTH_SHARE: Vec3 = Vec3::new(0.38, 0.33, 0.29);
+    pub(crate) const STEAM_MOON_SHARE: Vec3 = Vec3::new(0.20, 0.24, 0.30);
+    pub(crate) const STEAM_HEARTH_SHARE: Vec3 = Vec3::new(0.25, 0.215, 0.19);
     pub(crate) const NIGHT_TINT: Vec3 = Vec3::new(0.45, 0.55, 0.85);
     /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const TAU: f32 = std::f32::consts::TAU;
@@ -1215,20 +1217,54 @@ mod tests {
         }
     }
 
+    /// What the hour's own light, dimmed and blued, gives a point `night` into the night.
+    fn hour_alone(s: f32, crown: f32, sun_seen: f32, night: f32) -> Vec3 {
+        let light = light_at(night);
+        let dimmed = STEAM_AMBIENT * light.y + STEAM_SUNLIGHT * light.x * sun_seen;
+        shaded(dimmed, s, crown) * Vec3::ONE.lerp(NIGHT_TINT, night)
+    }
+
+    /// By the mouths the halls' warm share holds little blue, so there blue is only never less.
     #[test]
-    fn at_night_the_moon_and_the_halls_leave_no_point_as_dark_as_the_hour_alone_would() {
+    fn at_night_the_moon_and_the_halls_lift_the_steam_well_over_the_hours_own_light() {
         for (s, crown, sun_seen) in points() {
-            let hour = (STEAM_AMBIENT * 0.35 + STEAM_SUNLIGHT * 0.08 * sun_seen) * NIGHT_TINT;
-            let night = steam_colour(s, crown, sun_seen, light_at(1.0));
+            let hour = hour_alone(s, crown, sun_seen, 1.0);
+            let gain = steam_colour(s, crown, sun_seen, light_at(1.0)) / hour;
+            let least_blue = if s < STEAM_HEARTH_TO {
+                1.0 - 1.0e-6
+            } else {
+                1.35
+            };
             assert!(
-                night.cmpgt(shaded(hour, s, crown) * 1.35).all(),
-                "{s} {crown} {sun_seen}: {night}"
+                gain.cmpgt(Vec3::new(1.35, 1.35, least_blue)).all(),
+                "{s} {crown} {sun_seen}: {gain}"
             );
         }
     }
 
+    #[test]
+    fn by_the_mouths_the_shaded_steam_keeps_the_hours_blue_all_night() {
+        let sun_seen = darkest_sun_seen();
+        let night = steam_colour(0.0, 0.5, sun_seen, light_at(1.0));
+        let hour = hour_alone(0.0, 0.5, sun_seen, 1.0);
+        assert!((night.z - hour.z).abs() < 1.0e-6, "{night} over {hour}");
+    }
+
+    #[test]
+    fn the_nights_light_takes_over_only_in_the_last_third_of_the_way_into_the_night() {
+        let lifted = |night| {
+            points().any(|(s, crown, sun_seen)| {
+                let colour = steam_colour(s, crown, sun_seen, light_at(night));
+                !colour.abs_diff_eq(hour_alone(s, crown, sun_seen, night), 1.0e-6)
+            })
+        };
+        assert!(!lifted(2.0 / 3.0));
+        assert!(lifted(0.75));
+    }
+
     /// Behind the column the night city's green is shown near 70 of 255 in the plain light and
-    /// near 92 under the golden one.
+    /// near 92 under the golden one. The owner's softer night puts the column's middle over both,
+    /// near 107.
     #[test]
     fn at_night_the_column_is_pale_and_cool_and_warm_only_by_the_mouths() {
         let shown = |s| {
@@ -1238,7 +1274,7 @@ mod tests {
         };
         let [red, green, blue] = shown(0.5).map(display_level);
         assert!(
-            (115.0..135.0).contains(&green) && blue > red + 10.0,
+            (100.0..115.0).contains(&green) && blue > red + 10.0,
             "{red} {green} {blue}"
         );
         for s in [STEAM_HEARTH_TO, 0.5, 0.9] {
@@ -1272,23 +1308,23 @@ mod tests {
     const TONEMAPPED_NIGHT: [NightColour; 3] = [
         NightColour {
             point: (0.5, 0.5, 0.86),
-            linear: Vec3::new(0.216, 0.240, 0.280),
-            tonemapped: Vec3::new(0.1943, 0.2137, 0.2467),
+            linear: Vec3::new(0.139, 0.155, 0.183),
+            tonemapped: Vec3::new(0.1344, 0.1489, 0.1738),
         },
         NightColour {
             point: (0.0, 0.5, 0.86),
-            linear: Vec3::new(0.317, 0.256, 0.212),
-            tonemapped: Vec3::new(0.2723, 0.2243, 0.1884),
+            linear: Vec3::new(0.209, 0.167, 0.139),
+            tonemapped: Vec3::new(0.1948, 0.1580, 0.1330),
         },
         NightColour {
             point: (0.5, 1.0, 1.0),
-            linear: Vec3::new(0.320, 0.353, 0.408),
-            tonemapped: Vec3::new(0.2640, 0.2880, 0.3275),
+            linear: Vec3::new(0.206, 0.229, 0.266),
+            tonemapped: Vec3::new(0.1876, 0.2061, 0.2368),
         },
     ];
 
     #[test]
-    fn the_display_curve_stays_within_five_levels_of_the_tonemapper_on_the_night_steam() {
+    fn the_display_curve_stays_within_three_levels_of_the_tonemapper_on_the_night_steam() {
         for night in TONEMAPPED_NIGHT {
             let (s, crown, sun_seen) = night.point;
             let linear = steam_colour(s, crown, sun_seen, light_at(1.0));
@@ -1303,7 +1339,7 @@ mod tests {
                 .zip(night.tonemapped.to_array())
             {
                 let apart = (display_level(steam_shown(channel)) - display_level(expected)).abs();
-                assert!(apart <= 5.0, "{linear}: {apart} levels apart");
+                assert!(apart <= 3.0, "{linear}: {apart} levels apart");
             }
         }
     }
@@ -1414,9 +1450,10 @@ mod tests {
         }
     }
 
+    /// Further, by day and by night, than the display curve is allowed to be.
     #[test]
     fn samples_tonemapped_before_the_blend_would_be_far_off() {
-        for (night, least) in [(0.0, 20.0), (1.0, 6.0)] {
+        for (night, least) in [(0.0, 20.0), (1.0, 10.0)] {
             let apart = furthest_from_hdr(night, Column::tonemapped_before_the_blend);
             assert!(apart >= least, "{night}: {apart} levels apart");
         }

@@ -110,7 +110,7 @@
 #  - F4 in the preview changes the steam box: by 4 from Original to Dawn, and by 20 from Original
 #    to Night and back. Dawn is not compared with Night: the log says each light was reached.
 #    What the 20 proves: steam that keeps its day light into the night fails (calculated for High:
-#    the box changes by 48 at least, and by 4.1 at most with such steam). It does not prove that
+#    the box changes by 63 at least, and by 4.1 at most with such steam). It does not prove that
 #    the preview draws steam: the city alone changes by 70 there. The log and the pictures do.
 # Logs: a High run says once that the steam is on with 4 vents, Off does not; only `clouds` draws
 # clouds; no error, panic, shader failure or weather warning. Every run, Off too, hides 46 vent

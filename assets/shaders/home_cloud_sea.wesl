@@ -17,33 +17,20 @@ import super::home_weather::{
     weather, depth_texture, Ray, Marched, NO_SURFACE, pixel_ndc, camera_ray, surface_distance, view_depth,
     tile_jitter, pixel_jitter, steam_along, march_output,
 };
-
-// The colours that distance turns a cloud into: a clear sky's and a storm's, on the side away from the sun and on
-// the sun's.
-struct Haze {
-    horizon_away: vec4<f32>,
-    horizon_sunward: vec4<f32>,
-    middle_away: vec4<f32>,
-    middle_sunward: vec4<f32>,
-    zenith_away: vec4<f32>,
-    zenith_sunward: vec4<f32>,
-    storm_away: vec4<f32>,
-    storm_sunward: vec4<f32>,
-    storm_above: vec4<f32>,
-}
+import super::home_clear_sky::{PlainSky, plain_sky, air_share, falling};
 
 // Keep in step with `SeaUniform` in sea.rs.
 struct Sea {
-    // Toward the sun, and how much of the storm's haze stands in the clear sky's place.
+    // Toward the sun, and how much of the storm's overcast stands in the clear sky's place.
     sun: vec4<f32>,
     // The light of a sunlit top; the sky's on a high top; what is left in the valleys; what is left under the
-    // upper cloud; the dark behind the gaps.
+    // upper cloud.
     sun_rgb: vec4<f32>,
     sky_rgb: vec4<f32>,
     low_rgb: vec4<f32>,
     under_rgb: vec4<f32>,
-    deep_rgb: vec4<f32>,
-    haze: Haze,
+    // The sky behind, which distance turns a cloud into.
+    plain: PlainSky,
     // How far the wind has carried the clouds (x, z), and the ring's turn as its cosine and sine.
     drift_turn: vec4<f32>,
     // The weights of the ring maps' four storm values.
@@ -121,9 +108,10 @@ const DECK_MIDDLE_M: f32 = 850.0;
 const VAULT_FROM_M: f32 = 4100.0;
 const VAULT_TO_M: f32 = 2500.0;
 const VAULT_LIFT_M: f32 = 2200.0;
-// Home's camera looks at places inside this box, a half to each side, and never flatter than this slope (the
-// layout's `bounds_m` and the orbit's `min_pitch`).
-const SIGHT_BOX_M: vec2<f32> = vec2<f32>(600.0, 400.0);
+// Home's camera looks at places inside this box, a half to each side of its middle, and never flatter than this slope
+// (the layout's `watch_bounds_m`, which hold `bounds_m` too, and the orbit's `min_pitch`).
+const SIGHT_MIDDLE_M: vec2<f32> = vec2<f32>(450.0, 0.0);
+const SIGHT_BOX_M: vec2<f32> = vec2<f32>(1050.0, 400.0);
 const LOWEST_SIGHT: f32 = 0.2125;
 // The veils between the clouds end here, and wisps and mist keep between two heights.
 const VEIL_TOP_M: f32 = -170.0;
@@ -132,9 +120,14 @@ const WISP_FLOOR_M: f32 = -200.0;
 // The island lies inside a box this wide and deep on each side, and its wisps reach so far from it.
 const ISLAND_BOX_M: vec2<f32> = vec2<f32>(494.0, 398.0);
 const WISP_REACH_M: f32 = 85.0;
-// Where the great waterfall meets the clouds.
-const FALL_AT_M: vec2<f32> = vec2<f32>(196.0, 322.0);
+// Where the great waterfall goes into the clouds: the middle of its water, half its width and depth, and the height
+// at which the city's model of it ends.
+const FALL_AT_M: vec2<f32> = vec2<f32>(222.0, 322.0);
+const FALL_HALF_M: vec2<f32> = vec2<f32>(26.0, 5.0);
+const FALL_END_M: f32 = -209.0;
+// Its mist keeps inside this distance and over this height.
 const FALL_REACH_M: f32 = 130.0;
+const FALL_MIST_FLOOR_M: f32 = -285.0;
 
 // What no gap reaches: nothing here to hop to.
 const NOWHERE_M: f32 = 1500.0;
@@ -193,11 +186,6 @@ struct SeaSeen {
     light: vec3<f32>,
     haze: f32,
     trans: f32,
-}
-
-// 1 at `near` and below, 0 at `far` and above.
-fn falling(near: f32, far: f32, x: f32) -> f32 {
-    return 1.0 - smoothstep(near, far, x);
 }
 
 fn closed() -> f32 {
@@ -446,7 +434,8 @@ fn sheet_density(sheet: f32, cover: f32) -> f32 {
 }
 
 // What the camera leaves to the sea: near the island nothing may stand higher than the walkway's camera sees over,
-// and farther out nothing of it (`deck` 0) may reach the lowest line of sight to the city.
+// and farther out nothing of it (`deck` 0) may reach the lowest line of sight to the city or to the Fallow, which the
+// Watch Stair looks at.
 fn under_the_lid(p: vec3<f32>, deck: f32) -> f32 {
     let out = island_ellipse(p.xz);
     if out < 1.7 {
@@ -456,7 +445,7 @@ fn under_the_lid(p: vec3<f32>, deck: f32) -> f32 {
     if length(p.xz) > RING_FROM_M {
         return 1.0;
     }
-    let sight = LOWEST_SIGHT * length(max(abs(p.xz) - SIGHT_BOX_M, vec2<f32>(0.0)));
+    let sight = LOWEST_SIGHT * length(max(abs(p.xz - SIGHT_MIDDLE_M) - SIGHT_BOX_M, vec2<f32>(0.0)));
     return max(deck, falling(sight - 16.0, sight, p.y));
 }
 
@@ -506,10 +495,13 @@ fn wisp_gap(p: vec3<f32>) -> vec2<f32> {
     if !knows_the_island() {
         return vec2<f32>(NO_SURFACE);
     }
-    if p.y > WISP_TOP_M || p.y < WISP_FLOOR_M {
-        return vec2<f32>(max(p.y - WISP_TOP_M, WISP_FLOOR_M - p.y), NO_SURFACE);
+    if p.y > WISP_TOP_M || p.y < FALL_MIST_FLOOR_M {
+        return vec2<f32>(max(p.y - WISP_TOP_M, FALL_MIST_FLOOR_M - p.y), NO_SURFACE);
     }
     let to_fall = distance(p.xz, FALL_AT_M) - FALL_REACH_M;
+    if p.y < WISP_FLOOR_M {
+        return vec2<f32>(clamp(to_fall, 0.0, WISP_FLOOR_M - p.y), NO_SURFACE);
+    }
     let outside = length(max(abs(p.xz) - ISLAND_BOX_M, vec2<f32>(0.0)));
     if outside > WISP_REACH_M && to_fall > 0.0 {
         return vec2<f32>(min(outside - WISP_REACH_M, to_fall), NO_SURFACE);
@@ -522,10 +514,10 @@ fn read_wisps(place: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(wisp_noise, repeating, place, 0.0);
 }
 
-// Wisps pulled up the cliff, `away` metres from it, and mist where the waterfall goes in.
+// Wisps pulled up the cliff, `away` metres from it, and the mist of the waterfall.
 fn wisps_at(p: vec3<f32>, away: f32) -> f32 {
     let time = sea.time_growth.x;
-    var rho = 0.0;
+    var rho = fall_mist(p);
     let height = falling(-86.0, -46.0, p.y) * smoothstep(-196.0, -150.0, p.y);
     let edge = falling(8.0, 80.0, away) * smoothstep(-70.0, -20.0, away);
     if height > 0.0 && edge > 0.0 {
@@ -535,12 +527,26 @@ fn wisps_at(p: vec3<f32>, away: f32) -> f32 {
         let m = read_wisps((climbing + vec3<f32>((n.r - 0.5) * 50.0, 0.0, (n.b - 0.5) * 50.0)) / 120.0);
         rho += 0.020 * smoothstep(0.50, 0.74, 0.65 * n.b + 0.35 * m.a) * height * edge;
     }
-    let r = length((p - vec3<f32>(FALL_AT_M.x, -140.0, FALL_AT_M.y + 8.0)) * vec3<f32>(1.0, 1.15, 1.0));
-    if r < 118.0 {
-        let m = read_wisps(vec3<f32>(p.x, p.y - 6.0 * time, p.z) / 130.0);
-        rho += 0.034 * falling(22.0, 116.0, r + (m.g - 0.5) * 110.0) * (0.45 + 1.1 * m.a);
-    }
     return rho;
+}
+
+// The mist that rises where the waterfall goes in, and the denser spray about the water itself, which thickens on the
+// way down until nothing shows where the water ends.
+fn fall_mist(p: vec3<f32>) -> f32 {
+    let from_water = max(abs(p.xz - FALL_AT_M) - FALL_HALF_M, vec2<f32>(0.0));
+    let aside = length(from_water);
+    if aside > FALL_REACH_M - FALL_HALF_M.x {
+        return 0.0;
+    }
+    let m = read_wisps(vec3<f32>(p.x, p.y - 6.0 * sea.time_growth.x, p.z) / 130.0);
+    let torn = m.g - 0.5;
+    let r = length((p - vec3<f32>(FALL_AT_M.x, -145.0, FALL_AT_M.y + 8.0)) * vec3<f32>(1.0, 1.15, 1.0));
+    let mist = 0.026 * falling(22.0, 116.0, r + torn * 110.0) * falling(100.0, 118.0, r);
+    // Below the water's end it hangs in rags.
+    let down = falling(FALL_END_M + 8.0, -125.0, p.y)
+        * smoothstep(FALL_MIST_FLOOR_M + 20.0, FALL_END_M - 4.0, p.y + torn * 40.0);
+    let spray = 0.095 * down * falling(8.0, 46.0, aside + torn * 60.0);
+    return (mist + spray) * (0.45 + 1.1 * m.a);
 }
 
 // ---- Light ----------------------------------------------------------------------------------------------
@@ -643,29 +649,6 @@ fn sun_share(p: vec3<f32>, ray: vec3<f32>, toward: vec2<f32>, body: Body, fold: 
 }
 
 // ---- Distance -------------------------------------------------------------------------------------------
-
-// What distance turns a cloud into: the plain sky of the same bearing and height, and under the horizon the
-// horizon's own. In a storm that is a pale strip low down and dark slate above it.
-fn haze_colour(ray: vec3<f32>) -> vec3<f32> {
-    let y = max(ray.y, 0.012);
-    let level = length(ray.xz);
-    let across = dot(ray.xz, sea.sun.xz) / max(level * length(sea.sun.xz), 1.0e-4);
-    let sunward = smoothstep(-0.6, 1.0, across) * falling(0.75, 1.0, y);
-    let horizon = mix(sea.haze.horizon_away.rgb, sea.haze.horizon_sunward.rgb, sunward);
-    let middle = mix(sea.haze.middle_away.rgb, sea.haze.middle_sunward.rgb, sunward);
-    let zenith = mix(sea.haze.zenith_away.rgb, sea.haze.zenith_sunward.rgb, sunward);
-    let clear = mix(mix(horizon, middle, 1.0 - exp(-17.0 * y)), zenith, 1.0 - exp(-2.6 * y));
-    let low = mix(sea.haze.storm_away.rgb, sea.haze.storm_sunward.rgb, sunward);
-    let storm = mix(low, sea.haze.storm_above.rgb, smoothstep(0.02, 0.17, y));
-    return mix(clear, storm, sea.sun.w);
-}
-
-// The share of a colour that the air takes on `t` metres. It is thinner higher up: the upper cloud and the towers'
-// tops stay clear longer.
-fn air_share(t: f32, y: f32) -> f32 {
-    let reach = sea.air.x * (1.0 + mix(0.00055, 0.0015, closed()) * max(y, 0.0));
-    return 1.0 - exp(-max(0.0, t - 1100.0) / reach);
-}
 
 // ---- The march ------------------------------------------------------------------------------------------
 
@@ -776,7 +759,7 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
                 colour /= total;
                 coloured = true;
             }
-            let air = air_share(t, p.y);
+            let air = air_share(t, p.y, sea.air.x, closed());
             let shown = weight * falling(SEA_FADE_M, SEA_REACH_M, t);
             seen.light += colour * (shown * (1.0 - air));
             seen.haze += shown * air;
@@ -802,16 +785,12 @@ fn rain_colour() -> vec3<f32> {
     return sea.sky_rgb.rgb * vec3<f32>(0.62, 0.70, 0.74);
 }
 
-// The clouds before a pixel's surface: light and transmittance. Where the ray meets none, below the horizon the
-// dark behind the gaps takes the place of the sky.
+// The clouds before a pixel's surface: light and transmittance. What distance takes of a cloud becomes the plain sky
+// of the same bearing and height, and under the horizon the horizon's own.
 fn cloud_sea(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> vec4<f32> {
     let seen = sea_along(ray, end, jitter, texel_angle);
-    let clouds = seen.light + haze_colour(ray.direction) * seen.haze;
-    if end < NO_SURFACE {
-        return vec4<f32>(clouds, seen.trans);
-    }
-    let deep = smoothstep(0.03, 0.30, -ray.direction.y) * seen.trans;
-    return vec4<f32>(clouds + sea.deep_rgb.rgb * deep, seen.trans - deep);
+    let far = plain_sky(ray.direction, sea.sun, sea.plain);
+    return vec4<f32>(seen.light + far * seen.haze, seen.trans);
 }
 
 // What a texel of a picture `rows` high spans a metre away.

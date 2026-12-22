@@ -391,3 +391,99 @@ fn fragment_depth_msaa(surface: Surface) -> @location(0) vec4<f32> {
     color.a *= contact / f32(samples);
     return apply_daylight(color);
 }
+
+// ---- Clouds Ultra: the painted islands in the light and air of the hour -----------------------------------
+//
+// Down to `in_weather` this is home_clear_sky.wesl's text, which has no way to be imported here. A test in
+// home/art/weather/outlying.rs holds the two together.
+
+// The colours of an hour: a clear sky's and a storm's, on the side away from the sun and on the sun's.
+struct PlainSky {
+    horizon_away: vec4<f32>,
+    horizon_sunward: vec4<f32>,
+    middle_away: vec4<f32>,
+    middle_sunward: vec4<f32>,
+    zenith_away: vec4<f32>,
+    zenith_sunward: vec4<f32>,
+    storm_away: vec4<f32>,
+    storm_sunward: vec4<f32>,
+    storm_above: vec4<f32>,
+}
+
+// Keep in step with `ClearSkyUniform` in clear_sky.rs.
+struct ClearSky {
+    // Toward the sun or the moon, and how much of the storm's overcast stands in the clear sky's place.
+    sun: vec4<f32>,
+    plain: PlainSky,
+    // The light round the sun or the moon, and its disc: none while it stands under the horizon.
+    halo_rgb: vec4<f32>,
+    disc_rgb: vec4<f32>,
+    // The light in the highest cloud, and the dark below the horizon.
+    veil_rgb: vec4<f32>,
+    deep_rgb: vec4<f32>,
+    // How bright the stars and the Scar are; the rest unused.
+    night: vec4<f32>,
+    // The light on the islands far out, as a share of a fair noon's.
+    land_rgb: vec4<f32>,
+    // Metres in which the air takes 63 percent of a colour; how closed the upper cloud is; the rest unused.
+    air: vec4<f32>,
+}
+
+@group(3) @binding(3) var<uniform> clear: ClearSky;
+
+// 1 at `near` and below, 0 at `far` and above.
+fn falling(near: f32, far: f32, x: f32) -> f32 {
+    return 1.0 - smoothstep(near, far, x);
+}
+
+// ---- The plain sky ---------------------------------------------------------------------------------------
+
+// The sine of the lowest height the sky's colours are taken at: under it stands the same colour.
+const LOWEST_SKY: f32 = 0.012;
+
+// 1 where `ray` bears toward the sun, -1 where it bears away from it.
+fn toward_sun(ray: vec3<f32>, sun: vec4<f32>) -> f32 {
+    return dot(ray.xz, sun.xz) / max(length(ray.xz) * length(sun.xz), 1.0e-4);
+}
+
+fn plain_fair(ray: vec3<f32>, sun: vec4<f32>, sky: PlainSky) -> vec3<f32> {
+    let y = max(ray.y, LOWEST_SKY);
+    let sunward = smoothstep(-0.6, 1.0, toward_sun(ray, sun)) * falling(0.75, 1.0, y);
+    let horizon = mix(sky.horizon_away.rgb, sky.horizon_sunward.rgb, sunward);
+    let middle = mix(sky.middle_away.rgb, sky.middle_sunward.rgb, sunward);
+    let zenith = mix(sky.zenith_away.rgb, sky.zenith_sunward.rgb, sunward);
+    return mix(mix(horizon, middle, 1.0 - exp(-17.0 * y)), zenith, 1.0 - exp(-2.6 * y));
+}
+
+// A pale strip low down and dark slate above it.
+fn plain_storm(ray: vec3<f32>, sun: vec4<f32>, sky: PlainSky) -> vec3<f32> {
+    let low = mix(sky.storm_away.rgb, sky.storm_sunward.rgb, smoothstep(0.1, 1.0, toward_sun(ray, sun)));
+    return mix(low, sky.storm_above.rgb, smoothstep(0.02, 0.17, max(ray.y, LOWEST_SKY)));
+}
+
+// The sky without anything in it: what distance turns a cloud into. `sun` as in `ClearSky`.
+fn plain_sky(ray: vec3<f32>, sun: vec4<f32>, sky: PlainSky) -> vec3<f32> {
+    return mix(plain_fair(ray, sun, sky), plain_storm(ray, sun, sky), sun.w);
+}
+
+// ---- The air --------------------------------------------------------------------------------------------
+
+// The share of a colour that the air takes on `t` metres, where it takes 63 percent in `reach_m`. It is thinner
+// higher up, `y` metres over the city: the upper cloud and the towers' tops stay clear longer.
+fn air_share(t: f32, y: f32, reach_m: f32, closed: f32) -> f32 {
+    let reach = reach_m * (1.0 + mix(0.00055, 0.0015, closed) * max(y, 0.0));
+    return 1.0 - exp(-max(0.0, t - 1100.0) / reach);
+}
+
+// An island below the city, `from_eye` away and painted in a fair noon's light, as the hour and the weather show it.
+fn in_weather(painted: vec3<f32>, from_eye: vec3<f32>) -> vec3<f32> {
+    let t = length(from_eye);
+    let air = air_share(t, 0.0, clear.air.x, clear.air.y);
+    return mix(painted * clear.land_rgb.rgb, plain_sky(from_eye / t, clear.sun, clear.plain), air);
+}
+
+@fragment
+fn fragment_in_weather(surface: Surface) -> @location(0) vec4<f32> {
+    let painted = shade_surface(surface);
+    return vec4<f32>(in_weather(painted.rgb, surface.world_position.xyz - view.world_position), painted.a);
+}

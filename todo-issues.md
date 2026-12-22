@@ -1160,26 +1160,49 @@ meets none of these cases.
   wall-clock limit. To prove the cause, cover the window of a run with a short warm-up, then repeat
   with `display.vsync = off`.
 
-## Home weather: lines in the cloud sea and dots on hanging vines
+## Home weather: lines in the clouds at Low and High
 
 - **What and how it shows:** In stills of `28a9d5ff` at 2560x1440 with Clouds High: fine horizontal
-  lines in the cloud sea at flat views (walkway, cliff), and single reddish dots where vines hang
-  into the cloud. The old clouds show the dots too, more faintly.
+  lines in the bank at flat views (walkway, cliff). Clouds Ultra has a march of its own.
 - **Where:** `aetherfall.worktrees/reports/clouds-before-after/edges.png` and `final/`.
-- **Lines, likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
+- **Likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
   where each ray meets the bank's top, up to 1,500 m away: tens of metres a step at a flat view,
   where full density is opaque within a step and the noise has detail at 29 m. The first sample
   that hits decides the pixel, and the sample places follow the screen row. The composite's tile
   filter removes the 2x2 pattern only.
-- **Dots, likely cause:** `cloud_pick` in `assets/shaders/home_weather_upsample.wesl` gives no cloud
-  to a pixel nearer than every texel of its window (`FRONT_GAP_BOUND`). The march samples one pixel
-  of each 2x2 block, so a thin stem between samples keeps its own colour although cloud lies in
-  front of it. Steam has `steam_share` for this case, the clouds have nothing like it.
-- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; causes
-  read from the shaders, neither tried.
-- **Suggested fix:** Lines: try more bank steps on one still to confirm, then shorten the steps where
-  the density starts, or fade noise finer than a step as `steam_keep` does. Dots: give such a pixel
-  the part of the cloud that lies before its surface.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; the
+  cause read from the shader, not tried.
+- **Suggested fix:** Try more bank steps on one still to confirm, then shorten the steps where
+  the density starts, or fade noise finer than a step as `steam_keep` does.
+- **Owner:** Agent 2.
+
+## Clouds Ultra has no islands far out
+
+- **What and how it shows:** With Clouds Ultra the ten shelves of rock and the four painted cards
+  with their falls are hidden. They are painted for one fair noon and look flat in its sky. The owner
+  chose this on 22/12/2026; islands of real rock come later. Off, Low and High keep them.
+- **Where:** `OutlyingIslands` in `crates/aetherfall/src/home/art/weather/outlying.rs`. With
+  `--agent-playtest`, numpad 6 brings the old ones back.
+- **Found:** 22/12/2026, task `cloud-sea-stage-1`.
+- **Suggested fix:** Model islands of the city's rock for the ten shelves (`SHELVES` in
+  `archipelago.rs`) and the four cards, lit by the scene's sun and standing in the clouds. Then
+  remove `LandMaterial`, `fragment_in_weather` and the key. The painted ones stay for Off, Low and
+  High unless the owner decides otherwise.
+- **Owner:** Agent 2.
+
+## A storm of Clouds Ultra does not dim the steam
+
+- **What and how it shows:** In a full storm the city falls to about half its light, but the steam
+  keeps full daylight (or moonlight) and stands out white. The metal of the engine halls keeps
+  mirroring the fair sky. A storm comes only by numpad 3 with `--agent-playtest`, so no player
+  sees it yet. Cure it before a storm reaches players.
+- **Where:** `aetherfall.worktrees/reports/cloud-sea-stage-1/real/pictures/sky-noon-low-storm.png`;
+  `steam_light` in `home/art/weather.rs` and `home/art/steam.rs`, `metal.rs`.
+- **Found:** 22/12/2026, task `cloud-sea-stage-1`, review 3.
+- **Suggested fix:** Put what the storm takes into the unused `steam_light.w` (0 while `SeaDrawn` is
+  false: the storm's value stays set when Ultra is left) and multiply the finished steam colour by
+  the rest. Dimming only the sun's share fails at night. Change
+  `STEAM_POINT_COLOUR_SOURCE` with it.
 - **Owner:** Agent 2.
 
 ## The thresholds of the speed suite are not measured
@@ -1471,3 +1494,19 @@ meets none of these cases.
 - **The walk's motion check has little room:** the least change was calculated as 2.7 at 222 m and
   3.4 at 338 m, against a bar of 1.5 in `tools/walk_home_steam.sh`. Check it on real pictures.
 - **Found:** 22/12/2026, task `steam-90`.
+
+## City lamps: the Covenant lamp does not follow its covenant, and other open points
+
+- **Covenant lamp:** `rc-50-west-stair-lantern` is the Covenant lamp (`data/home/city_names.ron`),
+  which by the design burns while a covenant runs, day and night. Before `city-lamps` it was lit
+  always; now it follows the hour like every lantern, so by day it is dark during a covenant too.
+  Fix: leave it out of the hour's rule and light it by the running covenant.
+- **Still lit by day:** the lanterns of `great-stair`, `side-stairs`, `arcades` and `upper-court`
+  share a material with windows of the same model. The new lantern models cure it. The house
+  lanterns and the roof crowns of `infill` share theirs too; the crowns stay lit as windows.
+- **Names:** the rule depends on six model file names. A new city release needs a noon picture of
+  the lanterns, or a release check of these names.
+- **Repeated code:** `home/art/glow/city_lamps.rs` and `hall_lights.rs` each keep the glow a model
+  came with. Share one store.
+- **Test gap:** no test for a model that leaves at night and returns.
+- **Found:** 22/12/2026, task `city-lamps`, reviews of 82cf6a7f.
