@@ -777,7 +777,8 @@ def embedded_ktx2(raw, *slots, materials=None):
 
 class SyntheticCity(unittest.TestCase):
     """Builds a complete synthetic release in the shape of the installed R5a: KTX2 maps and
-    images, the steam plume images PNG, and maps.json naming each map's colour space."""
+    images, and maps.json naming each map's colour space. Its steam plume images are PNG, which
+    the audits allow."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

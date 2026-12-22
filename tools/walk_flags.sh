@@ -12,7 +12,7 @@ if [[ -n ${PWQ_TREE:-} && ${BEVY_ASSET_ROOT:-} == "$PWQ_TREE" &&
     walk_city_home=$(getent passwd "$UID" | cut -d: -f6)
     [[ $walk_city_home == /* ]] || { echo "Cannot locate the installed city home" >&2; exit 1; }
 fi
-walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r4c/city"
+walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r5a-ktx2/city"
 export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
 export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 

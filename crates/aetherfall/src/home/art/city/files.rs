@@ -192,8 +192,8 @@ impl CityProblem {
 }
 
 /// Where the game looks for the city: the variable if it is set, else the installed release's
-/// own folder (`aetherfall/release-2c4e6706-r4c/city`) in the player's data folder. A folder that
-/// is not there is the first problem of the check, not of this.
+/// own folder (`aetherfall/release-2c4e6706-r5a-ktx2/city`) in the player's data folder. A
+/// folder that is not there is the first problem of the check, not of this.
 pub(super) fn city_folder(
     variable: Option<OsString>,
     data_folder: Option<PathBuf>,
