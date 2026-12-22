@@ -54,7 +54,8 @@
 #   - mean colour of each 80 px tile of opening, at-222, canal and at-40: 5 levels. The run read 3.98,
 #     3.28 and 3.90 in opening, canal and at-40.
 #   - at-222 has a cap of 12.5 while TAA is not the default, then 5: the run read 8.17 there (plants;
-#     7.9 at the side stairs and window bars).
+#     7.9 at the side stairs and window bars). There TAA is nearer the truth than SMAA, so before TAA
+#     becomes the default this limit is measured again, against a truth picture.
 #   - mean colour of each of those four stills as a whole: 2 levels. The run read 1.24 at most.
 #   - every TAA still holds more fine detail than SMAA's blurred by 1 px. Set on walk f5193099,
 #     in the golden light.

@@ -983,8 +983,9 @@ meets none of these cases.
     job d5247f83, none under SMAA.
   - Too bright at 222 m: TAA swallows the thin dark risers of the main stair. Its stone was 3.69
     levels from SMAA's in job d5247f83, and against a truth picture TAA was 3.20 too bright, SMAA
-    1.45. It is not the main stair alone: at 222 m the side stairs, window bars and plants are up
-    to 8 levels off SMAA's too (80 px tiles).
+    1.45. The side stairs, window bars and plants at 222 m also differ from SMAA's by up to 8
+    levels (80 px tiles), but that is no fault of TAA's: pixel by pixel TAA is nearer the truth
+    there than SMAA (`aetherfall.worktrees/reports/taa-memory/four-places-today.txt`).
 - **Evidence:** `aetherfall.worktrees/reports/taa-todays-light`: `stairs-4s-normal-size.mp4`,
   `stairs-taa-each-second-normal-size.png`, `sheet-stairs-flicker.jpg`, `sheet-stone-truth.png`,
   `WALK-LIMITS.md`.
