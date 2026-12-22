@@ -24,7 +24,9 @@ export LC_ALL=C
 # L while the picture stands still. The budget is judged for each view at 1280x720; 2560x1440 is
 # reported and not judged, but a broken run there still fails the walk, after 1280x720's lines. The
 # card's clock stands beside each time, as a lightly loaded card clocks down.
-# A still picture is taken by the walker's settle step, once two captures are alike.
+# A still picture is taken by the walker's settle step, once two captures are alike. The game's
+# window and the stills of a timed run have its size, and the two Off runs of a size reach the same
+# nearer view, so a wheel notch lost in one of them fails.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -664,23 +666,41 @@ def check_timed_run(name, run):
         require_fitted_gardens(run, 1)
 
 
+def check_window(run, size):
+    """The game's own last word on its window."""
+    windows = re.findall(r"(?m)Display settings: .* window=(\d+x\d+)$", log_of(run))
+    if windows[-1:] != [size]:
+        fail(f"run {run} did not run in a {size} window: the game logged {', '.join(windows) or 'none'}")
+
+
+def check_stills(run, size):
+    for view in TIMED_VIEWS:
+        width, height = picture(run, view).size
+        if f"{width}x{height}" != size:
+            fail(f"the {view} still of run {run} is {width}x{height}, not {size}")
+
+
 def check_wheel(runs):
-    """The settled pictures of each run's two views differ: the wheel reached the Table."""
+    """The wheel reached the Table in every run, and by as much in both Off runs."""
     for run in runs.values():
         require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table")
+    require_same((runs["Off"], "nearer"), (runs["Off again"], "nearer"),
+                 "the two Off runs did not reach the same nearer view")
 
 
-def measure(runs):
+def measure(size, runs):
     """What the views of one size's runs cost, once every run is checked."""
     for name, run in runs.items():
         check_timed_run(name, run)
+        check_window(run, size)
+        check_stills(run, size)
     check_wheel(runs)
     return {name: view_times(run) for name, run in runs.items()}
 
 
 def judge_size(size, runs):
     """Prints one size's numbers and verdicts, and returns the judged verdicts that are no PASS."""
-    times = measure(runs)
+    times = measure(size, runs)
     for view in TIMED_VIEWS:
         print_times(size, view, times)
     not_passed = []

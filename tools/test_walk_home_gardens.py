@@ -160,6 +160,9 @@ def home_entry(late):
     return [shown, *fits, ready] if late else [*fits, shown, ready]
 
 
+window = "800x600" if fault == f"wrong-window-{run}" else value("-S")
+others = [f"Display settings: file={settings} mode=windowed size={value('-S')} window={window}",
+          *others]
 if turned_on_in_game:
     log = [*others, shown, ready, *fits]
 else:
@@ -332,8 +335,13 @@ for step in steps:
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
     if shot == "nearer" and (fault, run) != ("wheel-missed", "gpu-off"):
-        draw.rectangle((200, 400, 500, 650), fill=(40, 40, 200))
-    image.save(out / f"{tag}-{shot}.png")
+        # With one notch lost the camera stays farther, and the picture shows it.
+        far = (380, 550) if fault == f"lost-notch-{run}" else (500, 650)
+        draw.rectangle((200, 400, *far), fill=(40, 40, 200))
+    # Everything is drawn as on 1280x720 and fills the run's window.
+    size = "640x360" if fault == f"wrong-still-{run}" and shot == "nearer" else value("-S")
+    image = image.resize(tuple(map(int, size.split("x"))), Image.NEAREST)
+    image.save(out / f"{tag}-{shot}.png", compress_level=1)
 '''
 
 
@@ -561,6 +569,22 @@ class WalkHomeGardens(unittest.TestCase):
         ):
             with self.subTest(fault=fault):
                 self.assert_breaks_the_timing(name, fault, message)
+
+    def test_a_timed_run_in_the_wrong_window_or_with_a_still_of_another_size_fails(self):
+        for name, size in (("gpu-off", "1280x720"), ("gpu-high-1440", "2560x1440")):
+            for fault, message in (
+                ("wrong-window", f"run {name} did not run in a {size} window"),
+                ("wrong-still", f"the nearer still of run {name} is 640x360, not {size}"),
+            ):
+                with self.subTest(run=name, fault=fault):
+                    self.assert_breaks_the_timing(name, f"{fault}-{name}", message)
+
+    def test_a_wheel_notch_lost_in_an_off_run_fails(self):
+        # The picture still differs from the opening: only the other Off run shows the loss.
+        for name in ("gpu-off", "gpu-off-again", "gpu-off-1440", "gpu-off-again-1440"):
+            with self.subTest(run=name):
+                self.assert_breaks_the_timing(name, f"lost-notch-{name}",
+                                              "the two Off runs did not reach the same nearer view")
 
     def test_a_broken_2560x1440_run_keeps_the_judged_failure_in_the_message(self):
         run = self.assert_fails("gpu-over-and-broken-1440", "Dark Factory walk gpu-off-1440 failed")
