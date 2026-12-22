@@ -60,6 +60,11 @@ impl Cover {
         }
     }
 
+    /// What the last look at the renderer still missed.
+    pub(crate) fn missing(&self) -> &[&'static str] {
+        &self.missing
+    }
+
     fn has_expired(&self, now: Duration) -> bool {
         now - self.limit_from >= self.view.limit()
     }

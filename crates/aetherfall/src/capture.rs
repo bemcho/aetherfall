@@ -1,8 +1,8 @@
 //! Movie capture (`--capture SHOT.ron --capture-out FOLDER`): the game films one
 //! still pose, frame by frame, on its own clock, and quits.
 //!
-//! Virtual time stands while the scene loads. Once the loading cover is gone and
-//! no pipeline waits, the frame count goes back to 0 and every update takes one
+//! Virtual time stands while the scene loads. Once the loading cover is gone, the
+//! gardens stand if they are wanted, and no pipeline waits, the frame count goes back to 0 and every update takes one
 //! frame's time, however long it takes to draw. The warm-up frames are drawn and
 //! not written, then exactly the shot's frames are.
 
@@ -11,6 +11,7 @@ mod shot;
 mod writer;
 
 use std::{
+    borrow::Cow,
     fmt, fs,
     io::{self, Write},
     num::NonZeroUsize,
@@ -42,7 +43,7 @@ use gt_gpu::{DEFAULT_LADDER, PipelineBacklog, QualityPin};
 use crate::{
     AppState,
     args::{CaptureRequest, Flags},
-    home::{CityWait, city_ready, driver::check_film_save},
+    home::{CityWait, driver::check_film_save},
     present::{self, LargestTexture, Offscreen},
     scene::{Cover, HomeCover},
 };
@@ -93,7 +94,7 @@ pub enum CaptureError {
     Write(WriteError),
     UnreadablePicture(String),
     LoadTimeout {
-        waiting_for: &'static str,
+        waiting_for: Cow<'static, str>,
     },
     CityFailed,
     SceneLost,
@@ -137,9 +138,7 @@ impl fmt::Display for CaptureError {
                 "the scene did not finish loading in {} s, waiting for {waiting_for}",
                 LOAD_TIMEOUT.as_secs()
             ),
-            Self::CityFailed => {
-                formatter.write_str("the city cannot be shown, for the reason logged above")
-            }
+            Self::CityFailed => formatter.write_str("the city cannot be shown, see the game's log"),
             Self::SceneLost => formatter.write_str("the scene was lost during the film"),
             Self::PictureLost => write!(
                 formatter,
@@ -412,9 +411,9 @@ pub(crate) fn add_capture(app: &mut App) {
     app.add_systems(Startup, open_the_studio.after(present::ask_the_device))
         .add_systems(
             First,
-            city_ready
-                .pipe(read_the_city)
+            read_the_city
                 .pipe(turn_the_clock)
+                .after(CityWait::checked())
                 .before(TimeSystems),
         )
         .add_systems(
@@ -486,9 +485,9 @@ struct CityState {
     lacks_gardens: bool,
 }
 
-fn read_the_city(In(ready): In<bool>, city: CityWait) -> CityState {
+fn read_the_city(city: CityWait) -> CityState {
     CityState {
-        ready,
+        ready: !city.awaited(),
         failed: city.has_failed(),
         lacks_gardens: city.first_picture_held(),
     }
@@ -498,7 +497,7 @@ fn read_the_city(In(ready): In<bool>, city: CityWait) -> CityState {
 #[derive(SystemParam)]
 struct Scene<'w, 's> {
     state: Res<'w, State<AppState>>,
-    covers: Query<'w, 's, (), AnyCover>,
+    covers: Query<'w, 's, Option<&'static Cover>, AnyCover>,
     backlog: Option<Res<'w, PipelineBacklog>>,
     cameras: Query<'w, 's, &'static OrbitCamera>,
 }
@@ -516,24 +515,32 @@ impl Scene<'_, '_> {
     }
 
     /// The camera of a scene with nothing left to load, or what it waits for.
-    fn loaded(&self, city: CityState) -> Result<&OrbitCamera, &'static str> {
+    fn loaded(&self, city: CityState) -> Result<&OrbitCamera, Cow<'static, str>> {
         let camera = self.standing(city)?;
         // A battle has no gardens to wait for.
         if city.lacks_gardens && *self.state.get() == AppState::Home {
-            return Err("the gardens");
+            return Err("the gardens".into());
         }
-        if !self.covers.is_empty() {
-            return Err("the loading cover to go");
+        if let Some(cover) = self.covers.iter().next() {
+            return Err(cover_to_go(cover.map_or(&[], Cover::missing)));
         }
         if self
             .backlog
             .as_ref()
             .is_some_and(|backlog| backlog.pending() > 0)
         {
-            return Err("shaders to compile");
+            return Err("shaders to compile".into());
         }
         Ok(camera)
     }
+}
+
+/// Names what the loading cover itself still waits for, as far as it knows.
+fn cover_to_go(missing: &[&str]) -> Cow<'static, str> {
+    if missing.is_empty() {
+        return "the loading cover to go".into();
+    }
+    format!("the loading cover to go: {}", missing.join(", ")).into()
 }
 
 /// What starts again when the film's clock does.
@@ -594,11 +601,11 @@ impl Film {
     /// True when the clock starts with this update.
     fn wait_for(
         &mut self,
-        loaded: Result<&OrbitCamera, &'static str>,
+        loaded: Result<&OrbitCamera, Cow<'static, str>>,
         ready_updates: u32,
     ) -> Result<bool, CaptureError> {
         if self.since.elapsed() > LOAD_TIMEOUT {
-            let waiting_for = loaded.err().unwrap_or("a few quiet frames");
+            let waiting_for = loaded.err().unwrap_or("a few quiet frames".into());
             return Err(CaptureError::LoadTimeout { waiting_for });
         }
         let ready_updates = loaded.map_or(0, |_| ready_updates + 1);
@@ -825,6 +832,9 @@ pub(crate) mod tests {
         assert!(line.contains(&RAW_BYTES.to_string()), "{line}");
     }
 
+    /// The height the studio's scene gives its camera: not the shot's own.
+    const SCENE_HEIGHT_M: f32 = 100.0;
+
     /// A headless app on Home with `film` and a Table camera, under a cover.
     fn studio(scratch: &Scratch, film: Film) -> (App, Entity) {
         let mut app = base_app(scratch, &[]);
@@ -833,6 +843,7 @@ pub(crate) mod tests {
         app.insert_state(AppState::Home);
         app.world_mut().spawn((
             OrbitCamera(Orbit {
+                focus: [0.0, SCENE_HEIGHT_M, 0.0],
                 min_distance: 40.0,
                 max_distance: 2400.0,
                 min_pitch: 12_f32.to_radians(),
@@ -865,6 +876,10 @@ pub(crate) mod tests {
     }
 
     fn deliver(app: &mut App, entity: Entity) {
+        deliver_in(app, entity, [1, 2, 3, 255]);
+    }
+
+    fn deliver_in(app: &mut App, entity: Entity, colour: [u8; 4]) {
         let size = Extent3d {
             width: 64,
             height: 36,
@@ -873,7 +888,7 @@ pub(crate) mod tests {
         let image = Image::new_fill(
             size,
             TextureDimension::D2,
-            &[1, 2, 3, 255],
+            &colour,
             READ_FORMAT,
             RenderAssetUsages::MAIN_WORLD,
         );
@@ -989,6 +1004,80 @@ pub(crate) mod tests {
         assert_eq!(waits_for(&mut app, true), None, "a battle has none");
     }
 
+    /// Turns the film's clock once with the city in this state.
+    fn turn_with(app: &mut App, city: CityState) {
+        app.world_mut()
+            .run_system_once_with(turn_the_clock, city)
+            .unwrap();
+        app.update();
+    }
+
+    #[test]
+    fn the_time_limit_names_what_the_cover_itself_waits_for() {
+        assert_eq!(cover_to_go(&[]), "the loading cover to go");
+        assert_eq!(
+            cover_to_go(&["textures", "pipelines"]),
+            "the loading cover to go: textures, pipelines"
+        );
+    }
+
+    #[test]
+    fn a_city_that_cannot_be_shown_ends_the_loading_at_once() {
+        let scratch = Scratch::new("capture-city-failed");
+        let (mut app, _) = studio(&scratch, png_film(&scratch));
+        app.update();
+        let failed = CityState {
+            ready: false,
+            failed: true,
+            lacks_gardens: false,
+        };
+        turn_with(&mut app, failed);
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("the city cannot be shown"));
+    }
+
+    #[test]
+    fn a_city_lost_during_the_film_ends_it_with_an_error() {
+        let scratch = Scratch::new("capture-city-lost");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        roll_to_the_first_picture(&mut app, cover);
+        let lost = CityState {
+            ready: false,
+            failed: true,
+            lacks_gardens: false,
+        };
+        turn_with(&mut app, lost);
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("the scene was lost"));
+    }
+
+    #[test]
+    fn a_focus_far_from_the_scenes_own_height_stops_before_the_first_frame() {
+        let scratch = Scratch::new("capture-focus-height");
+        let (mut app, cover) = studio(&scratch, png_film(&scratch));
+        let mut cameras = app.world_mut().query::<&mut OrbitCamera>();
+        cameras.single_mut(app.world_mut()).unwrap().0.focus[1] = 1_600.0;
+        app.world_mut().despawn(cover);
+        updates(&mut app, READY_UPDATES);
+
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
+        assert!(report(&scratch).contains("pose.focus"));
+    }
+
+    #[test]
+    fn a_film_pins_the_highest_quality_and_keeps_the_players_own_pin() {
+        let pinned = |before| {
+            let mut app = App::new();
+            app.insert_resource(QualityPin(before));
+            pin_the_quality(&mut app);
+            app.world().resource::<QualityPin>().0
+        };
+        assert_eq!(pinned(None), Some(DEFAULT_LADDER.len() - 1));
+        assert_eq!(pinned(Some(1)), Some(1));
+    }
+
     #[test]
     fn a_scene_lost_during_the_film_ends_it_with_an_error() {
         let scratch = Scratch::new("capture-scene-lost");
@@ -1026,13 +1115,23 @@ pub(crate) mod tests {
         let (mut app, cover) = studio(&scratch, png_film(&scratch));
         roll_to_the_first_picture(&mut app, cover);
         app.update();
-        for (_, picture) in asked(&mut app).into_iter().rev() {
-            deliver(&mut app, picture);
+        for (number, picture) in asked(&mut app).into_iter().rev() {
+            let red = u8::try_from(number).unwrap() + 10;
+            deliver_in(&mut app, picture, [red, 2, 3, 255]);
         }
         app.update();
 
         assert_eq!(app.should_exit(), Some(AppExit::Success));
         assert!(report(&scratch).contains("result = finished, 2 frames"));
+        for (name, red) in [("frame_000000.png", 10), ("frame_000001.png", 11)] {
+            let file = fs::File::open(scratch.0.join("film").join(name)).unwrap();
+            let mut picture = png::Decoder::new(io::BufReader::new(file))
+                .read_info()
+                .unwrap();
+            let mut pixels = vec![0; 64 * 36 * 3];
+            picture.next_frame(&mut pixels).unwrap();
+            assert_eq!(pixels[..3], [red, 2, 3], "{name}");
+        }
     }
 
     #[test]

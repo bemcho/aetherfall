@@ -722,7 +722,16 @@ pub(crate) struct CityWait<'w> {
     hold: Option<Res<'w, FirstPictureHold>>,
 }
 
+/// The check in `First` that the city's models are still on the graphics card.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ResidencyCheck;
+
 impl CityWait<'_> {
+    /// Whoever reads the city in `First` runs after this set, or sees a lost city one update late.
+    pub(crate) fn checked() -> impl SystemSet {
+        ResidencyCheck
+    }
+
     pub(crate) fn awaited(&self) -> bool {
         self.city.as_deref().is_some_and(NewCity::awaited)
     }
@@ -754,7 +763,7 @@ pub(in crate::home) fn add(app: &mut App) {
     app.add_systems(
         First,
         (
-            verify_residency,
+            verify_residency.in_set(ResidencyCheck),
             discard_slot_loads.run_if(not(ready)),
             stop_failed_home.run_if(failed),
         )
