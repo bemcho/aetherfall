@@ -6,7 +6,10 @@
 //! picture into the image the frames are read from, which holds no UI.
 
 use bevy::{
-    camera::{CameraOutputMode, CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget},
+    camera::{
+        CameraOutputMode, CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget,
+        ShadowLodOrigin,
+    },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::ImageSampler,
     prelude::*,
@@ -366,12 +369,19 @@ fn aim_the_cameras(
                 }
                 *target = RenderTarget::Image(wanted);
                 camera.output_mode = opaque_output();
-                commands.entity(entity).insert(DrawsScaled);
+                // Bevy 0.20.1 does not find the sun's own camera for its shadow maps and measures
+                // visibility ranges from one entity instead: unmarked, that is the presenter, far
+                // under the city.
+                commands
+                    .entity(entity)
+                    .insert((DrawsScaled, ShadowLodOrigin));
             }
             None if scaled => {
                 *target = RenderTarget::default();
                 camera.output_mode = CameraOutputMode::default();
-                commands.entity(entity).remove::<DrawsScaled>();
+                commands
+                    .entity(entity)
+                    .remove::<(DrawsScaled, ShadowLodOrigin)>();
             }
             _ => continue,
         }
@@ -528,6 +538,7 @@ mod tests {
     use bevy::{
         ecs::system::RunSystemOnce,
         image::ImageFilterMode,
+        light::get_shadow_lod_origin,
         render::{camera::camera_system, texture::ManualTextureViews},
         ui::DefaultUiCamera,
         window::{WindowCreated, WindowResized, WindowResolution, WindowScaleFactorChanged},
@@ -622,6 +633,24 @@ mod tests {
             .run_system_once(|cameras: DefaultUiCamera| cameras.get())
             .unwrap()
             .expect("a camera on the window")
+    }
+
+    type PointOrSpotLight = Or<(With<PointLight>, With<SpotLight>)>;
+
+    /// The entity Bevy takes the shadows' visibility ranges from, by its own rule.
+    fn shadow_origin(app: &mut App) -> Option<Entity> {
+        fn origin(
+            mut cameras: Query<(Entity, &RenderTarget), With<Camera>>,
+            mut marked: Query<Entity, With<ShadowLodOrigin>>,
+            mut lights: Query<Entity, PointOrSpotLight>,
+        ) -> Option<Entity> {
+            get_shadow_lod_origin(
+                cameras.transmute_lens_filtered(),
+                marked.transmute_lens_filtered(),
+                lights.transmute_lens_filtered(),
+            )
+        }
+        app.world_mut().run_system_once(origin).unwrap()
     }
 
     fn shows(app: &mut App, line: &str) -> bool {
@@ -893,6 +922,73 @@ mod tests {
         assert_eq!(count::<ShownPicture>(&mut app), 0);
         app.update();
         assert_eq!(image_count(&app), images);
+    }
+
+    #[test]
+    fn above_1x_the_shadow_origin_is_the_citys_camera() {
+        for scale in [RenderScale::OneAndAHalf, RenderScale::Double] {
+            let scratch = Scratch::new("present-shadow-scaled");
+            let mut app = present_app(&scratch, "", 1.0);
+            let scene = scene_camera(&mut app);
+            // The first frame takes the saved scale, so the choice comes after it.
+            app.update();
+            choose(&mut app, scale);
+
+            assert!(image_target(&app, scene).is_some(), "{scale:?}");
+            assert_eq!(shadow_origin(&mut app), Some(scene), "{scale:?}");
+        }
+    }
+
+    #[test]
+    fn in_a_film_the_shadow_origin_is_the_citys_camera() {
+        for render_scale in [1.0, 2.0] {
+            let scratch = Scratch::new("present-shadow-film");
+            let mut app = present_app(&scratch, "", 1.0);
+            let output = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(new_image(UVec2::new(640, 360)));
+            app.insert_resource(Offscreen {
+                size: UVec2::new(640, 360),
+                render_scale,
+                output,
+            });
+            let scene = scene_camera(&mut app);
+            app.update();
+
+            assert!(image_target(&app, scene).is_some(), "{render_scale}x");
+            assert_eq!(shadow_origin(&mut app), Some(scene), "{render_scale}x");
+        }
+    }
+
+    #[test]
+    fn at_1x_in_the_window_the_shadow_origin_is_the_citys_camera_unmarked() {
+        let scratch = Scratch::new("present-shadow-native");
+        let mut app = present_app(&scratch, "", 1.0);
+        let scene = scene_camera(&mut app);
+        app.update();
+
+        assert_eq!(shadow_origin(&mut app), Some(scene));
+        assert_eq!(count::<ShadowLodOrigin>(&mut app), 0);
+    }
+
+    #[test]
+    fn every_change_of_scale_keeps_the_shadow_origin_on_the_citys_camera() {
+        let scratch = Scratch::new("present-shadow-changes");
+        let mut app = present_app(&scratch, "", 1.0);
+        let scene = scene_camera(&mut app);
+
+        for (scale, markers) in [
+            (RenderScale::Native, 0),
+            (RenderScale::Double, 1),
+            (RenderScale::OneAndAHalf, 1),
+            (RenderScale::Native, 0),
+        ] {
+            choose(&mut app, scale);
+
+            assert_eq!(shadow_origin(&mut app), Some(scene), "{scale:?}");
+            assert_eq!(count::<ShadowLodOrigin>(&mut app), markers, "{scale:?}");
+        }
     }
 
     #[test]
