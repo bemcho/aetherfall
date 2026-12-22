@@ -29,7 +29,7 @@ use super::{
     layout::{Refusal, fixtures},
     planting::GardenDecoration,
     swap::GardenBytes,
-    swap_tests::{REPLACED, SUPERSEDED, garden_root_shown},
+    swap_tests::{REPLACED, SUPERSEDED, garden_root_shown, run_post_update_on_its_own_thread},
     tiers::{SizeClass, projected_size, tier_ranges},
     *,
 };
@@ -163,6 +163,7 @@ fn gardens_app_with(
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .insert_resource(GardenFolder(Ok(folder)));
+        run_post_update_on_its_own_thread(app);
         prepare(app);
     });
     app.update();
@@ -183,6 +184,7 @@ fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
             .init_asset::<StandardMaterial>()
             .init_resource::<HoverMap>()
             .insert_resource(GardenFolder(Ok(folder)));
+        run_post_update_on_its_own_thread(app);
     })
 }
 

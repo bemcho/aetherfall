@@ -354,12 +354,7 @@ pub(super) fn city_with_gardens_in(
     .insert_resource(GardenFolder(Ok(folder.to_owned())));
     add_wind_clock(&mut app);
     add_planting(&mut app);
-    // All tests share one task pool, and a thread that waits there runs systems of other apps:
-    // their lines would land in the log that `logged_by` takes on that thread. So each of these
-    // apps runs `PostUpdate`, where the gardens log, on its own thread.
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
+    run_post_update_on_its_own_thread(&mut app);
     app.world()
         .resource::<GltfExtensionHandlers>()
         .0
@@ -370,6 +365,15 @@ pub(super) fn city_with_gardens_in(
     stand_the_city(&mut app);
     choose(&mut app, GardenChoice::High);
     (app, reader)
+}
+
+/// All tests share one task pool, and a thread that waits there runs systems of other apps: their
+/// lines would land in the log that `logged_by` takes on that thread. So every app whose gardens
+/// can write a counted line runs `PostUpdate`, where they log, on its own thread.
+pub(super) fn run_post_update_on_its_own_thread(app: &mut App) {
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
 }
 
 /// Gives each glTF material and primitive the `StandardMaterial` that `PbrPlugin` gives them,
