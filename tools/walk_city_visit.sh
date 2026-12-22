@@ -15,8 +15,8 @@
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
 # and its three lights, 40 m and its Dawn, 5 m (city-5m), 2,400 m, the 2,400 m view again with F2
-# pressed (the six district blocks and their labels off; F2 is pressed again before the next), one
-# orbit and its Dawn.
+# pressed (the six district blocks and their labels shown in one of the two pictures and gone in the
+# other; F2 is pressed again before the next), one orbit and its Dawn.
 # Look at them: the new city stands under the same sky, the old slab, boxes, labels and people are
 # gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the same city and layout, without --rock-city. F3 switches
@@ -33,7 +33,7 @@
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
 # Run 1 also fails unless the 5 m picture differs clearly from the 40 m one: the wheel must go on
 # past 40 m.
-# Run 1 also fails unless F2 took the district blocks away: the camera stands still between the
+# Run 1 also fails unless F2 switched the district blocks, whichever way round: the camera stands still between the
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
 # district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
 # and does not depend on the colour of the blocks, which the sunset fog changes.
@@ -134,7 +134,7 @@ key:F4:0.2 sleep:1
 key:F4:0.2 sleep:1
 scroll:12 sleep:1 shot:city-5m
 scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
-key:F2:0.2 sleep:1 shot:city-2400m-districts-off
+key:F2:0.2 sleep:1 shot:city-2400m-f2
 key:F2:0.2 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit
 key:F4:0.2 sleep:1 shot:city-orbit-dawn
@@ -201,8 +201,8 @@ from PIL import Image, ImageChops, ImageStat
 
 directory, tag, started, steps, name = sys.argv[1:]
 SIZE = (1280, 720)
-# F2's pair of pictures (city-2400m and city-2400m-districts-off) is one still view: what F2 took
-# away is the pixels whose largest channel difference exceeds DISTRICT_CHANNEL_CHANGE_MIN, and the
+# F2's pair of pictures (city-2400m and city-2400m-f2) is one still view: what F2
+# switched is the pixels whose largest channel difference exceeds DISTRICT_CHANNEL_CHANGE_MIN, and the
 # rest of the picture must change little. Measured on the batch 5 pair (walk-city-visit.LFHqEW and
 # walk-city-visit.pNMEqT, 1280x720): 107,977 and 107,821 pixels changed by more than 12 (the blocks
 # 86,973 and the labels and sky edge behind them), the rest differed by a mean of 0.021, and outside
@@ -367,14 +367,14 @@ def strongly_changed_pixels(before, after):
     return changed, ImageStat.Stat(largest, mask=unchanged).mean[0]
 
 
-def check_districts_went(directory, tag, frames):
+def check_f2_switched_the_districts(directory, tag, frames):
     changed, rest = strongly_changed_pixels(
-        frames["city-2400m"], frames["city-2400m-districts-off"]
+        frames["city-2400m"], frames["city-2400m-f2"]
     )
-    path = directory / f"{tag}-city-2400m-districts-off.png"
+    path = directory / f"{tag}-city-2400m-f2.png"
     if changed < DISTRICT_PIXELS_CHANGED_MIN:
         raise ValueError(
-            f"F2 did not take the district blocks away in {path}: {changed} pixels changed "
+            f"F2 did not switch the district blocks in {path}: {changed} pixels changed "
             f"from the 2,400 m picture, expected at least {DISTRICT_PIXELS_CHANGED_MIN}"
         )
     if changed > DISTRICT_PIXELS_CHANGED_MAX or rest > DISTRICT_REST_CHANGE_MEAN_MAX:
@@ -520,7 +520,7 @@ try:
         seen.setdefault(digest, path)
         frames[step[5:]] = frame
     if name == "city-visit":
-        check_districts_went(directory, tag, frames)
+        check_f2_switched_the_districts(directory, tag, frames)
         check_the_wheel_passed_40_m(directory, tag, frames)
         check_names_went(directory, tag, frames, "city-opening")
         check_every_light_changed(directory, tag, frames)
@@ -537,7 +537,7 @@ visit city-visit "$city_steps" --rock-city
 visit city-preview "$preview_steps"
 visit city-missing "$missing_steps" --rock-city
 
-printf '%s\n' 'Rock City opened with 191 parts. F2 hid the district blocks and F4 cycled the light.' \
+printf '%s\n' 'Rock City opened with 191 parts. F2 switched the district blocks and F4 cycled the light.' \
     'In both the opening preview and F3, L hid thirteen names and left The Roots and The Stillworks.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \

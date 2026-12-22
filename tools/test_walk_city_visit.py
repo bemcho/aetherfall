@@ -22,7 +22,7 @@ CITY_SHOTS = (
     "city-opening", "city-opening-names-off", "city-opening-dawn", "city-opening-night",
     "city-opening-original-again", "city-222m", "city-222m-dawn", "city-222m-night",
     "city-222m-original-again", "city-40m", "city-40m-dawn", "city-5m", "city-2400m",
-    "city-2400m-districts-off", "city-orbit", "city-orbit-dawn",
+    "city-2400m-f2", "city-orbit", "city-orbit-dawn",
 ) + LABEL_SHOTS
 PREVIEW_SHOTS = (
     "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
@@ -166,7 +166,7 @@ def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
     fill = view_colour(name) if is_preview else light_fill(name)
-    if mode == "sky-moved" and name == "city-2400m-districts-off":
+    if mode == "sky-moved" and name == "city-2400m-f2":
         fill = (fill[0] + 60, fill[1], fill[2])
     with Image.new("RGB", size, fill) as frame:
         if name.endswith("-original-again") and mode in RESTORE_PATCH:
@@ -174,12 +174,12 @@ def capture(name, index):
             frame.paste((level, 0, 0), (0, 0, int(size[0] * share * 2), size[1] // 2))
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
-        # The district blocks: flat grey, 60,000 pixels, or the colour the fog gives them. F2 takes
-        # them away.
+        # The district blocks: flat grey, 60,000 pixels, or the colour the fog gives them. F2
+        # switches them.
         block = (120, 100, 90) if mode == "fogged-blocks" else (51, 51, 51)
         blocks_shown = {
-            "city-2400m": mode != "no-blocks",
-            "city-2400m-districts-off": mode == "districts-stay",
+            "city-2400m": mode not in ("no-blocks", "hidden-first"),
+            "city-2400m-f2": mode in ("districts-stay", "hidden-first"),
         }
         if blocks_shown.get(name):
             frame.paste(block, (100, 100, 400, 300))
@@ -393,7 +393,7 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "scroll:12", "sleep:1", "shot:city-5m",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
-                "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-off",
+                "key:F2:0.2", "sleep:1", "shot:city-2400m-f2",
                 "key:F2:0.2", "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
                 "key:F4:0.2", "sleep:1", "shot:city-orbit-dawn",
@@ -573,10 +573,10 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
 
-    def test_fails_unless_f2_took_the_district_blocks_away(self):
+    def test_fails_unless_f2_switched_the_district_blocks(self):
         for mode, diagnostic in (
-            ("no-blocks", "F2 did not take the district blocks away"),
-            ("districts-stay", "F2 did not take the district blocks away"),
+            ("no-blocks", "F2 did not switch the district blocks"),
+            ("districts-stay", "F2 did not switch the district blocks"),
             ("sky-moved", "F2 changed more than the district blocks"),
         ):
             with self.subTest(mode=mode):
@@ -585,6 +585,10 @@ class NewRockCityWalkTest(unittest.TestCase):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
+
+    def test_f2_may_show_the_blocks_as_well_as_hide_them(self):
+        run = self.run_walk("hidden-first")
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_f2_check_does_not_depend_on_the_colour_of_the_blocks(self):
         # The sunset fog turns the blocks' flat grey (51) into another colour.
