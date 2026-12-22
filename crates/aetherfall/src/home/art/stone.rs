@@ -43,8 +43,9 @@ const STONE_KEY: KeyCode = KeyCode::Numpad1;
 /// the control a shimmer comparison needs.
 const UNFILTERED_KEY: KeyCode = KeyCode::Numpad2;
 
-/// The release's shared maps (`modules/maps.json`).
-const MAP_FOLDER: &str = "modules/maps";
+/// The folders of shared maps, each in its own asset source: the city's (`modules/maps.json`) and
+/// that of the gardens' replacements for city modules.
+const MAP_FOLDERS: [&str; 2] = ["modules/maps", "replacements/maps"];
 /// The colour map of a family is `<family>` and one of these.
 const COLOUR_MAP_ENDS: [&str; 2] = ["-colour.png", "-colour.ktx2"];
 /// The map families that are stone, paving or roof.
@@ -445,7 +446,9 @@ fn is_stone(material: &StandardMaterial) -> bool {
 /// a label and is no shared map.
 fn is_stone_map(path: &AssetPath) -> bool {
     path.label().is_none()
-        && path.path().parent() == Some(Path::new(MAP_FOLDER))
+        && MAP_FOLDERS
+            .iter()
+            .any(|folder| path.path().parent() == Some(Path::new(folder)))
         && path
             .path()
             .file_name()
@@ -595,10 +598,12 @@ mod tests {
 
     #[test]
     fn only_the_shared_colour_maps_of_stone_families_are_stone() {
-        for family in STONE_FAMILIES {
-            for end in ["png", "ktx2"] {
-                let map = format!("city://modules/maps/{family}-colour.{end}");
-                assert!(is_stone_map(&AssetPath::from(map.clone())), "{map}");
+        for folder in ["city://modules/maps", "gardens://replacements/maps"] {
+            for family in STONE_FAMILIES {
+                for end in ["png", "ktx2"] {
+                    let map = format!("{folder}/{family}-colour.{end}");
+                    assert!(is_stone_map(&AssetPath::from(map.clone())), "{map}");
+                }
             }
         }
         for other in [
@@ -611,6 +616,8 @@ mod tests {
             "city://modules/maps/ashlar-mr.ktx2",
             "city://modules/maps/ashlar-colour.jpg",
             "city://modules/detail/ashlar-colour.ktx2",
+            "gardens://species/maps/ashlar-colour.ktx2",
+            "gardens://replacements/maps/garden-colour.ktx2",
             "city://modules/detail/cliff.glb#Texture3",
             "city://modules/maps/flags-colour.ktx2#Texture0",
         ] {
@@ -1049,13 +1056,14 @@ mod tests {
         serde_json::from_slice(&glb[20..20 + length]).expect("the JSON chunk")
     }
 
-    /// The colour map path of each textured material of `model`, resolved as the loader does it.
-    fn colour_maps(city: &Path, model: &Path) -> Vec<AssetPath<'static>> {
+    /// The colour map path of each textured material of `model`, resolved as the loader does it
+    /// in the asset source at `root`.
+    fn colour_maps(root: &Path, model: &Path) -> Vec<AssetPath<'static>> {
         let json = glb_json(model);
         let base = AssetPath::from_path_buf(
             model
-                .strip_prefix(city)
-                .expect("a model of the city")
+                .strip_prefix(root)
+                .expect("a model of the source")
                 .to_path_buf(),
         );
         json["materials"]
@@ -1073,23 +1081,20 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn the_installed_releases_walls_streets_and_roofs_are_stone() {
-        let city = match installed_city() {
-            Ok(city) => city,
-            Err(reason) => {
-                eprintln!("skipped: {reason}");
-                return;
-            }
-        };
-        let maps: Vec<_> = fs::read_dir(city.join("modules/detail"))
+    /// The colour map paths of every model in `folder` of the asset source at `root`.
+    fn colour_maps_in(root: &Path, folder: &str) -> Vec<AssetPath<'static>> {
+        fs::read_dir(root.join(folder))
             .expect("the models")
             .map(|entry| entry.expect("a model").path())
             .filter(|path| path.extension().is_some_and(|end| end == "glb"))
-            .flat_map(|model| colour_maps(&city, &model))
-            .collect();
+            .flat_map(|model| colour_maps(root, &model))
+            .collect()
+    }
 
-        for family in ["ashlar", "flags", "roof"] {
+    /// Every map of the `stone` families is stone, each of them is there, and no other map that
+    /// the models are known to use is.
+    fn assert_stone_maps(maps: &[AssetPath], stone: &[&str]) {
+        for family in stone {
             let name = format!("{family}-colour.");
             let mut of_family = maps
                 .iter()
@@ -1102,7 +1107,7 @@ mod tests {
             assert!(of_family.peek().is_some(), "no {family} map in the models");
             assert!(of_family.all(is_stone_map), "{family} is stone");
         }
-        for map in &maps {
+        for map in maps {
             let file = map.path().to_string_lossy();
             if ["alloy", "old-brass", "glass", "garden"]
                 .iter()
@@ -1110,6 +1115,33 @@ mod tests {
             {
                 assert!(!is_stone_map(map), "{map}");
             }
+        }
+    }
+
+    #[test]
+    fn the_installed_releases_walls_streets_and_roofs_are_stone() {
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
+        };
+        assert_stone_maps(
+            &colour_maps_in(&city, "modules/detail"),
+            &["ashlar", "flags", "roof"],
+        );
+
+        let gardens = city.with_file_name("gardens");
+        if !gardens.join("replacements").is_dir() {
+            eprintln!("skipped: no garden replacements at {}", gardens.display());
+            return;
+        }
+        for tier in ["replacements/detail", "replacements/distance"] {
+            assert_stone_maps(
+                &colour_maps_in(&gardens, tier),
+                &["ashlar", "coping", "roof", "rift", "basalt"],
+            );
         }
     }
 
