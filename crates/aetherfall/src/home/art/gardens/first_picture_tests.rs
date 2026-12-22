@@ -305,14 +305,18 @@ fn assert_refused_at_launch_and_on_a_return(scratch: &Scratch, app: &mut App, lo
     set_frame_time(app, Duration::ZERO);
     let log = logged_by(scratch, || assert_eq!(refusal(app), Refusal::Invalid));
     set_frame_time(app, TEST_FRAME);
-    assert_eq!(log.matches("gardens unavailable").count(), 1, "{log}");
+    let error = refused_error(app);
     assert_eq!(
-        refused_error(app),
+        error,
         GardenError::DoesNotLoad {
             first: lost.to_owned(),
             count: 1,
         }
     );
+    // All tests share one task pool, so this thread can run a system of another test's app, and
+    // its refusal lands in this log too. Only this app's refusal names this error.
+    let refused_for_this = format!("gardens unavailable reason=invalid: {error}\n");
+    assert_eq!(log.matches(&refused_for_this).count(), 1, "{log}");
 
     for visit in ["launch", "return"] {
         if visit == "return" {
