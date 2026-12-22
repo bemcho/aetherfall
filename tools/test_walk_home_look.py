@@ -58,7 +58,8 @@ class FakeGame:
         blue = 20 if same or self.golden_light == "on" else 30
         picture = Image.new("RGB", size, (10, 10, blue))
         if (fault, target) != ("blank", name):
-            repeat = (fault, target) == ("repeat", name)
+            # The clock stands still, so the real game draws Rock City as live Home at noon.
+            repeat = name == "rock-city" or (fault, target) == ("repeat", name)
             picture.putpixel((0, 0), (1 if repeat else self.pictures, 10, blue))
         picture.save(self.out / f"{self.tag}-{name}.png")
 

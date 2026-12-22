@@ -196,9 +196,11 @@ def check_hours(playtest, setting):
         sys.exit(f"The dusk picture was taken at tick {dusk}, outside the fade of dusk")
     if night % TICKS_PER_DAY not in NIGHT:
         sys.exit(f"The night picture was taken at tick {night}, outside the night")
-    # night-again repeats the night picture after F3 and may match it pixel for pixel.
-    pictures = check_pictures(out, tag, ("noon", "dusk", "night", "rock-city"))
+    pictures = check_pictures(out, tag, ("noon", "dusk", "night"))
+    # Each may match one of these pixel for pixel: night-again repeats the night picture after F3,
+    # and Rock City is live Home at noon with the light on.
     pictures.update(check_pictures(out, tag, ("night-again",)))
+    pictures.update(check_pictures(out, tag, ("rock-city",)))
     print(f"home-look {setting}: dusk at tick {dusk}, night at tick {night}")
     return pictures
 
