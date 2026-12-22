@@ -21,7 +21,7 @@ LABEL_STEPS = [
 CITY_SHOTS = (
     "city-opening", "city-opening-names-off", "city-opening-dawn", "city-opening-night",
     "city-opening-original-again", "city-222m", "city-222m-dawn", "city-222m-night",
-    "city-222m-original-again", "city-40m", "city-40m-dawn", "city-2400m",
+    "city-222m-original-again", "city-40m", "city-40m-dawn", "city-5m", "city-2400m",
     "city-2400m-districts-off", "city-orbit", "city-orbit-dawn",
 ) + LABEL_SHOTS
 PREVIEW_SHOTS = (
@@ -94,6 +94,8 @@ def emit(message, level="INFO"):
 # leaves the picture of the light before it.
 LIGHT_FILL = {"original": (0, 0, 0), "dawn": (90, 40, 20), "night": (10, 20, 60)}
 LIGHT_BEFORE = {"dawn": "original", "night": "dawn"}
+# The 5 m view is nearer than the 40 m one, so its picture differs from it.
+CLOSEST_FILL = (40, 40, 40)
 STUCK_LIGHT_SHOT = {"dawn-stuck": "city-opening-dawn", "night-stuck": "city-222m-night"}
 
 
@@ -103,6 +105,8 @@ def light_fill(name):
         light = LIGHT_BEFORE[light]
     if mode == "dawn-stays" and name.endswith("-original-again"):
         light = "dawn"
+    if name == "city-5m" and mode != "wheel-stops-at-40m":
+        return CLOSEST_FILL
     return LIGHT_FILL[light]
 
 
@@ -382,10 +386,11 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "key:F4:0.2", "sleep:1", "shot:city-222m-night",
                 "key:F4:0.2", "sleep:1", "shot:city-222m-original-again",
                 "at:345:220", "drag:2:295:140:0.5", "at:640:360", "sleep:1",
-                "scroll:9", "sleep:1", "shot:city-40m",
+                "scroll:8", "sleep:1", "shot:city-40m",
                 "key:F4:0.2", "sleep:1", "shot:city-40m-dawn",
                 "key:F4:0.2", "sleep:1",
                 "key:F4:0.2", "sleep:1",
+                "scroll:12", "sleep:1", "shot:city-5m",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
                 "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-off",
@@ -429,12 +434,18 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "key:L:0.2", "sleep:1", "shot:city-preview-names-off",
                 "key:L:0.2", "sleep:1",
                 "at:640:360", "scroll:7", "sleep:1", "shot:city-preview-222m",
-                "scroll:9", "sleep:1", "shot:city-preview-40m",
+                "scroll:8", "sleep:1", "shot:city-preview-40m",
                 "scroll:-36", "sleep:1", "at:640:360", "sleep:1", "shot:city-preview-2400m",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-preview-orbit",
                 *LABEL_STEPS,
             ],
         )
+
+    def test_fails_when_the_wheel_stops_at_40_m(self):
+        run = self.run_walk("wheel-stops-at-40m")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("The wheel did not go closer than 40 m", run.stderr)
+        self.assertRegex(run.stderr, r"-city-40m\.png to .*-city-5m\.png: mean difference")
 
     def test_f3_view_must_change_with_the_wheel_and_the_right_drag(self):
         for mode, before, stuck in (
@@ -460,7 +471,7 @@ class NewRockCityWalkTest(unittest.TestCase):
         for step in steps:
             if step == "key:F4:0.2":
                 presses += 1
-            elif step.startswith("shot:") and step.endswith(("-original-again", "40m", "2400m", "orbit")):
+            elif step.startswith("shot:") and step.endswith(("-original-again", "40m", "5m", "2400m", "orbit")):
                 self.assertEqual(presses % 3, 0, step)
             elif step in ("shot:city-40m-dawn", "shot:city-orbit-dawn"):
                 self.assertEqual(presses % 3, 1, step)
