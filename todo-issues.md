@@ -910,3 +910,103 @@ meets none of these cases.
 - **Where:** `register_scale_row` in `crates/aetherfall/src/present.rs`.
 - **Found:** 22/12/2026, `gfx-05-render-scale`.
 - **Suggested fix:** Take the row's texts from a file every launch loads, with the other rows.
+
+## `walk_render_scale.sh` no longer reaches Apply
+
+- **What and how it shows:** Settings, Graphics now has Antialiasing between Render scale and
+  Apply. The walk's `apply_2x` keys stop on Antialiasing, where Return does nothing, so the
+  `settings` run should time out waiting for the 2x line (read from the code, not run).
+  `tools/test_walk_render_scale.py` does not catch it.
+- **Where:** `apply_2x` in `tools/walk_render_scale.sh`, lines 69 to 71.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`; the walk was outside the task's files.
+- **Fix:** Line 71, `key:Down:0.2 sleep:0.3 key:Return:0.2`, becomes
+  `key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2`. Line 69's comment ends
+  "past Antialiasing to Apply". Do it before the next verify.
+
+## Live Home has no TAA
+
+- **What and how it shows:** The Antialiasing row counts in the Rock City view only (F3 and
+  `--rock-city`). The view a launch opens, live Home, keeps 4x MSAA, so shading and texture
+  detail can still crawl there under a moving camera. TAA was scoped to Rock City (`gfx-04-taa`);
+  Bevy's TAA needs MSAA off, and live Home's `Hdr` and depth prepass still belong to `sky.rs` and
+  `weather.rs`.
+- **Where:** `live_home` in `crates/aetherfall/src/graphics/plan.rs`, the module note of
+  `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Needed:** Round 2 of GFX slice 2 (live Home states its needs to `graphics.rs`), then a live
+  Home TAA plan: MSAA off, depth and motion prepasses, jitter and mip bias. It replaces the 4x
+  MSAA look of the player's own view, so the owner decides it. The motion gaps below apply.
+
+## TAA softens swaying plants
+
+- **What and how it shows:** The gardens' motion vector leaves the sway out, so TAA averages
+  moving leaves with where they were: swaying plants should look softer under TAA than under SMAA,
+  with a standing camera too. Read from the code, not seen.
+- **Where:** `assets/shaders/garden_motion.wesl`, the `previous_world_position` block (about line
+  138); the wind's clock in `crates/aetherfall/src/home/art/gardens/wind.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge `garden-wind` and its video in `tools/walk_taa.sh` first. If it shows,
+  bind the last frame's wind time too and sway the previous position with it.
+
+## TAA can trail the sky's islands and waterfalls
+
+- **What and how it shows:** The sky cards take no prepass, so TAA reprojects them as if they were
+  endlessly far. That is exact for the storm painting, which depends on the view direction only,
+  but not for islands, waterfalls and cloud sheets, which shift by parallax when the camera moves:
+  their edges can trail or soften then. Read from the code, not seen.
+- **Where:** `SkyMaterial::enable_prepass` and `Parallax` in
+  `crates/aetherfall/src/home/art/sky.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge the walk's videos at the sides of the picture. If it shows, give the
+  opaque island cards a prepass; blended falls and sheets cannot write motion that way.
+
+## TAA lags behind steam, weather clouds and canal ripples
+
+- **What and how it shows:** Steam and weather clouds are composited into the picture before TAA
+  and take the motion of whatever lies behind them; canal ripples move in the shader, and their
+  motion vector is the camera's only. With a standing camera TAA gives a new frame as little as
+  1.5% weight, held only by the clip to the neighbouring pixels, so soft billows and fine ripples
+  should look calmer and a little late. Read from the code, not seen.
+- **Where:** the pass order in `crates/aetherfall/src/home/art/weather.rs` (after `MainPass`,
+  before `EarlyPostProcess`), `assets/shaders/city_flow.wesl`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Judge the `steam` and `water-near` pictures and videos. No cheap fix: drawing
+  the weather after TAA would leave it on the jittered depth with no TAA to steady it.
+
+## TAA's mip bias does not follow the render scale
+
+- **What and how it shows:** TAA sets a mip bias of -1. Above 1x textures are already chosen per
+  picture pixel, so at 1.5x they are about 1.6 levels sharper than at 1x with SMAA, and at 2x two
+  levels. Fine texture may shimmer or look grainy.
+- **Where:** `MipBias::default` in `apply_the_difference`, `crates/aetherfall/src/graphics.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Compare `taa-1x` and `taa-15x` of `tools/walk_taa.sh`. If it shows, set the
+  bias to -1 plus the base-2 logarithm of the render scale.
+
+## Two walks copy the card figures
+
+- **What and how it shows:** `record_card`, `stop_card_log` and the `card_samples` and card-figure
+  code stand in both walks, so a fix to one can miss the other.
+- **Where:** `tools/walk_render_scale.sh`, `tools/walk_taa.sh`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`, whose file list held no shared file for them.
+- **Suggested fix:** Move them into one sourced shell file and one Python module under `tools/`.
+
+## What the TAA walk and tests do not prove
+
+- **What and how it shows:** `tools/walk_taa.sh` has not run with the game. Its drags are
+  computed from the camera's rules, not checked against pictures. It draws far fewer frames a
+  second than the owner's screen, so trails and history weights differ. It does not switch TAA on
+  from the Settings row, pictures no scale of 2x, and cannot compare pixels between runs. The
+  Antialiasing row's place and label are not seen at 1280x720 or 720x400 by this walk.
+- **Where:** `tools/walk_taa.sh`, the tests in `crates/aetherfall/src/present.rs`.
+- **Found:** 22/12/2026, task `gfx-04-taa-r6`.
+- **Suggested fix:** Run the walk, judge `owner-*` first, and have the owner switch to TAA in
+  Settings on their own screen. `graphics-tab` of the render scale walk shows the row.
+
+## `look.rs` still says the look brings SMAA
+
+- **What and how it shows:** The module note names SMAA as the look's edge smoothing; it is SMAA
+  or TAA now.
+- **Where:** `crates/aetherfall/src/home/art/look.rs`, lines 5 and 12.
+- **Found:** 22/12/2026, review of `gfx-04-taa`; the file was outside the task's list.
+- **Fix:** "SMAA or TAA (graphics.rs)".
