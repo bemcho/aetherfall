@@ -1,5 +1,6 @@
 """Runs tools/walk_taa.sh against a fake walker and a fake nvidia-smi: no game, no display."""
 
+import functools
 import json
 import math
 import os
@@ -246,12 +247,17 @@ def gt_camera_source():
     return found.read_text()
 
 
-ROTATE_RAD_PER_COUNT = float(
-    re.search(r"^const ROTATE_SENSITIVITY: f32 = ([0-9.]+);$", gt_camera_source(), re.MULTILINE)[1])
 # What one walk pixel of a right drag comes to in device counts, as kept pictures show (walk
 # bc8760f9's water-near still against the release's canal mesh). A middle drag pans by one.
 RIGHT_DRAG_COUNTS_PER_WALK_PIXEL = 2
-ROTATE_RAD_PER_WALK_PIXEL = ROTATE_RAD_PER_COUNT * RIGHT_DRAG_COUNTS_PER_WALK_PIXEL
+
+
+@functools.cache
+def rotate_rad_per_walk_pixel():
+    """Read at the first turn, so that without the checkout only the tests that turn fail."""
+    rate = re.search(
+        r"^const ROTATE_SENSITIVITY: f32 = ([0-9.]+);$", gt_camera_source(), re.MULTILINE)[1]
+    return float(rate) * RIGHT_DRAG_COUNTS_PER_WALK_PIXEL
 
 
 class Rig:
@@ -275,8 +281,8 @@ class Rig:
                 # A share of the distance per pixel, whatever the window's size.
                 self.pan_ground(-0.001 * dx, 0.001 * dy)
             else:
-                self.yaw -= ROTATE_RAD_PER_WALK_PIXEL * dx
-                tilted = self.tilt + math.degrees(ROTATE_RAD_PER_WALK_PIXEL * dy)
+                self.yaw -= rotate_rad_per_walk_pixel() * dx
+                tilted = self.tilt + math.degrees(rotate_rad_per_walk_pixel() * dy)
                 self.tilt = min(max(tilted, 12.0), 86.0)
 
     def pan_ground(self, right, forward):

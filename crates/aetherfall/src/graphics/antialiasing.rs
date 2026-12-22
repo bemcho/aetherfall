@@ -187,7 +187,7 @@ pub(crate) mod renderer {
 
     /// Runs a frame and reads what the renderer then holds of `camera`, which is given the size
     /// of a window and what a headless camera lacks to be extracted.
-    pub(crate) fn drawn_view(app: &mut App, camera: Entity) -> DrawnView {
+    pub(crate) fn draw_a_frame_of(app: &mut App, camera: Entity) -> DrawnView {
         let mut entity = app.world_mut().entity_mut(camera);
         if !entity.contains::<RenderEntity>() {
             // The new render world is told of a camera only as this is put on it.

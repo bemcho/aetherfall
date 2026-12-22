@@ -934,7 +934,7 @@ mod tests {
             let (mut app, camera) = drawn_live_home(&scratch, &lines);
 
             assert_eq!(
-                renderer::drawn_view(&mut app, camera),
+                renderer::draw_a_frame_of(&mut app, camera),
                 expected,
                 "{antialiasing}, clouds {clouds}, golden light {look}"
             );
@@ -957,7 +957,7 @@ mod tests {
             choose(&mut app, setting, value);
 
             assert_eq!(
-                renderer::drawn_view(&mut app, camera),
+                renderer::draw_a_frame_of(&mut app, camera),
                 expected,
                 "{setting} {value}"
             );
@@ -966,7 +966,7 @@ mod tests {
         tap(&mut app, KeyCode::F9);
         let battle = the_camera(&mut app);
         assert_eq!(
-            renderer::drawn_view(&mut app, battle),
+            renderer::draw_a_frame_of(&mut app, battle),
             a_picture(EIGHT_BITS, false),
             "the battle"
         );
@@ -994,7 +994,7 @@ mod tests {
                 a_picture(EIGHT_BITS, false),
             ),
             (
-                "a picture within the picture",
+                "a 3D one with SMAA",
                 app.world_mut()
                     .spawn((Camera3d::default(), Msaa::Off, Smaa::default()))
                     .id(),
@@ -1010,7 +1010,11 @@ mod tests {
         ];
 
         for (name, camera, expected) in cameras {
-            assert_eq!(renderer::drawn_view(&mut app, camera), expected, "{name}");
+            assert_eq!(
+                renderer::draw_a_frame_of(&mut app, camera),
+                expected,
+                "{name}"
+            );
         }
     }
 

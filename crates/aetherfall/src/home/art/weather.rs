@@ -1241,7 +1241,7 @@ impl WeatherUniform {
             layer_weights: weather.weights.as_vec4(),
             steam: steam_for(
                 weather.steam,
-                ViewPicture::of(view, camera),
+                ViewPicture::of(view.target_format, camera),
                 *view.world_from_view.forward(),
             ),
         }
@@ -1584,9 +1584,9 @@ struct ViewPicture {
 }
 
 impl ViewPicture {
-    fn of(view: &ExtractedView, camera: &ExtractedCamera) -> Self {
+    fn of(format: TextureFormat, camera: &ExtractedCamera) -> Self {
         Self {
-            format: view.target_format,
+            format,
             tonemapped_afterwards: camera.hdr,
         }
     }
@@ -1709,7 +1709,7 @@ fn watch_the_weather(
 ) {
     for (view, camera, weather, prepass) in &views {
         let readiness = ViewReadiness {
-            picture: ViewPicture::of(view, camera),
+            picture: ViewPicture::of(view.target_format, camera),
             clouds: weather.clouds.is_some(),
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
@@ -1796,10 +1796,7 @@ fn draw_home_weather(
 ) {
     let (camera, target, prepass, weather, view_pipelines, targets, uniform) = view.into_inner();
     let clouds = weather.clouds.is_some();
-    let picture = ViewPicture {
-        format: target.main_texture_format(),
-        tonemapped_afterwards: camera.hdr,
-    };
+    let picture = ViewPicture::of(target.main_texture_format(), camera);
     if CompositeTarget::refusal(picture, clouds).is_some() {
         return;
     }
@@ -3787,8 +3784,8 @@ mod tests {
 
     /// What the renderer draws `camera` into, in an app that has been given a render world
     /// ([`renderer::attach_to_built`]).
-    fn drawn_picture(app: &mut App, camera: Entity) -> ViewPicture {
-        renderer::drawn_view(app, camera);
+    fn draw_a_frame_and_read_picture(app: &mut App, camera: Entity) -> ViewPicture {
+        renderer::draw_a_frame_of(app, camera);
         let entity = app
             .world()
             .get::<RenderEntity>(camera)
@@ -3796,7 +3793,10 @@ mod tests {
             .id();
         let render = app.sub_app(RenderApp).world();
         ViewPicture::of(
-            render.get::<ExtractedView>(entity).expect("a view"),
+            render
+                .get::<ExtractedView>(entity)
+                .expect("a view")
+                .target_format,
             render.get::<ExtractedCamera>(entity).expect("a camera"),
         )
     }
@@ -3862,7 +3862,7 @@ mod tests {
             let camera = active_perspective_camera(&mut app);
             assert_eq!(weather_cameras(&mut app), [camera], "{case}");
             renderer::attach_to_built(&mut app);
-            let format = drawn_picture(&mut app, camera).format;
+            let format = draw_a_frame_and_read_picture(&mut app, camera).format;
             assert_eq!(format, expected, "{case}");
             let target = upsample_target(&mut app, format);
             assert_eq!(target.format, expected, "{case}");
@@ -3931,7 +3931,7 @@ mod tests {
             let camera = active_perspective_camera(&mut app);
             renderer::attach_to_built(&mut app);
 
-            let picture = drawn_picture(&mut app, camera);
+            let picture = draw_a_frame_and_read_picture(&mut app, camera);
 
             assert_eq!(CompositeTarget::of(picture), Some(expected), "{case}");
             assert_eq!(
