@@ -345,7 +345,7 @@ pub(in crate::home) fn add(app: &mut App) {
         );
 }
 
-fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+pub(super) fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
     rows.register_graphics_row(home_look_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }

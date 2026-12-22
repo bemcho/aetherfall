@@ -286,6 +286,11 @@
     "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
     "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
     "home_look.golden_light.off": (text: "Off", draft: true, source: "LOOK-02"),
+    // The Settings row of the weathered city stone, under Golden light in Home (home/art/stone/setting.rs).
+    "city_stone.label": (text: "City stone", draft: true, source: "LOOK-02"),
+    "city_stone.choice.off": (text: "Off", draft: true, source: "LOOK-02"),
+    "city_stone.choice.medium": (text: "Medium", draft: true, source: "LOOK-02"),
+    "city_stone.choice.strong": (text: "Strong", draft: true, source: "LOOK-02"),
     // The Settings row of the Home weather (FX-06, home/art/weather.rs). Off until measured.
     "weather.clouds_label": (text: "Clouds", draft: true, source: "FX-06"),
     "weather.clouds.off": (text: "Off", draft: true, source: "FX-06"),
