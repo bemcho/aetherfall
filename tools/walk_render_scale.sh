@@ -15,9 +15,9 @@
 #     comparison and is not judged. A lightly loaded card clocks down and then needs more ms for
 #     the same work, so the clock during the move stands beside it, with the card's peak memory.
 # Each live Home run works on its own copy of a save. The moves run there too, as the game refuses
-# --trace-frames with --rock-city. Live Home, with its golden light on as by default, and Rock City
-# both smooth edges with TAA unless SMAA is chosen, so the moves and picks compare the player's own
-# view.
+# --trace-frames with --rock-city. Live Home, with its golden light off as by default, smooths edges
+# with 4x MSAA and Rock City with TAA unless SMAA is chosen, so the moves and picks compare the
+# player's own view.
 # Look at the pictures and videos: edges must crawl less above 1x, colours must stay the same and
 # no UI may be scaled. Drags do not land alike in every run, so compare by eye: a pixel comparison
 # between runs is not possible. The walk does not prove a pick at 1.5x, nor that no single frame is

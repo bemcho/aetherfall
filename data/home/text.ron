@@ -282,7 +282,7 @@
     "antialiasing.label": (text: "Antialiasing", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
-    // The Settings row of live Home's look, under Antialiasing (LOOK-02, home/art/look.rs). On by default.
+    // The Settings row of live Home's look, under Antialiasing (LOOK-02, home/art/look.rs). Off by default.
     "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
     "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
     "home_look.golden_light.off": (text: "Off", draft: true, source: "LOOK-02"),

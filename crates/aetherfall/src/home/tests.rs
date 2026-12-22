@@ -27,7 +27,10 @@ use gt_settings::{Dialog, OpenSettings, PauseMenu, PausePage, SettingsOpen};
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
     TO_ROCK_CITY,
-    art::glow::{GlowInsert, TableLight},
+    art::{
+        glow::{GlowInsert, TableLight},
+        look::HOME_LOOK_SETTING,
+    },
     driver::{HomeGame, HomeSpeed, build_home},
     layout::Place,
     light::daylight_look,
@@ -830,6 +833,12 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     tap(&mut app, KeyCode::ArrowRight);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
+}
+
+/// Stores the player's choice of live Home's golden light, for a launch after it.
+pub(super) fn store_the_golden_light(scratch: &Scratch, choice: &str) {
+    let line = format!("game.{HOME_LOOK_SETTING} = {choice}\n");
+    std::fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
 }
 
 /// Stands the Home clock, paused, at `tick` of a Month begun on day 1, past the start card, and

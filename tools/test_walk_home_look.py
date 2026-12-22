@@ -28,8 +28,8 @@ class FakeGame:
     def __init__(self, steps, out, tag, mode, golden_light):
         self.steps = iter(steps.split())
         self.out, self.tag, self.mode = out, tag, mode
-        # A game that ignores the setting logs and draws as with it on.
-        self.golden_light = "on" if mode == "setting-ignored" else golden_light
+        # A game that ignores the setting logs and draws as with it off, the default.
+        self.golden_light = "off" if mode == "setting-ignored" else golden_light
         self.lines = [f"Home golden light: {self.golden_light.title()}"]
         self.pictures = 0
 
@@ -284,8 +284,8 @@ class HomeLookWalk(unittest.TestCase):
                 ("hours-off:dusk-at-1880", "outside the fade of dusk"),
                 ("hours-on:night-at-1879", "outside the night"),
                 ("hours-off:night-at-1920", "outside the night"),
-                ("views-off:setting-ignored", "did not read the setting off"),
-                ("hours-off:setting-ignored", "did not read the setting off"),
+                ("views-on:setting-ignored", "did not read the setting on"),
+                ("hours-on:setting-ignored", "did not read the setting on"),
                 ("views-off:wrong-of-paving", "same with the setting on and off"),
                 ("hours-off:wrong-of-night-again", "same with the setting on and off"),
                 ("hours-off:wrong-of-rock-city", "setting changes the hours picture rock-city")):

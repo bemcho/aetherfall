@@ -489,6 +489,7 @@ mod tests {
             art::look::{HOME_DAYLIGHT, ROCK_CITY_DAYLIGHT, home_daylight_at},
             driver::{HomeGame, HomeLook, HomeSpeed},
             live_home_app,
+            tests::store_the_golden_light,
         },
         tests::{Scratch, key, launch_app_with, tap},
     };
@@ -668,8 +669,9 @@ mod tests {
     }
 
     #[test]
-    fn live_home_stands_under_its_own_sun_and_shadows_from_the_first_frame() {
+    fn golden_live_home_stands_under_its_own_sun_and_shadows_from_the_first_frame() {
         let scratch = Scratch::new("preview-live-home-sun");
+        store_the_golden_light(&scratch, "on");
         let mut app = live_home_app(&scratch, |_| {});
         let sun = preview_sun(app.world_mut());
         let camera = preview_camera(app.world_mut());
@@ -685,6 +687,7 @@ mod tests {
     #[test]
     fn f9_and_back_brings_the_citys_sun_again() {
         let scratch = Scratch::new("preview-sun-f9");
+        store_the_golden_light(&scratch, "on");
         let mut app = live_home_app(&scratch, |_| {});
         app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
         let first = preview_sun(app.world_mut());
@@ -717,6 +720,7 @@ mod tests {
     #[test]
     fn f4_does_nothing_in_live_home() {
         let scratch = Scratch::new("preview-live-home-f4");
+        store_the_golden_light(&scratch, "on");
         let mut app = live_home_app(&scratch, |_| {});
         let clocks_light = the_whole_light(&mut app);
 
@@ -728,6 +732,7 @@ mod tests {
     #[test]
     fn f4s_night_then_f3_back_to_live_home_ends_on_the_clocks_light() {
         let scratch = Scratch::new("preview-night-then-f3");
+        store_the_golden_light(&scratch, "on");
         // A new Month opens in the night, so the clock's light differs from the city's Original.
         let mut app = live_home_app(&scratch, |_| {});
         let clocks_light = the_whole_light(&mut app);

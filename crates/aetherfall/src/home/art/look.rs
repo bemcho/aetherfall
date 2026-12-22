@@ -1,8 +1,8 @@
 //! The Rock City look (plan step 2d.2, light): what the Home camera carries, so the new city reads
 //! like the combined master painting (`assets/art/splash/rock-city.png`): warm, high contrast, deep
 //! blue shade and a dark cloud sea. The Rock City view (`--rock-city` and F3) always carries it;
-//! live Home does unless the player's `game.gfx_home_look` choice is `off`
-//! ([`view_carries_the_look`]).
+//! live Home does only while the player's `game.gfx_home_look` choice is `on`
+//! ([`view_carries_the_look`]). It is `off` by default: the owner prefers live Home's plain light.
 //!
 //! The two views do not have the same light ([`ViewDaylight`]). Rock City stands in the painting's
 //! sunset at every hour. Live Home has a day of its own: a high pale sun under a blue sky at noon,
@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// The choice's key: `game.gfx_home_look` in the settings file.
-const HOME_LOOK_SETTING: &str = "gfx_home_look";
+pub(in crate::home) const HOME_LOOK_SETTING: &str = "gfx_home_look";
 
 /// The tonemapper of the whole frame. Flip this one constant to compare on the walk pictures.
 /// TonyMcMapface, Bevy's default, is neutral: it adds neither contrast nor saturation, so it
@@ -262,8 +262,8 @@ const _: () = assert!(FOG_START_M < FOG_END_M, "the fog must start before it end
 /// Whether the player wants the look in live Home, as `game.gfx_home_look` stores it.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::home) enum HomeLookSetting {
-    #[default]
     On,
+    #[default]
     Off,
 }
 
@@ -284,6 +284,14 @@ impl fmt::Display for UnknownHomeLook {
 impl std::error::Error for UnknownHomeLook {}
 
 impl HomeLookSetting {
+    /// The value the settings file stores.
+    fn stored(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
     /// The setting a stored value names; a missing one is the default.
     fn from_stored(value: Option<&str>) -> Result<Self, UnknownHomeLook> {
         match value {
@@ -351,19 +359,21 @@ pub(super) fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameR
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Graphics tab's "Golden light in Home" row: On and Off, On by default.
+/// The Graphics tab's "Golden light in Home" row: On and Off, Off by default.
 fn home_look_row(text: &HomeText) -> GameRow {
-    let choice = |value: &str| GameChoice {
-        value: value.to_owned(),
+    let choice = |setting: HomeLookSetting| GameChoice {
+        value: setting.stored().to_owned(),
         label: text
-            .line(&format!("home_look.golden_light.{value}"))
+            .line(&format!("home_look.golden_light.{}", setting.stored()))
             .to_owned(),
     };
     GameRow {
         key: HOME_LOOK_SETTING.to_owned(),
         label: text.line("home_look.golden_light_label").to_owned(),
-        choices: ["on", "off"].map(choice).to_vec(),
-        default: "on".to_owned(),
+        choices: [HomeLookSetting::On, HomeLookSetting::Off]
+            .map(choice)
+            .to_vec(),
+        default: HomeLookSetting::default().stored().to_owned(),
     }
 }
 
@@ -458,10 +468,11 @@ fn read_the_home_look_setting(
         .as_deref()
         .and_then(|settings| settings.game_value(HOME_LOOK_SETTING));
     let chosen = HomeLookSetting::from_stored(stored).unwrap_or_else(|unknown| {
+        let default = HomeLookSetting::default();
         if !std::mem::replace(&mut *has_warned, true) {
-            warn!("{unknown}; it counts as on");
+            warn!("{unknown}; it counts as {}", default.stored());
         }
-        HomeLookSetting::default()
+        default
     });
     let first_read = setting.is_added();
     if setting.set_if_neq(chosen) || first_read {
@@ -546,7 +557,7 @@ mod tests {
             light::{DUSK_FADE_TICKS, NIGHT_PM},
             live_home_app,
             preview_light::PreviewSun,
-            tests::{add_headless_visibility, stand_the_clock_at},
+            tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
         tests::{Scratch, key, launch_app_with, tap},
     };
@@ -623,11 +634,6 @@ mod tests {
         ));
     }
 
-    fn store_the_choice(scratch: &Scratch, value: &str) {
-        let line = format!("game.{HOME_LOOK_SETTING} = {value}\n");
-        fs::write(scratch.0.join("settings.txt"), line).expect("a settings file");
-    }
-
     /// Changes the choice in the running game, as the Settings screen does.
     fn choose(app: &mut App, value: &str) {
         app.world_mut().write_message(SetGameValue {
@@ -638,7 +644,7 @@ mod tests {
     }
 
     fn live_home_with_the_choice(scratch: &Scratch, value: &str) -> App {
-        store_the_choice(scratch, value);
+        store_the_golden_light(scratch, value);
         live_home_app(scratch, add_headless_visibility)
     }
 
@@ -759,9 +765,9 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_values_name_on_and_off_and_a_missing_one_is_on() {
+    fn the_stored_values_name_on_and_off_and_a_missing_one_is_off() {
         let table = [
-            (None, Ok(HomeLookSetting::On)),
+            (None, Ok(HomeLookSetting::Off)),
             (Some("on"), Ok(HomeLookSetting::On)),
             (Some("off"), Ok(HomeLookSetting::Off)),
             (Some("dim"), Err(UnknownHomeLook("dim".to_owned()))),
@@ -773,13 +779,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_offer_the_golden_light_row_with_on_as_the_default() {
+    fn settings_offer_the_golden_light_row_with_off_as_the_default() {
         let scratch = Scratch::new("city-look-row");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let row = home_look_row(&HomeText::builtin().expect("the home text"));
 
         assert_eq!(row.label, "Golden light in Home");
-        assert_eq!(row.default, "on");
+        assert_eq!(row.default, "off");
         let values: Vec<&str> = row.choices.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(values, ["on", "off"]);
         // GameRows has no reader: a second row with the key is refused once the first is in.
@@ -836,7 +842,7 @@ mod tests {
     #[test]
     fn rock_city_carries_the_look_with_the_choice_off() {
         let scratch = Scratch::new("city-look-rock-city-off");
-        store_the_choice(&scratch, "off");
+        store_the_golden_light(&scratch, "off");
         let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         app.update();
         app.update();
@@ -846,9 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_choice_counts_as_on_and_is_warned_of_once() {
+    fn an_unknown_choice_counts_as_off_and_is_warned_of_once() {
         let scratch = Scratch::new("city-look-unknown-choice");
-        store_the_choice(&scratch, "dim");
+        store_the_golden_light(&scratch, "dim");
         let save = scratch.0.join("home-save.ron");
         let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
         let mut app = launch_app_with(&scratch, &flags, add_headless_visibility);
@@ -863,16 +869,16 @@ mod tests {
             }
         });
 
-        assert_eq!(log.matches("is not on or off").count(), 1, "{log}");
+        let warning = "is not on or off; it counts as off";
+        assert_eq!(log.matches(warning).count(), 1, "{log}");
         let camera = the_home_camera(&mut app);
-        let daylight = the_clocks_daylight(&app);
-        assert_the_look_and_its_sun(&mut app, camera, daylight);
+        assert_no_trace_of_the_look(&mut app, camera);
     }
 
     #[test]
     fn the_choice_switches_a_running_live_home_both_ways() {
         let scratch = Scratch::new("city-look-switch");
-        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let mut app = live_home_with_the_choice(&scratch, "on");
         // The sun must come back exactly, so the hour must not move on between.
         app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
         let camera = the_home_camera(&mut app);
@@ -902,7 +908,7 @@ mod tests {
         app.update();
         let camera = the_home_camera(&mut app);
 
-        for choice in ["off", "on", "off"] {
+        for choice in ["on", "off", "on"] {
             choose(&mut app, choice);
             let effects = camera_effects(&app, camera);
             assert!(effects.contains(&"HDR"), "{choice}: {effects:?}");
@@ -928,7 +934,7 @@ mod tests {
     #[test]
     fn a_choice_made_in_the_f3_view_shows_on_the_way_back() {
         let scratch = Scratch::new("city-look-choice-in-f3");
-        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let mut app = live_home_with_the_choice(&scratch, "on");
         let camera = the_home_camera(&mut app);
 
         tap(&mut app, KeyCode::F3);
@@ -975,7 +981,7 @@ mod tests {
     fn look_app() -> App {
         let mut app = App::new();
         app.insert_resource(HomeMode::Live)
-            .init_resource::<HomeLookSetting>()
+            .insert_resource(HomeLookSetting::On)
             .init_resource::<SkyLights>()
             .insert_resource(Assets::<Image>::default())
             .add_systems(Update, carry_the_look);
@@ -1005,18 +1011,18 @@ mod tests {
     }
 
     #[test]
-    fn live_home_carries_the_look_from_its_first_frame() {
+    fn live_home_without_a_stored_choice_is_without_the_look_from_its_first_frame() {
         let scratch = Scratch::new("city-look-live-home");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
 
-        assert_carries_the_whole_look(&app, camera, the_clocks_daylight(&app));
+        assert_no_trace_of_the_look(&mut app, camera);
     }
 
     #[test]
     fn f3_keeps_the_look_and_changes_only_the_hour() {
         let scratch = Scratch::new("city-look-f3");
-        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let mut app = live_home_with_the_choice(&scratch, "on");
         let camera = the_home_camera(&mut app);
 
         for _ in 0..2 {
@@ -1031,7 +1037,7 @@ mod tests {
     #[test]
     fn the_battle_camera_has_none_of_the_look_and_home_comes_back_with_it() {
         let scratch = Scratch::new("city-look-f9");
-        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let mut app = live_home_with_the_choice(&scratch, "on");
 
         tap(&mut app, KeyCode::F9);
         let world = app.world_mut();
@@ -1039,7 +1045,10 @@ mod tests {
             .query_filtered::<Entity, With<Camera3d>>()
             .single(world)
             .unwrap();
-        assert_eq!(camera_effects(&app, battle), Vec::<&str>::new());
+        // The battle draws a fog of its own, in its own sky's colour.
+        assert_eq!(camera_effects(&app, battle), ["fog"]);
+        let fog = app.world().get::<DistanceFog>(battle).expect("a fog");
+        assert_eq!(fog.color, crate::camera::SKY);
 
         key(&mut app, KeyCode::F9, ButtonState::Pressed);
         app.update();
