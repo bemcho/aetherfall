@@ -10,6 +10,8 @@ export LC_ALL=C
 # Bare must differ from Off (the old plants are gone), Low and High from Off (the city was taken
 # over) and from bare (the new plants show), and High from bare where the release's layout puts
 # the plants. The GPU is measured only when the walk has the queue to itself.
+# The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
+# judged by eye.
 
 fail() {
     printf 'home-gardens: %s\n' "$*" >&2

@@ -13,8 +13,9 @@ flowering module that nothing names.
 With the city folder the release is also held against that city, and then refused when its
 `city` is not the digest of the city's `release-2c4e6706/parts.json`, when a subtraction names a
 module the city does not have or an `original_sha256` that is not the registered file's of that
-tier, when a flowering module or cover is not in the city (a cover is a node or material name of
-the module's detail file, the one the game draws), and when any symlink stands in the folder.
+tier, when a flowering module or cover is not in the city (a cover is a node or material name
+that scene 0 of the module's detail file shows, the file the game draws), and when any symlink
+stands in the folder.
 Without the city folder none of this is known: run it with both before a release ships.
 
 SCHEMA
@@ -75,8 +76,8 @@ city root. Tiers are `detail` and `distance`.
 `flowering.json`
     {"keep": [{"module": "infill", "cover": "east gallery hanging flowers"}]}
     Covers that must stay. A module with a listed cover is never omitted; when the release
-    replaces it, the detail replacement must keep the cover, as the name of a node or of a
-    material that one of its primitives draws. Each `module` is one that
+    replaces it, the detail replacement must keep the cover, as the name of a node that its
+    scene 0 reaches or of a material that such a node's mesh draws. Each `module` is one that
     `subtractions.json` names, or one of the city's register when the city folder is given: a
     misspelt name would protect nothing.
 
@@ -318,15 +319,18 @@ def check_glb(folder: Path, name: str, problems: list[str]) -> None:
         return
     try:
         gltf = glb_json(path.read_bytes())
+        meshes = objects(gltf, "meshes")
+        primitives = objects(meshes[0], "primitives") if len(meshes) == 1 else []
+        materials = objects(gltf, "materials")
     except ValueError as error:
         problems.append(f"{name}: {error}")
         return
-    meshes = gltf.get("meshes", [])
-    primitives = meshes[0].get("primitives", []) if len(meshes) == 1 else []
-    if len(meshes) != 1 or len(primitives) != 1 or len(gltf.get("materials", [])) != 1:
+    if len(meshes) != 1 or len(primitives) != 1 or len(materials) != 1:
         problems.append(f"{name}: needs exactly one mesh, one primitive and one material")
         return
-    missing = [key for key in GLB_ATTRIBUTES if key not in primitives[0].get("attributes", {})]
+    attributes = primitives[0].get("attributes")
+    missing = [key for key in GLB_ATTRIBUTES
+               if not isinstance(attributes, dict) or key not in attributes]
     if missing:
         problems.append(f"{name}: lacks {', '.join(missing)}")
 
@@ -338,9 +342,57 @@ def glb_json(data: bytes) -> dict:
     if kind != b"JSON" or 20 + length > len(data):
         raise ValueError("GLB without a JSON chunk")
     try:
-        return json.loads(data[20 : 20 + length])
-    except json.JSONDecodeError as error:
+        document = json.loads(data[20 : 20 + length])
+    except ValueError as error:
         raise ValueError(f"GLB JSON: {error}") from error
+    if not isinstance(document, dict):
+        raise ValueError("GLB JSON: not an object")
+    return document
+
+
+def listed(owner: dict, key: str) -> list:
+    """The list at `key` of a glTF object; empty when the key is absent."""
+    items = owner.get(key, [])
+    if not isinstance(items, list):
+        raise ValueError(f"{key} is not a list")
+    return items
+
+
+def objects(owner: dict, key: str) -> list[dict]:
+    """The list of objects at `key` of a glTF object; empty when the key is absent."""
+    items = owner.get(key, [])
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError(f"{key} is not a list of objects")
+    return items
+
+
+def named_by(items: list[dict], index, what: str) -> dict:
+    """The item of `items` that a glTF index names."""
+    if not (whole(index) and 0 <= index < len(items)):
+        raise ValueError(f"{what} {index!r} names nothing")
+    return items[index]
+
+
+def scene_names(gltf: dict) -> set[str]:
+    """The names of the nodes scene 0 reaches and of the materials their meshes draw: what the
+    game spawns of the GLB. A GLB of a wrong shape raises ValueError."""
+    nodes, meshes, materials = (objects(gltf, key) for key in ("nodes", "meshes", "materials"))
+    pending = list(listed(named_by(objects(gltf, "scenes"), 0, "scene"), "nodes"))
+    reached: set[int] = set()
+    shown: list[dict] = []
+    while pending:
+        index = pending.pop()
+        node = named_by(nodes, index, "node")
+        if index in reached:
+            raise ValueError(f"node {index} is reached twice")
+        reached.add(index)
+        shown.append(node)
+        pending += listed(node, "children")
+        if "mesh" in node:
+            primitives = objects(named_by(meshes, node["mesh"], "mesh"), "primitives")
+            shown += [named_by(materials, primitive["material"], "material")
+                      for primitive in primitives if "material" in primitive]
+    return names_of(shown)
 
 
 def check_plants(plants, species: set[str], problems: list[str]) -> dict[str, dict[str, int]]:
@@ -525,27 +577,17 @@ def check_replacement(folder: Path, replacement, covers: list[str], label: str, 
     if name is None or not (folder / name).is_file():
         return  # Reported where the replacement is named.
     try:
-        gltf = glb_json((folder / name).read_bytes())
+        shown = scene_names(glb_json((folder / name).read_bytes()))
     except ValueError as error:
         problems.append(f"{name}: {error}")
         return
-    shown = names_of(gltf.get("nodes", []) + drawn_materials(gltf))
     for cover in covers:
         if cover not in shown:
             problems.append(f"{label}: replacement {name} shows no cover {cover!r}")
 
 
-def drawn_materials(gltf: dict) -> list:
-    """The materials that a primitive of the GLB draws."""
-    materials = gltf.get("materials", [])
-    used = {primitive.get("material")
-            for mesh in gltf.get("meshes", [])
-            for primitive in mesh.get("primitives", [])}
-    return [material for index, material in enumerate(materials) if index in used]
-
-
-def names_of(items: list) -> set[str]:
-    return {item["name"] for item in items if isinstance(item, dict) and isinstance(item.get("name"), str)}
+def names_of(items: list[dict]) -> set[str]:
+    return {item["name"] for item in items if isinstance(item.get("name"), str)}
 
 
 def refuse_symlinks(folder: Path, problems: list[str]) -> None:
@@ -614,8 +656,8 @@ def check_covers(register: CityRegister, flowering, problems: list[str]) -> None
 
 
 def drawn_names(register: CityRegister, module: str, problems: list[str]) -> set[str] | None:
-    """The node and material names of the module's file that the game draws; None when that file
-    cannot be read."""
+    """The names that the module's file the game draws shows; None when that file cannot be
+    read."""
     file = registered(register.modules[module], DRAWN_TIER, "file")
     path = None
     if isinstance(file, str):
@@ -624,11 +666,10 @@ def drawn_names(register: CityRegister, module: str, problems: list[str]) -> set
         problems.append(f"{REGISTER}: {module} has no {DRAWN_TIER} file in the city")
         return None
     try:
-        gltf = glb_json(path.read_bytes())
+        return scene_names(glb_json(path.read_bytes()))
     except ValueError as error:
         problems.append(f"{path.relative_to(register.folder).as_posix()}: {error}")
         return None
-    return names_of(gltf.get("nodes", []) + gltf.get("materials", []))
 
 
 def main(argv: list[str]) -> int:

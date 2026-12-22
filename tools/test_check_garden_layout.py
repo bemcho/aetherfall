@@ -17,42 +17,62 @@ CITY = "a" * 64
 SPECIES = ("cypress", "dandelion")
 
 
-def glb(attributes=("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1"), meshes=1):
+def pack(document) -> bytes:
     """A GLB with only a JSON chunk: what the checker reads."""
-    gltf = {
+    body = json.dumps(document).encode()
+    body += b" " * (-len(body) % 4)
+    return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
+
+
+def glb(attributes=("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1"), meshes=1):
+    """A species' GLB."""
+    return pack({
         "asset": {"version": "2.0"},
         "meshes": [{"primitives": [{"attributes": {key: 0 for key in attributes}}]}] * meshes,
         "materials": [{}],
-    }
-    body = json.dumps(gltf).encode()
-    body += b" " * (-len(body) % 4)
-    return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
+    })
 
 
-def module_glb(nodes=(), materials=()):
-    """A city module's GLB with only the names a flowering cover may be found by."""
-    gltf = {
+def scene_document(nodes=(), used=(), unused=()):
+    """The glTF of a module or a replacement with the names a cover may be kept by: scene 0 shows
+    the named nodes and one more node, whose mesh draws the `used` materials."""
+    return {
         "asset": {"version": "2.0"},
-        "nodes": [{"name": name} for name in nodes],
-        "materials": [{"name": name} for name in materials],
-    }
-    body = json.dumps(gltf).encode()
-    body += b" " * (-len(body) % 4)
-    return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
-
-
-def replacement_glb(nodes=(), used=(), unused=()):
-    """A replacement's GLB with the names a cover may be kept by: its nodes, and materials of
-    which a primitive draws only the `used` ones."""
-    gltf = {
-        "asset": {"version": "2.0"},
-        "nodes": [{"name": name} for name in nodes],
+        "scenes": [{"nodes": list(range(len(nodes) + 1))}],
+        "nodes": [{"name": name} for name in nodes] + [{"mesh": 0}],
         "materials": [{"name": name} for name in (*used, *unused)],
         "meshes": [{"primitives": [{"material": index} for index in range(len(used))]}],
     }
-    body = json.dumps(gltf).encode()
-    body += b" " * (-len(body) % 4)
-    return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
+
+
+def scene_glb(nodes=(), used=(), unused=()):
+    return pack(scene_document(nodes, used, unused))
+
+
+def wrong_shapes():
+    """Scene documents broken one way each, with what the checker says of them."""
+
+    def broken(change):
+        document = scene_document(used=["Wisteria"])
+        change(document)
+        return document
+
+    return (
+        ([], "GLB JSON: not an object"),
+        (broken(lambda value: value.update(nodes=None)), "nodes is not a list of objects"),
+        (broken(lambda value: value.update(meshes=["mesh"])), "meshes is not a list of objects"),
+        (broken(lambda value: value.update(materials={})), "materials is not a list of objects"),
+        (broken(lambda value: value.pop("scenes")), "scene 0 names nothing"),
+        (broken(lambda value: value["scenes"][0].update(nodes=0)), "nodes is not a list"),
+        (broken(lambda value: value["scenes"][0].update(nodes=[7])), "node 7 names nothing"),
+        (broken(lambda value: value["scenes"][0].update(nodes=[[0]])), "node [0] names nothing"),
+        (broken(lambda value: value["nodes"][0].update(children=[0])), "node 0 is reached twice"),
+        (broken(lambda value: value["nodes"][0].update(mesh=-1)), "mesh -1 names nothing"),
+        (broken(lambda value: value["meshes"][0].update(primitives=None)),
+         "primitives is not a list of objects"),
+        (broken(lambda value: value["meshes"][0]["primitives"][0].update(material=[0])),
+         "material [0] names nothing"),
+    )
 
 
 def plant(ident, species, east=1.0):
@@ -94,7 +114,7 @@ class Release:
         for tier in ("detail", "distance"):
             for name in SPECIES:
                 self.write(f"species/{tier}/{name}.glb", glb())
-        self.write("replacements/detail/grove.glb", replacement_glb(used=["Wisteria"]))
+        self.write("replacements/detail/grove.glb", scene_glb(used=["Wisteria"]))
         self.write("replacements/distance/grove.glb", b"grove distance")
         self.write_json("subtractions.json", {
             tier: [
@@ -289,16 +309,49 @@ class CheckGardenLayoutTests(unittest.TestCase):
         self.assertIn("replacements/detail/grove.glb: not a GLB", self.problems())
 
     def test_a_detail_replacement_without_the_cover_it_must_keep_fails(self):
-        for data in (replacement_glb(used=["Stone"]),
-                     replacement_glb(used=["Stone"], unused=["Wisteria"])):
+        outside_the_scene = scene_document(nodes=["Wisteria"], used=["Stone"])
+        outside_the_scene["scenes"][0]["nodes"] = [1]
+        no_node_draws = scene_document(used=["Wisteria"])
+        del no_node_draws["nodes"][0]["mesh"]
+        for data in (scene_glb(used=["Stone"]),
+                     scene_glb(used=["Stone"], unused=["Wisteria"]),
+                     pack(outside_the_scene),
+                     pack(no_node_draws)):
             with self.subTest(data=data):
                 self.release.replace_grove_with(data)
                 self.assertIn("detail[1]: replacement replacements/detail/grove.glb shows no cover "
                               "'Wisteria'", self.problems())
 
     def test_a_cover_may_be_kept_by_a_node_name(self):
-        self.release.replace_grove_with(replacement_glb(nodes=["Wisteria"]))
+        self.release.replace_grove_with(scene_glb(nodes=["Wisteria"]))
         self.assertIn("1 flowering covers kept", check(self.release.folder))
+
+    def test_a_cover_may_be_kept_by_a_child_node(self):
+        document = scene_document(nodes=["Wisteria"])
+        document["scenes"][0]["nodes"] = [1]
+        document["nodes"][1]["children"] = [0]
+        self.release.replace_grove_with(pack(document))
+        self.assertIn("1 flowering covers kept", check(self.release.folder))
+
+    def test_a_replacement_of_a_wrong_shape_is_reported(self):
+        for document, problem in wrong_shapes():
+            with self.subTest(problem=problem):
+                self.release.replace_grove_with(pack(document))
+                self.assertIn(f"replacements/detail/grove.glb: {problem}", self.problems())
+
+    def test_a_species_glb_of_a_wrong_shape_is_reported(self):
+        primitive = {"attributes": None}
+        for document, problem in (
+            ([], "GLB JSON: not an object"),
+            ({"meshes": None}, "meshes is not a list of objects"),
+            ({"meshes": [{"primitives": [1]}]}, "primitives is not a list of objects"),
+            ({"meshes": [{"primitives": [primitive]}], "materials": 1}, "materials is not a list of objects"),
+            ({"meshes": [{"primitives": [primitive]}], "materials": [{}]}, "lacks POSITION"),
+        ):
+            with self.subTest(problem=problem):
+                self.release.write("species/detail/cypress.glb", pack(document))
+                self.release.seal()
+                self.assertIn(problem, self.problems())
 
     def test_an_omit_of_a_module_with_a_cover_fails(self):
         for tier in ("detail", "distance"):
@@ -341,9 +394,9 @@ class City:
     """A synthetic city beside a gardens release, which is fitted to it; tests break one thing each."""
 
     MODULES = {
-        "garden-1": module_glb(),
-        "grove": module_glb(materials=["Wisteria"]),
-        "island": module_glb(nodes=["Citron"]),
+        "garden-1": scene_glb(),
+        "grove": scene_glb(used=["Wisteria"]),
+        "island": scene_glb(nodes=["Citron"]),
     }
 
     def __init__(self, root: Path, release: Release):
@@ -459,6 +512,12 @@ class CheckAgainstCityTests(unittest.TestCase):
     def test_a_module_file_that_is_no_glb_is_reported(self):
         (self.city.folder / "modules/detail/grove.glb").write_bytes(b"grove")
         self.assertIn("grove.glb: not a GLB", self.problems())
+
+    def test_a_module_file_of_a_wrong_shape_is_reported(self):
+        for document, problem in wrong_shapes():
+            with self.subTest(problem=problem):
+                (self.city.folder / "modules/detail/grove.glb").write_bytes(pack(document))
+                self.assertIn(f"modules/detail/grove.glb: {problem}", self.problems())
 
     def test_a_symlink_anywhere_in_the_gardens_is_refused(self):
         for name in ("flowering.json", "species/detail", "species/detail/cypress.glb"):
