@@ -267,6 +267,8 @@ TIMED_RUNS = {
     "2560x1440": {"Off": "gpu-off-1440", "High": "gpu-high-1440",
                   "Off again": "gpu-off-again-1440"},
 }
+# The timed runs with Gardens Off; every other one is played with the gardens.
+TIMED_WITHOUT_GARDENS = ("Off", "Off again")
 # A timed run's "City names" lines: the table cleared, then a mark (on and off) before and after
 # each view, and where among them each view's opening mark ends.
 MARKS = ("Hidden",) + ("Shown", "Hidden") * 4
@@ -353,10 +355,14 @@ def check_logs():
     expected = fit_line()
     off_runs = ["off", "off-line", "off-return", "off-motion"]
     fitted_runs = [("low", 1), ("high", 1), ("high-return", 2), ("bare", 1), ("high-motion", 1)]
-    # The budget compares the timed runs, so High must have had its gardens and Off none.
+    # The budget compares the timed runs, so each must have had its gardens or none.
     if gpu_share == "alone":
-        off_runs += ["gpu-off", "gpu-off-again"]
-        fitted_runs.append(("gpu-high", 1))
+        for runs in TIMED_RUNS.values():
+            for name, run in runs.items():
+                if name in TIMED_WITHOUT_GARDENS:
+                    off_runs.append(run)
+                else:
+                    fitted_runs.append((run, 1))
     for run in off_runs:
         text = log_of(run)
         if "Home gardens: fitted" in text or "gardens unavailable" in text:

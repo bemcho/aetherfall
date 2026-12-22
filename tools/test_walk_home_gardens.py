@@ -518,13 +518,15 @@ class WalkHomeGardens(unittest.TestCase):
 
     def test_a_timed_run_without_the_gardens_it_should_have_fails(self):
         # Refused gardens cost nothing, which must not read as a kept budget.
-        for fault, message in (
-            ("refused-gpu-high", "the gardens were refused in run gpu-high"),
-            ("refused-gpu-off", "the gardens were touched with Gardens Off in run gpu-off"),
-            ("touched-gpu-off-again",
-             "the gardens were touched with Gardens Off in run gpu-off-again"),
-            ("unfitted-gpu-high", "run gpu-high did not log exactly once"),
-        ):
+        faults = [("unfitted-gpu-high", "run gpu-high did not log exactly once"),
+                  ("refused-gpu-off", "the gardens were touched with Gardens Off in run gpu-off")]
+        for name, _ in TIMED_RUNS:
+            if "off" in name:
+                faults.append((f"touched-{name}",
+                               f"the gardens were touched with Gardens Off in run {name}"))
+            else:
+                faults.append((f"refused-{name}", f"the gardens were refused in run {name}"))
+        for fault, message in faults:
             with self.subTest(fault=fault):
                 run = self.assert_fails(fault, message)
                 self.assertNotIn("Gardens budget", run.stdout)
