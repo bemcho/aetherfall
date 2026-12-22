@@ -12,19 +12,29 @@ use bevy::{asset::AssetEventSystems, gltf::GltfMaterialName, prelude::*};
 use super::{TableLight, UpdateGlow, lamp_share};
 
 /// The materials only lanterns wear: the new stair lanterns' panes and the light behind them, the
-/// canal's, the promenades' and the forecourts' lanterns.
-const LAMP_MATERIALS: [&str; 5] = [
+/// canal's and the promenades' lanterns.
+const LAMP_MATERIALS: [&str; 4] = [
     "Lantern | Glass",
     "Lantern | Lamp",
     "Canal | Lamp",
     "Promenade | Lit glass",
-    "Hydraulic | Lit glass",
 ];
-/// The lanterns' material that windows wear too.
-const SHARED_MATERIAL: &str = "Houses | Honey light";
-/// The models in which that material is on lanterns only: the street lamps and the lesser stairs.
-/// The great stair, the arcades and the upper court have windows of it.
-const LAMP_ONLY_MODELS: [&str; 3] = ["planting", "side-stairs", "south-flights"];
+/// The materials that windows wear too, each with the models in which it is on no window: the
+/// lanterns along the streets (with the glowing buds between them), the south flights' lanterns
+/// and the four great stair lanterns' lenses. A model with lanterns and windows of one material
+/// keeps both lit.
+const SHARED_MATERIALS: [(&str, &[&str]); 2] = [
+    ("Houses | Honey light", &["planting", "south-flights"]),
+    (
+        "Houses | Amber glass",
+        &[
+            "rc-50-west-stair-lantern",
+            "rc-58-east-stair-lantern",
+            "rc-71-east-lower-lantern",
+            "rc-74-west-lower-lantern",
+        ],
+    ),
+];
 
 #[derive(Component)]
 struct LampPart;
@@ -47,8 +57,19 @@ pub(super) fn add(app: &mut App) {
 
 /// Whether the material `name` of the model file `model` (without its ending) is a lantern's.
 fn is_lamp(name: &str, model: Option<&str>) -> bool {
-    LAMP_MATERIALS.contains(&name)
-        || name == SHARED_MATERIAL && model.is_some_and(|model| LAMP_ONLY_MODELS.contains(&model))
+    let name = without_copy_number(name);
+    let is_on_lanterns_only = |&(shared, models): &(&str, &[&str])| {
+        shared == name && model.is_some_and(|model| models.contains(&model))
+    };
+    LAMP_MATERIALS.contains(&name) || SHARED_MATERIALS.iter().any(is_on_lanterns_only)
+}
+
+/// A material's name without the number (".001") Blender gives a copy.
+fn without_copy_number(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((original, number)) if number.bytes().all(|digit| digit.is_ascii_digit()) => original,
+        _ => name,
+    }
 }
 
 /// The name of the file a model's material was loaded from, without its ending.
@@ -197,15 +218,57 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_material_is_a_lamps_only_in_models_without_such_windows() {
-        for model in ["planting", "side-stairs", "south-flights"] {
-            assert!(is_lamp(SHARED_MATERIAL, Some(model)), "{model}");
+    fn a_shared_material_is_a_lamps_only_in_models_without_such_windows() {
+        let honey = "Houses | Honey light";
+        let amber = "Houses | Amber glass";
+        assert!(is_lamp(honey, Some("planting")));
+        assert!(is_lamp(amber, Some("rc-71-east-lower-lantern")));
+
+        for model in ["great-stair", "side-stairs", "arcades", "upper-court"] {
+            assert!(!is_lamp(honey, Some(model)), "{model}");
         }
-        for model in ["great-stair", "arcades", "upper-court"] {
-            assert!(!is_lamp(SHARED_MATERIAL, Some(model)), "{model}");
-        }
-        assert!(!is_lamp(SHARED_MATERIAL, None));
-        assert!(!is_lamp("Houses | Amber glass", Some("planting")));
+        assert!(!is_lamp(amber, Some("planting")));
+        assert!(!is_lamp(honey, None));
+        assert!(!is_lamp(
+            "Hydraulic | Lit glass",
+            Some("works-02-forecourt-lantern")
+        ));
+    }
+
+    #[test]
+    fn a_copy_number_does_not_hide_a_lamp() {
+        assert!(is_lamp("Lantern | Glass.001", None));
+        assert!(!is_lamp("Lantern | Glass.old", None));
+    }
+
+    #[test]
+    fn a_shared_material_follows_the_hour_by_its_model_file() {
+        let mut app = lamp_app(NOON_TICK);
+        let mut spawn_from = |file: &str| {
+            let path = format!("modules/detail/{file}.glb#Material0/std");
+            let material: Handle<StandardMaterial> =
+                app.world().resource::<AssetServer>().load(path);
+            let as_loaded = StandardMaterial {
+                emissive: NIGHT_GLOW,
+                ..default()
+            };
+            app.world_mut()
+                .resource_mut::<Assets<StandardMaterial>>()
+                .insert(material.id(), as_loaded)
+                .expect("the server's own handle");
+            app.world_mut().spawn((
+                GltfMaterialName("Houses | Honey light".to_owned()),
+                MeshMaterial3d(material.clone()),
+            ));
+            material
+        };
+        let lantern = spawn_from("south-flights");
+        let window = spawn_from("great-stair");
+
+        app.update();
+
+        assert_eq!(glow_of(&app, &lantern), NIGHT_GLOW * 0.0);
+        assert_eq!(glow_of(&app, &window), NIGHT_GLOW);
     }
 
     #[test]
