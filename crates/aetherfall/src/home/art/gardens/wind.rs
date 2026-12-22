@@ -9,7 +9,12 @@
 //! the frame drawn before, which places them as that frame saw them for the motion vectors the
 //! temporal antialiasing reads. Low draws without wind. Contact with walkers is held until live
 //! walkers come: the gain is 0 and the two bodies stand far outside the gardens.
+//!
+//! A species that hangs below its origin (`SpeciesBounds::hangs`) moves below it too, by its
+//! length down from the hold, with a strength of its own and never toward what it hangs before,
+//! at its local -Z. The shader reads which it is from the sign of the species' height.
 
+use super::layout::SpeciesBounds;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::MeshVertexBufferLayoutRef,
@@ -72,6 +77,7 @@ pub(super) struct WindUniform {
     pub(super) breeze: f32,
     pub(super) contact_gain: f32,
     /// The species mesh's height in its own units: the world matrix's Y scale makes it metres.
+    /// Below zero for a hanging species.
     pub(super) model_height: f32,
     pub(super) resident: Vec3,
     pub(super) dog: Vec3,
@@ -80,8 +86,18 @@ pub(super) struct WindUniform {
 }
 
 impl WindUniform {
-    /// The wind of a species whose mesh is `model_height` high, blowing at `breeze` (0 holds the
-    /// plants still).
+    /// The wind of a species mesh with `bounds`, blowing at `breeze`.
+    pub(super) fn of_species(bounds: &SpeciesBounds, breeze: f32) -> Self {
+        let model_height = if bounds.hangs() {
+            -bounds.height
+        } else {
+            bounds.height
+        };
+        Self::new(model_height, breeze)
+    }
+
+    /// The wind of a species whose mesh is `model_height` high, below zero if it hangs, blowing
+    /// at `breeze` (0 holds the plants still).
     pub(super) fn new(model_height: f32, breeze: f32) -> Self {
         Self {
             breeze,
@@ -299,13 +315,15 @@ fn write_the_times(
 }
 
 /// The furthest a plant point moves from where it stands, as a share of the plant's height: the
-/// shader caps the push at `0.51 * h`, `h` the point's height over the root.
+/// shader caps the push at `0.51 * h`, `h` the point's height over the root, or in a hanging plant
+/// its distance from it, up or down.
 pub(super) const SWAY_SHARE: f32 = 0.51;
 
 #[cfg(test)]
 mod tests {
     use bevy::{asset::uuid_handle, render::render_resource::VertexState};
 
+    use super::super::planting::swaying_bounds;
     use super::*;
 
     const GARDEN_STAGES: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e01");
@@ -547,5 +565,463 @@ mod tests {
         }
         assert!(matches!(GardenWind::fragment_shader(), ShaderRef::Default));
         assert!(GardenWind::enable_shadows() && GardenWind::enable_prepass());
+    }
+
+    /// `garden_motion.wesl`'s motion in Rust, for plants that no walker brushes.
+    /// `the_mirror_repeats_the_shaders_lines` holds it to the shader.
+    mod mirror {
+        use bevy::prelude::*;
+
+        use super::super::{SWAY_SHARE, WindUniform};
+
+        pub(super) const HANGING_SWAY: f32 = 0.075;
+        pub(super) const HANGING_SHORTEST_M: f32 = 0.25;
+        pub(super) const HANGING_LAG_S_PER_M: f32 = 0.35;
+
+        fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+            let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+
+        fn gust(p: Vec3, root: Vec3, weights: Vec2, seconds: f32) -> Vec2 {
+            let u = seconds - root.xz().dot(Vec2::new(0.21, 0.11));
+            let pulse = (0.64 * u).sin().max(0.0);
+            let sway = 0.64 + 0.29 * (2.07 * u).sin() + 0.14 * (3.42 * u + root.z).sin();
+            let air =
+                Vec2::new(0.91, 0.34 + 0.3 * (0.46 * seconds).sin()) * (sway + 0.9 * pulse * pulse);
+            let fine = (5.0 * seconds + p.dot(Vec3::new(3.2, 1.3, 1.8))).sin() * 0.15 * weights.y;
+            air + Vec2::new(fine, -fine)
+        }
+
+        fn capped(push: Vec2, h: f32) -> Vec2 {
+            push * (SWAY_SHARE * h / push.length().max(0.0001)).min(1.0)
+        }
+
+        fn upright(
+            p: Vec3,
+            root: Vec3,
+            plant_height: f32,
+            weights: Vec2,
+            breeze: f32,
+            seconds: f32,
+        ) -> Vec3 {
+            let h = (p.y - root.y).max(0.0);
+            let tree = smoothstep(1.8, 3.8, plant_height);
+            let drift = gust(p, root, weights, seconds)
+                * breeze.clamp(0.0, 2.0)
+                * (0.134 + (0.022 - 0.134) * tree)
+                * h
+                * weights.x;
+            let d = capped(drift, h);
+            p + Vec3::new(d.x, (h * h - d.dot(d)).max(0.0).sqrt() - h, d.y)
+        }
+
+        fn off_the_rock(push: Vec2, outward: Vec2) -> Vec2 {
+            let outward_part = push.dot(outward);
+            let folded = outward_part * outward_part / push.length().max(0.000001);
+            push + (folded - outward_part) * outward
+        }
+
+        fn hanging(
+            p: Vec3,
+            world_from_local: Mat4,
+            plant_height: f32,
+            weights: Vec2,
+            breeze: f32,
+            seconds: f32,
+        ) -> Vec3 {
+            let root = world_from_local.w_axis.truncate();
+            let across = world_from_local.x_axis.xz().normalize();
+            let outward = world_from_local.z_axis.xz().normalize();
+            let h = (p.y - root.y).abs();
+            let lag = (p.xz() - root.xz()).dot(across) * HANGING_LAG_S_PER_M * weights.x;
+            let strength = HANGING_SWAY / HANGING_SHORTEST_M.max(plant_height).sqrt();
+            let drift = gust(p, root, weights, seconds - lag)
+                * breeze.clamp(0.0, 2.0)
+                * strength
+                * h
+                * weights.x;
+            let d = capped(off_the_rock(drift, outward), h);
+            let kept = h - (h * h - d.dot(d)).max(0.0).sqrt();
+            let lift = if p.y > root.y { -kept } else { kept };
+            p + Vec3::new(d.x, lift, d.y)
+        }
+
+        pub(super) fn swayed(
+            world: Vec3,
+            world_from_local: Mat4,
+            wind: WindUniform,
+            weights: Vec2,
+            seconds: f32,
+        ) -> Vec3 {
+            let plant_height =
+                wind.model_height.abs() * world_from_local.y_axis.truncate().length();
+            if wind.model_height < 0.0 {
+                return hanging(
+                    world,
+                    world_from_local,
+                    plant_height,
+                    weights,
+                    wind.breeze,
+                    seconds,
+                );
+            }
+            let root = world_from_local.w_axis.truncate();
+            upright(world, root, plant_height, weights, wind.breeze, seconds)
+        }
+    }
+
+    /// A species mesh standing in the world.
+    #[derive(Clone, Copy)]
+    struct Standing {
+        bounds: SpeciesBounds,
+        scale: Vec3,
+        world_from_local: Mat4,
+        wind: WindUniform,
+    }
+
+    impl Standing {
+        fn new(bounds: SpeciesBounds, scale: Vec3, yaw: f32, breeze: f32) -> Self {
+            let root = Vec3::new(-346.0, 1_580.0, 212.0);
+            Self {
+                bounds,
+                scale,
+                world_from_local: Mat4::from_scale_rotation_translation(
+                    scale,
+                    Quat::from_rotation_y(yaw),
+                    root,
+                ),
+                wind: WindUniform::of_species(&bounds, breeze),
+            }
+        }
+
+        fn rest(&self, point: Vec3) -> Vec3 {
+            self.world_from_local.transform_point3(point)
+        }
+
+        fn swayed(&self, point: Vec3, weights: Vec2, seconds: f32) -> Vec3 {
+            mirror::swayed(
+                self.rest(point),
+                self.world_from_local,
+                self.wind,
+                weights,
+                seconds,
+            )
+        }
+
+        /// How far the wind has moved the mesh point, in metres.
+        fn moved(&self, point: Vec3, weights: Vec2, seconds: f32) -> Vec3 {
+            self.swayed(point, weights, seconds) - self.rest(point)
+        }
+
+        /// The ground direction of the mesh's +Z, away from what a hanging plant hangs before.
+        fn outward(&self) -> Vec2 {
+            self.world_from_local.z_axis.xz().normalize()
+        }
+    }
+
+    /// An ivy curtain's bounds: mesh units, holding on at its origin and hanging one unit down.
+    const CURTAIN: SpeciesBounds = SpeciesBounds {
+        radius: 0.22,
+        base: -1.0,
+        height: 1.0,
+    };
+    /// Its free end, in the middle of its width.
+    const FREE_END: Vec3 = Vec3::new(0.0, -1.0, 0.05);
+    /// The wind weights of a free end without flutter: the whole bend.
+    const WHOLE_BEND: Vec2 = Vec2::new(1.0, 0.0);
+    /// A curtain 6 m long and about 7 m wide.
+    const SIX_METRES: Vec3 = Vec3::new(18.0, 6.0, 18.0);
+    /// A strand 1 m long.
+    const ONE_METRE: Vec3 = Vec3::splat(1.0);
+
+    fn curtain(yaw: f32, breeze: f32) -> Standing {
+        Standing::new(CURTAIN, SIX_METRES, yaw, breeze)
+    }
+
+    /// Two minutes of the clock, a quarter second apart.
+    fn two_minutes() -> impl Iterator<Item = f32> {
+        (0..480).map(|step| step as f32 * 0.25)
+    }
+
+    fn every_quarter_of_the_compass() -> impl Iterator<Item = f32> {
+        (0..8).map(|step| step as f32 * std::f32::consts::FRAC_PI_4)
+    }
+
+    /// The points of a hanging mesh, from a little above its hold to its free end, with the bend
+    /// growing down the plant.
+    fn curtain_points() -> impl Iterator<Item = (Vec3, Vec2)> {
+        [0.05, 0.0, -0.1, -0.5, -1.0]
+            .into_iter()
+            .flat_map(|y| [-0.2, -0.05, 0.0, 0.11, 0.2].map(|x| Vec3::new(x, y, 0.08)))
+            .flat_map(|point| {
+                [0.0, 1.0].map(|flutter| (point, Vec2::new((-point.y).max(0.0), flutter)))
+            })
+    }
+
+    /// The deformation as it was before plants could hang.
+    fn before_plants_could_hang(p: Vec3, standing: &Standing, weights: Vec2, seconds: f32) -> Vec3 {
+        let root = standing.world_from_local.w_axis.truncate();
+        let plant_height =
+            standing.bounds.height * standing.world_from_local.y_axis.truncate().length();
+        let h = (p.y - root.y).max(0.0);
+        let t = ((plant_height - 1.8) / (3.8 - 1.8)).clamp(0.0, 1.0);
+        let tree = t * t * (3.0 - 2.0 * t);
+        let u = seconds - root.xz().dot(Vec2::new(0.21, 0.11));
+        let pulse = (0.64 * u).sin().max(0.0);
+        let sway = 0.64 + 0.29 * (2.07 * u).sin() + 0.14 * (3.42 * u + root.z).sin();
+        let air =
+            Vec2::new(0.91, 0.34 + 0.3 * (0.46 * seconds).sin()) * (sway + 0.9 * pulse * pulse);
+        let fine = (5.0 * seconds + p.dot(Vec3::new(3.2, 1.3, 1.8))).sin() * 0.15 * weights.y;
+        let drift = (air + Vec2::new(fine, -fine))
+            * standing.wind.breeze.clamp(0.0, 2.0)
+            * (0.134 + (0.022 - 0.134) * tree)
+            * h
+            * weights.x;
+        let d = drift * (0.51 * h / drift.length().max(0.0001)).min(1.0);
+        p + Vec3::new(d.x, (h * h - d.dot(d)).max(0.0).sqrt() - h, d.y)
+    }
+
+    #[test]
+    fn upright_plants_sway_bit_for_bit_as_they_did() {
+        // A plant on its origin, and a strip with small parts below it.
+        let on_the_ground = SpeciesBounds {
+            radius: 0.5,
+            base: 0.002,
+            height: 1.0,
+        };
+        let dipping = SpeciesBounds {
+            base: -0.08,
+            ..on_the_ground
+        };
+        let points = [-0.08, -0.01, 0.0, 0.3, 1.0].map(|y| Vec3::new(0.3, y, -0.4));
+        for (bounds, height_m, breeze, yaw) in [on_the_ground, dipping]
+            .into_iter()
+            .flat_map(|bounds| [0.6, 3.0, 12.0].map(|height| (bounds, height)))
+            .flat_map(|(bounds, height)| [0.0, 1.0, 2.0].map(|breeze| (bounds, height, breeze)))
+            .flat_map(|(bounds, height, breeze)| {
+                every_quarter_of_the_compass().map(move |yaw| (bounds, height, breeze, yaw))
+            })
+        {
+            let standing = Standing::new(bounds, Vec3::splat(height_m), yaw, breeze);
+            for (point, seconds) in points
+                .into_iter()
+                .flat_map(|point| two_minutes().step_by(7).map(move |at| (point, at)))
+            {
+                let weights = Vec2::new(0.8, 0.6);
+                let now = standing.swayed(point, weights, seconds);
+                let before =
+                    before_plants_could_hang(standing.rest(point), &standing, weights, seconds);
+                assert_eq!(
+                    now.to_array().map(f32::to_bits),
+                    before.to_array().map(f32::to_bits),
+                    "{bounds:?} {height_m} m, breeze {breeze}, {point} at {seconds}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hanging_plants_hold_and_what_lies_on_the_rock_stand_still_while_its_end_moves() {
+        let standing = curtain(0.7, BREEZE);
+        let at_the_hold = Vec3::new(0.2, 0.0, 0.0);
+        let on_the_rock = Vec3::new(-0.1, -0.6, 0.0);
+        let mut furthest: f32 = 0.0;
+        for seconds in two_minutes() {
+            assert_eq!(
+                standing.moved(at_the_hold, Vec2::new(0.0, 1.0), seconds),
+                Vec3::ZERO
+            );
+            assert_eq!(
+                standing.moved(on_the_rock, Vec2::new(0.0, 1.0), seconds),
+                Vec3::ZERO
+            );
+            furthest = furthest.max(standing.moved(FREE_END, WHOLE_BEND, seconds).length());
+        }
+        assert!(furthest > 0.15, "the free end moved {furthest} m at most");
+    }
+
+    /// The sideways and upward moves of the free end of `standing` at every yaw.
+    fn free_end_moves(bounds: SpeciesBounds, scale: Vec3) -> Vec<Vec3> {
+        every_quarter_of_the_compass()
+            .map(|yaw| Standing::new(bounds, scale, yaw, BREEZE))
+            .flat_map(|standing| {
+                two_minutes().map(move |at| standing.moved(FREE_END, WHOLE_BEND, at))
+            })
+            .collect()
+    }
+
+    fn sideways(moves: &[Vec3]) -> Vec<f32> {
+        let mut lengths: Vec<f32> = moves.iter().map(|moved| moved.xz().length()).collect();
+        lengths.sort_by(f32::total_cmp);
+        lengths
+    }
+
+    #[test]
+    fn the_free_end_of_a_6_m_curtain_moves_about_a_quarter_metre_and_a_shorter_one_less() {
+        let long = free_end_moves(CURTAIN, SIX_METRES);
+        let short = sideways(&free_end_moves(CURTAIN, ONE_METRE));
+
+        assert!(
+            long.iter().all(|moved| moved.y >= 0.0),
+            "the hanging end is lifted, never lowered"
+        );
+        assert!(long.iter().any(|moved| moved.y > 0.003));
+        let long = sideways(&long);
+        let (usual, furthest) = (long[long.len() / 2], long[long.len() - 1]);
+        assert!((0.07..0.2).contains(&usual), "usually {usual} m");
+        assert!((0.25..0.4).contains(&furthest), "at most {furthest} m");
+        assert!(short[short.len() - 1] < 0.5 * furthest, "{short:?}");
+    }
+
+    #[test]
+    fn no_point_of_a_hanging_plant_goes_behind_its_place_toward_the_rock() {
+        for standing in every_quarter_of_the_compass()
+            .flat_map(|yaw| [BREEZE, 2.0].map(|breeze| curtain(yaw, breeze)))
+        {
+            for (point, weights) in curtain_points() {
+                for seconds in two_minutes() {
+                    let out = standing
+                        .moved(point, weights, seconds)
+                        .xz()
+                        .dot(standing.outward());
+                    assert!(out >= -1e-3, "{point} at {seconds}: {out} m");
+                }
+            }
+        }
+    }
+
+    /// The furthest two mesh points come to moving differently.
+    fn furthest_apart(standing: &Standing, points: [Vec3; 2], weights: Vec2) -> f32 {
+        two_minutes()
+            .map(|at| {
+                let [one, other] = points.map(|point| standing.moved(point, weights, at));
+                one.distance(other)
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_shoots_across_a_curtain_do_not_swing_as_one_board() {
+        let standing = curtain(0.0, BREEZE);
+
+        let at_the_ends = [-0.19, 0.19].map(|x| Vec3::new(x, -1.0, 0.05));
+        let near_the_hold = [-0.19, 0.19].map(|x| Vec3::new(x, -0.05, 0.05));
+
+        let swinging = furthest_apart(&standing, at_the_ends, WHOLE_BEND);
+        assert!(swinging > 0.08, "{swinging} m apart");
+        let held = furthest_apart(&standing, near_the_hold, Vec2::new(0.05, 0.0));
+        assert!(held < 0.01, "{held} m apart at the hold");
+    }
+
+    /// A step of a fast screen's clock.
+    const FAST_FRAME: f32 = 1.0 / 240.0;
+
+    #[test]
+    fn a_hanging_plant_moves_without_a_jump_in_time_or_across_its_width() {
+        for yaw in every_quarter_of_the_compass() {
+            let standing = curtain(yaw, 2.0);
+            let mut before = standing.moved(FREE_END, WHOLE_BEND, 0.0);
+            let mut travelled = 0.0;
+            for frame in 1..4_800 {
+                let now = standing.moved(FREE_END, WHOLE_BEND, frame as f32 * FAST_FRAME);
+                let step = now.distance(before);
+                assert!(step < 0.02, "yaw {yaw}, frame {frame}: {step} m");
+                travelled += step;
+                before = now;
+            }
+            assert!(travelled > 0.5, "yaw {yaw}: the end stood still");
+            // A centimetre apart across the width.
+            let neighbours = [0.1, 0.1 + 0.01 / SIX_METRES.x].map(|x| Vec3::new(x, -1.0, 0.05));
+            let apart = furthest_apart(&standing, neighbours, WHOLE_BEND);
+            assert!(apart < 0.005, "yaw {yaw}: neighbours {apart} m apart");
+        }
+    }
+
+    #[test]
+    fn the_swaying_bounds_hold_a_hanging_plant_in_a_storm() {
+        for scale in [SIX_METRES, ONE_METRE, Vec3::splat(0.2)] {
+            for yaw in every_quarter_of_the_compass() {
+                let standing = Standing::new(CURTAIN, scale, yaw, 2.0);
+                let bounds = swaying_bounds(&standing.bounds, standing.scale);
+                let local_from_world = standing.world_from_local.inverse();
+                let root = standing.world_from_local.w_axis.truncate();
+                let (lowest, highest) = (
+                    Vec3::from(bounds.min()) - 1e-3,
+                    Vec3::from(bounds.max()) + 1e-3,
+                );
+                for (point, seconds) in [-CURTAIN.radius, CURTAIN.radius]
+                    .into_iter()
+                    .flat_map(|x| [-1.0, -0.5, 0.0].map(|y| Vec3::new(x, y, 0.0)))
+                    .flat_map(|point| two_minutes().map(move |at| (point, at)))
+                {
+                    let weights = Vec2::new(-point.y, 1.0);
+                    let from_the_root = standing.swayed(point, weights, seconds) - root;
+                    let swayed = local_from_world.transform_vector3(from_the_root);
+                    assert!(
+                        swayed.cmpge(lowest).all() && swayed.cmple(highest).all(),
+                        "{scale}: {point} at {seconds} goes to {swayed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hanging_species_tells_the_shader_by_the_sign_of_its_height() {
+        let upright = SpeciesBounds {
+            base: -0.08,
+            ..CURTAIN
+        };
+        assert_eq!(WindUniform::of_species(&CURTAIN, BREEZE).model_height, -1.0);
+        assert_eq!(WindUniform::of_species(&upright, BREEZE).model_height, 1.0);
+    }
+
+    /// The lines of the shader that `mirror` repeats. Its constants are checked by their values.
+    const MIRRORED_LINES: &[&str] = &[
+        "let u = seconds - dot(root.xz, vec2<f32>(0.21, 0.11));",
+        "let pulse = max(0.0, sin(0.64 * u));",
+        "let sway = 0.64 + 0.29 * sin(2.07 * u) + 0.14 * sin(3.42 * u + root.z);",
+        "let air = vec2<f32>(0.91, 0.34 + 0.3 * sin(0.46 * seconds)) * (sway + 0.9 * pulse * pulse);",
+        "let fine = sin(5.0 * seconds + dot(p, vec3<f32>(3.2, 1.3, 1.8))) * 0.15 * weights.y;",
+        "return air + vec2<f32>(fine, -fine);",
+        "return push * min(1.0, 0.51 * h / max(0.0001, length(push)));",
+        "let h = max(0.0, p.y - root.y);",
+        "* mix(0.134, 0.022, tree) * h * weights.x;",
+        "return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);",
+        "let outward_part = dot(push, outward);",
+        "let folded = outward_part * outward_part / max(0.000001, length(push));",
+        "return push + (folded - outward_part) * outward;",
+        "let h = abs(p.y - root.y);",
+        "let lag = dot(p.xz - root.xz, across) * HANGING_LAG_S_PER_M * weights.x;",
+        "let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));",
+        "let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)",
+        "* strength * h * weights.x;",
+        "let push = off_the_rock(drift + contact_push(p, h, tree, weights), outward);",
+        "let kept = h - sqrt(max(0.0, h * h - dot(d, d)));",
+        "return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);",
+        "if wind.model_height < 0.0 {",
+        "normalize(world_from_local[0].xz),",
+        "normalize(world_from_local[2].xz));",
+    ];
+
+    #[test]
+    fn the_mirror_repeats_the_shaders_lines() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets")
+            .join(SHADER_PATH);
+        let shader = std::fs::read_to_string(path).expect("the garden shader");
+        for line in MIRRORED_LINES {
+            assert!(shader.contains(line), "{line}");
+        }
+        for (name, value) in [
+            ("HANGING_SWAY", mirror::HANGING_SWAY),
+            ("HANGING_SHORTEST_M", mirror::HANGING_SHORTEST_M),
+            ("HANGING_LAG_S_PER_M", mirror::HANGING_LAG_S_PER_M),
+        ] {
+            let declared = format!("const {name}: f32 = {value};");
+            assert!(shader.contains(&declared), "{declared}");
+        }
+        assert_eq!(SWAY_SHARE, 0.51, "the share `capped` is written with");
     }
 }

@@ -1188,6 +1188,33 @@ fn low_holds_the_plants_still_and_high_lets_the_wind_blow() {
 }
 
 #[test]
+fn a_species_that_hangs_below_its_origin_is_given_the_wind_of_one() {
+    let scratch = Scratch::new("gardens-hanging-species");
+    let hanging = |folder: &Path| {
+        fixtures::write_release(folder);
+        let mut layout = fixtures::layout();
+        for tier in ["detail", "distance"] {
+            layout["species"]["dandelion"][tier]["base"] = (-fixtures::MESH_HEIGHT).into();
+        }
+        fixtures::write(folder, "garden-layout.json", layout.to_string().as_bytes());
+        fixtures::seal(folder);
+    };
+    let mut app = planted_app_on(&scratch, "high", hanging);
+
+    let heights: BTreeSet<(String, bool)> = plants(&mut app)
+        .into_iter()
+        .map(|plant| {
+            let wind = the_garden_material(&app, plant.material).extension.wind;
+            let id = plant.name.split(' ').next().expect("`<id> <tier>`");
+            (id.to_owned(), wind.model_height < 0.0)
+        })
+        .collect();
+
+    let hangs = fixtures::PLANTS.map(|(id, species, ..)| (id.to_owned(), species == "dandelion"));
+    assert_eq!(heights, BTreeSet::from(hangs));
+}
+
+#[test]
 fn the_wind_runs_on_the_weather_clock_and_holds_under_reduce_motion() {
     let scratch = Scratch::new("gardens-clock");
     let mut app = gardens_under_a_running_clock(&scratch, "high");

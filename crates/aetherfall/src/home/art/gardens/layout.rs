@@ -102,6 +102,18 @@ pub(super) struct SpeciesBounds {
     pub(super) height: f32,
 }
 
+/// A mesh hangs when more than this share of its height lies below its origin. The releases'
+/// upright plants dip less than a tenth of theirs; their mats with hanging bunches reach a third
+/// and more, their ivy all of it.
+const HANGING_DEPTH_SHARE: f32 = 0.2;
+
+impl SpeciesBounds {
+    /// Whether the plant holds on at its origin and hangs below it, rather than growing up.
+    pub(super) fn hangs(&self) -> bool {
+        -self.base > HANGING_DEPTH_SHARE * self.height
+    }
+}
+
 /// One plant of the release: metres from the city deck, X east, Y up, Z south.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub(super) struct Plant {
@@ -1381,6 +1393,22 @@ mod tests {
         assert_eq!(release.stray_close(), [stray]);
         assert!(release.lost_close().is_empty());
         assert!(release.has_usable_close(CLOSE_SPECIES));
+    }
+
+    #[test]
+    fn a_species_hangs_when_much_of_its_mesh_is_below_its_origin() {
+        let hangs = |base, height| {
+            SpeciesBounds {
+                radius: 0.5,
+                base,
+                height,
+            }
+            .hangs()
+        };
+        // Ivy, ivy with a cushion on the edge, and a mat with bunches under it.
+        assert!(hangs(-1.0, 1.0) && hangs(-0.93, 1.0) && hangs(-0.35, 1.0));
+        // Plants on their soil, a strip with leaves below it, and one that floats.
+        assert!(!hangs(0.0, 1.0) && !hangs(-0.082, 1.0) && !hangs(0.036, 1.0));
     }
 
     #[test]

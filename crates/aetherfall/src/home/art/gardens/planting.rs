@@ -254,7 +254,7 @@ impl MeshRequests<'_> {
         else {
             return;
         };
-        let wind = WindUniform::new(bounds.height, self.choice.breeze());
+        let wind = WindUniform::of_species(bounds, self.choice.breeze());
         let meshes = self
             .species
             .0
@@ -432,9 +432,9 @@ pub(super) fn plant_transform(plant: &Plant, tier: Tier, middle: Vec3) -> Option
     })
 }
 
-/// The mesh's bounds widened by the farthest the wind can push its top: `SWAY_SHARE` of the
-/// plant's height in metres, in the mesh's horizontal units. The wind never lifts a point and
-/// never lowers one under the root, so the height stays. `scale` is the plant's mesh scale.
+/// The mesh's bounds widened by the farthest the wind can push its free end: `SWAY_SHARE` of the
+/// plant's height in metres, in the mesh's horizontal units. The wind bends a point toward the
+/// height of the root and never past it, so the height stays. `scale` is the plant's mesh scale.
 pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     let sway = SWAY_SHARE * bounds.height * scale.y / scale.x;
     let half_width = bounds.radius + sway;
