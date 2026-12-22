@@ -33,9 +33,15 @@ struct WindUniform {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: WindUniform;
-// The weather clock's seconds (weather.rs `WeatherClock`), one buffer for every species, written
-// without touching the materials (wind.rs `WindClock`).
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> wind_seconds: f32;
+// `WindTimes` of wind.rs: the weather clock's seconds (weather.rs `WeatherClock`) of this frame
+// and of the frame drawn before it. One buffer for every species, written without touching the
+// materials (wind.rs `WindClock`).
+struct WindTimes {
+    now: f32,
+    before: f32,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> wind_times: WindTimes;
 
 // The plants' bend when no weights come with the mesh: the whole bend and no flutter.
 const NO_WEIGHTS: vec2<f32> = vec2<f32>(1.0, 0.0);
@@ -84,11 +90,13 @@ fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: ve
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }
 
-// A world point of the plant whose world matrix is `world_from_local`, moved by this frame's wind.
-fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>) -> vec3<f32> {
+// A world point of the plant whose world matrix is `world_from_local`, moved by the wind of the
+// time `seconds`.
+fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>,
+          seconds: f32) -> vec3<f32> {
     let root = world_from_local[3].xyz;
     let plant_height = wind.model_height * length(world_from_local[1].xyz);
-    return garden_position(world, root, plant_height, weights, wind_seconds, wind.breeze,
+    return garden_position(world, root, plant_height, weights, seconds, wind.breeze,
                            wind.contact_gain, wind.resident, wind.dog, wind.human_heading,
                            wind.dog_heading);
 }
@@ -105,7 +113,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 
     let rest = mesh_functions::mesh_position_local_to_world(
         world_from_local, vec4<f32>(vertex.position, 1.0));
-    out.world_position = vec4<f32>(swayed(rest.xyz, world_from_local, weights), 1.0);
+    out.world_position = vec4<f32>(
+        swayed(rest.xyz, world_from_local, weights, wind_times.now), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -135,15 +144,16 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_COLORS)
     out.color = vertex.color;
 
-    // The previous frame's place for motion vectors: the previous matrix under this frame's wind.
-    // The sway's own motion is left out of the vector.
+    // The previous frame's place for motion vectors: the previous matrix under the wind of the
+    // frame drawn before, so the vector holds the sway's own motion. wind.rs gives both times
+    // alike where there is no such frame, and while the clock stands.
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
     let previous_from_local = mesh_functions::get_previous_world_from_local(
         vertex_in.instance_index);
     let previous_rest = mesh_functions::mesh_position_local_to_world(
         previous_from_local, vec4<f32>(vertex.position, 1.0));
-    out.previous_world_position =
-        vec4<f32>(swayed(previous_rest.xyz, previous_from_local, weights), 1.0);
+    out.previous_world_position = vec4<f32>(
+        swayed(previous_rest.xyz, previous_from_local, weights, wind_times.before), 1.0);
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)

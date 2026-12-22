@@ -43,6 +43,7 @@ use crate::{
         layout::Place,
         live_home_app,
         pick::HomeSelection,
+        tests::add_headless_visibility,
         text::HomeText,
     },
     tests::{Scratch, launch_app_with, tap},
@@ -145,12 +146,23 @@ fn fixture_release(scratch: &Scratch) -> PathBuf {
 /// The Rock City preview with the gardens read from `folder` and the given settings, under a
 /// city root of its own (the tests have no city files).
 fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
+    gardens_app_with(scratch, folder, settings, |_| {})
+}
+
+/// `gardens_app` with more added to the app before the game is.
+fn gardens_app_with(
+    scratch: &Scratch,
+    folder: PathBuf,
+    settings: &[(&str, &str)],
+    prepare: impl FnOnce(&mut App),
+) -> App {
     write_settings(scratch, settings);
     let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .insert_resource(GardenFolder(Ok(folder)));
+        prepare(app);
     });
     app.update();
     stand_the_city(&mut app);
@@ -186,8 +198,13 @@ fn live_gardens_app(scratch: &Scratch) -> App {
 /// `gardens_app` on the fixture release with the Gardens row set to `quality`, its files handed
 /// over before the loads, which have no source here, can report.
 fn planted_app(scratch: &Scratch, quality: &str) -> App {
+    planted_app_with(scratch, quality, |_| {})
+}
+
+/// `planted_app` with more added to the app before the game is.
+fn planted_app_with(scratch: &Scratch, quality: &str, prepare: impl FnOnce(&mut App)) -> App {
     let folder = fixture_release(scratch);
-    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, quality)]);
+    let mut app = gardens_app_with(scratch, folder, &[(GARDENS_SETTING, quality)], prepare);
     settle_the_check(&mut app);
     dress_the_gardens(&mut app);
     app
@@ -286,6 +303,11 @@ fn set_gardens(app: &mut App, choice: &str) {
 
 fn choose_gardens(app: &mut App, choice: &str) {
     set_gardens(app, choice);
+    dress_the_chosen_gardens(app);
+}
+
+/// Hands over what a choice just made by `set_gardens` asked for, and fits it.
+fn dress_the_chosen_gardens(app: &mut App) {
     // The files have no source here: they are handed over in the frame that asked for them, before
     // a failed load can report and refuse the gardens. That is the frame above by the systems'
     // order; the loop is a margin of one more.
@@ -367,6 +389,11 @@ fn wind_seconds(app: &App) -> f32 {
 
 fn weather_seconds(app: &App) -> f32 {
     app.world().resource::<WeatherClock>().seconds()
+}
+
+/// Whether the last frame was noted as showing swaying plants.
+fn sways(app: &App) -> bool {
+    app.world().resource::<WindClock>().sways
 }
 
 /// Gardens at `choice`, dressed and settled. The weather's clock runs in Home without clouds.
@@ -880,7 +907,7 @@ fn a_clock_tick_changes_no_garden_material() {
     let shared = app.world().resource::<WindClock>().buffer.clone();
     for plant in plants(&mut app) {
         let material = the_garden_material(&app, plant.material);
-        assert_eq!(material.extension.seconds, shared, "{}", plant.name);
+        assert_eq!(material.extension.times, shared, "{}", plant.name);
     }
     let mut events = app
         .world()
@@ -908,6 +935,55 @@ fn the_wind_clock_is_left_alone_while_nothing_sways() {
     let app = gardens_under_a_running_clock(&scratch, "low");
     assert!(weather_seconds(&app) > 0.0, "the weather clock runs");
     assert_eq!(wind_seconds(&app), 0.0, "Low has no wind to time");
+}
+
+#[test]
+fn high_gardens_sway_in_the_frames_that_show_them() {
+    let scratch = Scratch::new("gardens-sway-high");
+    let mut app = planted_app_with(&scratch, "high", add_headless_visibility);
+    assert!(sways(&app), "High and shown");
+
+    tap(&mut app, KeyCode::F2);
+    assert!(!sways(&app), "hidden by F2");
+    tap(&mut app, KeyCode::F2);
+    assert!(sways(&app), "shown again");
+}
+
+#[test]
+fn low_gardens_do_not_sway_though_shown() {
+    let scratch = Scratch::new("gardens-sway-low");
+    let mut app = planted_app_with(&scratch, "low", add_headless_visibility);
+    assert_eq!(root_visibility(&mut app), Visibility::Inherited);
+    assert!(!sways(&app));
+}
+
+#[test]
+fn nothing_sways_on_high_without_gardens() {
+    let scratch = Scratch::new("gardens-sway-none");
+    let folder = scratch.0.join("no-gardens");
+    let high = [(GARDENS_SETTING, "high")];
+    let mut app = gardens_app_with(&scratch, folder, &high, add_headless_visibility);
+    settle_the_check(&mut app);
+    app.update();
+    assert_eq!(count::<GardenRoot>(&mut app), 0);
+    assert!(!sways(&app));
+}
+
+#[test]
+fn new_plants_do_not_sway_before_they_are_fitted() {
+    let scratch = Scratch::new("gardens-sway-unfitted");
+    let mut app = planted_app_with(&scratch, "low", add_headless_visibility);
+
+    set_gardens(&mut app, "high");
+    assert_eq!(
+        root_visibility(&mut app),
+        Visibility::Hidden,
+        "planted, not yet fitted"
+    );
+    assert!(!sways(&app));
+
+    dress_the_chosen_gardens(&mut app);
+    assert!(sways(&app), "fitted");
 }
 
 #[test]
