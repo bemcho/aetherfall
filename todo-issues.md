@@ -902,22 +902,22 @@ meets none of these cases.
 - **Needed:** Live Home states its needs to `graphics.rs` (round 2 of GFX slice 2), then takes MSAA
   off, the prepasses, jitter and mip bias.
 
-## The game can crash in the graphics driver while it quits
+## The game crashed in the graphics driver while it quit: repaired, not proven yet
 
-- **What and how it shows:** The game exits 139 instead of 0. Seen once, on 22/12/2026 at 11:12:38, at the end
-  of a walk of the old build `ea504935` (job `d41611a82bff49eca1ddbaedd943bc13`). It came after the last picture
-  and after the save, so nothing was lost. It is the only exit 139 in the walk logs kept then.
-- **Known:** The kernel log names the thread `Async Compute T` and `libnvidia-glcore.so.620.73.04`, offset
-  `0xfe2b31`. That thread belongs to Bevy's `AsyncComputeTaskPool`, where Bevy 0.20.1 creates its pipelines
-  (`pipeline_cache.rs`, `create_pipeline_task`). The pool is a static that is never dropped, so nothing waits for
-  its threads at the end. The walk had pressed F3 twice and quit about a quarter of a second later. No core
+- **What and how it shows:** The game exits 139 instead of 0, after the last picture and the save, so nothing is
+  lost. Seen on 22/12/2026 at 11:12:38 (`ea504935`, job `d41611a82bff49eca1ddbaedd943bc13`) and at 11:58:59
+  (`c1a9ec8c`, job `ff4d0050b5f7463989d3685ecf63b694`), both soon after F3 there and back.
+- **Known:** Both times the thread `Async Compute T` reads a table at address 0 in `libnvidia-glcore.so.620.73.04`,
+  offset `0xfe2b31`. On that pool Bevy 0.20.1 builds its pipelines. A build inside the driver cannot be cancelled
+  and nothing waited for it. That the driver had already cleared its tables is very likely, not proven: no core
   dump was kept.
-- **A guess, not proven:** A pipeline was still being compiled while the process took the driver down. Later
-  builds have the same quit path, whatever the golden light is set to.
+- **Repair:** `task/finish-pipelines-at-quit` waits for the pool in `main`, 10 s at most, and logs
+  `Pipeline builds finished N ms after the app`.
+- **Open:** (1) The proof: about 20 launches with F3 and a quit right after it, driver shader cache off, before and
+  after the repair. Take the limit from the times it logs. (2) `refuse_to_start` in `home/driver.rs` ends with
+  `std::process::exit(2)` and skips the wait. It needs `--home-replay` with a refused log. End it with
+  `AppExit::from_code(2)`.
 - **Not the same:** the exit 139 in mid-game under driver 595.112.07, in Dark Factory's `todo-issues.md`.
-- **Suggested fix:** On quit, wait until the pipeline cache has nothing in the making, two seconds at most. Look in
-  the template first, as every game has this gap. To prove it, press F3 and quit in a loop on a free card.
-- **When:** Queued by the lead. If it is seen a second time, it goes up.
 
 ## TAA softens swaying plants
 
