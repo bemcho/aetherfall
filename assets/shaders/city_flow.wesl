@@ -8,6 +8,9 @@
 // shader gets never grows.
 // COLOR_0 says where foam belongs: R shore and pier foam, G falling streaks, B edge and bottom
 // breakup.
+//
+// The surface the ripples tilt comes from city_flow_prepass.wesl, which writes it into the normal
+// prepass as well.
 
 import bevy_pbr::{
     render::{
@@ -16,6 +19,7 @@ import bevy_pbr::{
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     },
 };
+import aetherfall::city_flow_prepass::{arrival_seconds, sheet_normal};
 
 // `FlowUniform` of water.rs.
 struct FlowUniform {
@@ -166,27 +170,10 @@ fn foam_amount(painted: vec3<f32>, lace: f32, silk: f32, bubbles: f32) -> f32 {
     return clamp(shore + streaks + breakup, 0.0, 1.0);
 }
 
-// The sheets carry a baked wave about 1.1 s of arrival long. It is regular and stands still, so the
-// mirrored sky would stand in even rows across the stream while the ripples run through them.
-// The level canal, before the lip at arrival 0, therefore keeps only this share of the mesh normal:
-// 0 lights it as flat water.
-const LEVEL_WAVE_KEPT: f32 = 0.0;
-// The mesh normal blends back over this many seconds before the lip, on water that is still level.
-const LIP_BLEND_S: f32 = 0.25;
-
-// The surface the ripples tilt. From the lip on, where the water falls, it is the mesh's own.
-fn sheet_normal(mesh_normal: vec3<f32>, arrival_s: f32) -> vec3<f32> {
-    if (arrival_s >= 0.0) {
-        return mesh_normal;
-    }
-    let share = mix(LEVEL_WAVE_KEPT, 1.0, smoothstep(-LIP_BLEND_S, 0.0, arrival_s));
-    return normalize(mix(vec3<f32>(0.0, 1.0, 0.0), mesh_normal, share));
-}
-
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // Every screen derivative is taken here, in uniform control flow, before any branch.
-    let at = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
+    let at = vec2<f32>(in.uv.x, arrival_seconds(in.uv));
     let d_dx = dpdx(at);
     let d_dy = dpdy(at);
     let dp_dx = dpdx(in.world_position.xyz);
