@@ -925,6 +925,10 @@ mod tests {
     }
 
     /// The camera's tonemapper on greys, read from `tony_mc_mapface.ktx2` of the pinned Bevy.
+    #[expect(
+        clippy::approx_constant,
+        reason = "0.3180 is the table's value at 0.4, not 1/pi"
+    )]
     const TONEMAPPED_GREYS: [(f32, f32); 8] = [
         (0.1, 0.1014),
         (0.2, 0.1861),

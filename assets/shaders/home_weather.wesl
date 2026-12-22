@@ -90,8 +90,8 @@ const SHELL_INNER_RADIUS_M: f32 = 2400.0;
 const SHELL_OUTER_RADIUS_M: f32 = 2820.0;
 const SHELL_HORIZON_LOW: f32 = -0.15;
 const SHELL_HORIZON_HIGH: f32 = 0.025;
-// The smallest fall and slope a ray's divisions use, so level rays stay finite.
 const TAU: f32 = 6.2831853;
+// The smallest fall and slope a ray's divisions use, so level rays stay finite.
 const MIN_FALL: f32 = 0.00001;
 const MIN_SLOPE: f32 = 0.001;
 
