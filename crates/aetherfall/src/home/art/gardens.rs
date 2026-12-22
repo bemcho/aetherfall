@@ -168,8 +168,8 @@ struct GardenState {
     release: ReleaseCheck,
     /// An unknown Gardens value has been reported.
     warned_unknown: bool,
-    /// The bytes the gardens hold have been logged in this visit to Home.
-    weighed: bool,
+    /// The bytes the gardens hold, once logged in this visit to Home.
+    weighed: Option<swap::GardenBytes>,
 }
 
 pub(super) fn add(app: &mut App) {
@@ -204,7 +204,7 @@ fn add_planting(app: &mut App) {
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
             warned_unknown: false,
-            weighed: false,
+            weighed: None,
         })
         .init_resource::<GardenSpecies>()
         .init_resource::<GardenScenes>()
@@ -341,7 +341,7 @@ fn drop_the_files(
 }
 
 fn end_the_visit(mut state: ResMut<GardenState>) {
-    state.weighed = false;
+    state.weighed = None;
 }
 
 /// Starts the release check the first time the gardens are wanted.

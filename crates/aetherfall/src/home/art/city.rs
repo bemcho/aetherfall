@@ -1076,7 +1076,9 @@ pub(in crate::home) struct GardenReplacement {
     pub(in crate::home) keep_covers: Vec<String>,
 }
 
-/// On a part the gardens hide: the visibility it had.
+/// On a part the gardens hide: the visibility it had. While it is there nothing else may write the
+/// part's `Visibility`: the gardens give this one back, which would undo that write, and a part
+/// shown meanwhile would stand beside what replaced it.
 #[derive(Component)]
 pub(in crate::home) struct HiddenByGardens {
     pub(in crate::home) had: Visibility,
@@ -1233,5 +1235,53 @@ fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<City
     };
     for mut root in &mut roots {
         root.set_if_neq(visibility);
+    }
+}
+
+/// Here and not in `tests`: what the gardens rely on to know the city they were fitted to.
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+    use crate::{
+        home::{layout::builtin_table, tests::run, text::HomeText},
+        tests::Scratch,
+    };
+
+    #[test]
+    fn every_streamed_module_carries_the_digest_of_its_file() {
+        let scratch = Scratch::new("city-digests");
+        files::fixtures::write_city(&scratch.0);
+        let parts = files::check_fixture(&scratch.0).expect("the made-up city");
+        let expected: BTreeMap<String, String> = parts
+            .iter()
+            .map(|part| (part.id.clone(), part.sha256.clone()))
+            .collect();
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(HomeMode::RockCity)
+            .insert_resource(HomeLook {
+                table: builtin_table(),
+                text: HomeText::builtin().expect("the home text"),
+            })
+            .insert_resource(PipelineBacklog::default())
+            .insert_resource(StreamedModels::new(1 << 30));
+        let mut city = NewCity::fixture(Ok(scratch.0.clone()));
+        let mut models = app.world_mut().resource_mut::<StreamedModels>();
+        city.start_streaming(parts, &mut models);
+        for part in &city.parts {
+            models.insert_resident(part.path, Handle::default());
+        }
+        app.insert_resource(city);
+        add_streaming_systems(&mut app, || true);
+        run(&mut app, 2);
+
+        let world = app.world_mut();
+        let carried: BTreeMap<String, String> = world
+            .query::<(&CityModule, &ModuleDigest)>()
+            .iter(world)
+            .map(|(module, digest)| (module.0.clone(), digest.0.clone()))
+            .collect();
+        assert_eq!(carried, expected);
     }
 }

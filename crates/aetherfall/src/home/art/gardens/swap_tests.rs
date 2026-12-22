@@ -443,7 +443,7 @@ fn the_originals_go_and_the_replacements_and_plants_come_and_off_swaps_back() {
     assert!(garden_root_shown(&mut app));
     assert_eq!(hidden_modules(&mut app), SUPERSEDED);
     assert_eq!(shown_replacements(&mut app), REPLACED);
-    assert!(app.world().resource::<GardenState>().weighed);
+    assert!(app.world().resource::<GardenState>().weighed.is_some());
 
     choose(&mut app, GardenQuality::Off);
     app.update();

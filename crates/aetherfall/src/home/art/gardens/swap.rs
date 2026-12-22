@@ -47,6 +47,13 @@ pub(super) struct Superseded;
 #[derive(Component)]
 pub(super) struct Fitted;
 
+/// The bytes of the meshes and textures the gardens hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GardenBytes {
+    pub(super) meshes: u64,
+    pub(super) textures: u64,
+}
+
 /// The resident city modules.
 type Modules<'w, 's> = Query<
     'w,
@@ -283,24 +290,36 @@ impl Arrivals {
     }
 
     /// The bytes of every mesh and of every texture noted.
-    fn bytes(&self, files: &DrawnFiles) -> (usize, usize) {
+    fn bytes(&self, files: &DrawnFiles) -> GardenBytes {
         let meshes = self
             .meshes
             .iter()
             .filter_map(|&id| files.meshes.get(id))
             .map(|mesh| {
                 let indices = mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len);
-                mesh.get_vertex_buffer_size() + indices
+                (mesh.get_vertex_buffer_size() + indices) as u64
             })
             .sum();
-        let images = self
+        let textures = self
             .images
             .iter()
             .filter_map(|&id| files.images.get(id))
-            .map(|image| image.data.as_ref().map_or(0, Vec::len))
+            .map(texture_bytes)
             .sum();
-        (meshes, images)
+        GardenBytes { meshes, textures }
     }
+}
+
+/// A texture's bytes with every mip, from its description: its pixels may have left main memory
+/// with the upload.
+fn texture_bytes(image: &Image) -> u64 {
+    let texture = &image.texture_descriptor;
+    (0..texture.mip_level_count)
+        .map(|mip| {
+            let size = texture.size.mip_level_size(mip, texture.dimension);
+            texture.format.theoretical_memory_footprint(size)
+        })
+        .sum()
 }
 
 /// The file an asset comes from, without the label of the part of it.
@@ -369,19 +388,20 @@ pub(super) fn fit_the_gardens(
     if !sampled.species.dressed_for(row.0) || !sampled.warmed(&mut commands, row.0) {
         return;
     }
-    if !state.weighed {
-        state.weighed = true;
+    if state.weighed.is_none() {
         let replaced = replacements.roots.iter().len();
         let omitted = replacements
             .superseded
             .iter()
             .len()
             .saturating_sub(replaced);
-        let (mesh_bytes, texture_bytes) = arrivals.bytes(&files);
+        let bytes = arrivals.bytes(&files);
         info!(
             "Home gardens: fitted plants={plants} replaced={replaced} omitted={omitted} \
-             mesh_bytes={mesh_bytes} texture_bytes={texture_bytes}"
+             mesh_bytes={} texture_bytes={}",
+            bytes.meshes, bytes.textures
         );
+        state.weighed = Some(bytes);
     }
     commands.entity(root).insert(Fitted);
 }

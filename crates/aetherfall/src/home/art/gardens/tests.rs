@@ -9,12 +9,14 @@ use std::{
 
 use af_home::ids::BenchId;
 use bevy::{
-    asset::UntypedAssetId,
+    asset::{RenderAssetUsages, UntypedAssetId},
     camera::{
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
     input::ButtonState,
+    picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
     world_serialization::WorldSerializationPlugin,
 };
@@ -23,6 +25,7 @@ use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 use super::{
     layout::{Refusal, fixtures},
     planting::GardenDecoration,
+    swap::GardenBytes,
     tiers::{SizeClass, projected_size, tier_ranges},
     *,
 };
@@ -65,6 +68,9 @@ pub(super) const CITY_MODULES: [(&str, char); 5] = [
     ("island", 'f'),
 ];
 
+/// Where the fixture's grove stands: away from the city root, as a city module does.
+const GROVE_STANDS_AT: Vec3 = Vec3::new(-346.0, -20.0, -314.0);
+
 /// Stands a city root with the fixture's modules in it, as the streamed city does.
 pub(super) fn stand_the_city(app: &mut App) {
     let root = app
@@ -76,11 +82,15 @@ pub(super) fn stand_the_city(app: &mut App) {
         ))
         .id();
     for (name, digit) in CITY_MODULES {
+        let stands_at = match name {
+            "grove-0-0" => GROVE_STANDS_AT,
+            _ => Vec3::ZERO,
+        };
         app.world_mut().spawn((
             ChildOf(root),
             CityModule(name.to_owned()),
             ModuleDigest(digit.to_string().repeat(64)),
-            Transform::IDENTITY,
+            Transform::from_translation(stands_at),
             Visibility::Inherited,
         ));
     }
@@ -939,8 +949,9 @@ fn place_and_eye(app: &mut App, place: Place) -> (Vec3, Camera, GlobalTransform)
     (target, camera.clone(), *eye)
 }
 
-/// Moves the first entity marked `Marker` to `position` in the world, under whatever parent it has.
-fn stand_at<Marker: Component>(app: &mut App, position: Vec3) {
+/// Moves the first entity marked `Marker` to `position` in the world, under whatever parent it
+/// has, and returns it.
+fn stand_at<Marker: Component>(app: &mut App, position: Vec3) -> Entity {
     let world = app.world_mut();
     let (entity, parent) = world
         .query_filtered::<(Entity, &ChildOf), With<Marker>>()
@@ -956,6 +967,18 @@ fn stand_at<Marker: Component>(app: &mut App, position: Vec3) {
         .get_mut::<Transform>(entity)
         .expect("a transform")
         .translation = position - origin;
+    entity
+}
+
+/// Makes these the mouse's hit, as picking's hover would leave them.
+fn hover(app: &mut App, entities: &[Entity]) {
+    let hits = entities
+        .iter()
+        .map(|&entity| (entity, HitData::new(Entity::PLACEHOLDER, 0.0, None, None)))
+        .collect();
+    app.world_mut()
+        .resource_mut::<HoverMap>()
+        .insert(PointerId::Mouse, hits);
 }
 
 fn click(app: &mut App, at: Vec2) {
@@ -983,6 +1006,7 @@ fn a_click_through_a_plant_and_a_replacement_still_picks_the_hall_behind_them() 
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
+            .init_resource::<HoverMap>()
             .insert_resource(GardenFolder(Ok(folder)));
     });
     stand_the_city(&mut app);
@@ -993,14 +1017,126 @@ fn a_click_through_a_plant_and_a_replacement_still_picks_the_hall_behind_them() 
     let hall = Place::BenchHall(BenchId(0));
     let (target, camera, eye) = place_and_eye(&mut app, hall);
     let in_the_way = eye.translation().midpoint(target);
-    stand_at::<GardenDecoration>(&mut app, in_the_way);
-    stand_at::<GardenReplacement>(&mut app, in_the_way);
+    let plant = stand_at::<GardenDecoration>(&mut app, in_the_way);
+    let replacement = stand_at::<GardenReplacement>(&mut app, in_the_way);
     app.update();
-
     let at = camera
         .world_to_viewport(&eye, target)
         .expect("the hall is on screen");
-    click(&mut app, at);
 
+    let window_over_it = app.world_mut().spawn(Node::default()).id();
+    hover(&mut app, &[window_over_it]);
+    click(&mut app, at);
+    assert_eq!(
+        app.world().resource::<HomeSelection>().place,
+        None,
+        "the click asks what the mouse hits"
+    );
+
+    hover(&mut app, &[plant, replacement]);
+    click(&mut app, at);
     assert_eq!(app.world().resource::<HomeSelection>().place, Some(hall));
+}
+
+#[test]
+fn a_replacement_stands_where_the_module_it_replaces_stands() {
+    let scratch = Scratch::new("gardens-replacement-place");
+    let mut app = planted_app(&scratch, "high");
+    let world = app.world_mut();
+    let grove = world
+        .query_filtered::<(&CityModule, &Transform), With<GardenReplacement>>()
+        .iter(world)
+        .find_map(|(module, at)| (module.0 == "grove-0-0").then_some(*at));
+    assert_eq!(grove, Some(Transform::from_translation(GROVE_STANDS_AT)));
+}
+
+/// The city's own module of this name, not its replacement.
+fn original(app: &mut App, name: &str) -> Entity {
+    let world = app.world_mut();
+    world
+        .query_filtered::<(Entity, &CityModule), Without<GardenReplacement>>()
+        .iter(world)
+        .find_map(|(entity, module)| (module.0 == name).then_some(entity))
+        .unwrap_or_else(|| panic!("no city module {name}"))
+}
+
+fn visibility_of(app: &App, entity: Entity) -> Visibility {
+    *app.world()
+        .get::<Visibility>(entity)
+        .expect("a module has a visibility")
+}
+
+#[test]
+fn off_leaves_hidden_a_module_that_was_hidden_before_the_gardens() {
+    let scratch = Scratch::new("gardens-already-hidden");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
+    let hidden = original(&mut app, "garden-09-cypress");
+    let shown = original(&mut app, "infill");
+    app.world_mut()
+        .entity_mut(hidden)
+        .insert(Visibility::Hidden);
+    settle_the_check(&mut app);
+    dress_the_gardens(&mut app);
+    assert!(hidden_modules(&mut app).contains(&"garden-09-cypress".to_owned()));
+
+    choose_gardens(&mut app, "off");
+    assert_eq!(visibility_of(&app, hidden), Visibility::Hidden);
+    assert_eq!(visibility_of(&app, shown), Visibility::Inherited);
+}
+
+/// A surface's texture whose pixels have left main memory: 4 by 4 texels of 4 bytes and two
+/// further mips, 64 + 16 + 4 bytes.
+fn uploaded_texture() -> Image {
+    let size = Extent3d {
+        width: 4,
+        height: 4,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_fill(
+        size,
+        TextureDimension::D2,
+        &[0; 4],
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.mip_level_count = 3;
+    image.data = None;
+    image
+}
+
+#[test]
+fn the_gardens_weigh_each_mesh_and_texture_once_even_without_its_pixels() {
+    let scratch = Scratch::new("gardens-bytes");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
+    settle_the_check(&mut app);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(uploaded_texture());
+    let surfaces: Vec<_> = app
+        .world()
+        .resource::<GardenSpecies>()
+        .0
+        .values()
+        .map(|meshes| meshes.surface.id())
+        .collect();
+    for surface in surfaces {
+        hand_over(&mut app, surface, || StandardMaterial {
+            base_color_texture: Some(texture.clone()),
+            ..StandardMaterial::from_color(TEST_SURFACE)
+        });
+    }
+    dress_the_gardens(&mut app);
+
+    // A cuboid has 24 vertices of 32 bytes and 36 indices of 4.
+    let cuboids = fixtures::SPECIES.len() * Tier::ALL.len();
+    assert_eq!(
+        app.world().resource::<GardenState>().weighed,
+        Some(GardenBytes {
+            meshes: (cuboids * (24 * 32 + 36 * 4)) as u64,
+            textures: 84,
+        })
+    );
 }
