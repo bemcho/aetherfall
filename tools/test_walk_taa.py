@@ -682,6 +682,24 @@ class TheLivePicturesTest(WalkTaaCase):
                         r"orbit: as it ends, .* over the picture .* in the worst tile"):
             self.assertRegex(output, pattern)
 
+    def test_every_measured_number_says_what_it_leaves_unproven(self):
+        output = self.good_walk().stdout
+
+        measured = [line for line in output.splitlines()
+                    if re.search(r" changed | differs? by | holds | moved the view | as it ends| stills of ", line)]
+        # 4 Rock City pairs, 4 colours, 4 stills' sharpness, the held view, 2 moves' two lines and
+        # 2 live pairs.
+        self.assertEqual(len(measured), 19, output)
+        for line in measured:
+            self.assertRegex(line, "unproven|no limit yet|does not prove")
+
+    def test_the_rock_city_runs_say_that_their_taa_line_is_live_homes(self):
+        output = self.good_walk().stdout
+
+        claims = [line.split(":")[1].strip() for line in output.splitlines()
+                  if "does not prove a TAA pass in the Rock City view" in line]
+        self.assertEqual(claims, ["taa-1x", "taa-15x"])
+
     def test_live_home_that_draws_with_msaa_fails(self):
         self.assert_live_fault_fails("live-taa:msaa", "antialiasing")
         self.assertEqual(self.runs()[-1]["run"], "live-taa")

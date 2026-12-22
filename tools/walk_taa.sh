@@ -260,7 +260,8 @@ for pair in pairs:
     first, second = (subject(f"{out}/{tag}-{scene}-{number}.png", part) for number in (1, 2))
     changed = sum(changed_pixels(a, b) for a, b in zip(first, second))
     pixels = sum(box.width * box.height for box in first)
-    print(f"walk-taa: {scene} changed {changed} of {pixels} pixels ({changed / pixels:.3%}) {WHERE[part]}")
+    print(f"walk-taa: {scene} changed {changed} of {pixels} pixels ({changed / pixels:.3%}) {WHERE[part]}; "
+          "other things move there too, so this does not prove its motion")
     if not changed:
         still.append(scene)
 if still:
@@ -502,6 +503,8 @@ main() {
         play_run "$drawn" "$(taa_scale_line "$scale" "$picture")" "$steps" -V
         check_video
         [ "$name" != smaa-1x ] || check_motion "$out" "$tag"
+        [ "$drawn" != Taa ] || printf 'walk-taa: %s: %s\n' "$name" \
+            'its TAA line is logged in live Home and does not prove a TAA pass in the Rock City view'
     done
     local -A pictures
     for entry in "${live_runs[@]}"; do
