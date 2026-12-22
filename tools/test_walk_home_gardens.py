@@ -20,6 +20,9 @@ from test_check_garden_layout import City, Release, layout, plant  # noqa: E402
 
 WALK = TOOLS / "walk_home_gardens.sh"
 INPUT_RS = TOOLS.parent / "crates/aetherfall/src/home/input.rs"
+# The real walker's own step parser, which refuses a run before the game opens.
+FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
+WALKER_STEPS = FACTORY / "integrations/roadside/walk/steps.py"
 
 # The two views whose plants the walk looks for: the focus (east, south), the yaw and pitch of the
 # game's building stop and the metres from the focus.
@@ -39,6 +42,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from PIL import Image, ImageDraw
@@ -55,6 +59,8 @@ with (tree / "calls").open("a") as calls:
     print(run, value("-S"), "reduced" if reduced else "moving", file=calls)
 if fault == f"walker-{run}":
     sys.exit(7)
+subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value("-i")],
+               stdout=subprocess.DEVNULL, check=True)
 
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
@@ -267,6 +273,7 @@ class WalkHomeGardens(unittest.TestCase):
             "PWQ_WALK_SLOTS": slots,
             "PWQ_GPU_EXCLUSIVE": exclusive,
             "DF_FACTORY": str(self.factory),
+            "WALKER_STEPS": str(WALKER_STEPS),
             "AETHERFALL_CITY_WALK_DIR": str(self.city),
             "AETHERFALL_CITY_WALK_LAYOUT_DIR": str(self.city),
             "EXPECTED_CITY": str(self.city),
