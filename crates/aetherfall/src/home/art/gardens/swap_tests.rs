@@ -1,0 +1,602 @@
+//! The gardens fitted into a city through the real glTF loader: files written by the tests and
+//! served from memory, so a test can leave one out or hold one back.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use bevy::{
+    asset::{
+        LoadContext,
+        io::{
+            AssetReader, AssetReaderError, AssetSourceBuilder, PathStream, Reader,
+            memory::{Dir, MemoryAssetReader},
+        },
+    },
+    gltf::{
+        GltfMaterial, GltfPlugin,
+        extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
+        gltf,
+    },
+    image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
+    mesh::MeshPlugin,
+    pbr::gltf::standard_material_from_gltf_material,
+    render::render_resource::TextureFormat,
+    state::app::StatesPlugin,
+    tasks::futures_lite::future::yield_now,
+    world_serialization::WorldSerializationPlugin,
+};
+use serde_json::{Value, json};
+
+use super::{
+    layout::{Refusal, fixtures},
+    planting::GardenDecoration,
+    swap::Fitted,
+    tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
+    *,
+};
+use crate::{
+    home::art::city::{GARDENS_FOLDER, GARDENS_SOURCE, GardenReplacement, ModuleDigest},
+    tests::Scratch,
+};
+
+/// How long a test waits for loads, which run off the main thread.
+const DEADLINE: Duration = Duration::from_secs(20);
+/// Frames given to a gardens that must not change, after everything else has arrived.
+const QUIET_FRAMES: usize = 10;
+/// The map the replaced `infill` binds, in the folder beside its own.
+const INFILL_MAP: &str = "replacements/maps/ashlar.ktx2";
+/// The modules the fixture release supersedes: `planting` stays for its flower.
+const SUPERSEDED: [&str; 3] = ["garden-09-cypress", "grove-0-0", "infill"];
+const REPLACED: [&str; 2] = ["grove-0-0", "infill"];
+
+/// A 1x1 sRGB KTX2 image.
+fn ktx2() -> Vec<u8> {
+    let mut bytes = vec![
+        0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, b'\r', b'\n', 0x1A, b'\n',
+    ];
+    // R8G8B8A8_SRGB, type size, width, height, depth, layers, faces, levels, no
+    // supercompression; then the descriptor at 104, 28 bytes long, and no key or value data.
+    for word in [43_u32, 1, 1, 1, 0, 0, 1, 1, 0, 104, 28, 0, 0] {
+        bytes.extend(word.to_le_bytes());
+    }
+    // No supercompression data; level 0 is the 4 bytes at 132.
+    for long in [0_u64, 0, 132, 4, 4] {
+        bytes.extend(long.to_le_bytes());
+    }
+    // The descriptor: its length, a basic block of version 2 and 24 bytes, RGB with BT.709
+    // primaries and the sRGB transfer, texels of one pixel, 4 bytes a plane.
+    bytes.extend(28_u32.to_le_bytes());
+    bytes.extend(0_u32.to_le_bytes());
+    bytes.extend(2_u16.to_le_bytes());
+    bytes.extend(24_u16.to_le_bytes());
+    bytes.extend([1, 1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.extend([200, 120, 40, 255]);
+    bytes
+}
+
+/// Where a model's first material takes its colour map from.
+enum ColourMap<'a> {
+    None,
+    Inside(&'a [u8]),
+    Beside(&'a str),
+}
+
+/// A GLB of one node with a triangle for each of the named materials.
+fn glb(materials: &[&str], map: ColourMap<'_>) -> Vec<u8> {
+    let mut binary: Vec<u8> = [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        .iter()
+        .flatten()
+        .chain([0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0].iter())
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let mut views = vec![
+        json!({"buffer": 0, "byteOffset": 0, "byteLength": 36}),
+        json!({"buffer": 0, "byteOffset": 36, "byteLength": 24}),
+    ];
+    let image = match map {
+        ColourMap::None => None,
+        ColourMap::Inside(bytes) => {
+            views.push(json!({"buffer": 0, "byteOffset": binary.len(), "byteLength": bytes.len()}));
+            binary.extend(bytes);
+            Some(json!({"mimeType": "image/ktx2", "bufferView": 2}))
+        }
+        ColourMap::Beside(uri) => Some(json!({"mimeType": "image/ktx2", "uri": uri})),
+    };
+    let mut named: Vec<Value> = materials.iter().map(|name| json!({"name": name})).collect();
+    let primitives: Vec<Value> = (0..materials.len())
+        .map(|material| {
+            json!({"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": material})
+        })
+        .collect();
+    let mut document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "module", "mesh": 0}],
+        "meshes": [{"primitives": primitives}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+        ],
+        "bufferViews": views,
+        "buffers": [{"byteLength": binary.len()}],
+    });
+    if let Some(image) = image {
+        named[0]["pbrMetallicRoughness"] = json!({"baseColorTexture": {"index": 0}});
+        document["images"] = json!([image]);
+        document["textures"] = json!([{"source": 0}]);
+    }
+    document["materials"] = named.into();
+    container(document.to_string().into_bytes(), binary)
+}
+
+/// The GLB container of a JSON chunk and a binary chunk.
+fn container(mut text: Vec<u8>, mut binary: Vec<u8>) -> Vec<u8> {
+    text.resize(text.len().next_multiple_of(4), b' ');
+    binary.resize(binary.len().next_multiple_of(4), 0);
+    let length = 12 + 8 + text.len() + 8 + binary.len();
+    let mut bytes = b"glTF".to_vec();
+    bytes.extend(2_u32.to_le_bytes());
+    bytes.extend((length as u32).to_le_bytes());
+    for (kind, chunk) in [(b"JSON", text), (b"BIN\0", binary)] {
+        bytes.extend((chunk.len() as u32).to_le_bytes());
+        bytes.extend(kind);
+        bytes.extend(chunk);
+    }
+    bytes
+}
+
+/// The fixture release with real models: the species with a KTX2 map inside, the replacements
+/// with the given materials of `infill` and a KTX2 map beside them.
+fn release_with_models(scratch: &Scratch, infill: &[&str]) -> PathBuf {
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_release(&folder);
+    let map = ktx2();
+    for tier in Tier::ALL {
+        for species in fixtures::SPECIES {
+            fixtures::write(
+                &folder,
+                &layout::species_file(tier, species),
+                &glb(&[species], ColourMap::Inside(&map)),
+            );
+        }
+    }
+    fixtures::write(&folder, INFILL_MAP, &map);
+    let replacements = [
+        ("grove-0-0", glb(&["Grove | Olive"], ColourMap::None)),
+        (
+            "infill",
+            glb(infill, ColourMap::Beside("../maps/ashlar.ktx2")),
+        ),
+    ];
+    let mut subtractions = fixtures::subtractions();
+    for (module, bytes) in replacements {
+        fixtures::write(
+            &folder,
+            &format!("replacements/detail/{module}.glb"),
+            &bytes,
+        );
+        for entry in subtractions["detail"].as_array_mut().expect("a list") {
+            if entry["module"] == module {
+                entry["replacement_sha256"] = fixtures::sha256(&bytes).into();
+            }
+        }
+    }
+    fixtures::write(
+        &folder,
+        "subtractions.json",
+        subtractions.to_string().as_bytes(),
+    );
+    fixtures::seal(&folder);
+    folder
+}
+
+fn files_under(root: &Path, folder: &Path, files: &mut Vec<String>) {
+    for entry in std::fs::read_dir(folder).expect("a folder").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files_under(root, &path, files);
+        } else {
+            let file = path.strip_prefix(root).expect("inside");
+            files.push(file.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// What the gardens' source does not serve at once.
+#[derive(Default)]
+struct Source<'a> {
+    absent: &'a [&'a str],
+    held: &'a [&'a str],
+}
+
+/// Serves a release from memory, answering for a held file only once it is let go.
+#[derive(Clone)]
+struct HeldReader {
+    files: MemoryAssetReader,
+    held: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+impl HeldReader {
+    /// The files of the release in `folder`, as `source` serves them.
+    fn serving(folder: &Path, source: &Source<'_>) -> Self {
+        let memory = Dir::default();
+        let mut files = Vec::new();
+        files_under(folder, folder, &mut files);
+        for file in files
+            .iter()
+            .filter(|file| !source.absent.contains(&file.as_str()))
+        {
+            let bytes = std::fs::read(folder.join(file)).expect("a release file");
+            memory.insert_asset(Path::new(file), bytes);
+        }
+        Self {
+            files: MemoryAssetReader { root: memory },
+            held: Arc::new(Mutex::new(source.held.iter().map(PathBuf::from).collect())),
+        }
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        self.held.lock().expect("the held files").contains(path)
+    }
+
+    fn let_go(&self, file: &str) {
+        self.held
+            .lock()
+            .expect("the held files")
+            .remove(Path::new(file));
+    }
+}
+
+impl AssetReader for HeldReader {
+    async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        while self.holds(path) {
+            yield_now().await;
+        }
+        self.files.read(path).await
+    }
+
+    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        self.files.read_meta(path).await
+    }
+
+    async fn read_directory<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<Box<PathStream>, AssetReaderError> {
+        self.files.read_directory(path).await
+    }
+
+    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+        self.files.is_directory(path).await
+    }
+}
+
+/// A city with the fixture's modules and the gardens' systems over the real glTF loader, with the
+/// Gardens row on High.
+fn city_with_gardens(folder: &Path, source: Source<'_>) -> (App, HeldReader) {
+    let reader = HeldReader::serving(folder, &source);
+    let served = reader.clone();
+    let mut app = App::new();
+    app.register_asset_source(
+        GARDENS_SOURCE,
+        AssetSourceBuilder::new(move || Box::new(served.clone())),
+    );
+    app.add_plugins((
+        MinimalPlugins,
+        StatesPlugin,
+        AssetPlugin::default(),
+        WorldSerializationPlugin,
+        MeshPlugin,
+        GltfPlugin::default(),
+    ))
+    .init_asset::<Image>()
+    .init_asset::<StandardMaterial>()
+    .init_asset::<GardenMaterial>()
+    .init_asset::<AnimationClip>()
+    .register_type::<MeshMaterial3d<StandardMaterial>>()
+    .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
+    .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
+    .insert_state(AppState::Home)
+    .insert_resource(GardenFolder(Ok(folder.to_owned())));
+    add_wind_clock(&mut app);
+    add_planting(&mut app);
+    app.world()
+        .resource::<GltfExtensionHandlers>()
+        .0
+        .write_blocking()
+        .push(Box::new(PbrStandIn));
+    app.finish();
+    app.cleanup();
+    stand_the_city(&mut app);
+    choose(&mut app, GardenQuality::High);
+    (app, reader)
+}
+
+/// Gives each glTF material and primitive the `StandardMaterial` that `PbrPlugin` gives them,
+/// which cannot be added without a renderer.
+#[derive(Clone)]
+struct PbrStandIn;
+
+impl GltfExtensionHandler for PbrStandIn {
+    fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
+        Box::new(self.clone())
+    }
+
+    fn on_material(
+        &mut self,
+        load_context: &mut LoadContext<'_>,
+        _gltf_material: &gltf::Material,
+        _material: Handle<GltfMaterial>,
+        material_asset: &GltfMaterial,
+        material_label: &str,
+    ) {
+        load_context.add_labeled_asset(
+            format!("{material_label}/std"),
+            standard_material_from_gltf_material(material_asset),
+        );
+    }
+
+    fn on_spawn_mesh_and_material(
+        &mut self,
+        load_context: &mut LoadContext<'_>,
+        _primitive: &gltf::Primitive,
+        _mesh: &gltf::Mesh,
+        _material: &gltf::Material,
+        entity: &mut EntityWorldMut,
+        material_label: &str,
+    ) {
+        let surface =
+            load_context.get_label_handle::<StandardMaterial>(format!("{material_label}/std"));
+        entity.insert(MeshMaterial3d(surface));
+    }
+}
+
+fn choose(app: &mut App, quality: GardenQuality) {
+    app.world_mut().resource_mut::<GardenRow>().0 = quality;
+}
+
+fn run_until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !done(app) {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        app.update();
+    }
+}
+
+fn fit(app: &mut App) {
+    run_until(app, "the fit", |app| count::<Fitted>(app) > 0);
+}
+
+fn refusal(app: &mut App) -> Refusal {
+    run_until(app, "a refusal", |app| {
+        matches!(
+            app.world().resource::<GardenState>().release,
+            ReleaseCheck::Refused(_)
+        )
+    });
+    match &app.world().resource::<GardenState>().release {
+        ReleaseCheck::Refused(error) => error.refusal(),
+        _ => unreachable!("the run ended on a refusal"),
+    }
+}
+
+fn refused_error(app: &App) -> GardenError {
+    match &app.world().resource::<GardenState>().release {
+        ReleaseCheck::Refused(error) => error.clone(),
+        _ => panic!("the gardens are not refused"),
+    }
+}
+
+/// Every module of the city is as the city left it, and nothing of the gardens stands.
+fn assert_the_city_is_as_it_was(app: &mut App) {
+    assert_eq!(hidden_modules(app), Vec::<String>::new());
+    assert_eq!(count::<GardenReplacement>(app), 0);
+    assert_eq!(count::<GardenRoot>(app), 0);
+    assert_eq!(count::<GardenDecoration>(app), 0);
+    let world = app.world_mut();
+    let modules = world
+        .query_filtered::<&Visibility, With<ModuleDigest>>()
+        .iter(world)
+        .map(|visibility| assert_eq!(*visibility, Visibility::Inherited))
+        .count();
+    assert_eq!(modules, 5);
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert!(app.world().resource::<GardenScenes>().0.is_empty());
+}
+
+fn garden_root_shown(app: &mut App) -> bool {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&Visibility, With<GardenRoot>>()
+        .iter(world)
+        .any(|visibility| *visibility == Visibility::Inherited)
+}
+
+#[test]
+fn the_originals_go_and_the_replacements_and_plants_come_and_off_swaps_back() {
+    let scratch = Scratch::new("gardens-swap");
+    let folder = release_with_models(&scratch, &[INFILL_COVER, "Stone"]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+
+    fit(&mut app);
+    assert!(garden_root_shown(&mut app));
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    assert_eq!(shown_replacements(&mut app), REPLACED);
+    assert!(app.world().resource::<GardenState>().weighed);
+
+    choose(&mut app, GardenQuality::Off);
+    app.update();
+    app.update();
+    assert_the_city_is_as_it_was(&mut app);
+
+    choose(&mut app, GardenQuality::High);
+    fit(&mut app);
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+}
+
+#[test]
+fn a_change_of_quality_replants_without_bringing_the_originals_back() {
+    let scratch = Scratch::new("gardens-swap-quality");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+
+    choose(&mut app, GardenQuality::Low);
+    app.update();
+
+    assert_eq!(count::<GardenDecoration>(&mut app), fixtures::PLANTS.len());
+    assert!(garden_root_shown(&mut app));
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    assert_eq!(shown_replacements(&mut app), REPLACED);
+}
+
+#[test]
+fn nothing_changes_until_the_last_file_arrives_and_then_everything_does_in_one_frame() {
+    let scratch = Scratch::new("gardens-swap-held");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let held = Source {
+        held: &[INFILL_MAP],
+        ..default()
+    };
+    let (mut app, source) = city_with_gardens(&folder, held);
+
+    run_until(&mut app, "the replacements' scenes", |app| {
+        count::<MeshMaterial3d<StandardMaterial>>(app) >= 2
+    });
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert!(!garden_root_shown(&mut app));
+        assert_eq!(hidden_modules(&mut app), Vec::<String>::new());
+        assert_eq!(shown_replacements(&mut app), Vec::<String>::new());
+    }
+
+    source.let_go(INFILL_MAP);
+    run_until(&mut app, "the fit", |app| {
+        let fitted = count::<Fitted>(app) > 0;
+        assert_eq!(garden_root_shown(app), fitted);
+        assert_eq!(!hidden_modules(app).is_empty(), fitted);
+        assert_eq!(!shown_replacements(app).is_empty(), fitted);
+        fitted
+    });
+    assert_eq!(hidden_modules(&mut app), SUPERSEDED);
+    assert_eq!(shown_replacements(&mut app), REPLACED);
+}
+
+#[test]
+fn files_that_arrive_after_off_leave_nothing_over() {
+    let scratch = Scratch::new("gardens-swap-late");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let held = Source {
+        held: &[INFILL_MAP],
+        ..default()
+    };
+    let (mut app, source) = city_with_gardens(&folder, held);
+    run_until(&mut app, "the plants", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+
+    choose(&mut app, GardenQuality::Off);
+    app.update();
+    source.let_go(INFILL_MAP);
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+    }
+
+    assert_the_city_is_as_it_was(&mut app);
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::Ready(_)
+    ));
+}
+
+#[test]
+fn a_city_the_release_was_not_fitted_to_stays_whole() {
+    let scratch = Scratch::new("gardens-swap-other-module");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let world = app.world_mut();
+    for mut digest in world.query::<&mut ModuleDigest>().iter_mut(world) {
+        digest.0 = "0".repeat(64);
+    }
+
+    assert_eq!(refusal(&mut app), Refusal::Invalid);
+    app.update();
+
+    assert!(matches!(refused_error(&app), GardenError::Plan(_)));
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_replacement_without_its_flower_refuses_the_swap() {
+    let scratch = Scratch::new("gardens-swap-flower");
+    let folder = release_with_models(&scratch, &["Stone"]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+
+    assert_eq!(refusal(&mut app), Refusal::Invalid);
+    app.update();
+
+    assert_eq!(
+        refused_error(&app),
+        GardenError::LostCover {
+            module: "infill".to_owned(),
+            cover: INFILL_COVER.to_owned(),
+        }
+    );
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_missing_map_refuses_the_swap_and_names_it() {
+    let scratch = Scratch::new("gardens-swap-missing-map");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let without_the_map = Source {
+        absent: &[INFILL_MAP],
+        ..default()
+    };
+    let (mut app, _source) = city_with_gardens(&folder, without_the_map);
+
+    assert_eq!(refusal(&mut app), Refusal::Invalid);
+    app.update();
+
+    assert_eq!(
+        refused_error(&app),
+        GardenError::DoesNotLoad {
+            first: format!("{GARDENS_SOURCE}://{INFILL_MAP}"),
+            count: 1,
+        }
+    );
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_species_with_a_ktx2_map_loads_and_wears_it() {
+    let scratch = Scratch::new("gardens-swap-ktx2");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+
+    fit(&mut app);
+
+    let species = app.world().resource::<GardenSpecies>();
+    let meshes = &species.0[&(Tier::Detail, "cypress".to_owned())];
+    let material = app
+        .world()
+        .resource::<Assets<GardenMaterial>>()
+        .get(&meshes.material)
+        .expect("the species material");
+    let texture = material.base.base_color_texture.as_ref().expect("a map");
+    let image = app
+        .world()
+        .resource::<Assets<Image>>()
+        .get(texture)
+        .expect("the map loaded");
+    assert_eq!(
+        image.texture_descriptor.format,
+        TextureFormat::Rgba8UnormSrgb
+    );
+}

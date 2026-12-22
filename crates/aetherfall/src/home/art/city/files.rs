@@ -61,7 +61,7 @@ pub(super) struct CityPart {
     pub(super) translation: Vec3,
     pub(super) bounds: Bounds,
     pub(super) bytes: u64,
-    sha256: String,
+    pub(super) sha256: String,
 }
 
 /// Why Rock City cannot be shown.

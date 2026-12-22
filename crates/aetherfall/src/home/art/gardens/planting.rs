@@ -9,7 +9,7 @@
 //! decoration: not pickable, without colliders, and marked [`GardenDecoration`] so the city's
 //! routes and label occlusion can leave them out.
 
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
 
 use bevy::{
     asset::AssetPath,
@@ -70,38 +70,6 @@ impl GardenSpecies {
             .iter()
             .filter(|((tier, _), _)| tiers.contains(tier))
             .all(|(_, meshes)| meshes.adopted)
-    }
-
-    /// The species files that did not load, once no load is still under way: `None` while one
-    /// is, and when none failed.
-    pub(super) fn lost(&self, server: &AssetServer) -> Option<LostSpecies> {
-        let mut lost = Vec::new();
-        for ((tier, name), meshes) in self.0.iter().filter(|(_, meshes)| !meshes.adopted) {
-            if !failed(server, &meshes.mesh, &meshes.surface) {
-                return None;
-            }
-            lost.push(species_file(*tier, name));
-        }
-        let count = lost.len();
-        let first = lost.into_iter().next()?;
-        Some(LostSpecies { first, count })
-    }
-}
-
-/// The species files that did not load: the first by tier and name, and how many.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LostSpecies {
-    pub(super) first: String,
-    pub(super) count: usize,
-}
-
-impl fmt::Display for LostSpecies {
-    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            formatter,
-            "{} does not load (species files lost: {})",
-            self.first, self.count
-        )
     }
 }
 
@@ -180,15 +148,6 @@ pub(super) fn adopt_surfaces(
             meshes.adopted = true;
         }
     }
-}
-
-fn failed(server: &AssetServer, mesh: &Handle<Mesh>, surface: &Handle<StandardMaterial>) -> bool {
-    let failed = |id| {
-        server
-            .get_load_state(id)
-            .is_some_and(|state| state.is_failed())
-    };
-    failed(mesh.id().untyped()) || failed(surface.id().untyped())
 }
 
 /// One mesh of one plant, ready to spawn in its chunk.
@@ -310,7 +269,7 @@ pub(super) fn plant(
             GardenRoot { quality },
             ChildOf(city),
             Transform::IDENTITY,
-            // Shown once every species wears its own surface (`show_the_gardens`).
+            // Shown once the gardens are fitted into the city (`swap.rs`).
             Visibility::Hidden,
         ))
         .id();

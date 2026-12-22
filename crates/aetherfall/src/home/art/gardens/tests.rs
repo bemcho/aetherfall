@@ -7,12 +7,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use af_home::ids::BenchId;
 use bevy::{
     asset::UntypedAssetId,
     camera::{
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
+    input::ButtonState,
+    window::PrimaryWindow,
+    world_serialization::WorldSerializationPlugin,
 };
 use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
@@ -23,9 +27,20 @@ use super::{
     *,
 };
 use crate::{
-    home::{art::city::GARDENS_FOLDER, text::HomeText},
+    home::{
+        HomeScene,
+        art::city::{CityModule, GARDENS_FOLDER, GardenReplacement, HiddenByGardens, ModuleDigest},
+        districts::DistrictBlocks,
+        driver::HomeLook,
+        input::test_view,
+        layout::Place,
+        live_home_app,
+        pick::HomeSelection,
+        text::HomeText,
+    },
     tests::{Scratch, launch_app_with, tap},
     ui_feedback::fixtures::ui_tap,
+    widgets::ui_fixtures::queue_button,
 };
 
 /// The tabs of the game's Settings screen: Display, Audio, Graphics, Controls, then Game.
@@ -35,7 +50,65 @@ const CITY_ALTITUDE_M: f32 = 1_600.0;
 /// How long a test waits for the release check or a load, which run off the main thread.
 const CHECK_DEADLINE: Duration = Duration::from_secs(20);
 /// The surface a test hands every species file, so a test can tell it was adopted.
-const TEST_SURFACE: Color = Color::srgb(0.2, 0.6, 0.3);
+pub(super) const TEST_SURFACE: Color = Color::srgb(0.2, 0.6, 0.3);
+/// The cover the fixture's replaced `infill` must keep.
+pub(super) const INFILL_COVER: &str = "east gallery hanging flowers";
+/// The city modules the fixture release knows, each with the digest it was fitted to, and one it
+/// leaves alone.
+pub(super) const CITY_MODULES: [(&str, char); 5] = [
+    ("garden-09-cypress", 'b'),
+    ("planting", 'c'),
+    ("grove-0-0", 'd'),
+    ("infill", 'e'),
+    ("island", 'f'),
+];
+
+/// Stands a city root with the fixture's modules in it, as the streamed city does.
+pub(super) fn stand_the_city(app: &mut App) {
+    let root = app
+        .world_mut()
+        .spawn((
+            CityRoot,
+            Transform::from_xyz(0.0, CITY_ALTITUDE_M, 0.0),
+            Visibility::Visible,
+        ))
+        .id();
+    for (name, digit) in CITY_MODULES {
+        app.world_mut().spawn((
+            ChildOf(root),
+            CityModule(name.to_owned()),
+            ModuleDigest(digit.to_string().repeat(64)),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+        ));
+    }
+}
+
+/// The names of the modules the gardens hide, sorted.
+pub(super) fn hidden_modules(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let mut names: Vec<String> = world
+        .query_filtered::<(&CityModule, &Visibility), With<HiddenByGardens>>()
+        .iter(world)
+        .inspect(|(_, visibility)| assert_eq!(**visibility, Visibility::Hidden))
+        .map(|(module, _)| module.0.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The names of the replacement modules that are shown, sorted.
+pub(super) fn shown_replacements(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let mut names: Vec<String> = world
+        .query_filtered::<(&CityModule, &Visibility), With<GardenReplacement>>()
+        .iter(world)
+        .filter(|(_, visibility)| **visibility == Visibility::Inherited)
+        .map(|(module, _)| module.0.clone())
+        .collect();
+    names.sort();
+    names
+}
 
 /// A test's settings file with the given `game.*` lines.
 fn write_settings(scratch: &Scratch, lines: &[(&str, &str)]) {
@@ -58,26 +131,24 @@ fn fixture_release(scratch: &Scratch) -> PathBuf {
 fn gardens_app(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
     write_settings(scratch, settings);
     let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
-        app.init_asset::<Mesh>()
+        app.add_plugins(WorldSerializationPlugin)
+            .init_asset::<Mesh>()
             .init_asset::<StandardMaterial>()
             .insert_resource(GardenFolder(Ok(folder)));
     });
     app.update();
-    app.world_mut().spawn((
-        CityRoot,
-        Transform::from_xyz(0.0, CITY_ALTITUDE_M, 0.0),
-        Visibility::Visible,
-    ));
+    stand_the_city(&mut app);
     app.update();
     app
 }
 
-/// `gardens_app` on the fixture release with the Gardens row set to `quality`.
+/// `gardens_app` on the fixture release with the Gardens row set to `quality`, its files handed
+/// over before the loads, which have no source here, can report.
 fn planted_app(scratch: &Scratch, quality: &str) -> App {
     let folder = fixture_release(scratch);
     let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, quality)]);
     settle_the_check(&mut app);
-    app.update();
+    dress_the_gardens(&mut app);
     app
 }
 
@@ -96,49 +167,43 @@ fn settle_the_check(app: &mut App) {
     }
 }
 
-/// Hands every requested species file its surface, as the glTF loader would.
-fn dress_the_species(app: &mut App) {
-    let surfaces: Vec<_> = app
+/// Hands every requested file over, as the glTF loader would: each species its mesh and
+/// surface, each replacement a scene with the flowers it must keep.
+fn dress_the_gardens(app: &mut App) {
+    let species: Vec<_> = app
         .world()
         .resource::<GardenSpecies>()
         .0
         .values()
-        .map(|meshes| meshes.surface.id())
+        .map(|meshes| (meshes.mesh.id(), meshes.surface.id()))
         .collect();
-    let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-    for surface in surfaces {
-        materials
-            .insert(surface, StandardMaterial::from_color(TEST_SURFACE))
-            .expect("a live surface handle");
-    }
-    app.update();
-}
-
-/// Hands one species file its surface, as the glTF loader would.
-fn dress_one_species(app: &mut App, tier: Tier, species: &str) {
-    let surface = app.world().resource::<GardenSpecies>().0[&(tier, species.to_owned())]
-        .surface
-        .id();
-    app.world_mut()
-        .resource_mut::<Assets<StandardMaterial>>()
-        .insert(surface, StandardMaterial::from_color(TEST_SURFACE))
-        .expect("a live surface handle");
-    app.update();
-}
-
-/// Runs frames until every species load has ended, and one more for the report.
-fn settle_the_loads(app: &mut App) {
-    let deadline = Instant::now() + CHECK_DEADLINE;
-    while app
+    let scenes: Vec<_> = app
         .world()
-        .resource::<GardenSpecies>()
-        .lost(app.world().resource::<AssetServer>())
-        .is_none()
-    {
-        assert!(Instant::now() < deadline, "the loads never ended");
-        app.update();
+        .resource::<GardenScenes>()
+        .0
+        .values()
+        .map(Handle::id)
+        .collect();
+    for (mesh, surface) in species {
+        hand_over(app, mesh, || Mesh::from(Cuboid::default()));
+        hand_over(app, surface, || StandardMaterial::from_color(TEST_SURFACE));
+    }
+    for scene in scenes {
+        hand_over(app, scene, || {
+            let mut flowers = World::new();
+            flowers.spawn(Name::new(INFILL_COVER));
+            WorldAsset::new(flowers)
+        });
     }
     app.update();
+}
+
+/// Stores the asset behind a requested handle, unless it is there already.
+fn hand_over<A: Asset>(app: &mut App, id: AssetId<A>, asset: impl FnOnce() -> A) {
+    let mut assets = app.world_mut().resource_mut::<Assets<A>>();
+    if !assets.contains(id) {
+        assets.insert(id, asset()).expect("a live handle");
+    }
 }
 
 fn refusal_of(app: &App) -> Option<Refusal> {
@@ -148,7 +213,7 @@ fn refusal_of(app: &App) -> Option<Refusal> {
     }
 }
 
-fn count<C: Component>(app: &mut App) -> usize {
+pub(super) fn count<C: Component>(app: &mut App) -> usize {
     let world = app.world_mut();
     world.query_filtered::<(), With<C>>().iter(world).count()
 }
@@ -162,8 +227,10 @@ fn choose_gardens(app: &mut App, choice: &str) {
         key: GARDENS_SETTING.into(),
         value: choice.into(),
     });
+    // The row may be read a frame after the message, and the loads start a frame after that.
     app.update();
-    app.update();
+    dress_the_gardens(app);
+    dress_the_gardens(app);
 }
 
 /// The mesh and material a planted mesh draws with.
@@ -248,8 +315,7 @@ fn gardens_under_a_running_clock(scratch: &Scratch, choice: &str) -> App {
         &[("clouds", "high"), (GARDENS_SETTING, choice)],
     );
     settle_the_check(&mut app);
-    app.update();
-    dress_the_species(&mut app);
+    dress_the_gardens(&mut app);
     app.update();
     app.update();
     app
@@ -479,6 +545,7 @@ fn a_missing_folder_a_pin_mismatch_and_invalid_json_refuse_and_spawn_nothing() {
         assert_eq!(refusal_of(&app), Some(refusal), "{name}");
         assert_eq!(count::<GardenRoot>(&mut app), 0, "{name}");
         assert_eq!(count::<GardenDecoration>(&mut app), 0, "{name}");
+        assert_eq!(hidden_modules(&mut app), Vec::<String>::new(), "{name}");
         assert!(
             app.world().resource::<GardenSpecies>().0.is_empty(),
             "{name}: a refused release loads no species"
@@ -663,17 +730,23 @@ fn the_all_near_assemblies_are_never_loaded() {
 }
 
 #[test]
-fn the_gardens_show_once_every_species_wears_its_surface_and_hide_with_f2() {
+fn the_gardens_show_once_their_files_are_there_and_f2_gives_the_city_back() {
     let scratch = Scratch::new("gardens-f2");
-    let mut app = planted_app(&scratch, "high");
+    let folder = fixture_release(&scratch);
+    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
+    settle_the_check(&mut app);
     assert_eq!(
         root_visibility(&mut app),
         Visibility::Hidden,
-        "undressed plants stay hidden"
+        "plants without their files stay hidden"
     );
+    assert_eq!(hidden_modules(&mut app), Vec::<String>::new());
 
-    dress_the_species(&mut app);
+    dress_the_gardens(&mut app);
     assert_eq!(root_visibility(&mut app), Visibility::Inherited);
+    let superseded = ["garden-09-cypress", "grove-0-0", "infill"];
+    assert_eq!(hidden_modules(&mut app), superseded);
+    assert_eq!(shown_replacements(&mut app), ["grove-0-0", "infill"]);
     for plant in plants(&mut app) {
         let material = the_garden_material(&app, plant.material);
         assert_eq!(
@@ -690,8 +763,11 @@ fn the_gardens_show_once_every_species_wears_its_surface_and_hide_with_f2() {
             DistrictBlocks::Hidden
         );
         assert_eq!(root_visibility(&mut app), Visibility::Hidden, "F2 off");
+        assert_eq!(hidden_modules(&mut app), Vec::<String>::new(), "F2 off");
+        assert_eq!(shown_replacements(&mut app), Vec::<String>::new(), "F2 off");
         tap(&mut app, KeyCode::F2);
         assert_eq!(root_visibility(&mut app), Visibility::Inherited, "F2 on");
+        assert_eq!(hidden_modules(&mut app), superseded, "F2 on");
     }
 }
 
@@ -779,11 +855,11 @@ fn the_wind_clock_is_left_alone_while_nothing_sways() {
 fn off_lets_go_of_every_species_asset_and_a_later_choice_loads_them_again() {
     let scratch = Scratch::new("gardens-off-frees");
     let mut app = planted_app(&scratch, "high");
-    dress_the_species(&mut app);
 
     choose_gardens(&mut app, "off");
     app.update();
     assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert!(app.world().resource::<GardenScenes>().0.is_empty());
     assert_eq!(app.world().resource::<Assets<GardenMaterial>>().len(), 0);
 
     choose_gardens(&mut app, "low");
@@ -805,38 +881,6 @@ fn off_chosen_in_battle_lets_go_of_the_species_too() {
 }
 
 #[test]
-fn lost_species_files_are_reported_once_with_the_first_and_the_count() {
-    // The tests register no `gardens://` source, so every species load fails.
-    let scratch = Scratch::new("gardens-lost");
-    let folder = fixture_release(&scratch);
-    let mut app = gardens_app(&scratch, folder, &[(GARDENS_SETTING, "high")]);
-    settle_the_check(&mut app);
-    dress_one_species(&mut app, Tier::Detail, "cypress");
-    settle_the_loads(&mut app);
-    let lost = LostSpecies {
-        first: "species/detail/dandelion.glb".into(),
-        count: 3,
-    };
-    assert_eq!(
-        app.world().resource::<GardenState>().lost_species,
-        Some(lost.clone())
-    );
-    assert_eq!(
-        lost.to_string(),
-        "species/detail/dandelion.glb does not load (species files lost: 3)"
-    );
-
-    choose_gardens(&mut app, "off");
-    choose_gardens(&mut app, "low");
-    settle_the_loads(&mut app);
-    assert_eq!(
-        app.world().resource::<GardenState>().lost_species,
-        Some(lost),
-        "one report a launch"
-    );
-}
-
-#[test]
 fn leaving_home_takes_the_gardens_and_coming_back_plants_them_again() {
     let scratch = Scratch::new("gardens-home-exit");
     let mut app = planted_app(&scratch, "high");
@@ -853,6 +897,8 @@ fn leaving_home_takes_the_gardens_and_coming_back_plants_them_again() {
             "the battle has no gardens"
         );
         assert_eq!(count::<GardenDecoration>(&mut app), 0);
+        assert_eq!(count::<GardenReplacement>(&mut app), 0);
+        assert_eq!(hidden_modules(&mut app), Vec::<String>::new());
 
         tap(&mut app, KeyCode::F9);
         app.update();
@@ -862,5 +908,88 @@ fn leaving_home_takes_the_gardens_and_coming_back_plants_them_again() {
         );
         assert_eq!(count::<GardenRoot>(&mut app), 1, "Home plants them again");
         assert_eq!(plants(&mut app).len(), 2 * fixtures::PLANTS.len());
+        assert_eq!(
+            shown_replacements(&mut app),
+            ["grove-0-0", "infill"],
+            "the held scenes stand again at once"
+        );
     }
+}
+
+/// The middle of a place on the deck top, and the camera that looks at it.
+fn place_and_eye(app: &mut App, place: Place) -> (Vec3, Camera, GlobalTransform) {
+    let table = &app.world().resource::<HomeLook>().table;
+    let [east, south] = table.place_box(place).centre_m;
+    let target = Vec3::new(east as f32, table.deck.top_alt_m as f32, south as f32);
+    let world = app.world_mut();
+    let mut cameras =
+        world.query_filtered::<(&Camera, &GlobalTransform), (With<Camera3d>, With<HomeScene>)>();
+    let (camera, eye) = cameras.single(world).expect("one home camera");
+    (target, camera.clone(), *eye)
+}
+
+/// Moves the first entity marked `Marker` to `position` in the world, under whatever parent it has.
+fn stand_at<Marker: Component>(app: &mut App, position: Vec3) {
+    let world = app.world_mut();
+    let (entity, parent) = world
+        .query_filtered::<(Entity, &ChildOf), With<Marker>>()
+        .iter(world)
+        .map(|(entity, parent)| (entity, parent.parent()))
+        .next()
+        .expect("a marked entity");
+    let origin = world
+        .get::<GlobalTransform>(parent)
+        .expect("a placed parent")
+        .translation();
+    world
+        .get_mut::<Transform>(entity)
+        .expect("a transform")
+        .translation = position - origin;
+}
+
+fn click(app: &mut App, at: Vec2) {
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world)
+        .expect("one window");
+    world
+        .get_mut::<Window>(window)
+        .expect("the window")
+        .set_physical_cursor_position(Some(at.as_dvec2()));
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        queue_button(app, window, state);
+        app.update();
+    }
+}
+
+#[test]
+fn a_click_through_a_plant_and_a_replacement_still_picks_the_hall_behind_them() {
+    let scratch = Scratch::new("gardens-click");
+    let folder = fixture_release(&scratch);
+    write_settings(&scratch, &[(GARDENS_SETTING, "high")]);
+    let mut app = live_home_app(&scratch, |app| {
+        app.add_plugins(WorldSerializationPlugin)
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(GardenFolder(Ok(folder)));
+    });
+    stand_the_city(&mut app);
+    settle_the_check(&mut app);
+    dress_the_gardens(&mut app);
+    assert_eq!(shown_replacements(&mut app), ["grove-0-0", "infill"]);
+    test_view(&mut app);
+    let hall = Place::BenchHall(BenchId(0));
+    let (target, camera, eye) = place_and_eye(&mut app, hall);
+    let in_the_way = eye.translation().midpoint(target);
+    stand_at::<GardenDecoration>(&mut app, in_the_way);
+    stand_at::<GardenReplacement>(&mut app, in_the_way);
+    app.update();
+
+    let at = camera
+        .world_to_viewport(&eye, target)
+        .expect("the hall is on screen");
+    click(&mut app, at);
+
+    assert_eq!(app.world().resource::<HomeSelection>().place, Some(hall));
 }

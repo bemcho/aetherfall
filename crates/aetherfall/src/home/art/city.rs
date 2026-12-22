@@ -11,7 +11,10 @@ mod names;
 #[cfg(test)]
 mod tests;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     asset::{
@@ -269,6 +272,8 @@ pub(crate) struct NewCity {
     failure: Option<String>,
     reported_totals: Option<(u64, u64, u64)>,
     parts: Vec<Part>,
+    /// The SHA-256 of each checked part's file, by the part's name.
+    digests: BTreeMap<String, String>,
     /// Some GLBs declare maps that no material binds. Their loader drops those temporary
     /// handles before another GLB necessarily asks for the same path.
     shared_maps: Vec<Handle<Image>>,
@@ -335,6 +340,7 @@ impl NewCity {
             failure: None,
             reported_totals: None,
             parts: Vec::new(),
+            digests: BTreeMap::new(),
             shared_maps: Vec::new(),
             waited_s: 0.0,
             shader_retry_s: 0.0,
@@ -448,6 +454,10 @@ impl NewCity {
     /// Takes the checked parts, tells `gt_stream` each file's size and pins them all, so the
     /// whole city loads and none leaves for another model.
     fn start_streaming(&mut self, parts: Vec<CityPart>, models: &mut StreamedModels) {
+        self.digests = parts
+            .iter()
+            .map(|part| (part.id.clone(), part.sha256.clone()))
+            .collect();
         self.parts = parts
             .into_iter()
             .map(|part| {
@@ -965,17 +975,23 @@ fn begin_checking(mut city: ResMut<NewCity>, writer: Option<ResMut<SaveWriter>>)
     }
 }
 
-/// The shared maps have no explicit samplers on their material bindings. glTF uses repeat
-/// in U and V over Bevy's defaults. gt_stream holds images back until it schedules the upload.
-fn configure_map(
-    settings: &mut ImageLoaderSettings,
-    is_srgb: bool,
-    mut sampler: ImageSamplerDescriptor,
-) {
+/// How the city's maps are sampled: glTF's repeat in U and V over Bevy's default, filtered
+/// anisotropically.
+pub(super) fn map_sampler(mut sampler: ImageSamplerDescriptor) -> ImageSamplerDescriptor {
     sampler.address_mode_u = ImageAddressMode::Repeat;
     sampler.address_mode_v = ImageAddressMode::Repeat;
     sampler.set_anisotropic_filter(MAP_ANISOTROPY);
-    settings.sampler = ImageSampler::Descriptor(sampler);
+    sampler
+}
+
+/// The shared maps have no explicit samplers on their material bindings. gt_stream holds images
+/// back until it schedules the upload.
+fn configure_map(
+    settings: &mut ImageLoaderSettings,
+    is_srgb: bool,
+    sampler: ImageSamplerDescriptor,
+) {
+    settings.sampler = ImageSampler::Descriptor(map_sampler(sampler));
     settings.is_srgb = is_srgb;
     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
 }
@@ -1045,6 +1061,26 @@ pub(super) struct CityRoot;
 /// Which of the city's parts a spawned module is.
 #[derive(Component)]
 struct PartNumber(usize);
+
+/// The placement's name of a city module: on every part, and on what draws in a part's place.
+#[derive(Component, Clone)]
+pub(in crate::home) struct CityModule(pub(in crate::home) String);
+
+/// The SHA-256 of a resident part's file.
+#[derive(Component)]
+pub(in crate::home) struct ModuleDigest(pub(in crate::home) String);
+
+/// Draws in the place of a part the gardens hide, and must still show these flowering covers.
+#[derive(Component)]
+pub(in crate::home) struct GardenReplacement {
+    pub(in crate::home) keep_covers: Vec<String>,
+}
+
+/// On a part the gardens hide: the visibility it had.
+#[derive(Component)]
+pub(in crate::home) struct HiddenByGardens {
+    pub(in crate::home) had: Visibility,
+}
 
 fn ensure_root(mut commands: Commands, look: Res<HomeLook>, roots: Query<(), With<CityRoot>>) {
     if roots.is_empty() {
@@ -1144,12 +1180,16 @@ fn stream_city(
                 first_missing = first_missing.or(Some(part.path));
             }
             (Some(scene), None) => {
-                commands.spawn((
+                let mut placed = commands.spawn((
                     ChildOf(root),
                     PartNumber(index),
+                    CityModule(part.id.clone()),
                     WorldAssetRoot(scene),
                     Transform::from_translation(part.translation),
                 ));
+                if let Some(digest) = city.digests.get(&part.id) {
+                    placed.insert(ModuleDigest(digest.clone()));
+                }
             }
             (Some(_), Some(_)) => {}
             (None, taken) => {

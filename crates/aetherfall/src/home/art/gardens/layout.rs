@@ -16,7 +16,7 @@ use std::{
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use super::subtractions::{FloweringCover, Subtraction};
+use super::subtractions::{FloweringCover, PlanError, Subtraction};
 use crate::home::art::city::{
     CityProblem, folder_of_this_launch, gardens_folder, installed_register_digest,
 };
@@ -113,21 +113,7 @@ struct FloweringFile {
 pub(super) struct GardenRelease {
     pub(super) species: BTreeMap<String, PerTier<SpeciesBounds>>,
     pub(super) plants: Vec<Plant>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the subtraction plan reads it; stage 3 calls it from city.rs"
-        )
-    )]
     pub(super) subtractions: PerTier<Vec<Subtraction>>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the subtraction plan reads it; stage 3 calls it from city.rs"
-        )
-    )]
     pub(super) flowering: Vec<FloweringCover>,
 }
 
@@ -176,6 +162,18 @@ pub(super) enum GardenError {
         fitted: String,
         installed: &'static str,
     },
+    /// The loaded city is not the one the subtractions were fitted to.
+    Plan(PlanError),
+    /// Files that pass the pins and then do not load: the first by name, and how many.
+    DoesNotLoad {
+        first: String,
+        count: usize,
+    },
+    /// A replacement arrived without a flowering cover it must keep.
+    LostCover {
+        module: String,
+        cover: String,
+    },
 }
 
 impl GardenError {
@@ -186,9 +184,12 @@ impl GardenError {
             | Self::MissingFile(_) => Refusal::Missing,
             Self::PinMismatch { .. } => Refusal::Pin,
             Self::OtherCity { .. } => Refusal::OtherCity,
-            Self::CityFolder(_) | Self::Unreadable { .. } | Self::Invalid { .. } => {
-                Refusal::Invalid
-            }
+            Self::CityFolder(_)
+            | Self::Unreadable { .. }
+            | Self::Invalid { .. }
+            | Self::Plan(_)
+            | Self::DoesNotLoad { .. }
+            | Self::LostCover { .. } => Refusal::Invalid,
         }
     }
 
@@ -227,6 +228,14 @@ impl fmt::Display for GardenError {
             Self::OtherCity { fitted, installed } => write!(
                 formatter,
                 "the gardens fit the city with register {fitted}, not the installed {installed}"
+            ),
+            Self::Plan(error) => error.fmt(formatter),
+            Self::DoesNotLoad { first, count } => {
+                write!(formatter, "{first} does not load (files lost: {count})")
+            }
+            Self::LostCover { module, cover } => write!(
+                formatter,
+                "the replacement of {module} does not show its cover {cover:?}"
             ),
         }
     }
