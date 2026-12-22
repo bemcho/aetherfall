@@ -179,7 +179,7 @@ mod tests {
         home::{
             driver::HomeGame,
             light::{DUSK_FADE_TICKS, daylight_look, sun_and_fill},
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             preview_light::{PreviewLight, PreviewSun},
             row_conditions::fixtures::{
                 choice_value, rest_on_row, row_holding, row_is_grey, row_shows,
@@ -385,10 +385,15 @@ mod tests {
         assert_eq!(the_light(&mut app), before);
     }
 
+    fn live_playtest_home(scratch: &Scratch, golden_light: &str, sun_shadows: &str) -> App {
+        store(scratch, golden_light, sun_shadows);
+        live_home_playtest_app(scratch, add_headless_visibility)
+    }
+
     #[test]
     fn a_choice_made_in_f3s_view_shows_on_the_way_back() {
         let scratch = Scratch::new("sun-shadows-choice-in-f3");
-        let mut app = live_home(&scratch, "off", "off");
+        let mut app = live_playtest_home(&scratch, "off", "off");
         stand_the_clock_at(&mut app, NOON);
         let without = the_light(&mut app);
 
@@ -561,8 +566,8 @@ mod tests {
     fn rock_city_and_its_samples_are_untouched() {
         let scratch_on = Scratch::new("sun-shadows-f3-on");
         let scratch_off = Scratch::new("sun-shadows-f3-off");
-        let mut on = live_home(&scratch_on, "off", "on");
-        let mut off = live_home(&scratch_off, "off", "off");
+        let mut on = live_playtest_home(&scratch_on, "off", "on");
+        let mut off = live_playtest_home(&scratch_off, "off", "off");
         stand_the_clock_at(&mut on, NIGHT);
         stand_the_clock_at(&mut off, NIGHT);
         let home_with = the_light(&mut on);

@@ -1510,3 +1510,13 @@ meets none of these cases.
   came with. Share one store.
 - **Test gap:** no test for a model that leaves at night and returns.
 - **Found:** 22/12/2026, task `city-lamps`, reviews of 82cf6a7f.
+
+## F3 is for playtests only: what still needs it, and the preview's removal
+
+Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
+
+- **Later, remove the preview:** F3, `HomeMode::Preview`, `PREVIEW_TO_HOME`, the tests that press
+  F3, `live_home_playtest_app` where only F3 needs it, and the F3 steps and checks of the walks
+  and `tools/speed/`. Walks that compare the preview with live Home need another reading of the
+  tick and the hash, or lose that part.
+- **Found:** 22/12/2026, task `f3-esc-hints`.

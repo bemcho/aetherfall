@@ -2580,7 +2580,7 @@ mod tests {
                 storm::{SeaDrawn, Storm},
             },
             districts::DistrictBlocks,
-            live_home_app,
+            live_home_app, live_home_playtest_app,
         },
         tests::{Scratch, base_app, key, launch_app_with, tap},
         ui_feedback::fixtures::ui_tap,
@@ -4924,7 +4924,7 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
     fn steam_with_f6_off_keeps_its_prepass_and_only_the_looks_hdr_through_f3_and_back() {
         let scratch = Scratch::new("steam-f3-f6");
         row_settings(&scratch, STEAM_OFF);
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         show_a_city(&mut app);
         tap(&mut app, KeyCode::F6);
@@ -4970,7 +4970,7 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
     fn f2_leaves_the_steam_moving_in_live_home_and_in_rock_city() {
         let scratch = Scratch::new("steam-f2");
         row_settings(&scratch, &[(STEAM_SETTING, "high")]);
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         show_a_city(&mut app);
         for view in ["live Home", "Rock City"] {
@@ -5149,7 +5149,7 @@ fn marched_at(pixel: vec2<i32>) -> vec4<f32> {
     fn steam_first_switched_on_in_rock_city_keeps_the_prepass_and_drops_hdr() {
         let scratch = Scratch::new("steam-rock-city-first");
         row_settings(&scratch, STEAM_OFF);
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.update();
         show_a_city(&mut app);
         tap(&mut app, KeyCode::F6);

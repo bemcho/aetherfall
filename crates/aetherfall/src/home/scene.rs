@@ -1788,7 +1788,7 @@ mod tests {
 
     #[test]
     fn drawn_case_returns_in_the_first_input_on_f3() {
-        use crate::home::{live_home_app, tests::add_headless_visibility};
+        use crate::home::{live_home_playtest_app, tests::add_headless_visibility};
         use crate::tests::{key, tap};
         use bevy::input::ButtonState;
 
@@ -1796,7 +1796,7 @@ mod tests {
         struct Samples(Vec<(HomeMode, bool)>);
 
         let scratch = Scratch::new("case-f3");
-        let mut app = live_home_app(&scratch, add_headless_visibility);
+        let mut app = live_home_playtest_app(&scratch, add_headless_visibility);
         app.world_mut().resource_mut::<HomeGame>().sim = tender_open();
         app.update();
         app.init_resource::<Samples>();

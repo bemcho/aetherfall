@@ -130,9 +130,9 @@ start() {
     # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     home="waitlog:^Home\scapture\sunlocked$:30 sleep:0.5 shot:$label-home"
     if [ "$label" = skip ]; then
-        # Keep synchronous capture out of the Escape delay. F3 only works with Pause closed.
+        # Keep synchronous capture out of the Escape delay. F1 only works with Pause closed.
         shots="$label-home"
-        steps="key:Escape:0.1 $home key:F3:0.15 waitlog:Home\sview:\sRock\sCity\sat\stick:30"
+        steps="key:Escape:0.1 $home key:F1:0.15 waitlog:Home\swindows:\sHidden:30"
     else
         steps="shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
         shots="$label $label-fade $label-home"
@@ -203,8 +203,8 @@ def check_skip(duration, ready_delay, after_close):
               "from a natural close. Checking order and Pause.")
     elif duration >= 2800:
         sys.exit(f"Escape left the splash visible for {duration} ms")
-    if 'Home view: Rock City at tick' not in after_close:
-        sys.exit("F3 did not switch views after Escape")
+    if 'Home windows: Hidden' not in after_close:
+        sys.exit("F1 did not hide the windows after Escape")
     with Image.open(out / f"{tag}-skip-home.png") as home:
         x, y = home.width // 2, home.height // 2
         # Same centred Resume button as the Rock City motion walk.

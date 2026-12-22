@@ -108,7 +108,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE, live_home_app,
+            LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE, live_home_app, live_home_playtest_app,
             scene::{TableDeck, TableGeometry},
             tests::{add_headless_visibility, run, settled, shut_gates},
         },
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn the_choice_survives_the_f3_preview() {
         let scratch = Scratch::new("districts-f3");
-        let mut app = settled(live_home_app(&scratch, add_headless_visibility));
+        let mut app = settled(live_home_playtest_app(&scratch, add_headless_visibility));
         assert_blocks(&mut app, false, "live Home starts with the blocks hidden");
         tap(&mut app, KeyCode::F3);
         run(&mut app, 3);

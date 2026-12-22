@@ -339,7 +339,7 @@ mod tests {
             art::city::{Part, Phase, files::Bounds, hide::LiveLabel},
             layout::{Place, TableLayout, builtin_table},
             library::LibraryMarker,
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             scene::{PlaceLabel, SilhouetteLabel, SilhouetteView},
             tests::{
                 add_headless_visibility, assert_no_legacy_effects, run, set_camera_viewport,
@@ -646,6 +646,7 @@ mod tests {
                 "--continue",
                 "--home-save",
                 save.to_str().unwrap(),
+                "--agent-playtest",
             ],
             HomeMode::RockCity => &["--rock-city"],
             HomeMode::Preview => unreachable!("F3 starts in live Home"),
@@ -992,7 +993,7 @@ mod tests {
     #[test]
     fn the_choice_survives_the_f3_preview() {
         let scratch = Scratch::new("city-names-f3");
-        let mut app = settled(live_home_app(&scratch, add_headless_visibility));
+        let mut app = settled(live_home_playtest_app(&scratch, add_headless_visibility));
         app.insert_resource(shown_city(""));
 
         tap(&mut app, KeyCode::F3);

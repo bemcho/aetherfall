@@ -583,7 +583,7 @@ mod tests {
             art::look::{HOME_DAYLIGHT, HOME_LOOK_SETTING, ROCK_CITY_DAYLIGHT, home_daylight_at},
             driver::{HomeGame, HomeLook, HomeSpeed},
             layout::Place,
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             sun_shadows::SUN_SHADOWS_SETTING,
             tests::store_the_golden_light,
         },
@@ -830,7 +830,7 @@ mod tests {
         let scratch = Scratch::new("preview-night-then-f3");
         store_the_golden_light(&scratch, "on");
         // A new Month opens in the night, so the clock's light differs from the city's Original.
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         let clocks_light = the_whole_light(&mut app);
         let sun = preview_sun(app.world_mut());
 
@@ -1479,7 +1479,7 @@ mod tests {
     #[test]
     fn f3_and_f9_come_back_to_a_bound_that_fits_the_eye_in_the_first_frame() {
         let scratch = Scratch::new("preview-first-bound-round-trip");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         orbit_the_plaza(&mut app, 30.0);
 
         tap(&mut app, KeyCode::F3);

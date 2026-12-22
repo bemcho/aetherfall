@@ -554,7 +554,7 @@ mod tests {
         home::{
             driver::{HomeGame, HomeLook, HomeSpeed},
             light::{DUSK_FADE_TICKS, NIGHT_PM},
-            live_home_app,
+            live_home_app, live_home_playtest_app,
             preview_light::PreviewSun,
             tests::{add_headless_visibility, stand_the_clock_at},
         },
@@ -927,10 +927,15 @@ mod tests {
         }
     }
 
+    fn playtest_home_with_the_choice(scratch: &Scratch, value: &str) -> App {
+        store_the_golden_light_under_taa(scratch, value);
+        live_home_playtest_app(scratch, add_headless_visibility)
+    }
+
     #[test]
     fn f3_shows_the_look_with_the_choice_off_and_takes_all_of_it_back() {
         let scratch = Scratch::new("city-look-f3-off");
-        let mut app = live_home_with_the_choice(&scratch, "off");
+        let mut app = playtest_home_with_the_choice(&scratch, "off");
         let camera = the_home_camera(&mut app);
 
         for _ in 0..2 {
@@ -945,7 +950,7 @@ mod tests {
     #[test]
     fn a_choice_made_in_the_f3_view_shows_on_the_way_back() {
         let scratch = Scratch::new("city-look-choice-in-f3");
-        let mut app = live_home_with_the_choice(&scratch, "on");
+        let mut app = playtest_home_with_the_choice(&scratch, "on");
         let camera = the_home_camera(&mut app);
 
         tap(&mut app, KeyCode::F3);
@@ -972,7 +977,7 @@ mod tests {
     #[test]
     fn f9_from_the_f3_view_with_the_choice_off_comes_back_to_the_look() {
         let scratch = Scratch::new("city-look-f3-f9-off");
-        let mut app = live_home_with_the_choice(&scratch, "off");
+        let mut app = playtest_home_with_the_choice(&scratch, "off");
         tap(&mut app, KeyCode::F3);
 
         tap(&mut app, KeyCode::F9);
@@ -1035,7 +1040,7 @@ mod tests {
     #[test]
     fn f3_keeps_the_look_and_changes_only_the_hour() {
         let scratch = Scratch::new("city-look-f3");
-        let mut app = live_home_with_the_choice(&scratch, "on");
+        let mut app = playtest_home_with_the_choice(&scratch, "on");
         let camera = the_home_camera(&mut app);
 
         for _ in 0..2 {
@@ -1275,7 +1280,8 @@ mod tests {
     #[test]
     fn noons_sun_is_paler_and_higher_than_rock_citys() {
         let scratch = Scratch::new("city-look-noon-sun");
-        let mut app = live_home_at(&scratch, "on", NOON);
+        let mut app = playtest_home_with_the_choice(&scratch, "on");
+        stand_the_clock_at(&mut app, NOON);
         let noon = the_sun(&mut app);
         tap(&mut app, KeyCode::F3);
         let rock_city = the_sun(&mut app);
