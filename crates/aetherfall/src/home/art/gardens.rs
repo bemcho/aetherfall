@@ -20,8 +20,11 @@
 //!   Ultra is chosen again, with the read still under way for it if there is one. A line names the
 //!   file and the reason,
 //!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
-//!   and while Ultra is chosen one line on the alerts bar says what it lacks. A file of
+//!   and while Ultra is chosen one line on the alerts bar says what it lacks. A mesh in
 //!   `species/close/` that no species declares is logged once and ignored.
+//! - **The close meshes share their maps** (`species/close/maps/`), which are checked before any of
+//!   those meshes is loaded. A map that is missing, differs from its line or has none costs every
+//!   species its close mesh.
 //! - **The release.** `<city dir>/../gardens/` (`layout.rs`, schema in
 //!   `tools/check_garden_layout.py`), checked off the main thread the first time Home asks for the
 //!   gardens. A missing folder, a file that differs from `SHA256SUMS`, a malformed file, another
