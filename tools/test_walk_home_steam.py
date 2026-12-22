@@ -81,13 +81,11 @@ FAKE_WALKER = textwrap.dedent(
     view = "Rock City" if "--rock-city" in game else "live Home"
     lines = ["INFO gt_playtest: Agent playtest quit shortcut: F12", "INFO aetherfall: Home shown after 900 ms",
              f"INFO aetherfall::home: Home view: {view} at tick 0 hash 00000000000000aa"]
+    if not os.environ.get("FAKE_NO_CARDS"):
+        for cards in os.environ.get("FAKE_CARDS_HIDDEN", "23 23").split():
+            lines.append(f"INFO aetherfall::home::art::steam: Home steam: hid {cards} vent cards")
     if high or os.environ.get("FAKE_OFF_LOGS_STEAM"):
         lines.append("INFO aetherfall::home::art::weather: Home steam: on quality=High vents=4 clock=1.00s")
-        if os.environ.get("FAKE_NO_CARDS"):
-            lines.append("WARN aetherfall::home::art::steam: Home steam: no vent card found below the city")
-        else:
-            cards = os.environ.get("FAKE_CARDS_HIDDEN", "46")
-            lines.append(f"INFO aetherfall::home::art::steam: Home steam: hid {cards} vent cards")
     if (clouds and not os.environ.get("FAKE_NO_CLOUDS")) or os.environ.get("FAKE_CLOUDS_DRAWN"):
         lines.append("INFO aetherfall::home::art::weather: Home weather: first frame drawn quality=High clock=0.00s")
     if os.environ.get("FAKE_CANNOT_DRAW"):
@@ -874,14 +872,16 @@ class Launches(unittest.TestCase):
     def test_f4_that_does_not_change_the_preview_fails_the_walk(self):
         self.assert_fails("rock: F4 did not change the light from original to dawn", FAKE_F4_DEAD="1")
 
-    def test_cards_that_were_not_hidden_fail_the_walk(self):
-        self.assert_fails("high: expected one line hiding the installed modules' 46 vent cards, saw []",
-                          FAKE_NO_CARDS="1")
+    def test_cards_that_were_not_hidden_fail_the_walk_with_the_steam_on_or_off(self):
+        for run in ("high", "off"):
+            with self.subTest(run=run):
+                self.assert_fails(f"{run}: expected the installed modules' 46 vent cards hidden, saw []",
+                                  FAKE_NO_CARDS="1")
 
     def test_any_other_count_of_hidden_cards_than_the_installed_modules_hold_fails_the_walk(self):
-        for cards in ("45", "47", "0"):
+        for cards, seen in (("23", "[23]"), ("23 24", "[23, 24]"), ("46 46", "[46, 46]"), ("0", "[0]")):
             with self.subTest(cards=cards):
-                self.assert_fails(f"high: expected one line hiding the installed modules' 46 vent cards, saw [{cards}]",
+                self.assert_fails(f"off: expected the installed modules' 46 vent cards hidden, saw {seen}",
                                   FAKE_CARDS_HIDDEN=cards)
 
     def test_steam_off_that_logs_steam_fails_the_walk(self):

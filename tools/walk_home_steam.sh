@@ -95,10 +95,10 @@
 #  - the colour box of `clouds` (HDR) differs from `still` (no HDR) by at most 6, while `still`
 #    differs there from Off by 30 or more.
 # F4 changes the preview (the city alone passes that, so it does not prove the steam's light).
-# Logs: a High run says once that the steam is on with 4 vents and that it hid vent cards; Off
-# says neither; only `clouds` draws clouds; no error, panic, shader failure, weather warning or
-# missing card. A High run hides 46 vent cards, the installed modules' count (23 in each of the two
-# workshop plume modules, as walk b51507f4 logged).
+# Logs: a High run says once that the steam is on with 4 vents, Off does not; only `clouds` draws
+# clouds; no error, panic, shader failure or weather warning. Every run, Off too, hides 46 vent
+# cards, the installed modules' count (23 in each of the two workshop plume modules); the game logs
+# a count as each module arrives.
 # The bars of 28, 14 and 30 stand between the rejected steam (walk b51507f4: 20, 8 and 25) and this
 # one (offline, at the least: 34, 20 and 37); the other thresholds are first guesses. Only the clip
 # shows that the outline moves: a box changes between two pictures when its inside alone does.
@@ -329,7 +329,7 @@ game_error = re.compile(
     r"|billows volume",
     re.IGNORECASE,
 )
-pass_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)|Home steam: no vent card")
+pass_warning = re.compile(r"Home weather: .*(cannot draw|nothing can draw|falls back)")
 
 failures = []
 
@@ -351,13 +351,13 @@ def check_log(run, quality, cloudy):
     on = sum(drawn in line for line in lines)
     hidden = [int(found[1]) for found in map(CARDS_HID.search, lines) if found]
     print(f"home-steam: {run}: {on} 'steam on' line(s), vent cards hidden {hidden}")
+    if sum(hidden) != INSTALLED_VENT_CARDS:
+        failures.append(f"{run}: expected the installed modules' {INSTALLED_VENT_CARDS} vent cards hidden,"
+                        f" saw {hidden}")
     if quality != "off":
         if on != 1:
             failures.append(f"{run}: expected one '{drawn}' line, saw {on}")
-        if hidden != [INSTALLED_VENT_CARDS]:
-            failures.append(f"{run}: expected one line hiding the installed modules' {INSTALLED_VENT_CARDS}"
-                            f" vent cards, saw {hidden}")
-    elif any("Home steam:" in line for line in lines):
+    elif any("Home steam: on" in line for line in lines):
         failures.append(f"{run}: Steam Off logged steam")
 
 

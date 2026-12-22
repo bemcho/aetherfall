@@ -112,8 +112,8 @@ use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, setting
 use super::{
     SkyDeckAltitude, SkyRoot,
     steam::{
-        self, DrawnRequest, STEAM_SETTING, ShownCity, SteamCards, SteamMarch, SteamQuality,
-        SteamScreen, SteamUniform, SteamVents, UnknownSteam,
+        self, STEAM_SETTING, ShownCity, SteamMarch, SteamQuality, SteamUniform, SteamVents,
+        UnknownSteam,
     },
 };
 use crate::{
@@ -529,8 +529,6 @@ pub(super) fn add(app: &mut App) {
                 .after(TransformSystems::Propagate)
                 // The sky puts its depth prepass on the camera first: the rider needs to see it.
                 .after(super::SkyPrepasses)
-                // The steam's cards follow what the rider asked for in the same frame.
-                .before(SteamCards)
                 .run_if(in_state(AppState::Home)),
         )
         // F4 writes the light in PostUpdate: read it in the same frame, like the sky.
@@ -778,23 +776,17 @@ fn ride_the_home_camera(
     mut commands: Commands,
     request: PassRequest,
     mut visit: ResMut<WeatherVisit>,
-    mut screen: ResMut<SteamScreen>,
     cameras: HomeCameras,
     mut weathers: Query<&mut HomeWeather>,
     fresh: FreshWeather,
 ) {
-    let mut wanted = request.wanted();
+    let wanted = request.wanted();
     report_unknown_values(&wanted, &mut visit);
     let rider = if wanted.is_nothing() {
         None
     } else {
         rider_camera(&cameras, &wanted, &mut visit)
     };
-    let steam_request = screen.ask_for(rider.and(wanted.steam).map(|_| visit.number));
-    wanted.steam = wanted
-        .steam
-        .zip(steam_request)
-        .map(|(march, number)| march.for_request(number));
     strip_other_cameras(&mut commands, &cameras, rider);
     let Some(camera) = rider else {
         return;
@@ -919,12 +911,7 @@ type RiddenCameras<'w, 's> = Query<
     Or<(With<HomeWeather>, With<WeatherNeedsHdr>)>,
 >;
 
-fn leave_every_camera(
-    mut commands: Commands,
-    cameras: RiddenCameras,
-    mut screen: ResMut<SteamScreen>,
-) {
-    screen.ask_for(None);
+fn leave_every_camera(mut commands: Commands, cameras: RiddenCameras) {
     for (camera, needs_hdr, has_bloom) in &cameras {
         let holders = HdrHolders {
             weather: needs_hdr,
@@ -1422,13 +1409,11 @@ impl SpecializedRenderPipeline for WeatherPipelines {
 }
 
 fn add_render(app: &mut App) {
-    let steam_drawn = app.world().resource::<SteamScreen>().drawn_request();
     app.add_plugins(ExtractComponentPlugin::<HomeWeather>::default());
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
     render_app
-        .insert_resource(steam_drawn)
         .init_gpu_resource::<SpecializedRenderPipelines<WeatherPipelines>>()
         .init_gpu_resource::<WeatherUniformBuffer>()
         .add_systems(RenderStartup, init_weather_pipelines)
@@ -1704,7 +1689,6 @@ fn watch_the_weather(
         Option<&ViewPrepassTextures>,
     )>,
     images: Res<RenderAssets<GpuImage>>,
-    steam_drawn: Res<DrawnRequest>,
     mut watch: Local<DrawWatch>,
 ) {
     for (view, camera, weather, prepass) in &views {
@@ -1714,11 +1698,7 @@ fn watch_the_weather(
             depth_prepass: prepass.is_some_and(|prepass| prepass.depth_only_view().is_some()),
             billows_resident: weather.billows.is_some_and(|id| images.get(id).is_some()),
         };
-        let blocker = readiness.blocker();
-        if blocker.is_some() {
-            steam_drawn.blocked();
-        }
-        if let Some(reason) = watch.observe(weather.visit, blocker, Instant::now()) {
+        if let Some(reason) = watch.observe(weather.visit, readiness.blocker(), Instant::now()) {
             warn!("Home weather: {} cannot draw: {reason}", weather.asked());
         }
     }
@@ -1774,15 +1754,6 @@ struct WeatherFrame<'a> {
     targets: &'a ViewWeatherTargets,
 }
 
-/// The parts a draw binds. While one is missing, as the pipelines are for the frames that compile
-/// them after a new request or a new MSAA setting, the steam is not on screen: its cards show.
-fn parts_or_blocked<Parts>(parts: Option<Parts>, steam_drawn: &DrawnRequest) -> Option<Parts> {
-    if parts.is_none() {
-        steam_drawn.blocked();
-    }
-    parts
-}
-
 /// The march into the low-resolution targets, then the depth-aware upsample into the view's target.
 /// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
@@ -1800,18 +1771,13 @@ fn draw_home_weather(
     if CompositeTarget::refusal(picture, clouds).is_some() {
         return;
     }
-    let parts = || {
-        Some((
-            cache.get_render_pipeline(view_pipelines.march)?,
-            cache.get_render_pipeline(view_pipelines.upsample)?,
-            prepass.depth_only_view()?,
-            uniforms.binding()?,
-            weather.billows.and_then(|id| images.get(id))?,
-        ))
-    };
-    let Some((march, upsample, depth, binding, billows)) =
-        parts_or_blocked(parts(), &frames.steam_drawn)
-    else {
+    let (Some(march), Some(upsample), Some(depth), Some(binding), Some(billows)) = (
+        cache.get_render_pipeline(view_pipelines.march),
+        cache.get_render_pipeline(view_pipelines.upsample),
+        prepass.depth_only_view(),
+        uniforms.binding(),
+        weather.billows.and_then(|id| images.get(id)),
+    ) else {
         return;
     };
     let frame = WeatherFrame {
@@ -1834,15 +1800,14 @@ fn draw_home_weather(
 }
 
 /// What the draw says of the frames it recorded: each visit's first with clouds and first with
-/// steam, and the request the steam is on screen for, for its cards.
+/// steam.
 #[derive(SystemParam)]
-struct DrawnFrames<'w, 's> {
-    steam_drawn: Res<'w, DrawnRequest>,
+struct DrawnFrames<'s> {
     first_clouds: Local<'s, FirstDrawn>,
     first_steam: Local<'s, FirstDrawn>,
 }
 
-impl DrawnFrames<'_, '_> {
+impl DrawnFrames<'_> {
     fn note(&mut self, weather: &ExtractedWeather) {
         // The walks read the clock from these lines: a later visit must start later on it.
         if let Some((quality, _)) = weather.clouds
@@ -1856,7 +1821,6 @@ impl DrawnFrames<'_, '_> {
         let Some(march) = weather.steam else {
             return;
         };
-        self.steam_drawn.drew(march.request);
         if self.first_steam.first_of(weather.visit) {
             info!(
                 "Home steam: on quality={:?} vents={} clock={:.2}s",
@@ -2435,12 +2399,6 @@ mod tests {
             .single(world)
             .expect("one camera carries the weather")
             .clone()
-    }
-
-    /// The steam's open request. A new one brings the still cards back until it is drawn.
-    fn steam_request(app: &mut App) -> u32 {
-        let steam = the_weather(app).steam;
-        steam.expect("the steam is asked for").request
     }
 
     fn active_perspective_camera(app: &mut App) -> Entity {
@@ -4087,7 +4045,6 @@ mod tests {
         for view in ["live Home", "Rock City"] {
             let camera = weather_cameras(&mut app);
             assert_eq!(camera.len(), 1, "{view}");
-            let request = steam_request(&mut app);
             let at_the_start = *app.world().resource::<DistrictBlocks>();
             let after_f2 = match at_the_start {
                 DistrictBlocks::Shown => DistrictBlocks::Hidden,
@@ -4098,7 +4055,6 @@ mod tests {
                 app.update();
                 assert_eq!(*app.world().resource::<DistrictBlocks>(), blocks, "{view}");
                 assert_eq!(weather_cameras(&mut app), camera, "{view}: {blocks:?}");
-                assert_eq!(steam_request(&mut app), request, "{view}: {blocks:?}");
                 assert_the_clock_runs(&mut app, view);
             }
             tap(&mut app, KeyCode::F3);
@@ -4235,70 +4191,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_cards_hide_once_the_steam_is_drawn_and_show_again_with_the_row_off() {
-        let scratch = Scratch::new("steam-cards");
-        let (mut app, city) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
-        let card = app
-            .world_mut()
-            .spawn((
-                ChildOf(city),
-                Name::new("south-works-vent-1-wisp-00"),
-                Visibility::Inherited,
-            ))
-            .id();
-        app.update();
-        let shown = |app: &App| app.world().get::<Visibility>(card).copied();
-        assert_eq!(
-            shown(&app),
-            Some(Visibility::Inherited),
-            "nothing drawn yet"
-        );
-
-        // The headless app has no render world: say what its draw would.
-        let request = steam_request(&mut app);
-        app.world()
-            .resource::<SteamScreen>()
-            .drawn_request()
-            .drew(request);
-        app.update();
-        assert_eq!(shown(&app), Some(Visibility::Hidden));
-
-        choose_steam(&mut app, "off");
-        assert_eq!(shown(&app), Some(Visibility::Inherited));
-    }
-
-    #[test]
-    fn the_cards_show_while_the_pass_waits_for_its_pipelines() {
-        let scratch = Scratch::new("steam-cards-pipelines");
-        let (mut app, city) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
-        let card = app
-            .world_mut()
-            .spawn((
-                ChildOf(city),
-                Name::new("south-works-vent-1-wisp-00"),
-                Visibility::Inherited,
-            ))
-            .id();
-        app.update();
-        let request = steam_request(&mut app);
-        let drawn = app.world().resource::<SteamScreen>().drawn_request();
-        let shown = |app: &App| app.world().get::<Visibility>(card).copied();
-        drawn.drew(request);
-        app.update();
-        assert_eq!(shown(&app), Some(Visibility::Hidden));
-
-        // The headless app has no render world: take the draw's early return as it would.
-        assert_eq!(parts_or_blocked(None::<()>, &drawn), None);
-        app.update();
-        assert_eq!(shown(&app), Some(Visibility::Inherited));
-
-        assert_eq!(parts_or_blocked(Some(()), &drawn), Some(()));
-        drawn.drew(request);
-        app.update();
-        assert_eq!(shown(&app), Some(Visibility::Hidden));
-    }
-
     /// How often a camera lost and gained its `Hdr` and its depth prepass.
     #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct Handovers {
@@ -4339,7 +4231,6 @@ mod tests {
             [true, true, false, true, false],
             "Rock City: the look's Hdr and prepass"
         );
-        let request = steam_request(&mut app);
         count_handovers(&mut app);
 
         key(&mut app, KeyCode::F3, ButtonState::Pressed);
@@ -4362,8 +4253,6 @@ mod tests {
             prepass_added: 0,
         };
         assert_eq!(*app.world().resource::<Handovers>(), once);
-        let kept = steam_request(&mut app);
-        assert_eq!(kept, request, "the request stays the same");
     }
 
     #[test]

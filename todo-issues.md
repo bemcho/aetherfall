@@ -764,10 +764,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   with `day-off`'s, which does not show that `day-off`'s own framing is right.
 - **A toggle beside the steam blinks:** the march has other pipelines when clouds and steam show
   together, and they compile in the background. Until both are ready the pass draws nothing, so
-  the vats show their card wisps for those frames, then the steam returns. In live Home a toggle
+  there is no steam for those frames, then it returns. In live Home a toggle
   did this before too (`Hdr` changes the target's format); in Rock City it is new. The pipelines
   are cached, so it should happen once a session for each kind. Read from the code.
-- **Where:** `tools/walk_home_weather.sh`; `SteamTexels` and `parts_or_blocked` in
+- **Where:** `tools/walk_home_weather.sh`; `SteamTexels` and `draw_home_weather` in
   `crates/aetherfall/src/home/art/weather.rs`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
 

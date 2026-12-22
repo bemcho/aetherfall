@@ -5,7 +5,8 @@
 //   mouth_m  height of the chimney's mouth
 //   radius_m inner radius of the mouth
 //   plume_m  height of the steam above the mouth: about three times the chimney's own height
-// The names start the card nodes' names (`<name>-wisp-NN`), which the steam hides.
+// The names start the card nodes' names (`<name>-wisp-NN`) of the old vats' steam, which the game
+// never shows: the release still has them where the chimneys are not.
 (
     vents: [
         (name: "south-works-vent-1", east_m: 300.94, south_m: 69.43, mouth_m: 40.477, radius_m: 1.462, plume_m: 30.0),

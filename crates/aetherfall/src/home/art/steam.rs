@@ -1,33 +1,27 @@
-//! The workshop steam (FX-07): dense, tall steam over the four vats of the two workshops, whose
-//! puffs climb and drift as it bends downwind. The Home weather pass marches it (`weather.rs`,
+//! The workshop steam (FX-07): dense, tall steam over the four chimneys of the two workshops,
+//! whose puffs climb and drift as it bends downwind. The Home weather pass marches it (`weather.rs`,
 //! `assets/shaders/home_weather.wesl`); this module holds what only the steam needs.
 //!
 //! - **Vents.** `data/home/steam.ron`, in metres from the city root.
 //! - **When.** While the Settings row "Workshop steam" (stored as `game.steam`) is Low or High and
 //!   the city shows. It needs neither the sky nor the clouds. High is the default.
-//! - **From above.** A camera that looks far down would see the vats through the whole height of
-//!   their steam, so past the opening view's angle it thins with the camera's downward angle
+//! - **From above.** A camera that looks far down would see the chimneys through the whole height
+//!   of their steam, so past the opening view's angle it thins with the camera's downward angle
 //!   ([`thinning`]).
-//! - **Cards.** The workshop modules carry card wisps, named `<vent>-wisp-NN`. While the render
-//!   world draws the steam they are hidden; when the row is Off, or the pass cannot draw, they
-//!   show again.
-//! - **No silent failure.** A visit logs that the steam is on and how many cards it hid, and
-//!   warns when the city shows the steam and no card was found.
+//! - **Cards.** The workshop modules still carry the card wisps of the old vats' steam, named
+//!   `<vent>-wisp-NN`. The chimneys stand elsewhere, so those cards would hang in the air: each is
+//!   hidden in the frame its scene brings it, before visibility is worked out, whatever the Settings
+//!   row, the view, F3 or a battle. Off means no steam, and so does a pass that cannot draw yet, as
+//!   while its shader compiles.
+//! - **No silent failure.** The log says how many cards were hidden, and the steam walk checks the
+//!   count; the render world logs the first frame it draws with steam in each visit.
 //! - **`gt_*`.** None fits, as for the weather: the template has no volume render helper.
 
-use std::{
-    collections::BTreeSet,
-    fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::BTreeSet, fmt};
 
 use bevy::{
     camera::visibility::VisibilitySystems, ecs::system::SystemParam, prelude::*,
-    render::render_resource::ShaderType, transform::TransformSystems,
+    render::render_resource::ShaderType,
 };
 use gt_settings::{GameChoice, GameRow, GameRows};
 use serde::Deserialize;
@@ -42,9 +36,6 @@ const STEAM_RON: &str = include_str!("../../../../../data/home/steam.ron");
 
 /// The shader's array of vents (`struct Steam`).
 const MAX_VENTS: usize = 8;
-
-/// How long, in real time, the steam may be on screen with no card found before it says so.
-const CARDS_GRACE: Duration = Duration::from_secs(3);
 
 /// The march's steps through each plume.
 const LOW_STEPS: u32 = 24;
@@ -219,7 +210,6 @@ impl SteamVents {
             quality,
             downscale: budget.downscale,
             uniform: self.uniform(budget.steps),
-            request: NO_REQUEST,
         })
     }
 }
@@ -350,17 +340,11 @@ pub(super) struct SteamMarch {
     pub(super) quality: SteamQuality,
     pub(super) downscale: u32,
     pub(super) uniform: SteamUniform,
-    /// The number of the request it is drawn for ([`SteamScreen::ask_for`]).
-    pub(super) request: u32,
 }
 
 impl SteamMarch {
     pub(super) fn vent_count(&self) -> u32 {
         self.uniform.counts.x
-    }
-
-    pub(super) fn for_request(self, request: u32) -> Self {
-        Self { request, ..self }
     }
 }
 
@@ -378,121 +362,21 @@ impl ShownCity<'_, '_> {
     }
 }
 
-// ---- Whether the steam is on screen ------------------------------------------------------------
-
-/// The number no request has: what the render world holds before any and after a blocked frame.
-const NO_REQUEST: u32 = 0;
-
-/// The request the render world last drew the steam for. The main and the render world share it.
-#[derive(Resource, Clone, Default)]
-pub(super) struct DrawnRequest(Arc<AtomicU32>);
-
-impl DrawnRequest {
-    pub(super) fn drew(&self, request: u32) {
-        self.0.store(request, Ordering::Relaxed);
-    }
-
-    pub(super) fn blocked(&self) {
-        self.0.store(NO_REQUEST, Ordering::Relaxed);
-    }
-
-    fn number(&self) -> u32 {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
-/// An unbroken stretch of frames in which a camera carries the steam.
-#[derive(Clone, Copy)]
-struct Request {
-    number: u32,
-    /// The Home visit it was made in.
-    visit: u32,
-}
-
-/// What the main world asked the pass to draw, and what the render world did with it. The render
-/// world runs a frame behind, so a request that was withdrawn can still be drawn: each one has a
-/// number of its own, and only a frame drawn for the open one counts.
-#[derive(Resource, Default)]
-pub(super) struct SteamScreen {
-    open: Option<Request>,
-    requests_made: u32,
-    drawn: DrawnRequest,
-}
-
-impl SteamScreen {
-    /// The handle the render world reports drawn frames through.
-    pub(super) fn drawn_request(&self) -> DrawnRequest {
-        self.drawn.clone()
-    }
-
-    /// Keeps the request open for the `visit` in which a camera carries the steam this frame,
-    /// opening a new one when none is, and withdraws it when no camera does. Returns the open
-    /// request's number.
-    pub(super) fn ask_for(&mut self, visit: Option<u32>) -> Option<u32> {
-        self.open = visit.map(|visit| match self.open {
-            Some(request) if request.visit == visit => request,
-            _ => {
-                self.requests_made += 1;
-                Request {
-                    number: self.requests_made,
-                    visit,
-                }
-            }
-        });
-        self.open.map(|request| request.number)
-    }
-
-    pub(super) fn is_drawn(&self) -> bool {
-        self.open
-            .is_some_and(|request| self.drawn.number() == request.number)
-    }
-
-    fn visit(&self) -> Option<u32> {
-        self.open.map(|request| request.visit)
-    }
-}
-
 // ---- The card wisps ----------------------------------------------------------------------------
-
-/// A card wisp of a vent, in a module the city spawned.
-#[derive(Component)]
-struct VentCard;
-
-/// The visibility a card had before the steam hid it.
-#[derive(Component)]
-struct HiddenBySteam {
-    had: Visibility,
-}
-
-/// The systems that hide and show the cards. The pass's rider runs before them.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct SteamCards;
 
 pub(super) fn add(app: &mut App) {
     add_steam_setting(app);
     let vents = SteamVents::parse(STEAM_RON)
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    app.insert_resource(vents).init_resource::<SteamScreen>();
-    add_card_systems(app);
+    app.insert_resource(vents);
+    add_card_hiding(app);
 }
 
-fn add_card_systems(app: &mut App) {
-    app.configure_sets(
+/// Every frame, in every state: a module's scene may arrive at any time.
+fn add_card_hiding(app: &mut App) {
+    app.add_systems(
         PostUpdate,
-        SteamCards
-            .after(TransformSystems::Propagate)
-            .before(VisibilitySystems::VisibilityPropagate),
-    )
-    .add_systems(
-        PostUpdate,
-        (
-            tag_vent_cards,
-            hide_vent_cards.run_if(steam_drawn),
-            report_vent_cards.run_if(steam_drawn),
-            show_vent_cards.run_if(not(steam_drawn)),
-        )
-            .chain()
-            .in_set(SteamCards),
+        hide_vent_cards.before(VisibilitySystems::VisibilityPropagate),
     );
 }
 
@@ -529,100 +413,21 @@ fn steam_row(text: &HomeText) -> GameRow {
     }
 }
 
-/// Scenes arrive whenever their module has loaded, so cards are tagged as their names appear.
-fn tag_vent_cards(
+/// Hides the vents' card wisps as their names appear. Nothing shows them again.
+fn hide_vent_cards(
     mut commands: Commands,
     vents: Res<SteamVents>,
     names: Query<(Entity, &Name), Added<Name>>,
 ) {
-    for (entity, name) in &names {
+    let mut hidden = 0;
+    for (card, name) in &names {
         if vents.owns_card(name.as_str()) {
-            commands.entity(entity).insert(VentCard);
+            commands.entity(card).try_insert(Visibility::Hidden);
+            hidden += 1;
         }
     }
-}
-
-fn steam_drawn(screen: Res<SteamScreen>) -> bool {
-    screen.is_drawn()
-}
-
-type ShowingCards<'w, 's> =
-    Query<'w, 's, (Entity, Option<&'static Visibility>), (With<VentCard>, Without<HiddenBySteam>)>;
-
-fn hide_vent_cards(
-    mut commands: Commands,
-    cards: ShowingCards,
-    parents: Query<&ChildOf>,
-    roots: Query<(), With<CityRoot>>,
-) {
-    for (card, visibility) in &cards {
-        if parents
-            .iter_ancestors(card)
-            .any(|ancestor| roots.contains(ancestor))
-        {
-            let had = visibility.copied().unwrap_or_default();
-            commands
-                .entity(card)
-                .try_insert((HiddenBySteam { had }, Visibility::Hidden));
-        }
-    }
-}
-
-fn show_vent_cards(mut commands: Commands, cards: Query<(Entity, &HiddenBySteam)>) {
-    for (card, hidden) in &cards {
-        commands
-            .entity(card)
-            .try_insert(hidden.had)
-            .try_remove::<HiddenBySteam>();
-    }
-}
-
-/// What the cards' report has said in a visit.
-#[derive(Default)]
-struct CardReport {
-    visit: u32,
-    said_hidden: bool,
-    said_missing: bool,
-    searched: Duration,
-}
-
-impl CardReport {
-    fn follow(&mut self, visit: u32) {
-        if self.visit != visit {
-            *self = Self {
-                visit,
-                ..Self::default()
-            };
-        }
-    }
-}
-
-fn report_vent_cards(
-    screen: Res<SteamScreen>,
-    vents: Res<SteamVents>,
-    hidden: Query<(), With<HiddenBySteam>>,
-    time: Res<Time<Real>>,
-    mut report: Local<CardReport>,
-) {
-    let Some(visit) = screen.visit() else {
-        return;
-    };
-    report.follow(visit);
-    let count = hidden.iter().count();
-    if count > 0 {
-        if !report.said_hidden {
-            report.said_hidden = true;
-            info!("Home steam: hid {count} vent cards");
-        }
-        return;
-    }
-    report.searched += time.delta();
-    if report.searched >= CARDS_GRACE && !report.said_missing {
-        report.said_missing = true;
-        warn!(
-            "Home steam: no vent card found below the city for the {} vents",
-            vents.count()
-        );
+    if hidden > 0 {
+        info!("Home steam: hid {hidden} vent cards");
     }
 }
 
@@ -635,15 +440,15 @@ pub(super) mod shader_mirror {
     use super::{Vent, smoothstep};
 
     pub(crate) const BANK_WIND: Vec3 = Vec3::new(1.17, 0.0, -0.43);
-    const STEAM_RISE_MS: f32 = 4.2;
+    pub(crate) const STEAM_RISE_MS: f32 = 4.2;
     const STEAM_SPREAD: f32 = 2.2;
     const STEAM_LEAN_AT_MOUTH: f32 = 0.55;
-    const STEAM_GUST_SHARE: f32 = 0.14;
+    pub(crate) const STEAM_GUST_SHARE: f32 = 0.14;
     const STEAM_GUST_S: f32 = 13.0;
-    const STEAM_SWAY_M: f32 = 5.0;
+    pub(crate) const STEAM_SWAY_M: f32 = 5.0;
     const STEAM_SWAY_S: f32 = 7.0;
     const STEAM_SWAY_CROSS_S: f32 = 11.0;
-    const STEAM_SWAY_CROSS_SHARE: f32 = 0.6;
+    pub(crate) const STEAM_SWAY_CROSS_SHARE: f32 = 0.6;
     const STEAM_CORE: f32 = 0.55;
     const STEAM_BOUND_SHARE: f32 = 1.6;
     const STEAM_TILE: f32 = 10.5;
@@ -889,15 +694,17 @@ pub(super) mod shader_mirror {
 
 #[cfg(test)]
 mod tests {
-    use bevy::time::TimeUpdateStrategy;
+    use std::ops::RangeInclusive;
 
     use super::{
         shader_mirror::{
+            BANK_WIND, STEAM_GUST_SHARE, STEAM_RISE_MS, STEAM_SWAY_CROSS_SHARE, STEAM_SWAY_M,
             STEAM_VEIL_BODY, STEAM_VEIL_CORE, steam_axis, steam_chord, steam_cone, steam_keep,
             steam_share, steam_shown, steam_span, steam_stride, steam_veil, widest_reach,
         },
         *,
     };
+    use crate::{home::live_home_app, tests::Scratch};
 
     const VENT_NAMES: [&str; 4] = [
         "south-works-vent-1",
@@ -926,19 +733,22 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_file_holds_the_four_vats_about_three_card_heights_tall() {
+    fn the_shipped_file_holds_the_four_chimneys_of_the_engine_halls() {
         let vents = shipped();
         let names: Vec<&str> = vents.0.iter().map(|vent| vent.name.as_str()).collect();
         assert_eq!(names, VENT_NAMES);
-        let card_heights_m = [33.448, 24.049, 33.528, 23.557];
-        for (vent, card) in vents.0.iter().zip(card_heights_m) {
-            assert!(
-                (vent.plume_m - 3.0 * card).abs() < 0.1,
-                "{}: {} m",
-                vent.name,
-                vent.plume_m
-            );
-        }
+        let mouths_and_plumes: Vec<(f32, f32)> = vents
+            .0
+            .iter()
+            .map(|vent| (vent.mouth_m, vent.plume_m))
+            .collect();
+        let of_r8 = [
+            (40.477, 30.0),
+            (39.797, 28.0),
+            (40.477, 30.0),
+            (39.797, 28.0),
+        ];
+        assert_eq!(mouths_and_plumes, of_r8);
     }
 
     #[test]
@@ -1053,8 +863,8 @@ mod tests {
         assert_eq!(
             march.uniform.vents[0],
             VentUniform {
-                mouth: Vec4::new(307.0, 45.035, 72.4, 6.072),
-                plume: Vec4::new(100.3, 0.0, 0.0, 0.0),
+                mouth: Vec4::new(300.94, 40.477, 69.43, 1.462),
+                plume: Vec4::new(30.0, 0.0, 0.0, 0.0),
             }
         );
         assert_eq!(march.uniform.vents[4], VentUniform::default());
@@ -1098,17 +908,35 @@ mod tests {
 
     /// How far downwind the axis stands `above` the mouth.
     fn downwind(vent: &Vent, above: f32, time: f32) -> f32 {
-        steam_axis(vent, above, time).dot(shader_mirror::BANK_WIND.xz().normalize())
+        steam_axis(vent, above, time).dot(BANK_WIND.xz().normalize())
+    }
+
+    /// Where the shader's constants allow the axis at the top of the plume, downwind of the mouth.
+    /// The wind leans it by its speed for the `plume_m / STEAM_RISE_MS` seconds the steam takes to
+    /// climb, more or less by the gust's share. The swings, `STEAM_SWAY_M` east and
+    /// `STEAM_SWAY_CROSS_SHARE` of that south, move it by no more than what of each lies along
+    /// the wind.
+    fn downwind_at_the_top(vent: &Vent) -> RangeInclusive<f32> {
+        let wind = BANK_WIND.xz();
+        let lean = wind.length() * vent.plume_m / STEAM_RISE_MS;
+        let swings = Vec2::new(STEAM_SWAY_M, STEAM_SWAY_M * STEAM_SWAY_CROSS_SHARE);
+        let swing = wind.normalize().abs().dot(swings);
+        lean * (1.0 - STEAM_GUST_SHARE) - swing..=lean * (1.0 + STEAM_GUST_SHARE) + swing
     }
 
     #[test]
     fn the_axis_bends_downwind_more_the_higher_it_gets_through_every_gust() {
         let vents = shipped();
         let vent = &vents.0[EAST_VENT];
+        let allowed = downwind_at_the_top(vent);
+        assert!(
+            *allowed.start() > 0.0,
+            "the top is never upwind: {allowed:?}"
+        );
         let (mut low, mut top) = (0.0, 0.0);
         for time in times(2002, 0.5) {
             let at_top = downwind(vent, vent.plume_m, time);
-            assert!((18.0..42.0).contains(&at_top), "{time} s: {at_top} m");
+            assert!(allowed.contains(&at_top), "{time} s: {at_top} m");
             low += downwind(vent, 0.2 * vent.plume_m, time) / (0.2 * vent.plume_m);
             top += at_top / vent.plume_m;
         }
@@ -1423,171 +1251,90 @@ mod tests {
 
     // ---- Hiding the cards --------------------------------------------------------------------
 
-    const VISIT: u32 = 1;
-
-    fn card_app() -> App {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                50,
-            )))
-            .insert_resource(shipped())
-            .init_resource::<SteamScreen>();
-        add_card_systems(&mut app);
-        app
-    }
-
-    /// Asks for the steam and reports it drawn, as the pass and its draw would.
-    fn ask_and_draw(screen: &mut SteamScreen) -> u32 {
-        let request = screen.ask_for(Some(VISIT)).expect("a request");
-        screen.drawn_request().drew(request);
-        request
-    }
-
-    fn draw_the_steam(app: &mut App) {
-        ask_and_draw(&mut app.world_mut().resource_mut::<SteamScreen>());
-        app.update();
-    }
-
-    fn spawn_module(app: &mut App, parent: Entity) -> Entity {
+    fn spawn_named(app: &mut App, parent: Entity, name: &str) -> Entity {
         app.world_mut()
-            .spawn((ChildOf(parent), Visibility::default()))
-            .id()
-    }
-
-    fn spawn_card(app: &mut App, parent: Entity, name: &str, had: Visibility) -> Entity {
-        app.world_mut()
-            .spawn((ChildOf(parent), Name::new(name.to_owned()), had))
+            .spawn((
+                ChildOf(parent),
+                Name::new(name.to_owned()),
+                Visibility::Visible,
+            ))
             .id()
     }
 
     fn visibility(app: &App, entity: Entity) -> Visibility {
         *app.world()
             .get::<Visibility>(entity)
-            .expect("the card's visibility")
+            .expect("the node's visibility")
     }
 
-    fn a_city(app: &mut App) -> Entity {
-        app.world_mut().spawn((CityRoot, Visibility::Visible)).id()
-    }
+    /// Live Home with the Workshop steam row stored as `choice` and a shown city, which brings
+    /// each vent's card and a chimney.
+    fn assert_only_the_cards_are_hidden(choice: &str) {
+        let scratch = Scratch::new(&format!("steam-cards-{choice}"));
+        let row = format!("game.{STEAM_SETTING} = {choice}\n");
+        std::fs::write(scratch.0.join("settings.txt"), row).expect("a settings file");
+        let mut app = live_home_app(&scratch, |_| {});
+        let city = app
+            .world_mut()
+            .spawn((CityRoot, Transform::default(), Visibility::Visible))
+            .id();
+        let cards = VENT_NAMES.map(|vent| spawn_named(&mut app, city, &format!("{vent}-wisp-00")));
+        let chimney = spawn_named(&mut app, city, "south-works-chimney");
 
-    #[test]
-    fn drawn_steam_hides_the_cards_and_gives_back_what_they_had() {
-        let mut app = card_app();
-        let city = a_city(&mut app);
-        let module = spawn_module(&mut app, city);
-        let visible = spawn_card(
-            &mut app,
-            module,
-            "south-works-vent-1-wisp-00",
-            Visibility::Visible,
-        );
-        let inherited = spawn_card(
-            &mut app,
-            module,
-            "north-works-vent-2-wisp-01",
-            Visibility::Inherited,
-        );
-        let chimney = spawn_card(
-            &mut app,
-            module,
-            "south-works-chimney",
-            Visibility::Inherited,
-        );
         app.update();
-        assert_eq!(visibility(&app, visible), Visibility::Visible);
 
-        draw_the_steam(&mut app);
-        assert_eq!(visibility(&app, visible), Visibility::Hidden);
-        assert_eq!(visibility(&app, inherited), Visibility::Hidden);
-        assert_eq!(visibility(&app, chimney), Visibility::Inherited);
-
-        app.world_mut().resource_mut::<SteamScreen>().ask_for(None);
-        app.update();
-        assert_eq!(visibility(&app, visible), Visibility::Visible);
-        assert_eq!(visibility(&app, inherited), Visibility::Inherited);
+        for card in cards {
+            assert_eq!(visibility(&app, card), Visibility::Hidden, "{choice}");
+        }
+        assert_eq!(visibility(&app, chimney), Visibility::Visible, "{choice}");
     }
 
     #[test]
-    fn a_scene_that_arrives_late_has_its_cards_hidden_too() {
-        let mut app = card_app();
-        let city = a_city(&mut app);
-        draw_the_steam(&mut app);
-        let module = spawn_module(&mut app, city);
-        let card = spawn_card(
-            &mut app,
-            module,
-            "south-works-vent-2-wisp-03",
+    fn no_vent_card_shows_with_the_steam_off() {
+        assert_only_the_cards_are_hidden("off");
+    }
+
+    #[test]
+    fn no_vent_card_shows_with_the_steam_on_and_nothing_drawn_yet() {
+        assert_only_the_cards_are_hidden("high");
+    }
+
+    /// Each card's visibility as visibility propagation finds it.
+    #[derive(Resource, Default)]
+    struct ReadByPropagation(Vec<Visibility>);
+
+    fn read_as_propagation_does(
+        cards: Query<&Visibility, With<Name>>,
+        mut read: ResMut<ReadByPropagation>,
+    ) {
+        read.0.extend(cards.iter().copied());
+    }
+
+    /// Stands in for the scene spawner.
+    fn bring_a_card(mut commands: Commands) {
+        commands.spawn((
+            Name::new("south-works-vent-2-wisp-03"),
             Visibility::Inherited,
-        );
+        ));
+    }
+
+    #[test]
+    fn a_card_that_arrives_late_is_hidden_in_that_frame_before_visibility_is_worked_out() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(shipped())
+            .init_resource::<ReadByPropagation>()
+            .add_systems(
+                PostUpdate,
+                read_as_propagation_does.in_set(VisibilitySystems::VisibilityPropagate),
+            );
+        add_card_hiding(&mut app);
         app.update();
-        assert_eq!(visibility(&app, card), Visibility::Hidden);
-    }
 
-    #[test]
-    fn a_card_outside_the_city_is_left_alone() {
-        let mut app = card_app();
-        let elsewhere = app.world_mut().spawn(Visibility::default()).id();
-        let card = spawn_card(
-            &mut app,
-            elsewhere,
-            "south-works-vent-1-wisp-00",
-            Visibility::Inherited,
-        );
-        draw_the_steam(&mut app);
-        assert_eq!(visibility(&app, card), Visibility::Inherited);
-    }
-
-    #[test]
-    fn steam_that_a_blocked_pass_stopped_drawing_shows_the_cards_again() {
-        let mut app = card_app();
-        let city = a_city(&mut app);
-        let card = spawn_card(
-            &mut app,
-            city,
-            "south-works-vent-1-wisp-00",
-            Visibility::Inherited,
-        );
-        draw_the_steam(&mut app);
-        assert_eq!(visibility(&app, card), Visibility::Hidden);
-
-        app.world()
-            .resource::<SteamScreen>()
-            .drawn_request()
-            .blocked();
+        app.add_systems(Update, bring_a_card);
         app.update();
-        assert_eq!(visibility(&app, card), Visibility::Inherited);
-    }
 
-    #[test]
-    fn a_request_keeps_its_number_while_it_stays_open() {
-        let mut screen = SteamScreen::default();
-        let request = ask_and_draw(&mut screen);
-        assert_eq!(screen.ask_for(Some(VISIT)), Some(request));
-        assert!(screen.is_drawn());
-    }
-
-    #[test]
-    fn a_frame_in_flight_for_a_withdrawn_request_hides_nothing() {
-        let mut screen = SteamScreen::default();
-        let withdrawn = ask_and_draw(&mut screen);
-        screen.ask_for(None);
-        assert!(!screen.is_drawn(), "no camera carries the steam");
-
-        let open = screen.ask_for(Some(VISIT)).expect("a request");
-        assert_ne!(open, withdrawn);
-        // The pipelined render world finishes the frame it had of the withdrawn request.
-        screen.drawn_request().drew(withdrawn);
-        assert!(!screen.is_drawn());
-        screen.drawn_request().drew(open);
-        assert!(screen.is_drawn());
-    }
-
-    #[test]
-    fn a_frame_drawn_in_an_earlier_visit_hides_nothing() {
-        let mut screen = SteamScreen::default();
-        ask_and_draw(&mut screen);
-        screen.ask_for(Some(VISIT + 1));
-        assert!(!screen.is_drawn());
+        let read = &app.world().resource::<ReadByPropagation>().0;
+        assert_eq!(read, &[Visibility::Hidden]);
     }
 }
