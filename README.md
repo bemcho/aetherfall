@@ -12,9 +12,8 @@ City preview shows the city with a Home overview and the Science Bench.
 ## Run from source
 
 Use the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
-Install [Git LFS](https://git-lfs.com) before you clone, because the large files
-need it. On Debian and Ubuntu, also install `libasound2-dev` for audio. For a Mac
-follow [macOS](#macos). Put [the city files](#the-city-files) in place once, then
+On Debian and Ubuntu, install `libasound2-dev` for audio. For a Mac follow
+[macOS](#macos). Put [the city files](#the-city-files) in place once, then
 launch the game from the repository root.
 
 ```sh
@@ -79,36 +78,28 @@ The current version has not been tried on a Mac yet. Set it up once, in Terminal
    xcode-select --install
    ```
 
-2. Install [Homebrew](https://brew.sh), then Git LFS. The clouds, models and
-   other large files need it; without it Git downloads only small placeholders.
-
-   ```sh
-   brew install git-lfs
-   git lfs install
-   ```
-
-3. Install Rust. The version that the game needs is fetched by the first build.
+2. Install Rust. The version that the game needs is fetched by the first build.
 
    ```sh
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
    source "$HOME/.cargo/env"
    ```
 
-4. Get the source:
+3. Get the source:
 
    ```sh
    git clone https://github.com/bemcho/aetherfall.git
    cd aetherfall
    ```
 
-5. Put the city in place, with `aetherfall-city-r8.zip` in Downloads:
+4. Put the city in place, with `aetherfall-city-r8.zip` in Downloads:
 
    ```sh
    mkdir -p "$HOME/Library/Application Support/aetherfall"
    unzip ~/Downloads/aetherfall-city-r8.zip -d "$HOME/Library/Application Support/aetherfall"
    ```
 
-6. Start the game from the `aetherfall` folder:
+5. Start the game from the `aetherfall` folder:
 
    ```sh
    cargo run --release -p aetherfall
@@ -124,7 +115,6 @@ again. A new version of the city comes as a new archive.
 | Problem | What to do |
 |---|---|
 | "Rock City unavailable" | Check that `release-2c4e6706-r8` is directly inside the data folder, with `city` and `gardens` in it. |
-| Missing clouds or models, or errors about reading them | Run `git lfs install`, then `git lfs pull` in the `aetherfall` folder. |
 | The game runs slowly | Choose a lower preset under Settings, Graphics. The full city is made for a graphics card with 16 GB. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
 
