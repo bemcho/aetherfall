@@ -73,6 +73,12 @@ none of the four.
     attributes POSITION, NORMAL, TEXCOORD_0 and TEXCOORD_1 (the wind weights: x the bend share,
     y the leaf flutter, as the study's garden-motion.wgsl reads them). No other GLB may stand in
     `species/`.
+    The bounds tell the game which way the wind bends a species: one with more than a fifth of its
+    height below its origin hangs from there, and is built with the rock behind it, at -Z.
+    A GLB may hold its images or name them by `uri`, as `maps/<file>`: a listed file of the folder
+    `maps/` beside it, `species/<tier>/maps/`, which the species of that tier share. No other `uri`
+    is taken. The game reads the maps of `species/close/` only at Ultra, all of them before any
+    close mesh, and a bad, missing or unlisted one costs every species its close mesh.
 
 `subtractions.json`
     {"<tier>": [
@@ -108,6 +114,7 @@ import struct
 import sys
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
+from urllib.parse import unquote
 
 TIERS = ("detail", "distance")  # Every species and plant has these; the city has no others.
 CLOSE = "close"
@@ -123,6 +130,9 @@ GLB_ATTRIBUTES = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SPECIES_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
+# A file directly inside `maps/`: none of these characters lets an address, a label or another
+# folder into the path the game makes of it.
+MAP_URI = re.compile(r"maps/(?!\.\.?$)[^/\\:#?]+")
 
 
 class GardenReleaseInvalid(Exception):
@@ -158,7 +168,7 @@ def check(folder: Path, city: Path | None = None) -> str:
     flowering = read_json(folder, FLOWERING, problems)
     summary = ""
     if layout is not None:
-        summary = check_layout(folder, layout, problems)
+        summary = check_layout(folder, layout, sums, problems)
     if subtractions is not None:
         summary += check_subtractions(subtractions, sums, problems)
     if flowering is not None:
@@ -280,7 +290,7 @@ def positive(value) -> bool:
     return finite(value) and as_f32(value) > 0
 
 
-def check_layout(folder: Path, layout, problems: list[str]) -> str:
+def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]) -> str:
     where = LAYOUT
     if not isinstance(layout, dict):
         problems.append(f"{where}: not an object")
@@ -293,7 +303,7 @@ def check_layout(folder: Path, layout, problems: list[str]) -> str:
     if not close_tier and layout.get("tiers") != list(TIERS):
         problems.append(f"{where}: tiers are {layout.get('tiers')!r}, "
                         f"not {list(TIERS)} or {[CLOSE, *TIERS]}")
-    species, with_close = check_species(folder, layout.get("species"), close_tier, problems)
+    species, with_close = check_species(folder, layout.get("species"), close_tier, sums, problems)
     tally = check_plants(layout.get("plants"), species, with_close, problems)
     check_counts(layout.get("counts"), tally, close_tier, problems)
     if "diffuse_transmission" in layout:
@@ -303,7 +313,7 @@ def check_layout(folder: Path, layout, problems: list[str]) -> str:
     return f"{plants} plants, {len(species)} species, {close}"
 
 
-def check_species(folder: Path, species, close_tier: bool,
+def check_species(folder: Path, species, close_tier: bool, sums: dict[str, str],
                   problems: list[str]) -> tuple[set[str], set[str]]:
     """The species names, and those of them that have a close mesh."""
     where = f"{LAYOUT}: species"
@@ -321,7 +331,7 @@ def check_species(folder: Path, species, close_tier: bool,
             if not close_tier:
                 problems.append(f"{where}: {name} has close bounds and tiers lists no close")
         for tier in (CLOSE, *TIERS) if name in with_close else TIERS:
-            check_species_tier(folder, name, tier, tiers, problems)
+            check_species_tier(folder, name, tier, tiers, sums, problems)
     if close_tier and not with_close:
         problems.append(f"{LAYOUT}: tiers lists close and no species has a close mesh")
     meshes = {(tier, name) for tier in TIERS for name in names} | {(CLOSE, name) for name in with_close}
@@ -332,7 +342,8 @@ def check_species(folder: Path, species, close_tier: bool,
     return names, with_close
 
 
-def check_species_tier(folder: Path, name: str, tier: str, tiers, problems: list[str]) -> None:
+def check_species_tier(folder: Path, name: str, tier: str, tiers, sums: dict[str, str],
+                       problems: list[str]) -> None:
     bounds = tiers.get(tier) if isinstance(tiers, dict) else None
     if not isinstance(bounds, dict) or not (
         positive(bounds.get("radius"))
@@ -340,7 +351,7 @@ def check_species_tier(folder: Path, name: str, tier: str, tiers, problems: list
         and positive(bounds.get("height"))
     ):
         problems.append(f"{LAYOUT}: species: {name}.{tier} needs a positive radius and height and a base")
-    check_glb(folder, f"species/{tier}/{name}.glb", problems)
+    check_glb(folder, f"species/{tier}/{name}.glb", sums, problems)
 
 
 def check_leaf_light(shares, species: set[str], problems: list[str]) -> None:
@@ -355,7 +366,7 @@ def check_leaf_light(shares, species: set[str], problems: list[str]) -> None:
             problems.append(f"{where}: {name!r} has a share that is not within 0 to 1")
 
 
-def check_glb(folder: Path, name: str, problems: list[str]) -> None:
+def check_glb(folder: Path, name: str, sums: dict[str, str], problems: list[str]) -> None:
     path = folder / name
     if not path.is_file():
         problems.append(f"{name}: missing")
@@ -365,9 +376,11 @@ def check_glb(folder: Path, name: str, problems: list[str]) -> None:
         meshes = objects(gltf, "meshes")
         primitives = objects(meshes[0], "primitives") if len(meshes) == 1 else []
         materials = objects(gltf, "materials")
+        uris = named_uris(gltf)
     except ValueError as error:
         problems.append(f"{name}: {error}")
         return
+    check_uris(name, uris, sums, problems)
     if len(meshes) != 1 or len(primitives) != 1 or len(materials) != 1:
         problems.append(f"{name}: needs exactly one mesh, one primitive and one material")
         return
@@ -376,6 +389,23 @@ def check_glb(folder: Path, name: str, problems: list[str]) -> None:
                if not isinstance(attributes, dict) or key not in attributes]
     if missing:
         problems.append(f"{name}: lacks {', '.join(missing)}")
+
+
+def named_uris(gltf: dict) -> list:
+    """The `uri` of every image and buffer of a GLB that names one."""
+    return [item["uri"] for key in ("images", "buffers") for item in objects(gltf, key) if "uri" in item]
+
+
+def check_uris(name: str, uris: list, sums: dict[str, str], problems: list[str]) -> None:
+    """Each `uri` of the species GLB `name` names a listed file in the `maps/` beside it. The
+    game decodes percent escapes before it makes a path of one."""
+    beside = name.rsplit("/", 1)[0]
+    for uri in uris:
+        decoded = unquote(uri) if isinstance(uri, str) else ""
+        if not MAP_URI.fullmatch(decoded):
+            problems.append(f"{name}: uri {uri!r} is not a file in {beside}/maps/")
+        elif f"{beside}/{decoded}" not in sums:
+            problems.append(f"{name}: uri {uri!r}: {beside}/{decoded} is not listed in {SUMS}")
 
 
 def glb_json(data: bytes) -> dict:
