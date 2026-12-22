@@ -38,6 +38,9 @@ AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
 TIMED_RUNS = (("gpu-off", "1280x720"), ("gpu-high", "1280x720"), ("gpu-bare", "1280x720"),
               ("gpu-off-again", "1280x720"), ("gpu-off-1440", "2560x1440"),
               ("gpu-high-1440", "2560x1440"), ("gpu-off-again-1440", "2560x1440"))
+# The runs before them, at 1280x720; only the last two let things move.
+UNTIMED_RUNS = ("off", "off-line", "low", "high", "high-return", "off-return", "bare", "absent",
+                "off-motion", "high-motion")
 
 # The fake reads what the walk set up (the city folder, the gardens beside it, the stored setting
 # and the keys pressed) and draws each shot the steps ask for. Old plants, new plants and the
@@ -75,6 +78,9 @@ settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
 quality = stored.get("game.gardens", "off")
+# A build with the Home light draws it unless it is stored off; without it the key means nothing.
+light_in_build = os.environ["HOME_LIGHT"] == "merged"
+lit = light_in_build and stored.get("game.gfx_home_look", "on") != "off"
 
 
 def walk_the_game_tab():
@@ -168,6 +174,13 @@ if turned_on_in_game:
     log = [*others, shown, ready, *fits]
 else:
     log = [*others, *home_entry(fault == f"late-launch-{run}")]
+if light_in_build:
+    others.append(f"Home golden light: {'On' if lit else 'Off'}")
+    log.insert(1, others[-1])
+if lit:
+    log.append("City look antialiasing: Taa")
+    if fault != f"dark-{run}":
+        log.append("City look TAA pass drawn")
 returns = "key:F9:0.2" in steps
 old_on_return = returns and fault == "old-on-return"
 if returns:
@@ -227,12 +240,13 @@ def play_timed():
     events = [(FIRST_FRAME_S, line) for line in log]
     events.append((FIRST_FRAME_S, "Home view: live Home at tick 1800 hash 43696610d6c33818"))
     frame_s = 0.1 if fault == f"slow-frames-{run}" else FRAME_S
-    rows, elapsed, view, names, moving, seen = [], FIRST_FRAME_S, "opening", True, False, 0
+    rows, elapsed, view, names, seen = [], FIRST_FRAME_S, "opening", True, 0
+    changed_at, arrives_at = FIRST_FRAME_S, FIRST_FRAME_S
 
     def frames(seconds):
         nonlocal elapsed
         for _ in range(max(1, round(seconds / frame_s))):
-            ms = MOVING_MS if moving else NAMES_SHOWN_MS if names else gpu_ms(view)
+            ms = MOVING_MS if elapsed < arrives_at else NAMES_SHOWN_MS if names else gpu_ms(view)
             rows.append((elapsed, ms))
             elapsed += frame_s
 
@@ -250,18 +264,20 @@ def play_timed():
             continue
         if step.startswith("key:F1:"):
             press("Home windows: Hidden")
+            changed_at = elapsed
         elif step.startswith("key:L:"):
             names = not names
             press(f"City names: {'Shown' if names else 'Hidden'}")
         elif step == "scroll:2":
-            moving = True
+            changed_at, arrives_at = elapsed, elapsed + 0.7
+            view = "opening" if (fault, run) == ("wheel-missed", "gpu-off") else "nearer"
         elif kind == "sleep":
             frames(float(rest))
-        elif kind == "settle" and moving:
-            frames(1.0)  # the camera is on its way
-            moving = False
-            view = "opening" if (fault, run) == ("wheel-missed", "gpu-off") else "nearer"
-        elif kind not in ("at", "settle"):
+        elif kind == "settle":
+            assert not lit, "no two captures are alike under TAA, so this never settles"
+        elif kind == "shot":
+            assert elapsed - changed_at >= 3, f"{step} is taken before TAA's history can fill"
+        elif kind != "at":
             raise AssertionError(f"the fake game does not know {step}")
         frames(0.2)
     if fault == f"extra-mark-{run}":
@@ -319,6 +335,17 @@ def pixel(view, plant):
     return (640 + across * scale, 360 - above * scale) if depth > 1 else None
 
 
+# The share of a timed still's pixels that TAA leaves different from one run to the next, unless the
+# test says more for a run's nearer still. The first Off run of each size is what others differ from.
+CRAWL = json.loads(os.environ["CRAWL"])
+
+
+def crawl_share(shot):
+    if shot == "nearer" and run in CRAWL:
+        return CRAWL[run]
+    return 0 if not lit or run in ("gpu-off", "gpu-off-1440") else 0.004
+
+
 def draw_new_plants(draw, shot, shift):
     view = "grove" if shot in ("grove", "grove-still", "move-a", "move-b") else shot
     if view not in VIEWS:
@@ -353,9 +380,11 @@ for step in steps:
     if run == "off-line" and fault == "off-differs":
         draw.rectangle((700, 100, 900, 300), fill=(255, 255, 255))
     if shot == "nearer" and (fault, run) != ("wheel-missed", "gpu-off"):
-        # With one notch lost the camera stays farther, and the picture shows it.
-        far = (380, 550) if fault == f"lost-notch-{run}" else (500, 650)
-        draw.rectangle((200, 400, *far), fill=(40, 40, 200))
+        # With one notch lost the camera stays farther, and more than half the picture shows it.
+        across = 576 if fault == f"lost-notch-{run}" else 1280
+        draw.rectangle((0, 0, across - 1, 719), fill=(40, 40, 200))
+    if (rows_crawling := round(720 * crawl_share(shot))):
+        draw.rectangle((0, 0, 1279, rows_crawling - 1), fill=(255, 255, 255))
     # Everything is drawn as on 1280x720 and fills the run's window.
     size = "640x360" if fault == f"wrong-still-{run}" and shot == "nearer" else value("-S")
     image = image.resize(tuple(map(int, size.split("x"))), Image.NEAREST)
@@ -422,8 +451,11 @@ class WalkHomeGardens(unittest.TestCase):
         sampler.write_text(FAKE_NVIDIA_SMI)
         sampler.chmod(0o755)
 
-    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None):
+    def walk(self, fault="", slots="1", exclusive="", rows_after_steam="", card=None, crawl=None,
+             home_light="merged"):
         environment = os.environ | {
+            "CRAWL": json.dumps(crawl or {}),
+            "HOME_LIGHT": home_light,
             "PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}",
             "CARD": json.dumps(card or {}),
             "PWQ_TREE": str(self.tree),
@@ -506,11 +538,8 @@ class WalkHomeGardens(unittest.TestCase):
         self.assertEqual(self.release_snapshot(), before)
         self.assertFalse((self.tree / "target/playtest/walk-home-gardens-releases").exists())
         self.assertEqual(self.runs(), [
-            f"{name} 1280x720 {motion}" for name, motion in (
-                ("off", "reduced"), ("off-line", "reduced"), ("low", "reduced"),
-                ("high", "reduced"), ("high-return", "reduced"), ("off-return", "reduced"),
-                ("bare", "reduced"), ("absent", "reduced"),
-                ("off-motion", "moving"), ("high-motion", "moving"))
+            f"{name} 1280x720 {'moving' if name.endswith('-motion') else 'reduced'}"
+            for name in UNTIMED_RUNS
         ] + [f"{name} {size} reduced" for name, size in TIMED_RUNS])
 
     def test_rows_after_gardens_leave_the_keyboard_path_alone(self):
@@ -778,6 +807,46 @@ class WalkHomeGardens(unittest.TestCase):
         for call in calls:
             with self.assertRaises(ProcessLookupError, msg=call):
                 os.kill(int(call.split()[0]), 0)
+
+    def test_pictures_are_compared_without_the_home_light_and_times_taken_with_it(self):
+        run = self.walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        timed = [name for name, _ in TIMED_RUNS]
+        for names, value in ((UNTIMED_RUNS, "off"), (timed, "on")):
+            for name in names:
+                settings = (self.tree / f"target/playtest/walk-home-gardens-{name}"
+                            / "data/aetherfall/settings.txt").read_text()
+                self.assertIn(f"game.gfx_home_look = {value}\n", settings, name)
+
+    def test_the_walk_says_whether_the_timed_runs_had_the_home_light(self):
+        for home_light, words in (
+            ("merged", "the Home light was on in every timed run"),
+            ("unmerged", "the Home light is not in this build, so the times are without it"),
+        ):
+            with self.subTest(home_light=home_light):
+                run = self.walk(home_light=home_light)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                for size in ("1280x720", "2560x1440"):
+                    self.assertIn(f"gpu {size}: {words}\n", run.stdout)
+
+    def test_a_timed_run_that_was_not_drawn_under_the_home_light_fails(self):
+        for name in ("gpu-off", "gpu-bare", "gpu-high-1440"):
+            with self.subTest(run=name):
+                self.assert_breaks_the_timing(name, f"dark-{name}",
+                                              f"run {name} was not drawn under the Home light")
+
+    def test_a_crawl_within_the_tolerance_is_the_same_view_and_beyond_it_is_not(self):
+        run = self.walk(crawl={"gpu-off-again": 0.09})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        run = self.walk(crawl={"gpu-off-again": 0.11})
+        self.assertIn("the two Off runs did not reach the same nearer view", run.stderr)
+
+    def test_a_crawl_within_the_tolerance_does_not_pass_for_the_wheel(self):
+        run = self.walk("wheel-missed", crawl={"gpu-off": 0.09})
+        self.assertIn("the wheel did not reach the Table", run.stderr)
+        run = self.walk("wheel-missed", crawl={"gpu-off": 0.11})
+        self.assertNotIn("the wheel did not reach the Table", run.stderr)
+        self.assertIn("the two Off runs did not reach the same nearer view", run.stderr)
 
     def test_the_cover_times_with_and_without_the_gardens_stand_side_by_side(self):
         run = self.walk()

@@ -28,9 +28,13 @@ export LC_ALL=C
 # its own counted seconds and converted to one clock. Times are compared, and the budget judged, only
 # where the graphics clocks lie within 3 % and the memory clock is one step; otherwise the line is a
 # HOLD with an estimate from the converted times, which at 1280x720 fails the walk.
-# A still picture is taken by the walker's settle step, once two captures are alike. The game's
-# window and the stills of a timed run have its size, and the two Off runs of a size reach the same
-# nearer view, so a wheel notch lost in one of them fails.
+# Every run whose pictures are compared stores the Home light off (game.gfx_home_look), so a still is
+# taken by the walker's settle step, once two captures are alike. The timed runs store it on, as the
+# budget counts with the light; under its TAA no two captures are alike, so their stills follow fixed
+# waits and are compared within a tolerance for the crawl. A build without the light keeps the unknown
+# key and ignores it, and the walk says which it was. The game's window and the stills of a timed run
+# have its size, and the two Off runs of a size reach the same nearer view, so a wheel notch lost in
+# one of them fails.
 # The placement check is coarse: a shift of the plants of up to about 5 m passes it and is
 # judged by eye.
 
@@ -152,10 +156,10 @@ choose_gardens() {
 }
 
 # One run of the game: its name, the city folder, the stored Gardens value (empty: no line at
-# all), the steps after the city is ready, the window's size and any further options of the walker.
+# all), the stored Home light (on or off), the steps after the city is ready and the window's size.
 # A walker that fails leaves the file walker-failed in the run's folder, for whoever judges the run.
 play() {
-    local name=$1 city_dir=$2 stored=$3 steps="$city_ready $4" size=$5
+    local name=$1 city_dir=$2 stored=$3 light=$4 steps="$city_ready $5" size=$6
     local tag="home-gardens-$name"
     local out="$base/walk-$tag"
     local settings="$out/data/aetherfall/settings.txt" save="$out/save.ron"
@@ -165,21 +169,20 @@ play() {
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
-        'game.steam = off' > "$settings"
+        'game.steam = off' "game.gfx_home_look = $light" > "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
 
-    shift 5
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
         RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" -T 600 \
-        -r 'Home shown after' -f "$@" -i "$steps" -- "${walk_still_flags[@]}" \
+        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
         : > "$out/walker-failed"
 }
 
 # An untimed run, at the default size: its failure ends the walk at once.
 visit() {
-    play "$1" "$2" "$3" "$4" 1280x720
+    play "$1" "$2" "$3" off "$4" 1280x720
     [ ! -e "$base/walk-home-gardens-$1/walker-failed" ] || fail "Dark Factory walk $1 failed"
 }
 
@@ -191,17 +194,18 @@ mark='key:L:0.1 waitlog:City\snames:\sShown:10 key:L:0.1 waitlog:City\snames:\sH
 declare -A view_seconds=([1280x720]=9 [2560x1440]=18)
 
 # A timed run: its name, the city folder, the stored Gardens value and the window's size. Each view
-# is timed between two marks, after its picture has stood still, so the wheel's movement and the
-# other view lie outside. The settle steps leave one still of each view.
+# is timed between two marks, after a wait in which the camera arrives and TAA's history fills, so
+# the wheel's movement and the other view lie outside. One still of each view is taken in that wait,
+# a second before the mark, so that the capture is not timed.
 time_views() {
     local name=$1 city_dir=$2 stored=$3 size=$4
     local centre="$((${size%x*} / 2)):$((${size#*x} / 2))" timed="sleep:${view_seconds[$size]}"
-    local steps="$clear_table at:$centre settle:opening sleep:4 $mark $timed $mark"
-    steps+=" scroll:2 settle:nearer sleep:3 $mark $timed $mark"
+    local steps="$clear_table at:$centre sleep:4 shot:opening sleep:1 $mark $timed $mark"
+    steps+=" scroll:2 sleep:4 shot:nearer sleep:1 $mark $timed $mark"
     local out="$base/walk-home-gardens-$name"
     mkdir -p -- "$out"
     record_card "$out/card.csv"
-    play "$name" "$city_dir" "$stored" "$steps" "$size"
+    play "$name" "$city_dir" "$stored" on "$steps" "$size"
     stop_card_log
 }
 
@@ -267,6 +271,12 @@ SAME = 0.001
 OTHER = 0.005
 # The share by which High must move more than Off between two pictures of the same camera.
 SWAY = 0.002
+# The share of changed pixels that two stills of one view of the timed runs stay within while the
+# Home light's TAA makes the picture crawl, and that the wheel passes. Measured with CHANNEL on kept
+# pictures of walk_taa (22/12/2026, 2560x1440, the same TAA, SSAO and bloom): a held view changes
+# 0.4 %, a moving subject up to 1.8 %, one wheel notch 54 to 59 %. The walk's own opening still of
+# 1280x720, zoomed by one notch, changes 67 %.
+CRAWL_SHARE_MAX = 0.1
 CLOSE = ("ivory", "wisteria", "grove", "orchard")
 
 # The views whose plants are looked for where the layout puts them: the focus (east, south), the
@@ -417,15 +427,15 @@ def changed(first, second):
     return share_of(changed_pixels(first, second))
 
 
-def require_same(first, second, meaning):
+def require_same(first, second, meaning, share_max=SAME):
     share = changed(first, second)
-    if share > SAME:
+    if share > share_max:
         fail(f"{meaning}: {'-'.join(first)} and {'-'.join(second)} differ in {share:.2%}")
 
 
-def require_other(first, second, meaning):
+def require_other(first, second, meaning, share_min=OTHER):
     share = changed(first, second)
-    if share < OTHER:
+    if share < share_min:
         fail(f"{meaning}: {'-'.join(first)} and {'-'.join(second)} differ in only {share:.2%}")
 
 
@@ -767,14 +777,37 @@ def view_verdict(off, high, off_again):
             f"{cost_ms(*times):.2f} ms of the {BUDGET_MS} ms budget; fix the card's clock and repeat")
 
 
+def light_in(run):
+    """Whether a run was drawn under the Home light; None in a build without it. The game logs the
+    stored choice once it has read it, and TAA's first pass once the light's camera drew one."""
+    text = log_of(run)
+    chosen = re.findall(r"(?m)Home golden light: (On|Off)$", text)
+    if not chosen:
+        return None
+    return chosen[-1] == "On" and "City look TAA pass drawn" in text
+
+
 def check_timed_run(name, run):
-    """A timed run ran to its end, with the gardens it should have: the budget compares them."""
+    """A timed run ran to its end, with the light the budget counts with and the gardens it should
+    have: the budget compares them."""
     if (run_folder(run) / "walker-failed").exists():
         fail(f"Dark Factory walk {run} failed")
     if name in TIMED_WITHOUT_GARDENS:
         require_no_gardens(run)
     else:
         require_fitted_gardens(run, 1)
+    if light_in(run) is False:
+        fail(f"run {run} was not drawn under the Home light, which the budget counts with")
+
+
+def light_words(runs):
+    """What the logs of checked timed runs say about the Home light."""
+    lights = {light_in(run) for run in runs.values()}
+    if len(lights) > 1:
+        fail(f"only some of the runs {', '.join(runs.values())} log the Home light")
+    if None in lights:
+        return "the Home light is not in this build, so the times are without it"
+    return "the Home light was on in every timed run"
 
 
 def check_window(run, size):
@@ -794,9 +827,10 @@ def check_stills(run, size):
 def check_wheel(runs):
     """The wheel reached the Table in every run, and by as much in both Off runs."""
     for run in runs.values():
-        require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table")
+        require_other((run, "nearer"), (run, "opening"), "the wheel did not reach the Table",
+                      CRAWL_SHARE_MAX)
     require_same((runs["Off"], "nearer"), (runs["Off again"], "nearer"),
-                 "the two Off runs did not reach the same nearer view")
+                 "the two Off runs did not reach the same nearer view", CRAWL_SHARE_MAX)
 
 
 def measure(size, runs):
@@ -812,6 +846,7 @@ def measure(size, runs):
 def judge_size(size, runs):
     """Prints one size's numbers and verdicts, and returns the judged verdicts that are no PASS."""
     times = measure(size, runs)
+    print(f"home-gardens: gpu {size}: {light_words(runs)}")
     for view in TIMED_VIEWS:
         print_times(size, view, times)
     not_passed = []
