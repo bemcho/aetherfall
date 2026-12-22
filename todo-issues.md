@@ -1170,3 +1170,16 @@ meets none of these cases.
   knows nothing about the gardens, and the clock rule of `tools/walk_city_stone.sh`. For
   `record_card` and `stop_card_log`, `tools/speed/speed.sh` has the card log (the entry "Two walks
   copy the card figures").
+
+## Shader checks still describe live Home with 4x MSAA
+
+- **What and how it shows:** since `task/taa-todays-light` live Home draws with MSAA off, a depth
+  prepass, no normal prepass, and SMAA or TAA (with motion vectors) in today's light. The shader
+  tests still name the old camera. The water's flow shader has no main-pass variant for that
+  camera (single-sampled, depth prepass, no normals), so a failure in it would show only in the game.
+- **Where:** `crates/aetherfall/src/home/art/water.rs`, the doc and list of `PLAIN_VIEW`
+  (`MULTISAMPLED`); `crates/aetherfall/src/home/art/gardens/shader_check.rs`, the doc of
+  `DEPTH_ONLY` (says `sky.rs` adds the depth prepass).
+- **Found:** 22/12/2026, task `taa-todays-light` part A (both files were closed to it).
+- **Suggested fix:** replace `PLAIN_VIEW` by the camera the graphics plan now makes, add the
+  motion-vector prepass variant for TAA, and correct both docs.
