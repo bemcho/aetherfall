@@ -60,6 +60,10 @@ try {
     if (-not (Test-Sums (Join-Path $unpacked $release))) {
         throw 'the archive is damaged: download it again'
     }
+    # Move-Item would put the city inside a folder that appeared meanwhile.
+    if (Test-Path -LiteralPath $cityFolder) {
+        throw "$cityFolder appeared while this run was unpacking. Run this again: it checks that city."
+    }
     Move-Item -LiteralPath (Join-Path $unpacked $release) -Destination $cityFolder
 }
 finally {

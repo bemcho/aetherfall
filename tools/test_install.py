@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -25,22 +26,24 @@ from test_install_city import CITY_SOURCE, FILES, ROOT, write_archive
 SCRIPT = ROOT / "install.sh"
 ARCHIVE_LIST = ROOT / "tools/city_archive.txt"
 BUSYBOX = shutil.which("busybox")
+BASH = shutil.which("bash")
 
 RELEASE = "release-test-r9"
 ARCHIVE = "aetherfall-city-r9.zip"
 PLAIN_TOOLS = ("sh", "awk", "sed", "cat", "rm", "mkdir", "mv", "cp", "chmod", "mktemp", "dirname",
-               "wc", "du", "sort", "tr", "head", "sha256sum", "sleep")
+               "wc", "du", "sort", "tr", "head", "sha256sum", "sleep", "rmdir")
 
-ARCHIVE_QUESTION = "Delete the downloaded city archive"
-OLD_CITY_QUESTION = "Delete the older city"
+ARCHIVE_QUESTION = "Delete these downloaded city files"
+OTHER_CITY_QUESTION = "Delete another city version"
 LEFTOVER_QUESTION = "Delete what the build left"
-CLEAN_UP_QUESTIONS = (ARCHIVE_QUESTION, OLD_CITY_QUESTION, LEFTOVER_QUESTION)
+CLEAN_UP_QUESTIONS = (ARCHIVE_QUESTION, OTHER_CITY_QUESTION, LEFTOVER_QUESTION)
 PROMPT = re.compile(r"[^\r\n]*(\[y/N\]|\./aetherfall:) ")
 
 # Makes the pty the program's controlling terminal, and lets signals end it as in a real shell.
 LAUNCH = """
 import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 if sys.argv[1]:
     os.open(sys.argv[1], os.O_RDWR)
 os.execvp(sys.argv[2], sys.argv[2:])
@@ -54,7 +57,9 @@ FAKES = {
     rev-parse) cat "$SCRATCH/revision" ;;
     clone) cp -R "$TEMPLATE" "$3" ;;
 esac""",
-    "cargo": """mkdir -p "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/build" \\
+    "cargo": """[ -z "${FAKE_BUILD_STATUS:-}" ] || exit "$FAKE_BUILD_STATUS"
+[ -z "${FAKE_NO_PROGRAM:-}" ] || exit 0
+mkdir -p "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/build" \\
     "$CARGO_TARGET_DIR/release/incremental" "$CARGO_TARGET_DIR/release/.fingerprint"
 echo object > "$CARGO_TARGET_DIR/release/deps/engine.o"
 program="$CARGO_TARGET_DIR/release/aetherfall"
@@ -73,7 +78,16 @@ printf 'a disk 9000000 0 %s 1%% /mnt/a disk\\n' "$FAKE_FREE_KB\"""",
     sleep 5
     exit 1
 fi
-exec "$REAL_UNZIP" "$@\"""",
+"$REAL_UNZIP" "$@" || exit
+if [ -n "${FAKE_CITY_APPEARS:-}" ] && [ "$1" = -q ]; then
+    mkdir -p "$FAKE_CITY_APPEARS"
+fi""",
+    "stty": """[ -z "${FAKE_STTY_STATUS:-}" ] || exit "$FAKE_STTY_STATUS"
+"$REAL_STTY" "$@" || exit
+if [ -n "${FAKE_SIGNAL_AT_STTY:-}" ] && [ "$1" = -icanon ]; then
+    kill -"$FAKE_SIGNAL_AT_STTY" 0
+    sleep 5
+fi""",
     "curl": """case "$*" in
     *https://sh.rustup.rs*)
         while [ "$1" != -o ]; do shift; done
@@ -83,7 +97,9 @@ exec "$REAL_UNZIP" "$@\"""",
     *' http://127.0.0.1:'[0123456789]*/*)
         case "$*" in
             *@*) ;;
-            *) exec "$REAL_CURL" "$@" ;;
+            *)
+                [ -z "${FAKE_CURL_STATUS:-}" ] || { printf 200; exit "$FAKE_CURL_STATUS"; }
+                exec "$REAL_CURL" "$@" ;;
         esac
         echo "refused: $*" >> "$CALLS"
         exit 7 ;;
@@ -150,9 +166,10 @@ class CityRequest(http.server.BaseHTTPRequestHandler):
 
 
 class Run:
-    def __init__(self, code, output):
+    def __init__(self, code, output, terminal_reads_lines=None):
         self.code = code
         self.output = output
+        self.terminal_reads_lines = terminal_reads_lines
 
 
 def sha256(data):
@@ -206,7 +223,8 @@ class Installation(unittest.TestCase):
             "PATH": str(self.programs), "HOME": str(self.home), "TMPDIR": str(self.scratch / "tmp"),
             "SCRATCH": str(self.scratch), "CALLS": str(self.calls), "TEMPLATE": str(self.checkout),
             "REAL_CURL": shutil.which("curl"), "REAL_UNZIP": shutil.which("unzip"),
-            "REAL_DF": shutil.which("df"), "AETHERFALL_CITY_URL": self.server.address,
+            "REAL_DF": shutil.which("df"), "REAL_STTY": shutil.which("stty"),
+            "AETHERFALL_CITY_URL": self.server.address,
         }
         self.network_refusals_expected = False
         self.addCleanup(self.assert_nothing_tried_the_network)
@@ -267,13 +285,16 @@ class Installation(unittest.TestCase):
         return subprocess.Popen([sys.executable, "-I", "-c", LAUNCH, terminal_name, *command],
                                 env=self.environment, start_new_session=True, **streams)
 
-    def install(self, *options, answers=None, script=None, piped=False, cwd=None):
-        """Runs with a terminal. A question is answered with Enter unless answers names it."""
+    def install(self, *options, answers=None, script=None, piped=False, cwd=None, typed_ahead=""):
+        """Runs with a terminal. A question is answered with Enter unless answers names it.
+
+        typed_ahead is in the terminal before the script asks anything."""
         command = self.command(options, script)
         if piped:
             command = [*self.shell, "-s", "--", *options]
         master, slave = pty.openpty()
         try:
+            os.write(master, typed_ahead.encode())
             process = self.start(command, os.ttyname(slave), cwd=cwd or self.scratch / "elsewhere",
                                  stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
                                  stdout=slave, stderr=slave)
@@ -281,7 +302,8 @@ class Installation(unittest.TestCase):
                 process.stdin.write(SCRIPT.read_bytes())
                 process.stdin.close()
             output = self.converse(process, master, answers or {})
-            return Run(process.wait(), output)
+            reads_lines = bool(termios.tcgetattr(slave)[3] & termios.ICANON)
+            return Run(process.wait(), output, reads_lines)
         finally:
             os.close(master)
             os.close(slave)
@@ -298,7 +320,7 @@ class Installation(unittest.TestCase):
             if prompt:
                 answered = prompt.end()
                 reply = next((reply for key, reply in answers.items() if key in prompt[0]), "")
-                os.write(master, f"{reply}\n".encode())
+                os.write(master, reply if isinstance(reply, bytes) else f"{reply}\n".encode())
 
     def install_without_terminal(self, *options, script=None, cwd=None):
         process = self.start(self.command(options, script), "", cwd=cwd or self.scratch / "elsewhere",
@@ -409,6 +431,37 @@ class InstallCases:
         self.assertFalse(self.city.exists())
         self.assertEqual(self.builds(), [])
 
+    def test_a_published_file_that_is_too_short_is_discarded_and_said_not_to_fit(self):
+        self.server.files[ARCHIVE] = self.archive[:-10]
+        self.assert_stopped(self.install(), "does not fit this version of the game")
+        self.assertEqual(list(self.download.parent.iterdir()), [])
+        self.server.files[ARCHIVE] = self.archive
+        self.assert_done(self.install())
+        self.assertEqual(self.server.requests[-1], (ARCHIVE, None))
+
+    def test_a_linked_part_is_not_downloaded_into(self):
+        save = self.home / "my save.ron"
+        save.write_bytes(b"save")
+        self.download.parent.mkdir(parents=True)
+        Path(f"{self.download}.part").symlink_to(save)
+        self.assert_stopped(self.install(), "is a link")
+        self.assertEqual(save.read_bytes(), b"save")
+
+    def test_a_linked_part_is_not_joined_into(self):
+        self.release_in_pieces()
+        save = self.home / "my save.ron"
+        save.write_bytes(b"save")
+        self.download.parent.mkdir(parents=True)
+        Path(f"{self.download}.part").symlink_to(save)
+        self.assert_stopped(self.install(), "is a link")
+        self.assertEqual(save.read_bytes(), b"save")
+
+    def test_a_yes_typed_before_the_start_question_does_not_start_the_game(self):
+        run = self.install(typed_ahead="y\ny\n")
+        self.assert_done(run)
+        self.assertEqual(self.called("game"), [])
+        self.assertTrue(run.terminal_reads_lines)
+
     def test_a_city_that_is_not_published_says_so_and_names_the_downloads_way(self):
         self.server.files = {}
         run = self.install()
@@ -438,7 +491,8 @@ class InstallCases:
         old.mkdir(parents=True)
         run = self.install_without_terminal()
         self.assert_done(run)
-        self.assertIn("There is no terminal to ask in", run.output)
+        self.assertIn("The city and the game are installed all the same, but tools only with --yes",
+                      run.output)
         self.assertNotIn("[y/N]", run.output)
         self.assert_city_installed()
         self.assertTrue(old.is_dir())
@@ -459,6 +513,11 @@ class InstallCases:
         self.assertEqual(self.called("git clone"), [
             "git clone https://github.com/bemcho/aetherfall.git ./aetherfall"])
         self.assertTrue((self.scratch / "elsewhere/aetherfall/target/release/aetherfall").is_file())
+
+    def test_a_folder_typed_before_the_question_where_is_not_taken(self):
+        self.assert_done(self.install(piped=True, typed_ahead="typed too early\n"))
+        self.assertEqual(self.called("git clone"), [
+            "git clone https://github.com/bemcho/aetherfall.git ./aetherfall"])
 
     def test_a_copy_of_the_script_alone_clones_into_the_named_folder(self):
         alone = self.home / "Downloads/install.sh"
@@ -494,6 +553,11 @@ class InstallWithSh(InstallCases, Installation):
 @unittest.skipUnless(BUSYBOX, "busybox is not on this computer")
 class InstallWithBusyboxSh(InstallCases, Installation):
     shell = (BUSYBOX, "sh")
+
+
+@unittest.skipUnless(BASH, "bash is not on this computer")
+class InstallWithBashPosix(InstallCases, Installation):
+    shell = (BASH, "--posix")
 
 
 class WhatIsMissing(Installation):
@@ -532,6 +596,11 @@ class WhatIsMissing(Installation):
         run = self.install()
         self.assert_stopped(run, "with your package manager")
         self.assertIn("- a C compiler", run.output)
+
+    def test_a_yes_typed_before_an_install_question_installs_nothing(self):
+        self.environment["FAKE_MISSING_LIBRARIES"] = "alsa"
+        self.assert_stopped(self.install(typed_ahead="y\ny\n"), "run that command yourself")
+        self.assertEqual(self.called("sudo"), [])
 
     def test_missing_rust_is_installed_after_a_yes_and_found_in_the_same_run(self):
         self.missing_rust()
@@ -585,7 +654,40 @@ class SafeStops(Installation):
         self.environment["FAKE_FREE_KB"] = "3"
         self.assert_stopped(self.install(), "not enough free space")
         self.assertEqual(self.server.requests, [])
-        self.assertFalse(self.data.exists())
+        self.assertEqual(list(self.data.iterdir()), [])
+
+    def test_a_full_disk_during_the_download_is_called_that(self):
+        self.environment["FAKE_CURL_STATUS"] = "23"
+        run = self.install()
+        self.assert_stopped(run, "the disk is probably full")
+        self.assertNotIn("Check the connection", run.output)
+
+    def test_a_city_that_cannot_be_told_and_unknown_free_space_say_what_to_do(self):
+        self.environment["FAKE_FREE_KB"] = "?"
+        self.assert_stopped(self.install(), "Check that the disk is ready and run this again")
+        (self.checkout / "crates/aetherfall/src/home/art/city.rs").write_text("\n")
+        self.assert_stopped(self.install(), "Get a fresh copy and run this again")
+
+    def test_the_free_room_is_said_before_the_build(self):
+        run = self.install()
+        self.assertLess(run.output.index("A first build needs several GB"),
+                        run.output.index("Building the game"))
+
+    def test_a_failed_build_stops_although_an_older_program_is_there(self):
+        self.assert_done(self.install())
+        (self.scratch / "revision").write_text("revision-2\n")
+        self.environment["FAKE_BUILD_STATUS"] = "101"
+        run = self.install()
+        self.assert_stopped(run, "A full disk can cause this")
+        self.assertNotIn("Aetherfall is ready", run.output)
+
+    def test_a_hang_up_that_ended_the_build_alone_keeps_its_code(self):
+        self.environment["FAKE_BUILD_STATUS"] = "129"
+        self.assertEqual(self.install().code, 129)
+
+    def test_a_build_without_the_program_says_what_to_do(self):
+        self.environment["FAKE_NO_PROGRAM"] = "yes"
+        self.assert_stopped(self.install(), "remove it and run this again")
 
     def test_the_download_address_is_this_versions_release_over_https_only(self):
         del self.environment["AETHERFALL_CITY_URL"]
@@ -614,19 +716,50 @@ class SafeStops(Installation):
         self.assert_stopped(self.install(), "is a link")
         self.assertEqual(own.read_bytes(), b"the player's own file")
 
-    def test_an_interrupted_download_ends_with_130_and_the_next_run_completes(self):
+    def start_and_stall_in_the_download(self):
         self.server.stall_next = True
         process = self.start(self.command((), None), "", stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertTrue(self.server.stalled.wait(30))
-        os.killpg(process.pid, signal.SIGINT)
-        output = process.communicate(timeout=30)[0].decode()
-        self.assertEqual(process.returncode, 130, output)
+        return process
+
+    def test_an_interrupted_download_keeps_the_signals_code_and_the_next_run_completes(self):
+        for name, code in ((signal.SIGINT, 130), (signal.SIGHUP, 129)):
+            self.server.stalled.clear()
+            process = self.start_and_stall_in_the_download()
+            os.killpg(process.pid, name)
+            output = process.communicate(timeout=30)[0].decode()
+            self.assertEqual(process.returncode, code, output)
+            self.assertEqual([entry.name for entry in self.data.iterdir()], ["downloads"])
         self.assert_done(self.install())
         self.assert_city_installed()
 
+    def test_a_second_run_during_a_download_is_refused_and_touches_nothing(self):
+        first = self.start_and_stall_in_the_download()
+        self.assert_stopped(self.install(), "cannot make the lock folder")
+        self.assertEqual(len(self.server.requests), 1)
+        self.server.released.set()
+        output = first.communicate(timeout=30)[0].decode()
+        self.assertEqual(first.returncode, 1, output)
+        self.assertFalse((self.data / ".install-lock").exists())
+
+    def test_a_lock_left_by_a_crash_is_named_with_when_to_delete_it(self):
+        lock = self.data / ".install-lock"
+        lock.mkdir(parents=True)
+        run = self.install()
+        self.assert_stopped(run, str(lock))
+        self.assertIn("If none is, a crash or a power cut left that folder: delete it", run.output)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_city_that_appears_while_unpacking_is_not_filled_with_a_second_one(self):
+        self.environment["FAKE_CITY_APPEARS"] = str(self.city)
+        self.assert_stopped(self.install(), "appeared while this run was unpacking")
+        self.assertEqual(list(self.city.iterdir()), [])
+        self.assertEqual(sorted(entry.name for entry in self.data.iterdir()), ["downloads", RELEASE])
+
     def test_interrupted_unpacking_leaves_no_half_city_and_the_next_run_completes(self):
-        for name, code in (("INT", 130), ("TERM", 143)):
+        for name, code in (("HUP", 129), ("INT", 130), ("TERM", 143)):
             self.environment["FAKE_UNPACK_SIGNAL"] = name
             run = self.install()
             self.assertEqual(run.code, code, run.output)
@@ -664,6 +797,26 @@ class SafeStops(Installation):
         self.assertEqual(self.server.requests, [])
 
 
+class WithShasum(Installation):
+    """A Mac checks every sum with shasum."""
+
+    def setUp(self):
+        super().setUp()
+        program = self.programs / "shasum"
+        program.write_text('#!/bin/sh\necho "shasum $*" >> "$CALLS"\nshift 2\nexec sha256sum "$@"\n')
+        program.chmod(0o755)
+
+    def test_the_download_and_the_city_are_checked_with_shasum(self):
+        self.assert_done(self.install())
+        self.assertIn(f"shasum -a 256 {self.download}.part", self.called("shasum"))
+        self.assertIn("shasum -a 256 -c SHA256SUMS", self.called("shasum"))
+
+    def test_a_wrong_sum_is_found_with_shasum_too(self):
+        self.server.files[ARCHIVE] = self.archive[:-1] + b"?"
+        self.assert_stopped(self.install(), "Run this again to download it")
+        self.assertFalse(self.city.exists())
+
+
 class CleaningUp(Installation):
     """An installed game among saves, settings, other files and two older cities."""
 
@@ -673,16 +826,19 @@ class CleaningUp(Installation):
         for name, content in {"home/save.ron": b"save", "home/save-slots/1.ron": b"slot",
                               "settings.txt": b"settings", "my file": b"foreign",
                               "notes/list": b"foreign folder", "release-notes.txt": b"a file",
-                              "release-x y/city": b"odd name"}.items():
+                              "release-x y/city/wall": b"odd name",
+                              "release-x y/gardens/bed": b"odd name"}.items():
             self.write(self.data / name, content)
         self.write(self.home / "Downloads/holiday.zip", b"not ours")
         self.write(self.home / "Downloads" / ARCHIVE, b"the player's own download")
         self.write(self.download.parent / "another.zip", b"not listed")
-        self.write(self.scratch / "linked/city", b"behind a link")
+        self.write(self.scratch / "linked/city/wall", b"behind a link")
+        self.write(self.scratch / "linked/gardens/bed", b"behind a link")
         (self.data / "release-x").symlink_to(self.scratch / "linked")
         self.old_cities = [self.data / "release-old-r1", self.data / "release-old-r2"]
         for old in self.old_cities:
             self.write(old / "city/wall.glb", b"old wall")
+            self.write(old / "gardens/bed", b"old bed")
             (old / "city/a link").symlink_to(self.scratch / "linked")
             (old / "city/wall.glb").chmod(0o444)
             (old / "city").chmod(0o555)
@@ -710,15 +866,15 @@ class CleaningUp(Installation):
 
     def what_is_left(self):
         return {ARCHIVE_QUESTION: self.download.is_file(),
-                OLD_CITY_QUESTION: all(old.is_dir() for old in self.old_cities),
+                OTHER_CITY_QUESTION: all(old.is_dir() for old in self.old_cities),
                 LEFTOVER_QUESTION: all(folder.is_dir() for folder in self.leftovers)}
 
     def test_each_question_names_what_it_would_delete_and_its_size(self):
         run = self.clean_up({})
-        for words in (f"- {ARCHIVE}", "Delete the older city release-old-r1 (",
-                      "Delete the older city release-old-r2 (", "target/release ("):
+        for words in (f"- {ARCHIVE}", "Delete another city version, release-old-r1 (",
+                      "Delete another city version, release-old-r2 (", "target/release ("):
             self.assertIn(words, run.output)
-        self.assertEqual(run.output.count(OLD_CITY_QUESTION), 2)
+        self.assertEqual(run.output.count(OTHER_CITY_QUESTION), 2)
         self.assertNotIn("release-x", run.output)
 
     def test_enter_and_no_delete_nothing_and_leave_saves_and_settings_alone(self):
@@ -733,7 +889,7 @@ class CleaningUp(Installation):
         self.assert_city_installed()
 
     def test_a_yes_to_one_question_deletes_that_alone(self):
-        for question in (LEFTOVER_QUESTION, OLD_CITY_QUESTION, ARCHIVE_QUESTION):
+        for question in (LEFTOVER_QUESTION, OTHER_CITY_QUESTION, ARCHIVE_QUESTION):
             before = self.what_is_left()
             self.clean_up({question: "y"})
             self.assertEqual(self.what_is_left(), before | {question: False})
@@ -750,6 +906,110 @@ class CleaningUp(Installation):
         run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, "y"))
         self.assertNotIn(LEFTOVER_QUESTION, run.output)
         self.assertTrue((shared / "release/deps/engine.o").is_file())
+
+    def test_keys_typed_before_the_questions_delete_nothing(self):
+        run = self.install(typed_ahead="y\ny\ny\ny\ny")
+        self.assert_done(run)
+        self.assertEqual(set(self.what_is_left().values()), {True}, run.output)
+        self.assertTrue(run.terminal_reads_lines)
+
+    def test_a_signal_while_typed_keys_are_cleared_leaves_the_terminal_as_it_was(self):
+        for name, code in (("INT", 130), ("HUP", 129), ("TERM", 143)):
+            self.environment["FAKE_SIGNAL_AT_STTY"] = name
+            run = self.install()
+            self.assertEqual(run.code, code, run.output)
+            self.assertTrue(run.terminal_reads_lines, name)
+            self.assertFalse((self.data / ".install-lock").exists())
+
+    def test_where_typed_keys_cannot_be_cleared_nothing_is_deleted(self):
+        self.environment["FAKE_STTY_STATUS"] = "1"
+        run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, "y"))
+        self.assertEqual(set(self.what_is_left().values()), {True}, run.output)
+        self.assertIn("cannot clear the keys", run.output)
+
+    def test_ctrl_d_at_a_question_is_a_no(self):
+        run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, b"\x04"))
+        self.assertEqual(set(self.what_is_left().values()), {True}, run.output)
+
+    def test_ctrl_c_at_a_question_that_holds_the_lock_releases_it(self):
+        run = self.install(answers={ARCHIVE_QUESTION: b"\x03"})
+        self.assertEqual(run.code, 130, run.output)
+        self.assertFalse((self.data / ".install-lock").exists())
+
+    def test_a_lock_of_another_run_keeps_the_downloaded_files(self):
+        (self.data / ".install-lock").mkdir()
+        run = self.clean_up({ARCHIVE_QUESTION: "y"})
+        self.assertNotIn(ARCHIVE_QUESTION, run.output)
+        self.assertTrue(self.download.is_file())
+        self.assertTrue((self.data / ".install-lock").is_dir())
+
+    def test_a_linked_downloads_folder_is_not_cleaned(self):
+        kept = self.scratch / "kept downloads"
+        self.download.parent.rename(kept)
+        self.download.parent.symlink_to(kept)
+        self.protected = self.snapshot()
+        run = self.install(answers=dict.fromkeys(CLEAN_UP_QUESTIONS, "y"))
+        self.assert_done(run)
+        self.assertNotIn(ARCHIVE_QUESTION, run.output)
+        self.assertEqual((kept / ARCHIVE).read_bytes(), self.archive)
+
+    def test_a_linked_file_in_downloads_is_not_offered(self):
+        mine = self.scratch / "linked/my archive"
+        mine.write_bytes(b"mine")
+        self.download.unlink()
+        self.download.symlink_to(mine)
+        self.protected = self.snapshot()
+        run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, "y"))
+        self.assertNotIn(ARCHIVE_QUESTION, run.output)
+        self.assertTrue(self.download.is_symlink())
+
+    def test_archives_of_other_versions_are_named_and_go_from_downloads_alone(self):
+        others = [self.download.parent / name for name in
+                  ("aetherfall-city-r1.zip", "aetherfall-city-r2.zip.part")]
+        kept = [self.download.parent / "aetherfall-city-r1 copy.zip",
+                self.home / "Downloads/aetherfall-city-r1.zip"]
+        for path in (*others, *kept):
+            self.write(path, b"another version")
+        linked = self.download.parent / "aetherfall-city-r3.zip"
+        linked.symlink_to(self.scratch / "linked/city/wall")
+        self.protected = self.snapshot()
+        run = self.clean_up({ARCHIVE_QUESTION: "y"})
+        for path in others:
+            self.assertIn(f"- {path.name}", run.output)
+            self.assertFalse(path.exists())
+        for path in kept:
+            self.assertEqual(path.read_bytes(), b"another version")
+        self.assertTrue(linked.is_symlink())
+
+    def test_only_a_folder_with_a_city_and_gardens_is_another_city(self):
+        self.write(self.data / "release-party-photos/us.jpg", b"party")
+        self.write(self.data / "release-half/city/wall", b"half")
+        self.write(self.data / "release-other-half/gardens/bed", b"half")
+        run = self.install(answers=dict.fromkeys(CLEAN_UP_QUESTIONS, "y"))
+        self.assert_done(run)
+        for name in ("release-party-photos", "release-half", "release-other-half"):
+            self.assertNotIn(name, run.output)
+            self.assertTrue((self.data / name).is_dir())
+
+    def test_a_shell_that_cannot_compare_folders_is_offered_no_city_to_delete(self):
+        script = self.checkout / "install.sh"
+        comparison = '[ "$1" -ef "$target" ]'
+        self.assertIn(comparison, script.read_text())
+        script.write_text(script.read_text().replace(comparison, '[ "$1" -no-such-test "$target" ]'))
+        run = self.clean_up({OTHER_CITY_QUESTION: "y"})
+        self.assertNotIn(OTHER_CITY_QUESTION, run.output)
+        self.assertTrue(all(old.is_dir() for old in self.old_cities))
+
+    def test_linked_build_leftovers_are_not_offered(self):
+        shared = self.scratch / "shared"
+        shared.mkdir()
+        for leftover in self.leftovers:
+            leftover.rename(shared / leftover.name)
+            leftover.symlink_to(shared / leftover.name)
+        run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, "y"))
+        self.assertNotIn(LEFTOVER_QUESTION, run.output)
+        self.assertTrue(all(leftover.is_symlink() for leftover in self.leftovers))
+        self.assertTrue((shared / "deps/engine.o").is_file())
 
     def test_the_city_in_use_is_not_offered_when_its_folder_is_reached_through_a_link(self):
         real = self.data / "release-kept-elsewhere"

@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/bemcho/aetherfall/main/install.ps1 | iex
 # THIS SCRIPT HAS NEVER BEEN RUN: it was written where there is no PowerShell.
 # Exit codes: 0 done, 1 stopped with a reason. Ctrl+C ends it; run it again.
-# -Yes installs what is missing without asking. Nothing is ever deleted without asking.
+# -Yes installs missing tools without asking. Nothing is ever deleted without asking.
 param([switch]$Yes, [string]$Into)
 
 function Say([string]$Text) { Write-Host "install: $Text" }
@@ -12,10 +12,49 @@ function Test-Terminal {
     [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
 }
 
-# True only for a yes typed by the player.
+# Keys pressed while the script was busy would answer the next question. False where the window
+# cannot throw them away.
+function Clear-TypedKeys {
+    try {
+        $Host.UI.RawUI.FlushInputBuffer()
+        return $true
+    }
+    catch { return $false }
+}
+
+# Shows a yes or no question. True only for a yes typed by the player.
+function Read-Answer([string]$Question) {
+    return (Read-Host "$Question [y/N]") -match '^(y|yes)$'
+}
+
 function Read-Yes([string]$Question) {
     if (-not (Test-Terminal)) { return $false }
-    return (Read-Host "$Question [y/N]") -match '^(y|yes)$'
+    if (-not (Clear-TypedKeys)) { Say 'Keys pressed before this question may answer it.' }
+    return Read-Answer $Question
+}
+
+# Nothing is deleted for a yes that may have been typed before the question was there.
+function Read-YesToDelete([string]$Question) {
+    if (-not (Test-Terminal)) { return $false }
+    if (-not (Clear-TypedKeys)) {
+        Say 'Left where it is: this window cannot clear the keys that were pressed earlier.'
+        return $false
+    }
+    return Read-Answer $Question
+}
+
+# PowerShell understands a leading ~ but Git does not.
+function Expand-Home([string]$Folder) {
+    if ($Folder -match '^~([\\/]|$)') { return $HOME + $Folder.Substring(1) }
+    return $Folder
+}
+
+# Runs with one environment variable set, then puts it back as it was: the window is the player's.
+function Invoke-WithVariable([string]$Name, [string]$Value, [scriptblock]$Action) {
+    $before = [Environment]::GetEnvironmentVariable($Name)
+    [Environment]::SetEnvironmentVariable($Name, $Value)
+    try { & $Action }
+    finally { [Environment]::SetEnvironmentVariable($Name, $before) }
 }
 
 function Test-Checkout([string]$Folder) {
@@ -29,7 +68,9 @@ function Test-Checkout([string]$Folder) {
 # rustup puts Rust in a folder that only new windows know about.
 function Add-CargoFolder {
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        $env:Path += ";$HOME\.cargo\bin"
+        $cargoHome = $env:CARGO_HOME
+        if (-not $cargoHome) { $cargoHome = Join-Path $HOME '.cargo' }
+        $env:Path += ";$(Join-Path $cargoHome 'bin')"
     }
 }
 
@@ -50,7 +91,7 @@ function Get-WhatIsMissing {
         $parts += 'curl, which comes with Windows 10 and later'
     }
     if (-not (Test-BuildTools)) {
-        $parts += 'the C++ build tools, from https://visualstudio.microsoft.com/visual-cpp-build-tools/'
+        $parts += 'the C++ build tools, from https://visualstudio.microsoft.com/visual-cpp-build-tools/ (tick "Desktop development with C++")'
     }
     $rustIsMissing = -not (Get-Command cargo -ErrorAction SilentlyContinue)
     if (-not $parts -and -not $rustIsMissing) { return }
@@ -71,7 +112,7 @@ function Install-Rust {
         & curl.exe --proto '=https' --tlsv1.2 -sSfL -o $installer https://win.rustup.rs/x86_64
         if ($LASTEXITCODE -ne 0) { throw 'the Rust installer could not be downloaded. Run this again.' }
         & $installer -y
-        if ($LASTEXITCODE -ne 0) { throw 'Rust was not installed, see the message above.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Rust was not installed, see the message above. Then run this again.' }
     }
     finally {
         if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -Force }
@@ -88,9 +129,11 @@ function Install-Rust {
 function Invoke-InClone {
     $folder = $Into
     if (-not $folder) {
+        if (-not (Clear-TypedKeys)) { Say 'Keys pressed before this question may answer it.' }
         $folder = Read-Host 'Where shall the game go? Press Enter for .\aetherfall'
         if (-not $folder) { $folder = '.\aetherfall' }
     }
+    $folder = Expand-Home $folder
     if (Test-Checkout $folder) {
         Say "Using the copy of the game in $folder."
     }
@@ -108,7 +151,7 @@ function Invoke-InClone {
     $options = @()
     if ($Yes) { $options += '-Yes' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @options
-    if ($LASTEXITCODE -ne 0) { throw 'the installation stopped, see the message above.' }
+    if ($LASTEXITCODE -ne 0) { throw 'the installation stopped, see the message above. Then run this again.' }
 }
 
 # ---- The city ----
@@ -118,7 +161,7 @@ function Invoke-InClone {
 function Invoke-CityInstaller([string]$Root, [string[]]$Options) {
     $script = Join-Path $Root 'tools\install_city.ps1'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @Options
-    if ($LASTEXITCODE -ne 0) { throw 'the city was not installed, see the message above.' }
+    if ($LASTEXITCODE -ne 0) { throw 'the city was not installed, see the message above. Then run this again.' }
 }
 
 function Read-ArchiveList([string]$Root) {
@@ -161,10 +204,14 @@ function Test-Fits([string]$Path, $File) {
         (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $File.Sum
 }
 
+function Get-FreeBytes([string]$Folder) {
+    return (New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($Folder))).AvailableFreeSpace
+}
+
 function Assert-Room([string]$Folder, [long]$Bytes) {
-    $drive = New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($Folder))
-    if ($drive.AvailableFreeSpace -lt $Bytes) {
-        throw "not enough free space for ${Folder}: the city needs $(Format-Size $Bytes), and $(Format-Size $drive.AvailableFreeSpace) are free. Make room and run this again."
+    $free = Get-FreeBytes $Folder
+    if ($free -lt $Bytes) {
+        throw "not enough free space for ${Folder}: the city needs $(Format-Size $Bytes), and $(Format-Size $free) are free. Make room and run this again."
     }
 }
 
@@ -178,10 +225,22 @@ function Remove-BadDownload([string]$Path) {
     throw "$Path did not arrive correctly, so it was removed. Run this again to download it."
 }
 
-function Move-IfWhole([string]$Part, [string]$Final, $File) {
-    if ((Get-Size $Part) -lt $File.Size) {
-        throw "the download of $($File.Name) stopped early. Run this again: it goes on where it stopped."
+# Through a link the script would write, or delete, in a place that is not its own.
+function Assert-NotLink([string]$Path) {
+    if ((Test-Path -LiteralPath $Path) -and (Test-Link (Get-Item -LiteralPath $Path -Force))) {
+        throw "$Path is a link. Remove the link and run this again."
     }
+}
+
+# After an answer that the server sent to its end. Going on from a file that is too short would
+# end the same way every time, so it goes.
+function Remove-IfShort([string]$Part, $File) {
+    if ((Get-Size $Part) -ge $File.Size) { return }
+    if (Test-Path -LiteralPath $Part) { Remove-Item -LiteralPath $Part -Force }
+    throw "the published $($File.Name) does not fit this version of the game: it is shorter than tools\city_archive.txt says. What arrived was removed. Get a fresh copy of the game and run this again."
+}
+
+function Move-IfWhole([string]$Part, [string]$Final, $File) {
     Say "Checking $($File.Name)."
     if (-not (Test-Fits $Part $File)) { Remove-BadDownload $Part }
     Move-Item -LiteralPath $Part -Destination $Final
@@ -201,6 +260,9 @@ function Invoke-Download([string]$Url, [string]$Part) {
         $code = & curl.exe @options
     }
     if ($LASTEXITCODE -eq 0) { return }
+    if ($LASTEXITCODE -eq 23) {
+        throw 'the download could not be written: the disk is probably full. Make room and run this again: it goes on where it stopped.'
+    }
     if ($code -eq '404') {
         throw "this city is not published yet ($Url was not found). If you have the archive, put it in your Downloads folder and run this again."
     }
@@ -214,18 +276,18 @@ function Get-ListedFile($File, [string]$Downloads, [string]$Address) {
         return
     }
     $part = "$final.part"
-    if ((Test-Path -LiteralPath $part) -and (Test-Link (Get-Item -LiteralPath $part -Force))) {
-        throw "$part is a link. Remove the link and run this again."
-    }
+    Assert-NotLink $part
     if ((Get-Size $part) -lt $File.Size) {
         Say "Downloading $($File.Name) ($(Format-Size $File.Size))."
         Invoke-Download "$Address/$($File.Name)" $part
+        Remove-IfShort $part $File
     }
     Move-IfWhole $part $final $File
 }
 
 function Join-Pieces($List, [string]$Downloads) {
     $final = Join-Path $Downloads $List.Whole.Name
+    Assert-NotLink "$final.part"
     $output = [System.IO.File]::Create("$final.part")
     try {
         foreach ($piece in $List.Pieces) {
@@ -250,9 +312,7 @@ function Get-BytesMissing($File, [string]$Downloads) {
 function Find-Archive($List, [string]$Data, [string]$Release) {
     $downloads = Join-Path $Data 'downloads'
     # A linked folder could be the player's own Downloads, where nothing may be removed.
-    if ((Test-Path -LiteralPath $downloads) -and (Test-Link (Get-Item -LiteralPath $downloads -Force))) {
-        throw "$downloads is a link. Remove the link and run this again."
-    }
+    Assert-NotLink $downloads
     $whole = $List.Whole
     $archive = Join-Path $downloads $whole.Name
     if (Test-Path -LiteralPath $archive) {
@@ -313,6 +373,12 @@ function Get-CleanRevision {
     return & git rev-parse HEAD
 }
 
+function Say-RoomForTheBuild([string]$Root) {
+    # A network folder has no drive to ask, and that must not stop the build.
+    try { Say "Free space where the game is built: $(Format-Size (Get-FreeBytes $Root)). A first build needs several GB." }
+    catch { Say 'A first build needs several GB of free space.' }
+}
+
 # A stamp names the revision that was built, so that a second run builds nothing.
 function Build-Game([string]$Root) {
     $program = Join-Path $Root 'target\release\aetherfall.exe'
@@ -323,11 +389,15 @@ function Build-Game([string]$Root) {
         Say 'The game is built already.'
         return
     }
+    Say-RoomForTheBuild $Root
     Say 'Building the game. The first time takes long: it downloads and compiles the engine.'
-    $env:CARGO_TARGET_DIR = Join-Path $Root 'target'
-    & cargo build --release -p aetherfall
-    if ($LASTEXITCODE -ne 0) { throw 'the game did not build, see the message above. Then run this again.' }
-    if (-not (Test-Path -LiteralPath $program)) { throw "the build ended without the program $program." }
+    Invoke-WithVariable 'CARGO_TARGET_DIR' (Join-Path $Root 'target') { & cargo build --release -p aetherfall }
+    if ($LASTEXITCODE -ne 0) {
+        throw 'the game did not build, see the message above. A full disk can cause this. Then run this again.'
+    }
+    if (-not (Test-Path -LiteralPath $program)) {
+        throw "the build ended without the program $program. If you have set a build target for Cargo (build.target or CARGO_BUILD_TARGET), remove it and run this again."
+    }
     if ($revision) { Set-Content -LiteralPath $stamp -Value $revision }
     elseif (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force }
 }
@@ -363,37 +433,42 @@ function Remove-Folder([string]$Folder) {
 
 function Remove-Downloads($List, [string]$Downloads) {
     if (-not (Test-RealFolder $Downloads)) { return }
-    $listed = @($List.Whole) + @($List.Pieces)
-    $files = @(foreach ($file in $listed) {
-            foreach ($name in $file.Name, "$($file.Name).part") {
-                $path = Join-Path $Downloads $name
-                if ((Test-Path -LiteralPath $path -PathType Leaf) -and
-                    -not (Test-Link (Get-Item -LiteralPath $path -Force))) { $path }
-            }
+    # City archives of this version and of others, whole or unfinished, and the listed pieces.
+    $pieces = @(foreach ($piece in $List.Pieces) { $piece.Name; "$($piece.Name).part" })
+    $files = @(Get-ChildItem -LiteralPath $Downloads -File -Force | Where-Object {
+            ($_.Name -match '^aetherfall-city-[A-Za-z0-9._-]*\.zip(\.part)?$' -or $pieces -contains $_.Name) -and
+                -not (Test-Link $_)
         })
     if (-not $files) { return }
     Say "Downloaded files in ${Downloads}:"
     $total = 0
-    foreach ($path in $files) {
-        $total += Get-Size $path
-        Write-Host "  - $(Split-Path -Leaf $path)"
+    foreach ($file in $files) {
+        $total += $file.Length
+        Write-Host "  - $($file.Name)"
     }
-    if (-not (Read-Yes "Delete the downloaded city archive ($(Format-Size $total))? The installed city does not need it.")) { return }
-    foreach ($path in $files) {
-        Remove-Item -LiteralPath $path -Force
-        Say "Deleted $path."
+    if (-not (Read-YesToDelete "Delete these downloaded city files ($(Format-Size $total))? The installed city does not need them.")) { return }
+    foreach ($file in $files) {
+        Remove-Item -LiteralPath $file.FullName -Force
+        Say "Deleted $($file.FullName)."
     }
 }
 
-function Remove-OldCities([string]$CityFolder) {
-    $data = Split-Path -Parent $CityFolder
-    $current = Split-Path -Leaf $CityFolder
-    $old = Get-ChildItem -LiteralPath $data -Directory -Force | Where-Object {
-        $_.Name -match '^release-[A-Za-z0-9._-]+$' -and $_.Name -ne $current -and -not (Test-Link $_)
+# A folder of the kind that the script installs.
+function Test-CityFolder([string]$Folder) {
+    return (Test-RealFolder (Join-Path $Folder 'city')) -and (Test-RealFolder (Join-Path $Folder 'gardens'))
+}
+
+function Remove-OtherCities([string]$CityFolder) {
+    $current = Get-Item -LiteralPath $CityFolder -Force
+    # Behind a link the city in use is a folder with another name, so none is offered then.
+    if (Test-Link $current) { return }
+    $others = Get-ChildItem -LiteralPath (Split-Path -Parent $CityFolder) -Directory -Force | Where-Object {
+        $_.Name -match '^release-[A-Za-z0-9._-]+$' -and $_.Name -ne $current.Name -and
+            -not (Test-Link $_) -and (Test-CityFolder $_.FullName)
     }
-    foreach ($folder in $old) {
-        $question = "Delete the older city $($folder.Name) ($(Format-Size (Get-FolderSize $folder.FullName)))? Another copy of the game may still need it."
-        if ((Read-Yes $question) -and (Test-RealFolder $folder.FullName)) {
+    foreach ($folder in $others) {
+        $question = "Delete another city version, $($folder.Name) ($(Format-Size (Get-FolderSize $folder.FullName)))? Another copy of the game may still need it."
+        if ((Read-YesToDelete $question) -and (Test-RealFolder $folder.FullName)) {
             Remove-Folder $folder.FullName
         }
     }
@@ -411,7 +486,7 @@ function Remove-BuildLeftovers([string]$Root) {
     if (-not $leftovers) { return }
     $total = 0
     foreach ($folder in $leftovers) { $total += Get-FolderSize $folder }
-    if (-not (Read-Yes "Delete what the build left in target\release ($(Format-Size $total))? The game keeps working, but the next update compiles everything again.")) { return }
+    if (-not (Read-YesToDelete "Delete what the build left in target\release ($(Format-Size $total))? The game keeps working, but the next update compiles everything again.")) { return }
     foreach ($folder in $leftovers) {
         if (Test-RealFolder $folder) { Remove-Folder $folder }
     }
@@ -424,33 +499,45 @@ function Start-Game([string]$Root) {
     Say 'Aetherfall is ready. To start it later:'
     Write-Host "  cd '$($Root.Replace("'", "''"))'; `$env:BEVY_ASSET_ROOT = `$PWD; .\target\release\aetherfall.exe"
     if (-not (Read-Yes 'Start the game now?')) { return }
-    $env:BEVY_ASSET_ROOT = $Root
-    & (Join-Path $Root 'target\release\aetherfall.exe')
+    Invoke-WithVariable 'BEVY_ASSET_ROOT' $Root { & (Join-Path $Root 'target\release\aetherfall.exe') }
+    if ($LASTEXITCODE -ne 0) { throw 'the game stopped with an error, see its messages above.' }
 }
 
 function Install-InCheckout([string]$Root) {
-    Set-Location -LiteralPath $Root
-    $cityFolder = Invoke-CityInstaller $Root @('-Target')
-    $list = Read-ArchiveList $Root
-    Install-City $Root $list $cityFolder
-    Build-Game $Root
-    if (Test-Terminal) {
-        Remove-Downloads $list (Join-Path (Split-Path -Parent $cityFolder) 'downloads')
-        Remove-OldCities $cityFolder
-        Remove-BuildLeftovers $Root
+    Push-Location -LiteralPath $Root
+    try {
+        # Run here and not in another PowerShell: its printed text can lose letters of a user name.
+        $cityFolder = & (Join-Path $Root 'tools\install_city.ps1') -Target
+        $list = Read-ArchiveList $Root
+        Install-City $Root $list $cityFolder
+        Build-Game $Root
+        if (Test-Terminal) {
+            Remove-Downloads $list (Join-Path (Split-Path -Parent $cityFolder) 'downloads')
+            Remove-OtherCities $cityFolder
+            Remove-BuildLeftovers $Root
+        }
+        Start-Game $Root
     }
-    Start-Game $Root
+    finally { Pop-Location }
+}
+
+function Write-IntoIgnored([string]$Root) {
+    if (-not $Into) { return }
+    $named = Resolve-Path -LiteralPath (Expand-Home $Into) -ErrorAction SilentlyContinue
+    if ($named -and $named.ProviderPath.TrimEnd('\') -eq $Root.TrimEnd('\')) { return }
+    Say "-Into counts only outside a copy of the game. Using $Root."
 }
 
 function Invoke-Install([string]$Root) {
     $ErrorActionPreference = 'Stop'
     if (-not (Test-Terminal)) {
-        Say 'There is no terminal to ask in, so nothing is installed without -Yes, nothing is deleted and the game is not started.'
+        Say 'There is no terminal to ask in. The city and the game are installed all the same, but tools only with -Yes. Nothing is deleted and the game is not started.'
     }
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         Say "Nobody has tried the game on Windows on $env:PROCESSOR_ARCHITECTURE yet. Going on."
     }
     if (Test-Checkout $Root) {
+        Write-IntoIgnored $Root
         Get-WhatIsMissing
         Install-InCheckout $Root
         return

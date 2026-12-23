@@ -47,6 +47,7 @@ release=$(release_of_the_game)
 [ -n "$release" ] || fail 'cannot read which city this version of the game needs'
 data=$(data_folder)
 target="$data/$release"
+lock="$data/.install-lock"
 if [ "${1:-}" = --target ]; then
     printf '%s\n' "$target"
     exit 0
@@ -65,19 +66,35 @@ command -v unzip > /dev/null || fail 'needs unzip. On Debian and Ubuntu: sudo ap
     fail "$archive does not hold $release, the city that this version of the game needs"
 
 mkdir -p "$data"
-# Unpacked beside its final place, so that the last step is one rename.
-unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
+unpacked=
+lock_held=
 cleanup() {
-    chmod -R u+rwX "$unpacked"
-    rm -rf "$unpacked"
+    if [ -n "$unpacked" ]; then
+        chmod -R u+rwX "$unpacked"
+        rm -rf "${unpacked:?}"
+    fi
+    if [ -n "$lock_held" ]; then
+        rmdir "$lock_held"
+    fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# One run at a time installs into the data folder. install.sh takes this lock itself and says so.
+if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
+    mkdir "$lock" 2> /dev/null ||
+        fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it and run this again."
+    lock_held=$lock
+fi
+# Unpacked beside its final place, so that the last step is one rename.
+unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
 printf 'install-city: unpacking %s\n' "$archive"
 unzip -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"
 printf 'install-city: checking every file\n'
 check_sums "$unpacked/$release" || fail 'the archive is damaged: download it again'
+# mv would put the city inside a folder that appeared meanwhile.
+[ ! -e "$target" ] || fail "$target appeared while this run was unpacking. Run this again: it checks that city."
 mv "$unpacked/$release" "$target"
 printf 'install-city: installed in %s\n' "$target"

@@ -8,7 +8,7 @@
 usage() {
     cat <<'EOF'
 Usage: sh install.sh [--yes] [--into FOLDER]
-  --yes          install what is missing without asking. Nothing is ever deleted without asking.
+  --yes          install missing tools without asking. Nothing is ever deleted without asking.
   --into FOLDER  where to put the game, when this script is run outside a copy of it.
 EOF
 }
@@ -27,16 +27,18 @@ give_up() {
     status=$1
     shift
     case $status in
-        130 | 143) exit "$status" ;;
+        129 | 130 | 143) exit "$status" ;;
     esac
     stop "$@"
 }
 
 finish() {
     status=$?
-    rm -f -- "$temporary"
+    release_lock
+    [ -z "$temporary" ] || rm -f -- "${temporary:?}"
+    restore_terminal
     case $status in
-        0 | 1 | 130 | 143) exit "$status" ;;
+        0 | 1 | 129 | 130 | 143) exit "$status" ;;
     esac
     printf 'install: stopped, see the message above. Run this again when that is solved.\n' >&2
     exit 1
@@ -73,13 +75,29 @@ look_for_terminal() {
         terminal=yes
     else
         terminal=no
-        say 'There is no terminal to ask in, so nothing is installed without --yes, nothing is deleted and the game is not started.'
+        say 'There is no terminal to ask in. The city and the game are installed all the same, but tools only with --yes. Nothing is deleted and the game is not started.'
     fi
 }
 
-# True only for a yes typed in the terminal.
-ask() {
-    [ "$terminal" = yes ] || return 1
+restore_terminal() {
+    [ -n "$terminal_settings" ] || return 0
+    stty "$terminal_settings" 2> /dev/null < /dev/tty ||
+        say 'The terminal could not be set back as it was. Type: stty sane' || :
+    terminal_settings=
+}
+
+# Keys pressed while the script was busy would answer the next question. This reads them away
+# without waiting, and fails where the terminal cannot be set to do that.
+discard_typed_input() {
+    terminal_settings=$(stty -g 2> /dev/null < /dev/tty) || return 1
+    discarded=0
+    stty -icanon min 0 time 0 2> /dev/null < /dev/tty && cat < /dev/tty > /dev/null || discarded=1
+    restore_terminal
+    return "$discarded"
+}
+
+# Shows a yes or no question. True only for a yes typed in the terminal.
+read_yes() {
     printf '%s [y/N] ' "$1" > /dev/tty
     answer=
     read -r answer < /dev/tty || return 1
@@ -87,6 +105,22 @@ ask() {
         [Yy] | [Yy][Ee][Ss]) return 0 ;;
     esac
     return 1
+}
+
+ask() {
+    [ "$terminal" = yes ] || return 1
+    discard_typed_input || say 'Keys pressed before this question may answer it.'
+    read_yes "$1"
+}
+
+# Nothing is deleted for a yes that may have been typed before the question was there.
+ask_to_delete() {
+    [ "$terminal" = yes ] || return 1
+    if ! discard_typed_input; then
+        say 'Left where it is: this terminal cannot clear the keys that were pressed earlier.'
+        return 1
+    fi
+    read_yes "$1"
 }
 
 may_install() {
@@ -217,9 +251,11 @@ require_a_place_to_clone() {
         stop 'there is no terminal to ask where the game shall go. Run this again with --into FOLDER.'
 }
 
-place_to_clone() {
+# Sets clone_folder. Not for $( ): only this shell's own trap can set the terminal back.
+choose_place_to_clone() {
     place=$into
     if [ -z "$place" ]; then
+        discard_typed_input || say 'Keys pressed before this question may answer it.'
         printf 'Where shall the game go? Press Enter for ./aetherfall: ' > /dev/tty
         read -r place < /dev/tty || stop 'no folder was named. Run this again.'
         place=${place:-aetherfall}
@@ -228,24 +264,24 @@ place_to_clone() {
         esac
     fi
     case $place in
-        /*) printf '%s\n' "$place" ;;
-        *) printf './%s\n' "${place#./}" ;;
+        /*) clone_folder=$place ;;
+        *) clone_folder=./${place#./} ;;
     esac
 }
 
 # An existing copy of the game is used as it is: never pulled, reset or changed.
 clone_and_hand_over() {
-    folder=$(place_to_clone)
-    if is_checkout "$folder"; then
-        say "Using the copy of the game in $folder."
+    choose_place_to_clone
+    if is_checkout "$clone_folder"; then
+        say "Using the copy of the game in $clone_folder."
     else
-        say "Getting the game into $folder."
-        git clone https://github.com/bemcho/aetherfall.git "$folder" < /dev/null ||
-            give_up $? "the game could not be copied into $folder. Check the connection, or choose an empty folder with --into."
+        say "Getting the game into $clone_folder."
+        git clone https://github.com/bemcho/aetherfall.git "$clone_folder" < /dev/null ||
+            give_up $? "the game could not be copied into $clone_folder. Check the connection, or choose an empty folder with --into."
     fi
-    [ -f "$folder/install.sh" ] ||
-        stop "the copy in $folder is older and has no install.sh. Run git pull there, then sh install.sh."
-    exec sh "$folder/install.sh" "$@"
+    [ -f "$clone_folder/install.sh" ] ||
+        stop "the copy in $clone_folder is older and has no install.sh. Run git pull there, then sh install.sh."
+    exec sh "$clone_folder/install.sh" "$@"
 }
 
 # ---- The city ----
@@ -253,7 +289,7 @@ clone_and_hand_over() {
 # /bin/sh, not sh: in some builds of "busybox sh" that name, and unzip with it, are busybox's own,
 # and its unzip cannot do what tools/install_city.sh asks of it.
 run_city_installer() {
-    /bin/sh tools/install_city.sh "$@"
+    AETHERFALL_LOCK_HELD=$lock_held /bin/sh tools/install_city.sh "$@"
 }
 
 is_number() {
@@ -305,10 +341,12 @@ is_local_address() {
 }
 
 find_city_folder() {
-    target=$(run_city_installer --target) || give_up $? 'see the message above.'
+    target=$(run_city_installer --target) ||
+        give_up $? 'this copy of the game does not say which city it needs, see the message above. Get a fresh copy and run this again.'
     data=${target%/*}
     release=${target##*/}
     downloads=$data/downloads
+    lock=$data/.install-lock
     address=${AETHERFALL_CITY_URL:-https://github.com/bemcho/aetherfall/releases/download/city-${release##*-}}
     protocol='=https'
     if is_local_address "$address"; then
@@ -357,7 +395,8 @@ free_kb_for() {
 require_room() {
     needed_kb=$((($1 + unpacked_bytes + margin_bytes) / 1024))
     free_kb=$(free_kb_for "$data")
-    is_number "$free_kb" || stop "cannot tell how much space is free in $data."
+    is_number "$free_kb" ||
+        stop "cannot tell how much space is free in $data. Check that the disk is ready and run this again."
     [ "$free_kb" -ge "$needed_kb" ] ||
         stop "not enough free space in $data: the city needs $(human_size "$needed_kb"), and $(human_size "$free_kb") are free. Make room and run this again."
 }
@@ -391,10 +430,21 @@ discard() {
     stop "$1 did not arrive correctly, so it was removed. Run this again to download it."
 }
 
+# Through a link the script would write, or delete, in a place that is not its own.
+refuse_link() {
+    [ ! -L "$1" ] || stop "$1 is a link. Remove the link and run this again."
+}
+
+# NAME SIZE: after an answer that the server sent to its end. Going on from a file that is too
+# short would end the same way every time, so it goes.
+discard_if_short() {
+    [ "$(size_of "$downloads/$1.part")" -lt "$2" ] || return 0
+    rm -f -- "${downloads:?}/${1:?}.part"
+    stop "the published $1 does not fit this version of the game: it is shorter than tools/city_archive.txt says. What arrived was removed. Get a fresh copy of the game and run this again."
+}
+
 # PART FINAL SIZE SHA256
 keep_if_whole() {
-    [ "$(size_of "$1")" -ge "$3" ] ||
-        stop "the download of ${2##*/} stopped early. Run this again: it goes on where it stopped."
     say "Checking ${2##*/}."
     fits "$1" "$3" "$4" || discard "$1"
     mv -- "$1" "$2"
@@ -418,6 +468,8 @@ transfer() {
         code=$(run_curl "$1" "$2") || status=$?
     fi
     [ "$status" -ne 0 ] || return 0
+    [ "$status" -ne 23 ] ||
+        stop 'the download could not be written: the disk is probably full. Make room and run this again: it goes on where it stopped.'
     [ "$code" != 404 ] ||
         stop "this city is not published yet ($1 was not found). If you have $archive_name, put it in your Downloads folder and run this again."
     give_up "$status" 'the download stopped. Check the connection and run this again: it goes on where it stopped.'
@@ -430,16 +482,18 @@ fetch() {
         fits "$final" "$2" "$3" || discard "$final"
         return 0
     fi
-    [ ! -L "$final.part" ] || stop "$final.part is a link. Remove the link and run this again."
+    refuse_link "$final.part"
     if [ "$(size_of "$final.part")" -lt "$2" ]; then
         say "Downloading $1 ($(human_size $(($2 / 1024))))."
         transfer "$address/$1" "$final.part"
+        discard_if_short "$1" "$2"
     fi
     keep_if_whole "$final.part" "$final" "$2" "$3"
 }
 
 join_pieces() {
     joined=$downloads/$archive_name.part
+    refuse_link "$joined"
     : > "$joined"
     while read -r name size sum; do
         cat "$downloads/$name" >> "$joined" ||
@@ -467,7 +521,7 @@ EOF
 # Sets archive to a whole and checked archive, downloading it only if there is none.
 find_archive() {
     # A linked folder could be the player's own Downloads, where nothing may be removed.
-    [ ! -L "$downloads" ] || stop "$downloads is a link. Remove the link and run this again."
+    refuse_link "$downloads"
     archive=$downloads/$archive_name
     if [ -e "$archive" ]; then
         say "Checking $archive, downloaded before."
@@ -489,6 +543,18 @@ find_archive() {
     download_archive
 }
 
+# One run at a time downloads into the data folder. tools/install_city.sh takes the same folder
+# as its lock when it runs alone. mkdir makes the folder or fails: two runs cannot both get it.
+try_lock() {
+    mkdir "$lock" 2> /dev/null || return 1
+    lock_held=$lock
+}
+
+release_lock() {
+    [ -z "$lock_held" ] || rmdir "$lock_held" || say "Delete the folder $lock_held by hand." || :
+    lock_held=
+}
+
 # tools/install_city.sh owns the city: it unpacks, checks every file and leaves a good city alone.
 install_city() {
     if [ -e "$target" ]; then
@@ -496,9 +562,13 @@ install_city() {
             give_up $? 'the installed city is not right, see the line above.'
         return
     fi
+    mkdir -p "$data"
+    try_lock ||
+        stop "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it and run this again."
     find_archive
     run_city_installer "$archive" ||
         give_up $? 'the city was not installed, see the line above. Then run this again.'
+    release_lock
 }
 
 # ---- The build ----
@@ -510,6 +580,15 @@ clean_revision() {
     git rev-parse HEAD 2> /dev/null
 }
 
+say_room_for_the_build() {
+    free_kb=$(free_kb_for "$checkout")
+    if is_number "$free_kb"; then
+        say "Free space where the game is built: $(human_size "$free_kb"). A first build needs several GB."
+    else
+        say 'A first build needs several GB of free space.'
+    fi
+}
+
 # A stamp names the revision that was built, so that a second run builds nothing.
 build_game() {
     stamp=target/release/.install-sh
@@ -519,14 +598,16 @@ build_game() {
         say 'The game is built already.'
         return
     fi
+    say_room_for_the_build
     say 'Building the game. The first time takes long: it downloads and compiles the engine.'
     CARGO_TARGET_DIR="$checkout/target" cargo build --release -p aetherfall < /dev/null ||
-        give_up $? 'the game did not build. If the message above asks for a newer Rust, install rustup from https://rustup.rs. Then run this again.'
-    [ -x target/release/aetherfall ] || stop 'the build ended without the program target/release/aetherfall.'
+        give_up $? 'the game did not build, see the message above. A full disk can cause this. If it asks for a newer Rust, install rustup from https://rustup.rs. Then run this again.'
+    [ -x target/release/aetherfall ] ||
+        stop 'the build ended without the program target/release/aetherfall. If you have set a build target for Cargo (build.target or CARGO_BUILD_TARGET), remove it and run this again.'
     if [ -n "$revision" ]; then
         printf '%s\n' "$revision" > "$stamp"
     else
-        rm -f -- "$stamp"
+        rm -f -- "${stamp:?}"
     fi
 }
 
@@ -544,26 +625,33 @@ folder_kb() {
     du -sk "$@" | awk '{ total += $1 } END { print total }'
 }
 
-# The city's files are installed read-only, so they are made writable first.
+# A city that was unpacked by hand keeps the archive's read-only files, so all are made writable.
 remove_folder() {
-    chmod -R u+rwX "$1" && rm -rf -- "$1" ||
+    chmod -R u+rwX "$1" && rm -rf -- "${1:?}" ||
         give_up $? "$1 could not be deleted completely. Delete it by hand."
     say "Deleted $1."
 }
 
-# The listed names, and their unfinished downloads, that are in the downloads folder.
+# A plain name keeps the list of names safe to split at spaces.
+name_if_own_file() {
+    if is_plain_name "${1##*/}" && is_real_file "$1"; then
+        echo "${1##*/}"
+    fi
+}
+
+# The city archives in the downloads folder, of this version and of others, whole or unfinished,
+# and the listed pieces.
 own_downloads() {
-    for listed_name in $(printf '%s\n' "$listed" | awk '{ print $1 }'); do
-        for name in "$listed_name" "$listed_name.part"; do
-            if is_real_file "$downloads/$name"; then
-                echo "$name"
-            fi
-        done
+    for file in "$downloads"/aetherfall-city-*.zip "$downloads"/aetherfall-city-*.zip.part; do
+        name_if_own_file "$file"
+    done
+    for piece in $(printf '%s\n' "$pieces" | awk '{ print $1 }'); do
+        name_if_own_file "$downloads/$piece"
+        name_if_own_file "$downloads/$piece.part"
     done
 }
 
-offer_downloads() {
-    is_real_folder "$downloads" || return 0
+delete_downloads_if_asked() {
     names=$(own_downloads)
     [ -n "$names" ] || return 0
     total=0
@@ -572,28 +660,44 @@ offer_downloads() {
         total=$((total + $(size_of "$downloads/$name")))
         echo "  - $name"
     done
-    ask "Delete the downloaded city archive ($(human_size $((total / 1024))))? The installed city does not need it." || return 0
+    ask_to_delete "Delete these downloaded city files ($(human_size $((total / 1024))))? The installed city does not need them." || return 0
     for name in $names; do
         if is_real_file "$downloads/$name"; then
-            rm -f -- "$downloads/$name"
+            rm -f -- "${downloads:?}/${name:?}"
             say "Deleted $downloads/$name."
         fi
     done
 }
 
-# The city folder of another version of the game. Never a link, never the city in use.
-is_old_city() {
-    is_real_folder "$1" || return 1
-    is_plain_name "${1##*/}" || return 1
-    # -ef: the same folder by any name, also when the city in use is reached through a link.
-    ! [ "$1" -ef "$target" ]
+offer_downloads() {
+    is_real_folder "$downloads" || return 0
+    # Another run may be writing one of these files.
+    if ! try_lock; then
+        say "The downloaded files are left: another installation may be running. If none is, delete the folder $lock."
+        return 0
+    fi
+    delete_downloads_if_asked
+    release_lock
 }
 
-offer_old_cities() {
+# The city of another version: a folder of the kind that the script installs, never a link and
+# never the city in use.
+is_other_city() {
+    is_real_folder "$1" && is_real_folder "$1/city" && is_real_folder "$1/gardens" || return 1
+    is_plain_name "${1##*/}" || return 1
+    [ "${1##*/}" != "$release" ] || return 1
+    # -ef finds the city in use under any name, also behind a link. 0 is the same folder and 1
+    # another one; anything else means that this shell cannot tell, so the folder stays.
+    compared=0
+    [ "$1" -ef "$target" ] || compared=$?
+    [ "$compared" -eq 1 ]
+}
+
+offer_other_cities() {
     for folder in "$data"/release-*; do
-        is_old_city "$folder" || continue
-        ask "Delete the older city ${folder##*/} ($(human_size "$(folder_kb "$folder")"))? Another copy of the game may still need it." || continue
-        is_old_city "$folder" || continue
+        is_other_city "$folder" || continue
+        ask_to_delete "Delete another city version, ${folder##*/} ($(human_size "$(folder_kb "$folder")"))? Another copy of the game may still need it." || continue
+        is_other_city "$folder" || continue
         remove_folder "$folder"
     done
 }
@@ -609,7 +713,7 @@ offer_build_leftovers() {
     done
     [ -n "$leftovers" ] || return 0
     # Unquoted on purpose: these are the fixed names above, without spaces.
-    ask "Delete what the build left in target/release ($(human_size "$(folder_kb $leftovers)"))? The game keeps working, but the next update compiles everything again." || return 0
+    ask_to_delete "Delete what the build left in target/release ($(human_size "$(folder_kb $leftovers)"))? The game keeps working, but the next update compiles everything again." || return 0
     for leftover in $leftovers; do
         if is_real_folder "$leftover"; then
             remove_folder "$checkout/$leftover"
@@ -620,7 +724,7 @@ offer_build_leftovers() {
 offer_clean_up() {
     [ "$terminal" = yes ] || return 0
     offer_downloads
-    offer_old_cities
+    offer_other_cities
     offer_build_leftovers
 }
 
@@ -657,7 +761,10 @@ main() {
     set -eu
     unset CDPATH
     temporary=
+    lock_held=
+    terminal_settings=
     trap finish EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     read_options "$@"
