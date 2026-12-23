@@ -143,7 +143,26 @@ impl PictureSize {
 
 /// The size the window and the chosen scale call for, once there is a window.
 #[derive(Resource, Default)]
-struct WantedSize(Option<PictureSize>);
+pub(crate) struct WantedSize(Option<PictureSize>);
+
+impl WantedSize {
+    /// The picture's pixels per window pixel, along each side.
+    pub(crate) fn factor(&self) -> f32 {
+        self.0.map_or(1.0, |size| size.factor)
+    }
+
+    /// The size of a small window's picture at `factor`.
+    #[cfg(test)]
+    pub(crate) fn scaled_by(factor: f32) -> Self {
+        let window = UVec2::new(1280, 720);
+        Self(Some(PictureSize {
+            pixels: (window.as_vec2() * factor).round().as_uvec2(),
+            window,
+            factor,
+            scale_factor: factor,
+        }))
+    }
+}
 
 /// The image the 3D cameras draw into above 1x.
 struct ScaledImage {

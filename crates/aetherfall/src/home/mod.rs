@@ -67,6 +67,7 @@ mod sounds;
 mod sun_shadows;
 pub mod text;
 mod time_buttons;
+mod tooltips;
 pub(crate) mod travel;
 mod views;
 
@@ -325,6 +326,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     let text = app.world().resource::<HomeLook>().text.clone();
     add_news_settings(app, text);
     news_panel::add_news(app, flags);
+    tooltips::add_tooltips(app, flags);
     app.add_systems(OnEnter(AppState::Home), spawn_hint)
         .add_systems(OnEnter(AppState::Match), spawn_hint)
         .add_systems(

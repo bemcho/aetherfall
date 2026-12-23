@@ -14,7 +14,10 @@ use wesl::{
     syntax::{ModulePath, PathOrigin},
 };
 
+use sha2::{Digest, Sha256};
+
 use super::wind::{SHADER_PATH, WindUniform};
+use crate::home::preview_light::sun_penumbra;
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
 const BEVY: &str = "0.20.1";
@@ -35,6 +38,9 @@ const FORWARD: &[&str] = &[
     "SHADOW_FILTER_METHOD_GAUSSIAN",
     "VISIBILITY_RANGE_DITHER",
 ];
+
+/// Ultra's leaves, which let light through.
+const LEAF: &str = "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION";
 
 /// The Rock City look's prepass (`home/art/look.rs`): depth and normals for the SSAO, with motion
 /// vectors so the motion branch is checked too.
@@ -132,8 +138,29 @@ fn shader_source() -> String {
     fs::read_to_string(path).expect("the garden shader")
 }
 
+/// What the game has made of Bevy's shadow shader when the plants' shader imports it.
+#[derive(Clone, Copy, Debug)]
+enum EngineShadows {
+    /// `sun_penumbra.rs` knows the text.
+    WithThePenumbra,
+    /// It does not, as after an update of Bevy.
+    Unknown,
+}
+
+impl EngineShadows {
+    fn as_the_game_has_it(self, engine: &str) -> Result<String, String> {
+        match self {
+            Self::WithThePenumbra => {
+                sun_penumbra::with_the_penumbra(engine).map_err(|error| error.to_string())
+            }
+            Self::Unknown => Ok(sun_penumbra::without_own_shade(engine)),
+        }
+    }
+}
+
 /// Finds the garden shader, Bevy's modules and the `constants` module.
 struct Modules<'a> {
+    shadows: EngineShadows,
     root: ModulePath,
     shader: &'a str,
     constants: String,
@@ -166,9 +193,13 @@ impl Resolver for Modules<'_> {
         let mut file = registry_source(package).map_err(missing)?;
         file.extend(&path.components);
         file.set_extension("wesl");
-        fs::read_to_string(&file)
-            .map(Cow::Owned)
-            .map_err(|error| missing(format!("{}: {error}", file.display())))
+        let source = fs::read_to_string(&file)
+            .map_err(|error| missing(format!("{}: {error}", file.display())))?;
+        if file.ends_with("render/shadows.wesl") {
+            let changed = self.shadows.as_the_game_has_it(&source);
+            return changed.map(Cow::Owned).map_err(missing);
+        }
+        Ok(Cow::Owned(source))
     }
 }
 
@@ -203,6 +234,16 @@ fn check(shader: &str, pass: &[&str]) -> Result<String, String> {
 
 /// Compiles `shader` for a mesh with the vertex streams `mesh` under the pass `pass`.
 fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, String> {
+    check_with(shader, mesh, pass, EngineShadows::WithThePenumbra)
+}
+
+/// `check_mesh` against the engine's `shadows`.
+fn check_with(
+    shader: &str,
+    mesh: &[&str],
+    pass: &[&str],
+    shadows: EngineShadows,
+) -> Result<String, String> {
     let mut options = CompileOptions {
         imports: true,
         condcomp: true,
@@ -214,6 +255,7 @@ fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, Stri
         options.features.flags.insert((*flag).into(), true.into());
     }
     let modules = Modules {
+        shadows,
         root: asset_module(),
         shader,
         constants: VALUES
@@ -307,6 +349,10 @@ fn the_wind_uniform_matches_the_shader_struct() {
             "dog",
             "human_heading",
             "dog_heading",
+            "crown_middle",
+            "sun_to",
+            "crown_radii",
+            "shade_from",
         ]
     );
     // The Rust struct in the same order: a literal that names every field fails to build when
@@ -319,6 +365,10 @@ fn the_wind_uniform_matches_the_shader_struct() {
         dog: _,
         human_heading: _,
         dog_heading: _,
+        crown_middle: _,
+        sun_to: _,
+        crown_radii: _,
+        shade_from: _,
     } = WindUniform::new(1.0, 0.0);
 }
 
@@ -360,8 +410,8 @@ fn binding_of(global: &naga::GlobalVariable) -> u32 {
 }
 
 /// Where `WindUniform`'s fields lie in the bytes Bevy writes, and the bytes of the whole.
-const WIND_OFFSETS: [u32; 7] = [0, 4, 8, 16, 32, 48, 56];
-const WIND_BYTES: u32 = 64;
+const WIND_OFFSETS: [u32; 11] = [0, 4, 8, 16, 32, 48, 56, 64, 76, 80, 92];
+const WIND_BYTES: u32 = 96;
 
 /// The numbers here are those of `GardenWind`'s attributes.
 #[test]
@@ -472,8 +522,8 @@ fn the_depth_only_prepass_fragment_dithers_the_crossfade() {
 }
 
 #[test]
-fn no_other_pass_takes_a_fragment_stage_from_the_garden_shader() {
-    for pass in [FORWARD, PREPASS, SHADOW] {
+fn no_other_prepass_takes_a_fragment_stage_from_the_garden_shader() {
+    for pass in [PREPASS, SHADOW] {
         for wgsl in compiled_in_both_forms(pass) {
             assert!(!has_a_fragment_stage(&wgsl), "{pass:?}");
         }
@@ -492,6 +542,84 @@ fn a_mesh_without_wind_weights_still_compiles() {
             check_mesh(&shader_source(), &without_weights, &[pass, form].concat())
                 .unwrap_or_else(|error| panic!("{form:?}: {error}"));
         }
+    }
+}
+
+#[test]
+fn the_main_pass_shades_a_plant_with_its_own_crown_and_still_dithers() {
+    for wgsl in compiled_in_both_forms(FORWARD) {
+        assert!(has_a_fragment_stage(&wgsl));
+        for step in [
+            "way_through_crown",
+            "plant_own_shade",
+            "sample_soft_cascade",
+            "DITHER_THRESHOLD_MAP",
+        ] {
+            assert!(wgsl.contains(step), "no {step}");
+        }
+    }
+}
+
+#[test]
+fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
+    for form in FORMS {
+        let wgsl = check(&shader_source(), &[FORWARD, form, &[LEAF]].concat())
+            .unwrap_or_else(|error| panic!("{form:?}: {error}"));
+        for part in ["plant_own_shade", "LEAF_ENGINE_EDGE_M"] {
+            assert!(wgsl.contains(part), "no {part}");
+        }
+    }
+}
+
+/// A far shape has colours and no texture places.
+#[test]
+fn a_mesh_with_colours_alone_compiles_for_every_pass() {
+    let coloured = [
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_COLORS",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+    ];
+    for pass in PASSES.into_iter().chain([&[FORWARD, &[LEAF]].concat()[..]]) {
+        for form in FORMS {
+            let flags = [pass, form].concat();
+            check_mesh(&shader_source(), &coloured, &flags)
+                .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+        }
+    }
+}
+
+/// An update of Bevy costs the plants their own shade, not their picture.
+#[test]
+fn the_plants_compile_against_a_shadow_shader_we_do_not_know() {
+    for pass in PASSES {
+        for form in FORMS {
+            let flags = [pass, form].concat();
+            check_with(&shader_source(), PLANT_MESH, &flags, EngineShadows::Unknown)
+                .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+        }
+    }
+}
+
+/// The main pass of `garden_motion.wesl` takes the steps of Bevy's `pbr.wesl` and hands on the
+/// fields of its `VertexOutput`. When this fails, compare them and then take the new checksum.
+#[test]
+fn the_main_pass_was_written_after_these_texts_of_bevys() {
+    let render = registry_source("bevy_pbr")
+        .expect("Bevy's source")
+        .join("render");
+    for (file, sha256) in [
+        (
+            "pbr.wesl",
+            "b55b4ce87cddba2fa2ba899490d54e4c21eaea7b85659f57937ca8b2a071525c",
+        ),
+        (
+            "forward_io.wesl",
+            "34102f71b5a4e5b171490d992565eac737864dd088eb53edf31971027c59bdb1",
+        ),
+    ] {
+        let text = fs::read_to_string(render.join(file)).expect(file);
+        assert_eq!(format!("{:x}", Sha256::digest(text)), sha256, "{file}");
     }
 }
 

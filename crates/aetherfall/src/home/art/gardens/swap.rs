@@ -33,6 +33,7 @@ use bevy::{
 
 use super::{
     CloseWaitLimit, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
+    far::FarGreen,
     give_up_close,
     layout::{
         GardenError, GardenRelease, Tier, check_close_file, check_close_maps, close_maps_folder,
@@ -331,7 +332,11 @@ impl Arrivals {
         files: &DrawnFiles,
         species: &GardenSpecies,
         choice: GardenChoice,
+        far: &FarGreen,
     ) {
+        for mesh in far.meshes() {
+            self.note_mesh(files, mesh.id());
+        }
         for ((tier, _), meshes) in species.held_at(choice) {
             if *tier != Tier::Close {
                 self.note_species(files, meshes);
@@ -768,7 +773,7 @@ pub(super) fn fit_the_gardens(
     let plants = release.plants.len();
     let mut arrivals = Arrivals::default();
     arrivals.note_shader(&files);
-    arrivals.note_every_plants_meshes(&files, &sampled.species, choice);
+    arrivals.note_every_plants_meshes(&files, &sampled.species, choice, &sampled.far);
     arrivals.note_replacements(&files, &replacements);
     // Before the close meshes: none is worth waiting for when the gardens are refused.
     if !arrivals.waiting
@@ -821,6 +826,7 @@ pub(super) fn tell_the_fit(
     mut state: ResMut<GardenState>,
     files: DrawnFiles,
     species: Res<GardenSpecies>,
+    far: Res<FarGreen>,
     lines: Res<ViewLines>,
     fitted: Query<&GardenRoot, With<Fitted>>,
     mut moments: MessageWriter<MemoryMoment>,
@@ -840,7 +846,7 @@ pub(super) fn tell_the_fit(
     }
     moments.write(MemoryMoment::GardensFitted {
         quality: choice.word(),
-        plant_bytes: plant_bytes(&files, &species, choice),
+        plant_bytes: plant_bytes(&files, &species, &far, choice),
     });
 }
 
@@ -859,8 +865,16 @@ fn tell_what_ultra_draws(release: &GardenRelease, close_meshes: usize, lines: Vi
 }
 
 /// The bytes of the plants' own meshes and textures, without the replacement modules'.
-fn plant_bytes(files: &DrawnFiles, species: &GardenSpecies, choice: GardenChoice) -> u64 {
+fn plant_bytes(
+    files: &DrawnFiles,
+    species: &GardenSpecies,
+    far: &FarGreen,
+    choice: GardenChoice,
+) -> u64 {
     let mut plants = Arrivals::default();
+    for mesh in far.meshes() {
+        plants.note_mesh(files, mesh.id());
+    }
     for (_, meshes) in species.held_at(choice) {
         plants.note_species(files, meshes);
     }

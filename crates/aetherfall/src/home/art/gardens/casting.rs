@@ -5,12 +5,15 @@
 //! loses it only while the camera is within its limit. Distance decides and not the picture: a tree
 //! just outside the picture still throws its shadow into it.
 //!
+//! A plant that throws no shadow has none on itself either, and a tree would lose its dark side. So
+//! it carries a tag instead by which `garden_motion.wesl` shades it with its own crown.
+//!
 //! The limits of the plants are spread over the last part of the reach, so that their shadows come
 //! and go one by one and not in a ring round the camera.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{light::NotShadowCaster, mesh::MeshTag, prelude::*};
 
 use super::{
     active_eyes,
@@ -18,12 +21,32 @@ use super::{
 };
 
 /// No plant farther from the camera throws a shadow.
-const REACH_M: f32 = 60.0;
+pub(super) const REACH_M: f32 = 60.0;
 /// The share of the reach over which the plants' limits are spread.
 const SPREAD: f32 = 1.0 / 6.0;
 /// From the middle of a chunk to its farthest corner, on the ground: half the diagonal of its
 /// cell, and a metre for a plant on the edge.
 const CHUNK_RADIUS_M: f32 = CELL_M * FRAC_1_SQRT_2 + 1.0;
+
+/// The tag of a plant whose crown shades it: `OWN_SHADE` of `garden_motion.wesl`.
+pub(super) const OWN_SHADE: u32 = 1;
+
+/// On a plant that throws no shadow. The two go on and off together: a plant has either the shadow
+/// map's shade or its own.
+#[derive(Bundle)]
+pub(super) struct ThrowsNoShadow {
+    not_a_caster: NotShadowCaster,
+    own_shade: MeshTag,
+}
+
+impl Default for ThrowsNoShadow {
+    fn default() -> Self {
+        Self {
+            not_a_caster: NotShadowCaster,
+            own_shade: MeshTag::new(OWN_SHADE),
+        }
+    }
+}
 
 /// On a chunk that could have plants within reach when it was last looked into.
 #[derive(Component)]
@@ -54,9 +77,9 @@ pub(super) fn cast_only_near_the_camera(
             };
             let casts = casts_a_shadow(stands.translation(), &eyes);
             if casts && casts_none {
-                commands.entity(plant).remove::<NotShadowCaster>();
+                commands.entity(plant).remove::<ThrowsNoShadow>();
             } else if !casts && !casts_none {
-                commands.entity(plant).insert(NotShadowCaster);
+                commands.entity(plant).insert(ThrowsNoShadow::default());
             }
         }
     }
@@ -110,7 +133,7 @@ mod tests {
                     .spawn((
                         ChildOf(chunk),
                         Mesh3d::default(),
-                        NotShadowCaster,
+                        ThrowsNoShadow::default(),
                         GlobalTransform::from_translation(at),
                     ))
                     .id()
@@ -118,11 +141,19 @@ mod tests {
             .collect()
     }
 
+    /// Whether each plant casts after a frame. One that does not has its own shade, and one that
+    /// does has none.
     fn casting(world: &mut World, plants: &[Entity]) -> Vec<bool> {
         world.run_system_once(cast_only_near_the_camera).unwrap();
         plants
             .iter()
-            .map(|&plant| !world.entity(plant).contains::<NotShadowCaster>())
+            .map(|&plant| {
+                let plant = world.entity(plant);
+                let casts = !plant.contains::<NotShadowCaster>();
+                let tag = plant.get::<MeshTag>().map(|tag| tag.value);
+                assert_eq!(tag, (!casts).then_some(OWN_SHADE), "both shades or none");
+                casts
+            })
             .collect()
     }
 

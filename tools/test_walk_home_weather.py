@@ -831,6 +831,7 @@ class Launches(unittest.TestCase):
                 expected += [f"game.clouds = {'off' if clouds is None else clouds}"]
                 if run in LARGE_RUNS:
                     expected += ["display.mode = windowed", "display.size = 2560x1440"]
+                expected += ["game.tooltips = off"]
                 self.assertEqual(self.records[run]["settings"].splitlines(), expected)
 
     def test_every_run_at_its_size_with_the_sky_on(self):
