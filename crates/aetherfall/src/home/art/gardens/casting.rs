@@ -29,7 +29,7 @@ const SPREAD: f32 = 1.0 / 6.0;
 const CHUNK_RADIUS_M: f32 = CELL_M * FRAC_1_SQRT_2 + 1.0;
 
 /// The tag of a plant whose crown shades it: `OWN_SHADE` of `garden_motion.wesl`.
-const OWN_SHADE: u32 = 1;
+pub(super) const OWN_SHADE: u32 = 1;
 
 /// On a plant that throws no shadow. The two go on and off together: a plant has either the shadow
 /// map's shade or its own.

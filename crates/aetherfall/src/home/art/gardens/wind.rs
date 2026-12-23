@@ -14,7 +14,7 @@
 //! length down from the hold, with a strength of its own and never toward what it hangs before,
 //! at its local -Z. The shader reads which it is from the sign of the species' height.
 //!
-//! A tree that throws no shadow is shaded by its own crown (`Crown`) in the fragment stage.
+//! A tree of [`CROWNS`] that throws no shadow is shaded by its own crown in the fragment stage.
 //!
 //! The material is bindless like `StandardMaterial`, so that the plants share their bind groups:
 //! Bevy works once for each group in each pass, and the gardens have a material for every species
@@ -461,6 +461,7 @@ mod tests {
     };
 
     use super::super::{
+        casting::OWN_SHADE,
         layout::{Tier, discover_gardens_folder, read_release},
         planting::swaying_bounds,
         tiers::Finest,
@@ -1586,8 +1587,8 @@ mod tests {
         assert_eq!(WindUniform::of_species(&upright, BREEZE).model_height, 1.0);
     }
 
-    /// The shader's functions that `mirror` repeats, as they were when it was written. A change
-    /// to one of them is made in `mirror` too, and then here. The constants are checked by their
+    /// The shader's functions that `mirror` and the crown's tests repeat, as they were when those
+    /// were written. A change to one of them is made there too, and then here. The constants are checked by their
     /// values.
     const MIRRORED_FUNCTIONS: [&str; 8] = [
         r"fn in_model_units(to_sun: vec3<f32>, instance: u32) -> vec3<f32> {
@@ -1664,12 +1665,32 @@ mod tests {
 }",
     ];
 
-    #[test]
-    fn the_shader_is_the_one_the_mirror_was_written_from() {
+    fn shader_text() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(SHADER_PATH);
-        let shader = std::fs::read_to_string(path).expect("the garden shader");
+        std::fs::read_to_string(path).expect("the garden shader")
+    }
+
+    /// The steps around `way_through_crown`: `sun_left`, the leaf's place in the crown, and the tag.
+    #[test]
+    fn the_shader_takes_the_crowns_steps_as_the_tests_do() {
+        let shader = shader_text();
+        for step in [
+            format!("const OWN_SHADE: u32 = {OWN_SHADE}u;"),
+            "return 1.0 - smoothstep(in.sun_way.x, in.sun_way.y, way);".into(),
+            "out.in_crown = (resting - wind.crown_middle) / out.crown_radii;".into(),
+            "== OWN_SHADE;".into(),
+            "select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), shades_itself);"
+                .into(),
+        ] {
+            assert!(shader.contains(&step), "the shader changed: {step}");
+        }
+    }
+
+    #[test]
+    fn the_shader_is_the_one_the_mirror_was_written_from() {
+        let shader = shader_text();
         for function in MIRRORED_FUNCTIONS {
             assert!(shader.contains(function), "the shader changed:\n{function}");
         }
