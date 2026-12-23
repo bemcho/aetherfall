@@ -14,6 +14,9 @@
 //! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
 //! the city, not the sky.
 //!
+//! The distant cutouts, painted islands with their falls, are hidden for now at every setting
+//! (`weather/outlying.rs`).
+//!
 //! At Clouds Ultra a computed sky (`weather/clear_sky.rs`) comes before the painted backdrop while
 //! the cloud sea is drawn, and the two painted cloud planes hide. At every other setting nothing of
 //! it is there.

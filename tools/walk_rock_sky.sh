@@ -7,25 +7,22 @@ walk_omit_flag --reduce-motion
 # Use rock_sky_sheet.py to compare zoom-1500-sky-on and zoom-1500-sky-on-timed.
 # Both use F6 sky on and Original daylight, with a 3 s scripted wait and
 # no camera input between them. The elapsed capture time includes capture
-# overhead. Confirm Table and island landmarks align, then track water
-# streaks below the island lips and cloud features below the rim. Use the
-# full-size PNGs for fine features. Leave motion unverified if details
-# cannot be tracked. Pixel differences alone cannot establish motion.
+# overhead. Confirm Table landmarks align, then track cloud features below
+# the rim. Use the full-size PNGs for fine features. Leave motion unverified
+# if details cannot be tracked. Pixel differences alone cannot establish motion.
+# The painted islands far out are hidden until islands of real rock are built.
 # For the lighting comparison, use the unpanned zoom-1500-sky-on shot as
 # Original, followed by Dawn, Night and restored Original. With the sky on,
 # compare landmark alignment, sky and cloud colour, and visibility of the
-# islands and Table in all four frames. Check the return to Original by eye.
+# Table in all four frames. Check the return to Original by eye.
 #
 # At each distance, check that the Table landmarks align in sky-off and
-# sky-on. Compare the grey background to the islands and falls in sky-on.
+# sky-on. Compare the grey background to the sky in sky-on, which must show
+# neither islands nor a hard edge where they stood.
 # Look for fog softening the lower cliffs while the rim and districts remain
 # readable. Check that the Watch Stair to Fallow approach stays clear in the
-# wide views. In each sky-on pan pair, track the same near and distant island
-# edges against the storm backdrop. The near edges should shift farther than
-# the distant edges, opposite the pan. Mark relative movement unproven where
-# both depths cannot be tracked, especially in the tight view. The wide clamp
-# and the wheel steps in from it determine the requested distances. The game
-# log has no camera pose telemetry.
+# wide views. The wide clamp and the wheel steps in from it determine the
+# requested distances. The game log has no camera pose telemetry.
 set -eu
 
 fail() {
@@ -176,4 +173,4 @@ PY
 printf '%s\n' 'Rock City sky captured at the wide zoom clamp and near 200 m, then exited cleanly via F12.' \
     'Inspect falling water and drifting clouds in the unpanned wide Original pair with a 3 s wait.' \
     'Compare the fixed wide sky-on frames at Original, Dawn, Night and restored Original by eye.' \
-    'Camera framing, relative island motion, falls, fog and the east approach require rendered review.'
+    'Camera framing, fog and the east approach require rendered review.'

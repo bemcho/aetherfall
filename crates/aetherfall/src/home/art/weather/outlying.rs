@@ -8,9 +8,8 @@
 //!   stands in its place and takes over while the sea is drawn. Until then it looks like the first,
 //!   which lets its pipeline compile unseen.
 //! - **The painted cards** keep their material and change to the entry `fragment_in_weather`.
-//! - **Hidden for now** ([`OutlyingIslands`]) while the sea is drawn, until islands of real rock are
-//!   built. With `--agent-playtest`, [`ISLANDS_KEY`] brings them back for comparison. At the other
-//!   settings they stay whatever it says.
+//! - **Hidden for now** ([`OutlyingIslands`]) at every setting of the clouds, until islands of real
+//!   rock are built. With `--agent-playtest`, [`ISLANDS_KEY`] brings them back for comparison.
 
 use bevy::{
     asset::AssetEventSystems,
@@ -41,8 +40,8 @@ use crate::{
 /// With `--agent-playtest`, brings the islands far out back and takes them away.
 const ISLANDS_KEY: KeyCode = KeyCode::Numpad6;
 
-/// Whether Clouds Ultra shows the islands far out. The owner hid them on 22/12/2026: painted
-/// islands do not suit its sky, and islands of real rock come later.
+/// Whether the islands far out show. The owner hid them on 22/12/2026: islands of real rock come
+/// later.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum OutlyingIslands {
     Shown,
@@ -214,8 +213,8 @@ fn light_the_painted_islands(
     }
 }
 
-/// The painted shelves give way to those in the weather while the sea is drawn, and
-/// [`OutlyingIslands`] counts only then.
+/// Shows the islands as [`OutlyingIslands`] says. The painted shelves give way to those in the
+/// weather while the sea is drawn.
 pub(super) fn show_the_islands(
     drawn: Res<SeaDrawn>,
     islands: Res<OutlyingIslands>,
@@ -225,7 +224,7 @@ pub(super) fn show_the_islands(
     mut cards: Query<&mut Visibility, With<PaintedIsland>>,
 ) {
     let is_weather_drawn = drawn.0 && !shelves.is_empty();
-    let is_switched_off = is_weather_drawn && *islands == OutlyingIslands::Hidden;
+    let is_switched_off = *islands == OutlyingIslands::Hidden;
     let hidden_if = |hidden| {
         if hidden {
             Visibility::Hidden
@@ -235,7 +234,7 @@ pub(super) fn show_the_islands(
     };
     for child in roots.iter().flat_map(|children| children.iter()) {
         if let Ok(mut visibility) = painted_shelves.get_mut(child) {
-            visibility.set_if_neq(hidden_if(is_weather_drawn));
+            visibility.set_if_neq(hidden_if(is_switched_off || is_weather_drawn));
         }
     }
     for mut visibility in &mut shelves {
