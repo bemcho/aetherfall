@@ -578,13 +578,17 @@ mod tests {
         until_state(&mut app, AppState::Home);
         let written = saved(&home(&app).save_path).state.ledger.weighing.unwrap();
         assert_eq!(written.result, Some(ResultName::SetDown), "saved on return");
+        assert_eq!(
+            home(&app).speed,
+            HomeSpeed::One,
+            "the Month goes on by itself"
+        );
 
         frames(&mut app, 4 * FIXED_STEPS_PER_HOME_TICK);
         assert_eq!(records(&app), 1);
         let told = app.world().resource::<Told>();
         assert_eq!((told.recorded, told.sixteenth_dawns), (1, 1));
         assert_eq!(home(&app).sim.ledger().day, 16);
-        assert_eq!(home(&app).speed, HomeSpeed::One);
         assert_eq!(home(&app).sim.ledger().weighing_starts, 1);
         assert!(!in_a_weighing(&app));
     }
