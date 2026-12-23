@@ -30,7 +30,7 @@
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass, which the graphics owner (`graphics.rs`) gives Home's camera in
-//!   today's light and in the look's, and writes a quarter- or half-resolution set of targets:
+//!   today's light and in the look's, and writes a set of targets at a half to a quarter of its size:
 //!   radiance and transmittance, and the view depth it marched to. The upsample blends texels by
 //!   depth into the view's target: scene * transmittance + radiance. The clouds start their steps
 //!   in a 2x2 tile of four and are blended over exactly one tile, two or three texels a side, so
@@ -361,7 +361,7 @@ impl CloudsRow<'_> {
     }
 }
 
-/// How much one weather frame marches: the target's divisor of the window on each axis, the
+/// How much one weather frame marches: the target's divisor of the drawn picture on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
 /// several hundred steps a layer offline; these counts are far fewer, and their cost in the game
 /// is not proven.
@@ -4591,6 +4591,13 @@ fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     return found.blended / found.weight;
 }";
 
+    const SEES_NO_CLOUD_SOURCE: &str = r"@if(CLOUD_SEA)
+fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
+    let ray = camera_ray(ndc);
+    let reach = sea_reach(ray, surface_distance(ray, ndc, surface));
+    return reach.x >= reach.y;
+}";
+
     const CLOUDS_AT_SOURCE: &str = r"fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if sees_no_cloud(ndc, surface) {
         return CLEAR;
@@ -4640,6 +4647,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
             SEA_PICK_SOURCE,
+            SEES_NO_CLOUD_SOURCE,
             CLOUDS_AT_SOURCE,
             COMPOSITE_SOURCE,
             UPSAMPLE_SOURCE,
@@ -4970,6 +4978,20 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         choose_steam(&mut app, "high");
         assert_eq!(the_weather(&mut app).downscale(), 2);
         assert_eq!(the_weather(&mut app).quality(), CloudQuality::Low);
+    }
+
+    #[test]
+    fn the_sea_follows_the_render_scale_whatever_the_steam_asks() {
+        let scratch = Scratch::new("sea-downscale");
+        let rows = [(CLOUDS_SETTING, "ultra"), (STEAM_SETTING, "high")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        assert!(the_weather(&mut app).steam.is_some());
+        assert_eq!(the_weather(&mut app).downscale(), 2);
+        app.insert_resource(WantedSize::scaled_by(1.5));
+        app.update();
+        assert_eq!(the_weather(&mut app).downscale(), 3);
+        choose_steam(&mut app, "low");
+        assert_eq!(the_weather(&mut app).downscale(), 3);
     }
 
     /// Live Home with `rows` set, under a city of its own.

@@ -720,6 +720,29 @@ class HopTest(unittest.TestCase):
                     self.assertLess(len(wrong), len(there) / 20_000)
                     self.assertLess(wrong.max(initial=0), 50)
 
+    def test_a_needle_between_two_looks_is_found(self):
+        """No real tower is as thin and high as this one, so nothing else fails when a hop that reached too far stands."""
+        with tempfile.TemporaryDirectory() as folder:
+            clouds = CloudsOnTheCpu(folder)
+        _, _, _, tops, deck, extra, _ = clouds.kept
+        clear_sky = -3.0
+        for level in deck:
+            level[:] = clear_sky
+        at, height, steepest = np.array([0.0, 6000.0]), 2100.0, 5.5
+        for level in extra:
+            level[..., 0] = 1 / np.hypot(1, steepest)
+        for level in tops:
+            across = ((np.arange(level.shape[0]) + 0.5) / level.shape[0] - 0.5) * 2 * in_the_shader("RING_HALF_M")
+            east, south = np.meshgrid(across, across)
+            level[:] = np.maximum(height - steepest * np.hypot(east - at[0], south - at[1]), -1500)[..., None]
+        under_its_tip = in_the_shader("SEA_BASE_M") + height - 100
+        away = np.linspace(3800, 4200, 400)
+        eyes = np.stack([at[0] + away, np.full(400, under_its_tip), np.full(400, at[1])], -1)
+        ahead = np.tile([-1.0, 0.0, 0.0], (400, 1))
+        clouds.set_weather(0.0)
+        shows = clouds.sea_trans(eyes, ahead, away + 1500, 0.9)
+        self.assertLess(shows.max(), 0.01)
+
     def test_the_mist_before_the_waterfall_hides_as_much_as_its_fine_sum(self):
         """The mist is thin and stands far from any cloud: a march that hops or steps over it shows the water's end."""
         random = np.random.default_rng(1)
