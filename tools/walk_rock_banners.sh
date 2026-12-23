@@ -427,7 +427,7 @@ if [ "${0##*/}" = launch-rock-banners ]; then
     # Keep the child in the walker's session and launch the preview alone.
     . "$tree/tools/walk_flags.sh"
     walk_omit_flag --reduce-motion
-    "$binary" "${walk_still_flags[@]}" --rock-city || exit "$?"
+    "$binary" "${walk_still_flags[@]}" --rock-city "$@" || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi
@@ -469,6 +469,9 @@ printf '%s\n' "Retained Rock City banner frames at $out"
 
 # Park the pointer outside both waterfall crops and zoom to the Table limit.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
+# Home hides the painted islands, whose falls prove the motion here: Numpad 6 of an agent playtest
+# shows them.
+islands='key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30'
 # F2 shows the districts: the camera check reads two edges of The Skirts block.
 frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
@@ -479,7 +482,7 @@ quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2 sleep:0.5 key
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
 "$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home shown after' \
-    -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
+    -i "$wait_for_table $islands $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City banner walker failed in $out"
 
 log="$out/game.log"
@@ -492,7 +495,7 @@ markers=$(sed -nE 's/.*(Home ready|Game ready|M019 Rock City Table visible|M019 
 [ "$markers" = "Home ready
 $visual_ready
 $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
-if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
+if grep -Eq ' ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
     fail "Unexpected game or settings log in $log"
 fi
 grep -Eq 'Guessed window scale factor: 1$' "$log" || fail "Expected 1x scale in $log"

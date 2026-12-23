@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import sys
 
-assert sys.argv[1:] == ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"]
+assert sys.argv[1:] == ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city", "--agent-playtest"]
 out = Path(os.environ["AF_ROCK_MOTION_OUT"])
 assert os.environ["DISPLAY"] == ":124"
 assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ
@@ -44,8 +44,6 @@ logged = "/owner/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={logged} mode=windowed size=1280x720 window=1280x720")
 if forced:
     print("ui_feedback: reduce motion forced on")
-if fault == "agent-log":
-    print("Agent playtest quit shortcut: F12")
 if fault == "audio-underrun":
     print("2026-12-15T07:35:40Z ERROR rodio::stream: audio stream error: Buffer underrun/overrun occurred.")
 if fault == "settings-warning":
@@ -102,6 +100,7 @@ assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 
 frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
+    key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30
     at:1100:600 sleep:0.5 scroll:-56 sleep:1
     key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1
 """
@@ -464,7 +463,6 @@ class RockMotionWalkTests(unittest.TestCase):
             ("no-clean-exit", "Expected ordinary Home startup and clean exit", True),
             ("marker-order", "Expected ordinary Home startup and clean exit", True),
             ("forced", "Reduce Motion was forced on", True),
-            ("agent-log", "Unexpected game or settings log", True),
             ("audio-underrun", "Unexpected game or settings log", True),
             ("settings-log", "Expected isolated windowed 1280x720", True),
             ("settings-after", "Expected private windowed settings with Reduce Motion {mode}", True),
