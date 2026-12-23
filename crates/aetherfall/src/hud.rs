@@ -90,7 +90,7 @@ struct CoverLabel(SquadId);
 #[derive(Component)]
 struct LivingLabel(u8);
 
-#[derive(Component)]
+#[derive(Component, PartialEq)]
 struct OverlayAnchor(Vec3);
 
 // Projected before UI layout, consumed by island labels after layout.
@@ -383,7 +383,7 @@ fn sync_readouts(
             commands.entity(entity).despawn();
             continue;
         };
-        anchor.0 = transform.translation;
+        anchor.set_if_neq(OverlayAnchor(transform.translation));
         existing.push(squad.id);
         let paint = ReadoutPaint::new(&game, squad);
         for child in children.iter() {
@@ -394,28 +394,28 @@ fn sync_readouts(
                 label.0 = paint.living.to_string();
             }
         }
-        for (segment, mut node, mut color) in &mut views.segments {
+        for (segment, node, mut color) in &mut views.segments {
             if segment.0 == squad.id {
-                node.width = paint.segment_width(segment.1);
-                color.0 = paint.health_color;
+                set_width(node, paint.segment_width(segment.1));
+                color.set_if_neq(BackgroundColor(paint.health_color));
             }
         }
-        for (fill, mut node, mut color) in &mut views.suppression {
+        for (fill, node, mut color) in &mut views.suppression {
             if fill.0 == squad.id {
-                node.width = paint.suppression_width;
-                color.0 = paint.suppression_color;
+                set_width(node, paint.suppression_width);
+                color.set_if_neq(BackgroundColor(paint.suppression_color));
             }
         }
-        for (label, mut node) in &mut views.pinned_labels {
+        for (label, node) in &mut views.pinned_labels {
             if label.0 == squad.id {
-                node.display = paint.pinned_display;
+                set_display(node, paint.pinned_display);
             }
         }
-        for (label_id, mut node, mut label) in &mut views.cover_labels {
+        for (label_id, node, mut label) in &mut views.cover_labels {
             if label_id.0 != squad.id {
                 continue;
             }
-            node.display = paint.cover_display();
+            set_display(node, paint.cover_display());
             if label.0 != paint.cover_text {
                 label.0 = paint.cover_text.to_owned();
             }
@@ -448,6 +448,16 @@ fn deck_readout_squad(game: &Match, id: SquadId) -> Option<&Squad> {
     ) && game.sim.sees(game.human, id)
         && has_living_soldier(game, squad))
     .then_some(squad)
+}
+
+/// The UI lays out every node that was written, also with the value it had.
+fn set_width(node: Mut<Node>, width: Val) {
+    node.map_unchanged(|node| &mut node.width).set_if_neq(width);
+}
+
+fn set_display(node: Mut<Node>, display: Display) {
+    node.map_unchanged(|node| &mut node.display)
+        .set_if_neq(display);
 }
 
 struct ReadoutPaint {
@@ -856,8 +866,10 @@ fn project_overlays(
         );
         for (_, entity, position) in rows {
             let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
-            node.left = Val::Px(position.x);
-            node.top = Val::Px(position.y);
+            let corner = [Val::Px(position.x), Val::Px(position.y)];
+            if [node.left, node.top] != corner {
+                [node.left, node.top] = corner;
+            }
         }
     }
     for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
@@ -2944,6 +2956,21 @@ mod tests {
         assert_eq!(app.world().get::<Text>(label).unwrap().0, "5");
         assert_text_style::<LivingLabel>(&mut app, UiFont::Mono, 13.0, UiTheme::PRIMARY_TEXT);
         assert_ignores_pointer::<ReadoutView>(&mut app);
+
+        let layout_ticks = |world: &mut World| {
+            let mut nodes = world.query::<(Entity, Ref<Node>)>();
+            let nodes = nodes.iter(world);
+            nodes
+                .map(|(entity, node)| (entity, node.last_changed()))
+                .collect::<Vec<_>>()
+        };
+        app.update();
+        let standing = layout_ticks(app.world_mut());
+        app.update();
+        assert!(
+            layout_ticks(app.world_mut()) == standing,
+            "a held battle under a still camera writes no UI node"
+        );
 
         let text_change_tick = |world: &World| {
             world
