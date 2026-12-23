@@ -2082,7 +2082,8 @@ mod tests {
 
     #[test]
     fn rule_7_many_finished_months_scroll_with_each_name_on_one_line() {
-        const MONTHS: usize = 12;
+        // More than the largest window has room for.
+        const MONTHS: usize = 24;
         let scratch = Scratch::new("slots-finished-scroll");
         for number in 1..=MONTHS as u32 {
             keep_a_month(&scratch, number);
