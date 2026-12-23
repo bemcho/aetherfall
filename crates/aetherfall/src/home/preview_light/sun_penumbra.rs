@@ -15,6 +15,8 @@
 //!   that the map tells how far off a thrower is, and a cascade holds the points of the one before.
 //! - **A new Bevy.** Only the text whose checksum is [`ENGINE_SHA256`] is changed. With any other, or
 //!   none at the known path, edges and cascades stay Bevy's, and the log has an error.
+//! - **The plants' own shade.** `garden_motion.wesl` says here how much sun a tree's own crown lets
+//!   through, by a function that must be there: a text we do not know gets one that does nothing.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
@@ -38,6 +40,8 @@ const ENGINE_SHA256: &str = "b4bc00ab8a5855f6fdf843b7da8315b3b06c6130c6bb79aa502
 const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
+/// What the plants' shader calls, for an engine's text without the penumbra.
+const NO_OWN_SHADE: &str = "fn set_plant_own_shade(shade: f32) {}\n";
 
 /// How far before a cascade's part of the view its depth starts: the city's highest tower throws
 /// its shadow less far along the sun's rays.
@@ -47,7 +51,7 @@ const LEEWARD_STRETCH_M: f32 = 150.0;
 
 /// Why Bevy's shadow shader keeps its own edges.
 #[derive(Debug, PartialEq, Eq)]
-enum EngineShaderError {
+pub(in crate::home) enum EngineShaderError {
     /// It is not the text the penumbra was written for.
     UnknownText { sha256: String },
     /// It is not where Bevy used to keep it.
@@ -109,18 +113,21 @@ fn put_the_penumbra_in_place(
     let Some(shader) = shaders.get(&engine.0) else {
         return;
     };
-    let changed = with_the_penumbra(shader.source.as_str());
-    commands.remove_resource::<EngineShadows>();
-    match changed {
+    let text = match with_the_penumbra(shader.source.as_str()) {
         Ok(text) => {
-            if let Some(mut shader) = shaders.get_mut(&engine.0) {
-                shader.source = Source::Wesl(text.into());
-                commands.insert_resource(PenumbraInPlace);
-                info!("Home sun shadows: edges as wide as the sun makes them");
-            }
+            commands.insert_resource(PenumbraInPlace);
+            info!("Home sun shadows: edges as wide as the sun makes them");
+            text
         }
-        Err(unknown) => error!("{unknown}"),
+        Err(unknown) => {
+            error!("{unknown}");
+            without_own_shade(shader.source.as_str())
+        }
+    };
+    if let Some(mut shader) = shaders.get_mut(&engine.0) {
+        shader.source = Source::Wesl(text.into());
     }
+    commands.remove_resource::<EngineShadows>();
 }
 
 fn report_a_missing_engine_shader(
@@ -135,8 +142,13 @@ fn report_a_missing_engine_shader(
     }
 }
 
+/// The engine's shadow shader as it is, for plants that then have no shade of their own.
+pub(in crate::home) fn without_own_shade(engine: &str) -> String {
+    format!("{engine}\n{NO_OWN_SHADE}")
+}
+
 /// The engine's shadow shader with our filter in the place of its own.
-fn with_the_penumbra(engine: &str) -> Result<String, EngineShaderError> {
+pub(in crate::home) fn with_the_penumbra(engine: &str) -> Result<String, EngineShaderError> {
     let sha256 = format!("{:x}", Sha256::digest(engine));
     if sha256 != ENGINE_SHA256 {
         return Err(EngineShaderError::UnknownText { sha256 });
@@ -308,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_we_do_not_know_stays_as_it_is() {
+    fn a_text_we_do_not_know_only_gets_what_the_plants_call() {
         let mut world = World::new();
         let mut shaders = Assets::<Shader>::default();
         let unknown = shaders.add(Shader::from_wesl("const NEW: u32 = 1u;", ENGINE_PATH));
@@ -318,7 +330,10 @@ mod tests {
         world.run_system_once(put_the_penumbra_in_place).unwrap();
 
         let shader = world.resource::<Assets<Shader>>().get(&unknown).unwrap();
-        assert_eq!(shader.source.as_str(), "const NEW: u32 = 1u;");
+        assert_eq!(
+            shader.source.as_str(),
+            format!("const NEW: u32 = 1u;\n{NO_OWN_SHADE}")
+        );
         assert!(!world.contains_resource::<EngineShadows>());
         assert!(
             !world.contains_resource::<PenumbraInPlace>(),

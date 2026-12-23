@@ -115,7 +115,56 @@ pub(super) struct WindUniform {
     pub(super) dog: Vec3,
     pub(super) human_heading: Vec2,
     pub(super) dog_heading: Vec2,
+    /// The species' [`Crown`]; all zero for one that does not shade itself.
+    pub(super) crown_middle: Vec3,
+    pub(super) sun_to: f32,
+    pub(super) crown_radii: Vec3,
+    pub(super) shade_from: f32,
 }
+
+/// A tree's crown as an ellipsoid in its model's own units, height 1. A tree that throws no shadow
+/// is shaded by it (`casting.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Crown {
+    middle: Vec3,
+    radii: Vec3,
+    /// A leaf has the full sun as long as the ray's way to it through the crown is no longer.
+    sun_to: f32,
+    /// It has no sun from this way on.
+    shade_from: f32,
+}
+
+/// The trees whose dark side can be seen from where they throw no shadow. The numbers are fitted to
+/// the shadow map's shade on the trees as the city stretches them.
+const CROWNS: [(&str, Crown); 3] = [
+    (
+        "cypress",
+        Crown {
+            middle: Vec3::new(0.002, 0.485, 0.0),
+            radii: Vec3::new(0.135, 0.553, 0.136),
+            sun_to: 0.083,
+            shade_from: 0.372,
+        },
+    ),
+    (
+        "holm-oak",
+        Crown {
+            middle: Vec3::new(-0.047, 0.505, -0.077),
+            radii: Vec3::new(0.696, 0.575, 0.796),
+            sun_to: 0.138,
+            shade_from: 0.716,
+        },
+    ),
+    (
+        "shrub-tall",
+        Crown {
+            middle: Vec3::new(0.049, 0.475, 0.014),
+            radii: Vec3::new(0.650, 0.476, 0.596),
+            sun_to: 0.198,
+            shade_from: 0.547,
+        },
+    ),
+];
 
 impl WindUniform {
     /// The wind of a species mesh with `bounds`, blowing at `breeze`.
@@ -139,12 +188,34 @@ impl WindUniform {
             dog: NO_BODY,
             human_heading: NO_HEADING,
             dog_heading: NO_HEADING,
+            crown_middle: Vec3::ZERO,
+            sun_to: 0.0,
+            crown_radii: Vec3::ZERO,
+            shade_from: 0.0,
+        }
+    }
+
+    /// The same wind with the crown of `species`, if it is one of the trees that have one.
+    pub(super) fn with_crown_of(self, species: &str) -> Self {
+        let Some((_, crown)) = CROWNS.iter().find(|(name, _)| *name == species) else {
+            return self;
+        };
+        Self {
+            crown_middle: crown.middle,
+            sun_to: crown.sun_to,
+            crown_radii: crown.radii,
+            shade_from: crown.shade_from,
+            ..self
         }
     }
 }
 
 impl MaterialExtension for GardenWind {
     fn vertex_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
         SHADER_PATH.into()
     }
 
@@ -395,6 +466,79 @@ mod tests {
 
     const GARDEN_STAGES: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e01");
     const BEVY_FALLBACK: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e02");
+
+    /// `way_through_crown` of `garden_motion.wesl`.
+    fn way_through_crown(in_crown: Vec3, radii: Vec3, to_sun: Vec3) -> f32 {
+        let along = to_sun / radii;
+        let a = along.dot(along);
+        let b = in_crown.dot(along);
+        let c = in_crown.dot(in_crown) - 1.0;
+        let inside = b * b - a * c;
+        if inside <= 0.0 {
+            return 0.0;
+        }
+        let half_chord = inside.sqrt();
+        let way = ((half_chord - b).max(0.0) - (-half_chord - b).max(0.0)) / a;
+        way * to_sun.length()
+    }
+
+    /// The share of the sun that `own_shade` of `garden_motion.wesl` leaves at a place given from
+    /// the crown's middle in its radii.
+    fn sun_left(crown: &Crown, in_crown: Vec3, to_sun: Vec3) -> f32 {
+        let way = way_through_crown(in_crown, crown.radii, to_sun);
+        let t = ((way - crown.sun_to) / (crown.shade_from - crown.sun_to)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The point of the crown's skin that the sun meets first.
+    fn toward_the_sun(crown: &Crown, to_sun: Vec3) -> Vec3 {
+        (to_sun / crown.radii).normalize()
+    }
+
+    #[test]
+    fn a_crown_has_the_whole_sun_before_it_and_less_behind() {
+        let suns = [Vec3::new(-3.0, 5.0, 2.0), Vec3::new(-3.0, 1.0, 2.0)].map(Vec3::normalize);
+        for (species, crown) in &CROWNS {
+            for to_sun in suns {
+                let front = toward_the_sun(crown, to_sun);
+                let left = [front, Vec3::ZERO, -front].map(|at| sun_left(crown, at, to_sun));
+                assert_eq!(left[0].to_bits(), 1.0_f32.to_bits(), "{species}: {left:?}");
+                assert!(left[1] > left[2], "{species}: {left:?}");
+                assert!(left[2] < 0.35, "{species}: {left:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tree_stretched_wide_is_shaded_as_the_model_is() {
+        let (_, crown) = &CROWNS[0];
+        let to_sun = Vec3::new(-3.0, 5.0, 2.0).normalize();
+        let at = -toward_the_sun(crown, to_sun) * 0.5;
+        // A tree k times as wide, under a sun leant by as much, throws the model's own shade.
+        for k in [0.6, 1.0, 1.4, 2.2] {
+            let stretch = Vec3::new(k, 1.0, k);
+            let leant = (to_sun * stretch).normalize();
+            let in_model = leant / stretch;
+            let way = way_through_crown(at, crown.radii, in_model);
+            let model = way_through_crown(at, crown.radii, to_sun);
+            assert!((way - model).abs() < 1e-5, "{k}: {way} and {model}");
+        }
+    }
+
+    #[test]
+    fn every_crown_is_a_trees_and_no_other_species_has_one() {
+        let plain = WindUniform::new(1.0, BREEZE);
+        for (species, crown) in &CROWNS {
+            assert!(crown.radii.min_element() > 0.0, "{species}");
+            assert!((0.0..crown.shade_from).contains(&crown.sun_to), "{species}");
+            let shaded = plain.with_crown_of(species);
+            assert_eq!(shaded.crown_middle, crown.middle, "{species}");
+            assert_eq!(shaded.crown_radii, crown.radii, "{species}");
+            assert_eq!(shaded.shade_from.to_bits(), crown.shade_from.to_bits());
+        }
+        assert_eq!(plain.with_crown_of("olive"), plain);
+        assert_eq!(plain.shade_from.to_bits(), 0.0_f32.to_bits());
+    }
 
     /// A pipeline as Bevy hands it to the material: the gardens' vertex stage under `defs`, and
     /// no fragment stage.

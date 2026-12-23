@@ -344,7 +344,7 @@ fn distance_from_eye_m(world_position: vec4<f32>) -> f32 {
     );
 }
 
-fn sample_directional_cascade(
+fn sample_soft_cascade(
     light_id: u32,
     cascade_index: u32,
     frag_position: vec4<f32>,
@@ -409,4 +409,27 @@ fn sample_directional_cascade(
         clamp(u32(TAPS_PER_PIXEL * width_pixels), FEWEST_TAPS, MOST_TAPS),
     );
     return mix(engine_light, light_past_near_throwers(map, disc, engine_light, frag_coord_xy), share);
+}
+
+/// The share of the sun that a plant's own crown lets through to this point; 1 on all else. Only a
+/// plant that throws no shadow sets it (`garden_motion.wesl`).
+var<private> plant_own_shade: f32 = 1.0;
+
+fn set_plant_own_shade(shade: f32) {
+    plant_own_shade = shade;
+}
+
+/// What Bevy asks for the sun's light at a point, on a surface and through a leaf alike.
+fn sample_directional_cascade(
+    light_id: u32,
+    cascade_index: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    if (plant_own_shade <= 0.0) {
+        return 0.0;
+    }
+    return plant_own_shade
+        * sample_soft_cascade(light_id, cascade_index, frag_position, surface_normal, frag_coord_xy);
 }
