@@ -5,8 +5,8 @@ use af_sim::{
     Action, Cell, Command, Dest, Len, Order, Place, Pos2, Seat, Sim, SimEvent, SquadId, TICK_HZ,
     Target, Tick,
     data::GameData,
-    metres,
-    testkit::{BELLWETHER, spawn},
+    isqrt, metres,
+    testkit::{BELLWETHER, VIGIL, spawn},
     trace::{CommandLog, MatchSetup, Scenario, SquadSpawn, assert_lines_match, hash_line, run_log},
 };
 
@@ -308,6 +308,18 @@ fn no_enemy_can_hide_from_the_search_for_ever() {
     }
 }
 
+/// The goal the squads' own orders name, while one of them walks.
+fn walking_to(battle: &Battle, ids: [SquadId; 2]) -> Option<Dest> {
+    ids.into_iter().find_map(|id| match battle.order_of(id) {
+        Order::AttackMove { to } => Some(to),
+        _ => None,
+    })
+}
+
+/// What the leader can gain after it should have stopped: it walks on until the next thought
+/// and the order's delay, and then finishes the cell it is crossing.
+const LEAD_MARGIN_M: i64 = 6;
+
 #[test]
 fn the_faster_wait_for_the_slowest() {
     let mut battle = Battle::new(
@@ -317,33 +329,118 @@ fn the_faster_wait_for_the_slowest() {
         ]),
         &[Seat::West],
     );
-    // The lead over the slowest is what the rule limits. On the straight way to the first point
-    // that is the distance between them; at a turn both can stand anywhere near the point.
-    let lead = i64::from(rules().wait_beyond_m);
-    let on_the_way = metres(lead + 8);
-    let at_a_turn = metres(lead + 2 * i64::from(rules().arrived_within_m));
-    let far_side = battle
-        .sim
-        .grid(BELLWETHER, af_sim::Layer::Deck)
-        .centre(Cell { col: 64, row: 36 });
-    let arrived = metres(i64::from(rules().arrived_within_m) + 2);
-    let mut turned = false;
-    let mut furthest_east = Len::MIN;
+    let (fast, slow) = (SquadId(1), SquadId(2));
+    let limit = metres(i64::from(rules().wait_beyond_m) + LEAD_MARGIN_M);
+    let mut goals = Vec::<Pos2>::new();
     for _ in 0..1_200 {
         battle.step();
-        let dist2 = battle.squad_dist2(SquadId(1), SquadId(2)).unwrap();
-        turned |= ground_pos(&battle, SquadId(2)).dist2(far_side) <= arrived.pow(2);
-        let apart = if turned { at_a_turn } else { on_the_way };
+        if let Some(to) = walking_to(&battle, [fast, slow]) {
+            let goal = battle.sim.grid(to.island, to.layer).centre(to.cell);
+            if goals.last() != Some(&goal) {
+                goals.push(goal);
+            }
+        }
+        let Some(&goal) = goals.last() else {
+            continue;
+        };
+        let to_go = |id| {
+            let dist2 = ground_pos(&battle, id).dist2(goal);
+            isqrt(dist2.unsigned_abs()).cast_signed()
+        };
+        let lead = to_go(fast).abs_diff(to_go(slow));
         assert!(
-            dist2 <= apart * apart,
-            "tick {}: the squads strung out",
+            lead <= limit.unsigned_abs(),
+            "tick {}: a lead of {lead}",
             battle.sim.tick()
         );
-        let mortar = battle.sim.squad(SquadId(2)).unwrap();
-        furthest_east = furthest_east.max(battle.sim.world_pos(mortar).x);
     }
-    let start = battle.sim.islands()[usize::from(BELLWETHER.0)].centre.x;
-    assert!(furthest_east > start + metres(30), "they did not set out");
+    let turned = goals
+        .iter()
+        .any(|goal| goal.dist2(goals[0]) > metres(30).pow(2));
+    assert!(turned, "no second leg was walked: {goals:?}");
+}
+
+#[test]
+fn a_pinned_squad_is_waited_for_and_not_ordered() {
+    // The West sees one metre, so a Stormlance it never sees can pin its slow squad.
+    let mut data = GameData::builtin();
+    for name in [BULWARK, MORTAR] {
+        let unit = data.unit_named(name).unwrap();
+        data.units[usize::from(unit.0)].sight_m = 1;
+    }
+    let mortar = data.unit_named(MORTAR).unwrap();
+    data.units[usize::from(mortar.0)].soldier_hp = 1_000;
+    let stormlance = data.unit_named(STORMLANCE).unwrap();
+    data.units[usize::from(stormlance.0)].weapon.suppression = 1_000;
+    let squads = vec![
+        on_bellwether(Seat::West, BULWARK, 30, 37),
+        on_bellwether(Seat::West, MORTAR, 3, 37),
+        on_bellwether(Seat::East, STORMLANCE, 3, 12),
+    ];
+    let mut battle = Battle::with_data(data, scenario(squads), &[Seat::West]);
+    let (fast, slow) = (SquadId(1), SquadId(2));
+    let pinned = |battle: &Battle| {
+        let squad = battle.sim.squad(slow).expect("the slow squad");
+        squad.pinned(&battle.sim.data().balance.suppression)
+    };
+
+    while !pinned(&battle) {
+        assert!(battle.sim.tick() < 200, "the slow squad was not pinned");
+        battle.step();
+    }
+    for _ in 0..2 * rules().decide_every_ticks {
+        battle.step();
+    }
+    assert!(pinned(&battle));
+    assert_eq!(battle.order_of(fast), Order::Idle, "it waits");
+
+    while !matches!(battle.order_of(fast), Order::AttackMove { .. }) {
+        assert!(battle.sim.tick() < 1_200, "it waits for ever");
+        battle.step();
+    }
+}
+
+#[test]
+fn a_party_that_is_pinned_to_the_last_squad_is_given_no_order() {
+    let mut data = GameData::builtin();
+    data.balance.suppression.pinned_at = 0;
+    let squads = vec![
+        on_bellwether(Seat::West, TIDELINE, 10, 37),
+        on_bellwether(Seat::West, MORTAR, 10, 39),
+    ];
+    let mut battle = Battle::with_data(data, scenario(squads), &[Seat::West]);
+
+    for _ in 0..4 * rules().decide_every_ticks {
+        assert!(battle.step().is_empty());
+    }
+    assert_eq!(battle.bots[0].withheld(), 0);
+}
+
+#[test]
+fn of_two_enemies_as_near_it_makes_for_the_lower_id() {
+    // Both 30 m away: seen by the Breachers, and beyond their 25 m range.
+    let mut battle = Battle::new(
+        scenario(vec![
+            on_bellwether(Seat::West, BREACHER, 13, 37),
+            on_bellwether(Seat::East, SALVAGE, 27, 42),
+            on_bellwether(Seat::East, SALVAGE, 27, 32),
+        ]),
+        &[],
+    );
+    for _ in 0..rules().decide_every_ticks {
+        battle.step();
+    }
+
+    let orders = Bot::new(Seat::West, rules()).think(&battle.sim);
+
+    assert_eq!(
+        orders,
+        [Action::Move {
+            squads: vec![SquadId(1)],
+            to: dest(27, 42),
+            attack: true,
+        }]
+    );
 }
 
 #[test]
@@ -485,4 +582,146 @@ fn a_mortar_inside_its_minimum_range_backs_off() {
 #[test]
 fn a_mortar_with_the_decks_edge_behind_it_goes_round_to_its_range() {
     assert_backs_off_and_wins(1, 11);
+}
+
+/// An idle West mortar with an idle crew too near to fire at, which cannot shoot back.
+fn assert_an_idle_mortar_steps_back_and_wins(mortar: (u16, u16), crew: (u16, u16)) {
+    let mut battle = Battle::new(
+        scenario(vec![
+            on_bellwether(Seat::West, MORTAR, mortar.0, mortar.1),
+            on_bellwether(Seat::East, SALVAGE, crew.0, crew.1),
+        ]),
+        &[],
+    );
+    // The bot joins once the crew is in sight, so that no search walk moves the mortar first.
+    for _ in 0..rules().decide_every_ticks {
+        battle.step();
+    }
+    battle.bots.push(Bot::new(Seat::West, rules()));
+    let mut orders = Vec::new();
+    while battle.sim.squad(SquadId(2)).is_some() {
+        assert!(battle.sim.tick() < 1_800, "it never fires: {orders:?}");
+        orders.extend(battle.step());
+    }
+    assert_eq!(orders.len(), 1, "{orders:?}");
+}
+
+/// The spot 55 m from the crew is off the deck, and the edge leaves one 6 m from the mortar.
+#[test]
+fn a_mortar_near_the_decks_edge_steps_back_the_few_metres_it_needs() {
+    assert_an_idle_mortar_steps_back_and_wins((3, 37), (21, 37));
+}
+
+#[test]
+fn a_mortar_near_the_decks_corner_steps_back_the_few_metres_it_needs() {
+    assert_an_idle_mortar_steps_back_and_wins((2, 2), (15, 15));
+}
+
+#[test]
+fn a_mortar_in_range_steps_back_when_an_enemy_closes_in() {
+    let mut data = GameData::builtin();
+    let salvage = data.unit_named(SALVAGE).unwrap();
+    // It must live to walk into the dead zone.
+    data.units[usize::from(salvage.0)].soldier_hp = 10_000;
+    let squads = vec![
+        on_bellwether(Seat::West, MORTAR, 3, 37),
+        on_bellwether(Seat::East, SALVAGE, 35, 37),
+    ];
+    let mut battle = Battle::with_data(data, scenario(squads), &[]);
+    let (mortar, crew) = (SquadId(1), SquadId(2));
+    for _ in 0..rules().decide_every_ticks {
+        battle.step();
+    }
+    battle.bots.push(Bot::new(Seat::West, rules()));
+    // The crew walks to 36 m from the mortar: inside its minimum range, beyond the crew's own.
+    let tick = battle.sim.tick() + battle.sim.data().balance.match_rules.input_delay_ticks;
+    battle.log.push(Command {
+        tick,
+        seat: Seat::East,
+        action: Action::Move {
+            squads: vec![crew],
+            to: dest(21, 37),
+            attack: false,
+        },
+    });
+    let there = battle
+        .sim
+        .grid(BELLWETHER, af_sim::Layer::Deck)
+        .centre(Cell { col: 21, row: 37 });
+
+    while ground_pos(&battle, crew) != there
+        || battle.sim.squad(mortar).unwrap().target != Some(Target::Squad(crew))
+    {
+        assert!(battle.sim.tick() < 1_200, "it does not fire again");
+        battle.step();
+    }
+    let minimum = metres(MORTAR_MINIMUM_M);
+    assert!(battle.squad_dist2(mortar, crew).unwrap() >= minimum * minimum);
+}
+
+#[test]
+fn a_mortar_with_no_point_it_could_fire_from_is_left_alone() {
+    // From the middle of a 60 m spire only the very corners are 40 m away.
+    let mut battle = Battle::new(
+        scenario(vec![
+            spawn(Seat::West, MORTAR, VIGIL.0, 7, 15),
+            spawn(Seat::East, SALVAGE, VIGIL.0, 15, 15),
+        ]),
+        &[],
+    );
+    for _ in 0..rules().decide_every_ticks {
+        battle.step();
+    }
+
+    let orders = Bot::new(Seat::West, rules()).think(&battle.sim);
+    assert!(orders.is_empty(), "{orders:?}");
+}
+
+/// What the West orders at its first thought about one enemy it sees.
+fn first_orders_against(mortar: SquadSpawn, enemy: SquadSpawn) -> Vec<Action> {
+    let mut battle = Battle::new(scenario(vec![mortar, enemy]), &[]);
+    for _ in 0..rules().decide_every_ticks {
+        battle.step();
+    }
+    Bot::new(Seat::West, rules()).think(&battle.sim)
+}
+
+#[test]
+fn where_no_spot_keeps_the_standoff_a_mortar_makes_for_one_beyond_its_minimum() {
+    let orders = first_orders_against(
+        spawn(Seat::West, MORTAR, VIGIL.0, 2, 2),
+        spawn(Seat::East, SALVAGE, VIGIL.0, 7, 7),
+    );
+
+    let corner = Dest {
+        island: VIGIL,
+        layer: af_sim::Layer::Deck,
+        cell: Cell { col: 22, row: 22 },
+    };
+    assert_eq!(
+        orders,
+        [Action::Move {
+            squads: vec![SquadId(1)],
+            to: corner,
+            attack: true,
+        }]
+    );
+}
+
+#[test]
+fn a_spot_that_keeps_the_standoff_is_chosen_before_a_nearer_one_that_does_not() {
+    // The edge is behind the mortar; the nearest point it could fire from is only 40 m out.
+    let orders = first_orders_against(
+        on_bellwether(Seat::West, MORTAR, 5, 37),
+        on_bellwether(Seat::East, SALVAGE, 10, 37),
+    );
+
+    assert_eq!(
+        orders,
+        [Action::Move {
+            squads: vec![SquadId(1)],
+            to: dest(9, 9),
+            attack: true,
+        }]
+    );
 }

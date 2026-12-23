@@ -399,6 +399,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     if flags.mock_board.is_some() && flags.battle_requested {
         return Err("--mock-board: cannot be combined with battle flags".into());
     }
+    if flags.bot && flags.mock_board.is_some() {
+        return Err("--bot cannot be used with --mock-board: a mock board has no battle".into());
+    }
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
@@ -921,6 +924,19 @@ mod tests {
             assert_eq!(
                 parse(&argv(args)).unwrap_err(),
                 "--bot cannot be used with --replay: the log holds the orders already"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_with_a_mock_board_is_refused_for_it_has_no_battle() {
+        for args in [
+            ["--mock-board", "1", "--bot"],
+            ["--bot", "--mock-board", "1"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--bot cannot be used with --mock-board: a mock board has no battle"
             );
         }
     }

@@ -96,6 +96,11 @@ impl BotRules {
             let requirement = "must be at least reorder_beyond_m".into();
             return Err(invalid("arrived_within_m", requirement));
         }
+        // A firing spot nearer to the dead zone than that would be left for every small move.
+        if self.standoff_beyond_minimum_m < self.reorder_beyond_m {
+            let requirement = "must be at least reorder_beyond_m".into();
+            return Err(invalid("standoff_beyond_minimum_m", requirement));
+        }
         Ok(())
     }
 }
@@ -152,6 +157,11 @@ mod tests {
                 "search_spacing_m: 40",
                 "search_spacing_m: 1001",
                 "search_spacing_m",
+            ),
+            (
+                "standoff_beyond_minimum_m: 15",
+                "standoff_beyond_minimum_m: 7",
+                "standoff_beyond_minimum_m",
             ),
         ] {
             let error = changed(from, to).unwrap_err().to_string();

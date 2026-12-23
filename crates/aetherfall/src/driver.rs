@@ -79,6 +79,19 @@ pub struct Driver {
 #[derive(Resource)]
 struct Opponent(Bot);
 
+impl Opponent {
+    /// This tick's orders, with a warning when some had to be held back.
+    fn orders(&mut self, sim: &Sim) -> Vec<Action> {
+        let before = self.0.withheld();
+        let orders = self.0.think(sim);
+        let withheld = self.0.withheld();
+        if withheld > before {
+            warn!("Opponent: orders the battle would refuse were not given, {withheld} so far");
+        }
+        orders
+    }
+}
+
 fn add_opponent(app: &mut App, seat: Seat) {
     let rules =
         BotRules::builtin().unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
@@ -193,7 +206,7 @@ fn step_match(
     }
     if let Some(mut opponent) = opponent {
         let seat = opponent.0.seat();
-        let orders = opponent.0.think(sim);
+        let orders = opponent.orders(sim);
         batch.extend(orders.into_iter().map(|action| (seat, action)));
     }
     batch.sort_by_key(|(seat, _)| *seat);

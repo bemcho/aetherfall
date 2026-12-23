@@ -6,13 +6,15 @@
 
 mod orders;
 mod rules;
+mod search;
 
 use std::collections::BTreeMap;
 
 use af_sim::{Action, Place, Seat, Sim, Squad, Target};
 
-use orders::{Field, Member, Orders, Search, against};
+use orders::{Field, Member, Orders, Wish};
 pub use rules::{BotRules, BotRulesError};
+use search::Search;
 
 pub struct Bot {
     seat: Seat,
@@ -35,7 +37,7 @@ impl Bot {
         self.seat
     }
 
-    /// The actions the simulation would have refused, and which were therefore not given.
+    /// How often a squad was left out of an order because the simulation would have refused it.
     pub fn withheld(&self) -> u32 {
         self.withheld
     }
@@ -56,26 +58,31 @@ impl Bot {
         });
         let mut orders = Orders::new(&self.rules);
         for (field, members) in own {
+            let seat = self.seat;
             let search = self
                 .searches
                 .entry(field)
-                .or_insert_with(|| Search::new(sim, field, self.seat, &members, &self.rules));
-            let free: Vec<Member<'_>> = members
-                .into_iter()
-                .filter(|member| takes_orders(sim, member.squad))
-                .collect();
+                .or_insert_with(|| Search::new(sim, field, seat, &members, &self.rules));
+            let free = members
+                .iter()
+                .copied()
+                .filter(|member| takes_orders(sim, member.squad));
             match seen.get(&field) {
                 Some(enemies) => {
                     for member in free {
-                        if let Some(wish) = against(sim, field, member, enemies, &self.rules) {
-                            orders.add(sim, member, wish);
-                        }
+                        orders.engage(sim, field, member, &members, enemies);
                     }
                 }
                 None => {
-                    let wishes = search.wishes(sim, field, &free, &self.rules);
-                    for (member, wish) in free.into_iter().zip(wishes) {
-                        orders.add(sim, member, wish);
+                    // Every squad has a say in where and how fast the search goes, also one
+                    // that cannot be ordered now.
+                    let reaches =
+                        |squad, to| sim.check(seat, &Wish::Walk(to).action(vec![squad])).is_ok();
+                    let wishes = search.wishes(sim, field, &members, &self.rules, reaches);
+                    for (&member, wish) in members.iter().zip(wishes) {
+                        if takes_orders(sim, member.squad) {
+                            orders.add(sim, member, wish);
+                        }
                     }
                 }
             }
@@ -84,11 +91,9 @@ impl Bot {
     }
 
     fn only_accepted(&mut self, sim: &Sim, orders: Orders) -> Vec<Action> {
-        let (accepted, refused): (Vec<_>, Vec<_>) = orders
-            .into_actions()
-            .partition(|action| sim.check(self.seat, action).is_ok());
-        let refused = u32::try_from(refused.len()).unwrap_or(u32::MAX);
-        self.withheld = self.withheld.saturating_add(refused);
+        let (accepted, left_out) =
+            orders.into_accepted(|action| sim.check(self.seat, action).is_ok());
+        self.withheld = self.withheld.saturating_add(left_out);
         accepted
     }
 }

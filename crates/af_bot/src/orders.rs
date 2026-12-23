@@ -1,11 +1,11 @@
 //! What the opponent wants of each squad, and the actions that say so.
 
 use af_sim::{
-    Action, CELL_LEN, Cell, Dest, IslandId, Layer, Len, Order, Pos2, Seat, Sim, Squad, SquadId,
+    Action, CELL_LEN, Cell, Dest, IslandId, Layer, Len, Order, Pos2, Sim, Squad, SquadId,
     data::UnitDef, grid::Grid, isqrt, metres,
 };
 
-use crate::rules::BotRules;
+use crate::{rules::BotRules, search::search_points};
 
 /// One island's deck or underside: squads fight and search only where they stand.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -15,17 +15,17 @@ pub(crate) struct Field {
 }
 
 impl Field {
-    fn grid(self, sim: &Sim) -> &Grid {
+    pub(crate) fn grid(self, sim: &Sim) -> &Grid {
         sim.grid(self.island, self.layer)
     }
 
-    /// The order to walk to the walkable cell nearest `pos`.
-    fn walk_to(self, sim: &Sim, pos: Pos2) -> Wish {
-        Wish::Walk(Dest {
+    /// The walkable cell nearest `pos`, as somewhere to walk to.
+    pub(crate) fn dest(self, sim: &Sim, pos: Pos2) -> Dest {
+        Dest {
             island: self.island,
             layer: self.layer,
             cell: walkable_near(self.grid(sim), pos),
-        })
+        }
     }
 }
 
@@ -43,44 +43,94 @@ pub(crate) enum Wish {
     Stand,
 }
 
-/// The wishes that differ from what their squads already do, one group for each.
-pub(crate) struct Orders {
-    reorder_beyond: Len,
-    groups: Vec<(Wish, Vec<SquadId>)>,
-}
-
-impl Orders {
-    pub(crate) fn new(rules: &BotRules) -> Orders {
-        Orders {
-            reorder_beyond: length(rules.reorder_beyond_m),
-            groups: Vec::new(),
-        }
-    }
-
-    pub(crate) fn add(&mut self, sim: &Sim, member: Member<'_>, wish: Wish) {
-        let wanted = match wish {
-            Wish::Walk(to) => sim.grid(to.island, to.layer).centre(to.cell),
-            Wish::Stand => member.pos,
-        };
-        if bound_for(sim, member).dist2(wanted) <= self.reorder_beyond.pow(2) {
-            return;
-        }
-        let id = member.squad.id;
-        match self.groups.iter_mut().find(|(other, _)| *other == wish) {
-            Some((_, squads)) => squads.push(id),
-            None => self.groups.push((wish, vec![id])),
-        }
-    }
-
-    pub(crate) fn into_actions(self) -> impl Iterator<Item = Action> {
-        self.groups.into_iter().map(|(wish, squads)| match wish {
+impl Wish {
+    /// The action that asks this of `squads`.
+    pub(crate) fn action(self, squads: Vec<SquadId>) -> Action {
+        match self {
             Wish::Walk(to) => Action::Move {
                 squads,
                 to,
                 attack: true,
             },
             Wish::Stand => Action::Stop { squads },
-        })
+        }
+    }
+}
+
+/// The wishes to be given as orders, one group for each.
+pub(crate) struct Orders {
+    rules: BotRules,
+    groups: Vec<(Wish, Vec<SquadId>)>,
+}
+
+impl Orders {
+    pub(crate) fn new(rules: &BotRules) -> Orders {
+        Orders {
+            rules: *rules,
+            groups: Vec::new(),
+        }
+    }
+
+    /// Asks `wish` of `member`, unless what it already does comes to nearly the same.
+    pub(crate) fn add(&mut self, sim: &Sim, member: Member<'_>, wish: Wish) {
+        let wanted = match wish {
+            Wish::Walk(to) => sim.grid(to.island, to.layer).centre(to.cell),
+            Wish::Stand => member.pos,
+        };
+        if bound_for(sim, member).dist2(wanted) > length(self.rules.reorder_beyond_m).pow(2) {
+            self.give(member.squad.id, wish);
+        }
+    }
+
+    /// Sends `member`, one of the side's squads `own` on `field`, against the nearest of the
+    /// `enemies` seen there.
+    pub(crate) fn engage(
+        &mut self,
+        sim: &Sim,
+        field: Field,
+        member: Member<'_>,
+        own: &[Member<'_>],
+        enemies: &[Member<'_>],
+    ) {
+        let Some(nearest) = enemies
+            .iter()
+            .min_by_key(|enemy| (member.pos.dist2(enemy.pos), enemy.squad.id))
+        else {
+            return;
+        };
+        if sim.data().unit(member.squad.unit).weapon.min_range_m == 0 {
+            self.add(sim, member, Wish::Walk(field.dest(sim, nearest.pos)));
+        } else if let Some(spot) =
+            new_firing_spot(sim, field, member, own, nearest.pos, &self.rules)
+        {
+            // However near: a few metres can be what lets it fire.
+            self.give(member.squad.id, Wish::Walk(spot));
+        }
+    }
+
+    fn give(&mut self, squad: SquadId, wish: Wish) {
+        match self.groups.iter_mut().find(|(other, _)| *other == wish) {
+            Some((_, squads)) => squads.push(squad),
+            None => self.groups.push((wish, vec![squad])),
+        }
+    }
+
+    /// One action for each wish, without the squads `accepts` refuses it for, and how many
+    /// those were.
+    pub(crate) fn into_accepted(self, accepts: impl Fn(&Action) -> bool) -> (Vec<Action>, u32) {
+        let mut actions = Vec::new();
+        let mut left_out = 0;
+        for (wish, mut squads) in self.groups {
+            if !accepts(&wish.action(squads.clone())) {
+                let asked = squads.len();
+                squads.retain(|&squad| accepts(&wish.action(vec![squad])));
+                left_out += asked - squads.len();
+            }
+            if !squads.is_empty() {
+                actions.push(wish.action(squads));
+            }
+        }
+        (actions, u32::try_from(left_out).unwrap_or(u32::MAX))
     }
 }
 
@@ -94,29 +144,40 @@ fn bound_for(sim: &Sim, member: Member<'_>) -> Pos2 {
     }
 }
 
-/// What a squad should do about the nearest of the enemies its side sees on its field, or
-/// `None` to leave it to what it does.
-pub(crate) fn against(
+/// The cell to send a weapon with a minimum range to so that it can hit `enemy`, or `None` to
+/// leave its order: it can hit it from where it is bound for, or has the best there is.
+fn new_firing_spot(
     sim: &Sim,
     field: Field,
     member: Member<'_>,
-    enemies: &[Member<'_>],
+    own: &[Member<'_>],
+    enemy: Pos2,
     rules: &BotRules,
-) -> Option<Wish> {
-    let nearest = enemies
-        .iter()
-        .min_by_key(|enemy| (member.pos.dist2(enemy.pos), enemy.squad.id))?;
+) -> Option<Dest> {
     let unit = sim.data().unit(member.squad.unit);
-    let goal = if unit.weapon.min_range_m == 0 {
-        nearest.pos
-    } else {
-        firing_spot(field.grid(sim), unit, member.pos, nearest.pos, rules)?
-    };
-    Some(field.walk_to(sim, goal))
+    let bound = bound_for(sim, member);
+    if hits_from(unit, bound, enemy) {
+        return None;
+    }
+    let spot = firing_spot(field.grid(sim), unit, member.pos, enemy, rules)?;
+    // The simulation sends a squad to a cell beside one that another holds: ordering it onto
+    // the held one again would only move it from cell to cell.
+    let beside_it = bound.dist2(spot) <= length(rules.reorder_beyond_m).pow(2);
+    let held = own.iter().any(|&other| {
+        other.squad.id != member.squad.id && (other.pos == spot || bound_for(sim, other) == spot)
+    });
+    (!(beside_it && held)).then(|| field.dest(sim, spot))
 }
 
-/// Where a weapon with a minimum range should go to hit `enemy`: nowhere when it can hit it
-/// from where it is, and never into its own dead zone.
+/// Whether a squad of `unit` at `from` could hit one at `target`: not too near for its weapon,
+/// and within its range and sight.
+fn hits_from(unit: &UnitDef, from: Pos2, target: Pos2) -> bool {
+    let minimum = metres(i64::from(unit.weapon.min_range_m));
+    let reach = metres(i64::from(unit.weapon.range_m.min(unit.sight_m)));
+    (minimum.pow(2)..=reach.pow(2)).contains(&from.dist2(target))
+}
+
+/// Where a weapon with a minimum range standing at `from` should stand to hit `enemy`.
 fn firing_spot(
     grid: &Grid,
     unit: &UnitDef,
@@ -126,105 +187,18 @@ fn firing_spot(
 ) -> Option<Pos2> {
     let minimum = metres(i64::from(unit.weapon.min_range_m));
     let reach = metres(i64::from(unit.weapon.range_m.min(unit.sight_m)));
-    if (minimum.pow(2)..=reach.pow(2)).contains(&from.dist2(enemy)) {
-        return None;
-    }
     let standoff = (minimum + length(rules.standoff_beyond_minimum_m)).min(reach);
     let straight = snapped(grid, towards(enemy, from, standoff));
-    if straight.dist2(enemy) >= minimum.pow(2) {
+    if hits_from(unit, straight, enemy) {
         return Some(straight);
     }
-    // The deck's edge is in the way: make for the nearest search point that is far enough.
+    // The deck's edge is in the way: make for a search point it can fire from, one that keeps
+    // the standoff before a nearer one that does not.
     search_points(grid, length(rules.search_spacing_m))
         .into_iter()
         .map(|point| snapped(grid, point))
-        .filter(|point| point.dist2(enemy) >= standoff.pow(2))
-        .min_by_key(|point| point.dist2(from))
-}
-
-/// The search of one field while no enemy is seen on it: the far side of the island first,
-/// mirrored from where the squads started, then a fixed round of points over the deck.
-pub(crate) struct Search {
-    far_side: Pos2,
-    round: Vec<Pos2>,
-    reached: usize,
-}
-
-impl Search {
-    pub(crate) fn new(
-        sim: &Sim,
-        field: Field,
-        seat: Seat,
-        starters: &[Member<'_>],
-        rules: &BotRules,
-    ) -> Search {
-        let count = i64::try_from(starters.len()).unwrap_or(i64::MAX).max(1);
-        let far_side = Pos2 {
-            x: -starters.iter().map(|member| member.pos.x).sum::<Len>() / count,
-            y: -starters.iter().map(|member| member.pos.y).sum::<Len>() / count,
-        };
-        let mut round = search_points(field.grid(sim), length(rules.search_spacing_m));
-        // The seats walk the round opposite ways, so two searching sides cannot circle for ever.
-        if seat == Seat::East {
-            round.reverse();
-        }
-        Search {
-            far_side,
-            round,
-            reached: 0,
-        }
-    }
-
-    /// One wish for each squad of `party`, in its order: all make for the same point, and those
-    /// too far ahead of the slowest stand until it has caught up.
-    pub(crate) fn wishes(
-        &mut self,
-        sim: &Sim,
-        field: Field,
-        party: &[Member<'_>],
-        rules: &BotRules,
-    ) -> Vec<Wish> {
-        let grid = field.grid(sim);
-        self.move_on_when_all_arrived(grid, party, length(rules.arrived_within_m));
-        let goal = snapped(grid, self.point());
-        let walk = field.walk_to(sim, goal);
-        let remaining: Vec<Len> = party
-            .iter()
-            .map(|member| distance(member.pos, goal))
-            .collect();
-        let slowest = remaining.iter().copied().max().unwrap_or_default();
-        party
-            .iter()
-            .zip(remaining)
-            .map(|(member, to_go)| {
-                // Two limits, so that a squad does not stop and start at every thought.
-                let patience = match member.squad.order {
-                    Order::Idle | Order::Hold => rules.walk_again_within_m,
-                    _ => rules.wait_beyond_m,
-                };
-                if slowest - to_go > length(patience) {
-                    Wish::Stand
-                } else {
-                    walk
-                }
-            })
-            .collect()
-    }
-
-    fn move_on_when_all_arrived(&mut self, grid: &Grid, party: &[Member<'_>], arrived_within: Len) {
-        let goal = snapped(grid, self.point());
-        let arrived = |member: &Member<'_>| member.pos.dist2(goal) <= arrived_within.pow(2);
-        if !party.is_empty() && party.iter().all(arrived) {
-            self.reached += 1;
-        }
-    }
-
-    fn point(&self) -> Pos2 {
-        match self.reached.checked_sub(1) {
-            None => self.far_side,
-            Some(step) => self.round[step % self.round.len()],
-        }
-    }
+        .filter(|&point| hits_from(unit, point, enemy))
+        .min_by_key(|point| (point.dist2(enemy) < standoff.pow(2), point.dist2(from)))
 }
 
 /// Where a walk to `point` ends.
@@ -232,11 +206,11 @@ fn snapped(grid: &Grid, point: Pos2) -> Pos2 {
     grid.centre(walkable_near(grid, point))
 }
 
-fn length(metres_of_rule: u32) -> Len {
+pub(crate) fn length(metres_of_rule: u32) -> Len {
     metres(i64::from(metres_of_rule))
 }
 
-fn distance(a: Pos2, b: Pos2) -> Len {
+pub(crate) fn distance(a: Pos2, b: Pos2) -> Len {
     Len::try_from(isqrt(a.dist2(b).unsigned_abs())).unwrap_or(Len::MAX)
 }
 
@@ -250,7 +224,7 @@ fn towards(origin: Pos2, through: Pos2, far: Len) -> Pos2 {
 }
 
 /// The distance from an island's centre to its edges.
-fn half_size(grid: &Grid) -> Pos2 {
+pub(crate) fn half_size(grid: &Grid) -> Pos2 {
     Pos2 {
         x: Len::from(grid.cols()) * CELL_LEN / 2,
         y: Len::from(grid.rows()) * CELL_LEN / 2,
@@ -282,22 +256,71 @@ fn walkable_near(grid: &Grid, pos: Pos2) -> Cell {
         .unwrap_or(under)
 }
 
-/// Points no further apart than `spacing`, row by row and to and fro, so that each is next to
-/// the one before it.
-fn search_points(grid: &Grid, spacing: Len) -> Vec<Pos2> {
-    let half = half_size(grid);
-    let strips = |half: Len| ((2 * half + spacing - 1) / spacing).max(1);
-    let middle = |half: Len, strip: Len, count: Len| half * (2 * strip + 1) / count - half;
-    let (cols, rows) = (strips(half.x), strips(half.y));
-    (0..rows)
-        .flat_map(|row| {
-            (0..cols).map(move |step| {
-                let col = if row % 2 == 0 { step } else { cols - 1 - step };
-                Pos2 {
-                    x: middle(half.x, col, cols),
-                    y: middle(half.y, row, rows),
-                }
+#[cfg(test)]
+mod tests {
+    use af_sim::{
+        Place, Seat,
+        testkit::{BELLWETHER, staged},
+    };
+
+    use super::*;
+
+    const DECK: Field = Field {
+        island: BELLWETHER,
+        layer: Layer::Deck,
+    };
+
+    fn rules() -> BotRules {
+        BotRules::builtin().expect("data/bot.ron")
+    }
+
+    fn members(sim: &Sim) -> Vec<Member<'_>> {
+        sim.squads()
+            .map(|squad| match squad.place {
+                Place::Ground { pos, .. } => Member { squad, pos },
+                other => panic!("not on the ground: {other:?}"),
             })
-        })
-        .collect()
+            .collect()
+    }
+
+    #[test]
+    fn a_squad_that_cannot_get_there_is_left_out_and_the_others_still_go() {
+        let mut orders = Orders::new(&rules());
+        for id in [1, 2, 3] {
+            orders.give(SquadId(id), Wish::Stand);
+        }
+
+        let (actions, left_out) = orders.into_accepted(
+            |action| matches!(action, Action::Stop { squads } if !squads.contains(&SquadId(2))),
+        );
+
+        assert_eq!(actions, [Wish::Stand.action(vec![SquadId(1), SquadId(3)])]);
+        assert_eq!(left_out, 1);
+    }
+
+    /// The mortar at (1, 37) is 38 m from the crew, with its firing spot (0, 37) beside it.
+    #[test]
+    fn a_mortar_beside_a_spot_another_squad_holds_is_not_ordered_again() {
+        let mortar = (
+            Seat::West,
+            "Siege Mortar Team",
+            BELLWETHER,
+            Layer::Deck,
+            1,
+            37,
+        );
+        let holder = (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 0, 37);
+        for (own, expected) in [
+            (&[mortar][..], Some(Cell { col: 0, row: 37 })),
+            (&[mortar, holder][..], None),
+        ] {
+            let (sim, _) = staged(own);
+            let own = members(&sim);
+            let enemy = DECK.grid(&sim).centre(Cell { col: 20, row: 37 });
+
+            let spot = new_firing_spot(&sim, DECK, own[0], &own, enemy, &rules());
+
+            assert_eq!(spot.map(|to| to.cell), expected);
+        }
+    }
 }
