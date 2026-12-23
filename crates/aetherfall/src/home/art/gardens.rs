@@ -67,6 +67,7 @@ mod far_tests;
 #[cfg(test)]
 mod first_picture_tests;
 mod layout;
+mod leaf_shadows;
 mod planting;
 #[cfg(test)]
 mod shader_check;
@@ -170,7 +171,7 @@ impl GardenChoice {
     const DEFAULT: Self = Self::Ultra;
 
     /// The word the settings file stores for this choice.
-    fn word(self) -> &'static str {
+    const fn word(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Low => "low",
@@ -269,6 +270,7 @@ struct GardenSwap;
 
 pub(in crate::home) fn add(app: &mut App) {
     add_gardens_setting(app);
+    leaf_shadows::add(app);
     if !app.world().contains_resource::<GardenFolder>() {
         app.insert_resource(GardenFolder(folder_to_read()));
     }

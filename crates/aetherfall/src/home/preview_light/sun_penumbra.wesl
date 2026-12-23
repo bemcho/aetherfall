@@ -444,6 +444,14 @@ fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {
     asked_of = vec2<u32>(NOT_ASKED);
 }
 
+/// Below a half a leaf takes Bevy's own narrow edge, which costs far less than the wide one: a leaf's
+/// pixels are many and small (`art/gardens/leaf_shadows.rs`).
+var<private> leaf_shadow_softness: f32 = 0.0;
+
+fn set_leaf_shadow_softness(softness: f32) {
+    leaf_shadow_softness = softness;
+}
+
 /// Whether this side of a leaf is turned away from the sun: Bevy multiplies what the map says there by
 /// 0, as long as no plant has a clear coat, whose normal is its own.
 /// `tests::is_turned_from_the_sun` is its twin.
@@ -470,13 +478,14 @@ fn sun_on_either_side(
     let question = light_id * MOST_CASCADES + cascade_index;
     if (asked_of[place] != question) {
         let turned = is_turned_from_the_sun(light_id, surface_normal);
-        sun_on_the_leaf[place] = sample_soft_cascade(
-            light_id,
-            cascade_index,
-            frag_position,
-            select(surface_normal, -surface_normal, turned),
-            frag_coord_xy,
-        );
+        let sunny_side = select(surface_normal, -surface_normal, turned);
+        if (leaf_shadow_softness < 0.5) {
+            sun_on_the_leaf[place] = sample_cascade_at_fixed_width(
+                light_id, cascade_index, frag_position, sunny_side, frag_coord_xy);
+        } else {
+            sun_on_the_leaf[place] = sample_soft_cascade(
+                light_id, cascade_index, frag_position, sunny_side, frag_coord_xy);
+        }
         asked_of[place] = question;
     }
     return sun_on_the_leaf[place];

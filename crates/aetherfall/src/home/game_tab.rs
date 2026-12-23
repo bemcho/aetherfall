@@ -16,8 +16,9 @@ pub(in crate::home) enum GameTabRow {
     CityStone,
     NewsSources,
     NewsSwitch,
-    /// Last, so that no row that a walk clicks by its place moves.
+    /// This and the next are last, so that no row that a walk clicks by its place moves.
     Tooltips,
+    LeafShadows,
 }
 
 /// Puts the places in their order. Call it once for an app.
@@ -34,6 +35,7 @@ pub(super) fn set_the_order(app: &mut App) {
             GameTabRow::NewsSources,
             GameTabRow::NewsSwitch,
             GameTabRow::Tooltips,
+            GameTabRow::LeafShadows,
         )
             .chain(),
     );
@@ -146,6 +148,7 @@ mod tests {
                 "Science news sources",
                 "Science news from the web",
                 "Tooltips",
+                "Leaf shadows",
             ]
         );
     }

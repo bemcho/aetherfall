@@ -113,6 +113,8 @@ pub(super) struct WindUniform {
     /// The species mesh's height in its own units: the world matrix's Y scale makes it metres.
     /// Below zero for a hanging species.
     pub(super) model_height: f32,
+    /// 0 for a narrow edge of the sun's shadows on leaves, 1 for a wide one (`leaf_shadows.rs`).
+    pub(super) leaf_shadow_softness: f32,
     pub(super) resident: Vec3,
     pub(super) dog: Vec3,
     pub(super) human_heading: Vec2,
@@ -186,6 +188,7 @@ impl WindUniform {
             breeze,
             contact_gain: CONTACT_GAIN,
             model_height,
+            leaf_shadow_softness: 0.0,
             resident: NO_BODY,
             dog: NO_BODY,
             human_heading: NO_HEADING,
@@ -919,22 +922,24 @@ mod tests {
     }
 
     /// Where the numbers of one value lie in its bytes: the breeze, the contact gain, the height,
-    /// the two bodies and their headings, then the crown's middle, `sun_to`, its radii and
+    /// the edge of the shadows on leaves, the two bodies and their headings, then the crown's middle, `sun_to`, its radii and
     /// `shade_from` (`shader_check.rs` holds the places to the shader).
-    const WIND_PLACES: [usize; 21] = [
-        0, 4, 8, 16, 20, 24, 32, 36, 40, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
+    const WIND_PLACES: [usize; 22] = [
+        0, 4, 8, 12, 16, 20, 24, 32, 36, 40, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
     ];
 
-    fn numbers(held: &[u8]) -> [f32; 21] {
+    fn numbers(held: &[u8]) -> [f32; 22] {
         WIND_PLACES.map(|at| f32::from_le_bytes(held[at..at + 4].try_into().expect("four bytes")))
     }
 
     /// The numbers the shader must find for a plant without a crown that no walker brushes, written
     /// out.
-    fn written_out(breeze: f32, height: f32) -> [f32; 21] {
+    fn written_out(breeze: f32, height: f32) -> [f32; 22] {
         let [x, y, z] = [0.0, -100_000.0, 0.0];
-        let wind = [breeze, 0.0, height, x, y, z, x, y, z, 1.0, 0.0, 1.0, 0.0];
-        let mut numbers = [0.0; 21];
+        let wind = [
+            breeze, 0.0, height, 0.0, x, y, z, x, y, z, 1.0, 0.0, 1.0, 0.0,
+        ];
+        let mut numbers = [0.0; 22];
         numbers[..wind.len()].copy_from_slice(&wind);
         numbers
     }
@@ -951,7 +956,7 @@ mod tests {
 
         let ([mx, my, mz], [rx, ry, rz]) = (crown.middle.to_array(), crown.radii.to_array());
         assert_eq!(
-            held[13..],
+            held[14..],
             [mx, my, mz, crown.sun_to, rx, ry, rz, crown.shade_from]
         );
     }
