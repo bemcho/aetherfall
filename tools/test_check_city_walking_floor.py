@@ -26,14 +26,16 @@ def level(height, material=PAVING, half=5):
     return material, [a, c, b, a, d, c]
 
 
-def glb(sheets, **node):
-    """A model with one mesh of the given (material, corners), placed by `node`."""
+def glb(sheets, *others, **node):
+    """A model with one mesh of the given (material, corners), placed by `node` and by each of
+    `others`."""
     binary, views, accessors, primitives = b"", [], [], []
 
     def stored(array, kind, form):
         nonlocal binary
         views.append(dict(buffer=0, byteOffset=len(binary), byteLength=array.nbytes))
-        accessors.append(dict(bufferView=len(views) - 1, componentType=form, count=len(array), type=kind))
+        accessors.append(dict(bufferView=len(views) - 1, componentType=form, count=len(array),
+                              type=kind))
         binary += array.tobytes()
         return len(accessors) - 1
 
@@ -41,7 +43,8 @@ def glb(sheets, **node):
         points = stored(np.array(corners, "<f4"), "VEC3", 5126)
         indices = stored(np.arange(len(corners), dtype="<u4"), "SCALAR", 5125)
         primitives.append(dict(attributes=dict(POSITION=points), indices=indices, material=material))
-    text = json.dumps(dict(nodes=[dict(node, mesh=0)], meshes=[dict(primitives=primitives)],
+    text = json.dumps(dict(nodes=[dict(place, mesh=0) for place in (node, *others)],
+                           meshes=[dict(primitives=primitives)],
                            materials=[dict(name=name) for name, _ in sheets], accessors=accessors,
                            bufferViews=views)).encode()
     text += b" " * (-len(text) % 4)
@@ -76,12 +79,12 @@ class WalkingFloor(unittest.TestCase):
 
     def test_a_floor_on_its_paving_passes(self):
         self.build(dict(square=glb([level(8)])))
-        self.lay({HERE: 8, (-4, 2): 8.29, (0, -3): 7.9})
+        self.lay({HERE: 8, (-4, 2): 8.3, (0, -3): 7.9})
         self.assertEqual(walking.audit(self.city), walking.Report(3, [], 0))
 
     def test_a_floor_left_over_lowered_ground_fails_with_its_place(self):
         self.build(dict(square=glb([level(8)])))
-        self.lay({HERE: 23.5, (-4, 2): 8.35, (0, -3): 8})
+        self.lay({HERE: 23.5, (-4, 2): 8.31, (0, -3): 8})
         self.assertEqual(walking.audit(self.city).floating, [(15.5, *HERE), (mock.ANY, -4, 2)])
 
     def test_a_cell_beside_every_model_has_no_ground_and_comes_first(self):
@@ -105,9 +108,52 @@ class WalkingFloor(unittest.TestCase):
         self.assertEqual(walking.audit(self.city).floating, [(None, -4, 3)])
 
     def test_a_floor_under_the_visible_ground_is_counted_and_passes(self):
-        self.build(dict(cellar=glb([level(8)]), square=glb([level(9)])))
+        self.build(dict(cellar=glb([level(7)]), square=glb([level(9)])))
+        self.lay({HERE: 7.21, (-4, 2): 7.19})
+        self.assertEqual(walking.audit(self.city), walking.Report(2, [], 1))
+
+    def test_a_floor_sunk_with_nothing_under_it_fails(self):
+        self.build(dict(square=glb([level(9)])))
         self.lay({HERE: 8})
-        self.assertEqual(walking.audit(self.city), walking.Report(1, [], 1))
+        self.assertEqual(walking.audit(self.city).floating, [(None, *HERE)])
+
+    def test_a_hairline_seam_between_two_surfaces_holds_a_cell(self):
+        self.build(dict(west=glb([level(8)], translation=[-5, 0, 0]),
+                        east=glb([level(8)], translation=[5.000001, 0, 0])))
+        self.lay({(0, 1): 8})
+        self.assertEqual(walking.audit(self.city).floating, [])
+
+    def test_a_gap_wider_than_a_seam_does_not(self):
+        self.build(dict(west=glb([level(8)], translation=[-5.01, 0, 0]),
+                        east=glb([level(8)], translation=[5.01, 0, 0])))
+        self.lay({(0, 1): 8})
+        self.assertEqual(walking.audit(self.city).floating, [(None, 0, 1)])
+
+    def test_a_steep_face_beside_a_cell_ends_at_its_own_edge(self):
+        face = PAVING, [(3.0005, 8, -5), (3.0006, 12, 5), (3.0006, 12, -5)]
+        self.build(dict(wall=glb([face])))
+        self.lay({HERE: 8})
+        self.assertEqual(walking.audit(self.city).floating, [])
+
+    def test_ground_across_the_grids_edge_holds_its_own_cells_only(self):
+        west, north, east, south = WEST, NORTH, WEST + COLUMNS - 1, NORTH + ROWS - 1
+        for ground, far in (((west, 0), (east, 0)), ((east, 0), (west, 0)),
+                            ((0, north), (0, south)), ((0, south), (0, north))):
+            with self.subTest(ground):
+                self.build(dict(square=glb([level(8)], translation=[ground[0], 0, ground[1]])))
+                self.lay({ground: 8, far: 8})
+                self.assertEqual(walking.audit(self.city).floating, [(None, *far)])
+
+    def test_every_node_of_a_model_is_ground(self):
+        self.build(dict(square=glb([level(8, half=1)], dict(translation=[20, 0, 0]))))
+        self.lay({(0, 0): 8, (20, 0): 8, (10, 0): 8})
+        self.assertEqual(walking.audit(self.city).floating, [(None, 10, 0)])
+
+    def test_a_model_of_another_form_is_not_judged(self):
+        self.build(dict(square=glb([level(8)], matrix=[1] * 16)))
+        self.lay({HERE: 8})
+        with self.assertRaisesRegex(ValueError, "unexpected node transform"):
+            walking.audit(self.city)
 
     def test_nobody_stands_on_leaves_lamps_or_unknown_materials(self):
         for material in ("Canopy | Olive", "Grove | Bark", "Houses | Amber glass", "Works | L0", "Limestones"):
@@ -116,10 +162,12 @@ class WalkingFloor(unittest.TestCase):
                 self.lay({HERE: 12})
                 self.assertEqual(walking.audit(self.city).floating, [(4, *HERE)])
 
-    def test_a_lantern_is_no_ground(self):
-        self.build({"square": glb([level(8)]), "stair-lanterns": glb([level(12, "Lantern | Stone")])})
-        self.lay({HERE: 12})
-        self.assertEqual(walking.audit(self.city).floating, [(4, *HERE)])
+    def test_lanterns_and_parts_of_plants_alone_are_no_ground(self):
+        for part, material in (("stair-lanterns", "Lantern | Stone"), ("rc-63-east-cypresses", "Garden")):
+            with self.subTest(part):
+                self.build({"square": glb([level(8)]), part: glb([level(12, material)])})
+                self.lay({HERE: 12})
+                self.assertEqual(walking.audit(self.city).floating, [(4, *HERE)])
 
     def test_ground_stands_where_its_part_and_its_node_put_it(self):
         turned = glb([level(1, half=1)], translation=[2, 3, 0], scale=[3, 2, 1],
@@ -161,7 +209,7 @@ class WalkingFloor(unittest.TestCase):
         self.assertIn("Walking floor OK", out)
         code, out, err = self.run_tool("--heights", old)
         self.assertEqual(code, 1)
-        self.assertIn("1 cells (100.00%) lie more than 0.3 m over any ground", err)
+        self.assertIn("1 cells (100.00%) have no ground within 0.3 m under them", err)
         self.assertIn("(3, 1) 15.5 m", err)
         _, _, err = self.run_tool("--heights", self.lay({(40, 40): 8}, "beside.bin"))
         self.assertIn("(40, 40) no ground", err)

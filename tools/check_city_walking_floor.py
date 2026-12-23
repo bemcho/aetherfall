@@ -8,10 +8,14 @@ GAP_M under it, at the cell's own point. One cell without it fails the check, an
 named. A release whose ground was lowered under an old floor fails here: people would walk in the
 air. Read-only, about 5 seconds.
 
-What it does not judge:
-- A floor under the visible ground, where people would stand sunk in it. The report counts the
-  cells with ground less than a person's height over them, without a limit: thresholds, steps and
-  low edges beside a path are such cells too.
+What it does not see:
+- A floor in the air that hangs level with a roof, a rail, a ledge or an arch. Any surface of a
+  ground material holds a cell, whatever it belongs to and whichever way it faces, so single cells
+  can pass by chance. A whole lowered place does not.
+- A floor sunk in the ground, as long as other ground lies under it. The report counts the cells
+  with ground between GAP_M and PERSON_M over them, without a limit, because steps and low edges
+  beside a path are such cells too. Ground higher than PERSON_M over a cell is not even counted:
+  it may be an arch. With no ground at all under it, a sunk floor fails like one in the air.
 - Between the cells' points, which stand 1 m apart.
 - The gardens release, whose own models replace some of the city's at the higher settings.
 - Whether a path leads over a cell, and how people look on it. That needs a walk.
@@ -33,6 +37,8 @@ from rock_city_heights import MISSING
 HEIGHTS = "heights.bin"
 GAP_M = 0.3
 PERSON_M = 1.8
+# Models are stored in single precision: where two surfaces meet, a cell on the seam belongs to both.
+SEAM_M = 0.001
 WORST_SHOWN = 10
 # What a person can stand on, by the words of the material's name. A leaf, a lamp or a pane holds
 # nobody, and neither does a material this list does not know: its cells fail and get looked at.
@@ -40,8 +46,9 @@ GROUND = re.compile(
     r"\b(?:ashlar\d*|basalt\d*|brass|bronze|chalk|coping|crown|earth|floor|garden|grout|iron|lime"
     r"|limestone|paving|pavement|rift|sandstone|slate|step|stone|sunstone|travertine)\b",
     re.IGNORECASE)
-# Single things that stand on the ground and are none themselves.
-NOT_WALKED = frozenset({"stair-lanterns"})
+# Parts that stand on the ground and are none, though their materials' names say so.
+NOT_WALKED = frozenset({"stair-lanterns", "rc-37-west-cypresses", "rc-62-cliff-greenery",
+                        "rc-63-east-cypresses"})
 
 
 class Report(NamedTuple):
@@ -66,6 +73,7 @@ def ground_triangles(raw, name, translation):
         if "mesh" not in node:
             continue
         for primitive in item(doc["meshes"], node["mesh"])["primitives"]:
+            require(primitive.get("mode", 4) == 4, f"non-triangle mode {name}")
             if not GROUND.search(item(doc["materials"], primitive["material"])["name"]):
                 continue
             points = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
@@ -75,8 +83,9 @@ def ground_triangles(raw, name, translation):
 
 def cells_in_boxes(east, south):
     """Each pair (triangle, cell) whose cell lies in the triangle's box, as (triangle, row, column)."""
-    first_column, last_column = np.ceil(east.min(1)).clip(0), np.floor(east.max(1)).clip(None, COLUMNS - 1)
-    first_row, last_row = np.ceil(south.min(1)).clip(0), np.floor(south.max(1)).clip(None, ROWS - 1)
+    first_column, first_row = (np.ceil(side.min(1) - SEAM_M).clip(0) for side in (east, south))
+    last_column = np.floor(east.max(1) + SEAM_M).clip(None, COLUMNS - 1)
+    last_row = np.floor(south.max(1) + SEAM_M).clip(None, ROWS - 1)
     wide, tall = last_column - first_column + 1, last_row - first_row + 1
     some = np.flatnonzero((wide > 0) & (tall > 0))
     wide, counts = wide[some].astype(int), (wide[some] * tall[some]).astype(int)
@@ -97,9 +106,13 @@ def heights_at_cells(triangles):
     area = np.where(upright, 1, area)
     a = ((bx - column) * (cz - row) - (cx - column) * (bz - row)) / area
     b = ((cx - column) * (az - row) - (ax - column) * (cz - row)) / area
-    c = 1 - a - b
-    inside = ~upright & (np.minimum(np.minimum(a, b), c) >= -1e-6)
-    height = (np.stack([a, b, c], -1) * triangles[triangle, :, 1]).sum(-1)
+    shares = np.stack([a, b, 1 - a - b], -1)
+    # A corner's share times this is the way to the edge opposite it, negative outside.
+    edges = np.stack([np.hypot(cx - bx, cz - bz), np.hypot(ax - cx, az - cz),
+                      np.hypot(bx - ax, bz - az)], -1)
+    inside = ~upright & (shares * np.abs(area)[:, None] >= -SEAM_M * edges).all(-1)
+    corners = triangles[triangle, :, 1]
+    height = (shares * corners).sum(-1).clip(corners.min(-1), corners.max(-1))
     return row[inside], column[inside], height[inside]
 
 
@@ -125,7 +138,7 @@ def audit(city, heights=None):
     require(measured.any(), "no measured floor")
     floor = np.where(measured, centimetres / 100, np.nan)
     ground = neighbours(city, floor)
-    gap = np.where(measured, floor - ground.under, 0)
+    gap = np.where(measured, floor - ground.under, 0).round(3)  # The floor is stored in centimetres.
     floating = [(float(gap[row, column]) if np.isfinite(gap[row, column]) else None,
                  int(column) + WEST, int(row) + NORTH) for row, column in np.argwhere(gap > GAP_M)]
     floating.sort(key=lambda cell: (cell[0] is not None, -(cell[0] or 0), cell[1:]))
@@ -155,8 +168,9 @@ def main():
     if report.floating:
         worst = ", ".join(map(described, report.floating[:WORST_SHOWN]))
         print(f"Walking floor failed: {len(report.floating)} cells "
-              f"({len(report.floating) / report.measured:.2%}) lie more than {GAP_M} m over any "
-              f"ground. Worst, as (east, south): {worst}", file=sys.stderr)
+              f"({len(report.floating) / report.measured:.2%}) have no ground within {GAP_M} m under "
+              f"them. Worst, as (east, south) and height over the ground: {worst}. If a surface is "
+              "there, its material's name may be new to GROUND.", file=sys.stderr)
         return 1
     print(f"Walking floor OK: every cell has ground within {GAP_M} m under it. "
           "Offline only: how people walk there needs a walk.")
