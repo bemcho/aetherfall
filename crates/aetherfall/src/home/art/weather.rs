@@ -4573,16 +4573,23 @@ mod tests {
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
+    const CLOUDS_AT_SOURCE: &str = r"fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if sees_no_cloud(ndc, surface) {
+        return CLEAR;
+    }
+    return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+}";
+
     const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
-    let clouds = cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    let clouds = clouds_at(texel, ndc, surface, depth);
     let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
     return over(steam, clouds);
 }
 @else
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if any(weather.layer_weights > vec4<f32>(0.0)) {
-        return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+        return clouds_at(texel, ndc, surface, depth);
     }
     return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
 }";
@@ -4614,6 +4621,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
+            CLOUDS_AT_SOURCE,
             COMPOSITE_SOURCE,
             UPSAMPLE_SOURCE,
         ] {
