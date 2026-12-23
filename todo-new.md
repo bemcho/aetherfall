@@ -149,6 +149,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Clouds over the city (agent3, 24/12/2026)
 
 - [ ] **[agent3]** **Clouds over the city without Clouds Ultra.** The row is grey at Off, Low and High: only Ultra's sea of clouds has a wind that the shade can follow. `home/art/weather/cloud_shade.rs`. S. Wanted: the same days and shade at Low and High, with a wind of their own. needs: the owner's word that they want it there.
+- [ ] **[agent3]** **On macOS the clouds shade nothing, and nothing says so.** `home/art/weather/cloud_shade.rs`. S. Bevy 0.20.1 leaves a sun's pattern out where binding arrays are unusable (`clustered_decals_are_usable` in its `decal/clustered.rs`), but the row stays lit and the moon still dims. From reading, not from a run. Wanted: the row grey there, with its reason.
+- [ ] **[agent3]** **Two small steps of the city's clouds.** `home/art/weather/{sea,cloud_shade}.rs`. S. The upper cloud opens a little (0.35 to 0.26) as a storm begins on a clouded day, which only the playtest key does today; and coming back from F3 on a clouded night can show the moon at its full light for one frame. From reading, not from a run.
 
 ### Black water after a Clouds switch (agent3, 23/12/2026)
 
