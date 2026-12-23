@@ -117,7 +117,7 @@ pub(super) fn add_saved_games(app: &mut App) {
 
 /// The slots' folder beside the save file in use and named after it, so the slots of a playtest's
 /// own save file are never the player's.
-fn slots_folder(save_path: &Path) -> PathBuf {
+pub(super) fn slots_folder(save_path: &Path) -> PathBuf {
     let mut name = save_path.file_stem().unwrap_or_default().to_os_string();
     name.push("-slots");
     save_path.with_file_name(name)

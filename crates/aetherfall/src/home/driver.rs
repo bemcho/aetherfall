@@ -16,7 +16,7 @@ use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     ledger::Job,
-    save::{default_save_path, read_save, save_text, write_save_text},
+    save::{read_save, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
     summary::{format_seed, summary_lines},
     time::{Day, HomeTick, TICKS_PER_DAY, day_of},
@@ -49,6 +49,7 @@ use super::{
     kite::KiteLifetime,
     layout::TableLayout,
     pick::HomeSelection,
+    save_folder,
     save_slot::{NEW_AFTER_CLOSED_LINE, Opened, SaveJob, loaded_line, open_home, written_line},
     text::{HomeText, save_failed_line, set_aside_line},
     travel::CradleReached,
@@ -195,19 +196,19 @@ pub(crate) fn check_film_save(flags: &Flags) -> Result<(), String> {
 /// The Age seed of a film's new Month, so that every run films the same one.
 const FILM_AGE_SEED: u64 = 1;
 
-#[cfg(not(test))]
-fn players_save_path(_flags: &Flags) -> PathBuf {
-    default_save_path()
-}
-
-/// No test may open the developer's own save: one that opens live Home names its `--home-save`.
-#[cfg(test)]
+/// The player's save. Only a run that writes it moves one left at the old place.
 fn players_save_path(flags: &Flags) -> PathBuf {
+    // No test may open the developer's own save: one that opens live Home names its `--home-save`.
+    #[cfg(test)]
     assert!(
         !reads_the_save(flags) && !writes_the_save(flags),
         "a test of live Home must name its own --home-save"
     );
-    default_save_path()
+    if writes_the_save(flags) {
+        save_folder::brought_over()
+    } else {
+        save_folder::in_data_folder()
+    }
 }
 
 fn save_path_in_use(flags: &Flags) -> PathBuf {
