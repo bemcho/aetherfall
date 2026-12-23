@@ -522,6 +522,18 @@ mod tests {
     }
 
     #[test]
+    fn after_the_last_peak_the_sign_says_how_far_it_counts() {
+        let scratch = Scratch::new("battle-tips-last-peak");
+        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        step_to(&mut app, 35 * 60 * TICK_HZ);
+        let sign = one::<With<NextPeakText>>(&mut app);
+        assert_eq!(
+            words_of(&app, sign).about,
+            "This clock counts peaks up to 35:00."
+        );
+    }
+
+    #[test]
     fn a_readout_says_whose_squad_it_is() {
         let scratch = Scratch::new("battle-tips-whose");
         let both_sides = sight_scenario(&scratch);

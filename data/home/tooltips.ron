@@ -210,7 +210,7 @@
     "battle.clock.sea": "The sea swings between {low} and {high} m.",
     "battle.peak": "Time until the sea next stands at its highest.",
     "battle.peak.near": "It grows large in the last {notice} seconds.",
-    "battle.peak.none": "No peak starts before the clock reads {end}.",
+    "battle.peak.none": "This clock counts peaks up to {end}.",
     "battle.time_left": "When it ends, the side whose living squads",
     "battle.time_left.winner": "cost more Aether wins. Equal is a draw.",
     "battle.island": "An island, and the height of its deck in metres.",
