@@ -178,7 +178,7 @@ weather_centre_of() {
     printf '%d:%d\n' "$((${size%x*} / 2))" "$((${size#*x} / 2))"
 }
 
-# The Clouds line of a run's settings file; the day-off runs have none.
+# The Clouds a run asks for; nothing for the day-off runs, which store Off.
 weather_clouds() {
     case ${1%-1440} in
         tour | rock | rock-taa | day-high | clip | views-high | views-high-golden) printf 'high\n' ;;
@@ -456,7 +456,7 @@ weather_launch() {
     steps=$(weather_steps "$run")
     mapfile -t flags < <(weather_flags "$run")
     mapfile -t view < <(weather_view_flags "$run" "$(weather_out "$tree" "$run")/save.ron")
-    printf 'home-weather: %s (Clouds %s) in %s\n' "$run" "${clouds:-unset}" "$(weather_out "$tree" "$run")"
+    printf 'home-weather: %s (Clouds %s) in %s\n' "$run" "${clouds:-off}" "$(weather_out "$tree" "$run")"
     weather_play "$tree" "$walk" "$run" "$(weather_size "$run")" "$settings" \
         "${records[@]}" -i "$steps" -- "${flags[@]}" "${view[@]}"
 }

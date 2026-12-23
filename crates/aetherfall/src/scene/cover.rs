@@ -1235,6 +1235,7 @@ mod tests {
 
     /// `--rock-city` under its Home cover, with a new city that is waited for.
     fn rock_city_waiting_for_the_new_city(scratch: &Scratch) -> App {
+        store_clouds_off(scratch);
         let mut app = launch_app_with(scratch, &["--rock-city"], renderer_with_picture);
         app.update();
         load_theme_fonts(&mut app);
