@@ -316,7 +316,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Where:** `prepare_task_pools` in `crates/aetherfall/src/main.rs`;
   `bevy_gltf-0.20.1/src/loader/mod.rs:646`, `bevy_tasks-0.20.1/src/task_pool.rs:519`.
 - **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r8b`. The
-  margin covers three times as many loads. Count again when a release brings many more files.
+  margin covers four times as many loads. Count again when a release brings many more files.
 - **Not covered:** on Linux `prepare_windows` (`bevy_render-0.20.1/src/view/window/mod.rs:298`) also
   waits in `IoTaskPool::scope` when the window's surface times out. The thread that prepares the
   window then runs queued loads on its own 2 MiB. Not seen yet; found by reading the code.

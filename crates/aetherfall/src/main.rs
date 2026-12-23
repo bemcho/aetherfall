@@ -21,7 +21,7 @@ const GLTF_LOADS_AT_ONCE: usize = 191 + 16 + 1 + 3 + 60 + 2 + 136 * 3 * 2;
 const GLTF_LOAD_STACK_BYTES: usize = (2 << 20) / 109;
 
 /// Room for larger city releases, and for frames that another compiler or profile makes larger.
-const IO_STACK_MARGIN: usize = 3;
+const IO_STACK_MARGIN: usize = 4;
 
 /// While Bevy's glTF loader waits for a file's images, its thread starts the next queued load on
 /// the same stack. So one IO thread must hold every load at once, however many threads there are.
