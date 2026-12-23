@@ -112,6 +112,41 @@ const PASSED: [IVec2; 8] = [
 
 type Triangle = [Vec3; 3];
 
+/// The round space a tall plant fills: an egg on its end, as high and as wide as the plant.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+struct Crown {
+    /// East, up and south, in the world.
+    middle: [f32; 3],
+    radius_m: f32,
+    half_height_m: f32,
+}
+
+impl Crown {
+    /// The crown in a plant's bounds, however the plant is turned.
+    fn of(bounds: &Aabb, placed: Affine3A) -> Self {
+        let half = Vec3::from(bounds.half_extents);
+        let [east_m, up_m, south_m] = [Vec3::X * half.x, Vec3::Y * half.y, Vec3::Z * half.z]
+            .map(|half| placed.transform_vector3(half).length());
+        Self {
+            middle: placed.transform_point3(bounds.center.into()).to_array(),
+            radius_m: east_m.max(south_m),
+            half_height_m: up_m,
+        }
+    }
+
+    /// The low and the high corner of the box round it.
+    fn corners(&self) -> [Vec3; 2] {
+        let half = Vec3::new(self.radius_m, self.half_height_m, self.radius_m);
+        [-half, half].map(|half| Vec3::from(self.middle) + half)
+    }
+
+    /// How high it reaches over the ground point `at`, none beside it.
+    fn top_m(&self, at: Vec2) -> Option<f32> {
+        let away = at.distance(Vec3::from(self.middle).xz()) / self.radius_m;
+        (away <= 1.0).then(|| self.middle[1] + self.half_height_m * (1.0 - away * away).sqrt())
+    }
+}
+
 /// Why the map could not be made.
 #[derive(Debug)]
 enum CoverError {
@@ -141,14 +176,16 @@ pub(crate) struct HeightMap {
 }
 
 impl HeightMap {
-    fn of(triangles: &[Triangle]) -> Result<Self, CoverError> {
-        if triangles.is_empty() {
+    fn of(faces: &[Triangle], crowns: &[Crown]) -> Result<Self, CoverError> {
+        if faces.is_empty() && crowns.is_empty() {
             return Err(CoverError::Nothing);
         }
-        let (low, high) = triangles
+        let (low, high) = faces
             .iter()
             .flatten()
-            .fold((Vec3::MAX, Vec3::MIN), |(low, high), &corner| {
+            .copied()
+            .chain(crowns.iter().flat_map(Crown::corners))
+            .fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
                 (low.min(corner), high.max(corner))
             });
         let first = cell_of(low - Vec3::splat(BEYOND_M));
@@ -162,8 +199,11 @@ impl HeightMap {
             size,
             heights: vec![f32::MIN; cells],
         };
-        for &triangle in triangles {
-            map.raise(triangle);
+        for &face in faces {
+            map.raise(face);
+        }
+        for crown in crowns {
+            map.raise_over(crown);
         }
         for height in &mut map.heights {
             *height += ROOM_M;
@@ -184,6 +224,21 @@ impl HeightMap {
                 if let Some(index) = self.index(cell_of(point)) {
                     self.heights[index] = self.heights[index].max(point.y);
                 }
+            }
+        }
+    }
+
+    /// Raises the cells under the crown to the highest it is over each: at the point of the cell
+    /// nearest to its middle.
+    fn raise_over(&mut self, crown: &Crown) {
+        let [from, to] = crown.corners().map(cell_of);
+        let middle = Vec3::from(crown.middle).xz();
+        for (z, x) in (from.y..=to.y).flat_map(|z| (from.x..=to.x).map(move |x| (z, x))) {
+            let cell = IVec2::new(x, z);
+            let corner = cell.as_vec2() * CELL_M;
+            let nearest = middle.clamp(corner, corner + Vec2::splat(CELL_M));
+            if let (Some(top_m), Some(index)) = (crown.top_m(nearest), self.index(cell)) {
+                self.heights[index] = self.heights[index].max(top_m);
             }
         }
     }
@@ -240,7 +295,7 @@ fn cell_of(at: Vec3) -> IVec2 {
 #[derive(Clone, Default, PartialEq)]
 struct Scenery {
     parts: Vec<PartFile>,
-    crowns: Vec<Triangle>,
+    crowns: Vec<Crown>,
 }
 
 /// The height map as far as it has been read.
@@ -334,23 +389,6 @@ fn is_garden_plant(path: &AssetPath) -> bool {
 
 fn is_tall(bounds: &Aabb, placed: &GlobalTransform) -> bool {
     2.0 * bounds.half_extents.y * placed.scale().y >= TALL_PLANT_M
-}
-
-/// A level square at the top of a plant's bounds, over its whole crown however the plant is turned.
-fn crown_top(bounds: &Aabb, placed: Affine3A) -> [Triangle; 2] {
-    let centre = Vec3::from(bounds.center);
-    let half = Vec3::from(bounds.half_extents);
-    let top = placed.transform_point3(centre.with_y(centre.y + half.y));
-    let [east_m, south_m] =
-        [Vec3::X * half.x, Vec3::Z * half.z].map(|half| placed.transform_vector3(half).length());
-    let radius_m = east_m.max(south_m);
-    let corner = |x: f32, z: f32| top + Vec3::new(x, 0.0, z) * radius_m;
-    let (north_west, north_east) = (corner(-1.0, -1.0), corner(1.0, -1.0));
-    let (south_west, south_east) = (corner(-1.0, 1.0), corner(1.0, 1.0));
-    [
-        [north_west, north_east, south_east],
-        [south_east, south_west, north_west],
-    ]
 }
 
 /// A space round an axis cut into slices of one thickness from `low` up, each as wide as the
@@ -660,7 +698,7 @@ impl Plants<'_, '_> {
     }
 
     /// The crowns of the shown tall plants, in one order, and the roots of all the tall plants.
-    fn crowns(&self) -> (Vec<Triangle>, Vec<Entity>) {
+    fn crowns(&self) -> (Vec<Crown>, Vec<Entity>) {
         let mut crowns = Vec::new();
         let mut roots = Vec::new();
         for (plant, mesh, bounds, placed) in &self.meshes {
@@ -674,12 +712,12 @@ impl Plants<'_, '_> {
                 roots.push(root);
             }
             if self.is_shown(root) {
-                let crown = bending_tree_bounds(bounds, placed.scale());
-                crowns.extend(crown_top(&crown, placed.affine()));
+                let bending = bending_tree_bounds(bounds, placed.scale());
+                crowns.push(Crown::of(&bending, placed.affine()));
             }
         }
         // The same crowns in another order are no change.
-        crowns.sort_by(by_corners);
+        crowns.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
         (crowns, roots)
     }
 
@@ -688,14 +726,6 @@ impl Plants<'_, '_> {
             .iter()
             .any(|&root| self.shown.get(root).is_ok_and(|shown| shown.is_changed()))
     }
-}
-
-/// Orders triangles by every coordinate, so that only equal ones are equal.
-fn by_corners(a: &Triangle, b: &Triangle) -> Ordering {
-    let coordinates = |face: &Triangle| face.map(|corner| corner.to_array());
-    coordinates(a)
-        .partial_cmp(&coordinates(b))
-        .unwrap_or(Ordering::Equal)
 }
 
 async fn read_file(server: &AssetServer, path: &AssetPath<'static>) -> Result<Vec<u8>, CoverError> {
@@ -723,31 +753,33 @@ async fn read_map(
     server: AssetServer,
     parts: Vec<PartFile>,
     turning: TurningParts,
-    mut triangles: Vec<Triangle>,
+    crowns: Vec<Crown>,
 ) -> Result<Read, CoverError> {
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
+    let mut faces = Vec::new();
     let mut island = None;
     for part in parts {
         let bytes = read_file(&server, &part.path).await?;
         let malformed = || CoverError::Malformed {
             file: part.path.to_string(),
         };
-        add_faces(&bytes, part.placed, &turning, &mut triangles).ok_or_else(malformed)?;
+        add_faces(&bytes, part.placed, &turning, &mut faces).ok_or_else(malformed)?;
         if is_island(&part.path) {
-            let faces =
+            let island_faces =
                 ground::island_faces(&bytes, part.placed, &turning).ok_or_else(malformed)?;
-            island = Some((faces, part.placed.translation.y));
+            island = Some((island_faces, part.placed.translation.y));
         }
     }
-    let city_foot_m = triangles
+    let city_foot_m = faces
         .iter()
         .flatten()
         .fold(f32::MAX, |lowest, corner| lowest.min(corner.y));
     Ok(Read {
-        map: HeightMap::of(&triangles)?,
-        ground: island.and_then(|(faces, origin_m)| Ground::of(&faces, origin_m, city_foot_m)),
-        triangles: triangles.len(),
+        map: HeightMap::of(&faces, &crowns)?,
+        ground: island
+            .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m)),
+        triangles: faces.len(),
         seconds: started.elapsed().as_secs_f32(),
     })
 }
@@ -920,7 +952,7 @@ mod made {
     impl CoverMap {
         fn made_of(triangles: &[Triangle]) -> Self {
             Self {
-                standing: Some(HeightMap::of(triangles).expect("faces make a map")),
+                standing: Some(HeightMap::of(triangles, &[]).expect("faces make a map")),
                 read: Some(Scenery::default()),
                 ..default()
             }
@@ -1011,7 +1043,11 @@ mod tests {
     fn a_thin_wall_across_the_cells_is_in_the_map_all_along_it() {
         let (start, end) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 13.0));
         let up = Vec3::Y * 10.0;
-        let map = HeightMap::of(&[[start, end, end + up], [end + up, start + up, start]]).unwrap();
+        let map = HeightMap::of(
+            &[[start, end, end + up], [end + up, start + up, start]],
+            &[],
+        )
+        .unwrap();
         for step in 0..=400_u16 {
             let on_the_wall = start.lerp(end, f32::from(step) / 400.0);
             let height_m = map.height_m(on_the_wall).unwrap();
@@ -1043,10 +1079,10 @@ mod tests {
 
     #[test]
     fn a_map_of_nothing_or_of_parts_far_apart_is_refused() {
-        assert!(matches!(HeightMap::of(&[]), Err(CoverError::Nothing)));
+        assert!(matches!(HeightMap::of(&[], &[]), Err(CoverError::Nothing)));
         let far_apart = [Vec3::ZERO, Vec3::X, Vec3::new(1e5, 0.0, 1e5)];
         assert!(matches!(
-            HeightMap::of(&[far_apart]),
+            HeightMap::of(&[far_apart], &[]),
             Err(CoverError::TooWide)
         ));
     }
@@ -1117,21 +1153,28 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_holds_the_eye_over_its_whole_crown_at_its_top() {
+    fn a_crown_holds_the_eye_as_high_as_the_round_tree_is_under_it() {
         let bounds = Aabb::from_min_max(Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5));
         let placed = Transform::from_xyz(10.0, 1_600.0, 20.0)
-            .with_scale(Vec3::new(6.0, 12.0, 6.0))
+            .with_scale(Vec3::new(16.0, 6.0, 16.0))
             .compute_affine();
-        let map = HeightMap::of(&crown_top(&bounds, placed)).unwrap();
-        for (x, z) in [(10.0, 20.0), (7.3, 17.3), (12.7, 22.7)] {
-            let height_m = map.height_m(Vec3::new(x, 0.0, z)).unwrap();
-            assert!((height_m - 1_613.3).abs() < 1e-3, "{height_m}");
+        let map = HeightMap::of(&[], &[Crown::of(&bounds, placed)]).unwrap();
+        let kept_m = |east_m: f32| map.height_m(Vec3::new(10.0 + east_m, 0.0, 20.0)).unwrap();
+        // 8 m of crown on each side and 6 m tall, so 4.8 m from the middle it is 5.4 m high.
+        for (east_m, top_m) in [(0.0, 6.0), (4.8, 5.4), (-4.8, 5.4)] {
+            let over_m = kept_m(east_m) - (1_600.0 + top_m + ROOM_M);
+            assert!(
+                (0.0..0.2).contains(&over_m),
+                "{east_m} m: {over_m} m too high"
+            );
         }
+        assert!(kept_m(8.0) >= 1_603.0 + ROOM_M);
+        assert!(kept_m(12.0) < 1_600.0);
     }
 
     /// The crowns the map takes of one plant of `species` with its foot at the origin, in the bounds
     /// the gardens give it. `scale` is its mesh's, one unit tall and 0.3 wide.
-    fn crowns_of(species: &str, scale: Vec3) -> Vec<Triangle> {
+    fn crowns_of(species: &str, scale: Vec3) -> Vec<Crown> {
         let mut app = reading_app();
         app.init_asset::<Mesh>();
         let mesh = app.world().resource::<AssetServer>().load(format!(
@@ -1155,14 +1198,14 @@ mod tests {
 
     /// The map of one cypress 15 m tall with a crown 6 m wide.
     fn map_of_a_cypress() -> HeightMap {
-        HeightMap::of(&crowns_of("cypress", Vec3::new(20.0, 15.0, 20.0))).unwrap()
+        HeightMap::of(&[], &crowns_of("cypress", Vec3::new(20.0, 15.0, 20.0))).unwrap()
     }
 
     #[test]
     fn a_plant_of_any_kind_holds_the_eye_from_2_m_up() {
-        for (height_m, squares) in [(1.9, 0), (2.0, 1), (6.0, 1)] {
+        for (height_m, taken) in [(1.9, 0), (2.0, 1), (6.0, 1)] {
             let crowns = crowns_of("elder", Vec3::new(8.0, height_m, 8.0));
-            assert_eq!(crowns.len(), 2 * squares, "{height_m} m tall");
+            assert_eq!(crowns.len(), taken, "{height_m} m tall");
         }
     }
 
@@ -1176,12 +1219,13 @@ mod tests {
     #[test]
     fn a_tree_under_the_eye_lifts_it_over_its_crown_as_far_as_the_wind_bends_it() {
         let map = map_of_a_cypress();
-        for east_m in [0.0, 3.0, 3.7] {
-            let floor_m = map.height_m(Vec3::new(east_m, 0.0, 0.0)).unwrap();
-            assert!(
-                (floor_m - (15.0 + ROOM_M)).abs() < 0.6,
-                "{east_m}: {floor_m}"
-            );
+        let kept_m = |east_m: f32| map.height_m(Vec3::new(east_m, 0.0, 0.0)).unwrap();
+        assert!((kept_m(0.0) - (15.0 + ROOM_M)).abs() < 0.1);
+        // Its 3 m of crown and 0.8 m of bending: as high as the round tree, half its height at the
+        // rim.
+        for (east_m, top_m) in [(2.0, 13.8), (3.0, 12.0), (3.7, 9.0)] {
+            let floor_m = kept_m(east_m);
+            assert!(floor_m >= top_m + ROOM_M, "{east_m}: {floor_m}");
         }
     }
 
@@ -1448,7 +1492,7 @@ mod tests {
         let centre = Vec3::Y * 10.0;
         for ring in [upright_ring(), tilted_ring()] {
             let swept = moved(&swept_by_a_turn(&ring, Dir3::Y), centre);
-            let map = HeightMap::of(&swept).unwrap();
+            let map = HeightMap::of(&swept, &[]).unwrap();
             let eyes = eyes_five_metres_from_their_focus(&map);
             for turn in a_whole_turn(Vec3::Y, 5) {
                 for point in ring.iter().flat_map(|&face| points_of(face)) {
@@ -1613,7 +1657,7 @@ mod tests {
             world.entity_mut(self.grove).remove::<HiddenByGardens>();
         }
 
-        /// What a reading that starts this frame takes: its files and how many faces of crowns.
+        /// What a reading that starts this frame takes: its files and how many crowns.
         /// The reading is then finished.
         fn reading(&mut self) -> Option<(Vec<String>, usize)> {
             self.app.update();
@@ -1636,10 +1680,10 @@ mod tests {
             Some(taken)
         }
 
-        fn assert_reads(&mut self, files: [&str; 2], faces_of_crowns: usize) {
+        fn assert_reads(&mut self, files: [&str; 2], crowns_taken: usize) {
             let (read, crowns) = self.reading().expect("a change is read");
             assert_eq!(read, files);
-            assert_eq!(crowns, faces_of_crowns);
+            assert_eq!(crowns, crowns_taken);
             for _ in 0..3 {
                 assert_eq!(self.reading(), None, "read twice");
             }
@@ -1660,7 +1704,7 @@ mod tests {
         let mut gardens = Gardens::planted();
         gardens.assert_reads(ORIGINALS, 0);
         gardens.show();
-        gardens.assert_reads(REPLACED, 2);
+        gardens.assert_reads(REPLACED, 1);
         gardens.uproot();
         gardens.assert_reads(ORIGINALS, 0);
     }
@@ -1670,7 +1714,7 @@ mod tests {
     fn what_only_throws_a_trees_shadow_starts_no_reading() {
         let mut gardens = Gardens::planted();
         gardens.show();
-        gardens.assert_reads(REPLACED, 2);
+        gardens.assert_reads(REPLACED, 1);
         let world = gardens.app.world_mut();
         let cypress = "gardens://species/detail/cypress.glb#Mesh0/Primitive0";
         let cypress = world.resource::<AssetServer>().load::<Mesh>(cypress);
@@ -1696,7 +1740,7 @@ mod tests {
         gardens.app.world_mut().resource_mut::<CoverMap>().standing = last;
         assert_eq!(gardens.reading(), None);
         gardens.show();
-        gardens.assert_reads(REPLACED, 2);
+        gardens.assert_reads(REPLACED, 1);
         // That reading found no files, so the last map is still the one that stands.
         assert!(
             gardens
@@ -1737,8 +1781,7 @@ mod tests {
     fn the_ground_counts_only_for_the_parts_it_was_read_from() {
         let eye = Vec3::new(10.0, 50.0, 10.0);
         let mut cover = small_island();
-        let crowns_alone = vec![[Vec3::ZERO; 3]];
-        cover.scenery.crowns = crowns_alone;
+        cover.scenery.crowns = crowns_of("cypress", Vec3::new(20.0, 15.0, 20.0));
         assert!(
             cover.ground_seen_from(eye).is_some(),
             "plants are no ground"
@@ -1857,7 +1900,7 @@ mod tests {
         }
         // Both halls' 13 parts, the sphere's three rings and its cage.
         assert_eq!(nodes.len(), 30, "turning nodes");
-        let map = HeightMap::of(&faces).unwrap();
+        let map = HeightMap::of(&faces, &[]).unwrap();
         for (axis, origin, faces) in nodes {
             for turn in a_whole_turn(*axis, 15) {
                 for &corner in faces.iter().flatten() {
