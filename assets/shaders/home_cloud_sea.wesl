@@ -123,19 +123,17 @@ const LOWEST_SIGHT: f32 = 0.2125;
 const CLEAR_WAY_HALVINGS: i32 = 16;
 // The veils between the clouds end here.
 const VEIL_TOP_M: f32 = -170.0;
-// The fog under the island. Its top never rises over a line round the island, here every 15 degrees from the north by
-// the west: it hides the rock's lower edge, and where the city is built into the cliff (its lowest part ends at
-// -120.5 m) it leaves ten metres of clear rock. `tools/bake_cloud_sea.py --city` measures the edge.
-const FOG_LINE_M: array<f32, 24> = array<f32, 24>(
-    -52.0, -54.0, -57.0, -60.0, -64.0, -68.0, -84.0, -108.0, -123.0, -121.0, -112.0, -122.0,
-    -120.0, -104.0, -100.0, -97.0, -74.0, -50.0, -46.0, -45.0, -45.0, -45.0, -48.0, -50.0);
-const FOG_LINE_STEP: f32 = 0.2617994;
-const FOG_HIGHEST_M: f32 = -45.0;
+// The fog under the island lies level: its billows rise to this height and no higher. Before the two lifts, the lowest
+// that is built into the cliff (they end at -120.5 m), it dips and leaves their foot clear.
+const FOG_LEVEL_M: f32 = -110.0;
+const FOG_AT_THE_LIFTS_M: f32 = -123.0;
+const LIFTS_AT_M: vec4<f32> = vec4<f32>(-338.0, 246.0, -40.0, 345.0);
+const FOG_HIGHEST_M: f32 = -108.0;
 const FOG_FLOOR_M: f32 = -300.0;
-// So far from the city's rim it lies level at this height. From FOG_TORN_M outward the noise opens holes in it, and past
+// So far from the city's rim it has come down to the height at which it meets the clouds. From FOG_TORN_M outward the noise opens holes in it, and past
 // FOG_REACH_M there is none.
-const FOG_LEVEL_AT_M: f32 = 220.0;
-const FOG_BANK_M: f32 = -131.0;
+const FOG_OUTER_AT_M: f32 = 220.0;
+const FOG_OUTER_M: f32 = -123.0;
 const FOG_TORN_M: f32 = 230.0;
 const FOG_REACH_M: f32 = 830.0;
 // No hole opens nearer to the rim than this.
@@ -557,29 +555,23 @@ fn knows_the_island() -> bool {
     return sea.air.z > 0.5;
 }
 
-fn read_wisps(place: vec3<f32>) -> vec4<f32> {
-    return textureSampleLevel(wisp_noise, repeating, place, 0.0);
-}
-
 fn near_the_fall(place: vec2<f32>) -> f32 {
     return falling(45.0, 130.0, distance(place, FALL_AT_M));
 }
 
-// The line that the fog's top keeps under, where it stands at the island.
+// The height that the fog's top keeps under at the island.
 fn fog_line(place: vec2<f32>) -> f32 {
-    let along = atan2(place.x, place.y) / FOG_LINE_STEP + 12.0;
-    let before = floor(along);
-    let first = (i32(before) + 24) % 24;
-    let line = mix(FOG_LINE_M[first], FOG_LINE_M[(first + 1) % 24], smoothstep(0.0, 1.0, along - before));
+    let to_lift = min(distance(place, LIFTS_AT_M.xy), distance(place, LIFTS_AT_M.zw));
+    let line = mix(FOG_LEVEL_M, FOG_AT_THE_LIFTS_M, falling(80.0, 190.0, to_lift));
     return mix(line, FALL_FOG_M, near_the_fall(place));
 }
 
-// That line `out` metres from the city's rim, where `hole` (from -0.5) is what the noise adds to the tearing: a level
+// That height `out` metres from the city's rim, where `hole` (from -0.5) is what the noise adds to the tearing: a level
 // bank that comes apart outward.
 fn fog_bank(line: f32, out: f32, hole: f32) -> f32 {
-    let level = mix(line, min(line, FOG_BANK_M), smoothstep(0.0, FOG_LEVEL_AT_M, out));
+    let level = mix(line, FOG_OUTER_M, smoothstep(0.0, FOG_OUTER_AT_M, out));
     let torn = (out - FOG_TORN_M) / ((FOG_REACH_M - FOG_TORN_M) / 1.5) + hole;
-    return mix(level, FOG_FLOOR_M, smoothstep(0.0, 1.0, torn) * smoothstep(FOG_CLOSED_M, FOG_CLOSED_M + 150.0, out));
+    return mix(level, FOG_FLOOR_M, smoothstep(0.0, 1.0, torn) * smoothstep(FOG_CLOSED_M, FOG_CLOSED_M + 250.0, out));
 }
 
 // How far it is at least to the next place that could hold fog; 0 where it could be.
@@ -597,28 +589,30 @@ fn fog_gap(p: vec3<f32>) -> f32 {
     return max((p.y - fog_bank(fog_line(p.xz), outlines_at(p.xz).z, -0.5)) * FOG_HOP, 0.0);
 }
 
-// The height of the fog's top: round billows like the clouds', all of them down from its line. They are shallow where the
-// line is low, for there the rock's tips are just under it, and at the waterfall, whose end they must not bare. Away
-// from the rock small heads stand on them, as far off as a texel `spot` metres wide still shows them.
+// The height of the fog's top: round billows like the clouds', all of them down from its line, and small heads on them, as
+// far off as a texel `spot` metres wide still shows them. At the lifts and at the waterfall, whose end they must not bare,
+// both are shallow; outward the heads grow to the clouds' own.
 fn fog_top(place: vec2<f32>, spot: f32) -> f32 {
     let blown = vec3<f32>(place.x - sea.time_growth.x, 0.4 * sea.time_growth.x, place.y);
     let broad = read_heads(blown, 1500.0, spot);
     let billow = read_heads(blown + 60.0 * (broad.rgb - 0.5), 640.0, spot);
-    let head = read_heads(blown + 24.0 * (billow.rgb - 0.5), 190.0, spot);
+    let head = read_heads(blown + 24.0 * (billow.rgb - 0.5), 230.0, spot);
     let line = fog_line(place);
     let out = outlines_at(place).z;
+    let free = smoothstep(FOG_AT_THE_LIFTS_M + 1.0, FOG_LEVEL_M, line) * (1.0 - near_the_fall(place));
     let hollow = falling(0.42, 0.86, 0.7 * billow.r + 0.3 * billow.g);
-    let low = mix(24.0, 7.0, near_the_fall(place));
-    let depth = mix(mix(7.0, low, smoothstep(-122.0, -106.0, line)), 28.0, smoothstep(40.0, 140.0, out));
-    let fine = 9.0 * smoothstep(15.0, 90.0, out) * falling(0.40, 0.90, 0.6 * head.r + 0.4 * head.g);
-    let hole = clamp(2.4 * (0.6 * broad.a + 0.4 * broad.r - 0.57), -0.5, 0.9);
-    // Where the bank comes down from a high line the billows move its foot: no long slope.
-    return fog_bank(line, out + 90.0 * hollow * smoothstep(10.0, 60.0, out), hole) - depth * hollow - fine;
+    let depth = mix(mix(7.0, 16.0, free), 24.0, smoothstep(40.0, 140.0, out));
+    let fine = mix(9.0 * smoothstep(15.0, 90.0, out), 26.0, smoothstep(150.0, 450.0, out))
+        * falling(0.40, 0.90, 0.6 * head.r + 0.4 * head.g);
+    let hole = clamp(1.8 * (0.6 * broad.a + 0.4 * broad.r - 0.57), -0.5, 0.7);
+    return fog_bank(line, out, hole) - depth * hollow - fine;
 }
 
-// The fog's extinction `under` metres below its top. At the waterfall the top is softer: the water is lost slowly.
+// The fog's extinction `under` metres below its top. At the waterfall the top is softer: the water is lost slowly. Outward
+// it grows as sharp as the clouds.
 fn fog_at(p: vec3<f32>, under: f32) -> f32 {
-    let soft = mix(22.0, 55.0, near_the_fall(p.xz));
+    let at_the_rock = mix(22.0, 55.0, near_the_fall(p.xz));
+    let soft = mix(at_the_rock, 9.0, smoothstep(60.0, 350.0, outlines_at(p.xz).z));
     return FOG_EXTINCTION * smoothstep(0.0, soft, under) * smoothstep(FOG_FLOOR_M, FOG_FLOOR_M + 30.0, p.y);
 }
 
