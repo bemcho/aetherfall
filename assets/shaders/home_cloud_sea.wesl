@@ -124,7 +124,7 @@ const CLEAR_WAY_HALVINGS: i32 = 16;
 const VEIL_TOP_M: f32 = -170.0;
 // The fog under the island. Its top never rises over a line round the island, here every 15 degrees from the north by
 // the west: it hides the rock's lower edge, and where the city is built into the cliff (its lowest part ends at
-// -120.5 m) it stays just under that. The line follows one release of the city: a new one needs a new line.
+// -120.5 m) it stays at that height or just under it. The line follows one release of the city: a new one needs a new line.
 const FOG_LINE_M: array<f32, 24> = array<f32, 24>(
     -52.0, -54.0, -57.0, -60.0, -64.0, -68.0, -84.0, -108.0, -123.0, -121.0, -112.0, -122.0,
     -120.0, -104.0, -100.0, -97.0, -74.0, -50.0, -46.0, -45.0, -45.0, -45.0, -48.0, -50.0);
@@ -139,7 +139,7 @@ const FOG_TORN_M: f32 = 230.0;
 const FOG_REACH_M: f32 = 830.0;
 // No hole opens nearer to the rim than this.
 const FOG_CLOSED_M: f32 = 250.0;
-// Nearer than FOG_DIPS_M a hole is only a dip down to FOG_DIP_M with fog at its bottom: through a deeper one the dark
+// Nearer than FOG_DIPS_M a hole is only a dip toward FOG_DIP_M with fog at its bottom: through a deeper one the dark
 // under the clouds shows with a hard rim. From FOG_OPEN_M on it goes right through.
 const FOG_DIP_M: f32 = -190.0;
 const FOG_DIPS_M: f32 = 350.0;
@@ -880,11 +880,13 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         if body.inside < 0.0 {
             ds = max(fine, -body.inside * 0.40);
         }
-        // Clear of the clouds is not yet clear of the veils and the fog, which is dense from its top on.
-        ds = min(ds, min(max(to_veil, 0.0) + 4.0 * fine, max(to_fog, 0.0) + fine));
-        if to_fog <= 0.0 {
+        // Clear of the clouds is not yet clear of the veils and the fog.
+        ds = min(ds, max(to_veil, 0.0) + 4.0 * fine);
+        if to_fog > 0.0 {
+            ds = min(ds, to_fog + fine);
+        } else {
             // At its top the fog thickens within a few steps: long ones would show as ripples.
-            ds = min(ds, fine + 0.35 * max(-under_fog, 0.0));
+            ds = min(ds, min(4.0 * fine, fine + 0.35 * max(-under_fog, 0.0)));
         }
         if rain > 1.0e-5 {
             ds = min(ds, max(45.0 + 0.004 * t, fine));

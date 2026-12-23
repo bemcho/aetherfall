@@ -812,8 +812,10 @@ class FogTest(unittest.TestCase):
                           (-189, -152, 313), (-101, -150, 358), (11, -139, 361), (68, -126, 349), (145, -85, 296),
                           (277, -81, 259), (352, -56, 231), (415, -48, 135), (436, -52, 30), (457, -45, -150),
                           (441, -49, -291), (376, -39, -337), (226, -44, -349), (97, -75, -343)], float)
-    # So far under its rock the fog is solid. The owner took the bare foot in the east and beside the waterfall as it is.
-    BARE_FOOT_M = {"west": 54.0, "east": 84.0}
+    # So many metres under each of them the fog is solid, with 6 to spare. The owner took the bare foot in the east and
+    # beside the waterfall as it is.
+    BARE_FOOT_M = np.array([30, 36, 30, 48, 24, 48, 54, 54, 24, 24, 18, 18,
+                             30, 36, 84, 84, 84, 66, 60, 66, 60, 72, 66, 36], float)
     FALL_WIDTH_M, FALL_SOUTH_M, WATER_END_M = (197.0, 248.0), 326.0, -208.8
 
     def setUp(self):
@@ -845,9 +847,7 @@ class FogTest(unittest.TestCase):
 
     def test_the_rock_ends_no_farther_over_solid_fog_than_the_owner_took(self):
         lowest, steepest_look, _ = camera_limits()
-        east = self.ROCK_TIPS[:, 0] > 100
-        foot = np.where(east, self.BARE_FOOT_M["east"], self.BARE_FOOT_M["west"])
-        under_the_rock = self.ROCK_TIPS - np.stack([0 * foot, foot, 0 * foot], -1)
+        under_the_rock = self.ROCK_TIPS - np.outer(self.BARE_FOOT_M, (0, 1, 0))
         for minute in range(0, 11, 2):
             self.clouds.set_weather(0.0, seconds=60.0 * minute)
             with self.subTest(minute=minute):
