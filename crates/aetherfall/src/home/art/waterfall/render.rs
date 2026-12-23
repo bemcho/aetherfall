@@ -116,9 +116,9 @@ pub(super) fn add(app: &mut App) {
     };
     render_app
         .init_gpu_resource::<SpecializedRenderPipelines<FallPipelines>>()
+        .init_gpu_resource::<FallUniformBuffer>()
+        .init_gpu_resource::<FallGpu>()
         .init_resource::<FallInFrame>()
-        .init_resource::<FallUniformBuffer>()
-        .init_resource::<FallGpu>()
         .add_systems(ExtractSchedule, report_the_fall)
         .add_systems(RenderStartup, init_fall_pipelines)
         .add_systems(
@@ -433,40 +433,29 @@ struct FallPipelines {
     screen_shader: Handle<Shader>,
     /// Group 1 of the march at Ultra.
     sea: BindGroupLayoutDescriptor,
-    fill_matter: CachedComputePipelineId,
-    fill_light: CachedComputePipelineId,
+    /// None until a view first asks for the fall, so that a city without it compiles nothing.
+    grid: Option<GridPipelines>,
+}
+
+/// The two compute pipelines that fill the light grid.
+#[derive(Clone, Copy)]
+struct GridPipelines {
+    matter: CachedComputePipelineId,
+    light: CachedComputePipelineId,
 }
 
 fn init_fall_pipelines(
     mut commands: Commands,
     fullscreen: Res<FullscreenShader>,
     server: Res<AssetServer>,
-    cache: Res<PipelineCache>,
 ) {
-    let layouts = FallLayouts::new();
-    let march_shader: Handle<Shader> = server.load(MARCH_SHADER);
-    let fill = |layout: &BindGroupLayoutDescriptor, entry: &'static str| {
-        cache.queue_compute_pipeline(ComputePipelineDescriptor {
-            label: Some(entry.into()),
-            layout: vec![layout.clone()],
-            immediate_size: 0,
-            shader: march_shader.clone(),
-            shader_defs: light_defs(),
-            entry_point: Some(entry.into()),
-            zero_initialize_workgroup_memory: false,
-            constants: Vec::new(),
-        })
-    };
-    let fill_matter = fill(&layouts.matter, "fill_matter");
-    let fill_light = fill(&layouts.light, "fill_light");
     commands.insert_resource(FallPipelines {
-        layouts,
+        layouts: FallLayouts::new(),
         fullscreen: fullscreen.clone(),
+        march_shader: server.load(MARCH_SHADER),
         screen_shader: server.load(SCREEN_SHADER),
-        march_shader,
         sea: sea::bind_group_layout(),
-        fill_matter,
-        fill_light,
+        grid: None,
     });
 }
 
@@ -539,6 +528,32 @@ fn colour_target(format: TextureFormat, blend: Option<BlendState>) -> Option<Col
 }
 
 impl FallPipelines {
+    /// The light grid's pipelines, which the first call queues.
+    fn queue_grid(&mut self, cache: &PipelineCache) -> GridPipelines {
+        let Self {
+            layouts,
+            march_shader,
+            grid,
+            ..
+        } = self;
+        let queue = |layout: &BindGroupLayoutDescriptor, entry: &'static str| {
+            cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                label: Some(entry.into()),
+                layout: vec![layout.clone()],
+                immediate_size: 0,
+                shader: march_shader.clone(),
+                shader_defs: light_defs(),
+                entry_point: Some(entry.into()),
+                zero_initialize_workgroup_memory: false,
+                constants: Vec::new(),
+            })
+        };
+        *grid.get_or_insert_with(|| GridPipelines {
+            matter: queue(&layouts.matter, "fill_matter"),
+            light: queue(&layouts.light, "fill_light"),
+        })
+    }
+
     /// A pass of the screen shader that paints over the picture, and over its motion vectors.
     fn paints(
         &self,
@@ -724,7 +739,7 @@ type FallsToSpecialize<'w, 's> = Query<
 struct FallPipelineCache<'w> {
     cache: Res<'w, PipelineCache>,
     specialized: ResMut<'w, SpecializedRenderPipelines<FallPipelines>>,
-    fall: Res<'w, FallPipelines>,
+    fall: ResMut<'w, FallPipelines>,
 }
 
 impl FallPipelineCache<'_> {
@@ -738,7 +753,8 @@ impl FallPipelineCache<'_> {
             .into_iter()
             .map(|key| self.id(key))
             .collect();
-        let filling = [self.fall.fill_matter, self.fall.fill_light];
+        let grid = self.fall.queue_grid(&self.cache);
+        let filling = [grid.matter, grid.light];
         let drawing = drawing
             .into_iter()
             .map(|id| self.cache.get_render_pipeline_state(id));
@@ -948,14 +964,15 @@ impl FallResources<'_> {
             return None;
         }
         let targets = view.targets;
+        let grid = self.pipelines.grid?;
         let screen = self.shade(view)?.extend_with_indices((
             (23, &targets.light.default_view),
             (24, &targets.motion.default_view),
             (25, &targets.surface.default_view),
         ));
         Some(FallFrame {
-            fill_matter: filling(self.pipelines.fill_matter)?,
-            fill_light: filling(self.pipelines.fill_light)?,
+            fill_matter: filling(grid.matter)?,
+            fill_light: filling(grid.light)?,
             soak: drawing(view.pipelines.soak)?,
             march: drawing(view.pipelines.march)?,
             upsample: drawing(view.pipelines.upsample)?,

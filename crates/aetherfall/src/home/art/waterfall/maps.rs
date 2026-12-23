@@ -46,8 +46,9 @@ impl fmt::Display for FallMapsError {
 
 impl std::error::Error for FallMapsError {}
 
+/// As visible as `HeldFall`, whose variant shows it.
 #[derive(Clone, Debug)]
-pub(super) struct FallMaps {
+pub(in super::super) struct FallMaps {
     /// Falling plumes at three stages of tearing, a channel each.
     pub(super) plumes: Handle<Image>,
     pub(super) shreds: Handle<Image>,

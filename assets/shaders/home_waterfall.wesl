@@ -6,7 +6,8 @@
 //
 // This module holds what the two passes of the light grid, the march and home_waterfall_upsample.wesl share.
 // Tests hold the numbers it shares with the game: the path table and the wind (waterfall/path.rs), the lamps
-// (waterfall/light.rs), and the light grid and the uniform (waterfall/render.rs).
+// (waterfall/light.rs), and the light grid and the uniform (waterfall/render.rs). What it shares with the canal's
+// sheets (city_flow_prepass.wesl) is held by tests as well (waterfall.rs).
 
 import super::home_weather::{
     Ray, clouds_along, steam_along, steam_shown, over, pixel_ndc, billows, periodic, depth_texture, weather,
@@ -56,7 +57,7 @@ struct Fall {
 struct PathRow {
     // Seconds since the lip of the large plumes and of the slow ones; the body's centre, east and south.
     ages: vec4<f32>,
-    // The body's half width and half depth, its extinction a metre, and which channel of the tile it reads.
+    // The body's half width and half depth, its extinction a metre, and how torn it is, 0 to 2.
     body: vec4<f32>,
     // How much of the tile is torn away; the mist's centre, east and south, and its half width.
     torn: vec4<f32>,
@@ -87,6 +88,8 @@ const TOP_Y_M: f32 = 0.5;
 const ROW_M: f32 = 0.25;
 const ROWS: u32 = 1384u;
 const FALLS: u32 = 2u;
+// Each fall's half width at the lip.
+const HALF_WIDTH_M: f32 = 9.8;
 // The box the march stays in.
 const BOX_LOW: vec3<f32> = vec3<f32>(186.0, -330.0, 274.0);
 const BOX_HIGH: vec3<f32> = vec3<f32>(353.0, 1.5, 350.0);
@@ -508,12 +511,13 @@ fn closed_early(fallen: f32) -> f32 {
 }
 
 fn whiteness(which: u32, here: Stream) -> f32 {
-    let turns = onset(which, here.u * 9.8 / here.row.body.x, here.tau);
+    let turns = onset(which, here.u * HALF_WIDTH_M / here.row.body.x, here.tau);
     return smoothstep(-0.10, 0.50, here.row.ages.x - turns);
 }
 
 fn supply_of(which: u32, here: Stream) -> f32 {
-    return strands(which, here.u * (9.8 * 0.9 / here.row.body.x), 1.0 + 0.9 * smoothstep(20.0, 150.0, here.fallen));
+    return strands(which, here.u * (HALF_WIDTH_M * 0.9 / here.row.body.x),
+        1.0 + 0.9 * smoothstep(20.0, 150.0, here.fallen));
 }
 
 fn great_plumes(which: u32, here: Stream, lod: f32, far: f32) -> f32 {

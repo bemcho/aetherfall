@@ -228,6 +228,8 @@ mod tests {
 
     const MARCH_SOURCE: &str = include_str!("../../../../../../assets/shaders/home_waterfall.wesl");
     const WEATHER_SOURCE: &str = include_str!("../../../../../../assets/shaders/home_weather.wesl");
+    const SHEET_SOURCE: &str =
+        include_str!("../../../../../../assets/shaders/city_flow_prepass.wesl");
 
     /// Metres fallen after `age` seconds: `age_at` turned round.
     fn fallen_after(age: f64, terminal_mps: f64) -> f64 {
@@ -344,5 +346,17 @@ mod tests {
         }
         let bank = format!("const BANK_WIND: vec3<f32> = vec3<f32>({x:?}, {y:?}, {z:?});");
         assert!(WEATHER_SOURCE.contains(&bank), "the bank lost: {bank}");
+    }
+
+    #[test]
+    fn the_shaders_keep_the_lips_speed_and_the_falls_width() {
+        let speed = format!("const LIP_MPS: f32 = {LIP_MPS:?};");
+        assert!(SHEET_SOURCE.contains(&speed), "the sheet lost: {speed}");
+        for fall in &FALLS {
+            let width = format!("const HALF_WIDTH_M: f32 = {:?};", fall.half_width);
+            for source in [SHEET_SOURCE, MARCH_SOURCE] {
+                assert!(source.contains(&width), "a shader lost: {width}");
+            }
+        }
     }
 }

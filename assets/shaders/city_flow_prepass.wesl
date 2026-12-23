@@ -153,10 +153,12 @@ fn long_folds(across: f32, along: f32) -> f32 {
     return textureSampleLevel(shreds, tiles, vec3<f32>(across / 3.3, 0.37, along / 5.0), 0.0).r;
 }
 
+// The functions from here to `onset`, and `web_metres` above, are those of home_waterfall.wesl, to the
+// letter: a test compares their text. `p` is a place from the city root.
 @if(MAY_DISCARD)
-fn to_stone(world_position: vec3<f32>) -> f32 {
-    let at = (world_position - fall_sheet.root.xyz - STONE_LOW) / STONE_SIZE;
-    if (any(at < vec3<f32>(0.0)) || any(at > vec3<f32>(1.0))) {
+fn to_stone(p: vec3<f32>) -> f32 {
+    let at = (p - STONE_LOW) / STONE_SIZE;
+    if any(at < vec3<f32>(0.0)) || any(at > vec3<f32>(1.0)) {
         return FAR_FROM_STONE_M;
     }
     return textureSampleLevel(stone_distance, clamped, at, 0.0).r * STONE_SPAN_M;
@@ -164,27 +166,26 @@ fn to_stone(world_position: vec3<f32>) -> f32 {
 
 @if(MAY_DISCARD)
 fn hump(x: f32, middle: f32, width: f32) -> f32 {
-    let away = (x - middle) / width;
-    return exp(-away * away);
+    let q = (x - middle) / width;
+    return exp(-q * q);
 }
 
-// How the flow is shared out across the lip: `strands` of home_waterfall.wesl.
+// How the flow is shared out across a fall's lip: the west one full, the east one in a few streams.
 @if(MAY_DISCARD)
-fn strands(is_east: bool, x: f32) -> f32 {
-    if (is_east) {
-        return 1.30 * hump(x, -3.6, 2.2) + 0.60 * hump(x, 2.3, 1.2) + 0.28 * hump(x, 6.6, 0.8);
+fn strands(which: u32, u: f32, spread: f32) -> f32 {
+    if which == 0u {
+        return 0.80 + 0.20 * sin(u * 0.9 + 1.0) * sin(u * 0.37);
     }
-    return 0.80 + 0.20 * sin(0.9 * x + 1.0) * sin(0.37 * x);
+    return 1.30 * hump(u, -3.6, 2.2 * spread) + 0.60 * hump(u, 2.3, 1.2 * spread) + 0.28 * hump(u, 6.6, 0.8 * spread);
 }
 
-// Seconds after the lip at which this place turns white: `onset` of home_waterfall.wesl.
+// Seconds after the lip at which this place of the lip turns white. Tongues of clear water hang between.
 @if(MAY_DISCARD)
-fn onset(is_east: bool, x: f32, born: f32) -> f32 {
-    let k = select(0.0, 1.0, is_east);
-    let wave = sin(1.05 * x + 1.9 * k + 1.1 * sin(0.23 * born))
-        + 0.70 * sin(2.35 * x + 0.9 + 0.31 * born + 2.0 * k)
-        + 0.45 * sin(5.1 * x + 1.7 * sin(0.53 * born) + k);
-    return max(select(0.50 + 0.34 * wave, 0.42 + 0.30 * wave, is_east), 0.0);
+fn onset(which: u32, u: f32, tau: f32) -> f32 {
+    let k = f32(which);
+    let a = sin(1.05 * u + 1.9 * k + 1.1 * sin(0.23 * tau)) + 0.7 * sin(2.35 * u + 0.9 + 0.31 * tau + 2.0 * k)
+        + 0.45 * sin(5.1 * u + 1.7 * sin(0.53 * tau) + k);
+    return max(select(0.42 + 0.30 * a, 0.50 + 0.34 * a, which == 0u), 0.0);
 }
 
 // Whether this is the back of the sheets as the release made them, which a plain material culls. The
@@ -246,8 +247,9 @@ fn torn_water(uv: vec2<f32>, world_position: vec3<f32>, shore: f32) -> TornWater
     let pixel = pixel_metres(world_position);
     let cell = max(pixel, 0.004);
     let close = 1.0 - smoothstep(0.03, 0.10, pixel);
-    let supply = strands(is_east, x);
-    let starts = onset(is_east, x, born);
+    let which = select(0u, 1u, is_east);
+    let supply = strands(which, x, 1.0);
+    let starts = onset(which, x, born);
 
     let a = long_folds(x, s);
     var b = 0.354;
@@ -258,7 +260,8 @@ fn torn_water(uv: vec2<f32>, world_position: vec3<f32>, shore: f32) -> TornWater
     let grain = 8.0 * (0.45 * a * a + 0.20 * b * b + 0.35 * c * c);
 
     // Stone in the way turns the water white early: the piers' cheeks and the basalt in the west.
-    let stone = exp(-max(to_stone(world_position) - 0.30, 0.0) / select(0.70, 0.35, age < 0.1));
+    let from_stone_m = to_stone(world_position - fall_sheet.root.xyz);
+    let stone = exp(-max(from_stone_m - 0.30, 0.0) / select(0.70, 0.35, age < 0.1));
     let struck = max(stone, 0.6 * exp(-from_side / 0.5));
 
     // The net of foam.

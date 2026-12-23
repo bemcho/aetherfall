@@ -6,8 +6,10 @@
 //!   body, the torn water, the splashes and the mist in one march (`home_waterfall.wesl`); loose drops
 //!   near by, and wet stone with strings of water beside the fall (`home_waterfall_upsample.wesl`).
 //! - **Whole or not at all.** The city keeps the fall it has until the real one was drawn, and has it
-//!   back in the frame after one that lacks it ([`HeldFall`]). When a map or a pipeline can never be
-//!   had, it keeps its own for the launch, and the log says why.
+//!   back when a frame lacks the real one ([`HeldFall`]). The main world hears of a frame only after
+//!   it has dressed the next, so either change takes hold in the second frame after: both falls are
+//!   drawn for about two frames when the real one first stands. When a map or a pipeline can never be
+//!   had, the city keeps its own for the launch, and the log says why.
 //! - **One clock**, [`WeatherClock`]: Pause, Settings and Reduce Motion hold the water with it.
 //! - **Maps** (`waterfall/maps.rs`) travel with the city's release. Without them there is no row.
 //! - **Its parts:** the water's path (`path.rs`), its light and the quay's lamps (`light.rs`), and the
@@ -415,6 +417,25 @@ mod tests {
         assert!(matches!(held, HeldFall::GivenUp));
     }
 
+    /// The text of `fn name`, from its signature to its closing brace.
+    fn function(source: &'static str, name: &str) -> &'static str {
+        let start = source
+            .find(&format!("\nfn {name}("))
+            .unwrap_or_else(|| panic!("a shader lost fn {name}"));
+        let (function, _) = source[start..]
+            .split_once("\n}\n")
+            .unwrap_or_else(|| panic!("fn {name} never closes"));
+        function
+    }
+
+    /// The sheet tears where the march's body turns white only while both say it alike.
+    #[test]
+    fn the_sheet_and_the_march_share_out_the_water_and_whiten_it_alike() {
+        for name in ["web_metres", "to_stone", "hump", "strands", "onset"] {
+            assert_eq!(function(SHEET_SOURCE, name), function(MARCH_SOURCE, name));
+        }
+    }
+
     #[test]
     fn the_sheet_and_the_march_read_the_same_maps_and_fall_alike() {
         let value = |source: &'static str, name: &str| {
@@ -430,6 +451,7 @@ mod tests {
             "STONE_SPAN_M",
             "FAR_FROM_STONE_M",
             "GRAVITY",
+            "HALF_WIDTH_M",
         ] {
             assert_eq!(value(SHEET_SOURCE, name), value(MARCH_SOURCE, name));
         }
