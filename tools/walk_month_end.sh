@@ -245,6 +245,13 @@ check_the_month() {
     done
 }
 
+# Both Benches were left idle on day 20, so none works a day after the panel opened for them.
+check_the_idle_benches() {
+    local log="$month_out/game.log"
+    ! sed '1,/Bench panel reopened/d' "$log" | grep -Fq -- ': BenchDay {' ||
+        fail "expected both Benches idle after day 20 in $log"
+}
+
 check_the_closed_save() {
     local field
     for field in 'closed: true' 'result: Some(SetDown)'; do
@@ -337,6 +344,7 @@ plan_the_return
 plan_the_rest_of_the_month
 play_run month-end
 check_the_month
+check_the_idle_benches
 check_the_pictures month-end
 check_what_is_seen
 # The second run's quit writes its new Month over the save.

@@ -52,6 +52,7 @@ def month_lines(save):
         "Home speed: paused",
         "Home speed: 3x",
         *events[:2],
+        "Home 4740: BenchDay { bench: BenchId(1), project: ProjectId(3) }",
         "Home 4740: Bench panel reopened",
         "Home speed: paused",
         "Home speed: 3x",
@@ -238,6 +239,8 @@ def bad_walks():
            {"change": lambda runs, save: runs[RELOAD]["lines"].append(f"Home 10800: loaded {save} hash 0")})
     yield ("a save somewhere else", "expected no save but",
            {"change": adding(MONTH, "Home 10800: saved /elsewhere/save.ron hash 0123456789abcdef")})
+    yield ("a Bench at work after day 20", "both Benches idle",
+           {"change": adding(MONTH, "Home 4980: BenchDay { bench: BenchId(1), project: ProjectId(4) }")})
     yield "a walker that fails", "reach its end", {"fault": {"walker_exit": 1}}
 
 
