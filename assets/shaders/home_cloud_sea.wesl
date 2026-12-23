@@ -66,6 +66,8 @@ const MOST_STEPS: i32 = 320;
 const LAST_STEPS: i32 = 80;
 // A step in cloud: at least this many metres, or this share of the distance near and far.
 const STEP_LEAST_M: f32 = 2.5;
+// Through this much cloud no sun comes.
+const OPAQUE_DEPTH: f32 = 9.0;
 const STEP_NEAR_SHARE: f32 = 0.0036;
 const STEP_FAR_SHARE: f32 = 0.0020;
 // The world ends here, and begins to melt into the sky before.
@@ -627,42 +629,54 @@ fn island_shade(p: vec3<f32>) -> f32 {
     return shade;
 }
 
-// The optical depth toward the sun (x), and how squarely the surface faces it (y). Three samples of the cloud
-// itself, then six of its smooth shapes, far enough for a tower's shadow on the next one and the upper cloud's on
-// both. The far ones take the pixel's jitter: fixed places would draw bands.
-fn depth_to_sun(p: vec3<f32>, inside: f32, jitter: f32, spot: f32) -> vec2<f32> {
-    var distances = array<f32, 9>(6.0, 19.0, 44.0, 88.0, 165.0, 300.0, 520.0, 880.0, 1450.0);
-    var lengths = array<f32, 9>(11.0, 18.0, 32.0, 58.0, 100.0, 170.0, 280.0, 450.0, 700.0);
+// The optical depth of the first 60 metres toward the sun (x), three samples of the cloud itself, and how squarely the
+// surface faces it (y).
+fn near_depth_to_sun(p: vec3<f32>, inside: f32, spot: f32) -> vec2<f32> {
+    var distances = array<f32, 3>(6.0, 19.0, 44.0);
+    var lengths = array<f32, 3>(11.0, 18.0, 32.0);
     var optical = 0.0;
     var facing = 1.0;
-    for (var i = 0; i < 9; i++) {
-        let along = distances[i] * select(0.76 + 0.48 * jitter, 1.0, i < 3);
-        let q = p + sea.sun.xyz * along;
-        if q.y >= SEA_HIGHEST_M || optical > 9.0 {
+    for (var i = 0; i < 3; i++) {
+        let q = p + sea.sun.xyz * distances[i];
+        if q.y >= SEA_HIGHEST_M || optical > OPAQUE_DEPTH {
             break;
         }
         let ground = ground_at(q, spot);
         let slab = slab_at(q.xz, ground.extra, spot);
-        if i < 3 {
-            let body = body_at(q, ground, slab, select(0.0, 1.0, i == 0), 3.0, spot);
-            if i == 0 {
-                facing = (inside - body.inside) / distances[0];
-            }
-            optical += mix(sea.density.x, sea.density.y, body.deck) * body.rho * lengths[i];
-        } else {
-            optical += sea.density.x * 0.55 * saturate((ground.top - q.y) * ground.cosine / 26.0) * lengths[i];
-            let in_slab = min(q.y - slab.under, slab.over - q.y);
-            optical += sea.density.y * saturate(in_slab / 60.0) * lengths[i]
-                * mix(0.5 * smoothstep(0.1, 1.2, slab.cover), 0.8, closed());
+        let body = body_at(q, ground, slab, select(0.0, 1.0, i == 0), 3.0, spot);
+        if i == 0 {
+            facing = (inside - body.inside) / distances[0];
         }
+        optical += mix(sea.density.x, sea.density.y, body.deck) * body.rho * lengths[i];
     }
     return vec2<f32>(optical, facing);
 }
 
-// The light a point of the cloud sends along `ray`. `shade` is what the island takes of the sun.
-fn lit_cloud(p: vec3<f32>, ray: vec3<f32>, ground: Ground, slab: Slab, body: Body, shade: f32, jitter: f32,
-    spot: f32) -> vec3<f32> {
-    let toward = depth_to_sun(p, body.inside, jitter, spot);
+// The optical depth toward the sun beyond those: six samples of the clouds' smooth shapes, far enough for a tower's
+// shadow on the next one and the upper cloud's on both. They take the pixel's jitter: fixed places would draw bands.
+fn far_depth_to_sun(p: vec3<f32>, jitter: f32, spot: f32) -> f32 {
+    var distances = array<f32, 6>(88.0, 165.0, 300.0, 520.0, 880.0, 1450.0);
+    var lengths = array<f32, 6>(58.0, 100.0, 170.0, 280.0, 450.0, 700.0);
+    var optical = 0.0;
+    for (var i = 0; i < 6; i++) {
+        let q = p + sea.sun.xyz * (distances[i] * (0.76 + 0.48 * jitter));
+        if q.y >= SEA_HIGHEST_M || optical > OPAQUE_DEPTH {
+            break;
+        }
+        let ground = ground_at(q, spot);
+        let slab = slab_at(q.xz, ground.extra, spot);
+        optical += sea.density.x * 0.55 * saturate((ground.top - q.y) * ground.cosine / 26.0) * lengths[i];
+        let in_slab = min(q.y - slab.under, slab.over - q.y);
+        optical += sea.density.y * saturate(in_slab / 60.0) * lengths[i]
+            * mix(0.5 * smoothstep(0.1, 1.2, slab.cover), 0.8, closed());
+    }
+    return optical;
+}
+
+// The light a point of the cloud sends along `ray`. `toward` is the whole optical depth toward the sun and how
+// squarely the surface faces it, `shade` what the island takes of the sun.
+fn lit_cloud(p: vec3<f32>, ray: vec3<f32>, ground: Ground, slab: Slab, body: Body, toward: vec2<f32>,
+    shade: f32) -> vec3<f32> {
     let fold = mix(smoothstep(0.44, 0.73, body.fold), 0.9, body.veil);
     let sun = sun_share(p, ray, toward, body, fold) * (1.0 - 0.88 * shade);
 
@@ -684,7 +698,7 @@ fn lit_cloud(p: vec3<f32>, ray: vec3<f32>, ground: Ground, slab: Slab, body: Bod
     return sea.sun_rgb.rgb * sun + around * sky;
 }
 
-// How much of the sun's light a point of the cloud sends along `ray`. `toward` is `depth_to_sun` there.
+// How much of the sun's light a point of the cloud sends along `ray`. `toward` is `lit_cloud`'s.
 fn sun_share(p: vec3<f32>, ray: vec3<f32>, toward: vec2<f32>, body: Body, fold: f32) -> f32 {
     let optical = toward.x;
     // Light that has bounced often reaches deep: a slower tail under the direct one.
@@ -738,6 +752,20 @@ fn cloud_gap(p: vec3<f32>, ground: Ground, slab: Slab) -> f32 {
     return min(ground.gap - room, to_slab - 95.0);
 }
 
+// The farthest a look from `t` along a ray vouches for clear air.
+fn sight_most(t: f32) -> f32 {
+    return 160.0 + 0.04 * t;
+}
+
+// How far to go from `t` with clear air for `gap` metres round it. In fair weather farther than that: the look from the
+// other end must then show the rest to be clear. Rain counts in no gap, so in a storm no hop leaves the clear air.
+fn hop_length(t: f32, gap: f32, jitter: f32) -> f32 {
+    if sea.density.z > 0.0 {
+        return min(gap * (0.72 + 0.28 * jitter), sight_most(t));
+    }
+    return min(gap, sight_most(t)) * (1.3 + 0.4 * jitter);
+}
+
 // The cloud world along `ray` up to `end`. `jitter` (0 to 1) moves the steps; `texel_angle` is what a texel of the
 // picture spans a metre away.
 fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
@@ -747,6 +775,12 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
     var coloured = false;
     var shade = 0.0;
     var shade_until = -1.0;
+    // The far clouds' shadow changes slowly along the ray: one look serves many steps.
+    var far_depth = 0.0;
+    var far_depth_until = -1.0;
+    // The last hop: from where, and how far on from there the air was seen to be clear.
+    var hop_from = 0.0;
+    var hop_clear = NO_SURFACE;
     // The last look at the wisps: how far off the cliff was, and until where nothing of them comes.
     var away = NO_SURFACE;
     var wisps_from = 0.0;
@@ -767,8 +801,19 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         let slab = slab_at(p.xz, ground.extra, spot);
         let rain = rain_at(p, slab, spot);
         let gap = min(cloud_gap(p, ground, slab), min(to_wisps, to_veil));
+        if t - hop_from > hop_clear + clamp(gap, 0.0, sight_most(t)) {
+            // The clear air of the hop's two ends does not meet: back to where it surely was. The look at the wisps
+            // from here says nothing of those before.
+            t = hop_from + hop_clear * (0.72 + 0.28 * jitter);
+            hop_clear = NO_SURFACE;
+            wisps_from = 0.0;
+            continue;
+        }
+        hop_clear = NO_SURFACE;
         if gap > fine && rain < 1.0e-5 {
-            t += min(gap * (0.72 + 0.28 * jitter), 160.0 + 0.04 * t);
+            hop_from = t;
+            hop_clear = min(gap, sight_most(t));
+            t += hop_length(t, gap, jitter);
             continue;
         }
         dense += 1;
@@ -807,7 +852,12 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
                 }
                 colour = thin_colour(shade) * thin + rain_colour() * rain;
                 if rho > 0.0 {
-                    colour += lit_cloud(p, ray.direction, ground, slab, body, shade, jitter, spot) * rho;
+                    if t > far_depth_until {
+                        far_depth = far_depth_to_sun(p, jitter, spot);
+                        far_depth_until = t + max(40.0, 0.01 * t);
+                    }
+                    let toward = near_depth_to_sun(p, body.inside, spot) + vec2<f32>(far_depth, 0.0);
+                    colour += lit_cloud(p, ray.direction, ground, slab, body, toward, shade) * rho;
                 }
                 colour /= total;
                 coloured = true;

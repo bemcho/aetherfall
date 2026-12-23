@@ -132,7 +132,7 @@ mod waterfall;
 
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
 pub(in crate::home) use self::outlying::LandMaterial;
-use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate, SeaResolution};
+use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate};
 pub(super) use self::waterfall::evening_light;
 pub(in crate::home) use self::waterfall::waterfall_pending;
 use self::waterfall::{FallStage, HeldFall, HomeFall};
@@ -151,6 +151,7 @@ use crate::{
         text::HomeText,
     },
     pause::pause_closed,
+    present::WantedSize,
     scene::HomeCover,
 };
 
@@ -271,8 +272,8 @@ impl CloudQuality {
         }
     }
 
-    /// What one frame marches; Ultra's sea is marched at the resolution `sea`.
-    fn budget(self, sea: SeaResolution) -> Option<MarchBudget> {
+    /// What one frame marches in a picture of `picture_scale` pixels per window pixel.
+    fn budget(self, picture_scale: f32) -> Option<MarchBudget> {
         match self {
             Self::Off => None,
             Self::Low => Some(MarchBudget {
@@ -291,7 +292,7 @@ impl CloudQuality {
                 ring_steps: 48,
                 shell_steps: 32,
             }),
-            Self::Ultra => Some(sea.budget()),
+            Self::Ultra => Some(sea::budget(picture_scale)),
         }
     }
 }
@@ -521,8 +522,12 @@ impl HomeWeather {
         f32::from(u8::from(self.fall == Some(FallStage::Stands)))
     }
 
-    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for.
+    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for. The
+    /// cloud sea has its own way: the steam beside it is marched at half the window too.
     fn downscale(&self) -> u32 {
+        if let Some((CloudQuality::Ultra, sea)) = self.clouds {
+            return sea.downscale;
+        }
         let clouds = self.clouds.map(|(_, budget)| budget.downscale);
         let steam = self.steam.map(|march| march.downscale);
         clouds.into_iter().chain(steam).min().unwrap_or(1)
@@ -851,7 +856,8 @@ pub(super) struct PassRequest<'w, 's> {
     sky: Query<'w, 's, (), With<SkyRoot>>,
     city: ShownCity<'w, 's>,
     vents: Option<Res<'w, SteamVents>>,
-    sea: Option<Res<'w, SeaResolution>>,
+    /// None in a headless app.
+    picture: Option<Res<'w, WantedSize>>,
     /// None in a headless app.
     fall: Option<Res<'w, HeldFall>>,
 }
@@ -918,10 +924,10 @@ impl PassRequest<'_, '_> {
             SteamQuality::from_setting(self.stored(STEAM_SETTING)),
             SteamQuality::DEFAULT,
         );
-        let sea = self.sea.as_deref().copied().unwrap_or_default();
+        let picture_scale = self.picture.as_deref().map_or(1.0, WantedSize::factor);
         Wanted {
             clouds: clouds
-                .budget(sea)
+                .budget(picture_scale)
                 .map(|budget| (clouds, budget))
                 .filter(|_| self.sky_shows()),
             steam: self
@@ -2934,14 +2940,14 @@ mod tests {
 
     #[test]
     fn the_quality_row_maps_each_choice_to_its_budget() {
-        assert_eq!(CloudQuality::Off.budget(SeaResolution::Full), None);
-        let low = CloudQuality::Low.budget(SeaResolution::Full).unwrap();
+        assert_eq!(CloudQuality::Off.budget(1.0), None);
+        let low = CloudQuality::Low.budget(1.0).unwrap();
         assert_eq!(
             (low.downscale, low.sun_steps),
             (4, 4),
             "quarter-res, 4 sun steps"
         );
-        let high = CloudQuality::High.budget(SeaResolution::Full).unwrap();
+        let high = CloudQuality::High.budget(1.0).unwrap();
         assert_eq!(
             (high.downscale, high.sun_steps),
             (2, 6),
@@ -2955,9 +2961,13 @@ mod tests {
         ] {
             assert!(primary(low) > 0 && primary(low) < primary(high));
         }
-        for resolution in [SeaResolution::Full, SeaResolution::Half] {
-            let ultra = CloudQuality::Ultra.budget(resolution);
-            assert_eq!(ultra, Some(resolution.budget()), "the sea has its own");
+        for picture_scale in [1.0, 1.5] {
+            let ultra = CloudQuality::Ultra.budget(picture_scale);
+            assert_eq!(
+                ultra,
+                Some(sea::budget(picture_scale)),
+                "the sea has its own"
+            );
         }
         for (value, quality) in [
             ("off", CloudQuality::Off),
@@ -3219,10 +3229,7 @@ mod tests {
         );
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Low);
-        assert_eq!(
-            Some(weather.budget()),
-            CloudQuality::Low.budget(SeaResolution::Full)
-        );
+        assert_eq!(Some(weather.budget()), CloudQuality::Low.budget(1.0));
     }
 
     fn seas(app: &mut App) -> usize {
@@ -3243,7 +3250,7 @@ mod tests {
         choose_clouds(&mut app, "ultra");
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Ultra);
-        assert_eq!(weather.budget(), SeaResolution::default().budget());
+        assert_eq!(weather.budget(), sea::budget(1.0));
         assert_eq!(seas(&mut app), 1);
 
         choose_clouds(&mut app, "low");
@@ -4430,27 +4437,10 @@ mod tests {
     }
 
     #[test]
-    fn at_full_resolution_a_pixel_stands_on_the_texel_it_marched() {
-        let size = UVec2::new(64, 65);
-        assert_eq!(low_res_size(size, 1), size, "a texel for each pixel");
-        for pixel in [0, 1, 9, 63] {
-            assert_eq!(place(pixel, 1), pixel as f32);
-        }
-        // Its steam is that texel's own, and its clouds blend the tile about it.
-        let at = Vec2::new(place(9, 1), place(10, 1));
-        let steam = four_texels(at);
-        assert_eq!(steam[0], (IVec2::new(9, 10), 1.0));
-        assert!(steam[1..].iter().all(|(_, share)| *share == 0.0));
-        let clouds = one_tile(at, size);
-        assert_eq!(clouds.len(), 9);
-        assert_eq!(clouds[4], (IVec2::new(9, 10), 0.25));
-    }
-
-    #[test]
     fn the_screens_edges_take_a_quarter_from_each_start_too() {
         // The first and last columns and rows of even and odd windows, at Ultra's, High's and Low's
         // scale.
-        for downscale in [1, 2, 4] {
+        for downscale in [2, 3, 4] {
             for size in [64, 65, 66, 67] {
                 let texels = low_res_size(UVec2::splat(size), downscale);
                 for pixel in [0, 1, 2, 3, size - 3, size - 2, size - 1] {

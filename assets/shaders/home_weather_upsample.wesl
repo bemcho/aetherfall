@@ -5,8 +5,6 @@
 // so no tile pattern stays on the screen (`one_tile`). The steam blends the four texels around the
 // pixel. Where both are drawn, each is read from a target of its own (STEAM_APART) and the steam
 // is laid over the clouds, so it looks as it does without them.
-// At full resolution, which only a test key gives, a pixel stands on the texel it marched: its
-// clouds still blend one tile about it, and its steam is that texel's own.
 // The pipeline blends the result into the view's picture: colour = radiance + scene *
 // transmittance. Where the clouds or the Rock City look put `Hdr` on the camera, that is linear
 // light before tonemapping; else the steam alone goes into the picture, sRGB or TAA's 16 bits, in
