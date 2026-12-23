@@ -7,9 +7,12 @@
 //! and a ping blinks, so no pointer rests on it long enough for a box.
 
 use af_sim::{TICK_HZ, metres};
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    ui::{UiGlobalTransform, UiSystems},
+};
 use gt_hud::FrameRateReadout;
-use gt_settings::Tooltip;
+use gt_settings::{TOOLTIP_Z, Tooltip};
 
 use crate::{
     AppState, MatchSystems,
@@ -22,7 +25,12 @@ use crate::{
         ReadoutView, SuppressionBar, TideClockText, TimeLeftText, UnreachableLineText,
     },
     text,
+    time_buttons::TimeButton,
+    widgets::ui_rect,
 };
+
+/// Between a box and what it keeps off, as `gt_settings` has it.
+const BOX_GAP_PX: f32 = 12.0;
 
 pub(crate) fn add(app: &mut App, flags: &Flags) {
     add_tooltips(app, flags);
@@ -42,7 +50,53 @@ pub(crate) fn add(app: &mut App, flags: &Flags) {
             // After the battle has drawn what these words speak of.
             .after(MatchSystems::Sync)
             .run_if(in_state(AppState::Match)),
+    )
+    .add_systems(
+        PostUpdate,
+        // After the template has placed its box, and before that place is laid out.
+        open_the_frame_rates_box_below_the_time_buttons
+            .after(UiSystems::Prepare)
+            .before(UiSystems::Layout),
     );
+}
+
+type TimeButtonPlaces<'w, 's> = Query<
+    'w,
+    's,
+    (&'static ComputedNode, &'static UiGlobalTransform),
+    Or<(With<BattleTimeButton>, With<TimeButton>)>,
+>;
+
+/// The frame rate stands above the time buttons, and its box, where the template puts it, would
+/// lie over them (lead, 23/12/2026). The template takes no wish for a box's place, so the box is
+/// moved down here.
+fn open_the_frame_rates_box_below_the_time_buttons(
+    readout: Query<&Tooltip, With<FrameRateReadout>>,
+    buttons: TimeButtonPlaces,
+    lines: Query<&Text>,
+    mut roots: Query<(&GlobalZIndex, &Children, &mut Node)>,
+) {
+    let Ok(words) = readout.single() else {
+        return;
+    };
+    let lowest = buttons
+        .iter()
+        .filter(|(node, _)| !node.is_empty())
+        .map(|(node, centre)| ui_rect(node, centre).max.y)
+        .reduce(f32::max);
+    let Some(lowest) = lowest else {
+        return;
+    };
+    for (layer, children, mut node) in &mut roots {
+        let says_it = children
+            .first()
+            .and_then(|&line| lines.get(line).ok())
+            .is_some_and(|line| line.0 == words.about);
+        if layer.0 == TOOLTIP_Z && says_it {
+            node.top = px(lowest + BOX_GAP_PX);
+            node.bottom = Val::Auto;
+        }
+    }
 }
 
 /// The signs whose words take nothing from the battle.
@@ -274,8 +328,11 @@ mod tests {
             FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, mouse, sight_scenario,
         },
         time_buttons::TimeButton,
-        widgets::ui_fixtures::{
-            add_ui_layout, load_theme_fonts, open_the_screen, queue_motion, rect_on_screen,
+        widgets::{
+            overlaps_columns,
+            ui_fixtures::{
+                add_ui_layout, load_theme_fonts, open_the_screen, queue_motion, rect_on_screen,
+            },
         },
     };
 
@@ -291,11 +348,17 @@ mod tests {
     /// A battle on a laid-out screen whose time stands still.
     fn battle(scratch: &Scratch, scenario: &str, flags: &[&str]) -> (App, Entity) {
         let flags = [&["--scenario", scenario][..], flags].concat();
-        let mut app = game_app_with(scratch, &flags, |app| {
-            add_ui_layout(app);
-            app.add_plugins(ButtonPlugin);
-            open_the_screen(app);
-        });
+        standing_still(game_app_with(scratch, &flags, lay_out))
+    }
+
+    fn lay_out(app: &mut App) {
+        add_ui_layout(app);
+        app.add_plugins(ButtonPlugin);
+        open_the_screen(app);
+    }
+
+    /// `app`, laid out in the game's fonts, its time held, and its window.
+    fn standing_still(mut app: App) -> (App, Entity) {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         // The first frame brings the theme with its fonts.
         app.update();
@@ -476,8 +539,8 @@ mod tests {
     fn a_time_button_names_the_key_that_is_bound() {
         let scratch = Scratch::new("battle-tips-keys");
         let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
-        let double = button_words(&mut app, TimeButton::Double);
-        assert_eq!(double.detail.as_deref(), Some("Key: Minus"));
+        let pause = button_words(&mut app, TimeButton::PausePlay);
+        assert_eq!(pause.detail.as_deref(), Some("Key: Space"));
 
         app.world_mut().write_message(Rebind {
             action: Action::HomePause,
@@ -487,6 +550,19 @@ mod tests {
 
         let pause = button_words(&mut app, TimeButton::PausePlay);
         assert_eq!(pause.detail.as_deref(), Some("Key: P"));
+    }
+
+    #[test]
+    fn minus_and_equal_are_named_by_the_signs_on_their_caps() {
+        let scratch = Scratch::new("battle-tips-caps");
+        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        for (button, detail) in [
+            (TimeButton::Double, "Key: -"),
+            (TimeButton::Triple, "Key: ="),
+        ] {
+            let words = button_words(&mut app, button);
+            assert_eq!(words.detail.as_deref(), Some(detail));
+        }
     }
 
     fn assert_says<S: Component>(app: &mut App, about: &str, detail: &str) {
@@ -704,6 +780,10 @@ mod tests {
     fn point_and_wait(app: &mut App, screen: Entity, at: Vec2) {
         rest_on(app, screen, Vec2::new(5.0, 300.0));
         rest_on(app, screen, at);
+        let_time_pass(app);
+    }
+
+    fn let_time_pass(app: &mut App) {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         for _ in 0..REST_FRAMES {
             app.update();
@@ -731,6 +811,60 @@ mod tests {
 
         assert!(!app.world().resource::<TooltipsEnabled>().0);
         assert!(!box_says(&mut app, &words));
+    }
+
+    /// Where the box that says `words` stands.
+    fn box_of_words(app: &mut App, words: &str) -> Rect {
+        let world = app.world_mut();
+        let frame = world
+            .query::<(&Text, &ChildOf)>()
+            .iter(world)
+            .find_map(|(text, line)| (text.0 == words).then_some(line.parent()))
+            .expect("a box");
+        rect_on_screen(app, frame)
+    }
+
+    /// Rests the pointer on the frame rate. Its box must be drawn below the time buttons `B`.
+    fn assert_frame_rate_box_below<B: Component>(app: &mut App, screen: Entity) {
+        // The readout has nothing to show before half a second of frames.
+        let_time_pass(app);
+        let readout = one::<With<FrameRateReadout>>(app);
+        let words = words_of(app, readout).about;
+        let at = rect_on_screen(app, readout).center();
+        point_and_wait(app, screen, at);
+        assert!(box_says(app, &words), "no box");
+        let shown = box_of_words(app, &words);
+        let world = app.world_mut();
+        let buttons: Vec<Rect> = world
+            .query_filtered::<Entity, With<B>>()
+            .iter(world)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|button| rect_on_screen(app, button))
+            .collect();
+        assert!(
+            buttons
+                .iter()
+                .any(|&button| overlaps_columns(button, shown)),
+            "the box is nowhere near the buttons: {shown:?}"
+        );
+        for button in buttons {
+            assert!(shown.min.y >= button.max.y, "{shown:?} covers {button:?}");
+        }
+    }
+
+    #[test]
+    fn the_frame_rates_box_opens_below_the_battles_time_buttons() {
+        let scratch = Scratch::new("battle-tips-frame-rate");
+        let (mut app, screen) = battle(&scratch, SKELETON_SCENARIO, &["--paused-start"]);
+        assert_frame_rate_box_below::<BattleTimeButton>(&mut app, screen);
+    }
+
+    #[test]
+    fn the_frame_rates_box_opens_below_the_citys_time_buttons() {
+        let scratch = Scratch::new("city-tips-frame-rate");
+        let (mut app, screen) = standing_still(live_home_app(&scratch, lay_out));
+        assert_frame_rate_box_below::<TimeButton>(&mut app, screen);
     }
 
     #[derive(Resource, Default)]

@@ -8,8 +8,8 @@ use af_cards::use_row::Measure;
 use af_home::{command::HomeRefusal, ids::BenchId};
 use bevy::{ecs::system::SystemParam, prelude::*, ui::InteractionDisabled};
 use gt_settings::{
-    Bindings, Dialog, DialogAnswer, DialogBack, DialogDelete, DialogRowNode, PauseMenu, Tooltip,
-    display_name,
+    Binding, Bindings, Dialog, DialogAnswer, DialogBack, DialogDelete, DialogRowNode, PauseMenu,
+    Tooltip, display_name,
 };
 
 use super::words::{Tip, TipWords};
@@ -101,11 +101,20 @@ impl Pen<'_, '_> {
     pub(crate) fn keyed(&self, about: Tooltip, line: Tip, action: Action) -> Tooltip {
         match &self.bindings {
             Some(bindings) => {
-                let key = display_name(bindings.binding(action));
+                let key = key_cap(bindings.binding(action));
                 about.with_detail(self.filled(line, &[("key", &key)]))
             }
             None => about,
         }
+    }
+}
+
+/// A key's name, or the sign on its cap where the name would not be known for it.
+fn key_cap(binding: Binding) -> String {
+    match binding {
+        Binding::Key(KeyCode::Equal) => "=".to_owned(),
+        Binding::Key(KeyCode::Minus) => "-".to_owned(),
+        other => display_name(other),
     }
 }
 
