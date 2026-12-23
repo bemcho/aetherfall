@@ -5,6 +5,7 @@ Run: python3 -B tools/test_walk_home_gardens.py"""
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from PIL import Image, ImageDraw
@@ -1018,9 +1020,22 @@ class TheWalksViews(unittest.TestCase):
             self.assertEqual(float(found[1]), judge[name], name)
         dense = re.search(r"const DENSE_TREES: \[&str; \d+\] = \[([^\]]+)\];", ranging)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', dense[1])), judge["DENSE_TREES"])
-        self.assertEqual(judge["close_px_of"]("shrub-tall"), judge["DENSE_TREE_CLOSE_PX"])
-        self.assertEqual(judge["close_px_of"]("olive"), judge["CLOSE_PX"])
         self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
+
+    def test_a_dense_tree_is_looked_for_nearer_than_another_of_its_size(self):
+        judge = the_walks_judge()
+        # Between the 20 m and the 43 m at which a plant of 4 m has 175 and 80 lines.
+        camera = SimpleNamespace(eye=(30.0, city_projection.CITY_ROOT_M, 0.0),
+                                 focal=1 / math.tan(math.radians(22.5)))
+        seen_close = {
+            species: judge["drawn_from_close"](camera, {
+                "species": species, "radius": 1.0, "height": 4.0,
+                "east": 0.0, "south": 0.0, "elevation": {"close": 0.0},
+            })
+            for species in (*judge["DENSE_TREES"], "olive")
+        }
+        self.assertEqual(seen_close, {"cypress": False, "holm-oak": False, "shrub-tall": False,
+                                      "olive": True})
 
     def test_the_judged_views_are_the_games_stops(self):
         stops = INPUT_RS.read_text()
