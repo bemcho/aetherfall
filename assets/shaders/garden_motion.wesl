@@ -29,6 +29,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     // Not Bevy's own: `sun_penumbra.rs` puts it there.
+    shadows::set_plant_normals,
     shadows::set_plant_own_shade,
 };
 @if(!PREPASS_PIPELINE) import bevy_pbr::decal::clustered::apply_decals;
@@ -466,6 +467,7 @@ fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         set_plant_own_shade(own_shade(plant));
+        set_plant_normals(pbr_input.N, pbr_input.world_normal);
         out.color = apply_pbr_lighting(pbr_input);
     } else {
         out.color = pbr_input.material.base_color;

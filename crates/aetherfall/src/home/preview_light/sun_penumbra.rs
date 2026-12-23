@@ -41,7 +41,8 @@ const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
 /// What the plants' shader calls, for an engine's text without the penumbra.
-const NO_OWN_SHADE: &str = "fn set_plant_own_shade(shade: f32) {}\n";
+const NO_OWN_SHADE: &str = "fn set_plant_own_shade(shade: f32) {}\n\
+    fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {}\n";
 
 /// How far before a cascade's part of the view its depth starts: the city's highest tower throws
 /// its shadow less far along the sun's rays.

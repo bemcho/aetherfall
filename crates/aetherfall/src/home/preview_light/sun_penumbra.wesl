@@ -426,6 +426,25 @@ fn set_plant_own_shade(shade: f32) {
     plant_own_shade = shade;
 }
 
+/// The normal by which the plant at this point is lit, and that of its surface, which Bevy hands to
+/// the shadows, turned round for the light through a leaf. Both 0 where nothing sets them: on all
+/// but the plants (`garden_motion.wesl`).
+var<private> plant_lit_normal: vec3<f32> = vec3<f32>(0.0);
+var<private> plant_surface_normal: vec3<f32> = vec3<f32>(0.0);
+
+fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {
+    plant_lit_normal = lit;
+    plant_surface_normal = surface;
+}
+
+/// Whether this side of a leaf is turned away from the sun: Bevy multiplies what the map says there by
+/// 0. A leaf has two sides and the sun is on one, so half of all questions need no answer.
+fn is_turned_from_the_sun(light_id: u32, surface_normal: vec3<f32>) -> bool {
+    let to_sun = view_bindings::lights.directional_lights[light_id].direction_to_light;
+    let side = sign(dot(plant_surface_normal, surface_normal));
+    return side * dot(plant_lit_normal, to_sun) < 0.0;
+}
+
 /// What Bevy asks for the sun's light at a point, on a surface and through a leaf alike.
 fn sample_directional_cascade(
     light_id: u32,
@@ -434,7 +453,7 @@ fn sample_directional_cascade(
     surface_normal: vec3<f32>,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
-    if (plant_own_shade <= 0.0) {
+    if (plant_own_shade <= 0.0 || is_turned_from_the_sun(light_id, surface_normal)) {
         return 0.0;
     }
     return plant_own_shade

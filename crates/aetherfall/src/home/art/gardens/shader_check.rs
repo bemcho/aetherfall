@@ -6,7 +6,11 @@
 //! pass, each on a card with bindless resources and on one without, and that the depth-only prepass
 //! has a fragment stage that dithers, not that it looks right or that the GPU accepts it.
 
-use std::{borrow::Cow, env, fs, path::PathBuf};
+use std::{
+    borrow::Cow,
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use wesl::{
     CompileOptions, Resolver,
@@ -565,7 +569,11 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
     for form in FORMS {
         let wgsl = check(&shader_source(), &[FORWARD, form, &[LEAF]].concat())
             .unwrap_or_else(|error| panic!("{form:?}: {error}"));
-        for part in ["plant_own_shade", "LEAF_ENGINE_EDGE_M"] {
+        for part in [
+            "plant_own_shade",
+            "LEAF_ENGINE_EDGE_M",
+            "is_turned_from_the_sun",
+        ] {
             assert!(wgsl.contains(part), "no {part}");
         }
     }
@@ -618,9 +626,36 @@ fn the_main_pass_was_written_after_these_texts_of_bevys() {
             "34102f71b5a4e5b171490d992565eac737864dd088eb53edf31971027c59bdb1",
         ),
     ] {
-        let text = fs::read_to_string(render.join(file)).expect(file);
-        assert_eq!(format!("{:x}", Sha256::digest(text)), sha256, "{file}");
+        assert_text_of_bevys(&render.join(file), sha256);
     }
+}
+
+/// `is_turned_from_the_sun` of `sun_penumbra.wesl` gives no shadow where these texts multiply it by 0:
+/// `directional_light` ends on `NdotL`, and the light through a leaf takes the normal turned round.
+/// When this fails, look whether both still hold and then take the new checksum.
+#[test]
+fn half_of_a_leafs_shadows_were_left_out_after_these_texts_of_bevys() {
+    let render = registry_source("bevy_pbr")
+        .expect("Bevy's source")
+        .join("render");
+    for (file, sha256) in [
+        (
+            "pbr_lighting.wesl",
+            "f24fdf85625e2463ec89d5a0a868aa96b5cd8af1a721b0e4dc941722a61bee55",
+        ),
+        (
+            "pbr_functions.wesl",
+            "a38760a16001ac6379a38c134f9a2127d0f86fb8f114b40021951655ecff2757",
+        ),
+    ] {
+        assert_text_of_bevys(&render.join(file), sha256);
+    }
+}
+
+fn assert_text_of_bevys(path: &Path, sha256: &str) {
+    let text = fs::read_to_string(path).expect("Bevy's shader");
+    let found = format!("{:x}", Sha256::digest(text));
+    assert_eq!(found, sha256, "{}", path.display());
 }
 
 #[test]
