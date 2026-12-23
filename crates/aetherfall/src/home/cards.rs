@@ -644,7 +644,8 @@ fn open_say_card(
     }
 }
 
-/// Seats Continue by what the last layout showed of the Say's text.
+/// Seats Continue by what the last layout showed of the Say's text. The card opens with Continue under
+/// the text, where it covers no line in the frame before this can tell.
 fn seat_the_says_continue(
     footers: Query<(Entity, &SayFooter)>,
     bodies: Query<&ComputedNode>,
@@ -1118,7 +1119,7 @@ fn spawn_say_card(
         .spawn((
             ChildOf(columns),
             Node {
-                padding: UiRect::bottom(ContinueSeat::BesideTheCantor.ledger_reserve()),
+                padding: UiRect::bottom(ContinueSeat::UnderTheText.ledger_reserve()),
                 ..ledger_column()
             },
             Pickable::IGNORE,
@@ -1179,7 +1180,7 @@ fn spawn_say_footer(
             footer,
             Node {
                 column_gap: px(COLUMN_GAP_PX),
-                margin: UiRect::top(ContinueSeat::BesideTheCantor.footer_margin_top()),
+                margin: UiRect::top(ContinueSeat::UnderTheText.footer_margin_top()),
                 flex_shrink: 0.,
                 ..default()
             },
@@ -3325,6 +3326,12 @@ mod tests {
             hit.contains(point),
             "{point} is not on Idle of row {row}: {hit:?}"
         );
+        let panel = the_one::<BenchPanelCard>(app);
+        let body = card_viewport(app, ui_fixtures::parts(app, panel)[1]).unwrap();
+        assert!(
+            rect_of(app, body).contains(point),
+            "{point} is scrolled off"
+        );
     }
 
     fn scroll_the_bench_panel_to_the_end(app: &mut App) {
@@ -4108,6 +4115,29 @@ mod tests {
         );
         assert!(refusal(game(&app).sim.events()).is_none());
         assert!(game(&app).sim.ledger().benches[1].project.is_some());
+    }
+
+    #[test]
+    fn a_job_clicked_for_bench_2_is_taken_from_bench_1_and_assign_is_not_refused() {
+        let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
+        let option = bench_option(&mut app, 1, &Pick::Job(ready_fallow_trim()));
+        app.world_mut().trigger(Activate { entity: option });
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+
+        let jobs: Vec<(BenchId, JobChoice)> = game(&app)
+            .log
+            .commands
+            .iter()
+            .filter_map(|command| match &command.action {
+                HomeAction::Assign { bench, job } => Some((*bench, job.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        assert_eq!(jobs[1], (BenchId(1), ready_fallow_trim()));
+        assert_ne!(jobs[0].1, ready_fallow_trim());
+        assert!(refusal(game(&app).sim.events()).is_none());
     }
 
     #[test]

@@ -1822,7 +1822,7 @@ pub struct BenchRow {
     pub now: String,
     pub was_fixed: bool,
     pub options: Vec<(Pick, PickWords)>,
-    pub opens_on: Pick,
+    opens_on: Pick,
 }
 
 /// A pick's label, and the line under it where the pick has one: a Ready a use row's bench-days
@@ -1899,20 +1899,21 @@ fn bench_panel_title(benches: &[Bench; 2], text: &HomeText) -> Option<String> {
 /// The job each free Bench opens on: the first it is offered that the sim lets it take once the
 /// Benches before it have theirs. None for a busy Bench, which is offered nothing.
 fn first_jobs(sim: &HomeSim) -> [Option<JobChoice>; 2] {
-    let mut trial = trial_home(sim, sim.ledger().aether);
+    let mut scratch = scratch_home(sim, sim.ledger().aether);
     std::array::from_fn(|index| {
         let bench = sim.ledger().benches[index].id;
-        give_first_job(&mut trial, bench, sim.offers(bench))
+        give_first_job(&mut scratch, bench, sim.offers(bench))
     })
 }
 
 /// The panel's picks once the player has picked `pick` for the Bench of `row`. The other Bench keeps
-/// its pick, unless that job can no longer be given beside the new one: then it takes its next.
+/// its pick, unless that job can no longer be given beside the new one: then it takes its next that
+/// costs nothing, as a click on one Bench must not spend Aether on the other.
 pub fn picks_after(sim: &HomeSim, picks: &[Pick; 2], row: usize, pick: &Pick) -> [Pick; 2] {
     let benches = &sim.ledger().benches;
-    let mut trial = trial_home(sim, sim.ledger().aether);
+    let mut scratch = scratch_home(sim, sim.ledger().aether);
     if let Pick::Job(job) = pick {
-        give_if_allowed(&mut trial, benches[row].id, job);
+        give_if_allowed(&mut scratch, benches[row].id, job);
     }
     std::array::from_fn(|index| {
         if index == row {
@@ -1922,34 +1923,36 @@ pub fn picks_after(sim: &HomeSim, picks: &[Pick; 2], row: usize, pick: &Pick) ->
         let Pick::Job(job) = &picks[index] else {
             return picks[index].clone();
         };
-        if give_if_allowed(&mut trial, bench, job) {
+        if give_if_allowed(&mut scratch, bench, job) {
             return picks[index].clone();
         }
-        give_first_job(&mut trial, bench, sim.offers(bench)).map_or(Pick::Idle, Pick::Job)
+        let mut free = sim.offers(bench);
+        free.retain(|job| cost_of(sim, bench, job) == 0);
+        give_first_job(&mut scratch, bench, free).map_or(Pick::Idle, Pick::Job)
     })
 }
 
-/// Gives `bench` the first of its `offers` that `trial` allows, and names it.
+/// Gives `bench` the first of its `offers` that `scratch` allows, and names it.
 fn give_first_job(
-    trial: &mut HomeSim,
+    scratch: &mut HomeSim,
     bench: BenchId,
     offers: Vec<JobChoice>,
 ) -> Option<JobChoice> {
     offers
         .into_iter()
-        .find(|job| give_if_allowed(trial, bench, job))
+        .find(|job| give_if_allowed(scratch, bench, job))
 }
 
 /// A copy of `sim` holding `purse`, to try orders on, so that the sim's own rules answer. The Say
 /// card's Continue opens the panel before its dismissal reaches the sim, so the copy dismisses the
 /// Say first; with no Say open that order changes nothing.
-fn trial_home(sim: &HomeSim, purse: Aether60) -> HomeSim {
+fn scratch_home(sim: &HomeSim, purse: Aether60) -> HomeSim {
     let mut save = sim.save();
     save.state.ledger.aether = purse;
-    let mut trial = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
+    let mut scratch = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
         .expect("a running home loads from its own save");
-    order(&mut trial, HomeAction::Dismiss(Prompt::Say));
-    trial
+    order(&mut scratch, HomeAction::Dismiss(Prompt::Say));
+    scratch
 }
 
 fn order(sim: &mut HomeSim, action: HomeAction) {
@@ -1957,15 +1960,15 @@ fn order(sim: &mut HomeSim, action: HomeAction) {
     sim.apply_held(&[HomeCommand { tick, action }]);
 }
 
-/// Gives `job` to `bench` on `trial` when its rules allow that, and says whether they did.
-fn give_if_allowed(trial: &mut HomeSim, bench: BenchId, job: &JobChoice) -> bool {
+/// Gives `job` to `bench` on `scratch` when its rules allow that, and says whether they did.
+fn give_if_allowed(scratch: &mut HomeSim, bench: BenchId, job: &JobChoice) -> bool {
     let assign = HomeAction::Assign {
         bench,
         job: job.clone(),
     };
-    let allowed = trial.check(&assign).is_ok();
+    let allowed = scratch.check(&assign).is_ok();
     if allowed {
-        order(trial, assign);
+        order(scratch, assign);
     }
     allowed
 }
@@ -1974,9 +1977,9 @@ fn give_if_allowed(trial: &mut HomeSim, bench: BenchId, job: &JobChoice) -> bool
 /// what is missing from it then is the cost, whether or not the player's own purse could pay.
 fn cost_of(sim: &HomeSim, bench: BenchId, job: &JobChoice) -> Aether60 {
     const DEEP_PURSE: Aether60 = Aether60::MAX / 2;
-    let mut trial = trial_home(sim, DEEP_PURSE);
-    give_if_allowed(&mut trial, bench, job);
-    DEEP_PURSE - trial.ledger().aether
+    let mut scratch = scratch_home(sim, DEEP_PURSE);
+    give_if_allowed(&mut scratch, bench, job);
+    DEEP_PURSE - scratch.ledger().aether
 }
 
 fn bench_row(
@@ -4081,6 +4084,28 @@ mod tests {
         // A pick that takes nothing from the other Bench leaves it alone, Idle included.
         let idle = [Pick::Idle, opened[1].clone()];
         assert_eq!(picks_after(&sim, &idle, 1, &planet), [Pick::Idle, planet]);
+    }
+
+    #[test]
+    fn a_bench_that_gives_up_its_job_is_never_moved_to_one_that_costs() {
+        let sim = both_free(Some(test_pack()));
+        let mut data = sim.data().clone();
+        data.jobs.hall_jobs[0] = vec![JobKind::ReadyUse, JobKind::AskQuestion];
+        data.jobs.hall_jobs[1] = vec![JobKind::ReadyUse];
+        let mut state = testkit::state_of(&sim);
+        state.ledger.aether = aether(400);
+        state.ledger.readied.insert("PLA-2c.Science".into());
+        let sim = testkit::from_state(data, sim.setup().clone(), state);
+        let planet = ready_pick("PLA-2c.Planet");
+        let opened = defaults_of(&sim);
+        assert_eq!(opened, [planet.clone(), Pick::Idle]);
+        assert!(matches!(
+            sim.offers(BenchId(0))[1],
+            JobChoice::AskQuestion { .. }
+        ));
+
+        let taken = picks_after(&sim, &opened, 1, &planet);
+        assert_eq!(taken, [Pick::Idle, planet]);
     }
 
     #[test]
