@@ -23,7 +23,7 @@ use bevy::{
     },
     ecs::{change_detection::Tick, message::MessageCursor, schedule::ScheduleBuildError},
     input::ButtonState,
-    light::TransmittedShadowReceiver,
+    light::{NotShadowCaster, TransmittedShadowReceiver},
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
@@ -1691,6 +1691,46 @@ fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() 
         );
         assert!(!home_camera_has::<Hdr>(&mut app), "{edges}: no Hdr");
     }
+}
+
+/// Each standing plant's place, and whether it throws a shadow.
+fn plants_and_their_shadows(app: &mut App) -> Vec<(Vec3, bool)> {
+    app.world_mut()
+        .query_filtered::<(&GlobalTransform, Has<NotShadowCaster>), With<GardenDecoration>>()
+        .iter(app.world())
+        .map(|(stands, casts_none)| (stands.translation(), !casts_none))
+        .collect()
+}
+
+#[test]
+fn a_planted_plant_throws_a_shadow_from_the_very_frame_a_camera_stands_near_it() {
+    let scratch = Scratch::new("gardens-casting");
+    let mut app = planted_app(&scratch, "high");
+    let from_the_opening = plants_and_their_shadows(&mut app);
+    assert!(!from_the_opening.is_empty());
+    assert!(from_the_opening.iter().all(|(_, casts)| !casts));
+
+    let (plant, _) = from_the_opening[0];
+    let beside_it = plant + Vec3::Y * 5.0;
+    app.world_mut()
+        .spawn((Camera3d::default(), Transform::from_translation(beside_it)));
+    app.update();
+
+    let shadows = plants_and_their_shadows(&mut app);
+    assert!(
+        shadows
+            .iter()
+            .filter(|(at, _)| at.distance(plant) < 0.01)
+            .all(|(_, casts)| *casts),
+        "the plant beside the camera"
+    );
+    assert!(
+        shadows
+            .iter()
+            .filter(|(at, _)| at.distance(beside_it) > 100.0)
+            .all(|(_, casts)| !casts),
+        "the plants far from both cameras"
+    );
 }
 
 /// The frame test above can pass by luck of the schedule; the order itself cannot: a swap that

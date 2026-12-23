@@ -58,6 +58,7 @@
 //!   per-species mesh and material handles shared by thousands of instances. Bevy supplies the
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
+mod casting;
 #[cfg(test)]
 mod first_picture_tests;
 mod layout;
@@ -390,6 +391,7 @@ fn add_planting(app: &mut App) {
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
+                casting::cast_only_near_the_camera,
             )
                 .chain()
                 .in_set(GardenSwap)
@@ -842,16 +844,21 @@ fn note_whether_the_plants_sway(
     wind.sways = row.0.breeze() > 0.0 && gardens.iter().any(|shown| shown.get());
 }
 
+/// Where the active cameras stand.
+fn active_eyes(cameras: &Query<(&Camera, &GlobalTransform), With<Camera3d>>) -> Vec<Vec3> {
+    cameras
+        .iter()
+        .filter(|(camera, _)| camera.is_active)
+        .map(|(_, transform)| transform.translation())
+        .collect()
+}
+
 /// Hides each chunk that no active camera is within reach of.
 fn cull_far_chunks(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut chunks: Query<(&GardenChunk, &GlobalTransform, &mut Visibility)>,
 ) {
-    let eyes: Vec<Vec3> = cameras
-        .iter()
-        .filter(|(camera, _)| camera.is_active)
-        .map(|(_, transform)| transform.translation())
-        .collect();
+    let eyes = active_eyes(&cameras);
     for (chunk, transform, mut visibility) in &mut chunks {
         let near = planting::chunk_in_reach(transform.translation(), chunk.reach_m, &eyes);
         visibility.set_if_neq(if near {
