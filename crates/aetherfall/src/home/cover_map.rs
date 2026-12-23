@@ -1,9 +1,9 @@
 //! The height map the Home eye keeps over: in every half metre the highest solid or glass face of
-//! the city, or crown of a garden tree, with room over it, and a slope laid round every cell, so
+//! the city, or crown of a tall garden plant, with room over it, and a slope laid round every cell, so
 //! that the eye rises before it reaches a wall.
 //!
 //! Where the gardens are shown, what they hid is left out, and what they put in its place and the
-//! crowns of their trees are taken.
+//! crowns of their tall plants are taken.
 //!
 //! Bevy's mesh ray casting cannot see the city, whose meshes `gt_stream` hands to the graphics card
 //! and drops from the main world, and `gt_collision` holds pillars and solids on the ground plane,
@@ -95,7 +95,8 @@ const LOW_PLANTS: [&str; 4] = [
     "Promenade | Myrtle",
     "Rim | Ivory",
 ];
-const GARDEN_TREES: [&str; 3] = ["cypress", "holm-oak", "olive"];
+/// A garden plant of this height or more holds the eye. A lower one hides little of a picture.
+const TALL_PLANT_M: f32 = 2.0;
 /// The neighbours a sweep row by row has already passed, the knight's moves among them so that the
 /// slope runs round.
 const PASSED: [IVec2; 8] = [
@@ -234,11 +235,12 @@ fn cell_of(at: Vec3) -> IVec2 {
     (at.xz() / CELL_M).floor().as_ivec2()
 }
 
-/// What a map is made of: the standing parts of the city and the crowns of the shown garden trees.
+/// What a map is made of: the standing parts of the city and the crowns of the shown tall
+/// garden plants.
 #[derive(Clone, Default, PartialEq)]
 struct Scenery {
     parts: Vec<PartFile>,
-    trees: Vec<Triangle>,
+    crowns: Vec<Triangle>,
 }
 
 /// The height map as far as it has been read.
@@ -254,7 +256,7 @@ pub(crate) struct CoverMap {
     read: Option<Scenery>,
     /// Whether the gardens have spawned what they put in a part's place and not yet shown it.
     gardens_arriving: bool,
-    /// What the gardens show and hide: the roots of their trees and of what they put in a part's
+    /// What the gardens show and hide: the roots of their tall plants and of what they put in a part's
     /// place.
     switches: Vec<Entity>,
 }
@@ -326,17 +328,15 @@ fn holds_the_eye(material: &str) -> bool {
     !LOW_PLANTS.contains(&named) && !PASSED_THROUGH.iter().any(|word| kind.contains(word))
 }
 
-fn is_garden_tree(path: &AssetPath) -> bool {
-    let file = path.path();
-    path.source().as_str() == Some("gardens")
-        && file.starts_with("species")
-        && file
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .is_some_and(|species| GARDEN_TREES.contains(&species))
+fn is_garden_plant(path: &AssetPath) -> bool {
+    path.source().as_str() == Some("gardens") && path.path().starts_with("species")
 }
 
-/// A level square at the top of a tree's bounds, over its whole crown however the tree is turned.
+fn is_tall(bounds: &Aabb, placed: &GlobalTransform) -> bool {
+    2.0 * bounds.half_extents.y * placed.scale().y >= TALL_PLANT_M
+}
+
+/// A level square at the top of a plant's bounds, over its whole crown however the plant is turned.
 fn crown_top(bounds: &Aabb, placed: Affine3A) -> [Triangle; 2] {
     let centre = Vec3::from(bounds.center);
     let half = Vec3::from(bounds.half_extents);
@@ -659,12 +659,12 @@ impl Plants<'_, '_> {
             .is_ok_and(|shown| *shown != Visibility::Hidden)
     }
 
-    /// The crowns of the shown garden trees, in one order, and the roots of all the trees.
-    fn trees(&self) -> (Vec<Triangle>, Vec<Entity>) {
-        let mut trees = Vec::new();
+    /// The crowns of the shown tall plants, in one order, and the roots of all the tall plants.
+    fn crowns(&self) -> (Vec<Triangle>, Vec<Entity>) {
+        let mut crowns = Vec::new();
         let mut roots = Vec::new();
         for (plant, mesh, bounds, placed) in &self.meshes {
-            if !mesh.0.path().is_some_and(is_garden_tree) {
+            if !(is_tall(bounds, placed) && mesh.0.path().is_some_and(is_garden_plant)) {
                 continue;
             }
             let Some(root) = self.root_of(plant) else {
@@ -675,12 +675,12 @@ impl Plants<'_, '_> {
             }
             if self.is_shown(root) {
                 let crown = bending_tree_bounds(bounds, placed.scale());
-                trees.extend(crown_top(&crown, placed.affine()));
+                crowns.extend(crown_top(&crown, placed.affine()));
             }
         }
-        // The same trees in another order are no change.
-        trees.sort_by(by_corners);
-        (trees, roots)
+        // The same crowns in another order are no change.
+        crowns.sort_by(by_corners);
+        (crowns, roots)
     }
 
     fn any_shown_or_hidden(&self, roots: &[Entity]) -> bool {
@@ -752,7 +752,7 @@ async fn read_map(
     })
 }
 
-/// What may change which parts stand and which trees are shown over them.
+/// What may change which parts stand and which tall plants are shown over them.
 #[derive(SystemParam)]
 struct Changes<'w, 's> {
     state: Option<Res<'w, State<AppState>>>,
@@ -779,7 +779,7 @@ impl Changes<'_, '_> {
     }
 }
 
-/// Keeps what stands now and which trees are shown, for a map to take.
+/// Keeps what stands now and which tall plants are shown, for a map to take.
 fn note_the_scenery(
     mut cover: ResMut<CoverMap>,
     mut changes: Changes,
@@ -789,7 +789,7 @@ fn note_the_scenery(
     if !changes.any() && !plants.any_shown_or_hidden(&cover.switches) {
         return;
     }
-    let (trees, mut switches) = plants.trees();
+    let (crowns, mut switches) = plants.crowns();
     let mut arriving = false;
     for (entity, root, _, shown, _) in &standing {
         if root.0.path().is_some_and(is_replacement) {
@@ -801,11 +801,11 @@ fn note_the_scenery(
     cover.switches = switches;
     cover.scenery = Scenery {
         parts: standing_parts(&standing),
-        trees,
+        crowns,
     };
 }
 
-/// Reads the city once it stands, and again when other parts or other garden trees do.
+/// Reads the city once it stands, and again when other parts or other tall plants do.
 fn start_reading(
     mut cover: ResMut<CoverMap>,
     server: Option<Res<AssetServer>>,
@@ -821,7 +821,7 @@ fn start_reading(
     };
     let scenery = cover.scenery.clone();
     cover.read = Some(scenery.clone());
-    let Scenery { parts, trees } = scenery;
+    let Scenery { parts, crowns } = scenery;
     if parts.is_empty() {
         warn!("Home camera map: the roof boxes stay, no standing part of the city is solid");
         return;
@@ -832,7 +832,7 @@ fn start_reading(
         parts.len()
     );
     let task =
-        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), parts, turning.clone(), trees));
+        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), parts, turning.clone(), crowns));
     cover.reading = Some(task);
 }
 
@@ -1106,21 +1106,14 @@ mod tests {
     }
 
     #[test]
-    fn of_the_gardens_only_the_trees_hold_the_eye() {
-        let is_tree = |path: &'static str| is_garden_tree(&AssetPath::parse(path));
-        for species in GARDEN_TREES {
-            let path = format!("gardens://species/detail/{species}.glb#Mesh0/Primitive0");
-            assert!(is_garden_tree(&AssetPath::parse(&path)), "{species}");
-        }
-        assert!(is_tree("gardens://species/distance/holm-oak.glb"));
-        for path in [
-            "gardens://species/detail/shrub.glb",
-            "gardens://species/detail/elder.glb",
-            "gardens://replacements/detail/cypress.glb",
-            "city://species/detail/cypress.glb",
-        ] {
-            assert!(!is_tree(path), "{path}");
-        }
+    fn only_the_gardens_species_are_garden_plants() {
+        let is_plant = |path: &'static str| is_garden_plant(&AssetPath::parse(path));
+        assert!(is_plant(
+            "gardens://species/detail/elder.glb#Mesh0/Primitive0"
+        ));
+        assert!(is_plant("gardens://species/distance/holm-oak.glb"));
+        assert!(!is_plant("gardens://replacements/detail/cypress.glb"));
+        assert!(!is_plant("city://species/detail/cypress.glb"));
     }
 
     #[test]
@@ -1136,30 +1129,41 @@ mod tests {
         }
     }
 
-    /// The map of one cypress 15 m tall with a crown 6 m wide, its foot at the origin, in the
-    /// bounds the gardens give it.
-    fn map_of_a_cypress() -> HeightMap {
+    /// The crowns the map takes of one plant of `species` with its foot at the origin, in the bounds
+    /// the gardens give it. `scale` is its mesh's, one unit tall and 0.3 wide.
+    fn crowns_of(species: &str, scale: Vec3) -> Vec<Triangle> {
         let mut app = reading_app();
         app.init_asset::<Mesh>();
-        let mesh = app
-            .world()
-            .resource::<AssetServer>()
-            .load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
+        let mesh = app.world().resource::<AssetServer>().load(format!(
+            "gardens://species/detail/{species}.glb#Mesh0/Primitive0"
+        ));
         let world = app.world_mut();
         let root = world.spawn(Visibility::Inherited).id();
         let cell = world.spawn((ChildOf(root), Visibility::Inherited)).id();
-        let scale = Vec3::new(20.0, 15.0, 20.0);
         world.spawn((
             ChildOf(cell),
             Mesh3d(mesh),
-            GardenDecoration("cypress".to_owned()),
+            GardenDecoration(species.to_owned()),
             swaying_tree_box(0.15, scale),
             GlobalTransform::from(Transform::from_scale(scale)),
         ));
-        let (trees, _) = world
-            .run_system_once(|plants: Plants| plants.trees())
+        let (crowns, _) = world
+            .run_system_once(|plants: Plants| plants.crowns())
             .unwrap();
-        HeightMap::of(&trees).unwrap()
+        crowns
+    }
+
+    /// The map of one cypress 15 m tall with a crown 6 m wide.
+    fn map_of_a_cypress() -> HeightMap {
+        HeightMap::of(&crowns_of("cypress", Vec3::new(20.0, 15.0, 20.0))).unwrap()
+    }
+
+    #[test]
+    fn a_plant_of_any_kind_holds_the_eye_from_2_m_up() {
+        for (height_m, squares) in [(1.9, 0), (2.0, 1), (6.0, 1)] {
+            let crowns = crowns_of("elder", Vec3::new(8.0, height_m, 8.0));
+            assert_eq!(crowns.len(), 2 * squares, "{height_m} m tall");
+        }
     }
 
     #[test]
@@ -1609,7 +1613,7 @@ mod tests {
             world.entity_mut(self.grove).remove::<HiddenByGardens>();
         }
 
-        /// What a reading that starts this frame takes: its files and how many faces of trees.
+        /// What a reading that starts this frame takes: its files and how many faces of crowns.
         /// The reading is then finished.
         fn reading(&mut self) -> Option<(Vec<String>, usize)> {
             self.app.update();
@@ -1621,7 +1625,7 @@ mod tests {
                 .iter()
                 .map(|part| part.path.to_string())
                 .collect();
-            let taken = (files, read.trees.len());
+            let taken = (files, read.crowns.len());
             while self.app.world().resource::<CoverMap>().reading.is_some() {
                 self.app
                     .world_mut()
@@ -1632,10 +1636,10 @@ mod tests {
             Some(taken)
         }
 
-        fn assert_reads(&mut self, files: [&str; 2], faces_of_trees: usize) {
-            let (read, trees) = self.reading().expect("a change is read");
+        fn assert_reads(&mut self, files: [&str; 2], faces_of_crowns: usize) {
+            let (read, crowns) = self.reading().expect("a change is read");
             assert_eq!(read, files);
-            assert_eq!(trees, faces_of_trees);
+            assert_eq!(crowns, faces_of_crowns);
             for _ in 0..3 {
                 assert_eq!(self.reading(), None, "read twice");
             }
@@ -1733,9 +1737,12 @@ mod tests {
     fn the_ground_counts_only_for_the_parts_it_was_read_from() {
         let eye = Vec3::new(10.0, 50.0, 10.0);
         let mut cover = small_island();
-        let trees_alone = vec![[Vec3::ZERO; 3]];
-        cover.scenery.trees = trees_alone;
-        assert!(cover.ground_seen_from(eye).is_some(), "trees are no ground");
+        let crowns_alone = vec![[Vec3::ZERO; 3]];
+        cover.scenery.crowns = crowns_alone;
+        assert!(
+            cover.ground_seen_from(eye).is_some(),
+            "plants are no ground"
+        );
 
         cover.scenery.parts.push(PartFile {
             path: AssetPath::from("city://modules/detail/island.glb"),
