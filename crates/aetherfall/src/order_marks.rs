@@ -49,6 +49,15 @@ impl Intent {
             Self::Attack => UiTheme::DANGER,
         }
     }
+
+    /// The least width of its mark, in steps of `NEST_GROWTH`: an attack's goes round the enemy,
+    /// whose own sign would hide a narrower one.
+    fn first_nest(self) -> u16 {
+        match self {
+            Self::Move => 0,
+            Self::Attack => 1,
+        }
+    }
 }
 
 /// A place on a deck, island-local.
@@ -70,7 +79,8 @@ struct OrderMark {
     spot: Spot,
     /// Its place among the marks, the oldest order first.
     rank: u16,
-    /// How many older marks lie on the same spot.
+    /// How many steps of `NEST_GROWTH` it is wider than the narrowest mark, wider than every older
+    /// one on the same spot.
     nest: u16,
 }
 
@@ -187,18 +197,23 @@ fn target_spot(sim: &Sim, human: Seat, target: Target) -> Option<Spot> {
 }
 
 fn numbered(aims: &[(Intent, Spot)]) -> Vec<OrderMark> {
-    aims.iter()
-        .enumerate()
-        .map(|(index, &(intent, spot))| OrderMark {
+    let mut marks: Vec<OrderMark> = Vec::with_capacity(aims.len());
+    for &(intent, spot) in aims {
+        let nest = marks
+            .iter()
+            .filter(|older| older.spot.falls_together_with(spot))
+            .map(|older| older.nest + 1)
+            .max()
+            .unwrap_or_default()
+            .max(intent.first_nest());
+        marks.push(OrderMark {
             intent,
             spot,
-            rank: index as u16,
-            nest: aims[..index]
-                .iter()
-                .filter(|(_, older)| older.falls_together_with(spot))
-                .count() as u16,
-        })
-        .collect()
+            rank: marks.len() as u16,
+            nest,
+        });
+    }
+    marks
 }
 
 /// Spawns and despawns until the marks in the world are those of the orders that wait. A battle
@@ -661,6 +676,20 @@ mod tests {
             let border = app.world().get::<BorderColor>(mark.node);
             assert_eq!(border, Some(&BorderColor::all(UiTheme::DANGER)));
         }
+    }
+
+    #[test]
+    fn the_mark_of_an_attack_is_wider_than_that_of_a_move() {
+        let scratch = Scratch::new("mark-attack-wide");
+        let mut battle = paused_battle(&scratch);
+        let app = &mut battle.app;
+
+        give(app, march(&[FIRST], BELLWETHER, cell(37, 37)));
+        give(app, attack(SECOND, Target::Squad(SEEN)));
+
+        let marks = shown(app);
+        let [march, attack] = [marks[0].pose.scale.x, marks[1].pose.scale.x];
+        assert!(attack > march * 1.2, "{attack} against {march}");
     }
 
     #[test]
