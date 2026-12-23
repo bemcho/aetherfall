@@ -24,16 +24,45 @@ use super::{smoothstep, spells::CityClouds};
 const HALF_TILE_M: f32 = 900.0;
 /// The pattern's texels a side: one is 7 m, less than the soft edge of a cloud.
 const TILE_PX: u32 = 256;
-/// The share of the sun that the thickest cloud takes.
-const DEEPEST: f32 = 0.85;
-/// How far the threshold of wide clouds lies below that of half. For a city of 450 m radius, and over
-/// the whole drift, half clouds then shade 50 percent of it and wide ones 80, and three times in four
-/// a sunlit patch is left.
-const WIDER: f32 = 0.25;
 /// The heights between which a cloud's edge goes from clear to thick.
 const EDGE: [f32; 2] = [-0.22, 0.24];
-/// The share of the ground that half and wide clouds shade.
-const SHADED: [f32; 2] = [0.5, 0.8];
+
+/// How the clouds of one width look.
+#[derive(Clone, Copy, Debug)]
+struct Clouds {
+    /// How far the threshold of the pattern lies below that of the half clouds.
+    wider: f32,
+    /// The share of the sun that the thickest cloud takes.
+    takes: f32,
+    /// The share of the ground that they shade, which follows from `wider`.
+    shaded: f32,
+}
+
+/// Chosen on pictures (DF-orc-1 for the owner, 23/12/2026). Wide ones stand over the city a third of
+/// the time and leave more of the sun, so that it is not gloomy. For a city of 450 m radius, and over
+/// the whole drift, three times in four a sunlit patch is left under them.
+const HALF: Clouds = Clouds {
+    wider: 0.0,
+    takes: 0.85,
+    shaded: 0.5,
+};
+const WIDE: Clouds = Clouds {
+    wider: 0.25,
+    takes: 0.75,
+    shaded: 0.8,
+};
+
+impl Clouds {
+    /// The clouds that have grown by `width` from half (0) to wide (1).
+    fn grown(width: f32) -> Self {
+        let between = |half: f32, wide: f32| half + (wide - half) * width;
+        Self {
+            wider: between(HALF.wider, WIDE.wider),
+            takes: between(HALF.takes, WIDE.takes),
+            shaded: between(HALF.shaded, WIDE.shaded),
+        }
+    }
+}
 
 /// The share of the moon's light that comes through the clouds, 1 by day and on a clear night.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
@@ -48,8 +77,8 @@ impl Default for Moonlight {
 impl Moonlight {
     /// What `clouds` leave of it at an hour of `daylight` (0 at night to 1 by day).
     pub(super) fn under(clouds: CityClouds, daylight: f32) -> Self {
-        let shaded = SHADED[0] + (SHADED[1] - SHADED[0]) * clouds.width;
-        Self(1.0 - DEEPEST * shaded * clouds.strength * (1.0 - daylight))
+        let Clouds { takes, shaded, .. } = Clouds::grown(clouds.width);
+        Self(1.0 - takes * shaded * clouds.strength * (1.0 - daylight))
     }
 }
 
@@ -88,11 +117,12 @@ impl CloudHeights {
     /// What the clouds let through, a byte a texel: 255 in a gap.
     fn let_through(&self, shade: Shade) -> Vec<u8> {
         let share = |step: u8| f32::from(step) / f32::from(u8::MAX);
-        let (depth, wider) = (DEEPEST * share(shade.strength), WIDER * share(shade.width));
+        let clouds = Clouds::grown(share(shade.width));
+        let depth = clouds.takes * share(shade.strength);
         self.0
             .iter()
             .map(|height| {
-                let cloud = smoothstep(EDGE[0], EDGE[1], height + wider);
+                let cloud = smoothstep(EDGE[0], EDGE[1], height + clouds.wider);
                 ((1.0 - depth * cloud) * 255.0).round() as u8
             })
             .collect()
@@ -213,11 +243,11 @@ mod tests {
 
     const NOON: f32 = 1.0;
     const NIGHT: f32 = 0.0;
-    const HALF: CityClouds = CityClouds {
+    const HALF_DAY: CityClouds = CityClouds {
         strength: 1.0,
         width: 0.0,
     };
-    const WIDE: CityClouds = CityClouds {
+    const WIDE_DAY: CityClouds = CityClouds {
         strength: 1.0,
         width: 1.0,
     };
@@ -233,31 +263,36 @@ mod tests {
     /// The share of the ground that the clouds shade, a thin edge for as much as it takes.
     fn shaded(clouds: CityClouds) -> f32 {
         let texels = let_through(clouds);
-        let taken = |light: &u8| (1.0 - f32::from(*light) / 255.0) / DEEPEST;
+        let takes = Clouds::grown(clouds.width).takes;
+        let taken = |light: &u8| (1.0 - f32::from(*light) / 255.0) / takes;
         texels.iter().map(taken).sum::<f32>() / texels.len() as f32
     }
 
     #[test]
     fn half_clouds_shade_half_the_ground_and_wide_ones_most_of_it() {
-        for (clouds, share) in [HALF, WIDE].into_iter().zip(SHADED) {
-            let shaded = shaded(clouds);
-            assert!((shaded - share).abs() < 0.02, "{clouds:?} shade {shaded}");
+        for (day, clouds) in [(HALF_DAY, HALF), (WIDE_DAY, WIDE)] {
+            let shaded = shaded(day);
+            let step = (shaded - clouds.shaded).abs();
+            assert!(step < 0.02, "{day:?} shades {shaded}");
         }
     }
 
     #[test]
     fn wide_clouds_are_the_half_ones_grown() {
-        let (half, wide) = (let_through(HALF), let_through(WIDE));
-        assert!(wide.iter().zip(&half).all(|(wide, half)| wide <= half));
+        let is_shaded = |light: &u8| *light < 255;
+        let (half, wide) = (let_through(HALF_DAY), let_through(WIDE_DAY));
+        for (half, wide) in half.iter().zip(&wide) {
+            assert!(is_shaded(wide) || !is_shaded(half));
+        }
     }
 
     #[test]
     fn a_gap_has_the_whole_sun_and_the_thickest_cloud_leaves_a_share() {
-        for clouds in [HALF, WIDE] {
-            let texels = let_through(clouds);
+        for (day, clouds) in [(HALF_DAY, HALF), (WIDE_DAY, WIDE)] {
+            let texels = let_through(day);
             assert_eq!(texels.iter().max(), Some(&255));
             let darkest = f32::from(*texels.iter().min().unwrap()) / 255.0;
-            assert!((darkest - (1.0 - DEEPEST)).abs() < 0.01, "{darkest}");
+            assert!((darkest - (1.0 - clouds.takes)).abs() < 0.01, "{darkest}");
         }
     }
 
@@ -279,14 +314,14 @@ mod tests {
     #[test]
     fn a_sunny_day_and_the_night_have_no_drifting_shade() {
         assert_eq!(Shade::of(CityClouds::NONE, NOON), None);
-        assert_eq!(Shade::of(WIDE, NIGHT), None);
+        assert_eq!(Shade::of(WIDE_DAY, NIGHT), None);
     }
 
     #[test]
     fn clouds_dim_the_moon_and_never_the_day() {
-        assert_eq!(Moonlight::under(WIDE, NOON), Moonlight(1.0));
+        assert_eq!(Moonlight::under(WIDE_DAY, NOON), Moonlight(1.0));
         assert_eq!(Moonlight::under(CityClouds::NONE, NIGHT), Moonlight(1.0));
-        let [half, wide] = [HALF, WIDE].map(|clouds| Moonlight::under(clouds, NIGHT).0);
+        let [half, wide] = [HALF_DAY, WIDE_DAY].map(|clouds| Moonlight::under(clouds, NIGHT).0);
         assert!(0.0 < wide && wide < half && half < 1.0, "{wide}, {half}");
     }
 }
