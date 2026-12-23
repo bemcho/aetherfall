@@ -58,6 +58,10 @@ const WORLD_LABEL_GAP_PX: f32 = 3.0;
 const NAME_REACH_PX: f32 = 160.0;
 /// How fast a name moves to a new spot beside its island.
 const NAME_GLIDE_PX_PER_S: f32 = 600.0;
+/// What is left of a name's ink while a squad walks below it, so that the squad's health can be read.
+const FAINT_NAME_ALPHA: f32 = 0.33;
+/// How long a name takes to turn faint, and to come back.
+const NAME_FADE_S: f32 = 0.25;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
@@ -79,7 +83,12 @@ pub struct NextPeakText;
 pub struct TimeLeftText;
 
 #[derive(Component)]
+#[require(PassedUnder)]
 pub struct IslandLabel(pub IslandId);
+
+/// Whether a squad walks below an island's name.
+#[derive(Component, Default, PartialEq)]
+struct PassedUnder(bool);
 
 #[derive(Component)]
 pub struct FloodBadge(pub IslandId);
@@ -119,9 +128,12 @@ pub(crate) struct SuppressionBar;
 #[derive(Component, PartialEq)]
 struct OverlayAnchor(Vec3);
 
-// Those of the standing squads, projected before UI layout and consumed by island labels after layout.
+// Projected before UI layout, consumed by island labels after layout.
 #[derive(Resource, Default)]
-struct ReadoutBounds(Vec<Rect>);
+struct ReadoutBounds {
+    standing: Vec<Rect>,
+    walking: Vec<Rect>,
+}
 
 #[derive(Component)]
 struct TracerView {
@@ -434,7 +446,8 @@ pub fn add_hud(app: &mut App) {
         .add_systems(
             PostUpdate,
             // Both the camera and wrapped HUD chips must have this frame's bounds.
-            project_world_text
+            (project_world_text, fade_passed_names)
+                .chain()
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
                 .after(UiSystems::Layout)
@@ -933,7 +946,7 @@ fn project_overlays(
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
-    bounds.0.clear();
+    *bounds = ReadoutBounds::default();
     if let Some((camera, eye, viewport)) = camera
         && !rows.is_empty()
     {
@@ -947,12 +960,13 @@ fn project_overlays(
             occupied,
             |id| game.sim.cover(id) != Cover::None,
         );
-        bounds.0 = rows
-            .iter()
-            .zip(painted)
-            .filter(|((id, _, _), _)| !is_walking(&game, *id))
-            .map(|(_, bounds)| bounds)
-            .collect();
+        for ((id, _, _), painted) in rows.iter().zip(painted) {
+            if is_walking(&game, *id) {
+                bounds.walking.push(painted);
+            } else {
+                bounds.standing.push(painted);
+            }
+        }
         for (_, entity, position) in rows {
             let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
             let corner = [Val::Px(position.x), Val::Px(position.y)];
@@ -1616,22 +1630,59 @@ impl NameShifts {
     }
 }
 
-/// How the names move: where they stood, and how far they may go in this frame.
+/// The time a soft change has in this frame. With Reduce Motion it is done at once.
 #[derive(SystemParam)]
-struct NameMotion<'w, 's> {
-    shifts: Local<'s, NameShifts>,
+struct MotionTime<'w> {
     time: Option<Res<'w, Time<Real>>>,
     reduced: Option<Res<'w, ReduceMotion>>,
 }
 
-impl NameMotion<'_, '_> {
-    fn step_px(&self) -> f32 {
+impl MotionTime<'_> {
+    fn seconds(&self) -> f32 {
         if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
             return f32::INFINITY;
         }
-        self.time.as_ref().map_or(f32::INFINITY, |time| {
-            time.delta_secs() * NAME_GLIDE_PX_PER_S
-        })
+        self.time
+            .as_ref()
+            .map_or(f32::INFINITY, |time| time.delta_secs())
+    }
+}
+
+/// How the names move: where they stood, how long this frame is, and which a squad walks below.
+#[derive(SystemParam)]
+struct NameMotion<'w, 's> {
+    shifts: Local<'s, NameShifts>,
+    frame: MotionTime<'w>,
+    passed: Query<'w, 's, &'static mut PassedUnder>,
+}
+
+/// A name's ink on its way to `wanted`.
+fn faded(alpha: f32, wanted: f32, seconds: f32) -> f32 {
+    let step = seconds * (1.0 - FAINT_NAME_ALPHA) / NAME_FADE_S;
+    let way = wanted - alpha;
+    if way.abs() <= step {
+        wanted
+    } else {
+        alpha + step.copysign(way)
+    }
+}
+
+fn fade_passed_names(
+    frame: MotionTime,
+    names: Query<(Entity, &PassedUnder)>,
+    spans: Query<&Children>,
+    mut inks: Query<&mut TextColor>,
+) {
+    let seconds = frame.seconds();
+    for (name, passed) in &names {
+        let wanted = if passed.0 { FAINT_NAME_ALPHA } else { 1.0 };
+        for part in std::iter::once(name).chain(spans.iter_descendants(name)) {
+            if let Ok(mut ink) = inks.get_mut(part) {
+                let alpha = faded(ink.0.alpha(), wanted, seconds);
+                let faint = TextColor(ink.0.with_alpha(alpha));
+                ink.set_if_neq(faint);
+            }
+        }
     }
 }
 
@@ -1684,15 +1735,16 @@ fn project_world_text(
     }
     occupied.extend(
         readouts
-            .0
+            .standing
             .iter()
             .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
     );
     // Every standing squad in sight, not only a selected one: a name steps aside for it. One that
     // walks passes below the name, which would else be pushed along and swing back.
     let mut in_sight = Vec::new();
+    let mut passing = readouts.walking.clone();
     for (squad, transform, visibility, pick) in &squads {
-        if *visibility == Visibility::Hidden || is_walking(&game, squad.0) {
+        if *visibility == Visibility::Hidden {
             continue;
         }
         let centre = transform.translation();
@@ -1711,7 +1763,12 @@ fn project_world_text(
         let figures = pick
             .and_then(|pick| pick.glyph)
             .map(|glyph| Rect::from_corners(on_ui(glyph.min), on_ui(glyph.max)));
-        in_sight.push(squad_bounds(on_ui(point), figures, scale).inflate(WORLD_LABEL_GAP_PX));
+        let bounds = squad_bounds(on_ui(point), figures, scale);
+        if is_walking(&game, squad.0) {
+            passing.push(bounds);
+        } else {
+            in_sight.push(bounds.inflate(WORLD_LABEL_GAP_PX));
+        }
     }
 
     let mut labels = Vec::new();
@@ -1744,7 +1801,7 @@ fn project_world_text(
     // Give islands a stable order and move each flood badge with its label.
     labels.sort_unstable_by_key(|(id, _)| *id);
     let mut placed = Vec::new();
-    let step_px = motion.step_px();
+    let step_px = motion.frame.seconds() * NAME_GLIDE_PX_PER_S;
     for (id, label) in labels {
         let flood = floods.remove(&id);
         let size = flood.as_ref().map_or(label.size, |flood| {
@@ -1764,6 +1821,15 @@ fn project_world_text(
         });
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
+        let is_passed = position.is_some_and(|top| {
+            let shown = NamePlace::new(top, label.size, view_size).at(Vec2::ZERO);
+            passing
+                .iter()
+                .any(|squad| !squad.intersect(shown).is_empty())
+        });
+        if let Ok(mut passed) = motion.passed.get_mut(label.entity) {
+            passed.set_if_neq(PassedUnder(is_passed));
+        }
         if let Some(flood) = flood {
             let (_, _, _, _, measured, transform, visibility) =
                 texts.get_mut(flood.entity).unwrap();
@@ -2583,6 +2649,14 @@ mod tests {
         anchor.offset_y = 0.0;
         app.update();
         let name = |app: &mut App| measured_label_bounds(app)[&ISLAND];
+        let inks = |app: &mut App| {
+            let world = app.world_mut();
+            let (label, spans) = world
+                .query_filtered::<(&TextColor, &Children), With<IslandLabel>>()
+                .single(world)
+                .unwrap();
+            [label.0, world.get::<TextColor>(spans[0]).unwrap().0].map(|ink| ink.alpha())
+        };
         let marker = |app: &mut App| {
             let world = app.world_mut();
             let (camera, eye) = world
@@ -2621,6 +2695,7 @@ mod tests {
         app.update();
         let above_it = name(&mut app);
         assert!(!above_it.intersect(marker(&mut app)).is_empty());
+        assert_eq!(inks(&mut app), [FAINT_NAME_ALPHA; 2], "the squad is read");
         for _ in 0..10 {
             app.world_mut().resource_mut::<Match>().sim.step(&[]);
             app.update();
@@ -2635,6 +2710,18 @@ mod tests {
         assert!(Tick::from(still) >= TICK_HZ, "it has arrived");
         app.update();
         assert!(name(&mut app).intersect(marker(&mut app)).is_empty());
+        assert_eq!(inks(&mut app), [1.0; 2]);
+    }
+
+    #[test]
+    fn a_name_turns_faint_softly_and_at_once_without_motion() {
+        let half_way = faded(1.0, FAINT_NAME_ALPHA, NAME_FADE_S * 0.5);
+        assert!((half_way - f32::midpoint(1.0, FAINT_NAME_ALPHA)).abs() < 1.0e-6);
+        assert_eq!(faded(half_way, 1.0, NAME_FADE_S), 1.0);
+        assert_eq!(
+            faded(1.0, FAINT_NAME_ALPHA, f32::INFINITY),
+            FAINT_NAME_ALPHA
+        );
     }
 
     #[test]
