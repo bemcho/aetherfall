@@ -321,10 +321,11 @@ impl RunFolder {
         write_whole(&self.path.join(shot_name(place.number)), |file| {
             file.write_all(shot.as_bytes())
         })?;
-        let picture = self
-            .takes_pictures()
-            .then(|| picture_name(place.number))
-            .unwrap_or_default();
+        let picture = if self.takes_pictures() {
+            picture_name(place.number)
+        } else {
+            String::new()
+        };
         self.spots
             .add(format_args!("{}\n", spot_row(place, &picture)))?;
         self.spots.flush()?;

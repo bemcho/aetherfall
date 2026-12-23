@@ -414,13 +414,15 @@ mod tests {
     fn a_full_buffer_measures_the_newest_frames() {
         let mut last = LastSecond::new();
 
-        for _ in 0..MOST_FRAMES + 10 {
-            last.add(Duration::from_micros(100));
+        for frame_us in [100, 200] {
+            for _ in 0..MOST_FRAMES {
+                last.add(Duration::from_micros(frame_us));
+            }
         }
 
         assert_eq!(last.frames.len(), MOST_FRAMES);
         let fps = last.fps().unwrap();
-        assert!((fps - 10_000.0).abs() < 1.0, "{fps}");
+        assert!((fps - 5_000.0).abs() < 1.0, "{fps}");
     }
 
     #[test]
