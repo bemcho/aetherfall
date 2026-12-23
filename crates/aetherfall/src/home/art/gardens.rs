@@ -96,9 +96,9 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
-pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds};
 #[cfg(test)]
 pub(in crate::home) use self::planting::swaying_tree_box;
+pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds};
 use self::{
     far::FarGreen,
     layout::{
