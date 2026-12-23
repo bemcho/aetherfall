@@ -13,7 +13,7 @@ from fake_walk import Bench  # noqa: E402
 
 SCRIPT = SPEED / "stone.sh"
 FIXTURE = Path("data/home/saves/board_day8.ron")
-SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\ngame.gardens = off\n"
+SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\ngame.gardens = off\ngame.clouds = off\n"
 PLAIN_STILLS = [f"{view}-{state}" for view in ("street-e", "canal")
                 for state in ("off", "medium", "strong", "off-again")]
 GOLDEN_STILLS = [f"{view}-{state}" for view in ("street-e", "canal") for state in ("off", "strong")]

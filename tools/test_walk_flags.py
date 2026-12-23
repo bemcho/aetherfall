@@ -117,3 +117,39 @@ class WalkFlagsTests(unittest.TestCase):
                     "walk_home_waterfall.sh", "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
                                  live or script.name in ("walk_frame_rate.sh", "walk_splash.sh"))
+
+    def test_walk_settings_stores_clouds_off_unless_the_walk_names_clouds(self):
+        for lines, expected in [
+            ([], ["game.clouds = off"]),
+            (["game.gardens = off"], ["game.gardens = off", "game.clouds = off"]),
+            (["game.clouds = high", "game.steam = off"], ["game.clouds = high", "game.steam = off"]),
+            (["display.size = 1280x720", "game.clouds = ultra"],
+             ["display.size = 1280x720", "game.clouds = ultra"]),
+        ]:
+            with self.subTest(lines=lines):
+                output = subprocess.check_output(
+                    ["bash", "-euc", 'source "$1"; shift; walk_settings "$@"', "bash", FLAGS, *lines],
+                    text=True,
+                )
+                self.assertEqual(output.splitlines(), expected)
+
+    def test_every_walk_of_home_or_rock_city_names_its_clouds(self):
+        # A player with no stored choice starts with Clouds Ultra. A walk that must keep its pictures
+        # and times writes its settings file through walk_settings. Battle walks skip the menu, and
+        # the plain-start walk is the one that shows what a new player gets.
+        writes_settings = re.compile(r'(?<!>)>(?!>)\s*"(?:\$settings|[^"]*/settings\.txt)"')
+        through_walk_settings = re.compile(r"\b(?:walk|steam|waterfall)_settings\b.*(?<!>)>(?!>)")
+        for script in sorted(TOOLS.glob("walk_*.sh")):
+            source = script.read_text()
+            if script == FLAGS or "--skip-menu" in source:
+                continue
+            with self.subTest(script=script.name):
+                if script.name == "walk_home_default.sh":
+                    self.assertNotIn("walk_settings", source)
+                    self.assertRegex(source, r"(?m)^require_the_default_clouds$")
+                    self.assertIn("first frame drawn quality=Ultra", source)
+                    continue
+                self.assertRegex(source, r"(?m)^\s*walk_settings\b")
+                for line in source.replace("\\\n", " ").splitlines():
+                    if writes_settings.search(line):
+                        self.assertRegex(line, through_walk_settings)

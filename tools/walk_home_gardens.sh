@@ -233,7 +233,7 @@ play() {
     rm -f -- "$out/game.log" "$out/walker-failed" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
+    walk_settings 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         'game.steam = off' "game.gfx_home_look = $light" > "$settings"
     if [ "$light" = off ]; then echo 'game.gfx_aa = smaa'; else echo 'game.gfx_aa = taa'; fi >> "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
@@ -309,7 +309,7 @@ run_pictures() {
     # The message the player gets, then the city without the windows that carry it.
     visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
 
-    # Motion, with Clouds Off as they are by default. Only these two runs let things move.
+    # Motion, with Clouds Off, as walk_settings stores them. Only these two runs let things move.
     local moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
     (
         walk_omit_flag --reduce-motion

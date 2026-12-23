@@ -56,7 +56,7 @@ play() {
         "$tree/target/playtest/aetherfall" > "$game"
     chmod +x -- "$game"
     rm -f -- "${log:?}" "${picture:?}"
-    printf '%s\n' 'display.mode = windowed' 'display.size = 1280x720' 'game.gardens = ultra' \
+    walk_settings 'display.mode = windowed' 'display.size = 1280x720' 'game.gardens = ultra' \
         > "$out/data/aetherfall/settings.txt"
     cp -- "$tree/data/home/saves/board_day8.ron" "$save"
 

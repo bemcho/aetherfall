@@ -859,6 +859,14 @@ mod tests {
         ui_theme::fixtures::light_settings,
     };
 
+    /// A test folder whose Settings file keeps today's sky: the painted one, with no clouds.
+    fn todays_sky(name: &str) -> Scratch {
+        let scratch = Scratch::new(name);
+        let settings = scratch.0.join("settings.txt");
+        std::fs::write(settings, "game.clouds = off\n").expect("a settings file");
+        scratch
+    }
+
     fn assert_sky(app: &mut App, enabled: bool) {
         let world = app.world_mut();
         let roots = world.query::<&SkyRoot>().iter(world).count();
@@ -926,7 +934,7 @@ mod tests {
 
     #[test]
     fn f4_updates_enabled_sky_on_the_press_frame() {
-        let scratch = Scratch::new("sky-cycle-light");
+        let scratch = todays_sky("sky-cycle-light");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
 
@@ -938,7 +946,7 @@ mod tests {
 
     #[test]
     fn f6_uses_the_current_f4_sample_and_restores_daylight() {
-        let scratch = Scratch::new("sky-enable-after-light");
+        let scratch = todays_sky("sky-enable-after-light");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         tap(&mut app, KeyCode::F6);
@@ -953,7 +961,7 @@ mod tests {
 
     #[test]
     fn f6_toggles_sky_at_the_table_altitude_and_releases_assets() {
-        let scratch = Scratch::new("sky-toggle");
+        let scratch = todays_sky("sky-toggle");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_asset::<Mesh>();
         });
@@ -1000,7 +1008,7 @@ mod tests {
         use crate::home::scene::PlaceLabel;
         use bevy::camera::RenderTargetInfo;
 
-        let scratch = Scratch::new("sky-first-return");
+        let scratch = todays_sky("sky-first-return");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_asset::<bevy::audio::AudioSource>();
             app.add_systems(
@@ -1076,7 +1084,7 @@ mod tests {
 
     #[test]
     fn f9_clears_sky_and_each_home_visit_starts_on() {
-        let scratch = Scratch::new("sky-round-trips");
+        let scratch = todays_sky("sky-round-trips");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         for _ in 0..3 {
@@ -1116,7 +1124,7 @@ mod tests {
 
     #[test]
     fn modal_input_and_key_repeat_do_not_toggle_sky() {
-        let scratch = Scratch::new("sky-modal-input");
+        let scratch = todays_sky("sky-modal-input");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         key(&mut app, KeyCode::F6, ButtonState::Pressed);
@@ -1171,6 +1179,7 @@ mod tests {
         .insert_resource(build_look(&flags).unwrap())
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
         AetherfallPlugin::add_home_sky(&mut app, &flags);
+        weather::keep_todays_sky(&mut app);
         app
     }
 
@@ -1360,7 +1369,7 @@ mod tests {
     }
 
     fn assert_table_sky_parallax(zoom: f32) {
-        let scratch = Scratch::new(&format!("sky-parallax-{zoom}"));
+        let scratch = todays_sky(&format!("sky-parallax-{zoom}"));
         let size = UVec2::new(1920, 1080);
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_resource::<ManualTextureViews>()
@@ -1789,7 +1798,7 @@ mod tests {
 
     #[test]
     fn rock_city_sky_holds_through_pause_and_settings_then_resumes() {
-        let scratch = Scratch::new("sky-pause-settings");
+        let scratch = todays_sky("sky-pause-settings");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         assert_eq!(

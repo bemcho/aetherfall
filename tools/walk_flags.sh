@@ -32,6 +32,17 @@ walk_omit_flag() {
     done
 }
 
+# Prints a walk's settings file: the walk's own lines, one an argument, and Clouds off unless one
+# of them names a Clouds value. A new player starts with Clouds Ultra; the walks keep their
+# pictures and times under today's sky.
+walk_settings() {
+    local line todays_sky=('game.clouds = off')
+    for line; do
+        [[ $line != 'game.clouds = '* ]] || todays_sky=()
+    done
+    printf '%s\n' "$@" "${todays_sky[@]}"
+}
+
 # Python launchers read one argument per line.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     printf '%s\n' "${walk_still_flags[@]}"

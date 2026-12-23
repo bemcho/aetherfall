@@ -28,7 +28,7 @@ home_frames_prepare() {
     mkdir -p -- "$(dirname -- "$settings")"
     # Gardens Off: the times are held against figures taken without the plants that Ultra, the
     # default, now draws. tools/speed/gardens.sh times the gardens.
-    printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
+    walk_settings 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsync = off' \
         'game.gardens = off' > "$settings"
 }
 

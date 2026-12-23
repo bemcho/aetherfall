@@ -58,7 +58,8 @@ def fake(args):
     assert value("-S") == "1280x720" and value("-r") == "Home shown after"
     assert "--continue" in args and "--home" in args and "--reduce-motion" not in args
     assert "-f" not in args[:args.index("--")], "the walk traces no frames"
-    assert (out / "data/aetherfall/settings.txt").read_text() == "game.gfx_aa = smaa\ngame.gardens = off\n"
+    assert (out / "data/aetherfall/settings.txt").read_text() == (
+        "game.gfx_aa = smaa\ngame.gardens = off\ngame.clouds = off\n")
     steps = value("-i").split()
     digest = "43696610d6c33818"
     lines = ["Agent playtest quit shortcut: F12", f"Home 1800: loaded {save} hash {digest}",

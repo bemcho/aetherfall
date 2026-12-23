@@ -31,6 +31,10 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-say-lamp-and-board.png" "$save" "$out"/home-say-save.bad*.ron \
     "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-say-reload-reloaded.png"
+for settings_dir in "$out/data/aetherfall" "$reload_out/data/aetherfall"; do
+    mkdir -p -- "$settings_dir"
+    walk_settings >"$settings_dir/settings.txt"
+done
 mkdir -p -- "$out"
 cp -- "$staged" "$save"
 
