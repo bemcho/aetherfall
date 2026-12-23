@@ -180,10 +180,11 @@ fn sample_mesh(whole: &Handle<Mesh>, meshes: &Assets<Mesh>, server: &AssetServer
 }
 
 /// The first three corners of `mesh` as a mesh of the same vertex layout, which is all of a mesh
-/// that picks its pipelines. `None` where it has fewer or an attribute of a format no plant has.
+/// that picks its pipelines. `None` where it has fewer, an attribute of a format no plant has, or no
+/// corners left to read, as a mesh kept for the card alone.
 pub(super) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
     let mut corners = Mesh::new(mesh.primitive_topology(), RenderAssetUsages::default());
-    for (attribute, values) in mesh.attributes() {
+    for (attribute, values) in mesh.try_attributes().ok()? {
         corners.insert_attribute(*attribute, first_three(values)?);
     }
     Some(corners.with_inserted_indices(Indices::U32(vec![0, 1, 2])))
