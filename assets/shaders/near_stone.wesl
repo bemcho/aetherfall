@@ -248,13 +248,16 @@ fn tilted(normal: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
 }
 
 // The shade is of the light from all round only: the sun has the slopes.
-fn grained(pbr_input: PbrInput, grain: Grain) -> PbrInput {
+fn grained(pbr_input: PbrInput, grain: Grain, face: vec3<f32>) -> PbrInput {
     var out = pbr_input;
     let colour = out.material.base_color;
     // The maps hold half of what the stone is multiplied with.
     let spots = 1.0 + 2.0 * (grain.surface.x + grain.surface.y * SCAN_WARM) + GRAIN_TONE * grain.height;
     out.material.base_color = vec4<f32>(colour.rgb * max(spots, vec3<f32>(DARKEST_PIT)), colour.a);
-    out.N = tilted(out.N, grain.slope);
+    // A joint's rounded edge leans away from the face. Where it turns from the sun, single grains
+    // would catch the light and make it look hairy, so the slopes go as the edge leans.
+    let level = abs(dot(out.N, face));
+    out.N = tilted(out.N, grain.slope * pow(level, 4.0));
     out.material.perceptual_roughness += grain.surface.z;
     out.diffuse_occlusion *= 1.0 + 2.0 * grain.surface.w;
     return out;
@@ -281,7 +284,7 @@ fn near_stone(pbr_input: PbrInput, slot: u32, place: Place, face: vec3<f32>) -> 
     }
     var out = pbr_input;
     if shares.y > 0.0 {
-        out = grained(out, grain_at(slot, place, face, shares));
+        out = grained(out, grain_at(slot, place, face, shares), face);
     }
     out.material.perceptual_roughness =
         clamp(out.material.perceptual_roughness - POLISH * polish, SMOOTHEST_STONE, 1.0);
