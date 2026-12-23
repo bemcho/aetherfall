@@ -213,6 +213,7 @@ tips! {
     MenuNoSave = "menu.no_save" [],
     MenuSlot = "menu.slot" [],
     MenuEmptySlot = "menu.slot.empty" [],
+    MenuFinishedMonth = "menu.slot.finished" [],
     MenuDelete = "menu.delete" [],
     MenuBack = "menu.back" [],
     MenuYes = "menu.yes" [],

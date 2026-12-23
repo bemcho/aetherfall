@@ -41,6 +41,7 @@ use super::{
     covenant_scene::tally_text,
     hud_format::{signed, whole_aether},
     hud_model::job_name,
+    save_slot::SaveError,
     views::hall_lines,
 };
 
@@ -357,6 +358,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("age_seed_line", &["seed"]),
     // M13 Task 9's save alerts and the card a gate save opens on (HA 3.16, 3.26).
     ("save.failed", &["error"]),
+    ("save.not_kept", &["error"]),
     ("save.set_aside", &["bad"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
@@ -376,6 +378,8 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("travel.surrender_yes", &[]),
     ("travel.surrender_no", &[]),
     ("saves.saved_at_the_call", &[]),
+    ("saves.finished", &["date"]),
+    ("saves.finished_at", &["date", "time"]),
     ("saves.save_hint", &[]),
     ("saves.load_hint", &[]),
     ("saves.save_hint_with_delete", &[]),
@@ -2259,8 +2263,12 @@ fn aim_verdict<'a>(a: &AimResult, text: &'a HomeText) -> &'a str {
 }
 
 /// The alert of a save that could not be written: "The Table could not be saved: <error>".
-pub fn save_failed_line(error: &str, t: &HomeText) -> String {
-    t.line("save.failed").replace("{error}", error)
+pub fn save_failed_line(error: &SaveError, t: &HomeText) -> String {
+    let (key, cause) = match error {
+        SaveError::NotKept(cause) => ("save.not_kept", cause),
+        SaveError::NotWritten(cause) => ("save.failed", cause),
+    };
+    t.line(key).replace("{error}", cause)
 }
 
 /// The alert of a save that could not be loaded and was renamed to `bad` (HA 3.16).
@@ -4676,8 +4684,12 @@ mod tests {
     fn the_save_alerts_name_the_error_and_the_kept_file() {
         let text = HomeText::builtin().unwrap();
         assert_eq!(
-            save_failed_line("disk full", &text),
+            save_failed_line(&SaveError::NotWritten("disk full".into()), &text),
             "The Table could not be saved: disk full"
+        );
+        assert_eq!(
+            save_failed_line(&SaveError::NotKept("disk full".into()), &text),
+            "The finished Month could not be kept, so the Table was not saved: disk full"
         );
         assert_eq!(
             set_aside_line(Path::new("/d/save.bad.ron"), &text),

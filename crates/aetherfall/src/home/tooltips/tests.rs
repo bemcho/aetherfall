@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs};
 
-use af_home::{sim::HomeSim, time::dawn_of};
+use af_home::{command::HomeAction, save::write_save, sim::HomeSim, testkit::act, time::dawn_of};
 use bevy::{
     ecs::system::RunSystemOnce,
     input_focus::{InputFocus, InputFocusVisible},
@@ -28,7 +28,7 @@ use crate::{
         hud::{DateText, PurseAether, PurseBenches, PurseHeadroom, PurseIncome},
         library::OpenLibrary,
         live_home_app,
-        saved_games::{SlotList, SlotWindow, open_slot_window},
+        saved_games::{SlotList, SlotWindow, open_slot_window, slots_folder},
         time_buttons::TimeButton,
         travel::ResultCard,
         tree_wall::TreeWallOpen,
@@ -378,6 +378,36 @@ fn the_save_window_tells_an_empty_slot_from_a_saved_game() {
     assert_eq!(
         rows_say::<SlotWindow>(&mut app)[..2],
         ["A saved game.", "An empty place for a save."]
+    );
+}
+
+#[test]
+fn a_kept_months_row_says_that_it_opens_the_summary() {
+    let scratch = Scratch::new("tooltips-finished");
+    let (mut app, _) = table(&scratch);
+    let mut month = staged_save("free_use_d46");
+    act(&mut month, HomeAction::CloseMonth);
+    let save = app.world().resource::<HomeGame>().save_path.clone();
+    write_save(&slots_folder(&save).join("finished-a.ron"), &month.save()).expect("kept");
+    tap(&mut app, KeyCode::Escape);
+    app.world_mut()
+        .run_system_cached_with(open_slot_window, SlotList::Load)
+        .expect("the window opens");
+    settle(&mut app);
+
+    let world = app.world_mut();
+    let row = world
+        .query_filtered::<&Dialog, With<SlotWindow>>()
+        .single(world)
+        .expect("the Load window")
+        .rows
+        .iter()
+        .position(|row| row.name.starts_with("Finished Month"))
+        .expect("the kept Month's row");
+
+    assert_eq!(
+        rows_say::<SlotWindow>(&mut app)[row],
+        "A finished Month. Opens its summary."
     );
 }
 

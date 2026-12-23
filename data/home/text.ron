@@ -481,11 +481,14 @@
 
     // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
     "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
+    "save.not_kept": (text: "The finished Month could not be kept, so the Table was not saved: {error}", draft: true, source: "owner 2026-12-23"),
     "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
     "weighing_not_finished.title": (text: "The Weighing was not finished", draft: true, source: "M13"),
     "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
 
     // The Save and the Load window over Pause, and why Pause offers neither.
+    "saves.finished": (text: "Finished Month, {date}", draft: true, source: "owner 2026-12-23"),
+    "saves.finished_at": (text: "Finished Month, {date}, {time} UTC", draft: true, source: "owner 2026-12-23"),
     "saves.save_hint": (text: "Pick a slot to save in.", draft: true, source: "owner 2026-12-17"),
     "saves.load_hint": (text: "Pick a saved game.", draft: true, source: "owner 2026-12-17"),
     "saves.save_hint_with_delete": (text: "Pick a slot to save in. Del deletes the lit one.", draft: true, source: "DF-orc-1 for the owner 2026-12-17"),
