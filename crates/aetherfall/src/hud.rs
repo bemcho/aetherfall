@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use af_home::rate::HomeSpeed;
 use af_sim::{
-    Cover, IslandId, Layer, Place, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target,
+    Cover, IslandId, Layer, Place, Pos3, SectionId, Sim, SimEvent, Squad, SquadId, TICK_HZ, Target,
     Tick, map::SectionState, tide,
 };
 use bevy::{
@@ -27,7 +27,7 @@ use crate::{
     driver::{BattlePace, Match, SimEventMsg},
     home::{SHORT_VIEW_PX, driver::HomeLook, travel::Weighing},
     input::{Selection, has_living_soldier},
-    pause::{MatchPhase, pause_closed},
+    pause::MatchPhase,
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
     soldier_proxy::SquadPick,
@@ -95,13 +95,21 @@ struct ReadoutSegment(SquadId, u8);
 struct SuppressionFill(SquadId);
 
 #[derive(Component)]
-struct PinnedLabel(SquadId);
+pub(crate) struct PinnedLabel(SquadId);
 
 #[derive(Component)]
-struct CoverLabel(SquadId);
+pub(crate) struct CoverLabel(pub(crate) SquadId);
 
 #[derive(Component)]
-struct LivingLabel(u8);
+pub(crate) struct LivingLabel(u8);
+
+/// A readout's row of health segments, for a tooltip to find.
+#[derive(Component)]
+pub(crate) struct HealthBar;
+
+/// A readout's suppression track, for a tooltip to find.
+#[derive(Component)]
+pub(crate) struct SuppressionBar;
 
 #[derive(Component, PartialEq)]
 struct OverlayAnchor(Vec3);
@@ -135,12 +143,16 @@ struct ProjectedWorldText {
 #[derive(Component)]
 struct AttackMoveHint;
 
+/// The attack-move hint's words.
+#[derive(Component)]
+pub(crate) struct AttackMoveHintText;
+
 /// The line that says how to begin, while the battle waits for its player.
 #[derive(Component)]
 struct PausedStart;
 
 #[derive(Component)]
-struct PausedStartText;
+pub(crate) struct PausedStartText;
 
 /// One of the battle's time buttons, for a tooltip to find. Home's carry `TimeButton` itself, and
 /// with it Home's words.
@@ -636,6 +648,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 }
             ),
             (
+                HealthBar,
                 Node {
                     width: Val::Px(READOUT_WIDTH),
                     height: Val::Px(5.0),
@@ -647,6 +660,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 children![segment(0), segment(1), segment(2), segment(3), segment(4)]
             ),
             (
+                SuppressionBar,
                 suppression_track,
                 track_surface,
                 Pickable::IGNORE,
@@ -1156,7 +1170,10 @@ fn spawn_hud(
         AttackMoveHint,
         edge_hud_row(Val::Auto, Val::Px(BOTTOM_HINT_PX)),
         Visibility::Hidden,
-        children![bottom_hint(text::ATTACK_MOVE_HINT, &theme)],
+        children![(
+            AttackMoveHintText,
+            bottom_hint(text::ATTACK_MOVE_HINT, &theme)
+        )],
     ));
     commands.spawn((
         PausedStart,
@@ -1320,6 +1337,28 @@ fn press_time_button(
     }
 }
 
+/// Why the battle's time buttons answer no press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimeHold {
+    BattleOver,
+    /// The Pause menu or Settings lie over the battle.
+    Menu,
+}
+
+pub(crate) fn time_hold(
+    game: &Match,
+    phase: Option<&State<MatchPhase>>,
+    settings: Option<&SettingsOpen>,
+) -> Option<TimeHold> {
+    if game.sim.outcome().is_some() {
+        Some(TimeHold::BattleOver)
+    } else if settings.is_some() || phase.is_some_and(|phase| *phase.get() != MatchPhase::Running) {
+        Some(TimeHold::Menu)
+    } else {
+        None
+    }
+}
+
 /// Every button is grey once the battle has ended, and while the Pause menu or Settings hold it.
 fn light_time_buttons(
     (game, pace): (Res<Match>, Res<BattlePace>),
@@ -1328,7 +1367,7 @@ fn light_time_buttons(
     mut buttons: UnlitButtons<BattleTimeButton>,
     mut commands: Commands,
 ) {
-    let held = game.sim.outcome().is_some() || settings.is_some() || !pause_closed(phase);
+    let held = time_hold(&game, phase.as_deref(), settings.as_deref()).is_some();
     light_buttons(&mut buttons, &mut commands, |&BattleTimeButton(button)| {
         ButtonLight {
             lit: !held && button.speed() == pace.speed(),
@@ -1405,15 +1444,22 @@ fn hud_text(content: String, font: TextFont, ink: Color) -> impl Bundle {
     )
 }
 
+/// The tick on which the sea next stands at its highest, if it does before a match must end.
+pub(crate) fn next_peak(sim: &Sim) -> Option<Tick> {
+    let tick = sim.tick();
+    let balance = &sim.data().balance;
+    let hard_stop = balance.match_rules.hard_stop_s.saturating_mul(TICK_HZ);
+    (tick < hard_stop)
+        .then(|| tide::next_peak(&balance.tide, tick))
+        .filter(|&peak| peak < hard_stop)
+}
+
 fn sync_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>, mut views: HudViews) {
     let sim = &game.sim;
     let tick = sim.tick();
     let balance = &sim.data().balance;
     let tide_rules = &balance.tide;
-    let hard_stop = balance.match_rules.hard_stop_s.saturating_mul(TICK_HZ);
-    let next_peak = (tick < hard_stop)
-        .then(|| tide::next_peak(tide_rules, tick))
-        .filter(|&peak| peak < hard_stop);
+    let next_peak = next_peak(sim);
     let size = UiTheme::HUD_TEXT_PX;
     set_text(
         &mut views.texts,
@@ -1870,6 +1916,8 @@ mod tests {
         assert_eq!(ink.0, color);
     }
 
+    /// Nothing below is blocked. A sign with a tooltip is hovered for it, and `see_through` then
+    /// takes that hit away again.
     fn assert_ignores_pointer<C: Component>(app: &mut App) {
         let world = app.world_mut();
         let mut nodes = world.query_filtered::<Entity, With<C>>();
@@ -1877,7 +1925,11 @@ mod tests {
         let children = children.query(world);
         for root in nodes.iter(world) {
             for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-                assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
+                let pickable = world.get::<Pickable>(entity);
+                assert!(
+                    pickable.is_some_and(|pickable| !pickable.should_block_lower),
+                    "{entity} takes the pointer: {pickable:?}"
+                );
             }
         }
     }
