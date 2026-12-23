@@ -315,6 +315,7 @@ fn attack_moving_squads_stay_stationary_during_sustained_firefight_halts() {
                 | Action::Attack { squads, .. }
                 | Action::Hold { squads }
                 | Action::Stop { squads } => squads.contains(&id),
+                Action::Surrender => false,
             });
             let Dest {
                 island,

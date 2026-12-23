@@ -68,6 +68,16 @@ pub(crate) fn phase_destruction(
     data: &GameData,
     events: &mut Vec<SimEvent>,
 ) {
+    let queue = settle_losses(state, events);
+    start_countdowns(state, data, events, &queue);
+}
+
+/// Removes what is queued and raises its losses, and returns it in the order applied. Starts
+/// no countdown: a match that has just ended needs only this.
+pub(crate) fn settle_losses(
+    state: &mut MatchState,
+    events: &mut Vec<SimEvent>,
+) -> Vec<Destruction> {
     let mut queue = std::mem::take(&mut state.destruction);
     queue.sort();
     queue.dedup();
@@ -81,7 +91,7 @@ pub(crate) fn phase_destruction(
             Destroyed::Pillar(_) => {}
         }
     }
-    start_countdowns(state, data, events, &queue);
+    queue
 }
 
 /// Both pillars of the section are at 0 HP, or it has a Gravity Core and every one on it is at

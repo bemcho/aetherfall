@@ -26,9 +26,11 @@ use crate::{
         build,
     },
     movement::{self, Route},
+    outcome::{self, Outcome},
+    seconds,
     squad::{Dest, Order, Place, Squad, Target, remove_squad},
     tide,
-    trace::{MatchSetup, ScriptedHit, SquadSpawn},
+    trace::{Ending, MatchSetup, ScriptedHit, SquadSpawn},
 };
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -66,6 +68,9 @@ pub(crate) struct MatchState {
     /// The scenario's scripted hits, read by phase 3.
     pub(crate) hits: Vec<ScriptedHit>,
     pub(crate) visible: [BTreeSet<SquadId>; 2],
+    /// The tick on which time is up, in a match that has an ending.
+    pub(crate) deadline: Option<Tick>,
+    pub(crate) outcome: Option<Outcome>,
 }
 
 pub struct Sim {
@@ -100,6 +105,12 @@ impl Sim {
             players: Seat::BOTH.map(|seat| start_player(&data, seat, setup.scenario.aether)),
             hits: Vec::new(),
             visible: Default::default(),
+            deadline: setup
+                .scenario
+                .ending
+                .map(|ending| deadline(setup.scenario.start_tick, ending))
+                .transpose()?,
+            outcome: None,
         };
         for (index, spawn) in setup.scenario.squads.iter().enumerate() {
             spawn_squad(&mut state, &data, spawn).map_err(|why| SetupError {
@@ -124,8 +135,12 @@ impl Sim {
         })
     }
 
+    /// Advances one tick. Once the match has ended it only clears the events.
     pub fn step(&mut self, commands: &[Command]) {
         self.events.clear();
+        if self.state.outcome.is_some() {
+            return;
+        }
         phase_destruction(&mut self.state, &self.data, &mut self.events);
         apply_commands(&mut self.state, &self.data, &mut self.events, commands);
         phase_hits(&mut self.state, &self.data, &mut self.events);
@@ -136,7 +151,18 @@ impl Sim {
         crate::combat::fire(&mut self.state, &self.data, &mut self.events);
         phase_bodies(&mut self.state, &self.data);
         phase_falls(&mut self.state, &self.data, &mut self.events);
+        outcome::phase_outcome(&mut self.state, &self.data, &mut self.events);
         self.state.tick = self.state.tick.saturating_add(1);
+    }
+
+    /// How the match ended; `None` while it runs.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.state.outcome.as_ref()
+    }
+
+    /// The Aether cost of the seat's living squads.
+    pub fn standing(&self, seat: Seat) -> i32 {
+        outcome::standing(&self.state, &self.data, seat)
     }
 
     pub fn tick(&self) -> Tick {
@@ -259,6 +285,21 @@ pub(crate) fn world_pos(state: &MatchState, data: &GameData, squad: &Squad) -> P
             }
         },
     }
+}
+
+/// The tick on which a match that started on `start` has run its time.
+fn deadline(start: Tick, ending: Ending) -> Result<Tick, SetupError> {
+    let refused = |why: &str| SetupError {
+        message: format!("ending.time_limit_s: {why}"),
+    };
+    let limit = ending.time_limit_s;
+    if limit == 0 {
+        return Err(refused("must be above 0"));
+    }
+    limit
+        .checked_mul(seconds(1))
+        .and_then(|ticks| start.checked_add(ticks))
+        .ok_or_else(|| refused("ends after the last tick"))
 }
 
 /// A seat starts with its flagship's faction and the scenario's Aether, or the balance value.
@@ -750,6 +791,25 @@ mod tests {
 
     fn setup_error(setup: &MatchSetup) -> String {
         Sim::new(GameData::builtin(), setup).err().unwrap().message
+    }
+
+    #[test]
+    fn a_time_limit_that_cannot_end_a_match_is_refused_by_name() {
+        for (start_tick, time_limit_s) in [(0, 0), (0, u32::MAX), (Tick::MAX - 19, 1)] {
+            let mut setup = skeleton_setup();
+            setup.scenario.start_tick = start_tick;
+            setup.scenario.ending = Some(Ending { time_limit_s });
+            let message = setup_error(&setup);
+            assert!(message.contains("ending.time_limit_s"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_time_limit_may_end_on_the_last_tick() {
+        let mut setup = skeleton_setup();
+        setup.scenario.start_tick = Tick::MAX - 20;
+        setup.scenario.ending = Some(Ending { time_limit_s: 1 });
+        assert!(Sim::new(GameData::builtin(), &setup).is_ok());
     }
 
     #[test]
