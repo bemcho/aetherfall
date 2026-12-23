@@ -149,6 +149,7 @@ GLB_ATTRIBUTES = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")
 FAR = "far"
 FAR_ATTRIBUTES = {"POSITION", "NORMAL", "COLOR_0"}
 FAR_FILE = re.compile(r"far/[a-z0-9][a-z0-9_-]*\.glb")
+SHADOWS_END_M = 60  # The game's plants throw shadows up to here (`casting.rs`).
 ROUNDING_M = 0.01  # The places in the layout are rounded to millimetres.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SPECIES_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -434,12 +435,15 @@ def check_far_shape(shape, label: str, species: set[str], problems: list[str]) -
         problems.append(f"{label}: mesh is not a number of a mesh")
     if not positive(shape.get("from_m")):
         problems.append(f"{label}: from_m must be positive")
+    elif shape["from_m"] < SHADOWS_END_M:
+        problems.append(f"{label}: takes over where its plants still throw shadows")
     if not isinstance(shape.get("two_sided"), bool):
         problems.append(f"{label}: two_sided is neither true nor false")
     if not is_place(shape.get("middle"), finite) or not is_place(shape.get("half"), positive):
         problems.append(f"{label}: needs a middle and a positive half of three numbers each")
-    if shape.get("glow") is not None and shape["glow"] not in species:
-        problems.append(f"{label}: glow {shape['glow']!r} is not in the species list")
+    glow = shape.get("glow")
+    if glow is not None and not (isinstance(glow, str) and glow in species):
+        problems.append(f"{label}: glow {glow!r} is not in the species list")
     return len(problems) == before
 
 

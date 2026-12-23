@@ -246,8 +246,8 @@ pub(super) fn gone_to_its_far_shape(from_m: f32, radius_m: f32) -> Range<f32> {
 }
 
 /// `ranges`, nearest first, ended by `gone`. The mesh that shows there fades out over `gone`; a
-/// farther one never shows, but stays in the list, as another picture can need it. A plant culled
-/// before stays as it is.
+/// farther one never shows, but stays in the list, as another picture can need it. A plant that
+/// would be culled before stays until `gone` too: its shape is not there earlier.
 pub(super) fn ended_by(
     gone: &Range<f32>,
     mut ranges: Vec<(Tier, VisibilityRange)>,
@@ -257,9 +257,7 @@ pub(super) fn ended_by(
     for (index, (_, range)) in ranges.iter_mut().enumerate() {
         if ended {
             *range = between(gone.end..gone.end, gone.end..gone.end);
-        } else if range.end_margin.end > gone.start
-            && !(index == last && range.end_margin.start <= gone.start)
-        {
+        } else if range.end_margin.end > gone.start || index == last {
             range.end_margin = gone.clone();
             ended = true;
         }
@@ -404,14 +402,8 @@ mod tests {
                         "{of}: the {tier:?} mesh goes before it is whole"
                     );
                 }
-                let own_cull = &ranges.last().expect("a drawn plant").1.end_margin;
                 let end = &drawn.last().expect("a drawn plant").1.end_margin;
-                let expected = if own_cull.start <= gone.start {
-                    own_cull
-                } else {
-                    &gone
-                };
-                assert_eq!(end, expected, "{of}, from {from_m} m");
+                assert_eq!(end, &gone, "{of}, from {from_m} m");
             }
         }
     }

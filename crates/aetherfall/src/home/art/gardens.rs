@@ -40,6 +40,8 @@
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
 //!   city and leave with Home.
+//! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
+//!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
 //!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
 //!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
@@ -60,6 +62,8 @@
 
 mod casting;
 mod far;
+#[cfg(test)]
+mod far_tests;
 #[cfg(test)]
 mod first_picture_tests;
 mod layout;
@@ -235,7 +239,7 @@ struct CloseWaitLimit(f32);
 enum ReleaseCheck {
     NotAsked,
     Checking(Task<Result<GardenRelease, GardenError>>),
-    Ready(GardenRelease),
+    Ready(Box<GardenRelease>),
     Refused(GardenError),
 }
 
@@ -367,6 +371,7 @@ fn add_planting(app: &mut App) {
                     .run_if(gardens_standing)
                     .run_if(ultra_chosen),
                 uproot_changed_gardens,
+                read_the_far_files.run_if(gardens_standing),
                 (
                     swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
                     plant_the_gardens.run_if(not(any_with_component::<GardenRoot>)),
@@ -714,7 +719,7 @@ fn finish_the_check(mut state: ResMut<GardenState>) {
     state.release = match checked {
         Ok(release) => {
             log_what_the_check_left_out(&release);
-            ReleaseCheck::Ready(release)
+            ReleaseCheck::Ready(Box::new(release))
         }
         Err(error) => refused(error),
     };
@@ -762,6 +767,22 @@ fn uproot_changed_gardens(
     }
 }
 
+/// Asks for the far shapes' files as soon as the release is known: they come in while the city
+/// loads, and planting waits for them.
+fn read_the_far_files(
+    state: Res<GardenState>,
+    row: Res<GardenRow>,
+    server: Res<AssetServer>,
+    mut far: ResMut<FarGreen>,
+) {
+    if let ReleaseCheck::Ready(release) = &state.release
+        && row.0.draws_far_shapes()
+        && far.is_unread(release)
+    {
+        far.read_the_files(release, &server);
+    }
+}
+
 /// What planting reads and writes besides the commands.
 #[derive(SystemParam)]
 struct Planting<'w, 's> {
@@ -777,7 +798,8 @@ struct Planting<'w, 's> {
 }
 
 /// Plants the checked release under the city root as the row asks, asking first for the species
-/// meshes it holds, with the wind and the light through the leaves the row asks for.
+/// meshes it holds, with the wind and the light through the leaves the row asks for. It waits for
+/// the far shapes' files.
 fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let Planting {
         state,
@@ -793,6 +815,9 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
     };
+    if !far.files_have_answered(&server) {
+        return;
+    }
     MeshRequests {
         release,
         choice: row.0,

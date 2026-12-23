@@ -31,7 +31,7 @@ use super::{
     GardenChoice,
     casting::ThrowsNoShadow,
     far::FarGreen,
-    layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
+    layout::{GardenRelease, Plant, SpeciesBounds, Tier, species_file},
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
@@ -102,26 +102,35 @@ impl<'a> Ranging<'a> {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ranged {
     pub(super) tier: Tier,
-    sized: Sized,
+    reach: PlantReach,
 }
 
 /// What of a plant decides how far each of its meshes shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sized {
+struct PlantReach {
     finest: Finest,
     class: SizeClass,
-    /// Where the plant's far shape takes over from its middle, and that shape's radius.
-    far_shape: Option<(f32, f32)>,
+    far_shape: Option<Relief>,
 }
 
-impl Sized {
+/// Where a plant's far shape takes over from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Relief {
+    /// From the shape's middle.
+    from_m: f32,
+    /// The farthest from that middle that the plant may stand.
+    radius_m: f32,
+}
+
+impl PlantReach {
     fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
         Self {
             finest: ranging.finest_of(&plant.species),
             class: SizeClass::of(projected_size(plant.radius, plant.height)),
-            far_shape: release
-                .far_shape_of(plant)
-                .map(|shape| (shape.from_m, shape.radius_m())),
+            far_shape: release.far_shape_of(plant).map(|shape| Relief {
+                from_m: shape.from_m,
+                radius_m: shape.radius_m(),
+            }),
         }
     }
 
@@ -129,7 +138,7 @@ impl Sized {
     fn ranges(self, choice: GardenChoice, lines: ViewLines) -> Vec<(Tier, VisibilityRange)> {
         let ranges = tier_ranges(choice, lines, self.finest, self.class);
         match self.far_shape {
-            Some((from_m, radius_m)) if choice.draws_far_shapes() => {
+            Some(Relief { from_m, radius_m }) if choice.draws_far_shapes() => {
                 ended_by(&gone_to_its_far_shape(from_m, radius_m), ranges)
             }
             _ => ranges,
@@ -140,7 +149,7 @@ impl Sized {
 impl Ranged {
     /// The range `choice` shows this mesh over in a picture `lines` high, if it draws its tier.
     fn range(self, choice: GardenChoice, lines: ViewLines) -> Option<VisibilityRange> {
-        self.sized
+        self.reach
             .ranges(choice, lines)
             .into_iter()
             .find_map(|(tier, range)| (tier == self.tier).then_some(range))
@@ -468,8 +477,8 @@ fn chunk_plan<'a>(
         .iter()
         .filter_map(|plant| Some((*plant, release.species.get(&plant.species)?)))
     {
-        let sized = Sized::of(plant, release, ranging);
-        for (tier, range) in sized.ranges(ranging.choice, ranging.lines) {
+        let reach = PlantReach::of(plant, release, ranging);
+        for (tier, range) in reach.ranges(ranging.choice, ranging.lines) {
             // The release check gives every planted tier its place and bounds.
             let (Some(transform), Some(bounds)) =
                 (plant_transform(plant, tier, middle), bounds.of(tier))
@@ -479,7 +488,7 @@ fn chunk_plan<'a>(
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
             meshes.push(PlantedMesh {
                 name: format!("{} {}", plant.id, tier.name()),
-                ranged: Ranged { tier, sized },
+                ranged: Ranged { tier, reach },
                 species: &plant.species,
                 aabb: swaying_bounds(bounds, transform.scale),
                 transform,

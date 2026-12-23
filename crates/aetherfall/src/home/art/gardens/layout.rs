@@ -36,6 +36,7 @@ use bevy::math::Vec3;
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
+use super::casting::REACH_M;
 use super::subtractions::{FloweringCover, PlanError, Subtraction};
 use crate::home::art::city::{
     CityProblem, folder_of_this_launch, gardens_folder, installed_register_digest,
@@ -94,22 +95,6 @@ impl<T> PerTier<T> {
             Tier::Detail => Some(&self.detail),
             Tier::Distance => Some(&self.distance),
         }
-    }
-}
-
-impl FarShape {
-    /// The farthest from its middle that one of its plants may stand.
-    pub(super) fn radius_m(&self) -> f32 {
-        Vec3::from(self.half).length()
-    }
-
-    /// Whether the mesh of `plant` stands within the box's sphere in every tier.
-    fn holds(&self, plant: &Plant) -> bool {
-        let middle = Vec3::from(self.middle);
-        Tier::ALL
-            .into_iter()
-            .filter_map(|tier| plant.elevation.of(tier))
-            .all(|&up| middle.distance(Vec3::new(plant.east, up, plant.south)) <= self.radius_m())
     }
 }
 
@@ -178,12 +163,28 @@ pub(super) struct FarShape {
     pub(super) glow: Option<String>,
 }
 
+impl FarShape {
+    /// The farthest from its middle that one of its plants may stand.
+    pub(super) fn radius_m(&self) -> f32 {
+        Vec3::from(self.half).length()
+    }
+
+    /// Whether the mesh of `plant` stands within the box's sphere in every tier.
+    fn holds(&self, plant: &Plant) -> bool {
+        let middle = Vec3::from(self.middle);
+        Tier::ALL
+            .into_iter()
+            .filter_map(|tier| plant.elevation.of(tier))
+            .all(|&up| middle.distance(Vec3::new(plant.east, up, plant.south)) <= self.radius_m())
+    }
+}
+
 /// The far shapes of a release: none, if it gives none.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct FarShapes {
     /// The share of light that passes through the shapes at Ultra, 0 to 1.
-    pub(super) leaf_light: f32,
-    pub(super) shapes: Vec<FarShape>,
+    leaf_light: f32,
+    shapes: Vec<FarShape>,
 }
 
 /// `garden-layout.json` as the release writes it.
@@ -275,8 +276,18 @@ impl GardenRelease {
         });
     }
 
-    pub(super) fn far(&self) -> &FarShapes {
-        &self.far
+    pub(super) fn far_shapes(&self) -> &[FarShape] {
+        &self.far.shapes
+    }
+
+    /// The share of light that Ultra lets through the far shapes, 0 to 1: none without a close
+    /// tier, as for the plants (`leaf_light`).
+    pub(super) fn far_leaf_light(&self) -> f32 {
+        if self.has_close_tier() {
+            self.far.leaf_light
+        } else {
+            0.0
+        }
     }
 
     /// The far shape that stands for `plant` from afar.
@@ -708,12 +719,6 @@ fn check_far_shapes(
     layout: &LayoutFile,
     sums: &BTreeMap<String, String>,
 ) -> Result<(), GardenError> {
-    let refuse = |number: usize, reason: &str| {
-        Err(GardenError::invalid(
-            LAYOUT,
-            format!("far shape {number}: {reason}"),
-        ))
-    };
     if !(0.0..=1.0).contains(&layout.far.leaf_light) {
         return Err(GardenError::invalid(
             LAYOUT,
@@ -721,41 +726,61 @@ fn check_far_shapes(
         ));
     }
     for (number, shape) in layout.far.shapes.iter().enumerate() {
-        if !shape.file.starts_with(FAR_FOLDER) {
-            return refuse(number, "its file is not in the far folder");
-        }
         listed(sums, &shape.file)?;
-        let sizes = shape.half.into_iter().chain([shape.from_m]);
-        if !shape.middle.into_iter().all(f32::is_finite) || !sizes.into_iter().all(positive) {
-            return refuse(
-                number,
-                "a place, size or distance is not a finite positive number",
-            );
-        }
-        if let Some(glow) = &shape.glow
-            && !layout.species.contains_key(glow)
-        {
-            return refuse(number, "no such species as its glow names");
+        if let Some(fault) = fault_of(shape, &layout.species) {
+            return Err(bad_far_shape(number, fault));
         }
     }
+    check_the_plants_of_far_shapes(layout)
+}
+
+fn bad_far_shape(number: usize, fault: &str) -> GardenError {
+    GardenError::invalid(LAYOUT, format!("far shape {number}: {fault}"))
+}
+
+/// What is wrong with `shape` by itself.
+fn fault_of(
+    shape: &FarShape,
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+) -> Option<&'static str> {
+    let sizes = shape.half.into_iter().chain([shape.from_m]);
+    if !shape.file.starts_with(FAR_FOLDER) {
+        Some("its file is not in the far folder")
+    } else if !shape.middle.into_iter().all(f32::is_finite) || !sizes.into_iter().all(positive) {
+        Some("a place, size or distance is not a finite positive number")
+    } else if shape.from_m < REACH_M {
+        Some("it takes over where its plants still throw shadows")
+    } else if shape
+        .glow
+        .as_ref()
+        .is_some_and(|glow| !species.contains_key(glow))
+    {
+        Some("no such species as its glow names")
+    } else {
+        None
+    }
+}
+
+fn check_the_plants_of_far_shapes(layout: &LayoutFile) -> Result<(), GardenError> {
     let mut stood_for = BTreeSet::new();
     for plant in &layout.plants {
         let Some(number) = plant.far else {
             continue;
         };
         let Some(shape) = layout.far.shapes.get(number) else {
-            return refuse(number, &format!("plant {} names it", plant.id));
+            return Err(bad_far_shape(
+                number,
+                &format!("plant {} names it", plant.id),
+            ));
         };
         if !shape.holds(plant) {
-            return refuse(
-                number,
-                &format!("plant {} stands outside its box", plant.id),
-            );
+            let fault = format!("plant {} stands outside its box", plant.id);
+            return Err(bad_far_shape(number, &fault));
         }
         stood_for.insert(number);
     }
     match (0..layout.far.shapes.len()).find(|number| !stood_for.contains(number)) {
-        Some(number) => refuse(number, "it stands for no plant"),
+        Some(number) => Err(bad_far_shape(number, "it stands for no plant")),
         None => Ok(()),
     }
 }
@@ -1339,14 +1364,14 @@ mod tests {
     fn a_release_that_gives_no_far_shapes_has_none() {
         let (_scratch, folder) = release_in("gardens-layout-no-far");
         let release = read_release(&folder).expect("a valid release");
-        assert!(release.far().shapes.is_empty());
+        assert!(release.far_shapes().is_empty());
         assert!(release.plants.iter().all(|plant| plant.far.is_none()));
     }
 
     #[test]
     fn a_far_shape_that_could_leave_a_hole_refuses_the_release() {
         type Change = fn(&mut Value);
-        let changes: [(&str, Change); 9] = [
+        let changes: [(&str, Change); 10] = [
             ("no such shape", |layout| {
                 layout["plants"][0]["far"] = 7.into()
             }),
@@ -1361,6 +1386,9 @@ mod tests {
             }),
             ("no distance", |layout| {
                 layout["far"]["shapes"][0]["from_m"] = 0.0.into();
+            }),
+            ("among the shadows", |layout| {
+                layout["far"]["shapes"][0]["from_m"] = 59.0.into();
             }),
             ("no size", |layout| {
                 layout["far"]["shapes"][0]["half"][1] = 0.0.into();

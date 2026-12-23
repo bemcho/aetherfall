@@ -5,6 +5,10 @@
 //! there whole, however the camera stands: `tiers.rs` ends the plant's ranges there. So nothing
 //! has to watch the camera, and a release without shapes is planted as if there were none.
 //!
+//! A file holds many shapes, and Bevy reads a whole file again for each part that is asked for
+//! before the file is in. So the files are asked for first, while the city loads, and their meshes
+//! once every file has answered.
+//!
 //! A shape wears the gardens' own material without wind, texture or weights: one material for all
 //! plain shapes, and one for each glowing species, lit by the night like its plants. It throws no
 //! shadow.
@@ -12,12 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
-    asset::AssetPath,
-    camera::{
-        primitives::Aabb,
-        visibility::{NoAutoAabb, VisibilityRange},
-    },
-    gltf::GltfAssetLabel,
+    asset::{AssetPath, LoadState},
+    camera::{primitives::Aabb, visibility::NoAutoAabb},
+    gltf::{Gltf, GltfAssetLabel},
     light::{NotShadowCaster, TransmittedShadowReceiver},
     prelude::*,
 };
@@ -51,17 +52,44 @@ impl FarPaint {
     }
 }
 
-/// The meshes of the far shapes, in the release's order, and their materials.
+/// The far shapes' files, their meshes in the release's order, and their materials.
 #[derive(Resource, Default)]
 pub(super) struct FarGreen {
+    /// Held as long as the meshes, which are read from them once.
+    files: BTreeMap<String, Handle<Gltf>>,
     meshes: Vec<Handle<Mesh>>,
     paints: BTreeMap<FarPaint, Handle<GardenMaterial>>,
     leaf_light: f32,
 }
 
 impl FarGreen {
-    /// Asks for what `choice` draws of the shapes of `release`: nothing at Low, whose plants are
-    /// culled near and have but one mesh.
+    /// Whether the files of `release` have yet to be asked for.
+    pub(super) fn is_unread(&self, release: &GardenRelease) -> bool {
+        self.files.is_empty() && !release.far_shapes().is_empty()
+    }
+
+    pub(super) fn read_the_files(&mut self, release: &GardenRelease, server: &AssetServer) {
+        for shape in release.far_shapes() {
+            if !self.files.contains_key(&shape.file) {
+                let file = server.load(path_of(shape));
+                self.files.insert(shape.file.clone(), file);
+            }
+        }
+    }
+
+    /// Whether each file that was asked for is in or cannot be had. A mesh of a file that cannot
+    /// fails as its file did, and the fit then refuses the gardens (`swap.rs`).
+    pub(super) fn files_have_answered(&self, server: &AssetServer) -> bool {
+        self.files.values().all(|file| {
+            matches!(
+                server.load_state(file),
+                LoadState::Loaded | LoadState::Failed(_)
+            )
+        })
+    }
+
+    /// Asks for what `choice` draws of the shapes of `release`, whose files have answered: nothing
+    /// at Low, whose plants are culled near and have but one mesh.
     pub(super) fn ask(
         &mut self,
         release: &GardenRelease,
@@ -74,16 +102,16 @@ impl FarGreen {
             self.let_go();
             return;
         }
-        let far = release.far();
+        let shapes = release.far_shapes();
         if self.meshes.is_empty() {
-            self.meshes = far.shapes.iter().map(|shape| load(shape, server)).collect();
+            self.meshes = shapes.iter().map(|shape| mesh_of(shape, server)).collect();
         }
         self.leaf_light = if choice == GardenChoice::Ultra {
-            far.leaf_light
+            release.far_leaf_light()
         } else {
             0.0
         };
-        let paints: BTreeSet<FarPaint> = far.shapes.iter().map(FarPaint::of).collect();
+        let paints: BTreeSet<FarPaint> = shapes.iter().map(FarPaint::of).collect();
         for paint in paints {
             let surface = surface(&paint, self.leaf_light);
             match self.paints.get(&paint) {
@@ -102,12 +130,13 @@ impl FarGreen {
     }
 
     pub(super) fn let_go(&mut self) {
+        self.files.clear();
         self.meshes.clear();
         self.paints.clear();
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.meshes.is_empty() && self.paints.is_empty()
+        self.files.is_empty() && self.meshes.is_empty() && self.paints.is_empty()
     }
 
     pub(super) fn meshes(&self) -> impl Iterator<Item = &Handle<Mesh>> {
@@ -158,7 +187,7 @@ impl FarGreen {
     /// Spawns the shapes of `release` under the gardens' `root`, if they have been asked for.
     pub(super) fn plant(&self, commands: &mut Commands, root: Entity, release: &GardenRelease) {
         let shades_backs = ULTRA_SHADES_LEAF_BACKS && self.lets_light_through();
-        for ((number, shape), mesh) in release.far().shapes.iter().enumerate().zip(&self.meshes) {
+        for ((number, shape), mesh) in release.far_shapes().iter().enumerate().zip(&self.meshes) {
             let Some(material) = self.paints.get(&FarPaint::of(shape)) else {
                 continue;
             };
@@ -171,14 +200,17 @@ impl FarGreen {
     }
 }
 
-fn load(shape: &FarShape, server: &AssetServer) -> Handle<Mesh> {
-    let file = AssetPath::from(shape.file.clone()).with_source(GARDENS_SOURCE);
+fn path_of(shape: &FarShape) -> AssetPath<'static> {
+    AssetPath::from(shape.file.clone()).with_source(GARDENS_SOURCE)
+}
+
+fn mesh_of(shape: &FarShape, server: &AssetServer) -> Handle<Mesh> {
     server.load(
         GltfAssetLabel::Primitive {
             mesh: shape.mesh,
             primitive: 0,
         }
-        .from_asset(file),
+        .from_asset(path_of(shape)),
     )
 }
 
@@ -213,14 +245,10 @@ fn shape_bundle(
         Mesh3d(mesh.clone()),
         MeshMaterial3d(material.clone()),
         Transform::from_translation(Vec3::from(shape.middle)),
-        range_of(shape),
+        far_shape_range(shape.from_m),
         Aabb::from_min_max(-half, half),
         NoAutoAabb,
         NotShadowCaster,
         Pickable::IGNORE,
     )
-}
-
-fn range_of(shape: &FarShape) -> VisibilityRange {
-    far_shape_range(shape.from_m)
 }

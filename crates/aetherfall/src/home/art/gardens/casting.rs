@@ -21,7 +21,7 @@ use super::{
 };
 
 /// No plant farther from the camera throws a shadow.
-const REACH_M: f32 = 60.0;
+pub(super) const REACH_M: f32 = 60.0;
 /// The share of the reach over which the plants' limits are spread.
 const SPREAD: f32 = 1.0 / 6.0;
 /// From the middle of a chunk to its farthest corner, on the ground: half the diagonal of its

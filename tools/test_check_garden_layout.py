@@ -875,10 +875,12 @@ class FarShapesTests(unittest.TestCase):
             ("is not a GLB in far/", {"file": "far/../x.glb"}),
             ("mesh is not a number", {"mesh": -1}),
             ("from_m must be positive", {"from_m": 0}),
+            ("still throw shadows", {"from_m": 59.9}),
             ("two_sided is neither", {"two_sided": None}),
             ("needs a middle", {"middle": [1.0, 2.0]}),
             ("needs a middle", {"half": [1.0, 0.0, 1.0]}),
             ("not in the species list", {"glow": "rose"}),
+            ("not in the species list", {"glow": ["cypress"]}),
         ):
             with self.subTest(fields=fields):
                 self.refused_shape(expected, **fields)

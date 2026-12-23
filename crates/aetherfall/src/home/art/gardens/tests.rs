@@ -22,6 +22,7 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     ecs::{change_detection::Tick, message::MessageCursor, schedule::ScheduleBuildError},
+    gltf::Gltf,
     input::ButtonState,
     light::{NotShadowCaster, TransmittedShadowReceiver},
     mesh::MeshTag,
@@ -41,7 +42,10 @@ use super::{
         REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
         run_until,
     },
-    tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
+    tiers::{
+        Finest, SizeClass, ViewLines, far_shape_range, gone_to_its_far_shape, projected_size,
+        tier_ranges,
+    },
     *,
 };
 use crate::{
@@ -2458,8 +2462,11 @@ fn without_the_table_light_no_glow_is_written() {
 fn gardens_with_far_shapes(scratch: &Scratch, quality: &str) -> App {
     let folder = scratch.0.join(GARDENS_FOLDER);
     fixtures::write_far_release(&folder);
-    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, quality)]);
-    settle_the_check(&mut app);
+    // No loader is there for the far files: planting waits until that has shown.
+    let mut app = gardens_app_with(scratch, folder, &[(GARDENS_SETTING, quality)], |app| {
+        app.init_asset::<Gltf>();
+    });
+    run_until(&mut app, "the planting", |app| count::<GardenRoot>(app) > 0);
     hand_over_the_far_glow(&mut app);
     dress_the_gardens(&mut app);
     app
@@ -2509,19 +2516,36 @@ fn far_shapes_stand_at_high_and_ultra_and_not_at_low() {
 }
 
 #[test]
-fn a_far_shape_throws_no_shadow_and_cannot_be_picked() {
+fn a_far_shape_stands_in_its_box_from_its_distance_on_without_shadow_or_tag() {
     let scratch = Scratch::new("gardens-far-plain");
     let mut app = gardens_with_far_shapes(&scratch, "ultra");
     let world = app.world_mut();
-    let shapes: Vec<(bool, &Pickable, &Transform)> = world
-        .query_filtered::<(Has<NotShadowCaster>, &Pickable, &Transform), With<FarGroup>>()
+    let mut shapes: Vec<_> = world
+        .query_filtered::<(
+            &GardenDecoration,
+            &VisibilityRange,
+            &Aabb,
+            &Transform,
+            &Pickable,
+            (Has<NoAutoAabb>, Has<NotShadowCaster>, Has<MeshTag>),
+        ), With<FarGroup>>()
         .iter(world)
         .collect();
-    assert_eq!(shapes.len(), 2);
-    for (casts_none, pickable, transform) in shapes {
-        assert!(casts_none);
+    shapes.sort_by_key(|(name, ..)| name.0.clone());
+
+    assert_eq!(shapes.len(), fixtures::FAR_FROM_M.len());
+    for (number, (_, range, bounds, stands, pickable, marks)) in shapes.into_iter().enumerate() {
+        let (_, _, east, south, height, _) = fixtures::PLANTS[number];
+        let expected = far_shape_range(fixtures::FAR_FROM_M[number]);
+        assert_eq!(describe(range), describe(&expected), "shape {number}");
+        assert_eq!(
+            Vec3::from(bounds.half_extents),
+            vec3(2.0, height / 2.0, 2.0)
+        );
+        assert_eq!(Vec3::from(bounds.center), Vec3::ZERO);
+        assert_eq!(stands.translation, vec3(east, 1.0 + height / 2.0, south));
         assert_eq!(*pickable, Pickable::IGNORE);
-        assert!(transform.translation.y > 1.0, "at its middle, not its foot");
+        assert_eq!(marks, (true, true, false), "its own box, no shadow, no tag");
     }
 }
 
@@ -2549,15 +2573,19 @@ fn a_plant_with_a_far_shape_ends_and_one_without_draws_as_ever() {
     };
     assert_eq!(names(&with), names(&without));
     for (name, range) in &with {
-        let has_shape = name.starts_with("sky-0") || name.starts_with("sky-1");
-        if !has_shape {
-            assert_eq!(range, &without[name], "{name}");
-        } else if name.ends_with("distance") {
-            assert!(
-                range.end_margin.end < without[name].end_margin.end,
-                "{name}"
-            );
-        }
+        let number = ["sky-0", "sky-1"]
+            .iter()
+            .position(|plant| name.starts_with(plant));
+        let Some(number) = number.filter(|_| name.ends_with("distance")) else {
+            if number.is_none() {
+                assert_eq!(describe(range), describe(&without[name]), "{name}");
+            }
+            continue;
+        };
+        let half_height = fixtures::PLANTS[number].4 / 2.0;
+        let radius_m = vec3(2.0, half_height, 2.0).length();
+        let gone = gone_to_its_far_shape(fixtures::FAR_FROM_M[number], radius_m);
+        assert_eq!(range.end_margin, gone, "{name}");
     }
 }
 

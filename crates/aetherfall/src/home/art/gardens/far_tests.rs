@@ -1,0 +1,179 @@
+//! The far shapes loaded through the real glTF loader, from files written by the tests.
+
+use bevy::light::TransmittedShadowReceiver;
+use serde_json::json;
+
+use super::{
+    far::FarGroup,
+    layout::{Refusal, fixtures},
+    swap_tests::{
+        HeldReader, Source, choose, city_with_gardens, container, fit, garden_root_shown, refusal,
+        refused_error, release_with_close_models, run_until,
+    },
+    tests::{Scratch, count},
+    warming::PipelineSample,
+    *,
+};
+use crate::home::art::city::GARDENS_SOURCE;
+
+/// A GLB of `meshes` far shapes: one coloured triangle each.
+fn far_model(meshes: usize) -> Vec<u8> {
+    let corners = [[-1.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let binary: Vec<u8> = corners
+        .iter()
+        .chain(&[[0.0, 0.0, 1.0]; 3])
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .chain([40, 90, 30, 255].repeat(3))
+        .collect();
+    let mesh = json!({"primitives": [
+        {"attributes": {"POSITION": 0, "NORMAL": 1, "COLOR_0": 2}}
+    ]});
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "meshes": vec![mesh; meshes],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [-1, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5121, "normalized": true, "count": 3,
+             "type": "VEC4"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 72, "byteLength": 12},
+        ],
+        "buffers": [{"byteLength": binary.len()}],
+    });
+    container(document.to_string().into_bytes(), binary)
+}
+
+/// The close release with the two far shapes of `fixtures::far_layout`, whose one file holds
+/// `model`.
+fn release_with_far_shapes(scratch: &Scratch, model: &[u8]) -> PathBuf {
+    let folder = release_with_close_models(scratch);
+    let layout = fixtures::far_layout().to_string();
+    fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+    fixtures::write(&folder, fixtures::FAR_FILE, model);
+    fixtures::seal(&folder);
+    folder
+}
+
+fn city_with_far_shapes(scratch: &Scratch, source: Source<'_>) -> (App, HeldReader) {
+    let folder = release_with_far_shapes(scratch, &far_model(2));
+    city_with_gardens(&folder, source)
+}
+
+fn fit_at(app: &mut App, choice: GardenChoice) {
+    choose(app, choice);
+    run_until(app, "the fit of the choice", |app| {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&GardenRoot, With<Fitted>>()
+            .iter(world)
+            .any(|root| root.choice == choice)
+    });
+}
+
+#[test]
+fn a_file_of_two_shapes_is_read_once_for_both_and_for_every_quality() {
+    let scratch = Scratch::new("gardens-far-read-once");
+    let (mut app, source) = city_with_far_shapes(&scratch, Source::default());
+    fit(&mut app);
+    assert_eq!(count::<FarGroup>(&mut app), 2);
+    assert_eq!(source.times_read(fixtures::FAR_FILE), 1);
+
+    fit_at(&mut app, GardenChoice::Ultra);
+    assert_eq!(count::<FarGroup>(&mut app), 2);
+    assert_eq!(source.times_read(fixtures::FAR_FILE), 1);
+}
+
+#[test]
+fn low_lets_go_of_the_far_shapes_and_high_brings_them_back() {
+    let scratch = Scratch::new("gardens-far-low-and-back");
+    let (mut app, source) = city_with_far_shapes(&scratch, Source::default());
+    fit(&mut app);
+
+    fit_at(&mut app, GardenChoice::Low);
+    assert_eq!(count::<FarGroup>(&mut app), 0);
+    assert!(app.world().resource::<FarGreen>().is_empty());
+
+    fit_at(&mut app, GardenChoice::High);
+    assert_eq!(count::<FarGroup>(&mut app), 2);
+    assert_eq!(source.times_read(fixtures::FAR_FILE), 2);
+}
+
+#[test]
+fn the_gardens_wait_for_a_late_far_file() {
+    let scratch = Scratch::new("gardens-far-late");
+    let held = Source {
+        held: &[fixtures::FAR_FILE],
+        ..default()
+    };
+    let (mut app, source) = city_with_far_shapes(&scratch, held);
+    run_until(&mut app, "the reading", |app| {
+        !app.world().resource::<FarGreen>().is_empty()
+    });
+    for _ in 0..10 {
+        app.update();
+        assert_eq!(count::<GardenRoot>(&mut app), 0);
+    }
+
+    source.let_go(fixtures::FAR_FILE);
+    fit(&mut app);
+    app.update();
+    assert!(garden_root_shown(&mut app));
+}
+
+#[test]
+fn a_far_file_that_is_broken_or_lacks_a_mesh_refuses_the_gardens() {
+    for (what, model) in [
+        ("broken", b"no model".to_vec()),
+        ("one mesh short", far_model(1)),
+    ] {
+        let scratch = Scratch::new(&format!("gardens-far-bad-{}", model.len()));
+        let folder = release_with_far_shapes(&scratch, &model);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+
+        assert_eq!(refusal(&mut app), Refusal::Invalid, "{what}");
+        let GardenError::DoesNotLoad { first, .. } = refused_error(&app) else {
+            panic!("{what}: refused for another reason");
+        };
+        let file = format!("{GARDENS_SOURCE}://{}", fixtures::FAR_FILE);
+        assert!(first.starts_with(&file), "{what}: {first}");
+    }
+}
+
+#[test]
+fn each_kind_of_far_shape_has_its_sample() {
+    let plain = Scratch::new("gardens-far-samples-none");
+    let folder = release_with_close_models(&plain);
+    let (mut without, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut without);
+    let scratch = Scratch::new("gardens-far-samples");
+    let (mut with, _source) = city_with_far_shapes(&scratch, Source::default());
+    fit(&mut with);
+
+    assert_eq!(
+        count::<PipelineSample>(&mut with),
+        count::<PipelineSample>(&mut without) + 2
+    );
+}
+
+#[test]
+fn ultra_shades_the_backs_of_far_shapes_and_high_does_not() {
+    let scratch = Scratch::new("gardens-far-backs");
+    let (mut app, _source) = city_with_far_shapes(&scratch, Source::default());
+    fit(&mut app);
+    let shaded = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), (With<FarGroup>, With<TransmittedShadowReceiver>)>()
+            .iter(world)
+            .count()
+    };
+    assert_eq!(shaded(&mut app), 0);
+    fit_at(&mut app, GardenChoice::Ultra);
+    assert_eq!(shaded(&mut app), 2);
+}
