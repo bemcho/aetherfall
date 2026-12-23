@@ -1548,3 +1548,16 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   and `tools/speed/`. Walks that compare the preview with live Home need another reading of the
   tick and the hash, or lose that part.
 - **Found:** 22/12/2026, task `f3-esc-hints`.
+
+## The walks' error pattern is copied in seven files
+
+- **What and how it shows:** the pattern that finds an error in a game log is
+  written out in seven places, so a repair reaches one copy. One copy had drifted
+  and failed the waterfall walk falsely on 23/12/2026 (that copy was repaired in `44414c25`).
+- **Where:** `tools/check_home_waterfall.py`, `tools/walk_city_stone.sh`,
+  `tools/walk_home_new_city.sh`, `tools/walk_city_buildings.sh` and
+  `tools/speed/cost.py` (its own list of faults differs a little), and as variants
+  in `tools/walk_taa.sh` and `tools/walk_render_scale.sh`.
+- **Found:** 23/12/2026, making the loading cover wait for the real waterfall.
+- **Suggested fix:** one shared pattern, in a Python module under `tools/` that
+  the walks' embedded checks import.

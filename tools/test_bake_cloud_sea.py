@@ -136,7 +136,7 @@ template<class T,class V> vec4<f32> textureSampleLevel(const T&t,sampler s,V uv,
   f32 l=clamp(lod,0.f,f32(t.i.levels-1)); int a=(int)l; f32 f=l-a; vec4<f32> v=at_level(t,s.repeats,uv,a); return f>0.f?v*(1-f)+at_level(t,s.repeats,uv,a+1)*f:v; }
 static const f32 NO_SURFACE = 1.0e7;
 struct Ray { vec3<f32> origin_view, eye, direction; };
-struct Weather { f32 view_from_clip[4][4]; }; static Weather weather;
+struct Weather { f32 view_from_clip[4][4]; vec4<f32> light; }; static Weather weather;
 """
 # Extinction per metre at points, and colours along rays, by the shaders' own functions.
 PROBE = r"""
