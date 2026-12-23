@@ -653,7 +653,7 @@ mod tests {
         let close: BTreeSet<String> = ["cypress", "olive"].map(str::to_owned).into();
         let ranging = Ranging {
             choice: GardenChoice::Ultra,
-            lines: ViewLines::ALL[0],
+            lines: ViewLines::default(),
             close: &close,
         };
         assert_eq!(ranging.finest_of("cypress"), Finest::DenseClose);
