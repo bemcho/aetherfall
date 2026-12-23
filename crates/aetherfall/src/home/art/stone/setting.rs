@@ -59,6 +59,15 @@ impl CityStone {
             .ok_or_else(|| UnknownCityStone(value.to_owned()))
     }
 
+    /// The stored values under which the city wears the weathered stone.
+    pub(super) fn values_with_stone() -> Vec<String> {
+        Self::ALL
+            .into_iter()
+            .filter(|choice| choice.look().0 != SurfaceDetail::Classic)
+            .map(|choice| choice.setting().to_owned())
+            .collect()
+    }
+
     /// How the stone is drawn under this choice.
     pub(super) fn look(self) -> (SurfaceDetail, StoneStrength) {
         match self {
