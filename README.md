@@ -132,7 +132,7 @@ These keys work with Pause and Settings closed.
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
 | Mouse wheel | Zoom from 5 to 2,400 m. Near walls and trees the Home eye climbs over them and comes down again. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
-| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
+| F6 | Toggle the sky and the cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
 | F7 | Toggle the Home overview. |
 | F8 | Toggle the Science Bench. |
 | F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to the view you left, then press it again to resume the same battle. |
