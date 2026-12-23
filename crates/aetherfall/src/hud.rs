@@ -1262,9 +1262,11 @@ fn hud_chip(mut node: Node) -> (Node, Surface) {
 /// A line of words at the bottom of the screen that lets clicks through.
 fn bottom_hint(words: &str, theme: &UiTheme) -> impl Bundle {
     (
+        // No width limit: the row shrinks the line to fit. Bevy would resolve a percentage on a
+        // padded text inside the padding, take the padding off again and size the box for words
+        // that wrap although they do not.
         hud_chip(Node {
             padding: HUD_STRIP_PADDING,
-            max_width: Val::Percent(100.0),
             ..default()
         }),
         Text::new(words),
@@ -1768,6 +1770,7 @@ mod tests {
         camera::{CameraProjection, RenderTargetInfo, Viewport},
         ecs::system::RunSystemOnce,
         mesh::VertexAttributeValues,
+        text::TextLayoutInfo,
         time::TimeUpdateStrategy,
         ui::InteractionDisabled,
         ui_widgets::ButtonPlugin,
@@ -4124,6 +4127,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The height of the paused line's words and of the room its box leaves for them.
+    fn paused_line_heights(app: &mut App) -> (f32, f32) {
+        let world = app.world_mut();
+        let (node, words) = world
+            .query_filtered::<(&ComputedNode, &TextLayoutInfo), With<PausedStartText>>()
+            .single(world)
+            .expect("one paused line");
+        (words.size.y, node.content_box().height())
+    }
+
+    #[test]
+    fn the_paused_lines_box_is_as_high_as_its_words() {
+        let scratch = Scratch::new("battle-paused-box");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let mut heights = Vec::new();
+        // The narrowest one makes the words take a second line.
+        for size in [SCREEN, UVec2::new(720, 400), UVec2::new(300, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let (words, room) = paused_line_heights(&mut app);
+            assert!(words > 0.0, "no words in {size:?}");
+            assert!(
+                (room - words).abs() <= 1.0,
+                "a box for {room} px around words of {words} px in {size:?}"
+            );
+            heights.push(words);
+        }
+        assert!(heights[2] > 1.5 * heights[0], "one line only: {heights:?}");
     }
 
     /// The words themselves: the row they stand in is as wide as the window.
