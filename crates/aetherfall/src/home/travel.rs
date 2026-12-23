@@ -82,7 +82,8 @@ pub(crate) fn add_travel(app: &mut App, flags: &Flags) {
     )
     .add_systems(
         OnEnter(AppState::Home),
-        come_home
+        (come_home, lay_out_the_try_out)
+            .chain()
             .before(driver::pause_on_open_leads)
             .run_if(resource_exists::<Weighing>),
     );
@@ -248,24 +249,20 @@ fn leave_on_the_card(
 }
 
 /// Home again: the report is recorded once and saved at once, so quitting right after loses
-/// nothing; the Month goes on by itself; and F9 gets a try-out battle of its own again.
+/// nothing, and the Month goes on by itself.
 fn come_home(
     mut weighing: ResMut<Weighing>,
     mut game: ResMut<HomeGame>,
     mut writer: ResMut<SaveWriter>,
     mut alerts: Option<ResMut<HomeAlerts>>,
     look: Res<HomeLook>,
-    flags: Res<GameFlags>,
     mut events: MessageWriter<HomeEventMsg>,
-    mut commands: Commands,
 ) {
     if let Some(report) = weighing.report.take() {
         record(&mut game, report, &mut events);
         // A failed write has raised its alert, and quitting writes the save again.
         let _alerted = write_the_save_now(&game, &mut writer, alerts.as_deref_mut(), &look.text);
     }
-    commands.remove_resource::<Weighing>();
-    lay_out_the_try_out(&flags.0, &mut commands);
 }
 
 fn record(game: &mut HomeGame, report: WeighingReport, events: &mut MessageWriter<HomeEventMsg>) {
@@ -278,13 +275,15 @@ fn record(game: &mut HomeGame, report: WeighingReport, events: &mut MessageWrite
     }
 }
 
-/// F9 opens a try-out of its own again, not the Weighing that has ended.
-fn lay_out_the_try_out(flags: &Flags, commands: &mut Commands) {
+/// The Weighing is over: F9 opens a try-out of its own again, not the battle that has ended.
+fn lay_out_the_try_out(flags: Res<GameFlags>, mut commands: Commands) {
+    let flags = &flags.0;
+    commands.remove_resource::<Weighing>();
     match battle::build_match(flags) {
         Ok(game) => {
             let driver = Driver::of_flags(&game.sim, flags);
             let opponent = flags.bot.then(|| flags.seat.other());
-            battle::lay_out_battle(commands, game, driver, opponent);
+            battle::lay_out_battle(&mut commands, game, driver, opponent);
         }
         Err(error) => warn!("Home: F9 keeps the ended Weighing, no try-out can be built: {error}"),
     }
@@ -624,7 +623,15 @@ mod tests {
 
     #[test]
     fn a_win_a_loss_and_a_draw_come_home_with_the_winner_that_won() {
-        let endings: [(&str, &[Seat], Option<Faction>, &str, &[&str]); 3] = [
+        /// The test's name, who has squads, who wins, and the card's title and words.
+        type Ending = (
+            &'static str,
+            &'static [Seat],
+            Option<Faction>,
+            &'static str,
+            &'static [&'static str],
+        );
+        let endings: [Ending; 3] = [
             (
                 "travel-win",
                 &[Seat::East],
