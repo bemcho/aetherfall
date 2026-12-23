@@ -26,7 +26,7 @@ SKY_SHADER = TREE / "assets/shaders/home_clear_sky.wesl"
 OLDER_SHADER = TREE / "assets/shaders/home_weather.wesl"
 SEA = TREE / "crates/aetherfall/src/home/art/weather/sea.rs"
 NO_COMPILER = "g++ is not on the PATH: install a C++ compiler, these tests run the committed shaders with it."
-# The maps in the order of the shader's bindings, but for the billows, which come second.
+# The maps in the order of the shader's bindings.
 MAPS = (("heads.ktx2", FULL_BYTE), ("cloud_map.ktx2", FULL_HALF), ("tops.ktx2", FULL_HALF), ("deck.ktx2", FULL_HALF),
         ("extra.ktx2", FULL_BYTE), ("outline.ktx2", FULL_HALF))
 
@@ -111,7 +111,7 @@ inline f32 clamp(f32 x,f32 a,f32 b){return min(max(x,a),b);} inline f32 saturate
 inline f32 exp(f32 x){return expf(x);} inline f32 log2(f32 x){return log2f(x);} inline f32 sqrt(f32 x){return sqrtf(x);} inline f32 pow(f32 a,f32 b){return powf(a,b);} inline f32 fract(f32 x){return x-floorf(x);}
 inline f32 smoothstep(f32 a,f32 b,f32 x){f32 t=saturate((x-a)/(b-a));return t*t*(3.f-2.f*t);}
 inline f32 mix(f32 a,f32 b,f32 t){return a*(1.f-t)+b*t;} inline vec3<f32> mix(vec3<f32> a,vec3<f32> b,f32 t){return a*(1.f-t)+b*t;}
-inline f32 dot(vec2<f32> a,vec2<f32> b){return a.x*b.x+a.y*b.y;} inline f32 dot(vec3<f32> a,vec3<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+inline f32 atan2(f32 a,f32 b){return atan2f(a,b);} inline f32 floor(f32 a){return floorf(a);} inline f32 dot(vec2<f32> a,vec2<f32> b){return a.x*b.x+a.y*b.y;} inline f32 dot(vec3<f32> a,vec3<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 inline f32 dot(vec4<f32> a,vec4<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;}
 template<class V> f32 length(V a){return sqrtf(dot(a,a));} template<class V> f32 distance(V a,V b){return length(a-b);}
 inline vec3<f32> cross(vec3<f32> a,vec3<f32> b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};} inline vec3<f32> normalize(vec3<f32> a){return a/length(a);}
@@ -147,7 +147,7 @@ int sea_size() { return sizeof(Sea); }
 void bind(int which, const float* const* levels, int side, int count) {
   Image i; i.side = side; i.levels = count; for (int l = 0; l < count; l++) i.level[l] = levels[l];
   repeating.repeats = true; clamped.repeats = false;
-  Image* const images[] = {&heads.i, &wisp_noise.i, &cloud_map.i, &ring_tops.i, &ring_deck.i, &ring_extra.i, &island_outline.i};
+  Image* const images[] = {&heads.i, &cloud_map.i, &ring_tops.i, &ring_deck.i, &ring_extra.i, &island_outline.i};
   *images[which] = i; }
 void set_sea(const float* values) { sea = *reinterpret_cast<const Sea*>(values); }
 void cloud_at(long n, const float* points, float* extinction) {
@@ -155,25 +155,28 @@ void cloud_at(long n, const float* points, float* extinction) {
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
     Ground g = ground_at(p, 1.0); Slab s = slab_at(p.xz_(), g.extra, 1.0); Body b = body_at(p, g, s, 1.0, 0.0, 1.0);
     extinction[i] = b.rho * mix(sea.density.x, sea.density.y, b.deck); } }
-void fall_mist_at(long n, const float* points, float* extinction) {
-  for (long i = 0; i < n; i++) extinction[i] = fall_mist({points[3*i], points[3*i+1], points[3*i+2]}); }
-// All that the march meets at a point: cloud, rain, veil, wisps and mist.
+static f32 fog_over(vec3<f32> p, FogGround ground) { return fog_at(p, ground, fog_top(p, ground, 0.f) - p.y); }
+static f32 fog_here(vec3<f32> p) { return knows_the_island() ? fog_over(p, fog_ground(p.xz_())) : 0.f; }
+void fog_at_all(long n, const float* points, float* extinction) {
+  #pragma omp parallel for schedule(dynamic, 1024) num_threads(4)
+  for (long i = 0; i < n; i++) extinction[i] = fog_here({points[3*i], points[3*i+1], points[3*i+2]}); }
+// All that the march meets at a point: cloud, rain, veil and fog.
 void weather_at(long n, const float* points, float* extinction) {
   cloud_at(n, points, extinction);
   #pragma omp parallel for schedule(dynamic, 1024) num_threads(4)
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
-    Slab s = slab_at(p.xz_(), ground_at(p, 1.0).extra, 1.0); vec2<f32> wisps = wisp_gap(p);
-    extinction[i] += rain_at(p, s, 1.0) + veil_at(p, 1.0) + (wisps.x <= 0 ? wisps_at(p, wisps.y) : 0); } }
+    Slab s = slab_at(p.xz_(), ground_at(p, 1.0).extra, 1.0);
+    extinction[i] += rain_at(p, s, 1.0) + veil_at(p, 1.0) + fog_here(p); } }
 // How far round a point the march takes the air to be clear of all but the veils, `t` metres from the eye.
 void clear_round(long n, const float* points, float t, float* clear) {
   #pragma omp parallel for schedule(dynamic, 1024) num_threads(4)
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
     Ground g = ground_at(p, 1.0); Slab s = slab_at(p.xz_(), g.extra, 1.0);
-    clear[i] = clamp(min(cloud_gap(p, g, s), wisp_gap(p).x), 0.f, sight_most(t)); } }
+    clear[i] = clamp(min(cloud_gap(p, g, s), fog_gap(p)), 0.f, sight_most(t)); } }
 void thick_at(long n, const float* points, float* extinction) {
   cloud_at(n, points, extinction);
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
-    vec2<f32> wisps = wisp_gap(p); extinction[i] += wisps.x <= 0 ? wisps_at(p, wisps.y) : 0; } }
+    extinction[i] += fog_here(p); } }
 // What each ray lets through of what stands behind the clouds.
 void sea_trans(long n, const float* eyes, const float* directions, const float* ends, float jitter, float* trans) {
   #pragma omp parallel for schedule(dynamic, 64) num_threads(4)
@@ -183,7 +186,7 @@ void sea_reaches(long n, const float* eyes, const float* directions, const float
   for (long i = 0; i < n; i++) { const float *e = eyes + 3*i, *d = directions + 3*i;
     vec2<f32> reach = sea_reach({vec3<f32>(0.f), {e[0], e[1], e[2]}, {d[0], d[1], d[2]}}, ends[i]);
     reaches[2*i] = reach.x; reaches[2*i+1] = reach.y; } }
-float wisp_gap_at(float x, float y, float z) { return wisp_gap({x, y, z}).x; }
+float fog_gap_at(float x, float y, float z) { return fog_gap({x, y, z}); }
 int sky_size() { return sizeof(ClearSky); }
 void set_sky(const float* values) { clear = *reinterpret_cast<const ClearSky*>(values); }
 void sky_and_haze(long n, const float* rays, float pixel, float* sky, float* haze) {
@@ -220,8 +223,8 @@ def cpp_of(code):
     code = re.sub(r"@group\(\d\) @binding\(\d+\) var (\w+): (texture_\dd|sampler)(?:<f32>)?;", r"static \2 \1;", code)
     code = re.sub(r"\btexture_(\dd)<f32>", r"texture_\1", code)
     code = re.sub(r"\.(xyz|rgb|xz|xy|zw)\b", r".\1_()", code)
-    code = re.sub(r"const (\w+): ([\w<>]+) =", r"static const \2 \1 =", code)
-    code = re.sub(r"array<f32, (\d)>", r"Arr<f32, \1>", code)
+    code = re.sub(r"array<f32, (\d+)>", r"Arr<f32,\1>", code)
+    code = re.sub(r"const (\w+): ([\w<>,]+) =", r"static const \2 \1 =", code)
     def struct_of(m):
         return f"struct {m[1]} {{" + re.sub(r"(\w+): ([\w<>]+),", r"\2 \1;", m[2]) + "};"
     code = re.sub(r"^struct (\w+) \{(.*?)^\}", struct_of, code, flags=re.S | re.M)
@@ -340,18 +343,17 @@ class CloudsOnTheCpu:
     def __init__(self, folder):
         self.code = compiled(WGSL + sea_and_sky_cpp() + PROBE, folder)
         maps = [[level / (255.0 if kind is FULL_BYTE else 1.0) for level in levels_of(name, kind)] for name, kind in MAPS]
-        maps.insert(1, [billows()])
         self.kept = [[np.ascontiguousarray(level, np.float32) for level in levels] for levels in maps]
         for binding, levels in enumerate(self.kept):
             pointers = (ctypes.POINTER(ctypes.c_float) * len(levels))(*map(floats, levels))
             self.code.bind(binding, pointers, levels[0].shape[-2], len(levels))
 
-    def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0, least_rain=0.0):
+    def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0, least_rain=0.0, seconds=0.0):
         """The shape of the clouds as `Weather` in sea.rs gives it. Their light plays no part here. A `least_rain` too
         thin to see makes the march hop as it does in rain, only through air it has seen."""
         weather = weather_at(storm)
         shape = [*drift_m, np.cos(turn), np.sin(turn), *ring_keys(storm),
-                 0, weather["cover_m"], weather["tall"], weather["storm"],
+                 seconds, weather["cover_m"], weather["tall"], weather["storm"],
                  weather["sea_extinction"], weather["deck_extinction"], max(weather["rain_extinction"], least_rain), weather["closed"],
                  weather["haze_m"], 0, 1, 0]
         values = np.zeros(self.code.sea_size() // 4, np.float32)
@@ -361,8 +363,8 @@ class CloudsOnTheCpu:
     def cloud_at(self, points):
         return self.extinction(self.code.cloud_at, points)
 
-    def fall_mist_at(self, points):
-        return self.extinction(self.code.fall_mist_at, points)
+    def fog_at(self, points):
+        return self.extinction(self.code.fog_at_all, points)
 
     def weather_at(self, points):
         return self.extinction(self.code.weather_at, points)
@@ -382,7 +384,7 @@ class CloudsOnTheCpu:
         return found
 
     def thick_at(self, points):
-        """The clouds, the wisps and the mist at the points."""
+        """The clouds and the fog at the points."""
         return self.extinction(self.code.thick_at, points)
 
     def sea_trans(self, eyes, directions, ends, jitter):
@@ -399,10 +401,10 @@ class CloudsOnTheCpu:
         probe(ctypes.c_long(len(points)), floats(points), floats(found))
         return found
 
-    def wisp_gap_at(self, point):
-        """How far off the next wisp or mist can be."""
-        self.code.wisp_gap_at.restype = ctypes.c_float
-        return self.code.wisp_gap_at(*map(ctypes.c_float, point))
+    def fog_gap_at(self, point):
+        """How far off the next fog can be."""
+        self.code.fog_gap_at.restype = ctypes.c_float
+        return self.code.fog_gap_at(*map(ctypes.c_float, point))
 
 
     def set_sky(self, sun, plain, halo=(0, 0, 0), stars=0.0, deep=(0, 0, 0), land=(1, 1, 1), haze_m=1e30):
@@ -724,7 +726,7 @@ class HopTest(unittest.TestCase):
         """No real tower is as thin and high as this one, so nothing else fails when a hop that reached too far stands."""
         with tempfile.TemporaryDirectory() as folder:
             clouds = CloudsOnTheCpu(folder)
-        _, _, _, tops, deck, extra, _ = clouds.kept
+        _, _, tops, deck, extra, _ = clouds.kept
         clear_sky = -3.0
         for level in deck:
             level[:] = clear_sky
@@ -743,8 +745,8 @@ class HopTest(unittest.TestCase):
         shows = clouds.sea_trans(eyes, ahead, away + 1500, 0.9)
         self.assertLess(shows.max(), 0.01)
 
-    def test_the_mist_before_the_waterfall_hides_as_much_as_its_fine_sum(self):
-        """The mist is thin and stands far from any cloud: a march that hops or steps over it shows the water's end."""
+    def test_the_fog_before_the_waterfall_hides_as_much_as_its_fine_sum(self):
+        """The fog stands far from any cloud: a march that hops or steps over it shows the water's end."""
         random = np.random.default_rng(1)
         count, fine = 800, 1000
         lowest, _, _ = camera_limits()
@@ -798,44 +800,97 @@ class StillStartTest(unittest.TestCase):
         self.assertEqual(body.strip(), "return tile_jitter(texel);")
 
 
-class WaterfallTest(unittest.TestCase):
-    """The mist before the great waterfall, whose water ends in the open air."""
-    # The water's end in `city/water/flow.glb` of the release the outline map was baked from.
-    WIDTH_M, DEPTH_M, END_M = (197.0, 248.0), (316.0, 326.0), -208.8
-    # From the south, the south-east and the south-west: level, and as steep as the opening looks.
-    VIEWS = [(yaw, pitch) for yaw in (-50, 0, 50) for pitch in (0, 12, 35, 60)]
+class FogTest(unittest.TestCase):
+    """The fog under the island, against the release the outline map was baked from: where its rock ends below, how low
+    the city is built into the cliff, and where the great waterfall's water ends."""
+    # East, height and south of the lowest corners of the two lifts, their surround, the gallery and the quays.
+    BUILT = np.array([(-367, -120.5, 273), (-308, -120.5, 273), (-62, -120.5, 357), (-18, -120.5, 357),
+                      (-14, -113.7, 371), (-323, -98.8, 300), (-48, -98.8, 376), (286, -87.1, 282)], float)
+    # Every 15 degrees from the north by the west, the lowest point of the rock's outer 40 metres.
+    ROCK_TIPS = np.array([(23, -84, -347), (-112, -79, -326), (-198, -86, -349), (-389, -73, -347), (-452, -94, -279),
+                          (-442, -85, -152), (-443, -95, 27), (-423, -109, 143), (-380, -143, 237), (-302, -143, 295),
+                          (-189, -152, 313), (-101, -150, 358), (11, -139, 361), (68, -126, 349), (145, -85, 296),
+                          (277, -81, 259), (352, -56, 231), (415, -48, 135), (436, -52, 30), (457, -45, -150),
+                          (441, -49, -291), (376, -39, -337), (226, -44, -349), (97, -75, -343)], float)
+    # So many metres under each of them the fog is solid, with 6 to spare. The owner took the bare foot in the east and
+    # beside the waterfall as it is.
+    BARE_FOOT_M = np.array([30, 36, 30, 48, 24, 48, 54, 54, 24, 24, 18, 18,
+                             30, 36, 84, 84, 84, 66, 60, 66, 60, 72, 66, 36], float)
+    FALL_WIDTH_M, FALL_SOUTH_M, WATER_END_M = (197.0, 248.0), 326.0, -208.8
 
     def setUp(self):
         require_compiler(self)
         self.clouds = sea_on_the_cpu()
         self.clouds.set_weather(0.0)
 
-    def shown(self, height):
-        """The share of the water at `height` that each view sees through the mist, across the fall's width."""
-        across = np.linspace(*self.WIDTH_M, 12)
-        water = np.stack([across, np.full(12, height), np.full(12, np.mean(self.DEPTH_M))], -1)
-        yaw, pitch = np.radians(np.array(self.VIEWS)).T
-        to_eye = np.stack([np.cos(pitch) * np.sin(yaw), np.sin(pitch), np.cos(pitch) * np.cos(yaw)], -1)
-        step = 2.0
-        points = water[None, :, None] + to_eye[:, None, None] * np.arange(0, 300, step)[:, None]
-        mist = self.clouds.fall_mist_at(points).reshape(points.shape[:-1])
-        return np.exp(-step * mist.sum(-1))
+    def let_through(self, places, pitches, yaws=(-60, -30, 0, 30, 60), length=900.0):
+        """What the fog lets through of the light from each place to eyes out from the island, pitch by pitch."""
+        step = 3.0
+        along = np.arange(step / 2, length, step)[:, None]
+        outward = np.arctan2(places[:, 0], places[:, 2])
+        found = np.empty((len(pitches), len(yaws), len(places)))
+        for i, pitch in enumerate(np.radians(pitches)):
+            for j, yaw in enumerate(np.radians(yaws)):
+                bearing = outward + yaw
+                to_eye = np.stack([np.cos(pitch) * np.sin(bearing), np.full(len(places), np.sin(pitch)),
+                                   np.cos(pitch) * np.cos(bearing)], -1)
+                fog = self.clouds.fog_at(places[:, None] + to_eye[:, None] * along).reshape(len(places), -1)
+                found[i, j] = np.exp(-step * fog.sum(-1))
+        return found
 
-    def test_nothing_shows_where_the_water_ends(self):
-        self.assertLess(self.shown(self.END_M).max(), 0.10)
+    def test_nothing_hangs_before_what_is_built_into_the_cliff(self):
+        lowest, steepest_look, _ = camera_limits()
+        for minute in range(0, 11, 2):
+            self.clouds.set_weather(0.0, seconds=60.0 * minute)
+            with self.subTest(minute=minute):
+                self.assertGreater(self.let_through(self.BUILT, (lowest, 30, 60, steepest_look)).min(), 0.95)
 
-    def test_the_water_fades_on_its_way_down_and_is_clear_above(self):
-        shown = [self.shown(height).mean() for height in np.arange(-20, self.END_M, -10)]
-        self.assertGreater(shown[0], 0.95)
-        self.assertLess(np.diff(shown).max(), 0.02, "never clearer farther down")
-        self.assertLess(-np.diff(shown).min(), 0.2, "no step in the fade")
+    def test_the_rock_ends_no_farther_over_solid_fog_than_the_owner_took(self):
+        lowest, steepest_look, _ = camera_limits()
+        under_the_rock = self.ROCK_TIPS - np.outer(self.BARE_FOOT_M, (0, 1, 0))
+        for minute in range(0, 11, 2):
+            self.clouds.set_weather(0.0, seconds=60.0 * minute)
+            with self.subTest(minute=minute):
+                seen = self.let_through(under_the_rock, (lowest, 30, 60, steepest_look), yaws=(-30, 0, 30))
+                self.assertLess(seen.max(), 0.02)
 
-    def test_the_march_hops_over_no_mist(self):
+    def test_the_water_is_clear_above_and_lost_long_before_its_end(self):
+        lowest, _, _ = camera_limits()
+        for minute in range(0, 11, 2):
+            self.clouds.set_weather(0.0, seconds=60.0 * minute)
+            def shown(height):
+                across = np.linspace(*self.FALL_WIDTH_M, 7)
+                water = np.stack([across, np.full(7, height), np.full(7, self.FALL_SOUTH_M)], -1)
+                return self.let_through(water, (lowest, 30, 60))
+            fade = [shown(height).mean() for height in np.arange(-100, self.WATER_END_M, -8)]
+            with self.subTest(minute=minute):
+                self.assertGreater(shown(-100.0).min(), 0.95)
+                self.assertLess(shown(self.WATER_END_M + 20).max(), 0.02)
+                self.assertLess(np.diff(fade).max(), 0.02, "never clearer farther down")
+                self.assertLess(-np.diff(fade).min(), 0.45, "no step in the fade")
+
+    def test_the_march_hops_over_no_fog(self):
+        """Nowhere nearer than the gap says is there fog, whichever way a ray goes on."""
         random = np.random.default_rng(13)
-        places = random.uniform((60, -300, 160), (390, -30, 490), (20_000, 3))
-        in_mist = places[self.clouds.fall_mist_at(places) > 1.0e-5]
-        self.assertGreater(len(in_mist), 1000)
-        self.assertEqual(max(map(self.clouds.wisp_gap_at, in_mist)), 0.0)
+        for seconds in (0.0, 250.0, 3600.0):
+            self.clouds.set_weather(0.0, seconds=seconds)
+            places = random.uniform((-1400, -310, -1300), (1400, 60, 1300), (20_000, 3))
+            gaps = np.array([self.clouds.fog_gap_at(place) for place in places])
+            in_fog = self.clouds.fog_at(places) > 1.0e-5
+            with self.subTest(seconds=seconds):
+                self.assertGreater(in_fog.sum(), 1000)
+                self.assertGreater((gaps > 0).sum(), 1000)
+                self.assertEqual(gaps[in_fog].max(), 0.0)
+                ways = random.normal(size=(8, len(places), 3))
+                ways *= random.uniform(0, 1, (8, len(places), 1)) / np.linalg.norm(ways, axis=-1, keepdims=True)
+                reached = (places + ways * gaps[:, None])[:, gaps > 0].reshape(-1, 3)
+                self.assertLess(self.clouds.fog_at(reached).max(), 1.0e-5)
+
+    def test_no_part_of_the_line_is_above_the_highest(self):
+        text = SHADER.read_text()
+        line = re.search(r"const FOG_LINE_M.*?\(\n(.*?)\);", text, re.S)[1]
+        highest = float(re.search(r"const FOG_HIGHEST_M: f32 = (.*?);", text)[1])
+        self.assertLessEqual(max(float(height) for height in re.findall(r"-?\d+\.\d+", line)), highest)
 
 
 class SkyBehindTest(unittest.TestCase):
