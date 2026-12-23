@@ -3,7 +3,8 @@
 //! a click or the wheel would stop short of the city. So each frame their hits leave the hover map
 //! before any event or reader, and a stand-in takes their place after the readers of `PreUpdate`.
 //! The stand-in is a child with no `Node`, so no reader takes it for interface, and the tooltip
-//! finds the value as its parent.
+//! finds the value as its parent. A later part of a line of text, such as an island's height, is hit
+//! on its own and goes as its line goes.
 
 use bevy::{
     ecs::entity::EntityHashMap,
@@ -27,6 +28,8 @@ const HOVERED_AND_PASSED: Pickable = Pickable {
 
 /// A node of the game that is hovered for its tooltip only.
 type SeeThrough = (With<Tooltip>, With<Node>);
+/// A later part of a line of text, which the pointer hits on its own. It has no `Node`.
+type LaterPart = (With<TextSpan>, Without<Node>);
 
 /// The hits taken out of this frame's hover map.
 #[derive(Resource, Default)]
@@ -58,12 +61,26 @@ pub(super) fn add(app: &mut App) {
         );
 }
 
-/// Lets the pointer rest on each node with a tooltip that it otherwise passes by.
-fn open_to_the_pointer(mut nodes: Query<&mut Pickable, SeeThrough>) {
-    for mut pickable in &mut nodes {
-        if *pickable == Pickable::IGNORE {
-            *pickable = HOVERED_AND_PASSED;
+/// Lets the pointer rest on each node with a tooltip that it otherwise passes by, and on the
+/// later parts of its words.
+fn open_to_the_pointer(
+    mut nodes: Query<&mut Pickable, SeeThrough>,
+    mut parts: Query<(&ChildOf, &mut Pickable), LaterPart>,
+    lines: Query<(), SeeThrough>,
+) {
+    for pickable in &mut nodes {
+        open(pickable);
+    }
+    for (line, pickable) in &mut parts {
+        if lines.contains(line.parent()) {
+            open(pickable);
         }
+    }
+}
+
+fn open(mut pickable: Mut<Pickable>) {
+    if *pickable == Pickable::IGNORE {
+        *pickable = HOVERED_AND_PASSED;
     }
 }
 
@@ -76,18 +93,33 @@ fn remove_the_stand_ins(mut hovered: ResMut<HoverMap>, stand_ins: Res<StandIns>)
 fn take_see_through_hits(
     mut hovered: ResMut<HoverMap>,
     nodes: Query<&Pickable, SeeThrough>,
+    parts: Query<(&ChildOf, &Pickable), LaterPart>,
     mut taken: ResMut<Taken>,
 ) {
+    let passed = |node: Entity| {
+        nodes
+            .get(node)
+            .is_ok_and(|pickable| *pickable == HOVERED_AND_PASSED)
+    };
+    let line_of = |part: Entity| {
+        parts
+            .get(part)
+            .ok()
+            .filter(|&(line, pickable)| *pickable == HOVERED_AND_PASSED && passed(line.parent()))
+            .map(|(line, _)| line.parent())
+    };
     taken.0.clear();
     for (&pointer, hits) in hovered.iter_mut() {
-        hits.retain(|&node, hit| {
-            let passes = nodes
-                .get(node)
-                .is_ok_and(|pickable| *pickable == HOVERED_AND_PASSED);
-            if passes {
+        hits.retain(|&hit_entity, hit| {
+            let node = if passed(hit_entity) {
+                Some(hit_entity)
+            } else {
+                line_of(hit_entity)
+            };
+            if let Some(node) = node {
                 taken.0.push((pointer, node, hit.clone()));
             }
-            !passes
+            node.is_none()
         });
     }
 }

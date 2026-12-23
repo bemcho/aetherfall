@@ -204,7 +204,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
-- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`. The battle's tooltips are T4 of `plans/2026-12-23-time-buttons-and-tooltips.md`.
+- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`.
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 

@@ -65,7 +65,7 @@ fi
 if [ "$offscreen_ping" -eq 1 ]; then
     artifacts="$artifacts $tag-ping.png"
 fi
-rm -f -- "$out/data/aetherfall/settings.txt"
+walk_without_tooltips "$out"
 for artifact in $artifacts; do
     rm -f -- "$out/$artifact"
 done

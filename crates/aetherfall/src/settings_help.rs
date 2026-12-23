@@ -103,21 +103,23 @@ struct Entry {
 }
 
 impl Entry {
-    fn is_for_a_game_row(&self) -> bool {
+    /// Home registers every game row told of here. The tooltips' switch, which a battle has too,
+    /// brings its own words.
+    fn is_for_a_row_of_home(&self) -> bool {
         matches!(self.row, Row::Game(_))
     }
 }
 
-/// Describes the rows of the Settings screen. A battle launch loads no Home and so offers no game
-/// row; describing one there would name a row the screen does not have.
+/// Describes the rows of the Settings screen. A battle launch loads no Home and so offers none of
+/// its rows; describing one there would name a row the screen does not have.
 pub(crate) fn add(app: &mut App, flags: &Flags) {
-    let has_game_rows = flags.scene() != LaunchScene::Battle;
+    let has_home = flags.scene() != LaunchScene::Battle;
     let mut helps = app.world_mut().resource_mut::<RowHelps>();
     load(flags.data.as_deref())
         .and_then(|entries| {
             let offered = entries
                 .into_iter()
-                .filter(|entry| has_game_rows || !entry.is_for_a_game_row());
+                .filter(|entry| has_home || !entry.is_for_a_row_of_home());
             describe(&mut helps, offered)
         })
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
@@ -218,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_battle_launch_describes_its_rows_and_no_game_row() {
+    fn a_battle_launch_describes_its_rows_and_none_of_home() {
         let scratch = Scratch::new("settings-help-battle");
 
         assert_complete(&app(&scratch, &[]));

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use af_home::rate::HomeSpeed;
 use af_sim::{
-    Cover, IslandId, Layer, Place, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target,
+    Cover, IslandId, Layer, Place, Pos3, SectionId, Sim, SimEvent, Squad, SquadId, TICK_HZ, Target,
     Tick, map::SectionState, tide,
 };
 use bevy::{
@@ -30,13 +30,14 @@ use crate::{
     pause::{MatchPhase, pause_closed},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
+    soldier_proxy::SquadPick,
     sync::{SelectionRing, SquadView, ViewSync},
     text,
     time_buttons::{
         ButtonLight, ButtonRoom, LitButtons, TimeButton, TimeButtonNodes, TimeSigns, UnlitButtons,
         button_row, light_buttons, spawn_time_button, speed_name,
     },
-    ui_feedback::UiFeedbackSystems,
+    ui_feedback::{ReduceMotion, UiFeedbackSystems},
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
     widgets::overlaps_columns,
 };
@@ -52,6 +53,15 @@ const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
 const READOUT_SEGMENT_WIDTH: f32 = 7.2;
 const WORLD_LABEL_GAP_PX: f32 = 3.0;
+/// How far an island's name steps aside for a squad. Beyond that it lies across the squad, for a
+/// name far from its island says nothing.
+const NAME_REACH_PX: f32 = 160.0;
+/// How fast a name moves to a new spot beside its island.
+const NAME_GLIDE_PX_PER_S: f32 = 600.0;
+/// What is left of a name's ink while a squad walks below it, so that the squad's health can be read.
+const FAINT_NAME_ALPHA: f32 = 0.33;
+/// How long a name takes to turn faint, and to come back.
+const NAME_FADE_S: f32 = 0.25;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
@@ -73,7 +83,12 @@ pub struct NextPeakText;
 pub struct TimeLeftText;
 
 #[derive(Component)]
+#[require(PassedUnder)]
 pub struct IslandLabel(pub IslandId);
+
+/// Whether a squad walks below an island's name.
+#[derive(Component, Default, PartialEq)]
+struct PassedUnder(bool);
 
 #[derive(Component)]
 pub struct FloodBadge(pub IslandId);
@@ -94,20 +109,31 @@ struct ReadoutSegment(SquadId, u8);
 struct SuppressionFill(SquadId);
 
 #[derive(Component)]
-struct PinnedLabel(SquadId);
+pub(crate) struct PinnedLabel(SquadId);
 
 #[derive(Component)]
-struct CoverLabel(SquadId);
+pub(crate) struct CoverLabel(pub(crate) SquadId);
 
 #[derive(Component)]
-struct LivingLabel(u8);
+pub(crate) struct LivingLabel(u8);
+
+/// A readout's row of health segments, for a tooltip to find.
+#[derive(Component)]
+pub(crate) struct HealthBar;
+
+/// A readout's suppression track, for a tooltip to find.
+#[derive(Component)]
+pub(crate) struct SuppressionBar;
 
 #[derive(Component, PartialEq)]
 struct OverlayAnchor(Vec3);
 
 // Projected before UI layout, consumed by island labels after layout.
 #[derive(Resource, Default)]
-struct ReadoutBounds(Vec<Rect>);
+struct ReadoutBounds {
+    standing: Vec<Rect>,
+    walking: Vec<Rect>,
+}
 
 #[derive(Component)]
 struct TracerView {
@@ -134,12 +160,16 @@ struct ProjectedWorldText {
 #[derive(Component)]
 struct AttackMoveHint;
 
+/// The attack-move hint's words.
+#[derive(Component)]
+pub(crate) struct AttackMoveHintText;
+
 /// The line that says how to begin, while the battle waits for its player.
 #[derive(Component)]
 struct PausedStart;
 
 #[derive(Component)]
-struct PausedStartText;
+pub(crate) struct PausedStartText;
 
 /// One of the battle's time buttons, for a tooltip to find. Home's carry `TimeButton` itself, and
 /// with it Home's words.
@@ -209,6 +239,17 @@ type EdgeHudChips<'w, 's> = Query<
 >;
 
 type SquadReadoutQuery<'w, 's> = Query<'w, 's, (&'static SquadView, &'static Transform)>;
+type ShownSquads<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SquadView,
+        &'static GlobalTransform,
+        &'static Visibility,
+        Option<&'static SquadPick>,
+    ),
+    Without<WorldText>,
+>;
 type ReadoutRootQuery<'w, 's> = Query<
     'w,
     's,
@@ -405,7 +446,8 @@ pub fn add_hud(app: &mut App) {
         .add_systems(
             PostUpdate,
             // Both the camera and wrapped HUD chips must have this frame's bounds.
-            project_world_text
+            (project_world_text, fade_passed_names)
+                .chain()
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
                 .after(UiSystems::Layout)
@@ -625,6 +667,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 }
             ),
             (
+                HealthBar,
                 Node {
                     width: Val::Px(READOUT_WIDTH),
                     height: Val::Px(5.0),
@@ -636,6 +679,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 children![segment(0), segment(1), segment(2), segment(3), segment(4)]
             ),
             (
+                SuppressionBar,
                 suppression_track,
                 track_surface,
                 Pickable::IGNORE,
@@ -902,13 +946,13 @@ fn project_overlays(
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
-    bounds.0.clear();
+    *bounds = ReadoutBounds::default();
     if let Some((camera, eye, viewport)) = camera
         && !rows.is_empty()
     {
         let mut occupied = rings.projected_bounds(camera, eye, viewport, scale);
         occupied.extend(frame_rate);
-        bounds.0 = layout_readouts(
+        let painted = layout_readouts(
             &mut rows,
             &rings.selection.0,
             viewport.size() / scale,
@@ -916,6 +960,13 @@ fn project_overlays(
             occupied,
             |id| game.sim.cover(id) != Cover::None,
         );
+        for ((id, _, _), painted) in rows.iter().zip(painted) {
+            if is_walking(&game, *id) {
+                bounds.walking.push(painted);
+            } else {
+                bounds.standing.push(painted);
+            }
+        }
         for (_, entity, position) in rows {
             let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
             let corner = [Val::Px(position.x), Val::Px(position.y)];
@@ -1145,7 +1196,10 @@ fn spawn_hud(
         AttackMoveHint,
         edge_hud_row(Val::Auto, Val::Px(BOTTOM_HINT_PX)),
         Visibility::Hidden,
-        children![bottom_hint(text::ATTACK_MOVE_HINT, &theme)],
+        children![(
+            AttackMoveHintText,
+            bottom_hint(text::ATTACK_MOVE_HINT, &theme)
+        )],
     ));
     commands.spawn((
         PausedStart,
@@ -1262,9 +1316,11 @@ fn hud_chip(mut node: Node) -> (Node, Surface) {
 /// A line of words at the bottom of the screen that lets clicks through.
 fn bottom_hint(words: &str, theme: &UiTheme) -> impl Bundle {
     (
+        // No width limit: the row shrinks the line to fit. Bevy would resolve a percentage on a
+        // padded text inside the padding, take the padding off again and size the box for words
+        // that wrap although they do not.
         hud_chip(Node {
             padding: HUD_STRIP_PADDING,
-            max_width: Val::Percent(100.0),
             ..default()
         }),
         Text::new(words),
@@ -1392,15 +1448,22 @@ fn hud_text(content: String, font: TextFont, ink: Color) -> impl Bundle {
     )
 }
 
+/// The tick on which the sea next stands at its highest, if it does before a match must end.
+pub(crate) fn next_peak(sim: &Sim) -> Option<Tick> {
+    let tick = sim.tick();
+    let balance = &sim.data().balance;
+    let hard_stop = balance.match_rules.hard_stop_s.saturating_mul(TICK_HZ);
+    (tick < hard_stop)
+        .then(|| tide::next_peak(&balance.tide, tick))
+        .filter(|&peak| peak < hard_stop)
+}
+
 fn sync_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>, mut views: HudViews) {
     let sim = &game.sim;
     let tick = sim.tick();
     let balance = &sim.data().balance;
     let tide_rules = &balance.tide;
-    let hard_stop = balance.match_rules.hard_stop_s.saturating_mul(TICK_HZ);
-    let next_peak = (tick < hard_stop)
-        .then(|| tide::next_peak(tide_rules, tick))
-        .filter(|&peak| peak < hard_stop);
+    let next_peak = next_peak(sim);
     let size = UiTheme::HUD_TEXT_PX;
     set_text(
         &mut views.texts,
@@ -1528,13 +1591,108 @@ fn sync_badge(
     }
 }
 
+/// Whether a squad has taken a step within the last second. Nobody has when a battle begins.
+fn is_walking(game: &Match, id: SquadId) -> bool {
+    let since_start = game.sim.tick() - game.log.setup.scenario.start_tick;
+    game.sim
+        .squad(id)
+        .is_some_and(|squad| Tick::from(squad.still_ticks) < since_start.min(TICK_HZ))
+}
+
+/// How far each island's name on the screen lies from its own place.
+#[derive(Default)]
+struct NameShifts(BTreeMap<IslandId, NameShift>);
+
+#[derive(Clone, Copy)]
+struct NameShift {
+    wanted: Vec2,
+    shown: Vec2,
+}
+
+impl NameShifts {
+    fn wanted(&self, island: IslandId) -> Option<Vec2> {
+        self.0.get(&island).map(|shift| shift.wanted)
+    }
+
+    /// Takes a name's new shift and returns the one it shows this frame, at most `step_px` further
+    /// on its way. A name that was not on the screen stands at once.
+    fn follow(&mut self, island: IslandId, wanted: Vec2, step_px: f32) -> Vec2 {
+        let shown = self
+            .0
+            .get(&island)
+            .map_or(wanted, |last| last.shown.move_towards(wanted, step_px));
+        self.0.insert(island, NameShift { wanted, shown });
+        shown
+    }
+
+    fn keep_only(&mut self, islands: &[IslandId]) {
+        self.0.retain(|island, _| islands.contains(island));
+    }
+}
+
+/// The time a soft change has in this frame. With Reduce Motion it is done at once.
+#[derive(SystemParam)]
+struct MotionTime<'w> {
+    time: Option<Res<'w, Time<Real>>>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+}
+
+impl MotionTime<'_> {
+    fn seconds(&self) -> f32 {
+        if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
+            return f32::INFINITY;
+        }
+        self.time
+            .as_ref()
+            .map_or(f32::INFINITY, |time| time.delta_secs())
+    }
+}
+
+/// How the names move: where they stood, how long this frame is, and which a squad walks below.
+#[derive(SystemParam)]
+struct NameMotion<'w, 's> {
+    shifts: Local<'s, NameShifts>,
+    frame: MotionTime<'w>,
+    passed: Query<'w, 's, &'static mut PassedUnder>,
+}
+
+/// A name's ink on its way to `wanted`.
+fn faded(alpha: f32, wanted: f32, seconds: f32) -> f32 {
+    let step = seconds * (1.0 - FAINT_NAME_ALPHA) / NAME_FADE_S;
+    let way = wanted - alpha;
+    if way.abs() <= step {
+        wanted
+    } else {
+        alpha + step.copysign(way)
+    }
+}
+
+fn fade_passed_names(
+    frame: MotionTime,
+    names: Query<(Entity, &PassedUnder)>,
+    spans: Query<&Children>,
+    mut inks: Query<&mut TextColor>,
+) {
+    let seconds = frame.seconds();
+    for (name, passed) in &names {
+        let wanted = if passed.0 { FAINT_NAME_ALPHA } else { 1.0 };
+        for part in std::iter::once(name).chain(spans.iter_descendants(name)) {
+            if let Ok(mut ink) = inks.get_mut(part) {
+                let alpha = faded(ink.0.alpha(), wanted, seconds);
+                let faint = TextColor(ink.0.with_alpha(alpha));
+                ink.set_if_neq(faint);
+            }
+        }
+    }
+}
+
 fn project_world_text(
     cameras: Query<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>,
     scale: Option<Res<UiScale>>,
-    selection: Res<Selection>,
-    squads: Query<(&SquadView, &GlobalTransform, &Visibility), Without<WorldText>>,
+    squads: ShownSquads,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    (hud, readouts): (EdgeHudViews, Res<ReadoutBounds>),
+    (game, hud, readouts): (Res<Match>, EdgeHudViews, Res<ReadoutBounds>),
+    mut motion: NameMotion,
     mut texts: WorldTextQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -1546,6 +1704,7 @@ fn project_world_text(
         for (_, _, _, _, _, _, mut visibility) in &mut texts {
             visibility.set_if_neq(Visibility::Hidden);
         }
+        motion.shifts.keep_only(&[]);
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
@@ -1576,12 +1735,16 @@ fn project_world_text(
     }
     occupied.extend(
         readouts
-            .0
+            .standing
             .iter()
             .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
     );
-    for (squad, transform, visibility) in &squads {
-        if *visibility == Visibility::Hidden || !selection.0.contains(&squad.0) {
+    // Every standing squad in sight, not only a selected one: a name steps aside for it. One that
+    // walks passes below the name, which would else be pushed along and swing back.
+    let mut in_sight = Vec::new();
+    let mut passing = readouts.walking.clone();
+    for (squad, transform, visibility, pick) in &squads {
+        if *visibility == Visibility::Hidden {
             continue;
         }
         let centre = transform.translation();
@@ -1596,11 +1759,16 @@ fn project_world_text(
         {
             continue;
         }
-        let centre = (point - viewport.min) / scale;
-        let radius = SELECTION_MARKER_RADIUS_PX / scale;
-        occupied.push(
-            Rect::from_center_size(centre, Vec2::splat(2.0 * radius)).inflate(WORLD_LABEL_GAP_PX),
-        );
+        let on_ui = |at: Vec2| (at - viewport.min) / scale;
+        let figures = pick
+            .and_then(|pick| pick.glyph)
+            .map(|glyph| Rect::from_corners(on_ui(glyph.min), on_ui(glyph.max)));
+        let bounds = squad_bounds(on_ui(point), figures, scale);
+        if is_walking(&game, squad.0) {
+            passing.push(bounds);
+        } else {
+            in_sight.push(bounds.inflate(WORLD_LABEL_GAP_PX));
+        }
     }
 
     let mut labels = Vec::new();
@@ -1632,6 +1800,8 @@ fn project_world_text(
 
     // Give islands a stable order and move each flood badge with its label.
     labels.sort_unstable_by_key(|(id, _)| *id);
+    let mut placed = Vec::new();
+    let step_px = motion.frame.seconds() * NAME_GLIDE_PX_PER_S;
     for (id, label) in labels {
         let flood = floods.remove(&id);
         let size = flood.as_ref().map_or(label.size, |flood| {
@@ -1639,10 +1809,27 @@ fn project_world_text(
                 .size
                 .max(flood.size + (flood.position - label.position))
         });
-        let bounds = place_label(label.position, size, view_size, &occupied);
-        let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
+        let bounds = NamePlace::new(label.position, size, view_size).beside(
+            motion.shifts.wanted(id),
+            &occupied,
+            &in_sight,
+        );
+        let position = bounds.map(|bounds| {
+            placed.push(id);
+            let wanted = Vec2::new(bounds.center().x, bounds.min.y) - label.position;
+            label.position + motion.shifts.follow(id, wanted, step_px)
+        });
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
+        let is_passed = position.is_some_and(|top| {
+            let shown = NamePlace::new(top, label.size, view_size).at(Vec2::ZERO);
+            passing
+                .iter()
+                .any(|squad| !squad.intersect(shown).is_empty())
+        });
+        if let Ok(mut passed) = motion.passed.get_mut(label.entity) {
+            passed.set_if_neq(PassedUnder(is_passed));
+        }
         if let Some(flood) = flood {
             let (_, _, _, _, measured, transform, visibility) =
                 texts.get_mut(flood.entity).unwrap();
@@ -1655,6 +1842,74 @@ fn project_world_text(
             occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
         }
     }
+    motion.shifts.keep_only(&placed);
+}
+
+/// An island's name of one size on one screen, and its own place above the island.
+#[derive(Clone, Copy)]
+struct NamePlace {
+    top: Vec2,
+    size: Vec2,
+    view_size: Vec2,
+}
+
+impl NamePlace {
+    fn new(top: Vec2, size: Vec2, view_size: Vec2) -> Self {
+        Self {
+            top,
+            size,
+            view_size,
+        }
+    }
+
+    /// Where the name keeps off all signs and squads: its own place, or the spot it has (`last`,
+    /// its shift from that place), or the nearest one within reach. Without any it keeps off the
+    /// signs alone.
+    fn beside(self, last: Option<Vec2>, signs: &[Rect], squads: &[Rect]) -> Option<Rect> {
+        let own = self.at(Vec2::ZERO);
+        let reach = own.inflate(NAME_REACH_PX);
+        let near: Vec<Rect> = signs
+            .iter()
+            .chain(squads)
+            .filter(|other| !other.intersect(reach).is_empty())
+            .copied()
+            .collect();
+        let is_free = |spot: Rect| near.iter().all(|other| other.intersect(spot).is_empty());
+        let within_reach = |spot: &Rect| spot.min.distance(own.min) <= NAME_REACH_PX;
+        let stays = || {
+            last.map(|shift| self.at(shift))
+                .filter(|&spot| self.is_on_screen(spot) && is_free(spot))
+                .filter(within_reach)
+        };
+        let nearest = || self.clear_of(&near).filter(within_reach);
+        self.clear_of(&[])
+            .filter(|&spot| is_free(spot))
+            .or_else(stays)
+            .or_else(nearest)
+            .or_else(|| self.clear_of(signs))
+    }
+
+    fn clear_of(self, occupied: &[Rect]) -> Option<Rect> {
+        place_label(self.top, self.size, self.view_size, occupied)
+    }
+
+    fn at(self, shift: Vec2) -> Rect {
+        let min = self.top + shift - Vec2::X * (self.size.x * 0.5);
+        Rect::from_corners(min, min + self.size)
+    }
+
+    fn is_on_screen(self, spot: Rect) -> bool {
+        spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(self.view_size).all()
+    }
+}
+
+/// What a squad itself covers: the marker at `centre` and, seen from afar, its figures.
+fn squad_bounds(centre: Vec2, figures: Option<Rect>, scale: f32) -> Rect {
+    let marker = Rect::from_center_size(
+        centre,
+        Vec2::splat(2.0 * SELECTION_MARKER_RADIUS_PX / scale),
+    );
+    figures.map_or(marker, |figures| marker.union(figures))
 }
 
 fn countdown_position(top: Vec2, size: Vec2, frame_rate: Option<Rect>) -> Vec2 {
@@ -1768,6 +2023,7 @@ mod tests {
         camera::{CameraProjection, RenderTargetInfo, Viewport},
         ecs::system::RunSystemOnce,
         mesh::VertexAttributeValues,
+        text::TextLayoutInfo,
         time::TimeUpdateStrategy,
         ui::InteractionDisabled,
         ui_widgets::ButtonPlugin,
@@ -1847,6 +2103,20 @@ mod tests {
         assert_eq!(ink.0, color);
     }
 
+    /// Whether a tooltip belongs to the node or to a node above it.
+    fn has_words(world: &World, entity: Entity) -> bool {
+        let mut node = Some(entity);
+        while let Some(at) = node {
+            if world.get::<gt_settings::Tooltip>(at).is_some() {
+                return true;
+            }
+            node = world.get::<ChildOf>(at).map(ChildOf::parent);
+        }
+        false
+    }
+
+    /// Nothing below is blocked. A sign with a tooltip is hovered for it, and `see_through` then
+    /// takes that hit away again.
     fn assert_ignores_pointer<C: Component>(app: &mut App) {
         let world = app.world_mut();
         let mut nodes = world.query_filtered::<Entity, With<C>>();
@@ -1854,7 +2124,14 @@ mod tests {
         let children = children.query(world);
         for root in nodes.iter(world) {
             for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-                assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
+                let pickable = world.get::<Pickable>(entity);
+                assert!(
+                    pickable.is_some_and(|pickable| {
+                        !pickable.should_block_lower
+                            && (!pickable.is_hoverable || has_words(world, entity))
+                    }),
+                    "{entity} takes the pointer: {pickable:?}"
+                );
             }
         }
     }
@@ -2092,6 +2369,8 @@ mod tests {
             game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
         }
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // No time passes here, so a name that glides would never arrive.
+        app.world_mut().resource_mut::<ReduceMotion>().setting = true;
         app.update();
         set_test_viewport(&mut app, physical_size, scale_factor);
         app
@@ -2309,8 +2588,156 @@ mod tests {
         )
     }
 
+    const VIEW: Vec2 = Vec2::new(1_000.0, 600.0);
+
+    const NAME: NamePlace = NamePlace {
+        top: Vec2::new(500.0, 300.0),
+        size: Vec2::new(100.0, 20.0),
+        view_size: VIEW,
+    };
+
+    fn squad_at(x: f32, y: f32) -> Rect {
+        Rect::from_center_size(Vec2::new(x, y), Vec2::splat(40.0))
+    }
+
     #[test]
-    fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
+    fn a_name_steps_aside_for_a_squad_and_comes_back() {
+        let squad = squad_at(500.0, 310.0);
+        let aside = NAME.beside(None, &[], &[squad]).unwrap();
+        assert!(aside.intersect(squad).is_empty(), "{aside:?}");
+        let shift = aside.min - NAME.at(Vec2::ZERO).min;
+        assert_eq!(
+            NAME.beside(Some(shift), &[], &[]),
+            Some(NAME.at(Vec2::ZERO))
+        );
+    }
+
+    #[test]
+    fn a_name_with_no_room_near_its_island_lies_across_the_squads() {
+        let crowd = Rect::from_center_size(NAME.top, Vec2::splat(500.0));
+        assert_eq!(NAME.beside(None, &[], &[crowd]), Some(NAME.at(Vec2::ZERO)));
+    }
+
+    #[test]
+    fn a_name_stands_while_a_squad_walks_past_and_steps_aside_for_one_that_stops() {
+        const SQUAD: SquadId = SquadId(1);
+        const ISLAND: IslandId = IslandId(2);
+        let scratch = Scratch::new("name-and-walker");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        let world = app.world_mut();
+        // Seen from this far the names crowd, and would push one another about.
+        let neighbours: Vec<Entity> = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .filter(|(_, label)| label.0 != ISLAND)
+            .map(|(entity, _)| entity)
+            .collect();
+        for neighbour in neighbours {
+            world.despawn(neighbour);
+        }
+        let start = world
+            .query_filtered::<&GlobalTransform, With<SquadView>>()
+            .single(world)
+            .unwrap()
+            .translation();
+        let mut anchors = world.query::<(&IslandLabel, &mut WorldText)>();
+        let (_, mut anchor) = anchors
+            .iter_mut(world)
+            .find(|(label, _)| label.0 == ISLAND)
+            .unwrap();
+        anchor.point = start;
+        anchor.offset_y = 0.0;
+        app.update();
+        let name = |app: &mut App| measured_label_bounds(app)[&ISLAND];
+        let inks = |app: &mut App| {
+            let world = app.world_mut();
+            let (label, spans) = world
+                .query_filtered::<(&TextColor, &Children), With<IslandLabel>>()
+                .single(world)
+                .unwrap();
+            [label.0, world.get::<TextColor>(spans[0]).unwrap().0].map(|ink| ink.alpha())
+        };
+        let marker = |app: &mut App| {
+            let world = app.world_mut();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+                .single(world)
+                .unwrap();
+            let (camera, eye) = (camera.clone(), *eye);
+            let squad = world
+                .query_filtered::<&GlobalTransform, With<SquadView>>()
+                .single(world)
+                .unwrap()
+                .translation();
+            let centre = camera.world_to_viewport(&eye, squad).unwrap();
+            squad_bounds(centre, None, 1.0)
+        };
+        let beside_it = name(&mut app);
+        assert!(beside_it.intersect(marker(&mut app)).is_empty());
+
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        let away = Command {
+            tick: sim.tick(),
+            seat: Seat::West,
+            action: Action::Move {
+                squads: vec![SQUAD],
+                to: Dest {
+                    island: ISLAND,
+                    layer: Layer::Deck,
+                    cell: Cell { col: 14, row: 14 },
+                },
+                attack: false,
+            },
+        };
+        sim.step(&[away]);
+        sim.step(&[]);
+        assert_eq!(sim.squad(SQUAD).unwrap().still_ticks, 0, "it walks");
+        app.update();
+        let above_it = name(&mut app);
+        assert!(!above_it.intersect(marker(&mut app)).is_empty());
+        assert_eq!(inks(&mut app), [FAINT_NAME_ALPHA; 2], "the squad is read");
+        for _ in 0..10 {
+            app.world_mut().resource_mut::<Match>().sim.step(&[]);
+            app.update();
+            assert_eq!(name(&mut app), above_it, "the name moved with the squad");
+        }
+
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        for _ in 0..60 * TICK_HZ {
+            sim.step(&[]);
+        }
+        let still = sim.squad(SQUAD).unwrap().still_ticks;
+        assert!(Tick::from(still) >= TICK_HZ, "it has arrived");
+        app.update();
+        assert!(name(&mut app).intersect(marker(&mut app)).is_empty());
+        assert_eq!(inks(&mut app), [1.0; 2]);
+    }
+
+    #[test]
+    fn a_name_turns_faint_softly_and_at_once_without_motion() {
+        let half_way = faded(1.0, FAINT_NAME_ALPHA, NAME_FADE_S * 0.5);
+        assert!((half_way - f32::midpoint(1.0, FAINT_NAME_ALPHA)).abs() < 1.0e-6);
+        assert_eq!(faded(half_way, 1.0, NAME_FADE_S), 1.0);
+        assert_eq!(
+            faded(1.0, FAINT_NAME_ALPHA, f32::INFINITY),
+            FAINT_NAME_ALPHA
+        );
+    }
+
+    #[test]
+    fn a_name_glides_to_a_new_spot_and_stands_at_once_when_it_appears() {
+        let mut shifts = NameShifts::default();
+        let island = IslandId(0);
+        let far = Vec2::new(100.0, 0.0);
+        assert_eq!(shifts.follow(island, Vec2::ZERO, 10.0), Vec2::ZERO);
+        assert_eq!(shifts.follow(island, far, 10.0), Vec2::new(10.0, 0.0));
+        assert_eq!(shifts.follow(island, far, f32::INFINITY), far);
+        shifts.keep_only(&[]);
+        assert_eq!(shifts.follow(island, Vec2::ZERO, 10.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn labels_keep_clear_of_a_squad_whether_or_not_it_is_selected() {
         let scratch = Scratch::new("vigil-label-selection");
         let mut app = vigil_labels_app(&scratch, VIGIL_DISPLAY_SCALE);
         let before = measured_label_bounds(&mut app);
@@ -2330,7 +2757,7 @@ mod tests {
         assert!(
             before
                 .values()
-                .any(|label| !label.intersect(marker).is_empty())
+                .all(|label| label.intersect(marker).is_empty())
         );
         let readout = single_projected_chip(world);
         assert!(
@@ -4124,6 +4551,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn at_the_battles_start_no_island_name_lies_on_a_squad_or_its_readout() {
+        const FRAMES_OF_A_GLIDE: u32 = 20;
+        let scratch = Scratch::new("battle-start-names");
+        let (mut app, screen) = waiting_battle(&scratch);
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let_time_run(&mut app, FRAMES_OF_A_GLIDE);
+            let names = shown_rects::<With<IslandLabel>>(&mut app);
+            let readouts = shown_rects::<With<ReadoutView>>(&mut app);
+            let figures = squad_figures(&mut app);
+            assert!(!names.is_empty(), "no name in {size:?}");
+            assert!(!readouts.is_empty(), "no readout in {size:?}");
+            assert!(!figures.is_empty(), "no squad figures in {size:?}");
+            for name in &names {
+                for squad in readouts.iter().chain(&figures) {
+                    assert!(
+                        name.intersect(*squad).is_empty(),
+                        "a name at {name:?} over a squad at {squad:?} in {size:?}"
+                    );
+                }
+            }
+            app.update();
+            assert_eq!(
+                shown_rects::<With<IslandLabel>>(&mut app),
+                names,
+                "a name moved while nothing else did"
+            );
+        }
+    }
+
+    fn shown_rects<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let found: Vec<Entity> = world
+            .query_filtered::<(Entity, &Visibility), F>()
+            .iter(world)
+            .filter(|&(_, visibility)| *visibility != Visibility::Hidden)
+            .map(|(entity, _)| entity)
+            .collect();
+        found
+            .into_iter()
+            .map(|entity| rect_on_screen(app, entity))
+            .collect()
+    }
+
+    fn squad_figures(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        world
+            .query::<&SquadPick>()
+            .iter(world)
+            .filter_map(|pick| pick.glyph)
+            .collect()
+    }
+
+    /// The height of the paused line's words and of the room its box leaves for them.
+    fn paused_line_heights(app: &mut App) -> (f32, f32) {
+        let world = app.world_mut();
+        let (node, words) = world
+            .query_filtered::<(&ComputedNode, &TextLayoutInfo), With<PausedStartText>>()
+            .single(world)
+            .expect("one paused line");
+        (words.size.y, node.content_box().height())
+    }
+
+    #[test]
+    fn the_paused_lines_box_is_as_high_as_its_words() {
+        let scratch = Scratch::new("battle-paused-box");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let mut heights = Vec::new();
+        // The narrowest one makes the words take a second line.
+        for size in [SCREEN, UVec2::new(720, 400), UVec2::new(300, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let (words, room) = paused_line_heights(&mut app);
+            assert!(words > 0.0, "no words in {size:?}");
+            assert!(
+                (room - words).abs() <= 1.0,
+                "a box for {room} px around words of {words} px in {size:?}"
+            );
+            heights.push(words);
+        }
+        assert!(heights[2] > 1.5 * heights[0], "one line only: {heights:?}");
     }
 
     /// The words themselves: the row they stand in is as wide as the window.
