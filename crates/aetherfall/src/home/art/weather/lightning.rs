@@ -4,7 +4,7 @@
 //!
 //! - **Which flash.** The flashes are numbered, and [`Flash::numbered`] makes each one's pause, place
 //!   and flickers from its number: a film repeats, and a player meets no pattern.
-//! - **When.** [`FogLightning`] waits a pause of one to three minutes, the same in every weather, and
+//! - **When.** [`FogLightning`] waits a pause of one to three minutes, shorter in the storm, and
 //!   plays the flash. Pause and Settings hold it.
 //! - **Off** with its own row on the Game tab ([`FogLightningRow`]), with Reduce Motion and with
 //!   `--no-sky-flashes`. A flash that is cut short does not come back.
@@ -28,14 +28,16 @@ use super::{
 };
 use crate::{
     AppState, GameFlags,
-    home::{game_tab::GameTabRow, row_conditions::RowNeed, text::HomeText},
+    home::{art::storm::Storm, game_tab::GameTabRow, row_conditions::RowNeed, text::HomeText},
     pause::pause_closed,
 };
 
 // ---- One flash -------------------------------------------------------------------------------
 
-/// The pause before a flash, in any weather (owner, 23/12/2026).
+/// The pause before a flash in fair weather, and how much faster it passes in the full storm (owner,
+/// 23/12/2026).
 const PAUSE_S: [f32; 2] = [60.0, 180.0];
+const STORM_HURRY: f32 = 3.4;
 
 /// A flicker's rise and its whole length, and the time from one's start to the next's.
 const RISE_S: f32 = 0.12;
@@ -152,10 +154,11 @@ impl FogLightning {
         }
     }
 
-    fn advance(&mut self, elapsed_s: f32) {
+    fn advance(&mut self, elapsed_s: f32, storm: Storm) {
         if self.age_s < 0.0 {
+            let hurry = 1.0 + (STORM_HURRY - 1.0) * storm.share();
             // However long the frame, every flash is seen from its start.
-            self.age_s = (self.age_s + elapsed_s).min(0.0);
+            self.age_s = (self.age_s + elapsed_s * hurry).min(0.0);
             return;
         }
         self.age_s += elapsed_s.min(LONGEST_STEP_S);
@@ -235,10 +238,14 @@ fn lightning_is_allowed(world: LightningWorld) -> bool {
     world.is_allowed()
 }
 
-fn play_the_lightning(time: Res<Time<Virtual>>, mut lightning: ResMut<FogLightning>) {
+fn play_the_lightning(
+    time: Res<Time<Virtual>>,
+    storm: Res<Storm>,
+    mut lightning: ResMut<FogLightning>,
+) {
     // At a higher game speed (`--speed`) the flickers would come too fast for the eyes.
     let elapsed_s = time.delta_secs() / time.relative_speed().max(1.0);
-    lightning.advance(elapsed_s);
+    lightning.advance(elapsed_s, *storm);
 }
 
 fn end_the_flash(mut lightning: ResMut<FogLightning>) {
@@ -401,8 +408,8 @@ mod tests {
 
     const LABEL: &str = "Lightning in the fog";
     const DUSK: f32 = 0.5;
-    /// The most flashes in three hours.
-    const IN_THREE_HOURS: u32 = 180;
+    /// The most flashes in three hours, all of them in a full storm.
+    const IN_THREE_HOURS: u32 = 620;
 
     fn flashes() -> impl Iterator<Item = Flash> {
         (0..IN_THREE_HOURS).map(Flash::numbered)
@@ -454,40 +461,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_pause_lasts_one_to_three_minutes_and_no_two_in_a_row_are_alike() {
+    /// The seconds from the end of each flash to the start of the next.
+    fn pauses(storm: Storm) -> Vec<f32> {
         const FRAME_S: f32 = 1.0 / 30.0;
         let mut lightning = FogLightning::default();
         let (mut pauses, mut waited_s) = (Vec::new(), 0.0);
         while lightning.number < 60 {
             let waits = lightning.age_s < 0.0;
-            lightning.advance(FRAME_S);
+            lightning.advance(FRAME_S, storm);
             if waits {
                 waited_s += FRAME_S;
             } else if waited_s > 0.0 {
                 pauses.push(std::mem::take(&mut waited_s));
             }
         }
+        pauses
+    }
+
+    #[test]
+    fn a_pause_lasts_one_to_three_minutes_and_less_in_the_storm() {
         // A frame, and what thousands of them add up to in rounding.
         const SLACK_S: f32 = 0.2;
-        for pause_s in &pauses {
-            let is_allowed = (60.0 - SLACK_S..=180.0 + SLACK_S).contains(pause_s);
-            assert!(is_allowed, "{pause_s} s of {pauses:?}");
+        for (storm, least_s, most_s) in [(0.0, 60.0, 180.0), (1.0, 17.6, 53.0)] {
+            let pauses = pauses(Storm::at(storm));
+            let allowed = least_s - SLACK_S..=most_s + SLACK_S;
+            assert!(
+                pauses.iter().all(|pause_s| allowed.contains(pause_s)),
+                "{storm}: {pauses:?}"
+            );
         }
         for flash in (0..10_000).map(Flash::numbered) {
             assert!((60.0..=180.0).contains(&flash.pause_s), "{flash:?}");
         }
+    }
+
+    #[test]
+    fn the_pauses_vary() {
+        let pauses = pauses(Storm::default());
         let [shortest, longest] =
             [f32::min, f32::max].map(|pick| pauses.iter().copied().reduce(pick).unwrap());
         assert!(
             shortest < 75.0 && longest > 165.0,
             "{shortest} to {longest} s"
         );
-        assert!(
-            pauses
-                .windows(2)
-                .all(|pair| (pair[0] - pair[1]).abs() > 0.5)
-        );
+        let unlike = |pair: &&[f32]| (pair[0] - pair[1]).abs() > 10.0;
+        let changes = pauses.windows(2).filter(unlike).count();
+        assert!(4 * changes > 3 * pauses.len(), "{changes} of {pauses:?}");
+    }
+
+    /// Owner, 23/12/2026: lightning on some days and none on others.
+    #[test]
+    fn in_fair_weather_some_days_have_one_flash_and_some_have_none() {
+        /// Of Home's 4 Hz clock at normal speed.
+        const DAY_S: f32 = af_home::time::TICKS_PER_DAY as f32 / 4.0;
+        const DAYS: usize = 200;
+        let mut flashes_of_day = [0; DAYS];
+        let mut at_s = 0.0;
+        for flash in (0..).map(Flash::numbered) {
+            at_s += flash.pause_s;
+            let Some(flashes) = flashes_of_day.get_mut((at_s / DAY_S) as usize) else {
+                break;
+            };
+            *flashes += 1;
+            at_s += Flash::LENGTH_S;
+        }
+        let days_with = |count| flashes_of_day.iter().filter(|&&day| day == count).count();
+        assert_eq!(days_with(0) + days_with(1), DAYS, "never two on one day");
+        assert!(days_with(0) > DAYS / 3 && days_with(1) > DAYS / 3);
     }
 
     #[test]
@@ -516,7 +556,7 @@ mod tests {
             let mut before = Vec2::ZERO;
             let mut brightest = 0.0_f32;
             while lightning.number == 0 {
-                lightning.advance(frame_s);
+                lightning.advance(frame_s, Storm::default());
                 let cores = lightning.glow(DUSK).cores;
                 assert!(
                     (cores - before).max_element() < 0.75,
