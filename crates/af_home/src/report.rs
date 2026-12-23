@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use af_sim::{
-    AnchorId, AnchorPart, LossCause, Seat, Sim, SimEvent,
+    AnchorId, AnchorPart, LossCause, Seat, Sim, SimEvent, Tick,
     fixed::{AETHER60_PER_AETHER, Aether60},
 };
 
@@ -13,15 +13,23 @@ use crate::{
     weighing::WeighingReport,
 };
 
-/// Counts what only the events of a step tell. Call `observe` after every step.
+/// Counts what only the events of a step tell. Call `observe` directly beside `Sim::step`: the
+/// next step clears the events, so a step not observed by then is lost to the tally.
 #[derive(Clone, Default, Debug)]
 pub struct BattleTally {
+    observed_tick: Option<Tick>,
     squads_lost: BTreeMap<(Seat, LossCause), u16>,
     anchors_destroyed: BTreeMap<AnchorId, Seat>,
 }
 
 impl BattleTally {
+    /// Counts a step once, however often it is called: after the last step the tick stands still
+    /// and the events stay until `Sim::step` is called again.
     pub fn observe(&mut self, sim: &Sim) {
+        if self.observed_tick == Some(sim.tick()) {
+            return;
+        }
+        self.observed_tick = Some(sim.tick());
         for &event in sim.events() {
             match event {
                 SimEvent::SquadLost { seat, cause, .. } => {
@@ -66,6 +74,10 @@ impl BattleTally {
 }
 
 /// The match in Home's terms; `None` while it runs.
+///
+/// # Panics
+/// Panics if the rules name a loss cause that `HomeData` would have refused, or if a purse in
+/// whole Aether, with what the battle paid into it, exceeds `i32::MAX`.
 pub fn report_from_battle(
     sim: &Sim,
     tally: &BattleTally,
@@ -107,7 +119,7 @@ fn whole_aether(purse: Aether60) -> i32 {
 #[cfg(test)]
 mod tests {
     use af_sim::{
-        Action, Command, Target, Tick,
+        Action, Command, Target,
         data::GameData,
         ids::Faction::{self, Ironcrown, Tidewardens},
         outcome::EndReason::{self, Surrender, Timeout},
@@ -175,11 +187,28 @@ mod tests {
     }
 
     /// Runs a scenario to its own end.
-    fn fought_out(scenario: Scenario) -> WeighingReport {
+    fn watched_battle(scenario: Scenario) -> (Sim, BattleTally) {
         let mut battle = sim(scenario);
         let mut tally = BattleTally::default();
         watch_to(&mut battle, &mut tally, EIGHT_MINUTES);
+        (battle, tally)
+    }
+
+    fn fought_out(scenario: Scenario) -> WeighingReport {
+        let (battle, tally) = watched_battle(scenario);
         reported(&battle, &tally)
+    }
+
+    /// West's only squad stands on Bellwether's north half, which detaches under it on tick
+    /// 1,199, the last one of 60 seconds. East's stands on the south half.
+    fn west_falls_on_the_last_tick() -> Scenario {
+        let mut scenario = timed(
+            vec![west("Bulwark Squad", 37), east("Tideline Skirmishers", 40)],
+            60,
+        );
+        // The north half's Core is down on tick 900, and its countdown is 15 s.
+        scenario.hits = kill(Target::Core(ANCHOR), 1600, 100, Seat::East);
+        scenario
     }
 
     fn surrendered(scenario: Scenario, seat: Seat) -> WeighingReport {
@@ -316,6 +345,26 @@ mod tests {
         };
         assert_eq!(wiped_out_at(EIGHT_MINUTES - 1), None);
         assert_eq!(wiped_out_at(EIGHT_MINUTES), Some(Tidewardens));
+    }
+
+    #[test]
+    fn a_squad_that_falls_with_its_section_on_the_last_tick_no_longer_stands() {
+        let (battle, tally) = watched_battle(west_falls_on_the_last_tick());
+        let report = reported(&battle, &tally);
+        assert_eq!(
+            (report.winner, report.reason, report.end_tick),
+            (Some(Tidewardens), Surrender, 1_200)
+        );
+        assert_eq!(report.standing, per_faction(0, 110));
+        assert_eq!(Seat::BOTH.map(|seat| battle.standing(seat)), [0, 110]);
+        assert_eq!(report.hands_lost, per_faction(1, 0));
+    }
+
+    #[test]
+    fn a_step_observed_again_is_not_counted_again() {
+        let (battle, mut tally) = watched_battle(west_falls_on_the_last_tick());
+        tally.observe(&battle);
+        assert_eq!(reported(&battle, &tally).hands_lost, per_faction(1, 0));
     }
 
     #[test]

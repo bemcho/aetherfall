@@ -266,7 +266,10 @@ pub fn print_recording(tag: &str, lines: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Action, SquadId};
+    use crate::{
+        Action, SquadId,
+        outcome::{EndReason, Outcome},
+    };
 
     fn log(ticks: &[Tick]) -> CommandLog {
         let scenario = ron::from_str(include_str!("../../../data/scenarios/skeleton.ron")).unwrap();
@@ -282,6 +285,21 @@ mod tests {
             });
         }
         log
+    }
+
+    fn ticks_of(lines: &[String]) -> Vec<&str> {
+        lines
+            .iter()
+            .map(|line| line.split_once(' ').unwrap().0)
+            .collect()
+    }
+
+    fn replayed_end(log: &CommandLog, until: Tick) -> Option<Outcome> {
+        let mut sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
+        while sim.tick() < until && sim.outcome().is_none() {
+            sim.step(log.for_tick(sim.tick()));
+        }
+        sim.outcome().copied()
     }
 
     #[test]
@@ -373,11 +391,7 @@ mod tests {
         let log = log(&[]);
         for (until, expected) in [(100, &["40", "80", "100"][..]), (80, &["40", "80"][..])] {
             let lines = run_log(GameData::builtin(), &log, until);
-            let ticks: Vec<_> = lines
-                .iter()
-                .map(|line| line.split_once(' ').unwrap().0)
-                .collect();
-            assert_eq!(ticks, expected);
+            assert_eq!(ticks_of(&lines), expected);
         }
     }
 
@@ -411,12 +425,30 @@ mod tests {
 
         // The limit, tick 60, is between two cadence lines.
         let lines = run_log(GameData::builtin(), &ending, 400);
-        let ticks: Vec<_> = lines
-            .iter()
-            .map(|line| line.split_once(' ').unwrap().0)
-            .collect();
-        assert_eq!(ticks, ["40", "60"]);
+        assert_eq!(ticks_of(&lines), ["40", "60"]);
         assert_eq!(run_log(GameData::builtin(), &replayed, 400), lines);
+    }
+
+    #[test]
+    fn a_surrender_read_back_from_a_log_replays_to_the_same_end_and_hashes() {
+        let mut recorded = log(&[]);
+        recorded.push(Command {
+            tick: 50,
+            seat: Seat::West,
+            action: Action::Surrender,
+        });
+        let read_back = CommandLog::from_text(&recorded.to_text()).unwrap();
+        assert_eq!(read_back, recorded);
+
+        let end = replayed_end(&recorded, 400).expect("the surrender ends the match");
+        assert_eq!(
+            (end.winner, end.reason, end.tick),
+            (Some(Seat::East), EndReason::Surrender, 51)
+        );
+        assert_eq!(replayed_end(&read_back, 400), Some(end));
+        let lines = run_log(GameData::builtin(), &recorded, 400);
+        assert_eq!(ticks_of(&lines), ["40", "51"]);
+        assert_eq!(run_log(GameData::builtin(), &read_back, 400), lines);
     }
 
     #[test]

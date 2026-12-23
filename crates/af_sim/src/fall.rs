@@ -72,6 +72,13 @@ pub(crate) fn phase_destruction(
     start_countdowns(state, data, events, &queue);
 }
 
+/// Whether the squad waits in the queue to be removed as lost.
+pub(crate) fn queued_as_lost(queue: &[Destruction], squad: SquadId) -> bool {
+    queue
+        .iter()
+        .any(|entry| matches!(entry.what, Destroyed::Squad(id, _) if id == squad))
+}
+
 /// Removes what is queued and raises its losses, and returns it in the order applied. Starts
 /// no countdown: a match that has just ended needs only this.
 pub(crate) fn settle_losses(

@@ -16,7 +16,7 @@ use crate::{
     event::{LossCause, SimEvent},
     fall::{
         Destroyed, Destruction, damageable, hit_target, phase_destruction, phase_falls,
-        place_island, remove_section, squad_section,
+        place_island, queued_as_lost, remove_section, squad_section,
     },
     grid::Grid,
     hash::Fnv64,
@@ -448,10 +448,7 @@ fn phase_bodies(state: &mut MatchState, data: &GameData) {
         }
     }
     for squad in squads.values().filter(|squad| squad.hp == 0) {
-        if destruction
-            .iter()
-            .any(|entry| matches!(entry.what, Destroyed::Squad(id, _) if id == squad.id))
-        {
+        if queued_as_lost(destruction, squad.id) {
             continue;
         }
         let section = squad_section(grids, islands, lips, &squad.place)

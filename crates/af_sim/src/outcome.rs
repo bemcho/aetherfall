@@ -3,7 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Seat, Tick, data::GameData, event::SimEvent, fall::settle_losses, sim::MatchState, squad::Squad,
+    Seat, Tick,
+    data::GameData,
+    event::SimEvent,
+    fall::{queued_as_lost, settle_losses},
+    sim::MatchState,
+    squad::Squad,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -46,11 +51,11 @@ pub(crate) fn standing(state: &MatchState, data: &GameData, seat: Seat) -> i32 {
         .sum()
 }
 
+/// A squad already queued as lost, with its falling section say, keeps its HP until it is removed.
 fn living_squads(state: &MatchState, seat: Seat) -> impl Iterator<Item = &Squad> {
-    state
-        .squads
-        .values()
-        .filter(move |squad| squad.seat == seat && squad.hp > 0)
+    state.squads.values().filter(move |squad| {
+        squad.seat == seat && squad.hp > 0 && !queued_as_lost(&state.destruction, squad.id)
+    })
 }
 
 /// Last in the step: ends the match if a rule says so. What this step queued for removal is
@@ -272,6 +277,23 @@ mod tests {
         lose(&mut s, 2);
         s.step(&[surrender(&s, Seat::West)]);
         assert_eq!(end_of(&s), Some((EAST_WINS, Surrender, 1)));
+    }
+
+    #[test]
+    fn a_side_wiped_out_on_the_tick_of_the_limit_loses_by_surrender() {
+        let mut s = timed(&[BULWARK], &[SKIRMISHERS]);
+        run_to(&mut s, LIMIT - 1);
+        lose(&mut s, 2);
+        s.step(&[]);
+        assert_eq!(end_of(&s), Some((WEST_WINS, Surrender, LIMIT)));
+    }
+
+    #[test]
+    fn a_surrender_on_the_tick_of_the_limit_comes_before_time() {
+        let mut s = timed(&[BULWARK], &[SKIRMISHERS]);
+        run_to(&mut s, LIMIT - 1);
+        s.step(&[surrender(&s, Seat::West)]);
+        assert_eq!(end_of(&s), Some((EAST_WINS, Surrender, LIMIT)));
     }
 
     #[test]
