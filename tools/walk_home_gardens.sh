@@ -309,7 +309,7 @@ run_pictures() {
     # The message the player gets, then the city without the windows that carry it.
     visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
 
-    # Motion, with Clouds Off as they are by default. Only these two runs let things move.
+    # Motion, with Clouds Off, as walk_settings stores them. Only these two runs let things move.
     local moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
     (
         walk_omit_flag --reduce-motion

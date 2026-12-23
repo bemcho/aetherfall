@@ -40,8 +40,7 @@
 #            - A turn can lose a motion (the drags' holds, below), so day-edge, which is day-low's
 #              camera, and plume prove theirs against day-off's of the same size: see
 #              DAY_CAMERA_SHOTS.
-#            - day-off has no Clouds line: its log shows that the default draws no clouds (Off
-#              against no line read 0.00 on walk d5c0d48).
+#            - day-off stores Clouds Off: its log shows that Off draws no clouds.
 #            - day-high first takes two pictures 3 s apart on the held start card (held-a,
 #              held-b), which must be identical around the card: the weather clock holds.
 #            - day-off and day-high have Workshop steam High and take the plume last: turned back
@@ -997,7 +996,7 @@ main() {
     printf '%s\n' 'home-weather: live Home ran with Clouds High, Low and Off; F6, the zooms, the orbit and F9 out and back held.' \
         'home-weather: F4 changed the light in the Rock City preview; that does not show the march drew there.' \
         'home-weather: the march drew (first frames logged, High differs from Low); the clouds drifted, Reduce Motion held them;' \
-        'home-weather: the default drew no clouds; no woven dots in the day pictures of Low and High. That check sees one' \
+        'home-weather: Clouds Off drew no clouds; no woven dots in the day pictures of Low and High. That check sees one' \
         'home-weather: fault only, dots on the march'\''s own columns and rows: the speckle numbers are printed, not judged.' \
         'home-weather: Open the pictures to judge the look. Compare day-off, day-clouds-low and day-high (day-opening,' \
         'home-weather: day-low, day-edge) and the plumes (plume in day-off, plume-clouds-low and day-high), each also at' \

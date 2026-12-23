@@ -703,22 +703,25 @@ fn add_clouds_setting(app: &mut App) {
 /// The row's default is the quality a player with no stored choice gets on this card, so that
 /// Settings shows what is in force.
 fn register_clouds_setting(text: Res<HomeText>, clouds: CloudsRow, mut rows: ResMut<GameRows>) {
-    report_a_small_card(&clouds);
+    if let Some(report) = small_card_report(clouds.stored(), clouds.card()) {
+        warn!("{report}");
+    }
     rows.register_game_row(clouds_row(&text, clouds.card().unchosen_clouds()))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// Says once, at the start, that this card keeps a player with no stored choice from the default.
-fn report_a_small_card(clouds: &CloudsRow) {
-    let unchosen = clouds.card().unchosen_clouds();
-    if clouds.stored().is_none() && unchosen != CloudQuality::DEFAULT {
-        warn!(
+/// What the log says once, at the start, where `card` keeps a player with no stored choice from the
+/// default.
+fn small_card_report(stored: Option<&str>, card: CardMemory) -> Option<String> {
+    let unchosen = card.unchosen_clouds();
+    (stored.is_none() && unchosen != CloudQuality::DEFAULT).then(|| {
+        format!(
             "Home weather: the graphics card has under {} GiB of memory, so Clouds starts \
              {unchosen:?}, not {:?}",
             ULTRA_BY_DEFAULT_FROM_BYTES >> 30,
             CloudQuality::DEFAULT
-        );
-    }
+        )
+    })
 }
 
 /// The Game tab's "Clouds" row: Off, Low, High and Ultra, at `unchosen` while none is stored.
@@ -3006,7 +3009,6 @@ mod tests {
         assert_eq!(seas(&mut app), 1);
         let text = app.world().resource::<HomeText>().clone();
         assert_eq!(shown_clouds(&mut app), text.line("weather.clouds.ultra"));
-        assert!(!stored_settings(&scratch).contains("game.clouds"));
     }
 
     #[test]
@@ -3032,7 +3034,45 @@ mod tests {
         assert_todays_sky(&mut app, "a small card");
         let text = app.world().resource::<HomeText>().clone();
         assert_eq!(shown_clouds(&mut app), text.line("weather.clouds.off"));
-        assert!(!stored_settings(&scratch).contains("game.clouds"));
+    }
+
+    #[test]
+    fn the_log_names_a_small_card_only_to_a_player_with_no_stored_choice() {
+        let small = CardMemory(Some(4 * GIB));
+        assert_eq!(
+            small_card_report(None, small).as_deref(),
+            Some(
+                "Home weather: the graphics card has under 5 GiB of memory, so Clouds starts Off, \
+                 not Ultra"
+            )
+        );
+        for (stored, card) in [
+            (Some("off"), small),
+            (Some("ultra"), small),
+            (None, CardMemory(Some(8 * GIB))),
+            (None, CardMemory(None)),
+        ] {
+            assert_eq!(small_card_report(stored, card), None, "{stored:?} {card:?}");
+        }
+    }
+
+    #[test]
+    fn applying_another_row_stores_no_clouds_choice() {
+        for (name, card) in [("small", 4 * GIB), ("large", 8 * GIB)] {
+            let scratch = Scratch::new(&format!("weather-another-row-{name}"));
+            let mut app = rock_city_app_on_a_card(&scratch, None, card);
+
+            app.world_mut().write_message(SetGameValue {
+                key: "gfx_home_look".to_owned(),
+                value: "on".to_owned(),
+            });
+            app.update();
+            app.update();
+
+            let stored = stored_settings(&scratch);
+            assert!(stored.contains("game.gfx_home_look = on"), "{stored}");
+            assert!(!stored.contains("game.clouds"), "{stored}");
+        }
     }
 
     #[test]
