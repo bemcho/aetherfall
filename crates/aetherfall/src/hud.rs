@@ -119,7 +119,7 @@ pub(crate) struct SuppressionBar;
 #[derive(Component, PartialEq)]
 struct OverlayAnchor(Vec3);
 
-// Projected before UI layout, consumed by island labels after layout.
+// Those of the standing squads, projected before UI layout and consumed by island labels after layout.
 #[derive(Resource, Default)]
 struct ReadoutBounds(Vec<Rect>);
 
@@ -231,11 +231,12 @@ type ShownSquads<'w, 's> = Query<
     'w,
     's,
     (
+        &'static SquadView,
         &'static GlobalTransform,
         &'static Visibility,
         Option<&'static SquadPick>,
     ),
-    (With<SquadView>, Without<WorldText>),
+    Without<WorldText>,
 >;
 type ReadoutRootQuery<'w, 's> = Query<
     'w,
@@ -938,7 +939,7 @@ fn project_overlays(
     {
         let mut occupied = rings.projected_bounds(camera, eye, viewport, scale);
         occupied.extend(frame_rate);
-        bounds.0 = layout_readouts(
+        let painted = layout_readouts(
             &mut rows,
             &rings.selection.0,
             viewport.size() / scale,
@@ -946,6 +947,12 @@ fn project_overlays(
             occupied,
             |id| game.sim.cover(id) != Cover::None,
         );
+        bounds.0 = rows
+            .iter()
+            .zip(painted)
+            .filter(|((id, _, _), _)| !is_walking(&game, *id))
+            .map(|(_, bounds)| bounds)
+            .collect();
         for (_, entity, position) in rows {
             let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
             let corner = [Val::Px(position.x), Val::Px(position.y)];
@@ -1570,6 +1577,14 @@ fn sync_badge(
     }
 }
 
+/// Whether a squad has taken a step within the last second. Nobody has when a battle begins.
+fn is_walking(game: &Match, id: SquadId) -> bool {
+    let since_start = game.sim.tick() - game.log.setup.scenario.start_tick;
+    game.sim
+        .squad(id)
+        .is_some_and(|squad| Tick::from(squad.still_ticks) < since_start.min(TICK_HZ))
+}
+
 /// How far each island's name on the screen lies from its own place.
 #[derive(Default)]
 struct NameShifts(BTreeMap<IslandId, NameShift>);
@@ -1625,7 +1640,7 @@ fn project_world_text(
     scale: Option<Res<UiScale>>,
     squads: ShownSquads,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    (hud, readouts): (EdgeHudViews, Res<ReadoutBounds>),
+    (game, hud, readouts): (Res<Match>, EdgeHudViews, Res<ReadoutBounds>),
     mut motion: NameMotion,
     mut texts: WorldTextQuery,
 ) {
@@ -1673,10 +1688,11 @@ fn project_world_text(
             .iter()
             .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
     );
-    // Every squad in sight, not only a selected one: a name steps aside for it.
+    // Every standing squad in sight, not only a selected one: a name steps aside for it. One that
+    // walks passes below the name, which would else be pushed along and swing back.
     let mut in_sight = Vec::new();
-    for (transform, visibility, pick) in &squads {
-        if *visibility == Visibility::Hidden {
+    for (squad, transform, visibility, pick) in &squads {
+        if *visibility == Visibility::Hidden || is_walking(&game, squad.0) {
             continue;
         }
         let centre = transform.translation();
@@ -2537,24 +2553,78 @@ mod tests {
     }
 
     #[test]
-    fn a_name_does_not_jump_to_and_fro_while_a_squad_walks_past() {
-        // The squad walks a pixel a frame and may push the name along at its own pace.
-        const PUSHED_PX: f32 = 1.5;
-        let mut shift: Option<Vec2> = None;
-        let mut leaps = 0;
-        for y in 250..370 {
-            let spot = NAME
-                .beside(shift, &[], &[squad_at(500.0, y as f32)])
+    fn a_name_stands_while_a_squad_walks_past_and_steps_aside_for_one_that_stops() {
+        const SQUAD: SquadId = SquadId(1);
+        const ISLAND: IslandId = IslandId(2);
+        let scratch = Scratch::new("name-and-walker");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        let world = app.world_mut();
+        let start = world
+            .query_filtered::<&GlobalTransform, With<SquadView>>()
+            .single(world)
+            .unwrap()
+            .translation();
+        let mut anchors = world.query::<(&IslandLabel, &mut WorldText)>();
+        let (_, mut anchor) = anchors
+            .iter_mut(world)
+            .find(|(label, _)| label.0 == ISLAND)
+            .unwrap();
+        anchor.point = start;
+        anchor.offset_y = 0.0;
+        app.update();
+        let name = |app: &mut App| measured_label_bounds(app)[&ISLAND];
+        let marker = |app: &mut App| {
+            let world = app.world_mut();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+                .single(world)
                 .unwrap();
-            let next = spot.min - NAME.at(Vec2::ZERO).min;
-            leaps += u32::from(shift.is_some_and(|last| last.distance(next) > PUSHED_PX));
-            shift = Some(next);
+            let (camera, eye) = (camera.clone(), *eye);
+            let squad = world
+                .query_filtered::<&GlobalTransform, With<SquadView>>()
+                .single(world)
+                .unwrap()
+                .translation();
+            let centre = camera.world_to_viewport(&eye, squad).unwrap();
+            squad_bounds(centre, None, 1.0)
+        };
+        let beside_it = name(&mut app);
+        assert!(beside_it.intersect(marker(&mut app)).is_empty());
+
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        let away = Command {
+            tick: sim.tick(),
+            seat: Seat::West,
+            action: Action::Move {
+                squads: vec![SQUAD],
+                to: Dest {
+                    island: ISLAND,
+                    layer: Layer::Deck,
+                    cell: Cell { col: 14, row: 14 },
+                },
+                attack: false,
+            },
+        };
+        sim.step(&[away]);
+        sim.step(&[]);
+        assert_eq!(sim.squad(SQUAD).unwrap().still_ticks, 0, "it walks");
+        app.update();
+        let above_it = name(&mut app);
+        assert!(!above_it.intersect(marker(&mut app)).is_empty());
+        for _ in 0..10 {
+            app.world_mut().resource_mut::<Match>().sim.step(&[]);
+            app.update();
+            assert_eq!(name(&mut app), above_it, "the name moved with the squad");
         }
-        assert_eq!(shift, Some(Vec2::ZERO), "back above its island");
-        assert!(
-            leaps <= 2,
-            "{leaps} leaps, not one over the squad and one back"
-        );
+
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        for _ in 0..60 * TICK_HZ {
+            sim.step(&[]);
+        }
+        let still = sim.squad(SQUAD).unwrap().still_ticks;
+        assert!(Tick::from(still) >= TICK_HZ, "it has arrived");
+        app.update();
+        assert!(name(&mut app).intersect(marker(&mut app)).is_empty());
     }
 
     #[test]
