@@ -31,6 +31,8 @@ pub enum Action {
     Stop {
         squads: Vec<SquadId>,
     },
+    /// The seat gives the match up.
+    Surrender,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -71,12 +73,24 @@ pub(crate) fn check_action(
     seat: Seat,
     action: &Action,
 ) -> Result<(), Refusal> {
-    let squads = match action {
-        Action::Move { squads, .. }
-        | Action::Attack { squads, .. }
-        | Action::Hold { squads }
-        | Action::Stop { squads } => squads,
-    };
+    if state.outcome.is_some() {
+        return Err(Refusal::MatchOver);
+    }
+    match action {
+        Action::Move { squads, to, .. } => {
+            check_squads(state, seat, squads)?;
+            check_route(state, squads, *to)
+        }
+        Action::Attack { squads, target } => {
+            check_squads(state, seat, squads)?;
+            check_attack(state, data, seat, squads, *target)
+        }
+        Action::Hold { squads } | Action::Stop { squads } => check_squads(state, seat, squads),
+        Action::Surrender => check_surrender(state),
+    }
+}
+
+fn check_squads(state: &MatchState, seat: Seat, squads: &[SquadId]) -> Result<(), Refusal> {
     if squads.is_empty() {
         return Err(Refusal::UnknownId);
     }
@@ -89,17 +103,23 @@ pub(crate) fn check_action(
             return Err(Refusal::InTransfer);
         }
     }
-    match *action {
-        Action::Attack { target, .. } => check_attack(state, data, seat, squads, target)?,
-        Action::Move { to, .. } => {
-            if squads
-                .iter()
-                .any(|&id| movement::plan(state, id, to).is_none())
-            {
-                return Err(Refusal::Unreachable);
-            }
-        }
-        Action::Hold { .. } | Action::Stop { .. } => {}
+    Ok(())
+}
+
+fn check_route(state: &MatchState, squads: &[SquadId], to: Dest) -> Result<(), Refusal> {
+    let unreachable = squads
+        .iter()
+        .any(|&id| movement::plan(state, id, to).is_none());
+    if unreachable {
+        return Err(Refusal::Unreachable);
+    }
+    Ok(())
+}
+
+/// Only one seat can give up: a second surrender finds the match already decided.
+fn check_surrender(state: &MatchState) -> Result<(), Refusal> {
+    if state.players.iter().any(|player| player.surrendered) {
+        return Err(Refusal::MatchOver);
     }
     Ok(())
 }
@@ -193,6 +213,7 @@ pub(crate) fn apply_commands(
                     movement::order_stop(state, id, Order::Idle);
                 }
             }
+            Action::Surrender => state.players[command.seat.index()].surrendered = true,
         }
     }
 }
