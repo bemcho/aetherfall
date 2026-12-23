@@ -13,9 +13,12 @@
 //    sun's ray. That gives the width of the edge in metres, the same in every cascade.
 // 3. An edge wider than Bevy's filter is filtered over the sun's disc at just that width, in the
 //    cascade whose texels are fine enough for it.
+// 4. Bevy's filter is left alone where nobody sees the difference: in open sun with no far thrower
+//    in sight, on an edge hardly wider than a pixel, and far from the eye on leaves that let light
+//    through, which the plants have in the finest gardens only.
 //
-// The looks and the taps are the same for every pixel, so nothing here can show as grain. Lengths
-// "across" are in the plane square to the sun's rays.
+// The looks are the same for every pixel, and the number of taps changes only with the edge's width
+// in pixels, so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.
 
 /// The sun's disc as seen from the ground: 0.53 degrees across.
 const EDGE_M_PER_THROW_M: f32 = 0.0093;
@@ -37,13 +40,33 @@ const LOOKS: u32 = 48u;
 /// looks miss it at the edge's rim; far above, a higher thrower further aside widens the edge.
 const LOOK_ASIDE: f32 = 1.6;
 
-/// Fewer taps show as stripes along a wide edge.
-const DISC_TAPS: u32 = 64u;
+/// In open sun two rings of looks come first, one as far aside as the looks go and one half as far.
+/// They meet every wall; a thin rail only now and then.
+const RING_LOOKS: u32 = 8u;
+const TURN_IN_RING: mat2x2<f32> = mat2x2<f32>(0.7071068, 0.7071068, -0.7071068, 0.7071068);
+/// The inner ring looks between the directions of the outer one.
+const HALF_TURN_IN_RING: mat2x2<f32> = mat2x2<f32>(0.9238795, 0.3826834, -0.3826834, 0.9238795);
+/// Bevy's filter gives this much light where all it reads is lit.
+const FULLY_LIT: f32 = 0.999;
+
+/// Fewer taps show as stripes along the edge.
+const TAPS_PER_PIXEL: f32 = 2.0;
+const FEWEST_TAPS: u32 = 16u;
+const MOST_TAPS: u32 = 64u;
+/// An edge up to the first width in pixels of the picture is Bevy's alone, from the second on ours.
+const ENGINE_EDGE_PIXELS: f32 = 1.5;
+const SUNS_EDGE_PIXELS: f32 = 2.5;
 /// In a wider disc the taps lie too far apart on the map: the next cascade takes over.
 const WIDEST_DISC_TEXELS: f32 = 32.0;
 const NEXT_CASCADE_FROM_TEXELS: f32 = 24.0;
 /// The least cosine between the surface and the sun at which its slope is followed in full.
 const GRAZING_COS: f32 = 0.2;
+
+/// From the first distance to the second a leaf goes over to Bevy's own edge.
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+const LEAF_SUNS_EDGE_M: f32 = 50.0;
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+const LEAF_ENGINE_EDGE_M: f32 = 60.0;
 
 /// The golden angle, by which each look and tap is turned from the one before.
 const GOLDEN_TURN: mat2x2<f32> = mat2x2<f32>(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
@@ -163,13 +186,31 @@ fn edge_width_m(distance_m: f32, least_m: f32) -> f32 {
     return max(suns, least_m * smoothstep(NEAR_THROW_M, FAR_THROW_M, distance_m));
 }
 
+/// Whether one of two rings of looks round the point meets a far thrower.
+fn far_thrower_in_sight(map: SunMap, farthest_look_m: f32) -> bool {
+    var look_m = vec2(farthest_look_m, 0.0);
+    for (var look = 0u; look < RING_LOOKS; look += 1u) {
+        let inner_look_m = 0.5 * HALF_TURN_IN_RING * look_m;
+        if (thrower_distance_m(map, look_m) > NEAR_THROW_M
+            || thrower_distance_m(map, inner_look_m) > NEAR_THROW_M) {
+            return true;
+        }
+        look_m = TURN_IN_RING * look_m;
+    }
+    return false;
+}
+
 /// The width of the shadow's edge at the point: the mean over the far throwers in sight, each
 /// counting less the further it lies aside of its own edge. `narrowest_m` where there is none.
 ///
 /// The looks spiral out from one texel, each the same factor further than the one before, so a low
 /// thrower close by and a tower far aside are both met by several.
-fn sought_edge_width_m(map: SunMap, least_m: f32, narrowest_m: f32) -> f32 {
-    let farthest_look_m = 0.5 * LOOK_ASIDE * max(WIDEST_EDGE_M, least_m);
+fn sought_edge_width_m(
+    map: SunMap,
+    farthest_look_m: f32,
+    least_m: f32,
+    narrowest_m: f32,
+) -> f32 {
     let growth = pow(farthest_look_m / map.texel_m, 1.0 / f32(LOOKS - 1u));
     var look_m = vec2(map.texel_m, 0.0);
     var weighted_width_m = 0.0;
@@ -191,6 +232,28 @@ fn sought_edge_width_m(map: SunMap, least_m: f32, narrowest_m: f32) -> f32 {
     return weighted_width_m / weights;
 }
 
+/// The width of an edge on the surface it falls on, which it crosses at a slant: its longest, but
+/// where the sun all but grazes.
+fn width_on_the_surface_m(map: SunMap, width_m: f32) -> f32 {
+    return width_m / max(map.cos_to_sun, GRAZING_COS);
+}
+
+/// How many pixels of the picture a length takes at this distance from the eye, seen square on.
+fn pixels_along(length_m: f32, eye_distance_m: f32) -> f32 {
+    let view = &view_bindings::view;
+    return 0.5 * (*view).viewport.w * (*view).clip_from_view[1].y * length_m / eye_distance_m;
+}
+
+/// The share of our edge where the eye is this far off; the rest is Bevy's.
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+fn share_by_distance(eye_distance_m: f32) -> f32 {
+    return 1.0 - smoothstep(LEAF_SUNS_EDGE_M, LEAF_ENGINE_EDGE_M, eye_distance_m);
+}
+@if(!STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+fn share_by_distance(eye_distance_m: f32) -> f32 {
+    return 1.0;
+}
+
 /// What a disc laid along the surface round the point sees of the sun.
 struct DiscLight {
     past_far_throwers: f32,
@@ -199,13 +262,13 @@ struct DiscLight {
     share_past_near: f32,
 }
 
-fn light_over_disc(map: SunMap, width_m: f32) -> DiscLight {
+fn light_over_disc(map: SunMap, width_m: f32, taps: u32) -> DiscLight {
     var direction = vec2(1.0, 0.0);
     var past_far = 0.0;
     var weighted_past_far = 0.0;
     var weighted_past_all = 0.0;
-    for (var tap = 0u; tap < DISC_TAPS; tap += 1u) {
-        let across_m = direction * 0.5 * width_m * sqrt((f32(tap) + 0.5) / f32(DISC_TAPS));
+    for (var tap = 0u; tap < taps; tap += 1u) {
+        let across_m = direction * 0.5 * width_m * sqrt((f32(tap) + 0.5) / f32(taps));
         let uv = uv_across(map, across_m);
         let surface_m = dot(map.slope, across_m);
         let light_past_far = package::render::shadow_sampling::sample_shadow_map_hardware(
@@ -226,7 +289,7 @@ fn light_over_disc(map: SunMap, width_m: f32) -> DiscLight {
         direction = GOLDEN_TURN * direction;
     }
     return DiscLight(
-        past_far / f32(DISC_TAPS),
+        past_far / f32(taps),
         weighted_past_all / max(weighted_past_far, 0.0001),
     );
 }
@@ -240,20 +303,21 @@ fn light_through_far_edge(
     point: vec4<f32>,
     surface_normal: vec3<f32>,
     width_m: f32,
+    taps: u32,
 ) -> DiscLight {
     let next_share = smoothstep(NEXT_CASCADE_FROM_TEXELS, WIDEST_DISC_TEXELS, width_m / map.texel_m);
     if (next_share == 0.0 || cascade_index + 1u >= TODAYS_CASCADES) {
-        return light_over_disc(map, width_m);
+        return light_over_disc(map, width_m, taps);
     }
     let next_map = sun_map(light_id, cascade_index + 1u, point, surface_normal);
     if (!next_map.holds_the_point) {
-        return light_over_disc(map, width_m);
+        return light_over_disc(map, width_m, taps);
     }
-    let next_light = light_over_disc(next_map, width_m);
+    let next_light = light_over_disc(next_map, width_m, taps);
     if (next_share == 1.0) {
         return next_light;
     }
-    let light = light_over_disc(map, width_m);
+    let light = light_over_disc(map, width_m, taps);
     return DiscLight(
         mix(light.past_far_throwers, next_light.past_far_throwers, next_share),
         mix(light.share_past_near, next_light.share_past_near, next_share),
@@ -287,7 +351,7 @@ fn distance_from_eye_m(world_position: vec4<f32>) -> f32 {
     );
 }
 
-fn sample_directional_cascade(
+fn sample_soft_cascade(
     light_id: u32,
     cascade_index: u32,
     frag_position: vec4<f32>,
@@ -307,6 +371,10 @@ fn sample_directional_cascade(
 
     let own_width_m = engine_width_m(light_id, cascade_index);
     let eye_distance_m = max(distance_from_eye_m(frag_position), 0.01);
+    let share_here = share_by_distance(eye_distance_m);
+    if (share_here == 0.0) {
+        return engine_light;
+    }
     let least_m = least_far_edge_m(light_id, cascade_index, eye_distance_m);
     // In the far cascades Bevy's filter is wider than any edge can be.
     if (own_width_m > max(WIDEST_EDGE_M, least_m)) {
@@ -325,9 +393,16 @@ fn sample_directional_cascade(
         return engine_light;
     }
 
+    let farthest_look_m = 0.5 * LOOK_ASIDE * max(WIDEST_EDGE_M, least_m);
+    if (engine_light > FULLY_LIT && !far_thrower_in_sight(map, farthest_look_m)) {
+        return engine_light;
+    }
     let narrowest_m = ENGINE_FILTER_ALONE * own_width_m;
-    let width_m = sought_edge_width_m(map, least_m, narrowest_m);
-    let share = smoothstep(narrowest_m, own_width_m, width_m);
+    let width_m = sought_edge_width_m(map, farthest_look_m, least_m, narrowest_m);
+    let width_pixels = pixels_along(width_on_the_surface_m(map, width_m), eye_distance_m);
+    let share = share_here
+        * smoothstep(narrowest_m, own_width_m, width_m)
+        * smoothstep(ENGINE_EDGE_PIXELS, SUNS_EDGE_PIXELS, width_pixels);
     if (share == 0.0) {
         return engine_light;
     }
@@ -338,6 +413,30 @@ fn sample_directional_cascade(
         point,
         surface_normal,
         width_m,
+        clamp(u32(TAPS_PER_PIXEL * width_pixels), FEWEST_TAPS, MOST_TAPS),
     );
     return mix(engine_light, light_past_near_throwers(map, disc, engine_light, frag_coord_xy), share);
+}
+
+/// The share of the sun that a plant's own crown lets through to this point. Only the plants' shader
+/// sets it (`garden_motion.wesl`), and to less than 1 on a tree that throws no shadow.
+var<private> plant_own_shade: f32 = 1.0;
+
+fn set_plant_own_shade(shade: f32) {
+    plant_own_shade = shade;
+}
+
+/// What Bevy asks for the sun's light at a point, on a surface and through a leaf alike.
+fn sample_directional_cascade(
+    light_id: u32,
+    cascade_index: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    if (plant_own_shade <= 0.0) {
+        return 0.0;
+    }
+    return plant_own_shade
+        * sample_soft_cascade(light_id, cascade_index, frag_position, surface_normal, frag_coord_xy);
 }
