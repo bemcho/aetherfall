@@ -1,9 +1,9 @@
-//! What a 3D camera carries of the graphics components, decided from its view, the antialiasing
-//! choice and what the Home modules need of it. No Bevy world: [`plan`] is a table.
+//! What a 3D camera carries of the graphics components, decided from its view, the player's
+//! choices and what the Home modules need of it. No Bevy world: [`plan`] is a table.
 
 use bevy::render::view::Msaa;
 
-use super::antialiasing::Antialiasing;
+use super::{antialiasing::Antialiasing, skip_hidden::SkipHidden};
 
 /// The picture a camera draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,13 @@ pub(super) struct Needs {
     pub(super) weather_hdr: bool,
 }
 
+/// What the player chose for Home's camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Choices {
+    pub(super) antialiasing: Antialiasing,
+    pub(super) skip_hidden: SkipHidden,
+}
+
 /// Which graphics components a camera carries. The default is a camera as Bevy makes it: MSAA 4x
 /// and nothing else.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,37 +43,45 @@ pub(super) struct CameraPlan {
     pub(super) smaa: bool,
     /// Temporal antialiasing, with the jitter and the texture mip bias it needs.
     pub(super) taa: bool,
+    /// What stands wholly behind something nearer is left out. It works from the depth prepass.
+    pub(super) occlusion_culling: bool,
 }
 
-/// The antialiasing choice counts for Home's camera. The battle draws as Bevy does.
-pub(super) fn plan(view: View, antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
+/// The player's choices count for Home's camera. The battle draws as Bevy does.
+pub(super) fn plan(view: View, choices: Choices, needs: Needs) -> CameraPlan {
     match view {
         View::Battle => CameraPlan::default(),
-        View::LiveHome => live_home(antialiasing, needs),
-        View::RockCity => rock_city(antialiasing),
+        View::LiveHome => as_chosen(live_home(needs), choices),
+        View::RockCity => as_chosen(rock_city(), choices),
+    }
+}
+
+/// `picture`, one of Home's, drawn as the player chose.
+fn as_chosen(picture: CameraPlan, choices: Choices) -> CameraPlan {
+    CameraPlan {
+        occlusion_culling: choices.skip_hidden == SkipHidden::On,
+        ..smoothed(picture, choices.antialiasing)
     }
 }
 
 /// Live Home without the look keeps today's light: no bloom, SSAO or normal prepass, and HDR only
 /// where the weather needs it.
-fn live_home(antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
-    let todays = CameraPlan {
+fn live_home(needs: Needs) -> CameraPlan {
+    CameraPlan {
         hdr: needs.weather_hdr,
         ..CameraPlan::default()
-    };
-    smoothed(todays, antialiasing)
+    }
 }
 
 /// The look's whole frame, which already holds what the weather needs.
-fn rock_city(antialiasing: Antialiasing) -> CameraPlan {
-    let look = CameraPlan {
+fn rock_city() -> CameraPlan {
+    CameraPlan {
         hdr: true,
         normal_prepass: true,
         bloom: true,
         ssao: true,
         ..CameraPlan::default()
-    };
-    smoothed(look, antialiasing)
+    }
 }
 
 /// `picture` with its edges smoothed by the player's choice instead of MSAA, which SSAO does not
@@ -99,7 +114,7 @@ mod tests {
     const CLOUDS: Needs = Needs { weather_hdr: true };
 
     #[test]
-    fn every_view_and_antialiasing_with_every_need_gets_its_row() {
+    fn every_view_and_choice_with_every_need_gets_its_row() {
         let plain = CameraPlan {
             msaa: Msaa::Sample4,
             hdr: false,
@@ -110,6 +125,7 @@ mod tests {
             ssao: false,
             smaa: false,
             taa: false,
+            occlusion_culling: false,
         };
         let home_with_smaa = CameraPlan {
             msaa: Msaa::Off,
@@ -141,6 +157,7 @@ mod tests {
             ssao: true,
             smaa: true,
             taa: false,
+            occlusion_culling: false,
         };
         let city_with_taa = CameraPlan {
             motion_prepass: true,
@@ -148,26 +165,65 @@ mod tests {
             taa: true,
             ..city_with_smaa
         };
+        // The last column: whether the view leaves hidden things out when the player lets it.
         let table = [
-            (View::Battle, NOTHING, plain, plain),
-            (View::Battle, CLOUDS, plain, plain),
-            (View::LiveHome, NOTHING, home_with_smaa, home_with_taa),
-            (View::LiveHome, CLOUDS, clouds_with_smaa, clouds_with_taa),
-            (View::RockCity, NOTHING, city_with_smaa, city_with_taa),
-            (View::RockCity, CLOUDS, city_with_smaa, city_with_taa),
+            (View::Battle, NOTHING, plain, plain, false),
+            (View::Battle, CLOUDS, plain, plain, false),
+            (View::LiveHome, NOTHING, home_with_smaa, home_with_taa, true),
+            (
+                View::LiveHome,
+                CLOUDS,
+                clouds_with_smaa,
+                clouds_with_taa,
+                true,
+            ),
+            (View::RockCity, NOTHING, city_with_smaa, city_with_taa, true),
+            (View::RockCity, CLOUDS, city_with_smaa, city_with_taa, true),
         ];
 
-        for (view, needs, under_smaa, under_taa) in table {
-            assert_eq!(
-                plan(view, Antialiasing::Smaa, needs),
-                under_smaa,
-                "{view:?} with SMAA and {needs:?}"
-            );
-            assert_eq!(
-                plan(view, Antialiasing::Taa, needs),
-                under_taa,
-                "{view:?} with TAA and {needs:?}"
-            );
+        for (view, needs, under_smaa, under_taa, may_skip) in table {
+            for (antialiasing, drawing_all) in [
+                (Antialiasing::Smaa, under_smaa),
+                (Antialiasing::Taa, under_taa),
+            ] {
+                let skipping = CameraPlan {
+                    occlusion_culling: may_skip,
+                    ..drawing_all
+                };
+                for (skip_hidden, expected) in
+                    [(SkipHidden::Off, drawing_all), (SkipHidden::On, skipping)]
+                {
+                    let choices = Choices {
+                        antialiasing,
+                        skip_hidden,
+                    };
+                    assert_eq!(
+                        plan(view, choices, needs),
+                        expected,
+                        "{view:?} with {choices:?} and {needs:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_that_leaves_hidden_things_out_always_has_the_depth_prepass() {
+        for view in [View::Battle, View::LiveHome, View::RockCity] {
+            for antialiasing in [Antialiasing::Smaa, Antialiasing::Taa] {
+                for needs in [NOTHING, CLOUDS] {
+                    let choices = Choices {
+                        antialiasing,
+                        skip_hidden: SkipHidden::On,
+                    };
+                    let planned = plan(view, choices, needs);
+
+                    assert!(
+                        planned.depth_prepass || !planned.occlusion_culling,
+                        "{view:?} with {antialiasing:?} and {needs:?}"
+                    );
+                }
+            }
         }
     }
 }
