@@ -30,11 +30,11 @@ export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 
 # The Settings window of these two sizes, in pixels: 560 wide in the middle, rows 25 inside its
 # edges, its top 1% down a window too low for the whole Controls page and centred on that page's
-# 1246 otherwise. Value rows are 50 apart, binding rows 48.
+# 1294 otherwise. Value rows are 50 apart, binding rows 48.
 layout() {
     local width=${1%x*} height=${1#*x}
     content_left=$(((width - 560) / 2 + 25))
-    top=$((height > 1246 ? (height - 1246) / 2 : height / 100))
+    top=$((height > 1294 ? (height - 1294) / 2 : height / 100))
     name_x=$((content_left + 80))
     arrow_x=$((content_left + 483))
     keys_box_x=$((content_left + 524))
@@ -42,7 +42,7 @@ layout() {
     # Watch Stair once the keys have revealed Reset all: scrolled up in the low window only.
     case $1 in
         1920x1080) last_row_y=830 ;;
-        2560x1440) last_row_y=$((top + 99 + 48 * 19)) ;;
+        2560x1440) last_row_y=$((top + 99 + 48 * 20)) ;;
         *) fail "no layout for $1" ;;
     esac
 }

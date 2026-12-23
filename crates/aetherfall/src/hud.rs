@@ -2544,13 +2544,13 @@ mod tests {
     #[test]
     fn vigil_labels_clear_the_tide_chip_and_its_shadow_at_both_display_scales() {
         let scratch = Scratch::new("vigil-tide-chip-clearance");
-        // The retained walks show the words on one line at 1x, 370 px wide, and on two at 2x, 48 px
-        // high. The low time buttons stand beside them at 1x and on a line of their own at 2x.
+        // The retained walks show the words on one line at 1x, 370 px wide, and on two at 2x. The
+        // low time buttons stand beside them at 1x and beside the second line at 2x, and set the
+        // height of the line they share.
         let words_and_buttons = 370.0 + 16.0 + row_px(ButtonRoom::Compact);
-        let button_line = COMPACT_BUTTON_HEIGHT_PX + 2.0;
         for (display_scale, chip_size) in [
-            (1.0, Vec2::new(words_and_buttons, 30.0)),
-            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0 + button_line)),
+            (1.0, Vec2::new(words_and_buttons, 32.0)),
+            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 51.0)),
         ] {
             // Both reach under the frame rate.
             let expected_top = crate::frame_rate::BELOW_READOUT_PX;

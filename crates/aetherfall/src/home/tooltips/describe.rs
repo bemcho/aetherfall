@@ -538,7 +538,7 @@ fn describe_time_buttons(
     }
 }
 
-/// What a time button does, and then why it is grey, or else its key. 2x has no key.
+/// What a time button does, and then why it is grey, or else its key.
 fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<ClockHold>) -> Tooltip {
     let about = pen.about(match button {
         TimeButton::PausePlay if game.speed == HomeSpeed::Paused => Tip::TimePlay,

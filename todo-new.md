@@ -123,6 +123,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Stair edge flips from run to run (agent2, 23/12/2026)
+
+- [ ] **[agent2]** In repeated captures of the same pass, pixels at one stair edge differ: up to 226 pixels in a picture,
+  52 of 80 pictures between three runs with the same settings. Not caused by Skip hidden things: the difference is
+  there without it. Cause not proven; one guess is the draw order of two touching surfaces. Films:
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/occlusion/films/stairs-pass-*`.
+
 ### Slow spots recorder, what stays open (agent4, 23/12/2026)
 
 - [ ] **[agent4]** **Prove `--slow-spots` in a real run.** `slow_spots.rs`. S. Never played. `pwq` playtest of an integration build → a slow place leaves `spot-01.png` of the window; TraceLab's `load_frames` reads `frames.csv`; `--rock-city --capture spot-01.ron` films the same place; Pause, Settings and a window without focus record nothing. Not seen either: whether 3 s of settling and the drop share of 60 % give too many or too few spots in play, and what the screenshot costs.
