@@ -538,6 +538,8 @@ mod tests {
         let scratch = Scratch::new("battle-tips-whose");
         let both_sides = sight_scenario(&scratch);
         let (mut app, _) = battle(&scratch, both_sides.to_str().unwrap(), &[]);
+        // The squads see each other from the first step on.
+        step_to(&mut app, 1);
         let world = app.world_mut();
         let readouts: Vec<_> = world
             .query::<(&ReadoutView, &Tooltip)>()

@@ -2287,6 +2287,8 @@ mod tests {
             game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
         }
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // No time passes here, so a name that glides would never arrive.
+        app.world_mut().resource_mut::<ReduceMotion>().setting = true;
         app.update();
         set_test_viewport(&mut app, physical_size, scale_factor);
         app
@@ -2535,19 +2537,24 @@ mod tests {
     }
 
     #[test]
-    fn a_name_keeps_its_spot_while_a_squad_walks_past() {
-        let mut shift = None;
-        let mut moves = 0;
+    fn a_name_does_not_jump_to_and_fro_while_a_squad_walks_past() {
+        // The squad walks a pixel a frame and may push the name along at its own pace.
+        const PUSHED_PX: f32 = 1.5;
+        let mut shift: Option<Vec2> = None;
+        let mut leaps = 0;
         for y in 250..370 {
             let spot = NAME
                 .beside(shift, &[], &[squad_at(500.0, y as f32)])
                 .unwrap();
-            let next = Some(spot.min - NAME.at(Vec2::ZERO).min);
-            moves += u32::from(shift.is_some() && next != shift);
-            shift = next;
+            let next = spot.min - NAME.at(Vec2::ZERO).min;
+            leaps += u32::from(shift.is_some_and(|last| last.distance(next) > PUSHED_PX));
+            shift = Some(next);
         }
         assert_eq!(shift, Some(Vec2::ZERO), "back above its island");
-        assert!(moves <= 4, "{moves} moves for one squad");
+        assert!(
+            leaps <= 2,
+            "{leaps} leaps, not one over the squad and one back"
+        );
     }
 
     #[test]
@@ -4381,11 +4388,13 @@ mod tests {
 
     #[test]
     fn at_the_battles_start_no_island_name_lies_on_a_squad_or_its_readout() {
+        const FRAMES_OF_A_GLIDE: u32 = 20;
         let scratch = Scratch::new("battle-start-names");
         let (mut app, screen) = waiting_battle(&scratch);
         for size in [SCREEN, UVec2::new(720, 400)] {
             resize_view(&mut app, screen, size, 1.0);
             settle(&mut app);
+            let_time_run(&mut app, FRAMES_OF_A_GLIDE);
             let names = shown_rects::<With<IslandLabel>>(&mut app);
             let readouts = shown_rects::<With<ReadoutView>>(&mut app);
             let figures = squad_figures(&mut app);
