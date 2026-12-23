@@ -123,6 +123,10 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Slow spots recorder, what stays open (agent4, 23/12/2026)
+
+- [ ] **[agent4]** **Prove `--slow-spots` in a real run.** `slow_spots.rs`. S. Never played. `pwq` playtest of an integration build → a slow place leaves `spot-01.png` of the window; TraceLab's `load_frames` reads `frames.csv`; `--rock-city --capture spot-01.ron` films the same place; Pause, Settings and a window without focus record nothing. Not seen either: whether 3 s of settling and the drop share of 60 % give too many or too few spots in play, and what the screenshot costs.
+
 ### Real waterfall, what stays open (agent4, 23/12/2026)
 
 - [ ] **[agent4]** **The city archive R8c brings the waterfall's maps.** `water/fall/` with its five KTX2 files, named in `SHA256SUMS` alone; then pin R8c in `home/art/city.rs`. S. In the same commit lower the three quay lamps by 0.31 m, to the light of R8c's lanterns: `LAMPS` in `home/art/waterfall/light.rs` and in `home_waterfall.wesl`. Until then the Game tab has no Real waterfall row, the city keeps its painted fall and the log says `Home waterfall: today's fall, for the real one has no maps`. `pwq verify` → all four games of `tools/walk_home_waterfall.sh` run; without the maps it plays `without-maps` alone. With R8c the maps become mandatory in that walk: a city without `water/fall` fails it. Until then walk 69 with the maps is run alone, `focused-verify --run-indices 69` with `AETHERFALL_CITY_WALK_DIR`; never set that variable for a whole `verify`, where it counts for every walk.
