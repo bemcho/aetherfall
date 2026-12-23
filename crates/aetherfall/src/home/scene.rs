@@ -107,9 +107,7 @@ pub struct SilhouetteView(
 pub struct PlaceLabel(pub Place);
 
 #[derive(Component)]
-pub struct SilhouetteLabel(
-    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
-);
+pub struct SilhouetteLabel(pub u8);
 
 /// One of the Nine Falls cut on the Tally Wall, by its `nine_falls` index, top first (R19).
 #[derive(Component)]

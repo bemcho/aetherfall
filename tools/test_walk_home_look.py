@@ -315,7 +315,7 @@ def fake_walk(args):
         "--no-sky-flashes", "--no-sound", "--home", "--continue", "--home-save", str(save),
     ], args[15:]
     settings = SETTINGS + (f"game.gfx_home_look = {golden_light}\ngame.gardens = off\n"
-                           "game.gfx_sun_shadows = off\ngame.clouds = off\n")
+                           "game.gfx_sun_shadows = off\ngame.clouds = off\ngame.tooltips = off\n")
     assert (out / "data/aetherfall/settings.txt").read_text() == settings
     assert os.environ["ROADSIDE_WALK_OUT"] == ""
     if mode == "walker":

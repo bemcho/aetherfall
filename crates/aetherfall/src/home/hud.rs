@@ -227,7 +227,7 @@ struct DocketPanel;
 
 /// The Docket strip's `n days` header.
 #[derive(Component)]
-struct DocketDays;
+pub(super) struct DocketDays;
 
 /// The Docket strip's column of day rows.
 #[derive(Component)]

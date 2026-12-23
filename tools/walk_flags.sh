@@ -32,15 +32,16 @@ walk_omit_flag() {
     done
 }
 
-# Prints a walk's settings file: the walk's own lines, one an argument, and Clouds off unless one
-# of them names a Clouds value. A new player starts with Clouds Ultra; the walks keep their
-# pictures and times under today's sky.
+# Prints a walk's settings file: the walk's own lines, one an argument, and Clouds and Tooltips off
+# unless one of them names a value. A new player starts with Clouds Ultra and with Tooltips; the
+# walks keep their pictures and times under today's sky, with no box where the pointer rests.
 walk_settings() {
-    local line todays_sky=('game.clouds = off')
+    local line todays_sky=('game.clouds = off') no_boxes=('game.tooltips = off')
     for line; do
         [[ $line != 'game.clouds = '* ]] || todays_sky=()
+        [[ $line != 'game.tooltips = '* ]] || no_boxes=()
     done
-    printf '%s\n' "$@" "${todays_sky[@]}"
+    printf '%s\n' "$@" "${todays_sky[@]}" "${no_boxes[@]}"
 }
 
 # Python launchers read one argument per line.

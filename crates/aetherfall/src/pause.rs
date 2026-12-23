@@ -31,6 +31,41 @@ const GAME_ROWS: [SlotList; 2] = [SlotList::Save, SlotList::Load];
 /// A Weighing has one more game row, below those.
 const SURRENDER_ROW: usize = GAME_ROWS.len();
 
+/// What a row of the Pause menu does, for whoever describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuRow {
+    Resume,
+    Save,
+    Load,
+    Surrender,
+    Settings,
+    Quit,
+    KeepPlaying,
+    ConfirmQuit,
+}
+
+/// The row at `row` of a page with `rows` rows. The menu starts with Resume and ends with
+/// Settings and Quit, with the game's rows between; the question starts with "no".
+pub(crate) fn menu_row(page: PausePage, rows: usize, row: usize) -> MenuRow {
+    match (page, row) {
+        (PausePage::ConfirmQuit, 0) => MenuRow::KeepPlaying,
+        (PausePage::ConfirmQuit, _) => MenuRow::ConfirmQuit,
+        (PausePage::Menu, 0) => MenuRow::Resume,
+        (PausePage::Menu, row) if row + 1 == rows => MenuRow::Quit,
+        (PausePage::Menu, row) if row + 2 == rows => MenuRow::Settings,
+        (PausePage::Menu, row) => game_row(row - 1),
+    }
+}
+
+/// The game's row at `row` of its own list.
+fn game_row(row: usize) -> MenuRow {
+    match GAME_ROWS.get(row) {
+        Some(SlotList::Save) => MenuRow::Save,
+        Some(SlotList::Load) => MenuRow::Load,
+        None => MenuRow::Surrender,
+    }
+}
+
 pub(crate) fn add_pause(app: &mut App) {
     app.add_plugins((DialogPlugin, PauseMenuPlugin))
         .add_sub_state::<MatchPhase>()
