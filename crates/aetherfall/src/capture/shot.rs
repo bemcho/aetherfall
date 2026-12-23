@@ -12,7 +12,7 @@ use std::{
 
 use bevy::math::UVec2;
 use gt_camera::Orbit;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::clock::FrameClock;
 
@@ -30,10 +30,15 @@ const LIMIT_SLACK: f32 = 1e-4;
 /// valley, and none for a height of 0 on a Table that stands at 1,600 m.
 const FOCUS_HEIGHT_RANGE_M: f32 = 200.0;
 const RGB_BYTES: u64 = 3;
+/// What a shot taken from the running game asks of its film: one picture, after the time that
+/// temporal antialiasing and the streamed models need to settle.
+const STILL_FPS: NonZeroU32 = NonZeroU32::new(60).expect("sixty is not zero");
+const STILL_WARM_UP_FRAMES: u32 = 120;
+const STILL_FRAMES: u32 = 1;
 
 /// The file as written. Whole numbers are read wide, so that a negative or an
 /// absurd one is reported with its field.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename = "Shot")]
 struct ShotFile {
     size: (i64, i64),
@@ -45,24 +50,24 @@ struct ShotFile {
 }
 
 /// Where the orbit camera stands: its focus in metres and its angles.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Pose {
-    focus: [f32; 3],
-    yaw_deg: f32,
-    pitch_deg: f32,
-    distance_m: f32,
+pub(crate) struct Pose {
+    pub(crate) focus: [f32; 3],
+    pub(crate) yaw_deg: f32,
+    pub(crate) pitch_deg: f32,
+    pub(crate) distance_m: f32,
 }
 
 /// A shot whose every value is in range.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shot {
-    pub(super) size: UVec2,
-    pub(super) fps: NonZeroU32,
-    pub(super) render_scale: f32,
-    pub(super) warm_up_frames: u32,
-    pub(super) frames: u32,
-    pub(super) pose: Pose,
+pub(crate) struct Shot {
+    pub(crate) size: UVec2,
+    pub(crate) fps: NonZeroU32,
+    pub(crate) render_scale: f32,
+    pub(crate) warm_up_frames: u32,
+    pub(crate) frames: u32,
+    pub(crate) pose: Pose,
 }
 
 #[derive(Debug, PartialEq)]
@@ -103,7 +108,32 @@ impl fmt::Display for ShotError {
 impl std::error::Error for ShotError {}
 
 impl Shot {
-    pub(super) fn read(path: &Path) -> Result<Self, ShotError> {
+    /// The shot of one still picture of a window of `size`, as it stands at `pose`.
+    pub(crate) fn still(size: UVec2, render_scale: f32, pose: Pose) -> Self {
+        Self {
+            size,
+            fps: STILL_FPS,
+            render_scale,
+            warm_up_frames: STILL_WARM_UP_FRAMES,
+            frames: STILL_FRAMES,
+            pose,
+        }
+    }
+
+    /// The text of the shot file that [`Shot::read`] reads back as this shot.
+    pub(crate) fn to_ron(self) -> Result<String, ron::Error> {
+        let file = ShotFile {
+            size: (i64::from(self.size.x), i64::from(self.size.y)),
+            fps: i64::from(self.fps.get()),
+            render_scale: self.render_scale,
+            warm_up_frames: i64::from(self.warm_up_frames),
+            frames: i64::from(self.frames),
+            pose: self.pose,
+        };
+        ron::ser::to_string_pretty(&file, ron::ser::PrettyConfig::default())
+    }
+
+    pub(crate) fn read(path: &Path) -> Result<Self, ShotError> {
         let text = std::fs::read_to_string(path).map_err(|error| ShotError::Unreadable {
             path: path.to_owned(),
             reason: error.to_string(),
