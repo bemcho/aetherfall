@@ -165,15 +165,15 @@ FAKE_GAME = textwrap.dedent(
             left, top, right, bottom = FINE_EDGED
             for x in range(left, right):
                 smooth = x < SMOOTH_HALF[2] and fault != "no-smooth-pixels"
-                image.paste((130 if smooth or x % 2 else 60,) * 3, (x, top, x + 1, bottom))
+                image.paste((130 if smooth else 95 + 70 * (x % 2),) * 3, (x, top, x + 1, bottom))
         return image
 
     # The tile of the opening view that has fine edges, as the walk judges its smooth pixels alone: here
     # its left half is smooth and the other striped.
     FINE_EDGED = (150, 130, 160, 140)
     SMOOTH_HALF, EDGED_HALF = (150, 130, 155, 140), (155, 130, 160, 140)
-    # The bare stone of the 222 m view, and one pixel over 1 % of it.
-    BARE_STONE, PLANTS = (278, 122, 302, 138), (278, 122, 282, 123)
+    # A little over 1 % of one of the two boxes of bare stone in the 222 m view.
+    PLANTS = (190, 170, 194, 171)
 
     def fine_edged_tile(image):
         # smooth-by-LEVELS and edges-by-LEVELS brighten one half of the tile.
@@ -1236,15 +1236,16 @@ class TheColourOfTheViewsTest(WalkTaaCase):
         self.assert_colour_fails("smooth-by-4", r"smooth pixels of the tile at 1200:1040 .* over 2\.00")
         self.good_walk(FAKE_FAULT="live-taa:smooth-by-1")
 
-    def test_edges_alone_do_not_fail_the_fine_edged_tile(self):
+    def test_edges_alone_fail_the_fine_edged_tile_only_over_8_levels(self):
         # Half of the tile by 14 levels is 7 over the whole, which fails any other tile.
         self.good_walk(FAKE_FAULT="live-taa:edges-by-14")
+        self.assert_colour_fails("edges-by-20", r"fine-edged tile at 1200:1040 differs by .* over 8\.00")
 
     def test_a_fine_edged_tile_without_smooth_pixels_fails(self):
         self.assert_colour_fails("no-smooth-pixels", "of the tile at 1200:1040 is smooth, under 10%")
 
     def test_plants_on_the_bare_stone_fail_by_name(self):
-        self.assert_colour_fails("plants-on-the-stone", "plants stand on the bare stone of at-222|stone differs")
+        self.assert_colour_fails("plants-on-the-stone", r"plants or deep shade on the bare stone of at-222: .* at 1490:1330")
 
     def test_the_222_m_view_has_a_cap_of_12_and_a_half_levels(self):
         self.assert_colour_fails("tile-lift-at-222-by-13", r"at-222: mean colour .*, over 12\.50")
