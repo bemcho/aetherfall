@@ -87,7 +87,7 @@ impl<'a> Ranging<'a> {
 
     fn finest_of(&self, species: &str) -> Finest {
         if self.close.contains(species) {
-            Finest::Close
+            Finest::close_of(species)
         } else {
             Finest::Detail
         }
@@ -647,6 +647,19 @@ mod tests {
     use super::super::layout::{GardenError, fixtures, read_release};
     use super::*;
     use crate::tests::Scratch;
+
+    #[test]
+    fn a_plant_is_ranged_by_its_own_kind_and_its_close_mesh() {
+        let close: BTreeSet<String> = ["cypress", "olive"].map(str::to_owned).into();
+        let ranging = Ranging {
+            choice: GardenChoice::Ultra,
+            lines: ViewLines::default(),
+            close: &close,
+        };
+        assert_eq!(ranging.finest_of("cypress"), Finest::DenseClose);
+        assert_eq!(ranging.finest_of("olive"), Finest::Close);
+        assert_eq!(ranging.finest_of("holm-oak"), Finest::Detail);
+    }
 
     fn plant_at(east: f32, south: f32) -> Plant {
         Plant {
