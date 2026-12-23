@@ -11,6 +11,9 @@
 //
 // A marked mesh (`BORDER_BLEND`) has rock and paving mixed first (city_border.wesl), and then
 // each side weathered by its own blocks.
+//
+// Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
+// joint_depth.wesl).
 
 import bevy_pbr::{
     decal::clustered::apply_decals,
@@ -38,6 +41,9 @@ import aetherfall::city_border::{StoneUniform, stone_values};
 import aetherfall::city_border::{
     PAVING_REPEAT_M, border_amount, border_rock, city_metres, face_normal, incoming_colour,
 };
+
+@if(JOINT_DEPTH)
+import aetherfall::joint_depth::jointed;
 
 // Each noise has this many octaves: its own width and about half of it.
 const OCTAVES: i32 = 2;
@@ -247,7 +253,10 @@ fn weathered_border(
 // The mesh's surface, weathered.
 @if(!BORDER_BLEND)
 fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
-    return weathered(pbr_input_from_standard_material(in, is_front), in);
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+@if(JOINT_DEPTH)
+    pbr_input = jointed(pbr_input, in, instance_of(in), 1.0, is_front);
+    return weathered(pbr_input, in);
 }
 
 // The mesh's own surface with the other side of the border mixed over it, then weathered.
@@ -269,6 +278,8 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     let rock = border_rock(instance, stone, metres, ddx, ddy, authored);
     let amount = border_amount(stone, rock, authored, in.color.a);
     let incoming = incoming_colour(instance, stone, rock, metres, ddx, ddy);
+@if(JOINT_DEPTH)
+    pbr_input = jointed(pbr_input, own, instance, 1.0 - amount, is_front);
     let colour = pbr_input.material.base_color.rgb;
     pbr_input.material.base_color = vec4<f32>(mix(colour, incoming, amount), 1.0);
     // A camera with a normal prepass brings normals that are faded already.

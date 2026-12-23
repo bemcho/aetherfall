@@ -12,7 +12,7 @@
 //! - **The reach.** A map takes only the plants whose shadow can fall into the part of the view that
 //!   is read from it. `caster_planes.rs` leaves out whatever stands beside that part as the sun sees
 //!   it. This leaves out as well what stands behind it, and works where that rule has no ground to
-//!   go by.
+//!   go by. A shadow is followed down to the island's keel, or only as far as it is known to go.
 //!
 //! No `gt_*` crate has casters.
 
@@ -37,6 +37,9 @@ use crate::home::art::city::HeldForFirstPicture;
 const FIRST_COARSE_MAP: usize = 1;
 /// Lower than the island's keel, at 1,446 m, on which the last shadows fall.
 const LOWEST_M: f32 = 1_400.0;
+/// A traced length holds only while the sun stands this near to where it was traced, 0.1 degrees.
+/// Between two directions of length one, this near, the distance is the angle in radians.
+const SAME_SUN: f32 = 0.1 * std::f32::consts::PI / 180.0;
 /// Under a sun as low as this a shadow falls across the whole city, and no plant is left out.
 const LOWEST_SUN: f32 = 0.05;
 /// How far aside of a place `sun_penumbra.wesl` may read a map: this much, and so many of the map's
@@ -71,6 +74,23 @@ pub(super) struct ShadowedBy(pub(super) Entity);
 #[derive(Component)]
 pub(super) struct StandIn;
 
+/// On a planted mesh whose plant's shadow was traced through the city.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(super) struct TracedShadow {
+    /// How far along the sun's ray, from the middle of the plant's box, the shadow was traced to
+    /// go, on lines 2.5 cm apart.
+    pub(super) length_m: f32,
+    /// The direction to the sun for which that holds, of length one.
+    pub(super) to_sun: Vec3A,
+}
+
+impl TracedShadow {
+    /// The length under a sun in the direction `to_sun`: `None` under another sun than the traced.
+    fn length_under(&self, to_sun: Vec3A) -> Option<f32> {
+        (self.to_sun.distance(to_sun) < SAME_SUN).then_some(self.length_m)
+    }
+}
+
 impl StandInForm {
     /// Puts the stand-in into the plant's chunk, which stands at `chunk_stands`: this frame's
     /// places have been worked out already.
@@ -104,6 +124,7 @@ type Plants<'w, 's> = Query<
         &'static GlobalTransform,
         &'static Aabb,
         Option<&'static ShadowedBy>,
+        Option<&'static TracedShadow>,
     ),
     With<GardenDecoration>,
 >;
@@ -145,9 +166,9 @@ fn leave_out_what_shades_nothing(
     plants: &Plants,
 ) {
     casters.retain(|&caster| {
-        let shades_nothing = plants
-            .get(caster)
-            .is_ok_and(|(stands, bounds, _)| !read.can_be_shaded(stands, bounds, to_sun));
+        let shades_nothing = plants.get(caster).is_ok_and(|(stands, bounds, _, traced)| {
+            !read.can_be_shaded(stands, bounds, traced, to_sun)
+        });
         !shades_nothing
     });
 }
@@ -158,7 +179,7 @@ fn put_in_the_stand_ins(
     stand_ins: &mut Query<&mut ViewVisibility, With<StandIn>>,
 ) {
     for caster in &mut *casters {
-        if let Ok((.., Some(&ShadowedBy(stand_in)))) = plants.get(*caster)
+        if let Ok((_, _, Some(&ShadowedBy(stand_in)), _)) = plants.get(*caster)
             && let Ok(mut drawn) = stand_ins.get_mut(stand_in)
         {
             // Without this Bevy does not hand it to the renderer.
@@ -205,13 +226,22 @@ impl ReadPart {
     }
 
     /// Whether the shadow of a plant with these bounds can fall into the part.
-    fn can_be_shaded(&self, stands: &GlobalTransform, bounds: &Aabb, to_sun: Vec3A) -> bool {
+    fn can_be_shaded(
+        &self,
+        stands: &GlobalTransform,
+        bounds: &Aabb,
+        traced: Option<&TracedShadow>,
+        to_sun: Vec3A,
+    ) -> bool {
         if to_sun.y <= LOWEST_SUN {
             return true;
         }
         let from = stands.affine().transform_point3a(bounds.center);
         let radius_m = stands.radius_vec3a(bounds.half_extents);
-        let down_m = (from.y + radius_m - LOWEST_M).max(0.0) / to_sun.y;
+        let to_the_keel_m = (from.y + radius_m - LOWEST_M).max(0.0) / to_sun.y;
+        let down_m = traced
+            .and_then(|traced| traced.length_under(to_sun))
+            .map_or(to_the_keel_m, |length_m| length_m.min(to_the_keel_m));
         self.is_touched(from, from - to_sun * down_m, radius_m + self.look_aside_m)
     }
 
@@ -246,8 +276,19 @@ mod tests {
         ecs::system::RunSystemOnce,
         light::{LightPlugin, NotShadowCaster},
     };
+    use serde_json::json;
 
-    use super::*;
+    use super::{
+        super::{
+            GardenChoice,
+            far::FarGreen,
+            layout::{fixtures, read_release},
+            planting::{self, GardenSpecies, MeshRequests},
+            tiers::ViewLines,
+        },
+        *,
+    };
+    use crate::{home::art::city::installed_register_digest, tests::Scratch};
 
     const EYE: Vec3 = Vec3::new(0.0, 1_610.0, 0.0);
     const PLANT_RADIUS_M: f32 = 1.0;
@@ -298,7 +339,7 @@ mod tests {
     fn shades(map: usize, from_the_eye: Vec3, to_sun: Vec3A) -> bool {
         let read = ReadPart::of_map(map, &cascade(), &config(), &camera(), &lens());
         let stands = GlobalTransform::from_translation(EYE + from_the_eye);
-        read.can_be_shaded(&stands, &plant_bounds(), to_sun)
+        read.can_be_shaded(&stands, &plant_bounds(), None, to_sun)
     }
 
     #[test]
@@ -552,6 +593,147 @@ mod tests {
             .iter()
             .any(|(.., over)| over.contains(&lists));
         assert!(!unordered, "nothing orders two systems that use the lists");
+    }
+
+    /// A sun from behind the eye, halfway up: a shadow goes down and away from the eye.
+    fn from_behind_the_eye() -> Vec3A {
+        Vec3A::new(0.0, 1.0, 1.0).normalize()
+    }
+
+    /// Turns the sun of `sun_over` so that it stands in the direction `to_sun`.
+    fn turn_the_sun(world: &mut World, to_sun: Vec3A) {
+        let turned = Transform::from_rotation(Quat::from_rotation_arc(Vec3::Z, to_sun.into()));
+        let mut suns =
+            world.query_filtered::<&mut GlobalTransform, With<CascadesVisibleEntities>>();
+        *suns.single_mut(world).unwrap() = turned.into();
+    }
+
+    /// Which of the four maps take a tall plant this far from the eye, under `sun`. Its shadow is
+    /// `traced`, if at all.
+    fn maps_of_a_tall_plant_at(
+        from_the_eye: Vec3,
+        sun: Vec3A,
+        traced: Option<TracedShadow>,
+    ) -> [bool; 4] {
+        let mut world = World::new();
+        let tall = plant_at(&mut world, from_the_eye);
+        world.entity_mut(tall).insert(Aabb {
+            center: Vec3A::ZERO,
+            half_extents: Vec3A::new(1.0, 8.0, 1.0),
+        });
+        if let Some(traced) = traced {
+            world.entity_mut(tall).insert(traced);
+        }
+        let view = sun_over(&mut world, &[tall]);
+        turn_the_sun(&mut world, sun);
+        world.run_system_once(choose_the_casters).unwrap();
+        let lists = lists_of(&mut world, view);
+        std::array::from_fn(|map| lists[map].contains(&tall))
+    }
+
+    /// The same for a tall plant 20 m before the eye.
+    fn maps_of_a_tall_plant(sun: Vec3A, traced: Option<TracedShadow>) -> [bool; 4] {
+        maps_of_a_tall_plant_at(Vec3::new(0.0, 8.0, -20.0), sun, traced)
+    }
+
+    fn ending_after(length_m: f32) -> Option<TracedShadow> {
+        Some(TracedShadow {
+            length_m,
+            to_sun: from_behind_the_eye(),
+        })
+    }
+
+    /// The last map is read from 72 m on.
+    #[test]
+    fn a_tall_plant_whose_shadow_ends_short_leaves_the_far_map_and_stays_in_the_near_ones() {
+        let followed_to_the_keel = maps_of_a_tall_plant(from_behind_the_eye(), None);
+        assert_eq!(followed_to_the_keel, [true, true, true, true]);
+        let short = maps_of_a_tall_plant(from_behind_the_eye(), ending_after(20.0));
+        assert_eq!(short, [true, true, true, false]);
+    }
+
+    /// High above the picture and behind the eye: the plant's shadow meets the keel short of
+    /// where the last map is read from, and would come there if it went on below the keel.
+    #[test]
+    fn a_length_beyond_the_keel_leaves_the_keel_to_end_the_shadow() {
+        let high_behind = Vec3::new(0.0, 200.0, 370.0);
+        let endless =
+            maps_of_a_tall_plant_at(high_behind, from_behind_the_eye(), ending_after(100_000.0));
+        assert_eq!(endless, [true, true, true, false]);
+    }
+
+    #[test]
+    fn a_length_counts_only_under_the_sun_it_was_traced_for() {
+        let turned_by = |degrees: f32| {
+            Quat::from_rotation_x(degrees.to_radians()) * Vec3::from(from_behind_the_eye())
+        };
+        let takes_the_far_map =
+            |degrees| maps_of_a_tall_plant(turned_by(degrees).into(), ending_after(20.0))[3];
+        assert!(!takes_the_far_map(0.05));
+        assert!(takes_the_far_map(1.0));
+        assert!(takes_the_far_map(-1.0));
+    }
+
+    /// The traced lengths of the meshes planted from the fixture release with a length for its
+    /// first plant, by the meshes' names.
+    fn planted_lengths(name: &str) -> Vec<(String, Option<f32>)> {
+        let scratch = Scratch::new(name);
+        fixtures::write_release(&scratch.0);
+        let mut layout = fixtures::layout();
+        layout["shadows"] = json!({"city": installed_register_digest(), "to_sun": [-3, 5, 2]});
+        layout["plants"][0]["shadow_m"] = json!(7.5);
+        fixtures::write(
+            &scratch.0,
+            "garden-layout.json",
+            layout.to_string().as_bytes(),
+        );
+        fixtures::seal(&scratch.0);
+        let release = read_release(&scratch.0).expect("the fixture release");
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<GardenMaterial>();
+        let server = app.world().resource::<AssetServer>().clone();
+        let mut species = GardenSpecies::default();
+        MeshRequests {
+            release: &release,
+            choice: GardenChoice::High,
+            clock: &Handle::default(),
+            server: &server,
+            materials: &mut app.world_mut().resource_mut::<Assets<GardenMaterial>>(),
+            species: &mut species,
+        }
+        .every_species_meshes();
+        let world = app.world_mut();
+        let city = world.spawn_empty().id();
+        planting::plant(
+            &mut world.commands(),
+            city,
+            &release,
+            GardenChoice::High,
+            ViewLines::default(),
+            &species,
+            &FarGreen::default(),
+        );
+        world.flush();
+        world
+            .query::<(&GardenDecoration, Option<&TracedShadow>)>()
+            .iter(world)
+            .map(|(plant, traced)| (plant.0.clone(), traced.map(|traced| traced.length_m)))
+            .collect()
+    }
+
+    #[test]
+    fn every_planted_mesh_of_a_plant_with_a_length_carries_it_and_no_other() {
+        let planted = planted_lengths("gardens-shadow-maps-planted");
+        assert_eq!(planted.len(), 2 * fixtures::PLANTS.len());
+        for (mesh, length_m) in planted {
+            let traced = mesh.starts_with("sky-0 ").then_some(7.5);
+            assert_eq!(length_m, traced, "{mesh}");
+        }
     }
 
     #[test]

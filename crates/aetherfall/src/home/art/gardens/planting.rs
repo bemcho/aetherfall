@@ -11,7 +11,8 @@
 //!
 //! At Ultra from a release with a close tier a species whose close mesh can be had is planted with
 //! it, and every range follows the lines of the picture drawn (`tiers.rs`). Each plant keeps what its
-//! range was made from, so that another picture rewrites the ranges and nothing else.
+//! range was made from, so that another picture rewrites the ranges and nothing else. A plant whose
+//! release knows how far its shadow goes gives each of its meshes that length (`shadow_maps.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +34,7 @@ use super::{
     casting::ThrowsNoShadow,
     far::FarGreen,
     layout::{GardenRelease, Plant, SpeciesBounds, Tier, species_file},
-    shadow_maps::StandInForm,
+    shadow_maps::{StandInForm, TracedShadow},
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
@@ -46,6 +47,22 @@ pub(super) const CELL_M: f32 = 64.0;
 /// Ultra shades the back of a leaf that lets light through by the sun's shadows, in every tier, so
 /// that a switch changes no light. The owner judges it from pictures.
 pub(super) const ULTRA_SHADES_LEAF_BACKS: bool = true;
+/// The kinds whose detail mesh looks different from their close mesh over 80 pixels, or has not been
+/// shown to look the same (judged from pictures of release r8b, 23/12/2026). A release that mends a
+/// kind's detail mesh takes it off this list.
+const DETAIL_MESH_LOOKS_DIFFERENT: [&str; 9] = [
+    "dandelion-broom",
+    "dogrose-lilac-purple",
+    "drygrass",
+    "glowweed",
+    "juniper",
+    "olive",
+    "vine-mat",
+    "wisteria-mat",
+    "wormwood",
+];
+/// The beds' sheets of soil and moss, one kind for each cell, belong to that list too.
+const SOIL_SHEET: &str = "bed-";
 /// The reflectance of every garden plant, in place of its file's 0.4 to 0.5, at which the ambient
 /// and sun gloss lies on the leaves as a grey veil.
 pub(super) const PLANT_REFLECTANCE: f32 = 0.2;
@@ -92,12 +109,18 @@ impl<'a> Ranging<'a> {
     }
 
     fn finest_of(&self, species: &str) -> Finest {
-        if self.close.contains(species) {
-            Finest::Close
-        } else {
+        if !self.close.contains(species) {
             Finest::Detail
+        } else if detail_mesh_looks_different(species) {
+            Finest::CloseForLonger
+        } else {
+            Finest::Close
         }
     }
+}
+
+fn detail_mesh_looks_different(species: &str) -> bool {
+    species.starts_with(SOIL_SHEET) || DETAIL_MESH_LOOKS_DIFFERENT.contains(&species)
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
@@ -441,6 +464,8 @@ pub(super) struct PlantedMesh<'a> {
     pub(super) transform: Transform,
     pub(super) range: VisibilityRange,
     pub(super) aabb: Aabb,
+    /// How far the plant's shadow goes, where the release knows it.
+    pub(super) traced: Option<TracedShadow>,
     /// Where a close mesh's plant has its detail mesh, and that mesh's bounds.
     detail: Option<(Transform, Aabb)>,
 }
@@ -496,6 +521,12 @@ fn chunk_plan<'a>(
         .filter_map(|plant| Some((*plant, release.species.get(&plant.species)?)))
     {
         let reach = PlantReach::of(plant, release, ranging);
+        let traced = release
+            .traced_shadow(plant)
+            .map(|(length_m, to_sun)| TracedShadow {
+                length_m,
+                to_sun: to_sun.into(),
+            });
         // The release check gives every planted tier its place and bounds.
         let placed = |tier| {
             let transform = plant_transform(plant, tier, middle)?;
@@ -514,6 +545,7 @@ fn chunk_plan<'a>(
                 aabb,
                 transform,
                 range,
+                traced,
                 detail: (tier == Tier::Close)
                     .then(|| placed(Tier::Detail))
                     .flatten(),
@@ -630,11 +662,14 @@ pub(super) fn plant(
                 continue;
             };
             let form = species.stand_in_form(&planted);
-            let lit_through = ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through();
+            let parts = OptionalParts {
+                lit_through: ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through(),
+                traced: planted.traced,
+            };
             let bundle = plant_bundle(chunk_entity, planted, meshes);
             match form {
-                Some(form) => close.push((lit_through, (bundle, form))),
-                None => others.push((lit_through, bundle)),
+                Some(form) => close.push((parts, (bundle, form))),
+                None => others.push((parts, bundle)),
             }
         }
         spawn_plants(commands, close);
@@ -643,8 +678,34 @@ pub(super) fn plant(
     far.plant(commands, root, release);
 }
 
-/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
+/// What only some plant meshes spawn with.
+#[derive(Clone, Copy)]
+struct OptionalParts {
+    /// Whether its leaves take the sun's shadows on their backs too.
+    lit_through: bool,
+    traced: Option<TracedShadow>,
+}
+
+/// Spawns `plants`, each with the parts it has. A batch is of one set of components, so they are
+/// parted by what they have.
 fn spawn_plants<B: Bundle<Effect: NoBundleEffect>>(
+    commands: &mut Commands,
+    plants: Vec<(OptionalParts, B)>,
+) {
+    let mut traced = Vec::new();
+    let mut untraced = Vec::new();
+    for (parts, plant) in plants {
+        match parts.traced {
+            Some(shadow) => traced.push((parts.lit_through, (plant, shadow))),
+            None => untraced.push((parts.lit_through, plant)),
+        }
+    }
+    spawn_by_leaf_light(commands, traced);
+    spawn_by_leaf_light(commands, untraced);
+}
+
+/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
+fn spawn_by_leaf_light<B: Bundle<Effect: NoBundleEffect>>(
     commands: &mut Commands,
     plants: Vec<(bool, B)>,
 ) {
@@ -740,14 +801,35 @@ mod tests {
 
     #[test]
     fn a_plant_is_ranged_with_a_close_mesh_only_where_its_species_has_one() {
-        let close: BTreeSet<String> = ["olive".to_owned()].into();
+        let close: BTreeSet<String> = ["boxwood".to_owned()].into();
         let ranging = Ranging {
             choice: GardenChoice::Ultra,
             lines: ViewLines::default(),
             close: &close,
         };
-        assert_eq!(ranging.finest_of("olive"), Finest::Close);
+        assert_eq!(ranging.finest_of("boxwood"), Finest::Close);
         assert_eq!(ranging.finest_of("holm-oak"), Finest::Detail);
+        assert_eq!(ranging.finest_of("olive"), Finest::Detail);
+    }
+
+    #[test]
+    fn a_plant_whose_detail_mesh_looks_different_keeps_its_close_mesh_for_longer() {
+        let kinds = ["glowweed", "wormwood", "wormwood-green", "bed-moss-p1m2"];
+        let close: BTreeSet<String> = kinds.map(str::to_owned).into();
+        let ranging = Ranging {
+            choice: GardenChoice::Ultra,
+            lines: ViewLines::default(),
+            close: &close,
+        };
+        assert_eq!(
+            kinds.map(|species| ranging.finest_of(species)),
+            [
+                Finest::CloseForLonger,
+                Finest::CloseForLonger,
+                Finest::Close,
+                Finest::CloseForLonger
+            ]
+        );
     }
 
     fn plant_at(east: f32, south: f32) -> Plant {
@@ -770,6 +852,7 @@ mod tests {
                 distance: [4.2, 10.5],
             },
             far: None,
+            shadow_m: None,
         }
     }
 

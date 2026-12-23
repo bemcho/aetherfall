@@ -1588,6 +1588,19 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Suggested fix:** a lock on the save in use for the whole run; a second game says so
   and does not save.
 
+## Golden light: plants, bushes and boulders throw no shadow
+
+- **What and how it shows:** with Golden light on, near things have no shadow on lit ground;
+  houses do. With today's light all are there. Seen at 2560x1440, render scale 2, in three
+  places of the city.
+- **Where and why:** `city_cascades` in `crates/aetherfall/src/home/preview_light.rs`. It gives
+  that light two shadow maps, the first of them reaching 1,300 m, so one dot is wider than half
+  a metre. Today's light has four, the first reaching 12 to 90 m (`todays_cascades`).
+- **Found:** 23/12/2026, pictures for task `plant-shadow-casters`. There since 14/12/2026
+  (`2e0b58ce`).
+- **Suggested fix:** give Golden light today's near maps. It costs that light two more shadow
+  maps: show the owner a pair first, after the speed work.
+
 ## Clouds Ultra: the far clouds still flicker a little while the camera turns
 
 - **What and how it shows:** with a still camera they are calm (0.10). While the camera turns 4 degrees a second and closes
