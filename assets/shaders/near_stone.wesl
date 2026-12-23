@@ -65,6 +65,10 @@ const SCAN_WARM: vec3<f32> = vec3<f32>(1.0, -0.185, -1.111);
 // The least of the stone's own colour a pit keeps.
 const DARKEST_PIT: f32 = 0.15;
 
+// A joint between two slabs has its own shade, so the grain ends in it: gone where the joint leaves
+// the stone this share of its gloss, whole on the slab's face, which keeps all of it.
+const GONE_AT_GLOSS: f32 = 0.35;
+
 // Feet polish what lies level, in patches. No map tells where people walk: a tread and a roof
 // terrace are taken for walked, too.
 const POLISH_REPEAT_M: f32 = 80.0;
@@ -275,10 +279,21 @@ fn polish_at(slot: u32, place: Place, normal: vec3<f32>) -> f32 {
     return near * level * smoothstep(-0.1, 0.3, height - 0.5);
 }
 
-// The finished stone as it looks from this near. `face` is the mesh's own normal, without the maps'.
-fn near_stone(pbr_input: PbrInput, slot: u32, place: Place, face: vec3<f32>) -> PbrInput {
-    let shares = layer_shares(place.away);
-    let polish = polish_at(slot, place, face);
+// The finished stone as it looks from this near. `face` is the mesh's own normal, without the maps',
+// and `gloss_left` the share of its gloss that a joint left the stone here, 1 where there is none.
+fn near_stone(
+    pbr_input: PbrInput,
+    slot: u32,
+    place: Place,
+    face: vec3<f32>,
+    gloss_left: f32,
+) -> PbrInput {
+    let on_the_face = smoothstep(GONE_AT_GLOSS, 1.0, gloss_left);
+    if on_the_face <= 0.0 {
+        return pbr_input;
+    }
+    let shares = layer_shares(place.away) * on_the_face;
+    let polish = polish_at(slot, place, face) * on_the_face;
     if max(shares.y, polish) <= 0.0 {
         return pbr_input;
     }

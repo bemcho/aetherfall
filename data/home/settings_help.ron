@@ -190,6 +190,14 @@
             ("off", "The sun shines on the city every day."),
         ],
     ),
+    (
+        row: Game("gfx_stone_grain"),
+        about: "Close to the camera, stone shows its fine grain, pores and patches worn smooth. Needs City stone.",
+        choices: [
+            ("on", "Grain and pores on floors and walls."),
+            ("off", "Plainer stone up close. Saves some graphics work."),
+        ],
+    ),
 
     // Controls.
     (

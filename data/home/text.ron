@@ -347,6 +347,11 @@
     "city_clouds.on": (text: "On", draft: true, source: "owner 2026-12-23"),
     "city_clouds.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
     "city_clouds.needs_ultra": (text: "Only with Clouds on Ultra", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the fine grain of the city's stone from close by (Game tab, home/art/stone/grain.rs).
+    "stone_grain.label": (text: "Fine stone grain", draft: true, source: "lead 2026-12-23"),
+    "stone_grain.on": (text: "On", draft: true, source: "lead 2026-12-23"),
+    "stone_grain.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
+    "stone_grain.needs_stone": (text: "Only with City stone on", draft: true, source: "lead 2026-12-23"),
     // The Settings row of the real waterfall and its tooltip (Game tab), only where the city has its maps.
     "real_waterfall.label": (text: "Real waterfall", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.on": (text: "On", draft: true, source: "lead 2026-12-23"),
