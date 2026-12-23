@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis"] }
+af_bot = { workspace = true }
 af_cards = { workspace = true }
 af_home = { workspace = true }
 af_news = { workspace = true }
