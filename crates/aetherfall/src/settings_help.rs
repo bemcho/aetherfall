@@ -259,6 +259,8 @@ mod tests {
 
     #[test]
     fn a_condition_that_names_a_missing_row_or_value_is_reported_with_the_texts() {
+        // Only a row on which no other depends can have a condition.
+        const ROW_WITHOUT_FOLLOWERS: &str = "gfx_skip_hidden";
         let scratch = Scratch::new("settings-help-condition");
         let cases = [("rain", "on", "rain"), ("news_from_web", "maybe", "maybe")];
         for (other_row, other_value, named) in cases {
@@ -270,7 +272,7 @@ mod tests {
             };
             app.world_mut()
                 .resource_mut::<RowConditions>()
-                .enable_when("clouds", condition)
+                .enable_when(ROW_WITHOUT_FOLLOWERS, condition)
                 .expect("accepted");
 
             let report = logged_by(&scratch, || {
@@ -280,7 +282,7 @@ mod tests {
             });
 
             assert!(report.contains("Settings help: "), "{report}");
-            assert!(report.contains("clouds"), "{report}");
+            assert!(report.contains(ROW_WITHOUT_FOLLOWERS), "{report}");
             assert!(report.contains(named), "{report}");
         }
     }
