@@ -1,6 +1,6 @@
 //! The height map the Home eye keeps over: in every half metre the highest solid or glass face of
-//! the city, or crown of a tall garden plant, with room over it, and a slope laid round every cell, so
-//! that the eye rises before it reaches a wall.
+//! the city, or crown of a tall garden plant, with room over it, and a slope laid round every cell,
+//! so that the eye rises before it reaches a wall.
 //!
 //! Where the gardens are shown, what they hid is left out, and what they put in its place and the
 //! crowns of their tall plants are taken.
@@ -33,7 +33,7 @@ use bevy::{
 
 use super::{
     art::city::HiddenByGardens,
-    art::gardens::{GardenDecoration, bending_tree_bounds},
+    art::gardens::{GardenDecoration, bending_tree_bounds, is_soil_sheet},
     art::lanterns::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
@@ -290,8 +290,8 @@ fn cell_of(at: Vec3) -> IVec2 {
     (at.xz() / CELL_M).floor().as_ivec2()
 }
 
-/// What a map is made of: the standing parts of the city and the crowns of the shown tall
-/// garden plants.
+/// What a map is made of: the standing parts of the city and the crowns of the shown tall garden
+/// plants.
 #[derive(Clone, Default, PartialEq)]
 struct Scenery {
     parts: Vec<PartFile>,
@@ -311,8 +311,8 @@ pub(crate) struct CoverMap {
     read: Option<Scenery>,
     /// Whether the gardens have spawned what they put in a part's place and not yet shown it.
     gardens_arriving: bool,
-    /// What the gardens show and hide: the roots of their tall plants and of what they put in a part's
-    /// place.
+    /// What the gardens show and hide: the roots of their tall plants and of what they put in a
+    /// part's place.
     switches: Vec<Entity>,
 }
 
@@ -383,12 +383,23 @@ fn holds_the_eye(material: &str) -> bool {
     !LOW_PLANTS.contains(&named) && !PASSED_THROUGH.iter().any(|word| kind.contains(word))
 }
 
-fn is_garden_plant(path: &AssetPath) -> bool {
-    path.source().as_str() == Some("gardens") && path.path().starts_with("species")
+/// Whether this is the mesh of a plant that stands up from the ground.
+fn is_standing_plant(path: &AssetPath) -> bool {
+    path.source().as_str() == Some("gardens")
+        && path.path().starts_with("species")
+        && path
+            .path()
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|species| !is_soil_sheet(species))
 }
 
-fn is_tall(bounds: &Aabb, placed: &GlobalTransform) -> bool {
-    2.0 * bounds.half_extents.y * placed.scale().y >= TALL_PLANT_M
+/// The crown that holds the eye over the garden mesh of this file, if its plant is tall.
+fn tall_crown(path: &AssetPath, bounds: &Aabb, placed: &GlobalTransform) -> Option<Crown> {
+    let scale = placed.scale();
+    let is_tall = 2.0 * bounds.half_extents.y * scale.y >= TALL_PLANT_M;
+    (is_tall && is_standing_plant(path))
+        .then(|| Crown::of(&bending_tree_bounds(bounds, scale), placed.affine()))
 }
 
 /// A space round an axis cut into slices of one thickness from `low` up, each as wide as the
@@ -702,9 +713,10 @@ impl Plants<'_, '_> {
         let mut crowns = Vec::new();
         let mut roots = Vec::new();
         for (plant, mesh, bounds, placed) in &self.meshes {
-            if !(is_tall(bounds, placed) && mesh.0.path().is_some_and(is_garden_plant)) {
+            let path = mesh.0.path();
+            let Some(crown) = path.and_then(|path| tall_crown(path, bounds, placed)) else {
                 continue;
-            }
+            };
             let Some(root) = self.root_of(plant) else {
                 continue;
             };
@@ -712,8 +724,7 @@ impl Plants<'_, '_> {
                 roots.push(root);
             }
             if self.is_shown(root) {
-                let bending = bending_tree_bounds(bounds, placed.scale());
-                crowns.push(Crown::of(&bending, placed.affine()));
+                crowns.push(crown);
             }
         }
         // The same crowns in another order are no change.
@@ -1029,10 +1040,12 @@ mod made {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
 
-    use super::super::art::gardens::swaying_tree_box;
-    use super::*;
+    use super::super::art::gardens::{InstalledPlant, installed_plants, swaying_tree_box};
+    use super::{made::installed_modules, *};
 
     fn height_at(map: &CoverMap, x: f32, z: f32) -> f32 {
         let map = map.standing().expect("a made map stands");
@@ -1142,12 +1155,16 @@ mod tests {
     }
 
     #[test]
-    fn only_the_gardens_species_are_garden_plants() {
-        let is_plant = |path: &'static str| is_garden_plant(&AssetPath::parse(path));
+    fn only_the_gardens_species_but_their_soil_are_standing_plants() {
+        let is_plant = |path: &'static str| is_standing_plant(&AssetPath::parse(path));
         assert!(is_plant(
             "gardens://species/detail/elder.glb#Mesh0/Primitive0"
         ));
         assert!(is_plant("gardens://species/distance/holm-oak.glb"));
+        assert!(!is_plant(
+            "gardens://species/detail/bed-earth-p0m2.glb#Mesh0/Primitive0"
+        ));
+        assert!(!is_plant("gardens://species/distance/bed-moss-m1p0.glb"));
         assert!(!is_plant("gardens://replacements/detail/cypress.glb"));
         assert!(!is_plant("city://species/detail/cypress.glb"));
     }
@@ -1172,8 +1189,8 @@ mod tests {
         assert!(kept_m(12.0) < 1_600.0);
     }
 
-    /// The crowns the map takes of one plant of `species` with its foot at the origin, in the bounds
-    /// the gardens give it. `scale` is its mesh's, one unit tall and 0.3 wide.
+    /// The crowns the map takes of one plant of `species` with its foot at the origin, in the
+    /// bounds the gardens give it. `scale` is its mesh's, one unit tall and 0.3 wide.
     fn crowns_of(species: &str, scale: Vec3) -> Vec<Crown> {
         let mut app = reading_app();
         app.init_asset::<Mesh>();
@@ -1194,6 +1211,103 @@ mod tests {
             .run_system_once(|plants: Plants| plants.crowns())
             .unwrap();
         crowns
+    }
+
+    #[test]
+    fn the_soil_of_a_terraced_cell_holds_no_eye_however_high_its_box_is() {
+        let sheet = crowns_of("bed-earth-p0m2", Vec3::new(500.0, 99.0, 500.0));
+        assert_eq!(sheet, []);
+    }
+
+    /// The crowns the map takes of the gardens in `folder`, each no larger than the layout says
+    /// its plant is, the wind's bending aside.
+    fn installed_crowns(folder: &Path) -> Vec<Crown> {
+        let crown_of = |plant: &InstalledPlant| {
+            let file = format!("gardens://{}", plant.mesh_file);
+            let crown = tall_crown(
+                &AssetPath::parse(&file),
+                &plant.bounds,
+                &plant.placed.into(),
+            )?;
+            let height_m = 2.0 * crown.half_height_m;
+            assert!(height_m < 1.1 * plant.height_m, "{file}: {crown:?}");
+            let widest_m = 1.1 * plant.radius_m + 0.06 * height_m;
+            assert!(crown.radius_m < widest_m, "{file}: {crown:?}");
+            Some(crown)
+        };
+        installed_plants(folder)
+            .iter()
+            .filter_map(crown_of)
+            .collect()
+    }
+
+    fn installed_faces(city: &Path) -> Vec<Triangle> {
+        let turning = TurningParts::shipped();
+        let mut faces = Vec::new();
+        for (file, placed) in installed_modules(city, 0.0) {
+            add_faces(&std::fs::read(file).unwrap(), placed, &turning, &mut faces).unwrap();
+        }
+        faces
+    }
+
+    /// The highest that the crowns may hold the eye at `at`. Their slopes start up to two cells
+    /// beside them: one for the edge and one for the blending.
+    fn highest_by_crowns(crowns: &[Crown], at: Vec2) -> f32 {
+        let by_crown = |crown: &Crown| {
+            let middle = Vec3::from(crown.middle);
+            let beside_m = at.distance(middle.xz()) - crown.radius_m - 2.0 * CELL_M;
+            middle.y + crown.half_height_m + ROOM_M - SLOPE * beside_m.max(0.0)
+        };
+        crowns.iter().map(by_crown).fold(f32::MIN, f32::max)
+    }
+
+    /// Of the release in `AETHERFALL_CITY_DIR` and the gardens beside it. Prints how high the eye
+    /// is kept over the city alone and with the gardens at each place of `AETHERFALL_EYE_PLACES`,
+    /// a file of lines `east south`.
+    #[test]
+    #[ignore = "slow: reads and maps an installed city release"]
+    fn in_the_installed_city_a_tall_plant_lifts_the_eye_by_its_own_crown_alone() {
+        let city = PathBuf::from(std::env::var_os("AETHERFALL_CITY_DIR").unwrap());
+        let crowns = installed_crowns(&city.with_file_name("gardens"));
+        let faces = installed_faces(&city);
+        let bare = HeightMap::of(&faces, &[]).unwrap();
+        let planted = HeightMap::of(&faces, &crowns).unwrap();
+        let kept = |at: Vec2| {
+            let at = Vec3::new(at.x, 0.0, at.y);
+            (bare.height_m(at).unwrap(), planted.height_m(at).unwrap())
+        };
+        let (mut free, mut near) = (0, 0);
+        for (east, south) in (-480_i16..480)
+            .step_by(7)
+            .flat_map(|east| (-370_i16..370).step_by(7).map(move |south| (east, south)))
+        {
+            let at = Vec2::new(east.into(), south.into());
+            let (bare_m, planted_m) = kept(at);
+            let highest_m = highest_by_crowns(&crowns, at);
+            if highest_m <= bare_m {
+                assert_eq!(planted_m, bare_m, "no tall plant near {at}");
+                free += 1;
+            } else {
+                assert!(
+                    (bare_m..=highest_m + 0.01).contains(&planted_m),
+                    "{at}: {planted_m} m, not between {bare_m} and {highest_m}"
+                );
+                near += 1;
+            }
+        }
+        println!(
+            "{} crowns; {free} places free of them, {near} near one",
+            crowns.len()
+        );
+        assert!(free > 1_000 && near > 1_000);
+        let places = std::env::var_os("AETHERFALL_EYE_PLACES")
+            .map(|file| std::fs::read_to_string(file).unwrap())
+            .unwrap_or_default();
+        for place in places.lines() {
+            let (east, south) = place.split_once(' ').unwrap();
+            let at = Vec2::new(east.parse().unwrap(), south.parse().unwrap());
+            println!("eye {place}: {:?}", kept(at));
+        }
     }
 
     /// The map of one cypress 15 m tall with a crown 6 m wide.
@@ -1884,15 +1998,13 @@ mod tests {
         let turning = TurningParts::shipped();
         let mut faces = Vec::new();
         let mut nodes = Vec::new();
-        let turning_modules =
-            made::installed_modules(&city, 0.0)
-                .into_iter()
-                .filter(|(file, _)| {
-                    let module = file.file_stem().and_then(|stem| stem.to_str());
-                    module.is_some_and(|name| {
-                        ["north-works", "south-works", "armillary"].contains(&name)
-                    })
-                });
+        let turning_modules = installed_modules(&city, 0.0)
+            .into_iter()
+            .filter(|(file, _)| {
+                let module = file.file_stem().and_then(|stem| stem.to_str());
+                module
+                    .is_some_and(|name| ["north-works", "south-works", "armillary"].contains(&name))
+            });
         for (file, placed) in turning_modules {
             let bytes = std::fs::read(file).unwrap();
             add_faces(&bytes, placed, &turning, &mut faces).unwrap();

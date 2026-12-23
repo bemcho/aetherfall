@@ -119,8 +119,14 @@ impl<'a> Ranging<'a> {
     }
 }
 
+/// Whether `species` is the soil or the moss of one cell's beds. It lies on the terraces, so its box
+/// is as high as they are, and no plant stands up in it.
+pub(in crate::home) fn is_soil_sheet(species: &str) -> bool {
+    species.starts_with(SOIL_SHEET)
+}
+
 fn detail_mesh_looks_different(species: &str) -> bool {
-    species.starts_with(SOIL_SHEET) || DETAIL_MESH_LOOKS_DIFFERENT.contains(&species)
+    is_soil_sheet(species) || DETAIL_MESH_LOOKS_DIFFERENT.contains(&species)
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
@@ -586,7 +592,7 @@ pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
 
 /// The farthest a tree bends in the wind the gardens stand in, as a share of its height:
 /// `garden_motion.wesl`'s strongest gust, 2.4, times its 0.022 for plants of 3.8 m or more. A lower
-/// tree bends up to 0.4 m further, within the room the camera keeps over every crown.
+/// one bends up to about half a metre further, within the room the camera keeps over every crown.
 const TREE_BEND_SHARE: f32 = 2.4 * 0.022 * BREEZE;
 
 /// A tree's bounds as far as it bends in that wind. `swaying` is what `swaying_bounds` made for a
@@ -614,6 +620,35 @@ pub(in crate::home) fn swaying_tree_box(radius: f32, scale: Vec3) -> Aabb {
         height: 1.0,
     };
     swaying_bounds(&bounds, scale)
+}
+
+/// A plant of an installed release, in the bounds and the place its detail mesh has in the game.
+#[cfg(test)]
+pub(in crate::home) struct InstalledPlant {
+    pub(in crate::home) mesh_file: String,
+    pub(in crate::home) bounds: Aabb,
+    pub(in crate::home) placed: Transform,
+    /// Its size as the layout gives it.
+    pub(in crate::home) height_m: f32,
+    pub(in crate::home) radius_m: f32,
+}
+
+/// The plants of the release in `folder`, the city's origin at the world's.
+#[cfg(test)]
+pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<InstalledPlant> {
+    let release = super::layout::read_release(folder).unwrap();
+    let installed = |plant: &Plant| {
+        let placed = plant_transform(plant, Tier::Detail, Vec3::ZERO)?;
+        let bounds = release.species[&plant.species].of(Tier::Detail)?;
+        Some(InstalledPlant {
+            mesh_file: species_file(Tier::Detail, &plant.species),
+            bounds: swaying_bounds(bounds, placed.scale),
+            placed,
+            height_m: plant.height,
+            radius_m: plant.radius,
+        })
+    };
+    release.plants.iter().filter_map(installed).collect()
 }
 
 /// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
