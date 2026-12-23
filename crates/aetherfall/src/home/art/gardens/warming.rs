@@ -66,7 +66,8 @@ const SAMPLE_SCALE: f32 = 1e-4;
 /// Farther than any camera gets, with a band at its end so the range crossfades as the plants' do.
 const SAMPLE_END_M: Range<f32> = 1.0e6..2.0e6;
 /// The most quiet one frame may count. A long frame must not stand in for the frames in which the
-/// render world asks for the samples' pipelines and reports them.
+/// render world asks for the samples' pipelines and reports them. The quiet time has to last four
+/// frames for that, and at this most it lasts just four: do not raise it.
 const MOST_QUIET_PER_FRAME_S: f32 = 0.1;
 
 /// The sample of one species in one tier, as its surface was when the sample was drawn.
@@ -168,8 +169,8 @@ impl SampledSpecies<'_, '_> {
 }
 
 /// Three corners of `whole`, or `whole` itself where they cannot be taken: slower to draw, but it
-/// asks for the same pipelines. The corners are drawn from the next frame on, long before the quiet
-/// time is over.
+/// asks for the same pipelines. The corners are drawn from the next frame on; `MOST_QUIET_PER_FRAME_S`
+/// keeps the quiet time from being over before their pipelines are reported.
 fn sample_mesh(whole: &Handle<Mesh>, meshes: &Assets<Mesh>, server: &AssetServer) -> Handle<Mesh> {
     if let Some(corners) = meshes.get(whole).and_then(three_corners) {
         server.add(corners)
@@ -179,10 +180,14 @@ fn sample_mesh(whole: &Handle<Mesh>, meshes: &Assets<Mesh>, server: &AssetServer
     }
 }
 
-/// The first three corners of `mesh` as a mesh of the same vertex layout, which is all of a mesh
-/// that picks its pipelines. `None` where it has fewer, an attribute of a format no plant has, or no
-/// corners left to read, as a mesh kept for the card alone.
+/// The first three corners of `mesh` as a mesh of the same vertex layout. That and morph targets are
+/// all of a mesh of loose triangles that picks its pipelines. `None` where it has morph targets,
+/// fewer corners, an attribute of a format no plant has, or no corners left to read, as a mesh kept
+/// for the card alone.
 pub(super) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
+    if mesh.try_has_morph_targets().ok()? {
+        return None;
+    }
     let mut corners = Mesh::new(mesh.primitive_topology(), RenderAssetUsages::default());
     for (attribute, values) in mesh.try_attributes().ok()? {
         corners.insert_attribute(*attribute, first_three(values)?);

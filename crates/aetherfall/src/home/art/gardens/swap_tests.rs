@@ -34,7 +34,7 @@ use bevy::{
     light::{EnvironmentMapLight, NotShadowCaster},
     mesh::{
         Indices, MeshPlugin, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology,
-        VertexAttributeValues,
+        VertexAttributeValues, morph::MorphAttributes,
     },
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
@@ -958,6 +958,26 @@ fn a_corner_format_no_plant_has_is_not_guessed() {
         three_corners(&packed).is_none(),
         "its sample is drawn whole"
     );
+}
+
+#[test]
+fn a_mesh_that_changes_its_shape_is_sampled_whole() {
+    let mut changing = many_corners();
+    let corners = changing.count_vertices();
+    changing.set_morph_targets(vec![MorphAttributes::default(); corners]);
+
+    assert!(
+        three_corners(&changing).is_none(),
+        "it needs other pipelines than three corners without a change"
+    );
+}
+
+#[test]
+fn a_mesh_kept_for_the_card_alone_is_sampled_whole() {
+    let mut kept = many_corners();
+    kept.take_gpu_data().expect("the corners for the card");
+
+    assert!(three_corners(&kept).is_none(), "no corner is left to read");
 }
 
 #[test]
