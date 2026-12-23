@@ -573,16 +573,19 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
 
 /// A far shape has colours and no texture places.
 #[test]
-fn a_mesh_with_colours_alone_compiles_for_the_main_pass() {
+fn a_mesh_with_colours_alone_compiles_for_every_pass() {
     let coloured = [
         "VERTEX_POSITIONS",
         "VERTEX_NORMALS",
         "VERTEX_COLORS",
         "VERTEX_OUTPUT_INSTANCE_INDEX",
     ];
-    for form in FORMS {
-        check_mesh(&shader_source(), &coloured, &[FORWARD, form].concat())
-            .unwrap_or_else(|error| panic!("{form:?}: {error}"));
+    for pass in PASSES.into_iter().chain([&[FORWARD, &[LEAF]].concat()[..]]) {
+        for form in FORMS {
+            let flags = [pass, form].concat();
+            check_mesh(&shader_source(), &coloured, &flags)
+                .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+        }
     }
 }
 

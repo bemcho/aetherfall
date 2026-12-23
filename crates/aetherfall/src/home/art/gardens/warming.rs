@@ -52,9 +52,11 @@ use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
 
 use super::{
     GardenChoice,
+    far::{FarGreen, FarPaint},
     layout::Tier,
-    planting::{GardenSpecies, SpeciesMeshes},
+    planting::GardenSpecies,
     swap::Fitted,
+    wind::GardenMaterial,
 };
 use crate::{
     AppState,
@@ -70,16 +72,32 @@ const SAMPLE_END_M: Range<f32> = 1.0e6..2.0e6;
 /// frames for that, and at this most it lasts just four: do not raise it.
 const MOST_QUIET_PER_FRAME_S: f32 = 0.1;
 
-/// The sample of one species in one tier, as its surface was when the sample was drawn.
+/// What a sample stands for: a species in one tier, or the far shapes of one material.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SampleOf {
+    Species(Tier, String),
+    Far(FarPaint),
+}
+
+/// A sample that is to be drawn.
+struct Wanted {
+    of: SampleOf,
+    lets_light_through: bool,
+    whole: Handle<Mesh>,
+    material: Handle<GardenMaterial>,
+}
+
+/// The sample of one species in one tier or of one kind of far shape, as its surface was when the
+/// sample was drawn.
 #[derive(Component)]
 pub(super) struct PipelineSample {
-    of: (Tier, String),
+    of: SampleOf,
     lets_light_through: bool,
 }
 
 impl PipelineSample {
     pub(super) fn draws(&self, tier: Tier) -> bool {
-        self.of.0 == tier
+        matches!(self.of, SampleOf::Species(of, _) if of == tier)
     }
 }
 
@@ -127,6 +145,7 @@ impl Warmth {
 pub(super) struct SampledSpecies<'w, 's> {
     /// The fit takes the close meshes it gives up out of them (`swap.rs`).
     pub(super) species: ResMut<'w, GardenSpecies>,
+    pub(super) far: Res<'w, FarGreen>,
     warmth: ResMut<'w, Warmth>,
     drawn: Query<'w, 's, (Entity, &'static PipelineSample)>,
     meshes: Res<'w, Assets<Mesh>>,
@@ -139,32 +158,55 @@ impl SampledSpecies<'_, '_> {
     /// samples that are missing, once the city's own picture is complete, which starts the quiet
     /// time again. The species' files must have arrived.
     pub(super) fn warmed(&mut self, commands: &mut Commands, choice: GardenChoice) -> bool {
-        let drawn: BTreeSet<(&(Tier, String), bool)> = self
+        let drawn: BTreeSet<(&SampleOf, bool)> = self
             .drawn
             .iter()
             .map(|(_, sample)| (&sample.of, sample.lets_light_through))
             .collect();
-        let mut missing = self
-            .species
-            .held_at(choice)
-            .filter(|(key, meshes)| !drawn.contains(&(*key, meshes.lets_light_through())))
-            .peekable();
-        if missing.peek().is_none() {
+        let missing: Vec<Wanted> = self
+            .wanted(choice)
+            .filter(|wanted| !drawn.contains(&(&wanted.of, wanted.lets_light_through)))
+            .collect();
+        if missing.is_empty() {
             return self.warmth.warm;
         }
         if !city::own_picture_complete(self.city.as_ref().map(Res::clone)) {
             return false;
         }
-        for (key, meshes) in missing {
+        for wanted in missing {
             // A sample drawn of this mesh with its surface as it was stands for nothing now.
-            for (stale, _) in self.drawn.iter().filter(|(_, sample)| sample.of == *key) {
+            for (stale, _) in self
+                .drawn
+                .iter()
+                .filter(|(_, sample)| sample.of == wanted.of)
+            {
                 commands.entity(stale).despawn();
             }
-            let mesh = sample_mesh(&meshes.mesh, &self.meshes, &self.server);
-            commands.spawn(sample(key, meshes, mesh));
+            let mesh = sample_mesh(&wanted.whole, &self.meshes, &self.server);
+            commands.spawn(sample(wanted, mesh));
         }
         self.warmth.start_over();
         false
+    }
+
+    /// Every sample that `choice` needs.
+    fn wanted(&self, choice: GardenChoice) -> impl Iterator<Item = Wanted> {
+        let of_species = self
+            .species
+            .held_at(choice)
+            .map(|((tier, species), meshes)| Wanted {
+                of: SampleOf::Species(*tier, species.clone()),
+                lets_light_through: meshes.lets_light_through(),
+                whole: meshes.mesh.clone(),
+                material: meshes.material.clone(),
+            });
+        let of_far_shapes = self.far.samples().map(|(paint, mesh, material)| Wanted {
+            of: SampleOf::Far(paint.clone()),
+            lets_light_through: self.far.lets_light_through(),
+            whole: mesh.clone(),
+            material: material.clone(),
+        });
+        of_species.chain(of_far_shapes)
     }
 }
 
@@ -205,17 +247,20 @@ fn first_three(values: &VertexAttributeValues) -> Option<VertexAttributeValues> 
     })
 }
 
-fn sample(key: &(Tier, String), meshes: &SpeciesMeshes, mesh: Handle<Mesh>) -> impl Bundle + use<> {
-    let (tier, species) = key;
+fn sample(wanted: Wanted, mesh: Handle<Mesh>) -> impl Bundle {
+    let name = match &wanted.of {
+        SampleOf::Species(tier, species) => format!("{species} {} sample", tier.name()),
+        SampleOf::Far(paint) => format!("far {paint:?} sample"),
+    };
     (
-        Name::new(format!("{species} {} sample", tier.name())),
+        Name::new(name),
         PipelineSample {
-            of: key.clone(),
-            lets_light_through: meshes.lets_light_through(),
+            of: wanted.of,
+            lets_light_through: wanted.lets_light_through,
         },
         HeldForFirstPicture,
         Mesh3d(mesh),
-        MeshMaterial3d(meshes.material.clone()),
+        MeshMaterial3d(wanted.material),
         Transform::from_scale(Vec3::splat(SAMPLE_SCALE)),
         // Spawned after transform propagation: without it the sample is full size for a frame.
         GlobalTransform::from_scale(Vec3::splat(SAMPLE_SCALE)),

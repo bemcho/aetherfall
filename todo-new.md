@@ -353,6 +353,10 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ## Low priority
 
+### Plain green ground in gardens and lawns, close up (agent2, 23/12/2026)
+
+- [ ] **[agent2]** **The ground under the garden plants is one plain green with a hard edge, no blade and no soil; close up it looks drawn.** Seen in the flower bed beside the Weigh House at 20 m and in the two beds beside the great stairs at 40 m. Give it real turf and soil (from the Roadside set, in the city archive, no LFS), after the speed work.
+
 ### Home look defects found in walks and reviews (agent2, 2026-12-15)
 
 - [ ] **[agent2]** **R-LOOK-10 Plain summary shows comma text and no title.** `home/cards.rs`. The measures read as “Hearth, 55, 57” where MOCK SummaryCard shows a three-row table, and the card has no title. M18 (R131) replaces the card; check it then. home-free-use shots, verify f7f2fefc, main 80b00b7.
