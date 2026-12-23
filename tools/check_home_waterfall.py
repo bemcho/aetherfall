@@ -51,7 +51,9 @@ UNKNOWN_VALUE = 'the Real waterfall value "wild" is not on or off; it counts as 
 BATTLE = "Battle shown after "
 CITY_READY = "Home: new city ready"
 PEAK = re.compile(r"graphics memory moment=quit peak_mib=(\d+)")
-BROKEN = re.compile(r"(?:^|\s)ERROR\s|panicked at|device lost|loading cover expired", re.IGNORECASE)
+# The level is in capitals: window systems warn of an "error" that harms nothing.
+BROKEN = re.compile(
+    r"(?-i:\bERROR\b)|panicked at|device lost|wgpu (?:validation )?error|loading cover expired", re.IGNORECASE)
 
 
 class WaterfallCheckFailed(Exception):

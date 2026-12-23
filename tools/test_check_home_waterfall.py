@@ -27,6 +27,9 @@ import home_city_projection as projection  # noqa: E402
 REPO = TOOLS.parent
 WALK = TOOLS / "walk_home_waterfall.sh"
 FALL_SOURCE = REPO / "crates/aetherfall/src/home/art/waterfall"
+XSETTINGS_WARNING = (
+    "2026-12-23T01:44:21Z  WARN winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS;"
+    " Xft options won't reload automatically")
 CASES = ["rows", "changes", "zoom", "without-maps"]
 FACTORY = Path(os.environ.get("DF_FACTORY") or Path.home() / "Projects/agentic/XPerimental/dark-factory")
 WALKER_STEPS = FACTORY / "integrations/roadside/walk/steps.py"
@@ -131,11 +134,18 @@ class CheckerTests(unittest.TestCase):
             for line, reason in [
                 ("ERROR bevy_render: shader", "an error in the log"),
                 ("thread 'main' panicked at src/x.rs", "an error in the log"),
+                ("WARN x: wgpu error: Validation Error", "an error in the log"),
                 (checker.TODAYS_FALL + "a pipeline cannot be made: x", "given up"),
             ]:
                 with self.subTest(case=case, line=line):
                     self.log(case, [*LOGS[case], line])
                     self.assertIn(reason, self.judge(case)[0])
+
+    def test_a_window_systems_warning_is_no_error(self):
+        self.good(*CASES)
+        for case in CASES:
+            self.log(case, [XSETTINGS_WARNING, *LOGS[case]])
+        self.assertEqual(self.judge(*CASES)[0], "")
 
     def test_after_the_battle_the_fall_may_wait_if_it_comes_back(self):
         self.good("changes")
