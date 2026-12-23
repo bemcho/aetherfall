@@ -1,14 +1,14 @@
 //! The far shapes loaded through the real glTF loader, from files written by the tests.
 
-use bevy::light::TransmittedShadowReceiver;
+use bevy::{asset::LoadState, light::TransmittedShadowReceiver};
 use serde_json::json;
 
 use super::{
     far::FarGroup,
     layout::{Refusal, fixtures},
     swap_tests::{
-        HeldReader, Source, choose, city_with_gardens, container, fit, garden_root_shown, refusal,
-        refused_error, release_with_close_models, run_until,
+        HeldReader, INFILL_MAP, Source, choose, city_with_gardens, container, fit,
+        garden_root_shown, refusal, refused_error, release_with_close_models, run_until,
     },
     tests::count,
     warming::PipelineSample,
@@ -143,6 +143,30 @@ fn a_far_file_that_is_broken_or_lacks_a_mesh_refuses_the_gardens() {
         let file = format!("{GARDENS_SOURCE}://{}", fixtures::FAR_FILE);
         assert!(first.starts_with(&file), "{what}: {first}");
     }
+}
+
+#[test]
+fn a_broken_far_file_refuses_gardens_that_were_planted_anew_meanwhile() {
+    let scratch = Scratch::new("gardens-far-bad-anew");
+    let folder = release_with_far_shapes(&scratch, b"no model");
+    let held = Source {
+        held: &[INFILL_MAP],
+        ..default()
+    };
+    let (mut app, source) = city_with_gardens(&folder, held);
+    run_until(&mut app, "the failure of the far meshes", |app| {
+        let server = app.world().resource::<AssetServer>();
+        let far = app.world().resource::<FarGreen>();
+        far.meshes().count() > 0
+            && far
+                .meshes()
+                .all(|mesh| matches!(server.load_state(mesh), LoadState::Failed(_)))
+    });
+
+    choose(&mut app, GardenChoice::Ultra);
+    app.update();
+    source.let_go(INFILL_MAP);
+    assert_eq!(refusal(&mut app), Refusal::Invalid);
 }
 
 #[test]

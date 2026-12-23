@@ -815,7 +815,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
     };
-    if !far.files_have_answered(&server) {
+    if row.0.draws_far_shapes() && !far.files_have_answered(&server) {
         return;
     }
     MeshRequests {

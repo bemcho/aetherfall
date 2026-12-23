@@ -78,14 +78,17 @@ impl FarGreen {
     }
 
     /// Whether each file that was asked for is in or cannot be had. A mesh of a file that cannot
-    /// fails as its file did, and the fit then refuses the gardens (`swap.rs`).
+    /// fails too, and the fit then refuses the gardens (`swap.rs`). But Bevy reads such a file again
+    /// for each of its meshes and calls it loading from then on. So the answer stays once the meshes
+    /// have been asked for.
     pub(super) fn files_have_answered(&self, server: &AssetServer) -> bool {
-        self.files.values().all(|file| {
-            matches!(
-                server.load_state(file),
-                LoadState::Loaded | LoadState::Failed(_)
-            )
-        })
+        !self.meshes.is_empty()
+            || self.files.values().all(|file| {
+                matches!(
+                    server.load_state(file),
+                    LoadState::Loaded | LoadState::Failed(_)
+                )
+            })
     }
 
     /// Asks for what `choice` draws of the shapes of `release`, whose files have answered: nothing
