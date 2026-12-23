@@ -776,18 +776,22 @@ class SafeStops(Installation):
         first_on_path.mkdir()
         program = first_on_path / tool
         # It leaves the path before it starts the real tool: that may itself look for the next one.
-        program.write_text(f'#!/bin/sh\nkill -"$FAKE_UNPACK_SIGNAL" 0\nPATH="$PLAIN_PATH"\nexec {tool} "$@"\n')
+        program.write_text(f'#!/bin/sh\n: > "$SIGNALLED_AGAIN"\nkill -"$FAKE_UNPACK_SIGNAL" 0\nPATH="$PLAIN_PATH"\nexec {tool} "$@"\n')
         program.chmod(0o755)
         self.environment["PLAIN_PATH"] = str(self.programs)
+        self.environment["SIGNALLED_AGAIN"] = str(self.signalled_again)
         self.environment["PATH"] = f"{first_on_path}:{self.programs}"
 
     def test_a_second_signal_does_not_stop_the_clean_up(self):
+        self.signalled_again = self.scratch / "signalled again"
         for tool in ("chmod", "rm", "rmdir"):
             self.signal_again_during(tool)
             for name, code in (("HUP", 129), ("INT", 130), ("TERM", 143)):
                 with self.subTest(tool=tool, signal=name):
                     self.environment["FAKE_UNPACK_SIGNAL"] = name
+                    self.signalled_again.unlink(missing_ok=True)
                     run = self.install()
+                    self.assertTrue(self.signalled_again.exists(), f"{tool} never ran: no second signal came")
                     self.assertEqual(run.code, code, run.output)
                     self.assertEqual([entry.name for entry in self.data.iterdir()], ["downloads"])
 
