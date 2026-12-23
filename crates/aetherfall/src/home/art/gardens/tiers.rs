@@ -16,9 +16,8 @@
 //! own cull size.
 //!
 //! Low and High count these pixels in a picture of 720 lines, whatever the screen. Ultra counts them
-//! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], that of a dense
-//! tree over [`DENSE_TREE_CLOSE_PX`], and places no switch near a distance the close views look from
-//! ([`CLOSE_VIEWS_M`]).
+//! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], and places
+//! no switch near a distance the close views look from ([`CLOSE_VIEWS_M`]).
 
 use std::{f32::consts::FRAC_PI_4, ops::Range};
 
@@ -38,16 +37,10 @@ const CULL_PX: f32 = 4.0;
 const DETAIL_PX: f32 = 72.0;
 /// Low's nearer cull: twice the study's, for half the distance.
 const LOW_CULL_PX: f32 = 8.0;
-/// Ultra draws the close mesh of a plant projecting more, unless it is one of the [`DENSE_TREES`].
-/// Just above [`DETAIL_PX`]: the owner wants the finest plants as far as they can be told apart, so
-/// the detail mesh is only a short step on the way to the distance mesh.
-const CLOSE_PX: f32 = 80.0;
-/// The trees whose close meshes have so many triangles that, small on the screen, a dozen and more lie
-/// on one pixel: up to 250,000 for one tree.
-const DENSE_TREES: [&str; 3] = ["cypress", "holm-oak", "shrub-tall"];
-/// Ultra draws the close mesh of a [`DENSE_TREES`] tree projecting more. Below it the detail mesh, with
-/// about 20,000 triangles, still has one or two on every pixel.
-const DENSE_TREE_CLOSE_PX: f32 = 175.0;
+/// Ultra draws the close mesh of a plant projecting more. Below it the detail mesh, with up to about
+/// 20,000 triangles, still has one or two on every pixel, where a tree's close mesh has a dozen and
+/// more.
+const CLOSE_PX: f32 = 175.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
 /// High still draws. The owner chooses this size from pictures.
 const ULTRA_CULL_PX: f32 = 8.0;
@@ -109,20 +102,7 @@ impl ViewLines {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Finest {
     Close,
-    /// The close mesh of one of the [`DENSE_TREES`].
-    DenseClose,
     Detail,
-}
-
-impl Finest {
-    /// The finest mesh of a plant whose species has a close one.
-    pub(super) fn close_of(species: &str) -> Self {
-        if DENSE_TREES.contains(&species) {
-            Self::DenseClose
-        } else {
-            Self::Close
-        }
-    }
 }
 
 /// The focal length in pixels of a view `view_height_px` high with the vertical field of view
@@ -210,15 +190,14 @@ fn ultra_ranges(
     let cull = at(ULTRA_CULL_PX).max(class.distance_at(STUDY_LINES, CULL_PX));
     match finest {
         Finest::Detail => two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
-        Finest::Close => three_levels(CLOSE_PX, at, cull),
-        Finest::DenseClose => three_levels(DENSE_TREE_CLOSE_PX, at, cull),
+        Finest::Close => three_levels(at, cull),
     }
 }
 
-/// The close mesh to where the plant projects `close_px`, then the detail mesh, then the distance mesh
+/// The close mesh to where the plant projects [`CLOSE_PX`], then the detail mesh, then the distance mesh
 /// to the `cull` distance. `at` gives the distance at which the plant projects so many pixels.
-fn three_levels(close_px: f32, at: impl Fn(f32) -> f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
-    let close = clear_of_the_close_views(at(close_px).max(CLOSE_VIEWS_M[0]));
+fn three_levels(at: impl Fn(f32) -> f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
+    let close = clear_of_the_close_views(at(CLOSE_PX).max(CLOSE_VIEWS_M[0]));
     let beyond_close = close * (1.0 + MARGINS_BETWEEN_SWITCHES * SWITCH_MARGIN);
     let detail = clear_of_the_close_views(at(DETAIL_PX).max(beyond_close));
     let nearer = band(close, SWITCH_MARGIN);
@@ -346,7 +325,7 @@ mod tests {
     /// Every way Ultra ranges a plant of every size.
     fn every_ultra_ranging() -> impl Iterator<Item = UltraRanging> {
         ViewLines::ALL.into_iter().flat_map(|lines| {
-            [Finest::Close, Finest::DenseClose, Finest::Detail]
+            [Finest::Close, Finest::Detail]
                 .into_iter()
                 .flat_map(move |finest| {
                     sizes().map(move |size| {
@@ -535,7 +514,7 @@ mod tests {
         let class = SizeClass::of(4.0);
         for choice in [GardenChoice::Low, GardenChoice::High] {
             for lines in ViewLines::ALL {
-                for finest in [Finest::Close, Finest::DenseClose, Finest::Detail] {
+                for finest in [Finest::Close, Finest::Detail] {
                     assert!(
                         tier_ranges(choice, lines, finest, class) == high_or_low(choice, class),
                         "{choice:?} {lines:?} {finest:?}"
@@ -576,7 +555,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(tiers(Finest::Close), Tier::ALL);
-        assert_eq!(tiers(Finest::DenseClose), Tier::ALL);
         assert_eq!(tiers(Finest::Detail), Tier::EVERY_PLANT);
     }
 
@@ -632,43 +610,15 @@ mod tests {
         let class = SizeClass::of(32.0);
         for lines in ViewLines::ALL {
             let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
-            for (finest, close_px) in [
-                (Finest::Close, CLOSE_PX),
-                (Finest::DenseClose, DENSE_TREE_CLOSE_PX),
-            ] {
-                let ranges = tier_ranges(GardenChoice::Ultra, lines, finest, class);
-                for (pixels, (_, range)) in [close_px, DETAIL_PX].into_iter().zip(&ranges) {
-                    let switch = distance_for_pixels(32.0, pixels, focal);
-                    assert!(
-                        close(range.end_margin.start, switch * 0.97),
-                        "{lines:?}, {finest:?}: {pixels} px at {switch} m, not {:?}",
-                        range.end_margin
-                    );
-                }
+            let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::Close, class);
+            for (pixels, (_, range)) in [175.0, DETAIL_PX].into_iter().zip(&ranges) {
+                let switch = distance_for_pixels(32.0, pixels, focal);
+                assert!(
+                    close(range.end_margin.start, switch * 0.97),
+                    "{lines:?}: {pixels} px at {switch} m, not {:?}",
+                    range.end_margin
+                );
             }
-        }
-    }
-
-    /// The owner's rule: a dense tree takes its detail mesh where it is less than 175 lines high.
-    #[test]
-    fn a_dense_tree_shows_its_close_mesh_down_to_175_lines() {
-        let close_px_of = |finest| {
-            let class = SizeClass::of(32.0);
-            let ranges = tier_ranges(GardenChoice::Ultra, ViewLines::ALL[0], finest, class);
-            let focal = focal_px(ViewLines::ALL[0].count() as f32, VERTICAL_FOV);
-            32.0 * focal * 0.97 / ranges[0].1.end_margin.start
-        };
-        assert!(close(close_px_of(Finest::DenseClose), 175.0));
-        assert!(close(close_px_of(Finest::Close), 80.0));
-    }
-
-    #[test]
-    fn only_the_dense_trees_leave_their_close_mesh_early() {
-        for tree in ["cypress", "holm-oak", "shrub-tall"] {
-            assert_eq!(Finest::close_of(tree), Finest::DenseClose, "{tree}");
-        }
-        for plant in ["shrub", "olive", "dandelion"] {
-            assert_eq!(Finest::close_of(plant), Finest::Close, "{plant}");
         }
     }
 

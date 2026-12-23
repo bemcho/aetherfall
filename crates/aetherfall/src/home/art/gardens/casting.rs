@@ -8,6 +8,9 @@
 //! A plant that throws no shadow has none on itself either, and a tree would lose its dark side. So
 //! it carries a tag instead by which `garden_motion.wesl` shades it with its own crown.
 //!
+//! While a close mesh throws a shadow it has a stand-in for the coarser shadow maps
+//! (`shadow_maps.rs`).
+//!
 //! The limits of the plants are spread over the last part of the reach, so that their shadows come
 //! and go one by one and not in a ring round the camera.
 
@@ -18,6 +21,7 @@ use bevy::{light::NotShadowCaster, mesh::MeshTag, prelude::*};
 use super::{
     active_eyes,
     planting::{CELL_M, GardenChunk},
+    shadow_maps::{MiddleForm, StandIn, StandsIn},
 };
 
 /// No plant farther from the camera throws a shadow.
@@ -52,13 +56,20 @@ impl Default for ThrowsNoShadow {
 #[derive(Component)]
 pub(super) struct NearTheCamera;
 
+type PlantShadow = (
+    &'static GlobalTransform,
+    Has<NotShadowCaster>,
+    Option<&'static MiddleForm>,
+    Option<&'static StandIn>,
+);
+
 /// Lets the plants near an active camera throw shadows, and no others. Chunks out of reach now and
 /// before are not looked into.
 pub(super) fn cast_only_near_the_camera(
     mut commands: Commands,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     chunks: Query<(Entity, &GlobalTransform, &Children, Has<NearTheCamera>), With<GardenChunk>>,
-    plants: Query<(&GlobalTransform, Has<NotShadowCaster>), With<Mesh3d>>,
+    plants: Query<PlantShadow, (With<Mesh3d>, Without<StandsIn>)>,
 ) {
     let eyes = active_eyes(&cameras);
     for (chunk, middle, chunk_plants, was_near) in &chunks {
@@ -72,14 +83,22 @@ pub(super) fn cast_only_near_the_camera(
             commands.entity(chunk).remove::<NearTheCamera>();
         }
         for &plant in chunk_plants {
-            let Ok((stands, casts_none)) = plants.get(plant) else {
+            let Ok((stands, casts_none, middle_form, stand_in)) = plants.get(plant) else {
                 continue;
             };
             let casts = casts_a_shadow(stands.translation(), &eyes);
             if casts && casts_none {
                 commands.entity(plant).remove::<ThrowsNoShadow>();
+                if let Some(form) = middle_form {
+                    let stand_in = form.spawn(&mut commands, chunk);
+                    commands.entity(plant).insert(stand_in);
+                }
             } else if !casts && !casts_none {
                 commands.entity(plant).insert(ThrowsNoShadow::default());
+                if let Some(&StandIn(stand_in)) = stand_in {
+                    commands.entity(stand_in).despawn();
+                    commands.entity(plant).remove::<StandIn>();
+                }
             }
         }
     }
@@ -106,7 +125,13 @@ fn limit_m(at: Vec3) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{
+        camera::{
+            primitives::Aabb,
+            visibility::{RenderLayers, VisibilityRange},
+        },
+        ecs::system::RunSystemOnce,
+    };
 
     use super::*;
 
@@ -206,6 +231,40 @@ mod tests {
         move_to(&mut world, camera, Vec3::X * 5000.0);
         assert_eq!(casting(&mut world, &plants), [false]);
         assert_eq!(marked(&mut world), 0);
+    }
+
+    /// The stand-in goes with the shadow: in the plant's chunk, on a layer that no camera sees and
+    /// without a range, for Bevy would leave it out by it.
+    #[test]
+    fn a_plant_with_a_middle_form_has_a_stand_in_just_while_it_casts() {
+        let mut world = World::new();
+        let camera = camera_at(&mut world, Vec3::ZERO);
+        let plants = chunk_of(&mut world, Vec3::ZERO, &[Vec3::X, Vec3::Z]);
+        world.entity_mut(plants[0]).insert(MiddleForm {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            transform: Transform::from_translation(Vec3::X),
+            aabb: Aabb::default(),
+        });
+        for _ in 0..2 {
+            assert_eq!(casting(&mut world, &plants), [true, true]);
+            let mut stand_ins = world.query_filtered::<Entity, With<StandsIn>>();
+            let stand_in = stand_ins.single(&world).expect("one stand-in");
+            assert_eq!(world.get::<StandIn>(plants[0]).unwrap().0, stand_in);
+            assert!(world.get::<StandIn>(plants[1]).is_none());
+            let stands_in = world.entity(stand_in);
+            assert_eq!(
+                stands_in.get::<ChildOf>(),
+                world.entity(plants[0]).get::<ChildOf>()
+            );
+            assert!(!stands_in.contains::<VisibilityRange>());
+            let layers = stands_in.get::<RenderLayers>().unwrap();
+            assert!(!layers.intersects(&RenderLayers::default()));
+        }
+        move_to(&mut world, camera, Vec3::X * 5000.0);
+        assert_eq!(casting(&mut world, &plants), [false, false]);
+        assert_eq!(world.query::<&StandsIn>().iter(&world).count(), 0);
+        assert!(world.get::<StandIn>(plants[0]).is_none());
     }
 
     #[test]

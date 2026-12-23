@@ -70,6 +70,7 @@ mod layout;
 mod planting;
 #[cfg(test)]
 mod shader_check;
+mod shadow_maps;
 mod subtractions;
 mod swap;
 #[cfg(test)]
@@ -326,6 +327,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
+    shadow_maps::add(app);
     ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {

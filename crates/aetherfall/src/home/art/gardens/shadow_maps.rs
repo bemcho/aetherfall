@@ -1,0 +1,431 @@
+//! Which plants are drawn into which of the sun's shadow maps.
+//!
+//! Bevy lists for each map every plant that throws a shadow in the box round the map, and each is
+//! drawn there with all the triangles of its close mesh: half a million for a tree, four times a
+//! picture. Two things change those lists after Bevy has made them.
+//!
+//! - **The middle form.** From the second map on a plant with a close mesh is drawn with its detail
+//!   mesh, as a stand-in: an entity of its own on a layer that no camera sees. It has no
+//!   `VisibilityRange`, because Bevy would leave it out on the card at the close mesh's distances.
+//! - **The reach.** A map takes only the plants whose shadow can fall into the part of the view that
+//!   is read from it. `caster_planes.rs` leaves out whatever stands beside that part as the sun sees
+//!   it. This leaves out as well what stands behind it, and works where that rule has no ground to
+//!   go by.
+//!
+//! No `gt_*` crate has casters.
+
+use bevy::{
+    camera::{
+        primitives::Aabb,
+        visibility::{
+            CascadesVisibleEntities, NoAutoAabb, RenderLayers, SetViewVisibility, ViewVisibility,
+            VisibilitySystems,
+        },
+    },
+    light::{Cascade, CascadeShadowConfig, Cascades, SimulationLightSystems},
+    math::{Affine3A, Vec3A},
+    prelude::*,
+};
+
+use super::{planting::GardenDecoration, wind::GardenMaterial};
+use crate::AppState;
+
+/// No camera and no light looks at this layer: only the lists below name what is on it.
+const UNSEEN_LAYER: usize = 30;
+/// The first map drawn with the middle forms. The one before it shows a leaf's own edge.
+const FIRST_COARSE_MAP: usize = 1;
+/// Lower than the island's keel, at 1,446 m, on which the last shadows fall.
+const LOWEST_M: f32 = 1_400.0;
+/// Under a sun as low as this a shadow falls across the whole city, and no plant is left out.
+const LOWEST_SUN: f32 = 0.05;
+/// How far aside of a place the shader reads a map: this much, and so many of the map's texels.
+/// `caster_planes.rs` counts it out.
+const LOOK_ASIDE_M: f32 = 3.0;
+const LOOK_ASIDE_TEXELS: f32 = 9.0;
+
+pub(super) fn add(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        choose_the_casters
+            .after(SimulationLightSystems::CheckLightVisibility)
+            .before(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible)
+            .run_if(in_state(AppState::Home)),
+    );
+}
+
+/// On a close mesh whose plant has a detail mesh too: what stands in for it in the coarser maps.
+#[derive(Component, Clone)]
+pub(super) struct MiddleForm {
+    pub(super) mesh: Handle<Mesh>,
+    pub(super) material: Handle<GardenMaterial>,
+    pub(super) transform: Transform,
+    pub(super) aabb: Aabb,
+}
+
+/// On a close mesh that throws a shadow: its stand-in.
+#[derive(Component)]
+pub(super) struct StandIn(pub(super) Entity);
+
+/// On the stand-in itself.
+#[derive(Component)]
+pub(super) struct StandsIn;
+
+impl MiddleForm {
+    /// Puts the stand-in into the plant's `chunk`.
+    pub(super) fn spawn(&self, commands: &mut Commands, chunk: Entity) -> StandIn {
+        let stand_in = commands.spawn((
+            StandsIn,
+            ChildOf(chunk),
+            Mesh3d(self.mesh.clone()),
+            MeshMaterial3d(self.material.clone()),
+            self.transform,
+            self.aabb,
+            NoAutoAabb,
+            RenderLayers::layer(UNSEEN_LAYER),
+            Pickable::IGNORE,
+        ));
+        StandIn(stand_in.id())
+    }
+}
+
+type Plants<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static GlobalTransform,
+        &'static Aabb,
+        Option<&'static StandIn>,
+    ),
+    With<GardenDecoration>,
+>;
+
+fn choose_the_casters(
+    mut suns: Query<(
+        &GlobalTransform,
+        &CascadeShadowConfig,
+        &Cascades,
+        &mut CascadesVisibleEntities,
+    )>,
+    cameras: Query<(&GlobalTransform, &Projection)>,
+    plants: Plants,
+    mut stand_ins: Query<&mut ViewVisibility, With<StandsIn>>,
+) {
+    for (sun, config, cascades, mut lists) in &mut suns {
+        let to_sun = Vec3A::from(*sun.back());
+        for (view, lists) in &mut lists.entities {
+            let (Ok((camera, Projection::Perspective(lens))), Some(maps)) =
+                (cameras.get(*view), cascades.cascades.get(view))
+            else {
+                continue;
+            };
+            for (map, list) in lists.iter_mut().enumerate() {
+                let read = maps
+                    .get(map)
+                    .map(|cascade| ReadPart::of_map(map, cascade, config, camera, lens));
+                list.entities.retain_mut(|caster| {
+                    let Ok((stands, bounds, stand_in)) = plants.get(*caster) else {
+                        return true;
+                    };
+                    if read
+                        .as_ref()
+                        .is_some_and(|read| !read.can_be_shaded(stands, bounds, to_sun))
+                    {
+                        return false;
+                    }
+                    if map >= FIRST_COARSE_MAP
+                        && let Some(&StandIn(stand_in)) = stand_in
+                        && let Ok(mut drawn) = stand_ins.get_mut(stand_in)
+                    {
+                        // Without this Bevy does not hand it to the renderer.
+                        drawn.set_visible();
+                        *caster = stand_in;
+                    }
+                    true
+                });
+                // As Bevy leaves them: the renderer compares each list with the last one in order.
+                list.entities.sort_unstable();
+            }
+        }
+    }
+}
+
+/// The part of the view that is read from one map, in the camera's own space.
+struct ReadPart {
+    camera_from_world: Affine3A,
+    near_m: f32,
+    far_m: f32,
+    half_width: f32,
+    half_height: f32,
+    look_aside_m: f32,
+}
+
+impl ReadPart {
+    fn of_map(
+        map: usize,
+        cascade: &Cascade,
+        config: &CascadeShadowConfig,
+        camera: &GlobalTransform,
+        lens: &PerspectiveProjection,
+    ) -> Self {
+        // The shader filters a wide edge of the map before in this one (`sun_penumbra.wesl`), so
+        // this one is read from where the map before it begins.
+        let near_m = map.checked_sub(2).map_or(0.0, |ends| {
+            (1.0 - config.overlap_proportion) * config.bounds[ends]
+        });
+        let half_height = (0.5 * lens.fov).tan();
+        Self {
+            camera_from_world: camera.affine().inverse(),
+            near_m,
+            far_m: config.bounds[map],
+            half_width: half_height * lens.aspect_ratio,
+            half_height,
+            look_aside_m: LOOK_ASIDE_M + LOOK_ASIDE_TEXELS * cascade.texel_size,
+        }
+    }
+
+    /// Whether the shadow of a plant with these bounds can fall into the part.
+    fn can_be_shaded(&self, stands: &GlobalTransform, bounds: &Aabb, to_sun: Vec3A) -> bool {
+        if to_sun.y <= LOWEST_SUN {
+            return true;
+        }
+        let from = stands.affine().transform_point3a(bounds.center);
+        let radius_m = stands.radius_vec3a(bounds.half_extents);
+        let down_m = (from.y + radius_m - LOWEST_M).max(0.0) / to_sun.y;
+        self.is_touched(from, from - to_sun * down_m, radius_m + self.look_aside_m)
+    }
+
+    /// Whether a ball that moves from one place to the other can touch the part. In doubt yes: it
+    /// is no only where the ball stays on the far side of one of the part's planes.
+    fn is_touched(&self, from: Vec3A, to: Vec3A, radius_m: f32) -> bool {
+        let ends = [from, to].map(|end| self.camera_from_world.transform_point3a(end));
+        // Each way out of the part, and how far out the plane lies.
+        let side = |x: f32, y: f32, half: f32| (Vec3A::new(x, y, half).normalize(), 0.0);
+        [
+            (Vec3A::Z, -self.near_m),
+            (Vec3A::NEG_Z, self.far_m),
+            side(1.0, 0.0, self.half_width),
+            side(-1.0, 0.0, self.half_width),
+            side(0.0, 1.0, self.half_height),
+            side(0.0, -1.0, self.half_height),
+        ]
+        .into_iter()
+        .all(|(outward, plane_m)| {
+            ends.iter()
+                .any(|end| end.dot(outward) - plane_m <= radius_m)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    use bevy::{camera::visibility::VisibleMeshEntities, ecs::system::RunSystemOnce};
+
+    use super::*;
+
+    const EYE: Vec3 = Vec3::new(0.0, 1_610.0, 0.0);
+    const PLANT_RADIUS_M: f32 = 1.0;
+
+    /// Four maps as Home's sun has them, of a texel each that is small beside the plants.
+    fn config() -> CascadeShadowConfig {
+        CascadeShadowConfig {
+            bounds: vec![12.0, 90.0, 600.0, 3_900.0],
+            overlap_proportion: 0.2,
+            minimum_distance: 0.1,
+        }
+    }
+
+    fn cascade() -> Cascade {
+        Cascade {
+            world_from_cascade: Mat4::IDENTITY,
+            clip_from_cascade: Mat4::IDENTITY,
+            clip_from_world: Mat4::IDENTITY,
+            texel_size: 0.01,
+        }
+    }
+
+    /// An eye that looks along -Z, level with the horizon.
+    fn camera() -> GlobalTransform {
+        GlobalTransform::from_translation(EYE)
+    }
+
+    fn lens() -> PerspectiveProjection {
+        PerspectiveProjection {
+            fov: FRAC_PI_4,
+            aspect_ratio: 16.0 / 9.0,
+            ..default()
+        }
+    }
+
+    fn plant_bounds() -> Aabb {
+        Aabb {
+            center: Vec3A::ZERO,
+            half_extents: Vec3A::splat(PLANT_RADIUS_M / 3.0_f32.sqrt()),
+        }
+    }
+
+    fn overhead() -> Vec3A {
+        Vec3A::Y
+    }
+
+    /// Whether a plant this far from the eye can shade what is read from the map.
+    fn shades(map: usize, from_the_eye: Vec3, to_sun: Vec3A) -> bool {
+        let read = ReadPart::of_map(map, &cascade(), &config(), &camera(), &lens());
+        let stands = GlobalTransform::from_translation(EYE + from_the_eye);
+        read.can_be_shaded(&stands, &plant_bounds(), to_sun)
+    }
+
+    #[test]
+    fn a_plant_over_the_picture_shades_it_and_one_under_it_does_not() {
+        assert!(shades(0, Vec3::new(0.0, 30.0, -8.0), overhead()));
+        assert!(!shades(0, Vec3::new(0.0, -30.0, -8.0), overhead()));
+    }
+
+    #[test]
+    fn a_plant_out_of_the_picture_shades_it_only_when_its_shadow_falls_there() {
+        let beside = Vec3::new(40.0, 20.0, -20.0);
+        assert!(!shades(1, beside, overhead()));
+        let sun_beyond_it = Vec3A::new(2.0, 1.0, 0.0).normalize();
+        assert!(shades(1, beside, sun_beyond_it));
+        let sun_on_the_other_side = Vec3A::new(-2.0, 1.0, 0.0).normalize();
+        assert!(!shades(1, beside, sun_on_the_other_side));
+    }
+
+    #[test]
+    fn a_plant_behind_the_eye_shades_nothing_of_a_far_map() {
+        let behind = Vec3::new(0.0, 5.0, 50.0);
+        for map in 0..4 {
+            assert!(!shades(map, behind, overhead()), "map {map}");
+        }
+    }
+
+    /// The shader looks up a wide edge of one map in the next.
+    #[test]
+    fn a_map_takes_the_plants_of_the_map_before_it_too() {
+        let near = Vec3::new(0.0, 5.0, -6.0);
+        assert!(shades(0, near, overhead()));
+        assert!(shades(1, near, overhead()));
+        assert!(!shades(3, near, overhead()));
+        let far = Vec3::new(0.0, 5.0, -50.0);
+        assert!(!shades(0, far, overhead()));
+        assert!(shades(1, far, overhead()));
+        assert!(shades(2, far, overhead()));
+    }
+
+    #[test]
+    fn a_plant_just_past_the_pictures_edge_is_kept_as_far_as_the_shader_looks_aside() {
+        let edge_m = 50.0 * (FRAC_PI_4 / 2.0).tan() * 16.0 / 9.0;
+        let past_the_edge = |metres: f32| Vec3::new(edge_m + metres, 0.0, -50.0);
+        assert!(shades(1, past_the_edge(LOOK_ASIDE_M), overhead()));
+        assert!(!shades(1, past_the_edge(LOOK_ASIDE_M + 10.0), overhead()));
+    }
+
+    #[test]
+    fn under_a_sun_on_the_horizon_every_plant_is_kept() {
+        assert!(shades(0, Vec3::new(500.0, 0.0, 500.0), Vec3A::X));
+    }
+
+    /// The places a ray meets on its way through the plant and on are never missed: whatever is
+    /// seen in a map's part and has a plant between it and the sun, has that plant in its map.
+    #[test]
+    fn no_place_in_the_picture_loses_a_plant_that_shades_it() {
+        let config = config();
+        let half_height = (FRAC_PI_4 / 2.0).tan();
+        for to_sun in [
+            Vec3A::new(-3.0, 5.0, 2.0),
+            Vec3A::new(5.0, 1.0, 0.0),
+            Vec3A::new(0.1, 1.0, -4.0),
+        ]
+        .map(Vec3A::normalize)
+        {
+            for (map, &far_m) in config.bounds.iter().enumerate() {
+                let near_m = map
+                    .checked_sub(1)
+                    .map_or(0.1, |before| 0.8 * config.bounds[before]);
+                for step in 0..200_u16 {
+                    let share = |stride: u16| f32::from(step * stride % 200) / 199.0;
+                    let depth_m = near_m + (far_m - near_m) * share(37);
+                    let seen = Vec3::new(
+                        (2.0 * share(71) - 1.0) * half_height * 16.0 / 9.0 * depth_m,
+                        (2.0 * share(113) - 1.0) * half_height * depth_m,
+                        -depth_m,
+                    );
+                    if seen.y + EYE.y < LOWEST_M {
+                        continue;
+                    }
+                    let plant = seen + Vec3::from(to_sun) * 60.0 * share(151);
+                    assert!(shades(map, plant, to_sun), "map {map}: {plant} over {seen}");
+                }
+            }
+        }
+    }
+
+    /// A sun overhead and a camera, with every plant in all four of the sun's lists.
+    fn sun_over(world: &mut World, plants: &[Entity]) -> Entity {
+        let view = world
+            .spawn((camera(), Projection::Perspective(lens())))
+            .id();
+        let lists = (0..4)
+            .map(|_| VisibleMeshEntities {
+                entities: plants.to_vec(),
+            })
+            .collect();
+        let sun = Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2));
+        world.spawn((
+            GlobalTransform::from(sun),
+            config(),
+            Cascades {
+                cascades: std::iter::once((view, vec![cascade(); 4])).collect(),
+            },
+            CascadesVisibleEntities {
+                entities: std::iter::once((view, lists)).collect(),
+            },
+        ));
+        view
+    }
+
+    fn plant_at(world: &mut World, from_the_eye: Vec3) -> Entity {
+        world
+            .spawn((
+                GardenDecoration("p close".to_owned()),
+                GlobalTransform::from_translation(EYE + from_the_eye),
+                plant_bounds(),
+            ))
+            .id()
+    }
+
+    fn lists_of(world: &mut World, view: Entity) -> Vec<Vec<Entity>> {
+        let mut suns = world.query::<&CascadesVisibleEntities>();
+        suns.single(world).unwrap().entities[&view]
+            .iter()
+            .map(|list| list.entities.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_close_mesh_shades_the_first_map_itself_and_the_others_by_its_stand_in() {
+        let mut world = World::new();
+        let plant = plant_at(&mut world, Vec3::new(0.0, 2.0, -6.0));
+        let stand_in = world.spawn((StandsIn, ViewVisibility::default())).id();
+        world.entity_mut(plant).insert(StandIn(stand_in));
+        let view = sun_over(&mut world, &[plant]);
+        world.run_system_once(choose_the_casters).unwrap();
+        let lists = lists_of(&mut world, view);
+        assert_eq!(lists[..3], [vec![plant], vec![stand_in], vec![stand_in]]);
+        assert!(world.get::<ViewVisibility>(stand_in).unwrap().get());
+    }
+
+    #[test]
+    fn what_is_no_plant_stays_in_every_list_and_a_plant_without_a_stand_in_is_itself() {
+        let mut world = World::new();
+        let out_of_reach = plant_at(&mut world, Vec3::new(0.0, 2.0, 500.0));
+        let wall = world.spawn((camera(), plant_bounds())).id();
+        let plant = plant_at(&mut world, Vec3::new(0.0, 2.0, -6.0));
+        let view = sun_over(&mut world, &[plant, wall, out_of_reach]);
+        world.run_system_once(choose_the_casters).unwrap();
+        let both = vec![wall.min(plant), wall.max(plant)];
+        let lists = lists_of(&mut world, view);
+        assert_eq!(lists, [both.clone(), both.clone(), both, vec![wall]]);
+    }
+}
