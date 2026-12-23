@@ -469,6 +469,36 @@ mod tests {
         Ok(wgsl)
     }
 
+    /// The twin of the shader's function of this name.
+    fn is_turned_from_the_sun(lit: Vec3, surface: Vec3, asked_with: Vec3, to_sun: Vec3) -> bool {
+        surface.dot(asked_with).signum() * lit.dot(to_sun) < 0.0
+    }
+
+    /// Bevy lights a surface by its normal and the light through it by that normal turned round.
+    #[test]
+    fn a_leaf_leaves_out_just_the_side_that_gets_no_sun() {
+        let rule = "return side * dot(plant_lit_normal, to_sun) < 0.0;";
+        assert!(PENUMBRA.contains(rule), "the twin follows another rule");
+        let to_sun = Vec3::new(-3.0, 5.0, 2.0).normalize();
+        let normals = [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::new(1.0, 2.0, -3.0).normalize(),
+        ];
+        for surface in normals.into_iter().flat_map(|normal| [normal, -normal]) {
+            // A normal map bends the light's normal, up to past the surface's edge.
+            for bent in [Vec3::ZERO, Vec3::new(0.3, -0.2, 0.4), to_sun, -to_sun] {
+                let lit = (surface + 1.2 * bent).normalize();
+                for (asked_with, lit_side) in [(surface, lit), (-surface, -lit)] {
+                    let sun = lit_side.dot(to_sun);
+                    let turned = is_turned_from_the_sun(lit, surface, asked_with, to_sun);
+                    assert_eq!(turned, sun < 0.0, "{surface} bent to {lit}: {sun}");
+                }
+            }
+        }
+    }
+
     /// It proves that the text builds within Bevy's own shader, not how the edges look.
     #[test]
     fn bevys_lit_shader_builds_with_the_penumbra() {

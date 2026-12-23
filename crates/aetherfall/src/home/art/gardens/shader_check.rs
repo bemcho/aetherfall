@@ -573,6 +573,7 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
             "plant_own_shade",
             "LEAF_ENGINE_EDGE_M",
             "is_turned_from_the_sun",
+            "set_plant_normals",
         ] {
             assert!(wgsl.contains(part), "no {part}");
         }

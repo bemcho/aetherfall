@@ -438,7 +438,8 @@ fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {
 }
 
 /// Whether this side of a leaf is turned away from the sun: Bevy multiplies what the map says there by
-/// 0. A leaf has two sides and the sun is on one, so half of all questions need no answer.
+/// 0, as long as no plant has a clear coat, whose normal is its own. A leaf has two sides and the sun
+/// is on one, so half of all questions need no answer. `tests::is_turned_from_the_sun` is its twin.
 fn is_turned_from_the_sun(light_id: u32, surface_normal: vec3<f32>) -> bool {
     let to_sun = view_bindings::lights.directional_lights[light_id].direction_to_light;
     let side = sign(dot(plant_surface_normal, surface_normal));
