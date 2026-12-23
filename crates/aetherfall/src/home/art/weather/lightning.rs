@@ -1,13 +1,16 @@
-//! Lightning inside the fog under the island (owner, 23/12/2026): from time to time a soft glow
-//! shines through the fog at Clouds Ultra, two or three flickers within half a second, and no bolt.
+//! Lightning inside the fog under the island (owner, 23/12/2026): from time to time it shines through
+//! the fog's hollows at Clouds Ultra, two or three soft flickers in about half a second, and no bolt.
 //! `sea.rs` carries the [`Glow`] to the fog's shader (`flash_glow`).
 //!
 //! - **Which flash.** The flashes are numbered, and [`Flash::numbered`] makes each one's pause, place
 //!   and flickers from its number: a film repeats, and a player meets no pattern.
 //! - **When.** [`FogLightning`] waits a pause, shorter in the storm, and plays the flash. Pause and
 //!   Settings hold it.
-//! - **Off** with its own row on the Game tab ([`FogLightningRow`]), with Reduce Motion, which ends
-//!   even a flash that is held, and with `--no-sky-flashes`.
+//! - **Off** with its own row on the Game tab ([`FogLightningRow`]), with Reduce Motion and with
+//!   `--no-sky-flashes`. A flash that is cut short does not come back.
+//! - **Safe for the eyes.** A flicker rises over [`RISE_S`], several frames; no second has more than
+//!   three, at any game speed. The distant lightning (`sky.rs`) cannot add to them: at Ultra the
+//!   computed sky hides it.
 
 use std::f32::consts::{PI, TAU};
 use std::fmt;
@@ -35,30 +38,31 @@ use crate::{
 const PAUSE_S: [f32; 2] = [45.0, 120.0];
 const STORM_HURRY: f32 = 3.4;
 
-/// A flicker's length, and the time from one's start to the next's. Three make a flash of 0.52 s.
-const FLICKER_S: f32 = 0.20;
-const NEXT_FLICKER_S: f32 = 0.16;
+/// A flicker's rise and its whole length, and the time from one's start to the next's.
+const RISE_S: f32 = 0.12;
+const FLICKER_S: f32 = 0.26;
+const NEXT_FLICKER_S: f32 = 0.20;
 const MOST_FLICKERS: usize = 3;
 
 /// The lightning stands so far out from an ellipse round the rock, in metres.
 const ROCK_HALF_M: Vec2 = Vec2::new(450.0, 360.0);
 const OUT_M: [f32; 2] = [60.0, 260.0];
-/// Its height: 15 to 60 metres under the fog's top there.
-const HEIGHT_M: [f32; 2] = [-205.0, -160.0];
-/// How far from there its glow ends: on the fog's top it is 100 to 250 metres wide.
-const REACH_M: [f32; 2] = [80.0, 140.0];
+/// How far from its first core the glow ends: half as strong, it is about as wide as this.
+const REACH_M: [f32; 2] = [280.0, 420.0];
 
-/// The glow's light in the middle of the strongest flicker: little against a sunlit noon.
-const LIGHT: ByHour = by_hour([0.90, 1.10, 1.40], [0.55, 0.75, 1.10], [0.25, 0.36, 0.62]);
+/// The glow's light in the fog's deepest hollows at the peak of the strongest flicker: cool at night,
+/// a touch of violet at dusk, little against a sunlit noon.
+const LIGHT: ByHour = by_hour([0.60, 0.70, 0.90], [0.68, 0.66, 1.15], [0.55, 0.76, 1.20]);
 
 /// One flash of the lightning, the same for the same number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Flash {
     pause_s: f32,
-    place: Vec3,
+    /// On the map: east and south of the city's middle.
+    place: Vec2,
     reach_m: f32,
-    /// How strong each flicker is, 0 for one that is left out.
-    flickers: [f32; MOST_FLICKERS],
+    /// How strong the two cores are in each flicker, 0 in one that is left out.
+    flickers: [Vec2; MOST_FLICKERS],
 }
 
 impl Flash {
@@ -69,31 +73,32 @@ impl Flash {
         let bearing =
             number as f32 * PI * (3.0 - 5.0_f32.sqrt()) % TAU + chance.between([-0.6, 0.6]);
         let out = ROCK_HALF_M + Vec2::splat(chance.between(OUT_M));
-        let height = chance.between(HEIGHT_M);
         let reach_m = chance.between(REACH_M);
-        let mut flickers = [(); MOST_FLICKERS].map(|()| chance.between([0.55, 1.0]));
+        // The second core comes with the second flicker, and softer.
+        let mut flickers = [[0.0, 0.0], [0.45, 0.7], [0.3, 0.6]]
+            .map(|second| Vec2::new(chance.between([0.6, 1.0]), chance.between(second)));
         if chance.share() < 0.5 {
-            flickers[MOST_FLICKERS - 1] = 0.0;
+            flickers[MOST_FLICKERS - 1] = Vec2::ZERO;
         }
         Self {
             pause_s,
-            place: Vec3::new(bearing.sin() * out.x, height, bearing.cos() * out.y),
+            place: Vec2::new(bearing.sin(), bearing.cos()) * out,
             reach_m,
             flickers,
         }
     }
 
-    /// How strong the glow is `age_s` seconds after the flash began, 0 to 1.
-    fn strength(&self, age_s: f32) -> f32 {
-        let flicker = |(index, strength): (usize, &f32)| {
-            let share = (age_s - index as f32 * NEXT_FLICKER_S) / FLICKER_S;
-            strength * smoothstep(0.0, 0.25, share) * (1.0 - smoothstep(0.25, 1.0, share))
+    /// How strong the two cores glow `age_s` seconds after the flash began, 0 to 1.
+    fn cores(&self, age_s: f32) -> Vec2 {
+        let flicker = |(index, cores): (usize, &Vec2)| {
+            let age_s = age_s - index as f32 * NEXT_FLICKER_S;
+            *cores * smoothstep(0.0, RISE_S, age_s) * (1.0 - smoothstep(RISE_S, FLICKER_S, age_s))
         };
         self.flickers
             .iter()
             .enumerate()
             .map(flicker)
-            .fold(0.0, f32::max)
+            .fold(Vec2::ZERO, Vec2::max)
     }
 
     /// When the last flicker a flash can have is over.
@@ -105,7 +110,7 @@ struct Chance(u64);
 
 impl Chance {
     fn of(number: u32) -> Self {
-        // Far from the rows of the numbers next to it, which take steps of the odd constant below.
+        // The shift keeps the rows of neighbouring numbers apart.
         Self(u64::from(number) << 32)
     }
 
@@ -163,7 +168,15 @@ impl FogLightning {
         Glow {
             place: flash.place,
             reach_m: flash.reach_m,
-            light: LIGHT.at(daylight) * flash.strength(self.age_s),
+            light: LIGHT.at(daylight),
+            cores: flash.cores(self.age_s),
+        }
+    }
+
+    /// Leaves out the rest of a flash that plays: cut short, it never goes on later.
+    fn end_the_flash(&mut self) {
+        if self.age_s >= 0.0 {
+            *self = Self::before(self.number + 1);
         }
     }
 }
@@ -171,17 +184,21 @@ impl FogLightning {
 /// The light inside the fog in one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Glow {
-    pub(super) place: Vec3,
+    /// The first core's place on the map; the shader puts the second beside it. Never the middle.
+    pub(super) place: Vec2,
     /// How far from there it ends, never 0: the shader divides by it.
     pub(super) reach_m: f32,
     pub(super) light: Vec3,
+    /// How strong its two cores glow, 0 between two flashes.
+    pub(super) cores: Vec2,
 }
 
 impl Glow {
     pub(super) const NONE: Self = Self {
-        place: Vec3::ZERO,
+        place: Vec2::ONE,
         reach_m: 1.0,
         light: Vec3::ZERO,
+        cores: Vec2::ZERO,
     };
 }
 
@@ -213,12 +230,22 @@ impl LightningWorld<'_> {
     }
 }
 
+fn lightning_is_allowed(world: LightningWorld) -> bool {
+    world.is_allowed()
+}
+
 fn play_the_lightning(
     time: Res<Time<Virtual>>,
     storm: Res<Storm>,
     mut lightning: ResMut<FogLightning>,
 ) {
-    lightning.advance(time.delta_secs(), *storm);
+    // At a higher game speed (`--speed`) the flickers would come too fast for the eyes.
+    let elapsed_s = time.delta_secs() / time.relative_speed().max(1.0);
+    lightning.advance(elapsed_s, *storm);
+}
+
+fn end_the_flash(mut lightning: ResMut<FogLightning>) {
+    lightning.end_the_flash();
 }
 
 pub(super) fn add(app: &mut App) {
@@ -235,13 +262,17 @@ pub(super) fn add(app: &mut App) {
                 .run_if(resource_exists::<GameRows>)
                 .run_if(resource_exists::<HomeText>),
         )
+        .add_systems(OnExit(AppState::Home), end_the_flash)
         .add_systems(
             Update,
-            play_the_lightning
-                .run_if(|world: LightningWorld| world.is_allowed())
-                .run_if(in_state(AppState::Home))
-                .run_if(pause_closed)
-                .run_if(settings_closed()),
+            (
+                play_the_lightning
+                    .run_if(lightning_is_allowed)
+                    .run_if(in_state(AppState::Home))
+                    .run_if(pause_closed)
+                    .run_if(settings_closed()),
+                end_the_flash.run_if(not(lightning_is_allowed)),
+            ),
         );
 }
 
@@ -349,6 +380,12 @@ fn fog_lightning_row(text: &HomeText) -> GameRow {
     }
 }
 
+/// Puts the lightning at the peak of a flash's first flicker.
+#[cfg(test)]
+pub(super) fn strike(app: &mut App) {
+    app.world_mut().resource_mut::<FogLightning>().age_s = RISE_S;
+}
+
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
@@ -374,26 +411,50 @@ mod tests {
         (0..IN_THREE_HOURS).map(Flash::numbered)
     }
 
+    /// Each core and the two together, millisecond by millisecond.
+    fn strengths(flash: &Flash) -> [Vec<f32>; 3] {
+        let millis = (Flash::LENGTH_S * 1_000.0).round() as u32;
+        [Vec2::X, Vec2::Y, Vec2::ONE].map(|cores| {
+            (0..=millis)
+                .map(|at| flash.cores(at as f32 / 1_000.0).dot(cores))
+                .collect()
+        })
+    }
+
     #[test]
-    fn a_flash_flickers_two_or_three_times_in_about_half_a_second_and_then_is_dark() {
+    fn a_flash_flickers_two_or_three_times_and_then_is_dark() {
         for flash in flashes() {
-            let millis = (Flash::LENGTH_S * 1_000.0).round() as u32;
-            let strengths: Vec<f32> = (0..=millis)
-                .map(|at| flash.strength(at as f32 / 1_000.0))
-                .collect();
-            let peaks = strengths
-                .windows(3)
-                .filter(|near| near[1] > near[0] && near[1] >= near[2])
-                .count();
-            assert!((2..=3).contains(&peaks), "{peaks} flickers in {flash:?}");
-            assert!(
-                strengths
-                    .iter()
-                    .all(|strength| (0.0..=1.0).contains(strength))
-            );
-            assert_eq!((strengths[0], strengths[millis as usize]), (0.0, 0.0));
+            for (index, strengths) in strengths(&flash).iter().enumerate() {
+                let peaks = strengths
+                    .windows(3)
+                    .filter(|near| near[1] > near[0] && near[1] >= near[2])
+                    .count();
+                let least = if index == 1 { 1 } else { 2 };
+                assert!(
+                    (least..=3).contains(&peaks),
+                    "{peaks} flickers in {flash:?}"
+                );
+                assert_eq!(strengths[0], 0.0);
+                assert_eq!(strengths[strengths.len() - 1], 0.0);
+            }
         }
-        assert!((0.4..0.6).contains(&Flash::LENGTH_S));
+        assert!((0.4..0.7).contains(&Flash::LENGTH_S));
+    }
+
+    #[test]
+    fn a_flicker_comes_and_goes_over_several_frames() {
+        const FRAME_MILLIS_AT_25_FPS: usize = 40;
+        for flash in flashes() {
+            let [first, second, _] = strengths(&flash);
+            for strengths in [first, second] {
+                for (from, to) in strengths
+                    .iter()
+                    .zip(strengths.iter().skip(FRAME_MILLIS_AT_25_FPS))
+                {
+                    assert!((to - from).abs() < 0.5, "{from} to {to} in {flash:?}");
+                }
+            }
+        }
     }
 
     /// The seconds from the end of each flash to the start of the next.
@@ -428,6 +489,22 @@ mod tests {
     }
 
     #[test]
+    fn a_higher_game_speed_does_not_hurry_the_flickers() {
+        let scratch = Scratch::new("fog-lightning-speed");
+        let mut app = live_home(&scratch, &["--speed", "4"]);
+        strike(&mut app);
+        let before_s = age_s(&app);
+        app.update();
+        let elapsed_s = app.world().resource::<Time<Virtual>>().delta_secs();
+        let grown_s = age_s(&app) - before_s;
+        assert!(elapsed_s > 0.0);
+        assert!(
+            (grown_s - elapsed_s / 4.0).abs() < 1.0e-4,
+            "{grown_s} of {elapsed_s} s"
+        );
+    }
+
+    #[test]
     fn a_long_frame_leaves_no_flash_out() {
         let mut lightning = FogLightning::default();
         lightning.advance(1_000.0, Storm::default());
@@ -456,11 +533,10 @@ mod tests {
     }
 
     #[test]
-    fn the_glow_stands_in_the_fog_beside_the_rock_and_is_weakest_against_noon() {
+    fn the_glow_stands_beside_the_rock_and_is_weakest_against_noon() {
         for flash in flashes() {
-            let from_the_rock = (flash.place.xz() / ROCK_HALF_M).length();
+            let from_the_rock = (flash.place / ROCK_HALF_M).length();
             assert!((1.1..1.8).contains(&from_the_rock), "{flash:?}");
-            assert!((HEIGHT_M[0]..=HEIGHT_M[1]).contains(&flash.place.y));
             assert!((REACH_M[0]..=REACH_M[1]).contains(&flash.reach_m));
         }
         let against_the_fog = |daylight| {
@@ -482,14 +558,13 @@ mod tests {
         app
     }
 
-    /// Puts the lightning in the middle of its first flicker.
-    fn strike(app: &mut App) {
-        app.world_mut().resource_mut::<FogLightning>().age_s = 0.25 * FLICKER_S;
+    fn age_s(app: &App) -> f32 {
+        app.world().resource::<FogLightning>().age_s
     }
 
     fn shows(app: &mut App) -> bool {
         app.world_mut()
-            .run_system_once(|world: LightningWorld| world.glow(DUSK).light.max_element() > 0.0)
+            .run_system_once(|world: LightningWorld| world.glow(DUSK).cores.max_element() > 0.0)
             .unwrap()
     }
 
@@ -521,7 +596,10 @@ mod tests {
             setting: true,
             ..default()
         });
-        assert!(!shows(&mut app), "Reduce Motion ends the held flash");
+        assert!(!shows(&mut app), "Reduce Motion hides the held flash");
+        app.update();
+        app.insert_resource(ReduceMotion::default());
+        assert!(!shows(&mut app), "and it does not come back");
     }
 
     #[test]
@@ -535,6 +613,8 @@ mod tests {
         app.update();
         strike(&mut app);
         assert!(!shows(&mut app), "the row");
+        app.update();
+        assert!(age_s(&app) < 0.0, "the flash that was cut short is over");
 
         let scratch = Scratch::new("fog-lightning-flag");
         let mut app = live_home(&scratch, &["--no-sky-flashes"]);

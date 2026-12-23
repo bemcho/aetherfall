@@ -364,8 +364,13 @@ impl SeaFrame {
                 f32::from(u8::from(self.knows_the_island)),
                 0.0,
             ),
-            flash: self.glow.place.extend(self.glow.reach_m),
-            flash_rgb: self.glow.light.extend(0.0),
+            flash: Vec4::new(
+                self.glow.place.x,
+                self.glow.cores.x,
+                self.glow.place.y,
+                self.glow.reach_m,
+            ),
+            flash_rgb: self.glow.light.extend(self.glow.cores.y),
         }
     }
 }
@@ -724,7 +729,7 @@ fn sea_bind_group(
 pub(super) mod tests {
     use std::path::PathBuf;
 
-    use gt_settings::{OpenSettings, SetGameValue};
+    use gt_settings::{OpenSettings, ReduceMotion, SetGameValue};
     use sha2::{Digest, Sha256};
 
     use super::{super::CLOUDS_SETTING, *};
@@ -860,19 +865,42 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_shader_gets_the_lightnings_place_reach_and_light() {
+    fn the_shader_gets_the_lightnings_place_reach_light_and_cores() {
         let glow = Glow {
-            place: Vec3::new(1.0, -160.0, 3.0),
+            place: Vec2::new(1.0, 3.0),
             reach_m: 90.0,
             light: Vec3::new(0.5, 0.7, 1.0),
+            cores: Vec2::new(0.9, 0.6),
         };
         let uniform = SeaFrame {
             glow,
             ..frame(NOON, Storm::default())
         }
         .uniform();
-        assert_eq!(uniform.flash, Vec4::new(1.0, -160.0, 3.0, 90.0));
-        assert_eq!(uniform.flash_rgb, Vec4::new(0.5, 0.7, 1.0, 0.0));
+        assert_eq!(uniform.flash, Vec4::new(1.0, 0.9, 3.0, 90.0));
+        assert_eq!(uniform.flash_rgb, Vec4::new(0.5, 0.7, 1.0, 0.6));
+    }
+
+    #[test]
+    fn a_flash_reaches_the_cameras_sea_and_leaves_it_again() {
+        let scratch = Scratch::new("cloud-sea-flash");
+        let mut app = launched_at_ultra(&scratch);
+        let cores = |app: &mut App| {
+            let world = app.world_mut();
+            let sea = world.query::<&CloudSea>().single(world).expect("one sea");
+            [sea.uniform.flash.y, sea.uniform.flash_rgb.w]
+        };
+        assert_eq!(cores(&mut app), [0.0; 2]);
+        super::super::lightning::strike(&mut app);
+        app.update();
+        assert!(cores(&mut app)[0] > 0.0);
+
+        app.insert_resource(ReduceMotion {
+            setting: true,
+            ..default()
+        });
+        app.update();
+        assert_eq!(cores(&mut app), [0.0; 2]);
     }
 
     #[test]

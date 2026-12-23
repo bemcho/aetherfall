@@ -114,7 +114,7 @@ inline f32 mix(f32 a,f32 b,f32 t){return a*(1.f-t)+b*t;} inline vec3<f32> mix(ve
 inline f32 atan2(f32 a,f32 b){return atan2f(a,b);} inline f32 floor(f32 a){return floorf(a);} inline f32 dot(vec2<f32> a,vec2<f32> b){return a.x*b.x+a.y*b.y;} inline f32 dot(vec3<f32> a,vec3<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z;}
 inline f32 dot(vec4<f32> a,vec4<f32> b){return a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;}
 template<class V> f32 length(V a){return sqrtf(dot(a,a));} template<class V> f32 distance(V a,V b){return length(a-b);}
-inline vec3<f32> cross(vec3<f32> a,vec3<f32> b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};} inline vec3<f32> normalize(vec3<f32> a){return a/length(a);}
+inline vec3<f32> cross(vec3<f32> a,vec3<f32> b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};} inline vec3<f32> normalize(vec3<f32> a){return a/length(a);} inline vec2<f32> normalize(vec2<f32> a){return a*(1.f/length(a));}
 template<class T> T select(T no,T yes,bool c){return c?yes:no;}
 struct sampler { bool repeats; };
 struct Image { const f32* level[14]; int side, levels; };  // four channels, square or cubic
@@ -354,15 +354,15 @@ class CloudsOnTheCpu:
             self.code.bind(binding, pointers, levels[0].shape[-2], len(levels))
 
     def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0, least_rain=0.0, seconds=0.0,
-                    flash=(0.0, 0.0, 0.0, 1.0), flash_rgb=(0.0, 0.0, 0.0)):
+                    flash=(0.0, 0.0, 0.0, 1.0), flash_rgb=(0.0, 0.0, 0.0, 0.0)):
         """The shape of the clouds as `Weather` in sea.rs gives it. Their light plays no part here. A `least_rain` too
-        thin to see makes the march hop as it does in rain, only through air it has seen. `flash` is the place and the
-        reach of the lightning in the fog, `flash_rgb` its light."""
+        thin to see makes the march hop as it does in rain, only through air it has seen. `flash` and `flash_rgb`
+        are the lightning in the fog, as the shader's struct Sea says."""
         weather = weather_at(storm)
         shape = [*drift_m, np.cos(turn), np.sin(turn), *ring_keys(storm),
                  seconds, weather["cover_m"], weather["tall"], weather["storm"],
                  weather["sea_extinction"], weather["deck_extinction"], max(weather["rain_extinction"], least_rain), weather["closed"],
-                 weather["haze_m"], 0, 1, 0, *flash, *flash_rgb, 0]
+                 weather["haze_m"], 0, 1, 0, *flash, *flash_rgb]
         values = np.zeros(self.code.sea_size() // 4, np.float32)
         values[-len(shape):] = shape
         self.code.set_sea(floats(values))
@@ -852,21 +852,48 @@ class FogTest(unittest.TestCase):
                 found[i, j] = np.exp(-step * fog.sum(-1))
         return found
 
-    def test_a_flash_lights_only_the_fog_within_its_reach_and_bumps_less_than_hollows(self):
-        place, reach, light = np.array([120.0, -165.0, 520.0]), 110.0, np.array([0.5, 0.75, 1.0])
-        points = place + np.random.default_rng(5).uniform(-160, 160, (20_000, 3)) * (1, 0.4, 1)
-        middle_hollow_bump = place + np.array([(0, 0, 0), (30, 10, 0), (30, 40, 0)])
-        points = np.concatenate([middle_hollow_bump, points])
-
+    def fog_added_by_a_flash(self, points, first=1.0, second=0.0, place=(300.0, 480.0), reach=300.0):
         dark = self.clouds.fog_colours(points)
-        self.clouds.set_weather(0.0, flash=(*place, reach), flash_rgb=light)
-        added = self.clouds.fog_colours(points) - dark
+        self.clouds.set_weather(0.0, flash=(place[0], first, place[1], reach), flash_rgb=(0.5, 0.75, 1.0, second))
+        return self.clouds.fog_colours(points)[:, 2] - dark[:, 2]
 
-        self.assertTrue((added[np.linalg.norm(points - place, axis=1) > reach] == 0).all())
-        self.assertTrue((added >= 0).all() and (added <= light + 1e-6).all())
-        middle, hollow, bump = added[:3]
-        np.testing.assert_allclose(middle, light, atol=1e-5)
-        self.assertLess(bump[1], 0.6 * hollow[1])
+    def fogs_top(self, places):
+        """The points of the fog's top over the places on the map (x, z), to a metre."""
+        heights = np.arange(-260.0, -45.0, 1.0)
+        column = np.stack([np.repeat(places[:, :1], len(heights), 1), np.tile(heights, (len(places), 1)),
+                           np.repeat(places[:, 1:], len(heights), 1)], -1)
+        solid = self.clouds.fog_at(column.reshape(-1, 3)).reshape(len(places), -1) > 0
+        top = heights[len(heights) - 1 - solid[:, ::-1].argmax(1)]
+        return np.stack([places[:, 0], top, places[:, 1]], -1)
+
+    def test_a_flash_lights_only_what_is_near_one_of_its_two_cores(self):
+        places = np.random.default_rng(5).uniform((-300, 0), (900, 900), (4_000, 2))
+        points = self.fogs_top(places)
+        added = self.fog_added_by_a_flash(points, second=0.6)
+        far = np.linalg.norm(places - (300, 480), axis=1) > 300 * (0.65 + 0.7)
+        self.assertGreater(far.sum(), 1_000)
+        self.assertTrue((added[far] == 0).all())
+        self.assertTrue((added >= -1e-6).all() and (added <= 1.6).all())
+
+    def test_the_fogs_hollows_glow_and_its_billows_stay_dark(self):
+        """A flash is seen as the fog's own shapes, not as a round spot on it."""
+        places = np.random.default_rng(6).uniform((220, 400), (380, 560), (3_000, 2))
+        points = self.fogs_top(places)
+        added = self.fog_added_by_a_flash(points)
+        lowest, highest = np.percentile(points[:, 1], (15, 85))
+        in_hollows, on_billows = added[points[:, 1] < lowest].mean(), added[points[:, 1] > highest].mean()
+        self.assertGreater(in_hollows, 3 * on_billows)
+
+    def test_every_flash_round_the_island_shows_on_the_fogs_top(self):
+        """The top is 90 metres higher in the east than in the south: a glow at one height was lost under it."""
+        for bearing in np.radians(np.arange(0, 360, 15)):
+            for out in (60, 260):
+                place = np.array([np.sin(bearing) * (450 + out), np.cos(bearing) * (360 + out)])
+                near = place + np.random.default_rng(7).uniform(-150, 150, (300, 2))
+                self.clouds.set_weather(0.0)
+                added = self.fog_added_by_a_flash(self.fogs_top(near), place=place)
+                with self.subTest(bearing=round(np.degrees(bearing)), out=out):
+                    self.assertGreater(np.percentile(added, 90), 0.35)
 
     def test_nothing_hangs_before_what_is_built_into_the_cliff(self):
         lowest, steepest_look, _ = camera_limits()

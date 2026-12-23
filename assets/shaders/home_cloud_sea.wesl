@@ -47,8 +47,8 @@ struct Sea {
     // Metres in which the air takes 63 percent of a colour; unused; 1 where the outline map belongs to the shown
     // city; unused.
     air: vec4<f32>,
-    // The lightning inside the fog under the island: its place, and how many metres from there its glow ends. Then its
-    // light in the middle, 0 between two flashes.
+    // The lightning inside the fog under the island: its place on the map (x, z), how strong its first core glows (y) and
+    // how many metres out that ends (w). Then its light, and how strong its second core glows. Both are 0 between flashes.
     flash: vec4<f32>,
     flash_rgb: vec4<f32>,
 }
@@ -162,7 +162,13 @@ const ISLAND_BOX_M: vec2<f32> = vec2<f32>(494.0, 398.0);
 // ends at -209 m, in solid fog.
 const FALL_AT_M: vec2<f32> = vec2<f32>(222.0, 322.0);
 const FALL_FOG_M: f32 = -108.0;
-const FLASH_STANDS: f32 = 1.8;
+// What a billow lets through of the lightning under it, and how deep a hollow in the fog's top is where that begins to
+// grow, and where all of it comes through.
+const FLASH_THROUGH_BILLOWS: f32 = 0.12;
+const FLASH_HOLLOW_M: vec2<f32> = vec2<f32>(4.0, 38.0);
+// How far the lightning's second core stands beside the first, and how far it reaches, as shares of the first's reach.
+const FLASH_SECOND_AT: f32 = 0.65;
+const FLASH_SECOND_REACH: f32 = 0.7;
 
 // What no gap reaches: nothing here to hop to.
 const NOWHERE_M: f32 = 1500.0;
@@ -949,15 +955,23 @@ fn fog_colour(p: vec3<f32>, under: f32, shade: f32, spot: f32) -> vec3<f32> {
     let sun = 1.05 * exp(-max(under, 0.0) / 45.0) * falling(-0.30, 0.36, rise) * falling(-10.0, 40.0, beside)
         * (1.0 - 0.88 * shade);
     let sky = 0.45 + 0.40 * exp(-max(under, 0.0) / 30.0);
-    return sea.sun_rgb.rgb * (0.10 * (1.0 - 0.85 * shade) + 0.45 * sun) + sea.sky_rgb.rgb * sky + flash_glow(p);
+    return sea.sun_rgb.rgb * (0.10 * (1.0 - 0.85 * shade) + 0.45 * sun) + sea.sky_rgb.rgb * sky + flash_glow(p, under);
 }
 
-// What the lightning inside the fog adds at `p`. It comes from below: a bump stays darker than the hollows round it, as
-// if it were FLASH_STANDS times as high.
-fn flash_glow(p: vec3<f32>) -> vec3<f32> {
-    let away = (p - sea.flash.xyz) * vec3<f32>(1.0, FLASH_STANDS, 1.0);
-    let near = falling(0.0, sea.flash.w, length(away));
-    return sea.flash_rgb.rgb * near * near;
+// What the lightning adds to the fog at `p`, `under` metres below its top. It shines from inside: the less fog stands
+// over a place, the brighter it is, so the hollows glow and the billows between them stay dark.
+fn flash_glow(p: vec3<f32>, under: f32) -> vec3<f32> {
+    if sea.flash.y + sea.flash_rgb.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let ground = fog_ground(p.xz);
+    let hollow = fog_bank(ground.line, ground.out, 0.0) - (p.y + under);
+    let through = mix(FLASH_THROUGH_BILLOWS, 1.0, smoothstep(FLASH_HOLLOW_M.x, FLASH_HOLLOW_M.y, hollow));
+    let first = sea.flash.xz;
+    let second = first + FLASH_SECOND_AT * sea.flash.w * normalize(vec2<f32>(-first.y, first.x));
+    let glow = sea.flash.y * falling(0.0, sea.flash.w, distance(p.xz, first))
+        + sea.flash_rgb.w * falling(0.0, FLASH_SECOND_REACH * sea.flash.w, distance(p.xz, second));
+    return sea.flash_rgb.rgb * (glow * through);
 }
 
 // The veils are lit from every side.

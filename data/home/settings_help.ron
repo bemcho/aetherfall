@@ -170,7 +170,7 @@
         row: Game("gfx_fog_lightning"),
         about: "Now and then, soft lightning shines through the fog under the city in Home. Needs Clouds on Ultra. Never shown with Reduce Motion on.",
         choices: [
-            ("on", "A faint glow by day, brighter in the evening and at night. More often in a storm."),
+            ("on", "A faint glow by day, brighter in the evening and at night."),
             ("off", "No lightning in the fog."),
         ],
     ),
