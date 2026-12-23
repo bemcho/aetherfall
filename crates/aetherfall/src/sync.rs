@@ -969,7 +969,7 @@ fn position_squads(
         let at = lerp_world(positions.prev[&view.0], positions.now[&view.0], t);
         let offset = at - section.translation;
         let local = Vec3::new(offset.x, CAPSULE_LIFT_M, offset.z);
-        *transform = section.mul_transform(Transform::from_translation(local));
+        transform.set_if_neq(section.mul_transform(Transform::from_translation(local)));
     }
 }
 
@@ -1038,7 +1038,9 @@ fn sync_section_views(
         let section = &sim.sections()[usize::from(view.0.0)];
         match section.state {
             SectionState::Stable | SectionState::Countdown { .. } => {
-                transform.rotation = Quat::from_rotation_x(section_lean(sim, section));
+                let leaning =
+                    transform.with_rotation(Quat::from_rotation_x(section_lean(sim, section)));
+                transform.set_if_neq(leaning);
             }
             SectionState::Falling { alt, speed } => {
                 let track = track.copied().unwrap_or_else(|| {
@@ -1070,7 +1072,10 @@ fn sync_tide(
         time.overstep_fraction(),
     );
     for mut plane in &mut planes {
-        plane.translation.y = surface;
+        plane
+            .reborrow()
+            .map_unchanged(|plane| &mut plane.translation.y)
+            .set_if_neq(surface);
     }
 
     for (entity, view, mut transform, mut visibility) in &mut lines {
@@ -1078,11 +1083,13 @@ fn sync_tide(
         if island.swallowed {
             commands.entity(entity).despawn();
         } else if let Some((y, length)) = drop_line(metres(island.deck_alt), surface) {
-            transform.translation.y = y;
-            transform.scale.y = length;
-            *visibility = Visibility::Inherited;
+            let mut hanging = *transform;
+            hanging.translation.y = y;
+            hanging.scale.y = length;
+            transform.set_if_neq(hanging);
+            visibility.set_if_neq(Visibility::Inherited);
         } else {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
         }
     }
 }
@@ -3199,6 +3206,25 @@ mod tests {
         let (interpolated_entity, at) = view(&mut app);
         assert_eq!(interpolated_entity, entity);
         assert!(at.abs_diff_eq(before + Vec3::X * 0.1, 1e-3), "{at}");
+    }
+
+    #[test]
+    fn a_held_battle_moves_nothing() {
+        let scratch = Scratch::new("held-battle");
+        let mut app = fall_app(&scratch);
+        advance(&mut app, 901);
+        let places = |app: &mut App| {
+            let world = app.world_mut();
+            let mut placed = world.query::<(Entity, Ref<Transform>)>();
+            let placed = placed.iter(world);
+            placed
+                .map(|(entity, place)| (entity, place.last_changed()))
+                .collect::<Vec<_>>()
+        };
+        app.update();
+        let standing = places(&mut app);
+        app.update();
+        assert!(places(&mut app) == standing, "a still view was written");
     }
 
     #[test]
