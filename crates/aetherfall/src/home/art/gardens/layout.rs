@@ -35,7 +35,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{log::warn, math::Vec3};
+use bevy::{
+    log::{info, warn},
+    math::Vec3,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -147,11 +150,14 @@ pub(super) struct Plant {
     pub(super) scale: PerTier<[f32; 2]>,
     /// The number of the far shape that stands for the plant from afar.
     pub(super) far: Option<usize>,
-    /// How far along the sun's ray, from the middle of the plant's box, its shadow is ever seen.
+    /// How far along the sun's ray, from the middle of the plant's box, its shadow was traced to
+    /// go, on lines 2.5 cm apart.
     pub(super) shadow_m: Option<f32>,
 }
 
-/// The city and the sun for which the plants' `shadow_m` were traced.
+/// The city and the sun for which the plants' `shadow_m` were traced. The release's
+/// `shadows.gardens`, what else they were traced from, is not read here: the release check
+/// (`tools/check_garden_layout.py`) refuses lengths that are older than that.
 #[derive(Deserialize)]
 struct ShadowTrace {
     /// The digest of the city's register.
@@ -532,6 +538,14 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
 fn sun_of_usable_lengths(shadows: Option<&ShadowTrace>, plants: &[Plant]) -> Option<Vec3> {
     let traced_in = match shadows {
         Some(trace) if trace.city == installed_register_digest() => {
+            info!(
+                "Home: gardens shadow lengths in use under the traced sun: {} of {} plants have one",
+                plants
+                    .iter()
+                    .filter(|plant| plant.shadow_m.is_some())
+                    .count(),
+                plants.len()
+            );
             return trace.direction_to_sun();
         }
         Some(trace) => trace.city.as_str(),
@@ -1491,7 +1505,8 @@ mod tests {
     fn traced_release(name: &str, traced_in: &str) -> (Scratch, PathBuf) {
         let (scratch, folder) = release_in(name);
         edit_layout(&folder, |layout| {
-            layout["shadows"] = json!({"city": traced_in, "to_sun": TO_SUN});
+            layout["shadows"] =
+                json!({"city": traced_in, "gardens": "b".repeat(64), "to_sun": TO_SUN});
             layout["plants"][0]["shadow_m"] = json!(7.5);
         });
         (scratch, folder)

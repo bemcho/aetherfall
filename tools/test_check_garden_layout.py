@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_garden_layout import GardenReleaseInvalid, check  # noqa: E402
+import check_garden_layout  # noqa: E402
+from check_garden_layout import GardenReleaseInvalid, check, gardens_digest, read_sums  # noqa: E402
 
 TOOL = Path(__file__).resolve().parent / "check_garden_layout.py"
 CITY = "a" * 64
@@ -420,14 +422,28 @@ def add_close_tier(release: Release):
     release.edit_json("garden-layout.json", change)
 
 
+TRACE_AGAIN = "trace the shadows again"
+
+
 class ShadowLengthTests(unittest.TestCase):
     """`shadows` and the plants' `shadow_m`."""
 
     def setUp(self):
+        self.new_release()
+
+    def new_release(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.release = Release(Path(scratch.name))
-        self.traced = {"city": CITY, "to_sun": [-0.487, 0.811, 0.324]}
+        self.traced = {"city": CITY, "gardens": self.digest_of_the_gardens(),
+                       "to_sun": [-0.487, 0.811, 0.324]}
+
+    def layout_on_disk(self):
+        return json.loads((self.release.folder / "garden-layout.json").read_text())
+
+    def digest_of_the_gardens(self):
+        return gardens_digest(self.release.folder, self.layout_on_disk(),
+                              read_sums(self.release.folder, []))
 
     def set_layout(self, shadows, length=None):
         def change(layout):
@@ -456,9 +472,9 @@ class ShadowLengthTests(unittest.TestCase):
         self.set_layout(None, 4.2)
         self.assert_problem("there is no shadows")
 
-    def test_a_trace_without_a_length_fails(self):
+    def test_a_trace_without_a_length_passes(self):
         self.set_layout(self.traced)
-        self.assert_problem("no plant has a shadow_m")
+        self.assertNotIn("shadow lengths", check(self.release.folder))
 
     def test_a_length_below_nothing_or_no_number_fails(self):
         for length in (-0.1, "4", True, 1e39):
@@ -482,6 +498,53 @@ class ShadowLengthTests(unittest.TestCase):
             with self.subTest(words=words, shadows=shadows):
                 self.set_layout(shadows, 4.2)
                 self.assert_problem(words)
+
+    def test_a_trace_that_names_no_gardens_fails(self):
+        del self.traced["gardens"]
+        self.set_layout(self.traced, 4.2)
+        self.assert_problem(TRACE_AGAIN)
+
+    def test_the_layout_counts_whatever_its_form(self):
+        self.set_layout(self.traced, 4.2)
+        rewritten = dict(reversed(self.layout_on_disk().items()))
+        self.release.write("garden-layout.json", json.dumps(rewritten, indent=2).encode())
+        self.release.seal()
+        check(self.release.folder)
+
+    def test_lengths_do_not_outlive_a_change_to_what_they_were_traced_from(self):
+        def edit(name, change):
+            return lambda: self.release.edit_json(name, change)
+
+        def add_a_replacement_map():
+            self.release.write("replacements/maps/leaf.ktx2", b"leaf")
+            self.release.seal()
+
+        another_omit = {"module": "garden-2", "action": "omit", "original_sha256": "d" * 64}
+        changes = {
+            "a plant moved": edit("garden-layout.json",
+                                  lambda value: value["plants"][1].update(east=7.0)),
+            "a plant rescaled": edit("garden-layout.json", lambda value: value["plants"][1].update(
+                scale={"detail": [2.5, 3.0], "distance": [1.6, 3.1]})),
+            "other species bounds": edit("garden-layout.json", lambda value: value["species"][
+                "cypress"].update(detail={"radius": 0.6, "base": 0.0, "height": 1.0})),
+            "a module newly omitted": edit("subtractions.json",
+                                           lambda value: value["detail"].append(another_omit)),
+            "another file among the replacements": add_a_replacement_map,
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.new_release()
+                self.set_layout(self.traced, 4.2)
+                check(self.release.folder)
+                change()
+                self.assert_problem(TRACE_AGAIN)
+
+    def test_lengths_do_not_outlive_a_change_to_the_turning_parts(self):
+        self.set_layout(self.traced, 4.2)
+        turning = self.release.folder.parent / "turning.ron"
+        turning.write_bytes(check_garden_layout.TURNING.read_bytes() + b"// one more wheel\n")
+        with mock.patch.object(check_garden_layout, "TURNING", turning):
+            self.assert_problem(TRACE_AGAIN)
 
 
 class CloseTierTests(unittest.TestCase):

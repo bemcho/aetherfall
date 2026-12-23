@@ -8,6 +8,7 @@ from pathlib import Path
 import hashlib
 import json
 import math
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,6 +19,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "plant_shadows"))
 import trace  # noqa: E402
+from check_garden_layout import check  # noqa: E402
+from test_check_garden_layout import glb as species_glb  # noqa: E402
 
 TOOL = Path(__file__).resolve().parent / "plant_shadows" / "trace.py"
 TO_SUN = [part / math.sqrt(38.0) for part in (-3.0, 5.0, 2.0)]
@@ -62,9 +65,10 @@ def block(west, east, bottom, top):
 
 
 def model(*pieces):
-    """A GLB of one node and mesh for each piece: (corners, material, node name, mesh name)."""
+    """A GLB of one node and mesh for each piece: (corners, material, node name, mesh name), and
+    for a node that stands elsewhere its glTF transform."""
     binary, views, accessors, meshes, nodes, materials = b"", [], [], [], [], []
-    for number, (corners, material, node_name, mesh_name) in enumerate(pieces):
+    for number, (corners, material, node_name, mesh_name, *node_place) in enumerate(pieces):
         data = b"".join(struct.pack("<3f", *corner) for corner in corners)
         views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data)})
         accessors.append({"bufferView": number, "componentType": 5126, "count": len(corners),
@@ -73,7 +77,7 @@ def model(*pieces):
         materials.append(material)
         meshes.append({"name": mesh_name,
                        "primitives": [{"attributes": {"POSITION": number}, "material": number}]})
-        nodes.append({"name": node_name, "mesh": number})
+        nodes.append({"name": node_name, "mesh": number, **dict(*node_place)})
     document = json.dumps({
         "asset": {"version": "2.0"}, "scenes": [{"nodes": list(range(len(nodes)))}],
         "nodes": nodes, "meshes": meshes, "materials": materials, "accessors": accessors,
@@ -103,6 +107,10 @@ BETWEEN = {
 OMITTED, REPLACED = 1300, 1400
 # As above, one-sided: its front to the sun, or its back.
 FRONT, BACK = 1800, 1900
+# Under a plant 10 m up lies a floor at 0 m, and at 5 m one that its part's or its node's
+# translation puts there; both are modelled from the city's middle.
+MOVED_PART, MOVED_NODE = 2000, 2100
+MOVED_SHELF = floor(-20, 40, 0)
 # A roof at 0 m with a slit in it, over a floor 8 m lower. Where the plant's lines of sun pass the
 # roof they are 5 cm apart, or 2.5 cm on the finer grid, counted from 0.6 m east of the plant; each
 # slit is (its case, its west edge from there, its width).
@@ -139,8 +147,9 @@ def town():
                         (BACK, floor(BACK - 20, BACK + 40, 5))):
         pieces.append(stone(floor(east - 20, east + 40, 0)))
         pieces.append((shelf, ONE_SIDED, "shelf", "shelf"))
-    for east in (OMITTED, REPLACED):
+    for east in (OMITTED, REPLACED, MOVED_PART, MOVED_NODE):
         pieces.append(stone(floor(east - 20, east + 40, 0)))
+    pieces.append((*stone(MOVED_SHELF), {"translation": [MOVED_NODE, 5.0, 0.0]}))
     for east, from_the_line, width in SLITS.values():
         slit = east + LINES_PASS_THE_ROOF_EAST_M + from_the_line
         pieces.append(stone(floor(east - 20, slit, 0)))
@@ -171,44 +180,74 @@ PLANTS = [
     plant("replaced", REPLACED, 10),
     plant("one-sided-front", FRONT, 10),
     plant("one-sided-back", BACK, 10),
+    plant("moved-part", MOVED_PART, 10),
+    plant("moved-node", MOVED_NODE, 10),
     *(plant(kind, east, 0) for kind, (east, _, _) in SLITS.items()),
     plant("sheet-of-moss", OPEN, 0, species="sheet"),
 ]
 
 
-def write_release(folder: Path, layout_city=None):
-    """A release with the made-up city; returns the digest of its register."""
-    parts = [{"id": ident, "translation": [0.0, 0.0, 0.0],
-              "detail": {"file": f"../modules/detail/{ident}.glb"}}
-             for ident in ("town", "canopy", "shed")]
-    register = json.dumps({"parts": parts}).encode()
-    city = hashlib.sha256(register).hexdigest()
-    bush = {"radius": 0.5, "base": 0.0, "height": 1.0}
-    ivy = {"radius": 0.5, "base": -1.0, "height": 1.0}
-    sheet = {"radius": 40.0, "base": 0.0, "height": 1.0}
-    layout = {"format": 1, "city": layout_city or city, "tiers": ["detail", "distance"],
-              "species": {"bush": {"detail": bush, "distance": bush},
-                          "ivy": {"detail": ivy, "distance": ivy},
-                          "sheet": {"detail": sheet, "distance": sheet}},
-              "plants": PLANTS}
-    subtractions = {"distance": [], "detail": [
-        {"module": "canopy", "action": "omit"},
-        {"module": "shed", "action": "replace", "replacement": "replacements/detail/shed.glb"},
-    ]}
-    files = {
-        "city/release-2c4e6706/parts.json": register,
-        "city/modules/detail/town.glb": town(),
-        "city/modules/detail/canopy.glb": model(stone(floor(OMITTED - 20, OMITTED + 40, 5))),
-        "city/modules/detail/shed.glb": model(stone(floor(REPLACED - 20, REPLACED + 40, 5))),
-        # The shed's replacement stands elsewhere.
-        "gardens/replacements/detail/shed.glb": model(stone(floor(-20, 20, -30))),
-        "gardens/garden-layout.json": json.dumps(layout).encode(),
-        "gardens/subtractions.json": json.dumps(subtractions).encode(),
-    }
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_files(folder: Path, files: dict[str, bytes]):
     for name, data in files.items():
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+
+
+def seal(gardens: Path):
+    """Writes the gardens' SHA256SUMS."""
+    lines = [f"{sha256(path.read_bytes())}  {path.relative_to(gardens).as_posix()}\n"
+             for path in sorted(gardens.rglob("*"))
+             if path.is_file() and path.name != "SHA256SUMS"]
+    (gardens / "SHA256SUMS").write_text("".join(lines))
+
+
+def write_release(folder: Path, layout_city=None):
+    """A release with the made-up city, whole enough for the release check; returns the digest of
+    its register."""
+    models = {
+        "town": town(),
+        "canopy": model(stone(floor(OMITTED - 20, OMITTED + 40, 5))),
+        "shed": model(stone(floor(REPLACED - 20, REPLACED + 40, 5))),
+        "moved": model(stone(MOVED_SHELF)),
+    }
+    places = {"moved": [MOVED_PART, 5.0, 0.0]}
+    parts = [{"id": ident, "translation": places.get(ident, [0.0, 0.0, 0.0]),
+              "detail": {"file": f"../modules/detail/{ident}.glb", "sha256": sha256(data)}}
+             for ident, data in models.items()]
+    register = json.dumps({"parts": parts}).encode()
+    city = sha256(register)
+    bounds = {"bush": {"radius": 0.5, "base": 0.0, "height": 1.0},
+              "ivy": {"radius": 0.5, "base": -1.0, "height": 1.0},
+              "sheet": {"radius": 40.0, "base": 0.0, "height": 1.0}}
+    counts = {name: sum(entry["species"] == name for entry in PLANTS) for name in bounds}
+    layout = {"format": 1, "city": layout_city or city, "tiers": ["detail", "distance"],
+              "species": {name: {"detail": of, "distance": of} for name, of in bounds.items()},
+              "counts": {"detail": counts, "distance": counts},
+              "plants": PLANTS}
+    # The shed's replacement stands elsewhere.
+    replacement = model(stone(floor(-20, 20, -30)))
+    subtractions = {"distance": [], "detail": [
+        {"module": "canopy", "action": "omit", "original_sha256": sha256(models["canopy"])},
+        {"module": "shed", "action": "replace", "original_sha256": sha256(models["shed"]),
+         "replacement": "replacements/detail/shed.glb",
+         "replacement_sha256": sha256(replacement)},
+    ]}
+    write_files(folder, {
+        "city/release-2c4e6706/parts.json": register,
+        **{f"city/modules/detail/{ident}.glb": data for ident, data in models.items()},
+        "gardens/replacements/detail/shed.glb": replacement,
+        "gardens/garden-layout.json": json.dumps(layout).encode(),
+        "gardens/subtractions.json": json.dumps(subtractions).encode(),
+        "gardens/flowering.json": json.dumps({"keep": []}).encode(),
+        **{f"gardens/species/{tier}/{name}.glb": species_glb()
+           for tier in ("detail", "distance") for name in bounds},
+    })
+    seal(folder / "gardens")
     return city
 
 
@@ -223,13 +262,13 @@ class TracedCity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.scratch = tempfile.TemporaryDirectory()
-        release = Path(cls.scratch.name) / "release"
-        cls.city = write_release(release)
-        out = Path(cls.scratch.name) / "traced.json"
-        cls.run_of_the_tool = run(release, out)
+        cls.release = Path(cls.scratch.name) / "release"
+        cls.city = write_release(cls.release)
+        cls.out = Path(cls.scratch.name) / "traced.json"
+        cls.run_of_the_tool = run(cls.release, cls.out)
         if cls.run_of_the_tool.returncode:
             raise AssertionError(cls.run_of_the_tool.stderr)
-        cls.layout = json.loads(out.read_text())
+        cls.layout = json.loads(cls.out.read_text())
         cls.plants = {entry["id"]: entry for entry in cls.layout["plants"]}
 
     @classmethod
@@ -260,6 +299,19 @@ class TracedCity(unittest.TestCase):
         without = [{key: value for key, value in entry.items() if key != "shadow_m"}
                    for entry in self.layout["plants"]]
         self.assertEqual(without, PLANTS)
+
+    def test_the_release_check_takes_the_tools_layout(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            release = Path(shutil.copytree(self.release, Path(scratch) / "release"))
+            shutil.copy(self.out, release / "gardens" / "garden-layout.json")
+            seal(release / "gardens")
+            summary = check(release / "gardens", release / "city")
+        self.assertIn(f"{len(PLANTS) - 3} shadow lengths", summary)
+
+    def test_a_shelf_stands_where_its_part_and_its_node_put_it(self):
+        for ident in ("moved-part", "moved-node"):
+            with self.subTest(ident):
+                self.assertGreater(self.end_of_the_length(ident), 0.0)
 
     def test_on_open_ground_the_shadow_ends_by_the_plant(self):
         self.assert_ends_on_the_ground_it_stands_on("open")
@@ -320,6 +372,35 @@ class TracedCity(unittest.TestCase):
             self.assertIn(f"{spacing} cm grid, part 1 of 1", self.run_of_the_tool.stderr)
 
 
+def distance_to_the_nearest_line(place, entries) -> float:
+    """From a place to the nearest of the lines of sun through `entries`."""
+    apart = place - entries
+    along = apart @ TO_SUN
+    return float(np.linalg.norm(apart - along[:, None] * np.array(TO_SUN), axis=1).min())
+
+
+class BoxesAndTheirLines(unittest.TestCase):
+    def test_a_box_is_as_wide_as_the_plants_own_horizontal_scale_and_the_sway(self):
+        wide = plant("wide", 0, 0)
+        wide["scale"] = {"detail": [3.0, TALL_M]}
+        bush = {"detail": {"radius": 0.5, "base": 0.0, "height": 1.0}}
+        boxes = trace.plant_boxes({"species": {"bush": bush}, "plants": [wide]})
+        self.assertAlmostEqual(boxes.half_width[0], 3.0 * 0.5 + 0.35 * TALL_M)
+
+    def test_the_lines_of_sun_pass_through_the_whole_round_box(self):
+        radius, height, spacing = 1.2, 8.0, 0.05
+        middle = np.array((10.0, 5.0, -3.0))
+        boxes = trace.Boxes(middle[None], np.array([radius]), np.array([height]))
+        entries = trace.sun_lines(boxes, 0, spacing)
+        rim = radius - spacing
+        for eighth in range(8):
+            for up in (-0.99 * height / 2, 0.0, 0.99 * height / 2):
+                with self.subTest(eighth=eighth, up=up):
+                    turn = eighth * math.pi / 4
+                    place = middle + (rim * math.cos(turn), up, rim * math.sin(turn))
+                    self.assertLess(distance_to_the_nearest_line(place, entries), spacing)
+
+
 class LinesThatStartByASurface(unittest.TestCase):
     """The tracer asked about single points round a terrace that ends in the east at 0, over a
     street 8 m lower."""
@@ -366,13 +447,36 @@ class Refusals(unittest.TestCase):
         self.assertIn("never written", result.stderr)
         self.assertEqual(layout.read_bytes(), before)
 
-    def test_gardens_of_another_city_are_not_traced(self):
-        write_release(self.release, layout_city="a" * 64)
+    def assert_not_traced(self, words):
         out = self.folder / "traced.json"
         result = run(self.release, out)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("a" * 64, result.stderr)
+        self.assertIn(words, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(out.exists())
+
+    def test_gardens_of_another_city_are_not_traced(self):
+        write_release(self.release, layout_city="a" * 64)
+        self.assert_not_traced("a" * 64)
+
+    def test_a_city_part_that_is_not_the_registers_file_is_not_traced(self):
+        write_release(self.release)
+        part = self.release / "city" / "modules" / "detail" / "town.glb"
+        part.write_bytes(model(stone(floor(-20, 20, 0))))
+        self.assert_not_traced("town.glb is not the file that the city's register names")
+
+    def test_a_replacement_that_is_not_the_file_of_the_sums_is_not_traced(self):
+        write_release(self.release)
+        replacement = self.release / "gardens" / "replacements" / "detail" / "shed.glb"
+        replacement.write_bytes(model(stone(floor(-20, 20, 0))))
+        self.assert_not_traced("shed.glb is not the file that SHA256SUMS names")
+
+    def test_a_replacement_without_a_line_in_the_sums_is_not_traced(self):
+        write_release(self.release)
+        sums = self.release / "gardens" / "SHA256SUMS"
+        sums.write_text("".join(line for line in sums.read_text().splitlines(keepends=True)
+                                if "replacements/" not in line))
+        self.assert_not_traced("is not listed in SHA256SUMS")
 
 
 if __name__ == "__main__":

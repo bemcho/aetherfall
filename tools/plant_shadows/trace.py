@@ -5,10 +5,13 @@ Run: python3 -B tools/plant_shadows/trace.py CITY_RELEASE --out FILE
 
 CITY_RELEASE holds city/ and gardens/. FILE gets a copy of gardens/garden-layout.json with
 `shadows` and each plant's `shadow_m` (the schema is in tools/check_garden_layout.py). The release
-itself is never written. Needs NumPy and a C compiler with OpenMP (`cc`, or $CC); trace.c is
-compiled on each run, and OMP_NUM_THREADS bounds its threads. A whole release is some 1,400
-million rays: over ten minutes on 4 threads, under 5 GB of memory. Which part it is at goes to
-standard error.
+itself is never written. `shadows` names what the lengths were traced from, so that the release
+check refuses them after a change there. Each city part must be the file the city's register
+names, and each replacement the file of gardens/SHA256SUMS.
+
+Needs NumPy and a C compiler with OpenMP (`cc`, or $CC); trace.c is compiled on each run, and
+OMP_NUM_THREADS bounds its threads. A whole release is some 1,400 million rays: over ten minutes
+on 4 threads, under 5 GB of memory. Which part it is at goes to standard error.
 
 A plant's shadow_m is the distance along the sun's ray, from the middle of the plant's box, to the
 farthest place its shadow reaches, and some room:
@@ -26,8 +29,10 @@ Not proven: what passes between the lines. A strip of sun thinner than the finer
 or an edge, can let a shadow go farther than its length, even where the two grids agree.
 
 What stops the sun is what the game draws of the city with the gardens on, a one-sided surface only
-where its front is to the sun, but for glass and other see-through surfaces, the steam's cards and the turning parts, which are elsewhere a moment later.
-Plants and people stop nothing, so a shadow is followed down to the ground they stand on.
+where its front is to the sun. Let through are the steam's cards, the turning parts, which are
+elsewhere a moment later, see-through surfaces and every material with "glass" in its name. Some
+of those are opaque, such as amber glass, and do cast in the game: a length only comes out longer
+for it. Plants and people stop nothing, so a shadow is followed down to the ground they stand on.
 
 Any fault in what is read stops the tool with one message, and nothing is written.
 """
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import math
 import os
@@ -52,9 +58,10 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from check_garden_layout import LAYOUT, REGISTER, SUBTRACTIONS, glb_json, sha256_of  # noqa: E402
+from check_garden_layout import (LAYOUT, REGISTER, SUBTRACTIONS, SUMS, TURNING,  # noqa: E402
+                                 gardens_digest, glb_json, inside, read_sums, sha256_of,
+                                 without_length)
 
-TURNING = HERE.parents[1] / "data" / "home" / "turning.ron"
 # The sun Home spawns (crates/aetherfall/src/home/mod.rs). Under another sun the game does not use
 # the lengths.
 TO_SUN = np.array([-3.0, 5.0, 2.0]) / math.sqrt(38.0)
@@ -65,7 +72,11 @@ ROOM_M = 1.5
 # A box wider than this from its middle is no plant. The widest plant of release r8b is under
 # 26 m, the narrowest sheet of soil over 60 m.
 WIDEST_SAMPLED_M = 30.0
-# The breeze carries a plant this share of its height aside.
+# The breeze carries a plant this share of its height aside. It is what the plants reach today, not
+# the shader's cap (SWAY_SHARE, 0.51, in gardens/wind.rs): with BREEZE 1 and no contact with
+# walkers the largest drift is 0.322 of the height. A BREEZE above 1.08, a stronger gust in
+# assets/shaders/garden_motion.wesl or walker contact (CONTACT_GAIN) would make the lengths short:
+# look at this number again then, and trace the shadows again.
 SWAY_SHARE = 0.35
 # The distances between the lines of sun of the two grids, and how much longer the finer one may
 # make a plant's shadow for the plant to be settled.
@@ -104,9 +115,16 @@ def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def read_glb(path: Path) -> tuple[dict, bytes]:
-    """The document and the binary chunk of a GLB."""
+def read_verified(path: Path, sha256: str, named_in: str) -> bytes:
+    """The bytes of a file, if they are those whose digest `named_in` gives."""
     data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise TraceError(f"{path} is not the file that {named_in} names")
+    return data
+
+
+def split_glb(data: bytes) -> tuple[dict, bytes]:
+    """The document and the binary chunk of a GLB."""
     document = glb_json(data)
     (json_length,) = struct.unpack_from("<I", data, 12)
     return document, data[28 + json_length:]
@@ -172,9 +190,9 @@ def facing_the_sun(triangles: np.ndarray) -> np.ndarray:
     return triangles[np.cross(first, second) @ TO_SUN > 0]
 
 
-def model_triangles(path: Path, place: np.ndarray, turning: set[str]):
+def model_triangles(model: bytes, place: np.ndarray, turning: set[str]):
     """The triangles of a module's model that stop the sun, one array for each primitive."""
-    document, binary = read_glb(path)
+    document, binary = split_glb(model)
     scene = document["scenes"][document.get("scene", 0)]
     pending = [(index, place) for index in scene["nodes"]]
     while pending:
@@ -200,7 +218,27 @@ def turning_nodes() -> set[str]:
     return set(re.findall(r'node:\s*"([^"]+)"', TURNING.read_text(encoding="utf-8")))
 
 
-def city_triangles(release: Path) -> np.ndarray:
+def drawn_model(release: Path, part: dict, change: dict, sums: dict[str, str]) -> bytes:
+    """The model the game draws for a module of the city: its own, or the gardens' replacement."""
+    if change.get("action") != "replace":
+        register = release / "city" / REGISTER
+        return read_verified(register.parent / part[TIER]["file"], part[TIER]["sha256"],
+                             "the city's register")
+    name = inside(change["replacement"])
+    if name not in sums:
+        raise TraceError(f"the replacement {change['replacement']} is not listed in {SUMS}")
+    return read_verified(release / "gardens" / name, sums[name], SUMS)
+
+
+def read_pins(gardens: Path) -> dict[str, str]:
+    problems: list[str] = []
+    sums = read_sums(gardens, problems)
+    if problems:
+        raise TraceError("; ".join(problems))
+    return sums
+
+
+def city_triangles(release: Path, sums: dict[str, str]) -> np.ndarray:
     """Every triangle that stops the sun, as the game draws the city with the gardens on."""
     gardens = release / "gardens"
     register = release / "city" / REGISTER
@@ -211,13 +249,9 @@ def city_triangles(release: Path) -> np.ndarray:
         change = plan.get(part["id"], {})
         if change.get("action") == "omit":
             continue
-        if change.get("action") == "replace":
-            path = gardens / change["replacement"]
-        else:
-            path = register.parent / part[TIER]["file"]
         place = np.eye(4)
         place[:3, 3] = part["translation"]
-        found += model_triangles(path, place, turning)
+        found += model_triangles(drawn_model(release, part, change, sums), place, turning)
     if not found:
         raise TraceError("the city has nothing that stops the sun")
     return np.concatenate(found)
@@ -322,11 +356,12 @@ def reaches(boxes: Boxes, spacing: float, trace_points: Tracer) -> np.ndarray:
     return reach
 
 
-def both_reaches(release: Path, boxes: Boxes) -> tuple[np.ndarray, np.ndarray]:
+def both_reaches(release: Path, sums: dict[str, str],
+                 boxes: Boxes) -> tuple[np.ndarray, np.ndarray]:
     """Every plant's reach through the city of the release, by the coarse grid and the fine."""
     with tempfile.TemporaryDirectory(prefix="plant-shadows-") as temporary:
         soup = Path(temporary) / "soup.bin"
-        write_soup(soup, city_triangles(release))
+        write_soup(soup, city_triangles(release, sums))
         trace_points = functools.partial(trace, compile_tracer(soup.parent), soup)
         return (reaches(boxes, COARSE_SPACING_M, trace_points),
                 reaches(boxes, FINE_SPACING_M, trace_points))
@@ -347,38 +382,48 @@ def shadow_lengths(boxes: Boxes, coarse: np.ndarray, fine: np.ndarray) -> list[f
             for length, is_known in zip(lengths.tolist(), known.tolist())]
 
 
-def with_lengths(layout: dict, city: str, lengths: list[float | None]) -> dict:
+def with_lengths(layout: dict, shadows: dict, lengths: list[float | None]) -> dict:
     plants = []
     for plant, length in zip(layout["plants"], lengths):
-        plant = {key: value for key, value in plant.items() if key != "shadow_m"}
+        plant = without_length(plant)
         if length is not None:
             plant["shadow_m"] = length
         plants.append(plant)
-    return {**layout, "plants": plants, "shadows": {"city": city, "to_sun": TO_SUN.tolist()}}
+    return {**layout, "plants": plants, "shadows": shadows}
 
 
-def trace_release(release: Path, out: Path) -> str:
-    """Writes the layout with its shadow lengths to `out`; returns what was found."""
-    if out.resolve().is_relative_to(release.resolve()):
-        raise TraceError(f"{out} is inside the release, which is never written")
-    layout = read_json(release / "gardens" / LAYOUT)
-    city = sha256_of(release / "city" / REGISTER)
-    if layout["city"] != city:
-        raise TraceError(f"the gardens fit the city with register {layout['city']}, not {city}")
-    boxes = plant_boxes(layout)
-    coarse, fine = both_reaches(release, boxes)
-    lengths = shadow_lengths(boxes, coarse, fine)
+def summary_of(lengths: list[float | None], coarse: np.ndarray, fine: np.ndarray) -> str:
+    """What the trace found, for whoever ran it."""
     known = [length for length in lengths if length is not None]
-    if not known:
-        raise TraceError("no plant has a shadow that ends, so there is nothing to write")
-    out.write_text(json.dumps(with_lengths(layout, city, lengths), allow_nan=False,
-                              separators=(",", ":")), encoding="utf-8")
     halves = np.percentile(known, (50, 90, 100))
     return (f"{len(lengths)} plants: {len(known)} with a length (half within {halves[0]:.1f} m, "
             f"nine in ten within {halves[1]:.1f} m, all within {halves[2]:.1f} m), "
             f"{len(lengths) - len(known)} followed to the keel "
             f"({unsettled(coarse, fine).sum()} of them as the two grids disagree), "
             f"{np.isneginf(fine).sum()} wholly in the city's shadow")
+
+
+def trace_release(release: Path, out: Path) -> str:
+    """Writes the layout with its shadow lengths to `out`; returns what was found."""
+    if out.resolve().is_relative_to(release.resolve()):
+        raise TraceError(f"{out} is inside the release, which is never written")
+    gardens = release / "gardens"
+    layout = read_json(gardens / LAYOUT)
+    city = sha256_of(release / "city" / REGISTER)
+    if layout["city"] != city:
+        raise TraceError(f"the gardens fit the city with register {layout['city']}, not {city}")
+    sums = read_pins(gardens)
+    # Taken before the trace, which is long: it names the gardens as the trace read them.
+    shadows = {"city": city, "gardens": gardens_digest(gardens, layout, sums),
+               "to_sun": TO_SUN.tolist()}
+    boxes = plant_boxes(layout)
+    coarse, fine = both_reaches(release, sums, boxes)
+    lengths = shadow_lengths(boxes, coarse, fine)
+    if all(length is None for length in lengths):
+        raise TraceError("no plant has a shadow that ends, so there is nothing to write")
+    out.write_text(json.dumps(with_lengths(layout, shadows, lengths), allow_nan=False,
+                              separators=(",", ":")), encoding="utf-8")
+    return summary_of(lengths, coarse, fine)
 
 
 def main(argv: list[str]) -> int:

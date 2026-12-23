@@ -77,7 +77,8 @@ pub(super) struct StandIn;
 /// On a planted mesh whose plant's shadow was traced through the city.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) struct TracedShadow {
-    /// How far along the sun's ray, from the middle of the plant's box, the shadow is ever seen.
+    /// How far along the sun's ray, from the middle of the plant's box, the shadow was traced to
+    /// go, on lines 2.5 cm apart.
     pub(super) length_m: f32,
     /// The direction to the sun for which that holds, of length one.
     pub(super) to_sun: Vec3A,
@@ -607,11 +608,15 @@ mod tests {
         *suns.single_mut(world).unwrap() = turned.into();
     }
 
-    /// Which of the four maps take a tall plant 20 m before the eye, under `sun`. Its shadow is
+    /// Which of the four maps take a tall plant this far from the eye, under `sun`. Its shadow is
     /// `traced`, if at all.
-    fn maps_of_a_tall_plant(sun: Vec3A, traced: Option<TracedShadow>) -> [bool; 4] {
+    fn maps_of_a_tall_plant_at(
+        from_the_eye: Vec3,
+        sun: Vec3A,
+        traced: Option<TracedShadow>,
+    ) -> [bool; 4] {
         let mut world = World::new();
-        let tall = plant_at(&mut world, Vec3::new(0.0, 8.0, -20.0));
+        let tall = plant_at(&mut world, from_the_eye);
         world.entity_mut(tall).insert(Aabb {
             center: Vec3A::ZERO,
             half_extents: Vec3A::new(1.0, 8.0, 1.0),
@@ -624,6 +629,11 @@ mod tests {
         world.run_system_once(choose_the_casters).unwrap();
         let lists = lists_of(&mut world, view);
         std::array::from_fn(|map| lists[map].contains(&tall))
+    }
+
+    /// The same for a tall plant 20 m before the eye.
+    fn maps_of_a_tall_plant(sun: Vec3A, traced: Option<TracedShadow>) -> [bool; 4] {
+        maps_of_a_tall_plant_at(Vec3::new(0.0, 8.0, -20.0), sun, traced)
     }
 
     fn ending_after(length_m: f32) -> Option<TracedShadow> {
@@ -642,10 +652,14 @@ mod tests {
         assert_eq!(short, [true, true, true, false]);
     }
 
+    /// High above the picture and behind the eye: the plant's shadow meets the keel short of
+    /// where the last map is read from, and would come there if it went on below the keel.
     #[test]
     fn a_length_beyond_the_keel_leaves_the_keel_to_end_the_shadow() {
-        let endless = maps_of_a_tall_plant(from_behind_the_eye(), ending_after(100_000.0));
-        assert_eq!(endless, [true, true, true, true]);
+        let high_behind = Vec3::new(0.0, 200.0, 370.0);
+        let endless =
+            maps_of_a_tall_plant_at(high_behind, from_behind_the_eye(), ending_after(100_000.0));
+        assert_eq!(endless, [true, true, true, false]);
     }
 
     #[test]

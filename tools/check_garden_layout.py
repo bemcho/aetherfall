@@ -53,7 +53,8 @@ none of the four.
         "scale": {"detail": [16.41, 15.87], "distance": [18.07, 16.50]},
         "shadow_m": 4.2
       }],
-      "shadows": {"city": "<the same sha256 as `city`>", "to_sun": [-0.487, 0.811, 0.324]},
+      "shadows": {"city": "<the same sha256 as `city`>", "gardens": "<sha256>",
+                  "to_sun": [-0.487, 0.811, 0.324]},
       "diffuse_transmission": {"<species>": share},
       "far": {"leaf_light": share, "shapes": [{
         "file": "far/20-19.glb", "mesh": 0, "from_m": 150, "two_sided": false,
@@ -80,12 +81,17 @@ none of the four.
       without never gives way. Each shape has plants, and each of them stands, in every tier, no
       farther from the middle than the box's corners: the game counts on that when it takes the
       plants away.
-    - `shadows` and `shadow_m` (optional, both or neither): how far each plant's shadow goes, as
-      tools/plant_shadows/trace.py finds it. A plant's `shadow_m` is the distance along the sun's
-      ray, from the middle of its box, to the farthest place its shadow is seen; a plant without
-      one is followed down to the island's keel. `shadows.city` is the register the lengths were
-      traced in and `to_sun` the direction to the sun then. The game uses the lengths only in that
-      city and under that sun; this tool refuses lengths of another city than `city`.
+    - `shadows` and `shadow_m` (optional; `shadow_m` needs `shadows`): how far each plant's
+      shadow goes, as tools/plant_shadows/trace.py finds it. A plant's `shadow_m` is the distance
+      along the sun's ray, from the middle of its box, to the farthest place its shadow was traced,
+      on lines 2.5 cm apart; a plant without one is followed down to the island's keel.
+      `shadows.city` is the register the lengths were traced in and `to_sun` the direction to the
+      sun then. The game uses the lengths only in that city and under that sun.
+      `shadows.gardens` is the digest of everything else they were traced from: this file without
+      `shadows` and every `shadow_m`, `subtractions.json`, the `SHA256SUMS` lines of the files
+      under `replacements/` and the game's `data/home/turning.ron` (`gardens_digest`). This tool
+      refuses lengths of another city than `city`, and `shadows` whose `gardens` is missing or
+      differs: after any change to these, trace the shadows again.
 
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
@@ -151,6 +157,9 @@ SUBTRACTIONS = "subtractions.json"
 FLOWERING = "flowering.json"
 REGISTER = "release-2c4e6706/parts.json"
 DRAWN_TIER = "detail"
+REPLACEMENTS = "replacements/"
+# The game's list of the city's turning parts, which stop no shadow.
+TURNING = Path(__file__).resolve().parents[1] / "data" / "home" / "turning.ron"
 FORMAT = 1
 FORBIDDEN = ("gardens-detail.glb", "gardens-distance.glb")
 GLB_ATTRIBUTES = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")
@@ -221,6 +230,33 @@ def sha256_of(path: Path) -> str:
         for block in iter(lambda: file.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def gardens_digest(folder: Path, layout: dict, sums: dict[str, str]) -> str:
+    """What `shadows.gardens` names: all that shadow lengths are traced from, the city aside."""
+    traced_from = {
+        "layout": without_trace(layout),
+        "subtractions": sha256_of(folder / SUBTRACTIONS),
+        "replacements": {name: sha256 for name, sha256 in sums.items()
+                         if name.startswith(REPLACEMENTS)},
+        "turning": sha256_of(TURNING),
+    }
+    fixed_form = json.dumps(traced_from, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(fixed_form.encode("ascii")).hexdigest()
+
+
+def without_trace(layout: dict) -> dict:
+    """The layout as it is before a trace: without `shadows` and every `shadow_m`."""
+    untraced = {key: value for key, value in layout.items() if key != "shadows"}
+    if isinstance(untraced.get("plants"), list):
+        untraced["plants"] = [without_length(plant) for plant in untraced["plants"]]
+    return untraced
+
+
+def without_length(plant):
+    if not isinstance(plant, dict):
+        return plant
+    return {key: value for key, value in plant.items() if key != "shadow_m"}
 
 
 def inside(name: str) -> str | None:
@@ -350,7 +386,7 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
                         f"not {list(TIERS)} or {[CLOSE, *TIERS]}")
     species, with_close = check_species(folder, layout.get("species"), close_tier, sums, problems)
     tally = check_plants(layout.get("plants"), species, with_close, problems)
-    lengths = check_shadows(layout, problems)
+    lengths = check_shadows(folder, layout, sums, problems)
     check_counts(layout.get("counts"), tally, close_tier, problems)
     if "diffuse_transmission" in layout:
         check_leaf_light(layout["diffuse_transmission"], species, problems)
@@ -362,9 +398,9 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
     return f"{plants} plants, {len(species)} species, {close}{far}{shadows}"
 
 
-def check_shadows(layout: dict, problems: list[str]) -> int:
-    """Checks the trace and the plants' shadow lengths, which come together or not at all; how
-    many plants have a length."""
+def check_shadows(folder: Path, layout: dict, sums: dict[str, str], problems: list[str]) -> int:
+    """Checks the trace and the plants' shadow lengths, which need a trace; how many plants have
+    a length."""
     shadows, plants = layout.get("shadows"), layout.get("plants")
     measured = 0
     for index, plant in enumerate(plants if isinstance(plants, list) else ()):
@@ -374,14 +410,24 @@ def check_shadows(layout: dict, problems: list[str]) -> int:
         measured += 1
         if not (finite(length) and as_f32(length) >= 0):
             problems.append(f"{LAYOUT}: plants[{index}]: shadow_m is not a length of 0 or more")
-    if shadows is None:
-        if measured:
-            problems.append(f"{LAYOUT}: plants have shadow_m and there is no shadows")
-    else:
+    if shadows is not None:
         check_trace(shadows, layout.get("city"), problems)
-        if not measured:
-            problems.append(f"{LAYOUT}: shadows is there and no plant has a shadow_m")
+        check_traced_gardens(folder, layout, sums, problems)
+    elif measured:
+        problems.append(f"{LAYOUT}: plants have shadow_m and there is no shadows")
     return measured
+
+
+def check_traced_gardens(folder: Path, layout: dict, sums: dict[str, str],
+                         problems: list[str]) -> None:
+    """Lengths hold only for the gardens they were traced from."""
+    shadows = layout["shadows"]
+    if not isinstance(shadows, dict) or not (folder / SUBTRACTIONS).is_file():
+        return  # Reported as no object, or as a missing file.
+    if shadows.get("gardens") != gardens_digest(folder, layout, sums):
+        problems.append(f"{LAYOUT}: shadows: gardens is missing or not the digest of what these "
+                        f"gardens are now: trace the shadows again with "
+                        f"tools/plant_shadows/trace.py")
 
 
 def check_trace(shadows, city, problems: list[str]) -> None:
