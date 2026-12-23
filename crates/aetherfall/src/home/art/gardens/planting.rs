@@ -694,7 +694,7 @@ pub(super) fn chunk_in_reach(middle: Vec3, reach_m: f32, cameras: &[Vec3]) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::layout::{GardenError, fixtures, read_release};
+    use super::super::layout::{GardenError, PerTier, fixtures, read_release};
     use super::*;
     use crate::tests::Scratch;
 

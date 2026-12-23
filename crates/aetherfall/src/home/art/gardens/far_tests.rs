@@ -10,11 +10,11 @@ use super::{
         HeldReader, Source, choose, city_with_gardens, container, fit, garden_root_shown, refusal,
         refused_error, release_with_close_models, run_until,
     },
-    tests::{Scratch, count},
+    tests::count,
     warming::PipelineSample,
     *,
 };
-use crate::home::art::city::GARDENS_SOURCE;
+use crate::{home::art::city::GARDENS_SOURCE, tests::Scratch};
 
 /// A GLB of `meshes` far shapes: one coloured triangle each.
 fn far_model(meshes: usize) -> Vec<u8> {
