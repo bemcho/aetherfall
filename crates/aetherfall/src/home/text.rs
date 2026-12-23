@@ -4093,10 +4093,11 @@ mod tests {
         let mut data = sim.data().clone();
         data.jobs.hall_jobs[0] = vec![JobKind::ReadyUse, JobKind::AskQuestion];
         data.jobs.hall_jobs[1] = vec![JobKind::ReadyUse];
-        let mut state = testkit::state_of(&sim);
-        state.ledger.aether = aether(400);
-        state.ledger.readied.insert("PLA-2c.Science".into());
-        let sim = testkit::from_state(data, sim.setup().clone(), state);
+        let mut save = sim.save();
+        save.data_hash = data.hash();
+        save.state.ledger.aether = aether(400);
+        save.state.ledger.readied.insert("PLA-2c.Science".into());
+        let sim = HomeSim::from_save(data, save, Some(test_pack())).unwrap();
         let planet = ready_pick("PLA-2c.Planet");
         let opened = defaults_of(&sim);
         assert_eq!(opened, [planet.clone(), Pick::Idle]);
