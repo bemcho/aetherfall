@@ -9,6 +9,7 @@ use std::{
     time::Instant,
 };
 
+use af_bot::{Bot, BotRules};
 use af_sim::{
     Action, Command, Seat, Sim, SimEvent, Tick,
     data::GameData,
@@ -74,6 +75,17 @@ pub struct Driver {
     pub sim_ms: f32,
 }
 
+/// The scripted player of the seat the human does not play (`--bot`).
+#[derive(Resource)]
+struct Opponent(Bot);
+
+fn add_opponent(app: &mut App, seat: Seat) {
+    let rules =
+        BotRules::builtin().unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    info!("Opponent: {seat:?} gives its own orders");
+    app.insert_resource(Opponent(Bot::new(seat, rules)));
+}
+
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
     let mut virtual_time = Time::<Virtual>::default();
     virtual_time.set_max_delta(virtual_time.max_delta() * flags.speed);
@@ -102,6 +114,9 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
         );
     if !flags.battle_requested {
         app.add_systems(OnEnter(AppState::Match), frame_preview_battle);
+    }
+    if flags.bot {
+        add_opponent(app, flags.seat.other());
     }
 }
 
@@ -134,6 +149,7 @@ fn frame_preview_battle(game: Res<Match>, mut looks: MessageWriter<LookAt>) {
 fn step_match(
     mut game: ResMut<Match>,
     mut driver: ResMut<Driver>,
+    opponent: Option<ResMut<Opponent>>,
     mut looks: MessageWriter<LookAt>,
     mut events: MessageWriter<SimEventMsg>,
 ) {
@@ -174,6 +190,11 @@ fn step_match(
         outbox.clear();
     } else {
         batch.extend(outbox.drain(..).map(|action| (*human, action)));
+    }
+    if let Some(mut opponent) = opponent {
+        let seat = opponent.0.seat();
+        let orders = opponent.0.think(sim);
+        batch.extend(orders.into_iter().map(|action| (seat, action)));
     }
     batch.sort_by_key(|(seat, _)| *seat);
     if let Some(stamp) = tick.checked_add(delay) {
@@ -389,7 +410,7 @@ mod tests {
     use super::*;
     use crate::{
         args,
-        tests::{FRAME, Scratch, app, tap},
+        tests::{FRAME, Scratch, app, logged_by, tap},
     };
 
     const SCENARIO: &str = concat!(
@@ -710,6 +731,84 @@ mod tests {
             }
         );
         assert!(events.next().is_none());
+    }
+
+    const FIREFIGHT: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/scenarios/plateau_firefight.ron"
+    );
+
+    fn ordering_seats(app: &App) -> std::collections::BTreeSet<Seat> {
+        let commands = &game(app).log.commands;
+        commands.iter().map(|command| command.seat).collect()
+    }
+
+    #[test]
+    fn bot_orders_reach_the_log_with_the_seat_the_human_does_not_play() {
+        for (human, opponent) in [("west", Seat::East), ("east", Seat::West)] {
+            let scratch = Scratch::new(&format!("driver-bot-{human}"));
+            let mut app = app(
+                &scratch,
+                &["--scenario", FIREFIGHT, "--seat", human, "--bot"],
+            );
+            frames(&mut app, 40);
+            assert_eq!(
+                ordering_seats(&app),
+                std::collections::BTreeSet::from([opponent])
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_bot_flag_only_the_player_gives_orders() {
+        let scratch = Scratch::new("driver-no-bot");
+        let mut app = app(&scratch, &["--scenario", FIREFIGHT]);
+        frames(&mut app, 40);
+        assert!(game(&app).log.commands.is_empty());
+    }
+
+    #[test]
+    fn the_opponent_gives_no_orders_while_paused() {
+        let scratch = Scratch::new("driver-bot-paused");
+        let mut app = app(&scratch, &["--scenario", FIREFIGHT]);
+        tap(&mut app, KeyCode::Escape);
+        let paused_at = tick(&app);
+        add_opponent(&mut app, Seat::East);
+
+        frames(&mut app, 40);
+        assert_eq!(tick(&app), paused_at);
+        assert!(game(&app).log.commands.is_empty());
+
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 10);
+        assert_eq!(
+            ordering_seats(&app),
+            std::collections::BTreeSet::from([Seat::East])
+        );
+    }
+
+    #[test]
+    fn a_battle_against_the_opponent_replays_without_it() {
+        let scratch = Scratch::new("driver-bot-replay");
+        let mut app = app(&scratch, &["--scenario", FIREFIGHT, "--bot"]);
+        let start = tick(&app);
+        frames(&mut app, (400 - start) as usize);
+
+        let log = &game(&app).log;
+        assert!(!log.commands.is_empty());
+        let hashes = &app.world().resource::<Driver>().hashes;
+        assert_lines_match(&run_log(GameData::builtin(), log, 400), hashes);
+    }
+
+    #[test]
+    fn the_start_names_the_opponent_once() {
+        let scratch = Scratch::new("driver-bot-log");
+        let logged = logged_by(&scratch, || {
+            let mut app = app(&scratch, &["--scenario", FIREFIGHT, "--bot"]);
+            frames(&mut app, 10);
+        });
+        let line = "Opponent: East gives its own orders";
+        assert_eq!(logged.matches(line).count(), 1, "{logged}");
     }
 
     #[test]

@@ -1,0 +1,11 @@
+// The scripted opponent (crates/af_bot). Distances are whole metres on an island's ground.
+// It is not part of the battle's data: it changes what the opponent orders, never a rule.
+(
+    decide_every_ticks: 5,         // it thinks four times a second, as squads pick their targets
+    reorder_beyond_m: 8,           // a new order only when the goal moves further than this
+    wait_beyond_m: 20,             // searching: a squad this far ahead of the slowest stands
+    walk_again_within_m: 10,       // and walks on at this lead; below the line above, so it does not stop and start
+    arrived_within_m: 12,          // a search point is reached when every squad is this near
+    search_spacing_m: 40,          // search points stand no further apart, so a 35 m sight misses nothing
+    standoff_beyond_minimum_m: 15, // a mortar makes for this much beyond its minimum range
+)
