@@ -14,6 +14,7 @@ mod hud;
 mod input;
 mod label_fan;
 pub mod mock_ui;
+mod order_marks;
 mod pause;
 mod pick;
 mod present;
@@ -296,6 +297,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     scene::add_scene(app);
     input::add_input(app);
     sync::add_sync(app);
+    order_marks::add_order_marks(app);
     hud::add_hud(app);
     show::add_show(app, first_state);
     app.add_systems(
