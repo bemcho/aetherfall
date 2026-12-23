@@ -1575,17 +1575,16 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
   full `unzip` and name the missing package.
 
-## The Month's save does not lie in the data folder on macOS and Windows
+## Two games at once save over each other
 
-- **What and how it shows:** the city and the settings follow the system's data folder, but
-  the Month's save, its slots and the news cache take `$XDG_DATA_HOME`, else
-  `$HOME/.local/share`, on every system. On macOS a player looks for them in the wrong
-  folder. On Windows, where `HOME` is normally not set, the save becomes
-  `aetherfall-home-save.ron` in the folder the game was started from, so deleting the
-  game's folder deletes the saves. Found by reading, not run on either system.
-- **Where:** `crates/af_home/src/save.rs:105`, used by `crates/aetherfall/src/home/driver.rs`.
-- **Found:** 23/12/2026, review of task `install-readme`.
-- **Suggested fix:** in the app, build the default path of the save and the news cache on
-  `gt_settings::data_folder(GAME_ID)`, as the settings and the city do; `af_home` stays free of
-  Bevy. A save at the old place must still be found and moved. Then correct "Remove everything"
-  and "Live Home" in `README.md`.
+- **What and how it shows:** nothing limits the game to one copy, so on every system two that
+  are open together save over each other, and the last save wins. On Windows without `HOME`
+  there is a rarer order: a game started from a folder without the old save stands on an empty
+  Month, a second one started from the right folder moves the old save, and the first then saves
+  over it. Found by reading.
+- **Where:** `write_save_text` in `crates/af_home/src/save.rs`,
+  `crates/aetherfall/src/home/save_folder.rs`.
+- **Found:** 23/12/2026, reviews 2 and 3 of task `save-folder`. The README asks to close the
+  earlier version first.
+- **Suggested fix:** a lock on the save in use for the whole run; a second game says so
+  and does not save.
