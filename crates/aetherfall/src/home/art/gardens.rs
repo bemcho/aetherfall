@@ -844,16 +844,21 @@ fn note_whether_the_plants_sway(
     wind.sways = row.0.breeze() > 0.0 && gardens.iter().any(|shown| shown.get());
 }
 
+/// Where the active cameras stand.
+fn active_eyes(cameras: &Query<(&Camera, &GlobalTransform), With<Camera3d>>) -> Vec<Vec3> {
+    cameras
+        .iter()
+        .filter(|(camera, _)| camera.is_active)
+        .map(|(_, transform)| transform.translation())
+        .collect()
+}
+
 /// Hides each chunk that no active camera is within reach of.
 fn cull_far_chunks(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut chunks: Query<(&GardenChunk, &GlobalTransform, &mut Visibility)>,
 ) {
-    let eyes: Vec<Vec3> = cameras
-        .iter()
-        .filter(|(camera, _)| camera.is_active)
-        .map(|(_, transform)| transform.translation())
-        .collect();
+    let eyes = active_eyes(&cameras);
     for (chunk, transform, mut visibility) in &mut chunks {
         let near = planting::chunk_in_reach(transform.translation(), chunk.reach_m, &eyes);
         visibility.set_if_neq(if near {

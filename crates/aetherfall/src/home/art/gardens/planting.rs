@@ -36,7 +36,7 @@ use super::{
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
 /// The side of a chunk's square cell, in metres.
-const CELL_M: f32 = 64.0;
+pub(super) const CELL_M: f32 = 64.0;
 /// Ultra shades the back of a leaf that lets light through by the sun's shadows, in every tier, so
 /// that a switch changes no light. The owner judges it from pictures.
 pub(super) const ULTRA_SHADES_LEAF_BACKS: bool = true;

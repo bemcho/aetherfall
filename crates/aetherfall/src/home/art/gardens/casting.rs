@@ -8,19 +8,24 @@
 //! The limits of the plants are spread over the last part of the reach, so that their shadows come
 //! and go one by one and not in a ring round the camera.
 
+use std::f32::consts::FRAC_1_SQRT_2;
+
 use bevy::{light::NotShadowCaster, prelude::*};
 
-use super::planting::GardenChunk;
+use super::{
+    active_eyes,
+    planting::{CELL_M, GardenChunk},
+};
 
 /// No plant farther from the camera throws a shadow.
 const REACH_M: f32 = 60.0;
 /// The share of the reach over which the plants' limits are spread.
 const SPREAD: f32 = 1.0 / 6.0;
-/// From the middle of a chunk to its farthest corner, on the ground: half the diagonal of its 64 m
+/// From the middle of a chunk to its farthest corner, on the ground: half the diagonal of its
 /// cell, and a metre for a plant on the edge.
-const CHUNK_RADIUS_M: f32 = 46.5;
+const CHUNK_RADIUS_M: f32 = CELL_M * FRAC_1_SQRT_2 + 1.0;
 
-/// On a chunk that had plants within reach when it was last looked into.
+/// On a chunk that could have plants within reach when it was last looked into.
 #[derive(Component)]
 pub(super) struct NearTheCamera;
 
@@ -32,11 +37,7 @@ pub(super) fn cast_only_near_the_camera(
     chunks: Query<(Entity, &GlobalTransform, &Children, Has<NearTheCamera>), With<GardenChunk>>,
     plants: Query<(&GlobalTransform, Has<NotShadowCaster>), With<Mesh3d>>,
 ) {
-    let eyes: Vec<Vec3> = cameras
-        .iter()
-        .filter(|(camera, _)| camera.is_active)
-        .map(|(_, transform)| transform.translation())
-        .collect();
+    let eyes = active_eyes(&cameras);
     for (chunk, middle, chunk_plants, was_near) in &chunks {
         let is_near = chunk_is_near(middle.translation(), &eyes);
         if !(is_near || was_near) {
@@ -74,7 +75,7 @@ fn casts_a_shadow(at: Vec3, eyes: &[Vec3]) -> bool {
 }
 
 /// How near the camera must be to a plant that stands at `at`. It hangs on the place alone, so all
-/// tiers of a plant agree and planting anew changes nothing.
+/// tiers of a plant have one limit and planting anew changes nothing.
 fn limit_m(at: Vec3) -> f32 {
     let scattered = (at.xz().dot(Vec2::new(12.989_8, 78.233)).sin() * 43_758.547).rem_euclid(1.0);
     REACH_M * (1.0 - SPREAD * scattered)
@@ -160,6 +161,35 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_out_of_reach_is_looked_into_once_more_and_then_left_alone() {
+        let mut world = World::new();
+        let camera = camera_at(&mut world, Vec3::ZERO);
+        let plants = chunk_of(&mut world, Vec3::ZERO, &[Vec3::X]);
+        let marked = |world: &mut World| {
+            let mut chunks = world.query_filtered::<(), With<NearTheCamera>>();
+            chunks.iter(world).count()
+        };
+        assert_eq!(casting(&mut world, &plants), [true]);
+        assert_eq!(marked(&mut world), 1);
+        assert_eq!(casting(&mut world, &plants), [true], "a camera at rest");
+        move_to(&mut world, camera, Vec3::X * 5000.0);
+        assert_eq!(casting(&mut world, &plants), [false]);
+        assert_eq!(marked(&mut world), 0);
+    }
+
+    #[test]
+    fn any_of_two_active_cameras_brings_the_shadows_near_it() {
+        let mut world = World::new();
+        camera_at(&mut world, Vec3::ZERO);
+        camera_at(&mut world, Vec3::X * 1000.0);
+        let mut plants = chunk_of(&mut world, Vec3::ZERO, &[Vec3::X]);
+        for middle in [Vec3::X * 500.0, Vec3::X * 1000.0] {
+            plants.extend(chunk_of(&mut world, middle, &[middle]));
+        }
+        assert_eq!(casting(&mut world, &plants), [true, false, true]);
+    }
+
+    #[test]
     fn a_camera_that_is_off_brings_no_shadow() {
         let mut world = World::new();
         let camera = camera_at(&mut world, Vec3::ZERO);
@@ -170,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_plant_in_the_corner_of_its_cell_is_looked_at_as_soon_as_it_can_cast() {
-        let corner = Vec3::new(32.0, 0.0, 32.0);
+        let corner = Vec3::new(CELL_M / 2.0, 0.0, CELL_M / 2.0);
         let outward = Vec3::new(1.0, 0.0, 1.0).normalize();
         assert!(chunk_is_near(Vec3::ZERO, &[corner + outward * REACH_M]));
     }
