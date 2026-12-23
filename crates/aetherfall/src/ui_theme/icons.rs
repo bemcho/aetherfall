@@ -167,7 +167,15 @@ mod tests {
     #[test]
     fn stroke_icon_pngs_decode_as_distinct_white_alpha_masks() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ui/icons");
-        let masks = ["book.png", "spark.png", "pause.png", "play.png", "fast.png"].map(|file| {
+        let masks = [
+            "book.png",
+            "spark.png",
+            "pause.png",
+            "play.png",
+            "fast.png",
+            "fastest.png",
+        ]
+        .map(|file| {
             let bytes = fs::read(assets.join(file)).unwrap();
             let image = Image::from_buffer(
                 &bytes,
