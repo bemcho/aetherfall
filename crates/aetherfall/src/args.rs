@@ -37,6 +37,8 @@ pub struct CaptureRequest {
 #[derive(Debug, PartialEq)]
 pub struct Flags {
     pub seat: Seat,
+    /// `--bot`: the seat that `--seat` does not play gives its own orders.
+    pub bot: bool,
     pub seed: u64,
     pub scenario: Option<PathBuf>,
     pub data: Option<PathBuf>,
@@ -149,6 +151,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     let mut city_alias = false;
     let mut flags = Flags {
         seat: Seat::West,
+        bot: false,
         seed: 1,
         scenario: None,
         data: None,
@@ -212,6 +215,13 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--rock-city" => {
                 flags.rock_city = true;
                 continue;
+            }
+            "--bot" => {
+                flags.bot = true;
+                continue;
+            }
+            flag if flag.starts_with("--bot=") => {
+                return Err("--bot takes no value".into());
             }
             "--new" => {
                 flags.home_new = true;
@@ -389,8 +399,14 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     if flags.mock_board.is_some() && flags.battle_requested {
         return Err("--mock-board: cannot be combined with battle flags".into());
     }
+    if flags.bot && flags.mock_board.is_some() {
+        return Err("--bot cannot be used with --mock-board: a mock board has no battle".into());
+    }
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
+    }
+    if flags.bot && flags.replay.is_some() {
+        return Err("--bot cannot be used with --replay: the log holds the orders already".into());
     }
     flags.battle_requested &= !home;
     if city_alias && flags.scene() != LaunchScene::LiveHome {
@@ -872,6 +888,57 @@ mod tests {
     fn the_stock_flags_are_left_alone() {
         let args = argv(["aetherfall", "--settings", "s.txt", "--gpu-quality", "2"]);
         assert_eq!(parse(&args).unwrap(), parse(&args[..1]).unwrap());
+    }
+
+    #[test]
+    fn bot_alone_opens_no_battle_and_stands_beside_home_and_rock_city() {
+        for (launch, scene) in [
+            ("--bot", LaunchScene::LiveHome),
+            ("--home --bot", LaunchScene::LiveHome),
+            ("--rock-city --bot", LaunchScene::RockCity),
+            ("--bot --rock-city", LaunchScene::RockCity),
+            ("--scenario a.ron --bot --seat east", LaunchScene::Battle),
+        ] {
+            let args: Vec<String> = launch.split_whitespace().map(str::to_owned).collect();
+            let flags = parse(&args).unwrap_or_else(|error| panic!("{launch:?}: {error}"));
+            assert!(flags.bot, "{launch:?}");
+            assert_eq!(flags.scene(), scene, "{launch:?}");
+        }
+        assert!(!parse(&[]).unwrap().bot);
+    }
+
+    #[test]
+    fn bot_takes_no_value() {
+        assert_eq!(
+            parse(&argv(["--bot=east"])).unwrap_err(),
+            "--bot takes no value"
+        );
+    }
+
+    #[test]
+    fn bot_with_replay_is_refused_for_the_log_holds_the_orders() {
+        for args in [
+            ["--replay", "a.log", "--bot"],
+            ["--bot", "--replay", "a.log"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--bot cannot be used with --replay: the log holds the orders already"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_with_a_mock_board_is_refused_for_it_has_no_battle() {
+        for args in [
+            ["--mock-board", "1", "--bot"],
+            ["--bot", "--mock-board", "1"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--bot cannot be used with --mock-board: a mock board has no battle"
+            );
+        }
     }
 
     #[test]
