@@ -32,7 +32,7 @@ use super::{
 const BUTTON_PX: f32 = 40.0;
 /// On a low window the panel stands above the windows' top row, so the buttons are lower there.
 const COMPACT_BUTTON_HEIGHT_PX: f32 = 20.0;
-const SIGN_PX: f32 = 14.0;
+const SIGN_PX: f32 = 18.0;
 const SIGN_GAP_PX: f32 = 2.0;
 const BUTTON_GAP_PX: f32 = 4.0;
 
