@@ -34,7 +34,7 @@ use crate::{
 const NEST_GROWTH: f32 = 1.6;
 /// The widest mark, in those steps. Further ones on the spot fall together with it, or they would
 /// circle squads nobody aimed at.
-const WIDEST_NEST: u16 = 3;
+const WIDEST_NEST: u16 = 2;
 /// How high a mark lies over the deck: on a level one above the fog of war, which would dim it.
 const MARK_LIFT_M: f32 = FOG_LIFT_M + 0.06;
 /// Each later mark lies this much higher, so that rings which cross do not flicker.
@@ -1040,6 +1040,6 @@ mod tests {
 
         let aim = (Intent::Attack, marks[0].mark.spot);
         let nests: Vec<_> = numbered(&[aim; 5]).iter().map(|mark| mark.nest).collect();
-        assert_eq!(nests, [1, 2, 3, 3, 3]);
+        assert_eq!(nests, [1, 2, 2, 2, 2]);
     }
 }
