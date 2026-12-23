@@ -4,7 +4,7 @@
 //! leaves out of the shadow maps what shades nothing in the picture.
 
 mod caster_planes;
-mod sun_penumbra;
+pub(super) mod sun_penumbra;
 
 use af_home::time::DUSK_TICK;
 use bevy::{
