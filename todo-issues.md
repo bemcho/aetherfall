@@ -1194,18 +1194,17 @@ meets none of these cases.
   the density starts, or fade noise finer than a step as `steam_keep` does.
 - **Owner:** Agent 2.
 
-## Clouds Ultra has no islands far out
+## Home has no islands far out
 
-- **What and how it shows:** With Clouds Ultra the ten shelves of rock and the four painted cards
-  with their falls are hidden. They are painted for one fair noon and look flat in its sky. The owner
-  chose this on 22/12/2026; islands of real rock come later. Off, Low and High keep them.
+- **What and how it shows:** The ten shelves of rock and the four painted cards with their falls
+  are hidden at every setting of the clouds. They are painted for one fair noon and look flat. The
+  owner chose this on 22/12/2026; islands of real rock come later.
 - **Where:** `OutlyingIslands` in `crates/aetherfall/src/home/art/weather/outlying.rs`. With
   `--agent-playtest`, numpad 6 brings the old ones back.
 - **Found:** 22/12/2026, task `cloud-sea-stage-1`.
 - **Suggested fix:** Model islands of the city's rock for the ten shelves (`SHELVES` in
   `archipelago.rs`) and the four cards, lit by the scene's sun and standing in the clouds. Then
-  remove `LandMaterial`, `fragment_in_weather` and the key. The painted ones stay for Off, Low and
-  High unless the owner decides otherwise.
+  remove the painted ones, `LandMaterial`, `fragment_in_weather` and the key.
 - **Owner:** Agent 2.
 
 ## A storm of Clouds Ultra does not dim the steam

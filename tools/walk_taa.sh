@@ -192,15 +192,15 @@ shot:water-near-1 sleep:2 shot:water-near-2'
 # A planted block west and north of the stair, from about 50 m.
 garden='scroll:-5 sleep:0.5 at:1280:720 drag:2:759:271:0.5:0.2 scroll:9 sleep:4
 shot:garden-wind-1 sleep:2 shot:garden-wind-2'
-# The cloud sea and the islands' waterfalls from the 2,400 m limit, tilted to 28 degrees.
+# The cloud sea from the 2,400 m limit, tilted to 28 degrees.
 sky='scroll:-30 sleep:0.5 at:1280:720 drag:3:0:-65:0.5:0.2 sleep:4
 shot:cloud-sea-1 sleep:3 shot:cloud-sea-2'
 # Last, the fast case: a short key pan, pictured while the key is held.
 key_pan='sleep:2 down:Left sleep:1 shot:pan-moving up:Left sleep:1'
 pan="scroll:8 $key_pan"
 steps="$start $owner $steam $water $garden $sky $pan"
-# Each pair of stills, with the part of the picture its subject fills: the cloud sea and the falls
-# lie at the sides, around the city; the other subjects were dragged to the middle.
+# Each pair of stills, with the part of the picture its subject fills: the cloud sea
+# lies at the sides, around the city; the other subjects were dragged to the middle.
 still_pairs='steam:middle water-near:middle garden-wind:middle cloud-sea:sides'
 # Live Home. Its antialiasing and TAA's first pass are logged as Home opens, so the walk waits for
 # them, then hides the windows and the names.
