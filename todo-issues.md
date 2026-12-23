@@ -1563,3 +1563,13 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 23/12/2026, making the loading cover wait for the real waterfall.
 - **Suggested fix:** one shared pattern, in a Python module under `tools/` that
   the walks' embedded checks import.
+
+## `tools/install_city.sh` fails under busybox when started by hand
+
+- **What and how it shows:** `busybox sh tools/install_city.sh` uses busybox's own
+  `unzip`, which refuses the city's archive. With `sh`
+  and the usual `unzip` it works.
+- **Where:** `tools/install_city.sh`, the `unzip` calls.
+- **Found:** 23/12/2026, task `install-sh`.
+- **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
+  full `unzip` and name the missing package.
