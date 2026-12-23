@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use af_home::rate::HomeSpeed;
-use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Squad, SquadId};
+use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Refusal, Squad, SquadId};
 use bevy::{
     camera::NormalizedRenderTarget,
     ecs::system::SystemParam,
@@ -29,6 +29,7 @@ use crate::{
     Action, AppState, GameFlags, MatchSystems,
     convert::metres,
     driver::{BattlePace, Driver, Match},
+    hud::UnreachableNotice,
     pause::pause_closed,
     pick::{
         Button, Clicked, DeckHit, DeckSurface, OrderMode, order_for, pylon_on, ray_to_deck, to_pos2,
@@ -146,6 +147,7 @@ pub(crate) fn add_input(app: &mut App) {
         .init_resource::<OrderMode>()
         .init_resource::<Pointer>()
         .init_resource::<OnScreenSquads>()
+        .init_resource::<UnreachableNotice>()
         .add_systems(OnEnter(AppState::Match), spawn_selection_box)
         .add_systems(
             Update,
@@ -791,7 +793,7 @@ fn order_on_click(
     selection: Res<Selection>,
     mut mode: ResMut<OrderMode>,
     picker: SquadPicker,
-    mut game: ResMut<Match>,
+    (mut game, mut notice): (ResMut<Match>, ResMut<UnreachableNotice>),
     (hover, nodes): (Option<Res<HoverMap>>, SceneCovers),
 ) {
     if selection.0.is_empty() || (mouse.right_order && *mode == OrderMode::AttackMove) {
@@ -827,7 +829,7 @@ fn order_on_click(
                 to.cell.row
             );
         }
-        game.outbox.push(action);
+        give_order(&mut game, &mut notice, action);
     }
 }
 
@@ -835,21 +837,32 @@ fn orders_on_key(
     actions: Res<Actions<Action>>,
     selection: Res<Selection>,
     mut game: ResMut<Match>,
+    mut notice: ResMut<UnreachableNotice>,
 ) {
     if selection.0.is_empty() {
         return;
     }
     if actions.just_pressed(Action::Hold) {
-        game.outbox.push(SimAction::Hold {
-            squads: selection.0.clone(),
-        });
+        let squads = selection.0.clone();
+        give_order(&mut game, &mut notice, SimAction::Hold { squads });
     }
     if actions.just_pressed(Action::Stop) {
-        game.outbox.push(SimAction::Stop {
-            squads: selection.0.clone(),
-        });
+        let squads = selection.0.clone();
+        give_order(&mut game, &mut notice, SimAction::Stop { squads });
         info!("Stopped {} squads", selection.0.len());
     }
+}
+
+/// Puts the player's order in the outbox and tells them what the battle's rule says about it at
+/// once. A refused order goes in too: the step drops it and the log keeps it.
+fn give_order(game: &mut Match, notice: &mut UnreachableNotice, order: SimAction) {
+    match game.sim.check(game.human, &order) {
+        Ok(()) => notice.dismiss(),
+        Err(Refusal::Unreachable) => notice.show(),
+        // The line's words are true of no other refusal.
+        Err(_) => {}
+    }
+    game.outbox.push(order);
 }
 
 fn show_selection(

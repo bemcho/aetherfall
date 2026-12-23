@@ -1,6 +1,6 @@
 //! Battle HUD, including the tide strip and readouts anchored to the map.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use af_home::rate::HomeSpeed;
 use af_sim::{
@@ -71,6 +71,10 @@ const TRACER_SHOWN_S: f32 = 0.15;
 const BOTTOM_HINT_PX: f32 = 16.0;
 /// Clear of the attack-move hint below it, also where that takes two lines.
 const PAUSED_START_BOTTOM_PX: f32 = 72.0;
+/// Clear of the paused line below it, also where that takes two lines.
+const UNREACHABLE_BOTTOM_PX: f32 = 128.0;
+/// How long the line says that an order had no way, in real time.
+const UNREACHABLE_SHOWN: Duration = Duration::from_secs(3);
 
 #[derive(Component)]
 pub struct TideClockText;
@@ -170,6 +174,37 @@ struct PausedStart;
 
 #[derive(Component)]
 pub(crate) struct PausedStartText;
+
+/// The line that says that an order had no way.
+#[derive(Component)]
+struct UnreachableLine;
+
+#[derive(Component)]
+pub(crate) struct UnreachableLineText;
+
+/// How much longer that line is shown.
+#[derive(Resource, Default)]
+pub(crate) struct UnreachableNotice {
+    left: Duration,
+}
+
+impl UnreachableNotice {
+    pub(crate) fn show(&mut self) {
+        self.left = UNREACHABLE_SHOWN;
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.left = Duration::ZERO;
+    }
+
+    fn is_shown(&self) -> bool {
+        !self.left.is_zero()
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.left = self.left.saturating_sub(time);
+    }
+}
 
 /// One of the battle's time buttons, for a tooltip to find. Home's carry `TimeButton` itself, and
 /// with it Home's words.
@@ -390,6 +425,13 @@ pub fn add_hud(app: &mut App) {
     app.init_resource::<PingLog>()
         .init_resource::<ReadoutBounds>()
         .init_resource::<EffectSeconds>()
+        .init_resource::<UnreachableNotice>()
+        .add_systems(
+            OnExit(AppState::Match),
+            |mut notice: ResMut<UnreachableNotice>| {
+                notice.dismiss();
+            },
+        )
         .add_systems(
             PreUpdate,
             count_effect_seconds.run_if(|pace: Res<BattlePace>| !pace.is_paused()),
@@ -406,6 +448,7 @@ pub fn add_hud(app: &mut App) {
                 read_combat_events,
                 sync_attack_move_hint,
                 sync_paused_start,
+                sync_unreachable_line,
             )
                 .chain()
                 .in_set(MatchSystems::Sync)
@@ -1207,6 +1250,18 @@ fn spawn_hud(
         Visibility::Hidden,
         children![(PausedStartText, bottom_hint("", &theme))],
     ));
+    // Not a row the island names step aside for, as it comes and goes: nothing moves for it. It is
+    // drawn over a name instead.
+    commands.spawn((
+        UnreachableLine,
+        screen_row(Val::Auto, Val::Px(UNREACHABLE_BOTTOM_PX)),
+        GlobalZIndex(1),
+        Visibility::Hidden,
+        children![(
+            UnreachableLineText,
+            bottom_hint(text::CANT_GET_THERE, &theme)
+        )],
+    ));
 
     for island in game.sim.islands().iter().filter(|island| !island.swallowed) {
         let label = text::altitude_label(&island.name, island.deck_alt);
@@ -1291,9 +1346,14 @@ fn position_top_hud(
     }
 }
 
+/// A row of the HUD that the island names keep off.
 fn edge_hud_row(top: Val, bottom: Val) -> impl Bundle {
+    (EdgeHudRow, screen_row(top, bottom))
+}
+
+/// A row across the screen that centres what it holds.
+fn screen_row(top: Val, bottom: Val) -> impl Bundle {
     (
-        EdgeHudRow,
         Node {
             position_type: PositionType::Absolute,
             top,
@@ -1345,6 +1405,20 @@ fn sync_paused_start(
     });
     let play = display_name(bindings.binding(Action::HomePause));
     words.set_if_neq(Text::new(text::paused_start(&play)));
+}
+
+/// The time counts in a pause too.
+fn sync_unreachable_line(
+    time: Res<Time<Real>>,
+    mut notice: ResMut<UnreachableNotice>,
+    mut line: Single<&mut Visibility, With<UnreachableLine>>,
+) {
+    line.set_if_neq(if notice.is_shown() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    notice.pass(time.delta());
 }
 
 /// A press on the lit 2x or 3x goes back to normal speed, as beside Home's date.
@@ -2017,11 +2091,13 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Action, AnchorId, Cell, Command, Dest, Layer, Seat, Sim, data::GameData, trace::SquadSpawn,
+        Action, AnchorId, Cell, Command, Dest, Layer, Order, Refusal, Seat, Sim, data::GameData,
+        trace::SquadSpawn,
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, Viewport},
         ecs::system::RunSystemOnce,
+        input::ButtonState,
         mesh::VertexAttributeValues,
         text::TextLayoutInfo,
         time::TimeUpdateStrategy,
@@ -2033,11 +2109,13 @@ mod tests {
     use gt_settings::{Binding, OpenSettings, Rebind};
 
     use super::*;
-    use crate::driver::LookAt;
+    use crate::convert::metres;
+    use crate::driver::{Driver, LookAt};
     use crate::input::pointer_reaches_scene;
     use crate::pause::MatchPhase;
+    use crate::script::{ScriptAct, ScriptEvent};
     use crate::tests::{
-        FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, launch_app_with,
+        FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, launch_app_with, mouse,
         sight_scenario, tap,
     };
     use crate::time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX, row_px};
@@ -4336,7 +4414,16 @@ mod tests {
         flags: &[&str],
         prepare: impl FnOnce(&mut App),
     ) -> (App, Entity) {
-        let flags = [&["--scenario", SKELETON_SCENARIO][..], flags].concat();
+        laid_out_scenario(scratch, SKELETON_SCENARIO, flags, prepare)
+    }
+
+    fn laid_out_scenario(
+        scratch: &Scratch,
+        scenario: &str,
+        flags: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> (App, Entity) {
+        let flags = [&["--scenario", scenario][..], flags].concat();
         let mut app = game_app_with(scratch, &flags, |app| {
             add_ui_layout(app);
             app.add_plugins(ButtonPlugin);
@@ -4755,5 +4842,313 @@ mod tests {
             tap(&mut app, code);
         }
         assert_eq!(*app.world().resource::<BattlePace>(), before);
+    }
+
+    const BELLWETHER: IslandId = IslandId(1);
+    const VIGIL: IslandId = IslandId(2);
+    const ON_BELLWETHER: SquadId = SquadId(1);
+    const ON_VIGIL: SquadId = SquadId(2);
+
+    /// A squad of the player on each of two decks, and an enemy on Bellwether.
+    fn two_decks(scratch: &Scratch) -> std::path::PathBuf {
+        let path = scratch.0.join("two-decks.ron");
+        std::fs::write(
+            &path,
+            r#"(
+                squads: [
+                    (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 30, row: 37))),
+                    (seat: West, unit: "Bulwark Squad", at: (island: 2, layer: Deck, cell: (col: 14, row: 17))),
+                    (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 70, row: 37))),
+                ],
+            )"#,
+        )
+        .expect("a scenario file");
+        path
+    }
+
+    fn two_deck_battle(scratch: &Scratch, flags: &[&str]) -> (App, Entity) {
+        let scenario = two_decks(scratch);
+        laid_out_scenario(scratch, scenario.to_str().unwrap(), flags, |_| {})
+    }
+
+    fn select(app: &mut App, squads: &[SquadId]) {
+        app.world_mut().resource_mut::<Selection>().0 = squads.to_vec();
+    }
+
+    /// Turns the camera to `island` and returns the pixel of its `cell`.
+    fn pixel_of(app: &mut App, island: IslandId, cell: Cell) -> Vec2 {
+        let game = app.world().resource::<Match>();
+        let deck = &game.sim.islands()[usize::from(island.0)];
+        let at = game.sim.grid(island, Layer::Deck).centre(cell);
+        let centre = Vec2::new(metres(deck.centre.x), metres(deck.centre.y));
+        let point = Vec3::new(
+            metres(deck.centre.x + at.x),
+            metres(deck.deck_alt),
+            metres(deck.centre.y + at.y),
+        );
+        app.world_mut().write_message(LookAt {
+            x_m: centre.x,
+            y_m: centre.y,
+            distance_m: 400.0,
+        });
+        settle(app);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        camera.world_to_viewport(eye, point).expect("on screen")
+    }
+
+    /// A real right click on the deck of `island`.
+    fn right_click(app: &mut App, screen: Entity, island: IslandId, cell: Cell) {
+        let at = pixel_of(app, island, cell);
+        // The order's aim reads the window, which no plugin moves in a test.
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .expect("the window")
+            .set_cursor_position(Some(at));
+        point_at(app, screen, at);
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            mouse(app, MouseButton::Right, state);
+            app.update();
+        }
+    }
+
+    fn click_the_next_island(app: &mut App, screen: Entity) {
+        right_click(app, screen, VIGIL, Cell { col: 18, row: 17 });
+    }
+
+    fn click_its_own_island(app: &mut App, screen: Entity) {
+        right_click(app, screen, BELLWETHER, Cell { col: 40, row: 37 });
+    }
+
+    /// The line that says that an order had no way, while it is shown.
+    fn no_way_line(app: &mut App) -> Option<String> {
+        let world = app.world_mut();
+        let visibility = world
+            .query_filtered::<&Visibility, With<UnreachableLine>>()
+            .single(world)
+            .unwrap();
+        if *visibility == Visibility::Hidden {
+            return None;
+        }
+        text_of::<UnreachableLineText>(app).pop()
+    }
+
+    const NO_WAY: &str = "They can't get there.";
+
+    fn orders(app: &App) -> &[Action] {
+        &app.world().resource::<Match>().outbox
+    }
+
+    #[test]
+    fn a_click_on_the_next_island_says_at_once_that_they_cannot_get_there() {
+        let scratch = Scratch::new("no-way-running");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        assert_eq!(no_way_line(&mut app), None);
+
+        click_the_next_island(&mut app, screen);
+
+        assert_eq!(no_way_line(&mut app).as_deref(), Some(NO_WAY));
+        assert!(
+            matches!(orders(&app), [Action::Move { to, .. }] if to.island == VIGIL),
+            "the refused order stays for the log: {:?}",
+            orders(&app)
+        );
+    }
+
+    #[test]
+    fn the_line_shows_in_a_pause_and_goes_there_after_three_seconds() {
+        let scratch = Scratch::new("no-way-paused");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+
+        click_the_next_island(&mut app, screen);
+        assert_eq!(no_way_line(&mut app).as_deref(), Some(NO_WAY));
+
+        // 2.5 s of the 3 s.
+        let_time_run(&mut app, 50);
+        assert!(no_way_line(&mut app).is_some());
+        let_time_run(&mut app, 12);
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn a_further_refused_click_starts_the_lines_time_again() {
+        let scratch = Scratch::new("no-way-again");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 50);
+
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 50);
+
+        assert!(no_way_line(&mut app).is_some());
+    }
+
+    #[test]
+    fn an_order_that_is_taken_removes_the_line_at_once() {
+        let scratch = Scratch::new("no-way-taken");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+
+        click_the_next_island(&mut app, screen);
+        click_its_own_island(&mut app, screen);
+        assert_eq!(no_way_line(&mut app), None);
+
+        click_the_next_island(&mut app, screen);
+        tap(&mut app, KeyCode::KeyH);
+        assert_eq!(no_way_line(&mut app), None, "Hold is an order too");
+    }
+
+    #[test]
+    fn the_line_takes_no_pointer_and_lies_clear_of_the_other_lines() {
+        let scratch = Scratch::new("no-way-room");
+        let (mut app, screen) = two_deck_battle(&scratch, &["--paused-start"]);
+        for size in [SCREEN, UVec2::new(720, 400), UVec2::new(300, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let line = rects::<With<UnreachableLineText>>(&mut app)[0];
+            let mut others = rects::<With<PausedStartText>>(&mut app);
+            others.extend(attack_move_hint(&mut app));
+            for other in others {
+                assert!(
+                    line.intersect(other).is_empty() && line.max.y <= other.min.y,
+                    "{line:?} against {other:?} in {size:?}"
+                );
+            }
+        }
+        assert_ignores_pointer::<UnreachableLine>(&mut app);
+    }
+
+    #[test]
+    fn an_island_name_does_not_move_for_the_line() {
+        let scratch = Scratch::new("no-way-names");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        let line = rects::<With<UnreachableLineText>>(&mut app)[0];
+        let_time_run(&mut app, 70);
+        assert_eq!(no_way_line(&mut app), None);
+        // Puts Vigil's name where the line comes.
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let ray = camera.viewport_to_world(eye, line.center()).unwrap();
+        let mut names = world.query::<(Entity, &IslandLabel, &mut WorldText)>();
+        let (name, _, mut anchor) = names
+            .iter_mut(world)
+            .find(|(_, label, _)| label.0 == VIGIL)
+            .unwrap();
+        anchor.point = ray.get_point(200.0);
+        anchor.offset_y = 0.0;
+        let_time_run(&mut app, 20);
+        let before = rect_on_screen(&app, name);
+        assert!(!before.intersect(line).is_empty(), "{before:?} {line:?}");
+
+        app.world_mut().resource_mut::<UnreachableNotice>().show();
+        let_time_run(&mut app, 20);
+
+        assert!(no_way_line(&mut app).is_some());
+        assert_eq!(rect_on_screen(&app, name), before);
+    }
+
+    #[test]
+    fn a_click_that_is_refused_for_another_reason_says_nothing() {
+        let scratch = Scratch::new("no-way-other");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        let mut game = app.world_mut().resource_mut::<Match>();
+        let surrender = Command {
+            tick: game.sim.tick(),
+            seat: game.human,
+            action: Action::Surrender,
+        };
+        game.sim.step(&[surrender]);
+
+        click_the_next_island(&mut app, screen);
+
+        let game = app.world().resource::<Match>();
+        assert_eq!(
+            game.sim.check(game.human, &game.outbox[0]),
+            Err(Refusal::MatchOver)
+        );
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn a_refused_first_order_leaves_the_battle_waiting_and_a_taken_one_begins_it() {
+        let scratch = Scratch::new("no-way-first");
+        let (mut app, screen) = two_deck_battle(&scratch, &["--paused-start"]);
+        select(&mut app, &[ON_BELLWETHER]);
+
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 5);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 0);
+        assert!(no_way_line(&mut app).is_some());
+        assert!(paused_line(&mut app).is_some());
+
+        click_its_own_island(&mut app, screen);
+        assert_eq!(speed(&app), HomeSpeed::One);
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn squads_on_two_decks_get_the_line_for_either_deck_as_none_of_them_goes() {
+        for click_a_deck in [click_the_next_island, click_its_own_island] {
+            let scratch = Scratch::new("no-way-some");
+            let (mut app, screen) = two_deck_battle(&scratch, &[]);
+            select(&mut app, &[ON_BELLWETHER, ON_VIGIL]);
+
+            click_a_deck(&mut app, screen);
+            assert!(no_way_line(&mut app).is_some());
+
+            let_time_run(&mut app, 5);
+            let game = app.world().resource::<Match>();
+            for id in [ON_BELLWETHER, ON_VIGIL] {
+                assert_eq!(game.sim.squad(id).unwrap().order, Order::Idle);
+            }
+        }
+    }
+
+    #[test]
+    fn an_order_the_opponent_is_refused_shows_no_line() {
+        let scratch = Scratch::new("no-way-opponent");
+        let (mut app, _) = two_deck_battle(&scratch, &[]);
+        let tick = app.world().resource::<Match>().sim.tick();
+        let order = Action::Move {
+            squads: vec![SquadId(3)],
+            to: Dest {
+                island: VIGIL,
+                layer: Layer::Deck,
+                cell: Cell { col: 18, row: 17 },
+            },
+            attack: false,
+        };
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.check(Seat::East, &order), Err(Refusal::Unreachable));
+        app.world_mut()
+            .resource_mut::<Driver>()
+            .script
+            .push_back(ScriptEvent {
+                tick,
+                act: ScriptAct::Cmd {
+                    seat: Seat::East,
+                    action: order,
+                },
+            });
+
+        let_time_run(&mut app, 3);
+
+        assert!(app.world().resource::<Driver>().script.is_empty());
+        assert_eq!(app.world().resource::<Match>().log.commands.len(), 1);
+        assert_eq!(no_way_line(&mut app), None);
     }
 }

@@ -313,10 +313,16 @@ fn set_step(fixed: &mut Time<Fixed>, step: Duration) {
     fixed.set_timestep(step);
 }
 
-/// The first order starts a battle that waits for its player. Later an order given in a pause waits
-/// for the player to press play.
+/// The first order the battle takes starts a battle that waits for its player; a refused one does
+/// not. Later an order given in a pause waits for the player to press play.
 fn begin_on_the_first_order(game: Res<Match>, mut pace: ResMut<BattlePace>) {
-    if pace.is_paused() && !game.has_begun() && !game.outbox.is_empty() {
+    if pace.is_paused()
+        && !game.has_begun()
+        && game
+            .outbox
+            .iter()
+            .any(|order| game.sim.check(game.human, order).is_ok())
+    {
         pace.run_at(HomeSpeed::One);
     }
 }

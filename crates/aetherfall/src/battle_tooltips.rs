@@ -19,7 +19,7 @@ use crate::{
     hud::{
         self, AttackMoveHintText, BattleTimeButton, CountdownBadge, CoverLabel, FloodBadge,
         HealthBar, IslandLabel, LivingLabel, NextPeakText, PausedStartText, PinnedLabel,
-        ReadoutView, SuppressionBar, TideClockText, TimeLeftText,
+        ReadoutView, SuppressionBar, TideClockText, TimeLeftText, UnreachableLineText,
     },
     text,
 };
@@ -50,6 +50,7 @@ fn add_fixed_words(app: &mut App) {
     fixed_pair::<TimeLeftText>(app, Tip::TimeLeft, Tip::TimeLeftWinner);
     fixed_pair::<CountdownBadge>(app, Tip::Falls, Tip::FallsSquads);
     fixed::<PausedStartText>(app, Tip::BattleWaits);
+    fixed::<UnreachableLineText>(app, Tip::NoWay);
     fixed::<AttackMoveHintText>(app, Tip::OrderWaits);
     fixed::<FrameRateReadout>(app, Tip::FrameRate);
 }
