@@ -14,6 +14,10 @@
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
 //!
 //! Of a lantern's levels (`art/lanterns.rs`), which stand in one place, one alone is read.
+//!
+//! `ground.rs` keeps from the same reading where the island ends a look.
+
+mod ground;
 
 use std::{cmp::Ordering, f32::consts::TAU, fmt, time::Instant};
 
@@ -33,6 +37,8 @@ use super::{
 };
 use crate::{AppState, convert::mix};
 
+pub(crate) use ground::{Ground, Way};
+
 const CELL_M: f32 = 0.5;
 /// The room kept over the highest face. Beside a tip as thin as a cell 0.22 m of it are left, and
 /// the corner of a 32:9 picture reaches 0.18 m from the eye.
@@ -51,6 +57,8 @@ const SIDES: u16 = 32;
 const BEYOND_M: f32 = 50.0;
 /// More cells than this would mean a broken file, not a city.
 const MOST_CELLS: usize = 16_000_000;
+/// An eye this far under the map still stands clear of the city, well within [`ROOM_M`] over it.
+const CLEAR_WITHIN_M: f32 = 0.4;
 /// Words in the last part of a material's name for what the eye passes through: water, steam,
 /// shrubs, flowers and vines.
 const PASSED_THROUGH: [&str; 20] = [
@@ -234,6 +242,8 @@ struct Scenery {
 #[derive(Resource, Default)]
 pub(crate) struct CoverMap {
     standing: Option<HeightMap>,
+    /// Made with the map; none where the last reading failed or found no island.
+    ground: Option<Ground>,
     reading: Option<Task<Result<Read, CoverError>>>,
     /// What stands now.
     scenery: Scenery,
@@ -255,10 +265,27 @@ impl CoverMap {
     pub(crate) fn settled(&self) -> bool {
         self.reading.is_none() && self.read.as_ref() == Some(&self.scenery)
     }
+
+    /// The ground under an eye that is clear of the city. None while other parts stand than it was
+    /// made of, and for an eye that may be inside something.
+    pub(crate) fn ground_seen_from(&self, eye: Vec3) -> Option<&Ground> {
+        let parts_were_read = self
+            .read
+            .as_ref()
+            .is_some_and(|read| read.parts == self.scenery.parts);
+        let clear = self
+            .standing()?
+            .height_m(eye)
+            .is_none_or(|height_m| eye.y >= height_m - CLEAR_WITHIN_M);
+        self.ground
+            .as_ref()
+            .filter(|_| self.reading.is_none() && parts_were_read && clear)
+    }
 }
 
 struct Read {
     map: HeightMap,
+    ground: Option<Ground>,
     triangles: usize,
     seconds: f32,
 }
@@ -272,6 +299,10 @@ fn detail_module<'a>(path: &'a AssetPath) -> Option<&'a str> {
         _ => return None,
     };
     path.path().to_str()?.strip_prefix(folder)
+}
+
+fn is_island(path: &AssetPath) -> bool {
+    detail_module(path) == Some("island.glb")
 }
 
 fn is_replacement(path: &AssetPath) -> bool {
@@ -524,17 +555,31 @@ fn add_primitive(
     if primitive.mode() != gltf::mesh::Mode::Triangles || !holds {
         return Some(());
     }
+    triangles.extend(primitive_faces(primitive, binary, placed)?);
+    Some(())
+}
+
+/// The primitive's triangles, standing as `placed`; none where they cannot be read.
+fn primitive_faces(
+    primitive: &gltf::Primitive,
+    binary: &[u8],
+    placed: Affine3A,
+) -> Option<Vec<Triangle>> {
     let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(binary));
     let points: Vec<Vec3> = reader.read_positions()?.map(Vec3::from).collect();
     let order: Vec<u32> = match primitive.indices() {
         Some(_) => reader.read_indices()?.into_u32().collect(),
         None => (0..u32::try_from(points.len()).ok()?).collect(),
     };
-    for triangle in order.as_chunks::<3>().0 {
-        let [a, b, c] = triangle.map(|index| points.get(index as usize).copied());
-        triangles.push([a?, b?, c?].map(|point| placed.transform_point3(point)));
-    }
-    Some(())
+    order
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|triangle| {
+            let [a, b, c] = triangle.map(|index| points.get(index as usize).copied());
+            Some([a?, b?, c?].map(|point| placed.transform_point3(point)))
+        })
+        .collect()
 }
 
 /// A standing part of the city: the file it was loaded from and where it stands.
@@ -677,16 +722,26 @@ async fn read_map(
 ) -> Result<Read, CoverError> {
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
+    let mut island = None;
     for part in parts {
         let bytes = read_file(&server, &part.path).await?;
-        add_faces(&bytes, part.placed, &turning, &mut triangles).ok_or_else(|| {
-            CoverError::Malformed {
-                file: part.path.to_string(),
-            }
-        })?;
+        let malformed = || CoverError::Malformed {
+            file: part.path.to_string(),
+        };
+        add_faces(&bytes, part.placed, &turning, &mut triangles).ok_or_else(malformed)?;
+        if is_island(&part.path) {
+            let faces =
+                ground::island_faces(&bytes, part.placed, &turning).ok_or_else(malformed)?;
+            island = Some((faces, part.placed.translation.y));
+        }
     }
+    let city_foot_m = triangles
+        .iter()
+        .flatten()
+        .fold(f32::MAX, |lowest, corner| lowest.min(corner.y));
     Ok(Read {
         map: HeightMap::of(&triangles)?,
+        ground: island.and_then(|(faces, origin_m)| Ground::of(&faces, origin_m, city_foot_m)),
         triangles: triangles.len(),
         seconds: started.elapsed().as_secs_f32(),
     })
@@ -787,6 +842,7 @@ fn finish_reading(mut cover: ResMut<CoverMap>) {
     match read {
         Ok(Read {
             map,
+            ground,
             triangles,
             seconds,
         }) => {
@@ -795,9 +851,16 @@ fn finish_reading(mut cover: ResMut<CoverMap>) {
                  {seconds:.2} s",
                 map.size.x, map.size.y
             );
+            if ground.is_none() {
+                warn!("Home camera map: no ground of the island, the sun's shadows cost more");
+            }
             cover.standing = Some(map);
+            cover.ground = ground;
         }
-        Err(problem) => warn!("Home camera map: not made, the eye is held as before: {problem}"),
+        Err(problem) => {
+            warn!("Home camera map: not made, the eye is held as before: {problem}");
+            cover.ground = None;
+        }
     }
 }
 
@@ -855,6 +918,18 @@ mod made {
                 standing: Some(HeightMap::of(triangles).expect("faces make a map")),
                 read: Some(Scenery::default()),
                 ..default()
+            }
+        }
+
+        /// A city that is one island of these faces, with its origin at height 0. All are seen from
+        /// both sides.
+        pub(crate) fn of_island(faces: &[Triangle]) -> Self {
+            let island: Vec<_> = faces.iter().copied().map(ground::made::face).collect();
+            let ground = Ground::of(&island, 0.0, 0.0);
+            assert!(ground.is_some(), "faces make a ground");
+            Self {
+                ground,
+                ..Self::made_of(faces)
             }
         }
 
@@ -1590,6 +1665,74 @@ mod tests {
                 .standing()
                 .is_some()
         );
+    }
+
+    /// An island 20 m square with its top at 8 m.
+    fn small_island() -> CoverMap {
+        let corner = |x: f32, z: f32| Vec3::new(x, 8.0, z);
+        CoverMap::of_island(&[
+            [corner(0.0, 0.0), corner(0.0, 20.0), corner(20.0, 20.0)],
+            [corner(20.0, 20.0), corner(20.0, 0.0), corner(0.0, 0.0)],
+        ])
+    }
+
+    #[test]
+    fn only_an_eye_clear_of_the_city_sees_its_ground() {
+        let cover = small_island();
+        let kept_m = 8.0 + ROOM_M;
+        for (eye, sees) in [
+            (Vec3::new(10.0, kept_m, 10.0), true),
+            (Vec3::new(10.0, kept_m - 0.3, 10.0), true),
+            (Vec3::new(10.0, kept_m - 0.5, 10.0), false),
+            (Vec3::new(10.0, -5.0, 10.0), false),
+            (Vec3::new(10_000.0, -5.0, 10.0), true),
+        ] {
+            assert_eq!(cover.ground_seen_from(eye).is_some(), sees, "{eye}");
+        }
+        assert!(CoverMap::given_up().ground_seen_from(Vec3::Y).is_none());
+    }
+
+    #[test]
+    fn the_ground_counts_only_for_the_parts_it_was_read_from() {
+        let eye = Vec3::new(10.0, 50.0, 10.0);
+        let mut cover = small_island();
+        let trees_alone = vec![[Vec3::ZERO; 3]];
+        cover.scenery.trees = trees_alone;
+        assert!(cover.ground_seen_from(eye).is_some(), "trees are no ground");
+
+        cover.scenery.parts.push(PartFile {
+            path: AssetPath::from("city://modules/detail/island.glb"),
+            placed: Affine3A::IDENTITY,
+        });
+        assert!(cover.ground_seen_from(eye).is_none(), "another part stands");
+    }
+
+    #[test]
+    fn a_reading_that_fails_takes_the_ground_away_and_leaves_the_map() {
+        let mut app = reading_app();
+        let task = AsyncComputeTaskPool::get().spawn(async { Err(CoverError::Nothing) });
+        app.insert_resource(CoverMap {
+            reading: Some(task),
+            ..small_island()
+        });
+        while app.world().resource::<CoverMap>().reading.is_some() {
+            app.world_mut().run_system_once(finish_reading).unwrap();
+            std::thread::yield_now();
+        }
+        let cover = app.world().resource::<CoverMap>();
+        assert!(cover.standing().is_some() && cover.ground.is_none());
+    }
+
+    #[test]
+    fn the_islands_opaque_faces_are_its_ground_and_what_turns_is_not() {
+        let turning = TurningParts::about(&[("wheel", Vec3::Z)]);
+        let count = |nodes: &str| {
+            let faces = ground::island_faces(&glb_of(nodes), Affine3A::IDENTITY, &turning);
+            faces.unwrap().len()
+        };
+        assert_eq!(count(r#"[{"mesh": 0}]"#), 2);
+        assert_eq!(count(r#"[{"name": "wheel", "mesh": 0}]"#), 0);
+        assert!(ground::island_faces(b"glTF", Affine3A::IDENTITY, &turning).is_none());
     }
 
     #[test]

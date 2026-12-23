@@ -37,7 +37,7 @@ const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
 const ENGINE_SHA256: &str = "b4bc00ab8a5855f6fdf843b7da8315b3b06c6130c6bb79aa502d3798c6ad24b0";
 const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
-const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
+pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
 
 /// How far before a cascade's part of the view its depth starts: the city's highest tower throws
 /// its shadow less far along the sun's rays.
@@ -153,7 +153,7 @@ fn with_the_penumbra(engine: &str) -> Result<String, EngineShaderError> {
 
 /// Whether the shader widens the edges of a sun with these cascades: `is_todays_sun` of
 /// sun_penumbra.wesl.
-fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
+pub(super) fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
     cascades.bounds.len() == TODAYS_CASCADES
         && cascades
             .bounds
