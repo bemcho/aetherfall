@@ -349,6 +349,7 @@ fn the_wind_uniform_matches_the_shader_struct() {
             "breeze",
             "contact_gain",
             "model_height",
+            "leaf_shadow_softness",
             "resident",
             "dog",
             "human_heading",
@@ -365,6 +366,7 @@ fn the_wind_uniform_matches_the_shader_struct() {
         breeze: _,
         contact_gain: _,
         model_height: _,
+        leaf_shadow_softness: _,
         resident: _,
         dog: _,
         human_heading: _,
@@ -414,7 +416,7 @@ fn binding_of(global: &naga::GlobalVariable) -> u32 {
 }
 
 /// Where `WindUniform`'s fields lie in the bytes Bevy writes, and the bytes of the whole.
-const WIND_OFFSETS: [u32; 11] = [0, 4, 8, 16, 32, 48, 56, 64, 76, 80, 92];
+const WIND_OFFSETS: [u32; 12] = [0, 4, 8, 12, 16, 32, 48, 56, 64, 76, 80, 92];
 const WIND_BYTES: u32 = 96;
 
 /// The numbers here are those of `GardenWind`'s attributes.
@@ -575,6 +577,7 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
             "is_turned_from_the_sun",
             "sun_on_either_side",
             "set_plant_normals",
+            "set_leaf_shadow_softness",
         ] {
             assert!(wgsl.contains(part), "no {part}");
         }
@@ -587,11 +590,16 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
 fn a_plant_says_how_it_is_turned_before_it_is_lit() {
     let shader = shader_source();
     let said = shader.find("set_plant_normals(pbr_input.N, pbr_input.world_normal);");
+    let edge = shader.find("set_leaf_shadow_softness(plant.leaf_shadow_softness);");
+    let handed_on = "out.leaf_shadow_softness = wind.leaf_shadow_softness;";
+    assert!(shader.contains(handed_on), "the fragment gets no edge");
     let lit = shader.find("apply_pbr_lighting(pbr_input);");
-    assert!(
-        said.is_some() && said < lit,
-        "said at {said:?}, lit at {lit:?}"
-    );
+    for told in [said, edge] {
+        assert!(
+            told.is_some() && told < lit,
+            "said at {told:?}, lit at {lit:?}"
+        );
+    }
 }
 
 /// A far shape has colours and no texture places.

@@ -29,6 +29,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     // Not Bevy's own: `sun_penumbra.rs` puts them there.
+    shadows::set_leaf_shadow_softness,
     shadows::set_plant_normals,
     shadows::set_plant_own_shade,
 };
@@ -47,6 +48,8 @@ struct WindUniform {
     // The species mesh's height in its own units, which the world matrix scales to metres; below
     // zero for a hanging species (wind.rs).
     model_height: f32,
+    // 0 for a narrow edge of the sun's shadows on leaves, 1 for a wide one.
+    leaf_shadow_softness: f32,
     // The two nearby bodies and their headings; held far outside the gardens.
     resident: vec3<f32>,
     dog: vec3<f32>,
@@ -351,6 +354,7 @@ struct PlantVertexOutput {
     @location(9) @interpolate(flat) crown_radii: vec3<f32>,
     // `sun_to` and `shade_from`; both 0 on a plant without own shade.
     @location(10) @interpolate(flat) sun_way: vec2<f32>,
+    @location(11) @interpolate(flat) leaf_shadow_softness: f32,
 }
 
 @if(!PREPASS_PIPELINE)
@@ -382,6 +386,7 @@ fn vertex(vertex_in: Vertex) -> PlantVertexOutput {
     out.in_crown = (resting - wind.crown_middle) / out.crown_radii;
     let shades_itself = mesh_functions::get_tag(vertex_in.instance_index) == OWN_SHADE;
     out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), shades_itself);
+    out.leaf_shadow_softness = wind.leaf_shadow_softness;
     return out;
 }
 
@@ -468,6 +473,7 @@ fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> 
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         set_plant_own_shade(own_shade(plant));
         set_plant_normals(pbr_input.N, pbr_input.world_normal);
+        set_leaf_shadow_softness(plant.leaf_shadow_softness);
         out.color = apply_pbr_lighting(pbr_input);
         // The fog asks for the sun's shadow too, and for all directions.
         set_plant_normals(vec3<f32>(0.0), vec3<f32>(0.0));
