@@ -81,11 +81,16 @@ PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box end
 # gain 2.2-4.9, ratio 5.2-10; left fall gain <= -0.07 in Home). Still unmeasured:
 # any 4K frame, the 4K Reduced and Pause control, the 4K spread of either fall. The
 # first live 4K run must record the pair scores printed below and calibrate from them.
+# Run d205e0a8 (walk 41, 23/12/2026) failed Home with 2 of 6 pairs although the fall moved: three
+# pairs had gains of 1.5 to 1.6 and ratios of 5 to 6, but only 4 or 5 rows. MOTION_ROWS was 6, on
+# the weakest moving pair itself. Over the 35 retained complete runs a limit of 3 gives the right
+# fall at least 5 of 6 moving pairs in every phase (6 gave 2 to 6), and all pairs in the 136 still
+# phases of both falls stay at 0.00 and no row.
 # Each limit sits between the weakest moving right-fall pair and the largest still pair.
 MOTION_GAIN = 1.0       # streak change minus flank change (weakest moving 2.1, still 0.0)
 MOTION_RATIO = 2.0      # streak change over flank change (weakest moving 9.8, still 0.0)
 ROW_CHANGE = 3          # contrast change that marks a row as changed
-MOTION_ROWS = 6         # rows in runs of 2+ changed rows, per scale (weakest moving 6); flecks do not count
+MOTION_ROWS = 3         # rows in runs of 2+ changed rows, per scale (still 0); flecks do not count
 FROZEN_MAX_CHANGE = 1.0  # streak change allowed when motion must be off (measured 0.00)
 # A streak that changes against still flanks counts as motion: the check reads the
 # fall's own pixels, not the direction of flow, so the manual review judges the flow.
