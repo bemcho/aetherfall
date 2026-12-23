@@ -7,9 +7,8 @@
 # Then af-headless applies an explicit Home report to a committed fixture. That part is
 # deterministic fixture evidence, not a live round trip.
 #
-# Not checked here, because Home holds at the gate until R064 builds the trip to the match. R064
-# and T5's live round trip own these lines of the plan's walk: `Game ready`, `MatchEnded`,
-# `Results ready`, `Weighing report:`, and, live, `WeighingRecorded` and `DayBegan { day: 16 }`.
+# Not checked here: Home holds at the gate because this walk has a `--home-script`, and the trip to
+# the Weighing is built only without one. tools/walk_month_end.sh plays the live round trip.
 set -eu
 export LC_ALL=C
 
