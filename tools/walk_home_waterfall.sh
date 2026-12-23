@@ -84,8 +84,8 @@ waterfall_wait() {
     printf ' waitlog:(?:^|:\\s)%s$:%s' "${1// /\\s}" "${2:-60}"
 }
 
-# The city, and in a city with maps also the fall. The two lines come in either order and the
-# walker reads the log only forward, so it waits twice for either.
+# The city, and in a city with maps also the fall. The fall comes first, unless Home's loading cover
+# gave up on it. The walker reads the log only forward, so it waits twice for either.
 waterfall_wait_for_the_city() {
     local city='Home: new city ready'
     if [[ $1 == without-maps ]]; then
