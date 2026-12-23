@@ -15,6 +15,7 @@ pub mod playtest;
 pub mod purse;
 pub mod question;
 pub mod rate;
+pub mod report;
 pub mod save;
 mod save_fit;
 pub mod shelf;
