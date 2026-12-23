@@ -2559,6 +2559,16 @@ mod tests {
         let scratch = Scratch::new("name-and-walker");
         let mut app = vigil_labels_app(&scratch, 1.0);
         let world = app.world_mut();
+        // Seen from this far the names crowd, and would push one another about.
+        let neighbours: Vec<Entity> = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .filter(|(_, label)| label.0 != ISLAND)
+            .map(|(entity, _)| entity)
+            .collect();
+        for neighbour in neighbours {
+            world.despawn(neighbour);
+        }
         let start = world
             .query_filtered::<&GlobalTransform, With<SquadView>>()
             .single(world)
