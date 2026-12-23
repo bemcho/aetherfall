@@ -307,6 +307,24 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `home-pause` view of walk 34 is a regression check, not a proof: it flips only in some runs.
 - **Owner:** Agent 4.
 
+## Bevy 0.20.1: the glTF loader nests queued loads on one stack
+
+- **What:** The loader waits for a file's images in `IoTaskPool::scope`, and the waiting thread runs
+  any other queued IO task on the same stack: the next glTF, and so on. With one or two IO threads
+  the city overflowed the default 2 MiB and the game aborted while loading. The game now makes the
+  IO pool itself, with a stack for every load it can queue (`IO_STACK_BYTES`).
+- **Where:** `prepare_task_pools` in `crates/aetherfall/src/main.rs`;
+  `bevy_gltf-0.20.1/src/loader/mod.rs:646`, `bevy_tasks-0.20.1/src/task_pool.rs:519`.
+- **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r8b`. The
+  margin covers four times as many loads. Count again when a release brings many more files.
+- **Not covered:** on Linux `prepare_windows` (`bevy_render-0.20.1/src/view/window/mod.rs:298`) also
+  waits in `IoTaskPool::scope` when the window's surface times out. The thread that prepares the
+  window then runs queued loads on its own 2 MiB. Not seen yet; found by reading the code.
+- **Found:** 23/12/2026, task `few-threads-crash`.
+- **Suggested fix:** Drop the cure when Bevy's loader awaits its images instead of blocking, or its
+  scope runs only its own tasks. Walk `tools/walk_few_threads.sh` must pass without the cure first.
+- **Owner:** Agent 4.
+
 ## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
 
 - **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
@@ -709,9 +727,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **What and how it shows:** Before the tile filter a walk read High at 1.21 and 1.48 ms over Off
   (walks `c84c0a9` and `d5c0d48`, 1280x720, no clock of the card, so neither is proven). The
   composite now loads about 12.5 texels a pixel with clouds (it loaded 8), about 20.5 with clouds
-  and steam. `tools/speed/clouds.sh` reports the cost at 2560x1440 and judges none (owner,
-  22/12/2026); no speed is measured until the owner says so. The card's clock follows the load, so
-  its lines may all end in `estimate`.
+  and steam. Ultra, which marches at full resolution, loads 18 (26 with steam) since task
+  `cloud-dots`; it loaded 1 (2 with steam). `tools/speed/clouds.sh` reports the cost at 2560x1440
+  and judges none (owner, 22/12/2026); no speed is measured until the owner says so. The card's
+  clock follows the load, so its lines may all end in `estimate`.
 - **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; the
   `home-weather: cost` lines of `tools/speed/clouds.sh`.
 - **Found:** 22/12/2026, task `fx06-clouds-smooth`.
@@ -819,16 +838,13 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   (untested).
 - **The speed suite leaves Ultra out** (22/12/2026): `tools/speed/gardens.sh` times Off, Low and
   High, not Ultra, the default. Add the run when the owner asks for speed.
-- **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
-  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the 2560x1440 runs `OTHER_CAMERA_SHARE`
-  0.3, `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with
-  the 1280x720 run's and the bare one's) on the first integration walk, then queue it. The same
-  holds for `tools/speed/gardens.sh`, on the owner's word.
-  Its still pictures wait with the walker's `settle:` step, which times out if anything in them
-  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`, and on a shared card
-  a camera move may take longer to show than the 0.5 s between two captures of `settle:`, so a
-  wait goes first (1 s, and 2 s at 2560x1440). The waits are unproven with the game: if a still
-  shows the view from before a move, lengthen its wait.
+- **`tools/speed/gardens.sh` has never met the game** (22/12/2026): run it on the owner's word. The
+  gardens walk passed with the game in jobs 1873add2 and 9bf75b45 (23/12/2026, release r8b).
+- **The gardens walk's waits:** its still pictures wait with the walker's `settle:` step, which times
+  out if anything in them still moves under Reduce Motion. On a shared card a camera move may take
+  longer to show than the 0.5 s between two captures of `settle:`, so a wait goes first (1 s, and
+  2 s at 2560x1440). They held in both jobs. If a still shows the view from before a move, lengthen
+  its wait.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):
@@ -1160,26 +1176,49 @@ meets none of these cases.
   wall-clock limit. To prove the cause, cover the window of a run with a short warm-up, then repeat
   with `display.vsync = off`.
 
-## Home weather: lines in the cloud sea and dots on hanging vines
+## Home weather: lines in the clouds at Low and High
 
 - **What and how it shows:** In stills of `28a9d5ff` at 2560x1440 with Clouds High: fine horizontal
-  lines in the cloud sea at flat views (walkway, cliff), and single reddish dots where vines hang
-  into the cloud. The old clouds show the dots too, more faintly.
+  lines in the bank at flat views (walkway, cliff). Clouds Ultra has a march of its own.
 - **Where:** `aetherfall.worktrees/reports/clouds-before-after/edges.png` and `final/`.
-- **Lines, likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
+- **Likely cause:** `cloud_bank` in `assets/shaders/home_weather.wesl` marches 40 steps from
   where each ray meets the bank's top, up to 1,500 m away: tens of metres a step at a flat view,
   where full density is opaque within a step and the noise has detail at 29 m. The first sample
   that hits decides the pixel, and the sample places follow the screen row. The composite's tile
   filter removes the 2x2 pattern only.
-- **Dots, likely cause:** `cloud_pick` in `assets/shaders/home_weather_upsample.wesl` gives no cloud
-  to a pixel nearer than every texel of its window (`FRONT_GAP_BOUND`). The march samples one pixel
-  of each 2x2 block, so a thin stem between samples keeps its own colour although cloud lies in
-  front of it. Steam has `steam_share` for this case, the clouds have nothing like it.
-- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; causes
-  read from the shaders, neither tried.
-- **Suggested fix:** Lines: try more bank steps on one still to confirm, then shorten the steps where
-  the density starts, or fade noise finer than a step as `steam_keep` does. Dots: give such a pixel
-  the part of the cloud that lies before its surface.
+- **Found:** 22/12/2026, task `fx06-clouds-smooth`, by the controller in the owner's stills; the
+  cause read from the shader, not tried.
+- **Suggested fix:** Try more bank steps on one still to confirm, then shorten the steps where
+  the density starts, or fade noise finer than a step as `steam_keep` does.
+- **Owner:** Agent 2.
+
+## Clouds Ultra has no islands far out
+
+- **What and how it shows:** With Clouds Ultra the ten shelves of rock and the four painted cards
+  with their falls are hidden. They are painted for one fair noon and look flat in its sky. The owner
+  chose this on 22/12/2026; islands of real rock come later. Off, Low and High keep them.
+- **Where:** `OutlyingIslands` in `crates/aetherfall/src/home/art/weather/outlying.rs`. With
+  `--agent-playtest`, numpad 6 brings the old ones back.
+- **Found:** 22/12/2026, task `cloud-sea-stage-1`.
+- **Suggested fix:** Model islands of the city's rock for the ten shelves (`SHELVES` in
+  `archipelago.rs`) and the four cards, lit by the scene's sun and standing in the clouds. Then
+  remove `LandMaterial`, `fragment_in_weather` and the key. The painted ones stay for Off, Low and
+  High unless the owner decides otherwise.
+- **Owner:** Agent 2.
+
+## A storm of Clouds Ultra does not dim the steam
+
+- **What and how it shows:** In a full storm the city falls to about half its light, but the steam
+  keeps full daylight (or moonlight) and stands out white. The metal of the engine halls keeps
+  mirroring the fair sky. A storm comes only by numpad 3 with `--agent-playtest`, so no player
+  sees it yet. Cure it before a storm reaches players.
+- **Where:** `aetherfall.worktrees/reports/cloud-sea-stage-1/real/pictures/sky-noon-low-storm.png`;
+  `steam_light` in `home/art/weather.rs` and `home/art/steam.rs`, `metal.rs`.
+- **Found:** 22/12/2026, task `cloud-sea-stage-1`, review 3.
+- **Suggested fix:** Put what the storm takes into the unused `steam_light.w` (0 while `SeaDrawn` is
+  false: the storm's value stays set when Ultra is left) and multiply the finished steam colour by
+  the rest. Dimming only the sun's share fails at night. Change
+  `STEAM_POINT_COLOUR_SOURCE` with it.
 - **Owner:** Agent 2.
 
 ## The thresholds of the speed suite are not measured
@@ -1329,6 +1368,18 @@ meets none of these cases.
 - **Found:** 22/12/2026, review 2 of `gardens-hanging-wind` (N4).
 - **Suggested fix:** Read the maps again only where no mesh is held from the last visit.
 
+## On a slow disk some plants may keep their coarser leaves
+
+- **What and how it shows:** The close meshes and maps of release r8b are 1.6 GB (r8: 120 MB), and
+  `CLOSE_WAIT_LIMIT_S` still gives them 4 s. Here reading and hashing them takes 0.8 s. On a disk
+  of 500 MB/s the reading alone takes about 3.2 s, and the kinds that come later keep their detail
+  mesh until the game is started again, or until another Gardens choice and then Ultra is chosen
+  (one more try). Not seen; a first start after a reboot is not measured.
+- **Where:** `crates/aetherfall/src/home/art/gardens.rs`.
+- **Found:** 23/12/2026, review 1 of `plants-r8b`.
+- **Suggested fix:** Start the wait again whenever a close file comes in, instead of counting it once
+  from when the other files are in.
+
 ## Small points for the next gardens branch (storm wind)
 
 - **N1:** `contact_push` is not among the shader functions compared with the CPU mirror, which
@@ -1461,3 +1512,39 @@ meets none of these cases.
 - **Where:** `tools/speed/test_clouds.py`.
 - **Found:** 22/12/2026, task `gardens-default`.
 - **Suggested fix:** The cause is not known. Repeat the test under load and read what it compares.
+
+## Small points of the 90 m workshop steam
+
+- **Low draws a smoother column:** its 24 steps (`LOW_STEPS` in `home/art/steam.rs`) fade much of
+  the puffs. Try 32 to 40.
+- **High seen from above is not timed:** it marches 48 steps again. Run `tools/speed/steam.sh` on the
+  steep and closest views when the owner asks for speed.
+- **The walk's motion check has little room:** the least change was calculated as 2.7 at 222 m and
+  3.4 at 338 m, against a bar of 1.5 in `tools/walk_home_steam.sh`. Check it on real pictures.
+- **Found:** 22/12/2026, task `steam-90`.
+
+## City lamps: the Covenant lamp does not follow its covenant, and other open points
+
+- **Covenant lamp:** `rc-50-west-stair-lantern` is the Covenant lamp (`data/home/city_names.ron`),
+  which by the design burns while a covenant runs, day and night. Before `city-lamps` it was lit
+  always; now it follows the hour like every lantern, so by day it is dark during a covenant too.
+  Fix: leave it out of the hour's rule and light it by the running covenant.
+- **Still lit by day:** the lanterns of `great-stair`, `side-stairs`, `arcades` and `upper-court`
+  share a material with windows of the same model. The new lantern models cure it. The house
+  lanterns and the roof crowns of `infill` share theirs too; the crowns stay lit as windows.
+- **Names:** the rule depends on six model file names. A new city release needs a noon picture of
+  the lanterns, or a release check of these names.
+- **Repeated code:** `home/art/glow/city_lamps.rs` and `hall_lights.rs` each keep the glow a model
+  came with. Share one store.
+- **Test gap:** no test for a model that leaves at night and returns.
+- **Found:** 22/12/2026, task `city-lamps`, reviews of 82cf6a7f.
+
+## F3 is for playtests only: what still needs it, and the preview's removal
+
+Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
+
+- **Later, remove the preview:** F3, `HomeMode::Preview`, `PREVIEW_TO_HOME`, the tests that press
+  F3, `live_home_playtest_app` where only F3 needs it, and the F3 steps and checks of the walks
+  and `tools/speed/`. Walks that compare the preview with live Home need another reading of the
+  tick and the hash, or lose that part.
+- **Found:** 22/12/2026, task `f3-esc-hints`.

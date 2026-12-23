@@ -91,8 +91,9 @@ struct FilePin<'a> {
 /// The water is R7's. Its maps and images are KTX2 with every mip level. 191 parts, the measured
 /// west arcade and the flowing water. Its register names every part file by the file's own
 /// measured size and digest.
+/// R8b is R8's city, file for file, with new gardens beside it.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r8/city",
+    folder_in_data: "release-2c4e6706-r8b/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
         placement_pin: "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2",

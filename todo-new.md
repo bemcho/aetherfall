@@ -190,6 +190,12 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent4]** **L can collide with a rebound action in Settings.** `lib.rs` (`Action` bindings), `home/art/city/names.rs`. S. The place names toggle on `KeyCode::KeyL`, which `gt_settings` lists as a bindable key. A player who rebinds another action to L gets that action and the names toggle together; F2 and F3 are not bindable that way. Found in the review of `city-names` (finding 9, `reports/city-names-review.md`). Wanted: reserve L for the Rock City names (Settings refuses it), or let Settings warn when a key is bound to L. `lib.rs` is a reserved file, so this is its own task.
 - [ ] **[agent4]** **Low priority: the F7/F8 panel covers the lower lines of the Rock City key hint.** `home/mod.rs` (`TO_BATTLE`, `PREVIEW_TO_HOME`), `home/preview.rs` (panel: left 16, top 48). S. Both hints have four lines, so with the Home overview or the Science Bench open the panel (z 2, over the hint's z 1) hides line 2 in part and lines 3 and 4 wholly (`L Names` is on line 1 since fix round 3, above the panel's top of 48, and stays readable). The hint reads while no panel is open. Wanted: keep the hint readable beside an open panel (the right edge or the bottom of the view), or move the panel below it. Found in the review of `city-names-2` (nit 5), made worse by the four-line hints of fix round 2. `pwq verify` → a Rock City picture with F7 open.
 
+### Key hints, follow-up (agent4, 22/12/2026)
+
+- [ ] The hints of Home, Rock City and the battle say `Esc Menu`, but "Pause menu" can be put on another key in
+  Settings. Then the hint names a key that no longer opens the menu. Show the bound key.
+  Found in the review of `task/f3-esc-hints`.
+
 ### Pointer defects found in reviews (agent4, 2026-12-17)
 
 - [ ] **[agent4]** A battle click aims at the pointer’s final position in the frame. A button click can be lost when motion, press and release share a frame because release uses the previous frame’s hover map. Found by reading the code, only in frames long enough for a whole click (about 9 fps). Fix the slow frames. See `task/press-place` for why holding input back fails. Measured: 0 of 20 clicks on Minimize arrived when motion, press and release fell into one frame, on main `f3e11809` (`pwq verify` 806efe33) and with the new window dragging (5bd2ee80). By the code it concerns every button that acts on a click (windows, cards, notices, Pause, Settings), and only when the pointer reaches the button in that same frame. A pointer already resting on the button is not affected.
@@ -440,7 +446,6 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 ### Sun shadows, follow-ups (agent3, 2026-12-22)
 
 - [ ] **[agent3]** **Read what the sun shadows cost in memory.** S. By the sum, not measured, at 4096 texels (Auto, High, Extended): On takes 256 MiB and Off 64 MiB, because Bevy keeps one layer with shadows off, so On against Off is 192 MiB more. Off itself grows from 16 MiB (2048 texels before) to 64 MiB, and Rock City and golden light from 32 to 128 MiB. `pwq verify` → live Home at 2560x1440, the `graphics memory` log line with the row On against Off, within the 14 GB line. No speed measurement until the owner asks for one.
-- [ ] **[agent3]** **The first sun-shadow cascade follows the zoom. Do it right after `home-zoom-5m`.** `home/preview_light.rs` (`todays_cascades`). S. First cascade, texel / offset / blur each side, calculated for a 45° view at 16:9: 90 m at 4096 (now) 37/95/93 mm; 90 m at 2048 75/190/187 mm; 90 m at 1024 149/380/374 mm; 12 m at 4096 (proposed) 5/13/13 mm. Wanted: the first bound 1.6 times the camera distance, from 12 m up to 1,300 m, as `shadow_cascades` in `scene.rs` follows the zoom in battle. needs: `home-zoom-5m`.
 
 ### Settings look moves into the template (agent3, 2026-12-17)
 

@@ -273,6 +273,7 @@
     "news.source.world": (text: "World", draft: true, source: "NEWS 4"),
     "news.source.europe": (text: "Europe", draft: true, source: "NEWS 4"),
     "news.source.both": (text: "Both", draft: true, source: "NEWS 4"),
+    "news.sources_need_switch": (text: "Only with science news on", draft: true, source: "lead 2026-12-22"),
     // The Settings row of the render scale, on the Graphics tab (GFX-01, present.rs).
     "render_scale.label": (text: "Render scale", draft: true, source: "GFX-01"),
     "render_scale.choice.1": (text: "1x", draft: true, source: "GFX-01"),
@@ -321,6 +322,7 @@
     "sun_shadows.label": (text: "Sun shadows", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.on": (text: "On", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.off": (text: "Off", draft: true, source: "owner 2026-12-22"),
+    "sun_shadows.needs_golden_light_off": (text: "Only with Golden light off", draft: true, source: "lead 2026-12-22"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),

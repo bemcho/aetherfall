@@ -671,7 +671,7 @@ mod tests {
 
     use crate::{
         driver::Match,
-        home::live_home_app,
+        home::live_home_playtest_app,
         tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn f3_keeps_one_panel_for_each_view_and_f5_leaves_the_live_month_alone() {
         let scratch = Scratch::new("preview-f3-panels");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_playtest_app(&scratch, |_| {});
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         tap(&mut app, KeyCode::F7);
         assert_panel(&app, Some(Panel::Home));

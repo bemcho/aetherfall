@@ -4,7 +4,12 @@ use bevy::{asset::AssetEventSystems, prelude::*};
 
 use crate::home::light::daylight_fraction;
 
+mod city_lamps;
+
 const DAY_GLOW: f32 = 0.35;
+/// The darkness (0 by day, 1 at full night) at which a lamp burns in full: lamps are lit before
+/// the night is there.
+const LAMPS_FULL_AT_DARKNESS: f32 = 1.0 / 3.0;
 const AMBER: [f32; 3] = [1.0, 0.52, 0.16];
 const TEAL: [f32; 3] = [0.10, 0.65, 0.60];
 const AMBER_GLASS: Color = Color::srgb(0.61, 0.41, 0.24);
@@ -37,12 +42,21 @@ pub(crate) fn glow_strength(daylight_pm: u32) -> f32 {
     (1.0 - daylight) + DAY_GLOW * daylight
 }
 
+/// How far a light that is out by day is lit, by the daylight of [`TableLight`]: 0 all day, rising
+/// softly from the first of the dusk to 1 before full night, and back to 0 as the dawn ends.
+pub(in crate::home) fn lamp_share(daylight_pm: u32) -> f32 {
+    let darkness = 1.0 - daylight_fraction(daylight_pm);
+    let way = (darkness / LAMPS_FULL_AT_DARKNESS).min(1.0);
+    way * way * (3.0 - 2.0 * way)
+}
+
 pub(crate) fn add_glow(app: &mut App) {
     // Apply this frame's daylight before Bevy publishes the material changes.
     app.add_systems(
         PostUpdate,
         update_glow.in_set(UpdateGlow).before(AssetEventSystems),
     );
+    city_lamps::add(app);
 }
 
 fn update_glow(
@@ -134,6 +148,27 @@ mod tests {
         let strength_at = |tick| glow_strength(daylight_pm(tick));
         assert!((0..60).all(|tick| strength_at(tick) > strength_at(tick + 1)));
         assert!((180..200).all(|tick| strength_at(tick) < strength_at(tick + 1)));
+    }
+
+    #[test]
+    fn a_lamp_is_out_all_day_and_burns_in_full_before_and_through_the_night() {
+        let share_at = |tick| lamp_share(daylight_pm(tick));
+        assert!((60..=180).all(|tick| share_at(tick) == 0.0));
+        assert!((187..240).chain(0..=40).all(|tick| share_at(tick) == 1.0));
+        assert_eq!(lamp_share(0), 1.0);
+        assert_eq!(lamp_share(u32::MAX), 0.0);
+    }
+
+    #[test]
+    fn a_lamp_rises_softly_at_dusk_and_goes_out_softly_at_dawn() {
+        let share_at = |tick| lamp_share(daylight_pm(tick));
+        assert!((180..187).all(|tick| share_at(tick) < share_at(tick + 1)));
+        assert!((40..60).all(|tick| share_at(tick) > share_at(tick + 1)));
+        let first_step = share_at(181) - share_at(180);
+        let middle_step = share_at(184) - share_at(183);
+        let last_step = share_at(187) - share_at(186);
+        assert!(first_step < middle_step / 2.0);
+        assert!(last_step < middle_step / 2.0);
     }
 
     #[test]

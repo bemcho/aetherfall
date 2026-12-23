@@ -21,7 +21,7 @@ use super::{
     art::{
         city,
         metal::{self, MetalMaterial},
-        sky::{self, SkyMaterial},
+        sky::{self, LandMaterial, SkyMaterial},
         surface,
         water::{self, FlowMaterial, StoneMaterial},
     },
@@ -135,11 +135,12 @@ pub(crate) fn picture_prepared(
         Option<&MeshMaterial3d<FlowMaterial>>,
         Option<&MeshMaterial3d<StoneMaterial>>,
         Option<&MeshMaterial3d<MetalMaterial>>,
+        Option<&MeshMaterial3d<LandMaterial>>,
     ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;
-    for (mesh, standard, sky, flow, stone, metal) in meshes {
+    for (mesh, standard, sky, flow, stone, metal, land) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
         let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
@@ -177,6 +178,14 @@ pub(crate) fn picture_prepared(
                 "MetalMaterial",
                 handle.0.id().untyped(),
                 material.map(|m| textures_ready && textures_uploaded(&m.base, &uploaded)),
+            )
+        } else if let Some(handle) = land {
+            // It has no textures.
+            let material = world.resource::<Assets<LandMaterial>>().get(&handle.0);
+            (
+                "LandMaterial",
+                handle.0.id().untyped(),
+                material.map(|_| textures_ready),
             )
         } else {
             ("unknown material on mesh", mesh.0.id().untyped(), None)
@@ -476,6 +485,35 @@ mod tests {
         let marked = test_bordered_stone_material(second.clone());
         assert!(!ready(marked), "a marked mesh needs its second map");
         assert!(ready(test_stone_material()), "an unmarked one has none");
+    }
+
+    /// Every kind of material on the meshes of Clouds Ultra is known here, so the cover can lift.
+    #[test]
+    fn at_clouds_ultra_the_picture_waits_for_the_shelves_and_for_no_unknown_material() {
+        let scratch = crate::tests::Scratch::new("cover-clouds-ultra");
+        std::fs::write(scratch.0.join("settings.txt"), "game.clouds = ultra\n").unwrap();
+        let mut app = crate::tests::launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let shelves = world
+            .query::<&MeshMaterial3d<LandMaterial>>()
+            .single(world)
+            .expect("the shelves of Clouds Ultra")
+            .0
+            .id()
+            .untyped();
+
+        let mut pending_unless = |prepared: &dyn Fn(UntypedAssetId) -> bool| {
+            let mut pending = Vec::new();
+            picture_prepared(world, |_| true, |_| true, prepared, &mut pending);
+            pending
+        };
+        assert_eq!(
+            pending_unless(&|id| id != shelves),
+            [("LandMaterial", shelves)]
+        );
+        assert_eq!(pending_unless(&|_| true), []);
     }
 
     #[test]

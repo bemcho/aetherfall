@@ -1,8 +1,8 @@
-//! The metal of the two engine halls mirrors the sky. Live Home has no environment light, so a
-//! metal has nothing to mirror there and is nearly black. The halls' metals, and only they, wear
-//! `city_metal.wesl`, which adds what a metal would see: the sky of the hour, a dark ground and the
-//! bright line of the horizon between them. A view with the golden look has an environment light of
-//! its own, and there this adds nothing.
+//! The metal of the two engine halls, and the bronze of the city's lanterns, mirrors the sky. Live
+//! Home has no environment light, so a metal has nothing to mirror there and is nearly black. These
+//! metals, and only they, wear `city_metal.wesl`, which adds what a metal would see: the sky of the
+//! hour, a dark ground and the bright line of the horizon between them. A view with the golden look
+//! has an environment light of its own, and there this adds nothing.
 //!
 //! A mesh of the city arrives with the glTF loader's `StandardMaterial`. One whose model named that
 //! material as a hall metal takes the one `MetalMaterial` of its source instead, so meshes that
@@ -41,14 +41,15 @@ pub(in crate::home) type MetalMaterial = ExtendedMaterial<StandardMaterial, Mirr
 
 pub(in crate::home) const SHADER_PATH: &str = "shaders/city_metal.wesl";
 
-/// The names the two engine halls' models give their metals. A mesh wears the metal by its name
-/// here and by nothing else: the houses' bronze and brass stay as they are.
-const HALL_METALS: [&str; 5] = [
+/// The names the models give the metals of the two engine halls and of the lanterns. A mesh wears
+/// the metal by its name here and by nothing else: the houses' bronze and brass stay as they are.
+const HALL_METALS: [&str; 6] = [
     "Works | Bronze",
     "Works | Roof",
     "Works | Iron",
     "Works | Gold",
     "Works | Boiler",
+    "Lantern | Bronze",
 ];
 
 /// The share of the mirrored surroundings the metals show by day. The owner has not yet chosen
@@ -525,6 +526,7 @@ mod tests {
             "Works | Iron",
             "Works | Gold",
             "Works | Boiler",
+            "Lantern | Bronze",
         ]
         .map(|name| mesh(&mut app, &plain, Some(name)));
         let others = [

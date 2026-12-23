@@ -11,6 +11,7 @@ use af_home::{
     data::HomeData,
     ids::BenchId,
     sim::{HomeSetup, HomeSim},
+    time::HomeTick,
 };
 use bevy::{
     anti_alias::{smaa::Smaa, taa::TemporalAntiAliasing},
@@ -20,7 +21,7 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
-    ecs::{change_detection::Tick, schedule::ScheduleBuildError},
+    ecs::{change_detection::Tick, message::MessageCursor, schedule::ScheduleBuildError},
     input::ButtonState,
     light::TransmittedShadowReceiver,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
@@ -53,6 +54,7 @@ use crate::{
         hud_alerts::HomeAlerts,
         input::test_view,
         layout::Place,
+        light::daylight_pm,
         live_home_app,
         pick::HomeSelection,
         tests::add_headless_visibility,
@@ -2159,4 +2161,220 @@ fn a_test_build_reads_no_installed_gardens() {
         app.world().resource::<GardenFolder>().0,
         Err(GardenError::MissingFolder(_))
     ));
+}
+
+/// An hour of each light: noon, part way into the dusk and the night.
+const NOON_TICK: HomeTick = 100;
+const MID_DUSK_TICK: HomeTick = 183;
+const NIGHT_TICK: HomeTick = 220;
+/// The fixture species whose test surface glows, and the one whose surface does not.
+const GLOWING_SPECIES: &str = "cypress";
+const UNLIT_SPECIES: &str = "dandelion";
+
+/// The glow of a file as the glTF loader reads it: a blue factor times a strength of 3.
+fn file_glow() -> LinearRgba {
+    LinearRgba::rgb(0.05, 0.2, 1.0) * 3.0
+}
+
+fn colour_of(glow: LinearRgba) -> [f32; 3] {
+    [glow.red, glow.green, glow.blue]
+}
+
+/// Sets the hour's daylight without running a frame.
+fn set_the_hour(app: &mut App, tick: HomeTick) {
+    app.world_mut().resource_mut::<TableLight>().daylight_pm = daylight_pm(tick);
+}
+
+fn turn_to(app: &mut App, tick: HomeTick) {
+    set_the_hour(app, tick);
+    app.update();
+}
+
+/// The gardens at High, planted, with no file handed over yet. No frame may run before the files
+/// are there: their loads, which have no source here, would report and refuse the gardens.
+fn gardens_awaiting_files(scratch: &Scratch) -> App {
+    let folder = fixture_release(scratch);
+    let mut app = gardens_app(scratch, folder, &[(GARDENS_SETTING, "high")]);
+    settle_the_check(&mut app);
+    app
+}
+
+/// Hands every surface of the glowing species over with `file_glow`; the files handed over after
+/// keep what is there.
+fn hand_over_the_glow(app: &mut App) {
+    let surfaces: Vec<_> = app
+        .world()
+        .resource::<GardenSpecies>()
+        .0
+        .iter()
+        .filter(|((_, species), _)| species == GLOWING_SPECIES)
+        .map(|(_, meshes)| meshes.surface.id())
+        .collect();
+    assert_eq!(surfaces.len(), Tier::EVERY_PLANT.len());
+    for surface in surfaces {
+        hand_over(app, surface, || StandardMaterial {
+            emissive: file_glow(),
+            ..StandardMaterial::from_color(TEST_SURFACE)
+        });
+    }
+}
+
+/// Settled gardens at High in which one species glows.
+fn glowing_gardens(scratch: &Scratch) -> App {
+    let mut app = gardens_awaiting_files(scratch);
+    hand_over_the_glow(&mut app);
+    dress_the_gardens(&mut app);
+    app
+}
+
+/// The material of every mesh planted of `species`.
+fn materials_of(app: &mut App, species: &str) -> Vec<AssetId<GardenMaterial>> {
+    let materials: Vec<_> = plants(app)
+        .into_iter()
+        .filter(|plant| fixture_of(&plant.name).0.1 == species)
+        .map(|plant| plant.material)
+        .collect();
+    assert!(!materials.is_empty(), "no {species} is planted");
+    materials
+}
+
+fn glows_of(app: &mut App, species: &str) -> Vec<LinearRgba> {
+    materials_of(app, species)
+        .into_iter()
+        .map(|id| the_garden_material(app, id).base.emissive)
+        .collect()
+}
+
+fn material_events(app: &App) -> MessageCursor<AssetEvent<GardenMaterial>> {
+    app.world()
+        .resource::<Messages<AssetEvent<GardenMaterial>>>()
+        .get_cursor_current()
+}
+
+/// The materials written since `events` was last read.
+fn written_since(
+    app: &App,
+    events: &mut MessageCursor<AssetEvent<GardenMaterial>>,
+) -> BTreeSet<AssetId<GardenMaterial>> {
+    let messages = app
+        .world()
+        .resource::<Messages<AssetEvent<GardenMaterial>>>();
+    events
+        .read(messages)
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn by_day_a_glowing_plant_has_no_glow() {
+    let scratch = Scratch::new("gardens-glow-day");
+    let mut app = glowing_gardens(&scratch);
+    turn_to(&mut app, NIGHT_TICK);
+
+    turn_to(&mut app, NOON_TICK);
+
+    for glow in glows_of(&mut app, GLOWING_SPECIES) {
+        assert_eq!(colour_of(glow), [0.0; 3]);
+    }
+}
+
+#[test]
+fn at_night_a_glowing_plant_has_exactly_its_files_glow() {
+    let scratch = Scratch::new("gardens-glow-night");
+    let mut app = glowing_gardens(&scratch);
+
+    turn_to(&mut app, NIGHT_TICK);
+
+    for glow in glows_of(&mut app, GLOWING_SPECIES) {
+        assert_eq!(glow, file_glow());
+    }
+}
+
+#[test]
+fn at_dusk_a_glowing_plant_glows_between_nothing_and_its_files_glow() {
+    let scratch = Scratch::new("gardens-glow-dusk");
+    let mut app = glowing_gardens(&scratch);
+
+    turn_to(&mut app, MID_DUSK_TICK);
+
+    for glow in glows_of(&mut app, GLOWING_SPECIES) {
+        for (lit, full) in colour_of(glow).into_iter().zip(colour_of(file_glow())) {
+            assert!(0.0 < lit && lit < full, "{lit} of {full}");
+        }
+    }
+}
+
+#[test]
+fn a_plant_without_a_glow_is_left_as_it_was_by_day_and_by_night() {
+    let scratch = Scratch::new("gardens-glow-none");
+    let mut app = glowing_gardens(&scratch);
+    let unlit = materials_of(&mut app, UNLIT_SPECIES);
+    let mut events = material_events(&app);
+
+    for tick in [NIGHT_TICK, MID_DUSK_TICK, NOON_TICK] {
+        turn_to(&mut app, tick);
+        let written = written_since(&app, &mut events);
+        assert!(unlit.iter().all(|id| !written.contains(id)), "tick {tick}");
+        for glow in glows_of(&mut app, UNLIT_SPECIES) {
+            assert_eq!(glow, LinearRgba::BLACK, "tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn a_standing_hour_writes_no_garden_material() {
+    let scratch = Scratch::new("gardens-glow-standing");
+    let mut app = glowing_gardens(&scratch);
+    let glowing: BTreeSet<_> = materials_of(&mut app, GLOWING_SPECIES)
+        .into_iter()
+        .collect();
+    let mut events = material_events(&app);
+
+    for tick in [NIGHT_TICK, MID_DUSK_TICK, NOON_TICK] {
+        turn_to(&mut app, tick);
+        assert_eq!(written_since(&app, &mut events), glowing, "tick {tick}");
+        for _ in 0..3 {
+            app.update();
+            assert!(written_since(&app, &mut events).is_empty(), "tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn a_surface_adopted_at_noon_or_at_night_has_the_glow_of_its_hour_at_once() {
+    for (name, tick, expected) in [
+        ("noon", NOON_TICK, [0.0; 3]),
+        ("night", NIGHT_TICK, colour_of(file_glow())),
+    ] {
+        let scratch = Scratch::new(&format!("gardens-glow-adopted-{name}"));
+        let mut app = gardens_awaiting_files(&scratch);
+        set_the_hour(&mut app, tick);
+        hand_over_the_glow(&mut app);
+        hand_over_the_files(&mut app);
+
+        app.update();
+
+        for id in materials_of(&mut app, GLOWING_SPECIES) {
+            let surface = the_garden_material(&app, id).base;
+            assert_eq!(surface.base_color, TEST_SURFACE, "{name}: adopted");
+            assert_eq!(colour_of(surface.emissive), expected, "{name}");
+        }
+    }
+}
+
+#[test]
+fn without_the_table_light_no_glow_is_written() {
+    let scratch = Scratch::new("gardens-glow-no-light");
+    let mut app = gardens_awaiting_files(&scratch);
+    app.world_mut().remove_resource::<TableLight>();
+    hand_over_the_glow(&mut app);
+
+    dress_the_gardens(&mut app);
+
+    for glow in glows_of(&mut app, GLOWING_SPECIES) {
+        assert_eq!(glow, file_glow(), "the adopted surface as it was copied");
+    }
 }

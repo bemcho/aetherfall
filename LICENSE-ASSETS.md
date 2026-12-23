@@ -7,7 +7,7 @@ assets instead: the models, textures, pictures, icons, music and
 sounds under `assets/`.
 
 It also covers the city files that are shared separately from this repository
-(`aetherfall-city-r8.zip`): the models, textures and layout of the city and its
+(`aetherfall-city-r8b.zip`): the models, textures and layout of the city and its
 gardens.
 
 This includes the original [Rock City residents](assets/models/residents/SOURCES.md)

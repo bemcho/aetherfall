@@ -120,6 +120,7 @@
             ("off", "No extra clouds: the sky is as usual."),
             ("low", "Rougher clouds, less work for the graphics card."),
             ("high", "Finer clouds, more work for the graphics card."),
+            ("ultra", "Real clouds around and under the city, and a sky to match. Needs a strong graphics card."),
         ],
     ),
     (

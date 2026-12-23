@@ -702,14 +702,24 @@ fn deck_visibility(app: &mut App) -> Visibility {
 
 /// Run the real Home schedules with a stand-in street grid and a card we control.
 fn live_stream(scratch: &Scratch) -> App {
+    live_stream_with(scratch, &[])
+}
+
+/// `live_stream` started as a walk starts the game, the only start where F3 works.
+fn playtest_stream(scratch: &Scratch) -> App {
+    live_stream_with(scratch, &["--agent-playtest"])
+}
+
+fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
     write_city(&scratch.0);
     let save = scratch.0.join("month.ron");
-    let flags = [
+    let mut flags = vec![
         "--home",
         "--continue",
         "--home-save",
         save.to_str().unwrap(),
     ];
+    flags.extend_from_slice(extra);
     let mut app = launch_app_with(scratch, &flags, |app| {
         crate::home::tests::add_headless_visibility(app);
         let mut models = StreamedModels::new(PLENTY);
@@ -727,7 +737,7 @@ fn live_stream(scratch: &Scratch) -> App {
 #[test]
 fn good_boot_preserves_live_controls_and_all_six_districts() {
     let scratch = Scratch::new("city-live-stream");
-    let mut app = live_stream(&scratch);
+    let mut app = playtest_stream(&scratch);
     run(&mut app, 2);
     assert!(awaited(app.world()));
     assert!(!app.world_mut().run_system_cached(can_interact).unwrap());
@@ -795,7 +805,7 @@ fn live_clicks_on_the_case_and_vault_open_one_tender_after_preview() {
 
     for target in ["case", "vault"] {
         let scratch = Scratch::new(&format!("city-click-{target}"));
-        let mut app = live_stream(&scratch);
+        let mut app = playtest_stream(&scratch);
         land(&mut app, 0..PARTS.len());
         run(&mut app, 20);
         lift_the_cover(&mut app);
@@ -1172,7 +1182,7 @@ const R7_HEIGHTS_PIN: &str = "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd
 
 #[test]
 fn the_installed_release_is_compressed_r8_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r8/city");
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r8b/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,

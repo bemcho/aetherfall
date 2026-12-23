@@ -13,7 +13,7 @@
   R and B hold two fractal fields, G a multi-scale cellular field and A smaller lobes.
 - **sha256.** `a13f7153fbb244a1de61bf06e7322422eb389e124276890be9823934cbd101a5`, as in the
   study's `SHA256SUMS`.
-- **Storage.** Git LFS (`.gitattributes` in this folder tracks `*.rgba8`).
+- **Storage.** A normal file in git (`.gitattributes` in this folder marks `*.rgba8` as binary).
 - **Used by.** `crates/aetherfall/src/home/art/weather.rs` (loaded as a 3D image) and
   `assets/shaders/home_weather.wesl`.
 
@@ -37,7 +37,7 @@ sha256 above.
   - `heads.ktx2` `ad5ba4fb6603677aef5c7b70aa265ce78631976f84fcd735262576491f9c042b`
   - `outline.ktx2` `d65a1e308e6448992d9a852abace56e3823d2b756b12519128da173181bfbbff`
   - `tops.ktx2` `c1d0320b5b1eafc800019147133b907c969880bac52084bf5815500cfbb43f4e`
-- **Storage.** Git LFS (`.gitattributes` in this folder tracks `*.ktx2`).
+- **Storage.** A normal file in git (`.gitattributes` in this folder marks `*.ktx2` as binary).
 - **Used by.** `crates/aetherfall/src/home/art/weather/sea.rs` and `assets/shaders/home_cloud_sea.wesl`.
 
 To make the clouds again, run `python3 -B tools/bake_cloud_sea.py`; `tools/test_bake_cloud_sea.py` holds the files to

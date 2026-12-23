@@ -14,6 +14,10 @@
 //! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
 //! the city, not the sky.
 //!
+//! At Clouds Ultra a computed sky (`weather/clear_sky.rs`) comes before the painted backdrop while
+//! the cloud sea is drawn, and the two painted cloud planes hide. At every other setting nothing of
+//! it is there.
+//!
 //! The cards do not tonemap their own colour. On a camera with `Hdr` (the look or the weather's
 //! clouds) Bevy tonemaps them with the whole picture. Without it, in today's light under SMAA and
 //! under TAA alike, they reach the screen as their shader gives them.
@@ -48,7 +52,8 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
-use self::weather::PassRequest;
+pub(in crate::home) use self::weather::LandMaterial;
+use self::weather::{ClearSkyUniform, PassRequest};
 pub(super) use self::weather::{HomeCameraRiding, WeatherClock};
 use crate::{
     Action, AetherfallPlugin, AppState,
@@ -150,6 +155,14 @@ struct StormBackdrop {
 #[derive(Component)]
 struct SkyRoot;
 
+/// One of the two painted planes of cloud below the deck.
+#[derive(Component)]
+struct CloudPlane;
+
+/// A card of [`ISLANDS`] with its fall.
+#[derive(Component)]
+struct PaintedIsland;
+
 #[derive(Resource)]
 struct SkyDeckAltitude(f32);
 
@@ -210,6 +223,17 @@ pub(in crate::home) enum LayerKind {
     Island,
     Waterfall,
     Cloud,
+    /// The computed sky behind the cloud sea, by a shader of its own (`weather/clear_sky.rs`).
+    Clear,
+}
+
+/// What one layer's pipeline depends on.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::home) struct SkyKey {
+    kind: LayerKind,
+    /// The shader that takes the place of `table_clouds.wgsl`; only for [`LayerKind::Clear`].
+    shader: Option<Handle<Shader>>,
+    in_weather: bool,
 }
 
 #[derive(Clone, Copy, ShaderType, Debug)]
@@ -230,13 +254,20 @@ struct SkyUniform {
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
-#[bind_group_data(LayerKind)]
+#[bind_group_data(SkyKey)]
 pub(in crate::home) struct SkyMaterial {
     #[uniform(0)]
     layer: SkyUniform,
     #[texture(1)]
     #[sampler(2)]
     pub(in crate::home) clouds: Option<Handle<Image>>,
+    /// Read by [`LayerKind::Clear`], and by the islands `in_weather`.
+    #[uniform(3)]
+    clear_sky: ClearSkyUniform,
+    clear_sky_shader: Option<Handle<Shader>>,
+    /// Whether an island or its fall stands in the light and air of Clouds Ultra
+    /// (`weather/outlying.rs`).
+    in_weather: bool,
     kind: LayerKind,
 }
 
@@ -257,14 +288,21 @@ impl SkyMaterial {
                 flash_opacity: 0.0,
             },
             clouds: None,
+            clear_sky: ClearSkyUniform::default(),
+            clear_sky_shader: None,
+            in_weather: false,
             kind,
         }
     }
 }
 
-impl From<&SkyMaterial> for LayerKind {
+impl From<&SkyMaterial> for SkyKey {
     fn from(material: &SkyMaterial) -> Self {
-        material.kind
+        Self {
+            kind: material.kind,
+            shader: material.clear_sky_shader.clone(),
+            in_weather: material.in_weather,
+        }
     }
 }
 
@@ -275,7 +313,7 @@ impl Material for SkyMaterial {
 
     fn alpha_mode(&self) -> AlphaMode {
         match self.kind {
-            LayerKind::Storm | LayerKind::Island => AlphaMode::Opaque,
+            LayerKind::Storm | LayerKind::Island | LayerKind::Clear => AlphaMode::Opaque,
             LayerKind::Waterfall | LayerKind::Cloud => AlphaMode::Blend,
         }
     }
@@ -298,9 +336,21 @@ impl Material for SkyMaterial {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        let SkyKey {
+            kind,
+            shader,
+            in_weather,
+        } = key.bind_group_data;
         if let Some(fragment) = &mut descriptor.fragment {
-            let entry = if DEPTH_PREPASS_TEXTURE_SUPPORTED
-                && key.bind_group_data == LayerKind::Cloud
+            if let Some(shader) = shader {
+                fragment.shader = shader;
+                fragment.entry_point = Some("clear_sky".into());
+                return Ok(());
+            }
+            let entry = if in_weather {
+                "fragment_in_weather"
+            } else if DEPTH_PREPASS_TEXTURE_SUPPORTED
+                && kind == LayerKind::Cloud
                 && key.mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
             {
                 if key.mesh_key.msaa_samples() > 1 {
@@ -409,6 +459,8 @@ pub(crate) fn hold_sky_painting(world: &mut World) -> AssetId<Image> {
     id
 }
 
+/// Whether the sky of the first picture is still to come: the painting, or at Clouds Ultra the clear
+/// sky with its sea of clouds, before which the painted sunset would flash up.
 pub(in crate::home) fn painting_pending(world: &mut World) -> bool {
     if !world
         .query_filtered::<&Visibility, With<SkyRoot>>()
@@ -417,21 +469,22 @@ pub(in crate::home) fn painting_pending(world: &mut World) -> bool {
     {
         return false;
     }
-    world
-        .query::<(&StormBackdrop, &MeshMaterial3d<SkyMaterial>)>()
-        .iter(world)
-        .any(|(backdrop, handle)| {
-            backdrop.painting.as_ref().is_some_and(|image| {
-                !world
-                    .resource::<AssetServer>()
-                    .load_state(image.id())
-                    .is_failed()
-                    && world
-                        .resource::<Assets<SkyMaterial>>()
-                        .get(&handle.0)
-                        .is_none_or(|material| material.clouds.as_ref() != Some(image))
+    weather::clear_sky_pending(world)
+        || world
+            .query::<(&StormBackdrop, &MeshMaterial3d<SkyMaterial>)>()
+            .iter(world)
+            .any(|(backdrop, handle)| {
+                backdrop.painting.as_ref().is_some_and(|image| {
+                    !world
+                        .resource::<AssetServer>()
+                        .load_state(image.id())
+                        .is_failed()
+                        && world
+                            .resource::<Assets<SkyMaterial>>()
+                            .get(&handle.0)
+                            .is_none_or(|material| material.clouds.as_ref() != Some(image))
+                })
             })
-        })
 }
 
 fn open_sky(
@@ -519,6 +572,7 @@ fn spawn_sky(
         let island_root = commands
             .spawn((
                 Name::new("Distant island"),
+                PaintedIsland,
                 parallax.pose(Vec3::ZERO, Vec3::ONE),
                 parallax,
                 Visibility::Inherited,
@@ -579,7 +633,9 @@ fn spawn_sky(
             MeshMaterial3d(materials.add(material)),
             parallax.pose(Vec3::ZERO, Vec3::new(cloud.size_m, 1.0, cloud.size_m)),
             parallax,
+            CloudPlane,
             Drift::new(cloud.speed),
+            Visibility::Inherited,
             ChildOf(root),
             Pickable::IGNORE,
         ));
@@ -1272,6 +1328,7 @@ mod tests {
                     let size = CLOUDS[seed as usize].size_m;
                     Some(Vec3::new(size, 1.0, size))
                 }
+                LayerKind::Clear => panic!("the painted sky draws the computed one"),
             };
             if let Some(scale) = authored_scale {
                 assert!(pose.scale().abs_diff_eq(scale, 0.01), "{kind:?} {seed}");

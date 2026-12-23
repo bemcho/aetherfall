@@ -21,8 +21,8 @@ cargo run -p aetherfall
 ```
 
 The game opens [live Home](#live-home): your saved Month, paused where you left
-it, or a new Month at its start card. F3 in the game shows the
-[Rock City preview](#rock-city-preview), and so does `--rock-city` at the start.
+it, or a new Month at its start card. `--rock-city` starts on the
+[Rock City preview](#rock-city-preview) instead.
 [Cargo's configuration](.cargo/config.toml)
 sets the default asset root to the repository root. You can also launch with
 `cargo dev` for dynamic linking and file watching or `cargo playtest` for the
@@ -32,7 +32,7 @@ commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive, `aetherfall-city-r8.zip` (about 1 GB, 1.8 GB unpacked), which the
+one archive, `aetherfall-city-r8b.zip` (about 1.9 GB, 3.5 GB unpacked), which the
 author shares separately. Leave it in your Downloads folder and run the install
 script from the repository root. On macOS and Linux:
 
@@ -59,7 +59,7 @@ installed city.
 
 To install by hand, unpack the archive into that folder and keep the name of its
 single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8/city` and `aetherfall/release-2c4e6706-r8/gardens`.
+`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
 
 The game checks the files at the start. "Rock City unavailable" means that they
 are missing, incomplete or from another version of the game. Their licence is in
@@ -89,7 +89,7 @@ The current version has not been tried on a Mac yet. Set it up once, in Terminal
    cd aetherfall
    ```
 
-4. Put the city in place, with `aetherfall-city-r8.zip` in Downloads:
+4. Put the city in place, with `aetherfall-city-r8b.zip` in Downloads:
 
    ```sh
    sh tools/install_city.sh
@@ -116,13 +116,9 @@ again. A new version of the city comes as a new archive; install it the same way
 
 ### Rock City preview
 
-Press F3 in live Home to see Rock City over your own Month, and F3 again to
-return. Home's windows and cards are out of sight and its clock stands still
-meanwhile, so the Month, its speed and its open windows are as you left them.
-
-`--rock-city` starts the game on the preview instead, with a sample Month of its
-own. It neither reads nor writes your save, and it cannot be combined with Home
-flags, battle flags or `--mock-board`. Both ways in are temporary, for playtests.
+`--rock-city` starts the game on the preview, with a sample Month of its own. It
+neither reads nor writes your save, and it cannot be combined with Home flags,
+battle flags or `--mock-board`. It is temporary, for playtests.
 
 ```sh
 cargo run -p aetherfall -- --rock-city
@@ -134,9 +130,8 @@ These keys work with Pause and Settings closed.
 |---|---|
 | F1 | Hide every Home window, or show them back as they were. Also works in live Home. |
 | F2 | Show or hide the six district blocks and their names. They start hidden. |
-| F3 | In a game that opened on live Home, show the Rock City preview or return to Home. Does nothing after `--rock-city`. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
-| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |
+| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
 | Mouse wheel | Zoom from 5 to 2,400 m. Near walls and trees the Home eye climbs over them and comes down again. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
 | F6 | Toggle the surrounding islands, sky and cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
@@ -315,7 +310,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--speed N` | Set a simulation speed multiplier from 1 to 64. Defaults to 1. |
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
-| `--agent-playtest` | Enable F12 to quit, log playtest diagnostics and prevent news fetches and browser launches. |
+| `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
 | `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
 | `--no-sky-flashes` | Disable distant lightning. |

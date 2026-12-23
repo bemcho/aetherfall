@@ -50,7 +50,7 @@ class RockCityHintTests(unittest.TestCase):
             "F2 Districts · F4 Light · F6 Sky · L Names",
             "F7 Home · F8 Science Bench · F9 Battle",
             "Right drag to orbit · Wheel to zoom",
-            "F1 Hide UI",
+            "Esc Menu · F1 Hide UI",
         ])
         self.assertEqual(hint_lines("PREVIEW_TO_HOME"), [
             "L Names · F3 Back to live Home · F6 Sky",

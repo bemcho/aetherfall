@@ -12,6 +12,8 @@
 //!
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
+//!
+//! Of a lantern's levels (`art/lanterns.rs`), which stand in one place, one alone is read.
 
 use std::{cmp::Ordering, f32::consts::TAU, fmt, time::Instant};
 
@@ -25,7 +27,10 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
-use super::{art::city::HiddenByGardens, art::turning::TurningParts, city_ready};
+use super::{
+    art::city::HiddenByGardens, art::gardens::bending_tree_bounds,
+    art::lanterns::is_in_the_height_map, art::turning::TurningParts, city_ready,
+};
 use crate::{AppState, convert::mix};
 
 const CELL_M: f32 = 0.5;
@@ -79,7 +84,7 @@ const LOW_PLANTS: [&str; 4] = [
     "Promenade | Myrtle",
     "Rim | Ivory",
 ];
-const GARDEN_TREES: [&str; 4] = ["cypress", "holm-oak", "tree_big", "tree_small"];
+const GARDEN_TREES: [&str; 3] = ["cypress", "holm-oak", "olive"];
 /// The neighbours a sweep row by row has already passed, the knight's moves among them so that the
 /// slope runs round.
 const PASSED: [IVec2; 8] = [
@@ -447,7 +452,10 @@ impl Model<'_> {
         standing: Affine3A,
         triangles: &mut Vec<Triangle>,
     ) -> Option<()> {
-        for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
+        let mesh = node
+            .mesh()
+            .filter(|mesh| mesh.name().is_none_or(is_in_the_height_map));
+        for primitive in mesh.into_iter().flat_map(|mesh| mesh.primitives()) {
             add_primitive(&primitive, self.binary, standing, triangles)?;
         }
         for child in node.children() {
@@ -616,7 +624,8 @@ impl Plants<'_, '_> {
                 roots.push(root);
             }
             if self.is_shown(root) {
-                trees.extend(crown_top(bounds, placed.affine()));
+                let crown = bending_tree_bounds(bounds, placed.scale());
+                trees.extend(crown_top(&crown, placed.affine()));
             }
         }
         // The same trees in another order are no change.
@@ -910,6 +919,7 @@ mod made {
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
 
+    use super::super::art::gardens::swaying_tree_box;
     use super::*;
 
     fn height_at(map: &CoverMap, x: f32, z: f32) -> f32 {
@@ -1016,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn of_the_gardens_only_the_four_trees_hold_the_eye() {
+    fn of_the_gardens_only_the_trees_hold_the_eye() {
         let is_tree = |path: &'static str| is_garden_tree(&AssetPath::parse(path));
         for species in GARDEN_TREES {
             let path = format!("gardens://species/detail/{species}.glb#Mesh0/Primitive0");
@@ -1046,6 +1056,50 @@ mod tests {
         }
     }
 
+    /// The map of one cypress 15 m tall with a crown 6 m wide, its foot at the origin, in the
+    /// bounds the gardens give it.
+    fn map_of_a_cypress() -> HeightMap {
+        let mut app = reading_app();
+        app.init_asset::<Mesh>();
+        let mesh = app
+            .world()
+            .resource::<AssetServer>()
+            .load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
+        let world = app.world_mut();
+        let root = world.spawn(Visibility::Inherited).id();
+        let cell = world.spawn((ChildOf(root), Visibility::Inherited)).id();
+        let scale = Vec3::new(20.0, 15.0, 20.0);
+        world.spawn((
+            ChildOf(cell),
+            Mesh3d(mesh),
+            swaying_tree_box(0.15, scale),
+            GlobalTransform::from(Transform::from_scale(scale)),
+        ));
+        let (trees, _) = world
+            .run_system_once(|plants: Plants| plants.trees())
+            .unwrap();
+        HeightMap::of(&trees).unwrap()
+    }
+
+    #[test]
+    fn a_narrow_tree_beside_the_eye_does_not_lift_it() {
+        // As far as the grove stop's eye stands from its cypress, 4.5 m over the tree's foot.
+        let floor_m = map_of_a_cypress().height_m(Vec3::new(11.4, 0.0, 7.7));
+        assert!(floor_m.unwrap() < 4.5, "{floor_m:?}");
+    }
+
+    #[test]
+    fn a_tree_under_the_eye_lifts_it_over_its_crown_as_far_as_the_wind_bends_it() {
+        let map = map_of_a_cypress();
+        for east_m in [0.0, 3.0, 3.7] {
+            let floor_m = map.height_m(Vec3::new(east_m, 0.0, 0.0)).unwrap();
+            assert!(
+                (floor_m - (15.0 + ROOM_M)).abs() < 0.6,
+                "{east_m}: {floor_m}"
+            );
+        }
+    }
+
     /// One triangle drawn twice, as masonry and as a shrub, 10 m east of its root node.
     fn small_glb() -> Vec<u8> {
         glb_of(r#"[{"translation": [10, 0, 0], "children": [1]}, {"mesh": 0}]"#)
@@ -1054,11 +1108,15 @@ mod tests {
     /// A GLB of these `nodes`, the first its root. Mesh 0 is one triangle with its corners at the
     /// origin, 1 m east and 1 m up, drawn twice: as masonry and as a shrub.
     fn glb_of(nodes: &str) -> Vec<u8> {
+        glb_with_mesh_named("wall", nodes)
+    }
+
+    fn glb_with_mesh_named(mesh_name: &str, nodes: &str) -> Vec<u8> {
         let mut json = r#"{
             "asset": {"version": "2.0"},
             "scene": 0, "scenes": [{"nodes": [0]}],
             "nodes": NODES,
-            "meshes": [{"primitives": [
+            "meshes": [{"name": "MESH_NAME", "primitives": [
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 1}
             ]}],
@@ -1075,6 +1133,7 @@ mod tests {
             "buffers": [{"byteLength": 44}]
         }"#
         .replace("NODES", nodes)
+        .replace("MESH_NAME", mesh_name)
         .into_bytes();
         json.resize(json.len().next_multiple_of(4), b' ');
         let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
@@ -1108,6 +1167,20 @@ mod tests {
             [10.0, 1_601.0, 0.0],
         ];
         assert_eq!(triangles, [expected.map(Vec3::from)]);
+    }
+
+    #[test]
+    fn of_a_lanterns_levels_the_far_one_alone_is_read() {
+        let faces_of = |mesh_name: &str| {
+            let glb = glb_with_mesh_named(mesh_name, r#"[{"mesh": 0}]"#);
+            let mut faces = Vec::new();
+            add_faces(&glb, Affine3A::IDENTITY, &nothing_turns(), &mut faces).unwrap();
+            faces.len()
+        };
+
+        assert_eq!(faces_of("stair-lantern-near"), 0);
+        assert_eq!(faces_of("stair-lantern-middle"), 0);
+        assert_eq!(faces_of("stair-lantern-far"), 1);
     }
 
     #[test]

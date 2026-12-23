@@ -184,7 +184,7 @@ class CanalOfMovedNodes(unittest.TestCase):
 class InstalledRelease(unittest.TestCase):
     def test_the_installed_r8_passes_the_canal_check(self):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = data / "aetherfall/release-2c4e6706-r8/city"
+        city = data / "aetherfall/release-2c4e6706-r8b/city"
         if not city.is_dir():
             self.skipTest(f"private city missing: {city}")
         output = io.StringIO()

@@ -23,6 +23,7 @@ use bevy::{
     },
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
+    math::Vec3A,
     prelude::*,
     render::storage::ShaderBuffer,
 };
@@ -31,7 +32,7 @@ use super::{
     GardenChoice,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
     tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
-    wind::{GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
+    wind::{BREEZE, GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
 };
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
@@ -141,6 +142,8 @@ pub(super) struct SpeciesMeshes {
     pub(super) material: Handle<GardenMaterial>,
     /// The share of light through the leaves the material is to have.
     leaf_light: f32,
+    /// The glow the file's surface gives the plant in full; black until adopted.
+    full_glow: LinearRgba,
     adopted: bool,
 }
 
@@ -148,6 +151,14 @@ impl SpeciesMeshes {
     /// Whether light passes through the leaves, which picks other render pipelines.
     pub(super) fn lets_light_through(&self) -> bool {
         self.leaf_light > 0.0
+    }
+
+    /// The `share` of the file's glow. Its alpha, which is no colour, stays the file's.
+    fn glow_at(&self, share: f32) -> LinearRgba {
+        LinearRgba {
+            alpha: self.full_glow.alpha,
+            ..self.full_glow * share
+        }
     }
 }
 
@@ -294,6 +305,7 @@ fn species_meshes(
         surface: server.load(file.with_label(surface_label())),
         material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
         leaf_light: 0.0,
+        full_glow: LinearRgba::BLACK,
         adopted: false,
     }
 }
@@ -326,7 +338,27 @@ pub(super) fn adopt_surfaces(
             material.base = surface.clone();
             material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
+            meshes.full_glow = surface.emissive;
             meshes.adopted = true;
+        }
+    }
+}
+
+/// Gives every garden material the `share` of its file's glow. A material is asked for mutably only
+/// when that changes it: a modified material marks its every plant.
+pub(super) fn light_the_glow(
+    species: &GardenSpecies,
+    share: f32,
+    materials: &mut Assets<GardenMaterial>,
+) {
+    for meshes in species.0.values() {
+        let glow = meshes.glow_at(share);
+        if materials
+            .get(&meshes.material)
+            .is_some_and(|material| material.base.emissive != glow)
+            && let Some(mut material) = materials.get_mut(&meshes.material)
+        {
+            material.base.emissive = glow;
         }
     }
 }
@@ -447,6 +479,38 @@ pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
         Vec3::new(-half_width, bounds.base, -half_width),
         Vec3::new(half_width, bounds.base + bounds.height, half_width),
     )
+}
+
+/// The farthest a tree bends in the wind the gardens stand in, as a share of its height:
+/// `garden_motion.wesl`'s strongest gust, 2.4, times its 0.022 for plants of 3.8 m or more. A lower
+/// tree bends up to 0.4 m further, within the room the camera keeps over every crown.
+const TREE_BEND_SHARE: f32 = 2.4 * 0.022 * BREEZE;
+
+/// A tree's bounds as far as it bends in that wind. `swaying` is what `swaying_bounds` made for a
+/// mesh of this `scale`, no other box: it leaves room for the most the shader can push any plant,
+/// right for culling, but about a tree's own height wide.
+pub(in crate::home) fn bending_tree_bounds(swaying: &Aabb, scale: Vec3) -> Aabb {
+    let height = 2.0 * swaying.half_extents.y;
+    let spare = (SWAY_SHARE - TREE_BEND_SHARE) * height * scale.y / scale.x;
+    debug_assert!(
+        spare < swaying.half_extents.x,
+        "not a box of swaying_bounds: {swaying:?}"
+    );
+    Aabb {
+        half_extents: swaying.half_extents - Vec3A::new(spare, 0.0, spare),
+        ..*swaying
+    }
+}
+
+/// The box the gardens give a tree's mesh of this `radius`, one unit tall.
+#[cfg(test)]
+pub(in crate::home) fn swaying_tree_box(radius: f32, scale: Vec3) -> Aabb {
+    let bounds = SpeciesBounds {
+        radius,
+        base: 0.0,
+        height: 1.0,
+    };
+    swaying_bounds(&bounds, scale)
 }
 
 /// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
@@ -707,6 +771,24 @@ mod tests {
         assert!((aabb.half_extents.x - half_width).abs() < 1e-5, "{aabb:?}");
         assert!((aabb.half_extents.z - half_width).abs() < 1e-5);
         assert!((aabb.min().y - 0.002).abs() < 1e-6 && (aabb.max().y - 1.002).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bending_tree_is_its_crown_and_a_twentieth_of_its_height_wide_on_each_side() {
+        let bounds = SpeciesBounds {
+            radius: 0.15,
+            base: 0.002,
+            height: 1.0,
+        };
+        let scale = Vec3::new(20.0, 15.0, 20.0);
+        let swaying = swaying_bounds(&bounds, scale);
+        let bending = bending_tree_bounds(&swaying, scale);
+        let half_width_m = 20.0 * bending.half_extents.x;
+        // 3 m of crown, and 0.0528 of 15 m.
+        assert!((half_width_m - 3.792).abs() < 1e-3, "{half_width_m}");
+        assert_eq!(bending.half_extents.x, bending.half_extents.z);
+        assert_eq!(bending.half_extents.y, swaying.half_extents.y);
+        assert_eq!(bending.center, swaying.center);
     }
 
     #[test]

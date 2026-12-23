@@ -653,6 +653,7 @@ pub(crate) mod fixtures {
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::camera::NormalizedRenderTarget;
+    use bevy::input::ButtonState as KeyState;
     use bevy::picking::{
         InteractionPlugin, PickingPlugin,
         backend::{HitData, PointerHits},
@@ -664,20 +665,20 @@ mod tests {
     use bevy::ui::{Gradient, Pressed, UiScale};
     use gt_settings::{
         Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogHint, DialogPanel, DialogRow,
-        DialogRowNode, DialogTitle, PauseMenu, PausePage, Question,
+        DialogRowNode, DialogTitle, PauseMenu, PausePage, Question, RowHelp, RowHelps, RowId,
     };
 
     use super::fixtures::light_settings;
     use super::*;
     use crate::pause::MatchPhase;
-    use crate::tests::{Scratch, app, tap};
+    use crate::tests::{Scratch, app, key, tap};
     use crate::text::{PAUSE_CANCEL, PAUSE_QUIT, PAUSE_RESUME, PAUSE_SETTINGS};
     use crate::ui_feedback::fixtures::{
         move_onto, press, release, release_elsewhere, step, ui_app, ui_app_with, ui_tap,
     };
     use crate::widgets::ui_fixtures::{
         EDGE_TOLERANCE_PX, SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, capital_height, face,
-        load_theme_fonts, open_the_screen, physical, rect_on_screen,
+        load_theme_fonts, open_the_screen, physical, point_at, queue_button, rect_on_screen,
     };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
@@ -2354,6 +2355,112 @@ mod tests {
         assert_eq!(bounds.height(), 36.);
         assert_inside(bounds, rect_on_screen(app, view));
         row
+    }
+
+    const SOURCES_ABOUT: &str = "Where the news comes from.";
+    const WORLD_LINE: &str = "World: From the whole world.";
+    const EUROPE_LINE: &str = "Europe: From Europe.";
+    /// Past the tooltip's delay and fade.
+    const DWELL_FRAMES: usize = 20;
+    /// Enough for a dropped box to be gone and for late rows to move.
+    const FRAMES_AFTER_REDRAW: usize = 10;
+
+    /// The Settings screen on its Game tab, whose first row, the news sources, has a tooltip.
+    fn described_sources(scratch: &Scratch) -> (App, Entity, Entity) {
+        let (mut app, window) = settings_layout(scratch, FULL_HD);
+        let help = RowHelp {
+            about: SOURCES_ABOUT.into(),
+            choices: vec![
+                ("world".into(), "From the whole world.".into()),
+                ("europe".into(), "From Europe.".into()),
+            ],
+        };
+        app.world_mut()
+            .resource_mut::<RowHelps>()
+            .describe(RowId::GameRow("source_set".into()), help)
+            .unwrap();
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        let tab = settings_button(&mut app, "Game");
+        let body = parent(&app, parent(&app, tab));
+        (app, window, body)
+    }
+
+    fn first_row(app: &App, body: Entity) -> Entity {
+        let view = children_of(app, body)[1];
+        children_of(app, children_of(app, view)[0])[0]
+    }
+
+    /// The shown tooltip box of the sources row and the lines it shows.
+    fn sources_tooltip(app: &mut App) -> (Entity, Vec<String>) {
+        let world = app.world_mut();
+        let (about, _) = world
+            .query::<(Entity, &Text)>()
+            .iter(world)
+            .find(|(_, text)| text.0 == SOURCES_ABOUT)
+            .expect("a tooltip box");
+        let frame = parent(app, about);
+        assert!(is_shown(app, frame));
+        let lines = children_of(app, frame)
+            .iter()
+            .filter(|&&line| app.world().get::<Node>(line).unwrap().display != Display::None)
+            .map(|&line| app.world().get::<Text>(line).unwrap().0.clone())
+            .collect();
+        (frame, lines)
+    }
+
+    /// Runs the frames from the one that handles the queued input, which changes the sources and so
+    /// draws the rows again.
+    fn assert_row_and_tooltip_stay(app: &mut App, body: Entity) {
+        let row = first_row(app, body);
+        let top = rect_on_screen(app, row).min.y;
+        let (frame, _) = sources_tooltip(app);
+        for passed in 0..FRAMES_AFTER_REDRAW {
+            app.update();
+            let now = first_row(app, body);
+            assert_eq!(rect_on_screen(app, now).min.y, top, "frame {passed}");
+            assert_eq!(sources_tooltip(app).0, frame, "frame {passed}");
+        }
+        assert_ne!(first_row(app, body), row, "the rows were drawn again");
+        assert_eq!(sources_tooltip(app).1, [SOURCES_ABOUT, EUROPE_LINE]);
+        let panel = parent(app, body);
+        assert_eq!(children_of(app, parent(app, panel)), [panel, frame]);
+    }
+
+    #[test]
+    fn a_click_on_an_arrow_under_a_tooltip_leaves_the_row_and_the_box_in_place() {
+        let scratch = Scratch::new("settings-tooltip-click");
+        let (mut app, window, body) = described_sources(&scratch);
+        let group = children_of(&app, first_row(&app, body))[2];
+        let forward = children_of(&app, group)[2];
+        let arrow = rect_on_screen(&app, forward).center();
+        point_at(&mut app, window, arrow);
+        for _ in 0..DWELL_FRAMES {
+            app.update();
+        }
+        assert_eq!(sources_tooltip(&mut app).1, [SOURCES_ABOUT, WORLD_LINE]);
+
+        queue_button(&mut app, window, KeyState::Pressed);
+        app.update();
+        queue_button(&mut app, window, KeyState::Released);
+
+        assert_row_and_tooltip_stay(&mut app, body);
+    }
+
+    #[test]
+    fn the_right_key_under_the_keys_tooltip_leaves_the_row_and_the_box_in_place() {
+        let scratch = Scratch::new("settings-tooltip-key");
+        let (mut app, _, body) = described_sources(&scratch);
+        for _ in 0..DWELL_FRAMES {
+            app.update();
+        }
+        assert_eq!(sources_tooltip(&mut app).1, [SOURCES_ABOUT, WORLD_LINE]);
+
+        key(&mut app, KeyCode::ArrowRight, KeyState::Pressed);
+        key(&mut app, KeyCode::ArrowRight, KeyState::Released);
+
+        assert_row_and_tooltip_stay(&mut app, body);
     }
 
     #[test]
