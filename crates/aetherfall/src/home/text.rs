@@ -655,6 +655,7 @@ pub fn speed_label(text: &HomeText, speed: HomeSpeed) -> &str {
     text.line(match speed {
         HomeSpeed::Paused => "clock.paused",
         HomeSpeed::One => "clock.speed_1x",
+        HomeSpeed::Two => "clock.speed_2x",
         HomeSpeed::Three => "clock.speed_3x",
     })
 }
@@ -672,6 +673,33 @@ pub fn clock_line(
         phase_name(text, phase),
         speed_label(text, speed)
     )
+}
+
+/// How many signs the longest `clock_line` of a Month has, the day after its last included.
+pub fn longest_clock_line(text: &HomeText, data: &HomeData) -> usize {
+    let days = (1..=data.clock.month_days + 1).map(|day| date_line(&data.calendar, day));
+    let phases = [
+        DayPhase::Dawn,
+        DayPhase::Work,
+        DayPhase::Commons,
+        DayPhase::Night,
+    ]
+    .map(|phase| phase_name(text, phase));
+    let speeds = [
+        HomeSpeed::Paused,
+        HomeSpeed::One,
+        HomeSpeed::Two,
+        HomeSpeed::Three,
+    ]
+    .map(|speed| speed_label(text, speed));
+    let longest = |words: &[&str]| words.iter().map(|word| word.chars().count()).max();
+    let date = days.map(|date| date.chars().count()).max();
+    let separators = 2 * ", ".len();
+    separators
+        + [date, longest(&phases), longest(&speeds)]
+            .into_iter()
+            .flatten()
+            .sum::<usize>()
 }
 
 /// The words on a Docket day's peg: the first event mark's, else "Today" on today's day.

@@ -38,6 +38,7 @@ use super::{
     layout::Place,
     pick::{HomeSelection, Solid, TableSolids, is_click},
     scene::{DrawnCase, PlaceLabel, show_armed_plots, show_selected_halls},
+    text::HomeText,
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
     watch::WatchView,
@@ -467,6 +468,8 @@ fn read_home_keys(
     actions: Res<Actions<Action>>,
     mut game: ResMut<HomeGame>,
     mut previous: ResMut<PreviousSpeed>,
+    look: Res<HomeLook>,
+    mut notices: Query<&mut Text, With<hud::HomeNotice>>,
 ) {
     if actions.just_pressed(Action::Pause) {
         return;
@@ -476,12 +479,26 @@ fn read_home_keys(
     } else if actions.just_pressed(Action::HomeSlower) {
         set_speed(&mut game, &mut previous, HomeSpeed::One);
     } else if actions.just_pressed(Action::HomeFaster) {
-        if let Some(line) = fast_speed_lock_line(&game.sim) {
-            info!("{line}");
-        } else {
-            set_speed(&mut game, &mut previous, HomeSpeed::Three);
-        }
+        ask_for_fast(&mut game, &mut previous, &look.text, &mut notices);
     }
+}
+
+/// 3x once the Month has unlocked it. Before that nothing changes, and the log and the notice say
+/// from which day it works.
+pub(super) fn ask_for_fast(
+    game: &mut HomeGame,
+    previous: &mut PreviousSpeed,
+    text: &HomeText,
+    notices: &mut Query<&mut Text, With<hud::HomeNotice>>,
+) {
+    let Some(line) = fast_speed_lock_line(&game.sim) else {
+        set_speed(game, previous, HomeSpeed::Three);
+        return;
+    };
+    info!("{line}");
+    let day = game.sim.data().clock.fast_from_day.to_string();
+    let words = text.line("clock.fast_locked").replace("{day}", &day);
+    hud::show_in_notice(notices, &words);
 }
 
 pub(super) fn fast_speed_lock_line(sim: &HomeSim) -> Option<String> {
@@ -493,7 +510,7 @@ pub(super) fn fast_speed_lock_line(sim: &HomeSim) -> Option<String> {
     })
 }
 
-fn toggle_pause(game: &mut HomeGame, previous: &mut PreviousSpeed) {
+pub(super) fn toggle_pause(game: &mut HomeGame, previous: &mut PreviousSpeed) {
     if game.speed == HomeSpeed::Paused {
         game.speed = previous.0;
     } else {
@@ -503,7 +520,7 @@ fn toggle_pause(game: &mut HomeGame, previous: &mut PreviousSpeed) {
     log_speed(game.speed);
 }
 
-fn set_speed(game: &mut HomeGame, previous: &mut PreviousSpeed, speed: HomeSpeed) {
+pub(super) fn set_speed(game: &mut HomeGame, previous: &mut PreviousSpeed, speed: HomeSpeed) {
     game.speed = speed;
     previous.0 = speed;
     log_speed(speed);
@@ -513,6 +530,7 @@ fn log_speed(speed: HomeSpeed) {
     match speed {
         HomeSpeed::Paused => info!("Home speed: paused"),
         HomeSpeed::One => info!("Home speed: 1x"),
+        HomeSpeed::Two => info!("Home speed: 2x"),
         HomeSpeed::Three => info!("Home speed: 3x"),
     }
 }
