@@ -164,7 +164,7 @@ mod tests {
         let scratch = Scratch::new("game-tab-stored-choices");
         std::fs::write(
             scratch.0.join("settings.txt"),
-            "game.gfx_home_look = on\ngame.gfx_city_stone = strong\n",
+            "game.gfx_home_look = on\ngame.gfx_city_stone = medium\n",
         )
         .expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
@@ -172,6 +172,6 @@ mod tests {
         open_the_tab_with(&mut app, "Golden light in Home");
 
         assert_eq!(value_of(&mut app, "Golden light in Home"), "On");
-        assert_eq!(value_of(&mut app, "City stone"), "Strong");
+        assert_eq!(value_of(&mut app, "City stone"), "Medium");
     }
 }

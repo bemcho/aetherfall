@@ -11,7 +11,7 @@
 # Home's noon. What the look costs is measured by tools/speed/look.sh.
 #
 # A fifth visit, golden light off, proves the Sun shadows row: it shoots the opening view and the
-# House street at noon and at night, switching the row by clicks in Settings between them. The walk
+# House street at noon and at night, switching the row by keys in Settings between them. The walk
 # proves that the row changes each view and darkens part of it, that Off after On is Off as before and
 # that Off is stored. It shows Settings before the first Apply. How the shadows look is judged by eye.
 #
