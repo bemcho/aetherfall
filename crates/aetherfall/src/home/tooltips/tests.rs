@@ -335,6 +335,18 @@ fn a_held_clock_says_what_holds_it() {
 }
 
 #[test]
+fn the_2x_button_names_its_key() {
+    let scratch = Scratch::new("tooltips-double-key");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+
+    assert_eq!(
+        detail_of(&mut app, TimeButton::Double).as_deref(),
+        Some("Key: Minus")
+    );
+}
+
+#[test]
 fn a_key_bound_anew_shows_in_the_box() {
     let scratch = Scratch::new("tooltips-rebound");
     let (mut app, _) = table(&scratch);

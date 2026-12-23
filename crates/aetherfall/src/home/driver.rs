@@ -1818,7 +1818,7 @@ mod tests {
         let paused_at = game(&switched).sim.tick();
         frames(&mut switched, 40);
         assert_eq!(game(&switched).sim.tick(), paused_at);
-        tap(&mut switched, KeyCode::Minus);
+        tap(&mut switched, KeyCode::Digit0);
         assert_eq!(game(&switched).speed, HomeSpeed::One);
         switched.insert_resource(SettingsOpen);
         let settings_at = game(&switched).sim.tick();

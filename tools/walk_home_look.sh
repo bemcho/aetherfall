@@ -58,7 +58,7 @@ open_the_bare_table() {
 }
 
 run_the_clock() {
-    steps+=' key:minus:0.1'
+    steps+=' key:0:0.1'
     wait_for 'Home speed: 1x'
 }
 

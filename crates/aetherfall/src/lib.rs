@@ -28,6 +28,7 @@ mod slow_spots;
 mod splash;
 mod sync;
 mod text;
+mod time_buttons;
 pub mod ui_feedback;
 pub mod ui_theme;
 pub mod widgets;
@@ -114,8 +115,9 @@ pub enum Action {
     Group9,
     HomeAlerts,
     HomePause,
-    HomeSlower,
-    HomeFaster,
+    HomeNormal,
+    HomeDouble,
+    HomeTriple,
     WatchStair,
 }
 
@@ -364,19 +366,27 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Action::HomePause,
             Binding::Key(KeyCode::Space),
         )
-        .label("home_pause", "Pause the Home clock")
+        .label("home_pause", "Pause or play")
+        .action(
+            "home_normal",
+            Action::HomeNormal,
+            Binding::Key(KeyCode::Digit0),
+        )
+        .label("home_normal", "Normal speed")
+        // Settings files hold this name with Minus. Under another name 2x would clash with it there,
+        // and a clash resets every key the player chose.
         .action(
             "home_slower",
-            Action::HomeSlower,
+            Action::HomeDouble,
             Binding::Key(KeyCode::Minus),
         )
-        .label("home_slower", "Set the Home clock to 1x")
+        .label("home_slower", "2x speed")
         .action(
             "home_faster",
-            Action::HomeFaster,
+            Action::HomeTriple,
             Binding::Key(KeyCode::Equal),
         )
-        .label("home_faster", "Set the Home clock to 3x")
+        .label("home_faster", "3x speed")
         .action(
             "watch_stair",
             Action::WatchStair,

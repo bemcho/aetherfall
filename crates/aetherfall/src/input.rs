@@ -227,9 +227,11 @@ fn speed_on_key(actions: Res<Actions<Action>>, game: Res<Match>, mut pace: ResMu
     }
     if actions.just_pressed(Action::HomePause) {
         pace.toggle_pause();
-    } else if actions.just_pressed(Action::HomeSlower) {
+    } else if actions.just_pressed(Action::HomeNormal) {
         pace.run_at(HomeSpeed::One);
-    } else if actions.just_pressed(Action::HomeFaster) {
+    } else if actions.just_pressed(Action::HomeDouble) {
+        pace.run_at(HomeSpeed::Two);
+    } else if actions.just_pressed(Action::HomeTriple) {
         pace.run_at(HomeSpeed::Three);
     }
 }
@@ -3724,9 +3726,14 @@ mod tests {
             (KeyCode::Equal, HomeSpeed::Three),
             (KeyCode::Space, HomeSpeed::Paused),
             (KeyCode::Space, HomeSpeed::Three),
-            (KeyCode::Minus, HomeSpeed::One),
+            (KeyCode::Digit0, HomeSpeed::One),
             (KeyCode::Space, HomeSpeed::Paused),
-            (KeyCode::Minus, HomeSpeed::One),
+            (KeyCode::Digit0, HomeSpeed::One),
+            (KeyCode::Minus, HomeSpeed::Two),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Space, HomeSpeed::Two),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Minus, HomeSpeed::Two),
             (KeyCode::Space, HomeSpeed::Paused),
             (KeyCode::Equal, HomeSpeed::Three),
         ] {
@@ -3740,7 +3747,7 @@ mod tests {
         let scratch = Scratch::new("input-speed-rebound");
         let mut app = waiting_skeleton(&scratch);
         app.world_mut().write_message(Rebind {
-            action: Action::HomeFaster,
+            action: Action::HomeTriple,
             binding: Binding::Key(KeyCode::KeyN),
         });
         app.update();
@@ -3751,14 +3758,36 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_from_before_the_2x_key_keeps_the_players_own_keys() {
+        let scratch = Scratch::new("input-speed-old-file");
+        // As the game wrote it, with Hold moved to J.
+        let old = "version = 1\nkeys.settings = Escape\nkeys.hold = KeyJ\nkeys.group_9 = Digit9\n\
+                   keys.home_alerts = Tab\nkeys.home_pause = Space\nkeys.home_slower = Minus\n\
+                   keys.home_faster = Equal\nkeys.watch_stair = KeyV\n";
+        std::fs::write(scratch.0.join("settings.txt"), old).unwrap();
+        let app = waiting_skeleton(&scratch);
+        let bindings = app.world().resource::<Bindings<Action>>();
+        for (action, code) in [
+            (Action::Hold, KeyCode::KeyJ),
+            (Action::HomePause, KeyCode::Space),
+            (Action::HomeNormal, KeyCode::Digit0),
+            (Action::HomeDouble, KeyCode::Minus),
+            (Action::HomeTriple, KeyCode::Equal),
+        ] {
+            assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+        }
+    }
+
+    #[test]
     fn no_battle_action_has_a_speed_key_by_default() {
         let scratch = Scratch::new("input-speed-free-keys");
         let app = waiting_skeleton(&scratch);
         let bindings = app.world().resource::<Bindings<Action>>();
         let speed_keys = [
             (Action::HomePause, KeyCode::Space),
-            (Action::HomeSlower, KeyCode::Minus),
-            (Action::HomeFaster, KeyCode::Equal),
+            (Action::HomeNormal, KeyCode::Digit0),
+            (Action::HomeDouble, KeyCode::Minus),
+            (Action::HomeTriple, KeyCode::Equal),
         ];
         for (action, code) in speed_keys {
             assert_eq!(bindings.binding(action), Binding::Key(code));
@@ -3794,7 +3823,7 @@ mod tests {
             *app.world().resource::<State<MatchPhase>>().get(),
             MatchPhase::PauseMenu
         );
-        for code in [KeyCode::Equal, KeyCode::Space] {
+        for code in [KeyCode::Minus, KeyCode::Equal, KeyCode::Space] {
             tap(&mut app, code);
             assert_eq!(speed(&app), HomeSpeed::One, "after {code:?}");
         }
@@ -3803,7 +3832,7 @@ mod tests {
         app.world_mut().write_message(OpenSettings);
         app.update();
         assert!(app.world().contains_resource::<SettingsOpen>());
-        for code in [KeyCode::Equal, KeyCode::Space] {
+        for code in [KeyCode::Minus, KeyCode::Equal, KeyCode::Space] {
             tap(&mut app, code);
             assert_eq!(speed(&app), HomeSpeed::One, "after {code:?}");
         }

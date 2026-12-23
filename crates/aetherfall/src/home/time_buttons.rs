@@ -454,13 +454,19 @@ mod tests {
         let (mut app, screen) = live_table(&scratch);
         stand(&mut app, unlocked_month(), HomeSpeed::Paused);
         for start in SPEEDS {
-            // A press on the lit 3x goes back to normal, which is another key's work.
-            let triple = if start == HomeSpeed::Three {
-                KeyCode::Minus
-            } else {
-                KeyCode::Equal
+            // A press on the lit button goes back to normal, which is another key's work.
+            let key_of = |button: TimeButton, key: KeyCode| {
+                if start == button.speed() {
+                    KeyCode::Digit0
+                } else {
+                    key
+                }
             };
-            for (kind, code) in [(PausePlay, KeyCode::Space), (Triple, triple)] {
+            for (kind, code) in [
+                (PausePlay, KeyCode::Space),
+                (Double, key_of(Double, KeyCode::Minus)),
+                (Triple, key_of(Triple, KeyCode::Equal)),
+            ] {
                 set_the_speed(&mut app, start);
                 let by_key = logged_by(&scratch, || tap(&mut app, code));
                 let (keyed, lit_by_key) = (speed(&app), lit(&mut app));
@@ -525,7 +531,7 @@ mod tests {
         click(&mut app, screen, PausePlay);
         tap(&mut app, KeyCode::Space);
         assert_eq!(speed(&app), HomeSpeed::Three);
-        tap(&mut app, KeyCode::Minus);
+        tap(&mut app, KeyCode::Digit0);
         click(&mut app, screen, PausePlay);
         tap(&mut app, KeyCode::Space);
         assert_eq!(speed(&app), HomeSpeed::One);

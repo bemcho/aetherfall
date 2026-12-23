@@ -144,7 +144,7 @@ class FakeGame:
         self.date_the_pictures(night)
 
     def run_the_clock(self):
-        self.inputs("key:minus:0.1")
+        self.inputs("key:0:0.1")
         self.wait("Home speed: 1x")
 
     def pause_the_clock(self):

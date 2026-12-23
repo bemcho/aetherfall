@@ -67,6 +67,8 @@ pub struct Flags {
     pub no_edge_pan: bool,
     pub short_splash: bool,
     pub agent_playtest: bool,
+    /// `--paused-start`: a battle waits for its player even where it would run at once.
+    pub paused_start: bool,
     pub fade_rock: bool,
     pub mock_board: Option<u8>,
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
@@ -181,6 +183,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         no_edge_pan: false,
         short_splash: false,
         agent_playtest: false,
+        paused_start: false,
         fade_rock: false,
         mock_board: None,
         rock_city: false,
@@ -349,6 +352,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--skip-menu" => flags.skip_menu = true,
             "--agent-playtest" => {
                 flags.agent_playtest = true;
+                continue;
+            }
+            "--paused-start" => {
+                flags.paused_start = true;
                 continue;
             }
             "--show-frame-rate" => {
@@ -1075,6 +1082,14 @@ mod tests {
         let flags = parse(&argv(["aetherfall", "--agent-playtest"])).unwrap();
         assert!(flags.agent_playtest);
         assert!(!flags.battle_requested);
+    }
+
+    #[test]
+    fn paused_start_is_off_by_default_and_keeps_the_launch_scene() {
+        assert!(!parse(&argv(["aetherfall"])).unwrap().paused_start);
+        let flags = parse(&argv(["aetherfall", "--paused-start"])).unwrap();
+        assert!(flags.paused_start);
+        assert_eq!(flags.scene(), LaunchScene::LiveHome);
     }
 
     #[test]

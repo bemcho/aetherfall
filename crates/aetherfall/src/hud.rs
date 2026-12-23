@@ -4232,7 +4232,12 @@ mod tests {
         for button in TimeButton::ALL {
             click(&mut app, screen, button);
         }
-        for code in [KeyCode::Space, KeyCode::Equal] {
+        for code in [
+            KeyCode::Space,
+            KeyCode::Digit0,
+            KeyCode::Minus,
+            KeyCode::Equal,
+        ] {
             tap(&mut app, code);
         }
         assert_eq!(*app.world().resource::<BattlePace>(), before);

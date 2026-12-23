@@ -477,9 +477,11 @@ fn read_home_keys(
     }
     if actions.just_pressed(Action::HomePause) {
         toggle_pause(&mut game, &mut previous);
-    } else if actions.just_pressed(Action::HomeSlower) {
+    } else if actions.just_pressed(Action::HomeNormal) {
         set_speed(&mut game, &mut previous, HomeSpeed::One);
-    } else if actions.just_pressed(Action::HomeFaster) {
+    } else if actions.just_pressed(Action::HomeDouble) {
+        set_speed(&mut game, &mut previous, HomeSpeed::Two);
+    } else if actions.just_pressed(Action::HomeTriple) {
         ask_for_fast(&mut game, &mut previous, &look.text, &mut notices);
     }
 }

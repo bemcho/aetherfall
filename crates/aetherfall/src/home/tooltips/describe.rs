@@ -558,8 +558,8 @@ fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<Clock
     }
     match button {
         TimeButton::PausePlay => pen.keyed(about, Tip::KeyPress, Action::HomePause),
-        TimeButton::Double => about,
-        TimeButton::Triple => pen.keyed(about, Tip::KeyPress, Action::HomeFaster),
+        TimeButton::Double => pen.keyed(about, Tip::KeyPress, Action::HomeDouble),
+        TimeButton::Triple => pen.keyed(about, Tip::KeyPress, Action::HomeTriple),
     }
 }
 
