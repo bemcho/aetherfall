@@ -53,6 +53,13 @@ const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
 const READOUT_SEGMENT_WIDTH: f32 = 7.2;
 const WORLD_LABEL_GAP_PX: f32 = 3.0;
+/// A squad that has taken no step for this long stands. Longer than the wait of a squad that found
+/// no way before it tries again (`WAIT_RETRY_TICKS` in `af_sim`, one second), or it would count as
+/// standing for a tick in the middle of its march.
+const STANDS_AFTER: Tick = TICK_HZ * 3 / 2;
+/// A name keeps the spot it has while that is at most this much farther from its own place than the
+/// nearest free one.
+const KEPT_SPOT_SLACK_PX: f32 = 40.0;
 /// How far an island's name steps aside for a squad. Beyond that it lies across the squad, for a
 /// name far from its island says nothing.
 const NAME_REACH_PX: f32 = 160.0;
@@ -90,11 +97,12 @@ pub struct TimeLeftText;
 #[require(PassedUnder)]
 pub struct IslandLabel(pub IslandId);
 
-/// Whether a squad walks below an island's name.
+/// Whether a squad walks below an island's name or the flood badge that hangs from it.
 #[derive(Component, Default, PartialEq)]
 struct PassedUnder(bool);
 
 #[derive(Component)]
+#[require(PassedUnder)]
 pub struct FloodBadge(pub IslandId);
 
 #[derive(Component)]
@@ -426,10 +434,12 @@ pub fn add_hud(app: &mut App) {
         .init_resource::<ReadoutBounds>()
         .init_resource::<EffectSeconds>()
         .init_resource::<UnreachableNotice>()
+        .init_resource::<NameShifts>()
         .add_systems(
             OnExit(AppState::Match),
-            |mut notice: ResMut<UnreachableNotice>| {
+            |mut notice: ResMut<UnreachableNotice>, mut shifts: ResMut<NameShifts>| {
                 notice.dismiss();
+                *shifts = NameShifts::default();
             },
         )
         .add_systems(
@@ -489,7 +499,7 @@ pub fn add_hud(app: &mut App) {
         .add_systems(
             PostUpdate,
             // Both the camera and wrapped HUD chips must have this frame's bounds.
-            (project_world_text, fade_passed_names)
+            (project_world_text, fade_passed_signs)
                 .chain()
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
@@ -1633,7 +1643,8 @@ fn set_text(texts: &mut HudTextQuery, entity: Entity, content: String, size: f32
     if font.font_size != FontSize::Px(size) {
         font.font_size = FontSize::Px(size);
     }
-    color.set_if_neq(TextColor(ink));
+    // Its alpha stays: a flood badge is faint while a squad walks below it.
+    color.set_if_neq(TextColor(ink.with_alpha(color.0.alpha())));
 }
 
 fn sync_badge(
@@ -1665,16 +1676,16 @@ fn sync_badge(
     }
 }
 
-/// Whether a squad has taken a step within the last second. Nobody has when a battle begins.
+/// Whether a squad is on its march. Nobody is when a battle begins.
 fn is_walking(game: &Match, id: SquadId) -> bool {
     let since_start = game.sim.tick() - game.log.setup.scenario.start_tick;
     game.sim
         .squad(id)
-        .is_some_and(|squad| Tick::from(squad.still_ticks) < since_start.min(TICK_HZ))
+        .is_some_and(|squad| Tick::from(squad.still_ticks) < since_start.min(STANDS_AFTER))
 }
 
 /// How far each island's name on the screen lies from its own place.
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct NameShifts(BTreeMap<IslandId, NameShift>);
 
 #[derive(Clone, Copy)]
@@ -1725,7 +1736,7 @@ impl MotionTime<'_> {
 /// How the names move: where they stood, how long this frame is, and which a squad walks below.
 #[derive(SystemParam)]
 struct NameMotion<'w, 's> {
-    shifts: Local<'s, NameShifts>,
+    shifts: ResMut<'w, NameShifts>,
     frame: MotionTime<'w>,
     passed: Query<'w, 's, &'static mut PassedUnder>,
 }
@@ -1741,23 +1752,55 @@ fn faded(alpha: f32, wanted: f32, seconds: f32) -> f32 {
     }
 }
 
-fn fade_passed_names(
+type ChipPaint = (
+    &'static mut BoxShadow,
+    &'static mut BackgroundGradient,
+    &'static mut BorderGradient,
+);
+
+/// Turns the words of every sign a squad walks below faint, and the chip of one that has a chip.
+fn fade_passed_signs(
     frame: MotionTime,
-    names: Query<(Entity, &PassedUnder)>,
+    signs: Query<(Entity, &PassedUnder)>,
     spans: Query<&Children>,
     mut inks: Query<&mut TextColor>,
+    mut chips: Query<ChipPaint, With<FloodBadge>>,
 ) {
     let seconds = frame.seconds();
-    for (name, passed) in &names {
+    for (sign, passed) in &signs {
         let wanted = if passed.0 { FAINT_NAME_ALPHA } else { 1.0 };
-        for part in std::iter::once(name).chain(spans.iter_descendants(name)) {
-            if let Ok(mut ink) = inks.get_mut(part) {
-                let alpha = faded(ink.0.alpha(), wanted, seconds);
-                let faint = TextColor(ink.0.with_alpha(alpha));
-                ink.set_if_neq(faint);
+        for part in std::iter::once(sign).chain(spans.iter_descendants(sign)) {
+            let Ok(mut ink) = inks.get_mut(part) else {
+                continue;
+            };
+            let alpha = faded(ink.0.alpha(), wanted, seconds);
+            let faint = TextColor(ink.0.with_alpha(alpha));
+            ink.set_if_neq(faint);
+            if let Ok((mut shadow, mut fill, mut border)) = chips.get_mut(part) {
+                let chip = faint_chip(alpha);
+                shadow.set_if_neq(chip.shadow);
+                fill.set_if_neq(chip.fill);
+                border.set_if_neq(chip.border);
             }
         }
     }
+}
+
+/// A chip's surface with `alpha` of its paint left.
+fn faint_chip(alpha: f32) -> Surface {
+    let mut chip = Elevation::Chip.components(&mut Node::default());
+    let faint = |color: Color| color.with_alpha(color.alpha() * alpha);
+    for shadow in &mut chip.shadow.0 {
+        shadow.color = faint(shadow.color);
+    }
+    for gradient in chip.fill.0.iter_mut().chain(&mut chip.border.0) {
+        if let Gradient::Linear(linear) = gradient {
+            for stop in &mut linear.stops {
+                stop.color = faint(stop.color);
+            }
+        }
+    }
+    chip
 }
 
 fn project_world_text(
@@ -1896,13 +1939,23 @@ fn project_world_text(
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
         let is_passed = position.is_some_and(|top| {
-            let shown = NamePlace::new(top, label.size, view_size).at(Vec2::ZERO);
-            passing
-                .iter()
-                .any(|squad| !squad.intersect(shown).is_empty())
+            let badge = flood
+                .as_ref()
+                .map(|flood| (top + flood.position - label.position, flood.size));
+            std::iter::once((top, label.size))
+                .chain(badge)
+                .map(|(top, size)| NamePlace::new(top, size, view_size).at(Vec2::ZERO))
+                .any(|sign| {
+                    passing
+                        .iter()
+                        .any(|squad| !squad.intersect(sign).is_empty())
+                })
         });
-        if let Ok(mut passed) = motion.passed.get_mut(label.entity) {
-            passed.set_if_neq(PassedUnder(is_passed));
+        let badge = flood.as_ref().map(|flood| flood.entity);
+        for sign in std::iter::once(label.entity).chain(badge) {
+            if let Ok(mut passed) = motion.passed.get_mut(sign) {
+                passed.set_if_neq(PassedUnder(is_passed));
+            }
         }
         if let Some(flood) = flood {
             let (_, _, _, _, measured, transform, visibility) =
@@ -1937,8 +1990,8 @@ impl NamePlace {
     }
 
     /// Where the name keeps off all signs and squads: its own place, or the spot it has (`last`,
-    /// its shift from that place), or the nearest one within reach. Without any it keeps off the
-    /// signs alone.
+    /// its shift from that place) unless a much nearer one is free, or the nearest one within
+    /// reach. Without any it keeps off the signs alone.
     fn beside(self, last: Option<Vec2>, signs: &[Rect], squads: &[Rect]) -> Option<Rect> {
         let own = self.at(Vec2::ZERO);
         let reach = own.inflate(NAME_REACH_PX);
@@ -1949,17 +2002,25 @@ impl NamePlace {
             .copied()
             .collect();
         let is_free = |spot: Rect| near.iter().all(|other| other.intersect(spot).is_empty());
-        let within_reach = |spot: &Rect| spot.min.distance(own.min) <= NAME_REACH_PX;
-        let stays = || {
+        let from_own = |spot: Rect| spot.min.distance(own.min);
+        let within_reach = |spot: &Rect| from_own(*spot) <= NAME_REACH_PX;
+        let held = || {
             last.map(|shift| self.at(shift))
                 .filter(|&spot| self.is_on_screen(spot) && is_free(spot))
                 .filter(within_reach)
         };
         let nearest = || self.clear_of(&near).filter(within_reach);
+        let aside = || match (held(), nearest()) {
+            (Some(held), Some(nearest))
+                if from_own(held) > from_own(nearest) + KEPT_SPOT_SLACK_PX =>
+            {
+                Some(nearest)
+            }
+            (held, nearest) => held.or(nearest),
+        };
         self.clear_of(&[])
             .filter(|&spot| is_free(spot))
-            .or_else(stays)
-            .or_else(nearest)
+            .or_else(aside)
             .or_else(|| self.clear_of(signs))
     }
 
@@ -2181,20 +2242,20 @@ mod tests {
         assert_eq!(ink.0, color);
     }
 
-    /// Whether a tooltip belongs to the node or to a node above it.
-    fn has_words(world: &World, entity: Entity) -> bool {
-        let mut node = Some(entity);
-        while let Some(at) = node {
-            if world.get::<gt_settings::Tooltip>(at).is_some() {
-                return true;
-            }
-            node = world.get::<ChildOf>(at).map(ChildOf::parent);
+    /// Whether `see_through` takes the pointer's hit on `entity` away again: it does for a node
+    /// with a tooltip of its own, and for a later part of such a node's words.
+    fn is_seen_through(world: &World, entity: Entity) -> bool {
+        let has_words = |node| world.get::<gt_settings::Tooltip>(node).is_some();
+        if world.get::<Node>(entity).is_some() {
+            return has_words(entity);
         }
-        false
+        world.get::<TextSpan>(entity).is_some()
+            && world
+                .get::<ChildOf>(entity)
+                .is_some_and(|line| has_words(line.parent()))
     }
 
-    /// Nothing below is blocked. A sign with a tooltip is hovered for it, and `see_through` then
-    /// takes that hit away again.
+    /// Nothing below is blocked, and a sign that is hovered has its hit taken away again.
     fn assert_ignores_pointer<C: Component>(app: &mut App) {
         let world = app.world_mut();
         let mut nodes = world.query_filtered::<Entity, With<C>>();
@@ -2206,7 +2267,7 @@ mod tests {
                 assert!(
                     pickable.is_some_and(|pickable| {
                         !pickable.should_block_lower
-                            && (!pickable.is_hoverable || has_words(world, entity))
+                            && (!pickable.is_hoverable || is_seen_through(world, entity))
                     }),
                     "{entity} takes the pointer: {pickable:?}"
                 );
@@ -2696,18 +2757,18 @@ mod tests {
         assert_eq!(NAME.beside(None, &[], &[crowd]), Some(NAME.at(Vec2::ZERO)));
     }
 
-    #[test]
-    fn a_name_stands_while_a_squad_walks_past_and_steps_aside_for_one_that_stops() {
-        const SQUAD: SquadId = SquadId(1);
-        const ISLAND: IslandId = IslandId(2);
-        let scratch = Scratch::new("name-and-walker");
-        let mut app = vigil_labels_app(&scratch, 1.0);
+    const LONE_SQUAD: SquadId = SquadId(1);
+    const LONE_ISLAND: IslandId = IslandId(2);
+
+    /// Vigil's name alone, its own place on the one squad, which stands.
+    fn lone_name_over_a_squad(scratch: &Scratch) -> App {
+        let mut app = vigil_labels_app(scratch, 1.0);
         let world = app.world_mut();
         // Seen from this far the names crowd, and would push one another about.
         let neighbours: Vec<Entity> = world
             .query::<(Entity, &IslandLabel)>()
             .iter(world)
-            .filter(|(_, label)| label.0 != ISLAND)
+            .filter(|(_, label)| label.0 != LONE_ISLAND)
             .map(|(entity, _)| entity)
             .collect();
         for neighbour in neighbours {
@@ -2721,46 +2782,53 @@ mod tests {
         let mut anchors = world.query::<(&IslandLabel, &mut WorldText)>();
         let (_, mut anchor) = anchors
             .iter_mut(world)
-            .find(|(label, _)| label.0 == ISLAND)
+            .find(|(label, _)| label.0 == LONE_ISLAND)
             .unwrap();
         anchor.point = start;
         anchor.offset_y = 0.0;
         app.update();
-        let name = |app: &mut App| measured_label_bounds(app)[&ISLAND];
-        let inks = |app: &mut App| {
-            let world = app.world_mut();
-            let (label, spans) = world
-                .query_filtered::<(&TextColor, &Children), With<IslandLabel>>()
-                .single(world)
-                .unwrap();
-            [label.0, world.get::<TextColor>(spans[0]).unwrap().0].map(|ink| ink.alpha())
-        };
-        let marker = |app: &mut App| {
-            let world = app.world_mut();
-            let (camera, eye) = world
-                .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
-                .single(world)
-                .unwrap();
-            let (camera, eye) = (camera.clone(), *eye);
-            let squad = world
-                .query_filtered::<&GlobalTransform, With<SquadView>>()
-                .single(world)
-                .unwrap()
-                .translation();
-            let centre = camera.world_to_viewport(&eye, squad).unwrap();
-            squad_bounds(centre, None, 1.0)
-        };
-        let beside_it = name(&mut app);
-        assert!(beside_it.intersect(marker(&mut app)).is_empty());
+        app
+    }
 
+    fn lone_name(app: &mut App) -> Rect {
+        measured_label_bounds(app)[&LONE_ISLAND]
+    }
+
+    /// The alpha of the name and of its height.
+    fn lone_inks(app: &mut App) -> [f32; 2] {
+        let world = app.world_mut();
+        let (label, spans) = world
+            .query_filtered::<(&TextColor, &Children), With<IslandLabel>>()
+            .single(world)
+            .unwrap();
+        [label.0, world.get::<TextColor>(spans[0]).unwrap().0].map(|ink| ink.alpha())
+    }
+
+    fn lone_marker(app: &mut App) -> Rect {
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let (camera, eye) = (camera.clone(), *eye);
+        let squad = world
+            .query_filtered::<&GlobalTransform, With<SquadView>>()
+            .single(world)
+            .unwrap()
+            .translation();
+        let centre = camera.world_to_viewport(&eye, squad).unwrap();
+        squad_bounds(centre, None, 1.0)
+    }
+
+    fn march_away(app: &mut App) {
         let sim = &mut app.world_mut().resource_mut::<Match>().sim;
         let away = Command {
             tick: sim.tick(),
             seat: Seat::West,
             action: Action::Move {
-                squads: vec![SQUAD],
+                squads: vec![LONE_SQUAD],
                 to: Dest {
-                    island: ISLAND,
+                    island: LONE_ISLAND,
                     layer: Layer::Deck,
                     cell: Cell { col: 14, row: 14 },
                 },
@@ -2769,26 +2837,183 @@ mod tests {
         };
         sim.step(&[away]);
         sim.step(&[]);
-        assert_eq!(sim.squad(SQUAD).unwrap().still_ticks, 0, "it walks");
+        assert_eq!(sim.squad(LONE_SQUAD).unwrap().still_ticks, 0, "it walks");
+    }
+
+    #[test]
+    fn a_name_stands_while_a_squad_walks_past_and_steps_aside_for_one_that_stops() {
+        let scratch = Scratch::new("name-and-walker");
+        let mut app = lone_name_over_a_squad(&scratch);
+        let beside_it = lone_name(&mut app);
+        assert!(beside_it.intersect(lone_marker(&mut app)).is_empty());
+
+        march_away(&mut app);
         app.update();
-        let above_it = name(&mut app);
-        assert!(!above_it.intersect(marker(&mut app)).is_empty());
-        assert_eq!(inks(&mut app), [FAINT_NAME_ALPHA; 2], "the squad is read");
+        let above_it = lone_name(&mut app);
+        assert!(!above_it.intersect(lone_marker(&mut app)).is_empty());
+        assert_eq!(
+            lone_inks(&mut app),
+            [FAINT_NAME_ALPHA; 2],
+            "the squad is read"
+        );
         for _ in 0..10 {
             app.world_mut().resource_mut::<Match>().sim.step(&[]);
             app.update();
-            assert_eq!(name(&mut app), above_it, "the name moved with the squad");
+            assert_eq!(
+                lone_name(&mut app),
+                above_it,
+                "the name moved with the squad"
+            );
         }
 
         let sim = &mut app.world_mut().resource_mut::<Match>().sim;
         for _ in 0..60 * TICK_HZ {
             sim.step(&[]);
         }
-        let still = sim.squad(SQUAD).unwrap().still_ticks;
-        assert!(Tick::from(still) >= TICK_HZ, "it has arrived");
+        let still = sim.squad(LONE_SQUAD).unwrap().still_ticks;
+        assert!(Tick::from(still) >= STANDS_AFTER, "it has arrived");
         app.update();
-        assert!(name(&mut app).intersect(marker(&mut app)).is_empty());
-        assert_eq!(inks(&mut app), [1.0; 2]);
+        assert!(
+            lone_name(&mut app)
+                .intersect(lone_marker(&mut app))
+                .is_empty()
+        );
+        assert_eq!(lone_inks(&mut app), [1.0; 2]);
+    }
+
+    #[test]
+    fn with_motion_a_name_glides_and_turns_faint_over_several_frames() {
+        const SHORT_FRAME: Duration = Duration::from_millis(10);
+        let scratch = Scratch::new("name-in-motion");
+        let mut app = lone_name_over_a_squad(&scratch);
+        let beside_it = lone_name(&mut app);
+        app.world_mut().resource_mut::<ReduceMotion>().setting = false;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(SHORT_FRAME));
+
+        march_away(&mut app);
+        app.update();
+        let on_the_way = lone_name(&mut app);
+        let first_step = on_the_way.min.distance(beside_it.min);
+        let mut inks = vec![lone_inks(&mut app)[0]];
+        for _ in 0..60 {
+            app.update();
+            inks.push(lone_inks(&mut app)[0]);
+        }
+
+        let longest_step = NAME_GLIDE_PX_PER_S * SHORT_FRAME.as_secs_f32();
+        assert!(first_step > 0.0, "it has not set off");
+        assert!(first_step <= longest_step + 0.01, "it jumped {first_step}");
+        assert!(lone_name(&mut app).min.distance(beside_it.min) > first_step);
+        assert!(
+            inks.iter().any(|&ink| ink > FAINT_NAME_ALPHA && ink < 1.0),
+            "no ink between: {inks:?}"
+        );
+        assert_eq!(inks.last(), Some(&FAINT_NAME_ALPHA));
+    }
+
+    #[test]
+    fn a_squad_stands_only_after_a_second_and_a_half_without_a_step() {
+        let scratch = Scratch::new("stands-after");
+        let mut app = lone_name_over_a_squad(&scratch);
+        march_away(&mut app);
+        let mut game = app.world_mut().resource_mut::<Match>();
+        let still = |game: &Match| Tick::from(game.sim.squad(LONE_SQUAD).unwrap().still_ticks);
+        for _ in 0..60 * TICK_HZ {
+            if still(&game) == STANDS_AFTER - 1 {
+                break;
+            }
+            game.sim.step(&[]);
+        }
+        assert_eq!(still(&game), TICK_HZ * 3 / 2 - 1);
+        assert!(is_walking(&game, LONE_SQUAD));
+
+        game.sim.step(&[]);
+        assert!(!is_walking(&game, LONE_SQUAD));
+    }
+
+    /// A squad's sign on its march, where a test puts it.
+    #[derive(Resource)]
+    struct Walker(Rect);
+
+    fn walk_there(walker: Res<Walker>, mut readouts: ResMut<ReadoutBounds>) {
+        readouts.walking.push(walker.0);
+    }
+
+    #[test]
+    fn a_flood_badge_turns_faint_with_its_name_when_a_squad_walks_below_it() {
+        let scratch = Scratch::new("faint-badge");
+        let (mut app, _) = laid_out_scenario(&scratch, FALL_SCENARIO, &[], |_| {});
+        app.world_mut().resource_mut::<ReduceMotion>().setting = true;
+        advance(&mut app, 2_200);
+        let world = app.world_mut();
+        let (badge, island) = world
+            .query::<(Entity, &FloodBadge)>()
+            .single(world)
+            .map(|(entity, badge)| (entity, badge.0))
+            .expect("one sealed island");
+        let name = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .find_map(|(entity, label)| (label.0 == island).then_some(entity))
+            .unwrap();
+        let centre = world.resource::<Match>().sim.islands()[usize::from(island.0)].centre;
+        world.write_message(LookAt {
+            x_m: metres(centre.x),
+            y_m: metres(centre.y),
+            distance_m: 400.0,
+        });
+        settle(&mut app);
+        let badge_rect = rect_on_screen(&app, badge);
+        let below_it = Rect::from_center_size(
+            Vec2::new(badge_rect.center().x, badge_rect.max.y),
+            Vec2::splat(4.0),
+        );
+        assert!(below_it.intersect(rect_on_screen(&app, name)).is_empty());
+
+        app.insert_resource(Walker(below_it)).add_systems(
+            PostUpdate,
+            walk_there
+                .after(project_overlays)
+                .before(project_world_text),
+        );
+        settle(&mut app);
+
+        let world = app.world();
+        for sign in [name, badge] {
+            let ink = world.get::<TextColor>(sign).unwrap().0;
+            assert_eq!(ink.alpha(), FAINT_NAME_ALPHA);
+        }
+        let faint = faint_chip(FAINT_NAME_ALPHA);
+        assert_eq!(world.get::<BackgroundGradient>(badge), Some(&faint.fill));
+        assert_eq!(world.get::<BorderGradient>(badge), Some(&faint.border));
+        assert_eq!(world.get::<BoxShadow>(badge), Some(&faint.shadow));
+    }
+
+    #[test]
+    fn a_name_keeps_its_spot_only_while_it_is_not_much_farther_than_the_nearest() {
+        let squad = squad_at(500.0, 310.0);
+        let own = NAME.at(Vec2::ZERO);
+        let nearest = NAME.beside(None, &[], &[squad]).unwrap();
+        assert_eq!(nearest.min.distance(own.min), 30.0);
+
+        let held = Vec2::new(0.0, 70.0);
+        assert_eq!(NAME.beside(Some(held), &[], &[squad]), Some(NAME.at(held)));
+        let too_far = Vec2::new(0.0, 71.0);
+        assert_eq!(NAME.beside(Some(too_far), &[], &[squad]), Some(nearest));
+    }
+
+    #[test]
+    fn leaving_a_battle_forgets_where_its_names_stood() {
+        let scratch = Scratch::new("names-forgotten");
+        let mut app = hud_app(&scratch);
+        app.world_mut()
+            .resource_mut::<NameShifts>()
+            .follow(IslandId(0), Vec2::X, 0.0);
+
+        app.world_mut().run_schedule(OnExit(AppState::Match));
+
+        let shifts = app.world().resource::<NameShifts>();
+        assert_eq!(shifts.wanted(IslandId(0)), None);
     }
 
     #[test]
