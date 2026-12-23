@@ -58,6 +58,7 @@ fn squads_of(action: &Action) -> &[SquadId] {
         | Action::Attack { squads, .. }
         | Action::Hold { squads }
         | Action::Stop { squads } => squads,
+        Action::Surrender => &[],
     }
 }
 
