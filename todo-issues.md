@@ -326,9 +326,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Not covered, memory:** a nested load holds its file's bytes about three times until it ends. For
   the 156 city files that can nest (843 MiB) that is up to about 2.5 GiB for a moment, 1.7 GiB of it
   the two extra copies. Calculated, not measured.
-- **Not proven on macOS:** the game has not run on a Mac: neither the raise of the limit nor the
-  nest of loads. Bevy gives out 128 file permits there (512 on Linux); a load past them waits
-  500 ms, then opens its file without one. Walk `tools/walk_few_threads.sh` runs on Linux only.
+- **macOS:** the owner ran the game on a Mac on 22/12/2026 and it worked; version, city release and settings
+  are not known yet. Not proven there: this raise of the limit, and live Home with the whole city. Bevy
+  gives out 128 file permits there (512 on Linux); a load past them waits 500 ms, then opens its file
+  without one. Walk `tools/walk_few_threads.sh` runs on Linux only.
 - **Found:** 23/12/2026, task `few-threads-crash`.
 - **Suggested fix:** Drop the cure when Bevy's loader awaits its images instead of blocking, or its
   scope runs only its own tasks. Walk `tools/walk_few_threads.sh` must pass without the cure first.
