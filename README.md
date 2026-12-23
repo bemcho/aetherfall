@@ -252,7 +252,10 @@ cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.t
 ```
 
 Rest the pointer on a row, or choose one with the keys, and a box explains
-the row and its current choice.
+the row and its current choice. At Home and in the Pause menu a box also says
+what a button, value or sign does, and the key bound to it. **Settings → Game →
+Tooltips** turns these boxes off; the Settings screen keeps its own. The file
+stores it as `game.tooltips`.
 
 **Settings → Game → Sun shadows** is on by default. In live Home it lets
 buildings, trees and lamps cast shadows in the sun, with a softer shade. Off

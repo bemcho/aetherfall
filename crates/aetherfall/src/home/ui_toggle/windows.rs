@@ -21,8 +21,8 @@ use crate::{
     home::{HomeScene, driver::HomeGame},
     ui_theme::{ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, UiTheme},
     widgets::{
-        Draggable, KeepLabelsOff, MODAL_LAYER, PANEL_MARGIN_PX, RoomBeside, WindowHeader,
-        WindowPlaces, button_with_look, icon_button, ui_rect,
+        Draggable, KeepLabelsOff, MODAL_LAYER, PANEL_MARGIN_PX, RoomBeside, TrayChip, WindowAction,
+        WindowHeader, WindowPlaces, button_with_look, icon_button, ui_rect,
     },
 };
 
@@ -115,13 +115,6 @@ impl WindowsInFull<'_, '_> {
 /// The strip of buttons on one window.
 #[derive(Component)]
 struct WindowButtons;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WindowAction {
-    Minimize,
-    Restore,
-    Hide,
-}
 
 #[derive(Component)]
 struct WindowButton {
@@ -290,6 +283,7 @@ fn give_new_windows_their_buttons(
             let button = WindowButton { window, action };
             commands.spawn((
                 icon_button(button, ACTION_HEIGHT_PX, icon(action)),
+                action,
                 ChildOf(strip),
             ));
         }
@@ -672,6 +666,7 @@ fn spawn_tray(commands: &mut Commands, theme: &UiTheme, chips: Vec<Chip>) {
         commands.spawn((
             button_with_look(theme, &chip.title, ChipButton(chip.window), look),
             KeepLabelsOff,
+            TrayChip,
             ChildOf(tray),
         ));
     }
