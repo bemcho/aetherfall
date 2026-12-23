@@ -16,6 +16,8 @@ pub enum StrokeIcon {
     Play,
     /// Two arrows.
     Fast,
+    /// Three arrows.
+    Fastest,
 }
 
 impl StrokeIcon {
@@ -27,6 +29,7 @@ impl StrokeIcon {
             Self::Pause => "ui/icons/pause.png",
             Self::Play => "ui/icons/play.png",
             Self::Fast => "ui/icons/fast.png",
+            Self::Fastest => "ui/icons/fastest.png",
         }
     }
 

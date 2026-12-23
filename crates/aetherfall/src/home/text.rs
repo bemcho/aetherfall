@@ -655,6 +655,7 @@ pub fn speed_label(text: &HomeText, speed: HomeSpeed) -> &str {
     text.line(match speed {
         HomeSpeed::Paused => "clock.paused",
         HomeSpeed::One => "clock.speed_1x",
+        HomeSpeed::Two => "clock.speed_2x",
         HomeSpeed::Three => "clock.speed_3x",
     })
 }
@@ -684,8 +685,13 @@ pub fn longest_clock_line(text: &HomeText, data: &HomeData) -> usize {
         DayPhase::Night,
     ]
     .map(|phase| phase_name(text, phase));
-    let speeds =
-        [HomeSpeed::Paused, HomeSpeed::One, HomeSpeed::Three].map(|speed| speed_label(text, speed));
+    let speeds = [
+        HomeSpeed::Paused,
+        HomeSpeed::One,
+        HomeSpeed::Two,
+        HomeSpeed::Three,
+    ]
+    .map(|speed| speed_label(text, speed));
     let longest = |words: &[&str]| words.iter().map(|word| word.chars().count()).max();
     let date = days.map(|date| date.chars().count()).max();
     let separators = 2 * ", ".len();

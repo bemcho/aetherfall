@@ -530,6 +530,7 @@ fn log_speed(speed: HomeSpeed) {
     match speed {
         HomeSpeed::Paused => info!("Home speed: paused"),
         HomeSpeed::One => info!("Home speed: 1x"),
+        HomeSpeed::Two => info!("Home speed: 2x"),
         HomeSpeed::Three => info!("Home speed: 3x"),
     }
 }
