@@ -1,23 +1,26 @@
 //! Decides, from each frame's time and the camera's pose, when a place is slow enough to record.
 //!
-//! Frames are measured a second at a time. A second is slow when its mean frame rate is under the
-//! limit, or when it falls under a share of the median of the seconds before it.
+//! Every frame looks at the last second, which rolls with the frames. It is slow when its mean frame
+//! rate is under the limit, or under a share of the median of the last ten whole seconds.
 
-use std::fmt;
+use std::{collections::VecDeque, fmt, time::Duration};
 
 use crate::capture::Pose;
 
 /// The City must have been in view this long before a frame counts.
-const SETTLE_S: f64 = 3.0;
-const MEASURE_S: f64 = 1.0;
+const SETTLE: Duration = Duration::from_secs(3);
+const MEASURE: Duration = Duration::from_secs(1);
+/// Room for a whole second at up to this many frames a second. Over that, the measure is of the
+/// newest this many, which took less than a second.
+const MOST_FRAMES: usize = 2048;
 const HISTORY_SECONDS: usize = 10;
 /// A median of fewer seconds than this is no base for a sudden drop.
 const DROP_HISTORY_SECONDS: usize = 3;
 const DROP_SHARE: f32 = 0.6;
 /// The picture itself costs time, so the frames right after it count for nothing.
-const QUIET_AFTER_A_SPOT_S: f64 = 1.0;
-const BETWEEN_SPOTS_S: f64 = 5.0;
-const MOST_SPOTS: usize = 40;
+const QUIET_AFTER_A_SPOT: Duration = Duration::from_secs(1);
+const BETWEEN_SPOTS: Duration = Duration::from_secs(5);
+pub(super) const MOST_SPOTS: usize = 40;
 /// How far a place must be from a recorded one, in any one of these, to be another place.
 const APART_M: f32 = 10.0;
 const APART_DEG: f32 = 20.0;
@@ -47,38 +50,86 @@ pub(super) struct Finding {
     /// The mean of the last second.
     pub(super) fps: f32,
     pub(super) worst_ms: f32,
-    /// The median of the seconds before it, when there are any.
+    /// The median of the last ten whole seconds, when there are any.
     pub(super) fps_before: Option<f32>,
 }
 
-/// The second that is being measured.
+fn frames_per_second(frames: usize, took: Duration) -> f32 {
+    (frames as f64 / took.as_secs_f64()) as f32
+}
+
+/// The frames of the last second, in room that is made once.
+struct LastSecond {
+    frames: VecDeque<Duration>,
+    took: Duration,
+}
+
+impl LastSecond {
+    fn new() -> Self {
+        Self {
+            frames: VecDeque::with_capacity(MOST_FRAMES),
+            took: Duration::ZERO,
+        }
+    }
+
+    /// Takes a frame in and lets go of those the second no longer needs. When the room is full the
+    /// oldest goes, though the second is not whole.
+    fn add(&mut self, frame: Duration) {
+        if self.frames.len() == MOST_FRAMES {
+            self.let_go_of_the_oldest();
+        }
+        self.frames.push_back(frame);
+        self.took += frame;
+        while self
+            .frames
+            .front()
+            .is_some_and(|&oldest| self.took - oldest >= MEASURE)
+        {
+            self.let_go_of_the_oldest();
+        }
+    }
+
+    fn let_go_of_the_oldest(&mut self) {
+        if let Some(oldest) = self.frames.pop_front() {
+            self.took -= oldest;
+        }
+    }
+
+    /// The mean frame rate, once a second has passed or the room is full.
+    fn fps(&self) -> Option<f32> {
+        let measured = self.took >= MEASURE || self.frames.len() == MOST_FRAMES;
+        measured.then(|| frames_per_second(self.frames.len(), self.took))
+    }
+
+    fn worst_ms(&self) -> f32 {
+        let worst = self.frames.iter().max().copied().unwrap_or_default();
+        (worst.as_secs_f64() * 1000.0) as f32
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.took = Duration::ZERO;
+    }
+}
+
+/// Seconds that follow one another without overlap, which the median is taken from.
 #[derive(Default)]
-struct Second {
-    elapsed_s: f64,
-    frames: u32,
-    worst_s: f64,
+struct WholeSecond {
+    took: Duration,
+    frames: usize,
 }
 
-struct Measured {
-    fps: f32,
-    worst_ms: f32,
-}
-
-impl Second {
-    /// Counts a frame, and gives the measure once a whole second has passed.
-    fn add(&mut self, frame_s: f64) -> Option<Measured> {
-        self.elapsed_s += frame_s;
+impl WholeSecond {
+    /// Counts a frame, and gives the mean frame rate once a whole second has passed.
+    fn add(&mut self, frame: Duration) -> Option<f32> {
+        self.took += frame;
         self.frames += 1;
-        self.worst_s = self.worst_s.max(frame_s);
-        if self.elapsed_s < MEASURE_S {
+        if self.took < MEASURE {
             return None;
         }
-        let measured = Measured {
-            fps: (f64::from(self.frames) / self.elapsed_s) as f32,
-            worst_ms: (self.worst_s * 1000.0) as f32,
-        };
+        let fps = frames_per_second(self.frames, self.took);
         *self = Self::default();
-        Some(measured)
+        Some(fps)
     }
 }
 
@@ -111,9 +162,10 @@ impl History {
 pub(super) struct Watch {
     below_fps: f32,
     /// How long the City has been in view; `None` while it is not.
-    in_view_s: Option<f64>,
-    since_spot_s: f64,
-    second: Second,
+    in_view: Option<Duration>,
+    since_spot: Duration,
+    last: LastSecond,
+    whole: WholeSecond,
     history: History,
     recorded: Vec<(Reason, Pose)>,
 }
@@ -122,61 +174,77 @@ impl Watch {
     pub(super) fn new(below_fps: u32) -> Self {
         Self {
             below_fps: below_fps as f32,
-            in_view_s: None,
-            since_spot_s: f64::INFINITY,
-            second: Second::default(),
+            in_view: None,
+            since_spot: Duration::MAX,
+            last: LastSecond::new(),
+            whole: WholeSecond::default(),
             history: History::default(),
             recorded: Vec::with_capacity(MOST_SPOTS),
         }
     }
 
-    /// One frame that took `frame_s`. `seen` is the camera's pose while the City is in view, and
+    /// One frame that `took` this long. `seen` is the camera's pose while the City is in view, and
     /// `None` while it loads, is covered or the window has no focus.
-    pub(super) fn frame(&mut self, frame_s: f64, seen: Option<Pose>) -> Option<Finding> {
-        self.since_spot_s += frame_s;
+    pub(super) fn frame(&mut self, took: Duration, seen: Option<Pose>) -> Option<Finding> {
+        self.since_spot = self.since_spot.saturating_add(took);
         let Some(pose) = seen else {
             self.start_over();
             return None;
         };
-        if !self.has_settled(frame_s) {
+        if !self.has_settled(took) {
             return None;
         }
-        if self.since_spot_s < QUIET_AFTER_A_SPOT_S {
-            self.second = Second::default();
+        if self.since_spot < QUIET_AFTER_A_SPOT {
+            self.forget_the_seconds_in_hand();
             return None;
         }
-        let measured = self.second.add(frame_s)?;
+        self.last.add(took);
+        let found = self.find(pose);
+        if let Some(fps) = self.whole.add(took) {
+            self.history.push(fps);
+        }
+        found
+    }
+
+    /// Records the place at `pose`, if the last second makes it worth it.
+    fn find(&mut self, pose: Pose) -> Option<Finding> {
+        let fps = self.last.fps()?;
         let fps_before = self.history.median();
-        let reason = self.reason(measured.fps, fps_before);
-        self.history.push(measured.fps);
-        let reason = reason.filter(|&reason| self.is_wanted(reason, &pose))?;
+        let reason = self
+            .reason(fps, fps_before)
+            .filter(|&reason| self.is_wanted(reason, &pose))?;
         self.recorded.push((reason, pose));
-        self.since_spot_s = 0.0;
+        self.since_spot = Duration::ZERO;
         Some(Finding {
             reason,
-            fps: measured.fps,
-            worst_ms: measured.worst_ms,
+            fps,
+            worst_ms: self.last.worst_ms(),
             fps_before,
         })
     }
 
     /// Seconds from before an interruption say nothing about the ones after it.
     fn start_over(&mut self) {
-        self.in_view_s = None;
-        self.second = Second::default();
+        self.in_view = None;
+        self.forget_the_seconds_in_hand();
         self.history = History::default();
     }
 
+    fn forget_the_seconds_in_hand(&mut self) {
+        self.last.clear();
+        self.whole = WholeSecond::default();
+    }
+
     /// The first frame in view began before the City was, so its time counts for nothing.
-    fn has_settled(&mut self, frame_s: f64) -> bool {
-        match &mut self.in_view_s {
+    fn has_settled(&mut self, frame: Duration) -> bool {
+        match &mut self.in_view {
             None => {
-                self.in_view_s = Some(0.0);
+                self.in_view = Some(Duration::ZERO);
                 false
             }
-            Some(in_view_s) if *in_view_s >= SETTLE_S => true,
-            Some(in_view_s) => {
-                *in_view_s += frame_s;
+            Some(in_view) if *in_view >= SETTLE => true,
+            Some(in_view) => {
+                *in_view += frame;
                 false
             }
         }
@@ -191,7 +259,7 @@ impl Watch {
     }
 
     fn is_wanted(&self, reason: Reason, pose: &Pose) -> bool {
-        self.since_spot_s >= BETWEEN_SPOTS_S
+        self.since_spot >= BETWEEN_SPOTS
             && self.recorded.len() < MOST_SPOTS
             && self
                 .recorded
@@ -230,34 +298,38 @@ mod tests {
         distance_m: 100.0,
     };
 
+    fn frame_at(fps: u32) -> Duration {
+        Duration::from_secs(1) / fps
+    }
+
     /// A watch and the virtual time its frames have taken.
     struct Run {
         watch: Watch,
-        elapsed_s: f64,
-        spots: Vec<(f64, Finding)>,
+        elapsed: Duration,
+        spots: Vec<(Duration, Finding)>,
     }
 
     impl Run {
         fn new() -> Self {
             Self {
                 watch: Watch::new(LIMIT_FPS),
-                elapsed_s: 0.0,
+                elapsed: Duration::ZERO,
                 spots: Vec::new(),
             }
         }
 
-        fn frames(&mut self, frame_s: f64, count: u32, seen: Option<Pose>) {
+        fn frames(&mut self, frame: Duration, count: u32, seen: Option<Pose>) {
             for _ in 0..count {
-                self.elapsed_s += frame_s;
-                if let Some(finding) = self.watch.frame(frame_s, seen) {
-                    self.spots.push((self.elapsed_s, finding));
+                self.elapsed += frame;
+                if let Some(finding) = self.watch.frame(frame, seen) {
+                    self.spots.push((self.elapsed, finding));
                 }
             }
         }
 
         fn play(&mut self, fps: u32, seconds: f64, pose: Pose) {
             let count = (f64::from(fps) * seconds).round() as u32;
-            self.frames(1.0 / f64::from(fps), count, Some(pose));
+            self.frames(frame_at(fps), count, Some(pose));
         }
 
         fn reasons(&self) -> Vec<Reason> {
@@ -307,6 +379,48 @@ mod tests {
         let before = finding.fps_before.unwrap();
         assert!((before - 100.0).abs() < 1.0, "{before}");
         assert!(finding.fps < 60.0, "{}", finding.fps);
+    }
+
+    #[test]
+    fn a_drop_of_one_second_is_recorded_wherever_it_starts() {
+        for offset in (0..100).step_by(7) {
+            let mut run = Run::new();
+
+            run.play(100, 15.0, HERE);
+            run.frames(frame_at(100), offset, Some(HERE));
+            run.play(50, 1.0, HERE);
+            run.play(100, 3.0, HERE);
+
+            assert_eq!(run.reasons(), [Reason::Drop], "offset {offset}");
+        }
+    }
+
+    /// From 30 frames a second a fall to 20 is no sudden drop, so only the limit can record it.
+    #[test]
+    fn a_second_under_the_limit_is_recorded_wherever_it_starts() {
+        for offset in (0..30).step_by(3) {
+            let mut run = Run::new();
+
+            run.play(30, 15.0, HERE);
+            run.frames(frame_at(30), offset, Some(HERE));
+            run.play(20, 1.0, HERE);
+            run.play(30, 3.0, HERE);
+
+            assert_eq!(run.reasons(), [Reason::Below], "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn a_full_buffer_measures_the_newest_frames() {
+        let mut last = LastSecond::new();
+
+        for _ in 0..MOST_FRAMES + 10 {
+            last.add(Duration::from_micros(100));
+        }
+
+        assert_eq!(last.frames.len(), MOST_FRAMES);
+        let fps = last.fps().unwrap();
+        assert!((fps - 10_000.0).abs() < 1.0, "{fps}");
     }
 
     #[test]
@@ -384,7 +498,7 @@ mod tests {
         let [(first, _), (second, _)] = run.spots[..] else {
             panic!("two spots, got {:?}", run.spots);
         };
-        assert!(second - first >= 5.0, "{first} then {second}");
+        assert!(second - first >= BETWEEN_SPOTS, "{first:?} then {second:?}");
     }
 
     /// The gap between two spots hides what a slow frame after a spot would do, so this looks at
@@ -397,7 +511,7 @@ mod tests {
             run.play(40, 0.025, HERE);
         }
 
-        run.frames(0.2, 4, Some(HERE));
+        run.frames(Duration::from_millis(200), 4, Some(HERE));
         run.play(100, 3.0, HERE);
 
         let remembered = &run.watch.history.fps[..run.watch.history.len];
@@ -423,7 +537,7 @@ mod tests {
     fn nothing_is_recorded_while_the_city_is_not_in_view() {
         let mut run = Run::new();
 
-        run.frames(0.1, 200, None);
+        run.frames(frame_at(10), 200, None);
 
         assert_eq!(run.reasons(), []);
     }
@@ -433,7 +547,7 @@ mod tests {
         let mut run = Run::new();
 
         run.play(10, 3.5, HERE);
-        run.frames(0.1, 1, None);
+        run.frames(frame_at(10), 1, None);
         run.play(10, 3.5, HERE);
         assert_eq!(run.reasons(), []);
 
@@ -446,7 +560,7 @@ mod tests {
         let mut run = Run::new();
 
         run.play(100, 15.0, HERE);
-        run.frames(0.1, 1, None);
+        run.frames(frame_at(10), 1, None);
         run.play(40, 20.0, HERE);
 
         assert_eq!(run.reasons(), []);

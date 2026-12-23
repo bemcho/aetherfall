@@ -1,17 +1,22 @@
 //! The run's folder, and the thread that writes it so that the game never waits for the disk.
-//! The first file that cannot be written ends the recording with one warning.
+//! The first file that cannot be written ends the recording with one warning. The first picture that
+//! cannot be read ends the pictures, with one warning, and the rows go on.
 
 use std::{
     fmt,
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+    },
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use bevy::{image::IntoDynamicImageError, prelude::*};
+use bevy::prelude::*;
 
 use super::watch::Finding;
 use crate::capture::{Frame, Pose, Shot, WriteError, encode_png, write_whole};
@@ -24,7 +29,7 @@ const FRAMES_FILE: &str = "frames.csv";
 const SPOTS_FILE: &str = "spots.csv";
 const SETTINGS_FILE: &str = "settings.txt";
 const SPOTS_HEADER: &str = "number,elapsed_s,reason,fps,worst_frame_ms,fps_before,focus_x,focus_y,\
-     focus_z,yaw_deg,pitch_deg,distance_m,tick_of_day,window_width,window_height,render_scale,\
+     focus_z,yaw_deg,pitch_deg,distance_m,hour_after_dawn,window_width,window_height,render_scale,\
      picture";
 
 /// A row of `frames.csv`, as TraceLab and HitchLab read it.
@@ -42,8 +47,8 @@ pub(super) struct Place {
     pub(super) finding: Finding,
     pub(super) pose: Pose,
     pub(super) elapsed_s: f64,
-    /// The hour of the City, when there is a Month.
-    pub(super) tick_of_day: Option<u32>,
+    /// Hours since the City's dawn began, of the 24 of its day, when there is a Month.
+    pub(super) hour_after_dawn: Option<f32>,
     pub(super) window: UVec2,
     pub(super) render_scale: f32,
 }
@@ -73,7 +78,6 @@ pub(super) enum RecordError {
     Io { path: PathBuf, error: io::Error },
     Write(WriteError),
     Shot(ron::Error),
-    Picture(IntoDynamicImageError),
 }
 
 impl fmt::Display for RecordError {
@@ -82,7 +86,6 @@ impl fmt::Display for RecordError {
             Self::Io { path, error } => write!(formatter, "{}: {error}", path.display()),
             Self::Write(error) => write!(formatter, "{error}"),
             Self::Shot(error) => write!(formatter, "a shot file: {error}"),
-            Self::Picture(error) => write!(formatter, "a picture: {error}"),
         }
     }
 }
@@ -108,20 +111,51 @@ pub(super) enum Refused {
 pub(super) struct Writer {
     queue: SyncSender<Entry>,
     thread: JoinHandle<()>,
+    /// Set by the thread when it can read no picture.
+    pictures_off: Arc<AtomicBool>,
 }
 
 impl Writer {
     /// Starts the thread, which makes the folder of this run under `parent`.
     pub(super) fn start(parent: PathBuf, started: SystemTime) -> io::Result<Self> {
         let (queue, entries) = sync_channel(QUEUE);
+        let pictures_off = Arc::new(AtomicBool::new(false));
+        let shared = Arc::clone(&pictures_off);
         let thread = thread::Builder::new()
             .name("slow-spots".into())
             .spawn(move || {
-                if let Err(error) = record(&parent, &run_name(started), &entries) {
+                if let Err(error) = record(&parent, &run_name(started), shared, &entries) {
                     warn!("Slow spots: recording stops: {error}");
                 }
             })?;
-        Ok(Self { queue, thread })
+        Ok(Self {
+            queue,
+            thread,
+            pictures_off,
+        })
+    }
+
+    /// A writer with `room` for that many entries, which nobody takes: the test holds their end of
+    /// the queue, and drops it to end the writer.
+    #[cfg(test)]
+    pub(super) fn held_by_the_test(room: usize) -> (Self, Receiver<Entry>) {
+        let (queue, entries) = sync_channel(room);
+        let writer = Self {
+            queue,
+            thread: thread::spawn(|| {}),
+            pictures_off: Arc::default(),
+        };
+        (writer, entries)
+    }
+
+    /// What the thread does when it can read no picture.
+    #[cfg(test)]
+    pub(super) fn stop_pictures(&self) {
+        self.pictures_off.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn takes_pictures(&self) -> bool {
+        !self.pictures_off.load(Ordering::Relaxed)
     }
 
     /// Hands an entry over without ever waiting.
@@ -141,8 +175,13 @@ impl Writer {
     }
 }
 
-fn record(parent: &Path, name: &str, entries: &Receiver<Entry>) -> Result<(), RecordError> {
-    let mut folder = RunFolder::create(parent, name)?;
+fn record(
+    parent: &Path,
+    name: &str,
+    pictures_off: Arc<AtomicBool>,
+    entries: &Receiver<Entry>,
+) -> Result<(), RecordError> {
+    let mut folder = RunFolder::create(parent, name, pictures_off)?;
     info!("Slow spots: recording into {}", folder.path.display());
     for entry in entries {
         folder.write(entry)?;
@@ -220,10 +259,15 @@ struct RunFolder {
     frames_flushed_s: f64,
     /// The settings as last written, so that only a change is written again.
     noted_settings: String,
+    pictures_off: Arc<AtomicBool>,
 }
 
 impl RunFolder {
-    fn create(parent: &Path, name: &str) -> Result<Self, RecordError> {
+    fn create(
+        parent: &Path,
+        name: &str,
+        pictures_off: Arc<AtomicBool>,
+    ) -> Result<Self, RecordError> {
         let path = new_folder(parent, name).map_err(|error| RecordError::Io {
             path: parent.join(name),
             error,
@@ -240,6 +284,7 @@ impl RunFolder {
             settings,
             frames_flushed_s: 0.0,
             noted_settings: String::new(),
+            pictures_off,
         })
     }
 
@@ -276,16 +321,35 @@ impl RunFolder {
         write_whole(&self.path.join(shot_name(place.number)), |file| {
             file.write_all(shot.as_bytes())
         })?;
-        self.spots.add(format_args!("{}\n", spot_row(place)))?;
+        let picture = self
+            .takes_pictures()
+            .then(|| picture_name(place.number))
+            .unwrap_or_default();
+        self.spots
+            .add(format_args!("{}\n", spot_row(place, &picture)))?;
         self.spots.flush()?;
         self.frames.flush()
     }
 
+    fn takes_pictures(&self) -> bool {
+        !self.pictures_off.load(Ordering::Relaxed)
+    }
+
+    /// The first picture that cannot be read ends the pictures, and not the rows.
     fn write_picture(&self, number: u32, image: Image) -> Result<(), RecordError> {
-        let pixels = image
-            .try_into_dynamic()
-            .map_err(RecordError::Picture)?
-            .into_rgb8();
+        if !self.takes_pictures() {
+            return Ok(());
+        }
+        let pixels = match image.try_into_dynamic() {
+            Ok(pictured) => pictured.into_rgb8(),
+            Err(error) => {
+                warn!(
+                    "Slow spots: no more pictures, that of spot {number} cannot be read: {error}"
+                );
+                self.pictures_off.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+        };
         let frame = Frame {
             number,
             size: UVec2::new(pixels.width(), pixels.height()),
@@ -343,13 +407,14 @@ fn picture_name(number: u32) -> String {
     format!("spot-{number:02}.png")
 }
 
-fn spot_row(place: &Place) -> String {
+/// `picture` is empty for a place that has none.
+fn spot_row(place: &Place, picture: &str) -> String {
     let Place {
         number,
         finding,
         pose,
         elapsed_s,
-        tick_of_day,
+        hour_after_dawn,
         window,
         render_scale,
     } = place;
@@ -357,10 +422,10 @@ fn spot_row(place: &Place) -> String {
     let fps_before = finding
         .fps_before
         .map_or_else(String::new, |fps| format!("{fps:.1}"));
-    let tick_of_day = tick_of_day.map_or_else(String::new, |tick| tick.to_string());
+    let hour_after_dawn = hour_after_dawn.map_or_else(String::new, |hour| format!("{hour:.1}"));
     format!(
         "{number},{elapsed_s:.4},{},{:.1},{:.1},{fps_before},{x:.2},{y:.2},{z:.2},{:.2},{:.2},\
-         {:.2},{tick_of_day},{},{},{render_scale},{}",
+         {:.2},{hour_after_dawn},{},{},{render_scale},{picture}",
         finding.reason,
         finding.fps,
         finding.worst_ms,
@@ -369,7 +434,6 @@ fn spot_row(place: &Place) -> String {
         pose.distance_m,
         window.x,
         window.y,
-        picture_name(*number),
     )
 }
 
@@ -383,7 +447,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::{slow_spots::watch::Reason, tests::Scratch};
+    use crate::{
+        slow_spots::watch::Reason,
+        tests::{Scratch, logged_by},
+    };
 
     const PLACE: Place = Place {
         number: 3,
@@ -400,13 +467,13 @@ mod tests {
             distance_m: 123.0,
         },
         elapsed_s: 42.5,
-        tick_of_day: Some(190),
+        hour_after_dawn: Some(19.0),
         window: UVec2::new(1280, 720),
         render_scale: 1.5,
     };
 
     fn folder(scratch: &Scratch) -> RunFolder {
-        RunFolder::create(&scratch.0, "run").unwrap()
+        RunFolder::create(&scratch.0, "run", Arc::default()).unwrap()
     }
 
     fn written(folder: &RunFolder, name: &str) -> String {
@@ -447,7 +514,7 @@ mod tests {
         assert_eq!(lines[0], SPOTS_HEADER);
         assert_eq!(
             lines[1],
-            "3,42.5000,drop,31.3,48.0,60.0,12.50,1600.00,-40.25,271.50,38.00,123.00,190,1280,720,\
+            "3,42.5000,drop,31.3,48.0,60.0,12.50,1600.00,-40.25,271.50,38.00,123.00,19.0,1280,720,\
              1.5,spot-03.png"
         );
         assert_eq!(lines[0].split(',').count(), lines[1].split(',').count());
@@ -458,10 +525,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_picture_of_the_window_is_a_png_in_its_colours() {
-        let scratch = Scratch::new("slow-spots-picture");
-        let mut folder = folder(&scratch);
+    /// Two pixels of four bytes each, as `format` reads them.
+    fn picture_of_two_pixels(format: TextureFormat) -> Entry {
         let image = Image::new(
             Extent3d {
                 width: 2,
@@ -470,15 +535,43 @@ mod tests {
             },
             TextureDimension::D2,
             vec![30, 20, 10, 255, 60, 50, 40, 255],
-            TextureFormat::Bgra8UnormSrgb,
+            format,
             RenderAssetUsages::default(),
         );
+        Entry::Picture {
+            number: 3,
+            image: Box::new(image),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_picture_ends_the_pictures_with_one_warning_and_not_the_rows() {
+        let scratch = Scratch::new("slow-spots-unreadable");
+        let mut folder = folder(&scratch);
+
+        let log = logged_by(&scratch, || {
+            for format in [TextureFormat::Rgb10a2Unorm, TextureFormat::Rgb10a2Unorm] {
+                folder.write(picture_of_two_pixels(format)).unwrap();
+            }
+        });
+        folder
+            .write(picture_of_two_pixels(TextureFormat::Bgra8UnormSrgb))
+            .unwrap();
+        folder.write(Entry::Place(Box::new(PLACE))).unwrap();
+
+        assert_eq!(log.matches("no more pictures").count(), 1, "{log}");
+        assert!(!folder.path.join("spot-03.png").exists());
+        let spots = written(&folder, SPOTS_FILE);
+        assert!(spots.ends_with(",1280,720,1.5,\n"), "{spots}");
+    }
+
+    #[test]
+    fn a_picture_of_the_window_is_a_png_in_its_colours() {
+        let scratch = Scratch::new("slow-spots-picture");
+        let mut folder = folder(&scratch);
 
         folder
-            .write(Entry::Picture {
-                number: 3,
-                image: Box::new(image),
-            })
+            .write(picture_of_two_pixels(TextureFormat::Bgra8UnormSrgb))
             .unwrap();
 
         let file = File::open(folder.path.join("spot-03.png")).unwrap();
@@ -533,7 +626,9 @@ mod tests {
         let in_the_way = scratch.0.join("file");
         fs::write(&in_the_way, "").unwrap();
 
-        let error = RunFolder::create(&in_the_way, "run").err().unwrap();
+        let error = RunFolder::create(&in_the_way, "run", Arc::default())
+            .err()
+            .unwrap();
 
         assert!(error.to_string().contains("file"), "{error}");
     }

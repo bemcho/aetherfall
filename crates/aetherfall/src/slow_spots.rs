@@ -9,9 +9,12 @@
 mod folder;
 mod watch;
 
-use std::{path::PathBuf, time::SystemTime};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
-use af_home::time::tick_of_day;
+use af_home::time::{HomeTick, TICKS_PER_DAY, tick_of_day};
 use bevy::{
     app::OnAppExitSystems,
     diagnostic::{FrameCount, update_frame_count},
@@ -32,10 +35,11 @@ use crate::{
     scene::HomeCover,
 };
 use folder::{Entry, FrameRow, Place, Refused, SettingsNote, Writer};
-use watch::Watch;
+use watch::{MOST_SPOTS, Watch};
 
 /// A shot file takes no side shorter than this; a minimised window has none at all.
 const SMALLEST_SIDE: u32 = 16;
+const HOURS_PER_DAY: f32 = 24.0;
 
 /// What one run has recorded, and its way to disk.
 #[derive(Resource)]
@@ -44,19 +48,34 @@ struct Recorder {
     /// `None` once recording has stopped.
     writer: Option<Writer>,
     places: u32,
+    /// The time spent at Home: the one clock of everything that is written.
+    at_home: Duration,
+    /// The places whose picture has been asked for and has not arrived.
+    awaited_pictures: Vec<u32>,
 }
 
 impl Recorder {
     fn start(request: &SlowSpotsRequest) -> std::io::Result<Self> {
-        Ok(Self {
-            watch: Watch::new(request.below_fps),
-            writer: Some(Writer::start(request.dir.clone(), SystemTime::now())?),
+        let writer = Writer::start(request.dir.clone(), SystemTime::now())?;
+        Ok(Self::with_writer(request.below_fps, writer))
+    }
+
+    fn with_writer(below_fps: u32, writer: Writer) -> Self {
+        Self {
+            watch: Watch::new(below_fps),
+            writer: Some(writer),
             places: 0,
-        })
+            at_home: Duration::ZERO,
+            awaited_pictures: Vec::with_capacity(MOST_SPOTS),
+        }
     }
 
     fn is_recording(&self) -> bool {
         self.writer.is_some()
+    }
+
+    fn takes_pictures(&self) -> bool {
+        self.writer.as_ref().is_some_and(Writer::takes_pictures)
     }
 
     /// Hands an entry to the writer. Recording stops for good when it is not taken.
@@ -76,8 +95,19 @@ impl Recorder {
     }
 
     fn finish(&mut self) {
+        self.report_missing_pictures();
         if let Some(writer) = self.writer.take() {
             writer.finish();
+        }
+    }
+
+    fn report_missing_pictures(&mut self) {
+        if !self.awaited_pictures.is_empty() {
+            warn!(
+                "Slow spots: no picture arrived for spot(s) {:?}",
+                self.awaited_pictures
+            );
+            self.awaited_pictures.clear();
         }
     }
 }
@@ -149,6 +179,7 @@ pub(crate) fn add_slow_spots(app: &mut App, flags: &Flags) {
         Last,
         (
             (
+                count_the_time_at_home,
                 note_settings.run_if(resource_exists_and_changed::<Settings>),
                 watch_the_frame,
             )
@@ -161,10 +192,19 @@ pub(crate) fn add_slow_spots(app: &mut App, flags: &Flags) {
     );
 }
 
+fn count_the_time_at_home(
+    mut recorder: ResMut<Recorder>,
+    state: Res<State<AppState>>,
+    time: Res<Time<Real>>,
+) {
+    if *state.get() == AppState::Home {
+        recorder.at_home += time.delta();
+    }
+}
+
 fn note_settings(
     mut recorder: ResMut<Recorder>,
     settings: Res<Settings>,
-    time: Res<Time<Real>>,
     trace: Option<Res<DisplayTrace>>,
     wanted: Option<Res<WantedSize>>,
 ) {
@@ -185,8 +225,9 @@ fn note_settings(
         file.as_deref()
             .map_or("none".into(), |file| file.display().to_string()),
     );
+    let elapsed_s = recorder.at_home.as_secs_f64();
     recorder.send(Entry::Settings(Box::new(SettingsNote {
-        elapsed_s: time.elapsed_secs_f64(),
+        elapsed_s,
         in_force,
         file,
     })));
@@ -208,7 +249,7 @@ fn watch_the_frame(
     if !recorder.is_recording() {
         return;
     }
-    let elapsed_s = time.elapsed_secs_f64();
+    let elapsed_s = recorder.at_home.as_secs_f64();
     if sight.is_at_home() {
         recorder.send(Entry::Frame(FrameRow {
             index: frames.0,
@@ -219,7 +260,7 @@ fn watch_the_frame(
     let view = sight.view();
     let finding = recorder
         .watch
-        .frame(time.delta_secs_f64(), view.map(|view| view.pose));
+        .frame(time.delta(), view.map(|view| view.pose));
     let Some((finding, view)) = finding.zip(view) else {
         return;
     };
@@ -229,11 +270,16 @@ fn watch_the_frame(
         finding,
         pose: view.pose,
         elapsed_s,
-        tick_of_day: game.map(|game| tick_of_day(game.sim.tick())),
+        hour_after_dawn: game.map(|game| hour_after_dawn(game.sim.tick())),
         window: view.window,
         render_scale: render_scale(wanted.as_deref()),
     };
     record_place(&mut commands, &mut recorder, place);
+}
+
+/// The City's day, which begins with its dawn, read as 24 hours.
+fn hour_after_dawn(tick: HomeTick) -> f32 {
+    tick_of_day(tick) as f32 * HOURS_PER_DAY / TICKS_PER_DAY as f32
 }
 
 /// The number of the place whose picture a screenshot takes.
@@ -247,10 +293,14 @@ fn record_place(commands: &mut Commands, recorder: &mut Recorder, place: Place) 
         "Slow spot {}: {} at {:.1} fps",
         place.number, place.finding.reason, place.finding.fps
     );
+    let number = place.number;
     recorder.send(Entry::Place(Box::new(place)));
-    commands
-        .spawn((Screenshot::primary_window(), PictureOf(place.number)))
-        .observe(take_picture);
+    if recorder.takes_pictures() {
+        recorder.awaited_pictures.push(number);
+        commands
+            .spawn((Screenshot::primary_window(), PictureOf(number)))
+            .observe(take_picture);
+    }
 }
 
 fn take_picture(
@@ -261,6 +311,9 @@ fn take_picture(
     let Ok(&PictureOf(number)) = numbers.get(captured.entity) else {
         return;
     };
+    recorder
+        .awaited_pictures
+        .retain(|&awaited| awaited != number);
     let image = Box::new(std::mem::take(&mut captured.image));
     recorder.send(Entry::Picture { number, image });
 }
@@ -274,15 +327,21 @@ fn finish_on_exit(mut recorder: ResMut<Recorder>, mut exits: MessageReader<AppEx
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{fs, path::Path, sync::mpsc::Receiver};
 
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{
+        asset::RenderAssetUsages,
+        audio::AudioSource,
+        ecs::system::RunSystemOnce,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
     use gt_camera::Orbit;
 
     use super::*;
     use crate::{
         capture::Shot,
-        tests::{Scratch, launch_app_with},
+        home::NewCity,
+        tests::{FRAME, Scratch, close_the_window_in_last, launch_app_with, logged_by, tap},
     };
 
     fn city_in_view() -> World {
@@ -327,6 +386,15 @@ mod tests {
         assert_eq!(view(&mut world), None, "Settings");
         world.remove_resource::<SettingsOpen>();
 
+        let pause = world.spawn(Dialog::default()).id();
+        assert_eq!(view(&mut world), None, "Pause or another dialog");
+        world.despawn(pause);
+
+        world.insert_resource(NewCity::awaiting());
+        assert_eq!(view(&mut world), None, "an awaited city");
+        world.insert_resource(NewCity::showing());
+        assert!(view(&mut world).is_some(), "a city that shows");
+
         set_focus(&mut world, false);
         assert_eq!(view(&mut world), None, "no focus");
         set_focus(&mut world, true);
@@ -335,21 +403,19 @@ mod tests {
         assert_eq!(view(&mut world), None, "a battle");
     }
 
-    /// The one folder of the runs under `parent`.
-    fn run_folder(parent: &Path) -> PathBuf {
-        let mut runs = fs::read_dir(parent).unwrap();
-        let run = runs.next().expect("a run").unwrap().path();
-        assert!(runs.next().is_none(), "one run");
-        run
+    #[test]
+    fn the_hour_is_of_24_from_the_dawn() {
+        assert_eq!(hour_after_dawn(0), 0.0);
+        assert_eq!(hour_after_dawn(190), 19.0);
+        assert_eq!(hour_after_dawn(TICKS_PER_DAY + 5), 0.5);
     }
 
-    #[test]
-    fn a_slow_city_leaves_its_frames_and_a_shot_of_the_place() {
-        let scratch = Scratch::new("slow-spots-run");
+    /// Live Home recording into the scratch folder's `spots`, with a save of its own and a window.
+    fn recording_home(scratch: &Scratch) -> App {
         let save = scratch.0.join("save.ron");
         let spots = scratch.0.join("spots");
         let mut app = launch_app_with(
-            &scratch,
+            scratch,
             &[
                 "--home",
                 "--new",
@@ -358,33 +424,255 @@ mod tests {
                 "--slow-spots",
                 spots.to_str().unwrap(),
             ],
-            |_| {},
+            |app| {
+                app.init_asset::<AudioSource>();
+            },
         );
         app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app
+    }
 
-        // Frames of 50 ms are 20 fps, under the limit, for ten seconds.
-        for _ in 0..200 {
+    /// Frames of 50 ms are 20 fps, under the limit.
+    fn frames(app: &mut App, count: u32) {
+        for _ in 0..count {
             app.update();
         }
+    }
+
+    /// The one folder of the runs under the scratch folder's `spots`.
+    fn run_folder(scratch: &Scratch) -> PathBuf {
+        let mut runs = fs::read_dir(scratch.0.join("spots")).unwrap();
+        let run = runs.next().expect("a run").unwrap().path();
+        assert!(runs.next().is_none(), "one run");
+        run
+    }
+
+    /// Quits, which puts everything on disk, and gives the run's folder.
+    fn quit(app: &mut App, scratch: &Scratch) -> PathBuf {
         app.world_mut().write_message(AppExit::Success);
         app.update();
+        run_folder(scratch)
+    }
 
-        let run = run_folder(&spots);
+    /// The index and the time, as written, of each row of `frames.csv`.
+    fn frame_rows(run: &Path) -> Vec<(u32, String)> {
         let frames = fs::read_to_string(run.join("frames.csv")).unwrap();
+        frames
+            .lines()
+            .map(|line| {
+                let columns: Vec<&str> = line.split(',').collect();
+                assert_eq!(columns.len(), 6, "{line}");
+                (columns[0].parse().unwrap(), columns[1].to_owned())
+            })
+            .collect()
+    }
+
+    fn pictures_asked(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<PictureOf>>()
+            .iter(world)
+            .collect()
+    }
+
+    /// What the render world does with a screenshot it has taken.
+    fn deliver_the_picture(app: &mut App) {
+        let [entity] = pictures_asked(app)[..] else {
+            panic!("one picture asked for");
+        };
+        let size = Extent3d {
+            width: 16,
+            height: 16,
+            depth_or_array_layers: 1,
+        };
+        let image = Image::new_fill(
+            size,
+            TextureDimension::D2,
+            &[30, 20, 10, 255],
+            TextureFormat::Bgra8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        app.world_mut()
+            .trigger(ScreenshotCaptured { entity, image });
+        app.world_mut().flush();
+    }
+
+    #[test]
+    fn a_slow_city_leaves_its_frames_a_shot_and_a_picture_of_the_place() {
+        let scratch = Scratch::new("slow-spots-run");
+        let mut app = recording_home(&scratch);
+
+        frames(&mut app, 200);
+        deliver_the_picture(&mut app);
+        assert!(
+            app.world()
+                .resource::<Recorder>()
+                .awaited_pictures
+                .is_empty()
+        );
+        let run = quit(&mut app, &scratch);
+
+        let written = frame_rows(&run).len();
         // All but the first update or two, which are still loading.
-        assert!(frames.lines().count() >= 195, "{}", frames.lines().count());
-        assert!(frames.lines().all(|line| line.split(',').count() == 6));
+        assert!(written >= 195, "{written}");
         let rows = fs::read_to_string(run.join("spots.csv")).unwrap();
         assert_eq!(rows.lines().count(), 2, "{rows}");
         assert!(rows.contains(",below,20.0,"), "{rows}");
         let shot = Shot::read(&run.join("spot-01.ron")).unwrap();
         assert_eq!(shot.size, UVec2::new(1280, 720));
+        assert!(run.join("spot-01.png").exists());
+    }
+
+    #[test]
+    fn a_picture_that_never_arrives_is_named_at_the_end() {
+        let scratch = Scratch::new("slow-spots-no-picture");
+        let mut app = recording_home(&scratch);
+        frames(&mut app, 200);
+
+        let log = logged_by(&scratch, || {
+            app.world_mut().resource_mut::<Recorder>().finish();
+        });
+
+        assert!(log.contains("no picture arrived for spot(s) [1]"), "{log}");
+    }
+
+    #[test]
+    fn a_window_closed_in_last_loses_no_frame() {
+        let scratch = Scratch::new("slow-spots-closed");
+        let mut app = recording_home(&scratch);
+        frames(&mut app, 5);
+
+        close_the_window_in_last(&mut app);
+        app.update();
+
+        let frames_done = app.world().resource::<FrameCount>().0;
+        let rows = frame_rows(&run_folder(&scratch));
+        let (last, _) = rows.last().expect("rows");
+        assert_eq!(*last, frames_done - 1);
+    }
+
+    #[test]
+    fn a_battle_between_two_visits_takes_no_time_in_the_record() {
+        let scratch = Scratch::new("slow-spots-battle");
+        let mut app = recording_home(&scratch);
+        frames(&mut app, 20);
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        frames(&mut app, 100);
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        frames(&mut app, 200);
+        let run = quit(&mut app, &scratch);
+
+        let rows = frame_rows(&run);
+        assert!(
+            rows.windows(2).any(|pair| pair[1].0 - pair[0].0 > 100),
+            "the battle has no rows"
+        );
+        for pair in rows.windows(2) {
+            let seconds = |row: &(u32, String)| row.1.parse::<f64>().unwrap();
+            let gap = seconds(&pair[1]) - seconds(&pair[0]);
+            assert!((gap - FRAME.as_secs_f64()).abs() < 1e-3, "{gap}");
+        }
+        let spots = fs::read_to_string(run.join("spots.csv")).unwrap();
+        let spot_s = spots.lines().nth(1).unwrap().split(',').nth(1).unwrap();
+        assert!(rows.iter().any(|(_, time)| time == spot_s), "{spot_s}");
+    }
+
+    /// A recorder whose writer takes nothing, with `room` for that many entries.
+    fn held_recorder(room: usize) -> (Recorder, Receiver<Entry>) {
+        let (writer, entries) = Writer::held_by_the_test(room);
+        (Recorder::with_writer(25, writer), entries)
+    }
+
+    #[test]
+    fn settings_are_noted_on_the_clock_of_home() {
+        let scratch = Scratch::new("slow-spots-settings-clock");
+        let mut app = recording_home(&scratch);
+        let (mut recorder, entries) = held_recorder(1);
+        recorder.at_home = Duration::from_secs(7);
+        app.world_mut().insert_resource(recorder);
+
+        app.world_mut().run_system_once(note_settings).unwrap();
+
+        let Ok(Entry::Settings(note)) = entries.try_recv() else {
+            panic!("the settings are noted");
+        };
+        assert_eq!(note.elapsed_s, 7.0);
+    }
+
+    fn a_frame() -> Entry {
+        Entry::Frame(FrameRow {
+            index: 0,
+            elapsed_s: 0.0,
+            camera_height_y: 0.0,
+        })
+    }
+
+    #[test]
+    fn a_disk_that_does_not_keep_up_ends_the_recording_with_one_warning() {
+        let scratch = Scratch::new("slow-spots-behind");
+        let (mut recorder, _entries) = held_recorder(1);
+
+        let log = logged_by(&scratch, || {
+            for _ in 0..3 {
+                recorder.send(a_frame());
+            }
+        });
+
+        assert!(!recorder.is_recording());
+        assert_eq!(log.matches("does not keep up").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn a_writer_that_has_ended_stops_the_recording_and_the_game_goes_on() {
+        let scratch = Scratch::new("slow-spots-ended");
+        let mut app = recording_home(&scratch);
+        let (recorder, entries) = held_recorder(1);
+        drop(entries);
+        app.world_mut().insert_resource(recorder);
+
+        frames(&mut app, 200);
+
+        assert!(!app.world().resource::<Recorder>().is_recording());
+        assert!(pictures_asked(&mut app).is_empty());
+    }
+
+    #[test]
+    fn no_picture_is_asked_for_once_pictures_have_stopped() {
+        let scratch = Scratch::new("slow-spots-no-more");
+        let mut app = recording_home(&scratch);
+        let (recorder, _entries) = held_recorder(1024);
+        recorder.writer.as_ref().unwrap().stop_pictures();
+        app.world_mut().insert_resource(recorder);
+
+        frames(&mut app, 200);
+
+        assert_eq!(app.world().resource::<Recorder>().places, 1);
+        assert!(pictures_asked(&mut app).is_empty());
     }
 
     #[test]
     fn without_the_flag_nothing_is_added() {
         let scratch = Scratch::new("slow-spots-off");
-        let app = launch_app_with(&scratch, &[], |_| {});
+        let save = scratch.0.join("save.ron");
+        let mut app = launch_app_with(
+            &scratch,
+            &["--home", "--new", "--home-save", save.to_str().unwrap()],
+            |_| {},
+        );
+
+        // A system of the recorder's that ran without it would panic here.
+        app.update();
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
 
         assert!(!app.world().contains_resource::<Recorder>());
     }
