@@ -42,10 +42,10 @@ use bevy::{
         texture::GpuImage,
     },
 };
-use gt_settings::{ReduceMotion, Settings, SettingsSystems, settings_closed};
+use gt_settings::{ReduceMotion, SettingsSystems, settings_closed};
 
 use super::{
-    BILLOWS, CloudQuality, HomeWeather, MarchBudget, WeatherClock, asks_for_the_sea,
+    BILLOWS, CloudQuality, CloudsRow, HomeWeather, MarchBudget, WeatherClock,
     clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
     follow_the_daylight, smoothstep,
 };
@@ -524,12 +524,8 @@ impl HeldSea {
 }
 
 /// Lets the maps, and the storm's light with them, go as soon as the Clouds row leaves Ultra.
-fn let_the_maps_go(
-    settings: Option<Res<Settings>>,
-    mut held: ResMut<HeldSea>,
-    mut drawn: ResMut<SeaDrawn>,
-) {
-    if held.0.is_some() && !asks_for_the_sea(settings.as_deref()) {
+fn let_the_maps_go(clouds: CloudsRow, mut held: ResMut<HeldSea>, mut drawn: ResMut<SeaDrawn>) {
+    if held.0.is_some() && !clouds.asks_for_the_sea() {
         held.0 = None;
         drawn.set_if_neq(SeaDrawn(false));
     }
