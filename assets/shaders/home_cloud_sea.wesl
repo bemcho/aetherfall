@@ -757,7 +757,7 @@ fn sight_most(t: f32) -> f32 {
     return 160.0 + 0.04 * t;
 }
 
-// How far to go from `t` with clear air for `gap` metres round it. In fair weather farther than that: the look from the
+// How far to go from `t` with clear air for `gap` metres round it. While no rain falls, farther than that: the look from the
 // other end must then show the rest to be clear. Rain counts in no gap, so in a storm no hop leaves the clear air.
 fn hop_length(t: f32, gap: f32, jitter: f32) -> f32 {
     if sea.density.z > 0.0 {
@@ -802,8 +802,7 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         let rain = rain_at(p, slab, spot);
         let gap = min(cloud_gap(p, ground, slab), min(to_wisps, to_veil));
         if t - hop_from > hop_clear + clamp(gap, 0.0, sight_most(t)) {
-            // The clear air of the hop's two ends does not meet: back to where it surely was. The look at the wisps
-            // from here says nothing of those before.
+            // The clear air of the hop's two ends does not meet: back to where it surely was.
             t = hop_from + hop_clear * (0.72 + 0.28 * jitter);
             hop_clear = NO_SURFACE;
             wisps_from = 0.0;
@@ -818,6 +817,8 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
             }
             // Never past the surface: nothing would look back from there.
             t = min(t + hop_length(t, gap, jitter), reach.y - 0.01);
+            // What is left of the look at the wisps says too little of the air behind the hop's far end.
+            wisps_from = 0.0;
             continue;
         }
         dense += 1;

@@ -691,6 +691,7 @@ class ReachTest(unittest.TestCase):
 
 class HopTest(unittest.TestCase):
     """The long hops through fair weather leave out no cloud that the short hops, as in rain, find."""
+    WITHOUT_RAIN = (0.0, 0.3, 0.42)  # at the last a storm's upper cloud stands, and its rain does not fall yet
     SKIN_M = 15.0  # what a look may take for clear right at a cloud, a step or two
 
     def setUp(self):
@@ -699,9 +700,9 @@ class HopTest(unittest.TestCase):
 
     def test_a_look_vouches_for_the_air_in_every_direction(self):
         """So where the looks from both ends of a hop meet, not even a thin cloud stands between them. Only in the skin
-        of a cloud close by does one look in a hundred thousand vouch for too much."""
+        of a cloud close by does a rare look vouch for too much."""
         random = np.random.default_rng(23)
-        for storm in (0.0, 0.3):
+        for storm in self.WITHOUT_RAIN:
             for far in (500.0, 3000.0, 8000.0):
                 self.clouds.set_weather(storm, random.uniform(0, 6144, 2), random.uniform(0, 2 * np.pi))
                 points = np.stack([random.uniform(-9000, 9000, 120_000), random.uniform(-250, 2500, 120_000),
@@ -743,13 +744,13 @@ class HopTest(unittest.TestCase):
     def test_long_hops_find_the_clouds_that_short_hops_find(self):
         random = np.random.default_rng(17)
         count = 6000
-        focus = np.stack([random.uniform(-400, 400, count), 0 * np.empty(count), random.uniform(-400, 400, count)], -1)
+        focus = np.stack([random.uniform(-400, 400, count), np.zeros(count), random.uniform(-400, 400, count)], -1)
         pitch, yaw = np.radians(random.uniform(-12, 60, count)), random.uniform(0, 2 * np.pi, count)
         ahead = np.stack([np.cos(pitch) * np.sin(yaw), -np.sin(pitch), np.cos(pitch) * np.cos(yaw)], -1)
         eyes = focus - ahead * random.uniform(40, 2400, count)[:, None]
         eyes[:, 1] = np.maximum(eyes[:, 1], 10)
         ends = np.full(count, 1.0e7)
-        for storm in (0.0, 0.3):
+        for storm in self.WITHOUT_RAIN:
             drift, turn = random.uniform(0, 6144, 2), random.uniform(0, 2 * np.pi)
             self.clouds.set_weather(storm, drift, turn, least_rain=1.0e-30)
             short, other_short = (self.clouds.sea_trans(eyes, ahead, ends, jitter) for jitter in (0.3, 0.8))
