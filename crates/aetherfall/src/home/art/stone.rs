@@ -2152,8 +2152,8 @@ mod tests {
             &[joints::DEPTH_DEF],
             &[joints::DEPTH_DEF, joints::SMALL_SHEET_DEF],
         ];
-        /// Names of `joint_depth.wesl` that the stone's own shader has none like.
-        const JOINT_WORDS: [&str; 4] = ["jointed", "joint_point", "relief_map", "carve"];
+        /// Names of `joint_depth.wesl` that neither the stone nor Bevy has any like.
+        const JOINT_WORDS: [&str; 4] = ["jointed", "joint_point", "met_by_the_eye", "carve"];
 
         /// Every detail of the stone, on a plain mesh and on a marked one.
         fn plain_and_marked() -> Vec<Vec<&'static str>> {
