@@ -519,6 +519,12 @@ class ShadowLengthTests(unittest.TestCase):
             self.release.write("replacements/maps/leaf.ktx2", b"leaf")
             self.release.seal()
 
+        def change_a_species_mesh():
+            meshes = self.release.folder.glob("species/detail/*.glb")
+            sums = self.release.folder / "SHA256SUMS"
+            old = check_garden_layout.sha256_of(min(meshes))
+            sums.write_text(sums.read_text().replace(old, "e" * 64))
+
         another_omit = {"module": "garden-2", "action": "omit", "original_sha256": "d" * 64}
         changes = {
             "a plant moved": edit("garden-layout.json",
@@ -530,6 +536,7 @@ class ShadowLengthTests(unittest.TestCase):
             "a module newly omitted": edit("subtractions.json",
                                            lambda value: value["detail"].append(another_omit)),
             "another file among the replacements": add_a_replacement_map,
+            "another mesh of a species": change_a_species_mesh,
         }
         for name, change in changes.items():
             with self.subTest(name):
@@ -539,12 +546,21 @@ class ShadowLengthTests(unittest.TestCase):
                 change()
                 self.assert_problem(TRACE_AGAIN)
 
+    def with_turning_parts(self, added: bytes):
+        """The game's list of turning parts with a line more, for as long as a test needs it."""
+        turning = self.release.folder.parent / "turning.ron"
+        turning.write_bytes(check_garden_layout.TURNING.read_bytes() + added)
+        return mock.patch.object(check_garden_layout, "TURNING", turning)
+
     def test_lengths_do_not_outlive_a_change_to_the_turning_parts(self):
         self.set_layout(self.traced, 4.2)
-        turning = self.release.folder.parent / "turning.ron"
-        turning.write_bytes(check_garden_layout.TURNING.read_bytes() + b"// one more wheel\n")
-        with mock.patch.object(check_garden_layout, "TURNING", turning):
+        with self.with_turning_parts(b'node: "one-more-wheel"\n'):
             self.assert_problem(TRACE_AGAIN)
+
+    def test_a_remark_among_the_turning_parts_changes_no_length(self):
+        self.set_layout(self.traced, 4.2)
+        with self.with_turning_parts(b"// a remark\n"):
+            check(self.release.folder)
 
 
 class CloseTierTests(unittest.TestCase):

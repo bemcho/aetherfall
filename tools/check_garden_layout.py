@@ -89,9 +89,10 @@ none of the four.
       sun then. The game uses the lengths only in that city and under that sun.
       `shadows.gardens` is the digest of everything else they were traced from: this file without
       `shadows` and every `shadow_m`, `subtractions.json`, the `SHA256SUMS` lines of the files
-      under `replacements/` and the game's `data/home/turning.ron` (`gardens_digest`). This tool
-      refuses lengths of another city than `city`, and `shadows` whose `gardens` is missing or
-      differs: after any change to these, trace the shadows again.
+      under `replacements/` and of the plants' meshes, and the names of the turning parts in the
+      game's `data/home/turning.ron` (`gardens_digest`). This tool refuses
+      lengths of another city than `city`, and `shadows` whose `gardens` is missing or differs:
+      after any change to these, trace the shadows again.
 
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
@@ -158,6 +159,7 @@ FLOWERING = "flowering.json"
 REGISTER = "release-2c4e6706/parts.json"
 DRAWN_TIER = "detail"
 REPLACEMENTS = "replacements/"
+SPECIES_MESH = re.compile(r"species/.*\.glb")
 # The game's list of the city's turning parts, which stop no shadow.
 TURNING = Path(__file__).resolve().parents[1] / "data" / "home" / "turning.ron"
 FORMAT = 1
@@ -237,12 +239,17 @@ def gardens_digest(folder: Path, layout: dict, sums: dict[str, str]) -> str:
     traced_from = {
         "layout": without_trace(layout),
         "subtractions": sha256_of(folder / SUBTRACTIONS),
-        "replacements": {name: sha256 for name, sha256 in sums.items()
-                         if name.startswith(REPLACEMENTS)},
-        "turning": sha256_of(TURNING),
+        "files": {name: sha256 for name, sha256 in sums.items()
+                  if name.startswith(REPLACEMENTS) or SPECIES_MESH.fullmatch(name)},
+        "turning": sorted(turning_nodes()),
     }
     fixed_form = json.dumps(traced_from, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(fixed_form.encode("ascii")).hexdigest()
+
+
+def turning_nodes() -> set[str]:
+    """The names of the city's turning parts, from the game's own list of them."""
+    return set(re.findall(r'node:\s*"([^"]+)"', TURNING.read_text(encoding="utf-8")))
 
 
 def without_trace(layout: dict) -> dict:

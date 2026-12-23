@@ -539,7 +539,7 @@ fn sun_of_usable_lengths(shadows: Option<&ShadowTrace>, plants: &[Plant]) -> Opt
     let traced_in = match shadows {
         Some(trace) if trace.city == installed_register_digest() => {
             info!(
-                "Home: gardens shadow lengths in use under the traced sun: {} of {} plants have one",
+                "Home: gardens shadow lengths read, for the traced sun only: {} of {} plants have one",
                 plants
                     .iter()
                     .filter(|plant| plant.shadow_m.is_some())

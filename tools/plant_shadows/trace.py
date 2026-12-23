@@ -45,7 +45,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import struct
 import subprocess
 import sys
@@ -58,9 +57,9 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from check_garden_layout import (LAYOUT, REGISTER, SUBTRACTIONS, SUMS, TURNING,  # noqa: E402
+from check_garden_layout import (LAYOUT, REGISTER, SUBTRACTIONS, SUMS,  # noqa: E402
                                  gardens_digest, glb_json, inside, read_sums, sha256_of,
-                                 without_length)
+                                 turning_nodes, without_length)
 
 # The sun Home spawns (crates/aetherfall/src/home/mod.rs). Under another sun the game does not use
 # the lengths.
@@ -212,10 +211,6 @@ def model_triangles(model: bytes, place: np.ndarray, turning: set[str]):
             triangles = primitive_triangles(document, binary, primitive, world)
             two_sided = material_of(document, primitive).get("doubleSided", False)
             yield triangles if two_sided else facing_the_sun(triangles)
-
-
-def turning_nodes() -> set[str]:
-    return set(re.findall(r'node:\s*"([^"]+)"', TURNING.read_text(encoding="utf-8")))
 
 
 def drawn_model(release: Path, part: dict, change: dict, sums: dict[str, str]) -> bytes:
