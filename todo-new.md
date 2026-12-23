@@ -202,6 +202,11 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   Settings. Then the hint names a key that no longer opens the menu. Show the bound key.
   Found in the review of `task/f3-esc-hints`.
 
+### Time buttons, follow-up (23/12/2026)
+
+- [ ] `clock.fast_locked` in `data/home/text.ron` is not listed in `HUD_LINES` (`home/text.rs`), so a
+  text catalogue without it, or with a wrong placeholder for `{day}`, is not refused at load. S.
+
 ### Pointer defects found in reviews (agent4, 2026-12-17)
 
 - [ ] **[agent4]** A battle click aims at the pointer’s final position in the frame. A button click can be lost when motion, press and release share a frame because release uses the previous frame’s hover map. Found by reading the code, only in frames long enough for a whole click (about 9 fps). Fix the slow frames. See `task/press-place` for why holding input back fails. Measured: 0 of 20 clicks on Minimize arrived when motion, press and release fell into one frame, on main `f3e11809` (`pwq verify` 806efe33) and with the new window dragging (5bd2ee80). By the code it concerns every button that acts on a click (windows, cards, notices, Pause, Settings), and only when the pointer reaches the button in that same frame. A pointer already resting on the button is not affected.

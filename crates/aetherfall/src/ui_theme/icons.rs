@@ -10,15 +10,27 @@ use crate::widgets::{BadgeForm, research_badge};
 pub enum StrokeIcon {
     Book,
     Spark,
+    /// Two bars.
+    Pause,
+    /// One arrow.
+    Play,
+    /// Two arrows.
+    Fast,
 }
 
 impl StrokeIcon {
-    pub fn bundle(self, assets: &AssetServer, ink: Color, size_px: f32) -> impl Bundle {
-        // Bevy loads the PNG masks rasterized from the matching SVG sources.
-        let path = match self {
+    /// Bevy loads the PNG masks rasterized from the matching SVG sources.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
             Self::Book => "ui/icons/book.png",
             Self::Spark => "ui/icons/spark.png",
-        };
+            Self::Pause => "ui/icons/pause.png",
+            Self::Play => "ui/icons/play.png",
+            Self::Fast => "ui/icons/fast.png",
+        }
+    }
+
+    pub fn bundle(self, assets: &AssetServer, ink: Color, size_px: f32) -> impl Bundle {
         (
             Node {
                 width: px(size_px),
@@ -26,7 +38,7 @@ impl StrokeIcon {
                 flex_shrink: 0.0,
                 ..default()
             },
-            ImageNode::new(assets.load(path)).with_color(ink),
+            ImageNode::new(assets.load(self.path())).with_color(ink),
             Pickable::IGNORE,
         )
     }
@@ -152,7 +164,7 @@ mod tests {
     #[test]
     fn stroke_icon_pngs_decode_as_distinct_white_alpha_masks() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ui/icons");
-        let [book, spark] = ["book.png", "spark.png"].map(|file| {
+        let masks = ["book.png", "spark.png", "pause.png", "play.png", "fast.png"].map(|file| {
             let bytes = fs::read(assets.join(file)).unwrap();
             let image = Image::from_buffer(
                 &bytes,
@@ -172,6 +184,11 @@ mod tests {
             assert!(pixels.iter().any(|pixel| pixel[3] == 255));
             data
         });
-        assert_ne!(book, spark);
+        for (index, mask) in masks.iter().enumerate() {
+            assert!(
+                !masks[index + 1..].contains(mask),
+                "two signs look the same"
+            );
+        }
     }
 }

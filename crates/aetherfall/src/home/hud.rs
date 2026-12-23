@@ -78,6 +78,33 @@ pub const FLY_DISTANCE_M: f32 = 300.0;
 /// How long each half of the last-days flash lasts (look value).
 const FLASH_PERIOD_MS: u64 = 500;
 
+// The time buttons make the clock panel taller, so it stands closer to the screen's edge. Its
+// bottom stays above the News row, and in a compact view above the purse and the board.
+const BUTTON_CLOCK_TOP_PX: f32 = 6.0;
+const BUTTON_CLOCK_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(1.0));
+const COMPACT_BUTTON_CLOCK_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::ZERO);
+
+/// Where the clock panel with the date alone stands, and the room it leaves around its line.
+fn date_frame(compact: bool) -> (f32, UiRect) {
+    if compact {
+        (
+            widgets::COMPACT_CLOCK_TOP_PX,
+            widgets::COMPACT_CLOCK_PADDING,
+        )
+    } else {
+        (widgets::PANEL_MARGIN_PX, widgets::CLOCK_PADDING)
+    }
+}
+
+/// `date_frame` of a panel that carries the time buttons too.
+fn date_and_buttons_frame(compact: bool) -> (f32, UiRect) {
+    if compact {
+        (widgets::COMPACT_CLOCK_TOP_PX, COMPACT_BUTTON_CLOCK_PADDING)
+    } else {
+        (BUTTON_CLOCK_TOP_PX, BUTTON_CLOCK_PADDING)
+    }
+}
+
 /// The clock line at top centre.
 #[derive(Component)]
 pub struct DateText;
@@ -86,8 +113,18 @@ pub struct DateText;
 #[require(widgets::KeepLabelsOff)]
 pub(super) struct ClockPanel;
 
+/// On a clock panel that carries the time buttons: whether they stand at their compact height.
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ClockButtons {
+    pub(super) compact: bool,
+}
+
 #[derive(Component)]
 pub(super) struct NoticeRow;
+
+/// The system that places the windows and the clock panel, before the layout.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct FitWindows;
 
 /// Marks every node of the Home HUD.
 #[derive(Component)]
@@ -411,6 +448,7 @@ pub(crate) fn add_hud(app: &mut App) {
             (
                 reserve_edges.after(UiSystems::Propagate).before(fit_alerts),
                 fit_windows
+                    .in_set(FitWindows)
                     .after(reserve_edges)
                     .after(UiSystems::Content)
                     .before(widgets::keep_moved_windows_in_place),
@@ -523,8 +561,13 @@ fn show_refusals(
     let Some(line) = events.read().filter_map(refusal_line).last() else {
         return;
     };
-    for mut notice in &mut notices {
-        notice.0 = line.to_owned();
+    show_in_notice(&mut notices, line);
+}
+
+/// Puts `words` in the bottom notice, which restarts its hold also for the same words again.
+pub(super) fn show_in_notice(notices: &mut Query<&mut Text, With<HomeNotice>>, words: &str) {
+    for mut notice in notices {
+        notice.0 = words.to_owned();
     }
 }
 
@@ -1435,6 +1478,7 @@ type FittedWindows<'w, 's> = Query<
         Option<&'static CentredCap>,
         Has<ClockPanel>,
         Has<super::cards::TenderCard>,
+        Option<&'static mut ClockButtons>,
     ),
     Or<(
         With<Draggable>,
@@ -1467,7 +1511,7 @@ fn fit_centred(node: &mut Node, original: Val, view: Vec2, height: f32, top: f32
 
 fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut windows: FittedWindows) {
     let clock_bottom = edges.clock.map_or(0., |r| r.max.y.ceil());
-    for (entity, target, size, mut node, window, cap, clock, tender) in &mut windows {
+    for (entity, target, size, mut node, window, cap, clock, tender, buttons) in &mut windows {
         let view = target.logical_size();
         let compact = view.y <= super::SHORT_VIEW_PX
             || edges.clock.is_some_and(|date| {
@@ -1477,16 +1521,17 @@ fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut window
             });
         let mut fitted = node.clone();
         if clock {
-            fitted.top = px(if compact {
-                widgets::COMPACT_CLOCK_TOP_PX
+            let frame = if buttons.is_some() {
+                date_and_buttons_frame
             } else {
-                widgets::PANEL_MARGIN_PX
-            });
-            fitted.padding = if compact {
-                widgets::COMPACT_CLOCK_PADDING
-            } else {
-                widgets::CLOCK_PADDING
+                date_frame
             };
+            let (top, padding) = frame(compact);
+            fitted.top = px(top);
+            fitted.padding = padding;
+            if let Some(mut buttons) = buttons {
+                buttons.set_if_neq(ClockButtons { compact });
+            }
         } else if window == Some(&Draggable("aether")) && node.left == px(widgets::PANEL_MARGIN_PX)
         {
             fitted.top = px(if compact {
