@@ -16,8 +16,8 @@
 //! - **A new Bevy.** Only the text whose checksum is [`ENGINE_SHA256`] is changed. With any other, or
 //!   none at the known path, edges and cascades stay Bevy's, and the log has an error.
 //! - **What the plants say.** `garden_motion.wesl` tells here how much sun a tree's own crown lets
-//!   through, and how a leaf is turned. The two functions for it must be there: a text we do not know
-//!   gets two that do nothing.
+//!   through, how a leaf is turned and how wide the edge of a shadow on it is. The functions for it
+//!   must be there: a text we do not know gets ones that do nothing.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
@@ -43,7 +43,8 @@ const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
 /// What the plants' shader calls, for an engine's text without the penumbra.
 const DEAF_TO_THE_PLANTS: &str = "fn set_plant_own_shade(shade: f32) {}\n\
-    fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {}\n";
+    fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {}\n\
+    fn set_leaf_shadow_softness(softness: f32) {}\n";
 
 /// How far before a cascade's part of the view its depth starts: the city's highest tower throws
 /// its shadow less far along the sun's rays.
@@ -469,6 +470,16 @@ mod tests {
         .validate(&module)
         .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
         Ok(wgsl)
+    }
+
+    #[test]
+    fn a_leaf_takes_the_narrow_edge_unless_the_soft_one_is_chosen() {
+        let choice = "if (leaf_shadow_softness < 0.5) {
+            sun_on_the_leaf[place] = sample_cascade_at_fixed_width(
+                light_id, cascade_index, frag_position, sunny_side, frag_coord_xy);
+        } else {
+            sun_on_the_leaf[place] = sample_soft_cascade(";
+        assert!(PENUMBRA.contains(choice));
     }
 
     /// The twin of the shader's function of this name.

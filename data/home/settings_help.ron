@@ -150,6 +150,22 @@
             ("off", "No shadows from the sun."),
         ],
     ),
+    (
+        row: Game("gfx_leaf_shadows"),
+        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Needs Gardens on Ultra and Sun shadows on.",
+        choices: [
+            ("fast", "A sharper edge where a shadow crosses leaves, and many more frames in the gardens."),
+            ("soft", "A soft edge on leaves too. Needs a much faster graphics card."),
+        ],
+    ),
+    (
+        row: Game("gfx_skip_hidden"),
+        about: "The card leaves out what stands wholly behind houses and rock. The picture stays the same.",
+        choices: [
+            ("on", "Many more frames where much is hidden, as in the west garden."),
+            ("off", "Everything in view is drawn, seen or not."),
+        ],
+    ),
 
     // Controls.
     (
@@ -218,15 +234,19 @@
     ),
     (
         row: Action("home_pause"),
-        about: "In Home, pauses the clock, or takes the pause off at the speed it had. Some cards hold the clock until you answer them.",
+        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them.",
+    ),
+    (
+        row: Action("home_normal"),
+        about: "In Home and in battle, sets the clock to normal speed and ends a pause.",
     ),
     (
         row: Action("home_slower"),
-        about: "In Home, sets the clock to 1x and ends a pause.",
+        about: "In Home and in battle, sets the clock to 2x and ends a pause.",
     ),
     (
         row: Action("home_faster"),
-        about: "In Home, sets the clock to 3x and ends a pause. This speed unlocks on day 16.",
+        about: "In Home and in battle, sets the clock to 3x and ends a pause. In Home this speed unlocks on day 16.",
     ),
     (
         row: Action("watch_stair"),

@@ -190,7 +190,7 @@ steps='
     key:equal:0.1 waitlog:Home\sspeed\x3a\s3x$:15
     waitlog:Home\s180\shash\s:45 sleep:2.5 shot:night
     waitlog:Home\s240\x3a\sDayBegan\s\{\sday\x3a\s2\s\}:30 sleep:2 shot:day2
-    key:minus:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:0.5
+    key:0:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:0.5
     key:space:0.1 waitlog:Home\sspeed\x3a\spaused$:15 sleep:1 shot:paused
     key:space:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:2 shot:resumed
     at:640:360 scroll:-9 sleep:0.3 down:Right down:Down sleep:0.7 up:Down up:Right sleep:0.3

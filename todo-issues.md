@@ -1601,3 +1601,22 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   (`2e0b58ce`).
 - **Suggested fix:** give Golden light today's near maps. It costs that light two more shadow
   maps: show the owner a pair first, after the speed work.
+
+## Clouds Ultra: the far clouds still flicker a little while the camera turns
+
+- **What and how it shows:** with a still camera they are calm (0.10). While the camera turns 4 degrees a second and closes
+  in, what does not travel with the picture is 1.57 at noon, 1.36 at dusk and 1.65 at night (before the held start 1.86,
+  1.59 and 1.95). The near fog has 0.80 to 0.93.
+- **Where:** `sea_along` in `assets/shaders/home_cloud_sea.wesl`: far off a step is longer than the clouds' edges.
+- **Found:** 23/12/2026, task `under-fog`, films of 60 pictures at 2560x1440, scale 1.5, TAA.
+- **Suggested fix:** measure first how much is the step and how much TAA; the owner has seen the film of the fog.
+
+## Clouds Ultra: a look at the clouds rarely takes a trace of cloud for clear air
+
+- **What and how it shows:** `cloud_gap` says "clear" for up to 72 m where a trace (about 0.0001 a metre, not to be seen)
+  stands, about once in 10,000 looks. The fog's short steps hide it. A shortcut for far rays in `fog_gap` (the larger
+  of the height over the fog and the way to its reach) lays it bare: `HopTest.test_a_look_vouches_for_the_air_in_every_direction`
+  fails then.
+- **Where:** `cloud_gap` and `fog_gap` in `assets/shaders/home_cloud_sea.wesl`.
+- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6.
+- **Suggested fix:** time the shortcut first. Only if it gives 0.5 ms or more, mend `cloud_gap` and take it.

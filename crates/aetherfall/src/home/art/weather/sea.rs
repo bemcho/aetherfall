@@ -3,7 +3,7 @@
 //! of every layer of `home_weather.wesl` and rides in the same pass (`weather.rs`): this file has
 //! what is the sea's own.
 //!
-//! - **What the sea needs each frame** is one uniform, [`SeaUniform`], and seven maps
+//! - **What the sea needs each frame** is one uniform, [`SeaUniform`], and six maps
 //!   ([`SeaMaps`], baked by `tools/bake_cloud_sea.py`). [`HeldSea`] keeps them from the first sea
 //!   until the Clouds row leaves Ultra, so they are still on the GPU after a battle.
 //! - **One sun.** The light comes from Home's own sun, wherever it stands, with the colours of the
@@ -12,8 +12,7 @@
 //! - **Wind.** The drift and the ring's turn are added up over time ([`SeaMotion`]), so a wind that
 //!   freshens never moves what has drifted already. Pause, Settings and Reduce Motion hold them.
 //! - **The outline map** belongs to one city release. With another city the sea is drawn without
-//!   the wisps at the cliff, the mist at the waterfall and the island's shadow, and a warning says
-//!   so once.
+//!   the fog under the island and the island's shadow, and a warning says so once.
 //! - **By hand**, with `--agent-playtest`: [`STORM_KEY`] steps the storm.
 
 use std::f64::consts::TAU;
@@ -42,7 +41,7 @@ use bevy::{
 use gt_settings::{ReduceMotion, SettingsSystems, settings_closed};
 
 use super::{
-    BILLOWS, CloudQuality, CloudsRow, HomeWeather, MarchBudget, WeatherClock,
+    CloudQuality, CloudsRow, HomeWeather, MarchBudget, WeatherClock,
     clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
     follow_the_daylight, smoothstep,
 };
@@ -363,7 +362,6 @@ impl SeaFrame {
 #[derive(Clone, Debug)]
 struct SeaMaps {
     heads: Handle<Image>,
-    billows: Handle<Image>,
     cloud_map: Handle<Image>,
     tops: Handle<Image>,
     deck: Handle<Image>,
@@ -376,7 +374,6 @@ impl SeaMaps {
         let map = |name, edge| load_map(server, name, edge);
         Self {
             heads: map("heads", ImageAddressMode::Repeat),
-            billows: server.load(BILLOWS),
             cloud_map: map("cloud_map", ImageAddressMode::Repeat),
             tops: map("tops", ImageAddressMode::ClampToEdge),
             deck: map("deck", ImageAddressMode::ClampToEdge),
@@ -385,10 +382,9 @@ impl SeaMaps {
         }
     }
 
-    fn all(&self) -> [&Handle<Image>; 7] {
+    fn all(&self) -> [&Handle<Image>; 6] {
         [
             &self.heads,
-            &self.billows,
             &self.cloud_map,
             &self.tops,
             &self.deck,
@@ -399,11 +395,9 @@ impl SeaMaps {
 
     #[cfg(test)]
     fn all_the_same(map: &Handle<Image>) -> Self {
-        let [heads, billows, cloud_map, tops, deck, extra, outline] =
-            std::array::from_fn(|_| map.clone());
+        let [heads, cloud_map, tops, deck, extra, outline] = std::array::from_fn(|_| map.clone());
         Self {
             heads,
-            billows,
             cloud_map,
             tops,
             deck,
@@ -601,7 +595,7 @@ pub(super) fn carry_the_sea(
         if !outline_belongs_to(INSTALLED.heights_pin) {
             warn_once!(
                 "Home weather: the cloud sea's outline map belongs to another city release; no \
-                 wisps at the cliff, no mist at the waterfall and no island shadow on the clouds"
+                 fog under the island and no island shadow on the clouds"
             );
         }
         let maps = images.as_ref().map(|_| held.maps(&server));
@@ -646,7 +640,6 @@ pub(super) fn bind_group_layout() -> BindGroupLayoutDescriptor {
         ShaderStages::FRAGMENT,
         (
             uniform_buffer::<SeaUniform>(false),
-            texture_3d(filterable),
             texture_3d(filterable),
             sampler(SamplerBindingType::Filtering),
             texture_2d(filterable),
@@ -699,7 +692,6 @@ fn sea_bind_group(
         &BindGroupEntries::sequential((
             uniform.binding()?,
             &heads.texture_view,
-            &images.get(&maps.billows)?.texture_view,
             // The first of the maps that repeat, and of those that end, lends its sampler.
             &heads.sampler,
             &images.get(&maps.cloud_map)?.texture_view,
@@ -970,16 +962,16 @@ pub(super) mod tests {
         app.update();
     }
 
-    fn ids(maps: &SeaMaps) -> [AssetId<Image>; 7] {
+    fn ids(maps: &SeaMaps) -> [AssetId<Image>; 6] {
         maps.all().map(Handle::id)
     }
 
-    fn held_maps(app: &App) -> Option<[AssetId<Image>; 7]> {
+    fn held_maps(app: &App) -> Option<[AssetId<Image>; 6]> {
         let held = app.world().resource::<HeldSea>();
         held.0.as_ref().map(|sea| ids(&sea.maps))
     }
 
-    fn carried_maps(app: &mut App) -> [AssetId<Image>; 7] {
+    fn carried_maps(app: &mut App) -> [AssetId<Image>; 6] {
         let world = app.world_mut();
         let mut seas = world.query::<&CloudSea>();
         let sea = seas.single(world).expect("one camera carries the sea");

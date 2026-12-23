@@ -1,6 +1,12 @@
 use std::{collections::BTreeMap, fs};
 
-use af_home::{sim::HomeSim, time::dawn_of};
+use af_home::{
+    command::HomeAction,
+    save::{save_text, write_save_text},
+    sim::HomeSim,
+    testkit::act,
+    time::dawn_of,
+};
 use bevy::{
     ecs::system::RunSystemOnce,
     input_focus::{InputFocus, InputFocusVisible},
@@ -28,7 +34,7 @@ use crate::{
         hud::{DateText, PurseAether, PurseBenches, PurseHeadroom, PurseIncome},
         library::OpenLibrary,
         live_home_app,
-        saved_games::{SlotList, SlotWindow, open_slot_window},
+        saved_games::{SlotList, SlotWindow, open_slot_window, slots_folder},
         time_buttons::TimeButton,
         travel::ResultCard,
         tree_wall::TreeWallOpen,
@@ -329,6 +335,18 @@ fn a_held_clock_says_what_holds_it() {
 }
 
 #[test]
+fn the_2x_button_names_its_key() {
+    let scratch = Scratch::new("tooltips-double-key");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+
+    assert_eq!(
+        detail_of(&mut app, TimeButton::Double).as_deref(),
+        Some("Key: Minus")
+    );
+}
+
+#[test]
 fn a_key_bound_anew_shows_in_the_box() {
     let scratch = Scratch::new("tooltips-rebound");
     let (mut app, _) = table(&scratch);
@@ -379,6 +397,50 @@ fn the_save_window_tells_an_empty_slot_from_a_saved_game() {
         rows_say::<SlotWindow>(&mut app)[..2],
         ["A saved game.", "An empty place for a save."]
     );
+}
+
+#[test]
+fn a_kept_months_row_says_that_it_opens_the_summary() {
+    let mut month = staged_save("free_use_d46");
+    act(&mut month, HomeAction::CloseMonth);
+    let kept = save_text(&month.save());
+    assert_eq!(
+        a_kept_months_row_says("tooltips-finished", &kept),
+        "A finished Month. Opens its summary."
+    );
+}
+
+#[test]
+fn a_kept_months_row_that_cannot_be_opened_promises_no_summary() {
+    assert_eq!(
+        a_kept_months_row_says("tooltips-finished-damaged", "not a save"),
+        "A saved game."
+    );
+}
+
+/// What the Load window says of a kept Month whose file holds `text`.
+fn a_kept_months_row_says(name: &str, text: &str) -> String {
+    let scratch = Scratch::new(name);
+    let (mut app, _) = table(&scratch);
+    let save = app.world().resource::<HomeGame>().save_path.clone();
+    let kept = slots_folder(&save).join("finished-1-0000000000000001.ron");
+    write_save_text(&kept, text).expect("kept");
+    tap(&mut app, KeyCode::Escape);
+    app.world_mut()
+        .run_system_cached_with(open_slot_window, SlotList::Load)
+        .expect("the window opens");
+    settle(&mut app);
+
+    let world = app.world_mut();
+    let row = world
+        .query_filtered::<&Dialog, With<SlotWindow>>()
+        .single(world)
+        .expect("the Load window")
+        .rows
+        .iter()
+        .position(|row| row.name.starts_with("Finished Month"))
+        .expect("the kept Month's row");
+    rows_say::<SlotWindow>(&mut app).swap_remove(row)
 }
 
 #[test]

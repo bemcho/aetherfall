@@ -123,6 +123,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Stair edge flips from run to run (agent2, 23/12/2026)
+
+- [ ] **[agent2]** In repeated captures of the same pass, pixels at one stair edge differ: up to 226 pixels in a picture,
+  52 of 80 pictures between three runs with the same settings. Not caused by Skip hidden things: the difference is
+  there without it. Cause not proven; one guess is the draw order of two touching surfaces. Films:
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/occlusion/films/stairs-pass-*`.
+
 ### Slow spots recorder, what stays open (agent4, 23/12/2026)
 
 - [ ] **[agent4]** **Prove `--slow-spots` in a real run.** `slow_spots.rs`. S. Never played. `pwq` playtest of an integration build → a slow place leaves `spot-01.png` of the window; TraceLab's `load_frames` reads `frames.csv`; `--rock-city --capture spot-01.ron` films the same place; Pause, Settings and a window without focus record nothing. Not seen either: whether 3 s of settling and the drop share of 60 % give too many or too few spots in play, and what the screenshot costs.
@@ -224,6 +231,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   Judge them again at Assign, or build the panel anew when the ledger changes. S.
 - [ ] **[agent4]** One shared list of the settings lines a walk is expected to write, instead of a copy in
   each of seventeen `tools/test_walk_*.py`. A new default setting now changes them all. S.
+
+### Battle clock, follow-up (agent4, 23/12/2026)
+
+- [ ] **[agent4]** In the opening pause of an F9 try-out, enemies in sight are hidden and cannot be targeted. Sight is
+  filled only inside a step (`af_sim/src/vision.rs`), and the player's mortar team sees 90 m while two enemy squads
+  stand 84 and 86 m away. A Weighing is not affected: the nearest enemy there is out of sight. Fill sight when a
+  match is set up; mind the hashes of tick 0. Found in review 1 of `task/battle-clock`. S.
 
 ### Pointer defects found in reviews (agent4, 2026-12-17)
 

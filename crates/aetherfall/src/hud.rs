@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use af_home::rate::HomeSpeed;
 use af_sim::{
     Cover, IslandId, Layer, Place, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target,
     Tick, map::SectionState, tide,
@@ -16,18 +17,26 @@ use bevy::{
     text::{FontSize, LineHeight},
     transform::TransformSystems,
     ui::{UiScale, UiSystems},
+    ui_widgets::Activate,
 };
+use gt_settings::{Bindings, SettingsOpen, display_name};
 
 use crate::{
-    AppState, MatchSystems,
+    Action, AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
-    driver::{Match, SimEventMsg},
-    home::{driver::HomeLook, travel::Weighing},
+    driver::{BattlePace, Match, SimEventMsg},
+    home::{SHORT_VIEW_PX, driver::HomeLook, travel::Weighing},
     input::{Selection, has_living_soldier},
+    pause::{MatchPhase, pause_closed},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
     sync::{SelectionRing, SquadView, ViewSync},
     text,
+    time_buttons::{
+        ButtonLight, ButtonRoom, LitButtons, TimeButton, TimeButtonNodes, TimeSigns, UnlitButtons,
+        button_row, light_buttons, spawn_time_button, speed_name,
+    },
+    ui_feedback::UiFeedbackSystems,
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
     widgets::overlaps_columns,
 };
@@ -49,6 +58,9 @@ const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 const READOUT_RING_CLEARANCE_PX: f32 = 18.0;
 const PING_SIZE: f32 = 24.0;
 const TRACER_SHOWN_S: f32 = 0.15;
+const BOTTOM_HINT_PX: f32 = 16.0;
+/// Clear of the attack-move hint below it, also where that takes two lines.
+const PAUSED_START_BOTTOM_PX: f32 = 72.0;
 
 #[derive(Component)]
 pub struct TideClockText;
@@ -121,6 +133,23 @@ struct ProjectedWorldText {
 
 #[derive(Component)]
 struct AttackMoveHint;
+
+/// The line that says how to begin, while the battle waits for its player.
+#[derive(Component)]
+struct PausedStart;
+
+#[derive(Component)]
+struct PausedStartText;
+
+/// One of the battle's time buttons, for a tooltip to find. Home's carry `TimeButton` itself, and
+/// with it Home's words.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BattleTimeButton(pub(crate) TimeButton);
+
+/// Seconds for what a step leaves on the screen for a moment: they stand while the player has paused
+/// the battle, so a tracer or a ping is still there when it goes on.
+#[derive(Resource, Default)]
+struct EffectSeconds(f32);
 
 #[derive(Component)]
 struct EdgeHudRow;
@@ -319,6 +348,11 @@ struct EdgeHudViews<'w, 's> {
 pub fn add_hud(app: &mut App) {
     app.init_resource::<PingLog>()
         .init_resource::<ReadoutBounds>()
+        .init_resource::<EffectSeconds>()
+        .add_systems(
+            PreUpdate,
+            count_effect_seconds.run_if(|pace: Res<BattlePace>| !pace.is_paused()),
+        )
         .add_systems(OnEnter(AppState::Match), spawn_hud)
         .add_systems(OnExit(AppState::Match), |mut log: ResMut<PingLog>| {
             *log = PingLog::default();
@@ -330,6 +364,7 @@ pub fn add_hud(app: &mut App) {
                 sync_readouts,
                 read_combat_events,
                 sync_attack_move_hint,
+                sync_paused_start,
             )
                 .chain()
                 .in_set(MatchSystems::Sync)
@@ -344,7 +379,20 @@ pub fn add_hud(app: &mut App) {
                 .run_if(in_state(AppState::Match))
                 .run_if(resource_exists::<Weighing>),
         )
-        .add_systems(PostUpdate, position_top_hud.before(UiSystems::Layout))
+        .add_systems(
+            Update,
+            (
+                light_time_buttons.before(UiFeedbackSystems::Animate),
+                draw_time_signs.after(UiFeedbackSystems::Animate),
+            )
+                .chain()
+                .in_set(MatchSystems::Sync)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            (position_top_hud, fit_time_buttons).before(UiSystems::Layout),
+        )
         .add_systems(
             PostUpdate,
             project_overlays
@@ -641,10 +689,10 @@ fn read_combat_events(
     game: Res<Match>,
     mut events: MessageReader<SimEventMsg>,
     mut ping_log: ResMut<PingLog>,
-    clock: Res<Time<Virtual>>,
+    seconds: Res<EffectSeconds>,
     roots: Query<&PingView>,
 ) {
-    let now = clock.elapsed_secs();
+    let now = seconds.0;
     for message in events.read() {
         if !message.known_to_human {
             continue;
@@ -736,19 +784,23 @@ fn visible_target_pos(game: &Match, target: Target) -> Option<Pos3> {
     }
 }
 
+fn count_effect_seconds(clock: Res<Time<Virtual>>, mut seconds: ResMut<EffectSeconds>) {
+    seconds.0 += clock.delta_secs();
+}
+
 fn expire_overlays(
     mut commands: Commands,
-    clock: Res<Time<Virtual>>,
+    seconds: Res<EffectSeconds>,
     tracers: Query<(Entity, &TracerView)>,
     pings: Query<(Entity, &ExpiringPing)>,
 ) {
     for (entity, tracer) in &tracers {
-        if clock.elapsed_secs() >= tracer.expires_at {
+        if seconds.0 >= tracer.expires_at {
             commands.entity(entity).despawn();
         }
     }
     for (entity, ping) in &pings {
-        if clock.elapsed_secs() >= ping.0 {
+        if seconds.0 >= ping.0 {
             commands.entity(entity).despawn();
         }
     }
@@ -1018,6 +1070,7 @@ fn spawn_hud(
     mut commands: Commands,
     game: Res<Match>,
     theme: Res<UiTheme>,
+    assets: Res<AssetServer>,
     weighing: Option<Res<Weighing>>,
 ) {
     let size = UiTheme::HUD_TEXT_PX;
@@ -1071,22 +1124,34 @@ fn spawn_hud(
         ));
     }
 
+    // The row lets clicks through between the buttons, as the rest of the strip does.
+    let time_row = commands
+        .spawn((ChildOf(tide_chip), button_row(), Pickable::IGNORE))
+        .id();
+    for button in TimeButton::ALL {
+        spawn_time_button(
+            &mut commands,
+            time_row,
+            BattleTimeButton(button),
+            button,
+            button.number(speed_name),
+            &theme,
+            &assets,
+        )
+        .observe(press_time_button);
+    }
+
     commands.spawn((
         AttackMoveHint,
-        edge_hud_row(Val::Auto, Val::Px(16.0)),
+        edge_hud_row(Val::Auto, Val::Px(BOTTOM_HINT_PX)),
         Visibility::Hidden,
-        children![(
-            hud_chip(Node {
-                padding: HUD_STRIP_PADDING,
-                max_width: Val::Percent(100.0),
-                ..default()
-            }),
-            Text::new(text::ATTACK_MOVE_HINT),
-            theme.font(UiFont::Body, size),
-            TextColor(UiTheme::PRIMARY_TEXT),
-            TextLayout::justify(Justify::Center),
-            Pickable::IGNORE,
-        )],
+        children![bottom_hint(text::ATTACK_MOVE_HINT, &theme)],
+    ));
+    commands.spawn((
+        PausedStart,
+        edge_hud_row(Val::Auto, Val::Px(PAUSED_START_BOTTOM_PX)),
+        Visibility::Hidden,
+        children![(PausedStartText, bottom_hint("", &theme))],
     ));
 
     for island in game.sim.islands().iter().filter(|island| !island.swallowed) {
@@ -1137,22 +1202,22 @@ fn position_top_hud(
     mut rows: Query<&mut Node, With<EdgeHudRow>>,
     mut hints: SceneHints,
 ) {
-    let mut obstacle = crate::frame_rate::visible_bounds(&readout);
+    let frame_rate = crate::frame_rate::visible_bounds(&readout);
+    let mut obstacles = Vec::from_iter(frame_rate);
     for (parent, measured, centre) in &chips {
         let Ok(mut row) = rows.get_mut(parent.parent()) else {
             continue;
         };
         let face = crate::widgets::ui_rect(measured, centre);
-        let top = if obstacle.is_some_and(|line| overlaps_columns(face, line)) {
-            let top = crate::frame_rate::BELOW_READOUT_PX;
-            obstacle = Some(Rect::from_corners(
-                Vec2::new(face.min.x, top),
-                Vec2::new(face.max.x, top + face.height()),
-            ));
-            top
+        let top = if frame_rate.is_some_and(|line| overlaps_columns(face, line)) {
+            crate::frame_rate::BELOW_READOUT_PX
         } else {
             HUD_INSET_PX
         };
+        obstacles.push(Rect::from_corners(
+            Vec2::new(face.min.x, top),
+            Vec2::new(face.max.x, top + face.height()),
+        ));
         if row.top != px(top) {
             row.top = px(top);
         }
@@ -1161,11 +1226,11 @@ fn position_top_hud(
     for (node, measured, centre, mut transform) in &mut hints {
         let Val::Px(top) = node.top else { continue };
         let hint = crate::widgets::ui_rect(measured, centre);
-        let offset = obstacle
-            .filter(|&bounds| overlaps_columns(hint, bounds))
-            .map_or(0.0, |bounds| {
-                (bounds.max.y + crate::frame_rate::GAP_PX - top).max(0.0)
-            });
+        let offset = obstacles
+            .iter()
+            .filter(|&&bounds| overlaps_columns(hint, bounds))
+            .map(|bounds| bounds.max.y + crate::frame_rate::GAP_PX - top)
+            .fold(0.0, f32::max);
         if transform.translation.y != px(offset) {
             transform.translation.y = px(offset);
         }
@@ -1192,6 +1257,95 @@ fn edge_hud_row(top: Val, bottom: Val) -> impl Bundle {
 fn hud_chip(mut node: Node) -> (Node, Surface) {
     let surface = Elevation::Chip.components(&mut node);
     (node, surface)
+}
+
+/// A line of words at the bottom of the screen that lets clicks through.
+fn bottom_hint(words: &str, theme: &UiTheme) -> impl Bundle {
+    (
+        hud_chip(Node {
+            padding: HUD_STRIP_PADDING,
+            max_width: Val::Percent(100.0),
+            ..default()
+        }),
+        Text::new(words),
+        theme.font(UiFont::Body, UiTheme::HUD_TEXT_PX),
+        TextColor(UiTheme::PRIMARY_TEXT),
+        TextLayout::justify(Justify::Center),
+        Pickable::IGNORE,
+    )
+}
+
+fn sync_paused_start(
+    (game, pace): (Res<Match>, Res<BattlePace>),
+    bindings: Res<Bindings<Action>>,
+    mut line: Single<&mut Visibility, With<PausedStart>>,
+    mut words: Single<&mut Text, With<PausedStartText>>,
+) {
+    let waits = pace.is_paused() && !game.has_begun();
+    line.set_if_neq(if waits {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    let play = display_name(bindings.binding(Action::HomePause));
+    words.set_if_neq(Text::new(text::paused_start(&play)));
+}
+
+/// A press on the lit 2x or 3x goes back to normal speed, as beside Home's date.
+fn press_time_button(
+    activate: On<Activate>,
+    buttons: Query<&BattleTimeButton>,
+    mut pace: ResMut<BattlePace>,
+) {
+    let Ok(&BattleTimeButton(button)) = buttons.get(activate.entity) else {
+        return;
+    };
+    match button {
+        TimeButton::PausePlay => pace.toggle_pause(),
+        lit if lit.speed() == pace.speed() => pace.run_at(HomeSpeed::One),
+        faster => pace.run_at(faster.speed()),
+    }
+}
+
+/// Every button is grey once the battle has ended, and while the Pause menu or Settings hold it.
+fn light_time_buttons(
+    (game, pace): (Res<Match>, Res<BattlePace>),
+    phase: Option<Res<State<MatchPhase>>>,
+    settings: Option<Res<SettingsOpen>>,
+    mut buttons: UnlitButtons<BattleTimeButton>,
+    mut commands: Commands,
+) {
+    let held = game.sim.outcome().is_some() || settings.is_some() || !pause_closed(phase);
+    light_buttons(&mut buttons, &mut commands, |&BattleTimeButton(button)| {
+        ButtonLight {
+            lit: !held && button.speed() == pace.speed(),
+            grey: held,
+        }
+    });
+}
+
+fn draw_time_signs(
+    pace: Res<BattlePace>,
+    buttons: LitButtons<BattleTimeButton>,
+    mut signs: TimeSigns,
+) {
+    for (entity, &BattleTimeButton(button), &skin, grey) in &buttons {
+        signs.draw(entity, button, pace.speed(), skin, grey);
+    }
+}
+
+fn fit_time_buttons(
+    buttons: Query<(Entity, &BattleTimeButton, &ComputedUiRenderTargetInfo)>,
+    mut nodes: TimeButtonNodes,
+) {
+    for (entity, &BattleTimeButton(button), target) in &buttons {
+        let room = if target.logical_size().y <= SHORT_VIEW_PX {
+            ButtonRoom::Compact
+        } else {
+            ButtonRoom::Full
+        };
+        nodes.fit(entity, button, room);
+    }
 }
 
 fn sync_attack_move_hint(
@@ -1615,14 +1769,32 @@ mod tests {
         ecs::system::RunSystemOnce,
         mesh::VertexAttributeValues,
         time::TimeUpdateStrategy,
+        ui::InteractionDisabled,
+        ui_widgets::ButtonPlugin,
+        window::PrimaryWindow,
     };
+    use gt_hud::FrameRateReadout;
+    use gt_settings::{Binding, OpenSettings, Rebind};
 
     use super::*;
     use crate::driver::LookAt;
+    use crate::input::pointer_reaches_scene;
     use crate::pause::MatchPhase;
     use crate::tests::{
-        FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, sight_scenario, tap,
+        FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, launch_app_with,
+        sight_scenario, tap,
     };
+    use crate::time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX, row_px};
+    use crate::ui_feedback::Skin;
+    use crate::ui_theme::ButtonLook;
+    use crate::widgets::{
+        WorldAnchorExclusion,
+        ui_fixtures::{
+            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, point_at, press_at,
+            rect_on_screen, release, resize_view,
+        },
+    };
+    use TimeButton::{Double, PausePlay, Triple};
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -2372,10 +2544,16 @@ mod tests {
     #[test]
     fn vigil_labels_clear_the_tide_chip_and_its_shadow_at_both_display_scales() {
         let scratch = Scratch::new("vigil-tide-chip-clearance");
-        for (display_scale, chip_size, expected_top) in [
-            (1.0, Vec2::new(370.0, 29.0), 8.0),
-            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0), 25.0),
+        // The retained walks show the words on one line at 1x, 370 px wide, and on two at 2x. The
+        // low time buttons stand beside them at 1x and beside the second line at 2x, and set the
+        // height of the line they share.
+        let words_and_buttons = 370.0 + 16.0 + row_px(ButtonRoom::Compact);
+        for (display_scale, chip_size) in [
+            (1.0, Vec2::new(words_and_buttons, 32.0)),
+            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 51.0)),
         ] {
+            // Both reach under the frame rate.
+            let expected_top = crate::frame_rate::BELOW_READOUT_PX;
             let mut app = vigil_labels_app(&scratch, display_scale);
             let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / display_scale;
             let world = app.world_mut();
@@ -2384,7 +2562,6 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .parent();
-            // The retained walks show a centered one-line chip at 1× and a wrapped chip at 2×.
             let (readout, line) =
                 crate::frame_rate::tests::measure_readout(world, view_size, display_scale);
             assert_ne!(world.get::<Visibility>(readout), Some(&Visibility::Hidden));
@@ -3536,6 +3713,8 @@ mod tests {
             app.world().resource::<State<AppState>>().get(),
             &AppState::Match
         );
+        // The try-out waits for its player.
+        tap(&mut app, KeyCode::Space);
 
         // The ordinary launch has no squads, so use two human-held Pylons.
         let game = app.world().resource::<Match>();
@@ -3698,5 +3877,371 @@ mod tests {
             let mut pings = world.query::<&PingView>();
             assert_eq!(pings.iter(world).count(), 0);
         }
+    }
+
+    #[test]
+    fn a_tracer_stands_while_the_player_pauses() {
+        let scratch = Scratch::new("tracer-in-a-pause");
+        let mut app = squad_volley_app(&scratch);
+        write_squad_volley(&mut app, VOLLEY_OWN, VOLLEY_VISIBLE_ENEMY);
+        app.update();
+        let world = app.world_mut();
+        let tracer = world
+            .query_filtered::<Entity, With<TracerView>>()
+            .single(world)
+            .unwrap();
+
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(4 * FRAME));
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(app.world().get::<TracerView>(tracer).is_some());
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+        app.update();
+        assert!(app.world().get_entity(tracer).is_err());
+    }
+
+    /// The skeleton battle on a laid-out screen. Its time stands still, so only what a test does
+    /// changes anything.
+    fn laid_out_battle(
+        scratch: &Scratch,
+        flags: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> (App, Entity) {
+        let flags = [&["--scenario", SKELETON_SCENARIO][..], flags].concat();
+        let mut app = game_app_with(scratch, &flags, |app| {
+            add_ui_layout(app);
+            app.add_plugins(ButtonPlugin);
+            open_the_screen(app);
+            prepare(app);
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // The first frame brings the theme with its fonts.
+        app.update();
+        load_theme_fonts(&mut app);
+        settle(&mut app);
+        let world = app.world_mut();
+        let screen = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        (app, screen)
+    }
+
+    fn waiting_battle(scratch: &Scratch) -> (App, Entity) {
+        laid_out_battle(scratch, &["--paused-start"], |_| {})
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..4 {
+            app.update();
+        }
+    }
+
+    fn let_time_run(app: &mut App, frames: u32) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        for _ in 0..frames {
+            app.update();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        settle(app);
+    }
+
+    fn time_button(app: &mut App, wanted: TimeButton) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &BattleTimeButton)>()
+            .iter(world)
+            .find(|(_, button)| button.0 == wanted)
+            .expect("the button")
+            .0
+    }
+
+    fn click(app: &mut App, screen: Entity, button: TimeButton) {
+        let entity = time_button(app, button);
+        let at = rect_on_screen(app, entity).center();
+        press_at(app, screen, at);
+        release(app, screen);
+    }
+
+    fn speed(app: &App) -> HomeSpeed {
+        app.world().resource::<BattlePace>().speed()
+    }
+
+    fn lit(app: &mut App) -> Vec<TimeButton> {
+        let mut buttons = TimeButton::ALL.to_vec();
+        buttons.retain(|&button| {
+            let entity = time_button(app, button);
+            app.world().get::<Skin>(entity) == Some(&Skin::Button(ButtonLook::Brass))
+        });
+        buttons
+    }
+
+    fn grey(app: &mut App) -> Vec<TimeButton> {
+        let mut buttons = TimeButton::ALL.to_vec();
+        buttons.retain(|&button| {
+            let entity = time_button(app, button);
+            app.world().get::<InteractionDisabled>(entity).is_some()
+        });
+        buttons
+    }
+
+    #[test]
+    fn a_click_sets_the_battles_speed_and_a_press_on_the_lit_one_goes_back_to_normal() {
+        let scratch = Scratch::new("battle-buttons");
+        let (mut app, screen) = waiting_battle(&scratch);
+        assert_eq!(lit(&mut app), [PausePlay], "it opens paused");
+        let presses: [(TimeButton, HomeSpeed, &[TimeButton]); 11] = [
+            (PausePlay, HomeSpeed::One, &[]),
+            (Double, HomeSpeed::Two, &[Double]),
+            (Double, HomeSpeed::One, &[]),
+            (Triple, HomeSpeed::Three, &[Triple]),
+            (Triple, HomeSpeed::One, &[]),
+            (Double, HomeSpeed::Two, &[Double]),
+            (Triple, HomeSpeed::Three, &[Triple]),
+            (PausePlay, HomeSpeed::Paused, &[PausePlay]),
+            (PausePlay, HomeSpeed::Three, &[Triple]),
+            (PausePlay, HomeSpeed::Paused, &[PausePlay]),
+            (Double, HomeSpeed::Two, &[Double]),
+        ];
+        for (button, wanted, now_lit) in presses {
+            click(&mut app, screen, button);
+            assert_eq!(speed(&app), wanted, "after {button:?}");
+            assert_eq!(lit(&mut app), now_lit, "after {button:?}");
+            assert!(grey(&mut app).is_empty(), "3x is never locked in a battle");
+        }
+    }
+
+    #[test]
+    fn each_faster_button_starts_a_waiting_battle_at_its_own_speed() {
+        for (name, button, steps) in [
+            ("battle-starts-play", PausePlay, 10),
+            ("battle-starts-2x", Double, 20),
+            ("battle-starts-3x", Triple, 30),
+        ] {
+            let scratch = Scratch::new(name);
+            let (mut app, screen) = waiting_battle(&scratch);
+            let_time_run(&mut app, 10);
+            assert_eq!(app.world().resource::<Match>().sim.tick(), 0);
+            click(&mut app, screen, button);
+            let_time_run(&mut app, 10);
+            assert_eq!(app.world().resource::<Match>().sim.tick(), steps, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_strip_beside_the_buttons_reaches_the_world() {
+        let scratch = Scratch::new("battle-buttons-strip");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let [play, double, _] = TimeButton::ALL.map(|button| {
+            let entity = time_button(&mut app, button);
+            rect_on_screen(&app, entity)
+        });
+        let world = app.world_mut();
+        let clock = world
+            .query_filtered::<Entity, With<TideClockText>>()
+            .single(world)
+            .unwrap();
+        let clock = rect_on_screen(&app, clock);
+        let gap = Vec2::new((play.max.x + double.min.x) / 2.0, play.center().y);
+        for (at, reaches) in [
+            (play.center(), false),
+            (gap, true),
+            (double.center(), false),
+            (clock.center(), true),
+        ] {
+            point_at(&mut app, screen, at);
+            app.update();
+            let found = app.world_mut().run_system_once(pointer_reaches_scene);
+            assert_eq!(found.unwrap(), reaches, "at {at:?}");
+        }
+    }
+
+    fn rects<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let found: Vec<Entity> = world.query_filtered::<Entity, F>().iter(world).collect();
+        found
+            .into_iter()
+            .map(|entity| rect_on_screen(app, entity))
+            .collect()
+    }
+
+    #[test]
+    fn the_buttons_and_the_paused_line_have_room_on_both_window_sizes() {
+        for weighing in [false, true] {
+            let scratch = Scratch::new(&format!("battle-buttons-room-{weighing}"));
+            let (mut app, screen) = laid_out_battle(&scratch, &["--paused-start"], |app| {
+                if weighing {
+                    app.init_resource::<Weighing>();
+                }
+            });
+            // The frame rate shows its first figure after twelve frames.
+            let_time_run(&mut app, 14);
+            for (size, room, height) in [
+                (SCREEN, ButtonRoom::Full, BUTTON_PX),
+                (
+                    UVec2::new(720, 400),
+                    ButtonRoom::Compact,
+                    COMPACT_BUTTON_HEIGHT_PX,
+                ),
+            ] {
+                resize_view(&mut app, screen, size, 1.0);
+                settle(&mut app);
+                let window = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+                let line = rects::<With<PausedStartText>>(&mut app)[0];
+                let mut kept = vec![("the paused line", line)];
+                for button in TimeButton::ALL {
+                    let entity = time_button(&mut app, button);
+                    let hit = rect_on_screen(&app, entity);
+                    assert_eq!(hit.size(), Vec2::new(button.width(room), height));
+                    kept.push(("a button", hit));
+                }
+                let frame_rate = rects::<With<FrameRateReadout>>(&mut app);
+                assert!(!frame_rate[0].is_empty(), "the frame rate is shown");
+                let times_left = rects::<With<TimeLeftText>>(&mut app);
+                assert_eq!(times_left.len(), usize::from(weighing));
+                let others = [
+                    frame_rate,
+                    times_left,
+                    rects::<With<TideClockText>>(&mut app),
+                    rects::<With<NextPeakText>>(&mut app),
+                    rects::<With<WorldAnchorExclusion>>(&mut app),
+                    attack_move_hint(&mut app),
+                ]
+                .concat();
+                for (name, rect) in kept {
+                    assert!(
+                        window.contains(rect.min) && window.contains(rect.max),
+                        "{name} at {rect:?} in {size:?}"
+                    );
+                    for other in &others {
+                        assert!(
+                            rect.intersect(*other).is_empty(),
+                            "{name} at {rect:?} over {other:?} in {size:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The words themselves: the row they stand in is as wide as the window.
+    fn attack_move_hint(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let chip = world
+            .query_filtered::<&Children, With<AttackMoveHint>>()
+            .single(world)
+            .unwrap()[0];
+        vec![rect_on_screen(app, chip)]
+    }
+
+    /// The line that says how to begin, while it is shown.
+    fn paused_line(app: &mut App) -> Option<String> {
+        let world = app.world_mut();
+        let visibility = world
+            .query_filtered::<&Visibility, With<PausedStart>>()
+            .single(world)
+            .unwrap();
+        if *visibility == Visibility::Hidden {
+            return None;
+        }
+        text_of::<PausedStartText>(app).pop()
+    }
+
+    #[test]
+    fn a_waiting_battle_names_the_key_that_begins_it_until_time_has_run() {
+        let scratch = Scratch::new("battle-paused-line");
+        let (mut app, _) = waiting_battle(&scratch);
+        let words = |app: &mut App| paused_line(app).expect("the line");
+        assert_eq!(
+            words(&mut app),
+            "Paused. Press Space or give an order to begin."
+        );
+        app.world_mut().write_message(Rebind {
+            action: crate::Action::HomePause,
+            binding: Binding::Key(KeyCode::KeyN),
+        });
+        settle(&mut app);
+        assert_eq!(
+            words(&mut app),
+            "Paused. Press N or give an order to begin."
+        );
+
+        tap(&mut app, KeyCode::KeyN);
+        assert_eq!(paused_line(&mut app), None);
+        let_time_run(&mut app, 5);
+        tap(&mut app, KeyCode::KeyN);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        assert_eq!(paused_line(&mut app), None, "a later pause needs no help");
+    }
+
+    #[test]
+    fn the_paused_line_goes_with_the_first_order_and_a_running_start_never_shows_it() {
+        let scratch = Scratch::new("battle-paused-line-order");
+        let (mut app, _) = waiting_battle(&scratch);
+        assert!(paused_line(&mut app).is_some());
+        let order = Action::Stop {
+            squads: vec![SquadId(1)],
+        };
+        app.world_mut().resource_mut::<Match>().outbox.push(order);
+        settle(&mut app);
+        assert_eq!(speed(&app), HomeSpeed::One);
+        assert_eq!(paused_line(&mut app), None);
+
+        let (mut running, _) = laid_out_battle(&scratch, &[], |_| {});
+        assert_eq!(speed(&running), HomeSpeed::One);
+        assert_eq!(paused_line(&mut running), None);
+    }
+
+    #[test]
+    fn the_buttons_are_grey_behind_the_pause_menu_and_settings_and_lit_as_before_after_them() {
+        let scratch = Scratch::new("battle-buttons-held");
+        let (mut app, screen) = waiting_battle(&scratch);
+        click(&mut app, screen, Triple);
+
+        tap(&mut app, KeyCode::Escape);
+        settle(&mut app);
+        assert_eq!(grey(&mut app), TimeButton::ALL);
+        assert!(lit(&mut app).is_empty());
+        tap(&mut app, KeyCode::Escape);
+        settle(&mut app);
+        assert!(grey(&mut app).is_empty());
+        assert_eq!(lit(&mut app), [Triple]);
+
+        app.world_mut().write_message(OpenSettings);
+        settle(&mut app);
+        assert_eq!(grey(&mut app), TimeButton::ALL);
+        tap(&mut app, KeyCode::Escape);
+        settle(&mut app);
+        assert!(grey(&mut app).is_empty());
+        assert_eq!(lit(&mut app), [Triple]);
+    }
+
+    #[test]
+    fn a_battle_that_has_ended_stands_with_grey_buttons() {
+        let scratch = Scratch::new("battle-buttons-ended");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let mut game = app.world_mut().resource_mut::<Match>();
+        game.outbox.push(Action::Surrender);
+        app.update();
+        let_time_run(&mut app, 5);
+        assert!(app.world().resource::<Match>().sim.outcome().is_some());
+        assert_eq!(grey(&mut app), TimeButton::ALL);
+        assert!(lit(&mut app).is_empty());
+
+        let before = *app.world().resource::<BattlePace>();
+        for button in TimeButton::ALL {
+            click(&mut app, screen, button);
+        }
+        for code in [
+            KeyCode::Space,
+            KeyCode::Digit0,
+            KeyCode::Minus,
+            KeyCode::Equal,
+        ] {
+            tap(&mut app, code);
+        }
+        assert_eq!(*app.world().resource::<BattlePace>(), before);
     }
 }

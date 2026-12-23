@@ -1098,6 +1098,7 @@ fn sync_tide(
 mod tests {
     use std::time::Duration;
 
+    use af_home::rate::HomeSpeed;
     use af_sim::{
         Action, Cell, Dest, LossCause, PillarId, SectionId, Target,
         data::GameData,
@@ -1113,7 +1114,7 @@ mod tests {
     use super::*;
     use crate::{
         camera::MAX_ZOOM_M,
-        driver::LookAt,
+        driver::{BattlePace, LookAt},
         pause::MatchPhase,
         scene::{PillarView, PylonView, RockView},
         soldier_events::Casualty,
@@ -3248,5 +3249,61 @@ mod tests {
             perturbed.world().resource::<Match>().sim.state_hash(),
             twin.world().resource::<Match>().sim.state_hash()
         );
+    }
+
+    /// The Sink's falling section and the rising tide, as drawn.
+    fn falling_view(app: &mut App) -> (f32, f32) {
+        let section = root(app, SectionId(13)).unwrap().1;
+        (section.translation.y, tide_plane_y(app))
+    }
+
+    #[test]
+    fn a_paused_battle_shows_its_last_step_without_a_tremor() {
+        let scratch = Scratch::new("battle-pause-still");
+        let mut app = fall_app(&scratch);
+        advance(&mut app, 1_299);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME + FRAME / 2));
+        app.update();
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.tick(), 1_300);
+        let SectionState::Falling { alt, .. } = sim.sections()[13].state else {
+            panic!("the Sink's south section should be falling");
+        };
+        let last_step = (metres(alt), metres(sim.tide_surface()));
+        assert_ne!(falling_view(&mut app), last_step, "between two steps");
+
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 2));
+        // It moves on to the last step, as behind Escape, and rests there.
+        app.update();
+        for frame in 0..8 {
+            app.update();
+            assert_eq!(app.world().resource::<Match>().sim.tick(), 1_300);
+            assert_eq!(falling_view(&mut app), last_step, "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn at_3x_the_views_stand_between_two_steps_by_the_shorter_step() {
+        let scratch = Scratch::new("battle-3x-between");
+        let mut app = fall_app(&scratch);
+        advance(&mut app, 1_299);
+        app.world_mut()
+            .resource_mut::<BattlePace>()
+            .run_at(HomeSpeed::Three);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 3));
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 1_301);
+        let from = falling_view(&mut app).0;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 6));
+        app.update();
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 1_301);
+        let half_way = falling_view(&mut app).0;
+        app.update();
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 1_302);
+        let to = falling_view(&mut app).0;
+        assert!((from - half_way - (half_way - to)).abs() < 1e-2);
+        assert!(from > half_way && half_way > to, "{from} {half_way} {to}");
     }
 }

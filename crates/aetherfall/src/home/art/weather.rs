@@ -517,11 +517,6 @@ impl HomeWeather {
         )
     }
 
-    /// 1 once the real waterfall stands, which has mist of its own: the cloud sea's gives way.
-    fn real_fall_share(&self) -> f32 {
-        f32::from(u8::from(self.fall == Some(FallStage::Stands)))
-    }
-
     /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for. The
     /// cloud sea has its own way: the steam beside it is marched at half the window too.
     fn downscale(&self) -> u32 {
@@ -539,7 +534,7 @@ impl HomeWeather {
             steam: self.steam,
             downscale: self.downscale(),
             time_s: self.time_s(),
-            light: self.light().with_w(self.real_fall_share()),
+            light: self.light(),
             steam_light: self.steam_light(),
             evening: evening_light(self.daylight),
             weights: self.weights,
@@ -1432,7 +1427,7 @@ struct WeatherUniform {
     world_from_view: Mat4,
     /// The city root in world space, and the presentation time in seconds.
     origin_time: Vec4,
-    /// Sun share, ambient share, night share, and 1 once the real waterfall stands.
+    /// Sun share, ambient share, and night share; the fourth is unused.
     light: Vec4,
     /// As `light`, for the workshop steam.
     steam_light: Vec4,
@@ -5458,21 +5453,13 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     }
 
     #[test]
-    fn the_steam_takes_the_evenings_colour_and_the_real_waterfall_the_seas_mist() {
+    fn the_steam_takes_the_evenings_colour() {
         let scratch = Scratch::new("steam-evening");
         let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
         let mut weather = the_weather(&mut app);
         for daylight in [0.0, 0.3, 0.5, 1.0] {
             weather.daylight = daylight;
             assert_eq!(weather.extracted().evening, evening_light(daylight));
-        }
-        for (fall, share) in [
-            (None, 0.0),
-            (Some(FallStage::Awaited), 0.0),
-            (Some(FallStage::Stands), 1.0),
-        ] {
-            weather.fall = fall;
-            assert_eq!(weather.extracted().light.w, share, "{fall:?}");
         }
     }
 
