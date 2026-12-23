@@ -403,9 +403,12 @@ mod tests {
         ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
     ];
 
-    /// Bevy's lit fragment shader as its shader cache builds it from the loaded assets, checked by
-    /// naga.
-    fn lit_fragment(world: &World) -> Result<String, String> {
+    /// What the main pass adds to `FLAGS` for a material that lets light through, as the leaves do.
+    const LEAF: &[&str] = &["STANDARD_MATERIAL_DIFFUSE_TRANSMISSION"];
+
+    /// Bevy's lit fragment shader as its shader cache builds it from the loaded assets for a
+    /// material with these flags too, checked by naga.
+    fn lit_fragment(world: &World, material: &[&str]) -> Result<String, String> {
         let modules = LoadedModules {
             shaders: world
                 .resource::<Assets<Shader>>()
@@ -429,7 +432,7 @@ mod tests {
             ..Default::default()
         };
         let values = VALUES.iter().map(|(name, _)| name);
-        for flag in FLAGS.iter().chain(values) {
+        for flag in FLAGS.iter().chain(material).chain(values) {
             options.features.flags.insert((*flag).into(), true.into());
         }
         let pbr = ModulePath::new(
@@ -455,14 +458,70 @@ mod tests {
     fn bevys_lit_shader_builds_with_the_penumbra() {
         let mut app = engine_app();
 
-        let wgsl = run_until(&mut app, lit_fragment);
+        for (material, is_leaf) in [(&[] as &[&str], false), (LEAF, true)] {
+            let wgsl = run_until(&mut app, |world| lit_fragment(world, material));
 
-        for function in [
-            "sample_cascade_at_fixed_width",
-            "light_over_disc",
-            "light_past_near_throwers",
-        ] {
-            assert!(wgsl.contains(function), "no {function} in the lit shader");
+            for function in [
+                "sample_cascade_at_fixed_width",
+                "far_thrower_in_sight",
+                "light_over_disc",
+                "light_past_near_throwers",
+            ] {
+                assert!(wgsl.contains(function), "no {function} for {material:?}");
+            }
+            assert_eq!(
+                wgsl.contains("LEAF_ENGINE_EDGE_M"),
+                is_leaf,
+                "only a leaf goes over to Bevy's edge with the distance: {material:?}"
+            );
+        }
+    }
+
+    /// The number the shader gives this constant.
+    fn in_the_shader(name: &str) -> f32 {
+        let line = PENUMBRA
+            .lines()
+            .find(|line| line.starts_with(&format!("const {name}:")))
+            .unwrap_or_else(|| panic!("no {name} in the shader"));
+        let value = line.rsplit("= ").next().unwrap();
+        value.trim_end_matches(['u', ';']).parse().unwrap()
+    }
+
+    /// The looks of `far_thrower_in_sight`, for looks that go 1 m aside at the farthest.
+    fn looks_of_the_rings() -> Vec<Vec2> {
+        let turn = std::f32::consts::TAU / in_the_shader("RING_LOOKS");
+        for (name, angle) in [("TURN_IN_RING", turn), ("HALF_TURN_IN_RING", 0.5 * turn)] {
+            let (sine, cosine) = f64::from(angle).sin_cos();
+            let columns = format!("({cosine:.7}, {sine:.7}, -{sine:.7}, {cosine:.7});");
+            assert!(
+                PENUMBRA.contains(&format!("const {name}: mat2x2<f32> = mat2x2<f32>{columns}")),
+                "{name} {columns}"
+            );
+        }
+        (0..in_the_shader("RING_LOOKS") as u16)
+            .flat_map(|look| {
+                let angle = f32::from(look) * turn;
+                [
+                    Vec2::from_angle(angle),
+                    0.5 * Vec2::from_angle(angle + 0.5 * turn),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_rings_see_every_wall_whose_edge_reaches_the_point() {
+        let looks = looks_of_the_rings();
+        let farthest_edge = 1.0 / in_the_shader("LOOK_ASIDE");
+        for direction in 0..3_600_u16 {
+            let toward_the_wall = Vec2::from_angle(f32::from(direction).to_radians() / 10.0);
+            assert!(
+                looks
+                    .iter()
+                    .any(|look| look.dot(toward_the_wall) >= farthest_edge),
+                "a wall {farthest_edge} m aside at {} degrees",
+                f32::from(direction) / 10.0
+            );
         }
     }
 
