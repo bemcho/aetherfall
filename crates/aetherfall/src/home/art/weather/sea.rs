@@ -14,8 +14,7 @@
 //! - **The outline map** belongs to one city release. With another city the sea is drawn without
 //!   the wisps at the cliff, the mist at the waterfall and the island's shadow, and a warning says
 //!   so once.
-//! - **By hand**, with `--agent-playtest`: [`STORM_KEY`] steps the storm, [`RESOLUTION_KEY`]
-//!   switches between full and half resolution.
+//! - **By hand**, with `--agent-playtest`: [`STORM_KEY`] steps the storm.
 
 use std::f64::consts::TAU;
 
@@ -67,45 +66,30 @@ pub(super) const SEA_SHADER: &str = "shaders/home_cloud_sea.wesl";
 /// With `--agent-playtest`, steps the storm from fair to full by quarters and back to fair.
 const STORM_KEY: KeyCode = KeyCode::Numpad3;
 const STORM_STEP: f32 = 0.25;
-/// With `--agent-playtest`, switches between full and half resolution.
-const RESOLUTION_KEY: KeyCode = KeyCode::Numpad4;
 
 /// The SHA-256 of `heights.bin` in the city release that `outline.ktx2` was baked from. The bake
 /// prints it.
 const OUTLINE_CITY_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
 
-/// How finely the sea is marched. Full stands until the owner has judged both in the game; the
-/// other goes before the merge.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SeaResolution {
-    #[default]
-    Full,
-    Half,
-}
-
-impl SeaResolution {
-    /// The march's budget: the sea keeps its steps in its shader.
-    pub(super) fn budget(self) -> MarchBudget {
-        MarchBudget {
-            downscale: match self {
-                Self::Full => 1,
-                Self::Half => 2,
-            },
-            ..default()
-        }
-    }
-
-    fn other(self) -> Self {
-        match self {
-            Self::Full => Self::Half,
-            Self::Half => Self::Full,
-        }
+/// The march's budget for a picture of `picture_scale` pixels per window pixel along each side: the
+/// sea keeps its steps in its shader, and is marched at half the window. A larger picture smooths
+/// the edges of the city; clouds have none to smooth.
+pub(super) fn budget(picture_scale: f32) -> MarchBudget {
+    let downscale = if picture_scale >= 2.0 {
+        4
+    } else if picture_scale >= 1.5 {
+        3
+    } else {
+        2
+    };
+    MarchBudget {
+        downscale,
+        ..default()
     }
 }
 
 pub(super) fn add(app: &mut App) {
     app.init_resource::<Storm>()
-        .init_resource::<SeaResolution>()
         .init_resource::<SeaMotion>()
         .init_resource::<HeldSea>()
         .init_resource::<SeaDrawn>()
@@ -144,18 +128,10 @@ pub(super) fn is_agent_playtest(flags: Option<Res<GameFlags>>) -> bool {
     flags.is_some_and(|flags| flags.0.agent_playtest)
 }
 
-fn change_by_hand(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut storm: ResMut<Storm>,
-    mut resolution: ResMut<SeaResolution>,
-) {
+fn change_by_hand(keys: Res<ButtonInput<KeyCode>>, mut storm: ResMut<Storm>) {
     if keys.just_pressed(STORM_KEY) {
         *storm = stepped(*storm);
         info!("Home weather: storm {:.2}", storm.share());
-    }
-    if keys.just_pressed(RESOLUTION_KEY) {
-        *resolution = resolution.other();
-        info!("Home weather: cloud sea resolution {:?}", *resolution);
     }
 }
 
@@ -1099,9 +1075,8 @@ pub(super) mod tests {
         assert!(held.was_drawn(), "with other pipelines");
     }
 
-    fn set_by_hand(app: &App) -> (Storm, SeaResolution) {
-        let world = app.world();
-        (*world.resource(), *world.resource())
+    fn set_by_hand(app: &App) -> Storm {
+        *app.world().resource()
     }
 
     fn drifted(app: &App) -> SeaMotion {
@@ -1109,17 +1084,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_hand_keys_work_only_with_agent_playtest() {
+    fn the_storm_key_works_only_with_agent_playtest() {
         let scratch = Scratch::new("cloud-sea-keys");
-        let untouched = (Storm::default(), SeaResolution::Full);
-        let stepped_once = (Storm::at(STORM_STEP), SeaResolution::Half);
+        let untouched = Storm::default();
+        let stepped_once = Storm::at(STORM_STEP);
         for (flags, expected) in [
             (&["--rock-city"][..], untouched),
             (&["--rock-city", "--agent-playtest"], stepped_once),
         ] {
             let mut app = launched(&scratch, flags);
             tap(&mut app, STORM_KEY);
-            tap(&mut app, RESOLUTION_KEY);
             assert_eq!(set_by_hand(&app), expected, "{flags:?}");
         }
     }
@@ -1131,12 +1105,11 @@ pub(super) mod tests {
         assert_ne!(drifted(app), before, "{when}: the clouds stood");
     }
 
-    /// Neither the wind nor the hand keys reach the clouds.
+    /// Neither the wind nor the storm key reaches the clouds.
     fn assert_the_clouds_hold(app: &mut App, when: &str) {
         app.update();
         let held = (drifted(app), set_by_hand(app));
         tap(app, STORM_KEY);
-        tap(app, RESOLUTION_KEY);
         assert_eq!((drifted(app), set_by_hand(app)), held, "{when}");
     }
 
@@ -1159,11 +1132,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn full_and_half_resolution_change_places() {
-        assert_eq!(SeaResolution::default(), SeaResolution::Full);
-        assert_eq!(SeaResolution::Full.budget().downscale, 1);
-        assert_eq!(SeaResolution::Full.other().budget().downscale, 2);
-        assert_eq!(SeaResolution::Full.other().other(), SeaResolution::Full);
+    fn the_sea_is_marched_at_half_the_window_but_never_coarser() {
+        for (picture_scale, divisor) in [(1.0, 2), (1.49, 2), (1.5, 3), (1.99, 3), (2.0, 4)] {
+            assert_eq!(budget(picture_scale).downscale, divisor, "{picture_scale}x");
+        }
     }
 
     /// The shader keeps the sea below the lowest line of sight, so its camera must be Home's.

@@ -738,8 +738,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **What and how it shows:** Before the tile filter a walk read High at 1.21 and 1.48 ms over Off
   (walks `c84c0a9` and `d5c0d48`, 1280x720, no clock of the card, so neither is proven). The
   composite now loads about 12.5 texels a pixel with clouds (it loaded 8), about 20.5 with clouds
-  and steam. Ultra, which marches at full resolution, loads 18 (26 with steam) since task
-  `cloud-dots`; it loaded 1 (2 with steam). `tools/speed/clouds.sh` reports the cost at 2560x1440
+  and steam. Ultra marches at half the window since task `ultra-clouds-speed` and loads as many; a
+  pixel that looks through clear air alone loads none. `tools/speed/clouds.sh` reports the cost at 2560x1440
   and judges none (owner, 22/12/2026); no speed is measured until the owner says so. The card's
   clock follows the load, so its lines may all end in `estimate`.
 - **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; the

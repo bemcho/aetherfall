@@ -30,7 +30,7 @@
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass, which the graphics owner (`graphics.rs`) gives Home's camera in
-//!   today's light and in the look's, and writes a quarter- or half-resolution set of targets:
+//!   today's light and in the look's, and writes a set of targets at a half to a quarter of its size:
 //!   radiance and transmittance, and the view depth it marched to. The upsample blends texels by
 //!   depth into the view's target: scene * transmittance + radiance. The clouds start their steps
 //!   in a 2x2 tile of four and are blended over exactly one tile, two or three texels a side, so
@@ -132,7 +132,7 @@ mod waterfall;
 
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
 pub(in crate::home) use self::outlying::LandMaterial;
-use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate, SeaResolution};
+use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate};
 pub(super) use self::waterfall::evening_light;
 pub(in crate::home) use self::waterfall::waterfall_pending;
 use self::waterfall::{FallStage, HeldFall, HomeFall};
@@ -151,6 +151,7 @@ use crate::{
         text::HomeText,
     },
     pause::pause_closed,
+    present::WantedSize,
     scene::HomeCover,
 };
 
@@ -271,8 +272,8 @@ impl CloudQuality {
         }
     }
 
-    /// What one frame marches; Ultra's sea is marched at the resolution `sea`.
-    fn budget(self, sea: SeaResolution) -> Option<MarchBudget> {
+    /// What one frame marches in a picture of `picture_scale` pixels per window pixel.
+    fn budget(self, picture_scale: f32) -> Option<MarchBudget> {
         match self {
             Self::Off => None,
             Self::Low => Some(MarchBudget {
@@ -291,7 +292,7 @@ impl CloudQuality {
                 ring_steps: 48,
                 shell_steps: 32,
             }),
-            Self::Ultra => Some(sea.budget()),
+            Self::Ultra => Some(sea::budget(picture_scale)),
         }
     }
 }
@@ -360,7 +361,7 @@ impl CloudsRow<'_> {
     }
 }
 
-/// How much one weather frame marches: the target's divisor of the window on each axis, the
+/// How much one weather frame marches: the target's divisor of the drawn picture on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
 /// several hundred steps a layer offline; these counts are far fewer, and their cost in the game
 /// is not proven.
@@ -521,8 +522,12 @@ impl HomeWeather {
         f32::from(u8::from(self.fall == Some(FallStage::Stands)))
     }
 
-    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for.
+    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for. The
+    /// cloud sea has its own way: the steam beside it is marched at half the window too.
     fn downscale(&self) -> u32 {
+        if let Some((CloudQuality::Ultra, sea)) = self.clouds {
+            return sea.downscale;
+        }
         let clouds = self.clouds.map(|(_, budget)| budget.downscale);
         let steam = self.steam.map(|march| march.downscale);
         clouds.into_iter().chain(steam).min().unwrap_or(1)
@@ -851,7 +856,8 @@ pub(super) struct PassRequest<'w, 's> {
     sky: Query<'w, 's, (), With<SkyRoot>>,
     city: ShownCity<'w, 's>,
     vents: Option<Res<'w, SteamVents>>,
-    sea: Option<Res<'w, SeaResolution>>,
+    /// None in a headless app.
+    picture: Option<Res<'w, WantedSize>>,
     /// None in a headless app.
     fall: Option<Res<'w, HeldFall>>,
 }
@@ -918,10 +924,10 @@ impl PassRequest<'_, '_> {
             SteamQuality::from_setting(self.stored(STEAM_SETTING)),
             SteamQuality::DEFAULT,
         );
-        let sea = self.sea.as_deref().copied().unwrap_or_default();
+        let picture_scale = self.picture.as_deref().map_or(1.0, WantedSize::factor);
         Wanted {
             clouds: clouds
-                .budget(sea)
+                .budget(picture_scale)
                 .map(|budget| (clouds, budget))
                 .filter(|_| self.sky_shows()),
             steam: self
@@ -2623,7 +2629,8 @@ mod shader_mirror {
         Nearest(usize),
         /// No steam: radiance 0, transmittance 1.
         Clear,
-        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`.
+        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`, or its
+        /// `own_clouds` in the cloud sea.
         CloudsBeforeIt,
         /// The nearest tap, weighed by the share of its steam that lies before the pixel.
         BehindSteam { tap: usize, share: f32 },
@@ -2640,6 +2647,14 @@ mod shader_mirror {
         match gather(depth, taps) {
             Gathered::InFrontOfAll { .. } => UpsamplePick::CloudsBeforeIt,
             Gathered::Shared(pick) => pick,
+        }
+    }
+
+    /// `gather` and the cloud sea's `cloud_pick`: no texel stands in for a surface it did not see.
+    pub(super) fn sea_pick(depth: f32, taps: &[Tap]) -> UpsamplePick {
+        match cloud_pick(depth, taps) {
+            UpsamplePick::Nearest(_) => UpsamplePick::CloudsBeforeIt,
+            pick => pick,
         }
     }
 
@@ -2925,14 +2940,14 @@ mod tests {
 
     #[test]
     fn the_quality_row_maps_each_choice_to_its_budget() {
-        assert_eq!(CloudQuality::Off.budget(SeaResolution::Full), None);
-        let low = CloudQuality::Low.budget(SeaResolution::Full).unwrap();
+        assert_eq!(CloudQuality::Off.budget(1.0), None);
+        let low = CloudQuality::Low.budget(1.0).unwrap();
         assert_eq!(
             (low.downscale, low.sun_steps),
             (4, 4),
             "quarter-res, 4 sun steps"
         );
-        let high = CloudQuality::High.budget(SeaResolution::Full).unwrap();
+        let high = CloudQuality::High.budget(1.0).unwrap();
         assert_eq!(
             (high.downscale, high.sun_steps),
             (2, 6),
@@ -2946,9 +2961,13 @@ mod tests {
         ] {
             assert!(primary(low) > 0 && primary(low) < primary(high));
         }
-        for resolution in [SeaResolution::Full, SeaResolution::Half] {
-            let ultra = CloudQuality::Ultra.budget(resolution);
-            assert_eq!(ultra, Some(resolution.budget()), "the sea has its own");
+        for picture_scale in [1.0, 1.5] {
+            let ultra = CloudQuality::Ultra.budget(picture_scale);
+            assert_eq!(
+                ultra,
+                Some(sea::budget(picture_scale)),
+                "the sea has its own"
+            );
         }
         for (value, quality) in [
             ("off", CloudQuality::Off),
@@ -3210,10 +3229,7 @@ mod tests {
         );
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Low);
-        assert_eq!(
-            Some(weather.budget()),
-            CloudQuality::Low.budget(SeaResolution::Full)
-        );
+        assert_eq!(Some(weather.budget()), CloudQuality::Low.budget(1.0));
     }
 
     fn seas(app: &mut App) -> usize {
@@ -3234,7 +3250,7 @@ mod tests {
         choose_clouds(&mut app, "ultra");
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Ultra);
-        assert_eq!(weather.budget(), SeaResolution::default().budget());
+        assert_eq!(weather.budget(), sea::budget(1.0));
         assert_eq!(seas(&mut app), 1);
 
         choose_clouds(&mut app, "low");
@@ -4421,27 +4437,10 @@ mod tests {
     }
 
     #[test]
-    fn at_full_resolution_a_pixel_stands_on_the_texel_it_marched() {
-        let size = UVec2::new(64, 65);
-        assert_eq!(low_res_size(size, 1), size, "a texel for each pixel");
-        for pixel in [0, 1, 9, 63] {
-            assert_eq!(place(pixel, 1), pixel as f32);
-        }
-        // Its steam is that texel's own, and its clouds blend the tile about it.
-        let at = Vec2::new(place(9, 1), place(10, 1));
-        let steam = four_texels(at);
-        assert_eq!(steam[0], (IVec2::new(9, 10), 1.0));
-        assert!(steam[1..].iter().all(|(_, share)| *share == 0.0));
-        let clouds = one_tile(at, size);
-        assert_eq!(clouds.len(), 9);
-        assert_eq!(clouds[4], (IVec2::new(9, 10), 0.25));
-    }
-
-    #[test]
     fn the_screens_edges_take_a_quarter_from_each_start_too() {
         // The first and last columns and rows of even and odd windows, at Ultra's, High's and Low's
         // scale.
-        for downscale in [1, 2, 4] {
+        for downscale in [2, 3, 4] {
             for size in [64, 65, 66, 67] {
                 let texels = low_res_size(UVec2::splat(size), downscale);
                 for pixel in [0, 1, 2, 3, size - 3, size - 2, size - 1] {
@@ -4533,6 +4532,17 @@ mod tests {
         assert_eq!(pick, UpsamplePick::Nearest(1));
     }
 
+    #[test]
+    fn sky_through_a_railing_has_its_own_cloud_sea() {
+        let rails = taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]);
+        assert_eq!(sea_pick(NO_SURFACE, &rails), UpsamplePick::CloudsBeforeIt);
+        let one_texel_sees_it = taps([40.0, NO_SURFACE, 41.0, 39.0], [0.25; 4]);
+        assert!(matches!(
+            sea_pick(NO_SURFACE, &one_texel_sees_it),
+            UpsamplePick::Blend(_)
+        ));
+    }
+
     const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
     let cell = pixel % 2u;
     return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
@@ -4573,16 +4583,38 @@ mod tests {
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
+    const SEA_PICK_SOURCE: &str = r"@if(CLOUD_SEA)
+fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
+        return own_clouds(ndc, surface);
+    }
+    return found.blended / found.weight;
+}";
+
+    const SEES_NO_CLOUD_SOURCE: &str = r"@if(CLOUD_SEA)
+fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
+    let ray = camera_ray(ndc);
+    let reach = sea_reach(ray, surface_distance(ray, ndc, surface));
+    return reach.x >= reach.y;
+}";
+
+    const CLOUDS_AT_SOURCE: &str = r"fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if sees_no_cloud(ndc, surface) {
+        return CLEAR;
+    }
+    return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+}";
+
     const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
-    let clouds = cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    let clouds = clouds_at(texel, ndc, surface, depth);
     let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
     return over(steam, clouds);
 }
 @else
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if any(weather.layer_weights > vec4<f32>(0.0)) {
-        return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+        return clouds_at(texel, ndc, surface, depth);
     }
     return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
 }";
@@ -4614,6 +4646,9 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
+            SEA_PICK_SOURCE,
+            SEES_NO_CLOUD_SOURCE,
+            CLOUDS_AT_SOURCE,
             COMPOSITE_SOURCE,
             UPSAMPLE_SOURCE,
         ] {
@@ -4943,6 +4978,20 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         choose_steam(&mut app, "high");
         assert_eq!(the_weather(&mut app).downscale(), 2);
         assert_eq!(the_weather(&mut app).quality(), CloudQuality::Low);
+    }
+
+    #[test]
+    fn the_sea_follows_the_render_scale_whatever_the_steam_asks() {
+        let scratch = Scratch::new("sea-downscale");
+        let rows = [(CLOUDS_SETTING, "ultra"), (STEAM_SETTING, "high")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        assert!(the_weather(&mut app).steam.is_some());
+        assert_eq!(the_weather(&mut app).downscale(), 2);
+        app.insert_resource(WantedSize::scaled_by(1.5));
+        app.update();
+        assert_eq!(the_weather(&mut app).downscale(), 3);
+        choose_steam(&mut app, "low");
+        assert_eq!(the_weather(&mut app).downscale(), 3);
     }
 
     /// Live Home with `rows` set, under a city of its own.
