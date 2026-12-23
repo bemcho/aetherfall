@@ -49,10 +49,18 @@
 # one set of stills most were read on. Job d6d8645e passed with the rules before the repairs; no walk
 # has run with these. Readings and history: aetherfall.worktrees/reports/taa-todays-light/WALK-LIMITS.md
 # SMAA against TAA:
-#   - sand and water boxes: 1 level. Set from walk f5193099 (moving stills differed by 1.3 at most).
+#   - stone and water boxes: 1 level. Set from walk f5193099 (moving stills differed by 1.3 at most).
+#     The stone lay on a roof until release r8b made that roof a garden (3.02 levels in job 9bf75b45).
+#     Now it is paving that no plant of r8b touches: 0.64 there, 0.86 in job 8d8a787f. The walk fails if
+#     over 1 % of the box is greener or bluer than red, as plants are and this stone is not.
 #   - sky, in the two lower corners of the opening view: 2 levels a channel. Set by the lead.
 #   - mean colour of each 80 px tile of opening, at-222, canal and at-40: 5 levels. The run read 3.98,
 #     3.28 and 3.90 in opening, canal and at-40.
+#   - one tile of the opening view, 1200:1040, is judged by its smooth pixels alone, those that differ
+#     by at most 24 levels from every neighbour in both pictures: 2 levels, and at least 10 % of the tile
+#     must be smooth. Thin brass rings, bright windows and blossoms before the cliff fill it, which TAA
+#     draws darker than SMAA: as a whole it read 5.18 in job 9bf75b45 and 3.90 in 8d8a787f, its smooth
+#     28 % read 1.38 and 1.25.
 #   - at-222 has a cap of 12.5 while TAA is not the default, then 5: the run read 8.17 there (plants;
 #     7.9 at the side stairs and window bars). There TAA is nearer the truth than SMAA pixel by pixel,
 #     so before TAA becomes the default this limit is measured again, against a truth picture.
@@ -125,6 +133,7 @@
 #   - A ghost that never fades and stays within 5 levels of SMAA's picture in every tile.
 #   - A flicker in a patch under 8 % of a tile (3 % over 20 levels), or four times that where four tiles
 #     meet; one inside the stair caps; one that four stills do not catch.
+#   - In the opening view's tile 1200:1040, a fault of its fine edges alone.
 #   - A shift of colour within the limits; a patch smaller than a tile counts only by its share.
 #   - A stale picture that differs from the last by a single pixel.
 #   - live-clouds and the Rock City TAA stills are only checked for being there. Trails, crawl and the
@@ -431,8 +440,9 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 # An even surface of one still each, as left, top, right and bottom of a 2560x1440 picture. The
 # sky is judged by APART's boxes.
+BARE_STONE = ("at-222", (2220, 980, 2420, 1100))
 EVEN_BOXES = {
-    "sand": ("at-222", (2340, 1220, 2540, 1340)),
+    "stone": BARE_STONE,
     "water": ("canal", (1700, 1000, 1900, 1200)),
 }
 STILLS = ("opening", "at-222", "canal", "at-40")
@@ -441,6 +451,8 @@ MOVING_PAIRS = ("water-near", "garden-wind")
 MOVING_STILLS = (*(f"{scene}-{number}" for scene in MOVING_PAIRS for number in (1, 2)), "pan-moving")
 # A move's two pictures once settled.
 SETTLED_MOMENTS = ("settled", "still")
+# Of the bare stone, the share that may be greener or bluer than red.
+PLANTS_SHARE_MAX = 0.01
 COLOUR_LEVELS_MAX = 1.0
 SKY_LEVELS_MAX = 2.0
 SOFT_BLUR_PX = 1.0
@@ -490,6 +502,12 @@ SETTLED_SWINGING_SHARE_MAX = 0.005
 SETTLED_GLARING_SHARE_MAX = 0.001
 # Mean colour, SMAA against TAA: of each tile, and of each still as a whole.
 TILE_COLOUR_LEVELS_MAX = 5.0
+# The tile of fine bright edges (the walk's header): its smooth pixels differ from every neighbour by at
+# most so many levels.
+FINE_EDGED_TILE = ("opening", (1200, 1040, 1280, 1120))
+SMOOTH_LEVELS = 24
+SMOOTH_SHARE_MIN = 0.1
+SMOOTH_COLOUR_LEVELS_MAX = 2.0
 FAR_VIEW = "at-222"
 FAR_VIEW_TILE_COLOUR_CAP = 12.5
 VIEW_COLOUR_LEVELS_MAX = 2.0
@@ -600,7 +618,21 @@ def judge_colour(surface, shot, boxes, levels_max):
         failures.append(f"{surface} differs by {apart:.2f} levels")
 
 
+def judge_bare_stone():
+    """Plants in the box would be judged as stone."""
+    for run in (smaa, taa):
+        shot, box = BARE_STONE
+        red, green, blue = cut(picture(run, shot), box).split()
+        other = ImageChops.subtract(ImageChops.lighter(green, blue), red)
+        planted = share(other.point(lambda level: 255 if level else 0))
+        if planted > PLANTS_SHARE_MAX:
+            failures.append(f"plants stand on the bare stone of {shot}: {planted:.1%} of the box at {place(box)} "
+                            f"is greener or bluer than red, over {PLANTS_SHARE_MAX:.0%}: choose another box")
+            return
+
+
 def judge_colours():
+    judge_bare_stone()
     judge_colour("sky", "opening", APART["sky"], SKY_LEVELS_MAX)
     for surface, (shot, box) in EVEN_BOXES.items():
         judge_colour(surface, shot, [box], COLOUR_LEVELS_MAX)
@@ -610,13 +642,41 @@ def tile_colour_limit(shot):
     return FAR_VIEW_TILE_COLOUR_CAP if shot == FAR_VIEW and stairs_tolerated else TILE_COLOUR_LEVELS_MAX
 
 
+def smooth_pixels(image):
+    """White where a pixel is within SMOOTH_LEVELS of each of its neighbours in every channel."""
+    spread = ImageChops.difference(image.filter(ImageFilter.MaxFilter(3)), image.filter(ImageFilter.MinFilter(3)))
+    red, green, blue = spread.split()
+    return ImageChops.lighter(ImageChops.lighter(red, green), blue).point(
+        lambda level: 255 if level <= SMOOTH_LEVELS else 0)
+
+
+def judge_fine_edged_tile():
+    """TAA draws thin bright edges darker, so this tile's mean tells of them, not of its colour."""
+    shot, box = FINE_EDGED_TILE
+    stills = [picture(run, shot) for run in (smaa, taa)]
+    smooth = ImageChops.darker(*(cut(smooth_pixels(still), box) for still in stills))
+    found = share(smooth)
+    if found < SMOOTH_SHARE_MIN:
+        failures.append(f"{shot}: only {found:.1%} of the tile at {place(box)} is smooth, under "
+                        f"{SMOOTH_SHARE_MIN:.0%}: too little to judge its colour")
+        return
+    under_smaa, under_taa = (ImageStat.Stat(cut(still, box), smooth).mean for still in stills)
+    apart = max(abs(a - b) for a, b in zip(under_smaa, under_taa))
+    print(f"walk-taa: {shot}: the smooth {found:.1%} of the fine-edged tile at {place(box)} differ by {apart:.2f} "
+          f"levels between SMAA and TAA (limit {SMOOTH_COLOUR_LEVELS_MAX:.2f}; {UNPROVEN})")
+    if apart > SMOOTH_COLOUR_LEVELS_MAX:
+        failures.append(f"{shot}: the smooth pixels of the tile at {place(box)} differ by {apart:.2f} levels, over "
+                        f"{SMOOTH_COLOUR_LEVELS_MAX:.2f}")
+
+
 def worst_tile_colour(shot):
     """How far apart the mean colour of the worst tile of a still is between SMAA and TAA, and where
-    that tile begins."""
+    that tile begins. The fine-edged tile has a rule of its own."""
     under_smaa, under_taa = (tile_means(picture(run, shot)) for run in (smaa, taa))
-    apart = [max(abs(a - b) for a, b in zip(*pair)) for pair in zip(under_smaa, under_taa)]
-    worst = max(apart)
-    return worst, place(tile_boxes()[apart.index(worst)])
+    apart = {box: max(abs(a - b) for a, b in zip(*pair))
+             for box, *pair in zip(tile_boxes(), under_smaa, under_taa) if (shot, box) != FINE_EDGED_TILE}
+    worst = max(apart, key=apart.get)
+    return apart[worst], place(worst)
 
 
 def judge_view_colour(shot):
@@ -988,6 +1048,7 @@ def judge_life():
 judge_colours()
 for shot in STILLS:
     judge_view_colour(shot)
+judge_fine_edged_tile()
 judge_sharpness()
 judge_no_repeats(HELD_STILLS)
 report_held_view()
