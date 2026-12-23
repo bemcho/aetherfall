@@ -383,8 +383,9 @@ fn holds_the_eye(material: &str) -> bool {
     !LOW_PLANTS.contains(&named) && !PASSED_THROUGH.iter().any(|word| kind.contains(word))
 }
 
-/// Whether this is the mesh of a plant that stands up from the ground.
-fn is_standing_plant(path: &AssetPath) -> bool {
+/// Whether this is the mesh of a single plant, no cell's soil. The hanging ones and the vines of
+/// the pillars count too: they keep the eye out of their leaves and hardly raise the map.
+fn is_single_plant(path: &AssetPath) -> bool {
     path.source().as_str() == Some("gardens")
         && path.path().starts_with("species")
         && path
@@ -398,7 +399,7 @@ fn is_standing_plant(path: &AssetPath) -> bool {
 fn tall_crown(path: &AssetPath, bounds: &Aabb, placed: &GlobalTransform) -> Option<Crown> {
     let scale = placed.scale();
     let is_tall = 2.0 * bounds.half_extents.y * scale.y >= TALL_PLANT_M;
-    (is_tall && is_standing_plant(path))
+    (is_tall && is_single_plant(path))
         .then(|| Crown::of(&bending_tree_bounds(bounds, scale), placed.affine()))
 }
 
@@ -1009,14 +1010,19 @@ mod made {
         /// The map of the release installed at `city`, read as the game reads it, its parts
         /// standing `root_m` up as `home/art/city.rs` places them. The gardens are left out.
         pub(crate) fn of_installed_city(city: &Path, root_m: f32) -> Self {
-            let turning = TurningParts::shipped();
-            let mut faces = Vec::new();
-            for (file, placed) in installed_modules(city, root_m) {
-                let bytes = std::fs::read(file).unwrap();
-                add_faces(&bytes, placed, &turning, &mut faces).unwrap();
-            }
-            Self::made_of(&faces)
+            Self::made_of(&installed_faces(city, root_m))
         }
+    }
+
+    /// The faces the map takes of the release at `city`, its parts standing `root_m` up.
+    pub(super) fn installed_faces(city: &Path, root_m: f32) -> Vec<Triangle> {
+        let turning = TurningParts::shipped();
+        let mut faces = Vec::new();
+        for (file, placed) in installed_modules(city, root_m) {
+            let bytes = std::fs::read(file).unwrap();
+            add_faces(&bytes, placed, &turning, &mut faces).unwrap();
+        }
+        faces
     }
 
     /// The file of each part of the release at `city` that the map reads, and where it stands.
@@ -1045,7 +1051,10 @@ mod tests {
     use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
 
     use super::super::art::gardens::{InstalledPlant, installed_plants, swaying_tree_box};
-    use super::{made::installed_modules, *};
+    use super::{
+        made::{installed_faces, installed_modules},
+        *,
+    };
 
     fn height_at(map: &CoverMap, x: f32, z: f32) -> f32 {
         let map = map.standing().expect("a made map stands");
@@ -1155,8 +1164,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_gardens_species_but_their_soil_are_standing_plants() {
-        let is_plant = |path: &'static str| is_standing_plant(&AssetPath::parse(path));
+    fn only_the_gardens_species_but_their_soil_are_single_plants() {
+        let is_plant = |path: &'static str| is_single_plant(&AssetPath::parse(path));
         assert!(is_plant(
             "gardens://species/detail/elder.glb#Mesh0/Primitive0"
         ));
@@ -1241,13 +1250,31 @@ mod tests {
             .collect()
     }
 
-    fn installed_faces(city: &Path) -> Vec<Triangle> {
-        let turning = TurningParts::shipped();
-        let mut faces = Vec::new();
-        for (file, placed) in installed_modules(city, 0.0) {
-            add_faces(&std::fs::read(file).unwrap(), placed, &turning, &mut faces).unwrap();
+    /// The map of the city alone and with the gardens.
+    struct InstalledMaps {
+        bare: HeightMap,
+        planted: HeightMap,
+    }
+
+    impl InstalledMaps {
+        fn heights_m(&self, east: f32, south: f32) -> (f32, f32) {
+            let at = Vec3::new(east, 0.0, south);
+            let height_m = |map: &HeightMap| map.height_m(at).unwrap();
+            (height_m(&self.bare), height_m(&self.planted))
         }
-        faces
+
+        /// Prints both heights at each place of `AETHERFALL_EYE_PLACES`, a file of lines
+        /// `east south`, if it is given.
+        fn print_eye_places(&self) {
+            let Some(file) = std::env::var_os("AETHERFALL_EYE_PLACES") else {
+                return;
+            };
+            for place in std::fs::read_to_string(file).unwrap().lines() {
+                let (east, south) = place.split_once(' ').unwrap();
+                let heights_m = self.heights_m(east.parse().unwrap(), south.parse().unwrap());
+                println!("eye {place}: {heights_m:?}");
+            }
+        }
     }
 
     /// The highest that the crowns may hold the eye at `at`. Their slopes start up to two cells
@@ -1261,28 +1288,27 @@ mod tests {
         crowns.iter().map(by_crown).fold(f32::MIN, f32::max)
     }
 
-    /// Of the release in `AETHERFALL_CITY_DIR` and the gardens beside it. Prints how high the eye
-    /// is kept over the city alone and with the gardens at each place of `AETHERFALL_EYE_PLACES`,
-    /// a file of lines `east south`.
+    /// Of the release in `AETHERFALL_CITY_DIR` and the gardens beside it. It looks at the middles
+    /// of cells: between them a wall's slope and a crown's are blended, higher than either.
     #[test]
     #[ignore = "slow: reads and maps an installed city release"]
     fn in_the_installed_city_a_tall_plant_lifts_the_eye_by_its_own_crown_alone() {
-        let city = PathBuf::from(std::env::var_os("AETHERFALL_CITY_DIR").unwrap());
+        let city = std::env::var_os("AETHERFALL_CITY_DIR").expect("AETHERFALL_CITY_DIR");
+        let city = PathBuf::from(city);
         let crowns = installed_crowns(&city.with_file_name("gardens"));
-        let faces = installed_faces(&city);
-        let bare = HeightMap::of(&faces, &[]).unwrap();
-        let planted = HeightMap::of(&faces, &crowns).unwrap();
-        let kept = |at: Vec2| {
-            let at = Vec3::new(at.x, 0.0, at.y);
-            (bare.height_m(at).unwrap(), planted.height_m(at).unwrap())
+        let faces = installed_faces(&city, 0.0);
+        let maps = InstalledMaps {
+            bare: HeightMap::of(&faces, &[]).unwrap(),
+            planted: HeightMap::of(&faces, &crowns).unwrap(),
         };
+        maps.print_eye_places();
         let (mut free, mut near) = (0, 0);
         for (east, south) in (-480_i16..480)
             .step_by(7)
             .flat_map(|east| (-370_i16..370).step_by(7).map(move |south| (east, south)))
         {
-            let at = Vec2::new(east.into(), south.into());
-            let (bare_m, planted_m) = kept(at);
+            let at = Vec2::new(east.into(), south.into()) + Vec2::splat(CELL_M / 2.0);
+            let (bare_m, planted_m) = maps.heights_m(at.x, at.y);
             let highest_m = highest_by_crowns(&crowns, at);
             if highest_m <= bare_m {
                 assert_eq!(planted_m, bare_m, "no tall plant near {at}");
@@ -1300,14 +1326,6 @@ mod tests {
             crowns.len()
         );
         assert!(free > 1_000 && near > 1_000);
-        let places = std::env::var_os("AETHERFALL_EYE_PLACES")
-            .map(|file| std::fs::read_to_string(file).unwrap())
-            .unwrap_or_default();
-        for place in places.lines() {
-            let (east, south) = place.split_once(' ').unwrap();
-            let at = Vec2::new(east.parse().unwrap(), south.parse().unwrap());
-            println!("eye {place}: {:?}", kept(at));
-        }
     }
 
     /// The map of one cypress 15 m tall with a crown 6 m wide.

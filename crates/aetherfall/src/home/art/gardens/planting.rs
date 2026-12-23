@@ -622,33 +622,40 @@ pub(in crate::home) fn swaying_tree_box(radius: f32, scale: Vec3) -> Aabb {
     swaying_bounds(&bounds, scale)
 }
 
-/// A plant of an installed release, in the bounds and the place its detail mesh has in the game.
+/// One mesh of a plant of an installed release, in the bounds and the place it has in the game.
 #[cfg(test)]
 pub(in crate::home) struct InstalledPlant {
     pub(in crate::home) mesh_file: String,
     pub(in crate::home) bounds: Aabb,
     pub(in crate::home) placed: Transform,
-    /// Its size as the layout gives it.
+    /// The plant's size as the layout gives it.
     pub(in crate::home) height_m: f32,
     pub(in crate::home) radius_m: f32,
 }
 
-/// The plants of the release in `folder`, the city's origin at the world's.
+/// The meshes of all tiers of the plants of the release in `folder`, the city's origin at the
+/// world's.
 #[cfg(test)]
 pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<InstalledPlant> {
     let release = super::layout::read_release(folder).unwrap();
-    let installed = |plant: &Plant| {
-        let placed = plant_transform(plant, Tier::Detail, Vec3::ZERO)?;
-        let bounds = release.species[&plant.species].of(Tier::Detail)?;
+    let installed = |(plant, tier): (&Plant, Tier)| {
+        let placed = plant_transform(plant, tier, Vec3::ZERO)?;
+        let bounds = release.species[&plant.species].of(tier)?;
         Some(InstalledPlant {
-            mesh_file: species_file(Tier::Detail, &plant.species),
+            mesh_file: species_file(tier, &plant.species),
             bounds: swaying_bounds(bounds, placed.scale),
             placed,
             height_m: plant.height,
             radius_m: plant.radius,
         })
     };
-    release.plants.iter().filter_map(installed).collect()
+    let meshes = |plant| Tier::ALL.map(|tier| (plant, tier));
+    release
+        .plants
+        .iter()
+        .flat_map(meshes)
+        .filter_map(installed)
+        .collect()
 }
 
 /// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
