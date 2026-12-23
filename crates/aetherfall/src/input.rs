@@ -3661,6 +3661,22 @@ mod tests {
     }
 
     #[test]
+    fn only_an_order_with_no_way_shows_the_line_about_it() {
+        let scratch = Scratch::new("input-other-refusal");
+        let mut app = skeleton(&scratch);
+        let mut game = app.world_mut().resource_mut::<Match>();
+        let mut notice = UnreachableNotice::default();
+        let order = SimAction::Stop {
+            squads: vec![SquadId(99)],
+        };
+        assert_eq!(game.sim.check(game.human, &order), Err(Refusal::UnknownId));
+
+        give_order(&mut game, &mut notice, order);
+
+        assert!(!notice.is_shown());
+    }
+
+    #[test]
     fn the_ring_follows_the_selection() {
         let scratch = Scratch::new("input-ring");
         let mut app = skeleton(&scratch);
