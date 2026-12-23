@@ -4,8 +4,8 @@
 //!
 //! - **Which flash.** The flashes are numbered, and [`Flash::numbered`] makes each one's pause, place
 //!   and flickers from its number: a film repeats, and a player meets no pattern.
-//! - **When.** [`FogLightning`] waits a pause, shorter in the storm, and plays the flash. Pause and
-//!   Settings hold it.
+//! - **When.** [`FogLightning`] waits a pause of one to three minutes, the same in every weather, and
+//!   plays the flash. Pause and Settings hold it.
 //! - **Off** with its own row on the Game tab ([`FogLightningRow`]), with Reduce Motion and with
 //!   `--no-sky-flashes`. A flash that is cut short does not come back.
 //! - **Safe for the eyes.** A flicker rises over [`RISE_S`], several frames; no second has more than
@@ -28,21 +28,23 @@ use super::{
 };
 use crate::{
     AppState, GameFlags,
-    home::{art::storm::Storm, game_tab::GameTabRow, row_conditions::RowNeed, text::HomeText},
+    home::{game_tab::GameTabRow, row_conditions::RowNeed, text::HomeText},
     pause::pause_closed,
 };
 
 // ---- One flash -------------------------------------------------------------------------------
 
-/// The pause before a flash in fair weather, and how much faster it passes in the full storm.
-const PAUSE_S: [f32; 2] = [45.0, 120.0];
-const STORM_HURRY: f32 = 3.4;
+/// The pause before a flash, in any weather (owner, 23/12/2026).
+const PAUSE_S: [f32; 2] = [60.0, 180.0];
 
 /// A flicker's rise and its whole length, and the time from one's start to the next's.
 const RISE_S: f32 = 0.12;
 const FLICKER_S: f32 = 0.26;
 const NEXT_FLICKER_S: f32 = 0.20;
 const MOST_FLICKERS: usize = 3;
+/// The most that one frame moves a flash on: even when the game stutters, no flicker jumps from dark
+/// to full.
+const LONGEST_STEP_S: f32 = RISE_S / 2.0;
 
 /// The lightning stands so far out from an ellipse round the rock, in metres.
 const ROCK_HALF_M: Vec2 = Vec2::new(450.0, 360.0);
@@ -150,14 +152,13 @@ impl FogLightning {
         }
     }
 
-    fn advance(&mut self, elapsed_s: f32, storm: Storm) {
+    fn advance(&mut self, elapsed_s: f32) {
         if self.age_s < 0.0 {
-            let hurry = 1.0 + (STORM_HURRY - 1.0) * storm.share();
             // However long the frame, every flash is seen from its start.
-            self.age_s = (self.age_s + elapsed_s * hurry).min(0.0);
+            self.age_s = (self.age_s + elapsed_s).min(0.0);
             return;
         }
-        self.age_s += elapsed_s;
+        self.age_s += elapsed_s.min(LONGEST_STEP_S);
         if self.age_s >= Flash::LENGTH_S {
             *self = Self::before(self.number + 1);
         }
@@ -234,14 +235,10 @@ fn lightning_is_allowed(world: LightningWorld) -> bool {
     world.is_allowed()
 }
 
-fn play_the_lightning(
-    time: Res<Time<Virtual>>,
-    storm: Res<Storm>,
-    mut lightning: ResMut<FogLightning>,
-) {
+fn play_the_lightning(time: Res<Time<Virtual>>, mut lightning: ResMut<FogLightning>) {
     // At a higher game speed (`--speed`) the flickers would come too fast for the eyes.
     let elapsed_s = time.delta_secs() / time.relative_speed().max(1.0);
-    lightning.advance(elapsed_s, *storm);
+    lightning.advance(elapsed_s);
 }
 
 fn end_the_flash(mut lightning: ResMut<FogLightning>) {
@@ -404,8 +401,8 @@ mod tests {
 
     const LABEL: &str = "Lightning in the fog";
     const DUSK: f32 = 0.5;
-    /// The most flashes in three hours, all of them in a full storm.
-    const IN_THREE_HOURS: u32 = 850;
+    /// The most flashes in three hours.
+    const IN_THREE_HOURS: u32 = 180;
 
     fn flashes() -> impl Iterator<Item = Flash> {
         (0..IN_THREE_HOURS).map(Flash::numbered)
@@ -457,35 +454,40 @@ mod tests {
         }
     }
 
-    /// The seconds from the end of each flash to the start of the next.
-    fn pauses(storm: Storm) -> Vec<f32> {
+    #[test]
+    fn every_pause_lasts_one_to_three_minutes_and_no_two_in_a_row_are_alike() {
         const FRAME_S: f32 = 1.0 / 30.0;
         let mut lightning = FogLightning::default();
         let (mut pauses, mut waited_s) = (Vec::new(), 0.0);
         while lightning.number < 60 {
             let waits = lightning.age_s < 0.0;
-            lightning.advance(FRAME_S, storm);
+            lightning.advance(FRAME_S);
             if waits {
                 waited_s += FRAME_S;
             } else if waited_s > 0.0 {
                 pauses.push(std::mem::take(&mut waited_s));
             }
         }
-        pauses
-    }
-
-    #[test]
-    fn the_pause_is_long_and_uneven_and_shorter_in_the_storm() {
-        for (storm, least_s, most_s) in [(0.0, 45.0, 120.1), (1.0, 12.0, 40.0)] {
-            let pauses = pauses(Storm::at(storm));
-            let [shortest, longest] =
-                [f32::min, f32::max].map(|pick| pauses.iter().copied().reduce(pick).unwrap());
-            assert!(
-                shortest >= least_s && longest <= most_s,
-                "{storm}: {pauses:?}"
-            );
-            assert!(longest > 2.0 * shortest, "{storm}: {pauses:?}");
+        // A frame, and what thousands of them add up to in rounding.
+        const SLACK_S: f32 = 0.2;
+        for pause_s in &pauses {
+            let is_allowed = (60.0 - SLACK_S..=180.0 + SLACK_S).contains(pause_s);
+            assert!(is_allowed, "{pause_s} s of {pauses:?}");
         }
+        for flash in (0..10_000).map(Flash::numbered) {
+            assert!((60.0..=180.0).contains(&flash.pause_s), "{flash:?}");
+        }
+        let [shortest, longest] =
+            [f32::min, f32::max].map(|pick| pauses.iter().copied().reduce(pick).unwrap());
+        assert!(
+            shortest < 75.0 && longest > 165.0,
+            "{shortest} to {longest} s"
+        );
+        assert!(
+            pauses
+                .windows(2)
+                .all(|pair| (pair[0] - pair[1]).abs() > 0.5)
+        );
     }
 
     #[test]
@@ -508,12 +510,23 @@ mod tests {
     }
 
     #[test]
-    fn a_long_frame_leaves_no_flash_out() {
-        let mut lightning = FogLightning::default();
-        lightning.advance(1_000.0, Storm::default());
-        assert_eq!((lightning.number, lightning.age_s), (0, 0.0));
-        lightning.advance(1_000.0, Storm::default());
-        assert_eq!(lightning, FogLightning::before(1));
+    fn frames_of_any_length_show_every_flash_and_never_jump_to_full() {
+        for frame_s in [1.0 / 60.0, 1.0 / 25.0, 0.12, 0.3, 1_000.0] {
+            let mut lightning = FogLightning::default();
+            let mut before = Vec2::ZERO;
+            let mut brightest = 0.0_f32;
+            while lightning.number == 0 {
+                lightning.advance(frame_s);
+                let cores = lightning.glow(DUSK).cores;
+                assert!(
+                    (cores - before).max_element() < 0.75,
+                    "frames of {frame_s} s"
+                );
+                brightest = brightest.max(cores.max_element());
+                before = cores;
+            }
+            assert!(brightest > 0.4, "frames of {frame_s} s: {brightest}");
+        }
     }
 
     #[test]

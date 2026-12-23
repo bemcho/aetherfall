@@ -858,19 +858,19 @@ class FogTest(unittest.TestCase):
         return self.clouds.fog_colours(points)[:, 2] - dark[:, 2]
 
     def fogs_top(self, places):
-        """The points of the fog's top over the places on the map (x, z), to a metre."""
+        """The points of the fog's top over the places on the map (x, z) that have fog, to a metre."""
         heights = np.arange(-260.0, -45.0, 1.0)
         column = np.stack([np.repeat(places[:, :1], len(heights), 1), np.tile(heights, (len(places), 1)),
                            np.repeat(places[:, 1:], len(heights), 1)], -1)
         solid = self.clouds.fog_at(column.reshape(-1, 3)).reshape(len(places), -1) > 0
         top = heights[len(heights) - 1 - solid[:, ::-1].argmax(1)]
-        return np.stack([places[:, 0], top, places[:, 1]], -1)
+        return np.stack([places[:, 0], top, places[:, 1]], -1)[solid.any(1)]
 
     def test_a_flash_lights_only_what_is_near_one_of_its_two_cores(self):
         places = np.random.default_rng(5).uniform((-300, 0), (900, 900), (4_000, 2))
         points = self.fogs_top(places)
         added = self.fog_added_by_a_flash(points, second=0.6)
-        far = np.linalg.norm(places - (300, 480), axis=1) > 300 * (0.65 + 0.7)
+        far = np.linalg.norm(points[:, ::2] - (300, 480), axis=1) > 300 * (0.65 + 0.7)
         self.assertGreater(far.sum(), 1_000)
         self.assertTrue((added[far] == 0).all())
         self.assertTrue((added >= -1e-6).all() and (added <= 1.6).all())
