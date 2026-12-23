@@ -3,7 +3,7 @@
 //! states a need through a marker, [`plan`] decides what the camera carries from it, the view and
 //! the player's choices, and one system applies the difference. Home's camera is planned from its
 //! first frame, in today's light or the look's. The battle camera stays as Bevy makes it. No light
-//! is ever given occlusion culling: the shadows of houses the camera leaves out could go with them.
+//! is given occlusion culling: what it would save in the shadow maps is not measured.
 //!
 //! TAA's history is its own too: a camera cut, or another size or light of the picture, empties
 //! it, and the log says when TAA has drawn. The 16 bits a colour that history needs are no part
@@ -1462,6 +1462,12 @@ mod tests {
             );
             let mut app = live_home_playtest_app(&scratch, |_| {});
             app.update();
+            let home = the_camera(&mut app);
+            assert_eq!(
+                leaves_hidden_things_out(&app, home),
+                skips,
+                "{choice}, first frame"
+            );
 
             tap(&mut app, KeyCode::F9);
             let battle = the_camera(&mut app);

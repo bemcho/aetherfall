@@ -1,7 +1,7 @@
 //! Whether Home's camera leaves out what stands wholly behind houses and rock (Bevy's occlusion
 //! culling): the Game tab's "Skip hidden things" row, stored as `game.gfx_skip_hidden`, On by
-//! default. The graphics card does the leaving out, so a card that cannot draws everything, and
-//! Bevy sees to that by itself.
+//! default. The graphics card does the leaving out, so a card that cannot draws everything. Bevy sees
+//! to that by itself, and nothing here knows of it: the log names the choice, not what is left out.
 
 use std::fmt;
 
@@ -98,7 +98,7 @@ fn read_the_skip_hidden_setting(
     });
     let first_read = skip_hidden.is_added();
     if skip_hidden.set_if_neq(chosen) || first_read {
-        info!("Home skips hidden things: {chosen:?}");
+        info!("Skip hidden things, as chosen: {chosen:?}");
     }
 }
 
@@ -197,8 +197,8 @@ mod tests {
             app.update();
         });
 
-        let on = log.matches("Home skips hidden things: On").count();
-        let off = log.matches("Home skips hidden things: Off").count();
+        let on = log.matches("Skip hidden things, as chosen: On").count();
+        let off = log.matches("Skip hidden things, as chosen: Off").count();
         assert_eq!((on, off), (2, 1), "{log}");
     }
 }
