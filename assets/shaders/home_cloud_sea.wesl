@@ -813,7 +813,11 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         if gap > fine && rain < 1.0e-5 {
             hop_from = t;
             hop_clear = min(gap, sight_most(t));
-            t += hop_length(t, gap, jitter);
+            if t + hop_clear >= reach.y {
+                break;
+            }
+            // Never past the surface: nothing would look back from there.
+            t = min(t + hop_length(t, gap, jitter), reach.y - 0.01);
             continue;
         }
         dense += 1;
@@ -833,9 +837,8 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         if body.inside < 0.0 {
             ds = max(fine, -body.inside * 0.40);
         }
-        if to_veil <= 0.0 || to_wisps <= 0.0 {
-            ds = min(ds, 4.0 * fine);
-        }
+        // Clear of the clouds is not yet clear of thin air.
+        ds = min(ds, max(min(to_veil, to_wisps), 0.0) + 4.0 * fine);
         if rain > 1.0e-5 {
             ds = min(ds, max(45.0 + 0.004 * t, fine));
         }

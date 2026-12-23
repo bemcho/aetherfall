@@ -719,6 +719,27 @@ class HopTest(unittest.TestCase):
                     self.assertLess(len(wrong), len(there) / 20_000)
                     self.assertLess(wrong.max(initial=0), 50)
 
+    def test_the_mist_before_the_waterfall_hides_as_much_as_its_fine_sum(self):
+        """The mist is thin and stands far from any cloud: a march that hops or steps over it shows the water's end."""
+        random = np.random.default_rng(1)
+        count, fine = 800, 1000
+        lowest, _, _ = camera_limits()
+        for height in (-60.0, -80.0, -110.0, -130.0):
+            water = np.stack([222 + random.uniform(-20, 20, count), np.full(count, height), np.full(count, 322.0)], -1)
+            pitch, yaw = np.radians(random.uniform(lowest, 40, count)), random.uniform(-0.7, 0.7, count)
+            back = np.stack([np.cos(pitch) * np.sin(yaw), np.sin(pitch), np.cos(pitch) * np.cos(yaw)], -1)
+            ends = random.uniform(300, 1300, count)
+            eyes = water + back * ends[:, None]
+            along = (np.arange(fine) + 0.5) / fine * ends[:, None]
+            points = eyes[:, None] - back[:, None] * along[..., None]
+            self.clouds.set_weather(0.0)
+            thick = self.clouds.thick_at(points).reshape(count, fine).mean(1) * ends
+            for least_rain, hops in ((0.0, "long"), (1.0e-30, "short")):
+                self.clouds.set_weather(0.0, least_rain=least_rain)
+                shows = np.mean([self.clouds.sea_trans(eyes, -back, ends, (start + 0.5) / 16) for start in range(16)])
+                with self.subTest(height=height, hops=hops):
+                    self.assertAlmostEqual(shows, np.exp(-thick).mean(), delta=0.01)
+
     def test_long_hops_find_the_clouds_that_short_hops_find(self):
         random = np.random.default_rng(17)
         count = 6000
