@@ -1,6 +1,8 @@
 //! Events raised during the most recent simulation step.
 
-use crate::{AnchorId, IslandId, Seat, SectionId, SquadId, Target, command::Refusal};
+use crate::{
+    AnchorId, IslandId, Seat, SectionId, SquadId, Target, command::Refusal, outcome::Outcome,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SimEvent {
@@ -56,6 +58,10 @@ pub enum SimEvent {
     FallPaid {
         seat: Seat,
         aether: i32,
+    },
+    /// The last event of the last step.
+    MatchEnded {
+        outcome: Outcome,
     },
 }
 

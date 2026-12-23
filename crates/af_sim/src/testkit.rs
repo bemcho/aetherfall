@@ -23,9 +23,9 @@ pub fn sim_with(data: GameData, scenario: Scenario) -> Sim {
     Sim::new(data, &MatchSetup { seed: 1, scenario }).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// Steps with no commands until `sim.tick() == tick`.
+/// Steps with no commands until `sim.tick() == tick` or the match has ended.
 pub fn run_to(sim: &mut Sim, tick: Tick) {
-    while sim.tick() < tick {
+    while sim.tick() < tick && sim.outcome().is_none() {
         sim.step(&[]);
     }
 }
@@ -108,10 +108,14 @@ pub fn staged_with(data: GameData, squads: &[Staged<'_>]) -> (Sim, Vec<SquadId>)
     (sim, ids)
 }
 
-/// Step through the inclusive end tick and stamp events with the tick that raised them.
+/// Step through the inclusive end tick, or the end of the match, and stamp events with the tick
+/// that raised them.
 pub fn run(sim: &mut Sim, commands: &[Command], through: Tick) -> Vec<(Tick, SimEvent)> {
     let mut events = Vec::new();
     for tick in sim.tick()..=through {
+        if sim.outcome().is_some() {
+            break;
+        }
         let due: Vec<_> = commands
             .iter()
             .filter(|c| c.tick == tick)
