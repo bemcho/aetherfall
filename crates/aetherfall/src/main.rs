@@ -29,6 +29,90 @@ const IO_STACK_MARGIN: usize = 4;
 const IO_STACK_BYTES: usize =
     (GLTF_LOADS_AT_ONCE * GLTF_LOAD_STACK_BYTES * IO_STACK_MARGIN).next_multiple_of(1 << 20);
 
+/// Every glTF load that waits for another keeps its file open, at most 430 with city release
+/// `2c4e6706-r8b`, and macOS starts a program with room for 256.
+#[cfg(unix)]
+mod open_files {
+    use bevy::prelude::*;
+    use rustix::io;
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    /// Far more than the loads keep open, and less than the 10,240 of macOS's `OPEN_MAX`.
+    const WANTED: u64 = 4_096;
+
+    /// The soft limit to hold, from the soft and the hard limit in force. `None` is no limit.
+    fn raised_soft_limit(soft: Option<u64>, hard: Option<u64>) -> Option<u64> {
+        let reachable = hard.unwrap_or(WANTED).min(WANTED);
+        soft.map(|soft| soft.max(reachable))
+    }
+
+    /// What became of the raise, kept until there is a log to tell it to.
+    pub struct Raise {
+        before: Option<u64>,
+        outcome: io::Result<()>,
+    }
+
+    pub fn raise() -> Raise {
+        let old = getrlimit(Resource::Nofile);
+        let new = Rlimit {
+            current: raised_soft_limit(old.current, old.maximum),
+            ..old
+        };
+        let outcome = if new == old {
+            Ok(())
+        } else {
+            setrlimit(Resource::Nofile, new)
+        };
+        Raise {
+            before: old.current,
+            outcome,
+        }
+    }
+
+    impl Raise {
+        pub fn report(&self) {
+            let before = shown(self.before);
+            if let Err(reason) = self.outcome {
+                warn!("The limit of open files stays at {before}: {reason}");
+            }
+            let in_force = shown(getrlimit(Resource::Nofile).current);
+            info!("Open files limit: {in_force} (was {before})");
+        }
+    }
+
+    fn shown(limit: Option<u64>) -> String {
+        limit.map_or_else(|| "unlimited".to_owned(), |files| files.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_low_soft_limit_is_raised() {
+            assert_eq!(raised_soft_limit(Some(256), Some(524_288)), Some(WANTED));
+            assert_eq!(raised_soft_limit(Some(256), None), Some(WANTED));
+        }
+
+        #[test]
+        fn a_higher_soft_limit_is_kept() {
+            assert_eq!(raised_soft_limit(Some(65_536), Some(524_288)), Some(65_536));
+            assert_eq!(raised_soft_limit(Some(65_536), None), Some(65_536));
+        }
+
+        #[test]
+        fn the_raise_stops_at_the_hard_limit() {
+            assert_eq!(raised_soft_limit(Some(256), Some(1_024)), Some(1_024));
+            assert_eq!(raised_soft_limit(Some(1_024), Some(1_024)), Some(1_024));
+        }
+
+        #[test]
+        fn no_limit_stays_no_limit() {
+            assert_eq!(raised_soft_limit(None, None), None);
+        }
+    }
+}
+
 fn main() -> AppExit {
     run(AetherfallPlugin::from_args(std::env::args())).unwrap_or_else(|error| {
         eprintln!("aetherfall cannot start: {error}");
@@ -102,6 +186,8 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
         ..default()
     };
     let mut app = App::new();
+    #[cfg(unix)]
+    let limit_raise = open_files::raise();
     let pools = prepare_task_pools(available_parallelism());
     let mut plugins = DefaultPlugins.set(pools).set(render).set(window);
     if flags.mock_board.is_some() {
@@ -122,6 +208,8 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
         AsyncComputeTaskPool::get().thread_num(),
         ComputeTaskPool::get().thread_num(),
     );
+    #[cfg(unix)]
+    limit_raise.report();
     let exit = app.add_plugins(plugin).run();
     gt_gpu::finish_pipeline_builds(PIPELINE_BUILDS_LIMIT);
     Ok(exit)
