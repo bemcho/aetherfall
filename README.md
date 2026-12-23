@@ -252,7 +252,7 @@ the row and its current choice.
 **Settings → Game → Sun shadows** is on by default. In live Home it lets
 buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
 gives even light without shadows. It has no effect while Golden light in Home
-(Graphics tab) is on, since that light has its own shadows, and it does not
+(on the same tab) is on, since that light has its own shadows, and it does not
 change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
 the log says `Home sun shadows: On` or `Off`.
 

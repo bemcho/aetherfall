@@ -12,8 +12,8 @@ SIZES = ("1920x1080", "2560x1440")
 # The pointer positions of each size, in the order the walk visits them: a row of Display, Audio,
 # Graphics and Controls, the last row, a row of Game, and the right arrow of Clouds.
 POINTS = {
-    "1920x1080": ["785:210", "785:160", "785:260", "785:157", "785:830", "785:360", "1188:210"],
-    "2560x1440": ["1105:297", "1105:247", "1105:347", "1105:244", "1105:1108", "1105:447", "1508:297"],
+    "1920x1080": ["785:210", "785:160", "785:210", "785:157", "785:830", "785:360", "1188:210"],
+    "2560x1440": ["1105:297", "1105:247", "1105:297", "1105:244", "1105:1108", "1105:447", "1508:297"],
 }
 SHOTS = [
     "display-keys", "display", "display-away", "audio", "audio-away", "graphics", "graphics-away",

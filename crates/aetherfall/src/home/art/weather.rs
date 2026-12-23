@@ -144,7 +144,10 @@ use super::{
 use crate::{
     AppState,
     graphics::WeatherNeedsHdr,
-    home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
+    home::{
+        TableLight, game_tab::GameTabRow, light::daylight_fraction, table_light_consumers,
+        text::HomeText,
+    },
     pause::pause_closed,
     scene::HomeCover,
 };
@@ -612,13 +615,12 @@ pub(super) fn add(app: &mut App) {
     }
 }
 
-/// Registers the Game tab's Clouds row after the news rows, so the tab's order is fixed: the
-/// news rows, Clouds, then Apply and Back. The news walk clicks those rows by position.
+/// Registers the Game tab's Clouds row in its place.
 fn add_clouds_setting(app: &mut App) {
     app.add_systems(
         Startup,
         register_clouds_setting
-            .after(crate::home::news::register_news_settings)
+            .in_set(GameTabRow::Clouds)
             .run_if(resource_exists::<GameRows>)
             .run_if(resource_exists::<HomeText>),
     );
@@ -2927,13 +2929,13 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_row_comes_after_the_news_rows_whichever_is_added_first() {
+    fn the_clouds_row_stands_over_the_news_rows_whichever_is_added_first() {
         let text = HomeText::builtin().expect("the home text");
         let clouds = text.line("weather.clouds_label").to_owned();
         let expected = [
+            clouds.clone(),
             text.line("news.sources_label").to_owned(),
             text.line("news.switch_label").to_owned(),
-            clouds.clone(),
             "Apply".to_owned(),
             "Back".to_owned(),
         ];

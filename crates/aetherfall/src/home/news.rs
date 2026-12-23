@@ -66,33 +66,39 @@ const SOURCES_NEED_THE_SWITCH: RowNeed = RowNeed {
     reason_key: "news.sources_need_switch",
 };
 
-/// Registers the digest's two rows in the Settings screen's Game tab: the source set, then the
-/// independent web switch (NEWS 4, 6; owner decision 2026-12-11), and what the source set needs.
-/// It runs on startup, after the Home text is loaded and before any Settings screen can open.
-pub fn register_news_settings(
+/// Registers the digest's source set row in the Settings screen's Game tab, and what it needs
+/// (NEWS 4; owner decision 2026-12-11).
+pub fn register_news_source_row(
     text: Res<HomeText>,
     mut rows: ResMut<GameRows>,
     mut conditions: ResMut<RowConditions>,
 ) {
-    let source_row = game_row(
+    let row = game_row(
         &text,
         SOURCE_SETTING,
         "news.sources_label",
         &SOURCE_CHOICES,
         "world",
     );
-    let switch_row = game_row(
+    add_to_the_game_tab(&mut rows, row);
+    SOURCES_NEED_THE_SWITCH.register(&text, &mut conditions);
+}
+
+/// Registers the independent web switch in the Settings screen's Game tab (NEWS 6).
+pub fn register_news_switch_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    let row = game_row(
         &text,
         NEWS_SETTING,
         "news.switch_label",
         &SWITCH_CHOICES,
         "on",
     );
-    for row in [source_row, switch_row] {
-        rows.register_game_row(row)
-            .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    }
-    SOURCES_NEED_THE_SWITCH.register(&text, &mut conditions);
+    add_to_the_game_tab(&mut rows, row);
+}
+
+fn add_to_the_game_tab(rows: &mut GameRows, row: GameRow) {
+    rows.register_game_row(row)
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
 /// One themed Game-tab row: `key` stores the chosen value, `label_key` names the row, and each of
@@ -1160,9 +1166,8 @@ mod tests {
     /// The tabs on the game's screen: Display, Audio, Graphics, Controls, then Game.
     const VISIBLE_TAB_COUNT: usize = 5;
     /// The most arrow presses a keyboard walk from one Game-tab row to another may take. It bounds
-    /// the walk rather than counting the tab's rows, because other modules add rows to the tab (the
-    /// Clouds row sits between the news rows and Apply), and the news tests find their rows by
-    /// label, not by position.
+    /// the walk rather than counting the tab's rows, because other modules add rows to the tab, and
+    /// the news tests find their rows by label, not by position.
     const ARROW_PRESS_LIMIT: usize = 8;
     /// The source set's three choices, so an arrow reaches any of them in two presses.
     const SOURCE_CHOICE_COUNT: usize = 3;
@@ -1171,7 +1176,7 @@ mod tests {
     /// A staged home save: no Settings write may touch it (HARCH 1.9 keeps the digest out of saves).
     const SAVE_FILE: &str = "save.ron";
     const SAVE_FIXTURE: &str = "(home_save: staged)\n";
-    /// A Game-tab row another module adds after the news rows, as the Clouds row does.
+    /// A Game-tab row another module adds after the news rows, as the waterfall's row does.
     const ANOTHER_ROW_LABEL: &str = "Another module's row";
 
     /// Counts the writes the Settings screen's Apply makes, so a test can wait for one and check
@@ -1235,7 +1240,10 @@ mod tests {
 
     /// Registers a row after the news rows, so it sits between the web switch and Apply.
     fn add_another_row_after_the_news_rows(app: &mut App) {
-        app.add_systems(Startup, register_another_row.after(register_news_settings));
+        app.add_systems(
+            Startup,
+            register_another_row.after(register_news_switch_row),
+        );
     }
 
     fn register_another_row(mut rows: ResMut<GameRows>) {

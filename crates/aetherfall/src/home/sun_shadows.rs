@@ -12,6 +12,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, RowConditions, Settings, Settin
 use super::{
     HomeMode,
     art::look::{HOME_LOOK_SETTING, HomeLookSetting, view_carries_the_look},
+    game_tab::GameTabRow,
     row_conditions::RowNeed,
     text::HomeText,
 };
@@ -101,19 +102,18 @@ impl SunShadows {
 }
 
 pub(super) fn add(app: &mut App) {
-    app.init_resource::<SunShadows>().add_systems(
-        PreUpdate,
-        (
+    app.init_resource::<SunShadows>()
+        .add_systems(
+            PreUpdate,
             read_the_sun_shadows_setting.after(SettingsSystems::Apply),
-            // The Game tab's other rows are all in by the first frame's `First`. This one comes
-            // after them, so that no row a walk clicks at a measured place moves.
-            register_sun_shadows_row.run_if(
-                resource_exists::<GameRows>
-                    .and_then(resource_exists::<HomeText>)
-                    .and_then(run_once),
-            ),
-        ),
-    );
+        )
+        .add_systems(
+            Startup,
+            register_sun_shadows_row
+                .in_set(GameTabRow::SunShadows)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        );
 }
 
 /// Keeps [`SunShadows`] at the stored choice. An unknown value counts as the default and is warned
@@ -626,31 +626,6 @@ mod tests {
         show_the_tab_with(app, row_label);
     }
 
-    fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
-        if let Some(text) = world.get::<Text>(entity) {
-            texts.push(text.0.clone());
-        }
-        for child in world.get::<Children>(entity).into_iter().flatten() {
-            collect_texts(world, *child, texts);
-        }
-    }
-
-    /// Every text of the screen that shows `line`, in the order the screen lays them out.
-    fn screen_texts_around(app: &mut App, line: &str) -> Vec<String> {
-        let world = app.world_mut();
-        let mut root = world
-            .query::<(Entity, &Text)>()
-            .iter(world)
-            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
-            .unwrap_or_else(|| panic!("the screen shows no {line:?}"));
-        while let Some(parent) = world.get::<ChildOf>(root) {
-            root = parent.parent();
-        }
-        let mut texts = Vec::new();
-        collect_texts(world, root, &mut texts);
-        texts
-    }
-
     /// The line the grey row shows, as the Home text words it.
     const GREY_REASON: &str = "Only with Golden light off";
 
@@ -678,51 +653,30 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_normal_as_soon_as_golden_light_is_stepped_off() {
+    fn the_row_follows_golden_light_stepped_on_the_same_tab_before_apply() {
         let scratch = Scratch::new("sun-shadows-grey-follows");
-        let mut app = live_home(&scratch, "on", "off");
+        let mut app = live_home(&scratch, "off", "on");
         let text = app.world().resource::<HomeText>().clone();
         let label = text.line("sun_shadows.label");
         let golden_light = text.line("home_look.golden_light_label");
 
         open_the_settings_tab(&mut app, label);
-        assert!(row_is_grey(&mut app, label));
-        // Stepped on the Graphics tab and not applied.
-        show_the_tab_with(&mut app, golden_light);
+        assert!(!row_is_grey(&mut app, label));
         rest_on_row(&mut app, golden_light);
         ui_tap(&mut app, KeyCode::ArrowRight);
         assert_eq!(
             value_of(&mut app, golden_light),
-            text.line("home_look.golden_light.off")
+            text.line("home_look.golden_light.on")
         );
-        show_the_tab_with(&mut app, label);
+        assert!(row_is_grey(&mut app, label));
+        assert!(row_shows(&mut app, label, GREY_REASON));
+
+        ui_tap(&mut app, KeyCode::ArrowRight);
 
         assert!(!row_is_grey(&mut app, label));
         assert!(!row_shows(&mut app, label, GREY_REASON));
         rest_on_row(&mut app, label);
         ui_tap(&mut app, KeyCode::ArrowRight);
-        assert_eq!(value_of(&mut app, label), text.line("sun_shadows.on"));
-    }
-
-    #[test]
-    fn the_row_is_the_last_of_the_game_tab() {
-        let scratch = Scratch::new("sun-shadows-row-order");
-        let mut app = rock_city(&scratch, "on");
-        let text = app.world().resource::<HomeText>().clone();
-        let sun_shadows = text.line("sun_shadows.label");
-
-        open_the_settings_tab(&mut app, sun_shadows);
-
-        // Everything from the row on, but the value arrows and the empty note line: a row below,
-        // whatever its name, would stand before Apply.
-        let from_the_row: Vec<String> = screen_texts_around(&mut app, sun_shadows)
-            .into_iter()
-            .skip_while(|line| line != sun_shadows)
-            .filter(|line| !["", "<", ">"].contains(&line.as_str()))
-            .collect();
-        assert_eq!(
-            from_the_row,
-            [sun_shadows, text.line("sun_shadows.on"), "Apply", "Back"]
-        );
+        assert_eq!(value_of(&mut app, label), text.line("sun_shadows.off"));
     }
 }

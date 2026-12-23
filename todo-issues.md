@@ -1129,15 +1129,6 @@ meets none of these cases.
   the owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
   shows the row.
 
-## The render scale walk's test does not count the Down steps
-
-- **What and how it shows:** `apply_2x` steps down a fixed number of Settings rows to Apply. A new
-  Graphics row moves Apply, the walk then presses Return on another row, and the test still passes.
-- **Where:** `tools/walk_render_scale.sh` (`apply_2x`), `tools/test_walk_render_scale.py`.
-- **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
-- **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
-  compare them with the walk's Down keys.
-
 ## The render scale walk's header says its runs draw with TAA
 
 - **What and how it shows:** The header says live Home and Rock City smooth edges with TAA unless

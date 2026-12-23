@@ -23,8 +23,12 @@ SHADOWS_RUN = "shadows-off"
 SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-off", "close-on-night",
                 "close-off-night", "close-off-again-night", "opening-off-night",
                 "opening-on-night", "opening-off-again-night")
-# Where the walk clicks: Pause's Settings row, the Game tab, the Sun shadows row's arrow and Apply.
-PAUSE_SETTINGS, GAME_TAB, SUN_SHADOWS_NEXT, SETTINGS_APPLY = "1280:800", "1430:138", "1508:447", "1280:532"
+# Where the walk clicks: Pause's Settings row and the Game tab. The keys do the rest.
+PAUSE_SETTINGS, GAME_TAB = "1280:800", "1430:138"
+# Down from the tab's first row to Sun shadows and one step of its choice; then up past the first
+# row and Back to Apply.
+STEP_SUN_SHADOWS = "key:Down:0.1 sleep:0.2 key:Right:0.1 sleep:0.2"
+APPLY_FROM_SUN_SHADOWS = "key:Up:0.1 sleep:0.2 " * 3 + "key:Return:0.1 sleep:0.5"
 # The walk's shadows visit and its judge alone, without the four golden light visits.
 SHADOWS_ALONE = ('. "$1"; look_setup; prepare_visit home-look-shadows-off off; '
                  'play_visit "$shadows"; shadows_judge home-look')
@@ -226,16 +230,17 @@ class FakeShadowsGame(FakeGame):
 
     def step_the_sun_shadows_row(self):
         self.inputs("key:Escape:0.1 sleep:0.5")
-        for place in (PAUSE_SETTINGS, GAME_TAB, SUN_SHADOWS_NEXT):
+        for place in (PAUSE_SETTINGS, GAME_TAB):
             self.click(place)
+        self.inputs(STEP_SUN_SHADOWS)
 
     def switch_the_sun_shadows(self):
         self.step_the_sun_shadows_row()
         self.apply_the_sun_shadows()
 
     def apply_the_sun_shadows(self):
-        self.click(SETTINGS_APPLY)
-        # The arrow steps the row's two choices round.
+        self.inputs(APPLY_FROM_SUN_SHADOWS)
+        # The key steps the row's two choices round.
         self.sun_shadows = "On" if self.sun_shadows == "Off" else "Off"
         self.store(self.sun_shadows)
         self.wait(f"Home sun shadows: {self.sun_shadows}")

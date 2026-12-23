@@ -41,6 +41,7 @@ use crate::{
     home::{
         HomeMode, TableLight,
         driver::HomeGame,
+        game_tab::GameTabRow,
         light::{daylight_share, gold_share, noon_share},
         preview_light::PreviewLight,
         table_light_consumers,
@@ -344,21 +345,21 @@ pub(in crate::home) fn add(app: &mut App) {
                 .before(AssetEventSystems)
                 .run_if(in_state(AppState::Home)),
         )
-        // After every startup row, Antialiasing included: rows show in the order they arrive.
         .add_systems(
-            PostStartup,
+            Startup,
             register_home_look_row
+                .in_set(GameTabRow::GoldenLight)
                 .run_if(resource_exists::<GameRows>)
                 .run_if(resource_exists::<HomeText>),
         );
 }
 
-pub(super) fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_graphics_row(home_look_row(&text))
+fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    rows.register_game_row(home_look_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Graphics tab's "Golden light in Home" row: On and Off, Off by default.
+/// The Game tab's "Golden light in Home" row: On and Off, Off by default.
 fn home_look_row(text: &HomeText) -> GameRow {
     let choice = |setting: HomeLookSetting| GameChoice {
         value: setting.stored().to_owned(),
@@ -802,7 +803,7 @@ mod tests {
         let again = app
             .world_mut()
             .resource_mut::<GameRows>()
-            .register_graphics_row(row);
+            .register_game_row(row);
         assert!(again.is_err(), "the row is not registered");
     }
 

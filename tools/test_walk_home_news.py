@@ -111,14 +111,16 @@ class TreeWallPick(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)^apply=|at:\$apply\b")
         definitions = "\n".join(
             re.search(pattern, text, re.M | re.S)[0]
-            for pattern in (r"^next_source=\S+", r"^apply_from_first_row=[^\n]+", r"^apply_next_set\(\) \{.*?^\}")
+            for pattern in (r"^rows_above_sources=\d+", r"^next_source=[^\n]+",
+                            r"^apply_from_sources_row\(\) \{.*?^\}", r"^apply_next_set\(\) \{.*?^\}")
         )
         result = bash(f"set -eu\n{definitions}\napply_next_set europe")
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = [step for step in result.stdout.split() if not step.startswith(("sleep:", "shot:"))]
-        first_row = re.search(r"^next_source=(\S+)", text, re.M)[1]
-        self.assertEqual(steps[:5], [f"at:{first_row}", "drag:1:0:0:0.1", "key:Up:0.1", "key:Up:0.1", "key:Return:0.1"])
-        self.assertTrue(steps[5].startswith("waitlog:Home\\snews:\\ssource\\sset\\seurope$"), steps[5])
+        # Science news sources is the seventh row of the Game tab. Six Ups reach the first row,
+        # one more wraps to Back and one more reaches Apply.
+        self.assertEqual(steps[:11], ["at:868:407", "drag:1:0:0:0.1", *["key:Up:0.1"] * 8, "key:Return:0.1"])
+        self.assertTrue(steps[11].startswith("waitlog:Home\\snews:\\ssource\\sset\\seurope$"), steps[11])
 
     def test_the_failure_message_is_given_the_shared_value_not_a_literal(self):
         self.assertIn('HOME_WALK_TREE_WALL_PICK="$world_tree_wall"', NEWS.read_text())
