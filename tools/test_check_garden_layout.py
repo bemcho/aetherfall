@@ -420,6 +420,70 @@ def add_close_tier(release: Release):
     release.edit_json("garden-layout.json", change)
 
 
+class ShadowLengthTests(unittest.TestCase):
+    """`shadows` and the plants' `shadow_m`."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.release = Release(Path(scratch.name))
+        self.traced = {"city": CITY, "to_sun": [-0.487, 0.811, 0.324]}
+
+    def set_layout(self, shadows, length=None):
+        def change(layout):
+            if shadows is not None:
+                layout["shadows"] = shadows
+            if length is not None:
+                layout["plants"][0]["shadow_m"] = length
+
+        self.release.edit_json("garden-layout.json", change)
+
+    def assert_problem(self, words):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        self.assertTrue(any(words in problem for problem in raised.exception.problems),
+                        raised.exception.problems)
+
+    def test_lengths_with_their_trace_pass_and_are_counted(self):
+        self.set_layout(self.traced, 4.2)
+        self.assertIn("1 shadow lengths", check(self.release.folder))
+
+    def test_a_length_of_nothing_is_a_length(self):
+        self.set_layout(self.traced, 0)
+        self.assertIn("1 shadow lengths", check(self.release.folder))
+
+    def test_lengths_without_the_trace_fail(self):
+        self.set_layout(None, 4.2)
+        self.assert_problem("there is no shadows")
+
+    def test_a_trace_without_a_length_fails(self):
+        self.set_layout(self.traced)
+        self.assert_problem("no plant has a shadow_m")
+
+    def test_a_length_below_nothing_or_no_number_fails(self):
+        for length in (-0.1, "4", True, 1e39):
+            with self.subTest(length=length):
+                self.set_layout(self.traced, length)
+                self.assert_problem("shadow_m is not a length")
+
+    def test_a_trace_of_another_city_fails(self):
+        self.set_layout({**self.traced, "city": "b" * 64}, 4.2)
+        self.assert_problem("traced in another city")
+
+    def test_a_trace_that_is_broken_fails(self):
+        cases = (
+            ([], "shadows: not an object"),
+            ({**self.traced, "city": "town"}, "city is not a lowercase SHA-256"),
+            ({"city": CITY}, "to_sun is not a direction"),
+            ({**self.traced, "to_sun": [0, 0, 0]}, "to_sun is not a direction"),
+            ({**self.traced, "to_sun": [1, 2]}, "to_sun is not a direction"),
+        )
+        for shadows, words in cases:
+            with self.subTest(words=words, shadows=shadows):
+                self.set_layout(shadows, 4.2)
+                self.assert_problem(words)
+
+
 class CloseTierTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()

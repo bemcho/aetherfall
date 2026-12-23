@@ -50,8 +50,10 @@ none of the four.
         "east": -105.5, "south": 282.5, "yaw": 5.27661,
         "height": 15.694, "radius": 2.308,
         "elevation": {"detail": 3.29, "distance": 3.28},
-        "scale": {"detail": [16.41, 15.87], "distance": [18.07, 16.50]}
+        "scale": {"detail": [16.41, 15.87], "distance": [18.07, 16.50]},
+        "shadow_m": 4.2
       }],
+      "shadows": {"city": "<the same sha256 as `city`>", "to_sun": [-0.487, 0.811, 0.324]},
       "diffuse_transmission": {"<species>": share},
       "far": {"leaf_light": share, "shapes": [{
         "file": "far/20-19.glb", "mesh": 0, "from_m": 150, "two_sided": false,
@@ -78,6 +80,12 @@ none of the four.
       without never gives way. Each shape has plants, and each of them stands, in every tier, no
       farther from the middle than the box's corners: the game counts on that when it takes the
       plants away.
+    - `shadows` and `shadow_m` (optional, both or neither): how far each plant's shadow goes, as
+      tools/plant_shadows/trace.py finds it. A plant's `shadow_m` is the distance along the sun's
+      ray, from the middle of its box, to the farthest place its shadow is seen; a plant without
+      one is followed down to the island's keel. `shadows.city` is the register the lengths were
+      traced in and `to_sun` the direction to the sun then. The game uses the lengths only in that
+      city and under that sun; this tool refuses lengths of another city than `city`.
 
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
@@ -342,6 +350,7 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
                         f"not {list(TIERS)} or {[CLOSE, *TIERS]}")
     species, with_close = check_species(folder, layout.get("species"), close_tier, sums, problems)
     tally = check_plants(layout.get("plants"), species, with_close, problems)
+    lengths = check_shadows(layout, problems)
     check_counts(layout.get("counts"), tally, close_tier, problems)
     if "diffuse_transmission" in layout:
         check_leaf_light(layout["diffuse_transmission"], species, problems)
@@ -349,7 +358,44 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
     plants = sum(tally[TIERS[0]].values()) if tally else 0
     close = f"{len(with_close)} with a close mesh, " if close_tier else ""
     far = f"{shapes} far shapes, " if shapes else ""
-    return f"{plants} plants, {len(species)} species, {close}{far}"
+    shadows = f"{lengths} shadow lengths, " if lengths else ""
+    return f"{plants} plants, {len(species)} species, {close}{far}{shadows}"
+
+
+def check_shadows(layout: dict, problems: list[str]) -> int:
+    """Checks the trace and the plants' shadow lengths, which come together or not at all; how
+    many plants have a length."""
+    shadows, plants = layout.get("shadows"), layout.get("plants")
+    measured = 0
+    for index, plant in enumerate(plants if isinstance(plants, list) else ()):
+        length = plant.get("shadow_m") if isinstance(plant, dict) else None
+        if length is None:
+            continue
+        measured += 1
+        if not (finite(length) and as_f32(length) >= 0):
+            problems.append(f"{LAYOUT}: plants[{index}]: shadow_m is not a length of 0 or more")
+    if shadows is None:
+        if measured:
+            problems.append(f"{LAYOUT}: plants have shadow_m and there is no shadows")
+    else:
+        check_trace(shadows, layout.get("city"), problems)
+        if not measured:
+            problems.append(f"{LAYOUT}: shadows is there and no plant has a shadow_m")
+    return measured
+
+
+def check_trace(shadows, city, problems: list[str]) -> None:
+    where = f"{LAYOUT}: shadows"
+    if not isinstance(shadows, dict):
+        problems.append(f"{where}: not an object")
+        return
+    if not (isinstance(shadows.get("city"), str) and SHA256.fullmatch(shadows["city"])):
+        problems.append(f"{where}: city is not a lowercase SHA-256")
+    elif shadows["city"] != city:
+        problems.append(f"{where}: traced in another city than the plants were fitted to")
+    to_sun = shadows.get("to_sun")
+    if not is_place(to_sun, finite) or not any(as_f32(part) for part in to_sun):
+        problems.append(f"{where}: to_sun is not a direction of three numbers")
 
 
 def check_species(folder: Path, species, close_tier: bool, sums: dict[str, str],

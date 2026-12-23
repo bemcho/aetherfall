@@ -11,7 +11,8 @@
 //!
 //! At Ultra from a release with a close tier a species whose close mesh can be had is planted with
 //! it, and every range follows the lines of the picture drawn (`tiers.rs`). Each plant keeps what its
-//! range was made from, so that another picture rewrites the ranges and nothing else.
+//! range was made from, so that another picture rewrites the ranges and nothing else. A plant whose
+//! release knows how far its shadow goes gives each of its meshes that length (`shadow_maps.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +34,7 @@ use super::{
     casting::ThrowsNoShadow,
     far::FarGreen,
     layout::{GardenRelease, Plant, SpeciesBounds, Tier, species_file},
-    shadow_maps::StandInForm,
+    shadow_maps::{StandInForm, TracedShadow},
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
@@ -441,6 +442,8 @@ pub(super) struct PlantedMesh<'a> {
     pub(super) transform: Transform,
     pub(super) range: VisibilityRange,
     pub(super) aabb: Aabb,
+    /// How far the plant's shadow goes, where the release knows it.
+    pub(super) traced: Option<TracedShadow>,
     /// Where a close mesh's plant has its detail mesh, and that mesh's bounds.
     detail: Option<(Transform, Aabb)>,
 }
@@ -496,6 +499,12 @@ fn chunk_plan<'a>(
         .filter_map(|plant| Some((*plant, release.species.get(&plant.species)?)))
     {
         let reach = PlantReach::of(plant, release, ranging);
+        let traced = release
+            .traced_shadow(plant)
+            .map(|(length_m, to_sun)| TracedShadow {
+                length_m,
+                to_sun: to_sun.into(),
+            });
         // The release check gives every planted tier its place and bounds.
         let placed = |tier| {
             let transform = plant_transform(plant, tier, middle)?;
@@ -514,6 +523,7 @@ fn chunk_plan<'a>(
                 aabb,
                 transform,
                 range,
+                traced,
                 detail: (tier == Tier::Close)
                     .then(|| placed(Tier::Detail))
                     .flatten(),
@@ -630,11 +640,14 @@ pub(super) fn plant(
                 continue;
             };
             let form = species.stand_in_form(&planted);
-            let lit_through = ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through();
+            let parts = OptionalParts {
+                lit_through: ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through(),
+                traced: planted.traced,
+            };
             let bundle = plant_bundle(chunk_entity, planted, meshes);
             match form {
-                Some(form) => close.push((lit_through, (bundle, form))),
-                None => others.push((lit_through, bundle)),
+                Some(form) => close.push((parts, (bundle, form))),
+                None => others.push((parts, bundle)),
             }
         }
         spawn_plants(commands, close);
@@ -643,8 +656,34 @@ pub(super) fn plant(
     far.plant(commands, root, release);
 }
 
-/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
+/// What only some plant meshes spawn with.
+#[derive(Clone, Copy)]
+struct OptionalParts {
+    /// Whether its leaves take the sun's shadows on their backs too.
+    lit_through: bool,
+    traced: Option<TracedShadow>,
+}
+
+/// Spawns `plants`, each with the parts it has. A batch is of one set of components, so they are
+/// parted by what they have.
 fn spawn_plants<B: Bundle<Effect: NoBundleEffect>>(
+    commands: &mut Commands,
+    plants: Vec<(OptionalParts, B)>,
+) {
+    let mut traced = Vec::new();
+    let mut untraced = Vec::new();
+    for (parts, plant) in plants {
+        match parts.traced {
+            Some(shadow) => traced.push((parts.lit_through, (plant, shadow))),
+            None => untraced.push((parts.lit_through, plant)),
+        }
+    }
+    spawn_by_leaf_light(commands, traced);
+    spawn_by_leaf_light(commands, untraced);
+}
+
+/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
+fn spawn_by_leaf_light<B: Bundle<Effect: NoBundleEffect>>(
     commands: &mut Commands,
     plants: Vec<(bool, B)>,
 ) {
@@ -770,6 +809,7 @@ mod tests {
                 distance: [4.2, 10.5],
             },
             far: None,
+            shadow_m: None,
         }
     }
 
