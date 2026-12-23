@@ -5,7 +5,7 @@
 // so no tile pattern stays on the screen (`one_tile`). The steam blends the four texels around the
 // pixel. Where both are drawn, each is read from a target of its own (STEAM_APART) and the steam
 // is laid over the clouds, so it looks as it does without them.
-// At full resolution, which only the cloud sea has, a pixel stands on the texel it marched: its
+// At full resolution, which only a test key gives, a pixel stands on the texel it marched: its
 // clouds still blend one tile about it, and its steam is that texel's own.
 // The pipeline blends the result into the view's picture: colour = radiance + scene *
 // transmittance. Where the clouds or the Rock City look put `Hdr` on the camera, that is linear
@@ -132,18 +132,20 @@ fn shared_surface(found: Gathered) -> vec4<f32> {
     return found.nearest;
 }
 
-// The clouds before the surface of a pixel in front of every texel: its own ray through the cloud
-// sea at Ultra, or else the nearest texel's clouds, thinned to what `cloud_before` counts.
-@if(CLOUD_SEA)
-fn front_clouds(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
-    let ray = camera_ray(ndc);
-    let rows = f32(textureDimensions(depth_texture).y);
-    return cloud_sea(ray, surface_distance(ray, ndc, surface), 0.5, texel_angle(rows));
-}
-@else
+// The clouds before the surface of a pixel in front of every texel: the nearest texel's, thinned to what
+// `cloud_before` counts.
+@if(!CLOUD_SEA)
 fn front_clouds(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     let marched_cover = max(1.0 - found.nearest.a, 0.001);
     return weighed(found.nearest, saturate(cloud_before(ndc, surface) / marched_cover));
+}
+
+// The clouds before the pixel's surface by its own ray through the cloud sea.
+@if(CLOUD_SEA)
+fn own_clouds(ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+    let ray = camera_ray(ndc);
+    let rows = f32(textureDimensions(depth_texture).y);
+    return cloud_sea(ray, surface_distance(ray, ndc, surface), 0.5, texel_angle(rows));
 }
 
 // Whether no cloud can stand before the pixel's surface, whatever the texels about it hold.
@@ -168,11 +170,22 @@ fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
 
 // In front of every texel only the clouds before the pixel's own surface.
 // `shader_mirror::cloud_pick` mirrors it.
+@if(!CLOUD_SEA)
 fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     if found.front_gap > FRONT_GAP_BOUND {
         return front_clouds(found, ndc, surface);
     }
     return shared_surface(found);
+}
+
+// A pixel whose surface no texel shares marches for itself: a rail before the far bank, and a gap in the leaves
+// through which the bank is seen. `shader_mirror::sea_pick` mirrors it.
+@if(CLOUD_SEA)
+fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
+        return own_clouds(ndc, surface);
+    }
+    return found.blended / found.weight;
 }
 
 // In front of every texel only the steam before the pixel's own surface.

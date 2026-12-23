@@ -116,8 +116,8 @@ const VAULT_LIFT_M: f32 = 2200.0;
 const SIGHT_MIDDLE_M: vec2<f32> = vec2<f32>(450.0, 0.0);
 const SIGHT_BOX_M: vec2<f32> = vec2<f32>(1050.0, 400.0);
 const LOWEST_SIGHT: f32 = 0.2125;
-// So often `clear_way` halves what it does not know yet: within 13 m at the longest ray.
-const CLEAR_WAY_HALVINGS: i32 = 10;
+// So often `clear_until` halves what it does not know yet: within 0.2 m at the longest ray, less than a step.
+const CLEAR_WAY_HALVINGS: i32 = 16;
 // The veils between the clouds end here, and wisps and mist keep between two heights.
 const VEIL_TOP_M: f32 = -170.0;
 const WISP_TOP_M: f32 = -40.0;
@@ -462,30 +462,41 @@ fn sight_height(place: vec2<f32>) -> f32 {
 // ---- The clear air round the city ------------------------------------------------------------------------
 
 // Whether `p` lies where no cloud, rain, veil, wisp or mist can be: over every line of sight, and so over the lid at
-// the island too, and inside the ring. These places are convex: between two of them all is clear.
+// the island too, and inside the ring. This space is convex: between two places in it all is clear.
 fn is_clear_air(p: vec3<f32>) -> bool {
     return !has_vault() && length(p.xz) < RING_FROM_M && p.y > sight_height(p.xz);
 }
 
-// How far along `ray`, up to `end`, only clear air lies for sure.
-fn clear_way(ray: Ray, end: f32) -> f32 {
-    if !is_clear_air(ray.eye) {
-        return 0.0;
-    }
-    if is_clear_air(ray.eye + ray.direction * end) {
-        return end;
-    }
-    var clear = 0.0;
-    var beyond = end;
+// How far along `ray` the clear air surely lasts on the way from `clear`, which lies in it, to `beyond`, which does
+// not. The way may lead back toward the eye.
+fn clear_until(ray: Ray, clear: f32, beyond: f32) -> f32 {
+    var last_clear = clear;
+    var first_unsure = beyond;
     for (var halving = 0; halving < CLEAR_WAY_HALVINGS; halving++) {
-        let middle = 0.5 * (clear + beyond);
+        let middle = 0.5 * (last_clear + first_unsure);
         if is_clear_air(ray.eye + ray.direction * middle) {
-            clear = middle;
+            last_clear = middle;
         } else {
-            beyond = middle;
+            first_unsure = middle;
         }
     }
-    return clear;
+    return last_clear;
+}
+
+// `reach` without the clear air at either end. Nowhere if both ends lie in it.
+fn past_clear_air(ray: Ray, reach: vec2<f32>) -> vec2<f32> {
+    let from_clear = is_clear_air(ray.eye + ray.direction * reach.x);
+    let to_clear = is_clear_air(ray.eye + ray.direction * reach.y);
+    if from_clear && to_clear {
+        return vec2<f32>(reach.y);
+    }
+    if from_clear {
+        return vec2<f32>(clear_until(ray, reach.x, reach.y), reach.y);
+    }
+    if to_clear {
+        return vec2<f32>(reach.x, clear_until(ray, reach.y, reach.x));
+    }
+    return reach;
 }
 
 // ---- Thin air: rain, veils, wisps and mist ---------------------------------------------------------------
@@ -688,21 +699,21 @@ fn sun_share(p: vec3<f32>, ray: vec3<f32>, toward: vec2<f32>, body: Body, fold: 
     return through * phase * mix(mix(0.22, 0.50, body.deck), 1.0, fold) * (1.0 - under_vault);
 }
 
-// ---- Distance -------------------------------------------------------------------------------------------
-
 // ---- The march ------------------------------------------------------------------------------------------
 
-// Where the ray can meet cloud: from the end of the clear air round the city, between the lowest and the highest cloud,
-// up to its surface or the end of the world. Nowhere if the end is not after the start.
+// Where the ray can meet cloud: between the lowest and the highest cloud, up to its surface or the end of the world, and
+// not in the clear air round the city. Nowhere if the end is not after the start.
 fn sea_reach(ray: Ray, end: f32) -> vec2<f32> {
-    let last = min(end, SEA_REACH_M);
-    if abs(ray.direction.y) <= 1.0e-5 {
-        return vec2<f32>(clear_way(ray, last), last);
+    var reach = vec2<f32>(0.0, min(end, SEA_REACH_M));
+    if abs(ray.direction.y) > 1.0e-5 {
+        let a = (SEA_HIGHEST_M - ray.eye.y) / ray.direction.y;
+        let b = (SEA_LOWEST_M - ray.eye.y) / ray.direction.y;
+        reach = vec2<f32>(max(min(a, b), 0.0), min(reach.y, max(a, b)));
     }
-    let a = (SEA_HIGHEST_M - ray.eye.y) / ray.direction.y;
-    let b = (SEA_LOWEST_M - ray.eye.y) / ray.direction.y;
-    let leaves = min(last, max(a, b));
-    return vec2<f32>(max(clear_way(ray, max(leaves, 0.0)), min(a, b)), leaves);
+    if reach.x >= reach.y {
+        return reach;
+    }
+    return past_clear_air(ray, reach);
 }
 
 // The step in cloud at `t`. `dense` is how many steps were in cloud so far and `left` how many are left for the

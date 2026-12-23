@@ -2623,7 +2623,8 @@ mod shader_mirror {
         Nearest(usize),
         /// No steam: radiance 0, transmittance 1.
         Clear,
-        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`.
+        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`, or its
+        /// `own_clouds` in the cloud sea.
         CloudsBeforeIt,
         /// The nearest tap, weighed by the share of its steam that lies before the pixel.
         BehindSteam { tap: usize, share: f32 },
@@ -2640,6 +2641,14 @@ mod shader_mirror {
         match gather(depth, taps) {
             Gathered::InFrontOfAll { .. } => UpsamplePick::CloudsBeforeIt,
             Gathered::Shared(pick) => pick,
+        }
+    }
+
+    /// `gather` and the cloud sea's `cloud_pick`: no texel stands in for a surface it did not see.
+    pub(super) fn sea_pick(depth: f32, taps: &[Tap]) -> UpsamplePick {
+        match cloud_pick(depth, taps) {
+            UpsamplePick::Nearest(_) => UpsamplePick::CloudsBeforeIt,
+            pick => pick,
         }
     }
 
@@ -4533,6 +4542,17 @@ mod tests {
         assert_eq!(pick, UpsamplePick::Nearest(1));
     }
 
+    #[test]
+    fn sky_through_a_railing_has_its_own_cloud_sea() {
+        let rails = taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]);
+        assert_eq!(sea_pick(NO_SURFACE, &rails), UpsamplePick::CloudsBeforeIt);
+        let one_texel_sees_it = taps([40.0, NO_SURFACE, 41.0, 39.0], [0.25; 4]);
+        assert!(matches!(
+            sea_pick(NO_SURFACE, &one_texel_sees_it),
+            UpsamplePick::Blend(_)
+        ));
+    }
+
     const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
     let cell = pixel % 2u;
     return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
@@ -4572,6 +4592,14 @@ mod tests {
             let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
+
+    const SEA_PICK_SOURCE: &str = r"@if(CLOUD_SEA)
+fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
+        return own_clouds(ndc, surface);
+    }
+    return found.blended / found.weight;
+}";
 
     const CLOUDS_AT_SOURCE: &str = r"fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if sees_no_cloud(ndc, surface) {
@@ -4621,6 +4649,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
+            SEA_PICK_SOURCE,
             CLOUDS_AT_SOURCE,
             COMPOSITE_SOURCE,
             UPSAMPLE_SOURCE,
