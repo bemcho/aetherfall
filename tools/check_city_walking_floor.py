@@ -11,10 +11,10 @@ air. Read-only, about 5 seconds.
 What it does not see:
 - A floor in the air that hangs level with a roof, a rail, a ledge or an arch. Any surface of a
   ground material holds a cell, whatever part it belongs to and whichever way it faces, so single
-  cells can pass by chance. A whole lowered place does not. Upright faces and the parts in
+  cells can pass by chance. A whole lowered place does not. Exactly upright faces and the parts in
   NOT_WALKED hold nobody.
-- A floor sunk in the ground, as long as other ground lies at most GAP_M under it. Without that it
-  fails like one in the air. The report counts the cells
+- A floor sunk in the ground by up to GAP_M, or deeper as long as other ground lies at most GAP_M
+  under it. Without that it fails like one in the air. The report counts the cells
   with ground between GAP_M and PERSON_M over them, without a limit, because steps and low edges
   beside a path are such cells too. Ground higher than PERSON_M over a cell is not even counted:
   it may be an arch.
