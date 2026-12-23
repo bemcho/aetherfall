@@ -132,9 +132,12 @@ const FOG_LINE_M: array<f32, 24> = array<f32, 24>(
 const FOG_LINE_STEP: f32 = 0.2617994;
 const FOG_HIGHEST_M: f32 = -12.0;
 const FOG_FLOOR_M: f32 = -300.0;
-// Outward it keeps its height so far from the city's rim, and has sunk to its floor so far from it.
-const FOG_LEVEL_M: f32 = 50.0;
-const FOG_REACH_M: f32 = 330.0;
+// So far from the city's rim it lies level at this height. From FOG_TORN_M outward the noise opens holes in it, and past
+// FOG_REACH_M there is none.
+const FOG_LEVEL_AT_M: f32 = 220.0;
+const FOG_BANK_M: f32 = -131.0;
+const FOG_TORN_M: f32 = 230.0;
+const FOG_REACH_M: f32 = 830.0;
 // Extinction per metre under its soft top.
 const FOG_EXTINCTION: f32 = 0.2;
 // The share of the height over its highest line that is a safe way to it.
@@ -569,9 +572,12 @@ fn fog_line(place: vec2<f32>) -> f32 {
     return mix(line, FALL_FOG_M, near_the_fall(place));
 }
 
-// That line `out` metres from the city's rim: outward the fog sinks into the sea.
-fn sunk(line: f32, out: f32) -> f32 {
-    return mix(line, FOG_FLOOR_M, smoothstep(FOG_LEVEL_M, FOG_REACH_M, out));
+// That line `out` metres from the city's rim, where `hole` (-0.5 to 0.5) is what the noise adds to the tearing: a level
+// bank that comes apart outward.
+fn fog_bank(line: f32, out: f32, hole: f32) -> f32 {
+    let level = mix(line, min(line, FOG_BANK_M), smoothstep(0.0, FOG_LEVEL_AT_M, out));
+    let torn = (out - FOG_TORN_M) / ((FOG_REACH_M - FOG_TORN_M) / 1.5) + hole;
+    return mix(level, FOG_FLOOR_M, smoothstep(0.0, 1.0, torn));
 }
 
 // How far it is at least to the next place that could hold fog; 0 where it could be.
@@ -586,21 +592,22 @@ fn fog_gap(p: vec3<f32>) -> f32 {
     if outside > FOG_REACH_M {
         return outside - FOG_REACH_M;
     }
-    return max((p.y - sunk(fog_line(p.xz), outlines_at(p.xz).z)) * FOG_HOP, 0.0);
+    return max((p.y - fog_bank(fog_line(p.xz), outlines_at(p.xz).z, -0.5)) * FOG_HOP, 0.0);
 }
 
-// The height of the fog's top: slow, broad bumps, all of them down from its line. They are shallow where the line is
-// low, for there the rock's tips are just under it, and at the waterfall, whose end they must not bare. Farther out it
-// sinks unevenly, so that no round edge is seen.
+// The height of the fog's top: round billows like the clouds', all of them down from its line. They are shallow where the
+// line is low, for there the rock's tips are just under it, and at the waterfall, whose end they must not bare.
 fn fog_top(place: vec2<f32>) -> f32 {
     let blown = vec3<f32>(place.x - sea.time_growth.x, 0.4 * sea.time_growth.x, place.y);
-    let broad = read_wisps(blown / 520.0);
-    let small = read_wisps((blown + vec3<f32>(90.0 * broad.b, 0.0, 90.0 * broad.r)) / 210.0);
+    let broad = read_heads(blown, 1500.0, 0.0);
+    let billow = read_heads(blown + 60.0 * (broad.rgb - 0.5), 640.0, 0.0);
     let line = fog_line(place);
+    let low = mix(24.0, 7.0, near_the_fall(place));
+    let hollow = falling(0.42, 0.86, 0.7 * billow.r + 0.3 * billow.g);
     let out = outlines_at(place).z;
-    let depth = mix(6.0, mix(16.0, 6.0, near_the_fall(place)), smoothstep(-130.0, -100.0, line));
-    let hollow = 1.0 - smoothstep(0.30, 0.70, 0.62 * broad.g + 0.38 * small.g);
-    return sunk(line, out + 130.0 * broad.r * smoothstep(30.0, 150.0, out)) - depth * hollow;
+    let depth = mix(mix(7.0, low, smoothstep(-122.0, -106.0, line)), 28.0, smoothstep(40.0, 140.0, out));
+    let hole = clamp(1.6 * (0.6 * broad.a + 0.4 * broad.r - 0.57), -0.5, 0.5);
+    return fog_bank(line, out, hole) - depth * hollow;
 }
 
 // The fog's extinction `under` metres below its top. At the waterfall the top is softer: the water is lost slowly.
@@ -847,6 +854,10 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         }
         // Clear of the clouds is not yet clear of thin air.
         ds = min(ds, max(min(to_veil, to_fog), 0.0) + 4.0 * fine);
+        if to_fog <= 0.0 {
+            // At its top the fog thickens within a few steps: long ones would show as ripples.
+            ds = min(ds, fine + 0.35 * max(-under_fog, 0.0));
+        }
         if rain > 1.0e-5 {
             ds = min(ds, max(45.0 + 0.004 * t, fine));
         }
@@ -897,7 +908,9 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
 fn fog_colour(p: vec3<f32>, under: f32, shade: f32) -> vec3<f32> {
     let reach = 45.0;
     let beside = fog_top(p.xz + sea.sun.xz * reach) - (p.y + sea.sun.y * reach);
-    let sun = 0.62 * exp(-max(under, 0.0) / 45.0) * falling(-10.0, 40.0, beside) * (1.0 - 0.88 * shade);
+    let rise = (beside + sea.sun.y * reach - under) / reach;
+    let sun = 1.05 * exp(-max(under, 0.0) / 45.0) * falling(-0.45, 0.55, rise) * falling(-10.0, 40.0, beside)
+        * (1.0 - 0.88 * shade);
     let sky = 0.45 + 0.40 * exp(-max(under, 0.0) / 30.0);
     return sea.sun_rgb.rgb * (0.10 * (1.0 - 0.85 * shade) + 0.45 * sun) + sea.sky_rgb.rgb * sky;
 }
