@@ -19,13 +19,13 @@ use bevy::{
     ui::{UiScale, UiSystems},
     ui_widgets::Activate,
 };
-use gt_settings::{Bindings, SettingsOpen, display_name};
+use gt_settings::{Bindings, SettingsOpen};
 
 use crate::{
     Action, AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
     driver::{BattlePace, Match, SimEventMsg},
-    home::{SHORT_VIEW_PX, driver::HomeLook, travel::Weighing},
+    home::{SHORT_VIEW_PX, driver::HomeLook, tooltips::key_cap, travel::Weighing},
     input::{Selection, has_living_soldier},
     pause::{MatchPhase, pause_closed},
     pick::{DeckSurface, OrderMode, ray_to_deck},
@@ -1413,16 +1413,20 @@ fn sync_paused_start(
     } else {
         Visibility::Hidden
     });
-    let play = display_name(bindings.binding(Action::HomePause));
+    let play = key_cap(bindings.binding(Action::HomePause));
     words.set_if_neq(Text::new(text::paused_start(&play)));
 }
 
-/// The time counts in a pause too.
+/// The time counts in a pause too, and ends with the battle.
 fn sync_unreachable_line(
     time: Res<Time<Real>>,
+    game: Res<Match>,
     mut notice: ResMut<UnreachableNotice>,
     mut line: Single<&mut Visibility, With<UnreachableLine>>,
 ) {
+    if game.sim.outcome().is_some() {
+        notice.dismiss();
+    }
     line.set_if_neq(if notice.is_shown() {
         Visibility::Inherited
     } else {
@@ -2010,13 +2014,13 @@ impl NamePlace {
                 .filter(within_reach)
         };
         let nearest = || self.clear_of(&near).filter(within_reach);
-        let aside = || match (held(), nearest()) {
-            (Some(held), Some(nearest))
-                if from_own(held) > from_own(nearest) + KEPT_SPOT_SLACK_PX =>
-            {
-                Some(nearest)
-            }
-            (held, nearest) => held.or(nearest),
+        let aside = || match held() {
+            // No spot can be nearer by more than that.
+            Some(held) if from_own(held) <= KEPT_SPOT_SLACK_PX => Some(held),
+            Some(held) => nearest()
+                .filter(|&spot| from_own(held) > from_own(spot) + KEPT_SPOT_SLACK_PX)
+                .or(Some(held)),
+            None => nearest(),
         };
         self.clear_of(&[])
             .filter(|&spot| is_free(spot))
@@ -5213,6 +5217,52 @@ mod tests {
         let_time_run(&mut app, 50);
 
         assert!(no_way_line(&mut app).is_some());
+    }
+
+    #[test]
+    fn the_lines_time_is_the_players_at_double_speed_too() {
+        let scratch = Scratch::new("no-way-double");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_relative_speed(2.0);
+
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 50);
+
+        assert!(no_way_line(&mut app).is_some());
+    }
+
+    #[test]
+    fn the_line_goes_with_the_battles_end() {
+        let scratch = Scratch::new("no-way-surrender");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        assert!(no_way_line(&mut app).is_some());
+
+        let mut game = app.world_mut().resource_mut::<Match>();
+        game.outbox.push(Action::Surrender);
+        let_time_run(&mut app, 5);
+
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn the_line_does_not_wait_for_the_next_battle() {
+        let scratch = Scratch::new("no-way-left");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        assert!(app.world().resource::<UnreachableNotice>().is_shown());
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
+        app.update();
+
+        assert!(!app.world().resource::<UnreachableNotice>().is_shown());
     }
 
     #[test]

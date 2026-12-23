@@ -110,7 +110,7 @@ impl Pen<'_, '_> {
 }
 
 /// A key's name, or the sign on its cap where the name would not be known for it.
-fn key_cap(binding: Binding) -> String {
+pub(crate) fn key_cap(binding: Binding) -> String {
     match binding {
         Binding::Key(KeyCode::Equal) => "=".to_owned(),
         Binding::Key(KeyCode::Minus) => "-".to_owned(),

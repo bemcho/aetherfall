@@ -275,7 +275,9 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             begin_on_the_first_order
                 .after(MatchSystems::Input)
                 .before(MatchSystems::Sync)
-                .run_if(in_state(AppState::Match)),
+                .run_if(in_state(AppState::Match))
+                // A refused order stays, and to ask about it again may search a whole deck.
+                .run_if(resource_changed::<Match>),
         );
     if !flags.battle_requested {
         app.add_systems(OnEnter(AppState::Match), frame_preview_battle);
