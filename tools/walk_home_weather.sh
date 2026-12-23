@@ -220,17 +220,17 @@ weather_hold_tick() {
     esac
 }
 
-# A settings file; an empty CLOUDS writes no Clouds line.
+# A settings file; an empty CLOUDS stores Clouds Off.
 weather_settings_of() {
-    local clouds=$1 steam=$2 antialiasing=$3 home_light=$4 size=$5
-    printf 'game.steam = %s\ngame.gardens = off\ngame.gfx_aa = %s\ngame.gfx_home_look = %s\n' \
-        "$steam" "$antialiasing" "$home_light"
-    [[ -z $clouds ]] || printf 'game.clouds = %s\n' "$clouds"
-    [[ $size == "$WEATHER_SIZE" ]] || printf 'display.mode = windowed\ndisplay.size = %s\n' "$size"
+    local clouds=$1 steam=$2 antialiasing=$3 home_light=$4 size=$5 rows
+    rows=("game.steam = $steam" 'game.gardens = off' "game.gfx_aa = $antialiasing"
+        "game.gfx_home_look = $home_light" "game.clouds = ${clouds:-off}")
+    [[ $size == "$WEATHER_SIZE" ]] || rows+=('display.mode = windowed' "display.size = $size")
+    walk_settings "${rows[@]}"
 }
 
 # A run's settings file. The gardens' plants move, so they are Off; the steam moves too, and is On
-# only where a run pictures the plumes or the views. The day-off runs have no Clouds line.
+# only where a run pictures the plumes or the views. The day-off runs store Clouds Off.
 weather_settings() {
     local clouds
     clouds=$(weather_clouds "$1")

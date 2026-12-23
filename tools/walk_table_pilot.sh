@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # Run the same grouped DF verify command on the grey and dressed revisions.
 set -eu
 
@@ -31,7 +32,7 @@ trap 'rm -f -- "$launcher" "$started"' 0
 mkdir -p -- "${settings%/*}"
 # Gardens Off: these pictures are compared with those of earlier revisions, and Ultra, the default,
 # plants over the Table.
-printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gardens = off' > "$settings"
+walk_settings 'display.mode = windowed' "display.size = $size" 'game.gardens = off' > "$settings"
 
 # The walker supplies one flag. Start the game itself on the Rock City preview and
 # log its exit so the input script can wait before any walker fallback key.

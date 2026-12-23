@@ -130,6 +130,8 @@ esac
 mkdir -p "$out"
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/save.ron" \
     "$log" "$out/frames.csv" "$out"/home-skeleton-*.png
+mkdir -p -- "$out/data/aetherfall"
+walk_settings >"$out/data/aetherfall/settings.txt"
 
 # The app runs on the shipped pack, so the debug log names that pack in place of the fixture's none.
 pack_file=packs/slice/pack.ron

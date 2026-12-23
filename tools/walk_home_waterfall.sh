@@ -61,14 +61,15 @@ waterfall_cases() {
 # A case's settings. What sways, drifts or gathers frames is off, so that two pictures of one camera
 # can be compared; `changes` switches some of it on itself.
 waterfall_settings() {
-    printf '%s\n' 'display.mode = windowed' "display.size = $WATERFALL_SIZE" 'game.gardens = off' \
-        'game.clouds = off' 'game.gfx_aa = smaa' 'game.gfx_scale = 1' 'game.gfx_home_look = off'
+    local rows=('display.mode = windowed' "display.size = $WATERFALL_SIZE" 'game.gardens = off'
+        'game.clouds = off' 'game.gfx_aa = smaa' 'game.gfx_scale = 1' 'game.gfx_home_look = off')
     case $1 in
-        rows | without-maps) printf 'game.steam = off\n' ;;
-        changes) printf 'game.steam = high\n' ;;
-        zoom) printf '%s\n' 'game.steam = off' 'game.real_waterfall = wild' ;;
+        rows | without-maps) rows+=('game.steam = off') ;;
+        changes) rows+=('game.steam = high') ;;
+        zoom) rows+=('game.steam = off' 'game.real_waterfall = wild') ;;
         *) fail "no case named $1" ;;
     esac
+    walk_settings "${rows[@]}"
 }
 
 # The water of `zoom` moves; Reduce Motion holds it in the others.

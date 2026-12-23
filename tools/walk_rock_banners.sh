@@ -433,6 +433,7 @@ if [ "${0##*/}" = launch-rock-banners ]; then
 fi
 
 [ "$#" -eq 0 ] || fail 'The Rock City banner walk takes no launch arguments'
+. "$(dirname "$0")/walk_flags.sh"
 script=$(realpath -e -- "$0")
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
@@ -459,7 +460,7 @@ mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/sta
 # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
 # every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants swaying
 # leaves.
-printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
+walk_settings 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
     'game.gardens = off' "$motion_setting" > "$settings"
 : > "$out/xauthority"
 install -m 700 -- "$script" "$launcher"

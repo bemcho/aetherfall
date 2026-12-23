@@ -259,7 +259,7 @@ prepare_visit() {
     mkdir -p -- "$out/scratch" "$out/data/aetherfall"
     rm -f -- "$out/game.log" "$out/$tag"-*.png
     cp -- "$fixture" "$save"
-    printf '%s\n' 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off' \
+    walk_settings 'display.mode = windowed' 'display.size = 2560x1440' 'display.vsync = off' \
         'game.gfx_aa = smaa' "game.gfx_home_look = $golden_light" 'game.gardens = off' \
         'game.gfx_sun_shadows = off' >"$out/data/aetherfall/settings.txt"
 }
