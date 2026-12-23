@@ -123,6 +123,8 @@ use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, setting
 
 #[path = "weather/clear_sky.rs"]
 mod clear_sky;
+#[path = "weather/lightning.rs"]
+mod lightning;
 #[path = "weather/outlying.rs"]
 mod outlying;
 #[path = "weather/sea.rs"]
@@ -263,7 +265,7 @@ impl CloudQuality {
     }
 
     /// The value the settings file holds for the quality.
-    fn word(self) -> &'static str {
+    const fn word(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Low => "low",
@@ -643,6 +645,7 @@ pub(super) fn add(app: &mut App) {
     add_clouds_setting(app);
     steam::add(app);
     sea::add(app);
+    lightning::add(app);
     clear_sky::add(app);
     outlying::add(app);
     app.init_resource::<WeatherClock>()

@@ -23,6 +23,7 @@ pub(in crate::home) enum GameTabRow {
     Tooltips,
     LeafShadows,
     SkipHidden,
+    FogLightning,
 }
 
 /// Puts the places in their order. Call it once for an app.
@@ -41,6 +42,7 @@ pub(super) fn set_the_order(app: &mut App) {
             GameTabRow::Tooltips,
             GameTabRow::LeafShadows,
             GameTabRow::SkipHidden,
+            GameTabRow::FogLightning,
         )
             .chain(),
     )
@@ -165,6 +167,7 @@ mod tests {
                 "Tooltips",
                 "Leaf shadows",
                 "Skip hidden things",
+                "Lightning in the fog",
             ]
         );
     }
