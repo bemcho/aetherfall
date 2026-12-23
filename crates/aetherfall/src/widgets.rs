@@ -780,6 +780,18 @@ type WorldAnchorQuery<'w, 's> = Query<
 #[require(KeepLabelsOff)]
 pub(crate) struct Draggable(pub &'static str);
 
+/// What a button on a window's header does to that window.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowAction {
+    Minimize,
+    Restore,
+    Hide,
+}
+
+/// A chip in the tray, which brings its hidden window back.
+#[derive(Component)]
+pub(crate) struct TrayChip;
+
 /// The part of a draggable window that a primary press takes hold of. It owns the pointer, so the
 /// press never reaches what lies behind the window.
 #[derive(Component)]
@@ -981,7 +993,13 @@ fn header_at(world: &mut World, location: &Location) -> Option<(Entity, Entity)>
                 .into_iter()
                 .map(move |(entity, data)| (FloatOrd(-hit.order), FloatOrd(data.depth), entity))
         })
-        .filter(|&(_, _, entity)| world.get::<Pickable>(entity) != Some(&Pickable::IGNORE))
+        // A node that lets the pointer through, as a value with a tooltip does, is not what was
+        // pressed.
+        .filter(|&(_, _, entity)| {
+            world
+                .get::<Pickable>(entity)
+                .is_none_or(|pickable| pickable.should_block_lower)
+        })
         .min_by_key(|&(order, depth, _)| (order, depth))?;
     world.get::<WindowHeader>(header)?;
     let mut window = header;

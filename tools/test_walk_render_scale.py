@@ -66,7 +66,7 @@ def newer(path):
 
 
 width, height = (int(side) for side in size.split("x"))
-scale = saved_at_start[-1].rsplit(" ", 1)[1]
+scale = saved_at_start[-2].rsplit(" ", 1)[1]
 lines = ["Agent playtest quit shortcut: F12",
          f"Display settings: file={settings} mode=windowed size={size} window={size}"]
 
@@ -179,7 +179,7 @@ class WalkRenderScaleTests(unittest.TestCase):
                 self.assertEqual(run["game"][len(STILL):], ["--rock-city"])
             self.assertEqual("-V" in run["walker"], run["name"].startswith("move-"))
             self.assertNotIn("-f", run["walker"])
-        saved = [run["settings"][-1] for run in receipts if run["name"].startswith("move-")]
+        saved = [run["settings"][-2] for run in receipts if run["name"].startswith("move-")]
         self.assertEqual(saved, ["game.gfx_scale = 1", "game.gfx_scale = 1.5", "game.gfx_scale = 2"])
 
     def test_2x_is_applied_by_keys_counted_from_the_first_row(self):

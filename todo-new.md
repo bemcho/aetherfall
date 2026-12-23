@@ -193,6 +193,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
+- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`. The battle's tooltips are T4 of `plans/2026-12-23-time-buttons-and-tooltips.md`.
+
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.

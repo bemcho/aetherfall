@@ -55,7 +55,7 @@ for name in ("config", "runtime", "cache", "state"):
 assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 assert Path(os.environ["BEVY_ASSET_ROOT"]) == Path.cwd()
 settings = data / "aetherfall/settings.txt"
-assert settings.read_text() == "display.mode = windowed\ndisplay.size = 720x400\ndisplay.reduce_motion = off\ngame.gardens = off\ngame.clouds = off\n"
+assert settings.read_text() == "display.mode = windowed\ndisplay.size = 720x400\ndisplay.reduce_motion = off\ngame.gardens = off\ngame.clouds = off\ngame.tooltips = off\n"
 (out / "binary-argv.json").write_text(json.dumps(sys.argv))
 fault = os.environ.get("MOTION_FAULT")
 print("Guessed window scale factor:", 2 if fault == "scale" else 1)

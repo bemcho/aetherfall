@@ -16,7 +16,7 @@ FIXTURE = Path("data/home/saves/board_day8.ron")
 SHADERS = (Path("assets/shaders/city_flow.wesl"), Path("assets/shaders/city_flow_prepass.wesl"))
 HASH = "43696610d6c33818"
 SETTINGS = ("display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = on\ngame.gfx_aa = smaa\n"
-            "game.gardens = off\ngame.clouds = off\n")
+            "game.gardens = off\ngame.clouds = off\ngame.tooltips = off\n")
 FLAGS = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
 # Inside the walk's water rectangle and outside it.
 WATER_PIXELS = [(x, y) for x in range(640, 920, 4) for y in range(270, 590, 4)]

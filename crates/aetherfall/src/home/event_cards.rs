@@ -67,14 +67,14 @@ struct CardColumn;
 
 /// A choice's button, with the answer it sends.
 #[derive(Component)]
-struct ChoiceButton(HomeAction);
+pub(super) struct ChoiceButton(pub(super) HomeAction);
 
 /// The Echo's line at top centre.
 #[derive(Component)]
 pub struct EchoLine;
 
 #[derive(Component)]
-struct DismissEchoButton;
+pub(super) struct DismissEchoButton;
 
 pub(super) fn add_event_cards(app: &mut App) {
     app.add_systems(
