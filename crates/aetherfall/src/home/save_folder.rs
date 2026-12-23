@@ -73,7 +73,9 @@ fn bring_over(places: &Places) -> PathBuf {
     let Err(error) = move_old_saves(places) else {
         return places.new.clone();
     };
-    let in_use = if places.new.exists() {
+    // A place that cannot be looked at may hold the save, and no empty Month may stand in for it.
+    let new_has_the_save = places.new.try_exists();
+    let in_use = if new_has_the_save.unwrap_or_else(|_| !places.old.exists()) {
         &places.new
     } else {
         &places.old
@@ -86,11 +88,14 @@ fn bring_over(places: &Places) -> PathBuf {
 }
 
 fn move_old_saves(places: &Places) -> Result<(), MoveError> {
+    if !exists(&places.old)? && files_in(&slots_folder(&places.old))?.is_empty() {
+        return Ok(());
+    }
+    let _until_moved = one_game_at_a_time(places)?;
     let Plan { moves, left } = plan(places, &look(places)?);
     for file in &left {
         warn!(
-            "Home save: {} stays where it is, for the data folder has a save already and nothing \
-             is written over",
+            "Home save: {} stays where it is, for nothing in the data folder is written over",
             full(&file.from).display()
         );
     }
@@ -103,6 +108,24 @@ fn move_old_saves(places: &Places) -> Result<(), MoveError> {
         );
     }
     Ok(())
+}
+
+/// Holds back another game that starts now until this one has moved everything. The system frees
+/// the lock when the file closes, after a crash too.
+fn one_game_at_a_time(places: &Places) -> Result<File, MoveError> {
+    let path = places.new.with_file_name("save-move.lock");
+    let locked = || {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let file = File::create(&path)?;
+        file.lock()?;
+        Ok(file)
+    };
+    locked().map_err(|cause| MoveError::Lock {
+        path: path.clone(),
+        cause,
+    })
 }
 
 /// The path as the player can find it: the oldest place of all is relative to the started folder.
@@ -214,17 +237,23 @@ fn move_back(moved: &[FileMove]) {
 /// new one, so that a crash at any moment leaves the file whole at one of them at least.
 fn move_file(file: &FileMove) -> io::Result<()> {
     copy_whole(&file.from, &file.to)?;
-    fs::remove_file(&file.from).inspect_err(|_| remove_spare_copy(file))
+    keep_name_of(&file.to)
+        .and_then(|()| fs::remove_file(&file.from))
+        .inspect_err(|_| remove_spare_copy(file))
 }
 
-/// The old file could not be removed, so its copy goes: two saves of one name would drift apart.
+/// The old file stays, so its copy goes: two saves of one name would drift apart.
 fn remove_spare_copy(file: &FileMove) {
-    if file.from.exists()
-        && let Err(error) = fs::remove_file(&file.to)
-    {
+    if file.from.exists() {
+        remove_copy(&file.to);
+    }
+}
+
+fn remove_copy(copy: &Path) {
+    if let Err(error) = fs::remove_file(copy) {
         warn!(
             "Home save: could not remove the copy {}: {error}",
-            full(&file.to).display()
+            full(copy).display()
         );
     }
 }
@@ -239,15 +268,18 @@ fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     }
     let partial = partial_path(to);
     let mut source = File::open(from)?;
-    let mut copy = File::create(&partial)?;
-    io::copy(&mut source, &mut copy)?;
+    let copy = File::create(&partial)?;
+    // On a full disk the leftover would take the room that the way back needs.
+    fill_copy(&mut source, copy)
+        .and_then(|()| fs::rename(&partial, to))
+        .inspect_err(|_| remove_copy(&partial))
+}
+
+fn fill_copy(source: &mut File, mut copy: File) -> io::Result<()> {
+    io::copy(source, &mut copy)?;
     // The Load window dates and orders the slots by this time.
     copy.set_modified(source.metadata()?.modified()?)?;
-    copy.sync_all()?;
-    drop(copy);
-    fs::rename(partial, to)?;
-    sync_folder_of(to);
-    Ok(())
+    copy.sync_all()
 }
 
 fn partial_path(to: &Path) -> PathBuf {
@@ -256,29 +288,27 @@ fn partial_path(to: &Path) -> PathBuf {
     name.into()
 }
 
-/// Keeps the new name through a power cut, before the old one is removed.
+/// Keeps the new name through a power cut: only then may the old file go.
 #[cfg(unix)]
-fn sync_folder_of(file: &Path) {
+fn keep_name_of(file: &Path) -> io::Result<()> {
     let folder = file
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    if let Err(error) = File::open(folder).and_then(|opened| opened.sync_all()) {
-        warn!(
-            "Home save: could not sync the folder {}: {error}",
-            full(folder).display()
-        );
-    }
+    File::open(folder)?.sync_all()
 }
 
-/// Other systems open no folder as a file.
+/// Other systems open no folder as a file. There a sync of the renamed file writes its name too.
 #[cfg(not(unix))]
-fn sync_folder_of(_file: &Path) {}
+fn keep_name_of(file: &Path) -> io::Result<()> {
+    File::options().write(true).open(file)?.sync_all()
+}
 
 /// Why the old save could not be brought over.
 #[derive(Debug)]
 enum MoveError {
     Look { path: PathBuf, cause: io::Error },
+    Lock { path: PathBuf, cause: io::Error },
     Move { file: FileMove, cause: io::Error },
 }
 
@@ -296,6 +326,9 @@ impl fmt::Display for MoveError {
         match self {
             Self::Look { path, cause } => {
                 write!(f, "could not look for {}: {cause}", full(path).display())
+            }
+            Self::Lock { path, cause } => {
+                write!(f, "could not lock {}: {cause}", full(path).display())
             }
             Self::Move { file, cause } => write!(
                 f,
@@ -503,6 +536,41 @@ mod tests {
         assert_eq!(in_use, places.old);
         assert_eq!(held(&places.old), whole());
         assert_eq!(held(&places.new), NOTHING);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_cannot_be_looked_at_is_not_taken_for_an_empty_one() {
+        let scratch = Scratch::new("save-folder-shut-new");
+        let places = mac(&scratch);
+        fill(&places.old);
+        bring_over(&places);
+        put(&slot(&places.old, 2), "left behind");
+        let new_folder = places.new.parent().unwrap();
+        set_mode(new_folder, 0o000);
+        let in_use = bring_over(&places);
+        set_mode(new_folder, 0o755);
+
+        assert_eq!(in_use, places.new);
+        assert_eq!(held(&places.new), whole());
+    }
+
+    #[test]
+    fn games_started_at_once_all_find_the_moved_saves() {
+        let scratch = Scratch::new("save-folder-at-once");
+        let places = mac(&scratch);
+        fill(&places.old);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(bring_over(&places), places.new);
+                });
+            }
+        });
+        assert_eq!(held(&places.new), whole());
+        assert_eq!(held(&places.old), NOTHING);
     }
 
     /// The slots can leave their folder and the save cannot leave its own.

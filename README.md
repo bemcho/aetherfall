@@ -196,9 +196,9 @@ Earlier versions saved in `~/.local/share/aetherfall/home` on macOS too, and on
 Windows as `aetherfall-home-save.ron` in the folder the game was started from, or
 in `.local\share\aetherfall\home` under `HOME` where that was set. The game moves
 such a save and its slots to the data folder when it starts, and logs from where
-to where. On Windows, start it once from the same folder as before. It writes
-over nothing: if the data folder has a save already, the old one stays where it
-is and the log names it. If the move fails, the game goes on with the old files
+to where. Close the earlier version first. On Windows, start the new version the
+first time from the same folder as before. It writes over nothing: if the data
+folder has a save already, the old one stays where it is and the log names it. If the move fails, the game goes on with the old files
 and tries again at the next start.
 
 `--home-record FILE` records a new Month's Home commands with a companion
