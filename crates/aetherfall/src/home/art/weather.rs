@@ -4755,7 +4755,6 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
 
     // ---- The workshop steam ------------------------------------------------------------------
 
-    /// A test's Settings file with the given game rows.
     /// A test's Settings file with `rows`, live Home's golden light off, and Clouds off unless
     /// `rows` set them.
     fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
