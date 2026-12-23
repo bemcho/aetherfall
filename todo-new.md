@@ -8,7 +8,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 | --- | ---: | --- | --- |
 | [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. So are saves from earlier rules, the ground height (R-GROUND-2 is left) and the rules and staged evenings of the Hearth lighting (R120). Next: save and load, then R121. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R146 and R161–R175, UI comparisons and all U boards. |
-| [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R063–R065. |
+| [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R065. |
 
 **Claims before assignments.** The owner starts the leads. Each lead runs its own Dark Factory flow. Check the three active manifests, the retired lane and the old controller, live journals, receipts and linked worktrees before dispatch. Preserve each existing branch through delivery, including work staged or verified off main. Never restart a blocked job automatically. For a new scope record one brief, linked task branch and claim beside the tag and in the journal. Remove finished rows and satisfied dependencies together. When a lane runs low, split the next planned work using its source IDs, scope and proof.
 
@@ -30,7 +30,7 @@ Read each arrow as a prerequisite for **completion**. A plus joins all listed in
 | Links | B053 → B054 → B055 → B056 + B057 → B058. B058 + B059 → B060. B058 + B061 → B062. B060 + B062 → B063. B065 → B066. B063 + B064 + B066 + B067 → B068. |
 | Ownership | B068 → B069 → B070 + B071. B071 → B072 → B073. B074 uses ownership and lift. B075 + B076 → B077. B079 → B080. B077 + B078 + B080 + B081 → B082. |
 | Bots and interface | B082 → B083 through B096 in bot order. B097 + B098 + B099 + B100 → B101. Split M8 into B102 + B104 → B105 → B106, B103 measures, B107 → B108 → B109, B110 results and B111 sound. B113 + B114 + B115 → B116 → M011. Retain soldier checks B067/B081/B100. |
-| Live adapters | B107 → R012 → R013. R012 + R062 → R059. B080 + B107 → R063. R059 + R063 → R064. R065 uses the soldier readout. [agent4] owns the live M12 remainder and coordinates the Home observer with [agent2]. |
+| Live adapters | B107 → R012 → R013. R012 + R062 → R059. R065 uses the soldier readout. [agent4] owns the live M12 remainder and coordinates the Home observer with [agent2]. |
 | Grey Table | R014 and both live controls meet at R027. R023 + R024 → R025 + R026 → R027. R027 + R050 → R051. Keep the two writers off each other’s input and view files. |
 | Tender and Say | R050 → R061. R060 + R061 + R062 + R051 → R066. Prepare R075 from landed saves. R076 → R078 + R079. R066 + R075 + R077 + R078 + R079 → R080. |
 | Close Month | R086 → R087 → R088 alongside R077 + R078 → R089. R080 + R088 + R089 → R090. |
@@ -131,6 +131,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Home loading cover
 
 - [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The limit is 20 s since 23/12/2026, because the cover also waits for the real waterfall: in 10 starts with empty shader caches it stood 8.1 to 10.8 s after `New Rock City shown` (8.08, 8.55, 9.26, 9.41, 9.46, 9.69, 10.03, 10.08, 10.21, 10.83 s), above the old 10 s estimate. Before the new city, the longest start seen hit an older limit at 4.2 s, and all 120 cold starts on `cce4af73` took 0.7 to 1.2 s. Still open: 20 s rests on those 10 starts alone. Measure time to a complete picture in the new Rock City, on slower machines too, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
+- [ ] **[agent4]** **Count the wait for the close garden plants from the last file that arrived.** `home/art/gardens.rs` (`CLOSE_WAIT_LIMIT_S`), `home/art/gardens/swap.rs`. S. The wait counts from its start, so on 4 threads beside a compile 59 plant models "did not load in time" while files were still arriving. `pwq test` → a slow but steady load keeps every close mesh; a load that stops still gives up.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 
@@ -236,6 +237,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent4]** **B099 Enable --bot.** `driver.rs`, `args.rs`. `pwq test` → seat ownership. M7 T17. M.
 - [ ] **[agent4]** **B100 Exercise soldiers in bot replay.** `soldiers/formation.rs`. `pwq test` → recorded bot loss parity. M3R T8. M.
 - [ ] **[agent4]** **B101 Measure balance and timing.** `pwq.json`. `pwq verify` → bot-match plus batch and duel report. M7 T18. L. Serial, final measurements.
+- [ ] **[agent4]** **A mortar on a 60 m spire may find no place to go.** `af_bot/src/orders.rs` (`firing_spot`). S. Let the fallback choose among all walkable cells, not among the search points alone. `pwq test` → a mortar there gets an order.
+- [ ] **[agent4]** **A mortar between two standing enemies may swing to and fro.** `af_bot/src/orders.rs`. S. Give no order when its place already reaches any seen enemy. `pwq test` → it stays put.
+- [ ] **[agent4]** **The app's warning about the opponent would repeat if a deck were ever split.** `crates/aetherfall/src/driver.rs` (`Opponent::orders`). S. Warn once a battle.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md)
 
@@ -289,11 +293,10 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
-- [ ] **[agent4]** **R063 Add Back to Table and extra lines via B.** `screens.rs`, `menu.rs`. `pwq test` → battle-only results unchanged. M12 T12 · 3 Tender. M. Serial, results adapter. Coordinate Home call sites with [agent2].
-- [ ] **[agent4]** **R064 Record return in Home.** `home/travel.rs`. `pwq test` → observer applies two lines once. M12 T13 · 3 Tender. M. Live observer, capture and application on return require the live return interface.
+- [ ] **[agent4]** **The way into and out of the Weighing has no fade, and the gate reads day 16.** `home/travel.rs`, `home/hud.rs` (`clock_text`). S. The scene cuts from Home to the battle and back. While the result is awaited the date reads "day 16, Dawn", and the Docket agrees; the plan of M12 T13 wanted "day 15, Night". Ask the owner whether the fade is wanted, and keep or drop the date rule. Say on the result card when the result could not be saved. Source: review 2 of `a3-there-and-back`, 23/12/2026.
 - [ ] **[agent4]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate Home call sites with [agent2].
 
-**M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R062's actual match fade and handover, R063–R065's Results, return/observer and visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
+**M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R065's visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
 
 ### [M13](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m13-say-covenant-save.md) · 6 Say
 
@@ -324,6 +327,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 - [ ] **[agent2]** **R-SAVE-1 Save, load and delete a Month in the running game.** On `gt_save` slots and the `gt_settings` `Dialog`: two rows in Pause, a Save and a Load window, six slots and the autosave. `home/saved_games.rs`, `home/driver.rs`, `home/mod.rs`, `pause.rs`. `pwq test` and pictures for the owner. M. needs: R-SAVE-0.
 - [ ] **[agent2]** **R-SAVE-2 Playtest save and load with real clicks.** `tools/walk_home_saves.sh`, `pwq.json`. `pwq verify` → save, change, load, delete and reload at 720x400, 1280x720 and 3200x1800. S. needs: R-SAVE-1.
+- [ ] **[agent4]** **R-SAVE-3 Keep the Month's save in the system's data folder on macOS and Windows.** The save, its slots and the news cache take `$XDG_DATA_HOME`, else `$HOME/.local/share`, on every system (`af_home/src/save.rs:105`). On Windows, where `HOME` is normally not set, they land in the folder the game is started from. Build the path in the app on `gt_settings::data_folder(GAME_ID)`, find and move a save at the old place, and correct "Remove everything" and "Live Home" in `README.md`. An existing save must never be lost. `pwq test`. Source: review of `install-readme`, 23/12/2026; read, not run on either system. S.
 
 ### [M18](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m18-aims-story-sound.md) · 7 Summary
 

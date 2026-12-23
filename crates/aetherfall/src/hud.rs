@@ -22,6 +22,7 @@ use crate::{
     AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
     driver::{Match, SimEventMsg},
+    home::{driver::HomeLook, travel::Weighing},
     input::{Selection, has_living_soldier},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
@@ -54,6 +55,10 @@ pub struct TideClockText;
 
 #[derive(Component)]
 pub struct NextPeakText;
+
+/// How long the Weighing has left, in the top bar. F9's battle has no time limit and no such text.
+#[derive(Component)]
+pub struct TimeLeftText;
 
 #[derive(Component)]
 pub struct IslandLabel(pub IslandId);
@@ -332,6 +337,13 @@ pub fn add_hud(app: &mut App) {
                 .run_if(in_state(AppState::Match)),
         )
         .add_systems(Update, expire_overlays.run_if(in_state(AppState::Match)))
+        .add_systems(
+            Update,
+            sync_time_left
+                .in_set(MatchSystems::Sync)
+                .run_if(in_state(AppState::Match))
+                .run_if(resource_exists::<Weighing>),
+        )
         .add_systems(PostUpdate, position_top_hud.before(UiSystems::Layout))
         .add_systems(
             PostUpdate,
@@ -990,11 +1002,19 @@ fn readout_shadow_extents() -> (Vec2, Vec2) {
     (before, after)
 }
 
-fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
+fn spawn_hud(
+    mut commands: Commands,
+    game: Res<Match>,
+    theme: Res<UiTheme>,
+    weighing: Option<Res<Weighing>>,
+) {
     let size = UiTheme::HUD_TEXT_PX;
-    commands.spawn((
-        edge_hud_row(Val::Px(HUD_INSET_PX), Val::Auto),
-        children![(
+    let top_row = commands
+        .spawn(edge_hud_row(Val::Px(HUD_INSET_PX), Val::Auto))
+        .id();
+    let tide_chip = commands
+        .spawn((
+            ChildOf(top_row),
             TideChip,
             hud_chip(Node {
                 max_width: Val::Percent(100.0),
@@ -1025,8 +1045,19 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
                     ),
                 ),
             ],
-        )],
-    ));
+        ))
+        .id();
+    if weighing.is_some() {
+        commands.spawn((
+            ChildOf(tide_chip),
+            TimeLeftText,
+            hud_text(
+                String::new(),
+                theme.font(UiFont::Mono, size),
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+    }
 
     commands.spawn((
         AttackMoveHint,
@@ -1160,6 +1191,29 @@ fn sync_attack_move_hint(
     } else {
         Visibility::Hidden
     });
+}
+
+/// A Weighing ends on time: the top bar says how long is left, to the second still running.
+fn sync_time_left(
+    game: Res<Match>,
+    look: Res<HomeLook>,
+    mut shown: Query<&mut Text, With<TimeLeftText>>,
+) {
+    let scenario = &game.log.setup.scenario;
+    let Some(ending) = scenario.ending else {
+        return;
+    };
+    let end = scenario.start_tick + ending.time_limit_s * TICK_HZ;
+    let left = end
+        .saturating_sub(game.sim.tick())
+        .next_multiple_of(TICK_HZ);
+    let line = look
+        .text
+        .line("travel.time_left")
+        .replace("{time}", &text::clock(left));
+    for mut shown in &mut shown {
+        shown.set_if_neq(Text::new(line.clone()));
+    }
 }
 
 fn hud_text(content: String, font: TextFont, ink: Color) -> impl Bundle {

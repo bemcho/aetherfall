@@ -22,6 +22,7 @@ use crate::{
     AppState, MatchSystems,
     args::Flags,
     convert::metres,
+    home::travel::Weighing,
     pause::pause_closed,
     script::{ScriptAct, ScriptEvent},
 };
@@ -35,6 +36,19 @@ pub struct Match {
     pub human: Seat,
     pub log: CommandLog,
     pub outbox: Vec<Action>,
+}
+
+impl Match {
+    /// A new battle of what `log` sets up, seen from `human`'s seat.
+    pub(crate) fn new(data: GameData, log: CommandLog, human: Seat) -> Result<Self, String> {
+        let sim = Sim::new(data, &log.setup).map_err(|error| error.to_string())?;
+        Ok(Self {
+            sim,
+            human,
+            log,
+            outbox: Vec::new(),
+        })
+    }
 }
 
 #[derive(Message, Clone, Debug)]
@@ -75,11 +89,41 @@ pub struct Driver {
     pub sim_ms: f32,
 }
 
+impl Driver {
+    /// The driver of a battle that starts at `sim`: no script, no replay and no hash line yet.
+    pub(crate) fn fresh(sim: &Sim, record: Option<PathBuf>) -> Self {
+        Self {
+            replaying: false,
+            script: VecDeque::new(),
+            record,
+            hashes: Vec::new(),
+            last_hash: sim.state_hash(),
+            sim_ms: 0.0,
+        }
+    }
+
+    /// The driver of the battle the launch flags ask for.
+    pub(crate) fn of_flags(sim: &Sim, flags: &Flags) -> Self {
+        Self {
+            replaying: flags.replay.is_some(),
+            script: flags.script.clone().into(),
+            ..Self::fresh(sim, flags.record.clone())
+        }
+    }
+}
+
 /// The scripted player of the seat the human does not play (`--bot`).
 #[derive(Resource)]
 struct Opponent(Bot);
 
 impl Opponent {
+    fn seated(seat: Seat) -> Self {
+        let rules =
+            BotRules::builtin().unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        info!("Opponent: {seat:?} gives its own orders");
+        Self(Bot::new(seat, rules))
+    }
+
     /// This tick's orders, with a warning when some had to be held back.
     fn orders(&mut self, sim: &Sim) -> Vec<Action> {
         let before = self.0.withheld();
@@ -93,27 +137,34 @@ impl Opponent {
 }
 
 fn add_opponent(app: &mut App, seat: Seat) {
-    let rules =
-        BotRules::builtin().unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    info!("Opponent: {seat:?} gives its own orders");
-    app.insert_resource(Opponent(Bot::new(seat, rules)));
+    app.insert_resource(Opponent::seated(seat));
+}
+
+/// Puts a battle in the place of the last one. Everything a battle is made of besides its views
+/// goes in together, so nothing of the last one is left over.
+pub(crate) fn lay_out_battle(
+    commands: &mut Commands,
+    game: Match,
+    driver: Driver,
+    opponent: Option<Seat>,
+) {
+    commands.insert_resource(crate::deck_rects(&game));
+    commands.insert_resource(game);
+    commands.insert_resource(driver);
+    match opponent {
+        Some(seat) => commands.insert_resource(Opponent::seated(seat)),
+        None => commands.remove_resource::<Opponent>(),
+    }
 }
 
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
     let mut virtual_time = Time::<Virtual>::default();
     virtual_time.set_max_delta(virtual_time.max_delta() * flags.speed);
     virtual_time.set_relative_speed_f64(f64::from(flags.speed));
-    let last_hash = app.world().resource::<Match>().sim.state_hash();
+    let driver = Driver::of_flags(&app.world().resource::<Match>().sim, flags);
     app.insert_resource(Time::<Fixed>::from_hz(20.0))
         .insert_resource(virtual_time)
-        .insert_resource(Driver {
-            replaying: flags.replay.is_some(),
-            script: flags.script.clone().into(),
-            record: flags.record.clone(),
-            hashes: Vec::new(),
-            last_hash,
-            sim_ms: 0.0,
-        })
+        .insert_resource(driver)
         .add_message::<SimEventMsg>()
         .add_message::<LookAt>()
         .add_systems(First, |mut driver: ResMut<Driver>| driver.sim_ms = 0.0)
@@ -163,9 +214,15 @@ fn step_match(
     mut game: ResMut<Match>,
     mut driver: ResMut<Driver>,
     opponent: Option<ResMut<Opponent>>,
+    weighing: Option<ResMut<Weighing>>,
     mut looks: MessageWriter<LookAt>,
     mut events: MessageWriter<SimEventMsg>,
 ) {
+    // A battle that has ended stands still: no step, and nothing more goes into its log.
+    if game.sim.outcome().is_some() {
+        game.outbox.clear();
+        return;
+    }
     let Match {
         sim,
         human,
@@ -230,6 +287,9 @@ fn step_match(
         .collect();
     let start = Instant::now();
     sim.step(commands);
+    if let Some(mut weighing) = weighing {
+        weighing.tally.observe(sim);
+    }
     let hash = sim.state_hash();
     driver.sim_ms += start.elapsed().as_secs_f32() * 1_000.0;
     driver.last_hash = hash;
@@ -243,7 +303,8 @@ fn step_match(
     }
 
     let completed = sim.tick();
-    if completed != tick && completed.is_multiple_of(cadence) {
+    let ended = sim.outcome().is_some();
+    if completed != tick && (ended || completed.is_multiple_of(cadence)) {
         driver.hashes.push(hash_line(completed, hash));
         if let Some(path) = &driver.record {
             write_recording(path, log, &driver.hashes);
@@ -356,12 +417,7 @@ fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str
             path.display()
         ));
     }
-    let data = match &flags.data {
-        Some(dir) => {
-            GameData::from_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?
-        }
-        None => GameData::builtin(),
-    };
+    let data = game_data(flags)?;
     let data_hash = data.hash();
     let (source, log) = if let Some(path) = &flags.replay {
         let log = CommandLog::from_text(&read_file(path)?)
@@ -388,20 +444,22 @@ fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str
         (source, CommandLog::new(data_hash, setup))
     };
     let warning = (log.data_hash != data_hash).then_some("the log was recorded with other data");
-    let sim = Sim::new(data, &log.setup).map_err(|error| {
+    let game = Match::new(data, log, flags.seat).map_err(|error| {
         // The caller never sees the warning when the setup fails, and it often explains the failure.
         if let Some(warning) = warning {
             warn!("{warning}");
         }
         format!("{source}: {error}")
     })?;
-    let game = Match {
-        sim,
-        human: flags.seat,
-        log,
-        outbox: Vec::new(),
-    };
     Ok((game, warning))
+}
+
+/// The battle's numbers: the built-in ones, or those of `--data`.
+pub(crate) fn game_data(flags: &Flags) -> Result<GameData, String> {
+    match &flags.data {
+        Some(dir) => GameData::from_dir(dir).map_err(|error| format!("{}: {error}", dir.display())),
+        None => Ok(GameData::builtin()),
+    }
 }
 
 fn read_file(path: &Path) -> Result<String, String> {
@@ -957,6 +1015,38 @@ mod tests {
         );
         assert_lines_match(&lines, &app.world().resource::<Driver>().hashes);
         assert_lines_match(&lines, &run_log(GameData::builtin(), &log, 80));
+    }
+
+    const CLASH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/scenarios/bellwether_clash.ron"
+    );
+
+    #[test]
+    fn the_step_that_ends_a_battle_writes_its_recording_and_nothing_follows_it() {
+        let scratch = Scratch::new("driver-record-end");
+        let record = scratch.0.join("clash.log");
+        let companion = record.with_extension("hashes");
+        let recorded = || CommandLog::from_text(&fs::read_to_string(&record).unwrap()).unwrap();
+        let mut app = app(
+            &scratch,
+            &["--record", record.to_str().unwrap(), "--scenario", CLASH],
+        );
+
+        issue(&mut app, Action::Surrender);
+        frames(&mut app, 10);
+        let end = game(&app).sim.outcome().expect("a surrendered battle").tick;
+        assert!(end < 40, "before the first recording the cadence owes");
+        assert_eq!(tick(&app), end);
+        let log = recorded();
+        let (_, lines) = read_fixture(&fs::read_to_string(&companion).unwrap()).unwrap();
+        assert_lines_match(&lines, &run_log(GameData::builtin(), &log, end));
+
+        issue(&mut app, Action::Surrender);
+        frames(&mut app, 50);
+        assert_eq!(tick(&app), end);
+        assert_eq!(game(&app).log, log);
+        assert_eq!(recorded(), log);
     }
 
     #[test]

@@ -26,15 +26,15 @@
 //!
 //! The card a gate save opens on (M13 Task 9; HA 3.26 "A quit during the match"): while the gate
 //! waits for the Weighing's result, "The Weighing was not finished" offers "Go to the Cradle",
-//! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
-//! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R064), not built yet.
+//! which counts a new start of the Weighing (`StartWeighing`). The trip that follows is
+//! `travel.rs`'s.
 //!
 //! The Call (M12 Task 11; V2 L1302, L1542, L1551; HA 3.26 "To the match"): while the Call waits,
 //! Nadia's box (`StoryBox`) shows first; its Continue shows the call banner (`CallBanner`) with the
 //! Sealing's three lines, hung under the Cradle door on the screen. "Go to the Cradle", Enter or a
 //! click on the Cradle pushes `GoToWeighing` once. Both views follow the ledger: they show while
 //! the Call is open, after a load too, and close when it closes (Decision M12-10). The driver runs
-//! Home to the Weighing gate on the `Called` that follows; the match trip is R064's.
+//! Home to the Weighing gate on the `Called` that follows; `travel.rs` opens the battle there.
 //!
 //! The filing toast (M12 Task 10; V2 L1540, L1541): when the Keepers or the rival file a Tender,
 //! its line shows at top centre for 10 s of real time. It asks nothing and the clock runs on. It
