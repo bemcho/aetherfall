@@ -1020,11 +1020,12 @@ impl ContinueSeat {
         }
     }
 
-    /// The footer's margin over the card's row gap.
+    /// The footer's margin over the text. It never pulls the footer up by more than its own height:
+    /// the layout counts an item of less than no height as none, and the card would end too low.
     fn footer_margin_top(self) -> Val {
         match self {
-            Self::BesideTheCantor => px(-(ACTION_HEIGHT_PX + CARD_GAP_PX)),
-            Self::UnderTheText => px(ACTION_HEIGHT_PX - CARD_GAP_PX),
+            Self::BesideTheCantor => px(-ACTION_HEIGHT_PX),
+            Self::UnderTheText => px(ACTION_HEIGHT_PX),
         }
     }
 
@@ -1047,6 +1048,11 @@ fn spawn_say_card(
 ) -> Entity {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * DIALOG_INSET_PX;
     let card = spawn_modal_card(commands, width, FirstLine::heading(28., 34.), SayCard);
+    // Between the text and Continue stands the footer's margin alone.
+    commands
+        .entity(card)
+        .entry::<Node>()
+        .and_modify(|mut node| node.row_gap = px(0));
     let body = card_body(commands, card, CARD_GAP_PX);
     let heading = commands
         .spawn((
