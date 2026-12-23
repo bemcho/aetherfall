@@ -6,6 +6,7 @@ use bevy::{
     ecs::system::SystemParam,
     picking::events::PointerClick,
     prelude::*,
+    text::LineHeight,
     ui::{InteractionDisabled, UiSystems},
     ui_widgets::Activate,
 };
@@ -28,6 +29,10 @@ use super::{
 };
 
 const BUTTON_PX: f32 = 40.0;
+/// Room for the arrow, the number and the same margin on both sides.
+const NUMBERED_BUTTON_WIDTH_PX: f32 = 48.0;
+/// The heading font at this size: thinner strokes fade on gold.
+const NUMBER_PX: f32 = 16.0;
 /// Room for the number without its arrow.
 const SLIM_BUTTON_WIDTH_PX: f32 = 28.0;
 /// On a low window the panel stands above the windows' top row, so the buttons are lower there.
@@ -37,12 +42,14 @@ const SIGN_GAP_PX: f32 = 2.0;
 const BUTTON_GAP_PX: f32 = 4.0;
 /// Every sign of IBM Plex Mono is this part of the font's size wide.
 const MONO_SIGN_WIDTH: f32 = 0.6;
-pub(super) const FULL_ROW_PX: f32 = row_px(BUTTON_PX);
-pub(super) const SLIM_ROW_PX: f32 = row_px(SLIM_BUTTON_WIDTH_PX);
+pub(super) const FULL_ROW_PX: f32 = row_px(ClockButtons::Full);
+pub(super) const SLIM_ROW_PX: f32 = row_px(ClockButtons::Slim);
 
-const fn row_px(button: f32) -> f32 {
-    let count = TimeButton::ALL.len() as f32;
-    count * button + (count - 1.0) * BUTTON_GAP_PX
+const fn row_px(room: ClockButtons) -> f32 {
+    TimeButton::PausePlay.width(room)
+        + TimeButton::Normal.width(room)
+        + TimeButton::Fast.width(room)
+        + 2.0 * BUTTON_GAP_PX
 }
 
 /// Which of the buttons beside the date an entity is, for a tooltip to find.
@@ -55,6 +62,14 @@ pub(super) enum TimeButton {
 
 impl TimeButton {
     const ALL: [Self; 3] = [Self::PausePlay, Self::Normal, Self::Fast];
+
+    const fn width(self, room: ClockButtons) -> f32 {
+        match (room, self) {
+            (ClockButtons::Slim, _) => SLIM_BUTTON_WIDTH_PX,
+            (_, Self::PausePlay) => BUTTON_PX,
+            (_, Self::Normal | Self::Fast) => NUMBERED_BUTTON_WIDTH_PX,
+        }
+    }
 
     /// The speed whose being in force lights the button.
     fn speed(self) -> HomeSpeed {
@@ -207,12 +222,16 @@ fn spawn_time_button(
     let mut spawned = match button.number(text) {
         None => commands.spawn((place, widgets::icon_button(button, BUTTON_PX, sign))),
         Some(number) => {
-            let number = widgets::label(
-                theme,
-                number,
-                UiTheme::HUD_SMALL_PX,
-                UiFont::Mono,
-                UiTheme::PRIMARY_TEXT,
+            let number = (
+                widgets::label(
+                    theme,
+                    number,
+                    NUMBER_PX,
+                    UiFont::Heading,
+                    UiTheme::PRIMARY_TEXT,
+                ),
+                // No air above and below, or the number would not fit the compact height.
+                LineHeight::Px(NUMBER_PX),
             );
             let side_by_side = (
                 Node {
@@ -332,12 +351,12 @@ fn fit_time_buttons(
     let Ok(&room) = panels.single() else {
         return;
     };
-    let (width, height) = match room {
-        ClockButtons::Full => (BUTTON_PX, BUTTON_PX),
-        ClockButtons::Slim => (SLIM_BUTTON_WIDTH_PX, BUTTON_PX),
-        ClockButtons::Compact => (BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX),
+    let height = match room {
+        ClockButtons::Full | ClockButtons::Slim => BUTTON_PX,
+        ClockButtons::Compact => COMPACT_BUTTON_HEIGHT_PX,
     };
     for (button, kind, faces) in &buttons {
+        let width = kind.width(room);
         // The hit target and the face inside it.
         for part in std::iter::once(button).chain(faces.iter()) {
             if let Ok(mut node) = nodes.get_mut(part)
@@ -929,11 +948,12 @@ mod tests {
                 for other in &others {
                     assert!(hit.intersect(*other).is_empty(), "{at} over {other:?}");
                 }
-                if size == SCREEN && scale == 1. {
-                    assert!(
-                        hit.width() >= BUTTON_PX && hit.height() >= BUTTON_PX,
-                        "{at}"
-                    );
+                if scale == 1. {
+                    let height = match room {
+                        ClockButtons::Compact => COMPACT_BUTTON_HEIGHT_PX,
+                        _ => BUTTON_PX,
+                    };
+                    assert_eq!(hit.size(), Vec2::new(kind.width(room), height), "{at}");
                 }
             }
         }
