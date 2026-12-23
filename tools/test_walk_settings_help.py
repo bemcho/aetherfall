@@ -9,13 +9,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = 'bash "$PWQ_TREE/tools/walk_settings_help.sh"'
 SIZES = ("1920x1080", "2560x1440")
-# The pointer positions of each size, in the order the walk visits them: a row of Display, Audio,
+# The pointer positions of each size, in the order the walk visits them: 2x in the city for its box
+# and for the click, a row of Display, Audio,
 # Graphics and Controls, the last row, a row of Game, and the right arrow of Clouds.
 POINTS = {
-    "1920x1080": ["785:210", "785:160", "785:210", "785:157", "785:830", "785:360", "1188:210"],
-    "2560x1440": ["1105:297", "1105:247", "1105:297", "1105:244", "1105:1108", "1105:447", "1508:297"],
+    "1920x1080": ["1136:28", "1136:28", "785:210", "785:160", "785:210", "785:157", "785:830", "785:360", "1188:210"],
+    "2560x1440": ["1456:28", "1456:28", "1105:297", "1105:247", "1105:297", "1105:244", "1105:1108",
+                  "1105:447", "1508:297"],
 }
 SHOTS = [
+    "city-2x", "city-2x-away",
     "display-keys", "display", "display-away", "audio", "audio-away", "graphics", "graphics-away",
     "controls", "controls-away", "last-row-keys", "last-row", "last-row-away", "game", "game-away",
     "choice-off", "choice-low", "choice-away",
@@ -162,6 +165,13 @@ class SettingsHelpWalkTests(unittest.TestCase):
         self.assertIn("drag:1:0:0:0.1", choice)
         self.assertEqual(steps.count("key:Tab:0.2"), 4)
 
+    def test_clicks_the_time_button_through_its_open_box(self):
+        self.assertEqual(self.walk().returncode, 0)
+        steps = self.steps_of("1920x1080")
+        after = steps[steps.index("shot:city-2x-away") + 1:]
+        self.assertEqual(after[:3], ["at:1136:28", "sleep:2.5", "drag:1:0:0:0.1"])
+        self.assertRegex(after[3], r"^waitlog:.*speed:\\s2x")
+
     def test_gives_a_slow_game_time_before_every_picture(self):
         self.assertEqual(self.walk().returncode, 0)
         for size in SIZES:
@@ -177,12 +187,12 @@ class SettingsHelpWalkTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
 
     def test_fails_when_a_box_does_not_show(self):
-        for shot in ("display-keys", "audio", "last-row-keys", "game"):
+        for shot in ("city-2x", "display-keys", "audio", "last-row-keys", "game"):
             with self.subTest(shot=shot):
                 self.assert_walk_fails(f"no-box:{shot}", "no tooltip change")
 
     def test_fails_when_a_box_does_not_leave(self):
-        for shot in ("graphics-away", "choice-away"):
+        for shot in ("city-2x-away", "graphics-away", "choice-away"):
             with self.subTest(shot=shot):
                 self.assert_walk_fails(f"stays:{shot}", "no tooltip change")
 
