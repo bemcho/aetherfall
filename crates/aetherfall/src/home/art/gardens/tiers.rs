@@ -65,6 +65,11 @@ const MARGINS_BETWEEN_SWITCHES: f32 = 3.0;
 /// The share of a cull distance its crossfade spans on either side: wide, as a plant of a few
 /// pixels shows no holes and should not pop.
 const CULL_MARGIN: f32 = 0.1;
+/// Farther than any camera gets: a far shape is never culled by its distance.
+const FAR_SHAPES_END_M: Range<f32> = 1.0e6..2.0e6;
+/// The radii of the far shapes are rounded up to whole steps, so that their plants have few
+/// different ranges.
+const RADIUS_STEP_M: f32 = 4.0;
 /// Size classes per doubling of size: steps of the square root of two.
 const CLASSES_PER_DOUBLING: f32 = 2.0;
 
@@ -225,6 +230,43 @@ fn three_levels(close_px: f32, at: impl Fn(f32) -> f32, cull: f32) -> Vec<(Tier,
     ]
 }
 
+/// Where a far shape shows that takes over `from_m` metres from its middle: whole from the end of
+/// the switch band on, and never culled.
+pub(super) fn far_shape_range(from_m: f32) -> VisibilityRange {
+    between(band(from_m, SWITCH_MARGIN), FAR_SHAPES_END_M)
+}
+
+/// Where a plant goes whose far shape takes over `from_m` metres from its middle, with the plant
+/// up to `radius_m` from there: the plant begins to fade only when the shape is whole, wherever
+/// the camera stands.
+pub(super) fn gone_to_its_far_shape(from_m: f32, radius_m: f32) -> Range<f32> {
+    let radius_m = (radius_m / RADIUS_STEP_M).ceil() * RADIUS_STEP_M;
+    let begins = band(from_m, SWITCH_MARGIN).end + radius_m;
+    begins..begins * (1.0 + CULL_MARGIN)
+}
+
+/// `ranges`, nearest first, ended by `gone`. The mesh that shows there fades out over `gone`; a
+/// farther one never shows, but stays in the list, as another picture can need it. A plant culled
+/// before stays as it is.
+pub(super) fn ended_by(
+    gone: &Range<f32>,
+    mut ranges: Vec<(Tier, VisibilityRange)>,
+) -> Vec<(Tier, VisibilityRange)> {
+    let last = ranges.len().saturating_sub(1);
+    let mut ended = false;
+    for (index, (_, range)) in ranges.iter_mut().enumerate() {
+        if ended {
+            *range = between(gone.end..gone.end, gone.end..gone.end);
+        } else if range.end_margin.end > gone.start
+            && !(index == last && range.end_margin.start <= gone.start)
+        {
+            range.end_margin = gone.clone();
+            ended = true;
+        }
+    }
+    ranges
+}
+
 /// `distance`, or, if a switch band around it would reach within [`CLEAR_OF_A_VIEW`] of a close
 /// view, the first distance beyond that view where it does not.
 fn clear_of_the_close_views(distance: f32) -> f32 {
@@ -319,6 +361,64 @@ mod tests {
                     })
                 })
         })
+    }
+
+    /// The far shapes' distances and radii: the release's three switches and a cell's sizes.
+    fn far_shapes() -> impl Iterator<Item = (f32, f32)> {
+        [60.0, 150.0, 300.0]
+            .into_iter()
+            .flat_map(|from_m| [0.5, 11.9, 24.0, 40.1].map(|radius_m| (from_m, radius_m)))
+    }
+
+    #[test]
+    fn a_plant_goes_only_where_its_far_shape_is_whole_wherever_the_camera_stands() {
+        for (from_m, radius_m) in far_shapes() {
+            let shape = far_shape_range(from_m);
+            let gone = gone_to_its_far_shape(from_m, radius_m);
+            // The camera stands nearer to the shape's middle than to the plant by the radius at most.
+            assert!(
+                gone.start - radius_m >= shape.start_margin.end,
+                "from {from_m} m, radius {radius_m} m: {gone:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plant_with_a_far_shape_is_drawn_without_a_gap_until_it_goes() {
+        for UltraRanging { of, ranges, .. } in every_ultra_ranging() {
+            for (from_m, radius_m) in far_shapes() {
+                let gone = gone_to_its_far_shape(from_m, radius_m);
+                let ended = ended_by(&gone, ranges.clone());
+                assert_eq!(ended.len(), ranges.len(), "{of}: a mesh is left out");
+                let drawn: Vec<_> = ended
+                    .iter()
+                    .filter(|(_, range)| range.start_margin.start < range.end_margin.end)
+                    .collect();
+                assert_eq!(drawn[0].1.start_margin, 0.0..0.0, "{of}");
+                for pair in drawn.windows(2) {
+                    assert_eq!(pair[0].1.end_margin, pair[1].1.start_margin, "{of}");
+                }
+                for (tier, range) in &drawn {
+                    assert!(
+                        range.start_margin.end <= range.end_margin.start,
+                        "{of}: the {tier:?} mesh goes before it is whole"
+                    );
+                }
+                let own_cull = &ranges.last().expect("a drawn plant").1.end_margin;
+                let end = &drawn.last().expect("a drawn plant").1.end_margin;
+                let expected = if own_cull.start <= gone.start {
+                    own_cull
+                } else {
+                    &gone
+                };
+                assert_eq!(end, expected, "{of}, from {from_m} m");
+            }
+        }
+    }
+
+    #[test]
+    fn a_far_shape_is_never_culled() {
+        assert!(far_shape_range(60.0).end_margin.start > 1e5);
     }
 
     fn high_or_low(choice: GardenChoice, class: SizeClass) -> Vec<(Tier, VisibilityRange)> {

@@ -29,8 +29,11 @@ use bevy::{
 
 use super::{
     GardenChoice,
+    far::FarGreen,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
-    tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
+    tiers::{
+        Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
+    },
     wind::{BREEZE, GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
 };
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
@@ -98,14 +101,46 @@ impl<'a> Ranging<'a> {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ranged {
     pub(super) tier: Tier,
+    sized: Sized,
+}
+
+/// What of a plant decides how far each of its meshes shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sized {
     finest: Finest,
     class: SizeClass,
+    /// Where the plant's far shape takes over from its middle, and that shape's radius.
+    far_shape: Option<(f32, f32)>,
+}
+
+impl Sized {
+    fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
+        Self {
+            finest: ranging.finest_of(&plant.species),
+            class: SizeClass::of(projected_size(plant.radius, plant.height)),
+            far_shape: release
+                .far_shape_of(plant)
+                .map(|shape| (shape.from_m, shape.radius_m())),
+        }
+    }
+
+    /// The meshes `choice` draws in a picture `lines` high, each with its range, nearest first.
+    fn ranges(self, choice: GardenChoice, lines: ViewLines) -> Vec<(Tier, VisibilityRange)> {
+        let ranges = tier_ranges(choice, lines, self.finest, self.class);
+        match self.far_shape {
+            Some((from_m, radius_m)) if choice.draws_far_shapes() => {
+                ended_by(&gone_to_its_far_shape(from_m, radius_m), ranges)
+            }
+            _ => ranges,
+        }
+    }
 }
 
 impl Ranged {
     /// The range `choice` shows this mesh over in a picture `lines` high, if it draws its tier.
     fn range(self, choice: GardenChoice, lines: ViewLines) -> Option<VisibilityRange> {
-        tier_ranges(choice, lines, self.finest, self.class)
+        self.sized
+            .ranges(choice, lines)
             .into_iter()
             .find_map(|(tier, range)| (tier == self.tier).then_some(range))
     }
@@ -221,6 +256,14 @@ impl GardenSpecies {
 
     pub(super) fn drop_close_of(&mut self, species: &str) {
         self.0.remove(&(Tier::Close, species.to_owned()));
+    }
+
+    /// The `share` of the glow that `species` has from afar, once its surface is adopted.
+    pub(super) fn far_glow(&self, species: &str, share: f32) -> Option<LinearRgba> {
+        self.0
+            .get(&(Tier::Distance, species.to_owned()))
+            .filter(|meshes| meshes.adopted)
+            .map(|meshes| meshes.glow_at(share))
     }
 
     /// The meshes `planted` is drawn from, if they have been asked for.
@@ -395,7 +438,7 @@ pub(super) fn chunk_plans<'r>(
     }
     cells
         .into_iter()
-        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, &release.species, ranging))
+        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, release, ranging))
         .collect()
 }
 
@@ -409,7 +452,7 @@ pub(super) fn cell_of(plant: &Plant) -> IVec2 {
 fn chunk_plan<'a>(
     cell: IVec2,
     plants: &[&'a Plant],
-    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+    release: &GardenRelease,
     ranging: Ranging<'_>,
 ) -> ChunkPlan<'a> {
     let middle = Vec3::new(
@@ -422,11 +465,10 @@ fn chunk_plan<'a>(
     // The release check holds every plant's species to the species list.
     for (plant, bounds) in plants
         .iter()
-        .filter_map(|plant| Some((*plant, species.get(&plant.species)?)))
+        .filter_map(|plant| Some((*plant, release.species.get(&plant.species)?)))
     {
-        let class = SizeClass::of(projected_size(plant.radius, plant.height));
-        let finest = ranging.finest_of(&plant.species);
-        for (tier, range) in tier_ranges(ranging.choice, ranging.lines, finest, class) {
+        let sized = Sized::of(plant, release, ranging);
+        for (tier, range) in sized.ranges(ranging.choice, ranging.lines) {
             // The release check gives every planted tier its place and bounds.
             let (Some(transform), Some(bounds)) =
                 (plant_transform(plant, tier, middle), bounds.of(tier))
@@ -436,11 +478,7 @@ fn chunk_plan<'a>(
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
             meshes.push(PlantedMesh {
                 name: format!("{} {}", plant.id, tier.name()),
-                ranged: Ranged {
-                    tier,
-                    finest,
-                    class,
-                },
+                ranged: Ranged { tier, sized },
                 species: &plant.species,
                 aabb: swaying_bounds(bounds, transform.scale),
                 transform,
@@ -522,6 +560,7 @@ pub(super) fn plant(
     choice: GardenChoice,
     lines: ViewLines,
     species: &GardenSpecies,
+    far: &FarGreen,
 ) {
     let close = species.close_species();
     let ranging = Ranging::new(release, choice, lines, &close);
@@ -568,6 +607,7 @@ pub(super) fn plant(
             .collect();
         commands.spawn_batch(shaded);
     }
+    far.plant(commands, root, release);
 }
 
 /// What one plant mesh spawns with.
@@ -680,6 +720,7 @@ mod tests {
                 detail: [4.0, 10.0],
                 distance: [4.2, 10.5],
             },
+            far: None,
         }
     }
 

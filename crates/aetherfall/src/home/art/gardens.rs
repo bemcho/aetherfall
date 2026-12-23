@@ -59,6 +59,7 @@
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
 mod casting;
+mod far;
 #[cfg(test)]
 mod first_picture_tests;
 mod layout;
@@ -94,6 +95,7 @@ pub(in crate::home) use self::planting::bending_tree_bounds;
 #[cfg(test)]
 pub(in crate::home) use self::planting::swaying_tree_box;
 use self::{
+    far::FarGreen,
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
     },
@@ -192,6 +194,12 @@ impl GardenChoice {
             Self::High => &Tier::EVERY_PLANT,
             Self::Ultra => &Tier::ALL,
         }
+    }
+
+    /// Whether far plants give way to the release's far shapes. Low culls its plants near and draws
+    /// but one mesh of each.
+    fn draws_far_shapes(self) -> bool {
+        matches!(self, Self::High | Self::Ultra)
     }
 
     /// How hard the wind blows: Low holds the plants still.
@@ -329,6 +337,7 @@ fn add_planting(app: &mut App) {
         .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
         .init_resource::<CloseLoad>()
         .init_resource::<GardenSpecies>()
+        .init_resource::<FarGreen>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
         .init_resource::<ViewLines>()
@@ -507,6 +516,7 @@ fn drop_the_files(
     mut commands: Commands,
     mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
+    mut far: ResMut<FarGreen>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
@@ -518,6 +528,9 @@ fn drop_the_files(
     }
     if !species.0.is_empty() {
         species.0.clear();
+    }
+    if !far.is_empty() {
+        far.let_go();
     }
     if !scenes.0.is_empty() {
         scenes.0.clear();
@@ -758,6 +771,7 @@ struct Planting<'w, 's> {
     server: Res<'w, AssetServer>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
+    far: ResMut<'w, FarGreen>,
     lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
 }
@@ -772,6 +786,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         server,
         mut materials,
         mut species,
+        mut far,
         lines,
         cities,
     } = planting;
@@ -787,7 +802,8 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         species: &mut species,
     }
     .every_species_meshes();
-    planting::plant(&mut commands, city, release, row.0, *lines, &species);
+    far.ask(release, row.0, &wind.buffer, &server, &mut materials);
+    planting::plant(&mut commands, city, release, row.0, *lines, &species, &far);
 }
 
 fn adopt_the_surfaces(
@@ -802,9 +818,12 @@ fn adopt_the_surfaces(
 fn light_the_plants(
     light: Res<TableLight>,
     species: Res<GardenSpecies>,
+    far: Res<FarGreen>,
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
-    planting::light_the_glow(&species, lamp_share(light.daylight_pm), &mut materials);
+    let share = lamp_share(light.daylight_pm);
+    planting::light_the_glow(&species, share, &mut materials);
+    far.light_the_glow(&species, share, &mut materials);
 }
 
 /// Notes the lines of the picture the active 3D camera draws into: the window's pixels times the
