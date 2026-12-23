@@ -597,26 +597,7 @@ impl HomeText {
             .entries
             .get(key)
             .ok_or_else(|| invalid_line(key, "missing key"))?;
-        let text = &entry.text;
-        let mut missing = placeholders.to_vec();
-        let mut braces = text.match_indices(['{', '}']);
-        while let Some((start, brace)) = braces.next() {
-            let ("{", Some((end, "}"))) = (brace, braces.next()) else {
-                return Err(invalid_line(key, "malformed placeholder"));
-            };
-            let field = &text[start + 1..end];
-            if !placeholders.contains(&field) {
-                return Err(invalid_line(
-                    key,
-                    format!("unexpected placeholder {field:?}"),
-                ));
-            }
-            missing.retain(|&name| name != field);
-        }
-        if let Some(field) = missing.first() {
-            return Err(invalid_line(key, format!("missing placeholder {field:?}")));
-        }
-        Ok(())
+        check_placeholders(&entry.text, placeholders).map_err(|why| invalid_line(key, why))
     }
 
     pub fn entry(&self, key: &str) -> &TextEntry {
@@ -634,6 +615,26 @@ impl HomeText {
             .map_while(|index| self.entries.get(&format!("{prefix}.{index}")))
             .map(|entry| entry.text.as_str())
             .collect()
+    }
+}
+
+/// Refuses a text that does not name each of its `placeholders` in braces, and no other.
+pub(super) fn check_placeholders(text: &str, placeholders: &[&str]) -> Result<(), String> {
+    let mut missing = placeholders.to_vec();
+    let mut braces = text.match_indices(['{', '}']);
+    while let Some((start, brace)) = braces.next() {
+        let ("{", Some((end, "}"))) = (brace, braces.next()) else {
+            return Err("malformed placeholder".to_owned());
+        };
+        let field = &text[start + 1..end];
+        if !placeholders.contains(&field) {
+            return Err(format!("unexpected placeholder {field:?}"));
+        }
+        missing.retain(|&name| name != field);
+    }
+    match missing.first() {
+        Some(field) => Err(format!("missing placeholder {field:?}")),
+        None => Ok(()),
     }
 }
 

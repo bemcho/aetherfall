@@ -600,6 +600,7 @@ class TheRunsTest(WalkTaaCase):
                     "game.clouds = high",
                     "game.gardens = high",
                     "game.steam = high",
+                    "game.tooltips = off",
                 ],
             )
             walker = run["walker"]
@@ -815,6 +816,7 @@ class TheLiveRunsTest(WalkTaaCase):
                         f"game.clouds = {clouds}",
                         "game.gardens = high",
                         "game.steam = high",
+                        "game.tooltips = off",
                     ],
                 )
                 motion = ["--reduce-motion"] if held == "held" else []
