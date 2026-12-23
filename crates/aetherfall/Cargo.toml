@@ -30,9 +30,10 @@ gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
 
-# The free space of the disk a film is written to (`capture.rs`).
+# The free space of the disk a film is written to (`capture.rs`) and the limit of open files
+# (`main.rs`).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 af_cards = { workspace = true, features = ["testkit"] }

@@ -11,7 +11,7 @@ use af_cards::{
     tree::{TreeEntry, parse_tree},
     use_row::{Area, Field, Measure, Use},
 };
-use af_sim::{fixed::PerMille, ids::Faction};
+use af_sim::{LossCause, fixed::PerMille, ids::Faction};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt, fs, path::Path};
 
@@ -646,14 +646,25 @@ pub struct WeighRules {
     pub dissent_free_surrender_s: u32,
 }
 
+/// The cause of a lost squad that the data calls `name`.
+pub(crate) fn loss_cause(name: &str) -> Option<LossCause> {
+    match name {
+        "Combat" => Some(LossCause::Combat),
+        "Flood" => Some(LossCause::Flood),
+        "Fall" => Some(LossCause::Fall),
+        "Swallow" => Some(LossCause::Swallow),
+        "SpanLost" => Some(LossCause::SpanLost),
+        _ => None,
+    }
+}
+
 impl WeighRules {
     fn validate(&self, tender: &TenderRules) -> Result<(), HomeDataError> {
-        if let Some(cause) = self.hands_lost_causes.iter().find(|cause| {
-            !matches!(
-                cause.as_str(),
-                "Combat" | "Flood" | "Fall" | "Swallow" | "SpanLost"
-            )
-        }) {
+        if let Some(cause) = self
+            .hands_lost_causes
+            .iter()
+            .find(|cause| loss_cause(cause).is_none())
+        {
             return Err(HomeDataError::new(
                 "weighing.hands_lost_causes",
                 format!("unknown cause {cause:?}"),
