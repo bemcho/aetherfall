@@ -125,10 +125,7 @@ impl WalkerAssets {
 pub(super) enum Residents {
     #[default]
     Concealed,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the new city's people will walk by this code")
-    )]
+    /// Only tests ask for it today; the new city's people will walk by the same code.
     Walking,
 }
 
