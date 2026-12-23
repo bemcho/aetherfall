@@ -317,11 +317,23 @@ fn the_faster_wait_for_the_slowest() {
         ]),
         &[Seat::West],
     );
-    let apart = metres(i64::from(rules().wait_beyond_m) + 8);
+    // The lead over the slowest is what the rule limits. On the straight way to the first point
+    // that is the distance between them; at a turn both can stand anywhere near the point.
+    let lead = i64::from(rules().wait_beyond_m);
+    let on_the_way = metres(lead + 8);
+    let at_a_turn = metres(lead + 2 * i64::from(rules().arrived_within_m));
+    let far_side = battle
+        .sim
+        .grid(BELLWETHER, af_sim::Layer::Deck)
+        .centre(Cell { col: 64, row: 36 });
+    let arrived = metres(i64::from(rules().arrived_within_m) + 2);
+    let mut turned = false;
     let mut furthest_east = Len::MIN;
     for _ in 0..1_200 {
         battle.step();
         let dist2 = battle.squad_dist2(SquadId(1), SquadId(2)).unwrap();
+        turned |= ground_pos(&battle, SquadId(2)).dist2(far_side) <= arrived.pow(2);
+        let apart = if turned { at_a_turn } else { on_the_way };
         assert!(
             dist2 <= apart * apart,
             "tick {}: the squads strung out",
