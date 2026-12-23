@@ -820,16 +820,13 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   (untested).
 - **The speed suite leaves Ultra out** (22/12/2026): `tools/speed/gardens.sh` times Off, Low and
   High, not Ultra, the default. Add the run when the owner asks for speed.
-- **The gardens walk has never met the game** (22/12/2026): tune its views and thresholds (`OTHER`
-  0.005, `PLANT_SHARE` 0.25, `SHOWING_SHARE` 0.5, and of the 2560x1440 runs `OTHER_CAMERA_SHARE`
-  0.3, `GOLDEN_OTHER` 0.02 and the comparison of a 2560x1440 opening brought down to 1280x720 with
-  the 1280x720 run's and the bare one's) on the first integration walk, then queue it. The same
-  holds for `tools/speed/gardens.sh`, on the owner's word.
-  Its still pictures wait with the walker's `settle:` step, which times out if anything in them
-  still moves under Reduce Motion. The walk is no longer in `gpu_exclusive`, and on a shared card
-  a camera move may take longer to show than the 0.5 s between two captures of `settle:`, so a
-  wait goes first (1 s, and 2 s at 2560x1440). The waits are unproven with the game: if a still
-  shows the view from before a move, lengthen its wait.
+- **`tools/speed/gardens.sh` has never met the game** (22/12/2026): run it on the owner's word. The
+  gardens walk passed with the game in jobs 1873add2 and 9bf75b45 (23/12/2026, release r8b).
+- **The gardens walk's waits:** its still pictures wait with the walker's `settle:` step, which times
+  out if anything in them still moves under Reduce Motion. On a shared card a camera move may take
+  longer to show than the 0.5 s between two captures of `settle:`, so a wait goes first (1 s, and
+  2 s at 2560x1440). They held in both jobs. If a still shows the view from before a move, lengthen
+  its wait.
 - **Distance subtractions are not applied** (22/12/2026): `gardens/swap.rs` applies
   `subtractions.detail` at every quality.
 - **Stone materials keep the replacements' maps after Gardens Off** (22/12/2026, stage 3):

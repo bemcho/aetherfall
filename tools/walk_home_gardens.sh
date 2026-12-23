@@ -638,7 +638,8 @@ CLOSE = ("ivory", "wisteria", "grove", "orchard")
 # Two pictures of a view from one camera keep at least this share of their pixels, to within STILL a
 # channel, whatever grows in them: half the least that a run kept of bare's picture in job 2ef2207d
 # (release r8b). An eye 11.5 m higher in one run only left 2 % of the grove, and would leave about
-# 26 % of the orchard; there and at the East Exchange a lift of 3 m or less can pass.
+# 26 % of the orchard, where a lift of 3 m or less can pass; at the East Exchange one of 2 m, which
+# would keep about 13 %, fails.
 ONE_CAMERA_SHARE_MIN = {"ivory": 0.43, "wisteria": 0.4, "grove": 0.14, "orchard": 0.44,
                         "exchange": 0.4}
 STILL = 2
@@ -893,15 +894,16 @@ def shares_moved(first, second, windows):
 
 def check_close_plants():
     """Where the close meshes stand, Ultra shows plants, and not the ones it draws from copies of
-    the detail meshes. A plant that something hides shows in no run and is left out; one
-    that shows from its detail mesh alone has a close mesh that draws nothing."""
+    the detail meshes. A plant that something hides shows in no run and is left out; one that shows
+    in High or from its detail mesh alone has a close mesh that draws nothing."""
     windows = close_plant_windows()
-    in_ultra, in_copies = (shares_moved(run, "bare", windows) for run in ("ultra", "ultra-copies"))
-    for box, close, detail in zip(windows, in_ultra, in_copies):
-        if close < PLANT_SHARE <= detail:
+    in_ultra, in_copies, in_high = (shares_moved(run, "bare", windows)
+                                    for run in ("ultra", "ultra-copies", "high"))
+    for box, close, *others in zip(windows, in_ultra, in_copies, in_high):
+        if close < PLANT_SHARE <= max(others):
             fail(f"Ultra shows no plant where its close meshes stand: in the square {box} "
                  f"ultra-exchange differs from bare-exchange in only {close:.2%}, "
-                 f"ultra-copies-exchange in {detail:.2%}")
+                 f"ultra-copies-exchange in {others[0]:.2%} and high-exchange in {others[1]:.2%}")
     showing = [box for box, share in zip(windows, in_ultra) if share >= PLANT_SHARE]
     print(f"home-gardens: close plants in exchange: {len(showing)} of {len(windows)} show in run "
           "ultra")

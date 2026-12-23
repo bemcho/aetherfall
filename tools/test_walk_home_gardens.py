@@ -370,7 +370,8 @@ def draw_new_plants(draw, shot, shift):
     ultra = view == "exchange" and quality == "ultra" and fault != "ultra-as-high"
     for plant in plants:
         if plant["id"] in ("exchange-4", "exchange-7") and (
-                fault == "hidden-close" or fault == "two-close-holes" and run == "ultra"):
+                fault == "hidden-close" or fault == "two-close-holes" and run == "ultra"
+                or fault == "two-holes-in-both-ultras" and run in ("ultra", "ultra-copies")):
             continue
         from_close = ultra and plant["species"] in close
         point = pixel(view, plant)
@@ -904,6 +905,10 @@ class WalkHomeGardensAtUltra(GardensTree):
     def test_a_close_plant_that_ultra_alone_does_not_show_fails(self):
         run = self.assert_fails("two-close-holes", "Ultra shows no plant where its close meshes stand")
         self.assertIn("ultra-copies-exchange in ", run.stderr)
+
+    def test_a_close_plant_that_high_alone_shows_fails(self):
+        run = self.assert_fails("two-holes-in-both-ultras", "Ultra shows no plant where its close meshes stand")
+        self.assertRegex(run.stderr, r"ultra-copies-exchange in 0\.00% and high-exchange in \d\d")
 
     def test_an_exchange_seen_by_another_camera_fails(self):
         for run in ("high", "bare", "ultra", "ultra-copies"):
