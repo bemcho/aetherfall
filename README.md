@@ -67,7 +67,9 @@ are missing, incomplete or from another version of the game. Their licence is in
 
 ### macOS
 
-The current version has not been tried on a Mac yet. Set it up once, in Terminal:
+An earlier version ran on a Mac on 22/12/2026: an Apple M5 Max with 128 GB and
+macOS 27.2.1 showed the new city at 46 frames a second. The current version has
+not been tried on a Mac yet. Set it up once, in Terminal:
 
 1. Install Apple's command-line tools, which bring the compiler and Git:
 
