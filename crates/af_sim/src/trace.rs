@@ -31,6 +31,16 @@ pub struct Scenario {
     pub hits: Vec<ScriptedHit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holders: Vec<(AnchorId, Seat)>,
+    /// Without one only a surrender ends the match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ending: Option<Ending>,
+}
+
+/// The further ways a match can end: a side wiped out, or time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ending {
+    pub time_limit_s: u32,
 }
 
 /// A hit applied on `tick` as if `by` had fired it (architecture 3.12).
@@ -149,7 +159,8 @@ pub fn run_log(data: GameData, log: &CommandLog, until: Tick) -> Vec<String> {
     try_run_log(data, log, until).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// Replays a log and returns an invalid match setup to the caller.
+/// Replays a log up to `until` or the end of its match, and returns an invalid match setup to
+/// the caller.
 pub fn try_run_log(
     data: GameData,
     log: &CommandLog,
@@ -158,10 +169,10 @@ pub fn try_run_log(
     let cadence = data.balance.match_rules.hash_every_ticks;
     let mut sim = Sim::new(data, &log.setup)?;
     let mut lines = Vec::new();
-    while sim.tick() < until {
+    while sim.tick() < until && sim.outcome().is_none() {
         sim.step(log.for_tick(sim.tick()));
         let tick = sim.tick();
-        if tick == until || tick.is_multiple_of(cadence) {
+        if tick == until || sim.outcome().is_some() || tick.is_multiple_of(cadence) {
             lines.push(hash_line(tick, sim.state_hash()));
         }
     }
@@ -255,7 +266,10 @@ pub fn print_recording(tag: &str, lines: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Action, SquadId};
+    use crate::{
+        Action, SquadId,
+        outcome::{EndReason, Outcome},
+    };
 
     fn log(ticks: &[Tick]) -> CommandLog {
         let scenario = ron::from_str(include_str!("../../../data/scenarios/skeleton.ron")).unwrap();
@@ -271,6 +285,21 @@ mod tests {
             });
         }
         log
+    }
+
+    fn ticks_of(lines: &[String]) -> Vec<&str> {
+        lines
+            .iter()
+            .map(|line| line.split_once(' ').unwrap().0)
+            .collect()
+    }
+
+    fn replayed_end(log: &CommandLog, until: Tick) -> Option<Outcome> {
+        let mut sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
+        while sim.tick() < until && sim.outcome().is_none() {
+            sim.step(log.for_tick(sim.tick()));
+        }
+        sim.outcome().copied()
     }
 
     #[test]
@@ -362,12 +391,64 @@ mod tests {
         let log = log(&[]);
         for (until, expected) in [(100, &["40", "80", "100"][..]), (80, &["40", "80"][..])] {
             let lines = run_log(GameData::builtin(), &log, until);
-            let ticks: Vec<_> = lines
-                .iter()
-                .map(|line| line.split_once(' ').unwrap().0)
-                .collect();
-            assert_eq!(ticks, expected);
+            assert_eq!(ticks_of(&lines), expected);
         }
+    }
+
+    #[test]
+    fn a_log_recorded_without_an_ending_keeps_its_bytes() {
+        for text in [
+            include_str!("../tests/fixtures/skeleton_walk.log"),
+            include_str!("../tests/fixtures/sink_flood_and_fall.log"),
+            include_str!("../tests/fixtures/plateau_firefight.log"),
+        ] {
+            let log = CommandLog::from_text(text).unwrap();
+            assert_eq!(log.setup.scenario.ending, None);
+            assert_eq!(log.to_text(), text);
+        }
+    }
+
+    #[test]
+    fn a_log_stops_at_the_end_of_its_match_and_replays_to_the_same_hashes() {
+        let mut ending = log(&[]);
+        ending.setup.scenario.ending = Some(Ending { time_limit_s: 3 });
+        ending.setup.scenario.squads.push(crate::testkit::spawn(
+            Seat::East,
+            "Tideline Skirmishers",
+            0,
+            20,
+            20,
+        ));
+        let text = ending.to_text();
+        let replayed = CommandLog::from_text(&text).unwrap();
+        assert_eq!(replayed, ending);
+
+        // The limit, tick 60, is between two cadence lines.
+        let lines = run_log(GameData::builtin(), &ending, 400);
+        assert_eq!(ticks_of(&lines), ["40", "60"]);
+        assert_eq!(run_log(GameData::builtin(), &replayed, 400), lines);
+    }
+
+    #[test]
+    fn a_surrender_read_back_from_a_log_replays_to_the_same_end_and_hashes() {
+        let mut recorded = log(&[]);
+        recorded.push(Command {
+            tick: 50,
+            seat: Seat::West,
+            action: Action::Surrender,
+        });
+        let read_back = CommandLog::from_text(&recorded.to_text()).unwrap();
+        assert_eq!(read_back, recorded);
+
+        let end = replayed_end(&recorded, 400).expect("the surrender ends the match");
+        assert_eq!(
+            (end.winner, end.reason, end.tick),
+            (Some(Seat::East), EndReason::Surrender, 51)
+        );
+        assert_eq!(replayed_end(&read_back, 400), Some(end));
+        let lines = run_log(GameData::builtin(), &recorded, 400);
+        assert_eq!(ticks_of(&lines), ["40", "51"]);
+        assert_eq!(run_log(GameData::builtin(), &read_back, 400), lines);
     }
 
     #[test]
