@@ -116,7 +116,8 @@ class WalkFlagsTests(unittest.TestCase):
                     "walk_home_default.sh", "walk_home_look.sh", "walk_home_steam.sh",
                     "walk_home_waterfall.sh", "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
-                                 live or script.name in ("walk_frame_rate.sh", "walk_splash.sh"))
+                                 live or script.name in (
+                                     "walk_frame_rate.sh", "walk_month_end.sh", "walk_splash.sh"))
 
     def test_walk_settings_stores_clouds_and_tooltips_off_unless_the_walk_names_them(self):
         for lines, expected in [
