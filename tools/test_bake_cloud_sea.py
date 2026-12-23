@@ -790,6 +790,13 @@ class HopTest(unittest.TestCase):
                 self.assertLess(lost.mean(), 0.005)
 
 
+class StillStartTest(unittest.TestCase):
+    def test_a_texels_march_starts_at_the_same_place_every_frame(self):
+        """TAA does not average a start that moves: the mist at the cliff and the far clouds flickered."""
+        start = re.search(r"^fn sea_jitter\(.*?^\}", SHADER.read_text(), re.S | re.M)[0]
+        self.assertNotRegex(start, r"\b(sea|weather)\.", "a uniform can change from frame to frame")
+
+
 class WaterfallTest(unittest.TestCase):
     """The mist before the great waterfall, whose water ends in the open air."""
     # The water's end in `city/water/flow.glb` of the release the outline map was baked from.
