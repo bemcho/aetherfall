@@ -14,10 +14,11 @@
 // 3. An edge wider than Bevy's filter is filtered over the sun's disc at just that width, in the
 //    cascade whose texels are fine enough for it.
 // 4. Bevy's filter is left alone where nobody sees the difference: in open sun with no far thrower
-//    in sight, on an edge hardly wider than a pixel, and on leaves far from the eye.
+//    in sight, on an edge hardly wider than a pixel, and far from the eye on leaves that let light
+//    through, which the plants have in the finest gardens only.
 //
-// The looks are the same for every pixel and the taps for every edge of one width, so nothing here
-// can show as grain. Lengths "across" are in the plane square to the sun's rays.
+// The looks are the same for every pixel, and the taps change only with the edge's width in pixels,
+// so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.
 
 /// The sun's disc as seen from the ground: 0.53 degrees across.
 const EDGE_M_PER_THROW_M: f32 = 0.0093;
@@ -231,8 +232,14 @@ fn sought_edge_width_m(
     return weighted_width_m / weights;
 }
 
-/// How many pixels of the picture a length across takes at this distance from the eye.
-fn pixels_across(length_m: f32, eye_distance_m: f32) -> f32 {
+/// The width of an edge on the surface it falls on, which it crosses at a slant: at most as long as
+/// this.
+fn width_on_the_surface_m(map: SunMap, width_m: f32) -> f32 {
+    return width_m / max(map.cos_to_sun, GRAZING_COS);
+}
+
+/// How many pixels of the picture a length takes at this distance from the eye, seen square on.
+fn pixels_along(length_m: f32, eye_distance_m: f32) -> f32 {
     let view = &view_bindings::view;
     return 0.5 * (*view).viewport.w * (*view).clip_from_view[1].y * length_m / eye_distance_m;
 }
@@ -392,7 +399,7 @@ fn sample_soft_cascade(
     }
     let narrowest_m = ENGINE_FILTER_ALONE * own_width_m;
     let width_m = sought_edge_width_m(map, farthest_look_m, least_m, narrowest_m);
-    let width_pixels = pixels_across(width_m, eye_distance_m);
+    let width_pixels = pixels_along(width_on_the_surface_m(map, width_m), eye_distance_m);
     let share = share_here
         * smoothstep(narrowest_m, own_width_m, width_m)
         * smoothstep(ENGINE_EDGE_PIXELS, SUNS_EDGE_PIXELS, width_pixels);
