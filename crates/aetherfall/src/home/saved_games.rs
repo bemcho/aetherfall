@@ -36,6 +36,7 @@ use super::{
     driver::{ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter},
     save_slot::saved_line,
     text::{HomeText, phase_name},
+    travel::Weighing,
 };
 use crate::{
     AppState, GAME_ID,
@@ -160,6 +161,7 @@ impl SlotList {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoSaving {
     Battle,
+    Weighing,
     RockCity,
     Replay,
     ClosedMonth,
@@ -169,6 +171,7 @@ impl NoSaving {
     fn text_key(self) -> &'static str {
         match self {
             Self::Battle => "saves.not_in_battle",
+            Self::Weighing => "saves.saved_at_the_call",
             Self::RockCity => "saves.not_in_rock_city",
             Self::Replay => "saves.not_in_replay",
             Self::ClosedMonth => "saves.not_after_the_close",
@@ -188,7 +191,9 @@ impl SaveOffer {
         match self.no_saving {
             None => true,
             Some(NoSaving::ClosedMonth) => list == SlotList::Load,
-            Some(NoSaving::Battle | NoSaving::RockCity | NoSaving::Replay) => false,
+            Some(NoSaving::Battle | NoSaving::Weighing | NoSaving::RockCity | NoSaving::Replay) => {
+                false
+            }
         }
     }
 }
@@ -199,8 +204,11 @@ pub(crate) fn saves_on_offer(
     replay: Option<Res<HomeReplay>>,
     game: Option<Res<HomeGame>>,
     look: Res<HomeLook>,
+    weighing: Option<Res<Weighing>>,
 ) -> SaveOffer {
-    let no_saving = if *state.get() != AppState::Home {
+    let no_saving = if weighing.is_some() {
+        Some(NoSaving::Weighing)
+    } else if *state.get() != AppState::Home {
         Some(NoSaving::Battle)
     } else if *mode == HomeMode::RockCity {
         Some(NoSaving::RockCity)

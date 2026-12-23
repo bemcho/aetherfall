@@ -118,6 +118,9 @@ The Weighing has its [report and verdict types](crates/af_home/src/weighing.rs),
 and the module interprets a report into its result name, earned Notes and
 result lines.
 Tender filing and the Call go in the [Tender module](crates/af_home/src/tender.rs).
+The app's [trip to the Weighing](crates/aetherfall/src/home/travel.rs) opens a
+fresh Bellwether battle once the gate save is written, lays the result card over
+the ended battle and records the report when Home is back.
 
 The [Home driver](crates/aetherfall/src/home/driver.rs) advances the shared
 `HomeGame` at 4 Hz at normal speed and suspends the clock during battle. Both

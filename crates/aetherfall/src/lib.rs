@@ -246,17 +246,22 @@ fn log_display_settings(
     trace.last_sizes = Some(sizes);
 }
 
-pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+/// The decks the battle camera moves over, with the flagship of the player's seat.
+pub(crate) fn deck_rects(game: &Match) -> DeckRects {
     let islands = game.sim.islands();
     let home = islands
         .iter()
         .find(|island| island.home_of == Some(game.human))
         .expect("the map has a flagship for each seat")
         .id;
-    let decks = DeckRects {
+    DeckRects {
         all: islands.iter().map(pick::deck_rect).collect(),
         home,
-    };
+    }
+}
+
+pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+    let decks = deck_rects(&game);
     let no_edge_pan = flags.no_edge_pan;
     capture::add_capture(app);
     if !home::add_home(app, &flags) {
@@ -267,6 +272,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     if first_state == AppState::Home {
         splash::add_splash(app, &flags);
         home::add_preview(app, &flags);
+        home::travel::add_travel(app, &flags);
         AetherfallPlugin::add_home_sky(app, &flags);
         AetherfallPlugin::add_city_flow(app);
         AetherfallPlugin::add_city_stone(app, &flags);

@@ -65,6 +65,7 @@ pub(crate) mod script;
 mod sounds;
 mod sun_shadows;
 pub mod text;
+pub(crate) mod travel;
 mod views;
 
 pub(crate) use self::art::glow::TableLight;
@@ -141,6 +142,8 @@ const LIVE_TO_BATTLE: &str =
 // left 11 px. `L Names` starts line 1, and F3 says "live Home" because F7 is the Home overview.
 const PREVIEW_TO_HOME: &str = "L Names · F3 Back to live Home · F6 Sky\nF2 Districts · F4 Light · F7 Home · F9 Battle\nF8 Science Bench · Right drag to orbit\nWheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "Esc Menu · F9 for Rock City";
+// A Weighing is left by its card alone, so its hint offers no F9.
+const IN_A_WEIGHING: &str = "Esc Menu";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
@@ -325,6 +328,8 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
             PreUpdate,
             toggle_preview
                 .run_if(not(art::city::stopped))
+                // A Weighing is left by its card, never by a key.
+                .run_if(not(resource_exists::<travel::Weighing>))
                 .after(SettingsSystems::Actions)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
@@ -402,8 +407,12 @@ fn spawn_home(
     theme: Res<UiTheme>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    left_at: Option<Res<travel::HomeView>>,
 ) {
     let sun = DirectionalLight::default();
+    // Back from the Cradle the camera stands where the player left it.
+    let view = left_at.map_or_else(|| layout::table_orbit(&look.table), |left_at| left_at.0);
+    commands.remove_resource::<travel::HomeView>();
     commands.spawn((
         Camera3d::default(),
         Camera {
@@ -415,7 +424,7 @@ fn spawn_home(
             far: camera::FAR_M,
             ..default()
         }),
-        OrbitCamera(layout::table_orbit(&look.table)),
+        OrbitCamera(view),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
         camera::HomeEye::default(),
@@ -481,8 +490,16 @@ impl KeyHint {
     }
 
     fn battle() -> Self {
+        Self::in_the_battle(TO_ROCK_CITY)
+    }
+
+    fn weighing() -> Self {
+        Self::in_the_battle(IN_A_WEIGHING)
+    }
+
+    fn in_the_battle(words: &'static str) -> Self {
         Self {
-            words: TO_ROCK_CITY,
+            words,
             text_px: widgets::TEXT_PX,
             node: Node {
                 position_type: PositionType::Absolute,
@@ -506,12 +523,14 @@ fn spawn_hint(
     state: Res<State<AppState>>,
     mode: Res<HomeMode>,
     theme: Res<UiTheme>,
+    weighing: Option<Res<travel::Weighing>>,
 ) {
     let state = *state.get();
     let hint = match (state, *mode) {
         (AppState::Home, HomeMode::RockCity) => KeyHint::rock_city(TO_BATTLE),
         (AppState::Home, HomeMode::Preview) => KeyHint::rock_city(PREVIEW_TO_HOME),
         (AppState::Home, HomeMode::Live) => KeyHint::live_home(),
+        _ if weighing.is_some() => KeyHint::weighing(),
         _ => KeyHint::battle(),
     };
     let mut chip = commands.spawn((
