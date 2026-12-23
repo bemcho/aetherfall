@@ -18,10 +18,11 @@ use crate::{
     home::{
         HomeHint,
         cards::{
-            AssignButton, BenchOption, CallBanner, CloseButton, CloseDialog, CloseMonthButton,
-            ConfirmButton, ContinueButton, FiledToast, FreeUseButton, GoToTheCradleButton,
-            GoToWeighingButton, LaterButton, MainMenuButton, SayCard, SealColumn, StoryBox,
-            StoryContinueButton, SummaryDialog, WeighingNotFinishedCard,
+            AssignButton, BackToTheSavedMonthButton, BenchOption, CallBanner, CloseButton,
+            CloseDialog, CloseMonthButton, ConfirmButton, ContinueButton, FiledToast,
+            FreeUseButton, GoToTheCradleButton, GoToWeighingButton, LaterButton, MainMenuButton,
+            SayCard, SealColumn, StoryBox, StoryContinueButton, SummaryDialog,
+            WeighingNotFinishedCard,
         },
         driver::{HomeGame, HomeLook, HomeSpeed, HomeSystems, SaveWriter},
         event_cards::{ChoiceButton, DismissEchoButton, EchoLine, EventCard},
@@ -194,6 +195,7 @@ fn add_fixed_words(app: &mut App) {
     fixed::<SummaryDialog>(app, Tip::MonthWindow);
     fixed::<CloseMonthButton>(app, Tip::MonthClose);
     fixed::<MainMenuButton>(app, Tip::MonthMenu);
+    fixed::<BackToTheSavedMonthButton>(app, Tip::MonthBack);
     fixed::<WeighingNotFinishedCard>(app, Tip::WeighingUnfinished);
     fixed::<GoToTheCradleButton>(app, Tip::WeighingGo);
     fixed::<GoToWeighingButton>(app, Tip::WeighingGo);
@@ -310,7 +312,7 @@ fn describe_window_buttons(mut pen: Pen, buttons: Query<(Entity, &WindowAction)>
 type MarkedDialog = (
     &'static Dialog,
     Option<&'static PauseMenu>,
-    Has<SlotWindow>,
+    Option<&'static SlotWindow>,
     Has<ResultCard>,
 );
 
@@ -335,11 +337,16 @@ fn describe_menu_rows(
                 let place = menu_row(menu.page(), dialog.rows.len(), row.row);
                 menu_words(&pen, place, offered, quit)
             }
-            // A slot with a save in it asks before it is saved over or loaded.
-            None if slot_window && shown.confirm.is_none() => pen.about(Tip::MenuEmptySlot),
-            None if slot_window => pen.about(Tip::MenuSlot),
-            None if result => pen.about(Tip::WeighingBack),
-            None => continue,
+            None => match slot_window {
+                Some(window) if shown.enabled && window.is_a_finished_month(row.row) => {
+                    pen.about(Tip::MenuFinishedMonth)
+                }
+                // A slot with a save in it asks before it is saved over or loaded.
+                Some(_) if shown.confirm.is_none() => pen.about(Tip::MenuEmptySlot),
+                Some(_) => pen.about(Tip::MenuSlot),
+                None if result => pen.about(Tip::WeighingBack),
+                None => continue,
+            },
         };
         pen.put(node, words);
     }
