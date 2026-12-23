@@ -341,6 +341,8 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
+| `--slow-spots DIR` | Record where the City is slow into a new folder under DIR (absolute): every frame in `frames.csv`, and for each slow place a row in `spots.csv`, a picture and a shot file (`--rock-city --capture spot-01.ron --capture-out FOLDER` films it). `elapsed_s` counts seconds spent at Home; `hour_after_dawn` is in hours, of the 24 of the City's day, from the start of its dawn. A picture that cannot be read ends the pictures, not the rows. |
+| `--slow-spots-below FPS` | With `--slow-spots`: the last second, rolling with the frames, is slow under FPS, 5 to 240, default 25. A sudden fall under 60 % of the median of the last 10 s is recorded too, so a fall through the limit is a `drop` first and `below` 5 s later if it lasts. |
 | `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
 | `--no-sky-flashes` | Disable distant lightning. |
 | `--no-frame-rate` | Hide the frame rate counter. |
