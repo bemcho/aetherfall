@@ -38,9 +38,9 @@ const CULL_PX: f32 = 4.0;
 const DETAIL_PX: f32 = 72.0;
 /// Low's nearer cull: twice the study's, for half the distance.
 const LOW_CULL_PX: f32 = 8.0;
-/// Ultra draws the close mesh of a plant projecting more. Just above [`DETAIL_PX`]: the owner wants
-/// the finest plants as far as they can be told apart, so the detail mesh is only a short step on
-/// the way to the distance mesh.
+/// Ultra draws the close mesh of a plant projecting more, unless it is one of the [`DENSE_TREES`].
+/// Just above [`DETAIL_PX`]: the owner wants the finest plants as far as they can be told apart, so
+/// the detail mesh is only a short step on the way to the distance mesh.
 const CLOSE_PX: f32 = 80.0;
 /// The trees whose close meshes have so many triangles that, small on the screen, a dozen and more lie
 /// on one pixel: up to 250,000 for one tree.
@@ -555,6 +555,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The owner's rule: a dense tree takes its detail mesh where it is less than 175 lines high.
+    #[test]
+    fn a_dense_tree_shows_its_close_mesh_down_to_175_lines() {
+        let close_px_of = |finest| {
+            let class = SizeClass::of(32.0);
+            let ranges = tier_ranges(GardenChoice::Ultra, ViewLines::ALL[0], finest, class);
+            let focal = focal_px(ViewLines::ALL[0].count() as f32, VERTICAL_FOV);
+            32.0 * focal * 0.97 / ranges[0].1.end_margin.start
+        };
+        assert!(close(close_px_of(Finest::DenseClose), 175.0));
+        assert!(close(close_px_of(Finest::Close), 80.0));
     }
 
     #[test]
