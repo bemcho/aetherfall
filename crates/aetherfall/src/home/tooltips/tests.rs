@@ -184,7 +184,7 @@ fn components_of(world: &World, entity: Entity) -> String {
     world
         .inspect_entity(entity)
         .expect("a living entity")
-        .map(|component| component.name().to_string())
+        .map(|(_, component)| component.name().to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
