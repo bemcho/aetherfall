@@ -58,6 +58,7 @@
 //!   per-species mesh and material handles shared by thousands of instances. Bevy supplies the
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
+mod casting;
 #[cfg(test)]
 mod first_picture_tests;
 mod layout;
@@ -390,6 +391,7 @@ fn add_planting(app: &mut App) {
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
+                casting::cast_only_near_the_camera,
             )
                 .chain()
                 .in_set(GardenSwap)

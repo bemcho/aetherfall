@@ -22,7 +22,7 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     gltf::GltfAssetLabel,
-    light::TransmittedShadowReceiver,
+    light::{NotShadowCaster, TransmittedShadowReceiver},
     math::Vec3A,
     prelude::*,
 };
@@ -582,6 +582,7 @@ type PlantBundle = (
     Ranged,
     Aabb,
     NoAutoAabb,
+    NotShadowCaster,
     Pickable,
 );
 
@@ -597,6 +598,8 @@ fn plant_bundle(chunk: Entity, planted: PlantedMesh<'_>, meshes: &SpeciesMeshes)
         planted.ranged,
         planted.aabb,
         NoAutoAabb,
+        // Until the camera is near (`casting.rs`).
+        NotShadowCaster,
         Pickable::IGNORE,
     )
 }
