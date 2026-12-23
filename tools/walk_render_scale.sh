@@ -81,7 +81,8 @@ new_run() {
     tag=${out##*/walk-}
     mkdir -p -- "$out/data/aetherfall" "$out/scratch"
     walk_settings 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
-        'game.gardens = off' "game.gfx_scale = $scale" > "$out/data/aetherfall/settings.txt"
+        'game.gardens = off' 'game.clouds = off' "game.gfx_scale = $scale" \
+        > "$out/data/aetherfall/settings.txt"
     : > "$out/.capture-start"
     printf 'Retained render scale evidence at %s\n' "$out"
 }

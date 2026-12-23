@@ -828,7 +828,7 @@ class Launches(unittest.TestCase):
                 light = "on" if run in GOLDEN_VIEW_RUNS else "off"
                 expected = [f"game.steam = {steam}", "game.gardens = off", f"game.gfx_aa = {antialiasing}",
                             f"game.gfx_home_look = {light}"]
-                expected += [] if clouds is None else [f"game.clouds = {clouds}"]
+                expected += [f"game.clouds = {'off' if clouds is None else clouds}"]
                 if run in LARGE_RUNS:
                     expected += ["display.mode = windowed", "display.size = 2560x1440"]
                 self.assertEqual(self.records[run]["settings"].splitlines(), expected)

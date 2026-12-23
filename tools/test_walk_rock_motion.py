@@ -27,11 +27,11 @@ assert Path(os.environ["XDG_RUNTIME_DIR"]) == out / "runtime"
 for name in ("data", "config", "cache", "state"):
     assert Path(os.environ[f"XDG_{name.upper()}_HOME"]) == out / name
 settings = out / "data/aetherfall/settings.txt"
-motion = settings.read_text().split("display.reduce_motion = ", 1)[1].strip()
+motion = settings.read_text().split("display.reduce_motion = ", 1)[1].splitlines()[0]
 assert motion in ("on", "off")
 assert settings.read_text() == (
     "display.mode = windowed\ndisplay.size = 1280x720\ngame.gfx_aa = smaa\ngame.gardens = off\n"
-    f"display.reduce_motion = {motion}\n"
+    f"display.reduce_motion = {motion}\ngame.clouds = off\n"
 )
 fault = os.environ.get("MOTION_FAULT")
 forced = "--reduce-motion" in sys.argv[1:] or fault == "forced"
