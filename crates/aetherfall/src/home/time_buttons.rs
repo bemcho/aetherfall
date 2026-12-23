@@ -168,9 +168,10 @@ fn add_buttons_beside_the_date(
     let signs = longest_clock_line(&look.text, game.sim.data()) as f32;
     let date_width = (signs * MONO_SIGN_WIDTH * UiTheme::HUD_TEXT_PX).ceil();
     for (panel, children) in &panels {
-        let mut date = dates.iter_many_mut(children);
-        while let Some(mut date) = date.fetch_next() {
-            date.min_width = px(date_width);
+        for &child in children {
+            if let Ok(mut date) = dates.get_mut(child) {
+                date.min_width = px(date_width);
+            }
         }
         // The row is pickable, so a click between two buttons does not reach the city.
         let row = commands
