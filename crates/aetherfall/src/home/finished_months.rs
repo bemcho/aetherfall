@@ -8,20 +8,17 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use af_home::save::{SaveFile, write_save_text};
-use af_news::date::{day_of, iso_date};
 use af_sim::hash::Fnv64;
 use bevy::prelude::{info, warn};
 
-use super::{save_slot::SaveError, saved_games::slots_folder, text::HomeText};
+use super::{save_slot::SaveError, saved_games::slots_folder};
 
 const NAME_PREFIX: &str = "finished-";
 const NAME_SUFFIX: &str = ".ron";
-
-const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 /// Keeps the closed Month that lies at `save_path`, unless it is kept already or none lies there.
 /// Run it before the file at `save_path` is replaced, and replace nothing when it fails.
@@ -135,85 +132,24 @@ fn is_kept_name(name: &OsStr) -> bool {
         .is_some_and(|name| name.starts_with(NAME_PREFIX) && name.ends_with(NAME_SUFFIX))
 }
 
+/// Whether the save file still holds the Month kept at `kept`.
+pub(super) fn is_still_saved(kept: &Path, save_path: &Path) -> bool {
+    closed_month_at(save_path)
+        .is_ok_and(|held| held.is_some_and(|(_, month)| kept_path(save_path, &month) == kept))
+}
+
 /// Deletes the kept Month at `kept`. While the save file still holds that same Month, its next
 /// write would keep it again, so the save file goes with it.
 pub(super) fn delete(kept: &Path, save_path: &Path) -> io::Result<()> {
-    let still_saved = closed_month_at(save_path)
-        .is_ok_and(|held| held.is_some_and(|(_, month)| kept_path(save_path, &month) == kept));
-    if still_saved {
+    if is_still_saved(kept, save_path) {
         fs::remove_file(save_path)?;
     }
     fs::remove_file(kept)
 }
 
-/// The day and the time of a write, in UTC.
-struct Stamp {
-    date: String,
-    minute: String,
-    second: String,
-}
-
-impl Stamp {
-    fn of(written: SystemTime) -> Option<Self> {
-        let unix_s = written.duration_since(UNIX_EPOCH).ok()?.as_secs();
-        // Day, month, year.
-        let date = iso_date(day_of(unix_s))
-            .split('-')
-            .rev()
-            .collect::<Vec<_>>()
-            .join("/");
-        let of_day = unix_s % SECONDS_PER_DAY;
-        let minute = format!("{:02}:{:02}", of_day / 3600, of_day / 60 % 60);
-        let second = format!("{minute}:{:02}", of_day % 60);
-        Some(Self {
-            date,
-            minute,
-            second,
-        })
-    }
-}
-
-/// "Finished Month, 23/12/2026" for each of `months`, in their order. Months finished on one day
-/// name the time too.
-pub(super) fn row_names(months: &[KeptMonth], text: &HomeText) -> Vec<String> {
-    let stamps: Vec<_> = months
-        .iter()
-        .map(|month| month.written.and_then(Stamp::of))
-        .collect();
-    stamps
-        .iter()
-        .map(|stamp| match stamp {
-            Some(stamp) => row_name(stamp, &stamps, text),
-            None => text
-                .line("saves.finished")
-                .replace("{date}", text.line("saves.age.unknown")),
-        })
-        .collect()
-}
-
-fn row_name(stamp: &Stamp, all: &[Option<Stamp>], text: &HomeText) -> String {
-    let same_day: Vec<_> = all
-        .iter()
-        .flatten()
-        .filter(|other| other.date == stamp.date)
-        .collect();
-    if same_day.len() == 1 {
-        return text.line("saves.finished").replace("{date}", &stamp.date);
-    }
-    let same_minute = same_day.iter().filter(|other| other.minute == stamp.minute);
-    let time = if same_minute.count() > 1 {
-        &stamp.second
-    } else {
-        &stamp.minute
-    };
-    text.line("saves.finished_at")
-        .replace("{date}", &stamp.date)
-        .replace("{time}", time)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use af_cards::pack::builtin_slice;
     use af_home::{
@@ -228,7 +164,7 @@ mod tests {
     use crate::tests::Scratch;
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
-    /// 23/12/2026, 14:05:07 UTC.
+    /// A time a file can be dated with: 23/12/2026, in the afternoon.
     const DECEMBER_23: u64 = 1_798_034_707;
 
     fn running_month() -> SaveFile {
@@ -264,13 +200,6 @@ mod tests {
         names
     }
 
-    fn written_at(unix_s: u64) -> KeptMonth {
-        KeptMonth {
-            path: PathBuf::new(),
-            written: Some(UNIX_EPOCH + Duration::from_secs(unix_s)),
-        }
-    }
-
     fn date_file(path: &Path, unix_s: u64) {
         let file = File::options().write(true).open(path).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::from_secs(unix_s))
@@ -292,7 +221,10 @@ mod tests {
             fs::read_to_string(&save).unwrap()
         );
         assert_eq!(files_in(&slots_folder(&save)).len(), 1, "no temporary file");
-        assert_eq!(months[0].written, written_at(DECEMBER_23).written);
+        assert_eq!(
+            months[0].written,
+            Some(UNIX_EPOCH + Duration::from_secs(DECEMBER_23))
+        );
     }
 
     #[test]
@@ -459,35 +391,5 @@ mod tests {
         fs::rename(&kept, &moved).unwrap();
 
         assert_eq!(kept_months(&new_save)[0].path, moved);
-    }
-
-    #[test]
-    fn rule_7_a_month_is_named_with_its_day_month_and_year() {
-        let text = HomeText::builtin().unwrap();
-        assert_eq!(
-            row_names(&[written_at(DECEMBER_23)], &text),
-            ["Finished Month, 23/12/2026"]
-        );
-    }
-
-    #[test]
-    fn rule_11_months_of_one_day_name_the_time_so_no_two_lines_are_equal() {
-        let text = HomeText::builtin().unwrap();
-        let months = [
-            written_at(DECEMBER_23 + 3600),
-            written_at(DECEMBER_23 + 20),
-            written_at(DECEMBER_23),
-            written_at(DECEMBER_23 - SECONDS_PER_DAY),
-        ];
-
-        assert_eq!(
-            row_names(&months, &text),
-            [
-                "Finished Month, 23/12/2026, 15:05 UTC",
-                "Finished Month, 23/12/2026, 14:05:27 UTC",
-                "Finished Month, 23/12/2026, 14:05:07 UTC",
-                "Finished Month, 22/12/2026",
-            ]
-        );
     }
 }

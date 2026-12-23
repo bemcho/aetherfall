@@ -487,8 +487,8 @@
     "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
 
     // The Save and the Load window over Pause, and why Pause offers neither.
-    "saves.finished": (text: "Finished Month, {date}", draft: true, source: "owner 2026-12-23"),
-    "saves.finished_at": (text: "Finished Month, {date}, {time} UTC", draft: true, source: "owner 2026-12-23"),
+    "saves.finished": (text: "Finished Month: Year {year}, Month {month}", draft: true, source: "owner 2026-12-23"),
+    "saves.finished_undated": (text: "Finished Month", draft: true, source: "owner 2026-12-23"),
     "saves.save_hint": (text: "Pick a slot to save in.", draft: true, source: "owner 2026-12-17"),
     "saves.load_hint": (text: "Pick a saved game.", draft: true, source: "owner 2026-12-17"),
     "saves.save_hint_with_delete": (text: "Pick a slot to save in. Del deletes the lit one.", draft: true, source: "DF-orc-1 for the owner 2026-12-17"),
@@ -517,6 +517,7 @@
     "saves.ask_load_hint": (text: "What you did since your last save is lost.", draft: true, source: "owner 2026-12-17"),
     "saves.autosave_follows": (text: "The autosave then follows the loaded game. To keep the game you are in, save it to a slot first.", draft: true, source: "owner 2026-12-17"),
     "saves.ask_delete": (text: "Delete {save}?", draft: true, source: "owner 2026-12-17"),
+    "saves.autosave_goes_too": (text: "The autosave still holds this Month and is deleted with it.", draft: true, source: "DF-orc-1 for the owner 2026-12-23"),
     "saves.ask_delete_hint": (text: "You cannot get it back.", draft: true, source: "owner 2026-12-17"),
     "saves.save": (text: "Save", draft: true, source: "owner 2026-12-17"),
     "saves.load": (text: "Load", draft: true, source: "owner 2026-12-17"),

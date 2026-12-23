@@ -12,6 +12,7 @@ use std::{
 use af_home::{
     save::{SaveFile, read_save},
     sim::HomeSim,
+    time::day_of,
 };
 use bevy::{
     camera::visibility::VisibilitySystems,
@@ -582,24 +583,36 @@ impl SavedGames<'_> {
     }
 
     fn finished_rows(&self, months: &[KeptMonth]) -> Vec<DialogRow> {
-        let names = finished_months::row_names(months, &self.look.text);
         months
             .iter()
-            .zip(names)
-            .map(|(month, name)| self.finished_row(&month.path, name))
+            .map(|month| self.finished_row(&month.path))
             .collect()
     }
 
-    fn finished_row(&self, path: &Path, name: String) -> DialogRow {
+    fn finished_row(&self, path: &Path) -> DialogRow {
         let stored = readable(&path.display(), StoredSave::from_file(path));
         let contents = self.contents(stored.as_ref(), |file| self.finished_month_in(file));
+        let name = self.finished_name(stored.filter(|_| contents.is_ok()));
         DialogRow {
             enabled: contents.is_ok(),
             detail: contents.unwrap_or_else(|refusal| self.words(refusal.text_key())),
             confirm: Some(self.load_question(self.words("saves.ask_load_hint"))),
-            delete: Some(self.ask_delete(&name)),
+            delete: Some(self.ask_delete_finished(&name, path)),
             name,
         }
+    }
+
+    /// "Finished Month: Year 340, Month 2", by the game's own date on its last day. The row's line
+    /// tells how long ago it was written. A file that opens no Month has no date to trust.
+    fn finished_name(&self, stored: Option<StoredSave>) -> String {
+        let Some(stored) = stored else {
+            return self.words("saves.finished_undated");
+        };
+        let last_day = day_of(stored.file.state.tick);
+        let date = self.game.sim.data().calendar.date_of(last_day);
+        self.words("saves.finished")
+            .replace("{year}", &date.year.to_string())
+            .replace("{month}", &date.month.to_string())
     }
 
     /// What the window is for, and the Delete key while a row can be deleted.
@@ -796,6 +809,20 @@ impl SavedGames<'_> {
             yes: self.words("saves.delete"),
             no: self.words("saves.cancel"),
         }
+    }
+
+    /// Deleting a finished Month that the autosave still holds takes the autosave too, so the
+    /// question says so.
+    fn ask_delete_finished(&self, name: &str, path: &Path) -> Question {
+        let mut question = self.ask_delete(name);
+        if finished_months::is_still_saved(path, &self.game.save_path) {
+            question.hint = format!(
+                "{} {}",
+                self.words("saves.autosave_goes_too"),
+                question.hint
+            );
+        }
+        question
     }
 
     /// Deletes the save in `slot`, or gives the key of the line that says it is still there.
@@ -1890,7 +1917,7 @@ mod tests {
         let path = keep_a_month(&scratch, "a", 2);
         open(&mut app, SlotList::Load);
         let question = light_named(&mut app, "Finished Month").delete.unwrap();
-        assert_eq!(question.text, "Delete Finished Month, 03/01/1970?");
+        assert_eq!(question.text, "Delete Finished Month: Year 340, Month 2?");
         assert_eq!(question.hint, "You cannot get it back.");
 
         tap(&mut app, KeyCode::Delete);
@@ -1901,6 +1928,27 @@ mod tests {
         answer_yes(&mut app);
         assert!(!path.exists());
         assert!(window(&mut app).1.rows.is_empty());
+    }
+
+    #[test]
+    fn rule_6_the_question_says_when_the_autosave_goes_with_the_month() {
+        let scratch = Scratch::new("slots-finished-autosave-goes");
+        let mut app = live_home(&scratch, &[]);
+        let save = autosave_path(&scratch);
+        write_save(&save, &closed_month()).unwrap();
+        finished_months::keep_before_replacing(&save).unwrap();
+        open(&mut app, SlotList::Load);
+
+        let question = light_named(&mut app, "Finished Month").delete.unwrap();
+        assert_eq!(
+            question.hint,
+            "The autosave still holds this Month and is deleted with it. You cannot get it back."
+        );
+        tap(&mut app, KeyCode::Delete);
+        answer_yes(&mut app);
+
+        assert!(!save.exists());
+        assert!(finished_months::kept_months(&save).is_empty());
     }
 
     #[test]
@@ -1924,10 +1972,14 @@ mod tests {
             [
                 "Autosave",
                 "Slot 1",
-                "Finished Month, 03/01/1970",
-                "Finished Month, 02/01/1970",
+                "Finished Month: Year 340, Month 2",
+                "Finished Month: Year 340, Month 2",
             ]
         );
+        let world = app.world_mut();
+        let listed = world.query::<&SlotWindow>().single(world).unwrap();
+        assert!(listed.finished[0].ends_with("finished-b.ron"));
+        assert!(listed.finished[1].ends_with("finished-a.ron"));
         let finished = light_named(&mut app, "Finished Month");
         assert!(finished.enabled);
         assert!(
@@ -2029,6 +2081,7 @@ mod tests {
         let damaged = light_named(&mut app, "Finished Month");
 
         assert!(!damaged.enabled);
+        assert_eq!(damaged.name, "Finished Month");
         assert_eq!(damaged.detail, "This save cannot be read.");
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 2);
