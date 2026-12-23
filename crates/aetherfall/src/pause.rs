@@ -1,5 +1,6 @@
 //! Aetherfall owns the pause lifetime and the shared menu owns its pages.
 
+use af_home::rate::HomeSpeed;
 use bevy::{picking::PickingSystems, prelude::*, state::condition::state_exists};
 use gt_settings::{
     Actions, AnswerOrder, Binding, Bindings, Dialog, DialogDefaults, DialogPlugin, DialogRow,
@@ -9,7 +10,7 @@ use gt_settings::{
 
 use crate::{
     Action, AppState,
-    driver::Match,
+    driver::{BattlePace, Match},
     home::{
         SaveOffer, SlotList, driver::HomeLook, no_news_panel, open_slot_window, saves_on_offer,
         text::HomeText, travel::Weighing,
@@ -208,6 +209,7 @@ fn act_on_pause(
     mut next: ResMut<NextState<MatchPhase>>,
     mut exits: MessageWriter<AppExit>,
     mut battle: ResMut<Match>,
+    mut pace: ResMut<BattlePace>,
     mut commands: Commands,
 ) {
     for action in actions.read().filter(|action| menus.contains(action.menu)) {
@@ -219,6 +221,10 @@ fn act_on_pause(
             }
             PauseAction::GameRow(SURRENDER_ROW) => {
                 battle.outbox.push(af_sim::Action::Surrender);
+                // It ends the battle, so it cannot wait in a pause as an order does.
+                if pace.is_paused() {
+                    pace.run_at(HomeSpeed::One);
+                }
                 next.set(MatchPhase::Running);
             }
             PauseAction::GameRow(row) => {
