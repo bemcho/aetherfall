@@ -35,7 +35,7 @@ use crate::{
 const CAPSULE_RADIUS_M: f32 = 1.5;
 const CAPSULE_LENGTH_M: f32 = 3.0;
 const CAPSULE_LIFT_M: f32 = CAPSULE_RADIUS_M + CAPSULE_LENGTH_M / 2.0;
-pub(crate) const RING_LIFT_M: f32 = 0.05;
+const RING_LIFT_M: f32 = 0.05;
 pub(crate) const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
 pub(crate) const RING_INNER_RADIUS_M: f32 = 2.4;
 pub(crate) const RING_OUTER_RADIUS_M: f32 = 3.3;
@@ -45,7 +45,7 @@ pub(crate) const RING_DIAMETER_PX: f32 = 16.0;
 const CLOSE_RING_DIAMETER_PX: f32 = 32.0;
 const MAX_DECK_RING_PX: f32 = 96.0;
 const MAX_RING_RADIUS_FRACTION: f32 = 0.2;
-const FOG_LIFT_M: f32 = 0.2;
+pub(crate) const FOG_LIFT_M: f32 = 0.2;
 
 #[derive(Component)]
 pub struct SquadView(pub SquadId);

@@ -23,7 +23,7 @@ use crate::{
     pick::DeckSurface,
     scene::SectionView,
     sync::{
-        CompactRing, CompactRingOf, RING_COLOR, RING_DIAMETER_PX, RING_LIFT_M, RING_OUTER_RADIUS_M,
+        CompactRing, CompactRingOf, FOG_LIFT_M, RING_COLOR, RING_DIAMETER_PX, RING_OUTER_RADIUS_M,
         RingAssets, compact_ring_position, flat_on_deck, ring_ink, ring_room, ring_scale,
         room_to_the_rim, show_compact_ring,
     },
@@ -31,9 +31,10 @@ use crate::{
 };
 
 /// Each further mark on one spot is this many times as wide as the one before, so that it rings it.
-const NEST_GROWTH: f32 = 1.5;
-/// Each later mark lies this much higher, and the first one this far above the selection rings,
-/// so that rings which cross do not flicker.
+const NEST_GROWTH: f32 = 1.6;
+/// How high a mark lies over the deck: above the fog of war, which would dim it out of sight.
+const MARK_LIFT_M: f32 = FOG_LIFT_M + 0.06;
+/// Each later mark lies this much higher, so that rings which cross do not flicker.
 const STACK_M: f32 = 0.005;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -285,7 +286,7 @@ fn site_of(sim: &Sim, sections: &Sections, mark: OrderMark) -> Option<Site> {
     let (_, surface, pose) = sections.iter().find(|(view, ..)| view.0 == section_id)?;
     let local = Vec2::new(metres(at.x), metres(at.y));
     let offset = local - surface.centre;
-    let lift = RING_LIFT_M + STACK_M * f32::from(mark.rank + 1);
+    let lift = MARK_LIFT_M + STACK_M * f32::from(mark.rank);
     let section = &sim.sections()[usize::from(section_id.0)];
     Some(Site {
         centre: pose.transform_point(Vec3::new(offset.x, lift, offset.y)),
@@ -556,7 +557,7 @@ mod tests {
     fn assert_lies_at(app: &App, mark: &Shown, spot: Spot) {
         let above = mark.pose.translation - on_deck(app, spot);
         assert!(above.xz().length() < 1e-3, "{above}");
-        assert!(above.y > RING_LIFT_M && above.y < 0.2, "{above}");
+        assert!(above.y > FOG_LIFT_M && above.y < 0.4, "{above}");
     }
 
     fn look_at(app: &mut App, spot: Spot, distance_m: f32) {
@@ -989,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_lies_still_on_the_deck_above_the_marks_before_it() {
+    fn a_mark_lies_still_above_the_fog_of_war_and_the_marks_before_it() {
         let scratch = Scratch::new("mark-flicker");
         let mut battle = paused_battle(&scratch);
         let app = &mut battle.app;
@@ -1010,7 +1011,7 @@ mod tests {
             .iter()
             .map(|shown| shown.pose.translation.y - deck)
             .collect();
-        assert!(lifts[0] > RING_LIFT_M && lifts[1] > lifts[0], "{lifts:?}");
+        assert!(lifts[0] > FOG_LIFT_M && lifts[1] > lifts[0], "{lifts:?}");
     }
 
     #[test]
