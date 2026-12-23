@@ -77,17 +77,23 @@ pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
 /// Its numbers lie clear of `StandardMaterial`'s: the slots 0 to 30 of the bindless index table,
 /// and the bindings 0 to 10. On a card without bindless resources the slots are the bindings.
 ///
-/// It must ask no more of a card than `StandardMaterial` does. Bevy decides for each half of an
-/// `ExtendedMaterial` alone whether the card can bind it bindless, so on a card that can do only
-/// the surface the two halves would not fit together. An array of buffers would ask more
-/// (DirectX 12 has none in wgpu 30), so the clock's times come in an image.
+/// It must be bindless on the same cards as `StandardMaterial`. Bevy decides that for each half of
+/// an `ExtendedMaterial` alone, and halves that disagree make a bind group that does not fit its
+/// layout, which ends the game. So it may ask of a card neither more nor less than what decides for
+/// the surface:
+/// - No more: an array of buffers is a feature the surface does without (DirectX 12 has none in
+///   wgpu 30), so the clock's times come in an image.
+/// - No less: Bevy wants room for a whole slab of samplers for each texture and each sampler.
+///   DirectX 12 has room for one slab, too little for the surface and enough for an image alone, so
+///   the image comes with a sampler. The shader never samples with it.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[data(50, WindUniform, binding_array(101))]
-#[bindless(index_table(range(50..52), binding(100)))]
+#[bindless(index_table(range(50..53), binding(100)))]
 pub(super) struct GardenWind {
     pub(super) wind: WindUniform,
     /// `WindClock`'s image, the same one for every species.
     #[texture(51, visibility(vertex))]
+    #[sampler(52, visibility(vertex))]
     pub(super) times: Handle<Image>,
 }
 
@@ -377,10 +383,7 @@ mod tests {
         asset::{AssetPath, uuid_handle},
         render::render_resource::{
             BindlessDescriptor, BindlessIndex, BindlessResourceType, VertexState,
-            encase::{
-                UniformBuffer,
-                internal::{WriteInto, Writer},
-            },
+            encase::internal::{WriteInto, Writer},
         },
     };
 
@@ -669,12 +672,13 @@ mod tests {
         let [_, wind_table] = &garden.index_tables[..] else {
             panic!("the surface's index table and the wind's");
         };
-        assert_eq!(wind_table.indices, BindlessIndex(50)..BindlessIndex(52));
+        assert_eq!(wind_table.indices, BindlessIndex(50)..BindlessIndex(53));
         assert_eq!(
             garden.resources[50..],
             [
                 BindlessResourceType::DataBuffer,
-                BindlessResourceType::Texture2d
+                BindlessResourceType::Texture2d,
+                BindlessResourceType::SamplerFiltering,
             ]
         );
     }
@@ -689,6 +693,39 @@ mod tests {
                 *resource == BindlessResourceType::None || surface.resources.contains(resource),
                 "{resource:?}"
             );
+        }
+    }
+
+    /// See `GardenWind`: on DirectX 12 the surface is not bindless, so the wind must not be either.
+    /// The count is that of Bevy's derive, a slab for each texture and each sampler, taken from the
+    /// descriptor: `bindless_supported` itself wants a card, so its answer there is not shown. On
+    /// Apple's systems, which have no DirectX, a slab is smaller.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[test]
+    fn directx_12_has_too_few_samplers_for_the_surface_and_for_the_wind() {
+        /// `D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE`, the limit wgpu reports there.
+        const DIRECTX_12_SAMPLERS: usize = 2048;
+
+        fn samplers_needed<M: AsBindGroup>() -> usize {
+            let slab = M::bindless_slot_count().expect("a bindless material");
+            let arrays = bindless::<M>()
+                .resources
+                .iter()
+                .filter(|resource| {
+                    matches!(
+                        resource,
+                        BindlessResourceType::Texture2d | BindlessResourceType::SamplerFiltering
+                    )
+                })
+                .count();
+            arrays * slab.resolve() as usize
+        }
+
+        for (half, needed) in [
+            ("the surface", samplers_needed::<StandardMaterial>()),
+            ("the wind", samplers_needed::<GardenWind>()),
+        ] {
+            assert!(needed > DIRECTX_12_SAMPLERS, "{half} needs only {needed}");
         }
     }
 
@@ -708,22 +745,34 @@ mod tests {
         array
     }
 
-    /// What the material of `bounds` alone bound before the plants shared an array.
-    fn own_uniform(bounds: &SpeciesBounds, breeze: f32) -> Vec<u8> {
-        let mut buffer = UniformBuffer::new(Vec::<u8>::new());
-        buffer
-            .write(&WindUniform::of_species(bounds, breeze))
-            .expect("a growing buffer");
-        buffer.into_inner()
+    /// Where the numbers of one value lie in its bytes: the breeze, the contact gain, the height,
+    /// the two bodies and their headings (`shader_check.rs` holds the places to the shader).
+    const WIND_PLACES: [usize; 13] = [0, 4, 8, 16, 20, 24, 32, 36, 40, 48, 52, 56, 60];
+
+    fn numbers(held: &[u8]) -> [f32; 13] {
+        WIND_PLACES.map(|at| f32::from_le_bytes(held[at..at + 4].try_into().expect("four bytes")))
     }
 
-    /// Every one of `kinds` finds in its slot of the shared array what it alone was bound to.
-    fn assert_every_kind_keeps_its_wind(kinds: &[SpeciesBounds]) {
-        for breeze in [0.0, BREEZE] {
+    /// The numbers the shader must find for a plant that no walker brushes, written out.
+    fn written_out(breeze: f32, height: f32) -> [f32; 13] {
+        let [x, y, z] = [0.0, -100_000.0, 0.0];
+        [breeze, 0.0, height, x, y, z, x, y, z, 1.0, 0.0, 1.0, 0.0]
+    }
+
+    /// A kind of plant, and the height the shader must find for it: below zero if it hangs.
+    #[derive(Debug)]
+    struct Kind {
+        bounds: SpeciesBounds,
+        height: f32,
+    }
+
+    /// Every one of `kinds` finds its own numbers in its slot of the shared array.
+    fn assert_every_kind_keeps_its_wind(kinds: &[Kind]) {
+        for breeze in [0.0, 1.0] {
             let materials: Vec<GardenWind> = kinds
                 .iter()
-                .map(|bounds| {
-                    let wind = WindUniform::of_species(bounds, breeze);
+                .map(|kind| {
+                    let wind = WindUniform::of_species(&kind.bounds, breeze);
                     garden_material(StandardMaterial::default(), wind, Handle::default()).extension
                 })
                 .collect();
@@ -731,16 +780,14 @@ mod tests {
             let array = shared_array(&materials);
 
             assert_eq!(array.len(), kinds.len() * WIND_BYTES);
-            for (slot, (bounds, held)) in kinds.iter().zip(array.chunks(WIND_BYTES)).enumerate() {
-                assert_eq!(held, own_uniform(bounds, breeze), "slot {slot}: {bounds:?}");
+            for (slot, (kind, held)) in kinds.iter().zip(array.chunks(WIND_BYTES)).enumerate() {
+                assert_eq!(
+                    numbers(held),
+                    written_out(breeze, kind.height),
+                    "slot {slot}: {kind:?}"
+                );
             }
         }
-    }
-
-    /// The breeze and the height in one value of the array, where the shader's `WindUniform` has
-    /// them (`shader_check.rs` holds the places to the shader).
-    fn breeze_and_height(held: &[u8]) -> [f32; 2] {
-        [0, 8].map(|at| f32::from_le_bytes(held[at..at + 4].try_into().expect("four bytes")))
     }
 
     #[test]
@@ -757,25 +804,35 @@ mod tests {
 
         let array = shared_array(&materials);
 
-        let held: Vec<_> = array.chunks(WIND_BYTES).map(breeze_and_height).collect();
-        assert_eq!(held, [[BREEZE, 2.5], [0.0, -1.0]]);
+        let held: Vec<_> = array.chunks(WIND_BYTES).map(numbers).collect();
+        assert_eq!(held, [written_out(1.0, 2.5), written_out(0.0, -1.0)]);
     }
 
     #[test]
     fn many_made_kinds_keep_their_wind_in_the_shared_array() {
-        let kinds: Vec<SpeciesBounds> = (1..=408_u16)
-            .map(|kind| {
+        // The share of its height below the origin, and the sign the shader must find: a kind with
+        // more than a fifth below hangs.
+        let dips = [
+            (0.0, 1.0),
+            (0.09, 1.0),
+            (0.18, 1.0),
+            (0.27, -1.0),
+            (1.0, -1.0),
+        ];
+        let kinds: Vec<Kind> = (1..=408_u16)
+            .zip(dips.into_iter().cycle())
+            .map(|(kind, (dip, sign))| {
                 let height = 0.037 * f32::from(kind);
-                let dips = f32::from(kind % 5) * 0.09;
-                SpeciesBounds {
-                    radius: 0.3 * height,
-                    base: -dips * height,
-                    height,
+                Kind {
+                    bounds: SpeciesBounds {
+                        radius: 0.3 * height,
+                        base: -dip * height,
+                        height,
+                    },
+                    height: sign * height,
                 }
             })
             .collect();
-        let hanging = kinds.iter().filter(|bounds| bounds.hangs()).count();
-        assert!((1..kinds.len()).contains(&hanging), "{hanging} hang");
 
         assert_every_kind_keeps_its_wind(&kinds);
     }
@@ -785,20 +842,29 @@ mod tests {
     fn every_kind_of_the_installed_release_keeps_its_wind_in_the_shared_array() {
         let folder = discover_gardens_folder().expect("a gardens folder");
         let release = read_release(&folder).unwrap_or_else(|error| panic!("{error}"));
-        let kinds: Vec<SpeciesBounds> = release
+        let kinds: Vec<Kind> = release
             .species
             .values()
             .flat_map(|bounds| Tier::ALL.map(|tier| bounds.of(tier).copied()))
             .flatten()
+            .map(|bounds| Kind {
+                bounds,
+                height: if bounds.base < -0.2 * bounds.height {
+                    -bounds.height
+                } else {
+                    bounds.height
+                },
+            })
             .collect();
         assert!(!kinds.is_empty(), "no kinds in {}", folder.display());
 
         assert_every_kind_keeps_its_wind(&kinds);
 
         println!(
-            "{} kinds with {} meshes keep their wind",
+            "{} kinds with {} meshes keep their wind, {} meshes hang",
             release.species.len(),
-            kinds.len()
+            kinds.len(),
+            kinds.iter().filter(|kind| kind.height < 0.0).count()
         );
     }
 

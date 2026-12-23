@@ -39,11 +39,13 @@ struct WindUniform {
 }
 
 // Where a material's own things lie in the arrays that the plants' materials share: one entry for
-// each binding of the extension (wind.rs `GardenWind`).
+// each binding of the extension, used or not. The sampler is not used: wind.rs `GardenWind` says
+// why it is bound.
 @if(BINDLESS)
 struct WindIndices {
     wind: u32,
     times: u32,
+    times_sampler: u32,
 }
 
 @if(BINDLESS)

@@ -371,11 +371,11 @@ fn a_shared_materials_wind_is_found_through_its_slot_in_the_index_table() {
     let indices = global(&module, "wind_indices");
     assert_eq!(binding_of(indices), 100);
     let (entry, stride) = array_layout(&module, indices.ty);
-    assert_eq!(stride, 8, "one number for each of the slots 50 and 51");
-    assert_eq!(struct_layout(&module, entry), (vec![0, 4], 8));
+    assert_eq!(stride, 12, "one number for each of the slots 50 to 52");
+    assert_eq!(struct_layout(&module, entry), (vec![0, 4, 8], 12));
     assert_eq!(
         wgsl_fields(&shader_source(), "WindIndices"),
-        ["wind", "times"]
+        ["wind", "times", "times_sampler"]
     );
 
     let winds = global(&module, "wind_array");
