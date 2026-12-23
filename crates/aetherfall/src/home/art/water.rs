@@ -50,6 +50,9 @@ use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 
 #[path = "pond_water.rs"]
 mod pond_water;
+#[cfg(test)]
+pub(in crate::home) use pond_water::test_pond_material;
+pub(in crate::home) use pond_water::{PondMaterial, ponds_pending};
 // Moves to `home/mod.rs` once that file is free.
 #[path = "stone.rs"]
 mod stone;

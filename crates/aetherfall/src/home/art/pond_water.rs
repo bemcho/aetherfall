@@ -33,8 +33,10 @@ use crate::{
             city::CityRoot,
             glow::{TableLight, lamp_share},
             look::{HomeLookSetting, ViewDaylight, view_carries_the_look},
+            metal::still_plain,
         },
         driver::HomeGame,
+        table_light_consumers,
     },
     pause::pause_closed,
 };
@@ -68,6 +70,12 @@ pub(in crate::home) struct StillWater {
     #[texture(51)]
     #[sampler(52)]
     ripples: Handle<Image>,
+}
+
+impl StillWater {
+    pub(in crate::home) fn ripples(&self) -> &Handle<Image> {
+        &self.ripples
+    }
 }
 
 impl MaterialExtension for StillWater {
@@ -143,8 +151,10 @@ pub(in crate::home) fn add(app: &mut App) {
             PostUpdate,
             (
                 give_up_on_a_broken_shader,
-                fill_the_ponds,
+                fill_the_ponds.run_if(resource_exists::<Assets<StandardMaterial>>),
+                // F4 writes the light in PostUpdate: read it in the same frame, like the glow.
                 follow_the_hour
+                    .in_set(table_light_consumers())
                     .run_if(in_state(AppState::Home))
                     .run_if(resource_exists::<HomeGame>),
             )
@@ -164,6 +174,13 @@ fn note_arrival(
     if unavailable.is_none() {
         arrivals.0.push(inserted.entity);
     }
+}
+
+/// Whether a noted pond still wears its plain water: what Home's cover waits for.
+pub(in crate::home) fn ponds_pending(world: &World) -> bool {
+    world.get_resource::<Arrivals>().is_some_and(|arrivals| {
+        still_plain(world, &arrivals.0, |_, name| name == Some(STILL_WATER))
+    })
 }
 
 /// What the app knows of the ponds' shader. A headless app loads no file.
@@ -191,7 +208,7 @@ fn give_up_on_a_broken_shader(
     time: Res<Time<Real>>,
     mut retried_s: Local<f32>,
     backlog: Option<Res<PipelineBacklog>>,
-    ponds: Query<(Entity, &Pond)>,
+    ponds: Query<(Entity, &Pond, Has<MeshMaterial3d<StandardMaterial>>)>,
     mut arrivals: ResMut<Arrivals>,
 ) {
     let report = file.watch.report();
@@ -208,11 +225,12 @@ fn give_up_on_a_broken_shader(
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(PondUnavailable);
     arrivals.0.clear();
-    for (mesh, pond) in &ponds {
-        commands
-            .entity(mesh)
-            .remove::<(MeshMaterial3d<PondMaterial>, Pond)>()
-            .insert(MeshMaterial3d(pond.plain.clone()));
+    for (mesh, pond, was_replaced) in &ponds {
+        let mut mesh = commands.entity(mesh);
+        mesh.remove::<(MeshMaterial3d<PondMaterial>, Pond)>();
+        if !was_replaced {
+            mesh.insert(MeshMaterial3d(pond.plain.clone()));
+        }
     }
 }
 
@@ -257,7 +275,10 @@ fn fill_the_ponds(
     if file.not_loaded_yet() {
         return;
     }
-    for mesh in std::mem::take(&mut arrivals.0) {
+    let mut noted = std::mem::take(&mut arrivals.0);
+    noted.sort_unstable();
+    noted.dedup();
+    for mesh in noted {
         let Ok((MeshMaterial3d(source), name)) = meshes.get(mesh) else {
             continue;
         };
@@ -348,11 +369,12 @@ fn follow_the_hour(
     mut materials: ResMut<Assets<PondMaterial>>,
 ) {
     let root = roots.single().ok();
+    let drift = drift_after(clock.0);
     for (pond, MeshMaterial3d(material)) in &ponds {
         let lamp = root
             .zip(pond.lamp)
             .map(|(root, lamp)| root.transform_point(lamp));
-        let now = hour.water(lamp, drift_after(clock.0));
+        let now = hour.water(lamp, drift);
         let is_stale = materials
             .get(material)
             .is_some_and(|material| material.extension.water != now);
@@ -360,6 +382,15 @@ fn follow_the_hour(
             material.extension.water = now;
         }
     }
+}
+
+#[cfg(test)]
+pub(in crate::home) fn test_pond_material(ripples: Handle<Image>) -> PondMaterial {
+    still_water(&StandardMaterial {
+        normal_map_texture: Some(ripples),
+        ..default()
+    })
+    .expect("water with ripples")
 }
 
 #[cfg(test)]
@@ -389,7 +420,10 @@ mod tests {
 
     /// Live Home without a renderer.
     fn home(scratch: &Scratch) -> App {
-        live_home_app(scratch, add_headless_visibility)
+        live_home_app(scratch, |app| {
+            add_headless_visibility(app);
+            app.init_asset::<StandardMaterial>();
+        })
     }
 
     fn lift_a_root(app: &mut App, lift: Vec3) {
@@ -491,7 +525,12 @@ mod tests {
 
         stand_the_clock_at(&mut app, NIGHT);
 
-        for (pond, (_, lamp)) in ponds.into_iter().zip(LAMPS) {
+        // Measured on the models, east and west of the great stair.
+        let lamps = [
+            Vec3::new(-36.0, 33.09, 250.0),
+            Vec3::new(41.0, 33.09, 249.0),
+        ];
+        for (pond, lamp) in ponds.into_iter().zip(lamps) {
             let water = water_of(&app, pond);
             assert!(water.lamp.distance(lamp + LIFT) < 1.0e-3, "{}", water.lamp);
             assert_eq!(water.lamp_strength, LAMP_STRENGTH);
@@ -550,10 +589,39 @@ mod tests {
     }
 
     #[test]
+    fn the_cover_waits_until_a_noted_pond_wears_its_still_water() {
+        let scratch = Scratch::new("pond-water-pending");
+        let mut app = home(&scratch);
+        assert!(!ponds_pending(app.world()));
+        pond_in(&mut app, WEST);
+        assert!(ponds_pending(app.world()));
+
+        app.update();
+
+        assert!(!ponds_pending(app.world()));
+    }
+
+    #[test]
+    fn a_mesh_noted_twice_gets_one_material() {
+        let scratch = Scratch::new("pond-water-twice");
+        let mut app = home(&scratch);
+        let plain = source(&mut app, WEST, Some(Handle::default()));
+        let pond = mesh(&mut app, &plain, STILL_WATER);
+        app.world_mut()
+            .entity_mut(pond)
+            .insert(MeshMaterial3d(plain));
+
+        app.update();
+
+        assert_eq!(app.world().resource::<Assets<PondMaterial>>().len(), 1);
+    }
+
+    #[test]
     fn a_broken_shader_gives_the_plain_water_back() {
         let scratch = Scratch::new("pond-water-broken");
         let mut app = home(&scratch);
-        let pond = pond_in(&mut app, WEST);
+        let plain = source(&mut app, WEST, Some(Handle::default()));
+        let pond = mesh(&mut app, &plain, STILL_WATER);
         app.update();
         assert!(worn(&app, pond).is_some());
 
@@ -561,16 +629,13 @@ mod tests {
             .resource::<ShaderWatch<Still>>()
             .publish(ShaderReport::Failed("expected `;`".into()));
         app.update();
-        let later = pond_in(&mut app, EAST);
+        let later = mesh(&mut app, &plain, STILL_WATER);
         app.update();
 
         for pond in [pond, later] {
             assert!(worn(&app, pond).is_none());
-            assert!(
-                app.world()
-                    .entity(pond)
-                    .contains::<MeshMaterial3d<StandardMaterial>>()
-            );
+            let back = app.world().get::<MeshMaterial3d<StandardMaterial>>(pond);
+            assert_eq!(back.map(|material| material.id()), Some(plain.id()));
         }
     }
 

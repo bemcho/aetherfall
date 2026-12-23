@@ -47,11 +47,13 @@ const FINE_SHARE: f32 = 0.6;
 // is lost, as ripple_map.py prints them for its map.
 const TILT_VARIANCE: f32 = 0.0101;
 const HALF_LOST_M: f32 = 0.089;
+// A pixel wider than the largest ripple shows none: the map is not read there.
+const LARGEST_RIPPLE_M: f32 = 1.2;
 
 // The body under the surface, linear, from the approved water study.
 const SHALLOW_WATER: vec3<f32> = vec3<f32>(0.020, 0.070, 0.066);
 const DEEP_WATER: vec3<f32> = vec3<f32>(0.002, 0.030, 0.046);
-const FULL_DEPTH_M: f32 = 3.0;
+const FULL_DEPTH_M: f32 = 1.75;
 // How fast the water hides its bed: nine tenths at 1.5 m.
 const MURK_PER_M: f32 = 1.55;
 const LEAST_ROUGHNESS: f32 = 0.10;
@@ -70,10 +72,22 @@ fn fresnel(cosine: f32) -> f32 {
 }
 
 // The surface's tilt at a point: the x and z of a normal whose y is 1.
-fn ripple_tilt(at: vec2<f32>) -> vec2<f32> {
-    let broad = textureSample(ripples, ripples_sampler, at / BROAD_REPEAT_M + pond.drift.xy).xy;
-    let turned = FINE_TURN * at / FINE_REPEAT_M + pond.drift.zw;
-    let fine = textureSample(ripples, ripples_sampler, turned).xy;
+// `across` and `down` say how far the point moves from one pixel to the next.
+fn ripple_tilt(at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> vec2<f32> {
+    let broad = textureSampleGrad(
+        ripples,
+        ripples_sampler,
+        at / BROAD_REPEAT_M + pond.drift.xy,
+        across / BROAD_REPEAT_M,
+        down / BROAD_REPEAT_M,
+    ).xy;
+    let fine = textureSampleGrad(
+        ripples,
+        ripples_sampler,
+        FINE_TURN * at / FINE_REPEAT_M + pond.drift.zw,
+        FINE_TURN * across / FINE_REPEAT_M,
+        FINE_TURN * down / FINE_REPEAT_M,
+    ).xy;
     // A row vector times the matrix turns back.
     return (broad * 2.0 - 1.0) + FINE_SHARE * ((fine * 2.0 - 1.0) * FINE_TURN);
 }
@@ -95,13 +109,17 @@ fn mirrored_sky(eye_ray: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 // lamp's light into the eye.
 fn lamp_path(place: vec3<f32>, eye_ray: vec3<f32>, tilt: vec2<f32>, lost: f32) -> vec3<f32> {
     let way = pond.lamp - place;
+    // Unlit, unknown or below the water: there is nothing to mirror.
+    if pond.lamp_strength <= 0.0 || way.y <= 0.0 || eye_ray.y <= 0.0 {
+        return vec3<f32>(0.0);
+    }
     let distance_2 = dot(way, way);
     let lamp_ray = way * inverseSqrt(distance_2);
     let facet = normalize(eye_ray + lamp_ray);
     let off = facet.xz / facet.y - tilt;
     let variance = LAMP_SPREAD * LAMP_SPREAD + lost;
     let share = exp(-dot(off, off) / (2.0 * variance)) / (2.0 * PI * variance);
-    let panes = PANES_M2 * sqrt(1.0 - lamp_ray.y * lamp_ray.y) / distance_2;
+    let panes = PANES_M2 * sqrt(max(1.0 - lamp_ray.y * lamp_ray.y, 0.0)) / distance_2;
     let facing = facet.y * facet.y;
     let bounced = fresnel(dot(eye_ray, facet)) * share * panes
         / (4.0 * max(eye_ray.y, 0.05) * facing * facing);
@@ -114,8 +132,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     visibility_range_dither(in.position, in.visibility_range_dither);
 
     let at = in.world_position.xz;
-    let pixel_m = max(length(dpdx(at)), length(dpdy(at)));
-    let tilt = ripple_tilt(at);
+    let across = dpdx(at);
+    let down = dpdy(at);
+    let pixel_m = max(length(across), length(down));
+    var tilt = vec2<f32>(0.0);
+    if pixel_m < LARGEST_RIPPLE_M {
+        tilt = ripple_tilt(at, across, down);
+    }
     let lost = lost_variance(pixel_m);
     let normal = normalize(vec3<f32>(tilt.x, 1.0, tilt.y));
 
@@ -137,6 +160,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         + mirrored_sky(pbr_input.V, normal) * mirror
         + lamp_path(in.world_position.xyz, pbr_input.V, tilt, lost);
     out.color = vec4<f32>(light, mix(murk, 1.0, mirror));
+    // Bevy's fog adds its whole colour, but the bed under clear water has its own fog already: the
+    // water takes only its share.
+@if(DISTANCE_FOG)
+    out.color = vec4<f32>(out.color.rgb / out.color.a, out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+@if(DISTANCE_FOG)
+    out.color = vec4<f32>(out.color.rgb * out.color.a, out.color.a);
     return out;
 }
