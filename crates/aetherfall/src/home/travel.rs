@@ -608,8 +608,8 @@ mod tests {
         panic!("no battle was laid out");
     }
 
-    /// Puts in place of the battle laid out one in which only `seats` have squads, so it ends on
-    /// its first step; `time_limit_s` replaces the scenario's.
+    /// Puts in place of the battle laid out one in which only `seats` have squads and nobody gives
+    /// orders. With one side or none it ends on its first step, with both on `time_limit_s`.
     fn swap_in_a_battle(app: &mut App, seats: &[Seat], time_limit_s: u32) {
         let mut scenario = ron::from_str::<Scenario>(SCENARIO).unwrap();
         scenario.squads.retain(|squad| seats.contains(&squad.seat));
@@ -618,7 +618,10 @@ mod tests {
         }
         let data = GameData::builtin();
         let log = CommandLog::new(data.hash(), MatchSetup { seed: 1, scenario });
-        app.insert_resource(Match::new(data, log, STEWARD).unwrap());
+        let game = Match::new(data, log, STEWARD).unwrap();
+        let driver = Driver::fresh(&game.sim, None);
+        battle::lay_out_battle(&mut app.world_mut().commands(), game, driver, None);
+        app.world_mut().flush();
     }
 
     #[test]
