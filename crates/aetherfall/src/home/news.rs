@@ -4,10 +4,10 @@
 
 use super::browser::{Os, browser_command};
 use super::row_conditions::RowNeed;
+use super::save_folder;
 use super::text::HomeText;
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
-use af_home::save::default_save_path;
 use af_news::cache::{Cache, FeedRead, Shown, digest_for, merge};
 use af_news::date::iso_date;
 use af_news::parse::{NewsItem, checked_link, parse};
@@ -131,7 +131,7 @@ pub fn cache_path_beside(save: &Path) -> PathBuf {
 
 /// The digest cache's file in the user's data folder, beside the home save (NEWS 6).
 pub fn default_cache_path() -> PathBuf {
-    cache_path_beside(&default_save_path())
+    cache_path_beside(&save_folder::in_data_folder())
 }
 
 /// The current Unix time in whole seconds; 0 when the clock stands before 1970.

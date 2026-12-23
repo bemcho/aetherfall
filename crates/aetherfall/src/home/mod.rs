@@ -57,6 +57,7 @@ pub(crate) use art::city::{CityWait, ready as city_ready};
 pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
+mod save_folder;
 pub mod save_slot;
 mod saved_games;
 pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};
@@ -65,6 +66,7 @@ pub(crate) mod script;
 mod sounds;
 mod sun_shadows;
 pub mod text;
+mod time_buttons;
 pub(crate) mod travel;
 mod views;
 
@@ -267,6 +269,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
+        time_buttons::add_time_buttons(app);
         audio::add_home_audio(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {

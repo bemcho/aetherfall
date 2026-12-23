@@ -151,7 +151,7 @@ bad = re.search(
     r"(?-i:\bERROR\b)|panicked at|device lost|wgpu (?:validation )?error|loading cover expired"
     r"|old city|legacy city|city.*fall(?:back|ing back)|fall(?:back|ing back).*city"
     r"|set[ -]aside|kept as |save failed"
-    r"|Home speed: [13]x|\ufffd", text, re.I,
+    r"|Home speed: [123]x|\ufffd", text, re.I,
 )
 if bad:
     sys.exit(f"{log}: unexpected {bad[0]}")
