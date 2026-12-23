@@ -169,13 +169,13 @@ fn blow(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
     storm: Res<Storm>,
-    clouds: Res<CityClouds>,
     mut motion: ResMut<SeaMotion>,
 ) {
     if reduced.is_some_and(|reduced| reduced.on()) {
         return;
     }
-    let wind = Weather::at(*storm, *clouds).wind;
+    // The clouds over the city bring no wind of their own.
+    let wind = Weather::at(*storm, CityClouds::NONE).wind;
     motion.advance(time.delta_secs_f64(), f64::from(wind));
 }
 
