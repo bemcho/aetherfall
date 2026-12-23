@@ -472,6 +472,16 @@ mod tests {
         Ok(wgsl)
     }
 
+    #[test]
+    fn a_leaf_takes_the_narrow_edge_unless_the_soft_one_is_chosen() {
+        let choice = "if (leaf_shadow_softness < 0.5) {
+            sun_on_the_leaf[place] = sample_cascade_at_fixed_width(
+                light_id, cascade_index, frag_position, sunny_side, frag_coord_xy);
+        } else {
+            sun_on_the_leaf[place] = sample_soft_cascade(";
+        assert!(PENUMBRA.contains(choice));
+    }
+
     /// The twin of the shader's function of this name.
     fn is_turned_from_the_sun(lit: Vec3, surface: Vec3, asked_with: Vec3, to_sun: Vec3) -> bool {
         surface.dot(asked_with).signum() * lit.dot(to_sun) < 0.0

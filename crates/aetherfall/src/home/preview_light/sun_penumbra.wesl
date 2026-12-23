@@ -15,7 +15,8 @@
 //    cascade whose texels are fine enough for it.
 // 4. Bevy's filter is left alone where nobody sees the difference: in open sun with no far thrower
 //    in sight, on an edge hardly wider than a pixel, and far from the eye on leaves that let light
-//    through, which the plants have in the finest gardens only.
+//    through, which the plants have in the finest gardens only. The player can choose it for all
+//    such leaves, near ones too (`leaf_shadow_softness`).
 //
 // The looks are the same for every pixel, and the number of taps changes only with the edge's width
 // in pixels, so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.

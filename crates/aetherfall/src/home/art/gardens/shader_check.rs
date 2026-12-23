@@ -591,6 +591,8 @@ fn a_plant_says_how_it_is_turned_before_it_is_lit() {
     let shader = shader_source();
     let said = shader.find("set_plant_normals(pbr_input.N, pbr_input.world_normal);");
     let edge = shader.find("set_leaf_shadow_softness(plant.leaf_shadow_softness);");
+    let handed_on = "out.leaf_shadow_softness = wind.leaf_shadow_softness;";
+    assert!(shader.contains(handed_on), "the fragment gets no edge");
     let lit = shader.find("apply_pbr_lighting(pbr_input);");
     for told in [said, edge] {
         assert!(

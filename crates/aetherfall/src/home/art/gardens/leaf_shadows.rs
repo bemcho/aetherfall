@@ -93,9 +93,7 @@ pub(super) fn add(app: &mut App) {
         // After every adoption in `Update`, before this frame's material changes are published.
         .add_systems(
             PostUpdate,
-            give_the_leaves_their_edge.before(AssetEventSystems).run_if(
-                resource_changed::<LeafShadows>.or(resource_changed::<Assets<GardenMaterial>>),
-            ),
+            give_the_leaves_their_edge.before(AssetEventSystems),
         );
 }
 
@@ -169,7 +167,7 @@ fn leaf_shadows_row(text: &HomeText) -> GameRow {
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
-    use gt_settings::{OpenSettings, SetGameValue};
+    use gt_settings::SetGameValue;
 
     use super::{
         super::wind::{BREEZE, WindUniform, garden_material},
@@ -177,18 +175,16 @@ mod tests {
     };
     use crate::{
         home::{
+            game_tab::fixtures::open_the_tab_with,
             live_home_app,
             row_conditions::fixtures::{choice_value, row_holding, row_is_grey, row_shows},
             tests::add_headless_visibility,
         },
         tests::Scratch,
-        ui_feedback::fixtures::ui_tap,
     };
 
     const LABEL: &str = "Leaf shadows";
     const GREY_REASON: &str = "Only with Gardens on Ultra";
-    /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
-    const SETTINGS_TAB_COUNT: usize = 5;
 
     #[test]
     fn leaf_shadows_are_fast_unless_the_file_says_soft() {
@@ -209,10 +205,16 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_in_the_running_game_counts_from_the_same_frame() {
+    fn a_choice_in_the_running_game_reaches_the_plants_in_the_same_frame() {
         let scratch = Scratch::new("leaf-shadows-choice");
         let mut app = live_home(&scratch, "game.gardens = off\n");
-        assert_eq!(*app.world().resource::<LeafShadows>(), LeafShadows::Fast);
+        let wind = WindUniform::new(1.0, BREEZE);
+        let plant = app
+            .world_mut()
+            .resource_mut::<Assets<GardenMaterial>>()
+            .add(garden_material(default(), wind, Handle::default()));
+        app.update();
+        assert_eq!(edge_of(&app, &plant), 0.0);
 
         app.world_mut().write_message(SetGameValue {
             key: LEAF_SHADOWS_SETTING.to_owned(),
@@ -220,22 +222,13 @@ mod tests {
         });
         app.update();
 
-        assert_eq!(*app.world().resource::<LeafShadows>(), LeafShadows::Soft);
+        assert_eq!(edge_of(&app, &plant), 1.0);
     }
 
-    /// Opens Settings and taps the tabs until the row shows.
-    fn show_the_row(app: &mut App) {
-        app.world_mut().write_message(OpenSettings);
-        app.update();
-        for _ in 0..=SETTINGS_TAB_COUNT {
-            let world = app.world_mut();
-            let mut texts = world.query::<&Text>();
-            if texts.iter(world).any(|text| text.0 == LABEL) {
-                return;
-            }
-            ui_tap(app, KeyCode::Tab);
-        }
-        panic!("no tab showed {LABEL:?}");
+    fn edge_of(app: &App, plant: &Handle<GardenMaterial>) -> f32 {
+        let materials = app.world().resource::<Assets<GardenMaterial>>();
+        let material = materials.get(plant).expect("the plant's material");
+        material.extension.wind.leaf_shadow_softness
     }
 
     #[test]
@@ -248,7 +241,7 @@ mod tests {
         ] {
             let scratch = Scratch::new(&format!("leaf-shadows-row-{gardens}"));
             let mut app = live_home(&scratch, &format!("game.gardens = {gardens}\n"));
-            show_the_row(&mut app);
+            open_the_tab_with(&mut app, LABEL);
             assert_eq!(row_is_grey(&mut app, LABEL), grey, "Gardens {gardens}");
             assert_eq!(
                 row_shows(&mut app, LABEL, GREY_REASON),
@@ -284,15 +277,7 @@ mod tests {
                 .drain()
                 .filter(|event| matches!(event, AssetEvent::Modified { .. }))
                 .count();
-            let materials = app.world().resource::<Assets<GardenMaterial>>();
-            let edges = plants.each_ref().map(|plant| {
-                materials
-                    .get(plant)
-                    .unwrap()
-                    .extension
-                    .wind
-                    .leaf_shadow_softness
-            });
+            let edges = plants.each_ref().map(|plant| edge_of(app, plant));
             (edges, written)
         };
 

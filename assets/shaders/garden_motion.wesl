@@ -29,6 +29,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     // Not Bevy's own: `sun_penumbra.rs` puts them there.
+    shadows::set_leaf_shadow_softness,
     shadows::set_plant_normals,
     shadows::set_plant_own_shade,
 };

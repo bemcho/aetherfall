@@ -922,8 +922,8 @@ mod tests {
     }
 
     /// Where the numbers of one value lie in its bytes: the breeze, the contact gain, the height,
-    /// the edge of the shadows on leaves, the two bodies and their headings, then the crown's middle, `sun_to`, its radii and
-    /// `shade_from` (`shader_check.rs` holds the places to the shader).
+    /// the edge of the shadows on leaves, the two bodies and their headings, then the crown's
+    /// middle, `sun_to`, its radii and `shade_from` (`shader_check.rs` holds the places to the shader).
     const WIND_PLACES: [usize; 22] = [
         0, 4, 8, 12, 16, 20, 24, 32, 36, 40, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
     ];
@@ -942,6 +942,18 @@ mod tests {
         let mut numbers = [0.0; 22];
         numbers[..wind.len()].copy_from_slice(&wind);
         numbers
+    }
+
+    #[test]
+    fn the_edge_of_shadows_on_leaves_has_its_own_place_in_the_shared_array() {
+        let mut wind = WindUniform::new(2.0, 0.5);
+        wind.leaf_shadow_softness = 1.0;
+        let plant = GardenWind {
+            wind,
+            times: Handle::default(),
+        };
+
+        assert_eq!(numbers(&shared_array(&[plant]))[..4], [0.5, 0.0, 2.0, 1.0]);
     }
 
     #[test]
