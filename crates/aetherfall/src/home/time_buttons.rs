@@ -127,13 +127,14 @@ impl ClockHolds<'_, '_> {
     }
 }
 
-/// Mounts the buttons on each clock panel that appears.
+/// Mounts the buttons on each clock panel that appears, behind its date. An observer of the panel
+/// would run before the date is its child, and put them in front.
 pub(super) fn add_time_buttons(app: &mut App) {
     app.init_resource::<PreviousSpeed>()
-        .add_observer(add_buttons_beside_the_date)
         .add_systems(
             Update,
             (
+                add_buttons_beside_the_date,
                 light_time_buttons.before(UiFeedbackSystems::Animate),
                 // After the feedback, which dims and restores a label's ink on its own.
                 draw_time_signs.after(UiFeedbackSystems::Animate),
@@ -152,30 +153,30 @@ pub(super) fn add_time_buttons(app: &mut App) {
 }
 
 fn add_buttons_beside_the_date(
-    panel: On<Add<ClockPanel>>,
+    panels: Query<Entity, Added<ClockPanel>>,
     theme: Res<UiTheme>,
     assets: Res<AssetServer>,
     look: Res<HomeLook>,
     mut commands: Commands,
 ) {
-    // The row is pickable, so a click between two buttons does not reach the city.
-    let row = commands
-        .spawn((
-            HomeHud,
-            ClockButtonRow,
-            ChildOf(panel.entity),
-            Node {
-                column_gap: px(BUTTON_GAP_PX),
-                ..default()
-            },
-        ))
-        .id();
-    for button in TimeButton::ALL {
-        spawn_time_button(&mut commands, row, button, &theme, &assets, &look.text);
+    for panel in &panels {
+        // The row is pickable, so a click between two buttons does not reach the city.
+        let row = commands
+            .spawn((
+                HomeHud,
+                ClockButtonRow,
+                ChildOf(panel),
+                Node {
+                    column_gap: px(BUTTON_GAP_PX),
+                    ..default()
+                },
+            ))
+            .id();
+        for button in TimeButton::ALL {
+            spawn_time_button(&mut commands, row, button, &theme, &assets, &look.text);
+        }
+        commands.entity(panel).insert(ClockButtons::default());
     }
-    commands
-        .entity(panel.entity)
-        .insert(ClockButtons::default());
 }
 
 fn spawn_time_button(
@@ -397,8 +398,8 @@ mod tests {
     const LOCKED_NOTICE: &str = "3x works from day 16";
     const FIXED_STEP: Duration = Duration::from_millis(50);
 
-    /// Live Home at its start card on a laid-out screen. Its time stands still, so only what a
-    /// test does changes anything.
+    /// A new Month in live Home before its first step, on a laid-out screen. Its time stands still,
+    /// so only what a test does changes anything.
     fn live_table(scratch: &Scratch) -> (App, Entity) {
         let mut app = live_home_app(scratch, |app| {
             add_ui_layout(app);
@@ -421,6 +422,20 @@ mod tests {
             .single(world)
             .unwrap();
         (app, screen)
+    }
+
+    /// Lets Home's time run until `reached`, then holds it again.
+    fn run_until(app: &mut App, reached: impl Fn(&HomeGame) -> bool) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FIXED_STEP));
+        for _ in 0..400 {
+            if reached(app.world().resource::<HomeGame>()) {
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+                settle(app);
+                return;
+            }
+            app.update();
+        }
+        panic!("Home never got there");
     }
 
     fn settle(app: &mut App) {
@@ -624,18 +639,11 @@ mod tests {
         start_day1(&mut sim);
         run_to_tick(&mut sim, dusk_of(10));
         stand(&mut app, sim, HomeSpeed::One);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(FIXED_STEP));
-        for _ in 0..400 {
-            if speed(&app) == HomeSpeed::Paused {
-                break;
-            }
-            app.update();
-        }
-        settle(&mut app);
+        run_until(&mut app, |game| game.speed == HomeSpeed::Paused);
         let ledger = app.world().resource::<HomeGame>().sim.ledger();
         assert!(ledger.prompts.contains(&Prompt::Tender));
         assert_eq!(lit(&mut app), [PausePlay]);
-        assert!(grey(&mut app).is_empty());
+        assert_eq!(grey(&mut app), [Fast], "only 3x waits for its day");
     }
 
     #[test]
@@ -737,6 +745,9 @@ mod tests {
     fn every_button_is_grey_and_dead_at_the_start_card() {
         let scratch = Scratch::new("time-buttons-start-card");
         let (mut app, screen) = live_table(&scratch);
+        run_until(&mut app, |game| {
+            game.sim.ledger().prompts.contains(&Prompt::StartCard)
+        });
         assert_eq!(grey(&mut app), TimeButton::ALL);
         assert!(lit(&mut app).is_empty());
         let before = speed(&app);
