@@ -487,8 +487,9 @@
     "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
 
     // The Save and the Load window over Pause, and why Pause offers neither.
-    "saves.finished": (text: "Finished Month: Year {year}, Month {month}", draft: true, source: "owner 2026-12-23"),
-    "saves.finished_undated": (text: "Finished Month", draft: true, source: "owner 2026-12-23"),
+    "saves.finished": (text: "Finished Month {n}", draft: true, source: "owner 2026-12-23"),
+    "saves.saved_first": (text: "The game you are in is saved first.", draft: true, source: "owner 2026-12-23"),
+    "saves.not_saved_first": (text: "Nothing was loaded: the game you are in could not be saved first.", draft: true, source: "owner 2026-12-23"),
     "saves.save_hint": (text: "Pick a slot to save in.", draft: true, source: "owner 2026-12-17"),
     "saves.load_hint": (text: "Pick a saved game.", draft: true, source: "owner 2026-12-17"),
     "saves.save_hint_with_delete": (text: "Pick a slot to save in. Del deletes the lit one.", draft: true, source: "DF-orc-1 for the owner 2026-12-17"),

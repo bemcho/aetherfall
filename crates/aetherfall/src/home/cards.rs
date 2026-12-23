@@ -80,6 +80,7 @@ use super::{
     hud::fly_to,
     hud_alerts::HomeAlerts,
     layout::{Place, TableLayout},
+    saved_games::go_back_to_the_saved_month,
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
@@ -244,6 +245,10 @@ pub struct CloseMonthButton;
 /// The plain summary of the closed Month, with "Main menu".
 #[derive(Component)]
 pub struct SummaryDialog;
+
+/// "Back" on the summary of a Month that is only looked at, in the place of "Main menu".
+#[derive(Component)]
+pub(super) struct BackToTheSavedMonthButton;
 
 /// "Main menu" on the plain summary.
 #[derive(Component)]
@@ -2655,16 +2660,33 @@ fn show_the_summary_dialog(
     if let Some(summary) = game.sim.summary() {
         let mut lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
         lines.extend(summary_v3_lines(&summary, game.sim.pack(), &look.text));
-        spawn_summary_dialog(&mut commands, &theme, &look.text, &lines);
+        let actions = spawn_summary_dialog(&mut commands, &theme, &lines);
+        if game.looks_back() {
+            commands
+                .spawn((
+                    ChildOf(actions),
+                    widgets::button(
+                        &theme,
+                        look.text.line("saves.back"),
+                        BackToTheSavedMonthButton,
+                    ),
+                    DefaultButton,
+                ))
+                .observe(go_back_from_a_finished_month);
+        } else {
+            commands
+                .spawn((
+                    ChildOf(actions),
+                    widgets::button(&theme, look.text.line("main_menu"), MainMenuButton),
+                    DefaultButton,
+                ))
+                .observe(go_to_the_main_menu);
+        }
     }
 }
 
-fn spawn_summary_dialog(
-    commands: &mut Commands,
-    theme: &UiTheme,
-    text: &HomeText,
-    lines: &[String],
-) {
+/// Spawns the summary and gives the place of its button.
+fn spawn_summary_dialog(commands: &mut Commands, theme: &UiTheme, lines: &[String]) -> Entity {
     let card = spawn_modal_card(
         commands,
         SUMMARY_DIALOG_WIDTH_PX,
@@ -2684,14 +2706,11 @@ fn spawn_summary_dialog(
             ),
         )));
     }
-    let actions = action_section(commands, card);
-    commands
-        .spawn((
-            ChildOf(actions),
-            widgets::button(theme, text.line("main_menu"), MainMenuButton),
-            DefaultButton,
-        ))
-        .observe(go_to_the_main_menu);
+    action_section(commands, card)
+}
+
+fn go_back_from_a_finished_month(_activate: On<Activate>, mut commands: Commands) {
+    commands.run_system_cached(go_back_to_the_saved_month);
 }
 
 /// "Main menu" writes the closed Month's save here and now, so it is on disk before Home is left

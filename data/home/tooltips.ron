@@ -133,6 +133,7 @@
     "free_use.later": "Puts these uses aside for now.",
     "month.close": "Closes the Month and shows how it went.",
     "month.menu": "Saves the game and goes to the main menu.",
+    "month.back": "Goes back to your saved game.",
     "weighing.go": "Saves the game and opens the Weighing battle.",
     "weighing.back": "Goes back to the city. The result counts.",
     "story.continue": "Closes the story and shows the call.",

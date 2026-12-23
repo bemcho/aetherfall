@@ -12,7 +12,6 @@ use std::{
 use af_home::{
     save::{SaveFile, read_save},
     sim::HomeSim,
-    time::day_of,
 };
 use bevy::{
     camera::visibility::VisibilitySystems,
@@ -28,16 +27,20 @@ use gt_save::{
 };
 use gt_settings::{
     AnswerOrder, Asked, DeletePlace, Dialog, DialogChoice, DialogChosen, DialogCursor,
-    DialogDefaults, DialogHint, DialogPanel, DialogRow, DialogStyle, DialogSystems, DialogViewport,
-    Question,
+    DialogDefaults, DialogHint, DialogPanel, DialogRow, DialogRowNode, DialogStyle, DialogSystems,
+    DialogViewport, Question,
 };
 
 use super::{
     HomeMode,
     art::city,
-    driver::{ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter},
+    driver::{
+        ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter,
+        write_the_save_now,
+    },
     finished_months::{self, KeptMonth},
-    save_slot::saved_line,
+    hud_alerts::HomeAlerts,
+    save_slot::{SaveError, saved_line},
     text::{HomeText, phase_name},
     travel::Weighing,
 };
@@ -240,14 +243,14 @@ pub(super) struct SlotWindow {
     list: SlotList,
     /// The slot of each of the first rows.
     slots: Vec<Slot>,
-    /// The file of each finished Month, on the rows under the slots.
-    finished: Vec<PathBuf>,
+    /// The finished Month of each of the rows under the slots.
+    finished: Vec<KeptMonth>,
 }
 
 /// What a row of a slot window stands for.
 enum Listed {
     Slot(Slot),
-    Finished(PathBuf),
+    Finished(KeptMonth),
 }
 
 impl SlotWindow {
@@ -569,7 +572,7 @@ impl SavedGames<'_> {
         let window = SlotWindow {
             list,
             slots: saves.iter().map(SlotRow::slot).collect(),
-            finished: months.into_iter().map(|month| month.path).collect(),
+            finished: months,
         };
         (window, dialog)
     }
@@ -583,36 +586,26 @@ impl SavedGames<'_> {
     }
 
     fn finished_rows(&self, months: &[KeptMonth]) -> Vec<DialogRow> {
+        let in_the_save = finished_months::closed_in_the_save(&self.game.save_path);
         months
             .iter()
-            .map(|month| self.finished_row(&month.path))
+            .map(|month| self.finished_row(month, in_the_save == Some(month.hash)))
             .collect()
     }
 
-    fn finished_row(&self, path: &Path) -> DialogRow {
-        let stored = readable(&path.display(), StoredSave::from_file(path));
+    fn finished_row(&self, month: &KeptMonth, still_in_the_save: bool) -> DialogRow {
+        let stored = readable(&month.path.display(), StoredSave::from_file(&month.path));
         let contents = self.contents(stored.as_ref(), |file| self.finished_month_in(file));
-        let name = self.finished_name(stored.filter(|_| contents.is_ok()));
+        let name = self
+            .words("saves.finished")
+            .replace("{n}", &month.number.to_string());
         DialogRow {
             enabled: contents.is_ok(),
             detail: contents.unwrap_or_else(|refusal| self.words(refusal.text_key())),
-            confirm: Some(self.load_question(self.words("saves.ask_load_hint"))),
-            delete: Some(self.ask_delete_finished(&name, path)),
+            confirm: Some(self.load_question(self.words("saves.saved_first"))),
+            delete: Some(self.ask_delete_finished(&name, still_in_the_save)),
             name,
         }
-    }
-
-    /// "Finished Month: Year 340, Month 2", by the game's own date on its last day. The row's line
-    /// tells how long ago it was written. A file that opens no Month has no date to trust.
-    fn finished_name(&self, stored: Option<StoredSave>) -> String {
-        let Some(stored) = stored else {
-            return self.words("saves.finished_undated");
-        };
-        let last_day = day_of(stored.file.state.tick);
-        let date = self.game.sim.data().calendar.date_of(last_day);
-        self.words("saves.finished")
-            .replace("{year}", &date.year.to_string())
-            .replace("{month}", &date.month.to_string())
     }
 
     /// What the window is for, and the Delete key while a row can be deleted.
@@ -813,9 +806,9 @@ impl SavedGames<'_> {
 
     /// Deleting a finished Month that the autosave still holds takes the autosave too, so the
     /// question says so.
-    fn ask_delete_finished(&self, name: &str, path: &Path) -> Question {
+    fn ask_delete_finished(&self, name: &str, still_in_the_save: bool) -> Question {
         let mut question = self.ask_delete(name);
-        if finished_months::is_still_saved(path, &self.game.save_path) {
+        if still_in_the_save {
             question.hint = format!(
                 "{} {}",
                 self.words("saves.autosave_goes_too"),
@@ -833,13 +826,12 @@ impl SavedGames<'_> {
         })
     }
 
-    /// Deletes the finished Month at `path`, or gives the key of the line that says it is still
-    /// there.
-    fn delete_finished(&self, path: &Path) -> Result<(), &'static str> {
-        finished_months::delete(path, &self.game.save_path).map_err(|error| {
+    /// Deletes the finished `month`, or gives the key of the line that says it is still there.
+    fn delete_finished(&self, month: &KeptMonth) -> Result<(), &'static str> {
+        finished_months::delete(month, &self.game.save_path).map_err(|error| {
             warn!(
                 "Home: the finished Month {} was not deleted: {error}",
-                path.display()
+                month.path.display()
             );
             "saves.delete_failed"
         })
@@ -911,20 +903,68 @@ impl SlotRequests<'_> {
 
 /// The way into a Month that was read: Home is entered again on it.
 #[derive(SystemParam)]
-struct Opening<'w, 's> {
+pub(super) struct Opening<'w, 's> {
     writer: ResMut<'w, SaveWriter>,
     next_state: ResMut<'w, NextState<AppState>>,
     next_phase: ResMut<'w, NextState<MatchPhase>>,
+    alerts: Option<ResMut<'w, HomeAlerts>>,
     commands: Commands<'w, 's>,
 }
 
 impl Opening<'_, '_> {
     fn open(&mut self, sim: HomeSim, path: PathBuf) {
+        let sim = Box::new(sim);
+        self.enter_home_on(ChosenMonth::Read { sim, path });
+    }
+
+    fn enter_home_on(&mut self, month: ChosenMonth) {
         // A save still queued is of the Month the player leaves.
         self.writer.settle();
-        self.commands.insert_resource(ChosenMonth { sim, path });
+        self.commands.insert_resource(month);
         self.next_state.set(AppState::Home);
         self.next_phase.set(MatchPhase::Running);
+    }
+
+    /// Saves the running Month before the player only looks at another one, and gives the key of
+    /// the line that says why nothing was loaded when that fails.
+    fn save_first(&mut self, left: &HomeGame, text: &HomeText) -> Result<(), &'static str> {
+        write_the_save_now(left, &mut self.writer, self.alerts.as_deref_mut(), text)
+            .map_err(|_alerted| NOT_SAVED_FIRST)
+    }
+}
+
+/// The line of a load that was given up because the Month to be left could not be saved.
+const NOT_SAVED_FIRST: &str = "saves.not_saved_first";
+
+/// Keeps a finished Month that the player leaves for another one: the save it was closed with may
+/// have failed, and then it lies in no file. `HomeGame::save_no_more` ends that.
+fn keep_a_finished_month_left(left: &HomeGame) -> Result<(), &'static str> {
+    if !left.sim.ledger().closed || left.looks_back() {
+        return Ok(());
+    }
+    finished_months::keep_the_month_left(left.save_job()).map_err(|error: SaveError| {
+        warn!("Home: nothing was loaded: {error}");
+        NOT_SAVED_FIRST
+    })
+}
+
+/// "Back" on the summary of a Month that was only looked at: the saved Month is opened again, or
+/// what a start of the game opens where none runs in the save.
+pub(super) fn go_back_to_the_saved_month(saved: SavedGames, mut opening: Opening) {
+    let path = saved.path_of(Slot::Autosave);
+    let running = read_save(&path)
+        .map_err(|error| warn!("Home: no saved Month to go back to: {error}"))
+        .and_then(|file| saved.running_month_in(file).map_err(|_refusal| ()));
+    match running {
+        Ok(sim) => opening.open(sim, path),
+        Err(()) => opening.enter_home_on(ChosenMonth::AsAtStart),
+    }
+}
+
+/// Stops the writes of the Month on the screen when it is the one that was just deleted.
+fn save_a_deleted_month_no_more(In(hash): In<u64>, mut game: ResMut<HomeGame>) {
+    if game.sim.ledger().closed && game.sim.state_hash() == hash {
+        game.save_no_more();
     }
 }
 
@@ -945,20 +985,17 @@ fn act_on_the_choice(
                 row,
                 asked: Asked::Pick,
                 yes: true,
-            } => match window.listed(row) {
-                Listed::Slot(slot) => requests.pick(window.list, slot, &saved.game.save_path),
-                Listed::Finished(path) => match saved.finished_month_at(&path) {
-                    Ok(sim) => opening.open(sim, path),
-                    Err(refusal) => {
-                        warn!(
-                            "Home: the finished Month {} was not loaded: {}",
-                            path.display(),
-                            saved.words(refusal.text_key())
-                        );
-                        saved.refresh(&mut window, &mut contents, Some("saves.load_failed"));
+            } => {
+                let picked = match window.listed(row) {
+                    Listed::Slot(slot) => {
+                        pick_a_slot(window.list, slot, &saved.game, &mut requests)
                     }
-                },
-            },
+                    Listed::Finished(month) => look_at(&month, &saved, &mut opening),
+                };
+                if let Err(failure) = picked {
+                    saved.refresh(&mut window, &mut contents, Some(failure));
+                }
+            }
             DialogChoice::Answer {
                 row,
                 asked: Asked::Delete,
@@ -966,11 +1003,7 @@ fn act_on_the_choice(
             } => {
                 let deleted = match window.listed(row) {
                     Listed::Slot(slot) => saved.delete(slot),
-                    Listed::Finished(path) => {
-                        // A write under way could replace the save while it is looked at here.
-                        opening.writer.finish_the_write_in_flight();
-                        saved.delete_finished(&path)
-                    }
+                    Listed::Finished(month) => delete_finished(&month, &saved, &mut opening),
                 };
                 saved.refresh(&mut window, &mut contents, deleted.err());
             }
@@ -978,6 +1011,57 @@ fn act_on_the_choice(
             DialogChoice::Back => opening.commands.entity(*dialog).despawn(),
         }
     }
+}
+
+/// Asks for the save or the load of `slot`, or gives the key of the line that says why not.
+fn pick_a_slot(
+    list: SlotList,
+    slot: Slot,
+    game: &HomeGame,
+    requests: &mut SlotRequests,
+) -> Result<(), &'static str> {
+    if list == SlotList::Load {
+        keep_a_finished_month_left(game)?;
+    }
+    requests.pick(list, slot, &game.save_path);
+    Ok(())
+}
+
+/// Opens the finished `month` to be looked at, or gives the key of the line that says why not.
+fn look_at(
+    month: &KeptMonth,
+    saved: &SavedGames,
+    opening: &mut Opening,
+) -> Result<(), &'static str> {
+    let sim = saved.finished_month_at(&month.path).map_err(|refusal| {
+        let reason = saved.words(refusal.text_key());
+        warn!(
+            "Home: the finished Month {} was not loaded: {reason}",
+            month.path.display()
+        );
+        "saves.load_failed"
+    })?;
+    if saved.game.sim.ledger().closed {
+        keep_a_finished_month_left(&saved.game)?;
+    } else {
+        opening.save_first(&saved.game, &saved.look.text)?;
+    }
+    opening.open(sim, month.path.clone());
+    Ok(())
+}
+
+fn delete_finished(
+    month: &KeptMonth,
+    saved: &SavedGames,
+    opening: &mut Opening,
+) -> Result<(), &'static str> {
+    opening.writer.forget(month.hash);
+    saved.delete_finished(month)?;
+    let hash = month.hash;
+    opening
+        .commands
+        .run_system_cached_with(save_a_deleted_month_no_more, hash);
+    Ok(())
 }
 
 /// Enters Home again on the Month of a save that was read. A refused save changes nothing but the
@@ -1052,7 +1136,10 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            cards::{FreeUseLater, MainMenuButton, SummaryDialog, card_homes::free_use_sim},
+            cards::{
+                BackToTheSavedMonthButton, FreeUseLater, MainMenuButton, SummaryDialog,
+                card_homes::free_use_sim,
+            },
             hud::{FlyQueue, HomeHud},
             hud_alerts::HomeAlerts,
             hud_model::{Alert, AlertKind},
@@ -1849,15 +1936,16 @@ mod tests {
 
     // Finished Months (owner, 23/12/2026).
 
-    /// A finished Month kept beside the scratch save, written `days` after 1 January 1970.
-    fn keep_a_month(scratch: &Scratch, name: &str, days: u64) -> PathBuf {
+    /// A finished Month kept beside the scratch save under `number`, written that many days after
+    /// 1 January 1970.
+    fn keep_a_month(scratch: &Scratch, number: u32) -> PathBuf {
         let path = scratch
             .0
             .join("save-slots")
-            .join(format!("finished-{name}.ron"));
+            .join(format!("finished-{number}-{number:016x}.ron"));
         write_save(&path, &closed_month()).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(days * DAY))
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(number) * DAY))
             .unwrap();
         path
     }
@@ -1914,10 +2002,10 @@ mod tests {
     fn rule_6_a_finished_month_is_deleted_only_after_the_question_of_a_slot() {
         let scratch = Scratch::new("slots-finished-delete");
         let mut app = live_home(&scratch, &[]);
-        let path = keep_a_month(&scratch, "a", 2);
+        let path = keep_a_month(&scratch, 2);
         open(&mut app, SlotList::Load);
         let question = light_named(&mut app, "Finished Month").delete.unwrap();
-        assert_eq!(question.text, "Delete Finished Month: Year 340, Month 2?");
+        assert_eq!(question.text, "Delete Finished Month 2?");
         assert_eq!(question.hint, "You cannot get it back.");
 
         tap(&mut app, KeyCode::Delete);
@@ -1955,8 +2043,8 @@ mod tests {
     fn rule_7_the_load_window_lists_finished_months_under_the_slots_newest_first() {
         let scratch = Scratch::new("slots-finished-listed");
         let mut app = live_home(&scratch, &[]);
-        keep_a_month(&scratch, "a", 1);
-        keep_a_month(&scratch, "b", 2);
+        keep_a_month(&scratch, 1);
+        keep_a_month(&scratch, 2);
         for path in [slot_path(&scratch, FIRST), autosave_path(&scratch)] {
             write_save(&path, &staged("board_day8")).unwrap();
         }
@@ -1969,17 +2057,8 @@ mod tests {
         open(&mut app, SlotList::Load);
         assert_eq!(
             row_names(&mut app),
-            [
-                "Autosave",
-                "Slot 1",
-                "Finished Month: Year 340, Month 2",
-                "Finished Month: Year 340, Month 2",
-            ]
+            ["Autosave", "Slot 1", "Finished Month 2", "Finished Month 1",]
         );
-        let world = app.world_mut();
-        let listed = world.query::<&SlotWindow>().single(world).unwrap();
-        assert!(listed.finished[0].ends_with("finished-b.ron"));
-        assert!(listed.finished[1].ends_with("finished-a.ron"));
         let finished = light_named(&mut app, "Finished Month");
         assert!(finished.enabled);
         assert!(
@@ -1993,8 +2072,8 @@ mod tests {
     fn rule_7_many_finished_months_scroll_with_each_name_on_one_line() {
         const MONTHS: usize = 12;
         let scratch = Scratch::new("slots-finished-scroll");
-        for month in 0..MONTHS {
-            keep_a_month(&scratch, &format!("{month:02}"), month as u64 + 1);
+        for number in 1..=MONTHS as u32 {
+            keep_a_month(&scratch, number);
         }
         let (mut app, screen) = home_on_screen(&scratch);
         open_fully(&mut app, SlotList::Load);
@@ -2022,47 +2101,142 @@ mod tests {
     fn rule_8_looking_at_a_finished_month_shows_its_summary_and_never_writes_the_save() {
         let scratch = Scratch::new("slots-finished-look");
         let mut app = live_home(&scratch, &[]);
-        let running = evening_of_day_5();
-        write_save(&autosave_path(&scratch), &running.save()).unwrap();
-        let before = fs::read(autosave_path(&scratch)).unwrap();
-        keep_a_month(&scratch, "a", 1);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        let running = game(&app).sim.state_hash();
+        keep_a_month(&scratch, 1);
 
         load_a_finished_month(&mut app);
+        let before = fs::read(autosave_path(&scratch)).unwrap();
         assert!(game(&app).sim.ledger().closed);
         assert_eq!(count::<SummaryDialog>(&mut app), 1);
         set_speed(&mut app, HomeSpeed::One);
         frames(&mut app, 20);
         assert_eq!(fs::read(autosave_path(&scratch)).unwrap(), before);
 
+        assert_eq!(count::<MainMenuButton>(&mut app), 0);
+        go_back(&mut app);
+        assert_eq!(game(&app).sim.state_hash(), running);
+    }
+
+    #[test]
+    fn rule_8_the_running_month_is_saved_before_a_finished_one_is_looked_at() {
+        let scratch = Scratch::new("slots-finished-saved-first");
+        let mut app = live_home(&scratch, &[]);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        let running = game(&app).sim.state_hash();
+        keep_a_month(&scratch, 1);
+
+        load_a_finished_month(&mut app);
+        assert_eq!(hash_in(&autosave_path(&scratch)), running);
+
+        go_back(&mut app);
+        assert_eq!(game(&app).sim.state_hash(), running);
+    }
+
+    #[test]
+    fn rule_8_back_with_no_running_month_in_the_save_begins_a_new_one() {
+        let scratch = Scratch::new("slots-finished-back-new");
+        let mut app = live_home(&scratch, &[]);
+        keep_a_month(&scratch, 1);
+        load_a_finished_month(&mut app);
+        write_save(&autosave_path(&scratch), &closed_month()).unwrap();
+
+        go_back(&mut app);
+
+        assert!(!game(&app).sim.ledger().closed);
+        assert_eq!(game(&app).sim.day(), 1);
+    }
+
+    fn go_back(app: &mut App) {
         let world = app.world_mut();
-        let main_menu = world
-            .query_filtered::<Entity, With<MainMenuButton>>()
+        let back = world
+            .query_filtered::<Entity, With<BackToTheSavedMonthButton>>()
             .single(world)
-            .unwrap();
-        world.trigger(Activate { entity: main_menu });
-        frames(&mut app, 2);
+            .expect("the summary's Back");
+        world.trigger(Activate { entity: back });
+        frames(app, 2);
         assert_eq!(
             *app.world().resource::<State<AppState>>().get(),
-            AppState::Menu
+            AppState::Home
         );
-        assert_eq!(fs::read(autosave_path(&scratch)).unwrap(), before);
+    }
 
-        app.world_mut()
-            .resource_mut::<NextState<AppState>>()
-            .set(AppState::Home);
-        frames(&mut app, 2);
-        assert_eq!(game(&app).sim.state_hash(), running.state_hash());
+    /// Stands Home on a Month that has just closed and whose save could not be written.
+    fn stand_at_an_unsaved_close(app: &mut App) -> u64 {
+        let pack = builtin_slice().ok();
+        let month = HomeSim::from_save(HomeData::builtin().unwrap(), closed_month(), pack).unwrap();
+        let hash = month.state_hash();
+        stand_at(app, month, HomeSpeed::Paused);
+        hash
+    }
+
+    #[test]
+    fn rule_2_a_finished_month_whose_save_failed_is_kept_when_another_game_is_loaded() {
+        let scratch = Scratch::new("slots-finished-left");
+        let mut app = live_home(&scratch, &[]);
+        write_save(&slot_path(&scratch, FIRST), &staged("board_day8")).unwrap();
+        let closed = stand_at_an_unsaved_close(&mut app);
+
+        load(&mut app, FIRST);
+
+        assert_ne!(game(&app).sim.state_hash(), closed);
+        let kept = finished_months::kept_months(&autosave_path(&scratch));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(hash_in(&kept[0].path), closed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rule_4_nothing_is_loaded_while_the_finished_month_left_cannot_be_kept() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("slots-finished-left-blocked");
+        let mut app = live_home(&scratch, &[]);
+        write_save(&slot_path(&scratch, FIRST), &staged("board_day8")).unwrap();
+        let closed = stand_at_an_unsaved_close(&mut app);
+        let folder = scratch.0.join("save-slots");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+
+        load(&mut app, FIRST);
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(game(&app).sim.state_hash(), closed);
+        assert_eq!(
+            window(&mut app).1.hint,
+            "Nothing was loaded: the game you are in could not be saved first."
+        );
+    }
+
+    #[test]
+    fn rule_6_a_month_deleted_on_its_own_summary_does_not_come_back_at_quitting() {
+        let scratch = Scratch::new("slots-finished-stays-deleted");
+        let mut app = live_home(&scratch, &[]);
+        let save = autosave_path(&scratch);
+        write_save(&save, &closed_month()).unwrap();
+        finished_months::keep_before_replacing(&save).unwrap();
+        stand_at_an_unsaved_close(&mut app);
+        open(&mut app, SlotList::Load);
+        light_named(&mut app, "Finished Month");
+        tap(&mut app, KeyCode::Delete);
+        answer_yes(&mut app);
+        assert!(!save.exists());
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+
+        assert!(!save.exists());
+        assert!(finished_months::kept_months(&save).is_empty());
     }
 
     #[test]
     fn rule_8_quitting_from_a_finished_month_writes_nothing() {
         let scratch = Scratch::new("slots-finished-quit");
         let mut app = live_home(&scratch, &[]);
-        write_save(&autosave_path(&scratch), &evening_of_day_5().save()).unwrap();
-        let before = fs::read(autosave_path(&scratch)).unwrap();
-        keep_a_month(&scratch, "a", 1);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        keep_a_month(&scratch, 1);
 
         load_a_finished_month(&mut app);
+        let before = fs::read(autosave_path(&scratch)).unwrap();
         app.world_mut().write_message(AppExit::Success);
         app.update();
 
@@ -2073,7 +2247,7 @@ mod tests {
     fn rule_9_a_kept_file_that_cannot_be_read_is_grey_and_loads_nothing() {
         let scratch = Scratch::new("slots-finished-damaged");
         let mut app = live_home(&scratch, &[]);
-        let path = keep_a_month(&scratch, "a", 1);
+        let path = keep_a_month(&scratch, 1);
         fs::write(&path, "(format: 1, game:").unwrap();
         let running = game(&app).sim.state_hash();
         open(&mut app, SlotList::Load);
@@ -2081,7 +2255,7 @@ mod tests {
         let damaged = light_named(&mut app, "Finished Month");
 
         assert!(!damaged.enabled);
-        assert_eq!(damaged.name, "Finished Month");
+        assert_eq!(damaged.name, "Finished Month 1");
         assert_eq!(damaged.detail, "This save cannot be read.");
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 2);

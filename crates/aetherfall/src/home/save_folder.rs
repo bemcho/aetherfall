@@ -294,7 +294,7 @@ fn partial_path(to: &Path) -> PathBuf {
 
 /// Keeps the new name through a power cut: only then may the old file go.
 #[cfg(unix)]
-fn keep_name_of(file: &Path) -> io::Result<()> {
+pub(super) fn keep_name_of(file: &Path) -> io::Result<()> {
     let folder = file
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
@@ -304,7 +304,7 @@ fn keep_name_of(file: &Path) -> io::Result<()> {
 
 /// Other systems open no folder as a file. There a sync of the renamed file writes its name too.
 #[cfg(not(unix))]
-fn keep_name_of(file: &Path) -> io::Result<()> {
+pub(super) fn keep_name_of(file: &Path) -> io::Result<()> {
     File::options().write(true).open(file)?.sync_all()
 }
 

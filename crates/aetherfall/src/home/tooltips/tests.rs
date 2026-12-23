@@ -388,7 +388,11 @@ fn a_kept_months_row_says_that_it_opens_the_summary() {
     let mut month = staged_save("free_use_d46");
     act(&mut month, HomeAction::CloseMonth);
     let save = app.world().resource::<HomeGame>().save_path.clone();
-    write_save(&slots_folder(&save).join("finished-a.ron"), &month.save()).expect("kept");
+    write_save(
+        &slots_folder(&save).join("finished-1-0000000000000001.ron"),
+        &month.save(),
+    )
+    .expect("kept");
     tap(&mut app, KeyCode::Escape);
     app.world_mut()
         .run_system_cached_with(open_slot_window, SlotList::Load)

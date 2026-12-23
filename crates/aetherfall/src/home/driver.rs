@@ -94,7 +94,8 @@ pub struct HomeGame {
     pub speed: HomeSpeed,
     pub rate: HomeRate,
     pub save_path: PathBuf,
-    /// A finished Month opened from the Load window: nothing of it is written to the save.
+    /// Nothing of this Month is written to the save: it is a finished one opened from the Load
+    /// window, or one whose kept file the player has just deleted.
     looks_back: bool,
     recording: Option<HomeRecording>,
 }
@@ -621,11 +622,13 @@ fn drop_a_closed_month(mut commands: Commands, game: Res<HomeGame>) {
     }
 }
 
-/// The Month the player chose to load, read from `path`. Home opens on it when it is entered again.
+/// The Month Home opens on when it is entered again from itself.
 #[derive(Resource)]
-pub(super) struct ChosenMonth {
-    pub(super) sim: HomeSim,
-    pub(super) path: PathBuf,
+pub(super) enum ChosenMonth {
+    /// The one the player chose to load, read from `path`.
+    Read { sim: Box<HomeSim>, path: PathBuf },
+    /// The one a start of the game would open.
+    AsAtStart,
 }
 
 /// Home entered from any state with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
@@ -641,12 +644,12 @@ fn open_the_month_for_the_table(world: &mut World) {
     }
     let flags = &world.resource::<GameFlags>().0;
     let start = match chosen {
-        Some(ChosenMonth { sim, path }) => {
+        Some(ChosenMonth::Read { sim, path }) => {
             let hash = sim.state_hash();
             let opened = Opened::Loaded { path, hash };
-            resume_month(flags, sim, opened, save_path_in_use(flags))
+            resume_month(flags, *sim, opened, save_path_in_use(flags))
         }
-        None => home_data(flags)
+        Some(ChosenMonth::AsAtStart) | None => home_data(flags)
             .map_err(HomeStartError::from)
             .and_then(|data| {
                 prepare_home(
@@ -907,6 +910,15 @@ fn step_replay(
 }
 
 impl HomeGame {
+    pub(super) fn looks_back(&self) -> bool {
+        self.looks_back
+    }
+
+    /// Writes nothing more of this Month, or a deleted one would come back.
+    pub(super) fn save_no_more(&mut self) {
+        self.looks_back = true;
+    }
+
     /// The save of Home as it stands now, ready for the writer.
     pub fn save_job(&self) -> SaveJob {
         SaveJob {
@@ -1168,8 +1180,14 @@ impl SaveWriter {
         self.queued = None;
     }
 
+    /// Lets no write of the Month with `hash` come later: the player deletes it.
+    pub(super) fn forget(&mut self, hash: u64) {
+        self.finish_the_write_in_flight();
+        self.queued.take_if(|job| job.hash == hash);
+    }
+
     /// Waits for the write in flight, if there is one, and logs its line.
-    pub(super) fn finish_the_write_in_flight(&mut self) {
+    fn finish_the_write_in_flight(&mut self) {
         if let Some((job, task)) = self.in_flight.take() {
             log_written(&job, &block_on(task));
         }

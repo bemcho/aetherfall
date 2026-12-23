@@ -1,6 +1,8 @@
 //! Finished Months (owner, 23/12/2026): before the Home save that holds a closed Month is
-//! replaced, the Month is kept in a file of its own, `finished-<state hash>.ron` in the slots'
-//! folder. The game deletes none of them; the player may, in the Load window.
+//! replaced, the Month is kept in a file of its own, `finished-<number>-<state hash>.ron` in the
+//! slots' folder. A Month gets its number when it is kept, and it goes with the file, so no name
+//! shifts when another Month is deleted. The game deletes none of them; the player may, in the Load
+//! window.
 
 use std::{
     ffi::OsStr,
@@ -8,46 +10,103 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use af_home::save::{SaveFile, write_save_text};
 use af_sim::hash::Fnv64;
 use bevy::prelude::{info, warn};
 
-use super::{save_slot::SaveError, saved_games::slots_folder};
+use super::{
+    save_folder::keep_name_of,
+    save_slot::{SaveError, SaveJob},
+    saved_games::slots_folder,
+};
 
 const NAME_PREFIX: &str = "finished-";
 const NAME_SUFFIX: &str = ".ron";
 
+/// A closed Month as text, and the hash of its state.
+struct ClosedMonth {
+    text: String,
+    hash: u64,
+}
+
 /// Keeps the closed Month that lies at `save_path`, unless it is kept already or none lies there.
 /// Run it before the file at `save_path` is replaced, and replace nothing when it fails.
 pub(super) fn keep_before_replacing(save_path: &Path) -> Result<(), SaveError> {
-    let Some((text, month)) = closed_month_at(save_path).map_err(SaveError::NotWritten)? else {
+    let Some(month) = closed_month_at(save_path).map_err(SaveError::NotWritten)? else {
         return Ok(());
     };
-    let kept = kept_path(save_path, &month);
-    if kept.is_file() {
-        return Ok(());
+    if let Some(kept) = keep(save_path, &month)? {
+        date_as_the_save(&kept, save_path);
     }
-    write_save_text(&kept, &text).map_err(SaveError::NotKept)?;
-    date_as_the_save(&kept, save_path);
-    info!("Home: the finished Month was kept as {}", kept.display());
     Ok(())
 }
 
-/// The text and the content of the closed Month at `path`. None lies where there is no file, or
-/// where the file is no save.
-fn closed_month_at(path: &Path) -> Result<Option<(String, SaveFile)>, String> {
+/// Keeps the closed Month of `job`, which the player leaves. The save file stays as it is.
+pub(super) fn keep_the_month_left(job: SaveJob) -> Result<(), SaveError> {
+    let month = ClosedMonth {
+        text: job.text,
+        hash: job.hash,
+    };
+    keep(&job.path, &month).map(drop)
+}
+
+/// Writes `month` to a file of its own beside `save_path` and gives its path, or nothing when a
+/// whole copy lies there already. A damaged copy is written again under its number.
+fn keep(save_path: &Path, month: &ClosedMonth) -> Result<Option<PathBuf>, SaveError> {
+    let months = kept_months(save_path);
+    let same = months.iter().find(|kept| kept.hash == month.hash);
+    if same.is_some_and(KeptMonth::is_whole) {
+        return Ok(None);
+    }
+    let kept = match same {
+        Some(damaged) => damaged.path.clone(),
+        None => slots_folder(save_path).join(file_name(next_number(&months), month.hash)),
+    };
+    write_save_text(&kept, &month.text).map_err(SaveError::NotKept)?;
+    keep_names_of(&kept).map_err(|error| {
+        SaveError::NotKept(format!("could not sync {}: {error}", kept.display()))
+    })?;
+    info!("Home: the finished Month was kept as {}", kept.display());
+    Ok(Some(kept))
+}
+
+/// Keeps the names of the file and of its folder through a power cut: only then may the save be
+/// replaced.
+fn keep_names_of(kept: &Path) -> io::Result<()> {
+    keep_name_of(kept)?;
+    if cfg!(unix)
+        && let Some(folder) = kept.parent()
+    {
+        keep_name_of(folder)?;
+    }
+    Ok(())
+}
+
+fn next_number(months: &[KeptMonth]) -> u32 {
+    let highest = months.iter().map(|month| month.number).max();
+    highest.unwrap_or(0).saturating_add(1)
+}
+
+fn file_name(number: u32, hash: u64) -> String {
+    format!("{NAME_PREFIX}{number}-{hash:016x}{NAME_SUFFIX}")
+}
+
+/// The closed Month at `path`. None lies where there is no file, or where the file is no save.
+fn closed_month_at(path: &Path) -> Result<Option<ClosedMonth>, String> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if holds_no_month(error.kind()) => return Ok(None),
         Err(error) => return Err(format!("could not read save {}: {error}", path.display())),
     };
-    let month = ron::from_str::<SaveFile>(&text)
+    let closed = ron::from_str::<SaveFile>(&text)
         .ok()
         .filter(|save| save.state.ledger.closed);
-    Ok(month.map(|month| (text, month)))
+    Ok(closed.map(|save| ClosedMonth {
+        hash: state_hash(&save),
+        text,
+    }))
 }
 
 /// No file, no folder to hold one, or bytes that are no text.
@@ -56,11 +115,6 @@ fn holds_no_month(kind: io::ErrorKind) -> bool {
         kind,
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData
     )
-}
-
-fn kept_path(save_path: &Path, month: &SaveFile) -> PathBuf {
-    let hash = state_hash(month);
-    slots_folder(save_path).join(format!("{NAME_PREFIX}{hash:016x}{NAME_SUFFIX}"))
 }
 
 /// As `HomeSim::state_hash`, of the state as the file holds it.
@@ -89,14 +143,37 @@ fn date_as_the_save(kept: &Path, save_path: &Path) {
     }
 }
 
-/// A kept Month, and when its save was written, if the system can tell.
+/// A kept Month, as its file's name tells of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct KeptMonth {
     pub(super) path: PathBuf,
-    pub(super) written: Option<SystemTime>,
+    pub(super) number: u32,
+    pub(super) hash: u64,
 }
 
-/// The kept Months beside `save_path`, the newest write first.
+impl KeptMonth {
+    fn at(path: PathBuf) -> Option<Self> {
+        let (number, hash) = path
+            .file_name()
+            .and_then(OsStr::to_str)?
+            .strip_prefix(NAME_PREFIX)?
+            .strip_suffix(NAME_SUFFIX)?
+            .split_once('-')?;
+        Some(Self {
+            number: number.parse().ok()?,
+            hash: u64::from_str_radix(hash, 16).ok()?,
+            path,
+        })
+    }
+
+    /// Whether the file still holds the Month it is named after.
+    fn is_whole(&self) -> bool {
+        closed_month_at(&self.path)
+            .is_ok_and(|month| month.is_some_and(|month| month.hash == self.hash))
+    }
+}
+
+/// The kept Months beside `save_path`, the last kept first.
 pub(super) fn kept_months(save_path: &Path) -> Vec<KeptMonth> {
     let folder = slots_folder(save_path);
     let entries = match fs::read_dir(&folder) {
@@ -117,34 +194,24 @@ pub(super) fn kept_months(save_path: &Path) -> Vec<KeptMonth> {
                 .inspect_err(|error| warn!("Home: a finished Month cannot be listed: {error}"))
                 .ok()
         })
-        .filter(|entry| is_kept_name(&entry.file_name()))
-        .map(|entry| KeptMonth {
-            written: entry.metadata().and_then(|file| file.modified()).ok(),
-            path: entry.path(),
-        })
+        .filter_map(|entry| KeptMonth::at(entry.path()))
         .collect();
-    months.sort_by(|a, b| (b.written, &a.path).cmp(&(a.written, &b.path)));
+    months.sort_by(|a, b| (b.number, &a.path).cmp(&(a.number, &b.path)));
     months
 }
 
-fn is_kept_name(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.starts_with(NAME_PREFIX) && name.ends_with(NAME_SUFFIX))
+/// The hash of the closed Month that the save file holds, if it holds one.
+pub(super) fn closed_in_the_save(save_path: &Path) -> Option<u64> {
+    closed_month_at(save_path).ok()?.map(|month| month.hash)
 }
 
-/// Whether the save file still holds the Month kept at `kept`.
-pub(super) fn is_still_saved(kept: &Path, save_path: &Path) -> bool {
-    closed_month_at(save_path)
-        .is_ok_and(|held| held.is_some_and(|(_, month)| kept_path(save_path, &month) == kept))
-}
-
-/// Deletes the kept Month at `kept`. While the save file still holds that same Month, its next
-/// write would keep it again, so the save file goes with it.
-pub(super) fn delete(kept: &Path, save_path: &Path) -> io::Result<()> {
-    if is_still_saved(kept, save_path) {
+/// Deletes `month`. While the save file still holds that same Month, its next write would keep it
+/// again, so the save file goes with it.
+pub(super) fn delete(month: &KeptMonth, save_path: &Path) -> io::Result<()> {
+    if closed_in_the_save(save_path) == Some(month.hash) {
         fs::remove_file(save_path)?;
     }
-    fs::remove_file(kept)
+    fs::remove_file(&month.path)
 }
 
 #[cfg(test)]
@@ -222,8 +289,8 @@ mod tests {
         );
         assert_eq!(files_in(&slots_folder(&save)).len(), 1, "no temporary file");
         assert_eq!(
-            months[0].written,
-            Some(UNIX_EPOCH + Duration::from_secs(DECEMBER_23))
+            fs::metadata(&months[0].path).unwrap().modified().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(DECEMBER_23)
         );
     }
 
@@ -244,18 +311,59 @@ mod tests {
         let scratch = Scratch::new("finished-once");
         let month = closed_month();
         let save = saved(&scratch, &month);
-        keep_before_replacing(&save).unwrap();
-        let name = format!("finished-{:016x}.ron", sim_of(month).state_hash());
-        assert_eq!(files_in(&slots_folder(&save)), [name.clone()]);
-        let kept = slots_folder(&save).join(name);
-        fs::write(&kept, "as the first try left it").unwrap();
 
         keep_before_replacing(&save).unwrap();
+        keep_before_replacing(&save).unwrap();
 
-        assert_eq!(
-            fs::read_to_string(&kept).unwrap(),
-            "as the first try left it"
-        );
+        let name = file_name(1, sim_of(month).state_hash());
+        assert_eq!(files_in(&slots_folder(&save)), [name]);
+    }
+
+    #[test]
+    fn rule_3_a_damaged_kept_file_is_written_again_from_the_whole_save() {
+        let scratch = Scratch::new("finished-heals");
+        let save = saved(&scratch, &closed_month());
+        let whole = fs::read_to_string(&save).unwrap();
+        keep_before_replacing(&save).unwrap();
+        let kept = kept_months(&save).remove(0).path;
+        let running = save_text(&running_month());
+        for damaged in ["", &whole[..whole.len() / 2], &running] {
+            fs::write(&kept, damaged).unwrap();
+
+            keep_before_replacing(&save).unwrap();
+
+            assert_eq!(fs::read_to_string(&kept).unwrap(), whole);
+            assert_eq!(kept_months(&save).len(), 1);
+        }
+    }
+
+    /// Kept Months as the files in the slots' folder tell of them.
+    fn numbers(save: &Path) -> Vec<u32> {
+        kept_months(save).iter().map(|month| month.number).collect()
+    }
+
+    #[test]
+    fn rule_7_a_month_keeps_its_number_when_another_is_deleted() {
+        let scratch = Scratch::new("finished-numbers");
+        let save = scratch.0.join("save.ron");
+        for hash in 1..=3 {
+            let month = ClosedMonth {
+                text: "a Month".into(),
+                hash,
+            };
+            keep(&save, &month).unwrap();
+        }
+        assert_eq!(numbers(&save), [3, 2, 1]);
+
+        delete(&kept_months(&save)[1], &save).unwrap();
+        assert_eq!(numbers(&save), [3, 1]);
+
+        let next = ClosedMonth {
+            text: "a Month".into(),
+            hash: 4,
+        };
+        keep(&save, &next).unwrap();
+        assert_eq!(numbers(&save), [4, 3, 1]);
     }
 
     #[test]
@@ -314,7 +422,7 @@ mod tests {
         let save = saved(&scratch, &closed_month());
         keep_before_replacing(&save).unwrap();
 
-        delete(&kept_months(&save)[0].path, &save).unwrap();
+        delete(&kept_months(&save)[0], &save).unwrap();
 
         assert!(kept_months(&save).is_empty());
         assert!(!save.exists(), "its next write would keep it again");
@@ -327,7 +435,7 @@ mod tests {
         keep_before_replacing(&save).unwrap();
         write_save(&save, &running_month()).unwrap();
 
-        delete(&kept_months(&save)[0].path, &save).unwrap();
+        delete(&kept_months(&save)[0], &save).unwrap();
 
         assert!(kept_months(&save).is_empty());
         assert_eq!(
@@ -337,30 +445,24 @@ mod tests {
     }
 
     #[test]
-    fn rule_7_kept_months_are_listed_newest_write_first() {
+    fn rule_7_kept_months_are_listed_by_their_numbers_the_last_first() {
         let scratch = Scratch::new("finished-order");
         let save = scratch.0.join("save.ron");
         let folder = slots_folder(&save);
         fs::create_dir_all(&folder).unwrap();
-        for (name, unix_s) in [
-            ("finished-a.ron", 20),
-            ("finished-b.ron", 30),
-            ("finished-c.ron", 10),
-        ] {
-            fs::write(folder.join(name), "a Month").unwrap();
-            date_file(&folder.join(name), unix_s);
+        for number in [2, 10, 9] {
+            fs::write(folder.join(file_name(number, 7)), "a Month").unwrap();
         }
-        for other in ["save-1.txt", "autosave.txt", "finished-d.ron.tmp"] {
+        for other in [
+            "save-1.txt",
+            "autosave.txt",
+            "finished-3-0000000000000007.ron.tmp",
+            "finished-x.ron",
+        ] {
             fs::write(folder.join(other), "not a kept Month").unwrap();
         }
 
-        let listed: Vec<_> = kept_months(&save)
-            .into_iter()
-            .map(|month| month.path)
-            .collect();
-
-        let newest_first = ["finished-b.ron", "finished-a.ron", "finished-c.ron"];
-        assert_eq!(listed, newest_first.map(|name| folder.join(name)));
+        assert_eq!(numbers(&save), [10, 9, 2]);
     }
 
     #[test]
