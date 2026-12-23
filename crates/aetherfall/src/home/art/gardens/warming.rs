@@ -4,12 +4,13 @@
 //! background and draws nothing until it is there. A swap made as soon as the files arrive would
 //! take the old trees away some time before the new plants draw.
 //!
-//! One sample per species and tier stands for its plants: the same mesh and material and a
-//! crossfading visibility range, so the same forward, prepass and shadow pipelines are asked for
-//! through the same camera and light. The player cannot see it: at `SAMPLE_SCALE` it is a tenth of
-//! a millimetre high and covers no pixel. It is still drawn, because Bevy's visibility does not
-//! look at size, `NoFrustumCulling` keeps it in every view and `SAMPLE_END_M` in every camera's
-//! range. The samples stay as long as the species they draw.
+//! One sample per species and tier stands for its plants: three corners of the same mesh, the same
+//! material and a crossfading visibility range, so the same forward, prepass and shadow pipelines
+//! are asked for through the same camera and light. The player cannot see it: at `SAMPLE_SCALE` it
+//! is a tenth of a millimetre high and covers no pixel. It is still drawn, because Bevy's
+//! visibility does not look at size, `NoFrustumCulling` keeps it in every view and `SAMPLE_END_M`
+//! in every camera's range. The samples stay as long as the species they draw, in the picture and
+//! in every shadow map of every frame: whole meshes there were 19 million triangles a pass.
 //!
 //! The gardens are fitted (`swap.rs`) only once no pipeline has been compiling for the city's own
 //! quiet time. No sample is drawn before the city's own picture is complete, so a slow pipeline of
@@ -31,6 +32,7 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use bevy::{
+    asset::RenderAssetUsages,
     camera::{
         Hdr,
         visibility::{NoFrustumCulling, VisibilityRange},
@@ -41,6 +43,7 @@ use bevy::{
     },
     ecs::system::SystemParam,
     light::EnvironmentMapLight,
+    mesh::{Indices, VertexAttributeValues},
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion},
     prelude::*,
     render::{camera::TemporalJitter, view::Msaa},
@@ -125,6 +128,8 @@ pub(super) struct SampledSpecies<'w, 's> {
     pub(super) species: ResMut<'w, GardenSpecies>,
     warmth: ResMut<'w, Warmth>,
     drawn: Query<'w, 's, (Entity, &'static PipelineSample)>,
+    meshes: Res<'w, Assets<Mesh>>,
+    server: Res<'w, AssetServer>,
     city: Option<Res<'w, NewCity>>,
 }
 
@@ -154,14 +159,47 @@ impl SampledSpecies<'_, '_> {
             for (stale, _) in self.drawn.iter().filter(|(_, sample)| sample.of == *key) {
                 commands.entity(stale).despawn();
             }
-            commands.spawn(sample(key, meshes));
+            let mesh = sample_mesh(&meshes.mesh, &self.meshes, &self.server);
+            commands.spawn(sample(key, meshes, mesh));
         }
         self.warmth.start_over();
         false
     }
 }
 
-fn sample(key: &(Tier, String), meshes: &SpeciesMeshes) -> impl Bundle + use<> {
+/// Three corners of `whole`, or `whole` itself where they cannot be taken: slower to draw, but it
+/// asks for the same pipelines. The corners are drawn from the next frame on, long before the quiet
+/// time is over.
+fn sample_mesh(whole: &Handle<Mesh>, meshes: &Assets<Mesh>, server: &AssetServer) -> Handle<Mesh> {
+    if let Some(corners) = meshes.get(whole).and_then(three_corners) {
+        server.add(corners)
+    } else {
+        warn!("Home gardens: a pipeline sample draws the whole of {whole:?}");
+        whole.clone()
+    }
+}
+
+/// The first three corners of `mesh` as a mesh of the same vertex layout, which is all of a mesh
+/// that picks its pipelines. `None` where it has fewer or an attribute of a format no plant has.
+pub(super) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
+    let mut corners = Mesh::new(mesh.primitive_topology(), RenderAssetUsages::default());
+    for (attribute, values) in mesh.attributes() {
+        corners.insert_attribute(*attribute, first_three(values)?);
+    }
+    Some(corners.with_inserted_indices(Indices::U32(vec![0, 1, 2])))
+}
+
+fn first_three(values: &VertexAttributeValues) -> Option<VertexAttributeValues> {
+    use VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
+    Some(match values {
+        Float32x2(values) => Float32x2(values.get(..3)?.to_vec()),
+        Float32x3(values) => Float32x3(values.get(..3)?.to_vec()),
+        Float32x4(values) => Float32x4(values.get(..3)?.to_vec()),
+        _ => return None,
+    })
+}
+
+fn sample(key: &(Tier, String), meshes: &SpeciesMeshes, mesh: Handle<Mesh>) -> impl Bundle + use<> {
     let (tier, species) = key;
     (
         Name::new(format!("{species} {} sample", tier.name())),
@@ -170,7 +208,7 @@ fn sample(key: &(Tier, String), meshes: &SpeciesMeshes) -> impl Bundle + use<> {
             lets_light_through: meshes.lets_light_through(),
         },
         HeldForFirstPicture,
-        Mesh3d(meshes.mesh.clone()),
+        Mesh3d(mesh),
         MeshMaterial3d(meshes.material.clone()),
         Transform::from_scale(Vec3::splat(SAMPLE_SCALE)),
         // Spawned after transform propagation: without it the sample is full size for a frame.

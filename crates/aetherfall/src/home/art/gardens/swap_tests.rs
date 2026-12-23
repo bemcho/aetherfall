@@ -32,7 +32,10 @@ use bevy::{
     },
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     light::{EnvironmentMapLight, NotShadowCaster},
-    mesh::MeshPlugin,
+    mesh::{
+        Indices, MeshPlugin, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology,
+        VertexAttributeValues,
+    },
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
     state::app::StatesPlugin,
@@ -48,7 +51,7 @@ use super::{
     planting::{GardenDecoration, SpeciesMeshes},
     swap::{CloseLoad, Fitted, GardenBytes},
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
-    warming::PipelineSample,
+    warming::{PipelineSample, three_corners},
     *,
 };
 use crate::{
@@ -818,14 +821,23 @@ pub(super) fn samples_drawn(app: &mut App) {
     run_until(app, "the samples", |app| count::<PipelineSample>(app) > 0);
 }
 
-/// The mesh and material of every species and tier the gardens have asked for.
-fn species_draws(app: &App) -> BTreeSet<(AssetId<Mesh>, AssetId<GardenMaterial>)> {
+/// The mesh of every species and tier the gardens have asked for, by its material.
+fn species_draws(app: &App) -> BTreeMap<AssetId<GardenMaterial>, AssetId<Mesh>> {
     app.world()
         .resource::<GardenSpecies>()
         .0
         .values()
-        .map(|meshes| (meshes.mesh.id(), meshes.material.id()))
+        .map(|meshes| (meshes.material.id(), meshes.mesh.id()))
         .collect()
+}
+
+/// What of a mesh picks its pipelines: its topology and its vertex layout.
+fn drawn_like(
+    mesh: &Mesh,
+    layouts: &mut MeshVertexBufferLayouts,
+) -> (PrimitiveTopology, MeshVertexBufferLayoutRef) {
+    let layout = mesh.get_mesh_vertex_buffer_layout(layouts);
+    (mesh.primitive_topology(), layout)
 }
 
 #[test]
@@ -870,11 +882,24 @@ fn a_sample_of_every_species_and_tier_is_drawn_unseen_through_the_camera() {
         Has<NotShadowCaster>,
         Has<ChildOf>,
     ), With<PipelineSample>>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut layouts = MeshVertexBufferLayouts::default();
     let mut drawn = BTreeSet::new();
     for (mesh, material, visibility, range, transform, unculled, shadowless, hung) in
         samples.iter(world)
     {
-        drawn.insert((mesh.id(), material.id()));
+        let mesh = meshes.get(mesh).expect("the sample's mesh");
+        let whole = meshes
+            .get(wanted[&material.id()])
+            .expect("the plant's mesh");
+        assert_eq!(mesh.count_vertices(), 3, "it costs next to nothing to draw");
+        assert_eq!(mesh.indices().map(Indices::len), Some(3));
+        assert_eq!(
+            drawn_like(mesh, &mut layouts),
+            drawn_like(whole, &mut layouts),
+            "it asks for its plant's pipelines"
+        );
+        drawn.insert(material.id());
         assert_eq!(*visibility, Visibility::Visible, "nothing hides a sample");
         assert!(unculled && !hung, "every view keeps it");
         assert!(!shadowless, "it casts, so the shadow pipeline is made too");
@@ -889,8 +914,50 @@ fn a_sample_of_every_species_and_tier_is_drawn_unseen_through_the_camera() {
             transform.scale
         );
     }
-    assert_eq!(drawn, wanted);
+    assert_eq!(drawn, wanted.keys().copied().collect());
     assert_eq!(samples.iter(world).count(), wanted.len());
+}
+
+/// The corner formats the plants' files have: places, normals, tangents, two maps and a colour.
+fn many_corners() -> Mesh {
+    let sphere = Sphere::new(1.0)
+        .mesh()
+        .uv(16, 8)
+        .with_generated_tangents()
+        .expect("a sphere has what tangents need");
+    let corners = sphere.count_vertices();
+    sphere
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.5_f32; 2]; corners])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; corners])
+}
+
+#[test]
+fn a_sample_needs_only_three_corners_of_a_large_mesh() {
+    let whole = many_corners();
+    let mut layouts = MeshVertexBufferLayouts::default();
+
+    let corners = three_corners(&whole).expect("three corners");
+
+    assert_eq!(corners.count_vertices(), 3);
+    assert_eq!(corners.indices().map(Indices::len), Some(3));
+    assert_eq!(
+        drawn_like(&corners, &mut layouts),
+        drawn_like(&whole, &mut layouts)
+    );
+}
+
+#[test]
+fn a_corner_format_no_plant_has_is_not_guessed() {
+    let corners = many_corners().count_vertices();
+    let packed = many_corners().with_inserted_attribute(
+        Mesh::ATTRIBUTE_JOINT_INDEX,
+        VertexAttributeValues::Uint16x4(vec![[0; 4]; corners]),
+    );
+
+    assert!(
+        three_corners(&packed).is_none(),
+        "its sample is drawn whole"
+    );
 }
 
 #[test]
