@@ -33,7 +33,7 @@ use super::{
     casting::ThrowsNoShadow,
     far::FarGreen,
     layout::{GardenRelease, Plant, SpeciesBounds, Tier, species_file},
-    shadow_maps::MiddleForm,
+    shadow_maps::StandInForm,
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
@@ -285,10 +285,10 @@ impl GardenSpecies {
     }
 
     /// What stands in for `planted` in the coarser shadow maps: a close mesh's detail mesh.
-    fn middle_form(&self, planted: &PlantedMesh<'_>) -> Option<MiddleForm> {
-        let (transform, aabb) = planted.middle?;
+    fn stand_in_form(&self, planted: &PlantedMesh<'_>) -> Option<StandInForm> {
+        let (transform, aabb) = planted.detail?;
         let meshes = self.0.get(&(Tier::Detail, planted.species.to_owned()))?;
-        Some(MiddleForm {
+        Some(StandInForm {
             mesh: meshes.mesh.clone(),
             material: meshes.material.clone(),
             transform,
@@ -440,7 +440,7 @@ pub(super) struct PlantedMesh<'a> {
     pub(super) range: VisibilityRange,
     pub(super) aabb: Aabb,
     /// Where a close mesh's plant has its detail mesh, and that mesh's bounds.
-    middle: Option<(Transform, Aabb)>,
+    detail: Option<(Transform, Aabb)>,
 }
 
 /// The meshes of one cell.
@@ -512,7 +512,7 @@ fn chunk_plan<'a>(
                 aabb,
                 transform,
                 range,
-                middle: (tier == Tier::Close)
+                detail: (tier == Tier::Close)
                     .then(|| placed(Tier::Detail))
                     .flatten(),
             });
@@ -627,7 +627,7 @@ pub(super) fn plant(
             let Some(meshes) = species.drawing(&planted) else {
                 continue;
             };
-            let form = species.middle_form(&planted);
+            let form = species.stand_in_form(&planted);
             let lit_through = ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through();
             let bundle = plant_bundle(chunk_entity, planted, meshes);
             match form {
@@ -829,7 +829,7 @@ mod tests {
 
     #[test]
     fn a_close_mesh_and_no_other_knows_where_its_plant_has_the_detail_mesh() {
-        let scratch = Scratch::new("gardens-plan-middle-forms");
+        let scratch = Scratch::new("gardens-plan-detail-places");
         fixtures::write_close_release(&scratch.0);
         let release = read_release(&scratch.0).expect("the close fixture");
         let close = usable_close(&release);
@@ -842,7 +842,7 @@ mod tests {
         let mut close_meshes = 0;
         for mesh in &meshes {
             if mesh.ranged.tier != Tier::Close {
-                assert!(mesh.middle.is_none(), "{}", mesh.name);
+                assert!(mesh.detail.is_none(), "{}", mesh.name);
                 continue;
             }
             close_meshes += 1;
@@ -852,7 +852,7 @@ mod tests {
                     other.ranged.tier == Tier::Detail && plant_of(other) == plant_of(mesh)
                 })
                 .expect("its detail mesh");
-            assert_eq!(mesh.middle, Some((detail.transform, detail.aabb)));
+            assert_eq!(mesh.detail, Some((detail.transform, detail.aabb)));
         }
         assert!(close_meshes > 0);
     }

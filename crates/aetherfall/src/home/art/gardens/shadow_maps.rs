@@ -1,11 +1,13 @@
 //! Which plants are drawn into which of the sun's shadow maps.
 //!
 //! Bevy lists for each map every plant that throws a shadow in the box round the map, and each is
-//! drawn there with all the triangles of its close mesh: half a million for a tree, four times a
+//! drawn there with all the triangles of its close mesh: up to 250,000 for a tree, four times a
 //! picture. Two things change those lists after Bevy has made them.
 //!
-//! - **The middle form.** From the second map on a plant with a close mesh is drawn with its detail
-//!   mesh, as a stand-in: an entity of its own on a layer that no camera sees. It has no
+//! - **The stand-in.** From the second map on a plant with a close mesh is drawn with its detail
+//!   mesh, by an entity of its own. That one is hidden, so that no camera and no light lists it: the
+//!   renderer draws what a list names and never asks whether it is hidden. Another render layer
+//!   would not do, for the renderer compares the sun's layers with it again. It has no
 //!   `VisibilityRange`, because Bevy would leave it out on the card at the close mesh's distances.
 //! - **The reach.** A map takes only the plants whose shadow can fall into the part of the view that
 //!   is read from it. `caster_planes.rs` leaves out whatever stands beside that part as the sun sees
@@ -18,7 +20,7 @@ use bevy::{
     camera::{
         primitives::Aabb,
         visibility::{
-            CascadesVisibleEntities, NoAutoAabb, RenderLayers, SetViewVisibility, ViewVisibility,
+            CascadesVisibleEntities, NoAutoAabb, SetViewVisibility, ViewVisibility,
             VisibilitySystems,
         },
     },
@@ -30,16 +32,14 @@ use bevy::{
 use super::{planting::GardenDecoration, wind::GardenMaterial};
 use crate::AppState;
 
-/// No camera and no light looks at this layer: only the lists below name what is on it.
-const UNSEEN_LAYER: usize = 30;
-/// The first map drawn with the middle forms. The one before it shows a leaf's own edge.
+/// The first map drawn with the stand-ins. The one before it shows a leaf's own edge.
 const FIRST_COARSE_MAP: usize = 1;
 /// Lower than the island's keel, at 1,446 m, on which the last shadows fall.
 const LOWEST_M: f32 = 1_400.0;
 /// Under a sun as low as this a shadow falls across the whole city, and no plant is left out.
 const LOWEST_SUN: f32 = 0.05;
-/// How far aside of a place the shader reads a map: this much, and so many of the map's texels.
-/// `caster_planes.rs` counts it out.
+/// How far aside of a place `sun_penumbra.wesl` may read a map: this much, and so many of the map's
+/// texels. Bevy's offset and filter take five texels, and four fifths of the widest soft edge the rest.
 const LOOK_ASIDE_M: f32 = 3.0;
 const LOOK_ASIDE_TEXELS: f32 = 9.0;
 
@@ -53,38 +53,45 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-/// On a close mesh whose plant has a detail mesh too: what stands in for it in the coarser maps.
+/// On a close mesh whose plant has a detail mesh too: what its stand-in is made of.
 #[derive(Component, Clone)]
-pub(super) struct MiddleForm {
+pub(super) struct StandInForm {
     pub(super) mesh: Handle<Mesh>,
     pub(super) material: Handle<GardenMaterial>,
     pub(super) transform: Transform,
     pub(super) aabb: Aabb,
 }
 
-/// On a close mesh that throws a shadow: its stand-in.
+/// On a close mesh that throws a shadow: the entity that throws it in the coarser maps.
 #[derive(Component)]
-pub(super) struct StandIn(pub(super) Entity);
+pub(super) struct ShadowedBy(pub(super) Entity);
 
-/// On the stand-in itself.
+/// On that entity.
 #[derive(Component)]
-pub(super) struct StandsIn;
+pub(super) struct StandIn;
 
-impl MiddleForm {
-    /// Puts the stand-in into the plant's `chunk`.
-    pub(super) fn spawn(&self, commands: &mut Commands, chunk: Entity) -> StandIn {
+impl StandInForm {
+    /// Puts the stand-in into the plant's chunk, which stands at `chunk_stands`: this frame's
+    /// places have been worked out already.
+    pub(super) fn spawn(
+        &self,
+        commands: &mut Commands,
+        chunk: Entity,
+        chunk_stands: &GlobalTransform,
+    ) -> ShadowedBy {
         let stand_in = commands.spawn((
-            StandsIn,
+            StandIn,
             ChildOf(chunk),
             Mesh3d(self.mesh.clone()),
             MeshMaterial3d(self.material.clone()),
             self.transform,
+            *chunk_stands * self.transform,
             self.aabb,
             NoAutoAabb,
-            RenderLayers::layer(UNSEEN_LAYER),
+            Visibility::Hidden,
             Pickable::IGNORE,
         ));
-        StandIn(stand_in.id())
+        ShadowedBy(stand_in.id())
     }
 }
 
@@ -94,7 +101,7 @@ type Plants<'w, 's> = Query<
     (
         &'static GlobalTransform,
         &'static Aabb,
-        Option<&'static StandIn>,
+        Option<&'static ShadowedBy>,
     ),
     With<GardenDecoration>,
 >;
@@ -108,7 +115,7 @@ fn choose_the_casters(
     )>,
     cameras: Query<(&GlobalTransform, &Projection)>,
     plants: Plants,
-    mut stand_ins: Query<&mut ViewVisibility, With<StandsIn>>,
+    mut stand_ins: Query<&mut ViewVisibility, With<StandIn>>,
 ) {
     for (sun, config, cascades, mut lists) in &mut suns {
         let to_sun = Vec3A::from(*sun.back());
@@ -118,35 +125,47 @@ fn choose_the_casters(
             else {
                 continue;
             };
-            for (map, list) in lists.iter_mut().enumerate() {
-                let read = maps
-                    .get(map)
-                    .map(|cascade| ReadPart::of_map(map, cascade, config, camera, lens));
-                list.entities.retain_mut(|caster| {
-                    let Ok((stands, bounds, stand_in)) = plants.get(*caster) else {
-                        return true;
-                    };
-                    if read
-                        .as_ref()
-                        .is_some_and(|read| !read.can_be_shaded(stands, bounds, to_sun))
-                    {
-                        return false;
-                    }
-                    if map >= FIRST_COARSE_MAP
-                        && let Some(&StandIn(stand_in)) = stand_in
-                        && let Ok(mut drawn) = stand_ins.get_mut(stand_in)
-                    {
-                        // Without this Bevy does not hand it to the renderer.
-                        drawn.set_visible();
-                        *caster = stand_in;
-                    }
-                    true
-                });
-                // As Bevy leaves them: the renderer compares each list with the last one in order.
-                list.entities.sort_unstable();
+            for (map, (list, cascade)) in lists.iter_mut().zip(maps).enumerate() {
+                let read = ReadPart::of_map(map, cascade, config, camera, lens);
+                leave_out_what_shades_nothing(&mut list.entities, &read, to_sun, &plants);
+                if map >= FIRST_COARSE_MAP {
+                    put_in_the_stand_ins(&mut list.entities, &plants, &mut stand_ins);
+                }
             }
         }
     }
+}
+
+fn leave_out_what_shades_nothing(
+    casters: &mut Vec<Entity>,
+    read: &ReadPart,
+    to_sun: Vec3A,
+    plants: &Plants,
+) {
+    casters.retain(|&caster| {
+        let shades_nothing = plants
+            .get(caster)
+            .is_ok_and(|(stands, bounds, _)| !read.can_be_shaded(stands, bounds, to_sun));
+        !shades_nothing
+    });
+}
+
+fn put_in_the_stand_ins(
+    casters: &mut [Entity],
+    plants: &Plants,
+    stand_ins: &mut Query<&mut ViewVisibility, With<StandIn>>,
+) {
+    for caster in &mut *casters {
+        if let Ok((.., Some(&ShadowedBy(stand_in)))) = plants.get(*caster)
+            && let Ok(mut drawn) = stand_ins.get_mut(stand_in)
+        {
+            // Without this Bevy does not hand it to the renderer.
+            drawn.set_visible();
+            *caster = stand_in;
+        }
+    }
+    // As Bevy leaves them: the renderer compares each list with the last one in order.
+    casters.sort_unstable();
 }
 
 /// The part of the view that is read from one map, in the camera's own space.
@@ -220,7 +239,11 @@ impl ReadPart {
 mod tests {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
-    use bevy::{camera::visibility::VisibleMeshEntities, ecs::system::RunSystemOnce};
+    use bevy::{
+        camera::visibility::{RenderLayers, VisibleMeshEntities},
+        ecs::system::RunSystemOnce,
+        light::NotShadowCaster,
+    };
 
     use super::*;
 
@@ -321,6 +344,18 @@ mod tests {
         assert!(!shades(1, past_the_edge(LOOK_ASIDE_M + 10.0), overhead()));
     }
 
+    /// The two lengths the look aside is counted from.
+    #[test]
+    fn the_shader_looks_no_farther_aside_than_it_did() {
+        let shader = include_str!("../../preview_light/sun_penumbra.wesl");
+        for constant in [
+            "const LOOK_ASIDE: f32 = 1.6;",
+            "const WIDEST_EDGE_M: f32 = 1.2;",
+        ] {
+            assert!(shader.contains(constant), "{constant}");
+        }
+    }
+
     #[test]
     fn under_a_sun_on_the_horizon_every_plant_is_kept() {
         assert!(shades(0, Vec3::new(500.0, 0.0, 500.0), Vec3A::X));
@@ -407,13 +442,57 @@ mod tests {
     fn a_close_mesh_shades_the_first_map_itself_and_the_others_by_its_stand_in() {
         let mut world = World::new();
         let plant = plant_at(&mut world, Vec3::new(0.0, 2.0, -6.0));
-        let stand_in = world.spawn((StandsIn, ViewVisibility::default())).id();
-        world.entity_mut(plant).insert(StandIn(stand_in));
+        let stand_in = world.spawn((StandIn, ViewVisibility::default())).id();
+        world.entity_mut(plant).insert(ShadowedBy(stand_in));
         let view = sun_over(&mut world, &[plant]);
         world.run_system_once(choose_the_casters).unwrap();
         let lists = lists_of(&mut world, view);
         assert_eq!(lists[..3], [vec![plant], vec![stand_in], vec![stand_in]]);
         assert!(world.get::<ViewVisibility>(stand_in).unwrap().get());
+    }
+
+    /// What Bevy's `extract_meshes_for_gpu_building` and `queue_shadows` ask of an entity that a
+    /// list names, before they draw it into a map of the sun.
+    fn the_renderer_draws(world: &World, sun: Entity, caster: Entity) -> bool {
+        let layers = |entity| {
+            world
+                .get::<RenderLayers>(entity)
+                .cloned()
+                .unwrap_or_default()
+        };
+        world.get::<ViewVisibility>(caster).unwrap().get()
+            && world.get::<Mesh3d>(caster).is_some()
+            && world.get::<NotShadowCaster>(caster).is_none()
+            && layers(sun).intersects(&layers(caster))
+    }
+
+    /// A stand-in that a list names and the renderer passes over takes the plant's shadow away.
+    #[test]
+    fn the_renderer_draws_every_stand_in_that_a_list_names() {
+        let mut world = World::new();
+        let chunk_stands = GlobalTransform::from_translation(EYE);
+        let form = StandInForm {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            transform: Transform::from_xyz(0.0, 2.0, -6.0),
+            aabb: plant_bounds(),
+        };
+        let chunk = world.spawn_empty().id();
+        let shadowed_by = form.spawn(&mut world.commands(), chunk, &chunk_stands);
+        world.flush();
+        let stand_in = shadowed_by.0;
+        let plant = plant_at(&mut world, form.transform.translation);
+        world.entity_mut(plant).insert(shadowed_by);
+        let view = sun_over(&mut world, &[plant]);
+        world.run_system_once(choose_the_casters).unwrap();
+        let sun = world
+            .query_filtered::<Entity, With<CascadesVisibleEntities>>()
+            .single(&world)
+            .unwrap();
+        for map in [1, 2] {
+            assert_eq!(lists_of(&mut world, view)[map], [stand_in], "map {map}");
+        }
+        assert!(the_renderer_draws(&world, sun, stand_in));
     }
 
     #[test]

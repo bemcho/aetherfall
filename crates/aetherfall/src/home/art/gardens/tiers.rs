@@ -37,8 +37,8 @@ const CULL_PX: f32 = 4.0;
 const DETAIL_PX: f32 = 72.0;
 /// Low's nearer cull: twice the study's, for half the distance.
 const LOW_CULL_PX: f32 = 8.0;
-/// Ultra draws the close mesh of a plant projecting more. Below it the detail mesh, with up to about
-/// 20,000 triangles, still has one or two on every pixel, where a tree's close mesh has a dozen and
+/// Ultra draws the close mesh of a plant projecting more. Below it the detail mesh, of a tree
+/// about 20,000 triangles, still has one or two on every pixel, where its close mesh has a dozen and
 /// more.
 const CLOSE_PX: f32 = 175.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that

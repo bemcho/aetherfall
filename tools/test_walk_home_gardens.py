@@ -1015,27 +1015,23 @@ class TheWalksViews(unittest.TestCase):
     def test_close_plants_are_looked_for_as_the_game_ranges_them(self):
         judge = the_walks_judge()
         ranging = TIERS_RS.read_text()
-        for name in ("CLOSE_PX", "DENSE_TREE_CLOSE_PX", "SWITCH_MARGIN"):
+        for name in ("CLOSE_PX", "SWITCH_MARGIN"):
             found = re.search(rf"const {name}: f32 = ([\d.]+);", ranging)
             self.assertEqual(float(found[1]), judge[name], name)
-        dense = re.search(r"const DENSE_TREES: \[&str; \d+\] = \[([^\]]+)\];", ranging)
-        self.assertEqual(tuple(re.findall(r'"([^"]+)"', dense[1])), judge["DENSE_TREES"])
         self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
 
-    def test_a_dense_tree_is_looked_for_nearer_than_another_of_its_size(self):
+    def test_a_close_plant_is_looked_for_as_far_as_it_has_175_lines(self):
         judge = the_walks_judge()
-        # Between the 20 m and the 43 m at which a plant of 4 m has 175 and 80 lines.
-        camera = SimpleNamespace(eye=(30.0, city_projection.CITY_ROOT_M, 0.0),
-                                 focal=1 / math.tan(math.radians(22.5)))
+        plant = {"species": "olive", "radius": 1.0, "height": 4.0,
+                 "east": 0.0, "south": 0.0, "elevation": {"close": 0.0}}
+        # In the walk's 720 lines a plant of 4 m has 175 of them at 19.9 m.
         seen_close = {
-            species: judge["drawn_from_close"](camera, {
-                "species": species, "radius": 1.0, "height": 4.0,
-                "east": 0.0, "south": 0.0, "elevation": {"close": 0.0},
-            })
-            for species in (*judge["DENSE_TREES"], "olive")
+            metres: judge["drawn_from_close"](
+                SimpleNamespace(eye=(metres, city_projection.CITY_ROOT_M, 0.0),
+                                focal=1 / math.tan(math.radians(22.5))), plant)
+            for metres in (19.0, 20.0)
         }
-        self.assertEqual(seen_close, {"cypress": False, "holm-oak": False, "shrub-tall": False,
-                                      "olive": True})
+        self.assertEqual(seen_close, {19.0: True, 20.0: False})
 
     def test_the_judged_views_are_the_games_stops(self):
         stops = INPUT_RS.read_text()
