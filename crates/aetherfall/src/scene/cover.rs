@@ -1390,7 +1390,8 @@ mod tests {
 
     #[test]
     fn home_shows_once_the_waterfall_stands_or_can_no_longer_come() {
-        let ends: [(&str, fn(&mut World)); 3] = [
+        type End = fn(&mut World);
+        let ends: [(&str, End); 3] = [
             ("cover-fall-stands", HomeCover::let_the_waterfall_stand),
             ("cover-fall-given-up", HomeCover::give_the_waterfall_up),
             ("cover-fall-row-off", HomeCover::switch_the_waterfall_off),
