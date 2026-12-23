@@ -194,6 +194,18 @@ class WalkScript(unittest.TestCase):
         """The fund phase's step list as the script spells it, one assignment per line."""
         return re.findall(r'^fund_steps="\$fund_steps (.*)"$', self.script, re.M)
 
+    def test_each_enter_on_the_bench_panel_follows_a_click_on_idle(self):
+        # A free Bench opens on its first job, so an Enter on the untouched panel would assign it.
+        steps = " ".join(re.findall(r'^(?:fund|reload)_steps="\$(?:fund|reload)_steps (.*)"$', self.script, re.M))
+        click = "drag:1:0:0:0.1 sleep:0.5"
+        for sequence in (
+            f"at:$bench_1_idle {click} key:Return:0.1 sleep:1 shot:day16",
+            f"shot:bench-2-free at:$bench_2_idle {click} key:Return:0.1",
+            f"at:$bench_1_idle {click} scroll:-30",
+            f"at:$bench_2_idle_at_the_end {click} key:Return:0.1 sleep:1 shot:proved",
+        ):
+            self.assertIn(sequence, steps)
+
     def test_tree_wall_is_picked_through_the_shared_definition_and_has_no_pixel_of_its_own(self):
         self.assertIn(". \"$(dirname \"$0\")/walk_home_news.sh\"", self.script)
         for pixel in ("world_tree_wall=", "903:375", "930:400"):

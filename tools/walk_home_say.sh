@@ -39,14 +39,16 @@ mkdir -p -- "$out"
 cp -- "$staged" "$save"
 
 # The save opens paused at tick 3601 with the Say card on top (cards.rs open_say_card). Enter
-# (Return) presses Continue: it dismisses the Say and opens the Bench panel, paused. Enter on the
-# untouched panel sends nothing and closes it. `=` sets 3x, allowed from day 16. At --speed 4 and
+# (Return) presses Continue: it dismisses the Say and opens the Bench panel, paused. A free Bench
+# opens on its first job, so a click leaves Bench 1 idle (cards.rs tests the point); Enter then
+# closes the panel with no command. `=` sets 3x, allowed from day 16. At --speed 4 and
 # 3x a Home day lasts 5 s; the rings burn at the dawns of days 17 and 18 (ticks 3840 and 4080).
+bench_1_idle=640:219 # the first option of the panel
 steps='waitlog:Home\s3601:\sloaded\s.*home-say-save\.ron\shash\s[0-9a-f]{16}:60'
 steps="$steps sleep:2 shot:say-card"
 steps="$steps key:Return:0.1 sleep:1 shot:bench-panel"
 steps="$steps key:F1:0.1 sleep:1 shot:ui-hidden key:F1:0.1 sleep:1 shot:ui-shown"
-steps="$steps key:Return:0.1 sleep:1 key:equal:0.1"
+steps="$steps at:$bench_1_idle drag:1:0:0:0.1 sleep:0.5 key:Return:0.1 sleep:1 key:equal:0.1"
 steps="$steps waitlog:Home\s3840:\sRingBurned\s\{\sleft:\s29\s\}:30"
 steps="$steps waitlog:Home\s4080:\sRingBurned\s\{\sleft:\s28\s\}:30"
 steps="$steps sleep:1 shot:lamp-and-board"
