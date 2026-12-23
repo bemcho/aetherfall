@@ -22,9 +22,9 @@ use crate::{
 use super::{
     cards::BenchPanelCard,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
-    hud::{self, ClockButtonRow, ClockButtons, ClockPanel, HomeHud, HomeNotice},
+    hud::{self, ClockButtonRow, ClockButtons, ClockPanel, DateText, HomeHud, HomeNotice},
     input::{PreviousSpeed, ask_for_fast, set_speed, toggle_pause},
-    text::{HomeText, speed_label},
+    text::{HomeText, longest_clock_line, speed_label},
 };
 
 const BUTTON_PX: f32 = 40.0;
@@ -35,6 +35,8 @@ const COMPACT_BUTTON_HEIGHT_PX: f32 = 20.0;
 const SIGN_PX: f32 = 18.0;
 const SIGN_GAP_PX: f32 = 2.0;
 const BUTTON_GAP_PX: f32 = 4.0;
+/// Every sign of IBM Plex Mono is this part of the font's size wide.
+const MONO_SIGN_WIDTH: f32 = 0.6;
 pub(super) const FULL_ROW_PX: f32 = row_px(BUTTON_PX);
 pub(super) const SLIM_ROW_PX: f32 = row_px(SLIM_BUTTON_WIDTH_PX);
 
@@ -152,14 +154,24 @@ pub(super) fn add_time_buttons(app: &mut App) {
         );
 }
 
+/// The date takes the room of its longest line, or each press would move the buttons away from
+/// under the pointer: "Paused" is longer than "1x".
 fn add_buttons_beside_the_date(
-    panels: Query<Entity, Added<ClockPanel>>,
+    panels: Query<(Entity, &Children), Added<ClockPanel>>,
+    mut dates: Query<&mut Node, With<DateText>>,
+    game: Res<HomeGame>,
     theme: Res<UiTheme>,
     assets: Res<AssetServer>,
     look: Res<HomeLook>,
     mut commands: Commands,
 ) {
-    for panel in &panels {
+    let signs = longest_clock_line(&look.text, game.sim.data()) as f32;
+    let date_width = (signs * MONO_SIGN_WIDTH * UiTheme::HUD_TEXT_PX).ceil();
+    for (panel, children) in &panels {
+        let mut date = dates.iter_many_mut(children);
+        while let Some(mut date) = date.fetch_next() {
+            date.min_width = px(date_width);
+        }
         // The row is pickable, so a click between two buttons does not reach the city.
         let row = commands
             .spawn((
@@ -825,6 +837,51 @@ mod tests {
             .filter(|&entity| shown(app, entity))
             .map(|entity| rect_on_screen(app, entity))
             .collect()
+    }
+
+    #[test]
+    fn a_second_press_at_the_same_spot_meets_the_same_button() {
+        let scratch = Scratch::new("time-buttons-still");
+        let (mut app, screen) = live_table(&scratch);
+        stand(&mut app, day_8(), HomeSpeed::One);
+        let button = entity_of(&mut app, PausePlay);
+        let rect = rect_on_screen(&app, button);
+        let middle = rect.center().y;
+        for at in [rect.min.x + 3., rect.max.x - 3.].map(|x| Vec2::new(x, middle)) {
+            for wanted in [HomeSpeed::Paused, HomeSpeed::One] {
+                press_at(&mut app, screen, at);
+                release(&mut app, screen);
+                settle(&mut app);
+                assert_eq!(speed(&app), wanted, "at {at:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_speed_changes_no_size() {
+        let scratch = Scratch::new("time-buttons-one-size");
+        let (mut app, screen) = live_table(&scratch);
+        stand(&mut app, day_8(), HomeSpeed::Paused);
+        for size in [
+            UVec2::new(1100, 700),
+            UVec2::new(1152, 864),
+            UVec2::new(1160, 864),
+            SCREEN,
+        ] {
+            resize_view(&mut app, screen, size, 1.);
+            let layouts = SPEEDS.map(|speed| {
+                set_the_speed(&mut app, speed);
+                let world = app.world_mut();
+                let room = *world.query::<&ClockButtons>().single(world).unwrap();
+                let places = TimeButton::ALL.map(|kind| {
+                    let button = entity_of(&mut app, kind);
+                    rect_on_screen(&app, button)
+                });
+                (room, places)
+            });
+            assert_eq!(layouts[0], layouts[1], "{size:?}");
+            assert_eq!(layouts[0], layouts[2], "{size:?}");
+        }
     }
 
     #[test]
