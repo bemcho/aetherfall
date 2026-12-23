@@ -1902,9 +1902,42 @@ fn first_jobs(sim: &HomeSim) -> [Option<JobChoice>; 2] {
     let mut trial = trial_home(sim, sim.ledger().aether);
     std::array::from_fn(|index| {
         let bench = sim.ledger().benches[index].id;
-        let mut offered = sim.offers(bench).into_iter();
-        offered.find(|job| give_if_allowed(&mut trial, bench, job))
+        give_first_job(&mut trial, bench, sim.offers(bench))
     })
+}
+
+/// The panel's picks once the player has picked `pick` for the Bench of `row`. The other Bench keeps
+/// its pick, unless that job can no longer be given beside the new one: then it takes its next.
+pub fn picks_after(sim: &HomeSim, picks: &[Pick; 2], row: usize, pick: &Pick) -> [Pick; 2] {
+    let benches = &sim.ledger().benches;
+    let mut trial = trial_home(sim, sim.ledger().aether);
+    if let Pick::Job(job) = pick {
+        give_if_allowed(&mut trial, benches[row].id, job);
+    }
+    std::array::from_fn(|index| {
+        if index == row {
+            return pick.clone();
+        }
+        let bench = benches[index].id;
+        let Pick::Job(job) = &picks[index] else {
+            return picks[index].clone();
+        };
+        if give_if_allowed(&mut trial, bench, job) {
+            return picks[index].clone();
+        }
+        give_first_job(&mut trial, bench, sim.offers(bench)).map_or(Pick::Idle, Pick::Job)
+    })
+}
+
+/// Gives `bench` the first of its `offers` that `trial` allows, and names it.
+fn give_first_job(
+    trial: &mut HomeSim,
+    bench: BenchId,
+    offers: Vec<JobChoice>,
+) -> Option<JobChoice> {
+    offers
+        .into_iter()
+        .find(|job| give_if_allowed(trial, bench, job))
 }
 
 /// A copy of `sim` holding `purse`, to try orders on, so that the sim's own rules answer. The Say
@@ -4032,6 +4065,22 @@ mod tests {
             defaults_of(&sim),
             [ready_pick("PLA-2c.Planet"), ready_pick("PLA-2c.Science")]
         );
+    }
+
+    #[test]
+    fn a_bench_gives_up_its_only_job_to_the_bench_the_player_picks_it_for() {
+        let sim = both_free(None);
+        let mut data = sim.data().clone();
+        data.jobs.hall_jobs[1] = vec![JobKind::ReadyUse];
+        let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
+        let (planet, science) = (ready_pick("PLA-2c.Planet"), ready_pick("PLA-2c.Science"));
+        let opened = defaults_of(&sim);
+
+        let taken = picks_after(&sim, &opened, 1, &planet);
+        assert_eq!(taken, [science, planet.clone()]);
+        // A pick that takes nothing from the other Bench leaves it alone, Idle included.
+        let idle = [Pick::Idle, opened[1].clone()];
+        assert_eq!(picks_after(&sim, &idle, 1, &planet), [Pick::Idle, planet]);
     }
 
     #[test]

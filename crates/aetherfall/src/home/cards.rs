@@ -83,9 +83,9 @@ use super::{
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, say_card,
-        sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
-        use_object_name, was_fixed_line,
+        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, picks_after,
+        say_card, sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text,
+        use_button_lines, use_object_name, was_fixed_line,
     },
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
@@ -793,12 +793,13 @@ fn pick_bench_option(
     activate: On<Activate>,
     options: Query<&BenchOption>,
     mut panels: Query<&mut BenchPanelCard>,
+    game: Res<HomeGame>,
 ) {
     let Ok(option) = options.get(activate.entity) else {
         return;
     };
     for mut panel in &mut panels {
-        panel.picks[option.row] = option.pick.clone();
+        panel.picks = picks_after(&game.sim, &panel.picks, option.row, &option.pick);
     }
 }
 
