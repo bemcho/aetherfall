@@ -903,6 +903,26 @@ pub(super) mod tests {
         assert_eq!(cores(&mut app), [0.0; 2]);
     }
 
+    /// At Ultra the computed sky hides the distant lightning, at every other setting this one is not
+    /// there: never both at once.
+    #[test]
+    fn the_lightning_in_the_fog_shows_at_no_setting_that_shows_the_distant_one() {
+        for clouds in ["off", "low", "high"] {
+            let scratch = Scratch::new(&format!("cloud-sea-no-flash-{clouds}"));
+            let rows = format!("game.gfx_home_look = off\ngame.clouds = {clouds}\n");
+            std::fs::write(scratch.0.join("settings.txt"), rows).expect("a settings file");
+            let mut app = launched(&scratch, &["--rock-city"]);
+            super::super::lightning::strike(&mut app);
+            app.update();
+            let world = app.world_mut();
+            assert_eq!(
+                world.query::<&CloudSea>().iter(world).count(),
+                0,
+                "{clouds}"
+            );
+        }
+    }
+
     #[test]
     fn nothing_jumps_from_fair_to_full_and_from_night_to_day() {
         const STEPS: u16 = 200;
