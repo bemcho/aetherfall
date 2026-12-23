@@ -78,6 +78,7 @@ mod browser;
 pub mod driver;
 mod escape;
 mod event_cards;
+mod finished_months;
 mod game_tab;
 mod hud;
 #[cfg(test)]

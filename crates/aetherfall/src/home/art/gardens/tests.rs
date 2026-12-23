@@ -765,7 +765,7 @@ fn assert_the_plants_are_ranged(
     for plant in plants(app) {
         let ((_, species, _, _, height, radius), tier) = fixture_of(&plant.name);
         let finest = if close.contains(&species) {
-            Finest::close_of(species)
+            Finest::Close
         } else {
             Finest::Detail
         };
@@ -1898,7 +1898,10 @@ fn load_a_month(app: &mut App, scratch: &Scratch) {
     let data = HomeData::builtin().expect("the built-in data");
     let sim = HomeSim::new(data, &setup, None).expect("a Month");
     let path = scratch.0.join("loaded-save.ron");
-    app.world_mut().insert_resource(ChosenMonth { sim, path });
+    app.world_mut().insert_resource(ChosenMonth::Read {
+        sim: Box::new(sim),
+        path,
+    });
     enter_home(app);
 }
 

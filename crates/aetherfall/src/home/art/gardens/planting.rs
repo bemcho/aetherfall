@@ -21,6 +21,7 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
+    ecs::bundle::NoBundleEffect,
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
     math::Vec3A,
@@ -32,6 +33,7 @@ use super::{
     casting::ThrowsNoShadow,
     far::FarGreen,
     layout::{GardenRelease, Plant, SpeciesBounds, Tier, species_file},
+    shadow_maps::StandInForm,
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
@@ -91,7 +93,7 @@ impl<'a> Ranging<'a> {
 
     fn finest_of(&self, species: &str) -> Finest {
         if self.close.contains(species) {
-            Finest::close_of(species)
+            Finest::Close
         } else {
             Finest::Detail
         }
@@ -175,7 +177,7 @@ pub(in crate::home) struct GardenDecoration(
             reason = "only tests and a debugger tell one plant from another"
         )
     )]
-    pub(super) String,
+    pub(in crate::home) String,
 );
 
 /// The shared handles of one species in one tier.
@@ -280,6 +282,18 @@ impl GardenSpecies {
     fn drawing(&self, planted: &PlantedMesh<'_>) -> Option<&SpeciesMeshes> {
         self.0
             .get(&(planted.ranged.tier, planted.species.to_owned()))
+    }
+
+    /// What stands in for `planted` in the coarser shadow maps: a close mesh's detail mesh.
+    fn stand_in_form(&self, planted: &PlantedMesh<'_>) -> Option<StandInForm> {
+        let (transform, aabb) = planted.detail?;
+        let meshes = self.0.get(&(Tier::Detail, planted.species.to_owned()))?;
+        Some(StandInForm {
+            mesh: meshes.mesh.clone(),
+            material: meshes.material.clone(),
+            transform,
+            aabb,
+        })
     }
 }
 
@@ -390,6 +404,8 @@ pub(super) fn adopt_surfaces(
             material.base = surface.clone();
             material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
+            // Both sides of a leaf lie at one place, where one look at the sun does for both.
+            material.base.thickness = 0.0;
             meshes.full_glow = surface.emissive;
             meshes.adopted = true;
         }
@@ -425,6 +441,8 @@ pub(super) struct PlantedMesh<'a> {
     pub(super) transform: Transform,
     pub(super) range: VisibilityRange,
     pub(super) aabb: Aabb,
+    /// Where a close mesh's plant has its detail mesh, and that mesh's bounds.
+    detail: Option<(Transform, Aabb)>,
 }
 
 /// The meshes of one cell.
@@ -478,11 +496,14 @@ fn chunk_plan<'a>(
         .filter_map(|plant| Some((*plant, release.species.get(&plant.species)?)))
     {
         let reach = PlantReach::of(plant, release, ranging);
+        // The release check gives every planted tier its place and bounds.
+        let placed = |tier| {
+            let transform = plant_transform(plant, tier, middle)?;
+            let aabb = swaying_bounds(bounds.of(tier)?, transform.scale);
+            Some((transform, aabb))
+        };
         for (tier, range) in reach.ranges(ranging.choice, ranging.lines) {
-            // The release check gives every planted tier its place and bounds.
-            let (Some(transform), Some(bounds)) =
-                (plant_transform(plant, tier, middle), bounds.of(tier))
-            else {
+            let Some((transform, aabb)) = placed(tier) else {
                 continue;
             };
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
@@ -490,9 +511,12 @@ fn chunk_plan<'a>(
                 name: format!("{} {}", plant.id, tier.name()),
                 ranged: Ranged { tier, reach },
                 species: &plant.species,
-                aabb: swaying_bounds(bounds, transform.scale),
+                aabb,
                 transform,
                 range,
+                detail: (tier == Tier::Close)
+                    .then(|| placed(Tier::Detail))
+                    .flatten(),
             });
         }
     }
@@ -599,25 +623,41 @@ pub(super) fn plant(
                 Visibility::Inherited,
             ))
             .id();
-        let (lit_through, opaque): (Vec<_>, Vec<_>) = chunk
-            .meshes
-            .into_iter()
-            .filter_map(|planted| species.drawing(&planted).map(|meshes| (planted, meshes)))
-            .partition(|(_, meshes)| ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through());
-        let bundles = |drawn: Vec<(PlantedMesh<'_>, &SpeciesMeshes)>| -> Vec<PlantBundle> {
-            drawn
-                .into_iter()
-                .map(|(planted, meshes)| plant_bundle(chunk_entity, planted, meshes))
-                .collect()
-        };
-        commands.spawn_batch(bundles(opaque));
-        let shaded: Vec<_> = bundles(lit_through)
-            .into_iter()
-            .map(|bundle| (bundle, TransmittedShadowReceiver))
-            .collect();
-        commands.spawn_batch(shaded);
+        let mut close = Vec::new();
+        let mut others = Vec::new();
+        for planted in chunk.meshes {
+            let Some(meshes) = species.drawing(&planted) else {
+                continue;
+            };
+            let form = species.stand_in_form(&planted);
+            let lit_through = ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through();
+            let bundle = plant_bundle(chunk_entity, planted, meshes);
+            match form {
+                Some(form) => close.push((lit_through, (bundle, form))),
+                None => others.push((lit_through, bundle)),
+            }
+        }
+        spawn_plants(commands, close);
+        spawn_plants(commands, others);
     }
     far.plant(commands, root, release);
+}
+
+/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
+fn spawn_plants<B: Bundle<Effect: NoBundleEffect>>(
+    commands: &mut Commands,
+    plants: Vec<(bool, B)>,
+) {
+    let (lit_through, opaque): (Vec<_>, Vec<_>) = plants
+        .into_iter()
+        .partition(|(lit_through, _)| *lit_through);
+    let shaded: Vec<_> = lit_through
+        .into_iter()
+        .map(|(_, plant)| (plant, TransmittedShadowReceiver))
+        .collect();
+    commands.spawn_batch(shaded);
+    let opaque: Vec<_> = opaque.into_iter().map(|(_, plant)| plant).collect();
+    commands.spawn_batch(opaque);
 }
 
 /// What one plant mesh spawns with.
@@ -699,14 +739,13 @@ mod tests {
     use crate::tests::Scratch;
 
     #[test]
-    fn a_plant_is_ranged_by_its_own_kind_and_its_close_mesh() {
-        let close: BTreeSet<String> = ["cypress", "olive"].map(str::to_owned).into();
+    fn a_plant_is_ranged_with_a_close_mesh_only_where_its_species_has_one() {
+        let close: BTreeSet<String> = ["olive".to_owned()].into();
         let ranging = Ranging {
             choice: GardenChoice::Ultra,
             lines: ViewLines::default(),
             close: &close,
         };
-        assert_eq!(ranging.finest_of("cypress"), Finest::DenseClose);
         assert_eq!(ranging.finest_of("olive"), Finest::Close);
         assert_eq!(ranging.finest_of("holm-oak"), Finest::Detail);
     }
@@ -788,6 +827,36 @@ mod tests {
             planted.sort();
             assert_eq!(planted, ranged, "{choice:?}, close meshes of {close:?}");
         }
+    }
+
+    #[test]
+    fn a_close_mesh_and_no_other_knows_where_its_plant_has_the_detail_mesh() {
+        let scratch = Scratch::new("gardens-plan-detail-places");
+        fixtures::write_close_release(&scratch.0);
+        let release = read_release(&scratch.0).expect("the close fixture");
+        let close = usable_close(&release);
+        let ranging = Ranging::new(&release, GardenChoice::Ultra, ViewLines::L1440, &close);
+        let meshes: Vec<_> = chunk_plans(&release, ranging)
+            .into_iter()
+            .flat_map(|chunk| chunk.meshes)
+            .collect();
+        let plant_of = |mesh: &PlantedMesh<'_>| mesh.name.rsplit_once(' ').unwrap().0.to_owned();
+        let mut close_meshes = 0;
+        for mesh in &meshes {
+            if mesh.ranged.tier != Tier::Close {
+                assert!(mesh.detail.is_none(), "{}", mesh.name);
+                continue;
+            }
+            close_meshes += 1;
+            let detail = meshes
+                .iter()
+                .find(|other| {
+                    other.ranged.tier == Tier::Detail && plant_of(other) == plant_of(mesh)
+                })
+                .expect("its detail mesh");
+            assert_eq!(mesh.detail, Some((detail.transform, detail.aabb)));
+        }
+        assert!(close_meshes > 0);
     }
 
     #[test]

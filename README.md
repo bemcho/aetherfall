@@ -186,8 +186,12 @@ Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with t
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
 its save points and on quit. A plain launch, `--home` or
 `--continue` loads that save, paused where it was saved. `--new` starts a new
-Month without reading the file, and that Month is saved over it at its first
-save point. A save that cannot be loaded is
+Month and leaves the file alone until that Month's first save point, which saves
+over it. A finished Month is never saved over: it is first kept as
+`home/save-slots/finished-<number>-<state hash>.ron`. **Load** lists the finished
+Months under the slots, opens one to show its summary, and only there the
+player deletes one. The running Month is saved to the file before a finished one
+is shown, also after `--new`, and **Back** opens it again. A save that cannot be loaded is
 renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
 write as `Home <tick>: loaded <path> hash <16 hex>` and
 `Home <tick>: saved <path> hash <16 hex>`.
@@ -337,6 +341,8 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
+| `--slow-spots DIR` | Record where the City is slow into a new folder under DIR (absolute): every frame in `frames.csv`, and for each slow place a row in `spots.csv`, a picture and a shot file (`--rock-city --capture spot-01.ron --capture-out FOLDER` films it). `elapsed_s` counts seconds spent at Home; `hour_after_dawn` is in hours, of the 24 of the City's day, from the start of its dawn. A picture that cannot be read ends the pictures, not the rows. |
+| `--slow-spots-below FPS` | With `--slow-spots`: the last second, rolling with the frames, is slow under FPS, 5 to 240, default 25. A sudden fall under 60 % of the median of the last 10 s is recorded too, so a fall through the limit is a `drop` first and `below` 5 s later if it lasts. |
 | `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
 | `--no-sky-flashes` | Disable distant lightning. |
 | `--no-frame-rate` | Hide the frame rate counter. |
