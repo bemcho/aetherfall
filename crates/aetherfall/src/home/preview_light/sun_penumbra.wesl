@@ -411,8 +411,8 @@ fn sample_soft_cascade(
     return mix(engine_light, light_past_near_throwers(map, disc, engine_light, frag_coord_xy), share);
 }
 
-/// The share of the sun that a plant's own crown lets through to this point; 1 on all else. Only a
-/// plant that throws no shadow sets it (`garden_motion.wesl`).
+/// The share of the sun that a plant's own crown lets through to this point. Only the plants' shader
+/// sets it (`garden_motion.wesl`), and to less than 1 on a tree that throws no shadow.
 var<private> plant_own_shade: f32 = 1.0;
 
 fn set_plant_own_shade(shade: f32) {

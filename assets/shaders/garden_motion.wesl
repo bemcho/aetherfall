@@ -5,8 +5,9 @@
 //
 // World metres, Y up. The root is the plant's origin, the translation of its world matrix. Its
 // height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
-// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The fragment stages are
-// Bevy's standard ones, except in a depth-only prepass (the end of this file).
+// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The end of this file has
+// two fragment stages of its own: the depth-only prepass, and the main pass with a plant's own
+// shade. All others are Bevy's.
 //
 // An upright plant grows up from its root. A hanging one (ivy from the rock, a beam's bunches)
 // holds on at its root and hangs below it, with what it hangs before at its local -Z.

@@ -39,6 +39,9 @@ const FORWARD: &[&str] = &[
     "VISIBILITY_RANGE_DITHER",
 ];
 
+/// Ultra's leaves, which let light through.
+const LEAF: &str = "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION";
+
 /// The Rock City look's prepass (`home/art/look.rs`): depth and normals for the SSAO, with motion
 /// vectors so the motion branch is checked too.
 const PREPASS: &[&str] = &[
@@ -557,6 +560,15 @@ fn the_main_pass_shades_a_plant_with_its_own_crown_and_still_dithers() {
     }
 }
 
+#[test]
+fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
+    for form in FORMS {
+        let wgsl = check(&shader_source(), &[FORWARD, form, &[LEAF]].concat())
+            .unwrap_or_else(|error| panic!("{form:?}: {error}"));
+        assert!(wgsl.contains("plant_own_shade"));
+    }
+}
+
 /// A far shape has colours and no texture places.
 #[test]
 fn a_mesh_with_colours_alone_compiles_for_the_main_pass() {
@@ -584,18 +596,26 @@ fn the_plants_compile_against_a_shadow_shader_we_do_not_know() {
     }
 }
 
-/// The fragment stage of `garden_motion.wesl` takes the steps of Bevy's `pbr.wesl`. When this
-/// fails, compare the two and then take the new checksum.
+/// The main pass of `garden_motion.wesl` takes the steps of Bevy's `pbr.wesl` and hands on the
+/// fields of its `VertexOutput`. When this fails, compare them and then take the new checksum.
 #[test]
-fn the_fragment_stage_was_written_after_this_text_of_bevys() {
-    let pbr = registry_source("bevy_pbr")
+fn the_main_pass_was_written_after_these_texts_of_bevys() {
+    let render = registry_source("bevy_pbr")
         .expect("Bevy's source")
-        .join("render/pbr.wesl");
-    let text = fs::read_to_string(pbr).expect("Bevy's main shader");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(text)),
-        "b55b4ce87cddba2fa2ba899490d54e4c21eaea7b85659f57937ca8b2a071525c"
-    );
+        .join("render");
+    for (file, sha256) in [
+        (
+            "pbr.wesl",
+            "b55b4ce87cddba2fa2ba899490d54e4c21eaea7b85659f57937ca8b2a071525c",
+        ),
+        (
+            "forward_io.wesl",
+            "34102f71b5a4e5b171490d992565eac737864dd088eb53edf31971027c59bdb1",
+        ),
+    ] {
+        let text = fs::read_to_string(render.join(file)).expect(file);
+        assert_eq!(format!("{:x}", Sha256::digest(text)), sha256, "{file}");
+    }
 }
 
 #[test]
