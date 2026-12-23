@@ -1574,3 +1574,15 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 23/12/2026, task `install-sh`.
 - **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
   full `unzip` and name the missing package.
+
+## Two games at once can lose a Month (macOS and Windows, rare)
+
+- **What and how it shows:** nothing limits the game to one copy, so two that are open
+  together save over each other. After an earlier version there are two rarer orders: the
+  second game moves the old save while the first, started from another folder or after a
+  failed move, stands on an empty Month and later saves that over it. Found by reading.
+- **Where:** `crates/aetherfall/src/home/save_folder.rs`, `home/driver.rs`.
+- **Found:** 23/12/2026, review 2 of task `save-folder`. The README asks to close the
+  earlier version first.
+- **Suggested fix:** a lock on the save in use for the whole run; a second game says so
+  and does not save.

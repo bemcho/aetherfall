@@ -118,7 +118,11 @@ fn one_game_at_a_time(places: &Places) -> Result<File, MoveError> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        let file = File::create(&path)?;
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
         file.lock()?;
         Ok(file)
     };
