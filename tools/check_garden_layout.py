@@ -52,7 +52,11 @@ none of the four.
         "elevation": {"detail": 3.29, "distance": 3.28},
         "scale": {"detail": [16.41, 15.87], "distance": [18.07, 16.50]}
       }],
-      "diffuse_transmission": {"<species>": share}
+      "diffuse_transmission": {"<species>": share},
+      "far": {"leaf_light": share, "shapes": [{
+        "file": "far/20-19.glb", "mesh": 0, "from_m": 150, "two_sided": false,
+        "middle": [-112.2, 14.1, 270.9], "half": [15.9, 6.2, 16.3], "glow": "<species>"
+      }]}
     }
     - `species`: every species of the release, with the bounds of its mesh in each tier as the
       study's assemblies.json gives them: `radius` the largest horizontal distance from the
@@ -67,6 +71,13 @@ none of the four.
     - `diffuse_transmission` (optional): species to the share of light, 0 to 1, that passes
       through its leaves. Each key is a species of `species`. The game uses the shares only in
       a release with a close tier.
+    - `far` (optional): meshes that each stand from afar for a group of plants. `from_m` metres from
+      its `middle` a shape takes over; `middle` and `half` give its box in the plants' metres;
+      `glow` (optional) is the species whose glow it has, and `leaf_light` the light that passes
+      through all of them at Ultra. A plant names its shape as `"far": <number in shapes>`; one
+      without never gives way. Each shape has plants, and each of them stands, in every tier, no
+      farther from the middle than the box's corners: the game counts on that when it takes the
+      plants away.
 
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
@@ -82,6 +93,11 @@ none of the four.
     is taken, and no folder stands in `maps/`. The game reads the maps of `species/close/` only at
     Ultra, all of them before any close mesh, and a bad, missing or unlisted one costs every species
     its close mesh.
+
+`far/<name>.glb`
+    The meshes of the far shapes, any number to a file, each one primitive with POSITION from the
+    shape's middle, NORMAL and COLOR_0 and nothing else: one kind of point for all. No image and no
+    second file. No mesh and no GLB there is without a shape.
 
 `subtractions.json`
     {"<tier>": [
@@ -130,6 +146,11 @@ DRAWN_TIER = "detail"
 FORMAT = 1
 FORBIDDEN = ("gardens-detail.glb", "gardens-distance.glb")
 GLB_ATTRIBUTES = ("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1")
+FAR = "far"
+FAR_ATTRIBUTES = {"POSITION", "NORMAL", "COLOR_0"}
+FAR_FILE = re.compile(r"far/[a-z0-9][a-z0-9_-]*\.glb")
+SHADOWS_END_M = 60  # The game's plants throw shadows up to here (`casting.rs`).
+ROUNDING_M = 0.01  # The places in the layout are rounded to millimetres.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SPECIES_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
@@ -324,9 +345,11 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
     check_counts(layout.get("counts"), tally, close_tier, problems)
     if "diffuse_transmission" in layout:
         check_leaf_light(layout["diffuse_transmission"], species, problems)
+    shapes = check_far(folder, layout, species, problems)
     plants = sum(tally[TIERS[0]].values()) if tally else 0
     close = f"{len(with_close)} with a close mesh, " if close_tier else ""
-    return f"{plants} plants, {len(species)} species, {close}"
+    far = f"{shapes} far shapes, " if shapes else ""
+    return f"{plants} plants, {len(species)} species, {close}{far}"
 
 
 def check_species(folder: Path, species, close_tier: bool, sums: dict[str, str],
@@ -383,6 +406,119 @@ def check_leaf_light(shares, species: set[str], problems: list[str]) -> None:
             problems.append(f"{where}: {name!r} is not in the species list")
         if not (finite(share) and 0 <= as_f32(share) <= 1):
             problems.append(f"{where}: {name!r} has a share that is not within 0 to 1")
+
+
+def check_far(folder: Path, layout: dict, species: set[str], problems: list[str]) -> int:
+    """Checks the far shapes, their files and the plants that name them; how many there are."""
+    where = f"{LAYOUT}: {FAR}"
+    far = layout.get(FAR, {"leaf_light": 0, "shapes": []})
+    shapes = far.get("shapes") if isinstance(far, dict) else None
+    if not isinstance(shapes, list) or not (finite(far.get("leaf_light"))
+                                            and 0 <= far["leaf_light"] <= 1):
+        problems.append(f"{where}: needs a leaf_light within 0 to 1 and a list of shapes")
+        return 0
+    boxes = {number: shape for number, shape in enumerate(shapes)
+             if check_far_shape(shape, f"{where}: shape {number}", species, problems)}
+    check_far_plants(layout.get("plants"), boxes, len(shapes), problems)
+    check_far_files(folder, boxes, problems)
+    return len(shapes)
+
+
+def check_far_shape(shape, label: str, species: set[str], problems: list[str]) -> bool:
+    if not isinstance(shape, dict):
+        problems.append(f"{label}: not an object")
+        return False
+    before = len(problems)
+    if not (isinstance(shape.get("file"), str) and FAR_FILE.fullmatch(shape["file"])):
+        problems.append(f"{label}: file {shape.get('file')!r} is not a GLB in {FAR}/")
+    if not (whole(shape.get("mesh")) and shape["mesh"] >= 0):
+        problems.append(f"{label}: mesh is not a number of a mesh")
+    if not positive(shape.get("from_m")):
+        problems.append(f"{label}: from_m must be positive")
+    elif shape["from_m"] < SHADOWS_END_M:
+        problems.append(f"{label}: takes over where its plants still throw shadows")
+    if not isinstance(shape.get("two_sided"), bool):
+        problems.append(f"{label}: two_sided is neither true nor false")
+    if not is_place(shape.get("middle"), finite) or not is_place(shape.get("half"), positive):
+        problems.append(f"{label}: needs a middle and a positive half of three numbers each")
+    glow = shape.get("glow")
+    if glow is not None and not (isinstance(glow, str) and glow in species):
+        problems.append(f"{label}: glow {glow!r} is not in the species list")
+    return len(problems) == before
+
+
+def is_place(value, number) -> bool:
+    return isinstance(value, list) and len(value) == 3 and all(number(part) for part in value)
+
+
+def check_far_plants(plants, boxes: dict[int, dict], count: int, problems: list[str]) -> None:
+    stood_for = set()
+    for index, plant in enumerate(plants if isinstance(plants, list) else ()):
+        number = plant.get(FAR) if isinstance(plant, dict) else None
+        if number is None:
+            continue
+        label = f"{LAYOUT}: plants[{index}]"
+        if not (whole(number) and 0 <= number < count):
+            problems.append(f"{label}: far {number!r} names no shape")
+            continue
+        stood_for.add(number)
+        if number in boxes and not stands_within(plant, boxes[number]):
+            problems.append(f"{label}: stands outside the box of its far shape {number}")
+    for number in sorted(set(range(count)) - stood_for):
+        problems.append(f"{LAYOUT}: {FAR}: shape {number} stands for no plant")
+
+
+def stands_within(plant: dict, shape: dict) -> bool:
+    """Whether every tier of the plant stands as near the middle as the box's corners."""
+    elevations = plant.get("elevation")
+    ground = plant.get("east"), plant.get("south")
+    if not isinstance(elevations, dict) or not all(finite(value) for value in ground):
+        return True  # `check_plants` reports it.
+    radius = math.hypot(*shape["half"])
+    return all(math.dist((ground[0], up, ground[1]), shape["middle"]) <= radius
+               for up in elevations.values() if finite(up))
+
+
+def check_far_files(folder: Path, boxes: dict[int, dict], problems: list[str]) -> None:
+    """Each shape's mesh is in its file and in its box, and no mesh and no file is left over."""
+    by_file: dict[str, list[tuple[int, dict]]] = {}
+    for number, shape in boxes.items():
+        by_file.setdefault(shape["file"], []).append((number, shape))
+    for path in (folder / FAR).rglob("*") if (folder / FAR).is_dir() else ():
+        name = path.relative_to(folder).as_posix()
+        if path.is_file() and name not in by_file:
+            problems.append(f"{name}: no far shape of the layout")
+    for name, shapes in sorted(by_file.items()):
+        if not (folder / name).is_file():
+            problems.append(f"{name}: missing")
+            continue
+        try:
+            check_far_glb(glb_json((folder / name).read_bytes()), name, shapes, problems)
+        except ValueError as error:
+            problems.append(f"{name}: {error}")
+
+
+def check_far_glb(gltf: dict, name: str, shapes: list[tuple[int, dict]],
+                  problems: list[str]) -> None:
+    meshes, accessors = objects(gltf, "meshes"), objects(gltf, "accessors")
+    if named_uris(gltf) or objects(gltf, "images"):
+        problems.append(f"{name}: holds or names an image or a second file")
+    if sorted(shape["mesh"] for _, shape in shapes) != list(range(len(meshes))):
+        problems.append(f"{name}: its {len(meshes)} meshes are not one for each of its shapes")
+    for number, shape in shapes:
+        primitives = objects(named_by(meshes, shape["mesh"], "mesh"), "primitives")
+        attributes = primitives[0].get("attributes") if len(primitives) == 1 else None
+        if not isinstance(attributes, dict) or set(attributes) != FAR_ATTRIBUTES:
+            problems.append(f"{name}: shape {number} needs one primitive with "
+                            f"{', '.join(sorted(FAR_ATTRIBUTES))} alone")
+            continue
+        points = named_by(accessors, attributes["POSITION"], "accessor")
+        corners = [points.get("min"), points.get("max")]
+        if not all(is_place(corner, finite) for corner in corners) or any(
+            abs(value) > half + ROUNDING_M
+            for corner in corners for value, half in zip(corner, shape["half"])
+        ):
+            problems.append(f"{name}: shape {number} reaches out of its box")
 
 
 def check_glb(folder: Path, name: str, sums: dict[str, str], problems: list[str]) -> None:

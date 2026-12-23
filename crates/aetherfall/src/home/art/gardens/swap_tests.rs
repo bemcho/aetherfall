@@ -160,7 +160,7 @@ fn glb(materials: &[&str], map: ColourMap<'_>) -> Vec<u8> {
 }
 
 /// The GLB container of a JSON chunk and a binary chunk.
-fn container(mut text: Vec<u8>, mut binary: Vec<u8>) -> Vec<u8> {
+pub(super) fn container(mut text: Vec<u8>, mut binary: Vec<u8>) -> Vec<u8> {
     text.resize(text.len().next_multiple_of(4), b' ');
     binary.resize(binary.len().next_multiple_of(4), 0);
     let length = 12 + 8 + text.len() + 8 + binary.len();
@@ -277,6 +277,7 @@ pub(super) struct Source<'a> {
 pub(super) struct HeldReader {
     files: MemoryAssetReader,
     held: Arc<Mutex<BTreeSet<PathBuf>>>,
+    reads: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl HeldReader {
@@ -295,11 +296,20 @@ impl HeldReader {
         Self {
             files: MemoryAssetReader { root: memory },
             held: Arc::new(Mutex::new(source.held.iter().map(PathBuf::from).collect())),
+            reads: Arc::default(),
         }
     }
 
     fn holds(&self, path: &Path) -> bool {
         self.held.lock().expect("the held files").contains(path)
+    }
+
+    pub(super) fn times_read(&self, file: &str) -> usize {
+        let reads = self.reads.lock().expect("the reads");
+        reads
+            .iter()
+            .filter(|read| **read == Path::new(file))
+            .count()
     }
 
     pub(super) fn let_go(&self, file: &str) {
@@ -315,6 +325,7 @@ impl AssetReader for HeldReader {
         while self.holds(path) {
             yield_now().await;
         }
+        self.reads.lock().expect("the reads").push(path.to_owned());
         self.files.read(path).await
     }
 
