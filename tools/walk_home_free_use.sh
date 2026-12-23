@@ -43,6 +43,11 @@ rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" "$ready
     "$save" "$out"/home-free-use.bad*.ron \
     "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-free-use-reload-new-month.png"
+for settings_dir in "$ready_out/data/aetherfall" "$out/data/aetherfall" \
+    "$reload_out/data/aetherfall"; do
+    mkdir -p -- "$settings_dir"
+    walk_settings >"$settings_dir/settings.txt"
+done
 mkdir -p -- "$ready_out" "$out"
 cp -- "$ready_staged" "$ready_save"
 cp -- "$staged" "$save"

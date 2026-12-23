@@ -377,7 +377,14 @@ mod tests {
         check_picture(world, || true, |_| true, |_| true, |_| true);
     }
 
+    /// The sea's maps would load, and fail, on a thread of their own while a cover waits for the sky.
+    fn store_clouds_off(scratch: &Scratch) {
+        std::fs::write(scratch.0.join("settings.txt"), "game.clouds = off\n")
+            .expect("a settings file");
+    }
+
     fn preview(scratch: &Scratch) -> App {
+        store_clouds_off(scratch);
         let mut app = launch_app_with(scratch, &["--rock-city"], renderer_with_picture);
         app.update();
         load_theme_fonts(&mut app);
@@ -750,6 +757,7 @@ mod tests {
     #[test]
     fn rock_city_waits_for_the_painting_from_the_first_extraction() {
         let scratch = Scratch::new("cover-rock-sky");
+        store_clouds_off(&scratch);
         let mut app = launch_app_with(&scratch, &["--rock-city"], mock_renderer);
         app.update();
         load_theme_fonts(&mut app);
@@ -1207,13 +1215,14 @@ mod tests {
             !home.has_expired(at_limit - Duration::from_millis(1)),
             "and not before it"
         );
-        home.hold_for_the_city(at_limit + Duration::from_secs(50));
+        let last_awaited = at_limit + Duration::from_secs(50);
+        home.hold_for_the_city(last_awaited);
         assert!(
-            !home.has_expired(at_limit + Duration::from_secs(50)),
+            !home.has_expired(last_awaited),
             "without this the cover would lift at 20 s over a city that is still warming up"
         );
         assert!(
-            home.has_expired(at_limit + Duration::from_secs(60)),
+            home.has_expired(last_awaited + View::Home.limit()),
             "the limit counts again from the last frame the city was awaited"
         );
         let mut battle = Cover::new(View::Battle, started);
@@ -1226,6 +1235,7 @@ mod tests {
 
     /// `--rock-city` under its Home cover, with a new city that is waited for.
     fn rock_city_waiting_for_the_new_city(scratch: &Scratch) -> App {
+        store_clouds_off(scratch);
         let mut app = launch_app_with(scratch, &["--rock-city"], renderer_with_picture);
         app.update();
         load_theme_fonts(&mut app);

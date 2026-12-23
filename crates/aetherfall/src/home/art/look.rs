@@ -646,9 +646,11 @@ mod tests {
     /// The Settings file of a player who chose TAA and took the sun shadows off, so that live Home
     /// without the look stands in today's light.
     const TAA_CHOSEN: &str = "game.gfx_aa = taa\ngame.gfx_sun_shadows = off\n";
+    /// Today's sky, which a camera without `Hdr` needs: the clouds bring one.
+    const CLOUDS_OFF: &str = "game.clouds = off\n";
 
     fn store_the_golden_light_under_taa(scratch: &Scratch, value: &str) {
-        let lines = format!("{TAA_CHOSEN}game.{HOME_LOOK_SETTING} = {value}\n");
+        let lines = format!("{TAA_CHOSEN}{CLOUDS_OFF}game.{HOME_LOOK_SETTING} = {value}\n");
         fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
 
@@ -1031,7 +1033,8 @@ mod tests {
     fn live_home_without_a_stored_choice_is_without_the_look_from_its_first_frame() {
         let scratch = Scratch::new("city-look-live-home");
         // The look's choice is the one left out.
-        fs::write(scratch.0.join("settings.txt"), TAA_CHOSEN).expect("a settings file");
+        let lines = format!("{TAA_CHOSEN}{CLOUDS_OFF}");
+        fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
 

@@ -95,7 +95,7 @@ rm -f -- "$font_report" "$log" "$settings"
 # every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants over the
 # pictures whose brass is counted and whose change is measured.
 mkdir -p -- "${settings%/*}"
-printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
+walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.

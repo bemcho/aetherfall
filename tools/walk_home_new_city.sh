@@ -135,7 +135,7 @@ visit() {
     # SMAA, stored by the walk itself, so the default does not matter: under TAA no two pictures of
     # one view are alike. Gardens Off: Ultra, the default, plants over the roofs that are clicked.
     mkdir -p "$out/data/aetherfall"
-    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
+    walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
     save="$out/scratch/board_day8.ron"
     cp "$fixture" "$save"
     printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||

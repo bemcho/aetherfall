@@ -160,18 +160,15 @@ steam_quality() {
 }
 
 # A run's settings file: its Steam row, live Home's golden light off, SMAA, the gardens off, and
-# for `clouds` the Clouds row. The limits were calibrated on live Home's plain daylight, and `still`
+# the Clouds row, High for `clouds` and Off for the others. The limits were calibrated on live Home's plain daylight, and `still`
 # is the path without HDR: the golden light would tint the one and add HDR to the other.
 steam_settings() {
-    local quality
+    local quality rows
     quality=$(steam_quality "$1")
-    printf 'game.steam = %s\n' "$quality"
-    printf 'game.gfx_home_look = off\n'
-    printf 'game.gfx_aa = smaa\n'
-    printf 'game.gardens = off\n'
-    if [[ $1 == clouds ]]; then
-        printf 'game.clouds = high\n'
-    fi
+    rows=("game.steam = $quality" 'game.gfx_home_look = off' 'game.gfx_aa = smaa'
+        'game.gardens = off')
+    [[ $1 != clouds ]] || rows+=('game.clouds = high')
+    walk_settings "${rows[@]}"
 }
 
 # The runs that hold the steam still use the walk's still flags; the others let it move.

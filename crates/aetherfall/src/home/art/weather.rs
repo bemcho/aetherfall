@@ -12,8 +12,10 @@
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low, High
 //!   or Ultra, for the workshop steam while its own row is on and the city shows. The steam's row
-//!   is High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
-//!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
+//!   is High by default. A new player's Clouds is Ultra (owner, 23/12/2026: "yes ultra
+//!   default"), or Off, today's sky, on a card the driver reports under 5 GiB ([`CardMemory`]). A
+//!   stored choice is never changed. With Low or High the days are brighter than with Off. Leaving
+//!   Home takes the pass off.
 //! - **Ultra** draws one sea of clouds in place of all those layers (`sea.rs`,
 //!   `assets/shaders/home_cloud_sea.wesl`), in this pass and with its steam and targets. The
 //!   layers' guard and light shares have no part in it. Until its maps are on the GPU and its
@@ -244,18 +246,28 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// The owner's decision (22/12/2026): a new player's sky is today's sky.
-    const DEFAULT: Self = Self::Off;
+    /// The owner's decision (23/12/2026, "yes ultra default"): a new player starts with Ultra.
+    const DEFAULT: Self = Self::Ultra;
 
-    /// The quality a stored `game.clouds` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownClouds> {
+    /// The quality a stored `game.clouds` value names; without one it is `unchosen`.
+    fn from_setting(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownClouds> {
         match value {
-            None => Ok(Self::DEFAULT),
+            None => Ok(unchosen),
             Some("off") => Ok(Self::Off),
             Some("low") => Ok(Self::Low),
             Some("high") => Ok(Self::High),
             Some("ultra") => Ok(Self::Ultra),
             Some(other) => Err(UnknownClouds(other.to_owned())),
+        }
+    }
+
+    /// The value the settings file holds for the quality.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Ultra => "ultra",
         }
     }
 
@@ -284,10 +296,68 @@ impl CloudQuality {
     }
 }
 
-/// Whether the Clouds row asks for Ultra's sea.
-fn asks_for_the_sea(settings: Option<&Settings>) -> bool {
-    let stored = settings.and_then(|settings| settings.game_value(CLOUDS_SETTING));
-    CloudQuality::from_setting(stored) == Ok(CloudQuality::Ultra)
+/// The smallest card on which Ultra is a new player's default. By the memory budget's own sum,
+/// Home's other defaults with the sea and the whole city held come to some 4.75 GiB.
+const ULTRA_BY_DEFAULT_FROM_BYTES: u64 = 5 << 30;
+
+/// The graphics card's own memory in bytes. `None` where the driver reports none, as Mesa's AMD
+/// driver, macOS and a headless app do.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+struct CardMemory(Option<u64>);
+
+impl CardMemory {
+    /// The quality of a player with no stored choice: the default, or today's sky on a card too
+    /// small for it.
+    fn unchosen_clouds(self) -> CloudQuality {
+        match self.0 {
+            Some(bytes) if bytes < ULTRA_BY_DEFAULT_FROM_BYTES => CloudQuality::Off,
+            _ => CloudQuality::DEFAULT,
+        }
+    }
+}
+
+/// For the painted sky's tests in an app with no Settings file to store Clouds off in: a card too
+/// small for the default.
+#[cfg(test)]
+pub(super) fn keep_todays_sky(app: &mut App) {
+    app.insert_resource(CardMemory(Some(0)));
+}
+
+fn read_the_card(device: Res<RenderDevice>, mut card: ResMut<CardMemory>) {
+    card.0 = gt_stream::read_vram(&device).map(|reading| reading.card);
+}
+
+/// The Clouds row as it is in force: the stored choice, or without one what the card allows.
+#[derive(SystemParam)]
+struct CloudsRow<'w> {
+    settings: Option<Res<'w, Settings>>,
+    card: Option<Res<'w, CardMemory>>,
+}
+
+impl CloudsRow<'_> {
+    fn stored(&self) -> Option<&str> {
+        self.settings
+            .as_deref()
+            .and_then(|settings| settings.game_value(CLOUDS_SETTING))
+    }
+
+    fn card(&self) -> CardMemory {
+        self.card.as_deref().copied().unwrap_or_default()
+    }
+
+    /// The quality in force, and the stored value it stands in for when that one names none.
+    fn in_force(&self) -> (CloudQuality, Option<UnknownClouds>) {
+        let unchosen = self.card().unchosen_clouds();
+        or_default(
+            CloudQuality::from_setting(self.stored(), unchosen),
+            unchosen,
+        )
+    }
+
+    /// Whether the pass is to draw Ultra's sea.
+    fn asks_for_the_sea(&self) -> bool {
+        self.in_force().0 == CloudQuality::Ultra
+    }
 }
 
 /// How much one weather frame marches: the target's divisor of the window on each axis, the
@@ -615,24 +685,47 @@ pub(super) fn add(app: &mut App) {
     }
 }
 
-/// Registers the Game tab's Clouds row in its place.
+/// Registers the Game tab's Clouds row in its place, once the card's size is known.
 fn add_clouds_setting(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<CardMemory>().add_systems(
         Startup,
-        register_clouds_setting
-            .in_set(GameTabRow::Clouds)
-            .run_if(resource_exists::<GameRows>)
-            .run_if(resource_exists::<HomeText>),
+        (
+            read_the_card.run_if(resource_exists::<RenderDevice>),
+            register_clouds_setting
+                .in_set(GameTabRow::Clouds)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        )
+            .chain(),
     );
 }
 
-fn register_clouds_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_game_row(clouds_row(&text))
+/// The row's default is the quality a player with no stored choice gets on this card, so that
+/// Settings shows what is in force.
+fn register_clouds_setting(text: Res<HomeText>, clouds: CloudsRow, mut rows: ResMut<GameRows>) {
+    if let Some(report) = small_card_report(clouds.stored(), clouds.card()) {
+        warn!("{report}");
+    }
+    rows.register_game_row(clouds_row(&text, clouds.card().unchosen_clouds()))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Clouds" row: Off, Low, High and Ultra, Off by default.
-fn clouds_row(text: &HomeText) -> GameRow {
+/// What the log says once, at the start, where `card` keeps a player with no stored choice from the
+/// default.
+fn small_card_report(stored: Option<&str>, card: CardMemory) -> Option<String> {
+    let unchosen = card.unchosen_clouds();
+    (stored.is_none() && unchosen != CloudQuality::DEFAULT).then(|| {
+        format!(
+            "Home weather: the graphics card has under {} GiB of memory, so Clouds starts \
+             {unchosen:?}, not {:?}",
+            ULTRA_BY_DEFAULT_FROM_BYTES >> 30,
+            CloudQuality::DEFAULT
+        )
+    })
+}
+
+/// The Game tab's "Clouds" row: Off, Low, High and Ultra, at `unchosen` while none is stored.
+fn clouds_row(text: &HomeText, unchosen: CloudQuality) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
         label: text.line(&format!("weather.clouds.{value}")).to_owned(),
@@ -641,7 +734,7 @@ fn clouds_row(text: &HomeText) -> GameRow {
         key: CLOUDS_SETTING.to_owned(),
         label: text.line("weather.clouds_label").to_owned(),
         choices: ["off", "low", "high", "ultra"].map(choice).to_vec(),
-        default: "off".to_owned(),
+        default: unchosen.word().to_owned(),
     }
 }
 
@@ -754,6 +847,7 @@ impl FreshWeather<'_> {
 #[derive(SystemParam)]
 pub(super) struct PassRequest<'w, 's> {
     settings: Option<Res<'w, Settings>>,
+    clouds: CloudsRow<'w>,
     sky: Query<'w, 's, (), With<SkyRoot>>,
     city: ShownCity<'w, 's>,
     vents: Option<Res<'w, SteamVents>>,
@@ -819,10 +913,7 @@ impl PassRequest<'_, '_> {
     }
 
     fn wanted(&self) -> Wanted {
-        let (clouds, unknown_clouds) = or_default(
-            CloudQuality::from_setting(self.stored(CLOUDS_SETTING)),
-            CloudQuality::DEFAULT,
-        );
+        let (clouds, unknown_clouds) = self.clouds.in_force();
         let (steam, unknown_steam) = or_default(
             SteamQuality::from_setting(self.stored(STEAM_SETTING)),
             SteamQuality::DEFAULT,
@@ -860,7 +951,7 @@ fn ride_the_home_camera(
     fresh: FreshWeather,
 ) {
     let wanted = request.wanted();
-    report_unknown_values(&wanted, &mut visit);
+    report_unknown_values(&wanted, request.clouds.card(), &mut visit);
     let rider = if wanted.is_nothing() {
         None
     } else {
@@ -881,13 +972,13 @@ fn ride_the_home_camera(
 }
 
 /// An unknown row value is the default, and is reported once a visit.
-fn report_unknown_values(wanted: &Wanted, visit: &mut WeatherVisit) {
+fn report_unknown_values(wanted: &Wanted, card: CardMemory, visit: &mut WeatherVisit) {
     if let Some(unknown) = &wanted.unknown_clouds
         && visit.first_time(VisitLine::UnknownClouds)
     {
         warn!(
             "Home weather: {unknown}; Clouds falls back to {:?}",
-            CloudQuality::DEFAULT
+            card.unchosen_clouds()
         );
     }
     if let Some(unknown) = &wanted.unknown_steam
@@ -2865,32 +2956,169 @@ mod tests {
             ("high", CloudQuality::High),
             ("ultra", CloudQuality::Ultra),
         ] {
-            assert_eq!(CloudQuality::from_setting(Some(value)), Ok(quality));
+            let unchosen = CloudQuality::Off;
+            assert_eq!(
+                CloudQuality::from_setting(Some(value), unchosen),
+                Ok(quality)
+            );
+            assert_eq!(quality.word(), value);
+        }
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// The Rock City preview, with the Clouds row stored as `choice` or not at all, on a card the
+    /// driver reports to hold `card_bytes`.
+    fn rock_city_app_on_a_card(scratch: &Scratch, choice: Option<&str>, card_bytes: u64) -> App {
+        clouds_settings(scratch, choice);
+        let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
+            app.insert_resource(CardMemory(Some(card_bytes)));
+        });
+        app.update();
+        app.update();
+        app
+    }
+
+    /// The choice Settings shows on the Clouds row.
+    fn shown_clouds(app: &mut App) -> String {
+        let text = app.world().resource::<HomeText>().clone();
+        let label = text.line("weather.clouds_label");
+        let choices = ["off", "low", "high", "ultra"]
+            .map(|value| text.line(&format!("weather.clouds.{value}")).to_owned());
+        open_the_game_tab(app, label);
+        screen_texts_around(app, label)
+            .into_iter()
+            .skip_while(|line| line != label)
+            .find(|line| choices.contains(line))
+            .expect("the Clouds row shows a choice")
+    }
+
+    fn stored_settings(scratch: &Scratch) -> String {
+        std::fs::read_to_string(scratch.0.join("settings.txt")).expect("the settings file")
+    }
+
+    #[test]
+    fn a_new_player_starts_with_clouds_ultra_and_settings_says_so() {
+        assert_eq!(CloudQuality::DEFAULT, CloudQuality::Ultra);
+
+        let scratch = Scratch::new("weather-default-ultra");
+        let mut app = rock_city_app(&scratch, None);
+        app.update();
+
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
+        assert_eq!(seas(&mut app), 1);
+        let text = app.world().resource::<HomeText>().clone();
+        assert_eq!(shown_clouds(&mut app), text.line("weather.clouds.ultra"));
+    }
+
+    #[test]
+    fn only_a_card_reported_under_five_gib_starts_with_todays_sky() {
+        for (card, unchosen) in [
+            (None, CloudQuality::Ultra),
+            (Some(2 * GIB), CloudQuality::Off),
+            (Some(4 * GIB), CloudQuality::Off),
+            (Some(5 * GIB - 1), CloudQuality::Off),
+            (Some(5 * GIB), CloudQuality::Ultra),
+            (Some(8 * GIB), CloudQuality::Ultra),
+        ] {
+            assert_eq!(CardMemory(card).unchosen_clouds(), unchosen, "{card:?}");
         }
     }
 
     #[test]
-    fn the_clouds_default_is_off_as_the_owner_decided() {
-        assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
-        assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
+    fn a_new_player_on_a_small_card_has_todays_sky_and_settings_says_off() {
+        let scratch = Scratch::new("weather-small-card");
+        let mut app = rock_city_app_on_a_card(&scratch, None, 4 * GIB);
 
-        let scratch = Scratch::new("weather-default-off");
-        let mut app = rock_city_app(&scratch, None);
         assert!(weather_cameras(&mut app).is_empty());
-        let world = app.world_mut();
-        assert_eq!(world.query::<&WeatherNeedsHdr>().iter(world).count(), 0);
+        assert_todays_sky(&mut app, "a small card");
+        let text = app.world().resource::<HomeText>().clone();
+        assert_eq!(shown_clouds(&mut app), text.line("weather.clouds.off"));
     }
 
     #[test]
-    fn an_unknown_clouds_value_is_off_and_reported_once_a_visit() {
+    fn the_log_names_a_small_card_only_to_a_player_with_no_stored_choice() {
+        let small = CardMemory(Some(4 * GIB));
         assert_eq!(
-            CloudQuality::from_setting(Some("bright")),
+            small_card_report(None, small).as_deref(),
+            Some(
+                "Home weather: the graphics card has under 5 GiB of memory, so Clouds starts Off, \
+                 not Ultra"
+            )
+        );
+        for (stored, card) in [
+            (Some("off"), small),
+            (Some("ultra"), small),
+            (None, CardMemory(Some(8 * GIB))),
+            (None, CardMemory(None)),
+        ] {
+            assert_eq!(small_card_report(stored, card), None, "{stored:?} {card:?}");
+        }
+    }
+
+    #[test]
+    fn applying_another_row_stores_no_clouds_choice() {
+        for (name, card) in [("small", 4 * GIB), ("large", 8 * GIB)] {
+            let scratch = Scratch::new(&format!("weather-another-row-{name}"));
+            let mut app = rock_city_app_on_a_card(&scratch, None, card);
+
+            app.world_mut().write_message(SetGameValue {
+                key: "gfx_home_look".to_owned(),
+                value: "on".to_owned(),
+            });
+            app.update();
+            app.update();
+
+            let stored = stored_settings(&scratch);
+            assert!(stored.contains("game.gfx_home_look = on"), "{stored}");
+            assert!(!stored.contains("game.clouds"), "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_stored_choice_stands_on_a_small_card() {
+        let scratch = Scratch::new("weather-small-card-chosen");
+        let mut app = rock_city_app_on_a_card(&scratch, Some("ultra"), 4 * GIB);
+
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
+        assert_eq!(seas(&mut app), 1);
+        assert!(stored_settings(&scratch).contains("game.clouds = ultra"));
+    }
+
+    #[test]
+    fn a_new_player_whose_sea_cannot_draw_keeps_todays_sky() {
+        let scratch = Scratch::new("weather-new-player-no-sea");
+        let mut app = rock_city_app(&scratch, None);
+        app.update();
+        let painted = painted_kinds(&mut app);
+
+        report_the_sea(&mut app, SeaFate::Failed);
+
+        let behind = (vec![ClearSkyCard::BehindThePaintedSky], vec![false, false]);
+        assert_eq!(clear_sky_and_planes(&mut app), behind);
+        assert_eq!(painted_kinds(&mut app), painted);
+        assert!(!clear_sky_pending(app.world_mut()), "nothing waits for it");
+    }
+
+    #[test]
+    fn an_unknown_clouds_value_is_the_default_and_reported_once_a_visit() {
+        assert_eq!(
+            CloudQuality::from_setting(Some("bright"), CloudQuality::Ultra),
             Err(UnknownClouds("bright".to_owned()))
         );
 
         let scratch = Scratch::new("weather-unknown-value");
         let mut app = rock_city_app(&scratch, Some("bright"));
         app.update();
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
+        assert_eq!(logged(&app, VisitLine::UnknownClouds), 1);
+    }
+
+    #[test]
+    fn an_unknown_clouds_value_on_a_small_card_is_off() {
+        let scratch = Scratch::new("weather-unknown-value-small-card");
+        let mut app = rock_city_app_on_a_card(&scratch, Some("bright"), 4 * GIB);
+
         assert!(weather_cameras(&mut app).is_empty());
         assert_eq!(logged(&app, VisitLine::UnknownClouds), 1);
     }
@@ -2900,7 +3128,8 @@ mod tests {
         let scratch = Scratch::new("weather-row");
         let mut app = rock_city_app(&scratch, None);
         let text = app.world().resource::<HomeText>().clone();
-        let row = clouds_row(&text);
+        let row = clouds_row(&text, CloudQuality::DEFAULT);
+        assert_eq!(clouds_row(&text, CloudQuality::Off).default, "off");
         // GameRows has no reader: a second row with the key is refused once the first is in.
         let refusal = app
             .world_mut()
@@ -2911,7 +3140,7 @@ mod tests {
 
         assert_eq!(row.key, CLOUDS_SETTING);
         assert_eq!(row.label, text.line("weather.clouds_label"));
-        assert_eq!(row.default, "off");
+        assert_eq!(row.default, "ultra");
         let choices: Vec<_> = row
             .choices
             .iter()
@@ -4566,10 +4795,14 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
 
     // ---- The workshop steam ------------------------------------------------------------------
 
-    /// A test's Settings file with the given game rows.
+    /// A test's Settings file with `rows`, live Home's golden light off, and Clouds off unless
+    /// `rows` set them.
     fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
+        let todays_sky = (!rows.iter().any(|(key, _)| *key == CLOUDS_SETTING))
+            .then_some((CLOUDS_SETTING, "off"));
         let lines: String = [("gfx_home_look", "off")]
             .iter()
+            .chain(&todays_sky)
             .chain(rows)
             .map(|(key, value)| format!("game.{key} = {value}\n"))
             .collect();
@@ -5053,7 +5286,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         assert!(weather_cameras(&mut app).is_empty(), "both rows are off");
 
         let scratch = Scratch::new("steam-no-city");
-        let mut app = rock_city_app(&scratch, None);
+        let mut app = rock_city_app(&scratch, Some("off"));
         choose_steam(&mut app, "high");
         assert!(weather_cameras(&mut app).is_empty(), "no city shows");
     }

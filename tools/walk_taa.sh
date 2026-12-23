@@ -394,7 +394,7 @@ prepare_run() {
     settings="$out/data/aetherfall/settings.txt"
     save="$out/scratch/board_day8.ron"
     mkdir -p -- "${settings%/*}" "${save%/*}"
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
+    walk_settings 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         "game.gfx_aa = $choice" "game.gfx_scale = $scale" 'game.gfx_home_look = off' \
         "game.clouds = $clouds" 'game.gardens = high' 'game.steam = high' > "$settings"
     cp -- "$fixture" "$save"

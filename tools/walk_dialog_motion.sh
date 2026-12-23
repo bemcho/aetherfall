@@ -105,7 +105,7 @@ prepare() {
     settings="$out/data/aetherfall/settings.txt"
     mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime"
     # Gardens Off: brass is counted over the city, where Ultra, the default, plants swaying leaves.
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" "$motion_setting" \
+    walk_settings 'display.mode = windowed' "display.size = $size" "$motion_setting" \
         'game.gardens = off' > "$settings"
     : > "$out/xauthority"
     printf '%s\n' "Retained motion dialog evidence at $out"
