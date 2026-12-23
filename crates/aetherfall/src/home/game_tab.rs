@@ -5,6 +5,8 @@
 
 use bevy::prelude::*;
 
+use crate::graphics::RegisterSkipHiddenRow;
+
 /// A row's place on the Game tab, top to bottom.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) enum GameTabRow {
@@ -16,9 +18,11 @@ pub(in crate::home) enum GameTabRow {
     CityStone,
     NewsSources,
     NewsSwitch,
-    /// This and the next are last, so that no row that a walk clicks by its place moves.
+    /// This and the rows below it were each added at the end, so that no row that a walk clicks
+    /// by its place moves.
     Tooltips,
     LeafShadows,
+    SkipHidden,
 }
 
 /// Puts the places in their order. Call it once for an app.
@@ -36,8 +40,14 @@ pub(super) fn set_the_order(app: &mut App) {
             GameTabRow::NewsSwitch,
             GameTabRow::Tooltips,
             GameTabRow::LeafShadows,
+            GameTabRow::SkipHidden,
         )
             .chain(),
+    )
+    // That row's module stands outside Home and cannot name its place itself.
+    .configure_sets(
+        Startup,
+        RegisterSkipHiddenRow.in_set(GameTabRow::SkipHidden),
     );
 }
 
@@ -154,6 +164,7 @@ mod tests {
                 "Science news from the web",
                 "Tooltips",
                 "Leaf shadows",
+                "Skip hidden things",
             ]
         );
     }

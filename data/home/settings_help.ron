@@ -158,6 +158,14 @@
             ("soft", "A soft edge on leaves too. Needs a much faster graphics card."),
         ],
     ),
+    (
+        row: Game("gfx_skip_hidden"),
+        about: "The card leaves out what stands wholly behind houses and rock. The picture stays the same.",
+        choices: [
+            ("on", "Many more frames where much is hidden, as in the west garden."),
+            ("off", "Everything in view is drawn, seen or not."),
+        ],
+    ),
 
     // Controls.
     (

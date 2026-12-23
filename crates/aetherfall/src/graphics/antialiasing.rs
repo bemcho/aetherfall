@@ -7,8 +7,10 @@
 //! TAA also needs a picture of 16 bits a colour, which it is given in the renderer
 //! ([`add_taa_picture_format`]). That changes the format alone. Whether Bevy tonemaps the picture
 //! stays with the camera's `Hdr`, so a picture without it looks as it does in 8 bits.
+//!
+//! [`ChoiceReader`] reads this choice and `skip_hidden.rs`'s.
 
-use std::fmt;
+use std::{fmt, marker::PhantomData};
 
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
@@ -256,8 +258,23 @@ impl Antialiasing {
             Self::Taa => "taa",
         }
     }
+}
 
-    /// The antialiasing a stored `game.gfx_aa` value names; a missing one is the default.
+/// A choice about Home's camera that the settings file stores as one word under one key.
+pub(super) trait StoredChoice: Copy + Default {
+    /// The choice's key: `game.<KEY>` in the settings file.
+    const KEY: &'static str;
+    /// The error for a stored value that names no choice.
+    type Unknown;
+
+    /// The choice a stored value names; a missing one is the default.
+    fn from_setting(value: Option<&str>) -> Result<Self, Self::Unknown>;
+}
+
+impl StoredChoice for Antialiasing {
+    const KEY: &'static str = ANTIALIASING_SETTING;
+    type Unknown = UnknownAntialiasing;
+
     fn from_setting(value: Option<&str>) -> Result<Self, UnknownAntialiasing> {
         let Some(value) = value else {
             return Ok(Self::default());
@@ -269,25 +286,25 @@ impl Antialiasing {
     }
 }
 
-/// Reads the choice for as long as the game runs, and reports a value it does not know only once.
+/// Reads a choice for as long as the game runs, and reports a value it does not know only once.
 #[derive(Default)]
-pub(super) struct AntialiasingReader {
+pub(super) struct ChoiceReader<C> {
     has_warned: bool,
+    choice: PhantomData<C>,
 }
 
-impl AntialiasingReader {
+pub(super) type AntialiasingReader = ChoiceReader<Antialiasing>;
+
+impl<C: StoredChoice> ChoiceReader<C> {
     /// The choice the settings ask for. An unknown value is an error the first time, for the
     /// caller to warn of, and counts as the default from then on.
-    pub(super) fn read(
-        &mut self,
-        settings: Option<&Settings>,
-    ) -> Result<Antialiasing, UnknownAntialiasing> {
-        let value = settings.and_then(|settings| settings.game_value(ANTIALIASING_SETTING));
-        Antialiasing::from_setting(value).or_else(|unknown| {
+    pub(super) fn read(&mut self, settings: Option<&Settings>) -> Result<C, C::Unknown> {
+        let value = settings.and_then(|settings| settings.game_value(C::KEY));
+        C::from_setting(value).or_else(|unknown| {
             if self.take_the_warning() {
                 Err(unknown)
             } else {
-                Ok(Antialiasing::default())
+                Ok(C::default())
             }
         })
     }
