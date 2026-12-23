@@ -3916,8 +3916,10 @@ mod tests {
             open_the_screen(app);
             prepare(app);
         });
-        load_theme_fonts(&mut app);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // The first frame brings the theme with its fonts.
+        app.update();
+        load_theme_fonts(&mut app);
         settle(&mut app);
         let world = app.world_mut();
         let screen = world
