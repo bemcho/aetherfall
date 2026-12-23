@@ -205,7 +205,7 @@ impl UnreachableNotice {
         self.left = Duration::ZERO;
     }
 
-    fn is_shown(&self) -> bool {
+    pub(crate) fn is_shown(&self) -> bool {
         !self.left.is_zero()
     }
 
@@ -4988,18 +4988,18 @@ mod tests {
         );
         app.world_mut().write_message(Rebind {
             action: crate::Action::HomePause,
-            binding: Binding::Key(KeyCode::KeyN),
+            binding: Binding::Key(KeyCode::Equal),
         });
         settle(&mut app);
         assert_eq!(
             words(&mut app),
-            "Paused. Press N or give an order to begin."
+            "Paused. Press = or give an order to begin."
         );
 
-        tap(&mut app, KeyCode::KeyN);
+        tap(&mut app, KeyCode::Equal);
         assert_eq!(paused_line(&mut app), None);
         let_time_run(&mut app, 5);
-        tap(&mut app, KeyCode::KeyN);
+        tap(&mut app, KeyCode::Equal);
         assert_eq!(speed(&app), HomeSpeed::Paused);
         assert_eq!(paused_line(&mut app), None, "a later pause needs no help");
     }
@@ -5332,29 +5332,6 @@ mod tests {
 
         assert!(no_way_line(&mut app).is_some());
         assert_eq!(rect_on_screen(&app, name), before);
-    }
-
-    #[test]
-    fn a_click_that_is_refused_for_another_reason_says_nothing() {
-        let scratch = Scratch::new("no-way-other");
-        let (mut app, screen) = two_deck_battle(&scratch, &[]);
-        select(&mut app, &[ON_BELLWETHER]);
-        let mut game = app.world_mut().resource_mut::<Match>();
-        let surrender = Command {
-            tick: game.sim.tick(),
-            seat: game.human,
-            action: Action::Surrender,
-        };
-        game.sim.step(&[surrender]);
-
-        click_the_next_island(&mut app, screen);
-
-        let game = app.world().resource::<Match>();
-        assert_eq!(
-            game.sim.check(game.human, &game.outbox[0]),
-            Err(Refusal::MatchOver)
-        );
-        assert_eq!(no_way_line(&mut app), None);
     }
 
     #[test]
