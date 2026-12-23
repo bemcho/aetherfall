@@ -4,7 +4,7 @@
 // Bevy's prepass pipeline defines PREPASS_PIPELINE and brings its own vertex structs.
 //
 // World metres, Y up. The root is the plant's origin, the translation of its world matrix. Its
-// height is the species mesh height (the uniform) times the length of the matrix's Y column. The
+// height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
 // wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The fragment stages are
 // Bevy's standard ones, except in a depth-only prepass (the end of this file).
 //
@@ -19,6 +19,8 @@ import bevy_pbr::render::{
 @else import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 @if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
 import bevy_pbr::render::{pbr_functions, pbr_prepass_functions};
+@if(BINDLESS) import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS) import bevy_render::bindless::bindless_textures_2d;
 
 // `WindUniform` of wind.rs.
 struct WindUniform {
@@ -36,16 +38,68 @@ struct WindUniform {
     dog_heading: vec2<f32>,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: WindUniform;
-// `WindTimes` of wind.rs: the weather clock's seconds (weather.rs `WeatherClock`) of this frame
-// and of the frame drawn before it. One buffer for every species, written without touching the
-// materials (wind.rs `WindClock`).
-struct WindTimes {
-    now: f32,
-    before: f32,
+// Where a material's own things lie in the arrays that the plants' materials share: one entry for
+// each binding of the extension (wind.rs `GardenWind`).
+@if(BINDLESS)
+struct WindIndices {
+    wind: u32,
+    times: u32,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> wind_times: WindTimes;
+@if(BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> wind_indices: array<WindIndices>;
+
+@if(BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> wind_array: array<WindUniform>;
+
+@if(!BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> wind_uniform: WindUniform;
+
+@if(!BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(51) var wind_times: texture_2d<f32>;
+
+// `WindTimes` of wind.rs: the weather clock's seconds (weather.rs `WeatherClock`) of this frame and
+// of the frame drawn before it, a texel each. One picture for every species, written without
+// touching the materials (wind.rs `WindClock`).
+const WIND_NOW: i32 = 0;
+const WIND_BEFORE: i32 = 1;
+
+// The place of the instance's material in the shared arrays. Without them it is not looked at.
+@if(BINDLESS)
+fn wind_slot(instance: u32) -> u32 {
+    return mesh[instance].material_and_lightmap_bind_group_slot & 0xffffu;
+}
+
+@if(!BINDLESS)
+fn wind_slot(instance: u32) -> u32 {
+    return 0u;
+}
+
+@if(BINDLESS)
+fn wind_values(slot: u32) -> WindUniform {
+    return wind_array[wind_indices[slot].wind];
+}
+
+@if(!BINDLESS)
+fn wind_values(slot: u32) -> WindUniform {
+    return wind_uniform;
+}
+
+// The seconds in one texel of the clock's picture: its four bytes are the number's own, lowest in
+// red, so it arrives to the last bit. The picture is read where it lies in the array: one handed to
+// a function crashed NVIDIA's shader compiler.
+@if(BINDLESS)
+fn wind_seconds(slot: u32, texel: i32) -> f32 {
+    let bytes = textureLoad(
+        bindless_textures_2d[wind_indices[slot].times], vec2<i32>(texel, 0), 0);
+    return bitcast<f32>(pack4x8unorm(bytes));
+}
+
+@if(!BINDLESS)
+fn wind_seconds(slot: u32, texel: i32) -> f32 {
+    let bytes = textureLoad(wind_times, vec2<i32>(texel, 0), 0);
+    return bitcast<f32>(pack4x8unorm(bytes));
+}
 
 // The plants' bend when no weights come with the mesh: the whole bend and no flutter.
 const NO_WEIGHTS: vec2<f32> = vec2<f32>(1.0, 0.0);
@@ -71,7 +125,8 @@ fn gust(p: vec3<f32>, root: vec3<f32>, weights: vec2<f32>, seconds: f32) -> vec2
 }
 
 // The push of the two bodies on a plant point `h` metres from its root; none on a tree.
-fn contact_push(p: vec3<f32>, h: f32, tree: f32, weights: vec2<f32>) -> vec2<f32> {
+fn contact_push(wind: WindUniform, p: vec3<f32>, h: f32, tree: f32,
+                weights: vec2<f32>) -> vec2<f32> {
     var contact = vec2<f32>(0.0);
     if wind.contact_gain > 0.0 && tree < 1.0 {
         let heading = vec3<f32>(wind.human_heading.x, 0.0, wind.human_heading.y);
@@ -97,13 +152,13 @@ fn capped(push: vec2<f32>, h: f32) -> vec2<f32> {
 }
 
 // The study's deformation of an upright plant: a world point moved by the wind and the bodies.
-fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                   seconds: f32) -> vec3<f32> {
+fn garden_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                   weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let h = max(0.0, p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
     let drift = gust(p, root, weights, seconds) * clamp(wind.breeze, 0.0, 2.0)
                 * mix(0.134, 0.022, tree) * h * weights.x;
-    let d = capped(drift + contact_push(p, h, tree, weights), h);
+    let d = capped(drift + contact_push(wind, p, h, tree, weights), h);
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }
 
@@ -130,15 +185,16 @@ fn off_the_rock(push: vec2<f32>, outward: vec2<f32>) -> vec2<f32> {
 // A world point of a hanging plant moved by the wind and the bodies. `across` and `outward` are the
 // plant's local X and Z over the ground. The bend is measured by the point's distance from the
 // hold, and the correction that keeps its length lifts what hangs below.
-fn hanging_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                    seconds: f32, across: vec2<f32>, outward: vec2<f32>) -> vec3<f32> {
+fn hanging_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                    weights: vec2<f32>, seconds: f32, across: vec2<f32>,
+                    outward: vec2<f32>) -> vec3<f32> {
     let h = abs(p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
     let lag = dot(p.xz - root.xz, across) * HANGING_LAG_S_PER_M * weights.x;
     let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));
     let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)
                 * strength * h * weights.x;
-    let push = off_the_rock(drift + contact_push(p, h, tree, weights), outward);
+    let push = off_the_rock(drift + contact_push(wind, p, h, tree, weights), outward);
     let d = capped(push, h);
     let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
     return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);
@@ -146,16 +202,16 @@ fn hanging_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: v
 
 // A world point of the plant whose world matrix is `world_from_local`, moved by the wind of the
 // time `seconds`.
-fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>,
-          seconds: f32) -> vec3<f32> {
+fn swayed(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
+          weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let root = world_from_local[3].xyz;
     let plant_height = abs(wind.model_height) * length(world_from_local[1].xyz);
     if wind.model_height < 0.0 {
-        return hanging_position(world, root, plant_height, weights, seconds,
+        return hanging_position(wind, world, root, plant_height, weights, seconds,
                                 normalize(world_from_local[0].xz),
                                 normalize(world_from_local[2].xz));
     }
-    return garden_position(world, root, plant_height, weights, seconds);
+    return garden_position(wind, world, root, plant_height, weights, seconds);
 }
 
 @vertex
@@ -168,10 +224,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @else
     let weights = NO_WEIGHTS;
 
+    let slot = wind_slot(vertex_in.instance_index);
+    let wind = wind_values(slot);
     let rest = mesh_functions::mesh_position_local_to_world(
         world_from_local, vec4<f32>(vertex.position, 1.0));
     out.world_position = vec4<f32>(
-        swayed(rest.xyz, world_from_local, weights, wind_times.now), 1.0);
+        swayed(wind, rest.xyz, world_from_local, weights, wind_seconds(slot, WIND_NOW)), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -210,7 +268,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let previous_rest = mesh_functions::mesh_position_local_to_world(
         previous_from_local, vec4<f32>(vertex.position, 1.0));
     out.previous_world_position = vec4<f32>(
-        swayed(previous_rest.xyz, previous_from_local, weights, wind_times.before), 1.0);
+        swayed(wind, previous_rest.xyz, previous_from_local, weights,
+               wind_seconds(slot, WIND_BEFORE)), 1.0);
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)

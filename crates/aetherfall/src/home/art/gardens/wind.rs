@@ -4,15 +4,19 @@
 //! The same vertex shader runs in the forward pass and in the prepass, which draws the depth, the
 //! normals and the shadow maps, so a swaying plant's depth and shadow sway with it. The wind's time
 //! is the weather's (`WeatherClock`): Pause, Settings and Reduce Motion hold it under the clock's
-//! own rules. It reaches the shader through one buffer every garden material binds (`WindClock`).
-//! The buffer holds two times (`WindTimes`): this frame's, which places the plants, and the one of
-//! the frame drawn before, which places them as that frame saw them for the motion vectors the
-//! temporal antialiasing reads. Low draws without wind. Contact with walkers is held until live
-//! walkers come: the gain is 0 and the two bodies stand far outside the gardens.
+//! own rules. It reaches the shader through one tiny image every garden material binds
+//! (`WindClock`). The image holds two times (`WindTimes`): this frame's, which places the plants,
+//! and the one of the frame drawn before, which places them as that frame saw them for the motion
+//! vectors the temporal antialiasing reads. Low draws without wind. Contact with walkers is held
+//! until live walkers come: the gain is 0 and the two bodies stand far outside the gardens.
 //!
 //! A species that hangs below its origin (`SpeciesBounds::hangs`) moves below it too, by its
 //! length down from the hold, with a strength of its own and never toward what it hangs before,
 //! at its local -Z. The shader reads which it is from the sign of the species' height.
+//!
+//! The material is bindless like `StandardMaterial`, so that the plants share their bind groups:
+//! Bevy works once for each group in each pass, and the gardens have a material for every species
+//! and tier.
 
 use super::layout::SpeciesBounds;
 use crate::home::art::water::WatchedShader;
@@ -28,11 +32,11 @@ use bevy::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         render_asset::RenderAssets,
         render_resource::{
-            AsBindGroup, FragmentState, RenderPipelineDescriptor, ShaderType,
-            SpecializedMeshPipelineError,
+            AsBindGroup, Extent3d, FragmentState, RenderPipelineDescriptor, ShaderType,
+            SpecializedMeshPipelineError, TexelCopyBufferLayout, TextureDimension, TextureFormat,
         },
         renderer::RenderQueue,
-        storage::{GpuShaderBuffer, ShaderBuffer},
+        texture::GpuImage,
     },
     shader::{Shader, ShaderRef},
 };
@@ -70,13 +74,27 @@ const LEAP_S: f32 = 0.5;
 /// A species surface with the wind.
 pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
 
+/// Its numbers lie clear of `StandardMaterial`'s: the slots 0 to 30 of the bindless index table,
+/// and the bindings 0 to 10. On a card without bindless resources the slots are the bindings.
+///
+/// It must ask no more of a card than `StandardMaterial` does. Bevy decides for each half of an
+/// `ExtendedMaterial` alone whether the card can bind it bindless, so on a card that can do only
+/// the surface the two halves would not fit together. An array of buffers would ask more
+/// (DirectX 12 has none in wgpu 30), so the clock's times come in an image.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[data(50, WindUniform, binding_array(101))]
+#[bindless(index_table(range(50..52), binding(100)))]
 pub(super) struct GardenWind {
-    #[uniform(100)]
     pub(super) wind: WindUniform,
-    /// `WindClock`'s buffer, the same one for every species.
-    #[storage(101, read_only)]
-    pub(super) times: Handle<ShaderBuffer>,
+    /// `WindClock`'s image, the same one for every species.
+    #[texture(51, visibility(vertex))]
+    pub(super) times: Handle<Image>,
+}
+
+impl From<&GardenWind> for WindUniform {
+    fn from(material: &GardenWind) -> Self {
+        material.wind
+    }
 }
 
 /// What `garden_motion.wesl` reads, in its field order.
@@ -168,7 +186,7 @@ fn dither_the_depth_prepass(descriptor: &mut RenderPipelineDescriptor, mesh_key:
 pub(super) fn garden_material(
     surface: StandardMaterial,
     wind: WindUniform,
-    clock: Handle<ShaderBuffer>,
+    clock: Handle<Image>,
 ) -> GardenMaterial {
     ExtendedMaterial {
         base: surface,
@@ -176,7 +194,8 @@ pub(super) fn garden_material(
     }
 }
 
-/// The two times the sway is drawn with, as the buffer holds them: `WindTimes` of the shader.
+/// The two times the sway is drawn with. The clock's image holds each in a texel of its own, which
+/// `garden_motion.wesl` finds by `WIND_NOW` and `WIND_BEFORE`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WindTimes {
     /// The seconds of this frame: where the plants stand.
@@ -194,9 +213,26 @@ impl WindTimes {
         }
     }
 
-    /// The buffer's words, in the shader struct's field order.
-    pub(super) fn words(self) -> [f32; 2] {
-        [self.now, self.before]
+    /// The image's texels: the bytes of each number, lowest in red. A card that filters no 32-bit
+    /// floats can bind them, and the shader puts the number together again to the last bit.
+    fn texels(self) -> [[u8; 4]; 2] {
+        [self.now, self.before].map(f32::to_le_bytes)
+    }
+
+    fn image(self) -> Image {
+        let texels = self.texels();
+        let size = Extent3d {
+            width: texels.len() as u32,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        Image::new(
+            size,
+            TextureDimension::D2,
+            texels.as_flattened().to_vec(),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        )
     }
 }
 
@@ -213,12 +249,12 @@ struct WindFrame {
 struct DrawnWind {
     /// The seconds of the frame drawn last, if it showed swaying plants.
     swayed_at: Option<f32>,
-    /// The times the buffer was last given.
+    /// The times the image was last given.
     held: Option<WindTimes>,
 }
 
 impl DrawnWind {
-    /// Takes the frame about to be drawn and returns the times to write, if the buffer holds
+    /// Takes the frame about to be drawn and returns the times to write, if the image holds
     /// others. The frame before is honest only when it showed swaying plants and the clock has
     /// not leapt since: not on the first frame, nor when the gardens appear, come back from
     /// battle or into Home, or change their quality, as each follows a frame without them.
@@ -235,33 +271,31 @@ impl DrawnWind {
         (self.held.replace(times) != Some(times)).then_some(times)
     }
 
-    /// A frame drawn while the buffer was not on the GPU: no material that binds it could draw,
+    /// A frame drawn while the image was not on the GPU: no material that binds it could draw,
     /// so the next frame has none before it.
     fn miss_a_frame(&mut self) {
         *self = Self::default();
     }
 }
 
-/// The wind's time and the small buffer every garden material binds it from. A clock tick writes
-/// that buffer in the render world and changes no material asset, which would mark every plant
-/// as changed.
+/// The wind's time and the small image every garden material binds it from. A clock tick writes
+/// that image in the render world and changes no asset: a changed material would mark its every
+/// plant as changed.
 #[derive(Resource)]
 pub(super) struct WindClock {
     pub(super) seconds: f32,
     /// Whether the frame about to be drawn shows plants that the wind moves.
     pub(super) sways: bool,
-    pub(super) buffer: Handle<ShaderBuffer>,
+    /// The image. Its name is older than the bindless material, which cannot take a buffer.
+    pub(super) buffer: Handle<Image>,
 }
 
 impl FromWorld for WindClock {
     fn from_world(world: &mut World) -> Self {
         let seconds = 0.0_f32;
         let buffer = world
-            .resource_mut::<Assets<ShaderBuffer>>()
-            .add(ShaderBuffer::new(
-                WindTimes::still(seconds).words().to_vec(),
-                RenderAssetUsages::default(),
-            ));
+            .resource_mut::<Assets<Image>>()
+            .add(WindTimes::still(seconds).image());
         Self {
             seconds,
             sways: false,
@@ -272,12 +306,12 @@ impl FromWorld for WindClock {
 
 /// The frame the render world draws next, as the main world left the clock.
 #[derive(Resource, Default)]
-struct ExtractedWind(Option<(AssetId<ShaderBuffer>, WindFrame)>);
+struct ExtractedWind(Option<(AssetId<Image>, WindFrame)>);
 
 /// The shared clock and, with a renderer, the systems that write it to the GPU.
 pub(super) fn add_wind_clock(app: &mut App) {
-    if !app.world().contains_resource::<Assets<ShaderBuffer>>() {
-        app.init_asset::<ShaderBuffer>();
+    if !app.world().contains_resource::<Assets<Image>>() {
+        app.init_asset::<Image>();
     }
     app.init_resource::<WindClock>();
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -300,25 +334,35 @@ fn extract_the_wind(clock: Extract<Res<WindClock>>, mut wind: ResMut<ExtractedWi
     wind.0 = Some((clock.buffer.id(), frame));
 }
 
-/// Writes the frame's two times into the uploaded buffer in place, so the materials' bind groups
+/// Writes the frame's two times into the uploaded image in place, so the materials' bind groups
 /// stay valid. One extraction comes before each render, also with pipelined rendering, so the
 /// frame this system saw last is the frame drawn before this one.
 fn write_the_times(
     wind: Res<ExtractedWind>,
     mut drawn: Local<DrawnWind>,
-    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    images: Res<RenderAssets<GpuImage>>,
     queue: Res<RenderQueue>,
 ) {
     let Some((id, frame)) = wind.0 else {
         return;
     };
-    let Some(gpu) = buffers.get(id) else {
+    let Some(gpu) = images.get(id) else {
         drawn.miss_a_frame();
         return;
     };
     if let Some(times) = drawn.next_frame(frame) {
-        let words = times.words().map(f32::to_le_bytes);
-        queue.write_buffer(&gpu.buffer, 0, words.as_flattened());
+        let texels = times.texels();
+        let bytes = texels.as_flattened();
+        queue.write_texture(
+            gpu.texture.as_image_copy(),
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes.len() as u32),
+                rows_per_image: None,
+            },
+            gpu.texture_descriptor.size,
+        );
     }
 }
 
@@ -331,10 +375,19 @@ pub(super) const SWAY_SHARE: f32 = 0.51;
 mod tests {
     use bevy::{
         asset::{AssetPath, uuid_handle},
-        render::render_resource::VertexState,
+        render::render_resource::{
+            BindlessDescriptor, BindlessIndex, BindlessResourceType, VertexState,
+            encase::{
+                UniformBuffer,
+                internal::{WriteInto, Writer},
+            },
+        },
     };
 
-    use super::super::planting::swaying_bounds;
+    use super::super::{
+        layout::{Tier, discover_gardens_folder, read_release},
+        planting::swaying_bounds,
+    };
     use super::*;
 
     const GARDEN_STAGES: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e01");
@@ -493,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_uploaded_late_starts_with_both_times_alike() {
+    fn an_image_uploaded_late_starts_with_both_times_alike() {
         let mut drawn = DrawnWind::default();
         drawn.miss_a_frame();
         drawn.miss_a_frame();
@@ -505,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_buffer_is_written_again_without_a_frame_before() {
+    fn a_lost_image_is_written_again_without_a_frame_before() {
         let mut drawn = running_wind();
         drawn.miss_a_frame();
 
@@ -537,19 +590,216 @@ mod tests {
         assert_eq!(drawn.next_frame(swaying(on)), Some(times(on, back)));
     }
 
+    /// The number `wind_seconds` of the shader makes of a texel: each channel arrives as a share of
+    /// 255, and `pack4x8unorm` rounds it back to its byte.
+    fn as_the_shader_reads(texel: [u8; 4]) -> f32 {
+        let channels = texel.map(|byte| f32::from(byte) / 255.0);
+        f32::from_le_bytes(channels.map(|share| (0.5 + 255.0 * share).floor() as u8))
+    }
+
     #[test]
-    fn the_clocks_buffer_is_made_with_two_equal_times() {
+    fn the_clocks_image_is_made_with_two_equal_times() {
         let mut world = World::new();
-        world.init_resource::<Assets<ShaderBuffer>>();
+        world.init_resource::<Assets<Image>>();
 
         let clock = WindClock::from_world(&mut world);
 
-        let buffer = world
-            .resource::<Assets<ShaderBuffer>>()
+        let image = world
+            .resource::<Assets<Image>>()
             .get(&clock.buffer)
-            .expect("the clock's buffer");
-        let words = buffer.cast_slice::<f32>().expect("a buffer made with data");
-        assert_eq!(words, WindTimes::still(clock.seconds).words());
+            .expect("the clock's image");
+        let still = WindTimes::still(clock.seconds).texels();
+        assert_eq!(image.data.as_deref(), Some(still.as_flattened()));
+        assert_eq!(image.size(), UVec2::new(2, 1));
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm,
+            "bytes as they are, not as colours"
+        );
+    }
+
+    #[test]
+    fn the_shader_gets_both_times_to_the_last_bit() {
+        for now in [0.0, TICK, 1.0 / 3.0, 10.016, 4_321.987, 1.0e6 + 0.0625] {
+            let before = now - 0.7 * TICK;
+
+            let read = times(now, before).texels().map(as_the_shader_reads);
+
+            assert_eq!(read.map(f32::to_bits), [now, before].map(f32::to_bits));
+        }
+    }
+
+    fn bindless<M: AsBindGroup>() -> BindlessDescriptor {
+        M::bindless_descriptor().expect("a bindless material")
+    }
+
+    #[test]
+    fn the_winds_bindless_slots_and_bindings_lie_clear_of_the_standard_surfaces() {
+        let (surface, wind) = (bindless::<StandardMaterial>(), bindless::<GardenWind>());
+
+        let [surface_table] = &surface.index_tables[..] else {
+            panic!("one index table for the surface");
+        };
+        let [wind_table] = &wind.index_tables[..] else {
+            panic!("one index table for the wind");
+        };
+        assert!(surface_table.indices.end <= wind_table.indices.start);
+        assert!(surface.resources.len() <= wind_table.indices.start.0 as usize);
+
+        let bindings = |material: &BindlessDescriptor| -> Vec<u32> {
+            let tables = material
+                .index_tables
+                .iter()
+                .map(|table| table.binding_number.0);
+            let buffers = material
+                .buffers
+                .iter()
+                .map(|buffer| buffer.binding_number.0);
+            tables.chain(buffers).collect()
+        };
+        let taken = bindings(&surface);
+        assert_eq!(bindings(&wind), [100, 101]);
+        assert!(!taken.contains(&100) && !taken.contains(&101), "{taken:?}");
+    }
+
+    #[test]
+    fn a_garden_material_is_bindless_with_the_winds_values_and_times_in_its_own_slots() {
+        let garden = bindless::<GardenMaterial>();
+
+        let [_, wind_table] = &garden.index_tables[..] else {
+            panic!("the surface's index table and the wind's");
+        };
+        assert_eq!(wind_table.indices, BindlessIndex(50)..BindlessIndex(52));
+        assert_eq!(
+            garden.resources[50..],
+            [
+                BindlessResourceType::DataBuffer,
+                BindlessResourceType::Texture2d
+            ]
+        );
+    }
+
+    /// See `GardenWind`: a card may have arrays of textures and none of buffers.
+    #[test]
+    fn the_wind_binds_only_what_a_card_that_binds_the_surface_can_bind() {
+        let surface = bindless::<StandardMaterial>();
+
+        for resource in bindless::<GardenWind>().resources.iter() {
+            assert!(
+                *resource == BindlessResourceType::None || surface.resources.contains(resource),
+                "{resource:?}"
+            );
+        }
+    }
+
+    /// The bytes of one value in the array that the plants' materials share.
+    const WIND_BYTES: usize = 64;
+
+    /// The array as the card holds it for `materials`: Bevy's `#[data]` writes each material's
+    /// values this way and sets them one behind the other.
+    fn shared_array(materials: &[GardenWind]) -> Vec<u8> {
+        let mut array = Vec::new();
+        for material in materials {
+            let values = WindUniform::from(material);
+            let start = array.len();
+            let mut writer = Writer::new(&values, &mut array, start).expect("a growing buffer");
+            values.write_into(&mut writer);
+        }
+        array
+    }
+
+    /// What the material of `bounds` alone bound before the plants shared an array.
+    fn own_uniform(bounds: &SpeciesBounds, breeze: f32) -> Vec<u8> {
+        let mut buffer = UniformBuffer::new(Vec::<u8>::new());
+        buffer
+            .write(&WindUniform::of_species(bounds, breeze))
+            .expect("a growing buffer");
+        buffer.into_inner()
+    }
+
+    /// Every one of `kinds` finds in its slot of the shared array what it alone was bound to.
+    fn assert_every_kind_keeps_its_wind(kinds: &[SpeciesBounds]) {
+        for breeze in [0.0, BREEZE] {
+            let materials: Vec<GardenWind> = kinds
+                .iter()
+                .map(|bounds| {
+                    let wind = WindUniform::of_species(bounds, breeze);
+                    garden_material(StandardMaterial::default(), wind, Handle::default()).extension
+                })
+                .collect();
+
+            let array = shared_array(&materials);
+
+            assert_eq!(array.len(), kinds.len() * WIND_BYTES);
+            for (slot, (bounds, held)) in kinds.iter().zip(array.chunks(WIND_BYTES)).enumerate() {
+                assert_eq!(held, own_uniform(bounds, breeze), "slot {slot}: {bounds:?}");
+            }
+        }
+    }
+
+    /// The breeze and the height in one value of the array, where the shader's `WindUniform` has
+    /// them (`shader_check.rs` holds the places to the shader).
+    fn breeze_and_height(held: &[u8]) -> [f32; 2] {
+        [0, 8].map(|at| f32::from_le_bytes(held[at..at + 4].try_into().expect("four bytes")))
+    }
+
+    #[test]
+    fn two_species_of_other_heights_one_of_them_hanging_keep_their_own_wind() {
+        let shrub = SpeciesBounds {
+            radius: 0.5,
+            base: 0.0,
+            height: 2.5,
+        };
+        let materials = [(shrub, BREEZE), (CURTAIN, 0.0)].map(|(bounds, breeze)| GardenWind {
+            wind: WindUniform::of_species(&bounds, breeze),
+            times: Handle::default(),
+        });
+
+        let array = shared_array(&materials);
+
+        let held: Vec<_> = array.chunks(WIND_BYTES).map(breeze_and_height).collect();
+        assert_eq!(held, [[BREEZE, 2.5], [0.0, -1.0]]);
+    }
+
+    #[test]
+    fn many_made_kinds_keep_their_wind_in_the_shared_array() {
+        let kinds: Vec<SpeciesBounds> = (1..=408_u16)
+            .map(|kind| {
+                let height = 0.037 * f32::from(kind);
+                let dips = f32::from(kind % 5) * 0.09;
+                SpeciesBounds {
+                    radius: 0.3 * height,
+                    base: -dips * height,
+                    height,
+                }
+            })
+            .collect();
+        let hanging = kinds.iter().filter(|bounds| bounds.hangs()).count();
+        assert!((1..kinds.len()).contains(&hanging), "{hanging} hang");
+
+        assert_every_kind_keeps_its_wind(&kinds);
+    }
+
+    #[test]
+    #[ignore = "reads the installed gardens, or those beside AETHERFALL_CITY_DIR"]
+    fn every_kind_of_the_installed_release_keeps_its_wind_in_the_shared_array() {
+        let folder = discover_gardens_folder().expect("a gardens folder");
+        let release = read_release(&folder).unwrap_or_else(|error| panic!("{error}"));
+        let kinds: Vec<SpeciesBounds> = release
+            .species
+            .values()
+            .flat_map(|bounds| Tier::ALL.map(|tier| bounds.of(tier).copied()))
+            .flatten()
+            .collect();
+        assert!(!kinds.is_empty(), "no kinds in {}", folder.display());
+
+        assert_every_kind_keeps_its_wind(&kinds);
+
+        println!(
+            "{} kinds with {} meshes keep their wind",
+            release.species.len(),
+            kinds.len()
+        );
     }
 
     #[test]
@@ -1089,13 +1339,13 @@ mod tests {
         r"fn capped(push: vec2<f32>, h: f32) -> vec2<f32> {
     return push * min(1.0, 0.51 * h / max(0.0001, length(push)));
 }",
-        r"fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                   seconds: f32) -> vec3<f32> {
+        r"fn garden_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                   weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let h = max(0.0, p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
     let drift = gust(p, root, weights, seconds) * clamp(wind.breeze, 0.0, 2.0)
                 * mix(0.134, 0.022, tree) * h * weights.x;
-    let d = capped(drift + contact_push(p, h, tree, weights), h);
+    let d = capped(drift + contact_push(wind, p, h, tree, weights), h);
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }",
         r"fn off_the_rock(push: vec2<f32>, outward: vec2<f32>) -> vec2<f32> {
@@ -1104,29 +1354,30 @@ mod tests {
     let folded = away * away / max(0.000001, length(push));
     return push + (folded - outward_part) * outward;
 }",
-        r"fn hanging_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                    seconds: f32, across: vec2<f32>, outward: vec2<f32>) -> vec3<f32> {
+        r"fn hanging_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                    weights: vec2<f32>, seconds: f32, across: vec2<f32>,
+                    outward: vec2<f32>) -> vec3<f32> {
     let h = abs(p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
     let lag = dot(p.xz - root.xz, across) * HANGING_LAG_S_PER_M * weights.x;
     let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));
     let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)
                 * strength * h * weights.x;
-    let push = off_the_rock(drift + contact_push(p, h, tree, weights), outward);
+    let push = off_the_rock(drift + contact_push(wind, p, h, tree, weights), outward);
     let d = capped(push, h);
     let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
     return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);
 }",
-        r"fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>,
-          seconds: f32) -> vec3<f32> {
+        r"fn swayed(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
+          weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let root = world_from_local[3].xyz;
     let plant_height = abs(wind.model_height) * length(world_from_local[1].xyz);
     if wind.model_height < 0.0 {
-        return hanging_position(world, root, plant_height, weights, seconds,
+        return hanging_position(wind, world, root, plant_height, weights, seconds,
                                 normalize(world_from_local[0].xz),
                                 normalize(world_from_local[2].xz));
     }
-    return garden_position(world, root, plant_height, weights, seconds);
+    return garden_position(wind, world, root, plant_height, weights, seconds);
 }",
     ];
 
