@@ -244,6 +244,24 @@ fn every_row_of_the_pause_menu_has_words() {
     assert_eq!(speechless(&mut app), Vec::<String>::new());
 }
 
+#[test]
+fn quitting_from_home_says_that_the_game_is_saved() {
+    let scratch = Scratch::new("tooltips-quit");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    tap(&mut app, KeyCode::Escape);
+    settle(&mut app);
+
+    let world = app.world_mut();
+    let saved = world
+        .query_filtered::<&Tooltip, With<DialogRowNode>>()
+        .iter(world)
+        .find(|tooltip| tooltip.about == "Closes the game.")
+        .and_then(|tooltip| tooltip.detail.clone());
+
+    assert_eq!(saved.as_deref(), Some("Your game is saved first."));
+}
+
 fn has_words<M: Component>(app: &mut App) -> bool {
     let world = app.world_mut();
     let mut nodes = world.query_filtered::<Has<Tooltip>, With<M>>();

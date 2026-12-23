@@ -208,6 +208,8 @@ tips! {
     MenuSettings = "menu.settings" [],
     MenuQuit = "menu.quit" [],
     MenuQuitYes = "menu.quit.yes" [],
+    MenuQuitSaves = "menu.quit.saves" [],
+    MenuQuitBattle = "menu.quit.battle" [],
     MenuQuitNo = "menu.quit.no" [],
     MenuNoSave = "menu.no_save" [],
     MenuSlot = "menu.slot" [],

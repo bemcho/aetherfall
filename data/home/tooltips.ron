@@ -184,6 +184,8 @@
     "menu.settings": "Changes how the game looks, sounds and plays.",
     "menu.quit": "Closes the game.",
     "menu.quit.yes": "Closes the game now.",
+    "menu.quit.saves": "Your game is saved first.",
+    "menu.quit.battle": "This battle is not saved.",
     "menu.quit.no": "Stays in the game.",
     "menu.no_save": "You cannot save or load here.",
     "menu.slot": "A saved game.",

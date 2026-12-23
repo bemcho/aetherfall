@@ -14,7 +14,7 @@ use gt_settings::{
 
 use super::words::{Tip, TipWords};
 use crate::{
-    Action,
+    Action, AppState,
     home::{
         HomeHint,
         cards::{
@@ -23,7 +23,7 @@ use crate::{
             GoToWeighingButton, LaterButton, MainMenuButton, SayCard, SealColumn, StoryBox,
             StoryContinueButton, SummaryDialog, WeighingNotFinishedCard,
         },
-        driver::{HomeGame, HomeLook, HomeSpeed, HomeSystems},
+        driver::{HomeGame, HomeLook, HomeSpeed, HomeSystems, SaveWriter},
         event_cards::{ChoiceButton, DismissEchoButton, EchoLine, EventCard},
         hud::{
             BoardCause, BoardLine, BoardValue, DateText, DocketDays, DocketPeg, HomeNotice,
@@ -306,7 +306,10 @@ fn describe_menu_rows(
     mut pen: Pen,
     rows: Query<(Entity, &DialogRowNode)>,
     dialogs: Query<(&Dialog, Option<&PauseMenu>)>,
+    state: Res<State<AppState>>,
+    saves: Option<Res<SaveWriter>>,
 ) {
+    let quit = what_quitting_keeps(*state.get(), saves.is_some());
     for (node, row) in &rows {
         let Ok((dialog, menu)) = dialogs.get(row.dialog) else {
             continue;
@@ -315,7 +318,7 @@ fn describe_menu_rows(
             Some(menu) => {
                 let offered = dialog.rows.get(row.row).is_some_and(|row| row.enabled);
                 let place = menu_row(menu.page(), dialog.rows.len(), row.row);
-                menu_words(&pen, place, offered)
+                menu_words(&pen, place, offered, quit)
             }
             // The Pause menu's other window: the saved games.
             None => pen.about(Tip::MenuSlot),
@@ -324,7 +327,16 @@ fn describe_menu_rows(
     }
 }
 
-fn menu_words(pen: &Pen, row: MenuRow, offered: bool) -> Tooltip {
+/// Only live Home saves itself on the way out (`driver::add_save_writer`).
+fn what_quitting_keeps(state: AppState, live_home: bool) -> Option<Tip> {
+    match state {
+        AppState::Match => Some(Tip::MenuQuitBattle),
+        AppState::Home if live_home => Some(Tip::MenuQuitSaves),
+        _ => None,
+    }
+}
+
+fn menu_words(pen: &Pen, row: MenuRow, offered: bool, quit: Option<Tip>) -> Tooltip {
     let about = pen.about(match row {
         MenuRow::Resume => Tip::MenuResume,
         MenuRow::Save => Tip::MenuSave,
@@ -338,6 +350,10 @@ fn menu_words(pen: &Pen, row: MenuRow, offered: bool) -> Tooltip {
     match row {
         MenuRow::Resume => pen.keyed(about, Tip::KeyPress, Action::Pause),
         MenuRow::Save | MenuRow::Load if !offered => about.with_detail(pen.line(Tip::MenuNoSave)),
+        MenuRow::Quit | MenuRow::ConfirmQuit => match quit {
+            Some(kept) => about.with_detail(pen.line(kept)),
+            None => about,
+        },
         _ => about,
     }
 }

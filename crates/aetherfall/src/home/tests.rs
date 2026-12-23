@@ -206,7 +206,12 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
     }
     assert_eq!(node.padding, CHIP_PADDING);
     assert_eq!(surface.get::<BoxShadow>().unwrap().len(), 2);
-    assert_eq!(surface.get::<Pickable>(), Some(&Pickable::IGNORE));
+    // Its tooltip may have the pointer rest on it; what is below still gets the pointer.
+    assert!(
+        surface
+            .get::<Pickable>()
+            .is_some_and(|pickable| !pickable.should_block_lower)
+    );
     let children = surface.get::<Children>().unwrap();
     assert_eq!(children.len(), 1);
     let label = world.entity(children[0]);
