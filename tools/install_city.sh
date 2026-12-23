@@ -3,6 +3,8 @@
 # Linux. Windows has tools/install_city.ps1.
 #   sh tools/install_city.sh [ARCHIVE]
 # Without ARCHIVE it takes the one that this version of the game needs from ~/Downloads.
+#   sh tools/install_city.sh --target
+# only prints the folder that this version's city belongs in. install.sh asks it that way.
 set -eu
 
 fail() {
@@ -39,13 +41,18 @@ check_sums() {
     done
 }
 
-[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE]'
+[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE | --target]'
 root=$(cd "$(dirname "$0")/.." && pwd)
 release=$(release_of_the_game)
 [ -n "$release" ] || fail 'cannot read which city this version of the game needs'
-archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
 data=$(data_folder)
 target="$data/$release"
+lock="$data/.install-lock"
+if [ "${1:-}" = --target ]; then
+    printf '%s\n' "$target"
+    exit 0
+fi
+archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
 
 if [ -e "$target" ]; then
     check_sums "$target" || fail "$target is incomplete or changed. Move it away and run this again."
@@ -59,19 +66,37 @@ command -v unzip > /dev/null || fail 'needs unzip. On Debian and Ubuntu: sudo ap
     fail "$archive does not hold $release, the city that this version of the game needs"
 
 mkdir -p "$data"
-# Unpacked beside its final place, so that the last step is one rename.
-unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
+unpacked=
+lock_held=
 cleanup() {
-    chmod -R u+rwX "$unpacked"
-    rm -rf "$unpacked"
+    # A closed window sends its signal twice, and the second one would stop this.
+    trap '' HUP INT TERM
+    if [ -n "$unpacked" ]; then
+        chmod -R u+rwX "$unpacked"
+        rm -rf "${unpacked:?}"
+    fi
+    if [ -n "$lock_held" ]; then
+        rmdir "$lock_held"
+    fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# One run at a time installs into the data folder. install.sh takes this lock itself and says so.
+if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
+    mkdir "$lock" 2> /dev/null ||
+        fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
+    lock_held=$lock
+fi
+# Unpacked beside its final place, so that the last step is one rename.
+unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
 printf 'install-city: unpacking %s\n' "$archive"
 unzip -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"
 printf 'install-city: checking every file\n'
 check_sums "$unpacked/$release" || fail 'the archive is damaged: download it again'
+# mv would put the city inside a folder that appeared meanwhile.
+[ ! -e "$target" ] || fail "$target appeared while this run was unpacking. Run this again: it checks that city."
 mv "$unpacked/$release" "$target"
 printf 'install-city: installed in %s\n' "$target"

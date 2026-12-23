@@ -1,0 +1,11 @@
+# The city archive that this version of the game needs, read by install.sh and install.ps1.
+# It belongs to the release named in crates/aetherfall/src/home/art/city.rs.
+#
+# First one line for the whole archive: NAME SIZE SHA256
+# If the release holds it in pieces, one such line follows for each piece, in order. The pieces are
+# plain cuts of the archive: joined end to end they are the archive again.
+#
+# Free space is needed for the download, for the unpacked city and for a margin, all in bytes.
+unpacked-bytes 3501841257
+margin-bytes 500000000
+aetherfall-city-r8b.zip 1886443337 dc16c437bfe6edaa2ed43a50f6a32a3b934000bbcb920833eda96e95a6a78f6b
