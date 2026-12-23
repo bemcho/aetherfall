@@ -25,7 +25,6 @@ use bevy::{
     light::TransmittedShadowReceiver,
     math::Vec3A,
     prelude::*,
-    render::storage::ShaderBuffer,
 };
 
 use super::{
@@ -236,7 +235,7 @@ impl GardenSpecies {
 pub(super) struct MeshRequests<'a> {
     pub(super) release: &'a GardenRelease,
     pub(super) choice: GardenChoice,
-    pub(super) clock: &'a Handle<ShaderBuffer>,
+    pub(super) clock: &'a Handle<Image>,
     pub(super) server: &'a AssetServer,
     pub(super) materials: &'a mut Assets<GardenMaterial>,
     pub(super) species: &'a mut GardenSpecies,
@@ -289,7 +288,7 @@ fn species_meshes(
     tier: Tier,
     species: &str,
     wind: WindUniform,
-    clock: Handle<ShaderBuffer>,
+    clock: Handle<Image>,
     server: &AssetServer,
     materials: &mut Assets<GardenMaterial>,
 ) -> SpeciesMeshes {
