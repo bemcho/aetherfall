@@ -586,10 +586,10 @@ fn the_gardens_row_sits_after_clouds_and_before_apply() {
     let text = HomeText::builtin().expect("the home text");
     let gardens = text.line("gardens.quality_label").to_owned();
     let expected = [
-        text.line("news.sources_label").to_owned(),
-        text.line("news.switch_label").to_owned(),
         text.line("weather.clouds_label").to_owned(),
         gardens.clone(),
+        text.line("news.sources_label").to_owned(),
+        text.line("news.switch_label").to_owned(),
         "Apply".to_owned(),
         "Back".to_owned(),
     ];
