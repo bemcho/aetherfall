@@ -160,7 +160,27 @@ FAKE_GAME = textwrap.dedent(
         half = (SIZE[0] // 2, SIZE[1] // 2)
         pixels = random.Random(view).randbytes(half[0] * half[1])
         grain = Image.frombytes("L", half, pixels).point(lambda value: 100 + value // 4)
-        return grain.resize(SIZE, Image.Resampling.BILINEAR).convert("RGB")
+        image = grain.resize(SIZE, Image.Resampling.BILINEAR).convert("RGB")
+        if view == "opening":
+            left, top, right, bottom = FINE_EDGED
+            for x in range(left, right):
+                smooth = x < SMOOTH_HALF[2] and fault != "no-smooth-pixels"
+                image.paste((130 if smooth else 95 + 70 * (x % 2),) * 3, (x, top, x + 1, bottom))
+        return image
+
+    # The tile of the opening view that has fine edges, as the walk judges its smooth pixels alone: here
+    # its left half is smooth and the other striped.
+    FINE_EDGED = (150, 130, 160, 140)
+    SMOOTH_HALF, EDGED_HALF = (150, 130, 155, 140), (155, 130, 160, 140)
+    # A little over 1 % of one of the two boxes of bare stone in the 222 m view.
+    PLANTS = (190, 170, 194, 171)
+
+    def fine_edged_tile(image):
+        # smooth-by-LEVELS and edges-by-LEVELS brighten one half of the tile.
+        asked = re.fullmatch(r"(smooth|edges)-by-(\d+)", fault)
+        if asked:
+            box = SMOOTH_HALF if asked[1] == "smooth" else EDGED_HALF
+            image.paste(image.crop(box).point(lambda value: value + int(asked[2])), box)
 
     def view_of(name):
         if fault == "frozen" and name == "water-near-2":
@@ -363,6 +383,10 @@ FAKE_GAME = textwrap.dedent(
         if name.startswith("opening"):
             for box in flickering_stairs():
                 image.paste(jittered(image, f"{box} {seed}", 9).crop(box), box)
+        if name.startswith("opening"):
+            fine_edged_tile(image)
+        if fault == "plants-on-the-stone" and name == "at-222":
+            image.paste((90, 120, 60), PLANTS)
         if fault in STONE_OFF and name == "at-222":
             image.paste(image.crop(STONE).point(lambda value: value + STONE_OFF[fault]), STONE)
         # One tile's worth of every still shimmers, as a roof edge would.
@@ -888,11 +912,11 @@ class TheLivePicturesTest(WalkTaaCase):
                                  r"| swing | mean colour,", line)]
         # 4 Rock City pairs, 3 colours, 4 stills' sharpness, the held view's difference and swing,
         # its swing over 20 levels, its worst tile over 8 and 20, the 4 views' colours by tile, the
-        # known stairs fault's 4 boxes over 8, 20 and 60 and its stone, the sky and city, and 2 live
-        # pairs. Each of 2 moves: how far it moved, its 3 stills from the one at rest, its settled
-        # picture against SMAA's, its settled pair over 8 and 20 over the picture and in the worst
-        # tile, and the tile colour of both settled pictures.
-        self.assertEqual(len(measured), 59, output)
+        # fine-edged tile, the known stairs fault's 4 boxes over 8, 20 and 60 and its stone, the sky
+        # and city, and 2 live pairs. Each of 2 moves: how far it moved, its 3 stills from the one at
+        # rest, its settled picture against SMAA's, its settled pair over 8 and 20 over the picture
+        # and in the worst tile, and the tile colour of both settled pictures.
+        self.assertEqual(len(measured), 60, output)
         for line in measured:
             self.assertRegex(line, "unproven|no limit yet|does not prove")
 
@@ -926,7 +950,7 @@ class TheLivePicturesTest(WalkTaaCase):
         result = self.walk(FAKE_FAULT="live-taa:sky-red-3-levels")
 
         self.assert_fails(result, "sky differs by ")
-        self.assertNotIn("sand differs", result.stderr)
+        self.assertNotIn("stone differs", result.stderr)
 
     def test_a_soft_still_under_taa_fails(self):
         self.assert_live_fault_fails("live-taa:soft", "opening is softer than SMAA's blurred")
@@ -1207,6 +1231,21 @@ class TheColourOfTheViewsTest(WalkTaaCase):
                 self.assert_colour_fails(f"tile-lift-{shot}-by-6",
                                          f"{shot}: mean colour .* in the tile at 1600:320, over 5\\.00")
                 self.good_walk(FAKE_FAULT=f"live-taa:tile-lift-{shot}-by-4")
+
+    def test_the_fine_edged_tile_is_judged_by_its_smooth_pixels(self):
+        self.assert_colour_fails("smooth-by-4", r"smooth pixels of the tile at 1200:1040 .* over 2\.00")
+        self.good_walk(FAKE_FAULT="live-taa:smooth-by-1")
+
+    def test_edges_alone_fail_the_fine_edged_tile_only_over_8_levels(self):
+        # Half of the tile by 14 levels is 7 over the whole, which fails any other tile.
+        self.good_walk(FAKE_FAULT="live-taa:edges-by-14")
+        self.assert_colour_fails("edges-by-20", r"fine-edged tile at 1200:1040 differs by .* over 8\.00")
+
+    def test_a_fine_edged_tile_without_smooth_pixels_fails(self):
+        self.assert_colour_fails("no-smooth-pixels", "of the tile at 1200:1040 is smooth, under 10%")
+
+    def test_plants_on_the_bare_stone_fail_by_name(self):
+        self.assert_colour_fails("plants-on-the-stone", r"plants or deep shade on the bare stone of at-222: .* at 1490:1330")
 
     def test_the_222_m_view_has_a_cap_of_12_and_a_half_levels(self):
         self.assert_colour_fails("tile-lift-at-222-by-13", r"at-222: mean colour .*, over 12\.50")
