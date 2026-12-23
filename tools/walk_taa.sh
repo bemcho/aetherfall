@@ -53,8 +53,9 @@
 #     The stone lay on a roof until release r8b made that roof a garden (3.02 levels in job 9bf75b45).
 #     Now it is two boxes of bare paving left and right of the great stair, their mean as one: 0.31 in
 #     job 9bf75b45, 0.57 in 8d8a787f, and in the hard shadows of older games 0.69 in d5247f83 and 0.83 in
-#     d6d8645e. All paving reads alike: TAA draws it a little darker. The walk fails if over 1 % of a box
-#     is greener or bluer than red, as plants and deep shade are and this stone in the sun is not.
+#     d6d8645e. TAA draws all paving a little darker, there by 0.7 to 1.4: read a new box on the kept jobs
+#     first. The walk fails if over 1 % of a box is greener or bluer than red, as plants and deep shade
+#     are and this stone in the sun is not.
 #   - sky, in the two lower corners of the opening view: 2 levels a channel. Set by the lead.
 #   - mean colour of each 80 px tile of opening, at-222, canal and at-40: 5 levels. The run read 3.46,
 #     3.28 and 3.90 in opening, canal and at-40; job 9bf75b45 reads 4.61 in opening's tile 1120:1040,
