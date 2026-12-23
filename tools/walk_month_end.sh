@@ -7,8 +7,9 @@
 #     Nadia's box and the Sealing banner, and the battle opens from Home;
 #   - surrenders from the Pause menu, the shortest end the game offers, and goes home by one click on
 #     the result card;
-#   - passes the Say of day 16, assigns the Benches, presses 2x, pause and 3x, and runs to the close,
-#     answering the card of each event by its button;
+#   - passes the Say of day 16, leaves the Benches idle, presses 2x, pause and 3x, and runs to the
+#     close, answering the card of each event by its button. Idle Benches open no panel on the way;
+#   - runs at --speed 8, eight times a player's pace, so the last 30 days take 75 s;
 #   - closes the Month.
 # A second start on the same save must find it closed and begin a new Month: the game never opens a
 # closed Month again (home architecture H15). The closed save is kept beside it.
@@ -37,8 +38,10 @@ nadia_continue=640:406
 pause_surrender=640:423
 confirm_surrender=850:408
 back_to_the_table=800:450
-say_card=478:360
 say_continue=478:618
+bench_1_idle=640:219
+# Bench 2's first option once its list is scrolled to the end.
+bench_2_idle=640:214
 assign_benches=640:619
 pause_play=768:28
 two_times=816:28
@@ -72,10 +75,16 @@ choose_speed() {
     await_line "Home\\sspeed:\\s$2\$" 15
 }
 
-# The Bench panel pauses Home as it opens. Its one button keeps the jobs it offers.
-assign_the_benches() {
+# Waits for the Bench panel, which pauses Home as it opens. A free Bench opens on a job, so the walk
+# picks Idle for each: the panel then opens only on the days this walk expects it.
+await_the_bench_panel() {
     await_line 'Home\sspeed:\spaused' 15
     add_steps sleep:1
+    press "$bench_1_idle"
+    add_steps sleep:0.5
+}
+
+leave_the_benches_idle() {
     press "$assign_benches"
     add_steps sleep:1
 }
@@ -113,10 +122,9 @@ plan_the_return() {
     await_line 'Home\s3600:\sDayBegan\s\{\sday:\s16\s\}' 30
     await_line 'PromptOpened\(Say\)' 15
     take_picture 2 home-after
-    # Continue lies below the fold of the Say card: the wheel over the card brings it up.
-    add_steps "at:$say_card sleep:0.5 scroll:-30 sleep:0.5"
     press "$say_continue"
-    assign_the_benches
+    await_the_bench_panel
+    leave_the_benches_idle
     take_picture 1 stores
 }
 
@@ -125,9 +133,13 @@ plan_the_rest_of_the_month() {
     choose_speed "$pause_play" paused
     choose_speed "$three_times" 3x
     answer_card proof-hall-failure pay 640:360
-    # The nets are done on day 20, and the panel opens again.
+    # Bench 2's nets are done on day 20, and the panel opens again for both.
     await_line 'Bench\spanel\sreopened' 60
-    assign_the_benches
+    await_the_bench_panel
+    add_steps "scroll:-30 sleep:0.5"
+    press "$bench_2_idle"
+    take_picture 0.5 benches-idle
+    leave_the_benches_idle
     choose_speed "$three_times" 3x
     answer_card fever-on-a-terrace courier 640:259
     answer_card mist-net-tear mend 640:314
@@ -206,7 +218,6 @@ play_run() {
     walk_settings 'game.gardens = off' 'game.news_from_web = off' 'game.gfx_home_look = off' \
         'game.gfx_aa = smaa' >"$out/data/aetherfall/settings.txt"
 
-    # At 3x the Month's last 30 days take 10 minutes; eight times that pace takes 75 s.
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 90 \
         -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \

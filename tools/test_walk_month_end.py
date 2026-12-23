@@ -24,7 +24,8 @@ EVENTS = (
 )
 PICTURES = {
     MONTH: ("call", "call-banner", "battle-start", "surrender-question", "result", "home-after",
-            "stores", *(f"card-{event}" for event, _ in EVENTS), "close", "closed"),
+            "stores", "card-proof-hall-failure", "benches-idle",
+            *(f"card-{event}" for event, _ in EVENTS[1:]), "close", "closed"),
     RELOAD: ("second-start",),
 }
 
