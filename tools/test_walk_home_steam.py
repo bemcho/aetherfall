@@ -827,7 +827,7 @@ class Launches(unittest.TestCase):
         self.assertEqual(list(self.records), RUNS)
         for run, steam in STEAM.items():
             with self.subTest(run=run):
-                clouds = "game.clouds = high\n" if run == "clouds" else ""
+                clouds = "game.clouds = high\n" if run == "clouds" else "game.clouds = off\n"
                 self.assertEqual(self.records[run]["settings"],
                                  f"game.steam = {steam}\ngame.gfx_home_look = off\ngame.gfx_aa = smaa\n"
                                  f"game.gardens = off\n{clouds}")

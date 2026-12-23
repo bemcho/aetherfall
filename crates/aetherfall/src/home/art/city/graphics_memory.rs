@@ -1,6 +1,6 @@
 //! The game's graphics memory in the log, from the readings `gt_stream` takes: when Home comes
 //! into view, when the gardens are fitted, and the most of them at quit. The driver's budget is the
-//! one of its first reading, as `gt_stream` shows no later one. Nothing else reads the driver.
+//! one of its first reading, as `gt_stream` shows no later one.
 
 use bevy::prelude::*;
 use gt_stream::{StreamedModels, VramReading};

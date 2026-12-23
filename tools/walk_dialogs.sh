@@ -25,7 +25,7 @@ capture() {
     mkdir -p "$(dirname "$settings")"
     rm -f "$settings" "$log"
     # Gardens Off: brass is counted over the city, where Ultra, the default, plants leaves.
-    printf '%s\n' 'display.mode = windowed' "display.size = $start" 'game.gardens = off' > "$settings"
+    walk_settings 'display.mode = windowed' "display.size = $start" 'game.gardens = off' > "$settings"
     for shot do rm -f "$out/$tag-$shot.png"; done
 
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \

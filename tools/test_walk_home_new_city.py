@@ -235,7 +235,8 @@ def fake_walk(args):
     assert not {"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
                 "XDG_CONFIG_HOME"} & os.environ.keys()
     assert os.environ["ROADSIDE_WALK_OUT"] == ""
-    assert (out / "data/aetherfall/settings.txt").read_text() == "game.gfx_aa = smaa\ngame.gardens = off\n"
+    assert (out / "data/aetherfall/settings.txt").read_text() == (
+        "game.gfx_aa = smaa\ngame.gardens = off\ngame.clouds = off\n")
     save = out / "scratch" / FIXTURE.name
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
     flags = ["--", "--no-frame-rate", "--no-edge-pan", "--short-splash",

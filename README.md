@@ -94,7 +94,7 @@ The current version has not been tried on a Mac yet.
 | Problem | What to do |
 |---|---|
 | "Rock City unavailable" | Run `sh install.sh` again. It says what is missing or wrong. |
-| The game runs slowly | Choose a lower preset under Settings, Graphics. The full city is made for a graphics card with 16 GB. |
+| The game runs slowly | Choose a lower preset under Settings, Graphics, or set Clouds to High or Off under Settings, Game. The full city is made for a graphics card with 16 GB. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
 
 ### Remove everything
@@ -252,6 +252,13 @@ gives even light without shadows. It has no effect while Golden light in Home
 (on the same tab) is on, since that light has its own shadows, and it does not
 change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
 the log says `Home sun shadows: On` or `Off`.
+
+**Settings → Game → Clouds** draws more clouds and mist around the city in live
+Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of
+its own, is the default. On a graphics card whose driver reports less than 5 GB
+of memory the default is Off, the usual sky. Some drivers report no size (Mesa's
+AMD driver, macOS), and the default stays Ultra there. A value your settings file
+already holds wins. The file stores it as `game.clouds`.
 
 **Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
 Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings

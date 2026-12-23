@@ -212,7 +212,7 @@ def stored_choice_line(out, kind, case):
     stored = (out / "data/aetherfall/settings.txt").read_text().splitlines()
     wanted = {"views": [STORED_OFF], "large": LARGE_WINDOW + [STORED_OFF], "orbit": [STORED_OFF],
               "default": LARGE_WINDOW}
-    assert stored == [HOME_LOOK_OFF, SMAA, "game.gardens = off"] + wanted[kind], (kind, stored)
+    assert stored == [HOME_LOOK_OFF, SMAA, "game.gardens = off"] + wanted[kind] + ["game.clouds = off"], (kind, stored)
     choice = "off" if STORED_OFF in stored else "strong"
     if case == "stored-ignored" and kind == "views":
         choice = "strong"
