@@ -497,7 +497,8 @@ mod tests {
         assert!(the_renderer_draws(&world, sun, stand_in));
     }
 
-    /// Bevy makes its lists anew in every frame, so what we change before it does is lost.
+    /// Bevy makes its lists anew in every frame, so what we change before it does is lost. Without
+    /// an order it may still come first by chance, so the schedule itself is asked too.
     #[test]
     fn as_the_game_orders_it_bevys_lists_come_first() {
         let mut app = App::new();
@@ -538,6 +539,19 @@ mod tests {
             let lists = lists_of(app.world_mut(), view);
             assert_eq!(lists[..2], [vec![plant], vec![stand_in]]);
         }
+        let world = app.world();
+        let lists = world
+            .component_id::<CascadesVisibleEntities>()
+            .expect("the lists are registered");
+        let unordered = world
+            .resource::<Schedules>()
+            .get(PostUpdate)
+            .expect("the schedule")
+            .graph()
+            .conflicting_systems()
+            .iter()
+            .any(|(.., over)| over.contains(&lists));
+        assert!(!unordered, "nothing orders two systems that use the lists");
     }
 
     #[test]

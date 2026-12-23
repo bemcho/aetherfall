@@ -627,7 +627,8 @@ fn standing_parts(standing: &Query<Standing>) -> Vec<PartFile> {
     parts
 }
 
-/// The plants, without the stand-ins that only throw their shadows, and the roots they hang from: a plant under a cell, the cell under the root.
+/// The plants, without the stand-ins that only throw their shadows, and the roots they hang from:
+/// a plant under a cell, the cell under the root.
 #[derive(SystemParam)]
 struct Plants<'w, 's> {
     meshes: Query<
