@@ -337,7 +337,6 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 - [ ] **[agent2]** **R-SAVE-1 Save, load and delete a Month in the running game.** On `gt_save` slots and the `gt_settings` `Dialog`: two rows in Pause, a Save and a Load window, six slots and the autosave. `home/saved_games.rs`, `home/driver.rs`, `home/mod.rs`, `pause.rs`. `pwq test` and pictures for the owner. M. needs: R-SAVE-0.
 - [ ] **[agent2]** **R-SAVE-2 Playtest save and load with real clicks.** `tools/walk_home_saves.sh`, `pwq.json`. `pwq verify` → save, change, load, delete and reload at 720x400, 1280x720 and 3200x1800. S. needs: R-SAVE-1.
-- [ ] **[agent4]** **R-SAVE-3 Keep the Month's save in the system's data folder on macOS and Windows.** The save, its slots and the news cache take `$XDG_DATA_HOME`, else `$HOME/.local/share`, on every system (`af_home/src/save.rs:105`). On Windows, where `HOME` is normally not set, they land in the folder the game is started from. Build the path in the app on `gt_settings::data_folder(GAME_ID)`, find and move a save at the old place, and correct "Remove everything" and "Live Home" in `README.md`. An existing save must never be lost. `pwq test`. Source: review of `install-readme`, 23/12/2026; read, not run on either system. S.
 
 ### [M18](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m18-aims-story-sound.md) · 7 Summary
 

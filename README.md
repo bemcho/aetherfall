@@ -99,11 +99,12 @@ The current version has not been tried on a Mac yet.
 
 ### Remove everything
 
-1. Delete the game's folder. It holds the source and the build. **On Windows it
-   also holds your saves.**
-2. Delete the data folder (table above). It holds the city and your settings, and
-   on Linux your saves. **This deletes them.** On macOS your saves are in
-   `~/.local/share/aetherfall`: delete that folder too.
+1. Delete the game's folder. It holds the source and the build. On Windows it can
+   also hold saves of an earlier version that the game has not moved (see
+   [Live Home](#live-home)).
+2. Delete the data folder (table above). It holds the city, your settings and your
+   saves. **This deletes them.** On macOS an earlier version used
+   `~/.local/share/aetherfall`: delete that folder too, if you have it.
 3. Delete `aetherfall-city-r8b.zip` from Downloads, if you put it there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -181,17 +182,24 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
 
-Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
-`XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
-`--home-save FILE`, at its save points and on quit.
-On Windows, where `HOME` is normally not set, the file is
-`aetherfall-home-save.ron` in the folder the game is started from. A plain launch, `--home` or
+Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
+player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
+its save points and on quit. A plain launch, `--home` or
 `--continue` loads that save, paused where it was saved. `--new` starts a new
 Month without reading the file, and that Month is saved over it at its first
 save point. A save that cannot be loaded is
 renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
 write as `Home <tick>: loaded <path> hash <16 hex>` and
 `Home <tick>: saved <path> hash <16 hex>`.
+
+Earlier versions saved in `~/.local/share/aetherfall/home` on macOS too, and on
+Windows as `aetherfall-home-save.ron` in the folder the game was started from, or
+in `.local\share\aetherfall\home` under `HOME` where that was set. The game moves
+such a save and its slots to the data folder when it starts, and logs from where
+to where. Close the earlier version first. On Windows, start the new version the
+first time from the same folder as before. It writes over nothing: if the data
+folder has a save already, the old one stays where it is and the log names it. If the move fails, the game goes on with the old files
+and tries again at the next start.
 
 `--home-record FILE` records a new Month's Home commands with a companion
 `.hashes` file. `--home-replay FILE` replays such a log without taking orders
