@@ -17,6 +17,9 @@ On macOS and Linux, one command gets the game and its city, builds it and offers
 curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
 
+On Debian and Ubuntu, if the terminal says that `curl` is not found, run
+`sudo apt-get install curl` first.
+
 On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
@@ -42,9 +45,12 @@ deletes. `--into FOLDER` says where to put the game, for example
    - Debian and Ubuntu:
      `sudo apt-get install git curl unzip build-essential pkg-config libasound2-dev libudev-dev libwayland-dev`
    - macOS: `xcode-select --install`
-   - Windows: Git and the Visual Studio C++ build tools, with "Desktop development with C++" ticked.
+   - Windows: [Git](https://git-scm.com/download/win) and the
+     [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/),
+     with "Desktop development with C++" ticked.
 2. Install Rust from <https://rustup.rs>. The version in
    [rust-toolchain.toml](rust-toolchain.toml) is fetched by the first build.
+   Then close the terminal and open a new one, so that it finds `cargo`.
 3. Get the source: `git clone https://github.com/bemcho/aetherfall.git`, then `cd aetherfall`.
 4. Put [the city files](#the-city-files) in place.
 5. Start the game: `cargo run --release -p aetherfall`.
@@ -60,11 +66,16 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive, `aetherfall-city-r8b.zip`, from the repository's releases. With the
-archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
+one archive. Download `aetherfall-city-r8b.zip` from the
+[city-r8b release](https://github.com/bemcho/aetherfall/releases/tag/city-r8b).
+With the archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
 that belongs to another version of the game.
+
+To install without the script, unpack the archive into the data folder below and
+keep the name of its single folder, so that you end up with
+`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -88,11 +99,15 @@ The current version has not been tried on a Mac yet.
 
 ### Remove everything
 
-1. Delete the game's folder. It holds the source and the build.
-2. Delete the data folder (table above). **This also deletes your saves and settings.**
+1. Delete the game's folder. It holds the source and the build. **On Windows it
+   also holds your saves.**
+2. Delete the data folder (table above). It holds the city and your settings, and
+   on Linux your saves. **This deletes them.** On macOS your saves are in
+   `~/.local/share/aetherfall`: delete that folder too.
 3. Delete `aetherfall-city-r8b.zip` from Downloads, if you put it there.
-4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, what
-   Cargo downloaded for the game stays in `~/.cargo`.
+4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
+   the version the game used with `rustup toolchain uninstall 1.100.0`, unless
+   something else needs it. What Cargo downloaded for the game stays in `~/.cargo`.
 5. The system packages stay. Remove them with your package manager only if
    nothing else needs them.
 

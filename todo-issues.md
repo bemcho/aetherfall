@@ -1567,9 +1567,23 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 ## `tools/install_city.sh` fails under busybox when started by hand
 
 - **What and how it shows:** `busybox sh tools/install_city.sh` uses busybox's own
-  `unzip`, which refuses the city's archive. With `sh`
-  and the usual `unzip` it works.
+  `unzip`, which has no `-Z` option. It prints its usage, and the script then says
+  that the archive does not hold the city, although it does. With `sh` and the
+  usual `unzip` it works.
 - **Where:** `tools/install_city.sh`, the `unzip` calls.
 - **Found:** 23/12/2026, task `install-sh`.
 - **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
   full `unzip` and name the missing package.
+
+## The Month's save does not lie in the data folder on macOS and Windows
+
+- **What and how it shows:** the city and the settings follow the system's data folder, but
+  the Month's save, its slots and the news cache take `$XDG_DATA_HOME`, else
+  `$HOME/.local/share`, on every system. On macOS a player looks for them in the wrong
+  folder. On Windows, where `HOME` is normally not set, the save becomes
+  `aetherfall-home-save.ron` in the folder the game was started from, so deleting the
+  game's folder deletes the saves. Found by reading, not run on either system.
+- **Where:** `crates/af_home/src/save.rs:105`, used by `crates/aetherfall/src/home/driver.rs`.
+- **Found:** 23/12/2026, review of task `install-readme`.
+- **Suggested fix:** the folder of `gt_save` (`folder.rs`), as the settings use it. A save at
+  the old place must still be found and moved. Then correct "Remove everything" in `README.md`.
