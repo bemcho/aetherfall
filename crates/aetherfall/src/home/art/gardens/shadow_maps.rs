@@ -31,6 +31,7 @@ use bevy::{
 
 use super::{planting::GardenDecoration, wind::GardenMaterial};
 use crate::AppState;
+use crate::home::art::city::HeldForFirstPicture;
 
 /// The first map drawn with the stand-ins. The one before it shows a leaf's own edge.
 const FIRST_COARSE_MAP: usize = 1;
@@ -89,6 +90,7 @@ impl StandInForm {
             self.aabb,
             NoAutoAabb,
             Visibility::Hidden,
+            HeldForFirstPicture,
             Pickable::IGNORE,
         ));
         ShadowedBy(stand_in.id())

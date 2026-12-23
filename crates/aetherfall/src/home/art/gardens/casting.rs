@@ -134,6 +134,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::home::art::city::HeldForFirstPicture;
 
     const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
 
@@ -261,6 +262,10 @@ mod tests {
             );
             assert!(!stands_in.contains::<VisibilityRange>());
             assert!(!stands_in.contains::<RenderLayers>());
+            assert!(
+                stands_in.contains::<HeldForFirstPicture>(),
+                "the loading cover waits for a kind of material it does not know"
+            );
             assert_eq!(stands_in.get::<Visibility>(), Some(&Visibility::Hidden));
             let stands = stands_in.get::<GlobalTransform>().unwrap().translation();
             assert_eq!(stands, middle + Vec3::X);
