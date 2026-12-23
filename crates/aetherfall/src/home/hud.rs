@@ -35,6 +35,7 @@ use super::{
     pick::HomeSelection,
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name},
+    time_buttons,
 };
 use crate::{
     AppState,
@@ -113,10 +114,45 @@ pub struct DateText;
 #[require(widgets::KeepLabelsOff)]
 pub(super) struct ClockPanel;
 
-/// On a clock panel that carries the time buttons: whether they stand at their compact height.
-#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct ClockButtons {
-    pub(super) compact: bool,
+/// The room the time buttons take on the clock panel that carries them.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ClockButtons {
+    #[default]
+    Full,
+    /// Narrower, so that a window that had room for the date alone keeps its layout.
+    Slim,
+    /// Low, above the windows' top row. All of Home is compact then.
+    Compact,
+}
+
+/// The time buttons' own row on the clock panel.
+#[derive(Component)]
+pub(super) struct ClockButtonRow;
+
+/// The widest buttons that leave the clock panel its place between the purse and the board.
+/// `row_px` is the width that the buttons take in `clock` now, where there are any.
+fn clock_buttons_for(view: Vec2, clock: Option<Rect>, row_px: Option<f32>) -> ClockButtons {
+    if view.y <= super::SHORT_VIEW_PX {
+        return ClockButtons::Compact;
+    }
+    let Some(clock) = clock else {
+        return ClockButtons::Full;
+    };
+    let board =
+        PROVED_LINE_WIDTH_PX + 2. * (widgets::PANEL_PAD_PX + crate::ui_theme::SURFACE_BORDER_PX);
+    let date = clock.width() - row_px.unwrap_or(0.);
+    let fits = |buttons: f32| date + buttons + 2. * (board + widgets::PANEL_MARGIN_PX) <= view.x;
+    let (full, slim) = match row_px {
+        Some(_) => (time_buttons::FULL_ROW_PX, time_buttons::SLIM_ROW_PX),
+        None => (0., 0.),
+    };
+    if fits(full) {
+        ClockButtons::Full
+    } else if fits(slim) {
+        ClockButtons::Slim
+    } else {
+        ClockButtons::Compact
+    }
 }
 
 #[derive(Component)]
@@ -1509,16 +1545,21 @@ fn fit_centred(node: &mut Node, original: Val, view: Vec2, height: f32, top: f32
     }
 }
 
-fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut windows: FittedWindows) {
+fn fit_windows(
+    mut commands: Commands,
+    edges: Res<widgets::HudEdges>,
+    button_rows: Query<&ComputedNode, With<ClockButtonRow>>,
+    mut windows: FittedWindows,
+) {
+    let row_px = button_rows
+        .single()
+        .ok()
+        .map(|row| row.size().x * row.inverse_scale_factor());
     let clock_bottom = edges.clock.map_or(0., |r| r.max.y.ceil());
     for (entity, target, size, mut node, window, cap, clock, tender, buttons) in &mut windows {
         let view = target.logical_size();
-        let compact = view.y <= super::SHORT_VIEW_PX
-            || edges.clock.is_some_and(|date| {
-                let board = PROVED_LINE_WIDTH_PX
-                    + 2. * (widgets::PANEL_PAD_PX + crate::ui_theme::SURFACE_BORDER_PX);
-                date.width() + 2. * (board + widgets::PANEL_MARGIN_PX) > view.x
-            });
+        let wanted = clock_buttons_for(view, edges.clock, row_px);
+        let compact = wanted == ClockButtons::Compact;
         let mut fitted = node.clone();
         if clock {
             let frame = if buttons.is_some() {
@@ -1530,7 +1571,7 @@ fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut window
             fitted.top = px(top);
             fitted.padding = padding;
             if let Some(mut buttons) = buttons {
-                buttons.set_if_neq(ClockButtons { compact });
+                buttons.set_if_neq(wanted);
             }
         } else if window == Some(&Draggable("aether")) && node.left == px(widgets::PANEL_MARGIN_PX)
         {

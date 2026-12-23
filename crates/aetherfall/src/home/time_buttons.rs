@@ -22,19 +22,26 @@ use crate::{
 use super::{
     cards::BenchPanelCard,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
-    hud::{self, ClockButtons, ClockPanel, HomeHud, HomeNotice},
+    hud::{self, ClockButtonRow, ClockButtons, ClockPanel, HomeHud, HomeNotice},
     input::{PreviousSpeed, ask_for_fast, set_speed, toggle_pause},
     text::{HomeText, speed_label},
 };
 
-/// The buttons' side. It stays their width at the compact height too: the panel's width decides
-/// between the two heights, so it must not change with them.
 const BUTTON_PX: f32 = 40.0;
+/// Room for the number without its arrow.
+const SLIM_BUTTON_WIDTH_PX: f32 = 28.0;
 /// On a low window the panel stands above the windows' top row, so the buttons are lower there.
 const COMPACT_BUTTON_HEIGHT_PX: f32 = 20.0;
 const SIGN_PX: f32 = 18.0;
 const SIGN_GAP_PX: f32 = 2.0;
 const BUTTON_GAP_PX: f32 = 4.0;
+pub(super) const FULL_ROW_PX: f32 = row_px(BUTTON_PX);
+pub(super) const SLIM_ROW_PX: f32 = row_px(SLIM_BUTTON_WIDTH_PX);
+
+const fn row_px(button: f32) -> f32 {
+    let count = TimeButton::ALL.len() as f32;
+    count * button + (count - 1.0) * BUTTON_GAP_PX
+}
 
 /// Which of the buttons beside the date an entity is, for a tooltip to find.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +162,7 @@ fn add_buttons_beside_the_date(
     let row = commands
         .spawn((
             HomeHud,
+            ClockButtonRow,
             ChildOf(panel.entity),
             Node {
                 column_gap: px(BUTTON_GAP_PX),
@@ -302,24 +310,40 @@ fn ink_on(skin: Skin, grey: bool) -> Color {
 
 fn fit_time_buttons(
     panels: Query<&ClockButtons>,
-    buttons: Query<(Entity, &Children), With<TimeButton>>,
+    buttons: Query<(Entity, &TimeButton, &Children)>,
+    parts: Query<&Children>,
+    signs: Query<(), With<ImageNode>>,
     mut nodes: Query<&mut Node>,
 ) {
-    let Ok(panel) = panels.single() else {
+    let Ok(&room) = panels.single() else {
         return;
     };
-    let height = px(if panel.compact {
-        COMPACT_BUTTON_HEIGHT_PX
-    } else {
-        BUTTON_PX
-    });
-    for (button, children) in &buttons {
+    let (width, height) = match room {
+        ClockButtons::Full => (BUTTON_PX, BUTTON_PX),
+        ClockButtons::Slim => (SLIM_BUTTON_WIDTH_PX, BUTTON_PX),
+        ClockButtons::Compact => (BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX),
+    };
+    for (button, kind, faces) in &buttons {
         // The hit target and the face inside it.
-        for part in std::iter::once(button).chain(children.iter()) {
+        for part in std::iter::once(button).chain(faces.iter()) {
             if let Ok(mut node) = nodes.get_mut(part)
-                && node.min_height != height
+                && (node.min_width, node.min_height) != (px(width), px(height))
             {
-                node.min_height = height;
+                (node.min_width, node.min_height) = (px(width), px(height));
+            }
+        }
+        // Where there is no room for both, the number tells more than its arrow.
+        let sign = if room == ClockButtons::Slim && *kind != TimeButton::PausePlay {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        for part in parts.iter_descendants(button) {
+            if signs.contains(part)
+                && let Ok(node) = nodes.get_mut(part)
+            {
+                node.map_unchanged(|node| &mut node.display)
+                    .set_if_neq(sign);
             }
         }
     }
@@ -804,15 +828,19 @@ mod tests {
             day: 8,
         });
         let full_hd = UVec2::new(1920, 1080);
-        for (size, scale) in [
-            (SCREEN, 1.),
-            (full_hd, 1.),
-            (UVec2::new(720, 400), 1.),
-            (SCREEN, 2.),
-            (full_hd, 2.),
+        for (size, scale, room) in [
+            (SCREEN, 1., ClockButtons::Full),
+            (full_hd, 1., ClockButtons::Full),
+            (UVec2::new(1152, 864), 1., ClockButtons::Slim),
+            (UVec2::new(720, 400), 1., ClockButtons::Compact),
+            (SCREEN, 2., ClockButtons::Compact),
+            (full_hd, 2., ClockButtons::Compact),
         ] {
             resize_view(&mut app, screen, size, scale);
             settle(&mut app);
+            let world = app.world_mut();
+            let found = *world.query::<&ClockButtons>().single(world).unwrap();
+            assert_eq!(found, room, "{size:?} x{scale}");
             let date = rects::<hud::DateText>(&mut app)[0];
             let others = [
                 rects::<Draggable>(&mut app),
