@@ -8,8 +8,8 @@ use af_cards::use_row::Measure;
 use af_home::{command::HomeRefusal, ids::BenchId};
 use bevy::{ecs::system::SystemParam, prelude::*, ui::InteractionDisabled};
 use gt_settings::{
-    Bindings, Dialog, DialogAnswer, DialogBack, DialogDelete, DialogRowNode, PauseMenu, Tooltip,
-    display_name,
+    Binding, Bindings, Dialog, DialogAnswer, DialogBack, DialogDelete, DialogRowNode, PauseMenu,
+    Tooltip, display_name,
 };
 
 use super::words::{Tip, TipWords};
@@ -60,7 +60,7 @@ use crate::{
 
 /// Writes tooltips in the words of `tooltips.ron`.
 #[derive(SystemParam)]
-struct Pen<'w, 's> {
+pub(crate) struct Pen<'w, 's> {
     words: Res<'w, TipWords>,
     bindings: Option<Res<'w, Bindings<Action>>>,
     shown: Query<'w, 's, &'static mut Tooltip>,
@@ -68,7 +68,8 @@ struct Pen<'w, 's> {
 }
 
 impl Pen<'_, '_> {
-    fn put(&mut self, node: Entity, wanted: Tooltip) {
+    /// Gives `node` these words. Words that it already has are not written again.
+    pub(crate) fn put(&mut self, node: Entity, wanted: Tooltip) {
         match self.shown.get_mut(node) {
             Ok(mut shown) => {
                 shown.set_if_neq(wanted);
@@ -79,32 +80,41 @@ impl Pen<'_, '_> {
         }
     }
 
-    fn line(&self, tip: Tip) -> &str {
+    pub(crate) fn line(&self, tip: Tip) -> &str {
         self.words.line(tip)
     }
 
-    fn filled(&self, tip: Tip, slot: &str, value: impl fmt::Display) -> String {
-        self.words.filled(tip, slot, value)
+    pub(crate) fn filled(&self, tip: Tip, values: &[(&str, &dyn fmt::Display)]) -> String {
+        self.words.filled(tip, values)
     }
 
-    fn about(&self, tip: Tip) -> Tooltip {
+    pub(crate) fn about(&self, tip: Tip) -> Tooltip {
         Tooltip::new(self.line(tip))
     }
 
-    fn two(&self, about: Tip, detail: Tip) -> Tooltip {
+    pub(crate) fn two(&self, about: Tip, detail: Tip) -> Tooltip {
         self.about(about).with_detail(self.line(detail))
     }
 
     /// `about` with a second line naming the key that is bound to `action` now. An app without a
     /// key table has no such line.
-    fn keyed(&self, about: Tooltip, line: Tip, action: Action) -> Tooltip {
+    pub(crate) fn keyed(&self, about: Tooltip, line: Tip, action: Action) -> Tooltip {
         match &self.bindings {
             Some(bindings) => {
-                let key = display_name(bindings.binding(action));
-                about.with_detail(self.filled(line, "key", key))
+                let key = key_cap(bindings.binding(action));
+                about.with_detail(self.filled(line, &[("key", &key)]))
             }
             None => about,
         }
+    }
+}
+
+/// A key's name, or the sign on its cap where the name would not be known for it.
+pub(crate) fn key_cap(binding: Binding) -> String {
+    match binding {
+        Binding::Key(KeyCode::Equal) => "=".to_owned(),
+        Binding::Key(KeyCode::Minus) => "-".to_owned(),
+        other => display_name(other),
     }
 }
 
@@ -226,7 +236,7 @@ fn add_fixed_words(app: &mut App) {
 }
 
 /// Gives every node marked `M` that has no tooltip yet the line `about`.
-fn fixed<M: Component>(app: &mut App, about: Tip) {
+pub(crate) fn fixed<M: Component>(app: &mut App, about: Tip) {
     app.add_systems(
         Update,
         move |mut pen: Pen, bare: Query<Entity, (With<M>, Without<Tooltip>)>| {
@@ -239,7 +249,7 @@ fn fixed<M: Component>(app: &mut App, about: Tip) {
 }
 
 /// [`fixed`] with a second line.
-fn fixed_pair<M: Component>(app: &mut App, about: Tip, detail: Tip) {
+pub(crate) fn fixed_pair<M: Component>(app: &mut App, about: Tip, detail: Tip) {
     app.add_systems(
         Update,
         move |mut pen: Pen, bare: Query<Entity, (With<M>, Without<Tooltip>)>| {
@@ -540,15 +550,10 @@ fn describe_time_buttons(
 
 /// What a time button does, and then why it is grey, or else its key.
 fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<ClockHold>) -> Tooltip {
-    let about = pen.about(match button {
-        TimeButton::PausePlay if game.speed == HomeSpeed::Paused => Tip::TimePlay,
-        TimeButton::PausePlay => Tip::TimePause,
-        TimeButton::Double => Tip::TimeDouble,
-        TimeButton::Triple => Tip::TimeTriple,
-    });
+    let about = pen.about(time_about(button, game.speed == HomeSpeed::Paused));
     if button == TimeButton::Triple && !game.sim.fast_allowed() {
         let day = game.sim.data().clock.fast_from_day;
-        return about.with_detail(pen.filled(Tip::TimeLocked, "day", day));
+        return about.with_detail(pen.filled(Tip::TimeLocked, &[("day", &day)]));
     }
     if let Some(hold) = hold {
         return match held_tip(hold) {
@@ -556,10 +561,25 @@ fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<Clock
             None => about,
         };
     }
+    pen.keyed(about, Tip::KeyPress, time_key(button))
+}
+
+/// What a press on a time button does.
+pub(crate) fn time_about(button: TimeButton, paused: bool) -> Tip {
     match button {
-        TimeButton::PausePlay => pen.keyed(about, Tip::KeyPress, Action::HomePause),
-        TimeButton::Double => pen.keyed(about, Tip::KeyPress, Action::HomeDouble),
-        TimeButton::Triple => pen.keyed(about, Tip::KeyPress, Action::HomeTriple),
+        TimeButton::PausePlay if paused => Tip::TimePlay,
+        TimeButton::PausePlay => Tip::TimePause,
+        TimeButton::Double => Tip::TimeDouble,
+        TimeButton::Triple => Tip::TimeTriple,
+    }
+}
+
+/// The action whose key does what a time button does.
+pub(crate) fn time_key(button: TimeButton) -> Action {
+    match button {
+        TimeButton::PausePlay => Action::HomePause,
+        TimeButton::Double => Action::HomeDouble,
+        TimeButton::Triple => Action::HomeTriple,
     }
 }
 
@@ -579,7 +599,7 @@ fn describe_date(mut pen: Pen, game: Res<HomeGame>, dates: Query<Entity, With<Da
     for date in &dates {
         let words = pen
             .about(Tip::DateAbout)
-            .with_detail(pen.filled(Tip::DateMonth, "days", days));
+            .with_detail(pen.filled(Tip::DateMonth, &[("days", &days)]));
         pen.put(date, words);
     }
 }
@@ -632,9 +652,9 @@ fn describe_stack_row(
 ) {
     let days = look.table.hud.stack_flash_days;
     for row in &rows {
-        let words =
-            pen.about(Tip::StackRow)
-                .with_detail(pen.filled(Tip::StackFlashes, "days", days));
+        let words = pen
+            .about(Tip::StackRow)
+            .with_detail(pen.filled(Tip::StackFlashes, &[("days", &days)]));
         pen.put(row, words);
     }
 }
@@ -679,7 +699,7 @@ fn place_words(pen: &Pen, place: Place) -> Tooltip {
 
 /// A Bench is numbered from 1 on screen.
 fn hall_words(pen: &Pen, BenchId(bench): BenchId) -> Tooltip {
-    Tooltip::new(pen.filled(Tip::BenchHall, "number", u16::from(bench) + 1))
+    Tooltip::new(pen.filled(Tip::BenchHall, &[("number", &(u16::from(bench) + 1))]))
 }
 
 fn describe_hall_labels(mut pen: Pen, labels: Query<(Entity, &HallLabel), Without<Tooltip>>) {
@@ -703,8 +723,7 @@ fn describe_district_labels(
         let words = match faction {
             Some(faction) => Tooltip::new(pen.filled(
                 Tip::DistrictFaction,
-                "faction",
-                faction_name(faction, &look.text),
+                &[("faction", &faction_name(faction, &look.text))],
             )),
             None => pen.about(Tip::District),
         };

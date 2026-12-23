@@ -275,7 +275,9 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             begin_on_the_first_order
                 .after(MatchSystems::Input)
                 .before(MatchSystems::Sync)
-                .run_if(in_state(AppState::Match)),
+                .run_if(in_state(AppState::Match))
+                // A refused order stays, and to ask about it again may search a whole deck.
+                .run_if(resource_changed::<Match>),
         );
     if !flags.battle_requested {
         app.add_systems(OnEnter(AppState::Match), frame_preview_battle);
@@ -313,10 +315,16 @@ fn set_step(fixed: &mut Time<Fixed>, step: Duration) {
     fixed.set_timestep(step);
 }
 
-/// The first order starts a battle that waits for its player. Later an order given in a pause waits
-/// for the player to press play.
+/// The first order the battle takes starts a battle that waits for its player; a refused one does
+/// not. Later an order given in a pause waits for the player to press play.
 fn begin_on_the_first_order(game: Res<Match>, mut pace: ResMut<BattlePace>) {
-    if pace.is_paused() && !game.has_begun() && !game.outbox.is_empty() {
+    if pace.is_paused()
+        && !game.has_begun()
+        && game
+            .outbox
+            .iter()
+            .any(|order| game.sim.check(game.human, order).is_ok())
+    {
         pace.run_at(HomeSpeed::One);
     }
 }

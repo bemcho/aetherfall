@@ -3529,11 +3529,11 @@ mod tests {
     }
 
     impl Islands {
-        fn painted(shelves_in_weather: Option<(Visibility, bool)>) -> Self {
+        fn painted(visibility: Visibility, shelves_in_weather: Option<(Visibility, bool)>) -> Self {
             Self {
-                painted_shelves: Visibility::Inherited,
+                painted_shelves: visibility,
                 shelves_in_weather,
-                cards: vec![Visibility::Inherited; 4],
+                cards: vec![visibility; 4],
                 cards_in_weather: vec![false; 6],
             }
         }
@@ -3590,7 +3590,7 @@ mod tests {
         let scratch = Scratch::new("islands-in-the-weather");
         let mut app = rock_city_app(&scratch, Some("ultra"));
         app.update();
-        let waiting = Islands::painted(Some((Visibility::Inherited, true)));
+        let waiting = Islands::painted(Visibility::Hidden, Some((Visibility::Hidden, true)));
         assert_eq!(islands(&mut app), waiting);
 
         // The weather of the storm: by day the fair light is the painted one.
@@ -3604,22 +3604,31 @@ mod tests {
     }
 
     #[test]
-    fn the_islands_far_out_stay_as_painted_at_the_other_settings() {
+    fn the_painted_islands_are_hidden_at_every_setting_until_a_hand_key_shows_them() {
         let scratch = Scratch::new("islands-as-painted");
         clouds_settings(&scratch, Some("ultra"));
         let flags = ["--rock-city", "--agent-playtest"];
         let mut app = launch_app_with(&scratch, &flags, |_| {});
         app.update();
         app.update();
-        report_the_sea(&mut app, SeaFate::Drawn);
-        for choice in ["off", "low", "high"] {
+        for choice in ["off", "low", "high", "ultra"] {
             choose_clouds(&mut app, choice);
-            for _ in 0..2 {
-                app.update();
-                assert_eq!(islands(&mut app), Islands::painted(None), "{choice}");
+            for visibility in [Visibility::Hidden, Visibility::Inherited] {
+                // Ultra has no sea to show yet: its maps have just been asked for again.
+                let in_weather = (choice == "ultra").then_some((visibility, true));
+                let expected = Islands::painted(visibility, in_weather);
+                assert_eq!(islands(&mut app), expected, "{choice}");
                 tap(&mut app, KeyCode::Numpad6);
             }
         }
+    }
+
+    #[test]
+    fn live_home_hides_the_painted_islands_without_clouds_too() {
+        let scratch = Scratch::new("islands-live-home");
+        let mut app = live_app(&scratch, "off");
+        let hidden = Islands::painted(Visibility::Hidden, None);
+        assert_eq!(islands(&mut app), hidden);
     }
 
     #[test]

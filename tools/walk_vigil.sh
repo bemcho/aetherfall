@@ -33,7 +33,8 @@ for viewport in 1280x720:1 720x400:1 720x400:2; do
     tag="$name-$zoom-$size-${scale}x"
     out="$PWQ_TREE/target/playtest/walk-$tag"
     mkdir -p "$out"
-    rm -f "$out/data/aetherfall/settings.txt" "$out/deck-game.log" "$out/ring-evidence.txt" \
+    walk_without_tooltips "$out"
+    rm -f "$out/deck-game.log" "$out/ring-evidence.txt" \
       "$out/$tag-unselected.png" "$out/$tag-deck.png" "$out/$tag-selected.png" "$out/$tag-deck.png.pending"
     # Vigil's 2 m deck grid puts cell (18, 7) at world XZ (-75, -15), clear of the HUD label.
     printf '(squads: [(seat: West, unit: "Bulwark Squad", at: (island: %s, layer: Deck, cell: (col: %s, row: %s)))])\n' "$island" "$col" "$row" > "$out/vigil.ron"

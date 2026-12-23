@@ -27,7 +27,7 @@ macro_rules! tips {
         /// A line of the file. One that nothing shows is a dead variant, which fails the build.
         #[deny(dead_code)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub(super) enum Tip {
+        pub(crate) enum Tip {
             $($tip,)+
         }
 
@@ -226,6 +226,42 @@ tips! {
     RowAbout = "row.about" [],
     RowAboutOn = "row.about.on" [],
     RowAboutOff = "row.about.off" [],
+
+    BattleOver = "battle.time.held.over" [],
+    BattleClock = "battle.clock" [],
+    BattleSea = "battle.clock.sea" ["low", "high"],
+    NextPeak = "battle.peak" [],
+    NextPeakNear = "battle.peak.near" ["notice"],
+    NoMorePeaks = "battle.peak.none" ["end"],
+    TimeLeft = "battle.time_left" [],
+    TimeLeftWinner = "battle.time_left.winner" [],
+    Island = "battle.island" [],
+    IslandFloods = "battle.island.floods" [],
+    IslandDry = "battle.island.dry" [],
+    Sealed = "battle.sealed" [],
+    SealedWhen = "battle.sealed.when" ["b", "a"],
+    Flooded = "battle.flooded" ["hp"],
+    FloodedLost = "battle.flooded.lost" ["s"],
+    Falls = "battle.falls" [],
+    FallsSquads = "battle.falls.squads" [],
+    OwnSquad = "battle.squad.own" [],
+    EnemySquad = "battle.squad.enemy" [],
+    SquadParts = "battle.squad.parts" [],
+    Health = "battle.health" [],
+    HealthSoldiers = "battle.health.soldiers" ["n", "hp"],
+    Living = "battle.living" ["n"],
+    LivingFire = "battle.living.fire" [],
+    Suppression = "battle.suppression" [],
+    SuppressionPins = "battle.suppression.pins" ["full", "s"],
+    Pinned = "battle.pinned" ["fire", "walk"],
+    PinnedUntil = "battle.pinned.until" ["full"],
+    HighCover = "battle.cover.high" ["m"],
+    LowCover = "battle.cover.low" [],
+    CoverHarm = "battle.cover.harm" ["k", "e", "x"],
+    BattleWaits = "battle.waiting" [],
+    NoWay = "battle.unreachable" [],
+    OrderWaits = "battle.attack_move" [],
+    FrameRate = "battle.frame_rate" [],
 }
 
 #[derive(Debug)]
@@ -261,7 +297,7 @@ impl Error for TipWordsError {
 
 /// The loaded lines, in the order of [`CATALOGUE`].
 #[derive(Resource, Debug)]
-pub(super) struct TipWords(Vec<String>);
+pub(crate) struct TipWords(Vec<String>);
 
 impl TipWords {
     /// The file under the `--data` folder, or the one built in.
@@ -299,9 +335,12 @@ impl TipWords {
         &self.0[tip as usize]
     }
 
-    /// The line with `value` in place of `{slot}`.
-    pub(super) fn filled(&self, tip: Tip, slot: &str, value: impl fmt::Display) -> String {
-        self.line(tip)
-            .replace(&format!("{{{slot}}}"), &value.to_string())
+    /// The line with each value in place of its `{slot}`.
+    pub(super) fn filled(&self, tip: Tip, values: &[(&str, &dyn fmt::Display)]) -> String {
+        values
+            .iter()
+            .fold(self.line(tip).to_owned(), |line, (slot, value)| {
+                line.replace(&format!("{{{slot}}}"), &value.to_string())
+            })
     }
 }

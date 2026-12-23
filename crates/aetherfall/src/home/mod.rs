@@ -67,7 +67,7 @@ mod sounds;
 mod sun_shadows;
 pub mod text;
 mod time_buttons;
-mod tooltips;
+pub(crate) mod tooltips;
 pub(crate) mod travel;
 mod views;
 

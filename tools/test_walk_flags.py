@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import subprocess
+import tempfile
 import unittest
 
 
@@ -136,6 +137,13 @@ class WalkFlagsTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(output.splitlines(), expected)
+
+    def test_a_walk_without_tooltips_starts_with_them_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.check_call(
+                ["bash", "-euc", 'source "$1"; walk_without_tooltips "$2"', "bash", FLAGS, folder])
+            settings = Path(folder, "data/aetherfall/settings.txt").read_text()
+        self.assertIn("game.tooltips = off", settings.splitlines())
 
     def test_every_walk_of_home_or_rock_city_names_its_clouds(self):
         # A player with no stored choice starts with Clouds Ultra. A walk that must keep its pictures
