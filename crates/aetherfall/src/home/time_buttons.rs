@@ -34,6 +34,9 @@ const BUTTON_PX: f32 = 40.0;
 const NUMBERED_BUTTON_WIDTH_PX: f32 = 48.0;
 /// The heading font at this size: thinner strokes fade on gold.
 const NUMBER_PX: f32 = 16.0;
+/// Text is blended in linear light, so the thin strokes of a dark number look pale on gold beside the
+/// solid arrows of the same ink. Drawing the ink again this far to the side gives them its weight.
+const THICKEN_ON_GOLD: Vec2 = Vec2::new(0.5, 0.0);
 /// Room for the number without its arrow.
 const SLIM_BUTTON_WIDTH_PX: f32 = 28.0;
 /// On a low window the panel stands above the windows' top row, so the buttons are lower there.
@@ -114,9 +117,20 @@ impl Clock {
     }
 }
 
+/// What holds the clock, so that a press cannot move it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClockHold {
+    Replay,
+    PauseMenu,
+    Settings,
+    ClosedMonth,
+    BenchPanel,
+    Card,
+}
+
 /// What can stand between a press and the clock.
 #[derive(SystemParam)]
-struct ClockHolds<'w, 's> {
+pub(super) struct ClockHolds<'w, 's> {
     replay: Option<Res<'w, HomeReplay>>,
     phase: Option<Res<'w, State<MatchPhase>>>,
     settings: Option<Res<'w, SettingsOpen>>,
@@ -124,23 +138,30 @@ struct ClockHolds<'w, 's> {
 }
 
 impl ClockHolds<'_, '_> {
-    /// A replay reads no keys, the Pause menu and Settings hold the clock, the Bench panel pauses
-    /// it every frame, and under a blocking card or a closed Month it takes no step.
-    fn clock(&self, game: &HomeGame) -> Clock {
+    /// The first thing that holds the clock. A replay reads no keys, the Pause menu and Settings
+    /// hold the clock, a closed Month takes no step, the Bench panel pauses it every frame, and
+    /// under a blocking card it takes no step.
+    pub(super) fn hold(&self, game: &HomeGame) -> Option<ClockHold> {
         let menu_open = self
             .phase
             .as_ref()
             .is_some_and(|phase| *phase.get() == MatchPhase::PauseMenu);
-        let held = self.replay.is_some()
-            || menu_open
-            || self.settings.is_some()
-            || !self.bench_panels.is_empty()
-            || game.sim.blocked()
-            || game.sim.ledger().closed;
-        if held {
-            Clock::Held
-        } else {
-            Clock::Runs(game.speed)
+        [
+            (self.replay.is_some(), ClockHold::Replay),
+            (menu_open, ClockHold::PauseMenu),
+            (self.settings.is_some(), ClockHold::Settings),
+            (game.sim.ledger().closed, ClockHold::ClosedMonth),
+            (!self.bench_panels.is_empty(), ClockHold::BenchPanel),
+            (game.sim.blocked(), ClockHold::Card),
+        ]
+        .into_iter()
+        .find_map(|(holds, hold)| holds.then_some(hold))
+    }
+
+    fn clock(&self, game: &HomeGame) -> Clock {
+        match self.hold(game) {
+            Some(_) => Clock::Held,
+            None => Clock::Runs(game.speed),
         }
     }
 }
@@ -314,10 +335,12 @@ fn draw_time_signs(
     buttons: Query<(Entity, &TimeButton, &Skin, Has<InteractionDisabled>)>,
     children: Query<&Children>,
     mut images: Query<&mut ImageNode>,
-    mut inks: Query<&mut TextColor>,
+    mut numbers: Query<(&mut TextColor, Option<&TextShadow>)>,
+    mut commands: Commands,
 ) {
     for (entity, &button, &skin, grey) in &buttons {
         let ink = ink_on(skin, grey);
+        let thickening = thickening_on(skin, grey);
         let sign: Handle<Image> = assets.load(button.sign(game.speed).path());
         for part in children.iter_descendants(entity) {
             if let Ok(mut image) = images.get_mut(part)
@@ -326,8 +349,14 @@ fn draw_time_signs(
                 image.image = sign.clone();
                 image.color = ink;
             }
-            if let Ok(mut color) = inks.get_mut(part) {
+            if let Ok((mut color, shadow)) = numbers.get_mut(part) {
                 color.set_if_neq(TextColor(ink));
+                if shadow.copied() != thickening {
+                    match thickening {
+                        Some(thickening) => commands.entity(part).insert(thickening),
+                        None => commands.entity(part).remove::<TextShadow>(),
+                    };
+                }
             }
         }
     }
@@ -341,6 +370,15 @@ fn ink_on(skin: Skin, grey: bool) -> Color {
     } else {
         UiTheme::PRIMARY_TEXT
     }
+}
+
+/// The number on a lit button is drawn twice, to be as dark as its arrows.
+fn thickening_on(skin: Skin, grey: bool) -> Option<TextShadow> {
+    let lit = !grey && skin == Skin::Button(ButtonLook::Brass);
+    lit.then_some(TextShadow {
+        offset: THICKEN_ON_GOLD,
+        color: UiTheme::ON_ACCENT,
+    })
 }
 
 fn fit_time_buttons(
@@ -710,6 +748,40 @@ mod tests {
                 .iter_descendants(button)
                 .find_map(|part| world.get::<Text>(part));
             assert_eq!(found.map(|text| text.0.as_str()), words, "{kind:?}");
+        }
+    }
+
+    /// The ink of the button's arrows, then of its number, and the number's second drawing.
+    fn inks_of(app: &mut App, kind: TimeButton) -> (Color, Color, Option<Color>) {
+        let button = entity_of(app, kind);
+        let world = app.world_mut();
+        let mut children = world.query::<&Children>();
+        let parts: Vec<Entity> = children.query(world).iter_descendants(button).collect();
+        let sign = parts
+            .iter()
+            .find_map(|&part| world.get::<ImageNode>(part))
+            .expect("a sign");
+        let number = *parts
+            .iter()
+            .find(|&&part| world.get::<Text>(part).is_some())
+            .expect("a number");
+        let shadow = world.get::<TextShadow>(number).map(|shadow| shadow.color);
+        let ink = world.get::<TextColor>(number).expect("its ink").0;
+        (sign.color, ink, shadow)
+    }
+
+    #[test]
+    fn the_number_on_a_lit_button_is_drawn_as_dark_as_its_arrows() {
+        let scratch = Scratch::new("time-buttons-lit-ink");
+        let (mut app, _) = live_table(&scratch);
+        let (dark, light) = (UiTheme::ON_ACCENT, UiTheme::PRIMARY_TEXT);
+        for (speed, lit, unlit) in [
+            (HomeSpeed::Two, Double, Triple),
+            (HomeSpeed::Three, Triple, Double),
+        ] {
+            stand(&mut app, unlocked_month(), speed);
+            assert_eq!(inks_of(&mut app, lit), (dark, dark, Some(dark)));
+            assert_eq!(inks_of(&mut app, unlit), (light, light, None));
         }
     }
 

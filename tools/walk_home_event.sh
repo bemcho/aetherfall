@@ -42,8 +42,9 @@ lose_days_dy=92
 button_dx=-200
 
 # Plays run $1 in a window of $2x$3 and answers with choice $4, whose button is $5 px below the middle.
+# $6 is the height of Bench 1's Idle, the Bench panel's first option, in that window.
 play() {
-    tag=$1 width=$2 height=$3 choice=$4 button_dy=$5
+    tag=$1 width=$2 height=$3 choice=$4 button_dy=$5 idle_y=$6
     out="$tree/target/playtest/walk-$tag"
     log="$out/game.log"
     settings="$out/data/aetherfall/settings.txt"
@@ -54,10 +55,12 @@ play() {
     cp -- "$staged" "$save"
     walk_settings 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
 
-    # Return closes the Say card, and Return on the untouched Bench panel sends nothing and closes it.
-    # At --speed 4 and 3x a Home day lasts 5 s.
+    # Return closes the Say card. A free Bench opens on its first job, so a click leaves Bench 1
+    # idle (cards.rs tests the point); Return then closes the panel with no command. At --speed 4 and
+    # 3x a Home day lasts 5 s.
     steps='waitlog:Home\s3601:\sloaded\s.*\.ron\shash\s[0-9a-f]{16}:60'
-    steps="$steps resize:roadside:$width:$height sleep:2 key:Return:0.1 sleep:1 key:Return:0.1 sleep:1"
+    steps="$steps resize:roadside:$width:$height sleep:2 key:Return:0.1 sleep:1"
+    steps="$steps at:$((width / 2)):$idle_y drag:1:0:0:0.1 sleep:0.5 key:Return:0.1 sleep:1"
     steps="$steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
     # The first reading: the save of the dawn that opened the card.
     steps="$steps waitlog:Home\s4320:\sEventOpened\s:60 waitlog:Home\s4321:\ssaved\s:15"
@@ -101,5 +104,5 @@ play() {
 }
 
 [ -s "$staged" ] || fail "missing or empty staged save: $staged"
-play home-event 1280 720 pay "$pay_dy"
-play home-event-small 720 400 lose-days "$lose_days_dy"
+play home-event 1280 720 pay "$pay_dy" 219
+play home-event-small 720 400 lose-days "$lose_days_dy" 194

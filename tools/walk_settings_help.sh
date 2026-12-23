@@ -3,6 +3,10 @@
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
 # Settings tooltips by real pointer and keys, at 1920x1080 and 2560x1440. Each size is one live Home
 # launch with its own data folder and its own copy of a save.
+#   city-2x        in the city, before Settings: the pointer rests on 2x and its box shows. A click there,
+#                  with the box open, sets the speed.
+#   city-value     the pointer rests on Headroom, a value that lets the pointer through: its box shows,
+#                  and the wheel there still zooms the city, as city-zoomed shows.
 #   display-keys   Settings as it opens: the selected row speaks, its box right of the row.
 #   display, audio, graphics, controls, game   the pointer rests on one row of each tab.
 #   last-row-keys, last-row   the lowest row that has a tooltip (Watch Stair, Controls).
@@ -34,6 +38,7 @@ layout() {
     name_x=$((content_left + 80))
     arrow_x=$((content_left + 483))
     keys_box_x=$((content_left + 524))
+    double_x=$((width / 2 + 176))
     # Watch Stair once the keys have revealed Reset all: scrolled up in the low window only.
     case $1 in
         1920x1080) last_row_y=830 ;;
@@ -41,6 +46,9 @@ layout() {
         *) fail "no layout for $1" ;;
     esac
 }
+
+# The middle of the time buttons beside the date.
+time_buttons_y=28
 
 value_row() { printf '%s' $((top + 100 + 50 * $1)); }
 binding_row() { printf '%s' $((top + 99 + 48 * $1)); }
@@ -66,16 +74,28 @@ next_tab='key:Tab:0.2 sleep:0.5'
 # last action.
 to_last_row='key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3
 key:Up:0.2'
+# Headroom in the purse, top left at every size.
+headroom=80:67
+
+# Rests on 2x for its box, then clicks it with the box open, and stops the clock again. Then rests on
+# Headroom for its box, and turns the wheel there: in, and out again.
+city_steps() {
+    printf '%s' "$(rest "$double_x" "$time_buttons_y" city-2x) at:$double_x:$time_buttons_y $box_wait" \
+        ' drag:1:0:0:0.1 waitlog:(?:^|:\s)Home\sspeed:\s2x$:15' \
+        ' key:space:0.1 waitlog:(?:^|:\s)Home\sspeed:\spaused$:15' \
+        " at:$headroom $box_wait shot:city-value scroll:4 $box_wait shot:city-zoomed scroll:-4 sleep:1"
+}
+
+city_ready='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300 sleep:1'
 # F1 and L take the windows and name chips off the city. Settings is the row before Quit, two steps
 # up from a fresh Pause menu.
-open_settings='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300 sleep:1
-key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
+open_settings='key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
 key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30
 at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Return:0.2'
 
 # The steps of one size; layout must have run. Tabs: Display, Audio, Graphics, Controls, Game.
 walk_steps() {
-    printf '%s ' "$open_settings $box_wait shot:display-keys" \
+    printf '%s ' "$city_ready" "$(city_steps)" "$open_settings $box_wait shot:display-keys" \
         "$(rest "$name_x" "$(value_row 2)" display)" \
         "$next_tab $(rest "$name_x" "$(value_row 1)" audio)" \
         "$next_tab $(rest "$name_x" "$(value_row $antialiasing_row)" graphics)" \
@@ -94,6 +114,11 @@ box() {
 # Where each box belongs: under the pointer's row, or right of the keys' row.
 boxes() {
     local under=$((name_x + 14)) under_arrow=$((arrow_x + 14))
+    # The living city also moves behind this one, so most of the strip must be the box.
+    box city-2x city-2x-away $((double_x + 14)) $((time_buttons_y + 38)) 16 0.5
+    box city-value city-2x-away 94 105 16 0.5
+    # The middle of the city, far from any box and window.
+    box city-zoomed city-value "$((content_left + 60))" "$((top + 300))" 150 0.3
     box display-keys display-away "$keys_box_x" $(($(value_row 0) - 15))
     box display display-away "$under" $(($(value_row 2) + 30))
     box audio audio-away "$under" $(($(value_row 1) + 30))
@@ -172,7 +197,7 @@ capture() {
     mkdir -p -- "$out/data/aetherfall" "$out/scratch"
     rm -f -- "$out/game.log" "$out"/*.png
     walk_settings 'display.mode = windowed' "display.size = $size" 'game.clouds = off' \
-        'game.gfx_aa = smaa' 'game.gfx_home_look = off' > "$out/data/aetherfall/settings.txt"
+        'game.gfx_aa = smaa' 'game.gfx_home_look = off' 'game.tooltips = on' > "$out/data/aetherfall/settings.txt"
     cp -- "$tree/data/home/saves/board_day8.ron" "$save"
     : > "$out/.capture-start"
 
@@ -188,6 +213,6 @@ capture() {
 capture 1920x1080
 capture 2560x1440
 
-printf '%s\n' 'Tooltips came and went beside one row of each Settings tab at 1920x1080 and 2560x1440.' \
+printf '%s\n' 'Tooltips came and went on 2x and Headroom in the city, where a click and the wheel still worked, and beside one row of each Settings tab at 1920x1080 and 2560x1440.' \
     'Read every picture: the text belongs to the row, the box covers no value and stays in the window,' \
     'and choice-low says what Low does where choice-off said what Off does.'

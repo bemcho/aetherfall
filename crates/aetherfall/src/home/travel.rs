@@ -58,7 +58,7 @@ pub(crate) struct Weighing {
 pub(super) struct HomeView(pub(super) Orbit);
 
 #[derive(Component)]
-struct ResultCard;
+pub(super) struct ResultCard;
 
 /// The trip starts only where a player plays the Month: live, writing its save, and with no script
 /// answering the Call in their place.

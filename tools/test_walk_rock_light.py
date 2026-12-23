@@ -39,7 +39,7 @@ for variable, folder in (("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"
     (out / folder).mkdir(exist_ok=folder == "data")
 stored = out / "data/aetherfall/settings.txt"
 assert sorted((out / "data").rglob("*")) == [stored.parent, stored]
-assert stored.read_text() == "game.clouds = off\n"
+assert stored.read_text() == "game.clouds = off\ngame.tooltips = off\n"
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["STUB_MODE"]
 steps = iter(args[-9].split())

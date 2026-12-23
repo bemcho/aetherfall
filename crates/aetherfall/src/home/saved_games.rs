@@ -229,7 +229,7 @@ pub(crate) fn saves_on_offer(
 
 /// A slot window, with the slot of each of its rows.
 #[derive(Component, Debug)]
-struct SlotWindow {
+pub(super) struct SlotWindow {
     list: SlotList,
     slots: Vec<Slot>,
 }

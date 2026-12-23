@@ -35,7 +35,7 @@ hover = tag.endswith("-hover")
 out = tree / "target/playtest" / ("walk-" + tag)
 settings = out / "data/aetherfall/settings.txt"
 start = "720x400" if hover else "700x390"
-assert settings.read_text() == f"display.mode = windowed\ndisplay.size = {start}\ngame.gardens = off\ngame.clouds = off\n"
+assert settings.read_text() == f"display.mode = windowed\ndisplay.size = {start}\ngame.gardens = off\ngame.clouds = off\ngame.tooltips = off\n"
 steps = options["-i"].split()
 (out / "steps.json").write_text(json.dumps(steps))
 fault = os.environ.get("DIALOG_FAULT", "")
