@@ -65,9 +65,11 @@ const SCAN_WARM: vec3<f32> = vec3<f32>(1.0, -0.185, -1.111);
 // The least of the stone's own colour a pit keeps.
 const DARKEST_PIT: f32 = 0.15;
 
-// A joint between two slabs has its own shade, so the grain ends in it: gone where the joint leaves
-// the stone this share of its gloss, whole on the slab's face, which keeps all of it.
-const GONE_AT_GLOSS: f32 = 0.35;
+// A joint between two slabs has its own shade, so the grain ends in it, by the share of its gloss
+// that the joint leaves the stone. A slab's face keeps all of it and its worn edge as much as
+// `WORN_EDGE_GLOSS` of joint_depth.wesl: up to there the grain is whole.
+const GONE_AT_GLOSS: f32 = 0.30;
+const WHOLE_AT_GLOSS: f32 = 0.60;
 
 // Feet polish what lies level, in patches. No map tells where people walk: a tread and a roof
 // terrace are taken for walked, too.
@@ -288,7 +290,7 @@ fn near_stone(
     face: vec3<f32>,
     gloss_left: f32,
 ) -> PbrInput {
-    let on_the_face = smoothstep(GONE_AT_GLOSS, 1.0, gloss_left);
+    let on_the_face = smoothstep(GONE_AT_GLOSS, WHOLE_AT_GLOSS, gloss_left);
     if on_the_face <= 0.0 {
         return pbr_input;
     }
