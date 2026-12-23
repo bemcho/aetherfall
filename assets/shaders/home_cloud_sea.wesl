@@ -127,10 +127,10 @@ const VEIL_TOP_M: f32 = -170.0;
 // the west: it hides the rock's lower edge, and where the city is built into the cliff (its lowest part ends at
 // -120.5 m) it leaves ten metres of clear rock. `tools/bake_cloud_sea.py --city` measures the edge.
 const FOG_LINE_M: array<f32, 24> = array<f32, 24>(
-    -45.0, -45.0, -52.0, -58.0, -62.0, -68.0, -84.0, -108.0, -123.0, -121.0, -112.0, -122.0,
-    -120.0, -104.0, -100.0, -97.0, -72.0, -20.0, -18.0, -14.0, -12.0, -12.0, -30.0, -38.0);
+    -52.0, -54.0, -57.0, -60.0, -64.0, -68.0, -84.0, -108.0, -123.0, -121.0, -112.0, -122.0,
+    -120.0, -104.0, -100.0, -97.0, -74.0, -50.0, -46.0, -45.0, -45.0, -45.0, -48.0, -50.0);
 const FOG_LINE_STEP: f32 = 0.2617994;
-const FOG_HIGHEST_M: f32 = -12.0;
+const FOG_HIGHEST_M: f32 = -45.0;
 const FOG_FLOOR_M: f32 = -300.0;
 // So far from the city's rim it lies level at this height. From FOG_TORN_M outward the noise opens holes in it, and past
 // FOG_REACH_M there is none.
@@ -138,6 +138,8 @@ const FOG_LEVEL_AT_M: f32 = 220.0;
 const FOG_BANK_M: f32 = -131.0;
 const FOG_TORN_M: f32 = 230.0;
 const FOG_REACH_M: f32 = 830.0;
+// No hole opens nearer to the rim than this.
+const FOG_CLOSED_M: f32 = 250.0;
 // Extinction per metre under its soft top.
 const FOG_EXTINCTION: f32 = 0.2;
 // The share of the height over its highest line that is a safe way to it.
@@ -572,12 +574,12 @@ fn fog_line(place: vec2<f32>) -> f32 {
     return mix(line, FALL_FOG_M, near_the_fall(place));
 }
 
-// That line `out` metres from the city's rim, where `hole` (-0.5 to 0.5) is what the noise adds to the tearing: a level
+// That line `out` metres from the city's rim, where `hole` (from -0.5) is what the noise adds to the tearing: a level
 // bank that comes apart outward.
 fn fog_bank(line: f32, out: f32, hole: f32) -> f32 {
     let level = mix(line, min(line, FOG_BANK_M), smoothstep(0.0, FOG_LEVEL_AT_M, out));
     let torn = (out - FOG_TORN_M) / ((FOG_REACH_M - FOG_TORN_M) / 1.5) + hole;
-    return mix(level, FOG_FLOOR_M, smoothstep(0.0, 1.0, torn));
+    return mix(level, FOG_FLOOR_M, smoothstep(0.0, 1.0, torn) * smoothstep(FOG_CLOSED_M, FOG_CLOSED_M + 150.0, out));
 }
 
 // How far it is at least to the next place that could hold fog; 0 where it could be.
@@ -596,18 +598,22 @@ fn fog_gap(p: vec3<f32>) -> f32 {
 }
 
 // The height of the fog's top: round billows like the clouds', all of them down from its line. They are shallow where the
-// line is low, for there the rock's tips are just under it, and at the waterfall, whose end they must not bare.
-fn fog_top(place: vec2<f32>) -> f32 {
+// line is low, for there the rock's tips are just under it, and at the waterfall, whose end they must not bare. Away
+// from the rock small heads stand on them, as far off as a texel `spot` metres wide still shows them.
+fn fog_top(place: vec2<f32>, spot: f32) -> f32 {
     let blown = vec3<f32>(place.x - sea.time_growth.x, 0.4 * sea.time_growth.x, place.y);
-    let broad = read_heads(blown, 1500.0, 0.0);
-    let billow = read_heads(blown + 60.0 * (broad.rgb - 0.5), 640.0, 0.0);
+    let broad = read_heads(blown, 1500.0, spot);
+    let billow = read_heads(blown + 60.0 * (broad.rgb - 0.5), 640.0, spot);
+    let head = read_heads(blown + 24.0 * (billow.rgb - 0.5), 190.0, spot);
     let line = fog_line(place);
-    let low = mix(24.0, 7.0, near_the_fall(place));
-    let hollow = falling(0.42, 0.86, 0.7 * billow.r + 0.3 * billow.g);
     let out = outlines_at(place).z;
+    let hollow = falling(0.42, 0.86, 0.7 * billow.r + 0.3 * billow.g);
+    let low = mix(24.0, 7.0, near_the_fall(place));
     let depth = mix(mix(7.0, low, smoothstep(-122.0, -106.0, line)), 28.0, smoothstep(40.0, 140.0, out));
-    let hole = clamp(1.6 * (0.6 * broad.a + 0.4 * broad.r - 0.57), -0.5, 0.5);
-    return fog_bank(line, out, hole) - depth * hollow;
+    let fine = 9.0 * smoothstep(15.0, 90.0, out) * falling(0.40, 0.90, 0.6 * head.r + 0.4 * head.g);
+    let hole = clamp(2.4 * (0.6 * broad.a + 0.4 * broad.r - 0.57), -0.5, 0.9);
+    // Where the bank comes down from a high line the billows move its foot: no long slope.
+    return fog_bank(line, out + 90.0 * hollow * smoothstep(10.0, 60.0, out), hole) - depth * hollow - fine;
 }
 
 // The fog's extinction `under` metres below its top. At the waterfall the top is softer: the water is lost slowly.
@@ -842,7 +848,7 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
         var fog = 0.0;
         var under_fog = 0.0;
         if to_fog <= 0.0 {
-            under_fog = fog_top(p.xz) - p.y;
+            under_fog = fog_top(p.xz, spot) - p.y;
             fog = fog_at(p, under_fog);
         }
         let total = rho + thin + fog + rain;
@@ -870,11 +876,12 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
             if !coloured || weight > 0.010 {
                 if t > shade_until {
                     shade = island_shade(p);
-                    shade_until = t + 25.0;
+                    // On the fog, a surface, every step shows the shadow's edge.
+                    shade_until = t + select(25.0, 0.0, fog > 0.0);
                 }
                 colour = thin_colour(shade) * thin + rain_colour() * rain;
                 if fog > 0.0 {
-                    colour += fog_colour(p, under_fog, shade) * fog;
+                    colour += fog_colour(p, under_fog, shade, spot) * fog;
                 }
                 if rho > 0.0 {
                     if t > far_depth_until {
@@ -905,9 +912,9 @@ fn sea_along(ray: Ray, end: f32, jitter: f32, texel_angle: f32) -> SeaSeen {
 
 // The fog is lit like a cloud from above: the sun falls on the bumps that face it and not behind them, and little of
 // it gets deep.
-fn fog_colour(p: vec3<f32>, under: f32, shade: f32) -> vec3<f32> {
-    let reach = 45.0;
-    let beside = fog_top(p.xz + sea.sun.xz * reach) - (p.y + sea.sun.y * reach);
+fn fog_colour(p: vec3<f32>, under: f32, shade: f32, spot: f32) -> vec3<f32> {
+    let reach = 24.0;
+    let beside = fog_top(p.xz + sea.sun.xz * reach, spot) - (p.y + sea.sun.y * reach);
     let rise = (beside + sea.sun.y * reach - under) / reach;
     let sun = 1.05 * exp(-max(under, 0.0) / 45.0) * falling(-0.45, 0.55, rise) * falling(-10.0, 40.0, beside)
         * (1.0 - 0.88 * shade);

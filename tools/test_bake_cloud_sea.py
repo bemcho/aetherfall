@@ -155,7 +155,7 @@ void cloud_at(long n, const float* points, float* extinction) {
   for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
     Ground g = ground_at(p, 1.0); Slab s = slab_at(p.xz_(), g.extra, 1.0); Body b = body_at(p, g, s, 1.0, 0.0, 1.0);
     extinction[i] = b.rho * mix(sea.density.x, sea.density.y, b.deck); } }
-static f32 fog_here(vec3<f32> p) { return knows_the_island() ? fog_at(p, fog_top(p.xz_()) - p.y) : 0.f; }
+static f32 fog_here(vec3<f32> p) { return knows_the_island() ? fog_at(p, fog_top(p.xz_(), 0.f) - p.y) : 0.f; }
 void fog_at_all(long n, const float* points, float* extinction) {
   #pragma omp parallel for schedule(dynamic, 1024) num_threads(4)
   for (long i = 0; i < n; i++) extinction[i] = fog_here({points[3*i], points[3*i+1], points[3*i+2]}); }
