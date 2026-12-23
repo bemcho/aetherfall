@@ -106,28 +106,15 @@ pub(super) fn assert_no_legacy_effects(world: &mut World) {
         assert!(!case.contains::<Mesh3d>() && !case.contains::<Children>());
     }
 
-    if decks == 0 {
-        assert_eq!(count::<Walker>(world), 0);
-        return;
-    }
-    let root = world
+    // The old city's people are concealed, so nobody may stand under its hidden root.
+    assert_eq!(count::<Walker>(world), 0);
+    for root in world
         .query_filtered::<EntityRef, With<OldCity>>()
-        .single(world)
-        .unwrap();
-    assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
-    assert!(!root.contains::<Mesh3d>());
-    let root = root.id();
-    let mut ids = std::collections::BTreeSet::new();
-    for (walker, parent, visible) in world
-        .query::<(&Walker, &ChildOf, &InheritedVisibility)>()
         .iter(world)
     {
-        assert_eq!(parent.parent(), root);
-        assert!(!visible.get());
-        assert!(ids.insert(walker.id.0));
+        assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
+        assert!(!root.contains::<Mesh3d>() && !root.contains::<Children>());
     }
-    assert!(!ids.is_empty());
-    assert_eq!(ids.len(), count::<Walker>(world));
 }
 
 fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
