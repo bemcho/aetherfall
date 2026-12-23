@@ -977,7 +977,9 @@ mod tests {
     #[test]
     fn a_switch_of_the_edges_or_the_clouds_reaches_the_renderer_and_f9_is_left_alone() {
         let scratch = Scratch::new("graphics-drawn-switches");
-        let lines = format!("game.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n");
+        let lines = format!(
+            "game.clouds = off\ngame.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n"
+        );
         let (mut app, camera) = drawn_live_home(&scratch, &lines);
         let steps = [
             (ANTIALIASING_SETTING, "smaa", a_picture(EIGHT_BITS, false)),

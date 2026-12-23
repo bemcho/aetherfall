@@ -1215,13 +1215,14 @@ mod tests {
             !home.has_expired(at_limit - Duration::from_millis(1)),
             "and not before it"
         );
-        home.hold_for_the_city(at_limit + Duration::from_secs(50));
+        let last_awaited = at_limit + Duration::from_secs(50);
+        home.hold_for_the_city(last_awaited);
         assert!(
-            !home.has_expired(at_limit + Duration::from_secs(50)),
+            !home.has_expired(last_awaited),
             "without this the cover would lift at 20 s over a city that is still warming up"
         );
         assert!(
-            home.has_expired(at_limit + Duration::from_secs(60)),
+            home.has_expired(last_awaited + View::Home.limit()),
             "the limit counts again from the last frame the city was awaited"
         );
         let mut battle = Cover::new(View::Battle, started);
